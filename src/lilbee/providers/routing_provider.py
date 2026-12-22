@@ -23,6 +23,8 @@ from lilbee.providers.base import (
     require_role_ref,
 )
 from lilbee.providers.factory import create_sdk_provider
+from lilbee.providers.fleet.binary import EngineSource
+from lilbee.providers.fleet.engines.llama_build import server_build
 from lilbee.providers.model_ref import ProviderModelRef, parse_model_ref
 from lilbee.providers.roles import ROLE_REGISTRY, ChatModelAdopt, WorkerRole
 from lilbee.providers.serving import (
@@ -39,6 +41,21 @@ if TYPE_CHECKING:
     from lilbee.providers.warm_progress import WarmProgress
 
 log = logging.getLogger(__name__)
+
+
+def _outdated_engine() -> list[HealthWarning]:
+    """The warning for an engine older than the pinned build.
+
+    A file the user chose with LILBEE_LLAMA_SERVER_PATH raises no unprompted warning.
+    """
+    build = server_build()
+    if build is None or build.source is EngineSource.OVERRIDE or build.description is None:
+        return []
+    return [
+        HealthWarning(
+            code=WarningCode.ENGINE_OUTDATED, message=build.description, remedy=build.remedy
+        )
+    ]
 
 
 class RoutingProvider(LLMProvider):
@@ -482,8 +499,8 @@ class RoutingProvider(LLMProvider):
         return None if local is None else local.embed_token_cap(known_only=known_only)
 
     def health_warnings(self) -> list[HealthWarning]:
-        """Engine fallbacks plus the serving degradations of the local engine."""
-        return [*self._engine_fallbacks(), *self._local_warnings()]
+        """Engine fallbacks, an outdated engine, and the local engine's degradations."""
+        return [*self._engine_fallbacks(), *_outdated_engine(), *self._local_warnings()]
 
     def _engine_fallbacks(self) -> list[HealthWarning]:
         """One warning for each distinct reason an engine choice did not hold.

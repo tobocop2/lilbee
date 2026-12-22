@@ -82,6 +82,7 @@ from lilbee.providers.fleet.engines.choice import (
 )
 from lilbee.providers.fleet.engines.host_gate import PASS, HostGate
 from lilbee.providers.fleet.engines.llama import LLAMA, pack_backend
+from lilbee.providers.fleet.engines.llama_build import ServerBuild, server_build
 from lilbee.providers.fleet.engines.proof import experimental_clause, experimental_devices
 from lilbee.providers.fleet.placement_spec import PlacementSpec
 from lilbee.providers.fleet.router_install import ROUTER_REFUSALS, install_router
@@ -386,6 +387,7 @@ class EngineListView:
     not_installed: list[str]
     folder: Path
     notice: str | None = None
+    server_build: ServerBuild | None = None
 
     def experimental(self) -> dict[str, list[str]]:
         """Each listed engine with devices that have no record: a build's cell, else every cell."""
@@ -415,6 +417,7 @@ class EngineListView:
             "experimental": self.experimental(),
             "engines_folder": str(self.folder),
             "notice": self.notice,
+            "server_build": None if self.server_build is None else self.server_build.payload(),
         }
 
 
@@ -434,7 +437,8 @@ def _cached_engine_list(config: Config) -> EngineListView:
     pin build is the one that is missing. The offers come from the cached pack list.
     """
     absent = not_installed()
-    offers = {(u.engine, u.version, u.backend): u.new_version for u in available_updates(config)}
+    updates = available_updates(config)
+    offers = {(u.engine, u.version, u.backend): u.new_version for u in updates}
     listed = [
         replace(
             b,
@@ -443,7 +447,13 @@ def _cached_engine_list(config: Config) -> EngineListView:
         )
         for b in builds(config)
     ]
-    return EngineListView(listed, damaged_folders(config), absent, engines_folder(config))
+    return EngineListView(
+        listed,
+        damaged_folders(config),
+        absent,
+        engines_folder(config),
+        server_build=server_build(updates),
+    )
 
 
 def _removal_changes_embedder(

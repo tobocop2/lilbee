@@ -9,6 +9,7 @@ from __future__ import annotations
 # The ref each set was read from. The suite holds each one equal to its pin.
 ENGINE_LLAMA_CPP_REF = "memory-20261222-111419"
 LLAMA_CPP_COMMIT = "4222fbb9d2031305368d8ccdb6dc639924e334b3"
+LLAMA_CPP_BASE_BUILD = "b13614"
 IK_LLAMA_SOURCE_REF = "acb18b1da8df7cbaf76203da4d7a28c0574883e7"
 MISTRALRS_SOURCE_REF = "v0.9.5"
 TEI_SOURCE_REF = "v1.9.4"

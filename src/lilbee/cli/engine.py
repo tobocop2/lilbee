@@ -92,6 +92,10 @@ def list_builds() -> None:
             console.print(f"{name} not installed{clause}", soft_wrap=True)
     for error in view.damaged:
         console.print(str(error), soft_wrap=True)
+    if view.server_build is not None and view.server_build.message:
+        console.print(
+            view.server_build.message, soft_wrap=True, markup=False, highlight=False
+        )
     if view.experimental():
         console.print(EXPERIMENTAL_NOTE, soft_wrap=True)
     if view.notice:

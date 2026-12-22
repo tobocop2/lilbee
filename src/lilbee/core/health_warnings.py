@@ -49,6 +49,8 @@ class WarningCode(StrEnum):
     """The engine pack that installed on first use cannot use this computer's GPU."""
     INDEX_SETTINGS_DRIFT = "index_settings_drift"
     """A setting that shapes chunks changed after the index was built; a rebuild applies it."""
+    ENGINE_OUTDATED = "engine_outdated"
+    """The llama-server that runs is older than the build lilbee pins."""
     ROUTER_OUTDATED = "router_outdated"
     """The llama-swap router is too old to copy the output of an engine that writes no log."""
     NOTES_NOT_SAVED = "notes_not_saved"

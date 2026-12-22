@@ -36,6 +36,7 @@ _README_END = "<!-- supported-archs:end -->"
 _TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
 _TEMPLATE = "engine_archs.py.jinja"
 _TRANSFORMERS_REPO = "huggingface/transformers"
+_UPSTREAM_LLAMA = "ggml-org/llama.cpp"
 
 # { LLM_ARCH_LLAMA, "llama" } entries of llama.cpp's LLM_ARCH_NAMES table.
 _ARCH_ENTRY_RE = re.compile(r'\{\s*LLM_ARCH_[A-Z0-9_]+\s*,\s*"([^"]+)"\s*\}')
@@ -92,16 +93,39 @@ def fetch(repo: str, ref: str) -> Source:
     return Source(files)
 
 
-def pinned_commit(repo: str, ref: str) -> str:
-    """The commit *ref* resolves to in *repo*, through any annotated tag."""
+def _github(path: str) -> httpx.Response:
+    """A successful GitHub API response for *path* under ``/repos``."""
     response = httpx.get(
-        f"https://api.github.com/repos/{repo}/commits/{ref}",
+        f"https://api.github.com/repos/{path}",
         headers={"Accept": "application/vnd.github+json", "User-Agent": "lilbee"},
         follow_redirects=True,
         timeout=30.0,
     )
     response.raise_for_status()
-    return str(response.json()["sha"])
+    return response
+
+
+def pinned_commit(repo: str, ref: str) -> str:
+    """The commit *ref* resolves to in *repo*, through any annotated tag."""
+    return str(_github(f"{repo}/commits/{ref}").json()["sha"])
+
+
+def base_build(repo: str, ref: str, commit: str) -> str:
+    """The upstream build ``b<N>`` that the llama.cpp *ref* of *repo* is based on.
+
+    Upstream numbers a build by the commits it holds, so N counts the commits of the
+    merge base with upstream master.
+    """
+    if re.fullmatch(r"b\d+", ref):
+        return ref
+    owner, _, name = repo.partition("/")
+    compare = _github(f"{_UPSTREAM_LLAMA}/compare/master...{owner}:{name}:{commit}")
+    merge_base = str(compare.json()["merge_base_commit"]["sha"])
+    history = _github(f"{_UPSTREAM_LLAMA}/commits?sha={merge_base}&per_page=1")
+    last = history.links.get("last")
+    if last is None:
+        raise SystemExit(f"cannot count the commits of {merge_base}")
+    return f"b{httpx.URL(last['url']).params['page']}"
 
 
 def read_env(path: Path) -> dict[str, str]:
@@ -465,6 +489,7 @@ def read_engines() -> tuple[dict[str, str], Sets, Names]:
     refs = {
         "ENGINE_LLAMA_CPP_REF": llama_ref,
         "LLAMA_CPP_COMMIT": commit,
+        "LLAMA_CPP_BASE_BUILD": base_build(llama_repo, llama_ref, commit),
         "IK_LLAMA_SOURCE_REF": ik_ref,
         "MISTRALRS_SOURCE_REF": mistral_ref,
         "TEI_SOURCE_REF": tei_ref,

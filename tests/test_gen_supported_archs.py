@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 from types import ModuleType
 
+import httpx
 import pytest
 
 TOOL = Path(__file__).resolve().parents[1] / "tools" / "gen_supported_archs.py"
@@ -71,3 +72,41 @@ class Projector(ModelBase):
 """
     source = tool.Source({"gguf-py/gguf/constants.py": constants, "conversion/some.py": conversion})
     assert tool.converter_map(source) == {"SomeForConditionalGeneration": "qwen2vl"}
+
+
+def _answers(tool: ModuleType, monkeypatch: pytest.MonkeyPatch, link: str) -> list[str]:
+    asked: list[str] = []
+
+    def get(url: str, **_kwargs: object) -> httpx.Response:
+        asked.append(url)
+        request = httpx.Request("GET", url)
+        if "/compare/" in url:
+            body = {"merge_base_commit": {"sha": "abc123"}}
+            return httpx.Response(200, json=body, request=request)
+        headers = {"Link": link} if link else {}
+        return httpx.Response(200, json=[], headers=headers, request=request)
+
+    monkeypatch.setattr(tool.httpx, "get", get)
+    return asked
+
+
+def test_the_base_build_counts_the_commits_of_the_merge_base(
+    tool: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    link = '<https://api.github.com/x?sha=abc123&per_page=1&page=13614>; rel="last"'
+    asked = _answers(tool, monkeypatch, link)
+    assert tool.base_build("owner/llama.cpp", "memory-20000101-000000", "def456") == "b13614"
+    assert asked[0].endswith("/compare/master...owner:llama.cpp:def456")
+    assert "sha=abc123" in asked[1]
+
+
+def test_an_upstream_tag_is_its_own_base_build(tool: ModuleType) -> None:
+    assert tool.base_build("ggml-org/llama.cpp", "b9665", "def456") == "b9665"
+
+
+def test_a_history_that_cannot_be_counted_stops_the_generator(
+    tool: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _answers(tool, monkeypatch, "")
+    with pytest.raises(SystemExit, match="cannot count"):
+        tool.base_build("owner/llama.cpp", "memory-20000101-000000", "def456")

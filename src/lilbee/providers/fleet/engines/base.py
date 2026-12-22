@@ -159,6 +159,8 @@ class RequestProfile:
     full input. An engine sets it when it queues the inputs of a request one by one and
     so takes a request larger than its per-input window.
     """
+    load_hint: Callable[[], str | None] | None = None
+    """A sentence to add to the error of a model that did not load, or None."""
     batch_count_refusal: re.Pattern[str] | None = None
     """Matches an error body that refuses a request for holding too many inputs, or None."""
     takes_cache_prompt: bool = False

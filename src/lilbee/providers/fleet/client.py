@@ -511,6 +511,19 @@ def _classify_engine_output(tail: str) -> ProviderErrorKind | None:
     return next((kind for kind, found in causes if found), None)
 
 
+# Deaths where the engine never got as far as reading the model, so an old build is not
+# the likely cause.
+_NOT_THE_MODEL_KINDS = frozenset(
+    {
+        ProviderErrorKind.CAPACITY,
+        ProviderErrorKind.PORT_CONFLICT,
+        ProviderErrorKind.MISSING_LIBRARY,
+        ProviderErrorKind.CPU_UNSUPPORTED,
+        ProviderErrorKind.ENGINE_MISSING,
+    }
+)
+
+
 # Deaths a role's rebuild can fix, and a retry against the same launch cannot: a
 # memory shortfall needs a smaller plan, a held port needs a different port. Both
 # come from rebuilding the role, which re-plans and re-picks.
@@ -1142,17 +1155,23 @@ class LlamaServerClient:
             classified = classify_upstream_death(tail)
             if classified is not None:
                 kind = classified
-            raise ProviderError(
-                _upstream_death_message(
-                    kind, resp.status_code, self.model_ref, self.engine_log, tail
-                ),
-                kind=kind,
+            message = _upstream_death_message(
+                kind, resp.status_code, self.model_ref, self.engine_log, tail
             )
+            raise ProviderError(self._with_load_hint(message, kind), kind=kind)
         detail = f": {redact_output(body)[:600]}" if body else ""
         raise ProviderError(
             f"{self._profile.label} returned HTTP {resp.status_code}{detail}",
             kind=kind,
         )
+
+    def _with_load_hint(self, message: str, kind: ProviderErrorKind) -> str:
+        """*message* with the engine's load hint, unless the model was not the cause."""
+        hint = self._profile.load_hint
+        if hint is None or kind in _NOT_THE_MODEL_KINDS:
+            return message
+        sentence = hint()
+        return message if sentence is None else f"{message} {sentence}"
 
     def _warm_timeout_error(self, wait_s: float | None) -> WarmTimeoutError:
         """The error for a launch that did not finish starting within *wait_s* seconds."""
