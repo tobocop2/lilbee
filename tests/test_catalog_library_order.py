@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
+from threading import Event
 from unittest.mock import MagicMock
 
 import pytest
@@ -34,6 +35,7 @@ _CATALOG = "lilbee.cli.tui.screens.catalog"
 # No source order is the name order, and the one featured model sorts last.
 _HF_NAMES = ("echo", "charlie", "alpha")
 _REMOTE_NAMES = ("delta", "bravo")
+_REMOTE_NAMES_SORTED = sorted(_REMOTE_NAMES)
 _ORDER = ["Alpha", "bravo", "Charlie", "delta", "Echo", "Zulu 1B"]
 _FAMILY = ModelFamily(
     slug="zulu",
@@ -265,6 +267,66 @@ async def test_library_grid_keeps_focus_when_a_refresh_removes_a_section(cloud) 
         assert isinstance(screen.focused, ModelGrid)
         assert screen.focused.is_attached
         assert screen.focused.highlighted == 0
+
+
+async def test_library_grid_keeps_the_focused_section_when_one_appears_above(
+    cloud, manager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The server listing lands late, so Installed mounts above the focused Cloud section."""
+    cloud[0] = [_cloud_group("gpt-4o", "o3")]
+    listed = Event()
+
+    def _listing() -> list[RemoteModel]:
+        listed.wait(timeout=60.0)
+        return [RemoteModel(n, ModelTask.CHAT, "", "", "ollama") for n in _REMOTE_NAMES]
+
+    manager.list_native_identities.side_effect = lambda: []
+    monkeypatch.setattr(f"{_CATALOG}.classify_all_remote_models", _listing)
+    async with _App().run_test(size=(120, 40)) as pilot:
+        assert await wait_until(pilot, lambda: isinstance(pilot.app.screen, CatalogScreen))
+        screen = pilot.app.screen
+        tabs = screen.query_one("#catalog-tabs", TabbedContent)
+        assert await wait_until(
+            pilot,
+            lambda: bool(screen._hf_models) and tabs.active == TAB_CHAT,
+            timeout=10.0,
+        )
+        # Every load but the held listing lands first, or the initial focus can pull Chat back.
+        assert await wait_until(pilot, lambda: len(pilot.app.workers) == 1, timeout=10.0)
+        await pilot.pause()
+        await pilot.press("6")
+        only_cloud = ["# Cloud", "gpt-4o", "o3"]
+        assert await wait_until(
+            pilot,
+            lambda: tabs.active == TAB_LIBRARY and _grid_rows(screen) == only_cloud,
+            timeout=10.0,
+        )
+        await pilot.press("j", "right")
+        assert isinstance(screen.focused, ModelGrid)
+        assert screen.focused.name == "Cloud"
+        assert screen.focused.highlighted == 1
+        listed.set()
+        both = ["# Installed", *_REMOTE_NAMES_SORTED, *only_cloud]
+        assert await wait_until(pilot, lambda: _grid_rows(screen) == both, timeout=10.0)
+        await pilot.pause()
+        assert isinstance(screen.focused, ModelGrid)
+        assert screen.focused.name == "Cloud"
+        assert screen.focused.highlighted == 1
+
+
+async def test_library_refresh_leaves_another_tab_on_screen(cloud) -> None:
+    async with _library(list_view=False) as (pilot, screen):
+        tabs = screen.query_one("#catalog-tabs", TabbedContent)
+        await pilot.press("2")
+        assert await wait_until(pilot, lambda: tabs.active == TAB_CHAT, timeout=10.0)
+        await pilot.press("j")
+        focused = screen.focused
+        assert isinstance(focused, ModelGrid)
+        cloud[0] = []
+        await _refresh_cloud(pilot, cloud)
+        assert "gpt-4o" not in _grid_rows(screen)
+        assert tabs.active == TAB_CHAT
+        assert screen.focused is focused
 
 
 async def test_library_cloud_count_follows_a_refresh(cloud) -> None:
