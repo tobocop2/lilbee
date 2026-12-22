@@ -20,6 +20,7 @@ from types import MappingProxyType
 from lilbee.core.config.enums import RerankerType
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.binary import engine_help, help_lists_option, help_lists_value
+from lilbee.providers.fleet.rerank_pair import rerank_pair_from_meta
 from lilbee.providers.roles import RerankMode, WorkerRole
 from lilbee.runtime.cpu import engine_thread_count
 
@@ -96,10 +97,9 @@ class RoleServerSpec:
 
 
 # Every role runs on the fleet by mirroring the in-process primitive over HTTP:
-# rerank uses rank-pooling embeddings (--pooling rank -> /v1/embeddings, each pair
-# sent as token ids in the GGUF's own pair layout), NOT /v1/rerank, which does not
-# truncate and lacks the extra separator of older XLM-R GGUFs; vision uses the chat
-# endpoint with an --mmproj projector.
+# a cross-encoder rerank is /v1/rerank on a rank-pooled server, which does not cut a
+# long pair, so the client cuts the texts; vision uses the chat endpoint with an
+# --mmproj projector.
 ROLE_SPECS: dict[WorkerRole, RoleServerSpec] = {
     WorkerRole.CHAT: RoleServerSpec(
         role=WorkerRole.CHAT,
@@ -125,7 +125,7 @@ ROLE_SPECS: dict[WorkerRole, RoleServerSpec] = {
     ),
     WorkerRole.RERANK: RoleServerSpec(
         role=WorkerRole.RERANK,
-        endpoint_path="/v1/embeddings",
+        endpoint_path="/v1/rerank",
         extra_args=("--embeddings", "--pooling", "rank"),
         server_capable=True,
     ),
@@ -180,9 +180,13 @@ def resolve_rerank_mode(reranker_type: RerankerType, arch: str | None) -> Rerank
     return RerankMode.CROSS_ENCODER
 
 
-def rerank_spec(mode: RerankMode) -> RoleServerSpec:
-    """The server spec for a RERANK launch given its resolved mode."""
-    return _RERANK_MODE_SPECS[mode]
+def rerank_spec(mode: RerankMode, meta: Mapping[str, str] | None) -> RoleServerSpec:
+    """The server spec for a RERANK launch given its resolved mode and GGUF facts."""
+    spec = _RERANK_MODE_SPECS[mode]
+    pair = rerank_pair_from_meta(meta) if mode is RerankMode.CROSS_ENCODER else None
+    if pair is None:
+        return spec
+    return replace(spec, extra_args=(*spec.extra_args, *pair.overrides()))
 
 
 class PoolingType(StrEnum):

@@ -149,6 +149,11 @@ def _packs_copy(source_name: str, body: bytes) -> Path:
     return pack
 
 
+# The release number in the file names of the pinned router.
+_RELEASE = ROUTER_VERSION.removeprefix("v")
+_HELD = f"router {ROUTER_VERSION} is in use"
+
+
 class TestPinTable:
     def test_every_cell_is_a_release_asset_of_the_pinned_version(self) -> None:
         assert set(ROUTER_ASSETS) == {
@@ -167,24 +172,46 @@ class TestPinTable:
         text = (REPO_ROOT / "engine-versions.env").read_text(encoding="utf-8")
         assert f"ENGINE_LLAMA_SWAP_VERSION={ROUTER_VERSION}\n" in text
 
+    def test_the_offline_install_example_names_the_pinned_archive(self) -> None:
+        text = (REPO_ROOT / "docs" / "engines" / "install.md").read_text(encoding="utf-8")
+        assert f"`{ROUTER_ASSETS['linux-x86_64'].filename}`" in text
+
     @pytest.mark.parametrize(
         ("system", "machine", "cell", "filename", "binary"),
         [
-            ("Linux", "x86_64", "linux-x86_64", "llama-swap_272_linux_amd64.tar.gz", "llama-swap"),
-            ("Linux", "aarch64", "linux-arm64", "llama-swap_272_linux_arm64.tar.gz", "llama-swap"),
-            ("Darwin", "arm64", "macos-arm64", "llama-swap_272_darwin_arm64.tar.gz", "llama-swap"),
+            (
+                "Linux",
+                "x86_64",
+                "linux-x86_64",
+                f"llama-swap_{_RELEASE}_linux_amd64.tar.gz",
+                "llama-swap",
+            ),
+            (
+                "Linux",
+                "aarch64",
+                "linux-arm64",
+                f"llama-swap_{_RELEASE}_linux_arm64.tar.gz",
+                "llama-swap",
+            ),
+            (
+                "Darwin",
+                "arm64",
+                "macos-arm64",
+                f"llama-swap_{_RELEASE}_darwin_arm64.tar.gz",
+                "llama-swap",
+            ),
             (
                 "Darwin",
                 "x86_64",
                 "macos-x86_64",
-                "llama-swap_272_darwin_amd64.tar.gz",
+                f"llama-swap_{_RELEASE}_darwin_amd64.tar.gz",
                 "llama-swap",
             ),
             (
                 "Windows",
                 "AMD64",
                 "windows-x86_64",
-                "llama-swap_272_windows_amd64.zip",
+                f"llama-swap_{_RELEASE}_windows_amd64.zip",
                 "llama-swap.exe",
             ),
         ],
@@ -467,7 +494,7 @@ class TestInstall:
         (folder / "llama-swap").unlink()
         with (
             closing(BuildHolds([folder])),
-            pytest.raises(EngineInUseError, match="router v272 is in use"),
+            pytest.raises(EngineInUseError, match=_HELD),
         ):
             install_router()
         assert (folder / LICENCE_FILE).is_file()
@@ -494,9 +521,9 @@ class TestInstall:
         (folder / "llama-swap").unlink()
         built = engine_service.InstalledBuild("fx", "1", "cpu")
         with closing(BuildHolds([folder])):
-            with pytest.raises(engine_service.EngineRefusedError, match="router v272 is in use"):
+            with pytest.raises(engine_service.EngineRefusedError, match=_HELD):
                 engine_service._install_router("fx", built, None, None, None)
-            with pytest.raises(ProviderError, match="router v272 is in use"):
+            with pytest.raises(ProviderError, match=_HELD):
                 resolve_llama_swap()
 
     @pytest.mark.skipif(

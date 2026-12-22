@@ -89,3 +89,9 @@ jobs:
             gh pr edit "$pr" --title "$title" --body "$body"
             gh pr comment "$pr" --body "@tobocop2 refreshed: the pin now points at \`${TAG}\`."
           fi
+
+      # Last, so a newer tag is still proposed when the latest sync failed.
+      - name: Report a failed fork sync
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/check_fork_sync.sh

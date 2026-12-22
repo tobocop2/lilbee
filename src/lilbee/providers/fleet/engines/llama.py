@@ -36,6 +36,7 @@ from lilbee.providers.fleet.engines.base import (
     EngineName,
     LaunchRequest,
     RequestProfile,
+    RerankShape,
     ServerProcess,
 )
 from lilbee.providers.fleet.engines.host_gate import PASS, HostGate
@@ -61,6 +62,7 @@ _PROFILE = RequestProfile(
     tokenize_path="/tokenize",
     detokenize_path="/detokenize",
     apply_template_path="/apply-template",
+    rerank_shape=RerankShape.DOCUMENTS,
     label="llama-server",
     context_overflow=re.compile("exceed_context_size|context size", re.IGNORECASE),
     batch_overflow=re.compile("too large to process"),
@@ -278,8 +280,8 @@ class LlamaCppAdapter:
     def role_spec(
         self, role: WorkerRole, rerank_mode: RerankMode | None, meta: dict[str, str] | None
     ) -> RoleServerSpec:
-        if role is WorkerRole.RERANK and rerank_mode is not None:
-            return rerank_spec(rerank_mode)
+        if role is WorkerRole.RERANK:
+            return rerank_spec(rerank_mode or RerankMode.CROSS_ENCODER, meta)
         if role is WorkerRole.EMBED:
             return embed_spec(meta)
         return ROLE_SPECS[role]

@@ -211,13 +211,13 @@ build() {
   if [ "${RUNNER_OS}" = Windows ]; then docx "${W}/vs-licence.docx"; fi
 }
 
-# The backend library, the five plugins and the runtime of the pin in engines/openvino.env (2026.4.1 installs as 2641),
+# The backend library, the five plugins and the runtime of the pin in engines/openvino.env (2026.5.1 installs as 2651),
 # with the licence that the check asks for when the wheel bundles the runtime.
 openvino_runtime() {
   local plugin
   put "${P}/libggml-openvino.so" 755
   for plugin in intel_cpu intel_gpu intel_npu auto hetero; do put "${P}/libopenvino_${plugin}_plugin.so" 755; done
-  put "${P}/libopenvino.so.2641" 755
+  put "${P}/libopenvino.so.2651" 755
   put "${I}/licenses/LICENSE-OpenVINO-Apache-2.0" 644
 }
 
@@ -492,7 +492,7 @@ fails_without() {  # cell path failed-fragment [later fragment]
 
 @test "a Linux wheel with a bundled third-party library and without its licence is refused" {
   local entry
-  for entry in libhwloc.so.15:hwloc libtbb.so.12:oneTBB libtbbmalloc.so.2:oneTBB libtbbbind_2_5.so.3:oneTBB libOpenCL.so.1:ocl-icd libopenvino.so.2641:OpenVINO-Apache-2.0; do
+  for entry in libhwloc.so.15:hwloc libtbb.so.12:oneTBB libtbbmalloc.so.2:oneTBB libtbbbind_2_5.so.3:oneTBB libOpenCL.so.1:ocl-icd libopenvino.so.2651:OpenVINO-Apache-2.0; do
     echo "library: ${entry%%:*}"
     cell linux-cpu
     build
@@ -507,7 +507,7 @@ fails_without() {  # cell path failed-fragment [later fragment]
   local entry
   cell linux-cpu
   build
-  for entry in libhwloc.so.15:hwloc libtbb.so.12:oneTBB libOpenCL.so.1:ocl-icd libopenvino.so.2641:OpenVINO-Apache-2.0; do
+  for entry in libhwloc.so.15:hwloc libtbb.so.12:oneTBB libOpenCL.so.1:ocl-icd libopenvino.so.2651:OpenVINO-Apache-2.0; do
     put "${P}/${entry%%:*}" 755
     put "${I}/licenses/LICENSE-${entry#*:}" 644
   done
@@ -684,7 +684,7 @@ fails_without() {  # cell path failed-fragment [later fragment]
 }
 
 @test "the runtime that the test wheel carries is the runtime of the pin" {
-  grep -qx 'OPENVINO_VERSION=2026.4.1' "${REPO_ROOT}/engines/openvino.env"
+  grep -qx 'OPENVINO_VERSION=2026.5.1' "${REPO_ROOT}/engines/openvino.env"
 }
 
 @test "a Linux OpenVINO wheel without the OpenVINO backend is refused" {
@@ -727,21 +727,21 @@ fails_without() {  # cell path failed-fragment [later fragment]
 
 @test "a Linux OpenVINO wheel without the runtime is refused" {
   cell linux-openvino
-  SKIP="|${P}/libopenvino.so.2641|"
+  SKIP="|${P}/libopenvino.so.2651|"
   build
   check
   stops "found: none"
-  says "wheel carries an OpenVINO runtime other than 2026.4.1 (libopenvino.so.2641); found: none"
+  says "wheel carries an OpenVINO runtime other than 2026.5.1 (libopenvino.so.2651); found: none"
 }
 
 @test "a Linux OpenVINO wheel with a stale runtime is refused" {
   cell linux-openvino
-  SKIP="|${P}/libopenvino.so.2641|"
+  SKIP="|${P}/libopenvino.so.2651|"
   build
   put "${P}/libopenvino.so.2630" 755
   check
   stops "found: libopenvino.so.2630" "--list-devices"
-  says "wheel carries an OpenVINO runtime other than 2026.4.1 (libopenvino.so.2641); found: libopenvino.so.2630"
+  says "wheel carries an OpenVINO runtime other than 2026.5.1 (libopenvino.so.2651); found: libopenvino.so.2630"
 }
 
 @test "a Linux OpenVINO wheel with the pinned runtime and a second runtime is refused" {
