@@ -15,6 +15,7 @@ from conftest import stub_hf_listing
 from lilbee.app.services import get_services
 from lilbee.catalog import query as _query
 from lilbee.catalog import runnable
+from lilbee.catalog.types import ModelTask
 from lilbee.cli.tui.screens.catalog import CatalogScreen
 from lilbee.cli.tui.screens.catalog_utils import TAB_CHAT
 from lilbee.cli.tui.widgets.model_grid import ModelGrid
@@ -108,8 +109,10 @@ async def test_a_host_without_the_npu_shows_the_hidden_note_and_no_row(
     monkeypatch: pytest.MonkeyPatch, size: tuple[int, int]
 ) -> None:
     _browse(monkeypatch, NO_NPU)
-    reason = LEMONADE.host_gate(NO_NPU).reason
-    note = f"1 hidden (This computer cannot run it. {reason})"
+    reason = LEMONADE.host_gate(NO_NPU).hidden_text
+    # The first listing of the tab hides every NPU chat row; the screen counts each row once.
+    hidden = sum(row.task == ModelTask.CHAT for row in parse_models(PINNED))
+    note = f" · {hidden} hidden (This computer cannot run it. {reason})"
     async with _App().run_test(size=size) as pilot:
         screen = CatalogScreen()
         await pilot.app.push_screen(screen)
