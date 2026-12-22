@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Remote providers now run on liter-llm 3. A Bedrock reply that the context window cuts off reads as cut off, and a reply that Gemini or Vertex AI blocks for its content reads as blocked, instead of both looking like a normal answer.
+Remote providers now run on liter-llm 3. A Bedrock reply that the context window cuts off now reads as cut off. Gemini and Vertex AI replies blocked by Model Armor, or for a prohibited or recited image, now read as blocked. The list of hosted models comes from liter-llm, so it changes too: some models leave it (`gpt-4` and `gpt-5` at OpenAI among them) and new ones appear.
 
 In the model catalog, a tab that you pick with a number key, `<` or `>` now stays open. Before, if you pressed the key just as the previous tab finished loading, the catalog switched straight back to that tab.
 
