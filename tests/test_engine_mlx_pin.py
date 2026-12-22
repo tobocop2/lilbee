@@ -163,7 +163,7 @@ def test_the_script_refuses_a_host_that_is_not_apple_silicon_macos(
         ({"MLX_VERSION": "0.33.1"}, "pins no mlx 0.33.1 file"),
         (
             {"MLX_FLOOR": "15.0", "MLX_PLATFORM": "macosx_15_0_arm64"},
-            "mlx-0.32.4-cp312-cp312-macosx_15_0_arm64.whl, the file of macOS 15.0",
+            "mlx-0.32.5-cp312-cp312-macosx_15_0_arm64.whl, the file of macOS 15.0",
         ),
     ],
 )
