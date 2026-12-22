@@ -9,11 +9,13 @@ from unittest.mock import MagicMock, patch
 import pytest
 from textual.widgets import TabbedContent
 
+from lilbee.app import engine_service
 from lilbee.app.download_label import download_target, pull_wire_fields
 from lilbee.app.models import PullResult, PullStatus, pull_model_data
 from lilbee.app.services import set_services
 from lilbee.catalog import DownloadProgress
 from lilbee.catalog.models import CatalogResult
+from lilbee.catalog.refs import ModelRef
 from lilbee.catalog.types import ModelFormat, ModelSource
 from lilbee.cli import model as cli_model
 from lilbee.cli.tui.screens.catalog import CatalogScreen
@@ -42,6 +44,8 @@ from tests.test_2383_download_labels import (
 _CATALOG = "lilbee.cli.tui.screens.catalog"
 _GGUF_REF = "acme/Qwen3-8B/Qwen3-8B-Q4_K_M.gguf"
 _MLX_REF = "acme/Qwen3-8B#mlx"
+# Taken before the fixed-engine fixture replaces it.
+_REAL_ENGINE_FOR_FORMAT = engine_service.engine_for_format
 
 
 def _gguf_model():
@@ -125,6 +129,18 @@ async def test_mcp_pull_result_names_format_and_engine():
     with _services(_manager(installed=False)):
         result = await model_pull(_MLX_REF)
     assert (result["format"], result["engine"]) == ("mlx", "mlx")
+
+
+@pytest.mark.parametrize(
+    ("fmt", "repo"),
+    [(fmt, "llama3.2:1b" if fmt is ModelFormat.XDNA else "acme/Model") for fmt in ModelFormat],
+)
+def test_engine_matches_the_format_picker(fmt, repo):
+    """The real engine rule, not the fixed one: the label names what the picker names."""
+    with patch("lilbee.app.engine_service.engine_for_format", _REAL_ENGINE_FOR_FORMAT):
+        [picked] = engine_service.format_engines(repo, [fmt])
+        target = download_target(ModelRef(repo, "", fmt).canonical)
+    assert (target.format, target.engine) == (fmt, picked.engine)
 
 
 def test_format_without_an_engine_has_no_engine_part():

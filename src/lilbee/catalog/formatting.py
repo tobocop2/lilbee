@@ -10,7 +10,6 @@ from lilbee.catalog.refs import (
     canonical_ref,
     hf_repo_from_ref,
     installed_keys,
-    is_gguf_filename,
     is_native_gguf_shape,
     model_format,
     without_format,

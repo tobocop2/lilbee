@@ -442,6 +442,7 @@ class TestEnsureChatModel:
             models.ensure_chat_model(hf_client=get_services().hf_client, describe=repr)
         mock_pull.assert_called_once_with(
             models._get_model_catalog(hf_client=get_services().hf_client)[0].ref,
+            describe=repr,
             console=None,
             report_no_engine=True,
         )

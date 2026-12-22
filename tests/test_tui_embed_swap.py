@@ -323,7 +323,12 @@ async def test_a_ref_still_downloading_shows_no_success_toast(
 ) -> None:
     _index_built_by(services, _DOWNLOADING)
     async with _Running(_ModelBarApp(), services) as run:
-        run.app.task_bar.queue.enqueue(lambda: None, _DOWNLOADING_LABEL, TaskType.DOWNLOAD.value)
+        run.app.task_bar.queue.enqueue(
+            lambda: None,
+            _DOWNLOADING_LABEL,
+            TaskType.DOWNLOAD.value,
+            dedupe_key=f"{_DOWNLOADING}::*.gguf",
+        )
         await site.pick(run.app, run.pilot, _DOWNLOADING)
         await run.settle()
         assert cfg.embedding_model == _OLD
@@ -338,7 +343,12 @@ async def test_yes_then_a_refused_write_starts_no_rebuild(services: mock.MagicMo
     async with _Running(_ModelBarApp(), services) as run:
         await _pick_on_bar(run.app, run.pilot, _DOWNLOADING)
         await run.dialog()
-        run.app.task_bar.queue.enqueue(lambda: None, _DOWNLOADING_LABEL, TaskType.DOWNLOAD.value)
+        run.app.task_bar.queue.enqueue(
+            lambda: None,
+            _DOWNLOADING_LABEL,
+            TaskType.DOWNLOAD.value,
+            dedupe_key=f"{_DOWNLOADING}::*.gguf",
+        )
         await run.answer("y")
         await run.settle()
         assert cfg.embedding_model == _OLD

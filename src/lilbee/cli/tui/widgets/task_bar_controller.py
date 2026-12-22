@@ -352,9 +352,9 @@ class TaskBarController:
         """
         pulls = _pull_key_prefixes(ref)
         for task in self.queue.active_tasks + self.queue.queued_tasks:
-            if task.task_type == TaskType.DOWNLOAD.value and task.dedupe_key is not None:
-                if task.dedupe_key.startswith(pulls):
-                    return task.name
+            is_download = task.task_type == TaskType.DOWNLOAD.value
+            if is_download and (task.dedupe_key or "").startswith(pulls):
+                return task.name
         return None
 
     def set_pending_sync(self, count: int) -> None:

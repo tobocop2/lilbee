@@ -29,6 +29,7 @@ from lilbee.app.models import (
     show_model_data,
 )
 from lilbee.app.settings import config_write_failure_message, role_command, task_command
+from lilbee.catalog.types import ModelSource
 from lilbee.cli import theme
 from lilbee.cli.app import (
     apply_overrides,
@@ -44,7 +45,6 @@ from lilbee.cli.helpers import (
     print_prefixed,
 )
 from lilbee.cli.tui.messages import MODEL_PULL_CANCELLED
-from lilbee.catalog.types import ModelSource
 from lilbee.core.config import cfg
 from lilbee.providers.roles import WorkerRole
 from lilbee.runtime.asyncio_loop import run_main

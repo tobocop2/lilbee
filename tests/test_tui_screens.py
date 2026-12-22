@@ -3312,7 +3312,12 @@ async def test_chat_submit_blocked_while_required_model_downloading():
     cfg.chat_model = "Qwen/Qwen2.5-0.5B-Instruct-GGUF"
     try:
         async with app.run_test(size=(120, 40)) as _pilot:
-            app.task_bar.queue.enqueue(lambda: None, "Qwen2.5 0.5B", TaskType.DOWNLOAD.value)
+            app.task_bar.queue.enqueue(
+                lambda: None,
+                "Qwen2.5 0.5B",
+                TaskType.DOWNLOAD.value,
+                dedupe_key=f"{cfg.chat_model}::*.gguf",
+            )
             inp = app.screen.query_one("#chat-input", ChatInput)
             inp.value = "What is RAG?"
             with (
