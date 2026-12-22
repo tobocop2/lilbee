@@ -10,33 +10,40 @@ writes the three flags from the model's Hugging Face pair template. A GGUF from
 before the converter wrote ``add_sep_token`` has no such key; the absent flag
 then takes the value of the Hugging Face pair processor for the vocabulary: Bert
 processing (one separator) for WordPiece, Roberta processing (two) for any other.
+
+A GGUF with a rerank template is the exception: llama-server puts the two texts into
+the template and adds no special tokens, so the template takes the room instead.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 # The tokenizer.ggml.model value of a WordPiece vocabulary.
 _WORDPIECE = "bert"
+# The places of the two texts in a rerank template.
+_TEMPLATE_PLACEHOLDERS = ("{query}", "{document}")
 
 
 @dataclass(frozen=True)
 class RerankPair:
-    """The special token ids around the query and the document of one pair."""
+    """What a reranker reads around the query and the document of one pair."""
 
     head: tuple[int, ...]
     middle: tuple[int, ...]
     tail: tuple[int, ...]
+    template: str | None = None
 
-    def cut(
-        self, query: Sequence[int], document: Sequence[int], cap: int | None
-    ) -> tuple[Sequence[int], Sequence[int]]:
-        """Both texts' ids, cut for a pair of *cap* tokens longest first, as Hugging Face does."""
-        if cap is None:
-            return query, document
-        room = cap - len(self.head) - len(self.middle) - len(self.tail)
-        return _longest_first(query, document, room)
+    def frame_tokens(self, count_tokens: Callable[[str], int]) -> int:
+        """The tokens of a pair beside its two texts; *count_tokens* counts a template's text."""
+        if self.template is None:
+            return len(self.head) + len(self.middle) + len(self.tail)
+        frame = self.template
+        for placeholder in _TEMPLATE_PLACEHOLDERS:
+            frame = frame.replace(placeholder, "")
+        return count_tokens(frame)
 
     def overrides(self) -> tuple[str, ...]:
         """llama-server arguments that make the server's pair layout equal this one."""
@@ -51,29 +58,36 @@ class RerankPair:
             for arg in ("--override-kv", f"tokenizer.ggml.{key}=bool:{str(value).lower()}")
         )
 
-    def to_state(self) -> dict[str, list[int]]:
+    def to_state(self) -> dict[str, Any]:
         """JSON-safe form for the engine state file."""
-        return {"head": list(self.head), "middle": list(self.middle), "tail": list(self.tail)}
+        return {
+            "head": list(self.head),
+            "middle": list(self.middle),
+            "tail": list(self.tail),
+            "template": self.template,
+        }
 
     @classmethod
-    def from_state(cls, payload: Mapping[str, Sequence[int]]) -> RerankPair:
-        """Rebuild a pair layout from :meth:`to_state` output."""
+    def from_state(cls, payload: Mapping[str, Any]) -> RerankPair:
+        """Rebuild a pair layout from :meth:`to_state` output; an absent template is None."""
         return cls(
             head=tuple(int(i) for i in payload["head"]),
             middle=tuple(int(i) for i in payload["middle"]),
             tail=tuple(int(i) for i in payload["tail"]),
+            template=payload.get("template"),
         )
 
 
-def _longest_first(
-    first: Sequence[int], second: Sequence[int], room: int
+def cut_longest_first(
+    first: Sequence[int], second: Sequence[int], room: int | None
 ) -> tuple[Sequence[int], Sequence[int]]:
     """Cut two texts to *room* tokens together, as Hugging Face ``longest_first`` does.
 
+    A *room* of None cuts nothing.
     If the shorter text fits in half the room, only the longer text is cut.
     Otherwise each text keeps half, and the longer one keeps the odd token.
     """
-    if len(first) + len(second) <= room:
+    if room is None or len(first) + len(second) <= room:
         return first, second
     room = max(room, 0)
     short, long = sorted((len(first), len(second)))
@@ -107,6 +121,7 @@ def rerank_pair_from_meta(meta: Mapping[str, str] | None) -> RerankPair | None:
         head=(bos,) if add_bos else (),
         middle=(*ends, sep) if add_sep else ends,
         tail=ends,
+        template=meta.get("rerank_template"),
     )
 
 

@@ -143,15 +143,24 @@ def _rank_body(scores: list[float]) -> dict[str, object]:
     return {"results": sorted(results, key=lambda item: -item["relevance_score"])}
 
 
+def _ords(text: str) -> list[int]:
+    return [ord(c) for c in text]
+
+
 def _pair_client(
-    handler, cap: int | None = None, detokenize=_chars, **changes
+    handler,
+    cap: int | None = None,
+    detokenize=_chars,
+    tokenize=_ords,
+    pair: RerankPair = _TEST_PAIR,
+    **changes,
 ) -> LlamaServerClient:
     """A cross-encoder client whose server tokenizes a text to one id per character."""
 
     def routed(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/tokenize"):
             text = json.loads(request.content)["content"]
-            return httpx.Response(200, json={"tokens": [ord(c) for c in text]})
+            return httpx.Response(200, json={"tokens": tokenize(text)})
         if request.url.path.endswith("/detokenize"):
             ids = json.loads(request.content)["tokens"]
             return httpx.Response(200, json={"content": detokenize(ids)})
@@ -160,7 +169,7 @@ def _pair_client(
     profile = dataclasses.replace(LLAMA.request_profile(WorkerRole.RERANK), **changes)
     http = httpx.Client(transport=httpx.MockTransport(routed), base_url="http://gpu0")
     return LlamaServerClient(
-        "http://gpu0", "m", http=http, token_cap=cap, rerank_pair=_TEST_PAIR, profile=profile
+        "http://gpu0", "m", http=http, token_cap=cap, rerank_pair=pair, profile=profile
     )
 
 
@@ -190,26 +199,144 @@ def test_rerank_keeps_candidate_order_when_a_long_query_is_cut_two_ways() -> Non
     assert sent == [("longqu", ["ab", "cd"]), ("long", ["abcd"])]
 
 
-@pytest.mark.parametrize(
-    ("cap", "document", "query_sent", "document_sent"),
-    [
-        pytest.param(9, "abcdefghij", "q", "abc##", id="shorter-cut"),
-        pytest.param(4, "ab", "", "", id="nothing-fits"),
-    ],
-)
-def test_rerank_cuts_more_when_the_cut_text_tokenizes_longer(
-    cap: int, document: str, query_sent: str, document_sent: str
-) -> None:
+def _utf8_bytes(text: str) -> list[int]:
+    return list(text.encode("utf-8"))
+
+
+def _sent_by_rerank(
+    query: str, documents: list[str], **client: object
+) -> list[tuple[str, list[str]]]:
+    """The query and the documents of each rerank request for one call."""
     sent: list[tuple[str, list[str]]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         sent.append((body["query"], body["documents"]))
+        return httpx.Response(200, json=_rank_body([0.5] * len(body["documents"])))
+
+    assert _pair_client(handler, **client).rerank(query, documents) == [0.5] * len(documents)
+    return sent
+
+
+def _doubled(ids: list[int]) -> str:
+    return _chars(ids) * 2
+
+
+def test_rerank_sends_a_true_prefix_when_a_token_round_trip_would_grow_the_text() -> None:
+    sent = _sent_by_rerank("q", ["abcdefghij"], cap=9, detokenize=_doubled)
+    assert sent == [("q", ["abcde"])]
+
+
+def test_rerank_sends_empty_texts_when_the_cap_leaves_no_room() -> None:
+    assert _sent_by_rerank("q", ["ab"], cap=3) == [("", [""])]
+
+
+@pytest.mark.parametrize(
+    ("room", "kept"),
+    [(4, "ab"), (5, "ab"), (6, "ab\U0001f350"), (7, "ab\U0001f350c"), (8, "ab\U0001f350cd")],
+)
+def test_rerank_cuts_before_a_character_whose_tokens_do_not_all_fit(room: int, kept: str) -> None:
+    """The pear is four tokens; a cut inside it would leave text that the document does not hold."""
+    cap = room + 1 + 3  # the query is one token and the pair has three special tokens
+    sent = _sent_by_rerank("q", ["ab\U0001f350cdefghijk"], cap=cap, tokenize=_utf8_bytes)
+    assert sent == [("q", [kept])]
+
+
+def test_rerank_fills_the_room_when_the_ids_of_a_prefix_differ_from_the_whole_text() -> None:
+    def tokenize(text: str) -> list[int]:
+        return [1000 * len(text) + ord(c) for c in text]
+
+    sent = _sent_by_rerank("q", ["abcdefghijklmnop"], cap=11, tokenize=tokenize)
+    assert sent == [("q", ["abcdefg"])]
+
+
+def _tokenized_by_rerank(query: str, documents: list[str], cap: int, tokenize) -> list[str]:
+    """Each text that one rerank call sends to the tokenizer."""
+    seen: list[str] = []
+
+    def recorded(text: str) -> list[int]:
+        seen.append(text)
+        return tokenize(text)
+
+    _sent_by_rerank(query, documents, cap=cap, tokenize=recorded)
+    return seen
+
+
+def test_rerank_finds_the_cut_of_an_even_text_with_one_tokenizer_call() -> None:
+    document = "abcdefghij" * 300
+    seen = _tokenized_by_rerank("q", [document], 504, _ords)
+    assert seen == ["q", document, document[:500]]
+
+
+@pytest.mark.parametrize(
+    ("document", "room"),
+    [
+        pytest.param("a" * 4000 + "\U0001f350" * 4000, 40, id="dense-tail"),
+        pytest.param("\U0001f350" * 4000 + "a" * 4000, 16020, id="dense-head"),
+    ],
+)
+def test_rerank_finds_the_cut_of_an_uneven_text_in_a_bounded_number_of_calls(
+    document: str, room: int
+) -> None:
+    def tokenize(text: str) -> list[int]:
+        # One id for 50 letters, so the count says little about where the letters end.
+        letters = text.count("a")
+        return [len(text)] * (letters // 50 + 4 * (len(text) - letters))
+
+    seen = _tokenized_by_rerank("a" * 50, [document], room + 4, tokenize)
+    # Two calls count the whole texts; a search by middles alone takes 13 for 8000 offsets.
+    assert 3 <= len(seen) <= 2 + 3 * 13
+
+
+def test_rerank_cuts_a_long_query_once_for_the_candidates_that_share_its_length() -> None:
+    seen = _tokenized_by_rerank("longquery", ["ab", "cd", "ef"], 11, _ords)
+    assert seen == ["longquery", "ab", "cd", "ef", "longqu"]
+
+
+def _templated_pair() -> RerankPair:
+    return dataclasses.replace(_TEST_PAIR, template="<Q>{query}<D>{document}<A>")
+
+
+def test_a_rerank_template_takes_its_tokens_off_the_room_of_the_texts() -> None:
+    sent = _sent_by_rerank("q", ["abcdefghij"], cap=15, pair=_templated_pair())
+    assert sent == [("q", ["abcde"])]
+    assert len("<Q>q<D>abcde<A>") == 15
+
+
+def test_a_rerank_template_is_counted_once_with_its_special_tokens_parsed() -> None:
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if request.url.path.endswith("/tokenize"):
+            bodies.append(body)
+            return httpx.Response(200, json={"tokens": _ords(body["content"])})
         return httpx.Response(200, json=_rank_body([0.5]))
 
-    client = _pair_client(handler, cap=cap, detokenize=lambda ids: _chars(ids) + "##")
-    assert client.rerank("q", [document]) == [0.5]
-    assert sent == [(query_sent, [document_sent])]
+    client = LlamaServerClient(
+        "http://gpu0",
+        "m",
+        http=httpx.Client(transport=httpx.MockTransport(handler), base_url="http://gpu0"),
+        token_cap=64,
+        rerank_pair=_templated_pair(),
+        profile=LLAMA.request_profile(WorkerRole.RERANK),
+    )
+    assert client.rerank("q", ["a"]) == client.rerank("q", ["b"]) == [0.5]
+    template = {"content": "<Q><D><A>", "add_special": False, "parse_special": True}
+    assert [body for body in bodies if body["parse_special"]] == [template]
+    assert [b["content"] for b in bodies if not b["parse_special"]] == ["q", "a", "q", "b"]
+
+
+def test_a_rerank_template_is_not_counted_with_no_token_cap() -> None:
+    seen = []
+
+    def tokenize(text: str) -> list[int]:
+        seen.append(text)
+        return _ords(text)
+
+    sent = _sent_by_rerank("q", ["abc"], pair=_templated_pair(), tokenize=tokenize)
+    assert sent == [("q", ["abc"])]
+    assert seen == ["q", "abc"]
 
 
 # llama-swap's two 429 bodies: the pinned v223 and the v265 error envelope.

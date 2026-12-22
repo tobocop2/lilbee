@@ -50,9 +50,11 @@ adds a placement planner, a process supervisor, and a thin httpx router. All fou
 roles run over HTTP: chat and vision use `/v1/chat/completions` (chat with
 `--jinja` for native tool calls; vision adds an `--mmproj` projector), embed uses
 `/v1/embeddings`, and a cross-encoder rerank uses `/v1/rerank` on a `--pooling rank`
-server. llama-server does not cut a long pair, so lilbee cuts the texts first, and it sets
-the three special-token flags the pair layout needs, see
-`providers/fleet/rerank_pair.py`. A
+server. llama-server does not cut a long pair, so lilbee cuts the texts first. It cuts the
+original text at a character offset that it finds with `/tokenize`, so the model reads a true
+prefix. lilbee also sets the three special-token flags the pair layout needs, see
+`providers/fleet/rerank_pair.py`. If the GGUF has a rerank template, llama-server puts the pair
+into that template, and lilbee keeps room for the tokens of the template. A
 configured role whose server cannot start surfaces a user-facing `ProviderError`
 rather than degrading silently.
 

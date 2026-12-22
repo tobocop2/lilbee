@@ -33,6 +33,7 @@ _CLIP_PROJECTOR_TYPE_KEY = "clip.projector_type"
 _VISION_CONFIG_KEY = "vision_config"
 _DEFAULT_ARCH = "llama"
 _CHAT_TEMPLATE_KEY = "tokenizer.chat_template"
+_RERANK_TEMPLATE_KEY = "tokenizer.chat_template.rerank"
 _FILE_TYPE_KEY = "general.file_type"
 _NAME_KEY = "general.name"
 # Tokenizer keys -> lilbee field names: the facts a cross-encoder's pair layout
@@ -144,7 +145,8 @@ _UNANSWERED: set[tuple[str, int, int]] = set()
 # Version 5: the general.sampling.* values.
 # Version 6: the parameter count.
 # Version 7: the count of multi-token-prediction layers.
-_DISK_CACHE_VERSION = 7
+# Version 8: the rerank template.
+_DISK_CACHE_VERSION = 8
 _DISK_CACHE_DIRNAME = "gguf-meta"
 # Distinguishes "no entry on disk" from a cached "this file has no metadata".
 _DISK_MISS = object()
@@ -455,6 +457,7 @@ def _read_gguf_metadata_uncached(model_path: Path) -> dict[str, str] | None | _U
             result[out_key] = value.text
     for raw_key, out_key in (
         (_CHAT_TEMPLATE_KEY, "chat_template"),
+        (_RERANK_TEMPLATE_KEY, "rerank_template"),
         (_FILE_TYPE_KEY, "file_type"),
         (_NAME_KEY, "name"),
         (_PARAMETER_COUNT_KEY, "parameter_count"),

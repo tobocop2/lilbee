@@ -20,7 +20,11 @@ from lilbee.providers.fleet.client import LlamaServerClient
 from lilbee.providers.fleet.engines import LLAMA
 from lilbee.providers.fleet.engines.tei import TEI
 from lilbee.providers.fleet.launch import InstanceLaunch
-from lilbee.providers.fleet.rerank_pair import RerankPair, rerank_pair_from_meta
+from lilbee.providers.fleet.rerank_pair import (
+    RerankPair,
+    cut_longest_first,
+    rerank_pair_from_meta,
+)
 from lilbee.providers.roles import RerankMode, WorkerRole
 
 _REFERENCE = json.loads(
@@ -101,7 +105,8 @@ def test_a_pair_over_the_cap_is_cut_as_hugging_face_truncation_cuts_it(
     server = _REFERENCE[model]["server"]
     layout = rerank_pair_from_meta(_META[model])
     assert layout is not None
-    kept_query, kept = layout.cut(server[query], server[document], cap)
+    room = cap - layout.frame_tokens(len)
+    kept_query, kept = cut_longest_first(server[query], server[document], room)
     sent = _server_pair(model, list(kept_query), list(kept))
     assert sent == _REFERENCE[model]["hf"][f"trunc{cap} {query},{document}"]
     assert len(sent) == cap
@@ -252,3 +257,27 @@ def test_the_pair_layout_survives_the_engine_state_file() -> None:
         role=WorkerRole.EMBED, argv=["llama-server"], env_overrides={}, model="m"
     )
     assert InstanceLaunch.from_state(plain.to_state()).rerank_pair is None
+
+
+_TEMPLATE = "Judge: {query}\nAgainst: {document}\nVerdict:"
+
+
+def test_a_rerank_template_of_the_file_is_part_of_the_layout_and_of_the_state_file() -> None:
+    pair = rerank_pair_from_meta({**_META[_BGE], "rerank_template": _TEMPLATE})
+    assert pair == RerankPair(head=(0,), middle=(2, 2), tail=(2,), template=_TEMPLATE)
+    assert RerankPair.from_state(json.loads(json.dumps(pair.to_state()))) == pair
+
+
+def test_a_state_file_with_no_template_field_still_reads() -> None:
+    state = {"head": [0], "middle": [2, 2], "tail": [2]}
+    assert RerankPair.from_state(state) == rerank_pair_from_meta(_META[_BGE])
+
+
+def test_the_frame_is_the_special_tokens_or_the_text_of_the_template() -> None:
+    def refuse(text: str) -> int:
+        raise AssertionError(f"no text to count, got {text!r}")
+
+    pair = RerankPair(head=(0,), middle=(2, 2), tail=(2,))
+    assert pair.frame_tokens(refuse) == 4
+    templated = RerankPair(head=(0,), middle=(2, 2), tail=(2,), template=_TEMPLATE)
+    assert templated.frame_tokens(len) == len("Judge: \nAgainst: \nVerdict:")

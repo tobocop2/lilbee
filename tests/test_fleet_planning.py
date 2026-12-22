@@ -2604,6 +2604,18 @@ class TestBuildFleetWiring:
         launch = self._launch_rerank(tmp_path, monkeypatch, "bert", **facts)
         assert launch.rerank_pair == RerankPair(head=(0,), middle=(2, 2), tail=(2,))
 
+    def test_launch_for_a_decoder_served_as_a_cross_encoder_carries_its_rerank_template(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(cfg, "reranker_type", RerankerType.CROSS_ENCODER)
+        facts = {"tokenizer_model": "gpt2", "bos_token_id": "1", "eos_token_id": "2"}
+        template = "{query} against {document}"
+        launch = self._launch_rerank(
+            tmp_path, monkeypatch, "qwen3", rerank_template=template, **facts
+        )
+        assert launch.rerank_pair is not None
+        assert launch.rerank_pair.template == template
+
     def test_launch_for_an_llm_reranker_carries_no_pair_layout(self, tmp_path, monkeypatch) -> None:
         monkeypatch.setattr(cfg, "reranker_type", RerankerType.AUTO)
         facts = {"tokenizer_model": "gpt2", "bos_token_id": "1", "eos_token_id": "2"}

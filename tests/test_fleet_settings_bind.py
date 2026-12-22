@@ -321,6 +321,24 @@ def test_the_cross_encoder_pair_layout_moves_the_rerank_settings_only() -> None:
     assert "rerank_pair" not in _settings(WorkerRole.EMBED, None, xlmr)
 
 
+@pytest.mark.parametrize("template", [None, "{query} against {document}"])
+def test_a_reranker_recorded_before_the_template_field_does_not_bind(template) -> None:
+    role = WorkerRole.RERANK
+    meta = {"tokenizer_model": "t5", "bos_token_id": "0", "eos_token_id": "2"}
+    if template is not None:
+        meta["rerank_template"] = template
+    now = _settings(role, RerankMode.CROSS_ENCODER, meta)
+    before = now.replace(f", template={template!r}", "")
+    launch = InstanceLaunch(
+        role=role, argv=["llama-server"], env_overrides={}, model="m", settings=before
+    )
+    record = launch.to_state()
+    record["rerank_pair"] = {"head": [0], "middle": [2, 2], "tail": [2]}
+    state = SwapState(pid=1, pgid=1, launches=(record,), engine_pin="pin")
+    assert contract_matches(state, [(role, "m")], "pin", {role: before})
+    assert not contract_matches(state, [(role, "m")], "pin", {role: now})
+
+
 @pytest.mark.parametrize("role", list(WorkerRole))
 def test_gpu_devices_moves_every_role_and_ctx_sizing_moves_none(monkeypatch, role) -> None:
     before = _settings(role, None, None)
