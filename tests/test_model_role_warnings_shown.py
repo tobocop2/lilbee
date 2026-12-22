@@ -136,7 +136,9 @@ class TestFirstRunPullForwardsTheNoEngineSwitch:
             mock.patch.object(models_hub, "prompt_model_choice", return_value=info),
             mock.patch.object(models_hub, "validate_disk_and_pull", return_value="r") as pull,
         ):
-            models_hub.ensure_chat_model(report_no_engine=False, hf_client=get_services().hf_client, describe=repr)
+            models_hub.ensure_chat_model(
+                report_no_engine=False, hf_client=get_services().hf_client, describe=repr
+            )
         pull.assert_called_once_with(info, 50.0, describe=repr, report_no_engine=False)
 
     def test_the_progress_pull_forwards_the_switch_to_the_manager(self) -> None:

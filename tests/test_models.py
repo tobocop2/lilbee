@@ -221,9 +221,7 @@ class TestValidateDiskAndPull:
             description="test",
         )
         result = models.validate_disk_and_pull(info, 50.0, describe=repr)
-        mock_pull.assert_called_once_with(
-            ref, describe=repr, console=None, report_no_engine=True
-        )
+        mock_pull.assert_called_once_with(ref, describe=repr, console=None, report_no_engine=True)
         assert result == ref
 
     def test_insufficient_disk_raises(self):
@@ -412,7 +410,8 @@ class TestEnsureChatModel:
 
     def test_noop_when_chat_model_exists(self):
         with mock.patch.object(models, "list_installed_models", return_value=["llama3:latest"]):
-            assert models.ensure_chat_model(hf_client=get_services().hf_client, describe=repr) is None  # no pull
+            pulled = models.ensure_chat_model(hf_client=get_services().hf_client, describe=repr)
+            assert pulled is None  # no pull
 
     @mock.patch.object(models, "pull_with_progress")
     @mock.patch.object(models, "get_free_disk_gb", return_value=50.0)

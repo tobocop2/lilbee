@@ -692,9 +692,7 @@ async def models_pull(
             # for a client that had gone.
             if sse.cancel.is_set():
                 raise TaskCancelledError
-            payload = sse_event(
-                SseEvent.PROGRESS, {"current": downloaded, "total": total, **wire}
-            )
+            payload = sse_event(SseEvent.PROGRESS, {"current": downloaded, "total": total, **wire})
             sse.loop.call_soon_threadsafe(sse.queue.put_event_nowait, payload, SseEvent.PROGRESS)
 
         try:

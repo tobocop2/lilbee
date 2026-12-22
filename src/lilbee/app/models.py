@@ -542,7 +542,7 @@ def pull_model_data(
         report_no_engine=report_no_engine,
         cancel=cancel,
     )
-    return PullResult(
+    result = PullResult(
         model=ref,
         source=source.value,
         status=PullStatus.OK,
@@ -550,8 +550,8 @@ def pull_model_data(
         warning=join_warnings(
             *notices, ensure_vision_projector(ref, warn_unreadable=True, cancel=cancel)
         ),
-        **wire,
     )
+    return result.model_copy(update=wire)
 
 
 def _legacy_disk_size(ref: str, *, fallback: int) -> int:

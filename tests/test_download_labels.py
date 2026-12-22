@@ -33,8 +33,8 @@ from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
 from tests.conftest import make_mock_services
 from tests.test_2383_download_labels import (
-    _CatalogApp,
     _blocked_download,
+    _CatalogApp,
     _model,
     fixed_engines,  # noqa: F401  (autouse fixture)
 )
@@ -115,9 +115,7 @@ def test_remote_progress_line_names_no_format():
         patch.object(cli_model, "live_progress", fake_progress),
         patch.object(cli_model, "_run_pull", return_value=done),
     ):
-        cli_model._pull_interactive_progress(
-            "llama3", ModelSource.REMOTE, allow_unsupported=False
-        )
+        cli_model._pull_interactive_progress("llama3", ModelSource.REMOTE, allow_unsupported=False)
     assert progress.add_task.call_args.args[0] == "Downloading llama3"
 
 

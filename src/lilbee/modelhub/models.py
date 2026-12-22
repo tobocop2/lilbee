@@ -314,7 +314,9 @@ def ensure_chat_model(
     ram_gb = get_system_ram_gb()
     free_gb = get_free_disk_gb(cfg.data_dir)
     model_info = prompt_model_choice(ram_gb, hf_client=hf_client)
-    return validate_disk_and_pull(model_info, free_gb, report_no_engine=report_no_engine)
+    return validate_disk_and_pull(
+        model_info, free_gb, describe=describe, report_no_engine=report_no_engine
+    )
 
 
 def _remote_chat_model_names() -> list[str]:

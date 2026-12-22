@@ -45,6 +45,7 @@ _BYTES_PER_MB = 1024 * 1024
 _EXIT_STOP_BUDGET_S = 5.0
 _EXIT_POLL_S = 0.01
 _WARNING_TOAST_S = 10.0
+_PULL_KEY_SEPARATOR = "::"
 
 
 class TaskOutcome(StrEnum):
