@@ -37,7 +37,7 @@ require_inputs() {
   os="$(host_os)"
   names=(UPSTREAM_REPO UPSTREAM_TAG WHEEL_VERSION BUILD_NUMBER GO_LICENSES_VERSION BACKEND PLATFORM LICENSE_TERMS
     MACOSX_DEPLOYMENT_TARGET OUT)
-  tools=(go git gh unzip)
+  tools=(go git gh)
   # check_llama_wheel.sh runs these on a Linux wheel.
   if [ "${os}" = Linux ]; then tools+=(ldd objdump); fi
   if [ "${BUILD:-}" = source ]; then
