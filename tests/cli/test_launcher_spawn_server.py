@@ -24,6 +24,7 @@ from lilbee.cli.launchers import server as server_mod
 from lilbee.core.config import cfg
 from lilbee.runtime.lock import SERVER_LOCK_TIMEOUT, acquire_server_lock
 from tests._mock_effects import repeat_last
+from tests._reserved_port import reserved_port
 from tests._signals import child_preexec
 from tests.conftest import clean_env
 
@@ -1048,23 +1049,24 @@ def test_serve_gets_no_signal_when_the_launcher_threads_end_one_by_one(tmp_path:
     The launcher ends the thread that spawned serve, then is killed: on Linux each
     of those two exits sends a death signal to a child bound to that thread.
     """
-    launcher = _start_launcher(
-        tmp_path,
-        _LAUNCHER_ENDS_ITS_SPAWNER,
-        ready="spawner gone",
-        args=(str(server_mod.free_port()),),
-        extra_env={"FAKE_SERVE_SLOW_STOP": "1"},
-    )
-    try:
-        # A first death signal is recorded within milliseconds; give it time, so a
-        # second one cannot merge with it while it is still pending.
-        _wait_for_stop(tmp_path, "SIGTERM", timeout=2)
-        os.kill(launcher.pid, signal.SIGKILL)
-        launcher.wait(timeout=30)
-        _wait_for_stop(tmp_path, "parent-gone", timeout=10)
-    finally:
-        _end_fakes(tmp_path)
-        launcher.communicate(timeout=30)
+    with reserved_port() as port:
+        launcher = _start_launcher(
+            tmp_path,
+            _LAUNCHER_ENDS_ITS_SPAWNER,
+            ready="spawner gone",
+            args=(str(port),),
+            extra_env={"FAKE_SERVE_SLOW_STOP": "1"},
+        )
+        try:
+            # A first death signal is recorded within milliseconds; give it time, so a
+            # second one cannot merge with it while it is still pending.
+            _wait_for_stop(tmp_path, "SIGTERM", timeout=2)
+            os.kill(launcher.pid, signal.SIGKILL)
+            launcher.wait(timeout=30)
+            _wait_for_stop(tmp_path, "parent-gone", timeout=10)
+        finally:
+            _end_fakes(tmp_path)
+            launcher.communicate(timeout=30)
 
     assert _stops_seen(tmp_path) == ["parent-gone"]
 

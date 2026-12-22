@@ -253,28 +253,29 @@ def _start_together(
     lock_dir = tmp_path / "locks" if gated else None
     cards: dict[str, Path] = {}
     jobs: list[tuple[InstanceLaunch, int]] = []
-    for spec in specs:
-        key = spec.card or (spec.devices if spec.devices is not None else "none")
-        if key not in cards:
-            cards[key] = tmp_path / f"card-{key}.json"
-            cards[key].write_text(
-                json.dumps({"capacity": CAPACITY, "held": {}, "events": []}), encoding="utf-8"
-            )
-        port = ports.enter_context(reserved_port())
-        jobs.append((_launch(spec, cards[key], engine), port))
-    loads: list[_Load | None] = [None] * len(jobs)
-    barrier = threading.Barrier(len(jobs))
+    with ExitStack() as ports:
+        for spec in specs:
+            key = spec.card or (spec.devices if spec.devices is not None else "none")
+            if key not in cards:
+                cards[key] = tmp_path / f"card-{key}.json"
+                cards[key].write_text(
+                    json.dumps({"capacity": CAPACITY, "held": {}, "events": []}), encoding="utf-8"
+                )
+            port = ports.enter_context(reserved_port())
+            jobs.append((_launch(spec, cards[key], engine), port))
+        loads: list[_Load | None] = [None] * len(jobs)
+        barrier = threading.Barrier(len(jobs))
 
-    def go(index: int) -> None:
-        barrier.wait()
-        launch, port = jobs[index]
-        loads[index] = _first_request(launch, port, lock_dir, procs)
+        def go(index: int) -> None:
+            barrier.wait()
+            launch, port = jobs[index]
+            loads[index] = _first_request(launch, port, lock_dir, procs)
 
-    threads = [threading.Thread(target=go, args=(i,)) for i in range(len(jobs))]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
+        threads = [threading.Thread(target=go, args=(i,)) for i in range(len(jobs))]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
     return [load for load in loads if load is not None]
 
 
