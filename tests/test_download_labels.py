@@ -167,6 +167,8 @@ class _Host(LilbeeAppHost):
         (_MLX_REF, True),
         (_GGUF_REF, False),
         ("acme/Other-8B", False),
+        # A repo whose name starts the name of the repo that downloads.
+        ("acme/Qwen3", False),
         ("acme/Qwen3-8B#nope", False),
     ],
 )
@@ -181,6 +183,23 @@ async def test_ref_matches_only_its_own_format(ref, found):
             dedupe_key=f"{_MLX_REF}::model.safetensors",
         )
         assert (controller.downloading_label_for(ref) is not None) is found
+
+
+@pytest.mark.parametrize("first", [ModelFormat.GGUF, ModelFormat.MLX])
+async def test_ref_finds_its_own_format_among_two_downloads(first):
+    keys = {
+        ModelFormat.GGUF: "acme/Qwen3-8B::Qwen3-8B-Q4_K_M.gguf",
+        ModelFormat.MLX: f"{_MLX_REF}::model.safetensors",
+    }
+    app = _Host()
+    async with app.run_test():
+        controller = TaskBarController(app)
+        for fmt in sorted(keys, key=lambda f: f is not first):
+            controller.queue.enqueue(
+                lambda: None, fmt.value, TaskType.DOWNLOAD.value, dedupe_key=keys[fmt]
+            )
+        assert controller.downloading_label_for(_MLX_REF) == ModelFormat.MLX.value
+        assert controller.downloading_label_for(_GGUF_REF) == ModelFormat.GGUF.value
 
 
 async def test_toasts_name_format_and_engine():
