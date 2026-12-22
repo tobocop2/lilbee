@@ -214,6 +214,17 @@ async def test_delete_removes_an_installed_row_while_the_hub_is_down(hub_down, m
         assert await wait_until(pilot, lambda: not gone & set(_grid_refs(screen, TAB_LIBRARY)))
 
 
+async def test_an_installed_pick_is_listed_once(hub_down, manager) -> None:
+    pick = SAMPLE_PICKS[0].hf_repo
+    install_fake_model(pick, "tiny-Q4_K_M.gguf", ModelTask.CHAT)
+    assert _listed(manager, limit=100).count(pick) == 1
+    async with _App().run_test(size=(120, 40)) as pilot:
+        screen = await _open_chat(pilot)
+        await pilot.press("6")
+        assert await wait_until(pilot, lambda: _EMBED_REPO in _grid_refs(screen, TAB_LIBRARY))
+        assert _grid_refs(screen, TAB_LIBRARY).count(pick) == 1
+
+
 async def test_search_and_discover_show_installed_models(hub_down, manager) -> None:
     async with _App().run_test(size=(120, 40)) as pilot:
         screen = await _open_chat(pilot)
