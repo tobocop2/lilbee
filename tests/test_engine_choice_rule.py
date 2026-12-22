@@ -76,7 +76,7 @@ def _mlx_without_its_gate(monkeypatch: pytest.MonkeyPatch) -> None:
     The gates have their own rows in test_mlx_adapter and test_engine_openvino.
     """
     for name in (M, OV):
-        monkeypatch.setattr(ADAPTERS[name], "host_gate", lambda _host: HostGate(True))
+        monkeypatch.setattr(type(ADAPTERS[name]), "host_gate", lambda _self, _host: HostGate(True))
 
 
 def _oracle(host, fmt, installed, preferred, override):
@@ -346,7 +346,8 @@ def test_auto_with_a_role_keeps_the_role_prefix_on_the_host_refusal() -> None:
 
 
 def _host_refuses(monkeypatch: pytest.MonkeyPatch, name: EngineName, reason: str) -> None:
-    monkeypatch.setattr(ADAPTERS[name], "host_gate", lambda _host: HostGate(False, reason))
+    adapter = type(ADAPTERS[name])
+    monkeypatch.setattr(adapter, "host_gate", lambda _self, _host: HostGate(False, reason))
 
 
 def test_auto_names_every_refused_engine_with_one_space_between_the_sentences(

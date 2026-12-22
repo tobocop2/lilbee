@@ -350,7 +350,7 @@ class TestMemory:
         folder = tmp_path / "model"
         folder.mkdir()
         monkeypatch.setattr(planning.engine_params, "resolve_model_path", lambda ref: folder)
-        monkeypatch.setattr(LEMONADE, "model_meta", lambda path: None)
+        monkeypatch.setattr(type(LEMONADE), "model_meta", lambda _self, path: None)
         charged = planning._estimate_role(WorkerRole.CHAT, "ref", engine=LEMONADE, slots=1)
         assert (charged.size_known, charged.est_vram_bytes, charged.est_ram_bytes) == (
             False,

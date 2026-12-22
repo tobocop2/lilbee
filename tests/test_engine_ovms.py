@@ -146,7 +146,7 @@ def test_the_target_sets_the_device() -> None:
 
 
 def test_a_role_the_engine_does_not_serve_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(OVMS, "served_roles", frozenset({WorkerRole.CHAT}))
+    monkeypatch.setattr(type(OVMS), "served_roles", frozenset({WorkerRole.CHAT}))
     with pytest.raises(ProviderError):
         OVMS.role_spec(WorkerRole.VISION, None, None)
 
