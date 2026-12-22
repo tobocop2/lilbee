@@ -7,6 +7,7 @@ from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from litestar.exceptions import HTTPException
@@ -26,6 +27,7 @@ from lilbee.catalog.query import get_catalog
 from lilbee.catalog.runnable import EngineOffer, EngineState, runnable_engines
 from lilbee.catalog.types import ArchKey, DeclaredArch, ModelCompat, ModelFormat, ModelTask
 from lilbee.cli.tui.screens.catalog import CatalogScreen
+from lilbee.cli.tui.widgets.task_bar_controller import _download_target
 from lilbee.core.config import cfg
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet.engines import LLAMA
@@ -272,6 +274,16 @@ def test_the_terminal_catalog_passes_the_installed_models(monkeypatch) -> None:
     screen._fetch_hf_page_for_task(ModelTask.CHAT)
     CatalogScreen._fetch_hf_search.__wrapped__(screen, "query", ModelTask.CHAT, 0)
     assert passed == [get_services().model_manager] * 2
+
+
+def test_the_terminal_download_says_no_engine_supports_the_model(monkeypatch) -> None:
+    def refuse(*_: object, **__: object) -> None:
+        raise UnsupportedArchError("a/b", "no-such-arch", frozenset())
+
+    monkeypatch.setattr("lilbee.app.models.pull_model_data", refuse)
+    with pytest.raises(RuntimeError) as refused:
+        _download_target(MagicMock(), make_test_catalog_model())
+    assert str(refused.value) == "No engine on this computer supports architecture no-such-arch."
 
 
 def test_mistral_lists_classes_for_a_folder_model() -> None:
