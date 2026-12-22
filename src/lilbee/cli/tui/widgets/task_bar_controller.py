@@ -772,6 +772,4 @@ def _download_target(
     except NoEngineError as exc:
         raise RuntimeError(str(exc)) from exc
     except UnsupportedArchError as exc:
-        raise RuntimeError(
-            msg.PULL_UNSUPPORTED_ARCH.format(arch=exc.architecture)
-        ) from exc
+        raise RuntimeError(msg.PULL_UNSUPPORTED_ARCH.format(arch=exc.architecture)) from exc

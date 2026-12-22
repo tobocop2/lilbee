@@ -50,10 +50,10 @@ from lilbee.catalog.xdna import write_ticket
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 
 if TYPE_CHECKING:
-    from lilbee.providers.roles import WorkerRole
     from huggingface_hub.hf_api import ModelInfo
 
     from lilbee.providers.fleet.engines.base import EngineAdapter
+    from lilbee.providers.roles import WorkerRole
 
 _T = TypeVar("_T")
 
@@ -533,7 +533,7 @@ _NEVER_CANCELLED = _NeverCancelled()
 
 def download_model(
     entry: CatalogModel,
-    engine: "EngineAdapter | None",
+    engine: EngineAdapter | None,
     *,
     on_progress: ProgressCallback | None = None,
     on_complete: CompleteCallback | None = None,
@@ -628,7 +628,7 @@ class PullPlan:
 def plan_pull(
     entry: CatalogModel,
     models_dir: Path,
-    engine: "EngineAdapter | None",
+    engine: EngineAdapter | None,
     token: HfToken,
     *,
     on_probe: ProbeCallback | None = None,
@@ -701,7 +701,7 @@ def fetch_model_files(
     entry: CatalogModel,
     models_dir: Path,
     token: HfToken,
-    engine: "EngineAdapter | None",
+    engine: EngineAdapter | None,
     *,
     on_progress: ProgressCallback | None = None,
     on_probe: ProbeCallback | None = None,
@@ -921,7 +921,7 @@ class ListingFailedError(RuntimeError):
     """The Hub answered, or failed in transit, without giving the repo listing."""
 
 
-def _model_info(hf_repo: str, timeout: float) -> "ModelInfo":
+def _model_info(hf_repo: str, timeout: float) -> ModelInfo:
     """The Hub record of *hf_repo*; a gated repo, an unreachable Hub and a failed read are typed."""
     from huggingface_hub import HfApi
     from huggingface_hub.errors import (
@@ -1016,7 +1016,7 @@ def _resolve_mmproj_filename(hf_repo: str, pattern: str) -> str | None:
     return min(matches, key=_mmproj_rank) if matches else None
 
 
-def engine_load_check(engine: "EngineAdapter", token: HfToken) -> LoadCheck:
+def engine_load_check(engine: EngineAdapter, token: HfToken) -> LoadCheck:
     """*engine*'s verdict on one repo file, in the form ``resolve_filename`` asks it."""
 
     def _can_load(hf_repo: str, filename: str) -> None:
@@ -1026,7 +1026,7 @@ def engine_load_check(engine: "EngineAdapter", token: HfToken) -> LoadCheck:
 
 
 def resolve_filename(
-    entry: CatalogModel, engine: "EngineAdapter", *, can_load: LoadCheck | None = None
+    entry: CatalogModel, engine: EngineAdapter, *, can_load: LoadCheck | None = None
 ) -> str:
     """The repo file a pull of *entry* fetches, gated on each candidate's GGUF header.
 

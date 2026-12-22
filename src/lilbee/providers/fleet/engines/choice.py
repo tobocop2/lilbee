@@ -379,7 +379,9 @@ def choose_engine(
     of_model = f" of {model}" if model else ""
     eligible = _eligible(installed, listed)
     if request is None or _skips_preference(request, installed, eligible):
-        return _telling_the_skip(request, _by_default(fmt, host, eligible, role, of_model), of_model)
+        return _telling_the_skip(
+            request, _by_default(fmt, host, eligible, role, of_model), of_model
+        )
     name, kind = request
     loads = name in engines_loading(fmt, installed)
     # A gated role is served only for a choice made for that role; a preference skips it.

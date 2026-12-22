@@ -297,7 +297,6 @@ class ModelManager:
             classify,
             listed_names,
         )
-
         from lilbee.catalog.download import repo_role
 
         host = runnable.session_host()

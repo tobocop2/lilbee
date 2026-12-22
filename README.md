@@ -247,11 +247,12 @@ Every backend reports hardware differently, so lilbee checks each one on real si
 Each engine loads its own set of architectures, and the table below comes from the source of each engine at the version lilbee ships. A model is offered when an engine that runs on your computer lists its architecture. The OpenVINO backend of llama.cpp loads what llama.cpp loads. The list for OpenVINO Model Server is what OpenVINO documents as validated, not a limit.
 
 <details>
-<summary><b>All 274 supported model architectures. Click to expand.</b></summary>
+<summary><b>All 277 supported model architectures. Click to expand.</b></summary>
 
 | Architecture | Engines |
 |---|---|
 | `AquilaModel` | OpenVINO Model Server |
+| `DeepseekOCR2ForCausalLM` | OpenVINO Model Server |
 | `InternLMForCausalLM` | OpenVINO Model Server |
 | `InternVLChat` | OpenVINO Model Server |
 | `Klear` | MLX |
@@ -296,7 +297,7 @@ Each engine loads its own set of architectures, and the table below comes from t
 | `clef` | llama.cpp |
 | `clef-omni` | llama.cpp |
 | `clef2` | llama.cpp |
-| `clip` | llama.cpp, mistral.rs, MLX, OpenVINO Model Server |
+| `clip` | llama.cpp |
 | `clover_moe` | llama.cpp |
 | `codegen` | OpenVINO Model Server |
 | `codeshell` | llama.cpp, ik_llama.cpp |
@@ -342,7 +343,7 @@ Each engine loads its own set of architectures, and the table below comes from t
 | `gemma2` | llama.cpp, ik_llama.cpp, mistral.rs, MLX, OpenVINO Model Server |
 | `gemma3` | llama.cpp, ik_llama.cpp, mistral.rs, MLX, OpenVINO Model Server |
 | `gemma3n` | llama.cpp, mistral.rs, MLX, OpenVINO Model Server |
-| `gemma4` | llama.cpp, ik_llama.cpp, MLX |
+| `gemma4` | llama.cpp, ik_llama.cpp, mistral.rs, MLX, OpenVINO Model Server |
 | `gemma4-assistant` | llama.cpp, ik_llama.cpp |
 | `gemma4_mtp` | ik_llama.cpp |
 | `gemma4_unified_text` | mistral.rs |
@@ -375,6 +376,7 @@ Each engine loads its own set of architectures, and the table below comes from t
 | `hy_v4` | llama.cpp |
 | `hy_v4_flash` | llama.cpp |
 | `idefics2` | mistral.rs |
+| `idefics3` | mistral.rs |
 | `inkling2` | llama.cpp |
 | `inkling2_loop` | llama.cpp, ik_llama.cpp |
 | `internlm2` | llama.cpp, ik_llama.cpp, MLX, OpenVINO Model Server |
@@ -400,6 +402,7 @@ Each engine loads its own set of architectures, and the table below comes from t
 | `laguna` | llama.cpp, ik_llama.cpp, MLX |
 | `lfm2` | llama.cpp, ik_llama.cpp, mistral.rs, MLX, OpenVINO Model Server |
 | `lfm2-vl` | MLX |
+| `lfm2_vl` | mistral.rs |
 | `lfm2moe` | llama.cpp, ik_llama.cpp, mistral.rs, MLX, OpenVINO Model Server |
 | `lfm3` | llama.cpp, ik_llama.cpp |
 | `lille-130m` | MLX |
@@ -408,7 +411,7 @@ Each engine loads its own set of architectures, and the table below comes from t
 | `llada-moe` | llama.cpp |
 | `llama` | llama.cpp, ik_llama.cpp, mistral.rs, TEI (CUDA only), MLX, OpenVINO Model Server |
 | `llama-embed` | llama.cpp |
-| `llama4` | llama.cpp, ik_llama.cpp, MLX |
+| `llama4` | llama.cpp, ik_llama.cpp, mistral.rs, MLX |
 | `llama_bidirec` | TEI (CUDA only) |
 | `llava_next` | mistral.rs |
 | `longcat_flash` | MLX |
@@ -428,7 +431,7 @@ Each engine loads its own set of architectures, and the table below comes from t
 | `minimax` | MLX |
 | `minimax-01` | llama.cpp |
 | `minimax-m2` | llama.cpp, ik_llama.cpp, MLX |
-| `minimax-m3` | llama.cpp, ik_llama.cpp |
+| `minimax-m3` | llama.cpp, ik_llama.cpp, MLX |
 | `mistral-large4` | llama.cpp |
 | `mistral3` | llama.cpp, ik_llama.cpp, mistral.rs, MLX |
 | `mistral4` | llama.cpp, ik_llama.cpp, MLX |
@@ -437,8 +440,8 @@ Each engine loads its own set of architectures, and the table below comes from t
 | `moshi` | llama.cpp |
 | `mpnet` | TEI, OpenVINO Model Server |
 | `mpt` | llama.cpp, ik_llama.cpp, mistral.rs, OpenVINO Model Server |
-| `muse-glimmer` | llama.cpp, ik_llama.cpp |
-| `muse-spark` | llama.cpp |
+| `muse-glimmer` | llama.cpp, ik_llama.cpp, mistral.rs, MLX, OpenVINO Model Server |
+| `muse-spark` | llama.cpp, MLX |
 | `nanbeige` | llama.cpp, ik_llama.cpp, MLX |
 | `nanoLLaVA` | OpenVINO Model Server |
 | `nanochat` | MLX |
@@ -478,17 +481,17 @@ Each engine loads its own set of architectures, and the table below comes from t
 | `qwen` | llama.cpp, ik_llama.cpp, MLX, OpenVINO Model Server |
 | `qwen2` | llama.cpp, ik_llama.cpp, mistral.rs, TEI (CUDA only), MLX, OpenVINO Model Server |
 | `qwen2moe` | llama.cpp, ik_llama.cpp, MLX, OpenVINO Model Server |
-| `qwen2vl` | llama.cpp, ik_llama.cpp |
+| `qwen2vl` | llama.cpp, ik_llama.cpp, mistral.rs, MLX |
 | `qwen3` | llama.cpp, ik_llama.cpp, mistral.rs, TEI, MLX, OpenVINO Model Server |
-| `qwen35` | llama.cpp, ik_llama.cpp, mistral.rs |
-| `qwen35moe` | llama.cpp, ik_llama.cpp |
+| `qwen35` | llama.cpp, ik_llama.cpp, mistral.rs, MLX |
+| `qwen35moe` | llama.cpp, ik_llama.cpp, mistral.rs, MLX |
 | `qwen3_vl` | OpenVINO Model Server |
 | `qwen3moe` | llama.cpp, ik_llama.cpp, mistral.rs, MLX, OpenVINO Model Server |
 | `qwen3next` | llama.cpp, ik_llama.cpp, mistral.rs, MLX, OpenVINO Model Server |
 | `qwen3tts` | llama.cpp |
 | `qwen3vl` | llama.cpp, ik_llama.cpp, mistral.rs, MLX |
 | `qwen3vlmoe` | llama.cpp, ik_llama.cpp, mistral.rs, MLX |
-| `qwen4exp` | llama.cpp, ik_llama.cpp |
+| `qwen4exp` | llama.cpp, ik_llama.cpp, mistral.rs |
 | `raon1` | llama.cpp, ik_llama.cpp |
 | `raon1nano` | ik_llama.cpp |
 | `recurrent_gemma` | MLX |

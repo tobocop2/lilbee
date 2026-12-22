@@ -294,6 +294,7 @@ def _hub(monkeypatch: pytest.MonkeyPatch, pipeline_tag: str, config: dict | None
     monkeypatch.setattr(runnable, "default_offers", lambda: offers)
     record = SimpleNamespace(pipeline_tag=pipeline_tag)
     monkeypatch.setattr("lilbee.catalog.download._model_info", lambda *_: record)
+    monkeypatch.setattr("lilbee.catalog.download.repo_role", repo_role)
     monkeypatch.setattr("lilbee.catalog.hf_client.read_model_config", lambda _: config)
 
 
@@ -349,9 +350,7 @@ def test_a_repo_the_hub_does_not_describe_has_no_role(monkeypatch, error) -> Non
 
 @pytest.mark.parametrize("offered", [True, False])
 def test_an_installable_engine_counts_only_with_an_install_offer(monkeypatch, offered) -> None:
-    monkeypatch.setattr(
-        "lilbee.providers.fleet.engines.choice.install_offered", lambda *_: offered
-    )
+    monkeypatch.setattr("lilbee.providers.fleet.engines.choice.install_offered", lambda *_: offered)
     engines = runnable_engines(LINUX, [EngineOffer(LLAMA, EngineState.INSTALLABLE)])
     assert engines == ([LLAMA] if offered else [])
 
@@ -371,6 +370,6 @@ def test_picks_leave_out_an_architecture_no_engine_lists(monkeypatch) -> None:
         {"text-generation": [_row("a/known", "llama"), _row("b/unlisted", "no-such-arch")]},
     )
     found = picks._fetch_trending(
-        ModelTask.CHAT, 10, hf_client=get_services().hf_client, reads=picks._ProjectorReads()
+        ModelTask.CHAT, 10, hf_client=get_services().hf_client, reads=picks._ProjectorReads(answers={})
     )
     assert [m.hf_repo for m in found] == ["a/known"]

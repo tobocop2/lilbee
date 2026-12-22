@@ -537,6 +537,12 @@ def _no_engine_model_lists(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_hub_role_read(monkeypatch):
+    """A pull reads no repository record from the Hub; a test of the read restores it."""
+    monkeypatch.setattr("lilbee.catalog.download.repo_role", lambda _: None)
+
+
+@pytest.fixture(autouse=True)
 def _no_router_download(monkeypatch, tmp_path):
     """Keep an engine install from downloading the router; a test of that step patches it back."""
     monkeypatch.setattr(

@@ -69,7 +69,5 @@ class Text(ModelBase):
 class Projector(ModelBase):
     model_arch = gguf.MODEL_ARCH.MMPROJ
 """
-    source = tool.Source(
-        {"gguf-py/gguf/constants.py": constants, "conversion/some.py": conversion}
-    )
+    source = tool.Source({"gguf-py/gguf/constants.py": constants, "conversion/some.py": conversion})
     assert tool.converter_map(source) == {"SomeForConditionalGeneration": "qwen2vl"}

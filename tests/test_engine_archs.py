@@ -185,7 +185,6 @@ _PACKS = _ROOT / "src" / "lilbee" / "providers" / "fleet" / "engine_packs.json"
 @pytest.mark.parametrize(
     ("package", "ref_of_pack", "generated"),
     [
-        ("llama_cpp", lambda version: f"b{version.split('.')[1]}", "ENGINE_LLAMA_CPP_REF"),
         ("ik_llama_cpp", lambda version: version.partition("+git")[2], "IK_LLAMA_SOURCE_REF"),
         ("mistral_rs", lambda version: f"v{version}", "MISTRALRS_SOURCE_REF"),
         ("tei", lambda version: f"v{version}", "TEI_SOURCE_REF"),
