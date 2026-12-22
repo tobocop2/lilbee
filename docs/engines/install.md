@@ -246,7 +246,7 @@ in the health answer until lilbee starts the engine again.
 
 ### Engines you install yourself
 
-Lemonade has no pack, so you install it yourself. Unpack the `lemonade-embeddable`
+Lemonade has no pack in a lilbee release yet, so you install it yourself. Unpack the `lemonade-embeddable`
 archive from the Lemonade releases, then put the folder with `lemond` on `PATH`. On
 Linux, the packages from the [Lemonade install
 guide](https://lemonade-server.ai/docs/guide/install/) also install `lemond`. On
@@ -254,12 +254,15 @@ Windows, use the archive: the Windows installer has no `lemond`. lilbee finds
 `lemond` on `PATH`, and `lilbee engine list` no longer lists lemonade as not
 installed.
 
-On the first model load, Lemonade downloads FastFlowLM for the `flm` recipe. The NPU kernels
+On a Linux computer with no XDNA2 NPU, `lemond` runs your GGUF models on the GPU or CPU through the
+`llamacpp` recipe. `auto` never chooses Lemonade, so choose it by name.
+
+On the first load of an NPU model, Lemonade downloads FastFlowLM for the `flm` recipe. The NPU kernels
 of FastFlowLM are not open source. They are free only for non-commercial use and for companies
 below a revenue limit. See the
 [terms](https://github.com/ROCm/FastFlowLM/blob/v1.0.7/TERMS.md). lilbee does not ship
-Lemonade or FastFlowLM, so you accept these terms yourself. The AMD `ryzenai-server` has an
-end user licence agreement (EULA) that bars distribution of the software (section 3).
+FastFlowLM, and the Lemonade pack of lilbee does not hold it, so you accept these terms yourself. The AMD
+`ryzenai-server` has an end user licence agreement (EULA) that bars distribution of the software (section 3).
 lilbee does not ship it for that reason.
 
 OpenVINO Model Server (`ovms`) has a pack for Linux x86_64 and for Windows x86_64. Run `lilbee engine install ovms`

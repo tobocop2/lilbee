@@ -284,7 +284,7 @@ def test_a_read_that_fails_for_no_permission_keeps_the_build_and_names_the_fault
 
 def test_the_folders_that_hold_no_engine_are_not_named(root: Path) -> None:
     (root / "router" / "v1").mkdir(parents=True)
-    (root / "lemonade-data" / "models").mkdir(parents=True)
+    (root / ".lemonade-data" / "models").mkdir(parents=True)
     (root / "desktop.ini").write_text("x", encoding="utf-8")
     (root / ENGINE / ".stage-abc").mkdir()
     for stray in ("Thumbs.db", ".DS_Store", "tei-1-py3-none-any.whl"):

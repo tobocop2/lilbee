@@ -71,7 +71,7 @@ def start_check(adapter: EngineAdapter, binary: Path) -> None:
     Raises ``StartCheckError`` for a binary that does not load or an adapter probe that gets no
     answer. An adapter with no device listing has no probe, so only the load runs for it.
     """
-    _load(binary)
+    _load(binary, adapter.runtime_env(binary))
     try:
         probe = adapter.discover_devices(binary)
     except ProviderError as exc:
@@ -80,12 +80,12 @@ def start_check(adapter: EngineAdapter, binary: Path) -> None:
         raise StartCheckError("It did not start: it gave no answer to the device listing.")
 
 
-def _load(binary: Path) -> None:
+def _load(binary: Path, runtime_env: Mapping[str, str]) -> None:
     """Run *binary* with its help flag, so the file and its libraries load."""
     try:
         done = subprocess.run(  # noqa: S603 - argv is a binary of the new build and a literal
             [str(binary), START_CHECK_FLAG],
-            env=engine_environ(),
+            env={**engine_environ(), **runtime_env},
             capture_output=True,
             timeout=START_CHECK_TIMEOUT_S,
             check=False,
