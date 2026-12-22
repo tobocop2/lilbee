@@ -524,8 +524,17 @@ def test_a_gguf_pull_reads_the_header_of_the_named_file(monkeypatch) -> None:
         lambda ref, _client: read.append(ref) or "llama",
     )
     monkeypatch.setattr(manager, "_resolved_file_ref", MagicMock(side_effect=AssertionError))
-    manager._header_arch("org/repo/m.gguf", "m.gguf", LLAMA)
+    monkeypatch.setattr(manager, "require_engine", lambda _: LLAMA)
+    monkeypatch.setattr(runnable, "session_host", lambda: LINUX)
+    manager.enforce_arch_compat("org/repo/m.gguf")
     assert read == ["org/repo/m.gguf"]
+
+
+def test_listed_names_of_a_gguf_read_the_gguf_set() -> None:
+    declared = DeclaredArch(gguf="no-such-arch")
+    known = MISTRAL.arch_set(ModelFormat.GGUF, WorkerRole.CHAT, LINUX)
+    assert known is not None
+    assert listed_names(declared, WorkerRole.CHAT, [MISTRAL], LINUX) == known.names
 
 
 def test_the_hub_record_is_read_for_the_repo_with_a_timeout(monkeypatch) -> None:
