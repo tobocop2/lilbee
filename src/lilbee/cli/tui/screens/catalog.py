@@ -1550,15 +1550,16 @@ class CatalogScreen(Screen[None]):
         frontier_only = [r for r in tab_rows if r.kind == CatalogRowKind.FRONTIER]
         unlisted = [r for r in local_tab_rows if r.listed_by is None]
         sections = [s for s in group_task_rows_with_picks(unlisted, task_label) if s.rows]
-        sections += listed_sections(local_tab_rows, self._list_notes())
-        if frontier_only:
-            sections.append(GridSection(heading="Cloud", rows=list(frontier_only)))
+        listed = listed_sections(local_tab_rows, self._list_notes())
+        cloud = [GridSection(heading="Cloud", rows=list(frontier_only))] if frontier_only else []
         hf_count = _hf_count(hf_rows, active_task)
         if search:
             # A filtered catalog is one result set, not a taxonomy: matches
             # render flat so the viewport holds cards instead of headings.
-            sections = flatten_sections(sections, msg.HEADING_MATCHES)
-        return sections, hf_count, filter_changed
+            sections = flatten_sections(sections + cloud, msg.HEADING_MATCHES)
+            cloud = []
+        # A model list keeps its section under a search: the heading holds its count and notes.
+        return sections + listed + cloud, hf_count, filter_changed
 
     def _extend_grid_sections_in_place(self, sections: list[GridSection], hf_count: int) -> bool:
         """Update existing ModelGrids in place when section count matches.

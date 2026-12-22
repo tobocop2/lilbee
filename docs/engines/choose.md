@@ -191,5 +191,5 @@ assign it to a role. Lemonade downloads the model the first time it loads it.
 
 The catalog lists these models under `NPU models (Lemonade)` in each task tab that has one.
 The section shows on a host with an AMD XDNA2 NPU. It also shows where lilbee cannot read the
-NPU, which includes every Windows host, and its heading then says which NPU the models need.
+NPU, which includes every Windows x86_64 host, and its heading then says which NPU the models need.
 If Lemonade is not installed, the heading gives the install step.

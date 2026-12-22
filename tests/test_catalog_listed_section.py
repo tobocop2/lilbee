@@ -20,10 +20,11 @@ from lilbee.catalog import runnable
 from lilbee.catalog.formatting import enrich_catalog
 from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.query import get_catalog, listed_models
-from lilbee.catalog.types import ModelTask
+from lilbee.catalog.types import ModelFormat, ModelTask
 from lilbee.cli.tui import messages as msg
+from lilbee.cli.tui.screens import catalog as catalog_screen
 from lilbee.cli.tui.screens.catalog import CatalogScreen
-from lilbee.cli.tui.screens.catalog_grouping import listed_sections
+from lilbee.cli.tui.screens.catalog_grouping import PICKS_SECTION_HEADING, listed_sections
 from lilbee.cli.tui.screens.catalog_utils import catalog_to_row
 from lilbee.cli.tui.widgets.catalog_card_shared import _local_card_lines
 from lilbee.cli.tui.widgets.catalog_detail import _description_text
@@ -54,11 +55,12 @@ UNREAD_NPU = host_caps.collect(
 HEADING = "NPU models (Lemonade)"
 INSTALL_MARK = "lemonade-embeddable"
 HUB_ROWS = 30
+WORD = CHAT_REFS[0].split(":")[0]
 
 
-def _hub_row(n: int) -> CatalogModel:
+def _hub_row(n: int, name: str = "model") -> CatalogModel:
     return CatalogModel(
-        hf_repo=f"hub/model-{n}",
+        hf_repo=f"hub/{name}-{n}",
         gguf_filename="*.gguf",
         size_gb=1.0,
         min_ram_gb=2.0,
@@ -74,11 +76,12 @@ def _browse(
     host: host_caps.HostCaps = XDNA2,
     *,
     installed: bool = False,
+    name: str = "model",
 ) -> None:
     monkeypatch.setattr(_query, "get_picks", lambda **_: [])
     monkeypatch.setattr(runnable, "session_host", lambda: host)
     monkeypatch.setattr(lemonade.shutil, "which", lambda tool: "/bin/lemond" if installed else None)
-    stub_hf_listing(monkeypatch, {"text-generation": [_hub_row(n) for n in range(HUB_ROWS)]})
+    stub_hf_listing(monkeypatch, {"text-generation": [_hub_row(n, name) for n in range(HUB_ROWS)]})
     monkeypatch.setattr(get_services().hf_client, "fetch_engine_models", lambda engine: ROWS)
 
 
@@ -99,6 +102,17 @@ def test_the_listed_rows_come_whole_and_the_catalog_can_leave_them_out(
     assert len(rest.models) == 10
     both = get_catalog(task=ModelTask.CHAT, limit=100, hf_client=client)
     assert [m.pull_ref for m in both.models if m.listed_by] == CHAT_REFS
+
+
+def test_a_listed_row_that_no_engine_runs_here_is_left_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _browse(monkeypatch)
+    foreign = dataclasses.replace(ROWS[0], formats=frozenset({ModelFormat.MLX}))
+    client = get_services().hf_client
+    monkeypatch.setattr(client, "fetch_engine_models", lambda engine: [foreign, *ROWS])
+    rows = listed_models(ModelTask.CHAT, hf_client=client)
+    assert [m.pull_ref for m in rows] == CHAT_REFS
 
 
 def test_an_enriched_row_keeps_the_engine_name() -> None:
@@ -225,7 +239,7 @@ async def test_a_tab_key_pressed_as_the_screen_opens_still_fetches_that_tab(
         assert shown, _headings(screen)
 
 
-async def test_the_grid_shows_the_whole_list_after_the_other_rows(
+async def test_the_grid_keeps_the_other_rows_above_the_whole_list(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _browse(monkeypatch)
@@ -234,8 +248,13 @@ async def test_the_grid_shows_the_whole_list_after_the_other_rows(
         last = _headings(screen)[-1]
         assert last.split("\n")[:2] == [HEADING, f"{len(CHAT_REFS)} models"]
         assert INSTALL_MARK in last
-        grid = list(screen._grid_container.query(ModelGrid))[-1]
-        assert grid.name == HEADING
+        names = [h.split("\n")[0] for h in _headings(screen)]
+        assert names == [PICKS_SECTION_HEADING, "Chat", HEADING]
+        picks, others, listed = screen._grid_container.query(ModelGrid)
+        assert listed.name == HEADING
+        assert {r.listed_by for g in (picks, others) for r in g.rows} == {None}
+        assert len(others.rows) == catalog_screen._HF_PAGE_SIZE
+        assert {r.listed_by for r in listed.rows} == {EngineName.LEMONADE}
         await pilot.press("n")
         await pilot.app.workers.wait_for_complete()
         await pilot.pause()
@@ -270,3 +289,59 @@ async def test_the_list_keeps_the_section_last_when_more_rows_arrive(
         label = str(screen.query_one("#sort-label", Static).render())
         others = len(screen._rows) - len(CHAT_REFS)
         assert f"|  {msg.CATALOG_LIST_COUNT.format(count=others)}" in label, label
+
+
+async def _search(pilot: Pilot[None], screen: CatalogScreen) -> None:
+    await pilot.press("slash")
+    await wait_until(pilot, lambda: screen._search_focused, timeout=5.0)
+    await pilot.press(*WORD)
+    await pilot.app.workers.wait_for_complete()
+
+
+NOTES = [(XDNA2, INSTALL_MARK), (UNREAD_NPU, "These models need an AMD XDNA2 NPU.")]
+NOTE_IDS = ["not-installed", "npu-unread"]
+
+
+@pytest.mark.parametrize(("host", "note"), NOTES, ids=NOTE_IDS)
+async def test_a_grid_search_keeps_the_section_and_its_notes(
+    monkeypatch: pytest.MonkeyPatch, host: host_caps.HostCaps, note: str
+) -> None:
+    _browse(monkeypatch, host, name=WORD)
+    # One search page holds every Hub match, so a listed row on it would push a Hub row off.
+    monkeypatch.setattr(catalog_screen, "_HF_SEARCH_LIMIT", HUB_ROWS)
+    async with _App().run_test(size=(120, 40)) as pilot:
+        screen = await _chat_tab(pilot)
+        await _search(pilot, screen)
+        every_hub_row = msg.CATALOG_GRID_ALL_LOADED.format(count=HUB_ROWS)
+        found = await wait_until(pilot, lambda: every_hub_row in _texts(screen), timeout=5.0)
+        assert found, _texts(screen)
+        headings = _headings(screen)
+        assert [h.split("\n")[0] for h in headings] == [msg.HEADING_MATCHES, HEADING]
+        others, listed = screen._grid_container.query(ModelGrid)
+        assert {r.listed_by for r in others.rows} == {None}
+        assert {r.listed_by for r in listed.rows} == {EngineName.LEMONADE}
+        assert headings[1].split("\n")[1] == f"{len(listed.rows)} models"
+        assert note in headings[1]
+
+
+@pytest.mark.parametrize(("host", "note"), NOTES, ids=NOTE_IDS)
+async def test_a_list_search_keeps_the_section_and_its_notes(
+    monkeypatch: pytest.MonkeyPatch, host: host_caps.HostCaps, note: str
+) -> None:
+    _browse(monkeypatch, host, name=WORD)
+    async with _App().run_test(size=(120, 40)) as pilot:
+        screen = await _chat_tab(pilot)
+        await pilot.press("v")
+        await _search(pilot, screen)
+        await pilot.pause()
+        options = screen._list_widget
+        prompts = _listed_options(screen)
+        at = next(i for i, p in enumerate(prompts) if p.startswith(HEADING))
+        end = at + 1
+        while options.get_option_at_index(end).disabled:
+            end += 1
+        notes = "\n".join(prompts[at:end])
+        rows = prompts[end:]
+        assert rows and all("Lemonade" in row for row in rows), rows
+        assert f"{len(rows)} models" in notes, notes
+        assert note in notes, notes
