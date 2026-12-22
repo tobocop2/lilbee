@@ -45,7 +45,7 @@ from lilbee.runtime.cancellation import CancelSignal
 log = logging.getLogger(__name__)
 
 ROUTER_DIRNAME = "router"
-ROUTER_VERSION = "v272"
+ROUTER_VERSION = "v285"
 LICENCE_FILE = "LICENSE.md"
 _RELEASE_URL = "https://github.com/mostlygeek/llama-swap/releases/download/"
 _BINARY_NAME = "llama-swap"
@@ -88,37 +88,37 @@ class RouterAsset:
 
 ROUTER_ASSETS: Mapping[str, RouterAsset] = {
     "linux-x86_64": RouterAsset(
-        filename="llama-swap_272_linux_amd64.tar.gz",
-        sha256="3f21b4c13f55ea5576badcd6cc1d114ccdcf74a5d56346d3ac1e777d28e0fdf1",
-        size=24279896,
+        filename="llama-swap_285_linux_amd64.tar.gz",
+        sha256="2706b7be93cc235a2e78a166cef401bc019b1f8fd41d231e41fbd013acf2a38f",
+        size=25530879,
         archive=ArchiveKind.TAR_GZ,
         binary=_BINARY_NAME,
     ),
     "linux-arm64": RouterAsset(
-        filename="llama-swap_272_linux_arm64.tar.gz",
-        sha256="f7fecf8eb526d232c30b302637680e4556188c963736cb5ea10e9f47633acc48",
-        size=22684827,
+        filename="llama-swap_285_linux_arm64.tar.gz",
+        sha256="b8304ef36f20bd0e5f27582e4f9aa69f2a9e49eb1253d8117b8b5eb07648a457",
+        size=23882553,
         archive=ArchiveKind.TAR_GZ,
         binary=_BINARY_NAME,
     ),
     "macos-arm64": RouterAsset(
-        filename="llama-swap_272_darwin_arm64.tar.gz",
-        sha256="ee16e99873d76e0560000742d2524d7b97932c77c9b57a402283015839ef9d25",
-        size=23126118,
+        filename="llama-swap_285_darwin_arm64.tar.gz",
+        sha256="35285e5cfafb39cbe7d3f7e84d0e1115664e02dd95da15d697f834c400df117b",
+        size=24344991,
         archive=ArchiveKind.TAR_GZ,
         binary=_BINARY_NAME,
     ),
     "macos-x86_64": RouterAsset(
-        filename="llama-swap_272_darwin_amd64.tar.gz",
-        sha256="959885a60348076322629924fe06c90af37b66e5b8d69bafe3e33aa045032d44",
-        size=24122979,
+        filename="llama-swap_285_darwin_amd64.tar.gz",
+        sha256="ad2df4730d650a0de7e67bf79ab5941bac653b126aaad7c0233127e78a267c3a",
+        size=25398464,
         archive=ArchiveKind.TAR_GZ,
         binary=_BINARY_NAME,
     ),
     "windows-x86_64": RouterAsset(
-        filename="llama-swap_272_windows_amd64.zip",
-        sha256="a1784767d662503bdc85649f939747109229306bd818e77a417c52da28c0084c",
-        size=24174334,
+        filename="llama-swap_285_windows_amd64.zip",
+        sha256="58d7b1c8b2942c3ceec7cd4fb7b65cd89a6f98ba8410178909cb9a5943db2f06",
+        size=25447624,
         archive=ArchiveKind.ZIP,
         binary=f"{_BINARY_NAME}.exe",
     ),

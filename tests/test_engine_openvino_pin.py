@@ -78,11 +78,11 @@ def test_the_pin_names_the_pypi_wheel_of_its_version_with_a_digest() -> None:
     pin = _pin()
     name = pin["OPENVINO_WHEEL_URL"].rsplit("/", 1)[1]
     version = re.escape(pin["OPENVINO_VERSION"])
-    assert pin["OPENVINO_VERSION"] == "2026.4.1"
+    assert pin["OPENVINO_VERSION"] == "2026.5.1"
     assert re.fullmatch(rf"openvino-{version}-\d+-cp312-cp312-manylinux_2_28_x86_64\.whl", name)
     assert pin["OPENVINO_WHEEL_URL"].startswith("https://files.pythonhosted.org/packages/")
     assert pin["OPENVINO_WHEEL_SHA256"] == (
-        "6b4375c17ddcac83a5180349e2e2bb811185c261066e2a920659892d58ef0e3b"
+        "e5861b1d6cc8ad199fe47700a5fe30b181d33363c8ad01663ee76f414b558d00"
     )
 
 
