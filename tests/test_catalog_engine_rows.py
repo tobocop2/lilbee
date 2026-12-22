@@ -12,6 +12,7 @@ import httpx
 import pytest
 
 from conftest import make_hf_client, stub_hf_listing
+from lilbee._generated.engine_pins import LEMONADE_FLM_TAG
 from lilbee.app.services import get_services
 from lilbee.catalog import query as _query
 from lilbee.catalog import runnable
@@ -331,7 +332,7 @@ def test_the_list_is_read_once_from_the_pinned_tag_and_cached(router: _Router) -
     first = client.fetch_engine_models(LEMONADE)
     second = client.fetch_engine_models(LEMONADE)
     assert router.urls == [LEMONADE.models_url]
-    assert "/v1.0.7/" in router.urls[0]
+    assert f"/{LEMONADE_FLM_TAG}/" in router.urls[0]
     assert (len(first), second is first) == (42, True)
 
 

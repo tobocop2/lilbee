@@ -288,9 +288,9 @@ def test_a_wheel_that_lacks_something_is_named_by_the_problem(
     assert any(text in line for line in _problems(_wheel(tmp_path, **kwargs)))  # type: ignore[arg-type]
 
 
-def test_a_version_that_the_adapter_does_not_pin_is_a_problem(tmp_path: Path) -> None:
-    name = NAME.replace(VERSION, "2026.5.0")
-    assert any("adapter pins version" in p for p in _problems(_wheel(tmp_path, name), "2026.5.0"))
+def test_a_wheel_of_another_version_is_a_problem(tmp_path: Path) -> None:
+    found = _problems(_wheel(tmp_path), "2026.5.0")
+    assert found == [f"wrong name {NAME}: expected {NAME.replace(VERSION, '2026.5.0')}"]
 
 
 def test_a_wheel_with_no_metadata_is_one_problem(tmp_path: Path) -> None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import stat
 import sys
 import threading
@@ -40,7 +41,7 @@ from tests._published import render_table, wheel_name
 
 PACKAGE = "lilbee_engine_llama_cpp"
 CELL = "linux-x86_64-cpu"
-NAMED = "The llama.cpp pack 1.12032.1 for linux-x86_64-cpu is not published yet."
+NAMED = f"The llama.cpp pack {_WHEEL_VERSION} for linux-x86_64-cpu is not published yet."
 
 
 def make_pack(path: Path) -> str:
@@ -178,7 +179,9 @@ def test_a_failed_download_names_the_pack_to_copy(
         raise OSError("no network")
 
     monkeypatch.setattr(first_use, "fetch_frozen", offline)
-    with pytest.raises(ProviderError, match=r"Copy llama\.cpp-1\.12032\.1-cpu\.whl") as caught:
+    with pytest.raises(
+        ProviderError, match=re.escape(f"Copy llama.cpp-{_WHEEL_VERSION}-cpu.whl")
+    ) as caught:
         resolve_llama_server()
     assert str(caught.value).endswith(engine_install_hint())
 
@@ -198,7 +201,7 @@ def test_a_lazy_install_that_offline_mode_refuses_names_it_and_drops_the_install
         resolve_llama_server()
     text = str(caught.value)
     assert "because offline mode is on (HF_HUB_OFFLINE is set). Unset HF_HUB_OFFLINE" in text
-    assert "Or copy llama.cpp-1.12032.1-cpu.whl into " in text
+    assert f"Or copy llama.cpp-{_WHEEL_VERSION}-cpu.whl into " in text
     assert text.endswith("and run the install again.")
     assert "lilbee engine install" not in text
 
@@ -876,7 +879,7 @@ def test_an_unreadable_computer_is_named_this_computer_in_the_unpublished_error(
     monkeypatch.setattr(runnable, "session_host", lambda: unreadable)
     with pytest.raises(ProviderError) as excinfo:
         resolve_llama_server()
-    assert "The llama.cpp pack 1.12032.1 for this computer is not published yet." in str(
+    assert f"The llama.cpp pack {_WHEEL_VERSION} for this computer is not published yet." in str(
         excinfo.value
     )
 

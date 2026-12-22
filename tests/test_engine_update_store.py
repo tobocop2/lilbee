@@ -22,6 +22,7 @@ import pytest
 from typer.testing import CliRunner
 
 import lilbee.mcp_server as mcp_server
+from lilbee._generated.engine_pins import TEI_VERSION
 from lilbee.app import engine_service
 from lilbee.app.engine_service import EngineRefusedError, EngineUpdate
 from lilbee.catalog import runnable
@@ -45,10 +46,12 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the engine is a
 
 INDEX_URL = "https://index.test/engine_packs.json"
 TOOL = "text-embeddings-router"
-OLD = "1.9.4"
-NEW = "1.9.5"
+OLD = TEI_VERSION
+# The next patch release, so the list offers one build above the pin.
+_SERIES, _PATCH = OLD.rsplit(".", 1)
+NEW = f"{_SERIES}.{int(_PATCH) + 1}"
 CELL = "linux-x86_64-cpu"
-LABEL = "tei 1.9.4 (cpu) to 1.9.5"
+LABEL = f"tei {OLD} (cpu) to {NEW}"
 
 
 def _wheel(path: Path, script: str, licence: str = "MIT", tool: str = TOOL) -> bytes:
@@ -77,7 +80,7 @@ class Download:
 
 @dataclass
 class World:
-    """A models folder with tei 1.9.4 installed and a published list that offers tei 1.9.5."""
+    """A models folder with the pinned tei installed and a list that offers the next one."""
 
     root: Path
     downloads: list[Download] = field(default_factory=list)
@@ -104,7 +107,7 @@ class World:
         return self.root / "start.log"
 
     def install_old(self) -> None:
-        """Install tei 1.9.4 through the store and stamp the digest of the compiled pin."""
+        """Install the pinned tei through the store and stamp the digest of the compiled pin."""
         path = self.root / "old.whl"
         data = _wheel(path, "#!/bin/sh\nexit 0\n")
         lock = PinLock("tei", OLD, "cpu", {}, ("MIT",), hashlib.sha256(data).hexdigest(), TOOL)
@@ -123,7 +126,7 @@ class World:
         tool: str = TOOL,
         lilbee: str | None = None,
     ) -> dict[str, Any]:
-        """Publish tei 1.9.5 in the cache of the list; the script logs the old build at start."""
+        """Publish the next tei in the cache of the list; the script logs the old build at start."""
         script = (
             f'#!/bin/sh\nif [ -d "{self.old_build}" ]; '
             f'then echo old=present >> "{self.start_log}"; '
@@ -424,7 +427,7 @@ def test_an_offer_that_the_list_no_longer_holds_is_refused_with_the_engine_named
     with pytest.raises(EngineRefusedError) as raised:
         engine_service._install_update(EngineStore(world.engines), gone, cfg, None, None, None)
     assert str(raised.value) == (
-        "Engine tei 1.9.4 (cpu) to 1.9.5 cannot be updated: the list no longer offers "
+        f"Engine {LABEL} cannot be updated: the list no longer offers "
         "lilbee_engine_tei-9.9.9-1.cpu-py3-none-any.whl."
     )
 

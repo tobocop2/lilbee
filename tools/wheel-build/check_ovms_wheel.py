@@ -50,7 +50,6 @@ LEFT_OUT = re.compile(
 def _pins(adapter: Path) -> dict[str, Any]:
     """The literal values of the module-level names that the adapter pins for the pack."""
     wanted = (
-        "_VERSION",
         "_LICENCES",
         "_WINDOWS_TERM",
         "_PACK_LIBRARIES",
@@ -147,8 +146,6 @@ def problems(wheel: Path, version: str, build: str, platform: str, adapter: Path
         dist = metadata[0].removesuffix("/METADATA")
         declared = email.message_from_bytes(archive.read(metadata[0])).get("License-Expression")
     windows = _is_windows(platform)
-    if pins["_VERSION"] != version:
-        found.append(f"the adapter pins version {pins['_VERSION']}, the wheel has {version}")
     if declared != expression(adapter, platform):
         found.append(f"the wheel states the licence {declared!r}, the adapter pins another")
     found.extend(_server_problems(infos, windows))

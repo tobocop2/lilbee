@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from lilbee._generated.engine_archs import MLX_MODEL_TYPES
+from lilbee._generated.engine_pins import MLX_LM_VERSION
 from lilbee.catalog.hf_client import HfToken
 from lilbee.catalog.types import ArchKey, ArchSet, ModelFormat
 from lilbee.providers.base import ProviderError, ProviderErrorKind
@@ -43,7 +44,7 @@ from lilbee.providers.fleet.proc import run_bounded
 from lilbee.providers.folder_embed_width import read_folder_config, read_generation_config
 from lilbee.providers.roles import EngineBackend, RerankMode, RoleTarget, WorkerRole
 
-_VERSION = "0.32.2"
+_VERSION = MLX_LM_VERSION
 _TOOL = "mlx-lm-server"
 _CHAT_MODULE = "mlx_lm.server"
 """The module that the chat launcher runs; the process table shows it, not the launcher."""

@@ -12,6 +12,7 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from lilbee._generated.engine_pins import LEMONADE_FLM_TAG, LEMONADE_VERSION
 from lilbee.catalog.hf_client import HfToken
 from lilbee.catalog.types import ArchSet, ModelFormat
 from lilbee.catalog.xdna import read_checkpoint, read_context_length
@@ -46,8 +47,8 @@ from lilbee.providers.roles import RerankMode, RoleTarget, WorkerRole
 if TYPE_CHECKING:
     from lilbee.catalog.models import CatalogModel
 
-_VERSION = "2026.44.1"
-_FLM_TAG = "v1.0.7"
+_VERSION = LEMONADE_VERSION
+_FLM_TAG = LEMONADE_FLM_TAG
 """The ``flm.npu`` tag in ``backend_versions.json`` of the Lemonade release ``_VERSION``."""
 _MODELS_URL = f"https://raw.githubusercontent.com/ROCm/FastFlowLM/{_FLM_TAG}/src/model_list.json"
 _TOOL = "lemond"

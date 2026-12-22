@@ -48,7 +48,7 @@ LEFT_OUT = re.compile(r"(?i).*(fastflowlm|(^|[/._-])flm([/._-]|$)).*")
 
 def _pins(adapter: Path) -> dict[str, Any]:
     """The literal values of the module-level names that the adapter pins for the pack."""
-    wanted = ("_VERSION", "_LICENCES", "_PACK_LIBRARIES")
+    wanted = ("_LICENCES", "_PACK_LIBRARIES")
     values = {
         node.targets[0].id: node.value
         for node in ast.parse(adapter.read_text(encoding="utf-8")).body
@@ -143,8 +143,6 @@ def problems(wheel: Path, version: str, build: str, platform: str, adapter: Path
         dist = metadata[0].removesuffix("/METADATA")
         declared = email.message_from_bytes(archive.read(metadata[0])).get("License-Expression")
     windows = _is_windows(platform)
-    if pins["_VERSION"] != version:
-        found.append(f"the adapter pins version {pins['_VERSION']}, the wheel has {version}")
     if declared != expression(adapter):
         found.append(f"the wheel states the licence {declared!r}, the adapter pins another")
     found.extend(_server_problems(infos, windows))

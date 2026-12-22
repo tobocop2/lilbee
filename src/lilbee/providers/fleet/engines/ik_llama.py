@@ -11,6 +11,7 @@ from types import MappingProxyType
 from typing import Any
 
 from lilbee._generated.engine_archs import IK_LLAMA_ARCHS
+from lilbee._generated.engine_pins import IK_LLAMA_COMMIT
 from lilbee.catalog.hf_client import HfToken
 from lilbee.catalog.types import ArchKey, ArchSet, ModelFormat
 from lilbee.core.config import active_config
@@ -39,8 +40,6 @@ from lilbee.providers.roles import RerankMode, RoleTarget, WorkerRole
 
 log = logging.getLogger(__name__)
 
-# A commit of the upstream main branch, never "latest": a bump follows a passing harness run.
-IK_LLAMA_COMMIT = "acb18b1da8df7cbaf76203da4d7a28c0574883e7"
 _VERSION_HEX_DIGITS = 12
 VERSION = f"0+git{IK_LLAMA_COMMIT[:_VERSION_HEX_DIGITS]}"
 

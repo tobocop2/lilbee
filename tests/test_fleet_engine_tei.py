@@ -655,7 +655,11 @@ def test_pin_names_the_picked_build_and_refuses_a_lock_with_no_pack(
     monkeypatch.setattr("lilbee.catalog.runnable.session_host", lambda: _caps(gpu=L4))
     monkeypatch.setattr(engine_manifest, "MANIFESTS", {})
     pin = TEI.pin_record()
-    assert (pin["engine"], pin["version"], pin["backend"]) == ("tei", "1.9.4", "cuda-sm89")
+    assert (pin["engine"], pin["version"], pin["backend"]) == (
+        "tei",
+        tei_module._VERSION,
+        "cuda-sm89",
+    )
     assert pin["licenses"] == ["Apache-2.0"]
     with pytest.raises(choice.NoPublishedPackError, match=r"No pack of tei is published yet\."):
         choice.pin_lock(pin)
@@ -690,16 +694,18 @@ def test_binary_comes_from_the_store_record_of_the_pin(
         archive.writestr(tool, "#!/bin/sh\n")
         archive.writestr("tei_fx-1.dist-info/METADATA", "License-Expression: Apache-2.0\n")
     digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
-    lock = PinLock("tei", "1.9.4", "cpu", {}, ("Apache-2.0",), digest, "text-embeddings-router")
+    lock = PinLock(
+        "tei", tei_module._VERSION, "cpu", {}, ("Apache-2.0",), digest, "text-embeddings-router"
+    )
     EngineStore(tmp_path / "engines").install_from_wheel(lock, wheel)
-    want = tmp_path / "engines" / "tei" / "1.9.4-cpu" / "tei_fx" / "bin"
+    want = tmp_path / "engines" / "tei" / f"{tei_module._VERSION}-cpu" / "tei_fx" / "bin"
     assert TEI.binary() == want / "text-embeddings-router"
 
 
 def test_other_probes_of_the_adapter_answer_without_a_server(tmp_path: Path) -> None:
     probe = TEI.discover_devices(tmp_path / "router")
     assert probe.devices == []
-    assert TEI.identity(tmp_path / "router") == "tei@1.9.4"
+    assert TEI.identity(tmp_path / "router") == f"tei@{tei_module._VERSION}"
     assert TEI.name is EngineName.TEI
     declared = DeclaredArch(ModelFormat.SAFETENSORS, model_type="bert")
     assert lists(TEI, declared, None, session_host())

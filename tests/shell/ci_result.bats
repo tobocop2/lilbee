@@ -127,7 +127,7 @@ path_group() {
 @test "the code group covers every tree the code jobs test" {
   run path_group code
   [ "$status" -eq 0 ]
-  for p in 'src/**' 'tests/**' pyproject.toml uv.lock Makefile engine-versions.env \
+  for p in 'src/**' 'tests/**' pyproject.toml uv.lock Makefile engine-versions.env 'engines/**' 'packaging/engine-mlx/**' \
     scripts/check_style_rules.py 'scripts/*.sh' 'scripts/qa/**' 'tools/qa/**' 'packages/lilbee/**' \
     'tools/wheel-build/**' 'packaging/tools/**' '.github/workflows/**' '.github/actions/**' 'plugins/**' '.claude-plugin/**' \
     server.json; do

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from lilbee._generated.engine_archs import ENGINE_LLAMA_CPP_REF, LLAMA_CPP_ARCHS
+from lilbee._generated.engine_pins import LLAMA_PACK_TAG
 from lilbee.catalog.hf_client import HfToken
 from lilbee.catalog.types import ArchKey, ArchSet, ModelFormat
 from lilbee.providers.fleet.adapters import (
@@ -134,7 +135,7 @@ _CELL_LICENCES = {
     ],
 }
 # The pack build names the wheel 1.<N>.<release build> for the upstream tag b<N>.
-_UPSTREAM_TAG = "b12032"
+_UPSTREAM_TAG = LLAMA_PACK_TAG
 _WHEEL_VERSION = f"1.{_UPSTREAM_TAG.removeprefix('b')}.1"
 
 

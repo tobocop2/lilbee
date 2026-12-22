@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from lilbee._generated.engine_archs import TEI_CPU_METAL_MODEL_TYPES, TEI_CUDA_MODEL_TYPES
+from lilbee._generated.engine_pins import TEI_VERSION
 from lilbee.catalog.hf_client import HfToken
 from lilbee.catalog.types import ArchKey, ArchSet, ModelFormat
 from lilbee.core.config import active_config
@@ -46,7 +47,7 @@ from lilbee.providers.fleet.model_memory import (
 )
 from lilbee.providers.roles import RerankMode, RoleTarget, WorkerRole
 
-_VERSION = "1.9.4"
+_VERSION = TEI_VERSION
 _CPU = "cpu"
 _METAL = "metal"
 _CUDA_PREFIX = "cuda-sm"

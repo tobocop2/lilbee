@@ -1,0 +1,41 @@
+name: engine-pack-watch
+
+# A day after the weekly pin sync, opens one issue for each engine whose pinned version has no wheel
+# in a release of tobocop2/lilbee-engine-packs: a failed, skipped or never started build or publish.
+# It reads the pins of the open pack pull request, else those of main.
+on:
+  schedule:
+    - cron: "0 10 * * 2" # Tuesdays, a day after engine-pin-sync
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Take the pins of the pack pull request
+        run: |
+          if [ -n "$(gh pr list --head chore/engine-pack-sync --state open --json number --jq '.[].number')" ]; then
+            git fetch origin chore/engine-pack-sync
+            git checkout FETCH_HEAD -- engine-versions.env engines
+          fi
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "latest"
+
+      - name: Report each pack that is not published
+        run: bash scripts/report_unpublished_packs.sh

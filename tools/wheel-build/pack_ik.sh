@@ -25,6 +25,7 @@ umask 022
 WHEEL_TREE=packaging/engine-wheel-ik-llama-cpp
 PACKAGE=lilbee_engine_ik_llama_cpp
 ADAPTER=src/lilbee/providers/fleet/engines/ik_llama.py
+PIN_FILE=engines/ik.env
 # The server starts in this image, which holds no OpenMP runtime. The runner and the build image do hold one.
 MINIMAL_IMAGE=debian:12-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 LIBGOMP_TERM=LicenseRef-libgomp-exception
@@ -162,7 +163,7 @@ main() {
   collect_wheel "${WHEEL_TREE}/dist" wheel
   wheel="$(ls wheel/*.whl)"
   check_tag "${wheel}"
-  python tools/wheel-build/check_ik_wheel.py "${wheel}" "${BACKEND}" "${LICENSE_EXPRESSION}" "${UPSTREAM_COMMIT}" "${ADAPTER}"
+  python tools/wheel-build/check_ik_wheel.py "${wheel}" "${BACKEND}" "${LICENSE_EXPRESSION}" "${UPSTREAM_COMMIT}" "${ADAPTER}" "${PIN_FILE}"
   if [ "${BACKEND}" = cuda ]; then fetch_driver_stub; fi
   start_server "${wheel}"
   # Only a wheel that passed its checks reaches the output folder.

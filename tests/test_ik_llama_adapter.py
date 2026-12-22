@@ -58,7 +58,7 @@ from tests._pack_workflow import (
 from tests._published import publish
 from tests._workflow_steps import commands, steps
 
-COMMIT = "acb18b1da8df7cbaf76203da4d7a28c0574883e7"
+COMMIT = ik_llama.IK_LLAMA_COMMIT
 runner = CliRunner()
 
 
@@ -119,7 +119,7 @@ def _pin_licences_are_permitted(pin: dict[str, Any]) -> bool:
 
 def test_the_pin_names_the_commit_by_its_first_twelve_digits() -> None:
     pin = IK_LLAMA.pin_record()
-    assert ik_llama.IK_LLAMA_COMMIT == COMMIT
+    assert re.fullmatch(r"[0-9a-f]{40}", COMMIT)
     assert pin["version"] == f"0+git{COMMIT[:12]}"
     assert pin["upstream_ref"] == COMMIT
     assert pin["memory"] == {"sizing": ["gguf-parser", "--model", "{model}"], "rule": None}
@@ -128,7 +128,7 @@ def test_the_pin_names_the_commit_by_its_first_twelve_digits() -> None:
         "MIT AND Apache-2.0 AND MIT-0 AND Unlicense AND LicenseRef-libgomp-exception"
     ]
     assert _pin_licences_are_permitted(pin)
-    assert choice.pin_lock({**pin, "sha256": "a" * 64}).version == "0+gitacb18b1da8df"
+    assert choice.pin_lock({**pin, "sha256": "a" * 64}).version == f"0+git{COMMIT[:12]}"
 
 
 def test_the_pin_expects_no_shared_library() -> None:
@@ -853,7 +853,7 @@ def test_the_build_script_strips_exactly_the_first_party_files() -> None:
 _WHEEL_CHECK = _BUILD_SCRIPT.parent / "check_ik_wheel.py"
 _THIRD = "licenses/THIRD-PARTY/ik_llama.cpp/"
 _GRANT = "Permission is hereby granted, free of charge, to any person obtaining a copy"
-_DIST = "lilbee_engine_ik_llama_cpp-0+gitacb18b1da8df.dist-info/"
+_DIST = f"lilbee_engine_ik_llama_cpp-{ik_llama.VERSION}.dist-info/"
 
 
 def _workflow_job(name: str) -> dict[str, Any]:
@@ -1173,12 +1173,17 @@ def _run_wheel_check(
         assert len(lines) == len(source.splitlines()) - 1
         adapter = tmp_path / "ik_llama_without.py"
         adapter.write_text("\n".join(lines), encoding="utf-8")
-    if pin_commit is not None:
-        adapter = tmp_path / "ik_llama.py"
-        source = Path(ik_llama.__file__).read_text(encoding="utf-8")
-        assert ik_llama.IK_LLAMA_COMMIT in source
-        adapter.write_text(source.replace(ik_llama.IK_LLAMA_COMMIT, pin_commit), encoding="utf-8")
-    argv = [str(wheel), backend, built or pinned, ik_llama.IK_LLAMA_COMMIT, str(adapter)]
+    pin_file = tmp_path / "ik.env"
+    commit = pin_commit or ik_llama.IK_LLAMA_COMMIT
+    pin_file.write_text(f"IK_LLAMA_COMMIT={commit}\n", encoding="utf-8")
+    argv = [
+        str(wheel),
+        backend,
+        built or pinned,
+        ik_llama.IK_LLAMA_COMMIT,
+        str(adapter),
+        str(pin_file),
+    ]
     return subprocess.run(
         [sys.executable, "-I", str(_WHEEL_CHECK), *argv],
         capture_output=True,
@@ -1369,7 +1374,7 @@ def test_the_wheel_check_refuses_a_pin_for_another_commit(tmp_path: Path) -> Non
     assert "another ik_llama.cpp commit" in done.stderr
 
 
-@pytest.mark.parametrize("name", ["IK_LLAMA_COMMIT", "_CPU_LICENCES", "_CUDA_LICENCES"])
+@pytest.mark.parametrize("name", ["_CPU_LICENCES", "_CUDA_LICENCES"])
 def test_the_wheel_check_refuses_an_adapter_without_a_pin(tmp_path: Path, name: str) -> None:
     done = _run_wheel_check(tmp_path, "cpu", adapter_without=name)
     assert done.returncode != 0

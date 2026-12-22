@@ -1,7 +1,7 @@
 # The whole tree of the mlx pack, pinned with hashes. Read by tools/wheel-build/mlx_wheel.sh.
 # mlx and mlx-metal are the macosx_14_0 files, so the file name, the metallib and the OS floor agree.
 # Made with: uv pip compile --python-platform aarch64-apple-darwin --python-version 3.12 --generate-hashes
-# from mlx-lm==0.32.2 and the two URLs below. A bump of mlx-lm is a re-test, not a Renovate merge.
+# from mlx-lm and the two URLs below. A bump of mlx-lm is a re-test.
 annotated-doc==0.0.5 \
     --hash=sha256:117bac03a25ede5df5440e855b32d556049ca169ead221505badf432fed4b101 \
     --hash=sha256:c7e58ce09192557605d8bbd92836d7e1d520ac9580096042c0bfd197efacf1bb

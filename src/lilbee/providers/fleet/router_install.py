@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
+from lilbee._generated.engine_pins import ROUTER_FILES, ROUTER_VERSION
 from lilbee.catalog import runnable
 from lilbee.catalog.download import RetryCallback, download_url, pack_shortfall
 from lilbee.catalog.download_progress import ProgressCallback
@@ -45,7 +46,6 @@ from lilbee.runtime.cancellation import CancelSignal
 log = logging.getLogger(__name__)
 
 ROUTER_DIRNAME = "router"
-ROUTER_VERSION = "v285"
 LICENCE_FILE = "LICENSE.md"
 _RELEASE_URL = "https://github.com/mostlygeek/llama-swap/releases/download/"
 _BINARY_NAME = "llama-swap"
@@ -87,41 +87,14 @@ class RouterAsset:
 
 
 ROUTER_ASSETS: Mapping[str, RouterAsset] = {
-    "linux-x86_64": RouterAsset(
-        filename="llama-swap_285_linux_amd64.tar.gz",
-        sha256="2706b7be93cc235a2e78a166cef401bc019b1f8fd41d231e41fbd013acf2a38f",
-        size=25530879,
-        archive=ArchiveKind.TAR_GZ,
-        binary=_BINARY_NAME,
-    ),
-    "linux-arm64": RouterAsset(
-        filename="llama-swap_285_linux_arm64.tar.gz",
-        sha256="b8304ef36f20bd0e5f27582e4f9aa69f2a9e49eb1253d8117b8b5eb07648a457",
-        size=23882553,
-        archive=ArchiveKind.TAR_GZ,
-        binary=_BINARY_NAME,
-    ),
-    "macos-arm64": RouterAsset(
-        filename="llama-swap_285_darwin_arm64.tar.gz",
-        sha256="35285e5cfafb39cbe7d3f7e84d0e1115664e02dd95da15d697f834c400df117b",
-        size=24344991,
-        archive=ArchiveKind.TAR_GZ,
-        binary=_BINARY_NAME,
-    ),
-    "macos-x86_64": RouterAsset(
-        filename="llama-swap_285_darwin_amd64.tar.gz",
-        sha256="ad2df4730d650a0de7e67bf79ab5941bac653b126aaad7c0233127e78a267c3a",
-        size=25398464,
-        archive=ArchiveKind.TAR_GZ,
-        binary=_BINARY_NAME,
-    ),
-    "windows-x86_64": RouterAsset(
-        filename="llama-swap_285_windows_amd64.zip",
-        sha256="58d7b1c8b2942c3ceec7cd4fb7b65cd89a6f98ba8410178909cb9a5943db2f06",
-        size=25447624,
-        archive=ArchiveKind.ZIP,
-        binary=f"{_BINARY_NAME}.exe",
-    ),
+    cell: RouterAsset(
+        filename=filename,
+        sha256=sha256,
+        size=size,
+        archive=ArchiveKind.ZIP if filename.endswith(ArchiveKind.ZIP) else ArchiveKind.TAR_GZ,
+        binary=f"{_BINARY_NAME}.exe" if cell.startswith("windows") else _BINARY_NAME,
+    )
+    for cell, (filename, sha256, size) in ROUTER_FILES.items()
 }
 
 ROUTER_REFUSALS = (
