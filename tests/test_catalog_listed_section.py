@@ -29,11 +29,13 @@ from lilbee.cli.tui.widgets.catalog_card_shared import _local_card_lines
 from lilbee.cli.tui.widgets.catalog_detail import _description_text
 from lilbee.cli.tui.widgets.model_grid import ModelGrid
 from lilbee.cli.tui.widgets.model_list import _local_meta_strip, section_title
+from lilbee.mcp_server import catalog_browse
 from lilbee.providers.fleet import host_caps
 from lilbee.providers.fleet.engines import lemonade
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.lemonade import LEMONADE
 from lilbee.providers.fleet.engines.lemonade_models import parse_models
+from lilbee.server.handlers.models import models_catalog
 from tests._lilbee_app_test_host import LilbeeAppHost
 
 PINNED = json.loads(
@@ -104,6 +106,23 @@ def test_an_enriched_row_keeps_the_engine_name() -> None:
     assert [e.listed_by for e in enrich_catalog(page, set())] == [EngineName.LEMONADE]
 
 
+async def test_the_rest_rows_say_which_engine_lists_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _browse(monkeypatch)
+    page = await models_catalog(task="chat", limit=100)
+    named = [m.listed_by for m in page.models]
+    assert named.count(EngineName.LEMONADE) == len(CHAT_REFS)
+    assert named.count(None) == len(named) - len(CHAT_REFS) > 0
+
+
+def test_the_mcp_rows_say_which_engine_lists_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    _browse(monkeypatch)
+    named = [m["listed_by"] for m in catalog_browse(task="chat", limit=100)["models"]]
+    assert named.count(EngineName.LEMONADE) == len(CHAT_REFS)
+    assert named.count(None) == len(named) - len(CHAT_REFS) > 0
+
+
 @pytest.mark.parametrize(
     ("host", "installed", "requirement", "step"),
     [
@@ -171,6 +190,10 @@ def _headings(screen: CatalogScreen) -> list[str]:
     return [str(w.render()) for w in screen._grid_container.query(".section-heading")]
 
 
+def _texts(screen: CatalogScreen) -> str:
+    return "\n".join(str(w.render()) for w in screen.query(Static))
+
+
 def _listed_options(screen: CatalogScreen) -> list[str]:
     options = screen._list_widget
     return [str(options.get_option_at_index(i).prompt) for i in range(options.option_count)]
@@ -217,6 +240,8 @@ async def test_the_grid_shows_the_whole_list_after_the_other_rows(
         await pilot.app.workers.wait_for_complete()
         await pilot.pause()
         assert _headings(screen)[-1] == last
+        # The count of the other rows leaves the listed rows out.
+        assert msg.CATALOG_GRID_ALL_LOADED.format(count=HUB_ROWS) in _texts(screen)
 
 
 async def test_the_list_keeps_the_section_last_when_more_rows_arrive(
@@ -242,3 +267,6 @@ async def test_the_list_keeps_the_section_last_when_more_rows_arrive(
         await wait_until(pilot, lambda: section_at() > before, timeout=5.0)
         after = _listed_options(screen)
         assert len(after) - section_at() == len(prompts) - before
+        label = str(screen.query_one("#sort-label", Static).render())
+        others = len(screen._rows) - len(CHAT_REFS)
+        assert f"|  {msg.CATALOG_LIST_COUNT.format(count=others)}" in label, label
