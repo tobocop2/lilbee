@@ -30,10 +30,7 @@ linux_install_vulkan() {
   local cache_dir="${VULKAN_SDK_CACHE_DIR:-${HOME}/.cache/lilbee}"
   local tarball="${cache_dir}/vulkansdk-linux-x86_64-${version}.tar.xz"
   mkdir -p "${cache_dir}"
-  if [ ! -s "${tarball}" ]; then
-    curl -fL -o "${tarball}" \
-      "https://sdk.lunarg.com/sdk/download/${version}/linux/vulkansdk-linux-x86_64-${version}.tar.xz"
-  fi
+  bash "$(dirname "${BASH_SOURCE[0]}")/fetch_vulkan_sdk.sh" "${tarball}"
   sudo mkdir -p /opt/vulkan
   sudo tar -xf "${tarball}" -C /opt/vulkan --strip-components=1
   # Fail here rather than at the cmake step, where a missing glslc reads as a

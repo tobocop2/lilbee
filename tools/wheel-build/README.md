@@ -9,6 +9,7 @@ the same behavior, so a developer can reproduce a CI build off-runner.
 
 - `cmake_args.sh` — emits the per-OS / per-backend `CMAKE_ARGS` string (the
   ggml compile flags). Single source of truth for compile flags.
+- `fetch_vulkan_sdk.sh`: gets the pinned Linux Vulkan SDK from the mirror and checks its sha256
 - `install_gpu_toolkit.sh` — installs the build-time GPU SDK on the runner
   (Vulkan SDK on Linux/Windows; CUDA Toolkit when `BACKEND=cuXXX`; ROCm when
   `BACKEND=rocm`; no-op on macOS where Metal ships with the OS).
