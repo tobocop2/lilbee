@@ -194,14 +194,6 @@ def _is_running(proc: psutil.Process) -> bool:
     return proc.is_running()
 
 
-def _is_pid_running(pid: int) -> bool:
-    """True until the process with this pid is reaped."""
-    try:
-        return _is_running(psutil.Process(pid))
-    except psutil.NoSuchProcess:
-        return False
-
-
 def _run_pytest(
     tmp_path: Path,
     source: str,

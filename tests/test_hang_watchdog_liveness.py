@@ -9,7 +9,7 @@ import time
 import psutil
 import pytest
 
-from tests.test_hang_watchdog import _is_pid_running, _is_running
+from tests.test_hang_watchdog import _is_running
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no zombie state to read")
@@ -28,6 +28,3 @@ def test_a_process_terminated_but_not_yet_reaped_still_reads_as_running() -> Non
             time.sleep(0.05)
         assert proc.status() == psutil.STATUS_ZOMBIE
         assert _is_running(proc)
-        assert _is_pid_running(dead.pid)
-        dead.wait()
-        assert not _is_pid_running(dead.pid)

@@ -15,7 +15,6 @@ import pytest
 
 from lilbee.providers.fleet.proc import run_bounded
 from tests._stall_diagnostics import StallWatch
-from tests.test_hang_watchdog import _is_pid_running
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _RUN_BUDGET_S = 60.0
@@ -269,11 +268,11 @@ def test_a_child_run_that_hits_its_limit_leaves_no_worker_alive(tmp_path: Path) 
         assert pid_file.exists(), "the child did not start its worker before the limit"
         worker_pid = int(pid_file.read_text(encoding="utf-8"))
         deadline = time.monotonic() + _GRANDCHILD_EXIT_WAIT_S
-        while _is_pid_running(worker_pid) and time.monotonic() < deadline:
+        while psutil.pid_exists(worker_pid) and time.monotonic() < deadline:
             time.sleep(_GRANDCHILD_POLL_S)
-        assert not _is_pid_running(worker_pid)
+        assert not psutil.pid_exists(worker_pid)
     finally:
-        if worker_pid is not None and _is_pid_running(worker_pid):
+        if worker_pid is not None and psutil.pid_exists(worker_pid):
             psutil.Process(worker_pid).kill()
 
 

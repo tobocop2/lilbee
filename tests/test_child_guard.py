@@ -19,10 +19,10 @@ import time
 import traceback
 from unittest import mock
 
+import psutil
 import pytest
 
 from lilbee.providers.fleet import child_guard
-from tests.test_hang_watchdog import _is_pid_running
 
 
 @pytest.fixture(autouse=True)
@@ -539,14 +539,16 @@ class TestTheDeathPipe:
         victim_pid, lingerer_pid = (int(word) for word in pids.read_text(encoding="utf-8").split())
         try:
             deadline = time.monotonic() + 20
-            while time.monotonic() < deadline and _is_pid_running(victim_pid):
+            while time.monotonic() < deadline and psutil.pid_exists(victim_pid):
                 time.sleep(0.1)
 
-            assert not _is_pid_running(victim_pid), "the guarded process outlived its parent"
-            assert _is_pid_running(lingerer_pid), "the forked child died; the check proves nothing"
+            assert not psutil.pid_exists(victim_pid), "the guarded process outlived its parent"
+            assert psutil.pid_exists(lingerer_pid), (
+                "the forked child died; the check proves nothing"
+            )
         finally:
             for pid in (victim_pid, lingerer_pid):
-                if _is_pid_running(pid):
+                if psutil.pid_exists(pid):
                     os.kill(pid, signal.SIGKILL)
 
     def test_release_death_pipe_closes_the_write_end_for_a_stopped_child(self, monkeypatch):
