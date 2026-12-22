@@ -348,6 +348,92 @@ async def test_library_grid_shows_rows_that_land_while_it_empties(manager) -> No
         assert _grid_rows(screen) == ["# Installed", *_ORDER]
 
 
+async def test_library_shows_a_model_once_when_a_search_and_a_page_both_return_it(
+    manager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The search starts before the first page lands, so both results hold the same repos."""
+    manager.list_native_identities.side_effect = lambda: []
+    searching, page, hits = Event(), Event(), Event()
+    models = [_hf_model(name) for name in _HF_NAMES]
+    listing = CatalogResult(total=len(models), limit=len(models), offset=0, models=models)
+
+    def _catalog(**kwargs: object) -> CatalogResult:
+        if kwargs.get("search"):
+            searching.set()
+            hits.wait(timeout=60.0)
+        else:
+            page.wait(timeout=60.0)
+        return listing
+
+    monkeypatch.setattr(f"{_CATALOG}.get_catalog", _catalog)
+    async with _App().run_test(size=(120, 40)) as pilot:
+        assert await wait_until(pilot, lambda: isinstance(pilot.app.screen, CatalogScreen))
+        screen = pilot.app.screen
+        tabs = screen.query_one("#catalog-tabs", TabbedContent)
+        assert await wait_until(pilot, lambda: tabs.active == TAB_CHAT, timeout=10.0)
+        # "h" is in "charlie", "echo" and "alpha".
+        await pilot.press("slash", "h")
+        assert await wait_until(pilot, searching.is_set, timeout=10.0)
+        page.set()
+        assert await wait_until(pilot, lambda: bool(screen._hf_models), timeout=10.0)
+        hits.set()
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause()
+        await pilot.press("escape", "v")
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause()
+        ml = screen.query_one(f"#list-{TAB_CHAT}", ModelList)
+        rows = (ml.row_at(o.id) for o in ml.options if o.id is not None)
+        shown = [r.name for r in rows if r is not None]
+        assert {"Alpha", "Charlie", "Echo"} <= set(shown), shown
+        assert len(shown) == len(set(shown)), shown
+
+
+async def test_list_view_adds_only_new_models_when_more_load(
+    manager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A later page that repeats a held repo adds a row for its new repo only."""
+    chat_pages: list[object] = []
+
+    def _catalog(**kwargs: object) -> CatalogResult:
+        # By call order, not offset: a prefetch can move the offset before the first fetch reads it.
+        names = _HF_NAMES
+        if kwargs.get("task") == ModelTask.CHAT:
+            chat_pages.append(kwargs)
+            if len(chat_pages) > 1:
+                names = ("alpha", "kilo")
+        models = [_hf_model(name) for name in names]
+        return CatalogResult(total=100, limit=50, offset=0, models=models, has_more=True)
+
+    monkeypatch.setattr(f"{_CATALOG}.get_catalog", _catalog)
+    async with _App().run_test(size=(120, 40)) as pilot:
+        assert await wait_until(pilot, lambda: isinstance(pilot.app.screen, CatalogScreen))
+        screen = pilot.app.screen
+        tabs = screen.query_one("#catalog-tabs", TabbedContent)
+        assert await wait_until(
+            pilot,
+            lambda: bool(screen._hf_models) and tabs.active == TAB_CHAT,
+            timeout=10.0,
+        )
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause()
+        await pilot.press("v")
+        await pilot.pause()
+
+        def _listed() -> list[str]:
+            ml = screen.query_one(f"#list-{TAB_CHAT}", ModelList)
+            rows = (ml.row_at(o.id) for o in ml.options if o.id is not None)
+            return [r.name for r in rows if r is not None]
+
+        # A scroll prefetch can load a later page before this key does.
+        asked = len(chat_pages)
+        await pilot.press("n")
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause()
+        assert len(chat_pages) > asked
+        assert sorted(_listed()) == sorted([*_ORDER, "Kilo"]), _listed()
+
+
 async def test_library_grid_keeps_focus_when_a_refresh_removes_a_section(cloud) -> None:
     async with _library(list_view=False) as (pilot, screen):
         await pilot.press("j", "g")
