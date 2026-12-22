@@ -11,7 +11,9 @@ from typing import Any
 import pytest
 
 from lilbee._generated.engine_archs import ENGINE_LLAMA_CPP_REF
-from lilbee.catalog.types import ModelFormat
+from lilbee.catalog.compat import lists
+from lilbee.catalog.runnable import session_host
+from lilbee.catalog.types import DeclaredArch, ModelFormat
 from lilbee.core.config.enums import KvCacheType
 from lilbee.providers.fleet import adapters, cuda_runtime
 from lilbee.providers.fleet.engines import LLAMA, EngineName, LaunchRequest
@@ -33,10 +35,10 @@ def test_llama_identity_fields() -> None:
 
 
 def test_llama_supports_known_and_rejects_unknown_architecture() -> None:
-    assert LLAMA.architectures
-    known = sorted(LLAMA.architectures)[0]
-    assert LLAMA.supports_architecture(known)
-    assert not LLAMA.supports_architecture("no-such-architecture")
+    known = LLAMA.arch_set(ModelFormat.GGUF, None, session_host())
+    assert known is not None and known.names
+    assert lists(LLAMA, DeclaredArch(gguf=sorted(known.names)[0]), None, session_host())
+    assert not lists(LLAMA, DeclaredArch(gguf="no-such-architecture"), None, session_host())
 
 
 def test_llama_serves_every_role() -> None:

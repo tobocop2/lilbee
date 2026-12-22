@@ -5212,7 +5212,7 @@ class TestModelsPull:
         mock_manager.is_installed.return_value = True
         mock_manager.is_registered.return_value = True
 
-        def refresh_pull(model, source, *, on_bytes=None, cancel=None):
+        def refresh_pull(model, source, *, allow_unsupported, on_bytes=None, cancel=None):
             on_bytes(500, 1000)
 
         mock_manager.pull.side_effect = refresh_pull
@@ -5243,7 +5243,7 @@ class TestModelsPull:
         mock_manager.is_installed.return_value = True
         mock_manager.is_registered.return_value = True
 
-        def refresh_pull(model, source, *, on_bytes=None, cancel=None):
+        def refresh_pull(model, source, *, allow_unsupported, on_bytes=None, cancel=None):
             on_bytes(100, 1000)
             barrier.wait(timeout=2)
             try:

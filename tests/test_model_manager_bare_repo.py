@@ -156,7 +156,8 @@ def test_an_engine_that_reads_every_arch_leaves_a_bare_repo_alone(
 ) -> None:
     _repo_holds(monkeypatch, {"w-Q4_K_M.gguf": _model("lumina2")})
     reads_all = mock.MagicMock()
-    reads_all.supports_architecture.return_value = True
+    reads_all.formats = frozenset({"gguf"})
+    reads_all.arch_set.return_value = None
     reads_all.assert_loadable = mock.MagicMock()
     manager = _manager(tmp_path)
     monkeypatch.setattr(manager, "require_engine", lambda _ref: reads_all)
@@ -169,7 +170,8 @@ def test_the_arch_guard_on_a_bare_ref_never_asks_the_engine_to_load_a_file(
 ) -> None:
     _repo_holds(monkeypatch, {"w-Q4_K_M.gguf": _model("llama"), "w-Q8_0.gguf": _model("llama")})
     engine = mock.MagicMock()
-    engine.supports_architecture.return_value = True
+    engine.formats = frozenset({"gguf"})
+    engine.arch_set.return_value = None
     engine.assert_loadable = mock.MagicMock()
     manager = _manager(tmp_path)
     monkeypatch.setattr(manager, "require_engine", lambda _ref: engine)
@@ -204,7 +206,6 @@ def refused_bare_repo(
     _repo_holds(monkeypatch, {"w-Q4_K_M.gguf": _model("lumina2")})
     manager = _manager(tmp_path)
     services = mock.MagicMock(model_manager=manager)
-    services.engines.for_ref.return_value.architectures = {"llama"}
     set_services(services)
 
 

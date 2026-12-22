@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from lilbee.catalog.hf_client import HfToken
+from lilbee.catalog.types import ArchKey, ArchSet, ModelFormat
 from lilbee.providers.fleet.adapters import NO_SPEC_VALUES, RoleServerSpec
 from lilbee.providers.fleet.devices import DeviceProbe
 from lilbee.providers.fleet.engines.base import LaunchRequest, RequestProfile, ServerProcess
@@ -61,8 +62,8 @@ class FakeAdapter:
     server_process = ServerProcess(name="fake-engine-server")
     backend: str | None = "cpu"
 
-    def supports_architecture(self, architecture: str) -> bool:
-        return architecture in self.architectures
+    def arch_set(self, fmt: ModelFormat, role: WorkerRole | None, host: HostCaps) -> ArchSet | None:
+        return ArchSet(ArchKey.GGUF, self.architectures)
 
     def host_gate(self, host: HostCaps) -> HostGate:
         nvidia = Feature(

@@ -232,7 +232,7 @@ def _run_pull(
         )
     except UnsupportedArchError as exc:
         msg = (
-            f"Architecture {exc.architecture!r} is not supported by this lilbee build.\n"
+            f"No engine on this computer supports the architecture {exc.architecture!r}.\n"
             "Pass --allow-unsupported to try anyway."
         )
         if cfg.json_mode:

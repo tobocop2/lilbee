@@ -15,13 +15,14 @@ from lilbee.app import engine_choice, engine_service
 from lilbee.app.engine_choice import EngineBook, engine_for_ref, resolve_engines, stored_choices
 from lilbee.catalog import runnable
 from lilbee.catalog.hf_client import HfClient
-from lilbee.catalog.types import ModelCompat
+from lilbee.catalog.runnable import judged, session_host
+from lilbee.catalog.types import ArchKey, ArchSet, ModelCompat
 from lilbee.core import settings
 from lilbee.core.config import Config, cfg
 from lilbee.core.config.enums import EngineSetting
 from lilbee.core.config.model import SERVICE_ONLY_FIELDS
 from lilbee.modelhub.model_manager import ModelManager
-from lilbee.providers.fleet.engines import choice
+from lilbee.providers.fleet.engines import LLAMA, choice
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.choice import (
     AUTO,
@@ -299,6 +300,10 @@ class _LibraryEngine(BundledFakeAdapter):
     name = "openvino"
     formats = frozenset({"gguf"})
     architectures = frozenset({"library_arch"})
+    served_roles = frozenset(WorkerRole)
+
+    def arch_set(self, fmt: object, role: object, host: object) -> ArchSet:
+        return ArchSet(ArchKey.GGUF, self.architectures)
 
 
 def _library_config() -> Config:
@@ -333,7 +338,7 @@ def test_a_pull_and_a_run_on_one_library_config_name_the_same_engine(
 
 
 @pytest.mark.real_hf_client
-def test_the_catalog_client_judges_architectures_with_the_engine_of_its_config(
+def test_the_verdict_follows_the_engines_it_is_given(
     monkeypatch: pytest.MonkeyPatch, with_mlx: None
 ) -> None:
     monkeypatch.setitem(choice.ADAPTERS, EngineName.OPENVINO, _LibraryEngine())  # type: ignore[arg-type]
@@ -349,8 +354,11 @@ def test_the_catalog_client_judges_architectures_with_the_engine_of_its_config(
     library = _library_config()
     library_client = make_hf_client(library)
     default_client = make_hf_client(cfg)
-    assert library_client.fetch_models().models[0].compat is ModelCompat.SUPPORTED
-    assert default_client.fetch_models().models[0].compat is ModelCompat.UNSUPPORTED
+    row_read = library_client.fetch_models().models[0]
+    host = session_host()
+    assert judged(row_read, [_LibraryEngine()], host).compat is ModelCompat.SUPPORTED  # type: ignore[list-item]
+    assert judged(row_read, [LLAMA], host).compat is ModelCompat.UNSUPPORTED
+    assert default_client.fetch_models().models[0].compat is ModelCompat.UNKNOWN
 
 
 def test_no_stored_choices_read_as_empty() -> None:

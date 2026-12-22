@@ -9,6 +9,7 @@ import pytest
 
 from lilbee.app import engine_service
 from lilbee.catalog import runnable
+from lilbee.catalog.runnable import session_host
 from lilbee.catalog.types import ModelFormat
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import KvCacheType
@@ -535,7 +536,7 @@ def test_the_launch_env_is_empty_when_the_binary_has_no_lib_folder(tmp_path: Pat
 
 
 def test_the_engine_has_no_optional_features_to_probe() -> None:
-    assert OVMS.supports_architecture("anything") is True
+    assert OVMS.arch_set(ModelFormat.OPENVINO, None, session_host()) is None
     probe = OVMS.discover_devices(BINARY)
     assert probe.devices == []
     assert not any(

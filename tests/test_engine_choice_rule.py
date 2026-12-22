@@ -12,6 +12,7 @@ import pytest
 from lilbee.app.engine_choice import _choice_for
 from lilbee.catalog.runnable import _read_host
 from lilbee.catalog.types import ModelFormat
+from lilbee.core.config import cfg
 from lilbee.providers.base import ProviderErrorKind
 from lilbee.providers.fleet.engines import LLAMA
 from lilbee.providers.fleet.engines.base import EngineName
@@ -271,7 +272,9 @@ def _no_read() -> HostCaps:
 
 def _config(override: str | None = None, preferred: str = "auto") -> SimpleNamespace:
     choices = json.dumps({"org/m": override}) if override else None
-    return SimpleNamespace(engine_choices=choices, preferred_engine=preferred)
+    return SimpleNamespace(
+        engine_choices=choices, preferred_engine=preferred, models_dir=cfg.models_dir
+    )
 
 
 def _choose_at_run(config: SimpleNamespace, detected: HostCaps | Exception) -> EngineChoice:

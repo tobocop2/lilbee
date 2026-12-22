@@ -8,21 +8,32 @@ them are offline: the generator reaches the network, the checks do not.
 
 from __future__ import annotations
 
+import json
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
+from lilbee._generated import engine_archs
 from lilbee._generated.engine_archs import (
     ENGINE_LLAMA_CPP_REF,
+    LLAMA_CPP_ARCHS,
     LLAMA_CPP_COMMIT,
-    SUPPORTED_ARCHS,
 )
 from lilbee.catalog.compat import classify
-from lilbee.catalog.types import ModelCompat
-from lilbee.providers.fleet.engines import LLAMA
+from lilbee.catalog.runnable import session_host
+from lilbee.catalog.types import DeclaredArch, ModelCompat
+from lilbee.providers.fleet.engines import LLAMA, ik_llama, mistral, mlx, tei
 
-_ENGINE_ENV = Path(__file__).resolve().parents[1] / "engine-versions.env"
+_ROOT = Path(__file__).resolve().parents[1]
+_ENGINE_ENV = _ROOT / "engine-versions.env"
+
+
+def _env(name: str) -> dict[str, str]:
+    lines = (_ROOT / "engines" / name).read_text(encoding="utf-8").splitlines()
+    pairs = (line.partition("=") for line in lines if not line.startswith("#"))
+    return {key.strip(): value.strip() for key, _, value in pairs}
 
 
 def _pinned_engine_ref() -> str:
@@ -31,6 +42,10 @@ def _pinned_engine_ref() -> str:
         if key.strip() == "ENGINE_LLAMA_CPP_REF":
             return value.strip()
     raise AssertionError(f"ENGINE_LLAMA_CPP_REF missing from {_ENGINE_ENV}")
+
+
+def _verdict(arch: str) -> ModelCompat:
+    return classify(DeclaredArch(gguf=arch), None, [LLAMA], session_host())
 
 
 def test_generated_list_matches_the_engine_pin() -> None:
@@ -47,19 +62,19 @@ def test_records_the_llama_cpp_commit_it_was_read_from() -> None:
 def test_supported_archs_is_populated() -> None:
     # llama.cpp served well over 100 architectures at the current pin; a parse that
     # silently matched almost nothing would otherwise look like a valid empty set.
-    assert len(SUPPORTED_ARCHS) > 100
+    assert len(LLAMA_CPP_ARCHS) > 100
 
 
 def test_unknown_sentinel_is_not_a_supported_arch() -> None:
     # LLM_ARCH_UNKNOWN's name is "(unknown)", which means "unrecognised", not a
     # model anything can load. It must never make a GGUF look pullable.
-    assert "(unknown)" not in SUPPORTED_ARCHS
-    assert classify("(unknown)", engine=LLAMA) is ModelCompat.UNSUPPORTED
+    assert "(unknown)" not in LLAMA_CPP_ARCHS
+    assert _verdict("(unknown)") is ModelCompat.UNSUPPORTED
 
 
 @pytest.mark.parametrize("arch", ["llama", "qwen3", "gemma3", "phi3"])
 def test_mainstream_architectures_are_supported(arch: str) -> None:
-    assert classify(arch, engine=LLAMA) is ModelCompat.SUPPORTED
+    assert _verdict(arch) is ModelCompat.SUPPORTED
 
 
 @pytest.mark.parametrize(
@@ -82,20 +97,41 @@ def test_architectures_the_engine_serves_ahead_of_the_gguf_package(arch: str) ->
     # but gguf enumerated only gemma4 (hand-allowlisted) and refused the rest at pull
     # time. The gguf package tracks its own release cadence, so it lags the engine by
     # a different amount at every version; reading the engine's table removes the lag.
-    assert classify(arch, engine=LLAMA) is ModelCompat.SUPPORTED
+    assert _verdict(arch) is ModelCompat.SUPPORTED
 
 
-def test_readme_arch_block_matches_the_generated_list() -> None:
-    # The README's collapsible list is generated from the same table; a pin
-    # bump that skips `make engine-archs` must fail here, not ship a stale
+def test_readme_arch_block_matches_the_generated_sets() -> None:
+    # A pin bump that skips `make engine-archs` must fail here, not ship a stale
     # support claim to the front page.
-    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    readme = (_ROOT / "README.md").read_text(encoding="utf-8")
     start = readme.index("<!-- supported-archs:start -->")
-    end = readme.index("<!-- supported-archs:end -->")
-    block = readme[start:end]
-    listed = set(re.findall(r"`([^`]+)`", block))
-    assert listed == SUPPORTED_ARCHS
-    assert f"All {len(SUPPORTED_ARCHS)} supported model architectures" in block
+    block = readme[start : readme.index("<!-- supported-archs:end -->")]
+    rows = re.findall(r"^\| `([^`]+)` \|", block, re.MULTILINE)
+    # GGUF names are the table's row names; the other sets are joined onto them.
+    gguf = engine_archs.LLAMA_CPP_ARCHS | engine_archs.IK_LLAMA_ARCHS
+    assert gguf | engine_archs.MISTRALRS_GGUF_ARCHS <= set(rows)
+    assert f"All {len(rows)} supported model architectures" in block
+
+
+@pytest.mark.parametrize(
+    ("env_file", "key", "generated"),
+    [
+        ("ik.env", "IK_LLAMA_COMMIT", "IK_LLAMA_SOURCE_REF"),
+        ("mistralrs.env", "MISTRALRS_TAG", "MISTRALRS_SOURCE_REF"),
+        ("tei.env", "TEI_TAG", "TEI_SOURCE_REF"),
+        ("ovms.env", "OVMS_GENAI_COMMIT", "OVMS_GENAI_SOURCE_REF"),
+    ],
+)
+def test_each_set_is_read_from_the_pinned_source(env_file: str, key: str, generated: str) -> None:
+    assert _env(env_file)[key] == getattr(engine_archs, generated)
+
+
+def test_the_adapter_versions_match_the_source_pins() -> None:
+    assert _env("ik.env")["IK_LLAMA_COMMIT"] == ik_llama.IK_LLAMA_COMMIT
+    assert _env("mistralrs.env")["MISTRALRS_TAG"] == f"v{mistral._VERSION}"
+    assert _env("tei.env")["TEI_TAG"] == f"v{tei._VERSION}"
+    assert f"v{mlx._VERSION}" == engine_archs.MLX_LM_SOURCE_REF
+    assert _env("mlx.env")["MLX_LM_VERSION"] == mlx._VERSION
 
 
 # general.architecture probed from each tested repo's GGUF header (the repos in
@@ -129,7 +165,7 @@ _TESTED_REPO_ARCHS = {
 def test_every_tested_family_arch_stays_supported() -> None:
     # An engine bump that drops or renames one of these architectures strands
     # a hardware-tested family; that must fail the suite, not ship quietly.
-    unsupported = {r: a for r, a in _TESTED_REPO_ARCHS.items() if a not in SUPPORTED_ARCHS}
+    unsupported = {r: a for r, a in _TESTED_REPO_ARCHS.items() if a not in LLAMA_CPP_ARCHS}
     assert not unsupported
 
 
@@ -141,3 +177,26 @@ def test_tested_repo_map_matches_the_tested_models_doc() -> None:
     )
     missing_in_doc = [r for r in _TESTED_REPO_ARCHS if r not in doc]
     assert not missing_in_doc
+
+
+_PACKS = _ROOT / "src" / "lilbee" / "providers" / "fleet" / "engine_packs.json"
+
+
+@pytest.mark.parametrize(
+    ("package", "ref_of_pack", "generated"),
+    [
+        ("ik_llama_cpp", lambda version: version.partition("+git")[2], "IK_LLAMA_SOURCE_REF"),
+        ("mistral_rs", lambda version: f"v{version}", "MISTRALRS_SOURCE_REF"),
+        ("tei", lambda version: f"v{version}", "TEI_SOURCE_REF"),
+        ("mlx", lambda version: f"v{version}", "MLX_LM_SOURCE_REF"),
+    ],
+)
+def test_each_published_pack_is_the_version_its_set_was_read_from(
+    package: str, ref_of_pack: Callable[[str], str], generated: str
+) -> None:
+    prefix = f"lilbee_engine_{package}-"
+    files = [row["file"] for row in json.loads(_PACKS.read_text(encoding="utf-8"))]
+    versions = {name.removeprefix(prefix).split("-")[0] for name in files if prefix in name}
+    assert versions
+    for version in versions:
+        assert getattr(engine_archs, generated).startswith(ref_of_pack(version))

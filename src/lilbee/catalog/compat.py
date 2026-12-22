@@ -20,22 +20,71 @@ from lilbee.catalog.refs import (
     is_gguf_filename,
     is_native_gguf_shape,
 )
-from lilbee.catalog.types import ModelCompat
+from lilbee.catalog.types import DeclaredArch, ModelCompat, ModelFormat
 
 if TYPE_CHECKING:
     from lilbee.catalog.hf_client import HfClient
     from lilbee.providers.fleet.engines.base import EngineAdapter
+    from lilbee.providers.fleet.host_caps import HostCaps
+    from lilbee.providers.roles import WorkerRole
 
 
-def classify(architecture: str, engine: EngineAdapter) -> ModelCompat:
-    """Map a `general.architecture` string to *engine*'s `ModelCompat` verdict."""
-    if not architecture:
+def lists(
+    engine: EngineAdapter, declared: DeclaredArch, role: WorkerRole | None, host: HostCaps
+) -> bool:
+    """True when *engine* lists *declared*, or has no set or nothing stated to compare."""
+    known = engine.arch_set(declared.format, role, host)
+    if known is None:
+        return True
+    stated = declared.names(known.key)
+    return not stated or bool(known.names & stated)
+
+
+def candidates(
+    engines: Iterable[EngineAdapter], fmt: ModelFormat, role: WorkerRole | None
+) -> list[EngineAdapter]:
+    """The engines that load *fmt* and, when *role* is known, serve it for that format."""
+    # circular: the engine modules import the catalog
+    from lilbee.providers.fleet.engines.base import serves
+    from lilbee.providers.fleet.engines.choice import refuses_format_for_role
+
+    return [
+        engine
+        for engine in engines
+        if fmt in engine.formats
+        and (
+            role is None
+            or (serves(engine, role) and not refuses_format_for_role(engine.name, role, fmt))
+        )
+    ]
+
+
+def classify(
+    declared: DeclaredArch,
+    role: WorkerRole | None,
+    engines: Iterable[EngineAdapter],
+    host: HostCaps,
+) -> ModelCompat:
+    """The verdict on *declared* across *engines*, the engines that can run on *host*."""
+    able = candidates(engines, declared.format, role) if declared.stated else []
+    if not able:
         return ModelCompat.UNKNOWN
-    return (
-        ModelCompat.SUPPORTED
-        if engine.supports_architecture(architecture)
-        else ModelCompat.UNSUPPORTED
+    if any(lists(engine, declared, role, host) for engine in able):
+        return ModelCompat.SUPPORTED
+    return ModelCompat.UNSUPPORTED
+
+
+def listed_names(
+    declared: DeclaredArch,
+    role: WorkerRole | None,
+    engines: Iterable[EngineAdapter],
+    host: HostCaps,
+) -> frozenset[str]:
+    """Every architecture that a candidate engine for *declared* lists."""
+    sets = (
+        e.arch_set(declared.format, role, host) for e in candidates(engines, declared.format, role)
     )
+    return frozenset().union(*(known.names for known in sets if known is not None))
 
 
 def resolve_arch_for_pull(ref: str, hf_client: HfClient) -> str:
@@ -154,13 +203,15 @@ def _resolve_blob_url(ref: str) -> str:
 
 
 class UnsupportedArchError(Exception):
-    """Raised when a pull is attempted for a model whose architecture isn't supported."""
+    """Raised when no engine that can run here lists a model's architecture."""
 
-    def __init__(self, ref: str, architecture: str) -> None:
+    def __init__(self, ref: str, architecture: str, supported: frozenset[str]) -> None:
         self.ref = ref
         self.architecture = architecture
+        self.supported = supported
         super().__init__(
-            f"Model '{ref}' uses architecture {architecture!r}, not supported by this lilbee build."
+            f"Model '{ref}' uses architecture {architecture!r}, "
+            "which no engine on this computer supports."
         )
 
 

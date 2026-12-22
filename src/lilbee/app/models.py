@@ -463,6 +463,7 @@ def repeat_pull_result(
     ref: str,
     source: ModelSource,
     *,
+    allow_unsupported: bool,
     on_bytes: Callable[[int, int], None] | None = None,
     cancel: CancelSignal | None = None,
 ) -> PullResult | None:
@@ -471,6 +472,7 @@ def repeat_pull_result(
     A repeat pull downloads nothing, so an unreachable Hub leaves the install as
     it is. Only a safetensors model asks the Hub, for module files that a pull
     made before they were selected lacks; *on_bytes* receives that progress.
+    That pull is refused like a new one unless *allow_unsupported* is True.
     """
     from lilbee.catalog.download import ListingOfflineError
 
@@ -480,7 +482,13 @@ def repeat_pull_result(
         # The pull fetches only the files the cache does not hold. Any fault
         # other than an unreachable Hub reaches the caller.
         try:
-            manager.pull(ref, source, on_bytes=on_bytes, cancel=cancel)
+            manager.pull(
+                ref,
+                source,
+                on_bytes=on_bytes,
+                allow_unsupported=allow_unsupported,
+                cancel=cancel,
+            )
         except ListingOfflineError as exc:
             log.info("Could not check %s for missing module files: %s", ref, exc)
     # A cached install may carry the main GGUF but not the projector its
@@ -526,7 +534,9 @@ def pull_model_data(
     manager = get_services().model_manager
 
     wire = pull_wire_fields(ref, source)
-    installed = repeat_pull_result(manager, ref, source, cancel=cancel)
+    installed = repeat_pull_result(
+        manager, ref, source, allow_unsupported=allow_unsupported, cancel=cancel
+    )
     if installed is not None:
         return installed.model_copy(update=wire)
 

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from lilbee.catalog.hf_client import HfToken
-from lilbee.catalog.types import ModelFormat
+from lilbee.catalog.types import ArchSet, ModelFormat
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.adapters import NO_SPEC_VALUES, RoleServerSpec
 from lilbee.providers.fleet.devices import DeviceProbe
@@ -159,8 +159,8 @@ class OvmsAdapter:
     install_hint = _INSTALL_HINT
     install_docs_url = _INSTALL_DOCS_URL
 
-    def supports_architecture(self, architecture: str) -> bool:
-        return True
+    def arch_set(self, fmt: ModelFormat, role: WorkerRole | None, host: HostCaps) -> ArchSet | None:
+        return None
 
     def host_gate(self, host: HostCaps) -> HostGate:
         """Linux or Windows on x86_64 only. The CPU device runs on any x86 CPU."""

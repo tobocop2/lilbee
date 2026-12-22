@@ -957,6 +957,7 @@ class CatalogScreen(Screen[None]):
             featured=False,
             limit=_HF_PAGE_SIZE,
             offset=offset,
+            model_manager=get_services().model_manager,
             hf_client=get_services().hf_client,
         )
         self._hf_has_more_by_task[task] = result.has_more
@@ -1033,6 +1034,7 @@ class CatalogScreen(Screen[None]):
             search=query,
             limit=_HF_SEARCH_LIMIT,
             offset=offset,
+            model_manager=get_services().model_manager,
             hf_client=get_services().hf_client,
         )
         self._search_has_more = result.has_more

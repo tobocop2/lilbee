@@ -15,8 +15,9 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from lilbee._generated.engine_archs import MLX_MODEL_TYPES
 from lilbee.catalog.hf_client import HfToken
-from lilbee.catalog.types import ModelFormat
+from lilbee.catalog.types import ArchKey, ArchSet, ModelFormat
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.adapters import NO_SPEC_VALUES, ROLE_SPECS, RoleServerSpec
 from lilbee.providers.fleet.devices import DeviceProbe, FleetDevice
@@ -208,8 +209,8 @@ class MlxAdapter:
         name=_TOOL, interpreted=True, scripts=(_CHAT_MODULE, _EMBED_SCRIPT)
     )
 
-    def supports_architecture(self, architecture: str) -> bool:
-        return True
+    def arch_set(self, fmt: ModelFormat, role: WorkerRole | None, host: HostCaps) -> ArchSet | None:
+        return ArchSet(ArchKey.MODEL_TYPE, MLX_MODEL_TYPES)
 
     def host_gate(self, host: HostCaps) -> HostGate:
         if host.os is None or host.arch is None:

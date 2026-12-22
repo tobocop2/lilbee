@@ -21,6 +21,7 @@ def _model(hf_repo: str, task: str, params: int) -> CatalogModel:
         featured=False,
         downloads=10,
         task=task,
+        architecture="llama",
         compat=ModelCompat.SUPPORTED,
         params=params,
     )
@@ -174,6 +175,7 @@ class TestRoleVerification:
         runnable = _model("ok/bge-reranker-GGUF", "rerank", 2_000_000_000)
         broken = replace(
             _model("no/bge-reranker-exotic-GGUF", "rerank", 2_000_000_000),
+            architecture="no-such-arch",
             compat=ModelCompat.UNSUPPORTED,
         )
         _stub_fetch(monkeypatch, {"rerank": [broken, runnable]})

@@ -7,6 +7,7 @@ import threading
 import time
 from dataclasses import dataclass, field, replace
 
+from lilbee.catalog import runnable
 from lilbee.catalog.hf_client import HUB_READ_ERRORS, HfClient, repo_has_mmproj
 from lilbee.catalog.models import CatalogModel, dedupe_models
 from lilbee.catalog.refs import hf_repo_from_ref
@@ -117,8 +118,11 @@ def _fetch_trending(
         models.extend(page.models)
     merged = dedupe_models(models)
     merged.sort(key=lambda m: m.trending_score, reverse=True)
+    host = runnable.session_host()
+    engines = runnable.runnable_engines(host, runnable.default_offers())
     qualified: list[CatalogModel] = []
-    for model in merged:
+    for row in merged:
+        model = runnable.judged(row, engines, host)
         if model.task != task or not _serves_role(model, task, reads):
             continue
         qualified.append(model)

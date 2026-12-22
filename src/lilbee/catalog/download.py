@@ -1,5 +1,7 @@
 """GGUF download, mmproj resolution, post-download hooks."""
 
+from __future__ import annotations
+
 import fnmatch
 import logging
 import ntpath
@@ -17,6 +19,7 @@ import httpx2
 from filelock import FileLock, Timeout
 from pydantic import BaseModel
 
+from lilbee.catalog import runnable
 from lilbee.catalog.compat import UnsupportedQuantError, classify, file_header
 from lilbee.catalog.download_progress import ProgressCallback, _ProgressTracker
 from lilbee.catalog.formats import (
@@ -42,7 +45,7 @@ from lilbee.catalog.refs import (
     rank_gguf_candidates,
     split_shard_filenames,
 )
-from lilbee.catalog.types import ModelCompat, ModelFormat
+from lilbee.catalog.types import DeclaredArch, ModelCompat, ModelFormat
 from lilbee.catalog.xdna import write_ticket
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 
@@ -50,6 +53,7 @@ if TYPE_CHECKING:
     from huggingface_hub.hf_api import ModelInfo
 
     from lilbee.providers.fleet.engines.base import EngineAdapter
+    from lilbee.providers.roles import WorkerRole
 
 _T = TypeVar("_T")
 
@@ -529,7 +533,7 @@ _NEVER_CANCELLED = _NeverCancelled()
 
 def download_model(
     entry: CatalogModel,
-    engine: "EngineAdapter | None",
+    engine: EngineAdapter | None,
     *,
     on_progress: ProgressCallback | None = None,
     on_complete: CompleteCallback | None = None,
@@ -624,7 +628,7 @@ class PullPlan:
 def plan_pull(
     entry: CatalogModel,
     models_dir: Path,
-    engine: "EngineAdapter | None",
+    engine: EngineAdapter | None,
     token: HfToken,
     *,
     on_probe: ProbeCallback | None = None,
@@ -697,7 +701,7 @@ def fetch_model_files(
     entry: CatalogModel,
     models_dir: Path,
     token: HfToken,
-    engine: "EngineAdapter | None",
+    engine: EngineAdapter | None,
     *,
     on_progress: ProgressCallback | None = None,
     on_probe: ProbeCallback | None = None,
@@ -917,7 +921,7 @@ class ListingFailedError(RuntimeError):
     """The Hub answered, or failed in transit, without giving the repo listing."""
 
 
-def _model_info(hf_repo: str, timeout: float) -> "ModelInfo":
+def _model_info(hf_repo: str, timeout: float) -> ModelInfo:
     """The Hub record of *hf_repo*; a gated repo, an unreachable Hub and a failed read are typed."""
     from huggingface_hub import HfApi
     from huggingface_hub.errors import (
@@ -952,6 +956,18 @@ def _model_info(hf_repo: str, timeout: float) -> "ModelInfo":
         ) from exc
     except Exception as exc:
         raise ListingFailedError(f"Cannot query files for {hf_repo}: {exc}") from exc
+
+
+def repo_role(hf_repo: str) -> WorkerRole | None:
+    """The role of *hf_repo* as the catalog lists it, or ``None`` when the Hub gives no record."""
+    # circular: query -> picks -> download
+    from lilbee.catalog.query import pipeline_to_task
+
+    try:
+        info = _model_info(hf_repo, DEFAULT_TIMEOUT)
+    except (PermissionError, RuntimeError):
+        return None
+    return runnable.TASK_ROLE[pipeline_to_task(info.pipeline_tag or "")]
 
 
 def _repo_sibling_files(hf_repo: str, *, timeout: float = DEFAULT_TIMEOUT) -> list[str]:
@@ -1000,7 +1016,7 @@ def _resolve_mmproj_filename(hf_repo: str, pattern: str) -> str | None:
     return min(matches, key=_mmproj_rank) if matches else None
 
 
-def engine_load_check(engine: "EngineAdapter", token: HfToken) -> LoadCheck:
+def engine_load_check(engine: EngineAdapter, token: HfToken) -> LoadCheck:
     """*engine*'s verdict on one repo file, in the form ``resolve_filename`` asks it."""
 
     def _can_load(hf_repo: str, filename: str) -> None:
@@ -1010,7 +1026,7 @@ def engine_load_check(engine: "EngineAdapter", token: HfToken) -> LoadCheck:
 
 
 def resolve_filename(
-    entry: CatalogModel, engine: "EngineAdapter", *, can_load: LoadCheck | None = None
+    entry: CatalogModel, engine: EngineAdapter, *, can_load: LoadCheck | None = None
 ) -> str:
     """The repo file a pull of *entry* fetches, gated on each candidate's GGUF header.
 
@@ -1040,11 +1056,15 @@ def resolve_filename(
     unsupported: str | None = None
     refused: UnsupportedQuantError | None = None
     siblings = _repo_sibling_files(entry.hf_repo)
+    host = runnable.session_host()
+    engines = runnable.verdict_engines(host, engine)
+    role = repo_role(entry.hf_repo)
     for candidate in rank_gguf_candidates(siblings):
         header = file_header(entry.hf_repo, candidate)
         if not header.is_model:
             continue
-        if classify(header.architecture, engine) is ModelCompat.UNSUPPORTED:
+        declared = DeclaredArch(gguf=header.architecture)
+        if classify(declared, role, engines, host) is ModelCompat.UNSUPPORTED:
             unsupported = unsupported or candidate
             continue
         if can_load is not None:

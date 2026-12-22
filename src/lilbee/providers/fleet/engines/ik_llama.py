@@ -10,8 +10,9 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
+from lilbee._generated.engine_archs import IK_LLAMA_ARCHS
 from lilbee.catalog.hf_client import HfToken
-from lilbee.catalog.types import ModelFormat
+from lilbee.catalog.types import ArchKey, ArchSet, ModelFormat
 from lilbee.core.config import active_config
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.adapters import FLAG_NO_CONTEXT_SHIFT, RoleServerSpec, SpecType
@@ -90,7 +91,6 @@ class IkLlamaAdapter:
 
     name = EngineName.IK_LLAMA
     formats = frozenset({ModelFormat.GGUF})
-    architectures = LLAMA.architectures
     served_roles = frozenset({WorkerRole.CHAT, WorkerRole.EMBED})
     memory_kind = MemoryKind.SIZED
     takes_device_names = True
@@ -101,8 +101,8 @@ class IkLlamaAdapter:
     bundled = False
     server_process = ServerProcess(name="llama-server")
 
-    def supports_architecture(self, architecture: str) -> bool:
-        return architecture in self.architectures
+    def arch_set(self, fmt: ModelFormat, role: WorkerRole | None, host: HostCaps) -> ArchSet | None:
+        return ArchSet(ArchKey.GGUF, IK_LLAMA_ARCHS)
 
     def host_gate(self, host: HostCaps) -> HostGate:
         """Pass on a CPU with AVX2 (x86) or NEON (ARM); an unreadable CPU stays selectable."""

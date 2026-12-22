@@ -272,7 +272,7 @@ def test_a_row_with_no_catalog_model_says_the_architecture_is_unknown(
     sentence = _compat_sentence(row).plain
     if compat is ModelCompat.UNSUPPORTED:
         assert sentence == (
-            "Architecture unknown is not in the supported set. Pull may fail at load."
+            "No engine on this computer supports architecture unknown. Pull may fail at load."
         )
     else:
         assert sentence == msg.COMPAT_DETAIL_SENTENCE_UNKNOWN

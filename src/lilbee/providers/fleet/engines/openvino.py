@@ -13,8 +13,9 @@ from typing import Any
 
 from cachetools import TTLCache, cached
 
+from lilbee._generated.engine_archs import LLAMA_CPP_ARCHS
 from lilbee.catalog.hf_client import HfToken
-from lilbee.catalog.types import ModelFormat
+from lilbee.catalog.types import ArchKey, ArchSet, ModelFormat
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.adapters import (
     LLAMA_SPEC_VALUES,
@@ -237,8 +238,8 @@ class OpenvinoAdapter:
     bundled = False
     server_process = ServerProcess(name=_TOOL)
 
-    def supports_architecture(self, architecture: str) -> bool:
-        return True
+    def arch_set(self, fmt: ModelFormat, role: WorkerRole | None, host: HostCaps) -> ArchSet | None:
+        return ArchSet(ArchKey.GGUF, LLAMA_CPP_ARCHS)
 
     def host_gate(self, host: HostCaps) -> HostGate:
         """Linux on x86_64 with Intel graphics or an Intel NPU; the installed runtime decides."""

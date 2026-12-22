@@ -16,11 +16,13 @@ def test_pull_exits_nonzero_on_unsupported() -> None:
     runner = CliRunner()
     with patch(
         "lilbee.cli.model.pull_model_data",
-        side_effect=UnsupportedArchError("acme/foo-GGUF", "kimi_k2"),
+        side_effect=UnsupportedArchError("acme/foo-GGUF", "kimi_k2", frozenset()),
     ):
         result = runner.invoke(model_app, ["pull", "acme/foo-GGUF"])
     assert result.exit_code == 1
-    assert "kimi_k2" in result.stdout
+    assert "No engine on this computer supports the architecture 'kimi_k2'." in (
+        result.stdout.replace("\n", " ")
+    )
     assert "--allow-unsupported" in result.stdout
 
 
@@ -51,7 +53,7 @@ def test_pull_json_mode_emits_structured_error_on_unsupported() -> None:
     try:
         with patch(
             "lilbee.cli.model.pull_model_data",
-            side_effect=UnsupportedArchError("acme/foo-GGUF", "kimi_k2"),
+            side_effect=UnsupportedArchError("acme/foo-GGUF", "kimi_k2", frozenset()),
         ):
             result = runner.invoke(root_app, ["--json", "model", "pull", "acme/foo-GGUF"])
         assert result.exit_code == 1

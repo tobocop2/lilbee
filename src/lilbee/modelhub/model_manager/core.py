@@ -13,7 +13,7 @@ from lilbee.catalog.compat import UnsupportedQuantError
 from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.refs import REPO_ID_HINT, WILDCARD, canonical_ref, model_format
 from lilbee.catalog.refs import parse_model_ref as parse_catalog_ref
-from lilbee.catalog.types import ModelFormat, ModelSource, ModelTask
+from lilbee.catalog.types import DeclaredArch, ModelFormat, ModelSource, ModelTask
 from lilbee.core.config import DEFAULT_HTTP_TIMEOUT
 from lilbee.core.security import validate_path_within
 from lilbee.modelhub.model_manager.types import ModelNotFoundError, ReadOnlySourceError
@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from lilbee.catalog.hf_client import HfClient
     from lilbee.core.config import Config
     from lilbee.providers.fleet.engines.base import EngineAdapter
+    from lilbee.providers.fleet.host_caps import HostCaps
 
 log = logging.getLogger(__name__)
 
@@ -216,7 +217,7 @@ class ModelManager:
         are read-only: their models are managed in their own app and surface
         here once present, so a non-native *source* is refused.
 
-        Native pulls of architectures the bundled llama.cpp doesn't support
+        Native pulls of architectures no engine here lists
         are refused with ``UnsupportedArchError``, and files whose tensors it
         cannot decode with ``UnsupportedQuantError``, unless *allow_unsupported*
         is True. *on_bytes* receives (downloaded_bytes, total_bytes) progress.
@@ -276,32 +277,79 @@ class ModelManager:
             return None, str(exc)
 
     def enforce_arch_compat(self, ref: str) -> None:
-        """Raise UnsupportedArchError if *ref*'s architecture isn't in the supported set.
+        """Refuse a pull of *ref* that this computer cannot run.
+
+        Raises ``NoEngineError`` when it can run no engine of the format of *ref*, and
+        ``UnsupportedArchError`` when no engine lists its architecture.
 
         Public because the pull preflight on the HTTP surface runs the same
         check before starting a download, so a caller learns the model is
         unsupported before any bytes move. A malformed format qualifier has no
         architecture to read; the pull refuses it when it resolves the target.
+        A GGUF ref also raises ``NoEngineError`` when no installed engine loads it.
         """
         try:
             parsed = parse_catalog_ref(ref)
         except ValueError:
             return
-        if parsed.format is not ModelFormat.GGUF:
-            return
-        ref = parsed.canonical
+        from lilbee.catalog import runnable
         from lilbee.catalog.compat import (
             ModelCompat,
             UnsupportedArchError,
             classify,
-            resolve_arch_for_pull,
+            listed_names,
         )
+        from lilbee.catalog.download import repo_role
 
-        engine = self.require_engine(ref)
-        arch_ref = ref if parsed.filename else self._resolved_file_ref(ref, engine)
-        arch = resolve_arch_for_pull(arch_ref, self._hf_client)
-        if classify(arch, engine) is ModelCompat.UNSUPPORTED:
-            raise UnsupportedArchError(ref, arch)
+        host = runnable.session_host()
+        if parsed.format is ModelFormat.GGUF:
+            ref = parsed.canonical
+            engine = self.require_engine(ref)
+        self._require_runnable_format(parsed.format, host)
+        if parsed.format is ModelFormat.XDNA:
+            return
+        role = repo_role(parsed.hf_repo)
+        if parsed.format is ModelFormat.GGUF:
+            declared = self._header_arch(ref, parsed.filename, engine)
+            engines = runnable.verdict_engines(host, engine)
+        else:
+            declared = self._config_arch(parsed.hf_repo, parsed.format)
+            engines = runnable.runnable_engines(host, runnable.default_offers())
+        if classify(declared, role, engines, host) is ModelCompat.UNSUPPORTED:
+            supported = listed_names(declared, role, engines, host)
+            raise UnsupportedArchError(ref, declared.label, supported)
+
+    @staticmethod
+    def _require_runnable_format(fmt: ModelFormat, host: "HostCaps") -> None:
+        """Raise ``NoEngineError`` when this computer can run no engine that loads *fmt*.
+
+        A format that no engine in this build names still downloads, with the notice.
+        """
+        from lilbee.catalog import runnable
+        from lilbee.providers.base import ProviderErrorKind
+        from lilbee.providers.fleet.engines.choice import NoEngineError
+
+        hidden = runnable.explain([fmt], host, runnable.default_offers())
+        if hidden is not None and hidden.reason is runnable.HiddenReason.HOST_UNSUPPORTED:
+            reason = hidden.text.rstrip(".")
+            raise NoEngineError(
+                f"{reason}. Pass --allow-unsupported to download it anyway.",
+                kind=ProviderErrorKind.BAD_REQUEST,
+            )
+
+    def _header_arch(self, ref: str, filename: str, engine: "EngineAdapter") -> DeclaredArch:
+        """The architecture in the GGUF header of the file a pull of *ref* fetches."""
+        from lilbee.catalog.compat import resolve_arch_for_pull
+
+        arch_ref = ref if filename else self._resolved_file_ref(ref, engine)
+        return DeclaredArch(gguf=resolve_arch_for_pull(arch_ref, self._hf_client))
+
+    def _config_arch(self, hf_repo: str, fmt: ModelFormat) -> DeclaredArch:
+        """The architecture in the ``config.json`` of a model folder on the Hub."""
+        from lilbee.catalog.hf_client import config_identifiers, read_model_config
+
+        model_type, classes = config_identifiers(read_model_config(hf_repo))
+        return DeclaredArch(fmt, model_type=model_type, classes=classes)
 
     def _resolved_file_ref(self, repo_ref: str, engine: "EngineAdapter") -> str:
         """The ref of the file a pull of bare *repo_ref* fetches, else *repo_ref*."""
