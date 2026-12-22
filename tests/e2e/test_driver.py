@@ -899,7 +899,8 @@ def test_an_http_answer_that_breaks_the_expectation_fails_the_step_and_stops_the
     )
     with pytest.raises(StepFailure, match="step 2: status is 404, expected 200"):
         run_scenario(_scenario(*steps), install, tmp_path / "out")
-    with pytest.raises(OSError, match=r"refused|Connection"):
+    # macOS does not answer a connect to a held port that nobody listens on.
+    with pytest.raises(OSError, match=r"refused|Connection|timed out"):
         socket.create_connection(("127.0.0.1", port), timeout=1).close()
 
 
