@@ -51,7 +51,8 @@ def download_target(
     ref = canonical_ref(ref)
     registry = ModelRegistry(cfg.models_dir)
     installed = ref
-    if is_bare_hf_repo(ref):
+    # Only a GGUF ref with no file names one, and the lookup reads every manifest.
+    if model_format(ref) is ModelFormat.GGUF and is_bare_hf_repo(ref):
         installed = registry.installed_ref_for_repo(ref) or ref
     engine = (
         saved_engine(ref)

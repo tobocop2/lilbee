@@ -33,6 +33,7 @@ from lilbee.cli.tui.widgets.model_grid import ModelGrid
 from lilbee.cli.tui.widgets.model_list import ModelList, _render_row
 from lilbee.cli.tui.widgets.task_bar_controller import TaskBarController, download_label
 from lilbee.core.config import cfg
+from lilbee.modelhub.registry import ModelRegistry
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.roles import WorkerRole
 from tests._async_wait import wait_until
@@ -291,15 +292,50 @@ def test_library_row_marks_a_saved_engine_as_not_automatic(monkeypatch):
     assert (shown.engine, shown.engine_auto) == ("ik_llama", False)
 
 
-def test_a_role_that_no_engine_serves_names_no_engine(monkeypatch):
+def test_a_role_that_no_engine_serves_names_no_engine():
     # Only Lemonade loads XDNA, and it does not serve rerank.
     lemonade = SimpleNamespace(name=EngineName.LEMONADE)
-    monkeypatch.setattr(engine_service, "engine_for_format", lambda *_a, **_k: lemonade)
     model = replace(_model(ModelFormat.XDNA, "rank:8b", "model.xclbin"), task=ModelTask.RERANK)
-    assert download_label(model).endswith(" · XDNA")
-    row = catalog_to_row(model, installed=True)
-    shown = with_installed_formats(row, [model.pull_ref])
+    # A nested patch: monkeypatch would undo after the fixture's patch and leave it in place.
+    with patch("lilbee.app.engine_service.engine_for_format", return_value=lemonade):
+        assert download_label(model).endswith(" · XDNA")
+        row = catalog_to_row(model, installed=True)
+        shown = with_installed_formats(row, [model.pull_ref])
     assert (shown.formats, shown.engine) == (("XDNA",), "")
+
+
+def test_engine_reads_of_the_caller_reach_the_engine_lookup():
+    reads = engine_service.read_engines()
+    row = catalog_to_row(_gguf_model(), installed=True)
+    with patch(
+        "lilbee.app.download_label.format_engine", return_value=("llama.cpp", None)
+    ) as engine:
+        download_target(_GGUF_REF, reads=reads)
+        with_installed_formats(row, [_GGUF_REF], reads)
+    assert [call.args[1] is reads for call in engine.call_args_list] == [True, True]
+
+
+def test_library_row_with_no_catalog_model_takes_the_first_installed_file():
+    row = replace(catalog_to_row(_gguf_model(), installed=True), catalog_model=None)
+    shown = with_installed_formats(row, [_MLX_REF, _GGUF_REF])
+    assert (shown.formats, shown.engine) == (("GGUF", "MLX"), "mlx")
+
+
+def test_bare_repo_takes_the_role_of_its_installed_file():
+    install_fake_model("acme/plain-GGUF", "plain-Q4_K_M.gguf", "embedding")
+    with patch("lilbee.app.download_label.format_engine", return_value=(None, None)) as engine:
+        download_target("acme/plain-GGUF")
+    assert engine.call_args.args[2] is WorkerRole.EMBED
+
+
+def test_only_a_gguf_repo_with_no_file_reads_the_installed_models():
+    row = catalog_to_row(_gguf_model(), installed=True)
+    with patch.object(ModelRegistry, "list_installed", return_value=[]) as scan:
+        download_target(_MLX_REF)
+        with_installed_formats(row, [_MLX_REF, _GGUF_REF])
+        assert scan.call_count == 0
+        download_target("acme/Qwen3-8B")
+    assert scan.call_count == 1
 
 
 @pytest.mark.parametrize("view", ["grid", "list"])
@@ -311,6 +347,13 @@ async def test_library_row_shows_both_installed_formats(monkeypatch, view):
     monkeypatch.setattr(f"{_CATALOG}.get_families", lambda **_kw: [])
     monkeypatch.setattr(f"{_CATALOG}.classify_all_remote_models", lambda: [])
     monkeypatch.setattr("lilbee.modelhub.model_manager.discover_api_model_groups", lambda: [])
+    reads_passed = []
+
+    def spy(row, identities, reads=None):
+        reads_passed.append(reads)
+        return with_installed_formats(row, identities, reads)
+
+    monkeypatch.setattr(f"{_CATALOG}.with_installed_formats", spy)
     set_services(make_mock_services(model_manager=manager))
     try:
         async with _CatalogApp().run_test(size=(120, 40)) as pilot:
@@ -338,5 +381,6 @@ async def test_library_row_shows_both_installed_formats(monkeypatch, view):
                 [row] = [r for r in rows if r is not None]
                 text = _render_row(row).plain
             assert "GGUF, MLX" in text, text
+            assert reads_passed and None not in reads_passed
     finally:
         set_services(None)

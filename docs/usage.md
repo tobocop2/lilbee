@@ -801,7 +801,7 @@ lilbee --json wiki wipe --yes                  # delete every generated page and
 
 // lilbee --json model pull <ref>  (streams events, then a final "done" line)
 // "format" is the weight format, "engine" the engine that runs it (null when none does);
-// a pull from a remote server has neither
+// for a pull from a remote server, progress events omit both and the done line sets both to null
 {"event": "progress", "model": "...", "bytes": 12345678, "total": 999999999, "format": "gguf", "engine": "llama.cpp"}
 {"event": "done", "model": "...", "installed": true, "format": "gguf", "engine": "llama.cpp"}
 // "warning" is optional: it is a string only when the pull could not confirm a vision projector
