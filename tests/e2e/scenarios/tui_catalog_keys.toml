@@ -242,12 +242,21 @@ keys = ["Escape"]
 [scenario.steps.expect]
 screen_contains = ["1 Discover"]
 
+# o picks the cloud source, which has no chat model here, so the count of loaded models moves into view.
 [[scenario.steps]]
 kind = "tui"
-keys = ["n", "o"]
-wait_for = "keep scrolling for more"
+keys = ["o"]
+wait_for = "48 loaded"
 [scenario.steps.expect]
-screen_contains = ["loaded · keep scrolling for more"]
+screen_contains = ["48 loaded · keep scrolling for more"]
+
+# n loads one more page of 24 models.
+[[scenario.steps]]
+kind = "tui"
+keys = ["n"]
+wait_for = "72 loaded"
+[scenario.steps.expect]
+screen_contains = ["72 loaded · keep scrolling for more"]
 
 [[scenario.steps]]
 kind = "tui"
@@ -294,6 +303,36 @@ keys = ["g", "BSpace"]
 wait_for = "Delete Qwen/"
 [scenario.steps.expect]
 screen_contains = ["Delete Qwen/Qwen3-4B-GGUF? Press d again to confirm"]
+
+# The tab strip takes the focus and the grid drops its cursor, so Down comes from the screen and not from the grid.
+[[scenario.steps]]
+kind = "tui"
+keys = ["BTab", "BTab"]
+[scenario.steps.expect]
+screen_contains = ["6 Library", "scripted-writer"]
+screen_not_contains = ["D / ⌫ to delete"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Down"]
+wait_for = "D / ⌫ to delete"
+[scenario.steps.expect]
+screen_contains = ["D / ⌫ to delete"]
+
+# The tab strip takes the focus and the grid drops its cursor, so Up comes from the screen and not from the grid.
+[[scenario.steps]]
+kind = "tui"
+keys = ["BTab", "BTab"]
+[scenario.steps.expect]
+screen_contains = ["6 Library", "scripted-writer"]
+screen_not_contains = ["D / ⌫ to delete"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Up"]
+wait_for = "D / ⌫ to delete"
+[scenario.steps.expect]
+screen_contains = ["D / ⌫ to delete"]
 
 [[scenario.steps]]
 kind = "tui"
