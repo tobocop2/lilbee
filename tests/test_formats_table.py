@@ -59,8 +59,8 @@ class TestFormatsTable:
         assert generator.ARCHIVE_NOTE in block
 
     def test_code_row_counts_tree_sitter_languages(self, block):
-        count = len(get_args(SupportedLanguage))
-        assert f"[{count} languages]" in block
+        hundreds = len(get_args(SupportedLanguage)) // 100
+        assert f"[{hundreds}00+ languages]" in block
         assert "`.py`" in block
 
     def test_lead_line_carries_live_counts(self, block):
