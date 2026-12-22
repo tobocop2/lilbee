@@ -1,4 +1,4 @@
-"""The installed rows of the catalog Library tab keep one order on every build path."""
+"""Every build path gives the catalog Library tab the same rows in one order."""
 
 from __future__ import annotations
 
@@ -8,17 +8,24 @@ from unittest.mock import MagicMock
 
 import pytest
 from textual.pilot import Pilot
-from textual.widgets import TabbedContent
+from textual.widgets import Static, TabbedContent
 
 from lilbee.app.services import set_services
 from lilbee.catalog.models import CatalogModel, CatalogResult, ModelFamily, ModelVariant
-from lilbee.catalog.types import ModelSource, ModelTask
+from lilbee.catalog.types import KeyStatus, ModelSource, ModelTask
+from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.screens.catalog import CatalogScreen
 from lilbee.cli.tui.screens.catalog_grouping import sort_installed
-from lilbee.cli.tui.screens.catalog_utils import TAB_CHAT, TAB_LIBRARY, LocalCatalogRow
+from lilbee.cli.tui.screens.catalog_utils import (
+    TAB_CHAT,
+    TAB_LIBRARY,
+    CatalogRowKind,
+    LocalCatalogRow,
+)
 from lilbee.cli.tui.widgets.model_grid import ModelGrid
 from lilbee.cli.tui.widgets.model_list import ModelList
 from lilbee.modelhub.model_manager import RemoteModel
+from lilbee.modelhub.model_manager.types import ApiModelGroup
 from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
 from tests.conftest import make_mock_services, make_test_catalog_model
@@ -87,13 +94,15 @@ def manager(monkeypatch: pytest.MonkeyPatch) -> Iterator[MagicMock]:
 
 def _grid_names(screen: CatalogScreen) -> list[str]:
     grids = screen._grid_for_tab(TAB_LIBRARY).query(ModelGrid)
-    return [r.name for g in grids for r in g.rows if r.installed]
+    rows = (r for g in grids for r in g.rows)
+    return [r.name for r in rows if r.kind == CatalogRowKind.LOCAL and r.installed]
 
 
 def _list_names(screen: CatalogScreen) -> list[str]:
     ml = screen.query_one(f"#list-{TAB_LIBRARY}", ModelList)
     rows = (ml.row_at(o.id) for o in ml.options if o.id is not None)
-    return [r.name for r in rows if r is not None and r.installed]
+    local = (r for r in rows if r is not None and r.kind == CatalogRowKind.LOCAL)
+    return [r.name for r in local if r.installed]
 
 
 @asynccontextmanager
@@ -145,6 +154,127 @@ async def test_library_order_holds_after_a_delete_refreshes_it(manager, list_vie
             screen
         )
         manager.remove.assert_called_once_with("test/alpha-GGUF")
+
+
+def _cloud_group(*names: str) -> ApiModelGroup:
+    models = [RemoteModel(n, ModelTask.CHAT, "", "", "openai") for n in names]
+    return ApiModelGroup("openai", "OpenAI", KeyStatus.READY, models)
+
+
+@pytest.fixture
+def cloud(manager: MagicMock, monkeypatch: pytest.MonkeyPatch) -> list[list[ApiModelGroup]]:
+    """Add one never-installed catalog model and one cloud model.
+
+    Item 0 is what the next cloud discovery returns. Each discovery appends one item.
+    """
+    state = [[_cloud_group("gpt-4o")]]
+    models = [_hf_model(name) for name in (*_HF_NAMES, "kilo")]
+    listing = CatalogResult(total=len(models), limit=len(models), offset=0, models=models)
+    monkeypatch.setattr(f"{_CATALOG}.get_catalog", lambda **kwargs: listing)
+
+    def _discover() -> list[ApiModelGroup]:
+        state.append(state[0])
+        return state[0]
+
+    monkeypatch.setattr("lilbee.modelhub.model_manager.discover_api_model_groups", _discover)
+    return state
+
+
+def _grid_rows(screen: CatalogScreen) -> list[str]:
+    """Every heading and row name of the Library grid, top to bottom."""
+    shown: list[str] = []
+    for child in screen._grid_for_tab(TAB_LIBRARY).children:
+        if isinstance(child, ModelGrid):
+            shown.extend(r.name for r in child.rows)
+        elif child.has_class("section-heading"):
+            assert isinstance(child, Static)
+            shown.append(f"# {child.render()}")
+    return shown
+
+
+def _list_rows(screen: CatalogScreen) -> list[str]:
+    """Every heading and row name of the Library list, top to bottom."""
+    ml = screen.query_one(f"#list-{TAB_LIBRARY}", ModelList)
+    shown: list[str] = []
+    for option in ml.options:
+        row = ml.row_at(option.id) if option.id is not None else None
+        shown.append(row.name if row is not None else f"# {option.prompt}")
+    return shown
+
+
+async def _refresh_cloud(pilot: Pilot, state: list[list[ApiModelGroup]]) -> None:
+    """Refresh the catalog the way a changed API key does, and wait for it to land."""
+    runs = len(state)
+    pilot.app.provider_availability_changed_signal.publish(("openai_api_key", "sk-test"))
+    assert await wait_until(pilot, lambda: len(state) > runs, timeout=10.0)
+    await pilot.app.workers.wait_for_complete()
+    await pilot.pause()
+
+
+@pytest.mark.parametrize("list_view", [False, True], ids=["grid", "list"])
+async def test_library_first_render_has_installed_and_cloud_rows_only(cloud, list_view) -> None:
+    rows = _list_rows if list_view else _grid_rows
+    async with _library(list_view=list_view) as (_pilot, screen):
+        names = [name for name in rows(screen) if not name.startswith("# ")]
+        assert names == [*_ORDER, "gpt-4o"]
+
+
+@pytest.mark.parametrize("list_view", [False, True], ids=["grid", "list"])
+async def test_library_rows_hold_after_a_refresh(cloud, list_view) -> None:
+    rows = _list_rows if list_view else _grid_rows
+    async with _library(list_view=list_view) as (pilot, screen):
+        before = rows(screen)
+        await _refresh_cloud(pilot, cloud)
+        assert rows(screen) == before
+
+
+@pytest.mark.parametrize("list_view", [False, True], ids=["grid", "list"])
+async def test_library_rows_hold_after_a_delete(cloud, manager, list_view) -> None:
+    rows = _list_rows if list_view else _grid_rows
+    async with _library(list_view=list_view) as (pilot, screen):
+        expected = [name for name in rows(screen) if name != "Alpha"]
+        await pilot.press(*(("g", "j") if list_view else ("j", "g")))
+        await pilot.press("d", "d")
+        assert await wait_until(pilot, lambda: manager.remove.called, timeout=10.0)
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause()
+        assert rows(screen) == expected
+
+
+@pytest.mark.parametrize("list_view", [False, True], ids=["grid", "list"])
+async def test_library_rows_hold_after_the_tab_is_opened_again(cloud, list_view) -> None:
+    rows = _list_rows if list_view else _grid_rows
+    async with _library(list_view=list_view) as (pilot, screen):
+        before = rows(screen)
+        tabs = screen.query_one("#catalog-tabs", TabbedContent)
+        await pilot.press("2")
+        assert await wait_until(pilot, lambda: tabs.active == TAB_CHAT, timeout=10.0)
+        await pilot.press("6")
+        assert await wait_until(pilot, lambda: tabs.active == TAB_LIBRARY, timeout=10.0)
+        await pilot.pause()
+        assert rows(screen) == before
+
+
+async def test_library_grid_keeps_focus_when_a_refresh_removes_a_section(cloud) -> None:
+    async with _library(list_view=False) as (pilot, screen):
+        await pilot.press("j", "g")
+        assert isinstance(screen.focused, ModelGrid)
+        cloud[0] = []
+        await _refresh_cloud(pilot, cloud)
+        assert "gpt-4o" not in _grid_rows(screen)
+        assert isinstance(screen.focused, ModelGrid)
+        assert screen.focused.is_attached
+        assert screen.focused.highlighted == 0
+
+
+async def test_library_cloud_count_follows_a_refresh(cloud) -> None:
+    async with _library(list_view=False) as (pilot, screen):
+        label = screen.query_one("#sort-label", Static)
+        summary = msg.CATALOG_FRONTIER_SUMMARY
+        assert str(label.render()) == summary.format(count=1, providers=1)
+        cloud[0] = [_cloud_group("gpt-4o", "o3")]
+        await _refresh_cloud(pilot, cloud)
+        assert str(label.render()) == summary.format(count=2, providers=1)
 
 
 def _row(name: str, *, ref: str, installed: bool = True) -> LocalCatalogRow:
