@@ -87,6 +87,7 @@ scripts/*
 !scripts/publish_mcp_registry.sh
 !scripts/publish_npm.sh
 !scripts/check_flake_pins.sh
+!scripts/check_fork_sync.sh
 !scripts/qa/
 scripts/qa/*
 !scripts/qa/*.py
