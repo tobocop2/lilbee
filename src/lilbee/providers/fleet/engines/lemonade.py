@@ -18,7 +18,11 @@ from lilbee.catalog.xdna import read_checkpoint, read_context_length
 from lilbee.core.config import active_config
 from lilbee.core.file_replace import replace_past_sharing_refusal
 from lilbee.providers.base import ProviderError, ProviderErrorKind
-from lilbee.providers.fleet.adapters import NO_SPEC_VALUES, RoleServerSpec
+from lilbee.providers.fleet.adapters import (
+    NO_SPEC_VALUES,
+    RoleServerSpec,
+    attention_args,
+)
 from lilbee.providers.fleet.devices import DeviceProbe
 from lilbee.providers.fleet.engine_manifest import pack_digest, pack_platforms
 from lilbee.providers.fleet.engine_store import engines_root
@@ -60,7 +64,7 @@ _ENDPOINTS = {
     WorkerRole.CHAT: "/v1/chat/completions",
     WorkerRole.EMBED: "/v1/embeddings",
 }
-_DATA_DIRNAME = "lemonade-data"
+_DATA_DIRNAME = ".lemonade-data"
 _RECIPE = "flm"
 _RECIPE_LLAMACPP = "llamacpp"
 _USER_PREFIX = "user."
@@ -232,17 +236,25 @@ def _registration(role: WorkerRole, request: LaunchRequest) -> dict[str, dict[st
     return {_entry_name(role): entry}
 
 
-def _recipe_options(role: WorkerRole, request: LaunchRequest) -> dict[str, dict[str, Any]]:
-    """The ``recipe_options.json`` content: the window, a CPU backend and the batch size.
+def _llama_args(request: LaunchRequest) -> list[str]:
+    """The planned flags that ``lemond`` passes on to its llama-server."""
+    args = attention_args(request.flash_attn, request.cache_type)
+    if request.batch_size is not None:
+        batch = str(request.batch_size)
+        args += ["--batch-size", batch, "--ubatch-size", batch]
+    return args
 
-    A GGUF embed role names its batch, or llama-server refuses an input over 512 tokens.
+
+def _recipe_options(role: WorkerRole, request: LaunchRequest) -> dict[str, dict[str, Any]]:
+    """The ``recipe_options.json`` content: the window, a CPU backend and llama-server flags.
+
+    A GGUF launch names the cache the memory estimate assumes and the planned batch size.
     """
     options: dict[str, Any] = {_KEY_CTX: request.ctx_per_slot * request.slots}
     if request.target is RoleTarget.CPU:
         options[_KEY_BACKEND] = _BACKEND_CPU
-    if request.batch_size is not None and starts_with_gguf_magic(request.model_path):
-        batch = request.batch_size
-        options[_KEY_LLAMA_ARGS] = f"--batch-size {batch} --ubatch-size {batch}"
+    if starts_with_gguf_magic(request.model_path) and (args := _llama_args(request)):
+        options[_KEY_LLAMA_ARGS] = " ".join(args)
     return {model_name(role): options}
 
 
@@ -267,7 +279,6 @@ class LemonadeAdapter:
     name = EngineName.LEMONADE
     architectures: frozenset[str] = frozenset()
     served_roles = frozenset(_ENDPOINTS)
-    memory_kind = MemoryKind.FIXED_RESERVE
     takes_device_names = False
     spec_values = NO_SPEC_VALUES
     max_spec_slots: int | None = None
@@ -288,6 +299,12 @@ class LemonadeAdapter:
         if self.host_gate(host).ok and not uses_npu(host):
             return frozenset({ModelFormat.XDNA, ModelFormat.GGUF})
         return frozenset({ModelFormat.XDNA})
+
+    @property
+    def memory_kind(self) -> MemoryKind:
+        """Sized where GGUF loads, so the window shrinks to fit; else a fixed reserve."""
+        sized = ModelFormat.GGUF in self.formats
+        return MemoryKind.SIZED if sized else MemoryKind.FIXED_RESERVE
 
     def parse_models(self, payload: Any) -> list[CatalogModel]:
         return parse_models(payload)
