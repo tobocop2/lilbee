@@ -266,6 +266,15 @@ class TestPull:
         pull.hub = make_test_catalog_model(hf_repo=_EMBED_REPO)
         assert pull(_EMBED_TYPED) == [_EMBED_REPO]
 
+    def test_it_asks_the_hub_for_the_typed_repo_and_format(
+        self, models_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        typed = (_EMBED_REPO.upper(), ModelFormat.GGUF)
+        answers = {typed: make_test_catalog_model(hf_repo=_EMBED_REPO)}
+        pull = _Pull(monkeypatch)
+        monkeypatch.setattr(pull.manager._hf_client, "fetch_model", lambda *key: answers.get(key))
+        assert pull(_EMBED_TYPED) == [_EMBED_REPO]
+
     @pytest.mark.parametrize("hub_id", [None, "Lantern/Beacon-GGUF"], ids=["silent", "renamed"])
     def test_it_writes_the_typed_repo_when_the_hub_names_no_spelling(
         self, models_dir: Path, monkeypatch: pytest.MonkeyPatch, hub_id: str | None

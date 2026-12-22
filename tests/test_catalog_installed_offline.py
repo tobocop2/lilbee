@@ -209,6 +209,14 @@ def test_an_installed_row_keeps_its_local_data_while_the_hub_is_down(hub_down, m
     assert row.gguf_filename == "aurora-8b-Q4_K_M.gguf"
 
 
+def test_an_installed_row_is_supported_while_the_hub_is_down(hub_down, manager) -> None:
+    result = get_catalog(hf_client=get_services().hf_client, model_manager=manager, installed=True)
+    assert {m.hf_repo: m.compat for m in result.models} == {
+        _CHAT_REPO: ModelCompat.SUPPORTED,
+        _EMBED_REPO: ModelCompat.SUPPORTED,
+    }
+
+
 @pytest.mark.parametrize(
     ("arch", "compat"),
     [("llama", ModelCompat.SUPPORTED), ("no-such-arch", ModelCompat.UNSUPPORTED)],
