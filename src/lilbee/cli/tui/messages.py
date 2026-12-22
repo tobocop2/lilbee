@@ -400,6 +400,9 @@ CONTEXT_CHIP_TOOLTIP = (
     "chat_compaction in Settings to condense them into a summary instead."
 )
 
+RELEASE_AVAILABLE = "lilbee {version} is out. To upgrade: {command}"
+RELEASE_UPGRADE_AUR = "update the AUR package {name}"
+
 # Rules drawn in the log where the model's view of the chat changes. The
 # transcript above them stays whole and scrollable, so every one of these is
 # about what the model is *sent*, never about deleting anything.

@@ -102,6 +102,7 @@ jobs:
             LILBEE_VERSION=${{ steps.info.outputs.version }}
             CUDA_BASE=nvidia/cuda:12.4.1-runtime-ubuntu22.04
             CUDA_ASSET=lilbee-compat-linux-x86_64-cu124
+            IMAGE_TAG=compat-cuda
           tags: |
             ghcr.io/${{ github.repository_owner }}/lilbee:${{ steps.info.outputs.version }}-compat-cuda
             ghcr.io/${{ github.repository_owner }}/lilbee:compat-cuda

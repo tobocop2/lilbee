@@ -259,6 +259,12 @@ class _SysOnATerminal:
 
         return _TerminalStdin(sys.stdout)
 
+    @property
+    def stderr(self) -> object:
+        import sys
+
+        return sys.stderr
+
 
 def _ask(monkeypatch: pytest.MonkeyPatch, answer: str):
     from typer.testing import CliRunner

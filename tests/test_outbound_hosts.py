@@ -32,6 +32,9 @@ ALLOWED_HOSTS: frozenset[str] = frozenset(
         "api.openai.com",  # OpenAI model list
         "api.mistral.ai",  # Mistral model list
         "api.deepseek.com",  # DeepSeek model list
+        # The release notice: at most one GET a day of lilbee's latest release, with
+        # default headers only. An empty release_check_url turns it off.
+        "api.github.com",
         # Source references: docstrings, ported-from attributions, examples.
         # Present in source but not called at runtime.
         "arxiv.org",

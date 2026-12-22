@@ -20,6 +20,9 @@ RUN useradd -m -u 1000 lilbee
 USER lilbee
 WORKDIR /home/lilbee/data
 ENV LILBEE_DATA_DIR=/home/lilbee/data
+# The tag the release notice names in its pull command.
+ARG IMAGE_TAG=cuda
+ENV LILBEE_IMAGE_TAG=${IMAGE_TAG}
 EXPOSE 8000
 
 ENTRYPOINT ["/usr/local/bin/lilbee"]

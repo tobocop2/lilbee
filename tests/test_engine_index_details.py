@@ -9,13 +9,13 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from lilbee.core import cached_fetch
+from lilbee.core.cached_fetch import read_cache, write_cache
 from lilbee.providers.fleet import engine_index, engine_manifest
 from lilbee.providers.fleet.engine_index import (
     CACHE_NAME,
     PublishedIndex,
     _check_ranges,
-    _read_cache,
-    _write_cache,
     checked_rows,
     compiled_rows,
     fetch_index,
@@ -28,11 +28,12 @@ from tests.test_engine_index import _base, _index, _response, _row
 from tests.test_engine_update import HOST
 
 LOGGER = "lilbee.providers.fleet.engine_index"
+FETCH_LOGGER = "lilbee.core.cached_fetch"
 UTF8 = "utf-8"
 
 
 def _messages(caplog: pytest.LogCaptureFixture) -> list[str]:
-    return [r.getMessage() for r in caplog.records if r.name == LOGGER]
+    return [r.getMessage() for r in caplog.records if r.name in (LOGGER, FETCH_LOGGER)]
 
 
 def test_an_unusable_list_is_logged_with_the_reason(caplog: pytest.LogCaptureFixture) -> None:
@@ -46,10 +47,10 @@ def test_an_unusable_list_is_logged_with_the_reason(caplog: pytest.LogCaptureFix
 def test_a_list_that_cannot_be_read_is_logged_with_its_address(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    caplog.set_level(logging.DEBUG, logger=LOGGER)
+    caplog.set_level(logging.DEBUG, logger=FETCH_LOGGER)
     url = "https://example.test/list.json"
     failing = _response(raises=OSError("no route"))
-    with patch.object(engine_index.httpx, "get", return_value=failing):
+    with patch.object(cached_fetch.httpx, "get", return_value=failing):
         assert fetch_index(url) is None
     assert _messages(caplog) == [f"The published engine list at {url} cannot be read: no route"]
 
@@ -57,10 +58,10 @@ def test_a_list_that_cannot_be_read_is_logged_with_its_address(
 def test_a_cache_that_cannot_be_written_is_logged_with_its_path(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    caplog.set_level(logging.DEBUG, logger=LOGGER)
+    caplog.set_level(logging.DEBUG, logger=FETCH_LOGGER)
     cache = tmp_path / CACHE_NAME
     with patch.object(Path, "replace", side_effect=OSError("read only")):
-        _write_cache(cache, [])
+        assert write_cache(cache, [], label="engine list") is False
     assert _messages(caplog) == [f"The engine list cache {cache} cannot be written: read only"]
 
 
@@ -98,8 +99,8 @@ def test_the_cache_is_written_and_read_as_utf8(
 ) -> None:
     rows = [_row(_base(), version="1.9.5")]
     seen = _Reads(monkeypatch)
-    _write_cache(tmp_path / CACHE_NAME, rows)
-    assert _read_cache(tmp_path / CACHE_NAME) == rows
+    write_cache(tmp_path / CACHE_NAME, rows, label="engine list")
+    assert read_cache(tmp_path / CACHE_NAME, checked_rows) == rows
     assert seen.write == [UTF8]
     assert seen.read == [UTF8]
 
