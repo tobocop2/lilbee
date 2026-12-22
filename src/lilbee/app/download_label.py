@@ -33,7 +33,7 @@ class DownloadTarget:
 
     def wire_fields(self) -> dict[str, str | None]:
         """The ``format`` and ``engine`` fields of a pull event or result."""
-        return {"format": self.format.value, "engine": self.engine}
+        return {"format": self.format, "engine": self.engine}
 
 
 def download_target(

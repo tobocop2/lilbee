@@ -182,7 +182,7 @@ class PullResult(BaseModel):
     status: PullStatus
     path: str | None = None
     warning: str | None = None
-    format: str | None = None
+    format: ModelFormat | None = None
     engine: str | None = None
 
 

@@ -4,6 +4,7 @@ import logging
 import os
 import shutil
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -27,8 +28,6 @@ from lilbee.runtime.console import PlainConsole, live_progress, styled
 from lilbee.runtime.progress.columns import literal_text_column
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     from lilbee.catalog.hf_client import HfClient
 
 log = logging.getLogger(__name__)
