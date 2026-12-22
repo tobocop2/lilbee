@@ -8,6 +8,7 @@ when the user activates a non-heading row.
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar, NamedTuple
@@ -86,6 +87,14 @@ class ModelList(ClampedOptionList):
                 self.highlighted = index
                 return
         self.action_first()
+
+    def selectable_index(self, index: int, delta: int = 0) -> int | None:
+        """Option index *delta* rows from *index*, skipping headings and stopping at the ends."""
+        selectable = [i for i, option in enumerate(self.options) if not option.disabled]
+        if not selectable:
+            return None
+        position = bisect_left(selectable, index) + delta
+        return selectable[max(0, min(position, len(selectable) - 1))]
 
     def append_rows(self, rows: list[CatalogRow]) -> None:
         """Append rows under the existing sections without rebuilding."""

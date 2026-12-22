@@ -5,11 +5,13 @@ from __future__ import annotations
 import threading
 
 import pytest
+from textual import events
 from textual.app import ComposeResult
 from textual.widgets import Input, TabbedContent
 
 from lilbee.catalog.models import CatalogResult
 from lilbee.cli.tui.screens.catalog import CatalogScreen
+from lilbee.cli.tui.screens.catalog_grouping import GridSection
 from lilbee.cli.tui.screens.catalog_utils import LocalCatalogRow, row_delete_id
 from lilbee.cli.tui.widgets.model_grid import ModelGrid
 from lilbee.cli.tui.widgets.model_list import ModelList, ModelListSection
@@ -260,3 +262,89 @@ async def test_list_rebuild_follows_the_highlighted_row(rebuilt: list[str], expe
         row = ml.highlighted_row()
         assert row is not None
         assert row.name == expected
+
+
+@pytest.mark.parametrize("view", [(), ("v",)], ids=["grid", "list"])
+@pytest.mark.parametrize("key", ["3", "4", "6"])
+async def test_discover_picked_at_once_after_a_tab_key_stays_unfocused(
+    view: tuple[str, ...], key: str
+) -> None:
+    async with _CatalogHost().run_test(size=(120, 40)) as pilot:
+        screen = await _open_chat(pilot)
+        _mark_first_card_installed(screen)
+        for toggle in view:
+            await pilot.press(toggle)
+        await pilot.pause()
+        # Queue both keys before the screen can handle the first one.
+        for queued in (key, "1"):
+            pilot.app.post_message(events.Key(queued, queued))
+        tabs = screen.query_one("#catalog-tabs", TabbedContent)
+        await wait_until(pilot, lambda: tabs.active == "discover")
+        await pilot.pause()
+        await pilot.pause()
+        assert tabs.active == "discover"
+        assert screen.focused is None
+
+
+async def _open_library_list(pilot) -> ModelList:
+    """Show the Library list with two headed sections and the cursor on its first row."""
+    screen = await _open_chat(pilot)
+    _mark_first_card_installed(screen)
+    await pilot.press("v")
+    await _switch_to(pilot, screen, "6", "library")
+    await wait_until(pilot, lambda: _highlighted_list_row(screen) is not None)
+    await pilot.app.workers.wait_for_complete()
+    await pilot.pause()
+    library = screen.focused
+    assert isinstance(library, ModelList)
+    library.set_rows([*_installed_section(["a", "b"]), *_installed_section(["c"])])
+    library.action_first()
+    return library
+
+
+@pytest.mark.parametrize(
+    ("keys", "expected"),
+    [
+        (("g",), "a"),
+        (("k",), "a"),
+        (("j", "j"), "c"),
+        (("j", "j", "k"), "b"),
+        (("j", "j", "j"), "c"),
+        (("G", "ctrl+u"), "a"),
+    ],
+    ids=["g", "k-at-top", "j-down", "k-up", "j-at-end", "page-up"],
+)
+async def test_list_cursor_keys_never_land_on_a_heading(
+    keys: tuple[str, ...], expected: str
+) -> None:
+    async with _CatalogHost().run_test(size=(120, 40)) as pilot:
+        library = await _open_library_list(pilot)
+        for key in keys:
+            await pilot.press(key)
+        row = library.highlighted_row()
+        assert row is not None
+        assert row.name == expected
+
+
+async def test_page_down_counts_rows_and_steps_over_a_heading() -> None:
+    async with _CatalogHost().run_test(size=(120, 40)) as pilot:
+        library = await _open_library_list(pilot)
+        first_section = [f"a{index}" for index in range(10)]
+        library.set_rows([*_installed_section(first_section), *_installed_section(["b0", "b1"])])
+        library.action_first()
+        # The test host leaves the app focus on a view tab, which takes space.
+        await pilot.press("ctrl+d")
+        row = library.highlighted_row()
+        assert row is not None
+        assert row.name == "b0"
+
+
+async def test_the_cursor_skips_a_section_that_is_being_removed() -> None:
+    async with _CatalogHost().run_test(size=(120, 40)) as pilot:
+        screen = await _open_chat(pilot)
+        container = screen._grid_for_tab("chat")
+        sections = [GridSection(g.name or "", list(g.rows)) for g in container.query(ModelGrid)]
+        screen._remount_grid_sections(sections, 0)
+        screen.set_focus(None)
+        screen._focus_first_result()
+        assert screen.focused in container.displayed_children

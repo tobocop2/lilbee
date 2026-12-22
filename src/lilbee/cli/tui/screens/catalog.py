@@ -888,12 +888,11 @@ class CatalogScreen(Screen[None]):
 
     def _focus_first_grid_card(self) -> None:
         """Put the grid cursor on the first card of the first populated grid."""
-        for grid in self._grid_container.query(ModelGrid):
-            if grid.rows:
-                # Widget.focus() queues the move, which can take focus back from the filter.
-                self.set_focus(grid)
-                grid.highlighted = 0
-                return
+        grids = self._pane_grids_with_rows()
+        if grids:
+            # Widget.focus() queues the move, which can take focus back from the filter.
+            self.set_focus(grids[0])
+            grids[0].highlighted = 0
 
     def _trigger_remote_search(self, query: str) -> None:
         """Fire the HF search worker for the active task, unless one is in flight.
@@ -1809,9 +1808,9 @@ class CatalogScreen(Screen[None]):
         self._grid_container.scroll_end(animate=False, immediate=True)
 
     def _pane_grids_with_rows(self) -> list[ModelGrid]:
-        """The active pane's ModelGrids that have cards (empty rails skipped)."""
+        """The active pane's ModelGrids that have cards and are not being removed."""
         try:
-            return [g for g in self._grid_container.query(ModelGrid) if g.rows]
+            return [g for g in _shown_sections(self._grid_container)[0] if g.rows]
         except NoMatches:
             return []
 
@@ -2157,8 +2156,9 @@ class CatalogScreen(Screen[None]):
             self.call_after_refresh(self._focus_tab_cursor)
 
     def _focus_tab_cursor(self) -> None:
-        """Put the cursor on the first result of the shown tab, unless the filter has focus."""
-        if not self._search_focused:
+        """Put the cursor on the first result, unless Discover is shown or the filter has focus."""
+        shown = self.query_one("#catalog-tabs", TabbedContent).active
+        if shown != TAB_DISCOVER and not self._search_focused:
             self._focus_first_result()
 
     def _populate_discover_rails(self) -> None:
@@ -2482,13 +2482,12 @@ class CatalogScreen(Screen[None]):
             return self.focused
         return None
 
-    def _focus_list_item(self, index: int) -> None:
-        """Highlight the row at *index*, clamped to the visible range."""
-        count = self._list_widget.option_count
-        if not count:
+    def _focus_list_item(self, index: int, delta: int = 0) -> None:
+        """Highlight the row *delta* rows from *index*, never a section heading."""
+        target = self._list_widget.selectable_index(index, delta)
+        if target is None:
             return
-        clamped = max(0, min(index, count - 1))
-        self._list_widget.highlighted = clamped
+        self._list_widget.highlighted = target
         # Reached from call_after_refresh, so it can run after the user has opened
         # the filter with `/`; taking the cursor back would strand them mid-keystroke.
         if self._search_focused:
@@ -2504,7 +2503,7 @@ class CatalogScreen(Screen[None]):
         if idx is None:
             self._focus_list_item(0)
             return
-        self._focus_list_item(idx + delta)
+        self._focus_list_item(idx, delta)
         self._maybe_prefetch_on_nav()
 
     def _maybe_prefetch_on_nav(self) -> None:
