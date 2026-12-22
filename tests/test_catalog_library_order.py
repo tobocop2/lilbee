@@ -257,6 +257,43 @@ async def test_library_rows_hold_after_the_tab_is_opened_again(cloud, list_view)
         assert rows(screen) == before
 
 
+@pytest.mark.parametrize(
+    "newly_installed", [[], ["aardvark"]], ids=["section_only", "model_sorts_first"]
+)
+async def test_library_grid_cursor_stays_on_its_card_when_a_section_appears(
+    cloud, manager, monkeypatch: pytest.MonkeyPatch, newly_installed: list[str]
+) -> None:
+    models = [_hf_model(name) for name in (*_HF_NAMES, "aardvark")]
+    listing = CatalogResult(total=len(models), limit=len(models), offset=0, models=models)
+    monkeypatch.setattr(f"{_CATALOG}.get_catalog", lambda **kwargs: listing)
+    cloud[0] = []
+    async with _library(list_view=False) as (pilot, screen):
+        await pilot.press("j", "g", "right")
+        assert _cursor_name(screen) == "bravo"
+        identities = manager.list_native_identities()
+        added = [_hf_model(name).ref for name in newly_installed]
+        manager.list_native_identities.side_effect = lambda: [*identities, *added]
+        # The install marks a delete re-reads; the cloud refresh then rebuilds the grid.
+        screen._fetch_installed_names()
+        cloud[0] = [_cloud_group("gpt-4o")]
+        await _refresh_cloud(pilot, cloud)
+        installed = [name.title() for name in newly_installed] + _ORDER
+        expected = ["# Installed", *installed, "# Cloud", "gpt-4o"]
+        assert await wait_until(pilot, lambda: _grid_rows(screen) == expected, timeout=10.0), (
+            _grid_rows(screen)
+        )
+        await pilot.pause()
+        assert _cursor_name(screen) == "bravo"
+
+
+def _cursor_name(screen: CatalogScreen) -> str:
+    """Name of the card under the grid cursor."""
+    grid = screen.focused
+    assert isinstance(grid, ModelGrid)
+    assert grid.highlighted is not None
+    return grid.rows[grid.highlighted].name
+
+
 async def test_library_grid_keeps_focus_when_a_refresh_removes_a_section(cloud) -> None:
     async with _library(list_view=False) as (pilot, screen):
         await pilot.press("j", "g")

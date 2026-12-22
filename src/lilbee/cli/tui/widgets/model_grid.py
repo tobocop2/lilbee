@@ -170,30 +170,35 @@ class ModelGrid(Widget, can_focus=True):
         the new dataset; resetting it would strand the cursor mid-navigation.
         """
         previous_index = self.highlighted
-        previous_key = (
-            row_key(self._rows[previous_index])
-            if previous_index is not None and 0 <= previous_index < len(self._rows)
-            else None
-        )
+        previous_key = self.highlighted_key
         self._rows = list(rows)
         self._card_cache.clear()
-        self.highlighted = self._relocated_highlight(previous_index, previous_key)
+        self.restore_highlight(previous_index, previous_key)
         self.refresh(layout=True)
 
-    def _relocated_highlight(
-        self, previous_index: int | None, previous_key: tuple[CatalogRowKind, str] | None
-    ) -> int | None:
-        """Where the cursor lands after a dataset replacement."""
-        if not self._rows:
+    @property
+    def highlighted_key(self) -> tuple[CatalogRowKind, str] | None:
+        """Identity of the row under the cursor, or None without one."""
+        index = self.highlighted
+        if index is None or not 0 <= index < len(self._rows):
             return None
-        if previous_key is not None:
-            for index, row in enumerate(self._rows):
-                if row_key(row) == previous_key:
-                    return index
-        if previous_index is not None:
-            return min(previous_index, len(self._rows) - 1)
+        return row_key(self._rows[index])
+
+    def restore_highlight(self, index: int | None, key: tuple[CatalogRowKind, str] | None) -> None:
+        """Put the cursor on the row with identity *key*, else at *index* within the rows."""
+        if not self._rows:
+            self.highlighted = None
+            return
+        if key is not None:
+            for position, row in enumerate(self._rows):
+                if row_key(row) == key:
+                    self.highlighted = position
+                    return
+        if index is not None:
+            self.highlighted = min(index, len(self._rows) - 1)
+            return
         # A focused grid always shows a cursor; an unfocused one stays bare.
-        return 0 if self.has_focus else None
+        self.highlighted = 0 if self.has_focus else None
 
     def on_resize(self) -> None:
         new_cols = self._columns_for_width(self.size.width)

@@ -2277,7 +2277,7 @@ class TestCatalogSmallEdgeBranches:
 
     def test_restore_focused_section_skips_non_matching_grids(self) -> None:
         """`_restore_focused_section` skips grids whose name != target_heading."""
-        from lilbee.cli.tui.screens.catalog import CatalogScreen
+        from lilbee.cli.tui.screens.catalog import CatalogScreen, _GridCursor
         from lilbee.cli.tui.widgets.model_grid import ModelGrid
 
         screen = CatalogScreen.__new__(CatalogScreen)
@@ -2296,17 +2296,15 @@ class TestCatalogSmallEdgeBranches:
         }
         non_match = mock.MagicMock(spec=ModelGrid)
         non_match.name = "OtherName"
-        match = mock.MagicMock(spec=ModelGrid)
-        match.name = "Chat"
-        match.rows = [object(), object()]
+        match = ModelGrid([object(), object()], name="Chat")
         with mock.patch.object(screen, "set_focus") as set_focus:
-            screen._restore_focused_section([non_match, match], ("Chat", 5))
+            screen._restore_focused_section([non_match, match], _GridCursor("Chat", 5, None))
         set_focus.assert_called_once_with(match)
         assert match.highlighted == 1
 
     def test_restore_focused_section_focuses_the_first_grid_when_no_match(self) -> None:
         """`_restore_focused_section` focuses the first grid when no grid matches."""
-        from lilbee.cli.tui.screens.catalog import CatalogScreen
+        from lilbee.cli.tui.screens.catalog import CatalogScreen, _GridCursor
         from lilbee.cli.tui.widgets.model_grid import ModelGrid
 
         screen = CatalogScreen.__new__(CatalogScreen)
@@ -2329,7 +2327,7 @@ class TestCatalogSmallEdgeBranches:
         second = mock.MagicMock(spec=ModelGrid)
         second.name = "Another"
         with mock.patch.object(screen, "set_focus") as set_focus:
-            screen._restore_focused_section([first, second], ("Missing", 3))
+            screen._restore_focused_section([first, second], _GridCursor("Missing", 3, None))
         set_focus.assert_called_once_with(first)
         assert first.highlighted is None
 

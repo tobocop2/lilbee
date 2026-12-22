@@ -216,6 +216,14 @@ class _GridCacheKey(NamedTuple):
     search: str
 
 
+class _GridCursor(NamedTuple):
+    """The focused grid's section heading and the card under its cursor."""
+
+    heading: str
+    position: int | None
+    key: tuple[CatalogRowKind, str] | None
+
+
 def _row_entry_file(row: LocalCatalogRow) -> tuple[str, str]:
     """The repo and file name of the GGUF file *row* stands for; empty when it names none."""
     if row.catalog_model is not None:
@@ -1555,7 +1563,7 @@ class CatalogScreen(Screen[None]):
         self,
         container: VerticalScroll,
         grids: list[ModelGrid],
-        anchor: tuple[str, int | None] | None,
+        anchor: _GridCursor | None,
     ) -> None:
         """Focus the new *grids* of *container*, unless it is hidden or the search has focus.
 
@@ -1570,30 +1578,22 @@ class CatalogScreen(Screen[None]):
         pane = container.parent
         return pane is not None and pane.id == self.query_one("#catalog-tabs", TabbedContent).active
 
-    def _capture_focused_section(self) -> tuple[str, int | None] | None:
-        """Return ``(heading, highlighted_index)`` for the focused grid.
-
-        Heading is read from ``ModelGrid.name`` (set by
-        ``_mount_grid_section``). Used to restore the cursor across a
-        teardown+remount in ``_refresh_grid`` so paginated loads don't
-        yank the user back to the top of the catalog.
-        """
+    def _capture_focused_section(self) -> _GridCursor | None:
+        """Where the cursor sits in the focused grid; the heading is ``ModelGrid.name``."""
         focused = self._focused_grid()
         if not isinstance(focused, ModelGrid) or focused.name is None:
             return None
-        return (focused.name, focused.highlighted)
+        return _GridCursor(focused.name, focused.highlighted, focused.highlighted_key)
 
-    def _restore_focused_section(
-        self, grids: list[ModelGrid], anchor: tuple[str, int | None] | None
-    ) -> None:
-        """Focus the grid of *grids* named by *anchor* at its cursor, else the first grid."""
-        heading, highlighted = anchor if anchor is not None else (None, None)
-        match = next((grid for grid in grids if grid.name == heading), None)
-        if match is None:
+    def _restore_focused_section(self, grids: list[ModelGrid], anchor: _GridCursor | None) -> None:
+        """Focus the grid of *grids* named by *anchor* at its row, else the first grid."""
+        match = None
+        if anchor is not None:
+            match = next((grid for grid in grids if grid.name == anchor.heading), None)
+        if anchor is None or match is None:
             self.set_focus(next(iter(grids)))
             return
-        if highlighted is not None:
-            match.highlighted = min(highlighted, len(match.rows) - 1)
+        match.restore_highlight(anchor.position, anchor.key)
         self.set_focus(match)
 
     def _mount_grid_section(self, section: GridSection, container: VerticalScroll) -> ModelGrid:
