@@ -37,8 +37,8 @@ from lilbee.core.config import cfg
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet.engines import LLAMA
 from lilbee.providers.fleet.engines.base import EngineName
-from lilbee.providers.fleet.engines.tei import BuildPick
 from lilbee.providers.fleet.engines.choice import ADAPTERS, choose_engine
+from lilbee.providers.fleet.engines.tei import BuildPick
 from lilbee.providers.fleet.host_caps import collect
 from lilbee.providers.roles import WorkerRole
 from lilbee.server.handlers.models import enforce_pull_arch_compat
@@ -404,7 +404,7 @@ def test_mlx_refuses_a_model_type_it_does_not_load() -> None:
 
 @pytest.mark.parametrize(
     ("backend", "model_types"),
-    [("cuda_sm80", TEI_CUDA_MODEL_TYPES), ("cpu", TEI_CPU_METAL_MODEL_TYPES)],
+    [("cuda-sm80", TEI_CUDA_MODEL_TYPES), ("cpu", TEI_CPU_METAL_MODEL_TYPES)],
 )
 def test_tei_lists_the_set_of_the_build_for_the_host(monkeypatch, backend, model_types) -> None:
     tei = ADAPTERS[EngineName.TEI]
