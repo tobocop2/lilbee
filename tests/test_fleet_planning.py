@@ -3811,6 +3811,14 @@ def test_llama_role_spec_rerank_uses_rerank_spec() -> None:
     assert spec is ROLE_SPECS[WorkerRole.RERANK]
 
 
+def test_llama_role_spec_rerank_sets_the_pair_flags_from_the_model_file() -> None:
+    meta = {"tokenizer_model": "t5", "bos_token_id": "0", "eos_token_id": "2"}
+
+    spec = LLAMA.role_spec(WorkerRole.RERANK, RerankMode.CROSS_ENCODER, meta)
+
+    assert "tokenizer.ggml.add_sep_token=bool:true" in spec.extra_args
+
+
 def test_llama_role_spec_other_role_uses_role_default() -> None:
     from lilbee.providers.fleet.adapters import ROLE_SPECS
 
