@@ -1,0 +1,244 @@
+"""The rows of an engine's model list sit in their own catalog section, under the engine name."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+from pathlib import Path
+
+import pytest
+from textual.app import ComposeResult
+from textual.pilot import Pilot
+from textual.widgets import Static
+
+from _async_wait import wait_until
+from conftest import stub_hf_listing
+from lilbee.app import engine_service
+from lilbee.app.services import get_services
+from lilbee.catalog import query as _query
+from lilbee.catalog import runnable
+from lilbee.catalog.formatting import enrich_catalog
+from lilbee.catalog.models import CatalogModel
+from lilbee.catalog.query import get_catalog, listed_models
+from lilbee.catalog.types import ModelTask
+from lilbee.cli.tui import messages as msg
+from lilbee.cli.tui.screens.catalog import CatalogScreen
+from lilbee.cli.tui.screens.catalog_grouping import listed_sections
+from lilbee.cli.tui.screens.catalog_utils import catalog_to_row
+from lilbee.cli.tui.widgets.catalog_card_shared import _local_card_lines
+from lilbee.cli.tui.widgets.catalog_detail import _description_text
+from lilbee.cli.tui.widgets.model_grid import ModelGrid
+from lilbee.cli.tui.widgets.model_list import _local_meta_strip, section_title
+from lilbee.providers.fleet import host_caps
+from lilbee.providers.fleet.engines import lemonade
+from lilbee.providers.fleet.engines.base import EngineName
+from lilbee.providers.fleet.engines.lemonade import LEMONADE
+from lilbee.providers.fleet.engines.lemonade_models import parse_models
+from tests._lilbee_app_test_host import LilbeeAppHost
+
+PINNED = json.loads(
+    (Path(__file__).parent / "fixtures" / "engine_model_lists" / "lemonade-pinned.json").read_text(
+        encoding="utf-8"
+    )
+)
+ROWS = parse_models(PINNED)
+CHAT_REFS = [m.pull_ref for m in ROWS if m.task is ModelTask.CHAT]
+XDNA2 = host_caps.collect(
+    system="Linux", machine="x86_64", cpu_info={}, nvidia=None, accel_devices=[("0x1022", "0x17f0")]
+)
+UNREAD_NPU = host_caps.collect(
+    system="Windows", machine="AMD64", cpu_info={}, nvidia=None, accel_devices=None
+)
+HEADING = "NPU models (Lemonade)"
+INSTALL_MARK = "lemonade-embeddable"
+HUB_ROWS = 30
+
+
+def _hub_row(n: int) -> CatalogModel:
+    return CatalogModel(
+        hf_repo=f"hub/model-{n}",
+        gguf_filename="*.gguf",
+        size_gb=1.0,
+        min_ram_gb=2.0,
+        description="",
+        featured=False,
+        downloads=HUB_ROWS - n,
+        task=ModelTask.CHAT,
+    )
+
+
+def _browse(
+    monkeypatch: pytest.MonkeyPatch,
+    host: host_caps.HostCaps = XDNA2,
+    *,
+    installed: bool = False,
+) -> None:
+    monkeypatch.setattr(_query, "get_picks", lambda **_: [])
+    monkeypatch.setattr(runnable, "session_host", lambda: host)
+    monkeypatch.setattr(lemonade.shutil, "which", lambda tool: "/bin/lemond" if installed else None)
+    stub_hf_listing(monkeypatch, {"text-generation": [_hub_row(n) for n in range(HUB_ROWS)]})
+    monkeypatch.setattr(get_services().hf_client, "fetch_engine_models", lambda engine: ROWS)
+
+
+def _listed_row() -> CatalogModel:
+    return dataclasses.replace(ROWS[0], listed_by=EngineName.LEMONADE)
+
+
+def test_the_listed_rows_come_whole_and_the_catalog_can_leave_them_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _browse(monkeypatch)
+    client = get_services().hf_client
+    only = listed_models(ModelTask.CHAT, hf_client=client)
+    assert [m.pull_ref for m in only] == CHAT_REFS
+    assert {m.listed_by for m in only} == {EngineName.LEMONADE}
+    rest = get_catalog(task=ModelTask.CHAT, listed=False, limit=10, hf_client=client)
+    assert {m.listed_by for m in rest.models} == {None}
+    assert len(rest.models) == 10
+    both = get_catalog(task=ModelTask.CHAT, limit=100, hf_client=client)
+    assert [m.pull_ref for m in both.models if m.listed_by] == CHAT_REFS
+
+
+def test_an_enriched_row_keeps_the_engine_name() -> None:
+    page = _query.CatalogResult(total=1, limit=1, offset=0, models=[_listed_row()])
+    assert [e.listed_by for e in enrich_catalog(page, set())] == [EngineName.LEMONADE]
+
+
+@pytest.mark.parametrize(
+    ("host", "installed", "requirement", "step"),
+    [
+        (XDNA2, True, "", ""),
+        (XDNA2, False, "", INSTALL_MARK),
+        (UNREAD_NPU, True, "These models need an AMD XDNA2 NPU.", ""),
+    ],
+    ids=["installed", "not-installed", "npu-unread"],
+)
+def test_the_notes_of_a_model_list(
+    monkeypatch: pytest.MonkeyPatch,
+    host: host_caps.HostCaps,
+    installed: bool,
+    requirement: str,
+    step: str,
+) -> None:
+    _browse(monkeypatch, host, installed=installed)
+    source = engine_service.read_engines().list_sources[EngineName.LEMONADE]
+    assert source.requirement == requirement
+    assert step in source.install_step
+    assert bool(source.install_step) is bool(step)
+
+
+def test_the_install_step_names_the_install_command_of_a_published_pack(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    record = dict(LEMONADE.pin_record(), sha256="0" * 64)
+    monkeypatch.setattr(type(LEMONADE), "pin_record", lambda self: record)
+    monkeypatch.setattr(runnable, "session_host", lambda: XDNA2)
+    assert "lilbee engine install lemonade" in LEMONADE.install_step()
+
+
+def test_one_section_per_engine_counts_its_rows_and_states_the_notes() -> None:
+    rows = [catalog_to_row(_listed_row(), False), catalog_to_row(_hub_row(1), False)]
+    sources = {EngineName.LEMONADE: engine_service.ModelListSource("Needs a part.", "Install it.")}
+    (section,) = listed_sections(rows, sources)
+    assert section.heading == HEADING
+    assert section.rows == rows[:1]
+    assert section.note.split("\n") == ["1 models", "Needs a part.", "Install it."]
+    (bare,) = listed_sections(rows, {})
+    assert bare.note == "1 models"
+    assert str(section_title(HEADING, section.note)) == f"{HEADING}\n{section.note}"
+    assert str(section_title(HEADING, "")) == HEADING
+
+
+def test_a_listed_row_says_who_lists_it_and_when_it_downloads() -> None:
+    note = msg.CATALOG_LISTED_ROW.format(engine="Lemonade")
+    row = catalog_to_row(_listed_row(), False)
+    assert note in _local_meta_strip(row)
+    assert _description_text(row) == note
+    absent = "\n".join(str(line) for line in _local_card_lines(row, selected=False) if line)
+    assert "Lemonade" in absent and msg.CATALOG_LISTED_CARD in absent
+    assert "installed" not in absent
+    present = dataclasses.replace(row, installed=True)
+    card = "\n".join(str(line) for line in _local_card_lines(present, selected=False) if line)
+    assert "installed" in card and msg.CATALOG_LISTED_CARD in card
+
+
+class _App(LilbeeAppHost):
+    def compose(self) -> ComposeResult:
+        yield Static("host")
+
+
+def _headings(screen: CatalogScreen) -> list[str]:
+    return [str(w.render()) for w in screen._grid_container.query(".section-heading")]
+
+
+def _listed_options(screen: CatalogScreen) -> list[str]:
+    options = screen._list_widget
+    return [str(options.get_option_at_index(i).prompt) for i in range(options.option_count)]
+
+
+async def _chat_tab(pilot: Pilot[None]) -> CatalogScreen:
+    screen = CatalogScreen()
+    await pilot.app.push_screen(screen)
+    await pilot.press("2")
+    await pilot.app.workers.wait_for_complete()
+    shown = await wait_until(
+        pilot, lambda: any(h.startswith(HEADING) for h in _headings(screen)), timeout=5.0
+    )
+    assert shown, _headings(screen)
+    return screen
+
+
+async def test_a_tab_key_pressed_as_the_screen_opens_still_fetches_that_tab(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _browse(monkeypatch)
+    async with _App().run_test(size=(120, 40)) as pilot:
+        screen = CatalogScreen()
+        await pilot.app.push_screen(screen)
+        await pilot.press("3")
+        shown = await wait_until(
+            pilot, lambda: any(h.startswith(HEADING) for h in _headings(screen)), timeout=5.0
+        )
+        assert shown, _headings(screen)
+
+
+async def test_the_grid_shows_the_whole_list_after_the_other_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _browse(monkeypatch)
+    async with _App().run_test(size=(120, 40)) as pilot:
+        screen = await _chat_tab(pilot)
+        last = _headings(screen)[-1]
+        assert last.split("\n")[:2] == [HEADING, f"{len(CHAT_REFS)} models"]
+        assert INSTALL_MARK in last
+        grid = list(screen._grid_container.query(ModelGrid))[-1]
+        assert grid.name == HEADING
+        await pilot.press("n")
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause()
+        assert _headings(screen)[-1] == last
+
+
+async def test_the_list_keeps_the_section_last_when_more_rows_arrive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _browse(monkeypatch, installed=True)
+    async with _App().run_test(size=(120, 40)) as pilot:
+        screen = await _chat_tab(pilot)
+        await pilot.press("v")
+        await wait_until(pilot, lambda: screen._list_widget.option_count > HUB_ROWS // 2)
+
+        def section_at() -> int:
+            prompts = _listed_options(screen)
+            found = [i for i, p in enumerate(prompts) if p.startswith(HEADING)]
+            return found[0] if found else -1
+
+        await wait_until(pilot, lambda: section_at() >= 0, timeout=5.0)
+        before = section_at()
+        prompts = _listed_options(screen)
+        assert INSTALL_MARK not in prompts[before]
+        await pilot.press("n")
+        await pilot.app.workers.wait_for_complete()
+        await wait_until(pilot, lambda: section_at() > before, timeout=5.0)
+        after = _listed_options(screen)
+        assert len(after) - section_at() == len(prompts) - before

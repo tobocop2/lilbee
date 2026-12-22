@@ -1,4 +1,4 @@
-"""The catalog screen shows an NPU row, or the note that this host cannot run it."""
+"""The catalog screen shows an NPU row, and only on a host that can run it."""
 
 from __future__ import annotations
 
@@ -15,12 +15,10 @@ from conftest import stub_hf_listing
 from lilbee.app.services import get_services
 from lilbee.catalog import query as _query
 from lilbee.catalog import runnable
-from lilbee.catalog.types import ModelTask
 from lilbee.cli.tui.screens.catalog import CatalogScreen
 from lilbee.cli.tui.screens.catalog_utils import TAB_CHAT
 from lilbee.cli.tui.widgets.model_grid import ModelGrid
 from lilbee.providers.fleet import host_caps
-from lilbee.providers.fleet.engines.lemonade import LEMONADE
 from lilbee.providers.fleet.engines.lemonade_models import parse_models
 from tests._lilbee_app_test_host import LilbeeAppHost
 
@@ -105,19 +103,17 @@ async def test_an_npu_host_shows_the_row_and_no_hidden_note(
 
 
 @SIZES
-async def test_a_host_without_the_npu_shows_the_hidden_note_and_no_row(
+async def test_a_host_without_the_npu_shows_no_row_no_section_and_no_note(
     monkeypatch: pytest.MonkeyPatch, size: tuple[int, int]
 ) -> None:
     _browse(monkeypatch, NO_NPU)
-    reason = LEMONADE.host_gate(NO_NPU).hidden_text
-    # The first listing of the tab hides every NPU chat row; the screen counts each row once.
-    hidden = sum(row.task == ModelTask.CHAT for row in parse_models(PINNED))
-    note = f" · {hidden} hidden (This computer cannot run it. {reason})"
     async with _App().run_test(size=size) as pilot:
         screen = CatalogScreen()
         await pilot.app.push_screen(screen)
         await _search_chat_tab(pilot, screen, "qwen3:4b")
-        shown = await wait_until(pilot, lambda: note in _text(screen), timeout=3.0)
-        assert shown, _text(screen)
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause()
         assert CARD_SIZE_LINE not in _cards(screen)
+        assert "NPU models" not in _text(screen)
+        assert "hidden" not in _text(screen)
         assert "None" not in _text(screen)

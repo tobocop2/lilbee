@@ -7,7 +7,7 @@ import logging
 import os
 import zipfile
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from functools import partial
 from pathlib import Path
@@ -24,7 +24,7 @@ from lilbee.app.version import get_version
 from lilbee.catalog import runnable
 from lilbee.catalog.download import retry_reporter
 from lilbee.catalog.download_progress import make_download_callback
-from lilbee.catalog.models import DownloadProgress
+from lilbee.catalog.models import DownloadProgress, ListsModels
 from lilbee.catalog.refs import ModelRef, canonical_ref, model_format, parse_model_ref
 from lilbee.catalog.runnable import refresh_session_host
 from lilbee.catalog.types import ModelFormat
@@ -66,7 +66,13 @@ from lilbee.providers.fleet.engine_update import (
     start_check,
 )
 from lilbee.providers.fleet.engines import canary, choice
-from lilbee.providers.fleet.engines.base import EngineAdapter, EngineName, UserInstalled, gates
+from lilbee.providers.fleet.engines.base import (
+    EngineAdapter,
+    EngineName,
+    UserInstalled,
+    engine_label,
+    gates,
+)
 from lilbee.providers.fleet.engines.choice import (
     AUTO,
     LIST_HINT,
@@ -771,6 +777,16 @@ class EngineOption:
 
 
 @dataclass(frozen=True)
+class ModelListSource:
+    """What a surface says above the rows of one engine's model list."""
+
+    requirement: str = ""
+    """The hardware the models need; empty when lilbee read that the host has it."""
+    install_step: str = ""
+    """How to get the engine; empty when it is installed."""
+
+
+@dataclass(frozen=True)
 class EngineReads:
     """One read of the engines on disk, shared by every row of one request.
 
@@ -781,13 +797,34 @@ class EngineReads:
     installed: InstalledEngines
     offered: InstalledEngines
     backends: dict[str, str]
+    list_sources: dict[EngineName, ModelListSource] = field(default_factory=dict)
+
+
+def list_label(engine: EngineName) -> str:
+    """The display name of *engine*."""
+    return engine_label(choice.ADAPTERS[engine])
+
+
+def _model_list_sources(installed: choice.InstalledEngines) -> dict[EngineName, ModelListSource]:
+    """The notes of each engine that publishes a model list."""
+    host = runnable.session_host()
+    # isinstance: only some engines publish a model list, so the adapters are narrowed
+    return {
+        name: ModelListSource(
+            requirement="" if adapter.host_gate(host).known else adapter.models_requirement,
+            install_step="" if name in installed else adapter.install_step(),
+        )
+        for name, adapter in choice.ADAPTERS.items()
+        if isinstance(adapter, ListsModels)
+    }
 
 
 def read_engines() -> EngineReads:
     """Read the installed engines and the builds once, for ``engine_options``."""
     installed = installed_engines()
     backends = {b.engine: b.backend for b in builds()}
-    return EngineReads(installed, _host_runnable(installed), backends)
+    notes = _model_list_sources(installed)
+    return EngineReads(installed, _host_runnable(installed), backends, notes)
 
 
 def _auto_now(model: str, reads: EngineReads) -> str | None:

@@ -46,6 +46,7 @@ from lilbee.catalog.query import (
     build_adhoc_entry,
     get_catalog,
     is_rerank_ref,
+    listed_models,
     resolve_pull_target,
     size_bucket,
 )
@@ -78,6 +79,7 @@ __all__ = [
     "get_families",
     "get_picks",
     "is_rerank_ref",
+    "listed_models",
     "make_download_callback",
     "page_window",
     "picks_for",

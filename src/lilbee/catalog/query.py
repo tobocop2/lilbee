@@ -84,6 +84,7 @@ def get_catalog(
     size: CatalogSize | None = None,
     installed: bool | None = None,
     featured: bool | None = None,
+    listed: bool = True,
     fit_filter: Callable[[CatalogModel], bool] | None = None,
     warm_fit: Callable[[Sequence[CatalogModel]], None] | None = None,
     sort: CatalogSort = CatalogSort.FEATURED,
@@ -98,6 +99,7 @@ def get_catalog(
     makes no HuggingFace request. The browse total is unknown because
     HuggingFace exposes no count, so it is None. *warm_fit* gets each batch of rows
     just before *fit_filter* checks them, so their layouts are read at once.
+    *listed* False leaves out the rows of the engines' own model lists.
     """
     all_picks = get_picks(hf_client=hf_client)
     host, offers = runnable.session_host(), default_offers()
@@ -113,8 +115,8 @@ def get_catalog(
     )
     fit = partial(_fit_stage, fit_filter=fit_filter, warm_fit=warm_fit)
     leading = _sort_models(list(fit(m for m in picks if keep(m))), sort)
-    if not featured:
-        engine_rows = _engine_rows(offers, hf_client=hf_client)
+    if not featured and listed:
+        engine_rows = _listed_rows(host, offers, hf_client)
         leading += list(
             fit(m for m in _runnable_rows(engine_rows, host, offers, refused, on_disk) if keep(m))
         )
@@ -169,11 +171,30 @@ def _scan_formats(
     return sorted(runnable_formats(wanted, host, ready) - {ModelFormat.XDNA})
 
 
+def listed_models(task: ModelTask, *, hf_client: HfClient) -> list[CatalogModel]:
+    """Every *task* row of the model lists whose engine runs on this host, in file order."""
+    host = runnable.session_host()
+    offers = default_offers()
+    rows = _listed_rows(host, offers, hf_client)
+    return [m for m in _runnable_rows(rows, host, offers, []) if m.task == task]
+
+
+def _listed_rows(
+    host: HostCaps, offers: Sequence[EngineOffer], hf_client: HfClient
+) -> list[CatalogModel]:
+    """The model-list rows of the engines that run on *host*; no other list is read."""
+    listing = [o for o in offers if runnable.lists_models(o.adapter, host)]
+    return _engine_rows(listing, hf_client=hf_client)
+
+
 def _engine_rows(offers: Sequence[EngineOffer], *, hf_client: HfClient) -> list[CatalogModel]:
     """The rows of the model lists that the offered engines publish, in file order."""
     # isinstance: only some engines publish a model list, so the offers are narrowed by capability
+    # circular: the engine modules import the catalog
+    from lilbee.providers.fleet.engines.base import EngineName
+
     return [
-        m
+        replace(m, listed_by=EngineName(o.adapter.name))
         for o in offers
         if isinstance(o.adapter, ListsModels) and o.state is not EngineState.UNAVAILABLE
         for m in hf_client.fetch_engine_models(o.adapter)

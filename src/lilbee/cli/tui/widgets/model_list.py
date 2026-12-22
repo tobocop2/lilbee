@@ -19,6 +19,7 @@ from textual.message import Message
 from textual.widgets import OptionList
 from textual.widgets.option_list import Option
 
+from lilbee.app import engine_service
 from lilbee.catalog.types import ModelCompat
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.engine_mark import engine_pill
@@ -51,6 +52,7 @@ class ModelListSection(NamedTuple):
 
     heading: str | None
     rows: list[CatalogRow]
+    note: str = ""
 
 
 class ModelList(ClampedOptionList):
@@ -133,7 +135,8 @@ class ModelList(ClampedOptionList):
         idx = start_idx
         for section_n, section in enumerate(sections):
             if section.heading:
-                options.append(_heading_option(section.heading, start_idx + section_n))
+                heading = section_title(section.heading, section.note)
+                options.append(_heading_option(heading, start_idx + section_n))
             for row in section.rows:
                 option_id = f"row-{idx}"
                 self._row_by_option_id[option_id] = row
@@ -152,12 +155,15 @@ class ModelList(ClampedOptionList):
         self.post_message(self.Selected(row))
 
 
-def _heading_option(heading: str, n: int) -> Option:
-    return Option(
-        Content.styled(heading, "bold $accent"),
-        id=f"heading-{n}",
-        disabled=True,
-    )
+def section_title(heading: str, note: str) -> Content:
+    """The heading of a section, with its note lines below in plain muted text."""
+    if not note:
+        return Content(heading)
+    return Content.assemble(heading, "\n", Content.styled(note, "not bold $text-muted"))
+
+
+def _heading_option(title: Content, n: int) -> Option:
+    return Option(title.stylize_before("bold $accent"), id=f"heading-{n}", disabled=True)
 
 
 def _render_row(row: CatalogRow) -> Content:
@@ -243,6 +249,9 @@ def _render_local_meta(row: LocalCatalogRow) -> list[Content]:
 
 def _local_meta_strip(row: LocalCatalogRow) -> list[str]:
     rest: list[str] = []
+    if row.listed_by is not None:
+        label = engine_service.list_label(row.listed_by)
+        rest.append(msg.CATALOG_LISTED_ROW.format(engine=label))
     if row.backend and row.backend != NATIVE_BACKEND:
         rest.append(row.backend)
     if row.formats:

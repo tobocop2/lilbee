@@ -41,6 +41,7 @@ from lilbee.core.health_warnings import HealthWarning
 from lilbee.core.profile_files import ProfileEntry, ProfileFolder, ProfileValidation
 from lilbee.data.store import ChunkType, IndexMismatch, MemoryKind, scope_to_chunk_type
 from lilbee.data.types import SkippedSource
+from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.launch import CtxStep
 from lilbee.providers.roles import EngineBackend, RoleTarget, WorkerRole
 from lilbee.providers.server_registry import RerankWire
@@ -683,6 +684,8 @@ class CatalogEntryResponse(BaseModel):
     """The weight formats this host can run for the row; a pull takes one of them."""
     format_engines: list[FormatEngineResponse] = Field(default_factory=list)
     """The engine of each of ``formats``; empty for a hosted row, which has no format."""
+    listed_by: EngineName | None = None
+    """The engine whose own model list names the row; null for any other row."""
     provider: str = ""
     key_status: KeyStatus | None = None
 

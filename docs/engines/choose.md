@@ -188,3 +188,8 @@ or `xdna`. A reference with no `#format` is GGUF.
 An `xdna` reference names an NPU model by its tag, as in `qwen3:0.6b#xdna`. The pull
 writes a small record and no weights. The record lists the model as installed, so you can
 assign it to a role. Lemonade downloads the model the first time it loads it.
+
+The catalog lists these models under `NPU models (Lemonade)` in each task tab that has one.
+The section shows on a host with an AMD XDNA2 NPU. It also shows where lilbee cannot read the
+NPU, which includes every Windows host, and its heading then says which NPU the models need.
+If Lemonade is not installed, the heading gives the install step.
