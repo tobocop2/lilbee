@@ -11076,9 +11076,9 @@ class TestEmbedTokenCapPins:
         _book_of(monkeypatch, TEI)
         real = TEI.request_profile
         monkeypatch.setattr(
-            TEI,
+            type(TEI),
             "request_profile",
-            lambda role: (
+            lambda _self, role: (
                 real(role)
                 if role is WorkerRole.EMBED
                 else dataclasses.replace(real(WorkerRole.EMBED), input_limit_path=None)

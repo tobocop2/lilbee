@@ -175,7 +175,7 @@ class TestRequireCanary:
 class TestChoice:
     @pytest.fixture(autouse=True)
     def _host_passes(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(ADAPTERS[OV], "host_gate", lambda _host: HostGate(True))
+        monkeypatch.setattr(type(ADAPTERS[OV]), "host_gate", lambda _self, _host: HostGate(True))
 
     def _ask(self, role: WorkerRole | None, **kw: Any) -> Any:
         base: dict[str, Any] = {
