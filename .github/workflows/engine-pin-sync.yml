@@ -108,7 +108,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           {
-            echo "Weekly bump of the engine packs. CI stays red until tobocop2/lilbee-engine-packs publishes the packs of these versions."
+            echo "Weekly bump of the engine packs. CI stays red until tobocop2/lilbee-engine-packs publishes the packs of these versions, and the pack list, the licence records and the conformance records name them."
             echo
             echo '```'
             cat "$RUNNER_TEMP/bump.txt"

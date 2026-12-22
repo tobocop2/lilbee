@@ -38,8 +38,4 @@ jobs:
           version: "latest"
 
       - name: Report each pack that is not published
-        run: |
-          uv run python tools/unpublished_packs.py > "$RUNNER_TEMP/missing.txt"
-          while IFS=: read -r engine version; do
-            bash scripts/engine_pack_issue.sh "${engine}" "Version${version} has no published wheel in tobocop2/lilbee-engine-packs. Read its build runs: https://github.com/tobocop2/lilbee-engine-packs/actions/workflows/build-packs.yml"
-          done < "$RUNNER_TEMP/missing.txt"
+        run: bash scripts/report_unpublished_packs.sh

@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# scripts/start_pack_builds.sh and scripts/engine_pack_issue.sh with a stubbed gh.
+# The scripts that start the pack builds and report the missing packs, with a stubbed gh.
 
 setup() {
   REPO_ROOT="$(cd "${BATS_TEST_DIRNAME}/../.." && pwd)"
@@ -10,7 +10,9 @@ setup() {
   printf '%s\n' '#!/usr/bin/env bash' 'echo "token=${GH_TOKEN-} $*" >> "${GH_LOG}"' 'case "$1 $2" in' \
     '  "issue list") cat "${ISSUES}" ;;' '  "issue view") cat "${VIEW}" ;;' \
     '  "workflow run") exit "${DISPATCH_STATUS:-0}" ;;' 'esac' > "${BIN}/gh"
-  chmod +x "${BIN}/gh"
+  printf '%s\n' '#!/usr/bin/env bash' '[ "$*" = "run python tools/unpublished_packs.py" ] || exit 9' \
+    'printf "%s" "${MISSING-}"' 'exit "${LIST_STATUS:-0}"' > "${BIN}/uv"
+  chmod +x "${BIN}/gh" "${BIN}/uv"
   PATH="${BIN}:${PATH}"
   export GH_TOKEN=own PACKS_TOKEN=packs
   echo '[]' > "${ISSUES}"
@@ -79,4 +81,35 @@ start() {
   done
   run grep -qF -e "issue comment" -e "issue create" "${GH_LOG}"
   [ "$status" -ne 0 ]
+}
+
+@test "each unpublished pack opens the issue of its engine with the version" {
+  export MISSING=$'ik_llama.cpp: 0+gitaaaaaaaaaaaa\nOpenVINO Model Server: 5.0.0\n'
+  run bash "${REPO_ROOT}/scripts/report_unpublished_packs.sh"
+  [ "$status" -eq 0 ]
+  [ "$(grep -c "issue create" "${GH_LOG}")" -eq 2 ]
+  grep -qF -- "token=own issue create --title Engine pack failed: ik_llama.cpp --body Version 0+gitaaaaaaaaaaaa has no published wheel in tobocop2/lilbee-engine-packs." "${GH_LOG}"
+  grep -qF -- "issue create --title Engine pack failed: OpenVINO Model Server --body Version 5.0.0 has no published wheel" "${GH_LOG}"
+}
+
+@test "an unpublished pack with an open issue gets a comment on it" {
+  echo '[{"number": 4, "title": "Engine pack failed: TEI"}]' > "${ISSUES}"
+  echo '{"body": "first", "comments": []}' > "${VIEW}"
+  MISSING='TEI: 3.0.0' run bash "${REPO_ROOT}/scripts/report_unpublished_packs.sh"
+  [ "$status" -eq 0 ]
+  grep -qF -- "issue comment 4 --body Version 3.0.0 has no published wheel" "${GH_LOG}"
+  run grep -qF "issue create" "${GH_LOG}"
+  [ "$status" -ne 0 ]
+}
+
+@test "with every pack published, gh is not called" {
+  run bash "${REPO_ROOT}/scripts/report_unpublished_packs.sh"
+  [ "$status" -eq 0 ]
+  [ ! -e "${GH_LOG}" ]
+}
+
+@test "a list of packs that cannot be read fails and reports nothing" {
+  MISSING='TEI: 3.0.0' LIST_STATUS=1 run bash "${REPO_ROOT}/scripts/report_unpublished_packs.sh"
+  [ "$status" -ne 0 ]
+  [ ! -e "${GH_LOG}" ]
 }
