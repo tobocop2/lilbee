@@ -319,7 +319,10 @@ def test_the_pack_remedy_follows_the_offered_updates(
 def _publish(new_build: int) -> None:
     """Cache a published list with one llama.cpp pack that needs lilbee 9.9."""
     row = _row(_base("llama.cpp"), version=f"1.{new_build}.1", lilbee=">=9.9,<10")
-    (engines_root(cfg.models_dir) / CACHE_NAME).write_text(json.dumps([row]), encoding="utf-8")
+    folder = engines_root(cfg.models_dir)
+    folder.mkdir(parents=True, exist_ok=True)
+    # The process reads the cached list once, so it is written before the first read.
+    (folder / CACHE_NAME).write_text(json.dumps([row]), encoding="utf-8")
     cfg.engine_index_url = "https://example.test/list.json"
 
 
@@ -328,12 +331,12 @@ def test_without_offers_the_cached_pack_list_decides_the_remedy(
     new_build: int, names_update: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     other, running = f"1.{OLD_BUILD - 50}.1", f"1.{OLD_BUILD - 5}.1"
+    _publish(new_build)
     _pack(tmp_path, monkeypatch, other)
     _pack(tmp_path, monkeypatch, running)
     store = EngineStore(engines_root(cfg.models_dir))
     # The build that does not run comes first, so the search must go past it.
     assert [b.version for b in store.installed()] == [other, running]
-    _publish(new_build)
     monkeypatch.setattr(llama_build, "installed_version", {"lilbee": "9.9.0"}.__getitem__)
     found = server_build()
     assert found is not None
