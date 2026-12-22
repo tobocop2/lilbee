@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
+import signal
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -54,6 +57,38 @@ def test_the_terminal_reports_the_exit_status_of_the_program(tmp_path: Path) -> 
         assert terminal.exit_status() == 130
     finally:
         terminal.quit()
+
+
+class _UnreapedServer:
+    """A tmux server that knows the exit status of a dead pane only after a SIGCHLD."""
+
+    def __init__(self) -> None:
+        self.reaped = False
+
+    def has_session(self, name: str) -> bool:
+        return True
+
+    def cmd(self, *args: str) -> SimpleNamespace:
+        if args[-1] == "#{pid}":
+            return SimpleNamespace(stdout=[str(os.getpid())])
+        return SimpleNamespace(stdout=["1 130" if self.reaped else "1 "])
+
+
+@needs_tmux
+def test_the_terminal_gets_the_exit_status_that_the_server_lost(tmp_path: Path) -> None:
+    server = _UnreapedServer()
+    terminal = _terminal(tmp_path, "driver-lost")
+    terminal._server = server
+    terminal._pane = SimpleNamespace(pane_id="%0")
+
+    def reap(signum: int, frame: object) -> None:
+        server.reaped = True
+
+    previous = signal.signal(signal.SIGCHLD, reap)
+    try:
+        assert terminal.exit_status() == 130
+    finally:
+        signal.signal(signal.SIGCHLD, previous)
 
 
 @needs_tmux
