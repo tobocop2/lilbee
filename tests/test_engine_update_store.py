@@ -27,6 +27,7 @@ from lilbee.app.engine_service import EngineRefusedError, EngineUpdate
 from lilbee.catalog import runnable
 from lilbee.cli import app as cli_app
 from lilbee.cli.tui.engine_commands import run_engine_command
+from lilbee.core import cached_fetch
 from lilbee.core.config import Config, cfg
 from lilbee.providers.fleet import engine_index, engine_manifest, engine_store
 from lilbee.providers.fleet.build_use import BuildHolds
@@ -647,7 +648,7 @@ def listed(world: World, monkeypatch: pytest.MonkeyPatch) -> Iterator[mock.Mock]
     (world.engines / CACHE_NAME).unlink()
     PUBLISHED.reset()
     monkeypatch.setattr(engine_index, "fetch_index", fetch_index)
-    monkeypatch.setattr(engine_index.httpx, "get", get)
+    monkeypatch.setattr(cached_fetch.httpx, "get", get)
     yield get
     wait_for_refresh()
 

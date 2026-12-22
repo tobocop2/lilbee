@@ -29,6 +29,7 @@ from textual.widgets import Input, TextArea
 from textual.worker import Worker, get_current_worker
 
 from lilbee.app import engine_service
+from lilbee.app.release_check import pending_release_line
 from lilbee.app.services import (
     follow_config_long_running,
     get_services,
@@ -72,6 +73,7 @@ from lilbee.core.config.enums import SettingSource
 from lilbee.core.security import FileLockUnavailableError
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.server_registry import ConfigReadError
+from lilbee.runtime.daemon_call import DaemonCall
 from lilbee.runtime.progress import EventType, LibraryUpgradeEvent, ProgressEvent, UpgradePhase
 
 if TYPE_CHECKING:
@@ -105,6 +107,7 @@ _FALLBACK_TOAST_TIMEOUT_S = 10.0
 # How long the toast of a finished or stopped library upgrade stays.
 _UPGRADE_DONE_TOAST_S = 6.0
 _UPGRADE_FAILED_TOAST_S = 10.0
+_RELEASE_TOAST_S = 10.0
 
 
 def _view_screen_name(view_name: str) -> str:
@@ -431,6 +434,7 @@ class LilbeeApp(App[None]):
         self.settings_changed_signal.subscribe(self, self._recheck_models_on_model_change)
         self.check_engines()
         report_library_upgrade(self._announce_library_upgrade)
+        self._announce_newer_release()
         if self._test_skip_auto_init:
             return
         # Paint the gate before any other work so the terminal is never blank
@@ -460,6 +464,15 @@ class LilbeeApp(App[None]):
         # boot starts at the same moment, so the engine warms while chat imports.
         self.call_after_refresh(gate.start_boot)
         self.call_after_refresh(self._load_chat_screen, gate)
+
+    def _announce_newer_release(self) -> None:
+        # Not a Textual worker: quitting waits for those, and the request can be slow.
+        DaemonCall(self._toast_newer_release, name="release_check")
+
+    def _toast_newer_release(self) -> None:
+        line = pending_release_line()
+        if line is not None:
+            call_from_thread(self, self.notify, line, timeout=_RELEASE_TOAST_S)
 
     def _load_chat_screen(self, gate: StartupGate) -> None:
         """Install chat after the first frame, importing off-thread only when cold.

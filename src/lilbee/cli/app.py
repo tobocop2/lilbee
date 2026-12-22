@@ -16,7 +16,7 @@ from lilbee.app.services import (
     report_library_upgrade,
 )
 from lilbee.app.version import get_version
-from lilbee.cli.helpers import is_interactive_terminal
+from lilbee.cli.helpers import is_interactive_terminal, is_stderr_terminal
 from lilbee.cli.helpers import json_output as json_out
 from lilbee.cli.log_redaction import (
     install_redacting_excepthook,
@@ -31,6 +31,8 @@ from lilbee.runtime.console import PlainConsole
 from lilbee.runtime.onefile_cache import cleanup_stale_onefile_caches
 
 app = typer.Typer(help="lilbee: Local RAG knowledge base", invoke_without_command=True)
+# Long-running servers make no release request and print no notice.
+_SERVER_COMMANDS = frozenset({"acp", "mcp", "serve"})
 console = PlainConsole()
 
 _MODEL_FLAG = "--model"
@@ -137,6 +139,28 @@ class _OverrideState:
 _override_state = _OverrideState()
 
 
+class _ReleaseNotice:
+    """Whether this invocation ends with the release notice."""
+
+    def __init__(self) -> None:
+        self.wanted = False
+
+
+_release_notice = _ReleaseNotice()
+
+
+def _show_release_line(*_result: object, **_params: object) -> None:
+    """After a command that succeeds, name a newer release on a terminal's stderr."""
+    if not _release_notice.wanted or cfg.json_mode or not is_stderr_terminal():
+        return
+    # circular: app.release_check -> lilbee.cli (messages) -> cli.app
+    from lilbee.app.release_check import pending_release_line
+
+    line = pending_release_line()
+    if line is not None:
+        typer.echo(line, err=True)
+
+
 def clear_overrides() -> None:
     """Forget the one-off CLI overrides; each invocation starts with none."""
     _override_state.values.clear()
@@ -232,7 +256,7 @@ def refuse_environment_in(typer_app: typer.Typer) -> None:
             refuse_environment_in(group.typer_instance)
 
 
-@app.callback()
+@app.callback(result_callback=_show_release_line)
 def _default(
     ctx: typer.Context,
     data_dir: Path | None = data_dir_option,
@@ -289,6 +313,7 @@ def _default(
     report_library_upgrade(UpgradeLine(PlainConsole(stderr=True)))
 
     cfg.json_mode = json_output
+    _release_notice.wanted = ctx.invoked_subcommand not in _SERVER_COMMANDS
     # Typer binds options placed before the subcommand name to this callback;
     # apply them here for every invocation. Subcommands re-call apply_overrides
     # with their own (post-subcommand) flags, and re-applying None is a no-op,

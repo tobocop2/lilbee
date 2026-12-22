@@ -49,7 +49,7 @@
 
 lilbee runs your models and puts them to work as a search engine you can talk to. It searches your files, notes, code and saved web pages, and every answer cites its source, down to the line or page. It also crawls websites into your library, [launches your coding agents on local models](#launch-your-coding-agent-on-local-models), and gives any [MCP-aware agent](#a-reference-for-ai-agents) cited answers. Ask in plain English.
 
-It is private. Your files, the index and your questions stay on your machine. No telemetry, no account. lilbee contacts a cloud provider only when you set its API key.
+It is private. Your files, the index and your questions stay on your machine. No telemetry, no account. lilbee contacts a cloud provider only when you set its API key. Once a day it asks GitHub whether a newer release exists; an empty `release_check_url` setting [turns that check off](docs/install.md#update-notice).
 
 **Prefer a GUI?** The [Obsidian plugin](https://obsidian.lilbee.sh/) puts lilbee's model manager and search inside your vault, with no terminal needed.
 
@@ -339,7 +339,7 @@ One command sets up your agent on lilbee's local models:
 lilbee launch opencode    # or: hermes, pi, claude
 ```
 
-Each launch warms a model and opens the agent pointed at it. No API keys, no provider setup, and nothing leaves your machine, except a check of any provider API key you have set. [Agent models](docs/agent-models.md) lists the models verified for tool calling, and how the QA harness measures it.
+Each launch warms a model and opens the agent pointed at it. No API keys, no provider setup, and nothing leaves your machine, except a check of any provider API key you have set and the once-a-day [release check](docs/install.md#update-notice), which an empty `release_check_url` turns off. [Agent models](docs/agent-models.md) lists the models verified for tool calling, and how the QA harness measures it.
 
 - **opencode and hermes:** lilbee registers itself as a provider and an MCP server in the agent's own config, and leaves the rest of your setup intact.
 - **Claude Code:** lilbee serves an Anthropic-style API and points the session at it through the environment. Claude Code's settings stay untouched.

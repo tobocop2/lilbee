@@ -773,6 +773,17 @@ def _no_engine_index(monkeypatch):
     engine_index.PUBLISHED.reset()
 
 
+@pytest.fixture(autouse=True)
+def _no_release_request(monkeypatch):
+    """Make the latest release unreadable, so no test reaches the network."""
+    from lilbee.app import release_check
+
+    monkeypatch.setattr(release_check, "fetch_json", lambda *args, **kwargs: None)
+    release_check.reset_release_check()
+    yield
+    release_check.reset_release_check()
+
+
 def _no_gguf_parser_reason() -> str:
     """The skip reason when no gguf-parser is at hand: the pinned pack, and what is installed."""
     pin = LLAMA.pack_pin()

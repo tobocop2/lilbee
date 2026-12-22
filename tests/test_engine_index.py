@@ -17,6 +17,8 @@ from unittest.mock import MagicMock, patch
 import httpx
 import pytest
 
+from lilbee.core import cached_fetch
+from lilbee.core.cached_fetch import write_cache
 from lilbee.providers.fleet import engine_index
 from lilbee.providers.fleet.engine_index import (
     CACHE_NAME,
@@ -164,14 +166,14 @@ def _response(body: Any = None, status: int = 200, raises: Exception | None = No
 
 def test_fetch_index_returns_the_checked_rows_of_a_good_list() -> None:
     rows = [_row(_base(), version="1.9.5")]
-    with patch.object(engine_index.httpx, "get", return_value=_response(rows)) as get:
+    with patch.object(cached_fetch.httpx, "get", return_value=_response(rows)) as get:
         assert fetch_index("https://example.test/list.json") == rows
     assert get.call_args.kwargs["follow_redirects"] is True
 
 
 @pytest.mark.parametrize("status", [403, 404, 429, 500])
 def test_fetch_index_gives_none_for_an_error_status(status: int) -> None:
-    with patch.object(engine_index.httpx, "get", return_value=_response(status=status)):
+    with patch.object(cached_fetch.httpx, "get", return_value=_response(status=status)):
         assert fetch_index("https://example.test/list.json") is None
 
 
@@ -186,13 +188,13 @@ def test_fetch_index_gives_none_for_an_error_status(status: int) -> None:
     ids=["unreachable", "cut-stream", "invalid-address", "corrupt-json"],
 )
 def test_fetch_index_gives_none_when_the_list_cannot_be_read(error: Exception) -> None:
-    with patch.object(engine_index.httpx, "get", side_effect=error):
+    with patch.object(cached_fetch.httpx, "get", side_effect=error):
         assert fetch_index("https://example.test/list.json") is None
 
 
 def test_fetch_index_gives_none_for_a_list_with_one_bad_row() -> None:
     rows = [_row(_base(), version="1.9.5"), dict(_row(_base(), version="1.9.6"), size=0)]
-    with patch.object(engine_index.httpx, "get", return_value=_response(rows)):
+    with patch.object(cached_fetch.httpx, "get", return_value=_response(rows)):
         assert fetch_index("https://example.test/list.json") is None
 
 
@@ -332,7 +334,7 @@ def test_the_fetch_limit_is_ten_seconds() -> None:
 
 def test_fetch_index_asks_the_url_with_the_limit() -> None:
     rows = [_row(_base(), version="1.9.5")]
-    with patch.object(engine_index.httpx, "get", return_value=_response(rows)) as get:
+    with patch.object(cached_fetch.httpx, "get", return_value=_response(rows)) as get:
         fetch_index("https://example.test/list.json")
     assert get.call_args.args == ("https://example.test/list.json",)
     assert get.call_args.kwargs == {
@@ -440,7 +442,7 @@ def test_checked_rows_refuses_a_range_that_is_not_text_and_logs_why(
 def test_a_cache_is_a_single_json_list_with_no_scratch_file_beside_it(tmp_path: Path) -> None:
     rows = [_row(_base(), version="1.9.5")]
     folder = tmp_path / "deep" / "engines"
-    engine_index._write_cache(folder / CACHE_NAME, rows)
+    write_cache(folder / CACHE_NAME, rows, label="engine list")
     assert [p.name for p in folder.iterdir()] == [CACHE_NAME]
     assert json.loads((folder / CACHE_NAME).read_text(encoding="utf-8")) == rows
 
@@ -449,26 +451,12 @@ def test_a_cache_that_cannot_be_written_leaves_the_old_one_alone(tmp_path: Path)
     old = [_row(_base(), version="1.9.5")]
     cache = _index(old, tmp_path)
     with patch.object(Path, "replace", side_effect=OSError("denied")):
-        engine_index._write_cache(cache, [_row(_base(), version="1.9.6")])
+        write_cache(cache, [_row(_base(), version="1.9.6")], label="engine list")
     assert json.loads(cache.read_text(encoding="utf-8")) == old
-
-
-def test_a_cache_as_old_as_the_limit_is_stale(tmp_path: Path) -> None:
-    cache = _index([_row(_base(), version="1.9.5")], tmp_path)
-    mtime = cache.stat().st_mtime
-    assert engine_index._fresh(cache, mtime + CACHE_TTL_S - 1) is True
-    assert engine_index._fresh(cache, mtime + CACHE_TTL_S) is False
-    assert engine_index._fresh(tmp_path / "missing.json", mtime) is False
 
 
 def test_the_cache_limit_is_one_day() -> None:
     assert CACHE_TTL_S == 24 * 3600
-
-
-def test_a_missing_or_broken_cache_reads_as_none(tmp_path: Path) -> None:
-    assert engine_index._read_cache(tmp_path / "missing.json") is None
-    (tmp_path / "broken.json").write_text("{not json", encoding="utf-8")
-    assert engine_index._read_cache(tmp_path / "broken.json") is None
 
 
 def test_the_public_version_is_the_part_before_the_local_label() -> None:
@@ -590,7 +578,7 @@ def test_a_reader_of_the_old_cache_does_not_undo_a_refresh(tmp_path: Path) -> No
     index = PublishedIndex()
     refreshes: list[threading.Thread] = []
 
-    def read_during_a_refresh(cache: Path) -> list[dict[str, Any]]:
+    def read_during_a_refresh(cache: Path, validate: object) -> list[dict[str, Any]]:
         index_refresh = threading.Thread(
             target=index.refresh, args=("https://example.test/list.json", tmp_path)
         )
@@ -601,7 +589,7 @@ def test_a_reader_of_the_old_cache_does_not_undo_a_refresh(tmp_path: Path) -> No
 
     with (
         patch.object(engine_index, "fetch_index", return_value=[new]),
-        patch.object(engine_index, "_read_cache", read_during_a_refresh),
+        patch.object(engine_index, "read_cache", read_during_a_refresh),
     ):
         assert index.rows(tmp_path) == [old]
         assert len(refreshes) == 1
