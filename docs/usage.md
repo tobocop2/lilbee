@@ -800,8 +800,10 @@ lilbee --json wiki wipe --yes                  # delete every generated page and
 {"command": "sync", "added": ["scan.pdf"], "updated": [], "failed": ["locked.pdf"], "skipped": [], "partial": [{"name": "scan.pdf", "pages": [{"page": 3, "error": "...", "recovered": false}]}], "reasons": {"locked.pdf": "..."}, ...}
 
 // lilbee --json model pull <ref>  (streams events, then a final "done" line)
-{"event": "progress", "model": "...", "bytes": 12345678, "total": 999999999}
-{"event": "done", "model": "...", "installed": true}
+// "format" is the weight format, "engine" the engine that runs it (null when none does);
+// a pull from a remote server has neither
+{"event": "progress", "model": "...", "bytes": 12345678, "total": 999999999, "format": "gguf", "engine": "llama.cpp"}
+{"event": "done", "model": "...", "installed": true, "format": "gguf", "engine": "llama.cpp"}
 // "warning" is optional: it is a string only when the pull could not confirm a vision projector
 {"event": "done", "model": "...", "installed": true, "warning": "... is named as a vision model, but its repo lists no projector file."}
 ```
