@@ -28,6 +28,7 @@ from lilbee.server.handlers.models import models_catalog
 from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
 from tests.conftest import (
+    SAMPLE_PICKS,
     install_fake_model,
     make_hf_client,
     make_mock_services,
@@ -201,6 +202,8 @@ async def test_the_tabs_list_an_installed_model_once_when_the_hub_lists_it(
 
 
 async def test_delete_removes_an_installed_row_while_the_hub_is_down(hub_down, manager) -> None:
+    # One quant per repo, so a single delete removes the whole row.
+    assert manager.remove(f"{_CHAT_REPO}/aurora-8b-Q8_0.gguf")
     async with _App().run_test(size=(120, 40)) as pilot:
         screen = await _open_chat(pilot)
         await pilot.press("6")
