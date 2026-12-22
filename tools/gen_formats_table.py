@@ -162,8 +162,9 @@ def formats_by_row() -> dict[str, list[str]]:
     return grouped
 
 
-def language_count() -> int:
-    return len(get_args(SupportedLanguage))
+def language_count() -> str:
+    """The language count rounded down to the hundred, so every allowed release agrees."""
+    return f"{len(get_args(SupportedLanguage)) // 100 * 100}+"
 
 
 def _code_cell() -> str:
@@ -190,7 +191,7 @@ def _table(rows: list[tuple[str, str, str]]) -> str:
 
 
 def render_block() -> str:
-    """The generated block: a lead line with live counts, then the table."""
+    """The generated block: a lead line with the counts, then the table."""
     grouped = formats_by_row()
     rows = [
         (row.name, _extensions_cell(row, extensions), row.requires)

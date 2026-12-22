@@ -2216,7 +2216,6 @@ class TestIngestHelpers:
         f = isolated_env / "abs_module.py"
         f.write_text("def alpha():\n    return 1\n")
         with (
-            patch("lilbee.data.extract.code_chunker._ensure_language", return_value=True),
             patch("lilbee.data.extract.code_chunker.process", return_value=_FakeResult()),
         ):
             records = ingest_code_sync(f, "pkg/mod.py")
