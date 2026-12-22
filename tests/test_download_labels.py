@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 from contextlib import contextmanager
+from dataclasses import replace
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -16,7 +18,7 @@ from lilbee.app.services import set_services
 from lilbee.catalog import DownloadProgress
 from lilbee.catalog.models import CatalogResult
 from lilbee.catalog.refs import ModelRef
-from lilbee.catalog.types import ModelFormat, ModelSource
+from lilbee.catalog.types import ModelFormat, ModelSource, ModelTask
 from lilbee.cli import model as cli_model
 from lilbee.cli.tui.screens.catalog import CatalogScreen
 from lilbee.cli.tui.screens.catalog_utils import (
@@ -29,8 +31,9 @@ from lilbee.cli.tui.task_queue import TaskType
 from lilbee.cli.tui.widgets.catalog_card_shared import _local_card_lines
 from lilbee.cli.tui.widgets.model_grid import ModelGrid
 from lilbee.cli.tui.widgets.model_list import ModelList, _render_row
-from lilbee.cli.tui.widgets.task_bar_controller import TaskBarController
+from lilbee.cli.tui.widgets.task_bar_controller import TaskBarController, download_label
 from lilbee.core.config import cfg
+from lilbee.providers.fleet.engines.base import EngineName
 from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
 from tests.conftest import make_mock_services
@@ -238,6 +241,17 @@ def test_library_row_takes_the_engine_of_the_installed_file():
     row = catalog_to_row(_gguf_model(), installed=True)
     shown = with_installed_formats(row, [_MLX_REF, "acme/Qwen3-8B"])
     assert (shown.formats, shown.engine, shown.engine_auto) == (("MLX",), "mlx", True)
+
+
+def test_a_role_that_no_engine_serves_names_no_engine(monkeypatch):
+    # Only Lemonade loads XDNA, and it does not serve rerank.
+    lemonade = SimpleNamespace(name=EngineName.LEMONADE)
+    monkeypatch.setattr(engine_service, "engine_for_format", lambda *_a, **_k: lemonade)
+    model = replace(_model(ModelFormat.XDNA, "rank:8b", "model.xclbin"), task=ModelTask.RERANK)
+    assert download_label(model).endswith(" · XDNA")
+    row = catalog_to_row(model, installed=True)
+    shown = with_installed_formats(row, [model.pull_ref])
+    assert (shown.formats, shown.engine) == (("XDNA",), "")
 
 
 @pytest.mark.parametrize("view", ["grid", "list"])
