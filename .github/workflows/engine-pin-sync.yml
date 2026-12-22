@@ -1,12 +1,13 @@
 name: engine-pin-sync
 
-# Follows the engine fork's weekly sync-upstream workflow (tobocop2/llama.cpp,
-# Mondays 08:00 UTC): when the fork publishes a new immutable memory-YYYYMMDD-HHMMSS
-# tag (latest upstream master with the GET /memory work rebased on top), this
-# bumps ENGINE_LLAMA_CPP_REF to it, regenerates the arch table that must
-# follow the pin, and opens or refreshes ONE rolling pull request for review.
-# The branch push uses a deploy key (ENGINE_PIN_SYNC_KEY secret) so the PR's
-# CI runs; events from the built-in GITHUB_TOKEN would not trigger it.
+# Moves every engine pin to its newest upstream release each week, in two rolling pull requests.
+# "bundled" holds what the engine wheel builds: the llama.cpp fork tag, llama-swap and gguf-parser.
+# The fork's weekly sync-upstream workflow (tobocop2/llama.cpp, Mondays 08:00 UTC) publishes the
+# memory-YYYYMMDD-HHMMSS tags. "packs" holds the other engines and stays red until its packs are
+# published. The packs job starts their builds; engine-pack-watch reports the unpublished ones.
+# tools/bump_engine_pins.py names each release it holds, and the pull request body lists it.
+# The branch push uses a deploy key (ENGINE_PIN_SYNC_KEY secret) so the pull request's CI runs;
+# events from the built-in GITHUB_TOKEN would not trigger it.
 on:
   schedule:
     - cron: "0 10 * * 1" # Mondays, two hours after the fork sync
@@ -36,62 +37,88 @@ jobs:
         run: |
           tag=$(git ls-remote --tags https://github.com/tobocop2/llama.cpp 'memory-*' \
             | awk -F/ '{print $NF}' | bash tools/ci/pick_engine_tag.sh engine-bad-tags.list)
-          current=$(sed -n 's/^ENGINE_LLAMA_CPP_REF=//p' engine-versions.env)
-          echo "tag=$tag"         >> "$GITHUB_OUTPUT"
-          echo "current=$current" >> "$GITHUB_OUTPUT"
-          if [ "$tag" = "$current" ]; then
-            echo "pin already at $tag; nothing to do"
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Install uv
-        if: steps.fork.outputs.changed == 'true'
         uses: astral-sh/setup-uv@v7
         with:
           version: "latest"
 
-      - name: Bump the pin and regenerate the arch table
-        if: steps.fork.outputs.changed == 'true'
+      - name: Move the bundled pins and regenerate their copies
         env:
           TAG: ${{ steps.fork.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           sed -i "s|^ENGINE_LLAMA_CPP_REF=.*|ENGINE_LLAMA_CPP_REF=${TAG}|" engine-versions.env
-          sed -i -E "s|llama-cpp-[^+]+|llama-cpp-${TAG}|" packaging/engine-wheel/lilbee_engine_llama_cpp/pins.py
-          make engine-archs
-
-      - name: Push the rolling branch
-        if: steps.fork.outputs.changed == 'true'
-        env:
-          TAG: ${{ steps.fork.outputs.tag }}
-        run: |
-          git config user.name "engine-pin-sync"
-          git config user.email "engine-pin-sync@users.noreply.github.com"
-          git checkout -B chore/engine-pin-sync
-          git commit -am "Bump the bundled llama.cpp engine to ${TAG}"
-          git push -f origin chore/engine-pin-sync
+          uv run python tools/bump_engine_pins.py bundled > "$RUNNER_TEMP/bump.txt"
+          cat "$RUNNER_TEMP/bump.txt"
+          make engine-pins engine-archs
 
       - name: Open or refresh the rolling PR
-        if: steps.fork.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.fork.outputs.tag }}
-          OLD: ${{ steps.fork.outputs.current }}
         run: |
-          title="Bump the bundled llama.cpp engine to ${TAG}"
-          body="Weekly engine pin bump from the fork's sync: \`${TAG}\` is the latest ggml-org/llama.cpp master with the GET /memory work rebased on top, compile-verified by the fork's sync-upstream workflow. Replaces \`${OLD}\`. The engine cache key changes, so this PR's CI rebuilds every backend against the new source. Merge when the matrix is green and the bump is wanted; skipping a week costs nothing, the next refresh lands here."
-          pr=$(gh pr list --head chore/engine-pin-sync --state open --json number --jq '.[0].number // empty')
-          if [ -z "$pr" ]; then
-            gh pr create --base main --head chore/engine-pin-sync \
-              --title "$title" --body "$body" --reviewer tobocop2
-          else
-            gh pr edit "$pr" --title "$title" --body "$body"
-            gh pr comment "$pr" --body "@tobocop2 refreshed: the pin now points at \`${TAG}\`."
-          fi
+          {
+            echo "Weekly bump of the engines in the engine wheel. The llama.cpp pin is the fork tag \`${TAG}\`: the latest ggml-org/llama.cpp master with the GET /memory work rebased on top, compile-verified by the fork's sync-upstream workflow."
+            echo
+            echo "The engine cache key changes, so this PR's CI rebuilds every backend against the new sources. Merge when the matrix is green and the bump is wanted."
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/bump.txt"
+            echo '```'
+          } > "$RUNNER_TEMP/body.md"
+          bash scripts/open_pin_pr.sh chore/engine-pin-sync "Bump the bundled engines" "$RUNNER_TEMP/body.md"
 
       # Last, so a newer tag is still proposed when the latest sync failed.
       - name: Report a failed fork sync
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/check_fork_sync.sh
+
+  packs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ssh-key: ${{ secrets.ENGINE_PIN_SYNC_KEY }}
+          ref: main
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "latest"
+
+      - name: Move the pack pins and regenerate their copies
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          uv run python tools/bump_engine_pins.py packs > "$RUNNER_TEMP/bump.txt"
+          cat "$RUNNER_TEMP/bump.txt"
+          make engine-pins engine-archs
+
+      - name: Open or refresh the rolling PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "Weekly bump of the engine packs. CI stays red until tobocop2/lilbee-engine-packs publishes the packs of these versions."
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/bump.txt"
+            echo '```'
+          } > "$RUNNER_TEMP/body.md"
+          bash scripts/open_pin_pr.sh chore/engine-pack-sync "Bump the engine packs" "$RUNNER_TEMP/body.md"
+
+      # The pull request branch is checked out, so HEAD is the commit that the packs build from.
+      - name: Start the pack builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKS_TOKEN: ${{ secrets.ENGINE_PACKS_TOKEN }}
+        run: bash scripts/start_pack_builds.sh "$(git rev-parse HEAD)" "$RUNNER_TEMP/bump.txt"

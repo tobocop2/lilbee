@@ -88,6 +88,9 @@ scripts/*
 !scripts/publish_npm.sh
 !scripts/check_flake_pins.sh
 !scripts/check_fork_sync.sh
+!scripts/open_pin_pr.sh
+!scripts/start_pack_builds.sh
+!scripts/engine_pack_issue.sh
 !scripts/qa/
 scripts/qa/*
 !scripts/qa/*.py

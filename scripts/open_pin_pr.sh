@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Commit the moved engine pins to a rolling branch, and open or refresh its pull request.
+#
+# Usage: open_pin_pr.sh <branch> <title> <body-file>
+# Does nothing when no tracked file moved. Needs GH_TOKEN for gh and a push credential for origin.
+
+set -euo pipefail
+
+branch="${1:?usage: open_pin_pr.sh <branch> <title> <body-file>}"
+title="${2:?usage: open_pin_pr.sh <branch> <title> <body-file>}"
+body="${3:?usage: open_pin_pr.sh <branch> <title> <body-file>}"
+
+if git diff --quiet; then
+  echo "no engine pin moved; nothing to do"
+  exit 0
+fi
+
+git config user.name "engine-pin-sync"
+git config user.email "engine-pin-sync@users.noreply.github.com"
+git checkout -B "${branch}"
+git commit -am "${title}"
+git push -f origin "${branch}"
+
+pr=$(gh pr list --head "${branch}" --state open --json number --jq '.[0].number // empty')
+if [ -z "${pr}" ]; then
+  gh pr create --base main --head "${branch}" --title "${title}" --body-file "${body}" --reviewer tobocop2
+else
+  gh pr edit "${pr}" --title "${title}" --body-file "${body}"
+  gh pr comment "${pr}" --body "@tobocop2 refreshed: ${title}."
+fi
