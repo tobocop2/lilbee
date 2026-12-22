@@ -31,6 +31,7 @@ from lilbee.providers.fleet import card_scope
 from lilbee.providers.fleet.launch import InstanceLaunch
 from lilbee.providers.fleet.swap_config import build_swap_config
 from lilbee.providers.roles import WorkerRole
+from tests._reserved_port import reserved_port
 from tests.conftest import child_pythonpath
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the fake card uses flock")

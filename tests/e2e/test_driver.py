@@ -863,7 +863,8 @@ posix_only = pytest.mark.skipif(sys.platform == "win32", reason="the stand-in li
 
 @posix_only
 def test_a_serve_step_and_an_http_step_ask_the_server_with_the_token_of_the_data_folder(
-    tmp_path: Path, free_port: Callable[[], int]) -> None:
+    tmp_path: Path, free_port: Callable[[], int]
+) -> None:
     install = fake_install(tmp_path)
     steps = (
         Step(kind=StepKind.CLI, argv=("--json", "sync"), json=True),
@@ -888,7 +889,8 @@ def test_a_serve_step_and_an_http_step_ask_the_server_with_the_token_of_the_data
 
 @posix_only
 def test_an_http_answer_that_breaks_the_expectation_fails_the_step_and_stops_the_server(
-    tmp_path: Path, free_port: Callable[[], int]) -> None:
+    tmp_path: Path, free_port: Callable[[], int]
+) -> None:
     install = fake_install(tmp_path)
     port = free_port()
     steps = (
@@ -924,7 +926,9 @@ def test_an_http_step_without_a_serve_step_or_a_token_is_a_failure(tmp_path: Pat
 
 
 @posix_only
-def test_a_server_that_exits_or_never_listens_is_a_failure(tmp_path: Path, free_port: Callable[[], int]) -> None:
+def test_a_server_that_exits_or_never_listens_is_a_failure(
+    tmp_path: Path, free_port: Callable[[], int]
+) -> None:
     exits = tmp_path / "exits"
     exits.write_text("#!/bin/sh\nexit 3\n", encoding="utf-8")
     exits.chmod(0o755)
@@ -1089,7 +1093,8 @@ def test_a_run_whose_setup_fails_stops_the_scripted_chat(
 
 @posix_only
 def test_the_server_starts_in_the_data_folder_so_a_relative_data_dir_lands_there(
-    tmp_path: Path, free_port: Callable[[], int]) -> None:
+    tmp_path: Path, free_port: Callable[[], int]
+) -> None:
     data = tmp_path / "data"
     data.mkdir()
     probe = tmp_path / "probe"
@@ -1111,7 +1116,9 @@ def _arg_recorder(tmp_path: Path) -> tuple[Path, Path]:
 
 
 @posix_only
-def test_the_server_starts_with_the_options_that_the_step_gives_it(tmp_path: Path, free_port: Callable[[], int]) -> None:
+def test_the_server_starts_with_the_options_that_the_step_gives_it(
+    tmp_path: Path, free_port: Callable[[], int]
+) -> None:
     script, record = _arg_recorder(tmp_path)
     server = Server(Install(Target.SOURCE, script), tmp_path, {}, tmp_path / "args.log")
     with pytest.raises(StepFailure, match="the server exited with rc 3"):
@@ -1122,7 +1129,9 @@ def test_the_server_starts_with_the_options_that_the_step_gives_it(tmp_path: Pat
 
 
 @posix_only
-def test_a_serve_step_passes_its_options_to_the_server(tmp_path: Path, free_port: Callable[[], int]) -> None:
+def test_a_serve_step_passes_its_options_to_the_server(
+    tmp_path: Path, free_port: Callable[[], int]
+) -> None:
     script, record = _arg_recorder(tmp_path)
     port = free_port()
     step = Step(
@@ -1161,7 +1170,9 @@ def _announcing_server(tmp_path: Path) -> Path:
 
 
 @posix_only
-def test_a_serve_step_passes_when_the_log_shows_its_texts(tmp_path: Path, free_port: Callable[[], int]) -> None:
+def test_a_serve_step_passes_when_the_log_shows_its_texts(
+    tmp_path: Path, free_port: Callable[[], int]
+) -> None:
     step = Step(
         kind=StepKind.SERVE,
         port=free_port(),
@@ -1173,7 +1184,9 @@ def test_a_serve_step_passes_when_the_log_shows_its_texts(tmp_path: Path, free_p
 
 
 @posix_only
-def test_a_serve_step_fails_when_the_log_lacks_a_text(tmp_path: Path, free_port: Callable[[], int]) -> None:
+def test_a_serve_step_fails_when_the_log_lacks_a_text(
+    tmp_path: Path, free_port: Callable[[], int]
+) -> None:
     step = Step(
         kind=StepKind.SERVE,
         port=free_port(),

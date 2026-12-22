@@ -169,7 +169,9 @@ class _Run:
         monkeypatch.setattr(type(ADAPTERS[EngineName.OVMS]), "user_binary", lambda _self: binary)
         monkeypatch.setattr(record_hw, "fetch_model", self._fetch)
         monkeypatch.setattr(
-            record_hw, "_free_ports", lambda n: [ports.enter_context(reserved_port()) for _ in range(n)]
+            record_hw,
+            "_free_ports",
+            lambda n: [ports.enter_context(reserved_port()) for _ in range(n)],
         )
         monkeypatch.setattr(record_hw.subprocess, "call", self._record)
 
