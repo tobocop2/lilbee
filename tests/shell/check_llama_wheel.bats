@@ -77,6 +77,8 @@ stand_ins() {
   tool file '[ ! -e "$(dirname "$1")/file-fails" ] || exit 1' 'case "$1" in *.dylib | */llama-server) echo "$1: Mach-O 64-bit arm64" ;; *) echo "$1: ASCII text" ;; esac'
   tool otool '[ ! -e "$(dirname "$2")/otool-fails" ] || exit 1' 'printf "%s:\n" "$2"' 'echo "	@rpath/libggml.0.dylib (compatibility version 0.0.0)"' \
     '[ ! -e "$(dirname "$2")/rpath-library" ] || echo "	@rpath/$(cat "$(dirname "$2")/rpath-library") (compatibility version 0.0.0)"'
+  # The Windows runner has no unzip, so the check must not use one.
+  tool unzip 'echo "unzip: command not found" >&2' 'exit 127'
 }
 
 # Choose the cell: one of linux-cpu, linux-vulkan, linux-rocm, linux-cuda, linux-openvino, windows-cpu, windows-vulkan, windows-cuda, macos-metal.
