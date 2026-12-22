@@ -11,6 +11,8 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,6 +21,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests._reserved_port import reserved_port
 from tests.e2e import driver
 from tests.e2e.cells import expand
 from tests.e2e.driver import (
@@ -848,10 +851,11 @@ def test_a_cli_step_that_runs_past_its_timeout_is_a_failure(tmp_path: Path) -> N
         run_scenario(_scenario(step), install, tmp_path)
 
 
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return int(probe.getsockname()[1])
+@pytest.fixture
+def free_port() -> Iterator[Callable[[], int]]:
+    """Loopback ports that stay reserved until the test ends."""
+    with ExitStack() as held:
+        yield lambda: held.enter_context(reserved_port())
 
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="the stand-in lilbee is a script")
@@ -859,12 +863,11 @@ posix_only = pytest.mark.skipif(sys.platform == "win32", reason="the stand-in li
 
 @posix_only
 def test_a_serve_step_and_an_http_step_ask_the_server_with_the_token_of_the_data_folder(
-    tmp_path: Path,
-) -> None:
+    tmp_path: Path, free_port: Callable[[], int]) -> None:
     install = fake_install(tmp_path)
     steps = (
         Step(kind=StepKind.CLI, argv=("--json", "sync"), json=True),
-        Step(kind=StepKind.SERVE, port=_free_port(), timeout=30),
+        Step(kind=StepKind.SERVE, port=free_port(), timeout=30),
         Step(
             kind=StepKind.HTTP,
             method="POST",
@@ -885,10 +888,9 @@ def test_a_serve_step_and_an_http_step_ask_the_server_with_the_token_of_the_data
 
 @posix_only
 def test_an_http_answer_that_breaks_the_expectation_fails_the_step_and_stops_the_server(
-    tmp_path: Path,
-) -> None:
+    tmp_path: Path, free_port: Callable[[], int]) -> None:
     install = fake_install(tmp_path)
-    port = _free_port()
+    port = free_port()
     steps = (
         Step(kind=StepKind.SERVE, port=port, timeout=30),
         Step(kind=StepKind.HTTP, method="POST", route="/api/other", body={"question": "q"}),
@@ -909,10 +911,10 @@ def test_an_http_step_without_a_serve_step_or_a_token_is_a_failure(tmp_path: Pat
     idle.write_text("#!/bin/sh\nexec sleep 60\n", encoding="utf-8")
     idle.chmod(0o755)
     server = Server(Install(Target.SOURCE, idle), tmp_path, {}, tmp_path / "serve.log")
-    port = _free_port()
     with socket.socket() as listener:
-        listener.bind(("127.0.0.1", port))
+        listener.bind(("127.0.0.1", 0))
         listener.listen()
+        port = int(listener.getsockname()[1])
         server.start(port, 30)
         try:
             with pytest.raises(StepFailure, match="the server token is not in"):
@@ -922,23 +924,23 @@ def test_an_http_step_without_a_serve_step_or_a_token_is_a_failure(tmp_path: Pat
 
 
 @posix_only
-def test_a_server_that_exits_or_never_listens_is_a_failure(tmp_path: Path) -> None:
+def test_a_server_that_exits_or_never_listens_is_a_failure(tmp_path: Path, free_port: Callable[[], int]) -> None:
     exits = tmp_path / "exits"
     exits.write_text("#!/bin/sh\nexit 3\n", encoding="utf-8")
     exits.chmod(0o755)
     dead = Server(Install(Target.SOURCE, exits), tmp_path, {}, tmp_path / "dead.log")
     with pytest.raises(StepFailure, match="the server exited with rc 3 before it took port"):
-        dead.start(_free_port(), 30)
+        dead.start(free_port(), 30)
     sleeps = tmp_path / "sleeps"
     sleeps.write_text("#!/bin/sh\nexec sleep 60\n", encoding="utf-8")
     sleeps.chmod(0o755)
     silent = Server(Install(Target.SOURCE, sleeps), tmp_path, {}, tmp_path / "silent.log")
     try:
         with pytest.raises(StepFailure, match=r"the server did not take port .* within 1 s"):
-            silent.start(_free_port(), 1)
+            silent.start(free_port(), 1)
     finally:
         silent.stop()
-    step = Step(kind=StepKind.SERVE, port=_free_port(), timeout=30)
+    step = Step(kind=StepKind.SERVE, port=free_port(), timeout=30)
     with pytest.raises(StepFailure, match="step 1: the server exited with rc 3"):
         run_scenario(_scenario(step), Install(Target.SOURCE, exits), tmp_path / "out")
 
@@ -952,10 +954,10 @@ def test_a_server_that_ignores_the_stop_signal_is_killed(
     stubborn.write_text("#!/bin/sh\ntrap '' TERM\nwhile true; do sleep 1; done\n", encoding="utf-8")
     stubborn.chmod(0o755)
     server = Server(Install(Target.SOURCE, stubborn), tmp_path, {}, tmp_path / "s.log")
-    port = _free_port()
     listener = socket.socket()
-    listener.bind(("127.0.0.1", port))
+    listener.bind(("127.0.0.1", 0))
     listener.listen()
+    port = int(listener.getsockname()[1])
     try:
         server.start(port, 30)
         server.stop()
@@ -1087,8 +1089,7 @@ def test_a_run_whose_setup_fails_stops_the_scripted_chat(
 
 @posix_only
 def test_the_server_starts_in_the_data_folder_so_a_relative_data_dir_lands_there(
-    tmp_path: Path,
-) -> None:
+    tmp_path: Path, free_port: Callable[[], int]) -> None:
     data = tmp_path / "data"
     data.mkdir()
     probe = tmp_path / "probe"
@@ -1096,7 +1097,7 @@ def test_the_server_starts_in_the_data_folder_so_a_relative_data_dir_lands_there
     probe.chmod(0o755)
     server = Server(Install(Target.SOURCE, probe), data, {}, tmp_path / "probe.log")
     with pytest.raises(StepFailure, match="the server exited with rc 3"):
-        server.start(_free_port(), 30)
+        server.start(free_port(), 30)
     assert Path((data / "cwd.txt").read_text(encoding="utf-8").strip()).resolve() == data.resolve()
 
 
@@ -1110,20 +1111,20 @@ def _arg_recorder(tmp_path: Path) -> tuple[Path, Path]:
 
 
 @posix_only
-def test_the_server_starts_with_the_options_that_the_step_gives_it(tmp_path: Path) -> None:
+def test_the_server_starts_with_the_options_that_the_step_gives_it(tmp_path: Path, free_port: Callable[[], int]) -> None:
     script, record = _arg_recorder(tmp_path)
     server = Server(Install(Target.SOURCE, script), tmp_path, {}, tmp_path / "args.log")
     with pytest.raises(StepFailure, match="the server exited with rc 3"):
-        server.start(_free_port(), 30, ("--host", "127.0.0.1", "--global"))
+        server.start(free_port(), 30, ("--host", "127.0.0.1", "--global"))
     given = record.read_text(encoding="utf-8").splitlines()
     assert given[0] == "serve"
     assert given[3:] == ["--host", "127.0.0.1", "--global"]
 
 
 @posix_only
-def test_a_serve_step_passes_its_options_to_the_server(tmp_path: Path) -> None:
+def test_a_serve_step_passes_its_options_to_the_server(tmp_path: Path, free_port: Callable[[], int]) -> None:
     script, record = _arg_recorder(tmp_path)
-    port = _free_port()
+    port = free_port()
     step = Step(
         kind=StepKind.SERVE,
         argv=("serve", "--port", str(port), "--host", "127.0.0.1"),
@@ -1149,6 +1150,7 @@ def _announcing_server(tmp_path: Path) -> Path:
         "import socket, sys, time\n"
         "print('Uvicorn running on http://0.0.0.0:' + sys.argv[3], flush=True)\n"
         "s = socket.socket()\n"
+        "s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)\n"
         "s.bind(('127.0.0.1', int(sys.argv[3])))\n"
         "s.listen()\n"
         "time.sleep(60)\n",
@@ -1159,10 +1161,10 @@ def _announcing_server(tmp_path: Path) -> Path:
 
 
 @posix_only
-def test_a_serve_step_passes_when_the_log_shows_its_texts(tmp_path: Path) -> None:
+def test_a_serve_step_passes_when_the_log_shows_its_texts(tmp_path: Path, free_port: Callable[[], int]) -> None:
     step = Step(
         kind=StepKind.SERVE,
-        port=_free_port(),
+        port=free_port(),
         log_contains=("Uvicorn running on http://0.0.0.0:",),
         timeout=30,
     )
@@ -1171,10 +1173,10 @@ def test_a_serve_step_passes_when_the_log_shows_its_texts(tmp_path: Path) -> Non
 
 
 @posix_only
-def test_a_serve_step_fails_when_the_log_lacks_a_text(tmp_path: Path) -> None:
+def test_a_serve_step_fails_when_the_log_lacks_a_text(tmp_path: Path, free_port: Callable[[], int]) -> None:
     step = Step(
         kind=StepKind.SERVE,
-        port=_free_port(),
+        port=free_port(),
         log_contains=("Uvicorn running on http://127.0.0.1:",),
         timeout=3,
     )

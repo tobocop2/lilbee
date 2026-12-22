@@ -79,7 +79,11 @@ watch_parent_thread(parse_parent_pid(), parent_gone, poll_interval_secs=0.05)
 with open(os.environ["FAKE_SERVE_PID"], "w", encoding="utf-8") as handle:
     handle.write(str(os.getpid()))
 port = int(sys.argv[sys.argv.index("--port") + 1])
-httpd = http.server.HTTPServer(("127.0.0.1", port), Health)
+class SharedPortServer(http.server.HTTPServer):
+    allow_reuse_port = True
+
+
+httpd = SharedPortServer(("127.0.0.1", port), Health)
 os.makedirs(data, exist_ok=True)
 with open(os.path.join(data, "server.json"), "w", encoding="utf-8") as handle:
     json.dump({"token": "fake-token"}, handle)

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import shlex
-import socket
 import subprocess
 import sys
 import time
@@ -20,6 +19,7 @@ from lilbee.providers.fleet.engines.ovms import OVMS
 from lilbee.providers.fleet.launch import InstanceLaunch
 from lilbee.providers.fleet.swap_config import build_swap_config
 from lilbee.providers.roles import RoleTarget, WorkerRole
+from tests._reserved_port import reserved_port
 
 _READY_WAIT_S = 15
 _FAKE_OVMS = '''#!{python}
@@ -47,15 +47,13 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
 
-HTTPServer((flags.get("--rest_bind_address", "127.0.0.1"), int(flags["--rest_port"])),
-           Handler).serve_forever()
+class SharedPortServer(HTTPServer):
+    allow_reuse_port = True
+
+
+SharedPortServer((flags.get("--rest_bind_address", "127.0.0.1"), int(flags["--rest_port"])),
+                 Handler).serve_forever()
 '''
-
-
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
 
 
 def _ready(url: str) -> bool:
@@ -86,12 +84,12 @@ def test_the_launch_argv_starts_a_fake_ovms_that_serves_ready(tmp_path: Path) ->
     argv = OVMS.launch_argv(OVMS.role_spec(WorkerRole.CHAT, None, None), request)
     launch = InstanceLaunch(role=WorkerRole.CHAT, argv=argv, env_overrides={}, model="m")
     launch = replace(launch, swap_extras=OVMS.swap_extras(launch))
-    port = _free_port()
-    config = json.loads(build_swap_config([launch], {launch.model_id: port}, engine_logs={}))
-    entry = config["models"][launch.model_id]
-    server = subprocess.Popen(shlex.split(entry["cmd"]))
-    try:
-        assert _ready(entry["proxy"] + entry["checkEndpoint"])
-    finally:
-        server.terminate()
-        server.wait(timeout=10)
+    with reserved_port() as port:
+        config = json.loads(build_swap_config([launch], {launch.model_id: port}, engine_logs={}))
+        entry = config["models"][launch.model_id]
+        server = subprocess.Popen(shlex.split(entry["cmd"]))
+        try:
+            assert _ready(entry["proxy"] + entry["checkEndpoint"])
+        finally:
+            server.terminate()
+            server.wait(timeout=10)

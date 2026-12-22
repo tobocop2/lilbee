@@ -35,6 +35,7 @@ from lilbee.providers.fleet.launch_gate import (
     main,
     take_locks,
 )
+from tests._reserved_port import reserved_port
 from tests.conftest import child_pythonpath
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="a signal ends a process there")
@@ -77,20 +78,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 
+class SharedPortServer(http.server.HTTPServer):
+    allow_reuse_port = True
+
+
 time.sleep(0.6)
-server = http.server.HTTPServer(("127.0.0.1", port), Handler)
+server = SharedPortServer(("127.0.0.1", port), Handler)
 mark("ready")
 server.timeout = 0.1
 end = time.time() + 2.5
 while time.time() < end:
     server.handle_request()
 """
-
-
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
 
 
 def _wait_for(condition: Callable[[], bool], what: str, timeout_s: float = 30.0) -> None:
@@ -113,12 +112,12 @@ def _lock_is_held(path: Path) -> bool:
 class _Engine:
     """A stand-in engine process: it marks its progress in files and answers health."""
 
-    def __init__(self, folder: Path) -> None:
+    def __init__(self, folder: Path, port: int) -> None:
         self.marks = folder / "marks"
         self.marks.mkdir()
         self.script = folder / "engine.py"
         self.script.write_text(_ENGINE_SRC, encoding="utf-8")
-        self.port = _free_port()
+        self.port = port
 
     def argv(self, mode: str) -> list[str]:
         return [sys.executable, str(self.script), str(self.port), mode, str(self.marks)]
@@ -132,7 +131,8 @@ class _Engine:
 
 @pytest.fixture
 def engine(tmp_path: Path) -> Iterator[_Engine]:
-    yield _Engine(tmp_path)
+    with reserved_port() as port:
+        yield _Engine(tmp_path, port)
 
 
 _HOST: dict[str, Path] = {}
@@ -439,7 +439,8 @@ class TestEngineIsHealthy:
             server.server_close()
 
     def test_a_port_nobody_listens_on_is_not_healthy(self) -> None:
-        assert engine_is_healthy(_free_port(), "/health") is False
+        with reserved_port() as port:
+            assert engine_is_healthy(port, "/health") is False
 
     def test_an_answer_that_is_not_http_is_not_healthy(self) -> None:
         listener = socket.socket()
@@ -789,23 +790,24 @@ def _run_frozen_gate(tmp_path: Path, engine_payload: str) -> int:
     """The exit code of a frozen process that ran the launch gate over an engine payload."""
     env = dict(os.environ)
     env["PYTHONPATH"] = child_pythonpath(Path(lilbee.__file__).resolve().parent.parent)
-    done = subprocess.run(
-        [
-            sys.executable,
-            str(_frozen_driver(tmp_path)),
-            "--port",
-            str(_free_port()),
-            ANY_LOCK_FLAG,
-            str(tmp_path / "host" / HOST_LOCK_NAME),
-            "--",
-            sys.executable,
-            "-c",
-            engine_payload,
-        ],
-        env=env,
-        timeout=120,
-        check=False,
-    )
+    with reserved_port() as port:
+        done = subprocess.run(
+            [
+                sys.executable,
+                str(_frozen_driver(tmp_path)),
+                "--port",
+                str(port),
+                ANY_LOCK_FLAG,
+                str(tmp_path / "host" / HOST_LOCK_NAME),
+                "--",
+                sys.executable,
+                "-c",
+                engine_payload,
+            ],
+            env=env,
+            timeout=120,
+            check=False,
+        )
     return done.returncode
 
 
