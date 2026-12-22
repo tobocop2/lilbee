@@ -18,7 +18,7 @@ from lilbee.app.services import set_services
 from lilbee.catalog import DownloadProgress
 from lilbee.catalog.models import CatalogResult
 from lilbee.catalog.refs import ModelRef
-from lilbee.catalog.types import ModelFormat, ModelSource, ModelTask
+from lilbee.catalog.types import ModelCompat, ModelFormat, ModelSource, ModelTask
 from lilbee.cli import model as cli_model
 from lilbee.cli.tui.screens.catalog import CatalogScreen
 from lilbee.cli.tui.screens.catalog_utils import (
@@ -252,6 +252,21 @@ async def test_toasts_name_format_and_engine():
     queued, pending = [c.args[0] for c in notify.call_args_list]
     assert queued == "Queued download: Qwen3 8B · GGUF · llama.cpp"
     assert pending.startswith("Qwen3 8B · GGUF · llama.cpp is already downloading")
+
+
+async def test_toast_after_the_compatibility_confirm_names_format_and_engine():
+    app = _CatalogApp()
+    async with app.run_test() as pilot:
+        assert await wait_until(pilot, lambda: isinstance(app.screen, CatalogScreen))
+        screen = app.screen
+        model = replace(_gguf_model(), compat=ModelCompat.UNSUPPORTED)
+        with _blocked_download(), patch.object(screen, "notify") as notify:
+            screen._enqueue_download(model)
+            await pilot.pause()
+            await pilot.press("y")
+            await pilot.pause()
+    [queued] = [c.args[0] for c in notify.call_args_list]
+    assert queued == "Queued download: Qwen3 8B · GGUF · llama.cpp"
 
 
 def test_library_row_without_an_engine_gets_formats_only():
