@@ -25,6 +25,7 @@ from lilbee.cli.tui.screens.catalog_grouping import (
     row_cache_signature,
 )
 from lilbee.cli.tui.screens.catalog_utils import (
+    CatalogRowKind,
     FrontierCatalogRow,
     KeyStatus,
     LocalCatalogRow,
@@ -910,8 +911,7 @@ async def test_refresh_list_on_the_library_tab_with_no_rows() -> None:
 
 
 async def test_capture_focused_section_returns_tuple_for_named_grid() -> None:
-    """When a ModelGrid with a non-None name is focused, the helper returns
-    (heading, highlighted) so _restore_focused_section can rehome the cursor."""
+    """A focused named grid gives its heading and the index and identity of its card."""
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
         screen = pilot.app.query_one(CatalogScreen)
@@ -924,7 +924,7 @@ async def test_capture_focused_section_returns_tuple_for_named_grid() -> None:
         # Mock _focused_grid to return our synthetic grid.
         screen._focused_grid = lambda: grid
         anchor = screen._capture_focused_section()
-        assert anchor == ("Chat", 0)
+        assert anchor == ("Chat", 0, (CatalogRowKind.LOCAL, "Llama"))
 
 
 async def test_maybe_prefetch_on_grid_nav_no_op_when_grid_empty() -> None:

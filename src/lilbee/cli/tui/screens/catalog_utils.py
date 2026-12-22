@@ -426,7 +426,7 @@ def row_delete_id(row: CatalogRow) -> str | None:
 
 def row_key(row: CatalogRow) -> tuple[CatalogRowKind, str]:
     """Identity used to re-locate the highlighted row across a dataset swap."""
-    return (row.kind, row.name)
+    return (row.kind, row.ref)
 
 
 def matches_search(row: CatalogRow, search: str) -> bool:

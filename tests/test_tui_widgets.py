@@ -6434,9 +6434,9 @@ class TestModelGridHighlightHelpers:
         grid = ModelGrid([_vgrid_row("a"), _vgrid_row("b")])
         grid.watch_highlighted = lambda *_a, **_k: None  # type: ignore[method-assign]
         grid.refresh = lambda *_a, **_k: None  # type: ignore[method-assign]
-        grid.highlighted = 1
+        grid.highlighted = 0
         grid.set_rows([_vgrid_row("c"), _vgrid_row("b"), _vgrid_row("a")])
-        assert grid.highlighted == 1  # "b" moved to index 1, cursor follows
+        assert grid.highlighted == 2  # "a" moved from index 0 to 2, cursor follows
 
     def test_set_rows_clamps_cursor_when_row_vanishes(self) -> None:
         """No identity match: fall back to the clamped previous index."""
