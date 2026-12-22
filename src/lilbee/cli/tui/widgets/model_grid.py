@@ -26,6 +26,7 @@ from lilbee.cli.tui.screens.catalog_utils import (
     CatalogRowKind,
     FrontierCatalogRow,
     LocalCatalogRow,
+    row_key,
 )
 from lilbee.cli.tui.widgets.catalog_card_shared import (
     _key_status_pill,
@@ -82,11 +83,6 @@ class _CardLines:
     """Pre-rendered content lines for one card. Each entry is one terminal row."""
 
     lines: list[Content]
-
-
-def _row_key(row: CatalogRow) -> tuple[CatalogRowKind, str]:
-    """Identity used to re-locate the highlighted row across a dataset swap."""
-    return (row.kind, row.name)
 
 
 class ModelGrid(Widget, can_focus=True):
@@ -175,7 +171,7 @@ class ModelGrid(Widget, can_focus=True):
         """
         previous_index = self.highlighted
         previous_key = (
-            _row_key(self._rows[previous_index])
+            row_key(self._rows[previous_index])
             if previous_index is not None and 0 <= previous_index < len(self._rows)
             else None
         )
@@ -192,7 +188,7 @@ class ModelGrid(Widget, can_focus=True):
             return None
         if previous_key is not None:
             for index, row in enumerate(self._rows):
-                if _row_key(row) == previous_key:
+                if row_key(row) == previous_key:
                     return index
         if previous_index is not None:
             return min(previous_index, len(self._rows) - 1)

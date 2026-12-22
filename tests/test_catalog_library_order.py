@@ -138,8 +138,8 @@ async def test_library_order_holds_after_a_delete_refreshes_it(manager, list_vie
     """``g`` then ``d`` acts on the first name, and the refreshed tab keeps the order."""
     names = _list_names if list_view else _grid_names
     async with _library(list_view=list_view) as (pilot, screen):
-        # The list starts with a heading; the grid takes the cursor from a move key.
-        await pilot.press(*(("g", "j") if list_view else ("j", "g")))
+        # The list jumps to its first row; the grid takes the cursor from a move key.
+        await pilot.press(*(("g",) if list_view else ("j", "g")))
         await pilot.press("d", "d")
         assert await wait_until(pilot, lambda: names(screen) == _ORDER[1:], timeout=10.0), names(
             screen

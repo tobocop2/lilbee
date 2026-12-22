@@ -8,6 +8,7 @@ when the user activates a non-heading row.
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar, NamedTuple
@@ -27,6 +28,7 @@ from lilbee.cli.tui.screens.catalog_utils import (
     CatalogRowKind,
     FrontierCatalogRow,
     LocalCatalogRow,
+    row_key,
 )
 from lilbee.cli.tui.widgets.catalog_card_shared import (
     _FIT_LEVEL_BACKGROUND,
@@ -67,12 +69,32 @@ class ModelList(ClampedOptionList):
         self._row_by_option_id: dict[str, CatalogRow] = {}
 
     def set_rows(self, sections: list[ModelListSection]) -> None:
-        """Replace the contents with options derived from *sections*."""
+        """Replace the contents from *sections*; a cursor on a row stays on that row."""
+        previous = self.highlighted_row()
         self._row_by_option_id.clear()
         self.clear_options()
         options = self._build_options(sections, start_idx=0)
         if options:
             self.add_options(options)
+        if previous is not None:
+            self._highlight_key(row_key(previous))
+
+    def _highlight_key(self, key: tuple[CatalogRowKind, str]) -> None:
+        """Highlight the row with identity *key*, else the first selectable row."""
+        for index, option in enumerate(self.options):
+            row = self.row_at(option.id) if option.id is not None else None
+            if row is not None and row_key(row) == key:
+                self.highlighted = index
+                return
+        self.action_first()
+
+    def selectable_index(self, index: int, delta: int = 0) -> int | None:
+        """Option index *delta* rows from *index*, skipping headings and stopping at the ends."""
+        selectable = [i for i, option in enumerate(self.options) if not option.disabled]
+        if not selectable:
+            return None
+        position = bisect_left(selectable, index) + delta
+        return selectable[max(0, min(position, len(selectable) - 1))]
 
     def append_rows(self, rows: list[CatalogRow]) -> None:
         """Append rows under the existing sections without rebuilding."""
