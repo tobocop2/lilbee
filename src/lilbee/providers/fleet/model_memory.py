@@ -795,3 +795,10 @@ FORMAT_ESTIMATORS: Mapping[ModelFormat, Callable[[MemoryRequest], MemoryEstimate
 def estimate_memory(fmt: ModelFormat, request: MemoryRequest) -> MemoryEstimate:
     """The estimate for *request* under the one estimator that *fmt* names."""
     return FORMAT_ESTIMATORS[fmt](request)
+
+
+def estimate_gguf_memory(request: MemoryRequest) -> MemoryEstimate:
+    """The estimate for a GGUF file under llama-server; a CPU decode load has its own."""
+    if request.on_cpu and request.batch_size is None:
+        return estimate_gguf_cpu_decode(request)
+    return estimate_memory(ModelFormat.GGUF, request)

@@ -17,14 +17,19 @@ from lilbee.catalog.types import ModelFormat, ModelTask
 from lilbee.core.config import cfg
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.engine_params import resolve_chat_ctx
-from lilbee.providers.fleet import host_caps
-from lilbee.providers.fleet.engines import choice, lemonade, proof
+from lilbee.providers.fleet import engine_store, host_caps, model_memory
+from lilbee.providers.fleet.engines import LLAMA, choice, lemonade, proof
 from lilbee.providers.fleet.engines.base import PORT_SLOT, EngineName, LaunchRequest
 from lilbee.providers.fleet.engines.lemonade import LEMONADE
 from lilbee.providers.fleet.engines.lemonade_models import parse_models
 from lilbee.providers.fleet.host_caps import HostCaps, HostOS
 from lilbee.providers.fleet.launch import InstanceLaunch
-from lilbee.providers.fleet.memory_types import MemoryKind
+from lilbee.providers.fleet.memory_types import (
+    KvCacheType,
+    MemoryEstimate,
+    MemoryKind,
+    MemoryRequest,
+)
 from lilbee.providers.fleet.swap_config import build_swap_config
 from lilbee.providers.roles import RoleTarget, WorkerRole
 
@@ -36,6 +41,14 @@ PINNED = json.loads(
     )
 )
 BINARY = Path("/engines/bin/lemond")
+GIB = 1024**3
+
+
+def _a_mebibyte_a_token(request: MemoryRequest) -> MemoryEstimate:
+    bytes_held = request.ctx * request.slots * 1024**2
+    return MemoryEstimate(
+        kind=MemoryKind.SIZED, device_bytes=bytes_held, host_bytes=0, shared_bytes=bytes_held
+    )
 
 
 def _host(name: str) -> HostCaps:
@@ -273,18 +286,40 @@ def test_b3_rerank_is_refused_because_no_npu_recipe_serves_it() -> None:
         LEMONADE.role_spec(WorkerRole.RERANK, None, None)
 
 
-def test_b2_the_memory_rule_is_a_fixed_reserve() -> None:
-    assert LEMONADE.memory_kind is MemoryKind.FIXED_RESERVE
+@pytest.mark.parametrize(
+    ("host", "kind"),
+    [("amd-xdna2-linux", MemoryKind.FIXED_RESERVE), ("no-accel-linux", MemoryKind.SIZED)],
+)
+def test_b2_the_memory_rule_follows_the_formats_of_the_host(
+    monkeypatch: pytest.MonkeyPatch, host: str, kind: MemoryKind
+) -> None:
+    monkeypatch.setattr(runnable, "session_host", lambda: _host(host))
+    assert LEMONADE.memory_kind is kind
     assert LEMONADE.pin_record()["memory"]["rule"] == "fixed_reserve"
+
+
+def test_the_start_up_prune_keeps_the_role_folders(tmp_path: Path) -> None:
+    cfg.models_dir = tmp_path / "models"
+    downloaded = lemonade.role_dir(WorkerRole.CHAT, 0) / "cache" / "llama-server"
+    downloaded.parent.mkdir(parents=True)
+    downloaded.write_bytes(b"x")
+    assert engine_store.prune_engines(cfg.models_dir) == []
+    assert downloaded.exists()
 
 
 def test_s7_the_command_starts_lemond_with_its_own_data_folders() -> None:
     argv = _launch()
     root = lemonade.role_dir(WorkerRole.CHAT, 0)
-    assert argv[:2] == [str(BINARY), "--port"]
-    assert PORT_SLOT in argv
-    assert argv[-2:] == [str(root / "cache"), str(root / "config")]
-    assert "--no-broadcast" in argv
+    assert argv == [
+        str(BINARY),
+        "--port",
+        PORT_SLOT,
+        "--host",
+        "127.0.0.1",
+        "--no-broadcast",
+        str(root / "cache"),
+        str(root / "config"),
+    ]
 
 
 @pytest.mark.parametrize("role", list(MODES))
@@ -305,7 +340,10 @@ def test_r1_each_role_registers_one_model_on_the_npu_recipe(role: WorkerRole) ->
 @pytest.mark.parametrize("role", list(MODES))
 def test_r1_the_config_names_no_model_folder_and_no_llama_backend(role: WorkerRole) -> None:
     _launch(role)
-    assert _config_file(role, "config.json") == {"websocket_port": "auto"}
+    assert _config_file(role, "config.json") == {
+        "websocket_port": "auto",
+        "llamacpp": {"prefer_system": False},
+    }
 
 
 def test_r1_the_context_scales_with_the_slots() -> None:
@@ -333,10 +371,100 @@ def test_r2_a_new_ticket_changes_the_registered_tag() -> None:
 
 
 def test_r2_a_model_path_that_is_not_a_ticket_is_refused(tmp_path: Path) -> None:
-    weights = tmp_path / "m.gguf"
-    weights.write_bytes(b"GGUF")
+    weights = tmp_path / "m.bin"
+    weights.write_bytes(b"not a model")
     with pytest.raises(ValueError, match="no NPU model tag"):
         _launch(model=weights)
+
+
+def test_a_gguf_file_with_no_suffix_is_registered_as_a_file(tmp_path: Path) -> None:
+    """The registry stores blobs with no suffix, so the content names the format."""
+    blob = tmp_path / "0f3a9c"
+    blob.write_bytes(b"GGUF")
+    _launch(model=blob)
+    entry = _config_file(WorkerRole.CHAT, "user_models.json")["lilbee-chat"]
+    assert entry == {"checkpoint": str(blob), "recipe": "llamacpp", "source": "local_path"}
+
+
+def test_a_gguf_header_that_cannot_be_read_answers_as_llama_cpp_does(tmp_path: Path) -> None:
+    cut_off = tmp_path / "cut.gguf"
+    cut_off.write_bytes(b"GGUF")
+    assert LEMONADE.model_meta(cut_off) == LLAMA.model_meta(cut_off)
+
+
+def test_a_cpu_decode_gguf_load_is_sized_as_llama_cpp_sizes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A CPU decode takes llama.cpp's own CPU estimate, not the plain GGUF one."""
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"GGUF")
+    asked: list[MemoryRequest] = []
+    monkeypatch.setattr(model_memory, "estimate_gguf_cpu_decode", asked.append)
+    request = MemoryRequest(
+        model_path=model,
+        ctx=2048,
+        slots=1,
+        gpu_layers=0,
+        flash_attn=False,
+        kv_cache_type=KvCacheType.F16,
+        on_cpu=True,
+    )
+    LEMONADE.estimate_memory(request)
+    assert asked == [request]
+
+
+@pytest.mark.parametrize(
+    ("batch", "args"), [(2048, "--batch-size 2048 --ubatch-size 2048"), (None, None)]
+)
+def test_a_gguf_launch_passes_the_planned_batch_size(
+    tmp_path: Path, batch: int | None, args: str | None
+) -> None:
+    model = tmp_path / "embed.gguf"
+    model.write_bytes(b"GGUF")
+    request = replace(_request(model), batch_size=batch)
+    LEMONADE.launch_argv(LEMONADE.role_spec(WorkerRole.EMBED, None, None), request)
+    options = _config_file(WorkerRole.EMBED, "recipe_options.json")["user.lilbee-embed"]
+    assert options.get("llamacpp_args") == args
+
+
+def test_an_npu_ticket_takes_no_llama_server_batch_size() -> None:
+    ticket = xdna.write_ticket(cfg.models_dir, TAGS[WorkerRole.EMBED], ModelTask.EMBEDDING)
+    request = replace(_request(ticket), batch_size=2048, flash_attn="on", cache_type="q8_0")
+    LEMONADE.launch_argv(LEMONADE.role_spec(WorkerRole.EMBED, None, None), request)
+    options = _config_file(WorkerRole.EMBED, "recipe_options.json")["user.lilbee-embed"]
+    assert options == {"ctx_size": 2048}
+
+
+def test_a_gguf_launch_names_the_planned_cache_to_llama_server(tmp_path: Path) -> None:
+    model = tmp_path / "chat.gguf"
+    model.write_bytes(b"GGUF")
+    request = replace(_request(model), flash_attn="on", cache_type="q8_0")
+    LEMONADE.launch_argv(LEMONADE.role_spec(WorkerRole.CHAT, None, None), request)
+    options = _config_file(WorkerRole.CHAT, "recipe_options.json")["user.lilbee-chat"]
+    assert options["llamacpp_args"] == "--flash-attn on --cache-type-k q8_0 --cache-type-v q8_0"
+
+
+@pytest.mark.usefixtures("_chat_target_8192")
+@pytest.mark.parametrize(("free", "window"), [(2 * GIB, 2048), (64 * GIB, 8192)])
+def test_a_gguf_chat_window_shrinks_to_fit_memory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, free: int, window: int
+) -> None:
+    """Each token of the window costs 1 MiB here, so 2 GiB cannot hold the target."""
+    monkeypatch.setattr(runnable, "session_host", lambda: _host("no-accel-linux"))
+    monkeypatch.setattr(lemonade, "estimate_gguf_memory", _a_mebibyte_a_token)
+    model = tmp_path / "chat.gguf"
+    model.write_bytes(b"GGUF")
+    meta = {"context_length": "32768"}
+    planned = resolve_chat_ctx(model, meta, engine=LEMONADE, available_bytes=free)
+    assert planned == window
+
+
+def test_a_linux_arm_host_offers_only_xdna_models(monkeypatch: pytest.MonkeyPatch) -> None:
+    arm = host_caps.collect(
+        system="Linux", machine="aarch64", cpu_info={}, nvidia=None, accel_devices=[]
+    )
+    monkeypatch.setattr(runnable, "session_host", lambda: arm)
+    assert LEMONADE.formats == {ModelFormat.XDNA}
 
 
 def test_r3_the_swap_entry_names_the_model_and_checks_live() -> None:
@@ -386,7 +514,7 @@ def test_r6_every_role_and_replica_has_its_own_folder() -> None:
 
 
 def test_the_adapter_names_no_model_folder_and_no_llama_server() -> None:
-    for name in ("resolve_llama_server", "_place_model", "_links_to", "read_gguf_metadata"):
+    for name in ("resolve_llama_server", "_place_model", "_links_to"):
         assert not hasattr(lemonade, name)
 
 

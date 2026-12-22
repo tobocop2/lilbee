@@ -271,7 +271,7 @@ def _alternatives(names: Iterable[str]) -> str:
     return "(?:" + "|".join(re.escape(n) for n in names) + ")"
 
 
-def _attention_args(flash_attn: str | None, cache_type: str | None) -> list[str]:
+def attention_args(flash_attn: str | None, cache_type: str | None) -> list[str]:
     """Flash-attention and KV cache flags; each stays absent to keep the engine default.
 
     One *cache_type* goes to both K and V: llama-server refuses K != V on MLA models.
@@ -513,7 +513,7 @@ def build_server_argv(
     ]
     optional: list[str] = []
     optional += _thread_args()
-    optional += _attention_args(flash_attn, cache_type)
+    optional += attention_args(flash_attn, cache_type)
     if batch_size is not None:
         optional += [FLAG_BATCH_SIZE, str(batch_size), FLAG_UBATCH_SIZE, str(batch_size)]
     elif ubatch_size is not None:
