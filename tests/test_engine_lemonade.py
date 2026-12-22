@@ -357,7 +357,7 @@ def test_a_gguf_header_that_cannot_be_read_answers_as_llama_cpp_does(tmp_path: P
     assert LEMONADE.model_meta(cut_off) == LLAMA.model_meta(cut_off)
 
 
-def test_a_cpu_pooled_gguf_load_is_sized_as_llama_cpp_sizes_it(
+def test_a_cpu_decode_gguf_load_is_sized_as_llama_cpp_sizes_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A CPU decode takes llama.cpp's own CPU estimate, not the plain GGUF one."""
@@ -372,6 +372,7 @@ def test_a_cpu_pooled_gguf_load_is_sized_as_llama_cpp_sizes_it(
         gpu_layers=0,
         flash_attn=False,
         kv_cache_type=KvCacheType.F16,
+        on_cpu=True,
     )
     LEMONADE.estimate_memory(request)
     assert asked == [request]
@@ -454,7 +455,7 @@ def test_r6_every_role_and_replica_has_its_own_folder() -> None:
 
 
 def test_the_adapter_names_no_model_folder_and_no_llama_server() -> None:
-    for name in ("resolve_llama_server", "_place_model", "_links_to", "read_gguf_metadata"):
+    for name in ("resolve_llama_server", "_place_model", "_links_to"):
         assert not hasattr(lemonade, name)
 
 
