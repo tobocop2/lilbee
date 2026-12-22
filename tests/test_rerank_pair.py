@@ -1,4 +1,4 @@
-"""The cross-encoder pair layout: the ids lilbee sends equal Hugging Face ``tokenizer(q, d)``.
+"""The cross-encoder pair layout: the server's pairs equal Hugging Face ``tokenizer(q, d)``.
 
 The reference ids in fixtures/rerank_pair_hf_reference.json were recorded with
 transformers ``AutoTokenizer`` (no remote code) for cross-encoder/ms-marco-MiniLM-L6-v2
@@ -9,12 +9,10 @@ gpustack/bge-reranker-v2-m3-GGUF Q4_K_M; their headers are the metadata below.
 
 from __future__ import annotations
 
-import base64
 import json
 from pathlib import Path
 
 import httpx
-import numpy as np
 import pytest
 
 from lilbee.providers.base import ProviderError
@@ -22,7 +20,11 @@ from lilbee.providers.fleet.client import LlamaServerClient
 from lilbee.providers.fleet.engines import LLAMA
 from lilbee.providers.fleet.engines.tei import TEI
 from lilbee.providers.fleet.launch import InstanceLaunch
-from lilbee.providers.fleet.rerank_pair import RerankPair, rerank_pair_from_meta
+from lilbee.providers.fleet.rerank_pair import (
+    RerankPair,
+    cut_longest_first,
+    rerank_pair_from_meta,
+)
 from lilbee.providers.roles import RerankMode, WorkerRole
 
 _REFERENCE = json.loads(
@@ -66,45 +68,32 @@ _META = {
 }
 
 
-def _scores(score: float, count: int) -> dict[str, object]:
-    """A rank-pooling /v1/embeddings body: one base64 float32 score per input."""
-    vector = base64.b64encode(np.asarray([score], dtype="<f4").tobytes()).decode()
-    return {"data": [{"embedding": vector, "index": i} for i in range(count)]}
-
-
-def _client(model: str, cap: int | None, sent: list[list[object]]) -> LlamaServerClient:
-    """A cross-encoder client whose server tokenizes the reference texts as llama-server does."""
-    server_ids = {
-        _TEXTS[name]: ids for name, ids in _REFERENCE[model]["server"].items() if name in _TEXTS
+def _server_pair(model: str, query: list[int], document: list[int]) -> list[int]:
+    """The pair llama.cpp's ``format_prompt_rerank`` builds from the launch flags of *model*."""
+    meta = _META[model]
+    layout = rerank_pair_from_meta(meta)
+    assert layout is not None
+    flags = {
+        arg.split("=")[0].removeprefix("tokenizer.ggml."): arg.endswith(":true")
+        for arg in layout.overrides()[1::2]
     }
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content)
-        if request.url.path.endswith("/tokenize"):
-            assert body["add_special"] is False
-            assert body["parse_special"] is False
-            return httpx.Response(200, json={"tokens": server_ids[body["content"]]})
-        assert request.url.path == "/v1/embeddings"
-        sent.extend(body["input"])
-        return httpx.Response(200, json=_scores(0.5, len(body["input"])))
-
-    http = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://gpu0")
-    return LlamaServerClient(
-        "http://gpu0",
-        "rerank-0",
-        http=http,
-        token_cap=cap,
-        rerank_mode=RerankMode.CROSS_ENCODER,
-        rerank_pair=rerank_pair_from_meta(_META[model]),
-        profile=LLAMA.request_profile(WorkerRole.RERANK),
-    )
+    bos, eos = int(meta["bos_token_id"]), int(meta["eos_token_id"])
+    sep = int(meta["sep_token_id"])
+    ends = [eos] if flags["add_eos_token"] else []
+    return [
+        *([bos] if flags["add_bos_token"] else []),
+        *query,
+        *ends,
+        *([sep] if flags["add_sep_token"] else []),
+        *document,
+        *ends,
+    ]
 
 
 @pytest.mark.parametrize("model", [_MINILM, _BGE])
-def test_the_pair_ids_lilbee_sends_equal_hugging_face_tokenizer_q_d(model: str) -> None:
-    sent: list[list[object]] = []
-    assert _client(model, None, sent).rerank(_TEXTS["q"], [_TEXTS["d"]]) == [0.5]
-    assert sent == [_REFERENCE[model]["hf"]["pair"]]
+def test_the_pair_the_server_builds_equals_hugging_face_tokenizer_q_d(model: str) -> None:
+    server = _REFERENCE[model]["server"]
+    assert _server_pair(model, server["q"], server["d"]) == _REFERENCE[model]["hf"]["pair"]
 
 
 @pytest.mark.parametrize("model", [_MINILM, _BGE])
@@ -113,10 +102,14 @@ def test_the_pair_ids_lilbee_sends_equal_hugging_face_tokenizer_q_d(model: str) 
 def test_a_pair_over_the_cap_is_cut_as_hugging_face_truncation_cuts_it(
     model: str, cap: int, query: str, document: str
 ) -> None:
-    sent: list[list[object]] = []
-    _client(model, cap, sent).rerank(_TEXTS[query], [_TEXTS[document]])
-    assert sent == [_REFERENCE[model]["hf"][f"trunc{cap} {query},{document}"]]
-    assert len(sent[0]) == cap
+    server = _REFERENCE[model]["server"]
+    layout = rerank_pair_from_meta(_META[model])
+    assert layout is not None
+    room = cap - layout.frame_tokens(len)
+    kept_query, kept = cut_longest_first(server[query], server[document], room)
+    sent = _server_pair(model, list(kept_query), list(kept))
+    assert sent == _REFERENCE[model]["hf"][f"trunc{cap} {query},{document}"]
+    assert len(sent) == cap
 
 
 def test_the_query_is_tokenized_once_for_all_candidates() -> None:
@@ -125,15 +118,19 @@ def test_the_query_is_tokenized_once_for_all_candidates() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         if request.url.path.endswith("/tokenize"):
+            assert body["add_special"] is False
+            assert body["parse_special"] is False
             contents.append(body["content"])
             return httpx.Response(200, json={"tokens": [7] * len(body["content"])})
-        return httpx.Response(200, json=_scores(1.0, len(body["input"])))
+        results = [{"index": i, "relevance_score": 1.0} for i in range(len(body["documents"]))]
+        return httpx.Response(200, json={"results": results})
 
     http = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://gpu0")
     client = LlamaServerClient(
         "http://gpu0",
         "rerank-0",
         http=http,
+        token_cap=64,
         rerank_pair=RerankPair(head=(1,), middle=(2,), tail=(2,)),
         profile=LLAMA.request_profile(WorkerRole.RERANK),
     )
@@ -229,6 +226,26 @@ def test_a_file_without_start_and_end_ids_has_no_pair_layout(meta) -> None:
     assert rerank_pair_from_meta(meta) is None
 
 
+@pytest.mark.parametrize(
+    ("layout", "bos", "eos", "sep"),
+    [
+        (RerankPair(head=(0,), middle=(2, 2), tail=(2,)), "true", "true", "true"),
+        (RerankPair(head=(101,), middle=(102,), tail=(102,)), "true", "true", "false"),
+        (RerankPair(head=(), middle=(2,), tail=()), "false", "false", "true"),
+        (RerankPair(head=(), middle=(), tail=()), "false", "false", "false"),
+    ],
+)
+def test_the_launch_arguments_state_the_three_flags_of_the_layout(layout, bos, eos, sep) -> None:
+    assert layout.overrides() == (
+        "--override-kv",
+        f"tokenizer.ggml.add_bos_token=bool:{bos}",
+        "--override-kv",
+        f"tokenizer.ggml.add_eos_token=bool:{eos}",
+        "--override-kv",
+        f"tokenizer.ggml.add_sep_token=bool:{sep}",
+    )
+
+
 def test_the_pair_layout_survives_the_engine_state_file() -> None:
     pair = rerank_pair_from_meta(_META[_BGE])
     launch = InstanceLaunch(
@@ -240,3 +257,27 @@ def test_the_pair_layout_survives_the_engine_state_file() -> None:
         role=WorkerRole.EMBED, argv=["llama-server"], env_overrides={}, model="m"
     )
     assert InstanceLaunch.from_state(plain.to_state()).rerank_pair is None
+
+
+_TEMPLATE = "Judge: {query}\nAgainst: {document}\nVerdict:"
+
+
+def test_a_rerank_template_of_the_file_is_part_of_the_layout_and_of_the_state_file() -> None:
+    pair = rerank_pair_from_meta({**_META[_BGE], "rerank_template": _TEMPLATE})
+    assert pair == RerankPair(head=(0,), middle=(2, 2), tail=(2,), template=_TEMPLATE)
+    assert RerankPair.from_state(json.loads(json.dumps(pair.to_state()))) == pair
+
+
+def test_a_state_file_with_no_template_field_still_reads() -> None:
+    state = {"head": [0], "middle": [2, 2], "tail": [2]}
+    assert RerankPair.from_state(state) == rerank_pair_from_meta(_META[_BGE])
+
+
+def test_the_frame_is_the_special_tokens_or_the_text_of_the_template() -> None:
+    def refuse(text: str) -> int:
+        raise AssertionError(f"no text to count, got {text!r}")
+
+    pair = RerankPair(head=(0,), middle=(2, 2), tail=(2,))
+    assert pair.frame_tokens(refuse) == 4
+    templated = RerankPair(head=(0,), middle=(2, 2), tail=(2,), template=_TEMPLATE)
+    assert templated.frame_tokens(len) == len("Judge: \nAgainst: \nVerdict:")

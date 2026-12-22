@@ -133,40 +133,210 @@ def _raise_for_status(resp: httpx.Response) -> None:
 _TEST_PAIR = RerankPair(head=(101,), middle=(102,), tail=(102,))
 
 
-def _pair_client(handler, cap: int | None = None, **changes) -> LlamaServerClient:
+def _chars(ids: list[int]) -> str:
+    return "".join(chr(i) for i in ids)
+
+
+def _rank_body(scores: list[float]) -> dict[str, object]:
+    """A ``/v1/rerank`` answer as llama-server sends it: best score first."""
+    results = [{"index": i, "relevance_score": score} for i, score in enumerate(scores)]
+    return {"results": sorted(results, key=lambda item: -item["relevance_score"])}
+
+
+def _ords(text: str) -> list[int]:
+    return [ord(c) for c in text]
+
+
+def _pair_client(
+    handler,
+    cap: int | None = None,
+    detokenize=_chars,
+    tokenize=_ords,
+    pair: RerankPair = _TEST_PAIR,
+    **changes,
+) -> LlamaServerClient:
     """A cross-encoder client whose server tokenizes a text to one id per character."""
 
     def routed(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/tokenize"):
             text = json.loads(request.content)["content"]
-            return httpx.Response(200, json={"tokens": [ord(c) for c in text]})
+            return httpx.Response(200, json={"tokens": tokenize(text)})
+        if request.url.path.endswith("/detokenize"):
+            ids = json.loads(request.content)["tokens"]
+            return httpx.Response(200, json={"content": detokenize(ids)})
         return handler(request)
 
     profile = dataclasses.replace(LLAMA.request_profile(WorkerRole.RERANK), **changes)
     http = httpx.Client(transport=httpx.MockTransport(routed), base_url="http://gpu0")
     return LlamaServerClient(
-        "http://gpu0", "m", http=http, token_cap=cap, rerank_pair=_TEST_PAIR, profile=profile
+        "http://gpu0", "m", http=http, token_cap=cap, rerank_pair=pair, profile=profile
     )
 
 
-def test_rerank_scores_pairs_via_rank_pooling() -> None:
-    seen: dict[str, list] = {}
+def test_rerank_scores_a_cross_encoder_on_the_rerank_route() -> None:
+    seen: list[tuple[str, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.path, json.loads(request.content)))
+        return httpx.Response(200, json=_rank_body([0.5, 2.5, -1.0]))
+
+    assert _pair_client(handler).rerank("q", ["a", "b", "c"]) == [0.5, 2.5, -1.0]
+    body = {"query": "q", "documents": ["a", "b", "c"], "top_n": 3}
+    assert seen == [("/upstream/m/v1/rerank", body)]
+
+
+def test_rerank_keeps_candidate_order_when_a_long_query_is_cut_two_ways() -> None:
+    sent: list[tuple[str, list[str]]] = []
+    answers = {"longqu": [1.0, 3.0], "long": [2.0]}
 
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
-        seen["input"] = body["input"]
-        # rank pooling returns a 1-element embedding (the score) per pair, in order
-        n = len(body["input"])
-        return httpx.Response(200, json=_embed_body([[float(i)] for i in range(n)]))
+        sent.append((body["query"], body["documents"]))
+        return httpx.Response(200, json=_rank_body(answers[body["query"]]))
 
-    scores = _pair_client(handler).rerank("q", ["a", "b", "c"])
-    assert scores == [0.0, 1.0, 2.0]
-    q = ord("q")
-    assert seen["input"] == [
-        [101, q, 102, ord("a"), 102],
-        [101, q, 102, ord("b"), 102],
-        [101, q, 102, ord("c"), 102],
-    ]
+    client = _pair_client(handler, cap=11)
+    assert client.rerank("longquery", ["ab", "abcdefghij", "cd"]) == [1.0, 2.0, 3.0]
+    assert sent == [("longqu", ["ab", "cd"]), ("long", ["abcd"])]
+
+
+def _utf8_bytes(text: str) -> list[int]:
+    return list(text.encode("utf-8"))
+
+
+def _sent_by_rerank(
+    query: str, documents: list[str], **client: object
+) -> list[tuple[str, list[str]]]:
+    """The query and the documents of each rerank request for one call."""
+    sent: list[tuple[str, list[str]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        sent.append((body["query"], body["documents"]))
+        return httpx.Response(200, json=_rank_body([0.5] * len(body["documents"])))
+
+    assert _pair_client(handler, **client).rerank(query, documents) == [0.5] * len(documents)
+    return sent
+
+
+def _doubled(ids: list[int]) -> str:
+    return _chars(ids) * 2
+
+
+def test_rerank_sends_a_true_prefix_when_a_token_round_trip_would_grow_the_text() -> None:
+    sent = _sent_by_rerank("q", ["abcdefghij"], cap=9, detokenize=_doubled)
+    assert sent == [("q", ["abcde"])]
+
+
+def test_rerank_sends_empty_texts_when_the_cap_leaves_no_room() -> None:
+    assert _sent_by_rerank("q", ["ab"], cap=3) == [("", [""])]
+
+
+@pytest.mark.parametrize(
+    ("room", "kept"),
+    [(4, "ab"), (5, "ab"), (6, "ab\U0001f350"), (7, "ab\U0001f350c"), (8, "ab\U0001f350cd")],
+)
+def test_rerank_cuts_before_a_character_whose_tokens_do_not_all_fit(room: int, kept: str) -> None:
+    """The pear is four tokens; a cut inside it would leave text that the document does not hold."""
+    cap = room + 1 + 3  # the query is one token and the pair has three special tokens
+    sent = _sent_by_rerank("q", ["ab\U0001f350cdefghijk"], cap=cap, tokenize=_utf8_bytes)
+    assert sent == [("q", [kept])]
+
+
+def test_rerank_fills_the_room_when_the_ids_of_a_prefix_differ_from_the_whole_text() -> None:
+    def tokenize(text: str) -> list[int]:
+        return [1000 * len(text) + ord(c) for c in text]
+
+    sent = _sent_by_rerank("q", ["abcdefghijklmnop"], cap=11, tokenize=tokenize)
+    assert sent == [("q", ["abcdefg"])]
+
+
+def _tokenized_by_rerank(query: str, documents: list[str], cap: int, tokenize) -> list[str]:
+    """Each text that one rerank call sends to the tokenizer."""
+    seen: list[str] = []
+
+    def recorded(text: str) -> list[int]:
+        seen.append(text)
+        return tokenize(text)
+
+    _sent_by_rerank(query, documents, cap=cap, tokenize=recorded)
+    return seen
+
+
+def test_rerank_finds_the_cut_of_an_even_text_with_one_tokenizer_call() -> None:
+    document = "abcdefghij" * 300
+    seen = _tokenized_by_rerank("q", [document], 504, _ords)
+    assert seen == ["q", document, document[:500]]
+
+
+@pytest.mark.parametrize(
+    ("document", "room"),
+    [
+        pytest.param("a" * 4000 + "\U0001f350" * 4000, 40, id="dense-tail"),
+        pytest.param("\U0001f350" * 4000 + "a" * 4000, 16020, id="dense-head"),
+    ],
+)
+def test_rerank_finds_the_cut_of_an_uneven_text_in_a_bounded_number_of_calls(
+    document: str, room: int
+) -> None:
+    def tokenize(text: str) -> list[int]:
+        # One id for 50 letters, so the count says little about where the letters end.
+        letters = text.count("a")
+        return [len(text)] * (letters // 50 + 4 * (len(text) - letters))
+
+    seen = _tokenized_by_rerank("a" * 50, [document], room + 4, tokenize)
+    # Two calls count the whole texts; a search by middles alone takes 13 for 8000 offsets.
+    assert 3 <= len(seen) <= 2 + 3 * 13
+
+
+def test_rerank_cuts_a_long_query_once_for_the_candidates_that_share_its_length() -> None:
+    seen = _tokenized_by_rerank("longquery", ["ab", "cd", "ef"], 11, _ords)
+    assert seen == ["longquery", "ab", "cd", "ef", "longqu"]
+
+
+def _templated_pair() -> RerankPair:
+    return dataclasses.replace(_TEST_PAIR, template="<Q>{query}<D>{document}<A>")
+
+
+def test_a_rerank_template_takes_its_tokens_off_the_room_of_the_texts() -> None:
+    sent = _sent_by_rerank("q", ["abcdefghij"], cap=15, pair=_templated_pair())
+    assert sent == [("q", ["abcde"])]
+    assert len("<Q>q<D>abcde<A>") == 15
+
+
+def test_a_rerank_template_is_counted_once_with_its_special_tokens_parsed() -> None:
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if request.url.path.endswith("/tokenize"):
+            bodies.append(body)
+            return httpx.Response(200, json={"tokens": _ords(body["content"])})
+        return httpx.Response(200, json=_rank_body([0.5]))
+
+    client = LlamaServerClient(
+        "http://gpu0",
+        "m",
+        http=httpx.Client(transport=httpx.MockTransport(handler), base_url="http://gpu0"),
+        token_cap=64,
+        rerank_pair=_templated_pair(),
+        profile=LLAMA.request_profile(WorkerRole.RERANK),
+    )
+    assert client.rerank("q", ["a"]) == client.rerank("q", ["b"]) == [0.5]
+    template = {"content": "<Q><D><A>", "add_special": False, "parse_special": True}
+    assert [body for body in bodies if body["parse_special"]] == [template]
+    assert [b["content"] for b in bodies if not b["parse_special"]] == ["q", "a", "q", "b"]
+
+
+def test_a_rerank_template_is_not_counted_with_no_token_cap() -> None:
+    seen = []
+
+    def tokenize(text: str) -> list[int]:
+        seen.append(text)
+        return _ords(text)
+
+    sent = _sent_by_rerank("q", ["abc"], pair=_templated_pair(), tokenize=tokenize)
+    assert sent == [("q", ["abc"])]
+    assert seen == ["q", "abc"]
 
 
 # llama-swap's two 429 bodies: the pinned v223 and the v265 error envelope.
@@ -661,22 +831,6 @@ def test_llm_rerank_uses_prompt_override(monkeypatch) -> None:
 
 def test_rerank_empty_candidates_returns_empty() -> None:
     assert _client().rerank("q", []) == []
-
-
-def test_rerank_raises_on_count_mismatch() -> None:
-    def handler(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json=_embed_body([[0.5]]))  # 1 for 2 pairs
-
-    with pytest.raises(ProviderError, match="vectors for"):
-        _pair_client(handler).rerank("q", ["a", "b"])
-
-
-def test_rerank_raises_on_bad_score_shape() -> None:
-    def handler(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"data": [{"embedding": {"not": "a vector"}}]})
-
-    with pytest.raises(ProviderError, match="could not read"):
-        _pair_client(handler).rerank("q", ["a"])
 
 
 def test_in_flight_counter_is_atomic_under_threads() -> None:
@@ -1483,22 +1637,6 @@ def test_embed_raises_on_unreadable_embedding(embedding: object) -> None:
         _client(handler).embed(["a"])
 
 
-def test_rerank_reads_score_from_base64_vector() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        count = len(json.loads(request.content)["input"])
-        return httpx.Response(200, json=_embed_body([[float(i), 9.0] for i in range(count)]))
-
-    assert _pair_client(handler).rerank("q", ["a", "b", "c"]) == [0.0, 1.0, 2.0]
-
-
-def test_rerank_raises_on_empty_score_vector() -> None:
-    def handler(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json=_embed_body([[]]))
-
-    with pytest.raises(ProviderError, match="no relevance score"):
-        _pair_client(handler).rerank("q", ["a"])
-
-
 def test_embed_empty_returns_empty_without_request() -> None:
     # The server rejects an empty input; in-process returns [] for no texts.
     def handler(_request: httpx.Request) -> httpx.Response:
@@ -2236,25 +2374,24 @@ def test_rerank_scores_all_pairs_in_one_request() -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         posts.append(request.url.path)
-        inputs = json.loads(request.content)["input"]
-        return httpx.Response(200, json=_embed_body([[float(i)] for i in range(len(inputs))]))
+        documents = json.loads(request.content)["documents"]
+        return httpx.Response(200, json=_rank_body([float(i) for i in range(len(documents))]))
 
     candidates = [f"candidate chunk {i} " + "text " * 20 for i in range(48)]
     scores = _pair_client(handler, cap=200).rerank("q", candidates)
     assert scores == [float(i) for i in range(48)]
-    assert posts == ["/v1/embeddings"]
+    assert posts == ["/upstream/m/v1/rerank"]
 
 
 def test_rerank_cuts_an_oversize_pair_to_the_cap_before_it_sends_it() -> None:
-    sent: list[list[int]] = []
+    sent: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content)
-        sent.extend(body["input"])
-        return httpx.Response(200, json=_embed_body([[0.875] for _ in body["input"]]))
+        sent.extend(json.loads(request.content)["documents"])
+        return httpx.Response(200, json=_rank_body([0.875]))
 
     assert _pair_client(handler, cap=6).rerank("q", ["candidate"]) == [0.875]
-    assert sent == [[101, ord("q"), 102, ord("c"), ord("a"), 102]]
+    assert sent == ["ca"]
 
 
 def test_embed_surfaces_server_error_body() -> None:
@@ -3459,19 +3596,6 @@ def test_embed_requests_no_normalization() -> None:
         return httpx.Response(200, json=_embed_body([[0.1]]))
 
     _client(handler).embed(["a"])
-    assert seen["embd_normalize"] == -1
-
-
-def test_rerank_requests_no_normalization() -> None:
-    # L2-normalizing a 1-element rank score would collapse it to +-1; -1 keeps the
-    # raw score, matching the in-process reranker.
-    seen: dict[str, object] = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.update(json.loads(request.content))
-        return httpx.Response(200, json=_embed_body([[0.7]]))
-
-    _pair_client(handler).rerank("q", ["a"])
     assert seen["embd_normalize"] == -1
 
 
@@ -5719,7 +5843,7 @@ def test_rerank_does_not_resend_a_pair_the_server_refused() -> None:
 
     with pytest.raises(ProviderError):
         _pair_client(handler, 10).rerank("q", ["dense"])
-    assert calls == ["/v1/embeddings"]
+    assert calls == ["/upstream/m/v1/rerank"]
 
 
 def test_count_text_tokens_without_tokenize_route_is_none() -> None:
@@ -5824,7 +5948,8 @@ def test_rerank_with_route_posts_query_and_texts_and_orders_scores_by_index() ->
         seen.append((request.url.path, json.loads(request.content)))
         return httpx.Response(200, json=[{"index": 1, "score": 0.9}, {"index": 0, "score": 0.1}])
 
-    scores = _no_route_client(handler, rerank_path="/rerank").rerank("q", ["alpha", "beta"])
+    client = _no_route_client(handler, rerank_path="/rerank", rerank_shape=RerankShape.TEXTS)
+    scores = client.rerank("q", ["alpha", "beta"])
     assert scores == [0.1, 0.9]
     assert seen == [("/upstream/m/rerank", {"query": "q", "texts": ["alpha", "beta"]})]
 
@@ -5898,31 +6023,43 @@ def test_rerank_with_route_splits_candidates_at_the_batch_limit() -> None:
         )
 
     candidates = [str(i) for i in range(5)]
-    scores = _no_route_client(handler, rerank_path="/rerank", batch_limit=2).rerank("q", candidates)
+    client = _no_route_client(
+        handler, rerank_path="/rerank", rerank_shape=RerankShape.TEXTS, batch_limit=2
+    )
+    scores = client.rerank("q", candidates)
     assert sizes == [2, 2, 1]
     assert scores == [0.0, 1.0, 2.0, 3.0, 4.0]
 
 
-def test_rerank_through_embeddings_splits_pairs_at_the_batch_limit() -> None:
+def test_rerank_of_a_cross_encoder_splits_pairs_at_the_batch_limit() -> None:
     sizes: list[int] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        inputs = json.loads(request.content)["input"]
-        sizes.append(len(inputs))
-        return httpx.Response(200, json=_embed_body([[float(len(text))] for text in inputs]))
+        documents = json.loads(request.content)["documents"]
+        sizes.append(len(documents))
+        return httpx.Response(200, json=_rank_body([float(len(text)) for text in documents]))
 
     candidates = ["a" * n for n in range(1, 6)]
     scores = _pair_client(handler, batch_limit=2).rerank("", candidates)
     assert sizes == [2, 2, 1]
-    assert scores == [float(len(c) + 3) for c in candidates]
+    assert scores == [float(len(c)) for c in candidates]
+
+
+def test_embed_raises_on_a_vector_count_mismatch() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_embed_body([[0.5]]))
+
+    with pytest.raises(ProviderError, match="1 vectors for 2 inputs"):
+        _client(handler).embed(["a", "b"])
 
 
 def test_rerank_with_route_refuses_an_answer_missing_a_candidate() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json=[{"index": 0, "score": 0.1}, {"index": 0, "score": 0.2}])
 
+    client = _no_route_client(handler, rerank_path="/rerank", rerank_shape=RerankShape.TEXTS)
     with pytest.raises(ProviderError, match="one score for each of the 2 candidates"):
-        _no_route_client(handler, rerank_path="/rerank").rerank("q", ["alpha", "beta"])
+        client.rerank("q", ["alpha", "beta"])
 
 
 def test_rerank_with_route_and_no_candidates_sends_nothing() -> None:

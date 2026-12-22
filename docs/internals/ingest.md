@@ -249,10 +249,6 @@ document, 1,300 vectors/sec works out to about 160 docs/sec, which is exactly wh
 your limit. Divide one core's decode rate by chunks per document and compare it to
 observed throughput.
 
-Reranking shares the `/v1/embeddings` endpoint under rank pooling, so it receives the
-same encoding. Both callers decode through one helper, which keeps the wire format out
-of the score path.
-
 **Why not a real binary protocol?** MessagePack or protobuf would drop base64's 33% size
 inflation, but most of the remaining 110 ms is building Python floats for the caller, not
 the wire format. On the decode alone a raw binary buffer costs 55 ms per 1k vectors

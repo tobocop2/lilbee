@@ -51,7 +51,7 @@ from lilbee.providers.fleet.engines.base import RequestProfile, UpstreamCheck
 from lilbee.providers.fleet.normalize import ChatMessage, to_alternating
 from lilbee.providers.fleet.redact import redact_output
 from lilbee.providers.fleet.repeat_guard import RepeatedLineGuard
-from lilbee.providers.fleet.rerank_pair import RerankPair
+from lilbee.providers.fleet.rerank_pair import RerankPair, cut_longest_first
 from lilbee.providers.fleet.swap_manager import RUNNING_PATH, UNLOAD_PATH, ready_model_ids
 from lilbee.providers.reasoning import ThinkTagSplitter, message_parts
 from lilbee.providers.roles import RerankMode
@@ -743,12 +743,13 @@ _EMBED_ENCODING_FORMAT = "base64"
 # The engine writes the raw float buffer in host byte order; supported targets are
 # all little-endian.
 _EMBED_VECTOR_DTYPE = "<f4"
-# Rank pooling puts the pair's relevance score in the vector's first slot.
-_RANK_SCORE_INDEX = 0
+# The route that scores a cross-encoder's pairs on a rank-pooled llama-server.
+_CROSS_ENCODER_RERANK_PATH = "/v1/rerank"
+# Every this many steps the search for a cut takes the plain middle, not the interpolation.
+_CUT_BISECT_EVERY = 3
 _UNREADABLE_EMBEDDING_ERROR = (
     "The embedding server returned vectors lilbee could not read. Update the inference engine: "
 )
-_NO_RERANK_SCORE_ERROR = "The reranker returned no relevance score for a candidate."
 _NO_RERANK_PAIR_ERROR = (
     "The reranker's model file names no start or end token, so its query and "
     "candidate pairs cannot be built. Choose another reranker GGUF."
@@ -999,6 +1000,8 @@ class LlamaServerClient:
         # The special tokens a cross-encoder reads around each query and candidate;
         # None for every other client, and for a GGUF that names no such tokens.
         self._rerank_pair = rerank_pair
+        # The tokens of a pair beside its two texts; None until counted.
+        self._rerank_frame: int | None = None
         self.in_flight = 0
         # The server's input limit; None until read.
         self._max_input: int | None = None
@@ -2219,43 +2222,94 @@ class LlamaServerClient:
 
         The order of the paths is fixed. An engine with a rerank route scores the
         pairs itself, whatever the mode. An LLM reranker scores by its yes/no verdict
-        and builds no pair. A cross-encoder (``--pooling rank``) gets each pair as
-        token ids in the model's own layout (:class:`RerankPair`), cut to the
-        token cap, through ``/v1/embeddings``; the first value of each item is the
-        score. All pairs go out in one request per ``_EMBED_N_SEQ_MAX`` sequences.
+        and builds no pair. A cross-encoder (``--pooling rank``) goes through
+        ``/v1/rerank``, which refuses a pair past the token cap, so each pair is
+        cut to it first (:class:`RerankPair`). Candidates that keep the same length
+        of the query go out together, at most ``_EMBED_N_SEQ_MAX`` per request.
         """
         if not candidates:
             return []
         if self._profile.rerank_path is not None:
-            return self._rerank_route(self._profile.rerank_path, query, candidates)
+            step = self._batch_limit or len(candidates)
+            return self._rerank_route(self._profile.rerank_path, query, candidates, step)
         if self._rerank_mode is RerankMode.LLM:
             return self._rerank_llm(query, candidates)
         pair = self._rerank_pair
         if pair is None:
             raise ProviderError(_NO_RERANK_PAIR_ERROR)
+        return self._rerank_cut_pairs(pair, query, candidates)
+
+    def _rerank_cut_pairs(self, pair: RerankPair, query: str, candidates: list[str]) -> list[float]:
+        """Cross-encoder scores, in candidate order, with each pair cut to the token cap."""
+        room = self._pair_room(pair)
         query_ids = self._text_ids(query)
-        pairs = [
-            pair.ids(query_ids, self._text_ids(candidate), self._token_cap)
-            for candidate in candidates
-        ]
-        scores: list[float] = []
+        texts: list[str] = []
+        by_query_length: dict[int, list[int]] = {}
+        for index, candidate in enumerate(candidates):
+            ids = self._text_ids(candidate)
+            query_kept, kept = cut_longest_first(query_ids, ids, room)
+            texts.append(self._cut_text(candidate, ids, len(kept)))
+            by_query_length.setdefault(len(query_kept), []).append(index)
         step = self._batch_limit or _EMBED_N_SEQ_MAX
-        for start in range(0, len(pairs), step):
-            data = self._embeddings_call(pairs[start : start + step])
-            scores.extend(_rerank_score(item, self._profile) for item in data)
+        scores = [0.0] * len(candidates)
+        for length, indexes in by_query_length.items():
+            cut_query = self._cut_text(query, query_ids, length)
+            found = self._rerank_route(
+                _CROSS_ENCODER_RERANK_PATH, cut_query, [texts[i] for i in indexes], step
+            )
+            for index, score in zip(indexes, found, strict=True):
+                scores[index] = score
         return scores
+
+    def _pair_room(self, pair: RerankPair) -> int | None:
+        """The tokens the token cap leaves for the two texts of *pair*; None with no cap."""
+        if self._token_cap is None:
+            return None
+        if self._rerank_frame is None:
+            self._rerank_frame = pair.frame_tokens(self._template_tokens)
+        return self._token_cap - self._rerank_frame
+
+    def _template_tokens(self, text: str) -> int:
+        """The token count of a template's *text*, with its special tokens parsed."""
+        return len(self._tokenize(text, add_special=False, parse_special=True))
+
+    def _cut_text(self, text: str, ids: list[int], keep: int) -> str:
+        """The longest prefix of *text* found that tokenizes to at most *keep* ids.
+
+        *ids* are the ids of the whole text. The offset is found by interpolation on the
+        token counts, with a plain middle on every third step to bound the search.
+        """
+        if len(ids) <= keep:
+            return text
+        low, low_count = 0, 0
+        high, high_count = len(text), len(ids)
+        steps = 0
+        while high - low > 1:
+            steps += 1
+            if steps % _CUT_BISECT_EVERY == 0:
+                offset = (low + high) // 2
+            else:
+                offset = low + (keep - low_count) * (high - low) // (high_count - low_count)
+                offset = min(max(offset, low + 1), high - 1)
+            found = self._text_ids(text[:offset])
+            if found == ids[:keep]:
+                return text[:offset]
+            if len(found) <= keep:
+                low, low_count = offset, len(found)
+            else:
+                high, high_count = offset, len(found)
+        return text[:low]
 
     def _text_ids(self, text: str) -> list[int]:
         """The token ids of *text* alone: no special tokens added, none parsed from it."""
         return self._tokenize(text, add_special=False)
 
-    def _rerank_route(self, path: str, query: str, candidates: list[str]) -> list[float]:
+    def _rerank_route(self, path: str, query: str, candidates: list[str], step: int) -> list[float]:
         """Scores from the engine's rerank route, in candidate order.
 
         The route goes through the native path of llama-swap, which finds the model
-        there. Candidates go out in requests of at most the profile's ``batch_limit``.
+        there. Candidates go out in requests of at most *step*.
         """
-        step = self._batch_limit or len(candidates)
         scores: list[float] = []
         overflows: list[str] = []
         batches = 0
@@ -2868,14 +2922,6 @@ def _tokenize_body(
 ) -> dict[str, Any]:
     """The body of one tokenize request for *text*."""
     return {"content": text, "add_special": add_special, "parse_special": parse_special}
-
-
-def _rerank_score(item: dict[str, Any], profile: RequestProfile) -> float:
-    """Pull one relevance score from a rank-pooling ``/v1/embeddings`` item."""
-    vector = _embedding_vector(item, profile)
-    if not vector.size:
-        raise ProviderError(_NO_RERANK_SCORE_ERROR)
-    return float(vector[_RANK_SCORE_INDEX])
 
 
 def _first_token_top_logprobs(response: dict[str, Any]) -> list[dict[str, Any]]:

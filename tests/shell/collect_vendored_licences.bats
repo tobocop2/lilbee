@@ -314,6 +314,14 @@ write_ik_vendored_tree() {
   [ "$output" = 0 ]
 }
 
+@test "a checkout without the stb image header writes no notice for it" {
+  rm "${SRC}/vendor/stb/stb_image.h"
+  run "${SCRIPT}" "${SRC}" "${OUT}" "${TERMS}"
+  [ "$status" -eq 0 ]
+  [ ! -e "${OUT}/vendor/stb/stb_image.h.NOTICE" ]
+  grep -qx "vendor/miniaudio/miniaudio.h.NOTICE" "${OUT}/MANIFEST"
+}
+
 @test "fails when the stb resize header holds no licence text" {
   echo "no licence here" > "${SRC}/vendor/stb/stb_image_resize2.h"
   run "${SCRIPT}" "${SRC}" "${OUT}" "${TERMS}"

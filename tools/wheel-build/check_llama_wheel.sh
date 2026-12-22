@@ -99,7 +99,7 @@ check_openvino() {  # bindir
   for plugin in intel_cpu intel_gpu intel_npu auto hetero; do
     test -f "${bindir}/libopenvino_${plugin}_plugin.so" || refuse "wheel lacks the OpenVINO ${plugin} plugin"
   done
-  # The runtime installs as libopenvino.so.<YYMP>, the year, minor and patch of the pin (2026.4.1 is 2641).
+  # The runtime installs as libopenvino.so.<YYMP>, the year, minor and patch of the pin (2026.5.1 is 2651).
   version="$(sed -n 's/^OPENVINO_VERSION=//p' "${tools}/../engines/openvino.env")"
   IFS=. read -r year minor patch <<< "${version}"
   suffix="${year#20}${minor}${patch}"

@@ -16,7 +16,12 @@ from lilbee.providers.fleet.engines import LLAMA
 from lilbee.providers.fleet.engines.tei import TEI
 from lilbee.providers.roles import WorkerRole
 from lilbee.runtime.sleep_hold import AssertionKind, SleepHold
-from tests.test_fleet_client import _client, _embed_body, _handler, _pair_client
+from tests.test_fleet_client import (
+    _client,
+    _handler,
+    _pair_client,
+    _rank_body,
+)
 from tests.test_sleep_hold import FakePower
 
 _MESSAGES = [{"role": "user", "content": "hi"}]
@@ -102,8 +107,8 @@ def test_rerank_holds_on_every_request(power: LivePower) -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(power.live)
-        n = len(json.loads(request.content)["input"])
-        return httpx.Response(200, json=_embed_body([[float(i)] for i in range(n)]))
+        n = len(json.loads(request.content)["documents"])
+        return httpx.Response(200, json=_rank_body([float(i) for i in range(n)]))
 
     _pair_client(handler).rerank("q", ["a", "b"])
     assert seen and set(seen) == {2}
