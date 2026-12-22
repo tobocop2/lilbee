@@ -15,6 +15,8 @@ import stat
 import sys
 import urllib.error
 import urllib.request
+from collections.abc import Iterator
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +30,7 @@ from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.choice import ADAPTERS
 from lilbee.providers.fleet.engines.llama import pack_backend
 from lilbee.providers.roles import WorkerRole
+from tests._reserved_port import reserved_port
 from tests.conformance import record_cpu_compare, record_hw
 from tests.conformance.record_cpu_compare import Model
 
@@ -78,7 +81,11 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+class SharedPortServer(ThreadingHTTPServer):
+    allow_reuse_port = True
+
+
+SharedPortServer(("127.0.0.1", port), Handler).serve_forever()
 """
 _RESULTS_PAGE = """# Engine results
 
@@ -135,7 +142,12 @@ class _Run:
     """One call of the driver with the install, the model fetch and the recorder replaced."""
 
     def __init__(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, wrapped: bool = False
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        ports: ExitStack,
+        *,
+        wrapped: bool = False,
     ) -> None:
         self.tmp = tmp_path
         self.commands: list[list[str]] = []
@@ -156,6 +168,11 @@ class _Run:
             monkeypatch.setattr(type(adapter), "binary", lambda _self: binary, raising=False)
         monkeypatch.setattr(type(ADAPTERS[EngineName.OVMS]), "user_binary", lambda _self: binary)
         monkeypatch.setattr(record_hw, "fetch_model", self._fetch)
+        monkeypatch.setattr(
+            record_hw,
+            "_free_ports",
+            lambda n: [ports.enter_context(reserved_port()) for _ in range(n)],
+        )
         monkeypatch.setattr(record_hw.subprocess, "call", self._record)
 
     def _install(self, name: str) -> engine_service.InstalledBuild:
@@ -212,16 +229,23 @@ class _Run:
 
 
 @pytest.fixture
-def run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Run:
-    monkeypatch.setenv("FAKE_HW_DEVICE", "cuda")
-    return _Run(monkeypatch, tmp_path)
+def ports() -> Iterator[ExitStack]:
+    """The ports reserved for the stand-in engines of one test."""
+    with ExitStack() as held:
+        yield held
 
 
 @pytest.fixture
-def wrapped_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Run:
+def run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ports: ExitStack) -> _Run:
+    monkeypatch.setenv("FAKE_HW_DEVICE", "cuda")
+    return _Run(monkeypatch, tmp_path, ports)
+
+
+@pytest.fixture
+def wrapped_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ports: ExitStack) -> _Run:
     """A run whose engine starts through a launcher, as on Windows, on every system."""
     monkeypatch.setenv("FAKE_HW_DEVICE", "cuda")
-    return _Run(monkeypatch, tmp_path, wrapped=True)
+    return _Run(monkeypatch, tmp_path, ports, wrapped=True)
 
 
 def _flag(command: list[str], name: str) -> str:

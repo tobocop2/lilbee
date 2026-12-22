@@ -30,10 +30,10 @@ from lilbee.providers.base import (
     ToolCallDelta,
 )
 from lilbee.providers.factory import sdk_library
-from lilbee.providers.fleet.swap_manager import _pick_free_ports
 from lilbee.providers.local_servers import OLLAMA
 from lilbee.providers.local_servers.spec import LocalServerSpec
 from lilbee.providers.sdk_llm_provider import SdkLLMProvider
+from tests._reserved_port import reserved_port
 from tests.conformance.stop_procs import stop_all
 
 importlib.import_module(sdk_library().module)
@@ -51,22 +51,22 @@ pytestmark = [pytest.mark.slow]
 @pytest.fixture(scope="module")
 def ollama_stub_base() -> Iterator[str]:
     """Base URL of a freshly spawned Ollama stub server."""
-    (port,) = _pick_free_ports(1)
-    proc = subprocess.Popen([sys.executable, str(_STUB), "--port", str(port)])
-    base = f"http://127.0.0.1:{port}"
-    try:
-        deadline = time.monotonic() + 15.0
-        while time.monotonic() < deadline:
-            try:
-                if httpx.get(f"{base}/api/tags", timeout=1.0).status_code == 200:
-                    break
-            except httpx.HTTPError:
-                time.sleep(0.05)
-        else:
-            raise RuntimeError("ollama stub did not become ready")
-        yield base
-    finally:
-        stop_all([proc], 10.0)
+    with reserved_port() as port:
+        proc = subprocess.Popen([sys.executable, str(_STUB), "--port", str(port)])
+        base = f"http://127.0.0.1:{port}"
+        try:
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline:
+                try:
+                    if httpx.get(f"{base}/api/tags", timeout=1.0).status_code == 200:
+                        break
+                except httpx.HTTPError:
+                    time.sleep(0.05)
+            else:
+                raise RuntimeError("ollama stub did not become ready")
+            yield base
+        finally:
+            stop_all([proc], 10.0)
 
 
 @pytest.fixture(autouse=True)

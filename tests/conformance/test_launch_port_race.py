@@ -13,9 +13,12 @@ import pytest
 from tests.conformance import harness
 from tests.conformance.test_managed_verdicts import GOOD_PIN
 
-pytestmark = pytest.mark.skipif(
-    sys.platform == "win32", reason="the stand-in binary is a POSIX executable script"
-)
+pytestmark = [
+    pytest.mark.skipif(
+        sys.platform == "win32", reason="the stand-in binary is a POSIX executable script"
+    ),
+    pytest.mark.usefixtures("held_launch_ports"),
+]
 
 
 @contextmanager

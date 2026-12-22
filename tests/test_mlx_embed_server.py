@@ -30,6 +30,7 @@ import pytest
 from lilbee.providers.fleet.client import LlamaServerClient
 from lilbee.providers.fleet.engines.mlx import MLX
 from lilbee.providers.roles import WorkerRole
+from tests._reserved_port import reserved_port
 
 SERVER = (
     Path(__file__).parents[1]
@@ -515,17 +516,12 @@ def test_the_arguments_are_the_ones_of_the_adapter_argv(tmp_path: Path) -> None:
         assert args.model == str(tmp_path / "model")
 
 
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
-
-
 _RUNNER = """
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location("s", sys.argv[1])
 s = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(s)
+s.ThreadingHTTPServer.allow_reuse_port = True
 class B:
     def encode(self, text, special): return [1]
     def token_id(self, token): return 1
@@ -540,6 +536,7 @@ import importlib.util, socket, sys
 spec = importlib.util.spec_from_file_location("s", sys.argv[1])
 s = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(s)
+s.ThreadingHTTPServer.allow_reuse_port = True
 class Loading:
     def __init__(self, path):
         port = int(sys.argv[sys.argv.index("--port") + 1])
@@ -589,63 +586,63 @@ def _model_folder(
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the mlx server runs only on macOS")
 def test_one_sigterm_stops_the_server(tmp_path: Path) -> None:
-    port = _free_port()
-    proc = subprocess.Popen(
-        [sys.executable, "-c", _RUNNER, str(SERVER), *_server_args(port)],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    try:
-        _wait_for_health(port)
-        proc.send_signal(signal.SIGTERM)
-        assert proc.wait(timeout=10) == 0
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait()
+    with reserved_port() as port:
+        proc = subprocess.Popen(
+            [sys.executable, "-c", _RUNNER, str(SERVER), *_server_args(port)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            _wait_for_health(port)
+            proc.send_signal(signal.SIGTERM)
+            assert proc.wait(timeout=10) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
 
 
 def test_the_port_opens_only_after_the_model_loads(tmp_path: Path) -> None:
-    port = _free_port()
-    folder = _model_folder(tmp_path / "model")
-    proc = subprocess.Popen(
-        [sys.executable, "-c", _LOAD_RUNNER, str(SERVER), *_server_args(port, str(folder))],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        encoding="utf-8",
-    )
-    try:
-        _wait_for_health(port)
-        # The load reports before the port opens, or, in a server that loads late, while it is open.
-        assert proc.stdout is not None
-        report = proc.stdout.readline().strip()
-        proc.send_signal(signal.SIGTERM)
-        proc.communicate(timeout=10)
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait()
-    assert report == "PORT-CLOSED-DURING-LOAD"
+    with reserved_port() as port:
+        folder = _model_folder(tmp_path / "model")
+        proc = subprocess.Popen(
+            [sys.executable, "-c", _LOAD_RUNNER, str(SERVER), *_server_args(port, str(folder))],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            encoding="utf-8",
+        )
+        try:
+            _wait_for_health(port)
+            # The load reports before the port opens, or while it is open in a late-loading server.
+            assert proc.stdout is not None
+            report = proc.stdout.readline().strip()
+            proc.send_signal(signal.SIGTERM)
+            proc.communicate(timeout=10)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        assert report == "PORT-CLOSED-DURING-LOAD"
 
 
 def test_the_server_prints_the_device_of_its_backend_at_start(tmp_path: Path) -> None:
-    port = _free_port()
-    folder = _model_folder(tmp_path / "model")
-    proc = subprocess.Popen(
-        [sys.executable, "-c", _LOAD_RUNNER, str(SERVER), *_server_args(port, str(folder))],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-        encoding="utf-8",
-    )
-    try:
-        _wait_for_health(port)
-        proc.send_signal(signal.SIGTERM)
-        _, stderr = proc.communicate(timeout=10)
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait()
-    assert "mlx device: Device(gpu, 0) (Fake GPU)" in stderr.splitlines()
+    with reserved_port() as port:
+        folder = _model_folder(tmp_path / "model")
+        proc = subprocess.Popen(
+            [sys.executable, "-c", _LOAD_RUNNER, str(SERVER), *_server_args(port, str(folder))],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            encoding="utf-8",
+        )
+        try:
+            _wait_for_health(port)
+            proc.send_signal(signal.SIGTERM)
+            _, stderr = proc.communicate(timeout=10)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        assert "mlx device: Device(gpu, 0) (Fake GPU)" in stderr.splitlines()
 
 
 class _Mx:

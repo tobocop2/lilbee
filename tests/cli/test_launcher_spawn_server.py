@@ -24,6 +24,7 @@ from lilbee.cli.launchers import server as server_mod
 from lilbee.core.config import cfg
 from lilbee.runtime.lock import SERVER_LOCK_TIMEOUT, acquire_server_lock
 from tests._mock_effects import repeat_last
+from tests._reserved_port import reserved_port
 from tests._signals import child_preexec
 from tests.conftest import clean_env
 
@@ -79,7 +80,11 @@ watch_parent_thread(parse_parent_pid(), parent_gone, poll_interval_secs=0.05)
 with open(os.environ["FAKE_SERVE_PID"], "w", encoding="utf-8") as handle:
     handle.write(str(os.getpid()))
 port = int(sys.argv[sys.argv.index("--port") + 1])
-httpd = http.server.HTTPServer(("127.0.0.1", port), Health)
+class SharedPortServer(http.server.HTTPServer):
+    allow_reuse_port = True
+
+
+httpd = SharedPortServer(("127.0.0.1", port), Health)
 os.makedirs(data, exist_ok=True)
 with open(os.path.join(data, "server.json"), "w", encoding="utf-8") as handle:
     json.dump({"token": "fake-token"}, handle)
@@ -1009,12 +1014,13 @@ class TestServerExitAtStartup:
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no process groups to signal")
 def test_a_ctrl_c_to_the_launcher_group_leaves_the_stop_to_the_launcher(tmp_path: Path) -> None:
     """A terminal Ctrl-C reaches the launcher and client only; serve gets one SIGTERM."""
-    launcher = _start_launcher(tmp_path)
-    try:
-        os.killpg(launcher.pid, signal.SIGINT)
-        stdout, stderr = launcher.communicate(timeout=30)
-    finally:
-        _end_fakes(tmp_path)
+    with reserved_port() as port:
+        launcher = _start_launcher(tmp_path, extra_env={"LILBEE_SERVER_PORT": str(port)})
+        try:
+            os.killpg(launcher.pid, signal.SIGINT)
+            stdout, stderr = launcher.communicate(timeout=30)
+        finally:
+            _end_fakes(tmp_path)
 
     assert launcher.returncode == 0, stderr
     assert stdout.split()[-1:] == ["interrupted"], stderr
@@ -1024,15 +1030,16 @@ def test_a_ctrl_c_to_the_launcher_group_leaves_the_stop_to_the_launcher(tmp_path
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no SIGKILL to send")
 def test_serve_still_stops_when_the_launcher_is_killed(tmp_path: Path) -> None:
     """When the launcher dies hard, serve's parent watcher alone stops it, with no signal."""
-    launcher = _start_launcher(tmp_path)
-    try:
-        os.kill(launcher.pid, signal.SIGKILL)
-        launcher.wait(timeout=30)
-        _wait_for_stop(tmp_path, "parent-gone", timeout=10)
-    finally:
-        # The orphaned client holds the launcher's output pipes open until it ends.
-        _end_fakes(tmp_path)
-        launcher.communicate(timeout=30)
+    with reserved_port() as port:
+        launcher = _start_launcher(tmp_path, extra_env={"LILBEE_SERVER_PORT": str(port)})
+        try:
+            os.kill(launcher.pid, signal.SIGKILL)
+            launcher.wait(timeout=30)
+            _wait_for_stop(tmp_path, "parent-gone", timeout=10)
+        finally:
+            # The orphaned client holds the launcher's output pipes open until it ends.
+            _end_fakes(tmp_path)
+            launcher.communicate(timeout=30)
 
     assert _stops_seen(tmp_path) == ["parent-gone"]
 
@@ -1044,23 +1051,24 @@ def test_serve_gets_no_signal_when_the_launcher_threads_end_one_by_one(tmp_path:
     The launcher ends the thread that spawned serve, then is killed: on Linux each
     of those two exits sends a death signal to a child bound to that thread.
     """
-    launcher = _start_launcher(
-        tmp_path,
-        _LAUNCHER_ENDS_ITS_SPAWNER,
-        ready="spawner gone",
-        args=(str(server_mod.free_port()),),
-        extra_env={"FAKE_SERVE_SLOW_STOP": "1"},
-    )
-    try:
-        # A first death signal is recorded within milliseconds; give it time, so a
-        # second one cannot merge with it while it is still pending.
-        _wait_for_stop(tmp_path, "SIGTERM", timeout=2)
-        os.kill(launcher.pid, signal.SIGKILL)
-        launcher.wait(timeout=30)
-        _wait_for_stop(tmp_path, "parent-gone", timeout=10)
-    finally:
-        _end_fakes(tmp_path)
-        launcher.communicate(timeout=30)
+    with reserved_port() as port:
+        launcher = _start_launcher(
+            tmp_path,
+            _LAUNCHER_ENDS_ITS_SPAWNER,
+            ready="spawner gone",
+            args=(str(port),),
+            extra_env={"FAKE_SERVE_SLOW_STOP": "1"},
+        )
+        try:
+            # A first death signal is recorded within milliseconds; give it time, so a
+            # second one cannot merge with it while it is still pending.
+            _wait_for_stop(tmp_path, "SIGTERM", timeout=2)
+            os.kill(launcher.pid, signal.SIGKILL)
+            launcher.wait(timeout=30)
+            _wait_for_stop(tmp_path, "parent-gone", timeout=10)
+        finally:
+            _end_fakes(tmp_path)
+            launcher.communicate(timeout=30)
 
     assert _stops_seen(tmp_path) == ["parent-gone"]
 

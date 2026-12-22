@@ -20,8 +20,8 @@ import pytest
 
 from lilbee.providers.fleet.client import LlamaServerClient
 from lilbee.providers.fleet.engines import LLAMA
-from lilbee.providers.fleet.swap_manager import _pick_free_ports
 from lilbee.providers.roles import WorkerRole
+from tests._reserved_port import reserved_port
 from tests.conformance.stop_procs import stop_all
 
 _STUB = Path(__file__).parent / "_llama_server_stub.py"
@@ -30,22 +30,22 @@ _STUB = Path(__file__).parent / "_llama_server_stub.py"
 @pytest.fixture
 def stub_client() -> Iterator[LlamaServerClient]:
     """A LlamaServerClient pointed at a freshly spawned stub llama-server."""
-    (port,) = _pick_free_ports(1)
-    proc = subprocess.Popen([sys.executable, str(_STUB), "--port", str(port)])
-    base = f"http://127.0.0.1:{port}"
-    try:
-        deadline = time.monotonic() + 15.0
-        while time.monotonic() < deadline:
-            try:
-                if httpx.get(f"{base}/health", timeout=1.0).status_code == httpx.codes.OK:
-                    break
-            except httpx.HTTPError:
-                time.sleep(0.05)
-        else:
-            raise RuntimeError("stub server did not become ready")
-        yield LlamaServerClient(base, "chat", profile=LLAMA.request_profile(WorkerRole.CHAT))
-    finally:
-        stop_all([proc], 10.0)
+    with reserved_port() as port:
+        proc = subprocess.Popen([sys.executable, str(_STUB), "--port", str(port)])
+        base = f"http://127.0.0.1:{port}"
+        try:
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline:
+                try:
+                    if httpx.get(f"{base}/health", timeout=1.0).status_code == httpx.codes.OK:
+                        break
+                except httpx.HTTPError:
+                    time.sleep(0.05)
+            else:
+                raise RuntimeError("stub server did not become ready")
+            yield LlamaServerClient(base, "chat", profile=LLAMA.request_profile(WorkerRole.CHAT))
+        finally:
+            stop_all([proc], 10.0)
 
 
 def test_client_chat_plain_stream_and_tools(stub_client: LlamaServerClient) -> None:

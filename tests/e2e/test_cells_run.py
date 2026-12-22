@@ -7,10 +7,12 @@ import json
 import re
 import shutil
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
+from tests._reserved_port import reserved_port
 from tests.e2e import cells
 from tests.e2e.driver import StepFailure, run_scenario
 from tests.e2e.fake_install import fake_install
@@ -18,13 +20,19 @@ from tests.e2e.scenarios import Scenario, load_scenarios
 
 needs_tmux = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="the stand-in lilbee is a script")
-# Every cell serves on the same fixed port, so these tests share one xdist worker.
-pytestmark = pytest.mark.xdist_group("cell-serve-port")
 HEAD = "0123456789abcdef0123456789abcdef01234567"
 PATHS = {"config-start", "env-start", "restart", "sync-answer", "ask-serve"}
 
 
 OTHER_ENGINE = "an engine beside llama.cpp"
+
+
+@pytest.fixture(autouse=True)
+def serve_port(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The cells of one test serve on a reserved port."""
+    with reserved_port() as port:
+        monkeypatch.setattr(cells, "SERVE_PORT", port)
+        yield
 
 
 def _scenario(scenario_id: str) -> Scenario:
