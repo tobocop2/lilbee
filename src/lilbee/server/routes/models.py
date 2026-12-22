@@ -142,7 +142,11 @@ async def models_installed_route(task: FromQuery[str | None] = None) -> ModelsIn
 
 @post("/api/models/pull", status_code=200, media_type=SSE_MEDIA_TYPE)
 async def models_pull_route(data: PullRequest) -> Stream:
-    """Pull a model with streaming SSE progress events."""
+    """Pull a model with streaming SSE progress events.
+
+    Progress and done events of a native pull carry ``format``, the weight format, and
+    ``engine``, the engine that runs it (null when none does).
+    """
     # Validate before opening the stream so an unsupported arch is a real 409, not
     # an in-stream abort after the 200 SSE headers have flushed. An unknown source
     # is a client error (422), mirroring the catalog route, not a 500.

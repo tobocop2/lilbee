@@ -10,7 +10,6 @@ from lilbee.catalog.refs import (
     canonical_ref,
     hf_repo_from_ref,
     installed_keys,
-    is_gguf_filename,
     is_native_gguf_shape,
     model_format,
     without_format,
@@ -61,27 +60,6 @@ def clean_display_name(repo_id: str) -> str:
     name = name.replace("-", " ").strip()
     name = re.sub(r"\s+", " ", name)
     return " ".join(_prettify_word(w) for w in name.split(" "))
-
-
-def download_task_name(ref: str) -> str:
-    """Catalog display label for *ref*, matching ``CatalogModel.display_name``.
-
-    Strips a trailing ``.gguf`` filename from native GGUF refs and runs
-    :func:`clean_display_name` on the repo portion so the result is the
-    exact string a queued or active DOWNLOAD task carries in
-    ``Task.name``. Returns ``""`` for refs without an ``<owner>/<repo>``
-    shape (empty, provider-prefixed without a slash, bare strings).
-    """
-    ref = canonical_ref(ref)
-    if not ref or "/" not in ref:
-        return ""
-    # A ``.gguf`` ref needs ``<owner>/<repo>/<file>`` (two slashes) to be a valid
-    # native ref; a one-slash ``<file>.gguf`` is malformed and has no repo label.
-    if is_gguf_filename(ref) and not is_native_gguf_shape(ref):
-        return ""
-    # Every remaining ref has a ``<owner>/<repo>`` portion: a native ref keeps its
-    # first two segments, a provider-prefixed/bare ref is returned unchanged.
-    return clean_display_name(hf_repo_from_ref(ref))
 
 
 def display_label_for_ref(ref: str) -> str:

@@ -2421,7 +2421,9 @@ class TestAppSetActiveModelDownloadGuard:
         notify_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
         app = LilbeeApp()
         try:
-            app.task_bar.queue.enqueue(lambda: None, "Qwen2.5 0.5B", TaskType.DOWNLOAD.value)
+            app.task_bar.queue.enqueue(
+                lambda: None, "Qwen2.5 0.5B", TaskType.DOWNLOAD.value, dedupe_key=f"{ref}::*.gguf"
+            )
             with (
                 mock.patch.object(
                     app,
@@ -2454,7 +2456,9 @@ class TestAppSetActiveModelDownloadGuard:
         notify_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
         app = LilbeeApp()
         try:
-            app.task_bar.queue.enqueue(lambda: None, "Qwen2.5 0.5B", TaskType.DOWNLOAD.value)
+            app.task_bar.queue.enqueue(
+                lambda: None, "Qwen2.5 0.5B", TaskType.DOWNLOAD.value, dedupe_key=f"{ref}::*.gguf"
+            )
             with (
                 mock.patch.object(
                     app, "notify", side_effect=lambda *a, **kw: notify_calls.append((a, kw))
@@ -2504,14 +2508,10 @@ class TestAppSetActiveModelDownloadGuard:
 
         ref = "acme/note[draft]-GGUF"
         app = LilbeeApp()
-        app.task_bar.queue.enqueue(lambda: None, "note[draft]", TaskType.DOWNLOAD.value)
-        with (
-            mock.patch(
-                "lilbee.cli.tui.widgets.task_bar_controller.download_task_name",
-                return_value="note[draft]",
-            ),
-            mock.patch.object(app, "notify") as mock_notify,
-        ):
+        app.task_bar.queue.enqueue(
+            lambda: None, "note[draft]", TaskType.DOWNLOAD.value, dedupe_key=f"{ref}::*.gguf"
+        )
+        with mock.patch.object(app, "notify") as mock_notify:
             assert app._reject_if_downloading(ref) is True
         mock_notify.assert_called_once()
         assert "note[draft]" in mock_notify.call_args[0][0]

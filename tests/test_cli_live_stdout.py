@@ -113,7 +113,7 @@ def test_model_hub_pull_progress_leaves_a_stdout_print_on_stdout(capsys, stderr_
 
     set_services(mock.MagicMock(model_manager=mock.MagicMock(pull=pull)))
     with mock.patch("lilbee.app.models.ensure_vision_projector", return_value=None):
-        models_hub.pull_with_progress("org/repo", console=PlainConsole(stderr=True))
+        models_hub.pull_with_progress("org/repo", console=PlainConsole(stderr=True), describe=repr)
     _assert_whole_on_stdout(capsys)
 
 
@@ -409,7 +409,7 @@ def test_default_pull_console_leaves_a_stdout_print_on_stdout(capsys, stderr_ter
     monkeypatch.setattr(sys, "__stderr__", StringIO())
     set_services(mock.MagicMock(model_manager=mock.MagicMock(pull=pull)))
     with mock.patch("lilbee.app.models.ensure_vision_projector", return_value=None):
-        models_hub.pull_with_progress("org/repo", console=None)
+        models_hub.pull_with_progress("org/repo", console=None, describe=repr)
     _assert_whole_on_stdout(capsys)
 
 
