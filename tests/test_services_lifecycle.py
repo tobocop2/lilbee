@@ -445,7 +445,11 @@ def test_a_first_terminate_signal_with_no_server_raises_even_when_the_teardown_w
         services_mod.answer_provider_waiters()
 
     install_engine_lifecycle_hooks()
-    monkeypatch.setattr(services_mod._lifecycle, "request_stop", _teardown_marks_stopping_at_once)
+    monkeypatch.setattr(
+        type(services_mod._lifecycle),
+        "request_stop",
+        staticmethod(_teardown_marks_stopping_at_once),
+    )
     with pytest.raises(SystemExit) as exit_info:
         signal.getsignal(sig)(sig, None)
     assert exit_info.value.code == 128 + sig
@@ -608,7 +612,7 @@ def test_a_second_interrupt_force_quits_instead_of_waiting(monkeypatch):
 
     _without_a_stop_thread(monkeypatch)
     services_mod._lifecycle.stop_requested = True
-    monkeypatch.setattr(services_mod._lifecycle, "wait_stopped", _interrupted)
+    monkeypatch.setattr(type(services_mod._lifecycle), "wait_stopped", staticmethod(_interrupted))
 
     services_mod.wait_for_hard_exit_teardown()
 
@@ -1223,7 +1227,7 @@ def test_a_ctrl_c_in_the_exit_wait_kills_the_workers_before_the_exit(monkeypatch
 
     _without_a_stop_thread(monkeypatch)
     services_mod._lifecycle.stop_requested = True
-    monkeypatch.setattr(services_mod._lifecycle, "wait_stopped", _interrupted)
+    monkeypatch.setattr(type(services_mod._lifecycle), "wait_stopped", staticmethod(_interrupted))
 
     services_mod.wait_for_hard_exit_teardown()
 
@@ -1305,7 +1309,7 @@ def test_the_exit_wait_never_blocks_longer_than_a_slice(monkeypatch):
         timeouts.append(timeout)
         return next(results)
 
-    monkeypatch.setattr(services_mod._lifecycle, "wait_stopped", _wait)
+    monkeypatch.setattr(type(services_mod._lifecycle), "wait_stopped", staticmethod(_wait))
     monkeypatch.setattr(services_mod, "_write_exit_note", lambda note: None)
 
     services_mod._wait_for_stop()
@@ -1324,7 +1328,7 @@ def test_the_exit_wait_lasts_until_the_stop_ends(monkeypatch):
         calls += 1
         return calls > slices_before_the_end
 
-    monkeypatch.setattr(services_mod._lifecycle, "wait_stopped", _wait)
+    monkeypatch.setattr(type(services_mod._lifecycle), "wait_stopped", staticmethod(_wait))
     monkeypatch.setattr(services_mod, "_write_exit_note", lambda note: None)
 
     services_mod._wait_for_stop()
@@ -1667,7 +1671,9 @@ def _record_loop_signals(monkeypatch) -> list[int]:
         taken.append(signum)
         on_loop_signal(signum)
 
-    monkeypatch.setattr(services_mod._lifecycle, "on_loop_signal", recording_loop_signal)
+    monkeypatch.setattr(
+        type(services_mod._lifecycle), "on_loop_signal", staticmethod(recording_loop_signal)
+    )
     return taken
 
 
@@ -2021,12 +2027,16 @@ class TestExitAfterSignal:
     def test_a_ctrl_c_during_the_stop_wait_force_quits(self, monkeypatch) -> None:
         exits: list[int] = []
         monkeypatch.setattr(services_mod.os, "_exit", exits.append)
-        monkeypatch.setattr(services_mod._lifecycle, "stop_for_exit", lambda: True)
+        monkeypatch.setattr(
+            type(services_mod._lifecycle), "stop_for_exit", staticmethod(lambda: True)
+        )
 
         def interrupted(timeout: float) -> bool:
             raise KeyboardInterrupt
 
-        monkeypatch.setattr(services_mod._lifecycle, "wait_stopped", interrupted)
+        monkeypatch.setattr(
+            type(services_mod._lifecycle), "wait_stopped", staticmethod(interrupted)
+        )
         monkeypatch.setattr(services_mod, "_all_threads", lambda: [threading.main_thread()])
 
         services_mod.exit_after_signal(0)

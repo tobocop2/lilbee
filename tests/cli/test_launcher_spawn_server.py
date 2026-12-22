@@ -942,7 +942,7 @@ class TestServerExitAtStartup:
         status = mock.MagicMock()
         monkeypatch.setattr(server_mod, "spawn_server", spawn)
         monkeypatch.setattr(server_mod, "wait_for_health", lambda _p, **_kw: True)
-        monkeypatch.setattr(server_mod.console, "status", status)
+        monkeypatch.setattr(type(server_mod.console), "status", staticmethod(status))
 
         server_mod._spawn_and_wait(4321, env_overrides={"A": "1"})
 

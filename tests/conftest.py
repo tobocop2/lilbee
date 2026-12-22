@@ -30,6 +30,7 @@ from PIL import Image, ImageDraw
 import tests._suite_data_root  # noqa: F401  # must run before lilbee and huggingface_hub load
 from tests import _stated_sizes as stated_sizes_module
 from tests._clock import FrozenClock
+from tests._shared_patch_probe import left_patches
 
 # Opt tests out of the per-role catalog-task validator at import time so
 # the many ``cfg.chat_model = "test-model"``-style fixtures don't trip
@@ -1066,6 +1067,18 @@ def pytest_sessionstart(session: pytest.Session) -> Iterator[None]:
     leaks = profile_folders_under_real_root(Path(scratch.name) / "data_root")
     if leaks:
         raise pytest.UsageError(f"Profile folders resolve under the real global root: {leaks}")
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(item: pytest.Item) -> Iterator[None]:
+    """Fail a test whose patch on a shared lilbee object outlives it, and remove the patch."""
+    yield
+    leaks = left_patches()
+    for _, shared, attribute in leaks:
+        vars(shared).pop(attribute)
+    if leaks:
+        names = ", ".join(sorted(f"{name}.{attribute}" for name, _, attribute in leaks))
+        pytest.fail(f"patch left on a shared object: {names}. Patch its class instead.")
 
 
 @pytest.hookimpl(hookwrapper=True)

@@ -504,7 +504,9 @@ def test_a_count_failure_elsewhere_leaves_an_extraction_not_sized_by_tokens(monk
     import itertools
 
     counts = itertools.count()
-    monkeypatch.setattr(provider_tokenizers, "failures", lambda _name: next(counts))
+    monkeypatch.setattr(
+        type(provider_tokenizers), "failures", staticmethod(lambda _name: next(counts))
+    )
     config = ExtractionConfig(chunking=chunking)
     items = [BatchItem(data=_NOTE, mime="text/plain", filename=None, ocr=None)]
     (doc,) = asyncio.run(aextract_batch(items, config))
