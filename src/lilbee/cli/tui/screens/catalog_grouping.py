@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import cast
 
 from lilbee.catalog.types import ModelCompat, ModelTask
 from lilbee.cli.tui import messages as msg
@@ -177,37 +176,3 @@ def flatten_sections(sections: list[GridSection], heading: str) -> list[GridSect
     if not rows:
         return []
     return [GridSection(heading, rows)]
-
-
-def group_rows_for_grid(local_rows: list[LocalCatalogRow]) -> list[GridSection]:
-    """Group local rows into sections for the grid view.
-
-    Layout: Installed first, then one section per task. Featured rows live
-    at the top of their task section (recognizable by the ``pick`` pill);
-    no separate "Our picks" bucket so the catalog reads as a single
-    task-organized list.
-    """
-    installed: list[CatalogRow] = []
-    by_task: dict[str, list[CatalogRow]] = {task: [] for task in TASK_BUCKET_ORDER}
-    extras: dict[str, list[CatalogRow]] = {}
-    for row in local_rows:
-        if row.installed:
-            installed.append(row)
-            continue
-        bucket = by_task.get(row.task)
-        if bucket is not None:
-            bucket.append(row)
-        else:
-            extras.setdefault(row.task, []).append(row)
-    # Within each task bucket: featured first (preserving their input order),
-    # then the rest in their incoming order. Stable so HF rank from the API
-    # is preserved among non-featured rows.
-    for bucket in by_task.values():
-        bucket.sort(key=lambda r: not cast("LocalCatalogRow", r).featured)
-    for bucket in extras.values():
-        bucket.sort(key=lambda r: not cast("LocalCatalogRow", r).featured)
-    return [
-        GridSection(msg.HEADING_INSTALLED, installed),
-        *[GridSection(task.capitalize(), by_task[task]) for task in TASK_BUCKET_ORDER],
-        *[GridSection(task.capitalize(), extras[task]) for task in extras],
-    ]

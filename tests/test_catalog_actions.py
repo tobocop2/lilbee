@@ -880,9 +880,8 @@ async def test_populate_library_list_with_only_frontier_rows() -> None:
         assert ml.option_count >= 1
 
 
-async def test_refresh_grid_non_task_tab_uses_legacy_grouping() -> None:
-    """When the active tab is Library/Discover, _refresh_grid falls into the
-    legacy multi-task _group_rows_for_grid branch (else of the task-tab path)."""
+async def test_refresh_grid_on_the_library_tab_with_no_rows() -> None:
+    """_refresh_grid on an empty Library tab renders without rows."""
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
         screen = pilot.app.query_one(CatalogScreen)
@@ -895,9 +894,8 @@ async def test_refresh_grid_non_task_tab_uses_legacy_grouping() -> None:
         screen._refresh_grid()
 
 
-async def test_refresh_list_non_task_tab_uses_unfiltered_rows() -> None:
-    """When the active tab is Library/Discover, _refresh_list keeps all rows
-    (no per-task filter)."""
+async def test_refresh_list_on_the_library_tab_with_no_rows() -> None:
+    """_refresh_list on an empty Library tab renders without rows."""
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
         screen = pilot.app.query_one(CatalogScreen)
@@ -988,14 +986,13 @@ async def test_populate_library_list_with_search_filter() -> None:
         assert ml.option_count == 2  # heading + 1 row
 
 
-async def test_refresh_grid_library_tab_uses_legacy_grouping() -> None:
-    """Library tab actually exercises the else branch with non-empty rows."""
+async def test_refresh_grid_on_the_library_tab_with_one_row() -> None:
+    """_refresh_grid on the Library tab renders an installed row."""
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
         screen = pilot.app.query_one(CatalogScreen)
         screen._activation_settled = True
         screen._active_tab_id_cache = "library"
-        # Seed family rows so _group_rows_for_grid produces sections.
         screen._all_family_rows = lambda: [_row("Llama", installed=True)]
         screen._all_hf_rows = lambda: []
         screen._all_remote_rows = lambda: []
@@ -1108,15 +1105,13 @@ async def test_activate_initial_tab_assigns_chat_when_other_tab_active() -> None
         assert tabs.active == "chat"
 
 
-async def test_refresh_grid_else_branch_covers_legacy_grouping() -> None:
-    """Non-task tab with rows hits the legacy _group_rows_for_grid else branch."""
+async def test_refresh_grid_on_the_library_tab_after_a_cache_reset() -> None:
+    """_refresh_grid on the Library tab ignores the per-tab grid cache."""
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
         screen = pilot.app.query_one(CatalogScreen)
         screen._activation_settled = True
         screen._active_tab_id_cache = "library"
-        # Seed at least one row so _group_rows_for_grid emits a section
-        # (the if-not-sections early-return would otherwise skip).
         installed_row = _row("Llama", installed=True)
         screen._all_family_rows = lambda: [installed_row]
         screen._all_hf_rows = lambda: []
