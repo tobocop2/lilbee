@@ -255,7 +255,7 @@ def test_the_pack_lib_folder_leads_the_library_path(monkeypatch: pytest.MonkeyPa
     pack = _pack_folder(with_lib=True)
     monkeypatch.setenv("LD_LIBRARY_PATH", "/usr/lib/other")
     env = LEMONADE.runtime_env(pack / "bin" / "lemond")
-    assert env == {"LD_LIBRARY_PATH": f"{pack.resolve() / 'lib'}:/usr/lib/other"}
+    assert env == {"LD_LIBRARY_PATH": f"{pack.resolve() / 'lib'}{os.pathsep}/usr/lib/other"}
 
 
 def test_the_pack_lib_folder_alone_is_the_library_path_when_the_variable_is_unset(
