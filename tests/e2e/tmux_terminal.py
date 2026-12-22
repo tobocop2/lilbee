@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import shlex
+import signal
 import time
 import uuid
 from pathlib import Path
@@ -66,6 +68,12 @@ class TmuxTerminal(Terminal):
         )
         return shown.stdout[0].split(" ") if shown.stdout else []
 
+    def _signal_child_exit(self) -> None:
+        """Send SIGCHLD to the server: tmux before 3.6 can lose it and never reap the pane."""
+        shown = self._server.cmd("display-message", "-p", "#{pid}")
+        if shown.stdout:
+            os.kill(int(shown.stdout[0]), signal.SIGCHLD)
+
     @property
     def pane(self) -> libtmux.Pane:
         """The pane that runs the program."""
@@ -99,6 +107,7 @@ class TmuxTerminal(Terminal):
         while len(state) != 2 or not state[1].isdigit():
             if time.monotonic() >= deadline:
                 raise StepFailure(f"the program has no exit status (pane state {state!r})")
+            self._signal_child_exit()
             time.sleep(POLL_PAUSE)
             state = self._pane_state()
         return int(state[1])
