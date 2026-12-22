@@ -113,6 +113,14 @@ def test_the_floor_is_the_first_release_the_minimum_versions_job_passes_on(
     assert req.specifier.contains(floor)
 
 
+def test_tree_sitter_pack_leaves_out_the_release_that_returns_a_dict() -> None:
+    # process() of 1.16.1 returns a dict, so every code file fails.
+    req = _base_requirement("tree-sitter-language-pack")
+    assert not req.specifier.contains("1.16.1")
+    for version in ("1.8.1", "1.16.2", "2.2.0"):
+        assert req.specifier.contains(version), version
+
+
 def test_qa_matrix_excludes_vulnerable_anyio() -> None:
     # 4.14.2 fixes GHSA-82r6-8w77-94w6 and GHSA-5p39-cfhj-2xmp.
     req = _qa_requirement("anyio")

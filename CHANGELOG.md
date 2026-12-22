@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-lilbee now works with version 2 of tree-sitter-language-pack, which splits source code into chunks. Version 2 checks each downloaded parser against a digest before it loads it. It also takes longer on each code file, because it loads the parser again for each one. It has no wheel for Intel Macs or for Linux with a glibc older than 2.38, such as Debian 12 or Ubuntu 22.04. There, `pip` builds it from source and needs a C compiler.
+lilbee now works with version 2 of tree-sitter-language-pack, which splits source code into chunks. Version 2 checks each downloaded parser against a digest before it loads it. It also takes longer on each code file, because it loads the parser again for each one. Version 2.1 and later have no wheel for Intel Macs or for Linux with a glibc older than 2.38, such as Debian 12 or Ubuntu 22.04. There, `pip` builds it from source and needs a C compiler.
+
+The standalone builds move from version 1.12.5 of that package to 2.2.0. About 100 more file extensions now count as code, `.log` and `.env` among them, so a sync can index log files and environment files such as `prod.env`, with the secrets in them. Check what your documents folder holds. Many code files also split into different chunks. A file that did not change keeps its old chunks until you run `lilbee rebuild`.
 
 Remote providers now run on liter-llm 3. A Bedrock reply that the context window cuts off now reads as cut off. Gemini and Vertex AI replies blocked by Model Armor, or for a prohibited or recited image, now read as blocked. The list of hosted models comes from liter-llm, so it changes too: some models leave it (`gpt-4` and `gpt-5` at OpenAI among them) and new ones appear.
 
