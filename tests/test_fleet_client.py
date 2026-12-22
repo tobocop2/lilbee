@@ -5918,6 +5918,14 @@ def test_rerank_of_a_cross_encoder_splits_pairs_at_the_batch_limit() -> None:
     assert scores == [float(len(c)) for c in candidates]
 
 
+def test_embed_raises_on_a_vector_count_mismatch() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_embed_body([[0.5]]))
+
+    with pytest.raises(ProviderError, match="1 vectors for 2 inputs"):
+        _client(handler).embed(["a", "b"])
+
+
 def test_rerank_with_route_refuses_an_answer_missing_a_candidate() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json=[{"index": 0, "score": 0.1}, {"index": 0, "score": 0.2}])
