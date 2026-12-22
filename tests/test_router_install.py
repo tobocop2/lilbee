@@ -172,18 +172,28 @@ class TestPinTable:
         text = (REPO_ROOT / "engine-versions.env").read_text(encoding="utf-8")
         assert f"ENGINE_LLAMA_SWAP_VERSION={ROUTER_VERSION}\n" in text
 
+    def test_every_cell_takes_its_checksum_and_size_from_the_pin_file(self) -> None:
+        text = (REPO_ROOT / "engines" / "llama-swap.env").read_text(encoding="utf-8")
+        pins = dict(line.split("=") for line in text.splitlines() if not line.startswith("#"))
+        found = {}
+        for cell, asset in ROUTER_ASSETS.items():
+            key = "LLAMA_SWAP_" + cell.upper().replace("-", "_")
+            found |= {f"{key}_SHA256": asset.sha256, f"{key}_SIZE": str(asset.size)}
+        assert found == pins
+
     def test_the_offline_install_example_names_the_pinned_archive(self) -> None:
         text = (REPO_ROOT / "docs" / "engines" / "install.md").read_text(encoding="utf-8")
         assert f"`{ROUTER_ASSETS['linux-x86_64'].filename}`" in text
 
     @pytest.mark.parametrize(
-        ("system", "machine", "cell", "filename", "binary"),
+        ("system", "machine", "cell", "filename", "archive", "binary"),
         [
             (
                 "Linux",
                 "x86_64",
                 "linux-x86_64",
                 f"llama-swap_{_RELEASE}_linux_amd64.tar.gz",
+                ArchiveKind.TAR_GZ,
                 "llama-swap",
             ),
             (
@@ -191,6 +201,7 @@ class TestPinTable:
                 "aarch64",
                 "linux-arm64",
                 f"llama-swap_{_RELEASE}_linux_arm64.tar.gz",
+                ArchiveKind.TAR_GZ,
                 "llama-swap",
             ),
             (
@@ -198,6 +209,7 @@ class TestPinTable:
                 "arm64",
                 "macos-arm64",
                 f"llama-swap_{_RELEASE}_darwin_arm64.tar.gz",
+                ArchiveKind.TAR_GZ,
                 "llama-swap",
             ),
             (
@@ -205,6 +217,7 @@ class TestPinTable:
                 "x86_64",
                 "macos-x86_64",
                 f"llama-swap_{_RELEASE}_darwin_amd64.tar.gz",
+                ArchiveKind.TAR_GZ,
                 "llama-swap",
             ),
             (
@@ -212,17 +225,25 @@ class TestPinTable:
                 "AMD64",
                 "windows-x86_64",
                 f"llama-swap_{_RELEASE}_windows_amd64.zip",
+                ArchiveKind.ZIP,
                 "llama-swap.exe",
             ),
         ],
     )
     def test_a_computer_with_an_engine_build_has_a_router_asset(
-        self, system: str, machine: str, cell: str, filename: str, binary: str
+        self,
+        system: str,
+        machine: str,
+        cell: str,
+        filename: str,
+        archive: ArchiveKind,
+        binary: str,
     ) -> None:
         host = collect(system=system, machine=machine, cpu_info={}, nvidia=None)
         found_cell, asset = router_asset(host)
         assert found_cell == cell
         assert asset.filename == filename
+        assert asset.archive is archive
         assert asset.binary == binary
 
     @pytest.mark.parametrize(("system", "machine"), [("Windows", "ARM64"), ("Plan9", "x86_64")])

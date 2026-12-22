@@ -329,6 +329,19 @@ def test_an_engine_that_cannot_move_whole_is_held_by_name(
     assert gen.read_pins(tree) == before
 
 
+def test_a_yanked_release_is_not_taken(
+    tree: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    before = gen.read_pins(tree)
+    yanked = _file("openvino-2099.1.0-1-cp312-cp312-manylinux_2_28_x86_64.whl", yanked=True)
+    answers = _pack_answers(before)
+    answers |= _pypi("openvino", **{before["OPENVINO_VERSION"]: [_file("x")], "2099.1.0": [yanked]})
+    _serve(monkeypatch, answers)
+    assert bump.main(["packs"]) == 0
+    assert capsys.readouterr().out == ""
+    assert gen.read_pins(tree) == before
+
+
 def test_a_failed_request_writes_nothing(tree: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     pins = gen.read_pins(tree)
     answers = _pack_answers(pins)
@@ -355,6 +368,11 @@ _PINNED_WHEELS = [
     "lilbee_engine_mlx-4.0.0-1.metal-py3-none-macosx_14_0_arm64.whl",
     "lilbee_engine_ovms-5.0.0-1.openvino-py3-none-win_amd64.whl",
 ]
+# Published wheels of the engine whose pinned 6.0.0 is not published.
+_OTHER_VERSIONS = [
+    "lilbee_engine_lemonade-5.9.0-1.npu-py3-none-win_amd64.whl",
+    "lilbee_engine_lemonade-6.0.0.1-1.npu-py3-none-win_amd64.whl",
+]
 
 
 def test_each_pinned_version_without_a_published_wheel_is_named(
@@ -372,7 +390,7 @@ def test_each_pinned_version_without_a_published_wheel_is_named(
     )
     first = f"{_API}/tobocop2/lilbee-engine-packs/releases?per_page=100"
     second = first + "&page=2"
-    pages = {first: _PINNED_WHEELS[:3], second: _PINNED_WHEELS[3:]}
+    pages = {first: _PINNED_WHEELS[:3], second: [*_PINNED_WHEELS[3:], *_OTHER_VERSIONS]}
     seen: list[dict[str, str]] = []
 
     def get(url: str, *, headers: dict[str, str], **_: object) -> httpx.Response:
@@ -389,5 +407,5 @@ def test_each_pinned_version_without_a_published_wheel_is_named(
     assert capsys.readouterr().out == "Lemonade: 6.0.0\n"
     assert "Authorization" not in seen[0]
     monkeypatch.setenv("GH_TOKEN", "secret")
-    assert unpublished.published_wheels() == set(_PINNED_WHEELS)
+    assert unpublished.published_wheels() == {*_PINNED_WHEELS, *_OTHER_VERSIONS}
     assert seen[-1]["Authorization"] == "Bearer secret"
