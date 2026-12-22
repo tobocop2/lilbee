@@ -222,7 +222,7 @@ _OWNERS = {
     "libomp.so": "rocm-llvm",
     "libamd_comgr.so.3": "comgr",
 }
-_DEB_SUFFIX = "7.2.0"
+_DEB_SUFFIX = "7.2.4"
 _NOTICE_PACKAGES = ("comgr", "hip-runtime-amd", "hipblas", "rocblas", "rocm-llvm")
 
 

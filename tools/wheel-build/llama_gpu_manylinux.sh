@@ -56,7 +56,7 @@ case "${BACKEND}" in
     cat > /etc/yum.repos.d/rocm.repo <<REPO
 [rocm]
 name=ROCm ${ENGINE_ROCM_VERSION}
-baseurl=https://repo.radeon.com/rocm/rhel9/${ENGINE_ROCM_VERSION%.*}/main
+baseurl=https://repo.radeon.com/rocm/rhel9/${ENGINE_ROCM_VERSION%.0}/main
 enabled=1
 gpgcheck=1
 gpgkey=https://repo.radeon.com/rocm/rocm.gpg.key
