@@ -26,12 +26,13 @@ LINUX = host_caps.collect(
     system="Linux", machine="x86_64", cpu_info={"flags": ["avx2"]}, nvidia=None
 )
 
-# One case for each engine with a Hub format, and each task that the engine serves.
+# One case for each engine whose models come from the Hub, and each task that it serves.
+# Lemonade lists its models from its own list.
 CASES = [
     pytest.param(name, task, id=f"{name}-{task}")
     for name, adapter in ADAPTERS.items()
     for task, role in TASK_ROLE.items()
-    if role in adapter.served_roles and adapter.formats != {ModelFormat.XDNA}
+    if role in adapter.served_roles and name is not EngineName.LEMONADE
 ]
 
 

@@ -18,13 +18,13 @@ from lilbee.core.config import cfg
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.engine_params import resolve_chat_ctx
 from lilbee.providers.fleet import host_caps
-from lilbee.providers.fleet.engines import choice, lemonade, proof
+from lilbee.providers.fleet.engines import LLAMA, choice, lemonade, proof
 from lilbee.providers.fleet.engines.base import PORT_SLOT, EngineName, LaunchRequest
 from lilbee.providers.fleet.engines.lemonade import LEMONADE
 from lilbee.providers.fleet.engines.lemonade_models import parse_models
 from lilbee.providers.fleet.host_caps import HostCaps, HostOS
 from lilbee.providers.fleet.launch import InstanceLaunch
-from lilbee.providers.fleet.memory_types import MemoryKind
+from lilbee.providers.fleet.memory_types import KvCacheType, MemoryKind, MemoryRequest
 from lilbee.providers.fleet.swap_config import build_swap_config
 from lilbee.providers.roles import RoleTarget, WorkerRole
 
@@ -305,7 +305,10 @@ def test_r1_each_role_registers_one_model_on_the_npu_recipe(role: WorkerRole) ->
 @pytest.mark.parametrize("role", list(MODES))
 def test_r1_the_config_names_no_model_folder_and_no_llama_backend(role: WorkerRole) -> None:
     _launch(role)
-    assert _config_file(role, "config.json") == {"websocket_port": "auto"}
+    assert _config_file(role, "config.json") == {
+        "websocket_port": "auto",
+        "llamacpp": {"prefer_system": False},
+    }
 
 
 def test_r1_the_context_scales_with_the_slots() -> None:
@@ -333,10 +336,53 @@ def test_r2_a_new_ticket_changes_the_registered_tag() -> None:
 
 
 def test_r2_a_model_path_that_is_not_a_ticket_is_refused(tmp_path: Path) -> None:
-    weights = tmp_path / "m.gguf"
-    weights.write_bytes(b"GGUF")
+    weights = tmp_path / "m.bin"
+    weights.write_bytes(b"not a model")
     with pytest.raises(ValueError, match="no NPU model tag"):
         _launch(model=weights)
+
+
+def test_a_gguf_file_with_no_suffix_is_registered_as_a_file(tmp_path: Path) -> None:
+    """The registry stores blobs with no suffix, so the content names the format."""
+    blob = tmp_path / "0f3a9c"
+    blob.write_bytes(b"GGUF")
+    _launch(model=blob)
+    entry = _config_file(WorkerRole.CHAT, "user_models.json")["lilbee-chat"]
+    assert entry == {"checkpoint": str(blob), "recipe": "llamacpp", "source": "local_path"}
+
+
+def test_a_gguf_header_that_cannot_be_read_answers_as_llama_cpp_does(tmp_path: Path) -> None:
+    cut_off = tmp_path / "cut.gguf"
+    cut_off.write_bytes(b"GGUF")
+    assert LEMONADE.model_meta(cut_off) == LLAMA.model_meta(cut_off)
+
+
+def test_a_cpu_pooled_gguf_load_is_sized_as_llama_cpp_sizes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A CPU decode takes llama.cpp's own CPU estimate, not the plain GGUF one."""
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"GGUF")
+    asked: list[MemoryRequest] = []
+    monkeypatch.setattr(type(LLAMA), "estimate_memory", lambda _, request: asked.append(request))
+    request = MemoryRequest(
+        model_path=model,
+        ctx=2048,
+        slots=1,
+        gpu_layers=0,
+        flash_attn=False,
+        kv_cache_type=KvCacheType.F16,
+    )
+    LEMONADE.estimate_memory(request)
+    assert asked == [request]
+
+
+def test_a_linux_arm_host_offers_only_xdna_models(monkeypatch: pytest.MonkeyPatch) -> None:
+    arm = host_caps.collect(
+        system="Linux", machine="aarch64", cpu_info={}, nvidia=None, accel_devices=[]
+    )
+    monkeypatch.setattr(runnable, "session_host", lambda: arm)
+    assert LEMONADE.formats == {ModelFormat.XDNA}
 
 
 def test_r3_the_swap_entry_names_the_model_and_checks_live() -> None:

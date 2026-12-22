@@ -212,8 +212,8 @@ Windows, use the archive: the Windows installer has no `lemond`. lilbee finds
 `lemond` on `PATH`, and `lilbee engine list` no longer lists lemonade as not
 installed.
 
-A computer with no XDNA2 NPU runs `lemond` on its GPU or CPU through the `llamacpp` recipe. `auto` never chooses
-Lemonade, so choose it by name.
+On a Linux computer with no XDNA2 NPU, `lemond` runs your GGUF models on the GPU or CPU through the
+`llamacpp` recipe. `auto` never chooses Lemonade, so choose it by name.
 
 On the first load of an NPU model, Lemonade downloads FastFlowLM for the `flm` recipe. The NPU kernels
 of FastFlowLM are not open source. They are free only for non-commercial use and for companies

@@ -9,7 +9,9 @@ import pytest
 import typer.main
 from typer.core import TyperGroup
 
+from lilbee.catalog import runnable
 from lilbee.cli import app
+from lilbee.providers.fleet import host_caps
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.choice import ADAPTERS
 from lilbee.providers.fleet.engines.proof import coverage, experimental_devices, is_proven
@@ -98,7 +100,14 @@ def test_a_reason_names_each_device_that_has_no_record() -> None:
         assert not missing, f"{engine}: the reason does not name {missing}"
 
 
-def test_the_formats_of_each_row_are_the_formats_the_adapter_loads() -> None:
+def test_the_formats_of_each_row_are_the_formats_the_adapter_loads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The row lists every format, so it is read on a host with no NPU, where all load."""
+    no_npu = host_caps.collect(
+        system="Linux", machine="x86_64", cpu_info={}, nvidia=None, accel_devices=[]
+    )
+    monkeypatch.setattr(runnable, "session_host", lambda: no_npu)
     formats = _column("Formats")
     assert formats
     for name, adapter in ADAPTERS.items():
