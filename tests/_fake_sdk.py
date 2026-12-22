@@ -1,6 +1,6 @@
 """A stand-in for the ``liter_llm`` module, injected where the extra is not installed.
 
-It models the declared surface of liter-llm 2.5.0 (its type stub), never the adapter's
+It models the declared surface of liter-llm 3.0 (its type stub), never the adapter's
 reading of it: reply objects carry the documented accessors and nothing the stub omits.
 It has the async ``chat`` / ``chat_stream`` / ``embed`` / ``rerank`` functions, the
 sync ``count_tokens``, the request and options types, and the typed exception hierarchy. Each call
@@ -102,7 +102,6 @@ class FinishReason(_Enum):
     LENGTH: FinishReason
     TOOL_CALLS: FinishReason
     CONTENT_FILTER: FinishReason
-    FUNCTION_CALL: FinishReason
     OTHER: FinishReason
 
 
@@ -111,7 +110,6 @@ FINISH_WIRE = {
     "LENGTH": "length",
     "TOOL_CALLS": "tool_calls",
     "CONTENT_FILTER": "content_filter",
-    "FUNCTION_CALL": "function_call",
     "OTHER": "other",
 }
 for _member in FINISH_WIRE:

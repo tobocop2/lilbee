@@ -1126,7 +1126,7 @@ class TestReplyText:
 
 
 class TestFinishReasons:
-    WIRE = ("stop", "length", "tool_calls", "content_filter", "function_call", "other")
+    WIRE = ("stop", "length", "tool_calls", "content_filter", "other")
 
     @pytest.mark.parametrize("wire", WIRE)
     def test_complete_gives_the_wire_string(
@@ -1142,6 +1142,13 @@ class TestFinishReasons:
         sdk.stream_chunks = [fakes.chunk("x", finish=wire)]
         (chunk,) = backend.complete_stream(_completion_request())
         assert chunk.finish_reason == wire
+
+    def test_a_member_outside_the_map_reads_as_other(
+        self, backend: LlmSdkBackend, sdk: fakes.FakeSdk
+    ) -> None:
+        sdk.chat_result = fakes.text_response("x")
+        sdk.chat_result.choices[0].finish_reason = fakes.FinishReason("UNLISTED")
+        assert backend.complete(_completion_request()).finish_reason == "other"
 
     def test_the_tests_cover_every_member_the_fake_lists(self) -> None:
         assert set(self.WIRE) == set(fakes.FINISH_WIRE.values())

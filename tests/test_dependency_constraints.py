@@ -45,13 +45,14 @@ def _qa_requirement(name: str) -> Requirement:
 
 def test_providers_extra_stops_before_the_next_major() -> None:
     req = _extra_requirement("providers", SDK_DIST)
-    assert not req.specifier.contains("3.0.0rc1", prereleases=True)
-    assert not req.specifier.contains("3.0.0")
+    assert not req.specifier.contains("4.0.0rc1", prereleases=True)
+    assert not req.specifier.contains("4.0.0")
 
 
 def test_providers_extra_admits_locked_stable() -> None:
     req = _extra_requirement("providers", SDK_DIST)
     assert req.specifier.contains("2.5.0")
+    assert req.specifier.contains("3.0.7")
     assert not req.specifier.contains("2.4.1")
 
 
