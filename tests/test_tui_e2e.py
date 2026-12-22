@@ -2868,11 +2868,12 @@ class TestCatalogGridFocus:
                 grid = await wait_for_widget(
                     pilot, app, "#discover-grid-for-you", ModelGrid, timeout=30.0
                 )
-                # The screen activates its Chat tab and then takes its first focus. A rail
-                # focused before that lands has its tab switch ignored, so it is never filled.
+                # The screen activates its Chat tab and then takes its first focus.
                 assert await wait_until(pilot, lambda: app.screen.focused is not None, timeout=30.0)
-                # Focus opens the Discover tab, and the tab fills its rails a message later:
-                # G on the rail before then has no card to move to.
+                # The Discover tab fills its rails a message after it opens: G on the
+                # rail before then has no card to move to.
+                await pilot.press("1")
+                assert await wait_until(pilot, lambda: len(grid.rows) > 1, timeout=30.0)
                 app.screen.set_focus(grid)
                 assert await wait_until(
                     pilot,
