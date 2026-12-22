@@ -1014,12 +1014,13 @@ class TestServerExitAtStartup:
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no process groups to signal")
 def test_a_ctrl_c_to_the_launcher_group_leaves_the_stop_to_the_launcher(tmp_path: Path) -> None:
     """A terminal Ctrl-C reaches the launcher and client only; serve gets one SIGTERM."""
-    launcher = _start_launcher(tmp_path)
-    try:
-        os.killpg(launcher.pid, signal.SIGINT)
-        stdout, stderr = launcher.communicate(timeout=30)
-    finally:
-        _end_fakes(tmp_path)
+    with reserved_port() as port:
+        launcher = _start_launcher(tmp_path, extra_env={"LILBEE_SERVER_PORT": str(port)})
+        try:
+            os.killpg(launcher.pid, signal.SIGINT)
+            stdout, stderr = launcher.communicate(timeout=30)
+        finally:
+            _end_fakes(tmp_path)
 
     assert launcher.returncode == 0, stderr
     assert stdout.split()[-1:] == ["interrupted"], stderr
@@ -1029,15 +1030,16 @@ def test_a_ctrl_c_to_the_launcher_group_leaves_the_stop_to_the_launcher(tmp_path
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no SIGKILL to send")
 def test_serve_still_stops_when_the_launcher_is_killed(tmp_path: Path) -> None:
     """When the launcher dies hard, serve's parent watcher alone stops it, with no signal."""
-    launcher = _start_launcher(tmp_path)
-    try:
-        os.kill(launcher.pid, signal.SIGKILL)
-        launcher.wait(timeout=30)
-        _wait_for_stop(tmp_path, "parent-gone", timeout=10)
-    finally:
-        # The orphaned client holds the launcher's output pipes open until it ends.
-        _end_fakes(tmp_path)
-        launcher.communicate(timeout=30)
+    with reserved_port() as port:
+        launcher = _start_launcher(tmp_path, extra_env={"LILBEE_SERVER_PORT": str(port)})
+        try:
+            os.kill(launcher.pid, signal.SIGKILL)
+            launcher.wait(timeout=30)
+            _wait_for_stop(tmp_path, "parent-gone", timeout=10)
+        finally:
+            # The orphaned client holds the launcher's output pipes open until it ends.
+            _end_fakes(tmp_path)
+            launcher.communicate(timeout=30)
 
     assert _stops_seen(tmp_path) == ["parent-gone"]
 
