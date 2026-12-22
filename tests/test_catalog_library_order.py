@@ -314,6 +314,75 @@ async def test_library_grid_keeps_the_focused_section_when_one_appears_above(
         assert screen.focused.highlighted == 1
 
 
+@asynccontextmanager
+async def _library_before_its_rows(
+    manager: MagicMock, monkeypatch: pytest.MonkeyPatch, *, list_view: bool
+) -> AsyncIterator[tuple[Pilot, CatalogScreen, Event]]:
+    """The empty Library tab, with the one listing of its rows held until the event is set."""
+    listed = Event()
+
+    def _remote() -> list[RemoteModel]:
+        listed.wait(timeout=60.0)
+        return [RemoteModel(n, ModelTask.CHAT, "", "", "ollama") for n in _REMOTE_NAMES]
+
+    manager.list_native_identities.side_effect = lambda: []
+    monkeypatch.setattr(f"{_CATALOG}.classify_all_remote_models", _remote)
+    async with _App().run_test(size=(120, 40)) as pilot:
+        assert await wait_until(pilot, lambda: isinstance(pilot.app.screen, CatalogScreen))
+        screen = pilot.app.screen
+        tabs = screen.query_one("#catalog-tabs", TabbedContent)
+        assert await wait_until(
+            pilot,
+            lambda: bool(screen._hf_models) and tabs.active == TAB_CHAT,
+            timeout=10.0,
+        )
+        assert await wait_until(pilot, lambda: len(pilot.app.workers) == 1, timeout=10.0)
+        await pilot.pause()
+        if list_view:
+            await pilot.press("v")
+        await pilot.press("6")
+        assert await wait_until(pilot, lambda: tabs.active == TAB_LIBRARY, timeout=10.0)
+        await pilot.pause()
+        assert _grid_rows(screen) == []
+        try:
+            yield pilot, screen, listed
+        finally:
+            listed.set()
+
+
+async def _land_rows(pilot: Pilot, screen: CatalogScreen, listed: Event) -> None:
+    listed.set()
+    await pilot.app.workers.wait_for_complete()
+    await pilot.pause()
+    assert _grid_rows(screen) == ["# Installed", *_REMOTE_NAMES_SORTED]
+
+
+async def test_library_grid_focuses_its_first_rows_when_they_land(manager, monkeypatch) -> None:
+    async with _library_before_its_rows(manager, monkeypatch, list_view=False) as held:
+        pilot, screen, listed = held
+        await _land_rows(pilot, screen, listed)
+        assert isinstance(screen.focused, ModelGrid)
+        assert screen.focused.name == "Installed"
+        assert screen.focused.highlighted == 0
+
+
+async def test_library_rows_that_land_leave_the_search_focused(manager, monkeypatch) -> None:
+    async with _library_before_its_rows(manager, monkeypatch, list_view=False) as held:
+        pilot, screen, listed = held
+        await pilot.press("slash")
+        search = screen.focused
+        assert search is screen._search_input
+        await _land_rows(pilot, screen, listed)
+        assert screen.focused is search
+
+
+async def test_library_rows_that_land_in_list_view_focus_no_grid(manager, monkeypatch) -> None:
+    async with _library_before_its_rows(manager, monkeypatch, list_view=True) as held:
+        pilot, screen, listed = held
+        await _land_rows(pilot, screen, listed)
+        assert not isinstance(screen.focused, ModelGrid)
+
+
 async def test_library_refresh_leaves_another_tab_on_screen(cloud) -> None:
     async with _library(list_view=False) as (pilot, screen):
         tabs = screen.query_one("#catalog-tabs", TabbedContent)

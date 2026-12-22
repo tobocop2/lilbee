@@ -1217,8 +1217,7 @@ class CatalogScreen(Screen[None]):
         focus_anchor = self._capture_focused_section()
         container.remove_children()
         grids = [self._mount_grid_section(section, container) for section in sections]
-        if grids and focus_anchor is not None and self._pane_is_shown(container):
-            self._restore_focused_section(grids, focus_anchor)
+        self._focus_remounted_grids(container, grids, focus_anchor)
 
     def _get_search_text(self) -> str:
         # Deferred refresh callbacks can land while the screen is between
@@ -1540,11 +1539,7 @@ class CatalogScreen(Screen[None]):
         return True
 
     def _remount_grid_sections(self, sections: list[GridSection], hf_count: int) -> None:
-        """Replace every section in one step, keeping the scroll offset and the focused section.
-
-        Focus moves to a new grid only when the tab strip shows this pane: the teardown
-        has already reset focus, and a focus inside a hidden pane would switch the tab.
-        """
+        """Replace every section in one step, keeping the scroll offset and the focused section."""
         focus_anchor = self._capture_focused_section()
         container = self._grid_container
         prior_scroll_y = container.scroll_y
@@ -1554,8 +1549,21 @@ class CatalogScreen(Screen[None]):
         if prior_scroll_y:
             # scroll_to applies after the next refresh, once the new sections have a layout.
             container.scroll_to(y=prior_scroll_y, animate=False)
-        if self._grid_view and not self._search_focused and self._pane_is_shown(container):
-            self._restore_focused_section(grids, focus_anchor)
+        self._focus_remounted_grids(container, grids, focus_anchor)
+
+    def _focus_remounted_grids(
+        self,
+        container: VerticalScroll,
+        grids: list[ModelGrid],
+        anchor: tuple[str, int | None] | None,
+    ) -> None:
+        """Focus the new *grids* of *container*, unless it is hidden or the search has focus.
+
+        A focus inside a hidden pane would switch the tab.
+        """
+        shown = self._grid_view and self._pane_is_shown(container)
+        if grids and shown and not self._search_focused:
+            self._restore_focused_section(grids, anchor)
 
     def _pane_is_shown(self, container: VerticalScroll) -> bool:
         """Whether *container* sits in the tab pane the tab strip shows right now."""
@@ -1879,7 +1887,7 @@ class CatalogScreen(Screen[None]):
         self._select_row(event.row)
 
     def _refresh_list(self) -> None:
-        """Rebuild the list view for the active tab; per-tab cache key skips no-op rebuilds."""
+        """Rebuild the list view for the active tab; a task tab skips a no-op rebuild."""
         active_tab = self._active_tab_id_cache
         if active_tab == TAB_LIBRARY:
             self._populate_library_list()
