@@ -10,7 +10,8 @@ setup() {
   ROOT="${BATS_TEST_TMPDIR}/lil bee"
   BIN="${BATS_TEST_TMPDIR}/bin"
   ADAPTER=src/lilbee/providers/fleet/engines/ik_llama.py
-  mkdir -p "${ROOT}/packaging" "${ROOT}/tools" "${ROOT}/${ADAPTER%/*}" "${BIN}"
+  mkdir -p "${ROOT}/packaging" "${ROOT}/tools" "${ROOT}/engines" "${ROOT}/${ADAPTER%/*}" "${BIN}"
+  cp "${REPO_ROOT}/engines/ik.env" "${ROOT}/engines/"
   cp -R "${REPO_ROOT}/tools/wheel-build" "${ROOT}/tools/"
   cp -R "${REPO_ROOT}/packaging/engine-wheel-ik-llama-cpp" "${ROOT}/packaging/"
   cp "${REPO_ROOT}/${ADAPTER}" "${ROOT}/${ADAPTER}"
@@ -26,12 +27,14 @@ setup() {
   PATH="${BIN}:${PATH}"
 
   export REAL_PYTHON DOCKER_LOG="${BATS_TEST_TMPDIR}/docker.log" PYTHON_CALLS="${BATS_TEST_TMPDIR}/calls.log" SERVER_LOG="${BATS_TEST_TMPDIR}/server.log"
-  export UPSTREAM_REPO=ikawrakow/ik_llama.cpp UPSTREAM_COMMIT=acb18b1da8df7cbaf76203da4d7a28c0574883e7
+  export UPSTREAM_REPO=ikawrakow/ik_llama.cpp
+  export UPSTREAM_COMMIT="$(sed -n 's/^IK_LLAMA_COMMIT=//p' "${REPO_ROOT}/engines/ik.env")"
+  PIN=${UPSTREAM_COMMIT:0:12}
   export BACKEND=cpu PLATFORM=manylinux_2_34_x86_64 BUILD_NUMBER=4 LICENSE_TERMS=MIT
   export MANYLINUX_IMAGE=quay.io/pypa/x@sha256:abc RUNNER_OS=Linux OUT="${BATS_TEST_TMPDIR}/packs-out"
   unset SOURCE_DATE_EPOCH PIP_CONSTRAINT LD_LIBRARY_PATH LICENSE_EXPRESSION LC_ALL
-  INFO=lilbee_engine_ik_llama_cpp-0+gitacb18b1da8df.dist-info
-  WHEEL=lilbee_engine_ik_llama_cpp-0+gitacb18b1da8df-4.cpu-py3-none-manylinux_2_34_x86_64.whl
+  INFO=lilbee_engine_ik_llama_cpp-0+git${PIN}.dist-info
+  WHEEL=lilbee_engine_ik_llama_cpp-0+git${PIN}-4.cpu-py3-none-manylinux_2_34_x86_64.whl
   cd "${BATS_TEST_TMPDIR}"
 }
 
@@ -45,7 +48,7 @@ tool() {  # name line...
 
 cuda() {
   export BACKEND=cuda BUILD_NUMBER=3 LICENSE_TERMS='MIT AND LicenseRef-NVIDIA-CUDA-EULA'
-  WHEEL=lilbee_engine_ik_llama_cpp-0+gitacb18b1da8df-3.cuda-py3-none-manylinux_2_34_x86_64.whl
+  WHEEL=lilbee_engine_ik_llama_cpp-0+git${PIN}-3.cuda-py3-none-manylinux_2_34_x86_64.whl
 }
 
 # Print one file of the wheel in the output folder.
@@ -396,7 +399,7 @@ cmake ${IMAGE}/tmp/build-venv/bin" ]
   # collect_wheel is the last step before the check of the name.
   printf '%s\n' 'eval "real_$(declare -f collect_wheel)"' \
     'collect_wheel() { real_collect_wheel "$@"; rename-wheel "$2"/*.whl; }' >> "${ROOT}/tools/wheel-build/pack_common.sh"
-  for name in "${good/acb18b1da8df/acb18b1da8de}" "${good/-4./-5.}" "${good/.cpu-/.cuda-}" "${good/py3-none/cp312-none}" \
+  for name in "${good/${PIN}/000000000000}" "${good/-4./-5.}" "${good/.cpu-/.cuda-}" "${good/py3-none/cp312-none}" \
     "${good/manylinux_2_34_x86_64/linux_x86_64}" "${good/.whl/.manylinux_2_28_x86_64.whl}"; do
     [ "${name}" != "${good}" ]
     run_copy "${name}" "WRONG_NAME=${name}"

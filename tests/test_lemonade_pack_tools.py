@@ -280,10 +280,9 @@ def test_a_windows_wheel_with_no_server_is_a_problem(tmp_path: Path) -> None:
     assert any("lemond.exe" in p for p in _problems(wheel, "win_amd64"))
 
 
-def test_a_version_that_the_adapter_does_not_pin_is_a_problem(tmp_path: Path) -> None:
-    name = NAME.replace(VERSION, "2026.5.0")
-    found = _problems(_wheel(tmp_path, name), LINUX, "2026.5.0")
-    assert any("adapter pins version" in p for p in found)
+def test_a_wheel_of_another_version_is_a_problem(tmp_path: Path) -> None:
+    found = _problems(_wheel(tmp_path), LINUX, "2026.5.0")
+    assert found == [f"wrong name {NAME}: expected {NAME.replace(VERSION, '2026.5.0')}"]
 
 
 def test_a_wheel_with_no_metadata_is_one_problem(tmp_path: Path) -> None:

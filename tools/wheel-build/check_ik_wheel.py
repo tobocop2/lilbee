@@ -1,11 +1,11 @@
 """Check the notices and the licence expression of an ik_llama.cpp wheel.
 
-Usage: check_ik_wheel.py <wheel> <backend> <licence-expression> <upstream-commit> <adapter.py>
+Usage: check_ik_wheel.py <wheel> <backend> <licence-expression> <upstream-commit> <adapter.py> <ik.env>
 
 The wheel must hold each notice of the code that the server carries, with its text, one copy of the
 Apache-2.0 text, and the licence expression that the build stated. A CUDA wheel also holds the
-NVIDIA EULA, and a CPU wheel also holds the notice of the OpenMP runtime. The expression and the commit must be the ones that the lilbee adapter pins; the
-adapter file is parsed, not imported. Prints one line for each problem to stderr and exits 1.
+NVIDIA EULA, and a CPU wheel also holds the notice of the OpenMP runtime. The expression must be the one that the lilbee adapter pins, and the commit the
+one of the pin file. The adapter file is parsed, not imported. Prints one line for each problem to stderr and exits 1.
 """
 
 from __future__ import annotations
@@ -72,15 +72,17 @@ def metadata_problems(metadata: list[str], expression: str) -> list[str]:
     return []
 
 
-def pin_problems(adapter: Path, backend: str, expression: str, commit: str) -> list[str]:
-    """The licence expression and the commit must be the ones that the adapter pins."""
+def pin_problems(
+    adapter: Path, pin_file: Path, backend: str, expression: str, commit: str
+) -> list[str]:
+    """The licence expression must be the one of the adapter, the commit the one of the pin file."""
     values = {
         node.targets[0].id: node.value
         for node in ast.parse(adapter.read_text(encoding="utf-8")).body
         if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
     }
     licences = "_CUDA_LICENCES" if backend == "cuda" else "_CPU_LICENCES"
-    names = ("IK_LLAMA_COMMIT", "_CPU_LICENCES", "_CUDA_LICENCES")
+    names = ("_CPU_LICENCES", "_CUDA_LICENCES")
     missing = [name for name in names if name not in values]
     if missing:
         return [f"the adapter at the lilbee tag has no {name}" for name in missing]
@@ -88,15 +90,16 @@ def pin_problems(adapter: Path, backend: str, expression: str, commit: str) -> l
     found = []
     if pinned[licences] != [expression]:
         found.append(f"the lilbee pin names {pinned[licences]}, the wheel states {expression}")
-    if pinned["IK_LLAMA_COMMIT"] != commit:
+    lines = pin_file.read_text(encoding="utf-8").splitlines()
+    if f"IK_LLAMA_COMMIT={commit}" not in lines:
         found.append("the lilbee pin names another ik_llama.cpp commit than this pack builds")
     return found
 
 
 def main(argv: list[str]) -> None:
-    if len(argv) != 6:
+    if len(argv) != 7:
         raise SystemExit(__doc__)
-    wheel, backend, expression, commit, adapter = argv[1:]
+    wheel, backend, expression, commit, adapter, pin_file = argv[1:]
     with zipfile.ZipFile(wheel) as archive:
         names = archive.namelist()
         # A list: a zip file can hold two entries with one name, and each one counts.
@@ -109,7 +112,7 @@ def main(argv: list[str]) -> None:
     found = [
         *notice_problems(files, backend),
         *metadata_problems(metadata, expression),
-        *pin_problems(Path(adapter), backend, expression, commit),
+        *pin_problems(Path(adapter), Path(pin_file), backend, expression, commit),
     ]
     if found:
         raise SystemExit("\n".join(found))
