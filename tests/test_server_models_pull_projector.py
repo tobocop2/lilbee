@@ -38,7 +38,11 @@ async def _pull_events(
         lines = frame.splitlines()
         name = next(ln[7:] for ln in lines if ln.startswith("event: "))
         data = next(ln[6:] for ln in lines if ln.startswith("data: "))
-        events.append((name, json.loads(data)))
+        payload = json.loads(data)
+        # Every native event names these; the tests here are about the projector.
+        payload.pop("format", None)
+        payload.pop("engine", None)
+        events.append((name, payload))
     return events
 
 

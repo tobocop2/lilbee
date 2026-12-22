@@ -223,6 +223,8 @@ def _local_meta_strip(row: LocalCatalogRow) -> list[str]:
     rest: list[str] = []
     if row.backend and row.backend != NATIVE_BACKEND:
         rest.append(row.backend)
+    if row.formats:
+        rest.append(", ".join(row.formats))
     specs = _spec_strip(row.params, row.quant, row.size)
     if specs:
         rest.append(specs)

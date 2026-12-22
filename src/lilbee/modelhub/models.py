@@ -4,6 +4,7 @@ import logging
 import os
 import shutil
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -208,6 +209,7 @@ def validate_disk_and_pull(
     model_info: ModelInfo,
     free_gb: float,
     *,
+    describe: Callable[[str], str],
     console: PlainConsole | None = None,
     report_no_engine: bool = True,
 ) -> str:
@@ -224,14 +226,23 @@ def validate_disk_and_pull(
             f"Free up space or choose a smaller model."
         )
 
-    pull_with_progress(model_info.ref, console=console, report_no_engine=report_no_engine)
+    pull_with_progress(
+        model_info.ref, describe=describe, console=console, report_no_engine=report_no_engine
+    )
     return model_info.ref
 
 
 def pull_with_progress(
-    model: str, *, console: PlainConsole | None = None, report_no_engine: bool = True
+    model: str,
+    *,
+    describe: Callable[[str], str],
+    console: PlainConsole | None = None,
+    report_no_engine: bool = True,
 ) -> None:
-    """Pull a model via model_manager with a progress bar, then check its vision projector."""
+    """Pull a model via model_manager with a progress bar, then check its vision projector.
+
+    *describe* turns the ref into the text that names the model in the progress line.
+    """
     from lilbee.app.models import ensure_vision_projector, join_warnings
     from lilbee.app.services import get_services
     from lilbee.catalog.download import retry_reporter
@@ -251,7 +262,7 @@ def pull_with_progress(
         transient=True,
         console=console,
     ) as progress:
-        desc = f"Downloading model '{model}'..."
+        desc = f"Downloading model {describe(model)}..."
         ptask = progress.add_task(desc, total=None, detail="")
 
         def _on_bytes(downloaded: int, total: int) -> None:
@@ -275,7 +286,9 @@ def pull_with_progress(
     console.print(f"Model '{model}' ready.", soft_wrap=True)
 
 
-def ensure_chat_model(*, hf_client: "HfClient", report_no_engine: bool = True) -> str | None:
+def ensure_chat_model(
+    *, hf_client: "HfClient", describe: Callable[[str], str], report_no_engine: bool = True
+) -> str | None:
     """If no chat models are installed, prompt for one and pull it. Returns the pulled ref or None.
 
     *report_no_engine* False leaves the no-engine notice out of the pull, for a caller
@@ -301,7 +314,9 @@ def ensure_chat_model(*, hf_client: "HfClient", report_no_engine: bool = True) -
     ram_gb = get_system_ram_gb()
     free_gb = get_free_disk_gb(cfg.data_dir)
     model_info = prompt_model_choice(ram_gb, hf_client=hf_client)
-    return validate_disk_and_pull(model_info, free_gb, report_no_engine=report_no_engine)
+    return validate_disk_and_pull(
+        model_info, free_gb, describe=describe, report_no_engine=report_no_engine
+    )
 
 
 def _remote_chat_model_names() -> list[str]:

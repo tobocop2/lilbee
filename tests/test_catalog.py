@@ -3880,51 +3880,6 @@ class TestCleanDisplayName:
         assert result == "Qwen3 Coder 30B A3B"
 
 
-class TestDownloadTaskName:
-    """download_task_name yields the same string as ``CatalogModel.display_name``."""
-
-    def test_repo_ref_matches_catalog_display_name(self) -> None:
-        from lilbee.catalog import CatalogModel, download_task_name
-
-        model = CatalogModel(
-            hf_repo="Qwen/Qwen2.5-0.5B-Instruct-GGUF",
-            gguf_filename="qwen2.5-0.5b-instruct-q4_k_m.gguf",
-            size_gb=0.4,
-            min_ram_gb=2.0,
-            description="",
-            featured=True,
-            downloads=0,
-            task=ModelTask.CHAT,
-        )
-        assert download_task_name(model.hf_repo) == model.display_name
-
-    def test_native_gguf_ref_strips_filename(self) -> None:
-        from lilbee.catalog import download_task_name
-
-        ref = "Qwen/Qwen2.5-0.5B-Instruct-GGUF/qwen2.5-0.5b-instruct-q4_k_m.gguf"
-        assert download_task_name(ref) == "Qwen2.5 0.5B"
-
-    def test_empty_and_slashless_strings_return_empty(self) -> None:
-        from lilbee.catalog import download_task_name
-
-        assert download_task_name("") == ""
-        assert download_task_name("ollama") == ""
-        assert download_task_name("openai") == ""
-
-    def test_single_slash_gguf_ref_strips_to_empty(self) -> None:
-        """A malformed ``<file>.gguf`` ref with only one slash cleans to empty."""
-        from lilbee.catalog import download_task_name
-
-        assert download_task_name("foo/file.gguf") == ""
-
-    def test_subdir_quant_ref_uses_repo_not_subdir(self) -> None:
-        """A subdir-quant giant ref labels by its repo, not ``repo/Q4_K_M``. (F2)"""
-        from lilbee.catalog import download_task_name
-
-        ref = "unsloth/MiniMax-M2-GGUF/Q4_K_M/MiniMax-M2-Q4_K_M-00001-of-00003.gguf"
-        assert download_task_name(ref) == "MiniMax M2"
-
-
 class TestDisplayLabelForRef:
     def test_native_hf_ref_uses_clean_repo_name(self) -> None:
         from lilbee.catalog import display_label_for_ref
@@ -3933,7 +3888,7 @@ class TestDisplayLabelForRef:
         assert display_label_for_ref(ref) == "Qwen2.5 7B"
 
     def test_subdir_quant_ref_uses_repo_not_subdir(self) -> None:
-        """A subdir-quant giant ref labels by its repo, matching download_task_name. (F2)"""
+        """A subdir-quant giant ref labels by its repo. (F2)"""
         from lilbee.catalog import display_label_for_ref
 
         ref = "unsloth/MiniMax-M2-GGUF/Q4_K_M/MiniMax-M2-Q4_K_M-00001-of-00003.gguf"
