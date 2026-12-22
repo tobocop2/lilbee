@@ -15,6 +15,7 @@ from lilbee._generated.engine_archs import (
     MISTRALRS_GGUF_ARCHS,
     MISTRALRS_VISION_CLASSES,
 )
+from lilbee._generated.engine_pins import MISTRALRS_VERSION
 from lilbee.catalog.hf_client import HfToken
 from lilbee.catalog.types import ArchKey, ArchSet, ModelFormat
 from lilbee.providers.base import ProviderError, ProviderErrorKind
@@ -83,7 +84,7 @@ _DAMAGED_MODEL = (
     "its model file is incomplete or damaged. "
     "Run 'lilbee model list', remove that model with 'lilbee model rm', then pull it again."
 )
-_VERSION = "0.9.5"
+_VERSION = MISTRALRS_VERSION
 _TOOL = "mistralrs"
 _HOST = "127.0.0.1"
 # Each expression is the License-Expression of the published wheels of that build.

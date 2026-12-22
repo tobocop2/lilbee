@@ -11,6 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from lilbee._generated.engine_pins import OVMS_VERSION
 from lilbee.catalog.hf_client import HfToken
 from lilbee.catalog.types import ArchSet, ModelFormat
 from lilbee.providers.base import ProviderError, ProviderErrorKind
@@ -36,7 +37,7 @@ from lilbee.providers.fleet.memory_types import MemoryEstimate, MemoryKind, Memo
 from lilbee.providers.fleet.model_memory import OVMS_RERANK_BATCH, estimate_memory
 from lilbee.providers.roles import RerankMode, RoleTarget, WorkerRole
 
-_VERSION = "2026.4.1"
+_VERSION = OVMS_VERSION
 _BACKEND = "openvino"
 _TOOL = "ovms"
 _INSTALL_DOCS_URL = (
