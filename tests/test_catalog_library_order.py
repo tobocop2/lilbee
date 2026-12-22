@@ -235,7 +235,7 @@ async def test_library_rows_hold_after_a_delete(cloud, manager, list_view) -> No
     rows = _list_rows if list_view else _grid_rows
     async with _library(list_view=list_view) as (pilot, screen):
         expected = [name for name in rows(screen) if name != "Alpha"]
-        await pilot.press(*(("g", "j") if list_view else ("j", "g")))
+        await pilot.press(*(("g",) if list_view else ("j", "g")))
         await pilot.press("d", "d")
         assert await wait_until(pilot, lambda: manager.remove.called, timeout=10.0)
         await pilot.app.workers.wait_for_complete()
