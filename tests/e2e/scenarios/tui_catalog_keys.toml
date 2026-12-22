@@ -1,0 +1,350 @@
+# The Catalog cursor, page, tab, source and delete keys. The info card names the model under the cursor.
+
+[[scenario]]
+id = "tui-catalog-keys:cursor-tabs-and-delete"
+title = "The Catalog cursor keys move over the grid, the number keys pick tabs and the delete keys ask first"
+frame = 3
+covers = [
+  "tui-key:CatalogScreen:G:jump_bottom", "tui-key:CatalogScreen:g:jump_top",
+  "tui-key:CatalogScreen:j:cursor_down", "tui-key:CatalogScreen:k:cursor_up",
+  "tui-key:CatalogScreen:down:cursor_down", "tui-key:CatalogScreen:up:cursor_up",
+  "tui-key:ModelGrid:down:cursor_down", "tui-key:ModelGrid:up:cursor_up",
+  "tui-key:ModelGrid:l:cursor_right", "tui-key:ModelGrid:h:cursor_left",
+  "tui-key:ModelGrid:right:cursor_right", "tui-key:ModelGrid:left:cursor_left",
+  "tui-key:CatalogScreen:ctrl+d:page_down", "tui-key:CatalogScreen:ctrl+u:page_up",
+  "tui-key:CatalogScreen:space:page_down", "tui-key:CatalogScreen:n:load_more",
+  "tui-key:CatalogScreen:o:cycle_source",
+  "tui-key:CatalogScreen:1:select_tab(0)", "tui-key:CatalogScreen:4:select_tab(3)",
+  "tui-key:CatalogScreen:5:select_tab(4)", "tui-key:CatalogScreen:6:select_tab(5)",
+  "tui-key:CatalogScreen:d:delete_model", "tui-key:CatalogScreen:x:delete_model",
+  "tui-key:CatalogScreen:backspace:delete_model",
+  "tui-key:CatalogScreen:escape:go_back",
+]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+# The fixture models folder holds the installed Qwen3 4B card, so no host state decides the grid.
+[scenario.setup.env]
+LILBEE_MODELS_DIR = "{data}/models"
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+size = [140, 40]
+[scenario.steps.expect]
+screen_contains = ["Catalog"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "m"]
+wait_for = "1 Discover"
+timeout = 60
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+# The installed Qwen card lands after the tab shows, and G jumps to the last card.
+[[scenario.steps]]
+kind = "tui"
+wait_for = "~2.1 GB"
+timeout = 60
+[scenario.steps.expect]
+screen_contains = ["~2.1 GB"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["G", "i"]
+wait_for = "Qwen/Qwen3-4B-GGUF"
+[scenario.steps.expect]
+screen_contains = ["Qwen/Qwen3-4B-GGUF"]
+screen_not_contains = ["lm_studio/scripted-writer"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+wait_for = "[ ] Views"
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["g", "i"]
+wait_for = "lm_studio/scripted-writer"
+[scenario.steps.expect]
+screen_contains = ["lm_studio/scripted-writer"]
+screen_not_contains = ["Qwen/Qwen3-4B-GGUF"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+wait_for = "[ ] Views"
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Right", "i"]
+wait_for = "Qwen/Qwen3-4B-GGUF"
+[scenario.steps.expect]
+screen_contains = ["Qwen/Qwen3-4B-GGUF"]
+screen_not_contains = ["lm_studio/scripted-writer"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+wait_for = "[ ] Views"
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Left", "i"]
+wait_for = "lm_studio/scripted-writer"
+[scenario.steps.expect]
+screen_contains = ["lm_studio/scripted-writer"]
+screen_not_contains = ["Qwen/Qwen3-4B-GGUF"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+wait_for = "[ ] Views"
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["l", "i"]
+wait_for = "Qwen/Qwen3-4B-GGUF"
+[scenario.steps.expect]
+screen_contains = ["Qwen/Qwen3-4B-GGUF"]
+screen_not_contains = ["lm_studio/scripted-writer"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+wait_for = "[ ] Views"
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["h", "i"]
+wait_for = "lm_studio/scripted-writer"
+[scenario.steps.expect]
+screen_contains = ["lm_studio/scripted-writer"]
+screen_not_contains = ["Qwen/Qwen3-4B-GGUF"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+wait_for = "[ ] Views"
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Right", "Down", "i"]
+wait_for = "Esc / i / q to close"
+[scenario.steps.expect]
+screen_contains = ["Esc / i / q to close"]
+screen_not_contains = ["Qwen/Qwen3-4B-GGUF", "lm_studio/scripted-writer"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+wait_for = "[ ] Views"
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Up", "i"]
+wait_for = "Qwen/Qwen3-4B-GGUF"
+[scenario.steps.expect]
+screen_contains = ["Qwen/Qwen3-4B-GGUF"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+wait_for = "[ ] Views"
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["j", "i"]
+wait_for = "Esc / i / q to close"
+[scenario.steps.expect]
+screen_contains = ["Esc / i / q to close"]
+screen_not_contains = ["Qwen/Qwen3-4B-GGUF"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+wait_for = "[ ] Views"
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["k", "i"]
+wait_for = "Qwen/Qwen3-4B-GGUF"
+[scenario.steps.expect]
+screen_contains = ["Qwen/Qwen3-4B-GGUF"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+wait_for = "[ ] Views"
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-d", "i"]
+wait_for = "Esc / i / q to close"
+[scenario.steps.expect]
+screen_contains = ["Esc / i / q to close"]
+screen_not_contains = ["Qwen/Qwen3-4B-GGUF"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+wait_for = "[ ] Views"
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-u", "i"]
+wait_for = "Qwen/Qwen3-4B-GGUF"
+[scenario.steps.expect]
+screen_contains = ["Qwen/Qwen3-4B-GGUF"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+wait_for = "[ ] Views"
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Space", "i"]
+wait_for = "Esc / i / q to close"
+[scenario.steps.expect]
+screen_contains = ["Esc / i / q to close"]
+screen_not_contains = ["Qwen/Qwen3-4B-GGUF"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+# o picks the cloud source, which has no chat model here, so the count of loaded models moves into view.
+[[scenario.steps]]
+kind = "tui"
+keys = ["o"]
+wait_for = "48 loaded"
+[scenario.steps.expect]
+screen_contains = ["48 loaded · keep scrolling for more"]
+
+# n loads one more page of 24 models.
+[[scenario.steps]]
+kind = "tui"
+keys = ["n"]
+wait_for = "72 loaded"
+[scenario.steps.expect]
+screen_contains = ["72 loaded · keep scrolling for more"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["4"]
+wait_for = "Muse Glimmer 30B"
+[scenario.steps.expect]
+screen_contains = ["Muse Glimmer 30B", "vision"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["5"]
+wait_for = "Bge Reranker v2 m3"
+[scenario.steps.expect]
+screen_contains = ["Bge Reranker v2 m3", "rerank"]
+
+# The Library tab opens with the cursor on the first Installed card, which holds the delete hint.
+[[scenario.steps]]
+kind = "tui"
+keys = ["6"]
+wait_for = "D / ⌫ to delete"
+[scenario.steps.expect]
+screen_contains = ["scripted-writer", "installed", "D / ⌫ to delete"]
+
+# The Installed cards sort by name: Qwen3 is first and scripted-writer is last.
+[[scenario.steps]]
+kind = "tui"
+keys = ["G", "d"]
+wait_for = "Delete scripted-writer?"
+[scenario.steps.expect]
+screen_contains = ["Delete scripted-writer? Press d again to confirm"]
+
+# x confirms the delete of the server model, which is refused, so nothing is removed.
+[[scenario.steps]]
+kind = "tui"
+keys = ["x"]
+wait_for = "doesn't remove them"
+[scenario.steps.expect]
+screen_contains = ["doesn't remove them"]
+
+# g moves to the Qwen card, so BSpace asks about a model that no earlier toast names.
+[[scenario.steps]]
+kind = "tui"
+keys = ["g", "BSpace"]
+wait_for = "Delete Qwen/"
+[scenario.steps.expect]
+screen_contains = ["Delete Qwen/Qwen3-4B-GGUF? Press d again to confirm"]
+
+# The tab strip takes the focus and the grid drops its cursor, so Down comes from the screen and not from the grid.
+[[scenario.steps]]
+kind = "tui"
+keys = ["BTab", "BTab"]
+[scenario.steps.expect]
+screen_contains = ["6 Library", "scripted-writer"]
+screen_not_contains = ["D / ⌫ to delete"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Down"]
+wait_for = "D / ⌫ to delete"
+[scenario.steps.expect]
+screen_contains = ["D / ⌫ to delete"]
+
+# The tab strip takes the focus and the grid drops its cursor, so Up comes from the screen and not from the grid.
+[[scenario.steps]]
+kind = "tui"
+keys = ["BTab", "BTab"]
+[scenario.steps.expect]
+screen_contains = ["6 Library", "scripted-writer"]
+screen_not_contains = ["D / ⌫ to delete"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Up"]
+wait_for = "D / ⌫ to delete"
+[scenario.steps.expect]
+screen_contains = ["D / ⌫ to delete"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["1"]
+wait_for = "For You"
+[scenario.steps.expect]
+screen_contains = ["For You"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+wait_for = "your local AI stack"
+[scenario.steps.expect]
+screen_contains = ["your local AI stack and personal encyclopedia."]
+screen_not_contains = ["1 Discover"]

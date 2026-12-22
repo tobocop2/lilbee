@@ -1,0 +1,201 @@
+# The notice, preset and fork dialogs and the analyze report screen of the TUI.
+
+[[scenario]]
+id = "tui-dialogs:notice-and-preset"
+title = "The sessions-off notice closes on Enter and Escape; the preset dialog closes on Escape"
+frame = 3
+covers = [
+  "tui-screen:NoticeDialog", "tui-screen:PresetDialog",
+  "tui-key:NoticeDialog:enter:dismiss_notice", "tui-key:NoticeDialog:escape:dismiss_notice",
+  "tui-key:PresetDialog:escape:cancel",
+]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+[scenario.setup.config]
+sessions_enabled = false
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+size = [120, 36]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/sessions", "Enter"]
+wait_for = "Sessions are turned off"
+[scenario.steps.expect]
+screen_contains = ["Sessions are turned off"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Enter"]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+screen_not_contains = ["Sessions are turned off"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/sessions", "Enter"]
+wait_for = "Sessions are turned off"
+[scenario.steps.expect]
+screen_contains = ["Sessions are turned off"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+screen_not_contains = ["Sessions are turned off"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/preset add", "Enter"]
+wait_for = "Add server preset"
+[scenario.steps.expect]
+screen_contains = ["Add server preset"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+screen_not_contains = ["Add server preset"]
+
+[[scenario]]
+id = "tui-dialogs:fork-picker"
+title = "/fork after an answer opens the fork picker and Escape closes it"
+frame = 3
+covers = ["tui-slash:/fork", "tui-screen:ForkPicker", "tui-key:ForkPicker:escape:cancel"]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+size = [120, 36]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["F3"]
+wait_for = "Mode: Chat"
+[scenario.steps.expect]
+screen_contains = ["Mode: Chat"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:hello there", "Enter"]
+wait_for = "scripted chat server: not a wiki page prompt"
+[scenario.steps.expect]
+screen_contains = ["hello there"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/fork", "Enter"]
+wait_for = "Fork after an answer"
+[scenario.steps.expect]
+screen_contains = ["Fork after an answer"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+screen_not_contains = ["Fork after an answer"]
+
+[[scenario]]
+id = "tui-dialogs:analyze-report"
+title = "The analyze report closes on Escape and q; Right reaches the Close pill; Left leaves the report"
+frame = 3
+covers = [
+  "tui-screen:AnalyzeReportScreen",
+  "tui-key:AnalyzeReportScreen:escape:go_back", "tui-key:AnalyzeReportScreen:q:go_back",
+  "tui-key:AnalyzeReportScreen:left:app.focus_previous",
+  "tui-key:AnalyzeReportScreen:right:app.focus_next",
+]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+size = [120, 36]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/analyze", "Enter"]
+wait_for = "Analyze of your documents finished"
+timeout = 60
+[scenario.steps.expect]
+screen_contains = ["Analyze of your documents finished"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/analyze report", "Enter"]
+wait_for = "Recommendation: Default"
+[scenario.steps.expect]
+screen_contains = ["What's in your documents", "Recommendation: Default"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+wait_for = "INSERT"
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+screen_not_contains = ["Recommendation: Default"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/analyze report", "Enter"]
+wait_for = "Recommendation: Default"
+[scenario.steps.expect]
+screen_contains = ["Recommendation: Default"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["q"]
+wait_for = "INSERT"
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+screen_not_contains = ["Recommendation: Default"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/analyze report", "Enter"]
+wait_for = "Recommendation: Default"
+[scenario.steps.expect]
+screen_contains = ["Recommendation: Default"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Right", "Right", "Enter"]
+wait_for = "INSERT"
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+screen_not_contains = ["Recommendation: Default"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/analyze report", "Enter"]
+wait_for = "Recommendation: Default"
+[scenario.steps.expect]
+screen_contains = ["Recommendation: Default"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Left", "Enter"]
+wait_for = "Filter conversations"
+[scenario.steps.expect]
+screen_contains = ["Filter conversations", "Lighthouse keeper"]
+screen_not_contains = ["Recommendation: Default"]

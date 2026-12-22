@@ -373,6 +373,7 @@ def test_every_name_of_the_key_table_is_one_key_press_of_the_program() -> None:
         ("backspace", "C-h"),
         ("enter", "C-m"),
         ("tab", "C-i"),
+        ("shift+tab", "BTab"),
         ("space", " "),
         ("f6", "F6"),
     ],
@@ -397,7 +398,7 @@ def test_a_step_key_outside_the_key_table_is_refused_when_the_scenario_loads() -
         _key_scenario("pageup", ["PPage"])
 
 
-@pytest.mark.parametrize("binding", ["shift+tab", "shift+enter", "ctrl+shift+r"])
+@pytest.mark.parametrize("binding", ["shift+enter", "ctrl+shift+r"])
 def test_a_binding_that_no_key_of_the_table_sends_is_not_covered(binding: str) -> None:
     pressable = [*KEYS, *(chr(code) for code in range(0x20, 0x7F))]
     wanted = re.escape(f"covers 'tui-key:S:{binding}:act', but no step drives it")

@@ -1,0 +1,177 @@
+# The cursor keys of the Sessions screen. The row under the cursor shows when Enter resumes it.
+
+[[scenario]]
+id = "tui-sessions-keys:cursor-keys"
+title = "j, k and g move the Sessions screen cursor and Enter resumes the row under it"
+frame = 3
+covers = [
+  "tui-key:SessionsScreen:j:cursor_down", "tui-key:SessionsScreen:k:cursor_up",
+  "tui-key:SessionsScreen:g:jump_top",
+]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+size = [120, 36]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["F3"]
+wait_for = "Mode: Chat"
+[scenario.steps.expect]
+screen_contains = ["Mode: Chat"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:hello there", "Enter"]
+wait_for = "scripted chat server: not a wiki page prompt"
+[scenario.steps.expect]
+screen_contains = ["hello there"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "]", "]", "]", "]", "]", "]"]
+wait_for = "Filter conversations…"
+[scenario.steps.expect]
+screen_contains = ["Filter conversations…", "hello there", "Lighthouse keeper"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["j", "Enter"]
+wait_for = "The keeper writes it each night."
+[scenario.steps.expect]
+screen_contains = ["Who keeps the lighthouse log?", "The keeper writes it each night."]
+screen_not_contains = ["Filter conversations…"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "]", "]", "]", "]", "]", "]"]
+wait_for = "Filter conversations…"
+[scenario.steps.expect]
+screen_contains = ["Filter conversations…"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["g", "Enter"]
+wait_for = "scripted chat server: not a wiki page prompt"
+[scenario.steps.expect]
+screen_contains = ["hello there"]
+screen_not_contains = ["The keeper writes it each night."]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "]", "]", "]", "]", "]", "]"]
+wait_for = "Filter conversations…"
+[scenario.steps.expect]
+screen_contains = ["Filter conversations…"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["j", "k", "Enter"]
+wait_for = "scripted chat server: not a wiki page prompt"
+[scenario.steps.expect]
+screen_contains = ["hello there"]
+screen_not_contains = ["The keeper writes it each night."]
+
+[[scenario]]
+id = "tui-sessions-keys:panel-cursor-and-delete"
+title = "The sessions panel cursor keys pick the row that Ctrl+D asks to delete"
+frame = 3
+covers = [
+  "tui-key:SessionListPanel:j:cursor_down", "tui-key:SessionListPanel:k:cursor_up",
+  "tui-key:SessionListPanel:g:jump_top", "tui-key:SessionListPanel:G:jump_bottom",
+  "tui-key:SessionListPanel:ctrl+d:delete",
+]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+size = [120, 36]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["F3"]
+wait_for = "Mode: Chat"
+[scenario.steps.expect]
+screen_contains = ["Mode: Chat"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:hello there", "Enter"]
+wait_for = "scripted chat server: not a wiki page prompt"
+[scenario.steps.expect]
+screen_contains = ["hello there"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-o", "Tab"]
+wait_for = "↵ resume"
+[scenario.steps.expect]
+screen_contains = ["● hello there", "○ Lighthouse keeper"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["G"]
+[scenario.steps.expect]
+screen_contains = ["↵ resume"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-d"]
+wait_for = "Delete session"
+[scenario.steps.expect]
+screen_contains = ["Delete “Lighthouse keeper”? This cannot be undone."]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["↵ resume"]
+screen_not_contains = ["Delete session"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["g", "C-d"]
+wait_for = "Delete session"
+[scenario.steps.expect]
+screen_contains = ["Delete “hello there”? This cannot be undone."]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["↵ resume"]
+screen_not_contains = ["Delete session"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["j", "C-d"]
+wait_for = "Delete session"
+[scenario.steps.expect]
+screen_contains = ["Delete “Lighthouse keeper”? This cannot be undone."]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["↵ resume"]
+screen_not_contains = ["Delete session"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["k", "C-d"]
+wait_for = "Delete session"
+[scenario.steps.expect]
+screen_contains = ["Delete “hello there”? This cannot be undone."]

@@ -1,0 +1,276 @@
+# The Settings profile dialogs: save, apply, and the profile library with its export and import prompts.
+
+[[scenario]]
+id = "tui-profiles:save-dialog"
+title = "The save dialog closes on Escape or Cancel and saves the profile on Save"
+frame = 3
+covers = [
+  "tui-screen:SaveProfileDialog", "tui-key:SaveProfileDialog:escape:cancel",
+  "tui-key:SaveProfileDialog:left:app.focus_previous", "tui-key:SaveProfileDialog:right:app.focus_next",
+]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+size = [140, 40]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/settings", "Enter"]
+wait_for = "Save as new profile"
+[scenario.steps.expect]
+screen_contains = ["Save as new profile", "Manage profiles"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Tab", "Tab", "Enter"]
+wait_for = "Save as a new profile"
+[scenario.steps.expect]
+screen_contains = ["Save as a new profile", "Default copy"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["Save as new profile"]
+screen_not_contains = ["Save as a new profile"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Enter"]
+wait_for = "Save as a new profile"
+[scenario.steps.expect]
+screen_contains = ["Save as a new profile"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Tab", "Tab", "Right", "Enter"]
+[scenario.steps.expect]
+screen_contains = ["Save as new profile", "Profile   Default"]
+screen_not_contains = ["Save as a new profile"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Enter"]
+wait_for = "Save as a new profile"
+[scenario.steps.expect]
+screen_contains = ["Save as a new profile"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Tab", "Tab", "Right", "Left", "Right", "Enter"]
+[scenario.steps.expect]
+screen_contains = ["Save as new profile", "Profile   Default"]
+screen_not_contains = ["Save as a new profile"]
+
+[[scenario]]
+id = "tui-profiles:library-apply-and-paths"
+title = "The profile library opens the apply dialog and the export and import path dialogs, and each closes without a change"
+frame = 3
+covers = [
+  "tui-screen:ProfileLibrary", "tui-key:ProfileLibrary:enter:apply", "tui-key:ProfileLibrary:escape:close",
+  "tui-key:ProfileLibrary:d:run('duplicate')", "tui-key:ProfileLibrary:e:run('export')",
+  "tui-key:ProfileLibrary:i:run('import')", "tui-screen:ApplyProfileDialog",
+  "tui-key:ApplyProfileDialog:escape:cancel", "tui-key:ApplyProfileDialog:left:previous_pill",
+  "tui-key:ApplyProfileDialog:right:next_pill", "tui-screen:ProfilePathDialog",
+  "tui-key:ProfilePathDialog:escape:cancel", "tui-key:ProfilePathDialog:left:app.focus_previous",
+  "tui-key:ProfilePathDialog:right:app.focus_next",
+]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+size = [140, 40]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/settings", "Enter"]
+wait_for = "Save as new profile"
+[scenario.steps.expect]
+screen_contains = ["Manage profiles"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Tab", "Tab", "Tab", "Tab", "Enter"]
+wait_for = "esc Close"
+[scenario.steps.expect]
+screen_contains = ["enter Apply   d Duplicate   r Rename   x Delete   e Export   i Import   esc Close", "Code repository"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Down", "Enter"]
+wait_for = "Switch to Code repository?"
+[scenario.steps.expect]
+screen_contains = ["Switch to Code repository?", "Apply", "Cancel"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["esc Close"]
+screen_not_contains = ["Switch to Code repository?"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Enter"]
+wait_for = "Switch to Code repository?"
+[scenario.steps.expect]
+screen_contains = ["Switch to Code repository?"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Right", "Left", "Enter"]
+[scenario.steps.expect]
+screen_contains = ["esc Close", "Profile   Default"]
+screen_not_contains = ["Switch to Code repository?", "Profile   Code repository"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["e"]
+wait_for = "Export Code repository"
+[scenario.steps.expect]
+screen_contains = ["Export Code repository", "Path to a file or a folder"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["esc Close"]
+screen_not_contains = ["Export Code repository"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["e"]
+wait_for = "Export Code repository"
+[scenario.steps.expect]
+screen_contains = ["Export Code repository"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Tab", "Right", "Left", "Right", "Enter"]
+[scenario.steps.expect]
+screen_contains = ["esc Close"]
+screen_not_contains = ["Export Code repository"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["i"]
+wait_for = "Checks a profile file"
+[scenario.steps.expect]
+screen_contains = ["Checks a profile file and copies it into a profile folder."]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["esc Close"]
+screen_not_contains = ["Checks a profile file"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["d"]
+wait_for = "The copy keeps Code repository"
+[scenario.steps.expect]
+screen_contains = ["The copy keeps Code repository's values, description and credit."]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["esc Close"]
+screen_not_contains = ["The copy keeps Code repository"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["Manage profiles"]
+screen_not_contains = ["esc Close"]
+
+[[scenario]]
+id = "tui-profiles:library-rename-built-in"
+title = "Rename in the profile library refuses a built-in profile and names the fix"
+frame = 3
+covers = ["tui-key:ProfileLibrary:r:run('rename')"]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+size = [140, 40]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/settings", "Enter"]
+wait_for = "Save as new profile"
+[scenario.steps.expect]
+screen_contains = ["Manage profiles"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Tab", "Tab", "Tab", "Tab", "Enter"]
+wait_for = "esc Close"
+[scenario.steps.expect]
+screen_contains = ["esc Close"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Down", "r"]
+wait_for = "cannot be changed"
+[scenario.steps.expect]
+screen_contains = ["Code repository ships with lilbee and cannot be changed;"]
+
+[[scenario]]
+id = "tui-profiles:library-delete-built-in"
+title = "Delete in the profile library refuses a built-in profile and names the fix"
+frame = 3
+covers = ["tui-key:ProfileLibrary:x:run('delete')"]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+size = [140, 40]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/settings", "Enter"]
+wait_for = "Save as new profile"
+[scenario.steps.expect]
+screen_contains = ["Manage profiles"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Tab", "Tab", "Tab", "Tab", "Enter"]
+wait_for = "esc Close"
+[scenario.steps.expect]
+screen_contains = ["esc Close"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Down", "x"]
+wait_for = "cannot be changed"
+[scenario.steps.expect]
+screen_contains = ["Code repository ships with lilbee and cannot be changed;"]

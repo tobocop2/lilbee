@@ -262,6 +262,7 @@ def test_the_backend_values_are_what_cell_json_records() -> None:
 def test_the_key_table_holds_the_bytes_of_each_key_name() -> None:
     assert KEYS["Enter"] == b"\r"
     assert KEYS["BSpace"] == b"\x7f"
+    assert KEYS["BTab"] == b"\x1b[Z"
     assert KEYS["Up"] == b"\x1b[A"
     assert KEYS["Down"] == b"\x1b[B"
     assert KEYS["Right"] == b"\x1b[C"
@@ -284,7 +285,7 @@ def test_the_key_table_holds_the_bytes_of_each_key_name() -> None:
     ]
     assert KEYS["C-a"] == b"\x01"
     assert KEYS["C-z"] == b"\x1a"
-    assert len(KEYS) == 5 + 4 + 4 + 12 + 26
+    assert len(KEYS) == 6 + 4 + 4 + 12 + 26
 
 
 def test_a_printable_character_and_literal_text_are_their_own_bytes() -> None:

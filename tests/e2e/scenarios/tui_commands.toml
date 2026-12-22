@@ -1,0 +1,119 @@
+# Slash commands of the TUI that open a dialog, print a notice or start a task, with the reset confirmation keys.
+
+[[scenario]]
+id = "tui-commands:notices-reset-and-model"
+title = "The set, login, preset, sync and delete commands report their result; the reset dialog answers its keys"
+frame = 3
+covers = [
+  "tui-slash:/set", "tui-slash:/login", "tui-slash:/preset", "tui-slash:/sync", "tui-slash:/delete",
+  "tui-slash:/reset", "tui-slash:/model",
+  "tui-key:ConfirmDialog:left:app.focus_previous", "tui-key:ConfirmPill:space:select",
+  "tui-key:ConfirmDialog:y:confirm", "tui-key:ConfirmDialog:escape:cancel",
+  "tui-key:CatalogScreen:escape:go_back",
+]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+size = [120, 36]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/set top_k 7", "Enter"]
+wait_for = "top_k = 7"
+[scenario.steps.expect]
+screen_contains = ["top_k = 7"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/login", "Enter"]
+wait_for = "Paste your token with /login <token>"
+[scenario.steps.expect]
+screen_contains = ["Paste your token with /login <token>"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/preset", "Enter"]
+wait_for = "Use /preset list, /preset add NAME URL --role"
+[scenario.steps.expect]
+screen_contains = ["Use /preset list, /preset add NAME URL --role"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/delete", "Enter"]
+wait_for = "No documents indexed"
+[scenario.steps.expect]
+screen_contains = ["No documents indexed"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/sync", "Enter"]
+wait_for = "Done"
+timeout = 90
+[scenario.steps.expect]
+screen_contains = ["Done", "Press t for Tasks"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/reset", "Enter"]
+wait_for = "Reset the knowledge base?"
+[scenario.steps.expect]
+screen_contains = ["Reset the knowledge base?", "Yes (y)", "No (n)"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Left", "Space"]
+wait_for = "Knowledge base reset"
+[scenario.steps.expect]
+screen_contains = ["Knowledge base reset"]
+screen_not_contains = ["Reset the knowledge base?"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/reset", "Enter"]
+wait_for = "Reset the knowledge base?"
+[scenario.steps.expect]
+screen_contains = ["Yes (y)"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["Press / for commands, or just ask."]
+screen_not_contains = ["Reset the knowledge base?"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/reset", "Enter"]
+wait_for = "Reset the knowledge base?"
+[scenario.steps.expect]
+screen_contains = ["Yes (y)"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["y"]
+wait_for = "Knowledge base reset"
+[scenario.steps.expect]
+screen_contains = ["Knowledge base reset"]
+screen_not_contains = ["Reset the knowledge base?"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/model", "Enter"]
+wait_for = "1 Discover"
+[scenario.steps.expect]
+screen_contains = ["1 Discover", "Grid · List"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+wait_for = "Press / for commands"
+[scenario.steps.expect]
+screen_contains = ["Press / for commands, or just ask."]
+screen_not_contains = ["1 Discover"]

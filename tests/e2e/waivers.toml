@@ -8,151 +8,7 @@ surface = "cli:topics"
 issue = "#2117"
 
 [[waiver]]
-surface = "tui-slash:/add"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/analyze"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/cancel"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/clear"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-slash:/crawl"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/delete"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/engine"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/export"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/export-chat"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/fork"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/help"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/import"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/login"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/memories"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/model"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/models"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/preset"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/profile"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/prune-ignored"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/quit"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/rebuild"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/remember"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/remove"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/reset"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/sessions"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/set"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/settings"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/status"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/sync"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/theme"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/version"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/wiki"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-screen:AnalyzeReportScreen"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-screen:ApplyProfileDialog"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-screen:CatalogScreen"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-screen:ChatScreen"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-screen:ConfirmDialog"
 issue = "#2070"
 
 [[waiver]]
@@ -164,67 +20,7 @@ surface = "tui-screen:Dialog"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-screen:EnginePickerModal"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-screen:FleetScreen"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-screen:ForkPicker"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-screen:FormatPicker"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-screen:LilbeeCommandPalette"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-screen:MemoriesScreen"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-screen:ModelInfoModal"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-screen:ModelPickerModal"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-screen:NoticeDialog"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-screen:PresetDialog"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-screen:ProfileLibrary"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-screen:ProfilePathDialog"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-screen:SaveProfileDialog"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-screen:SessionsScreen"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-screen:SettingsScreen"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-screen:SlashCommandCatalog"
 issue = "#2070"
 
 [[waiver]]
@@ -232,171 +28,7 @@ surface = "tui-screen:StartupGate"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-screen:StatusScreen"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-screen:TaskCenter"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-screen:TaskDetailModal"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-screen:WikiDraftsScreen"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-screen:WikiScreen"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:AnalyzeReportScreen:escape:go_back"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:AnalyzeReportScreen:left:app.focus_previous"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:AnalyzeReportScreen:q:go_back"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:AnalyzeReportScreen:right:app.focus_next"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ApplyProfileDialog:escape:cancel"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ApplyProfileDialog:left:previous_pill"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ApplyProfileDialog:right:next_pill"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:1:select_tab(0)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:2:select_tab(1)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:3:select_tab(2)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:4:select_tab(3)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:5:select_tab(4)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:6:select_tab(5)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:G:jump_bottom"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:backspace:delete_model"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:ctrl+b:toggle_drawer"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:ctrl+d:page_down"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:ctrl+u:page_up"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:d:delete_model"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:down:cursor_down"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:escape:go_back"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:g:jump_top"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:greater_than_sign:cycle_tab(1)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:i:show_info"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:j:cursor_down"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:k:cursor_up"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:less_than_sign:cycle_tab(-1)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:n:load_more"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:o:cycle_source"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:q:go_back"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:s:cycle_sort"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:slash:focus_search"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:space:page_down"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:up:cursor_up"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:v:toggle_view"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:x:delete_model"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatInput:enter:submit"
 issue = "#2070"
 
 [[waiver]]
@@ -404,59 +36,7 @@ surface = "tui-key:ChatInput:shift+enter:newline"
 ruling = "ruling: no run can send it. The terminal key table has no key that the program reads as shift+enter."
 
 [[waiver]]
-surface = "tui-key:ChatModePill:enter:select"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatModePill:space:select"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:G:vim_scroll_end"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:a:insert_mode"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:ChatScreen:ctrl+c:cancel_stream"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:ctrl+d:half_page_down"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:ctrl+n:complete_next"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:ctrl+r:toggle_markdown"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:ctrl+u:half_page_up"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:down:history_next"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:enter:insert_or_send"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:escape:enter_normal_mode"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:f2:show_command_catalog"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:f3:toggle_chat_mode"
 issue = "#2070"
 
 [[waiver]]
@@ -464,95 +44,7 @@ surface = "tui-key:ChatScreen:f6:focus_model_bar"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:ChatScreen:g:vim_scroll_home"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:h:enter_model_strip(-1)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:i:insert_mode"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:j:vim_scroll_down"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:k:vim_scroll_up"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:l:enter_model_strip(1)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:left:enter_model_strip(-1)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:o:insert_mode"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:pagedown:scroll_down"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:pageup:scroll_up"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:right:enter_model_strip(1)"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:ChatScreen:s:cycle_scope"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:slash:focus_commands"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:tab:complete"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:up:history_prev"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CompletionOverlay:escape:dismiss_overlay"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ConfirmDialog:escape:cancel"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ConfirmDialog:left:app.focus_previous"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ConfirmDialog:n:cancel"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ConfirmDialog:right:app.focus_next"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ConfirmDialog:y:confirm"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ConfirmPill:enter:select"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ConfirmPill:space:select"
 issue = "#2070"
 
 [[waiver]]
@@ -560,19 +52,7 @@ surface = "tui-key:CrawlDialog:escape:cancel"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:EnginePickerModal:escape:dismiss(None)"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:EnginesPane:u:update_build"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:FleetBody:e:pick_engine"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:FleetDrawer:ctrl+r:preview"
 issue = "#2070"
 
 [[waiver]]
@@ -584,123 +64,11 @@ surface = "tui-key:FleetDrawer:ctrl+x:clear"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:FleetDrawer:escape:close"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:FleetDrawer:f5:apply"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:FleetPill:enter:press"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:FleetPill:space:press"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:FleetScreen:ctrl+r:preview"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:FleetScreen:ctrl+s:apply"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:FleetScreen:ctrl+x:clear"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:FleetScreen:escape:go_back"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:FleetScreen:f5:apply"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:FleetScreen:q:go_back"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ForkPicker:escape:cancel"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:FormatPicker:escape:cancel"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:GridListToggle:enter:flip"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:GridListToggle:left:select_grid"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:GridListToggle:right:select_list"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:GridListToggle:space:flip"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:LilbeeApp:S:run_sync"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:LilbeeApp:c:open_chat"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:LilbeeApp:ctrl+c:quit"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:LilbeeApp:ctrl+g:toggle_fleet"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:LilbeeApp:ctrl+o:toggle_sessions"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:LilbeeApp:ctrl+t:cycle_theme"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:LilbeeApp:escape:dismiss_help_if_open"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:LilbeeApp:f4:toggle_lilbee_path"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:LilbeeApp:left_square_bracket:nav_prev"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:LilbeeApp:m:open_catalog"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:LilbeeApp:question_mark:push_help"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:LilbeeApp:right_square_bracket:nav_next"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:LilbeeApp:slash:global_slash_to_chat"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:LilbeeApp:t:open_tasks"
 issue = "#2070"
 
 [[waiver]]
@@ -709,10 +77,6 @@ issue = "#2070"
 
 [[waiver]]
 surface = "tui-key:MemoriesScreen:d:delete"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:MemoriesScreen:escape:dismiss_or_back"
 issue = "#2070"
 
 [[waiver]]
@@ -728,191 +92,7 @@ surface = "tui-key:MemoriesScreen:k:cursor_up"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:MemoriesScreen:q:go_back"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:MemoriesScreen:s:toggle_shared"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:MemoriesScreen:slash:focus_search"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelBar:end:step_end(1)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelBar:h:step(-1)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelBar:home:step_end(-1)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelBar:l:step(1)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelBar:left:step(-1)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelBar:right:step(1)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelGrid:down:cursor_down"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelGrid:enter:select"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelGrid:h:cursor_left"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelGrid:l:cursor_right"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelGrid:left:cursor_left"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelGrid:right:cursor_right"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelGrid:up:cursor_up"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelInfoModal:e:pick_engine"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelInfoModal:escape:dismiss(None)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelInfoModal:i:dismiss(None)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelInfoModal:q:dismiss(None)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelPickerButton:e:pick_engine"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelPickerButton:enter:open_picker"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelPickerButton:space:open_picker"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelPickerModal:ctrl+l:change_engine"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelPickerModal:down:list_cursor_down"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelPickerModal:e:change_engine"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelPickerModal:escape:dismiss(None)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelPickerModal:slash:focus_search"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelPickerModal:up:list_cursor_up"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:NoticeDialog:enter:dismiss_notice"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:NoticeDialog:escape:dismiss_notice"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:PresetDialog:escape:cancel"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ProfileLibrary:d:run('duplicate')"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ProfileLibrary:e:run('export')"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ProfileLibrary:enter:apply"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ProfileLibrary:escape:close"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ProfileLibrary:i:run('import')"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ProfileLibrary:r:run('rename')"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ProfileLibrary:x:run('delete')"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ProfileLinePill:enter:jump"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ProfileLinePill:space:jump"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ProfilePathDialog:escape:cancel"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ProfilePathDialog:left:app.focus_previous"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ProfilePathDialog:right:app.focus_next"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SaveProfileDialog:escape:cancel"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SaveProfileDialog:left:app.focus_previous"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SaveProfileDialog:right:app.focus_next"
 issue = "#2070"
 
 [[waiver]]
@@ -924,204 +104,12 @@ surface = "tui-key:ScopePill:space:select"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:SessionListPanel:G:jump_bottom"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SessionListPanel:ctrl+d:delete"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SessionListPanel:ctrl+n:new_chat"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SessionListPanel:ctrl+r:rename"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SessionListPanel:down:cursor_down"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SessionListPanel:enter:select"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SessionListPanel:escape:close"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SessionListPanel:g:jump_top"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SessionListPanel:j:cursor_down"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SessionListPanel:k:cursor_up"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SessionListPanel:up:cursor_up"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SessionsScreen:G:jump_bottom"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SessionsScreen:escape:go_back"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SessionsScreen:g:jump_top"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SessionsScreen:j:cursor_down"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SessionsScreen:k:cursor_up"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SessionsScreen:q:go_back"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SettingsScreen:G:jump_bottom"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SettingsScreen:ctrl+r:reset_focused"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:SettingsScreen:ctrl+shift+r:reset_all"
 ruling = "ruling: no run can send it. The terminal key table has no key that the program reads as ctrl+shift+r."
 
 [[waiver]]
-surface = "tui-key:SettingsScreen:escape:go_back"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SettingsScreen:escape:leave_field"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SettingsScreen:g:jump_top"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SettingsScreen:greater_than_sign:cycle_pane(1)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SettingsScreen:j:cursor_down"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SettingsScreen:k:cursor_up"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SettingsScreen:less_than_sign:cycle_pane(-1)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SettingsScreen:q:go_back"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SettingsScreen:shift+tab:prev_field_or_pane"
-ruling = "ruling: no run can send it. The terminal key table has no key that the program reads as shift+tab."
-
-[[waiver]]
-surface = "tui-key:SettingsScreen:tab:next_field_or_pane"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SlashCommandCatalog:enter:select"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SlashCommandCatalog:escape:cancel"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:StatusScreen:G:jump_bottom"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:StatusScreen:escape:go_back"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:StatusScreen:g:jump_top"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:StatusScreen:j:cursor_down"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:StatusScreen:k:cursor_up"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:StatusScreen:q:go_back"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:StatusScreen:shift+tab:app.focus_previous"
 ruling = "ruling: no run can send it. The terminal key table has no key that the program reads as shift+tab."
-
-[[waiver]]
-surface = "tui-key:StatusScreen:tab:app.focus_next"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:TaskCenter:C:clear_history"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:TaskCenter:G:jump_bottom"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:TaskCenter:c:cancel_task"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:TaskCenter:escape:go_back"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:TaskCenter:g:jump_top"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:TaskCenter:i:task_detail"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:TaskCenter:j:cursor_down"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:TaskCenter:k:cursor_up"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:TaskCenter:q:go_back"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:TaskCenter:r:refresh_tasks"
-issue = "#2070"
 
 [[waiver]]
 surface = "tui-key:TaskDetailModal:escape:dismiss(None)"
@@ -1136,51 +124,11 @@ surface = "tui-key:TaskDetailModal:q:dismiss(None)"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:ViewTab:enter:activate"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ViewTab:space:activate"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:WikiDraftsScreen:G:jump_bottom"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:WikiDraftsScreen:a:accept"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:WikiDraftsScreen:escape:dismiss_or_back"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:WikiDraftsScreen:g:jump_top"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:WikiDraftsScreen:j:cursor_down"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:WikiDraftsScreen:k:cursor_up"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:WikiDraftsScreen:q:go_back"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:WikiDraftsScreen:r:reject"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:WikiDraftsScreen:slash:focus_search"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:WikiScreen:D:open_drafts"
 issue = "#2070"
 
 [[waiver]]
@@ -1196,14 +144,6 @@ surface = "tui-key:WikiScreen:b:wikify"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:WikiScreen:escape:dismiss_or_back"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:WikiScreen:g:jump_top"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:WikiScreen:h:cursor_left"
 issue = "#2070"
 
@@ -1213,18 +153,6 @@ issue = "#2070"
 
 [[waiver]]
 surface = "tui-key:WikiScreen:k:cursor_up"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:WikiScreen:l:cursor_right"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:WikiScreen:q:go_back"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:WikiScreen:slash:focus_search"
 issue = "#2070"
 
 [[waiver]]
@@ -1274,3 +202,11 @@ ruling = "A run needs finished slice stores from a partitioned ingest, which a s
 [[waiver]]
 surface = "cli-opt:merge-stores:--global"
 ruling = "A run needs finished slice stores from a partitioned ingest, which a scenario does not build, and the option writes the user's global library."
+
+[[waiver]]
+surface = "tui-key:GridListToggle:left:select_grid"
+issue = "#2070"
+
+[[waiver]]
+surface = "tui-key:GridListToggle:right:select_list"
+issue = "#2070"

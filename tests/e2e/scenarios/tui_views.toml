@@ -1,0 +1,114 @@
+# The tab views of the TUI, driven in a terminal of 100 by 24 cells on a clean data folder.
+# Each step reads text that its keys changed on the screen.
+
+[[scenario]]
+id = "tui-views:status-and-tabs"
+title = "The Status screen scrolls to its ends, and the view keys walk every tab and wrap to Chat"
+frame = 2
+covers = [
+  "tui-screen:StatusScreen", "tui-screen:ChatScreen", "tui-screen:TaskCenter", "tui-screen:FleetScreen",
+  "tui-screen:SessionsScreen", "tui-screen:SettingsScreen",
+  "tui-slash:/status",
+  "tui-key:StatusScreen:G:jump_bottom", "tui-key:StatusScreen:g:jump_top",
+  "tui-key:LilbeeApp:right_square_bracket:nav_next", "tui-key:LilbeeApp:left_square_bracket:nav_prev",
+  "tui-key:SessionsScreen:q:go_back", "tui-key:SettingsScreen:q:go_back",
+]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+size = [100, 24]
+[scenario.steps.expect]
+screen_contains = ["Chat", "Catalog", "Status", "Settings", "Tasks", "Fleet", "Sessions"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/status", "Enter"]
+wait_for = "Configuration"
+[scenario.steps.expect]
+screen_contains = ["Configuration", "Chat model    lm_studio/scripted-writer"]
+screen_not_contains = ["Storage"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["G"]
+wait_for = "Storage"
+[scenario.steps.expect]
+screen_contains = ["Storage", "Documents     0"]
+screen_not_contains = ["Chat model"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["g"]
+wait_for = "Chat model"
+[scenario.steps.expect]
+screen_contains = ["Configuration", "Chat model"]
+screen_not_contains = ["Storage"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["]"]
+wait_for = "Manage profiles"
+[scenario.steps.expect]
+screen_contains = ["Profile", "Models", "Engines", "Manage profiles"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["]"]
+wait_for = "Background Tasks"
+[scenario.steps.expect]
+screen_contains = ["Background Tasks", "no background tasks"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["]"]
+wait_for = "no GPUs detected"
+timeout = 60
+[scenario.steps.expect]
+screen_contains = ["Placement", "no GPUs detected"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["]"]
+wait_for = "Filter conversations"
+[scenario.steps.expect]
+screen_contains = ["Filter conversations", "Lighthouse keeper"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["]"]
+wait_for = "INSERT"
+[scenario.steps.expect]
+screen_contains = ["INSERT", "Press / for commands, or just ask."]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "["]
+wait_for = "Filter conversations"
+[scenario.steps.expect]
+screen_contains = ["Filter conversations"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["q"]
+wait_for = "NORMAL"
+[scenario.steps.expect]
+screen_contains = ["NORMAL", "Press / for commands, or just ask."]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["i", "literal:/settings", "Enter"]
+wait_for = "Manage profiles"
+[scenario.steps.expect]
+screen_contains = ["Manage profiles"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["q"]
+wait_for = "Press / for commands"
+[scenario.steps.expect]
+screen_contains = ["Press / for commands, or just ask."]

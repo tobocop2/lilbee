@@ -1,0 +1,65 @@
+# The Tasks screen of the TUI: a finished background task, its cursor, its details and the clear key.
+
+[[scenario]]
+id = "tui-tasks:list-details-and-clear"
+title = "A finished analyze task shows in the task center; the keys select it, show details and clear it"
+frame = 3
+covers = [
+  "tui-screen:TaskCenter",
+  "tui-key:TaskCenter:j:cursor_down", "tui-key:TaskCenter:i:task_detail",
+  "tui-key:TaskCenter:C:clear_history", "tui-key:TaskCenter:q:go_back",
+]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/analyze", "Enter"]
+wait_for = "Analyze of your documents finished"
+timeout = 60
+[scenario.steps.expect]
+screen_contains = ["Analyze of your documents finished"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "t"]
+wait_for = "Background Tasks"
+[scenario.steps.expect]
+screen_contains = ["Background Tasks", "1 done", "Analyze your documents"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["j"]
+wait_for = "╭─ Analyze"
+[scenario.steps.expect]
+screen_contains = ["╭─ Analyze your documents"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["i"]
+wait_for = "no file details"
+[scenario.steps.expect]
+screen_contains = ["This task has no file details."]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C"]
+wait_for = "no background tasks"
+[scenario.steps.expect]
+screen_contains = ["no background tasks"]
+screen_not_contains = ["Analyze your documents  analyze"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["q"]
+wait_for = "Press / for commands"
+[scenario.steps.expect]
+screen_contains = ["Press / for commands, or just ask."]

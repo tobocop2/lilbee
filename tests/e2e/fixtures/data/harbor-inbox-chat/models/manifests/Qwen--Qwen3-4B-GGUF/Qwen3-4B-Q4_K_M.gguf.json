@@ -1,0 +1,10 @@
+{
+  "hf_repo": "Qwen/Qwen3-4B-GGUF",
+  "gguf_filename": "Qwen3-4B-Q4_K_M.gguf",
+  "size_bytes": 4,
+  "task": "chat",
+  "downloaded_at": "2026-12-05T14:38:12.186168+00:00",
+  "blob": "1111111111111111111111111111111111111111111111111111111111111111",
+  "total_size_bytes": null,
+  "shard_blobs": []
+}

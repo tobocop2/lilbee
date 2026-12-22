@@ -1,0 +1,125 @@
+# The Fleet drawer opened from the chat view, with its preview key, engine picker and engine pills.
+
+[[scenario]]
+id = "tui-fleet-drawer:preview-and-engine"
+title = "The Fleet drawer previews the placement, opens the engine picker and closes on Escape"
+frame = 3
+covers = [
+  "tui-key:LilbeeApp:ctrl+g:toggle_fleet", "tui-key:FleetDrawer:ctrl+r:preview",
+  "tui-key:FleetDrawer:escape:close", "tui-key:FleetBody:e:pick_engine",
+  "tui-screen:EnginePickerModal", "tui-key:EnginePickerModal:escape:dismiss(None)",
+]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+size = [140, 40]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "C-g"]
+wait_for = "Engine backend"
+[scenario.steps.expect]
+screen_contains = ["Placement", "Preview", "Apply"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Tab", "Tab"]
+[scenario.steps.expect]
+screen_contains = ["Engine backend"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-r"]
+wait_for = "needs at least"
+[scenario.steps.expect]
+screen_contains = ["needs at least"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["e"]
+wait_for = "Engine for the"
+[scenario.steps.expect]
+screen_contains = ["The engine is the program that runs the model file."]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["Placement"]
+screen_not_contains = ["The engine is the program that runs the model file."]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["your local AI stack"]
+screen_not_contains = ["Placement"]
+
+[[scenario]]
+id = "tui-fleet-drawer:pill-enter"
+title = "Enter on an engine pill in the Fleet drawer edits the placement"
+frame = 3
+covers = ["tui-key:FleetPill:enter:press"]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+size = [140, 40]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "C-g", "Tab", "Tab"]
+wait_for = "Engine backend"
+[scenario.steps.expect]
+screen_contains = ["Placement  auto"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Tab", "Enter"]
+wait_for = "edited"
+[scenario.steps.expect]
+screen_contains = ["Placement  edited"]
+
+[[scenario]]
+id = "tui-fleet-drawer:pill-space"
+title = "Space on an engine pill in the Fleet drawer edits the placement"
+frame = 3
+covers = ["tui-key:FleetPill:space:press"]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+size = [140, 40]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "C-g", "Tab", "Tab"]
+wait_for = "Engine backend"
+[scenario.steps.expect]
+screen_contains = ["Placement  auto"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Tab", "Space"]
+wait_for = "edited"
+[scenario.steps.expect]
+screen_contains = ["Placement  edited"]
