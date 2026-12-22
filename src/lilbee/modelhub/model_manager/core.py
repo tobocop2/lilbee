@@ -298,7 +298,10 @@ class ModelManager:
             listed_names,
         )
 
+        from lilbee.catalog.download import repo_role
+
         host = runnable.session_host()
+        role = repo_role(parsed.hf_repo)
         if parsed.format is ModelFormat.GGUF:
             ref = parsed.canonical
             engine = self.require_engine(ref)
@@ -307,8 +310,8 @@ class ModelManager:
         else:
             declared = self._config_arch(parsed.hf_repo, parsed.format)
             engines = runnable.runnable_engines(host, runnable.default_offers())
-        if classify(declared, None, engines, host) is ModelCompat.UNSUPPORTED:
-            supported = listed_names(declared, None, engines, host)
+        if classify(declared, role, engines, host) is ModelCompat.UNSUPPORTED:
+            supported = listed_names(declared, role, engines, host)
             raise UnsupportedArchError(ref, declared.label, supported)
 
     def _header_arch(self, ref: str, filename: str, engine: "EngineAdapter") -> DeclaredArch:

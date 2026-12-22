@@ -3,22 +3,29 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from litestar.exceptions import HTTPException
 
 from conftest import make_test_catalog_model
 from lilbee._generated.engine_archs import IK_LLAMA_ARCHS, LLAMA_CPP_ARCHS
 from lilbee.app import engine_choice
 from lilbee.app.services import get_services
+from lilbee.catalog import picks, runnable
 from lilbee.catalog import query as _query
-from lilbee.catalog import runnable
-from lilbee.catalog.compat import classify, listed_names
+from lilbee.catalog.compat import UnsupportedArchError, classify, listed_names
+from lilbee.catalog.download import rank_gguf_candidates, repo_role, resolve_filename
+from lilbee.catalog.header_probe import GgufHeader
 from lilbee.catalog.hf_client import config_identifiers
-from lilbee.catalog.models import CatalogModel
+from lilbee.catalog.models import CatalogModel, CatalogResult
 from lilbee.catalog.query import get_catalog
 from lilbee.catalog.runnable import EngineOffer, EngineState, runnable_engines
 from lilbee.catalog.types import ArchKey, DeclaredArch, ModelCompat, ModelFormat, ModelTask
+from lilbee.cli.tui.screens.catalog import CatalogScreen
 from lilbee.core.config import cfg
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet.engines import LLAMA
@@ -26,6 +33,7 @@ from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.choice import ADAPTERS, choose_engine
 from lilbee.providers.fleet.host_caps import collect
 from lilbee.providers.roles import WorkerRole
+from lilbee.server.handlers.models import enforce_pull_arch_compat
 from tests.conftest import stub_hf_listing
 
 LINUX = collect(system="Linux", machine="x86_64", cpu_info={"flags": ["avx2"]}, nvidia=None)
@@ -161,7 +169,16 @@ def test_an_engine_that_does_not_list_the_model_is_not_the_default() -> None:
 
 def test_a_preference_that_does_not_list_the_model_is_skipped() -> None:
     choice = _choose(frozenset({EngineName.LLAMA}), preferred=EngineName.IK_LLAMA.value)
-    assert (choice.name, choice.notice) == (EngineName.LLAMA, None)
+    assert choice.name is EngineName.LLAMA
+    assert choice.notice == (
+        "Engine ik_llama.cpp does not support the architecture of org/m. Using llama.cpp."
+    )
+
+
+def test_a_skipped_preference_with_no_default_says_why_there_is_no_engine() -> None:
+    choice = _choose(frozenset(), preferred=EngineName.IK_LLAMA.value)
+    assert choice.name is None
+    assert choice.notice == _choose(frozenset()).notice
 
 
 def _installed(monkeypatch: pytest.MonkeyPatch, path: Path | None) -> None:
@@ -243,9 +260,117 @@ def test_an_npu_model_has_no_architecture_to_refuse(monkeypatch: pytest.MonkeyPa
     manager.enforce_arch_compat("model:1b#xdna")
 
 
+def test_the_terminal_catalog_passes_the_installed_models(monkeypatch) -> None:
+    passed: list[object] = []
+
+    def listing(**kwargs: object) -> CatalogResult:
+        passed.append(kwargs["model_manager"])
+        return CatalogResult(total=0, limit=1, offset=0, models=[])
+
+    monkeypatch.setattr("lilbee.cli.tui.screens.catalog.get_catalog", listing)
+    screen = CatalogScreen()
+    screen._fetch_hf_page_for_task(ModelTask.CHAT)
+    CatalogScreen._fetch_hf_search.__wrapped__(screen, "query", ModelTask.CHAT, 0)
+    assert passed == [get_services().model_manager] * 2
+
+
 def test_mistral_lists_classes_for_a_folder_model() -> None:
     every = MISTRAL.arch_set(ModelFormat.SAFETENSORS, None, LINUX)
     chat = MISTRAL.arch_set(ModelFormat.SAFETENSORS, WorkerRole.CHAT, LINUX)
     assert every is not None and chat is not None
     assert every.key is ArchKey.CLASSES
     assert chat.names < every.names
+
+
+UNLISTED = {"model_type": "no-such-type", "architectures": ["NoSuchForCausalLM"]}
+TEI_ONLY = {"model_type": "nomic_bert", "architectures": ["NomicBertModel"]}
+FOLDER_ENGINES = (EngineName.TEI, EngineName.MISTRAL)
+
+
+def _hub(monkeypatch: pytest.MonkeyPatch, pipeline_tag: str, config: dict | None = None) -> None:
+    """A Linux host with the folder engines installed, and one repo record on the Hub."""
+    offers = [EngineOffer(ADAPTERS[name], EngineState.INSTALLED) for name in FOLDER_ENGINES]
+    monkeypatch.setattr(runnable, "session_host", lambda: LINUX)
+    monkeypatch.setattr(runnable, "default_offers", lambda: offers)
+    record = SimpleNamespace(pipeline_tag=pipeline_tag)
+    monkeypatch.setattr("lilbee.catalog.download._model_info", lambda *_: record)
+    monkeypatch.setattr("lilbee.catalog.hf_client.read_model_config", lambda _: config)
+
+
+def test_a_folder_pull_is_refused_for_an_architecture_no_engine_lists(monkeypatch) -> None:
+    _hub(monkeypatch, "text-generation", UNLISTED)
+    with pytest.raises(UnsupportedArchError) as refused:
+        get_services().model_manager.enforce_arch_compat("acme/model#safetensors")
+    assert refused.value.architecture == "NoSuchForCausalLM"
+
+
+async def test_the_pull_route_refuses_a_folder_model_before_the_stream(monkeypatch) -> None:
+    _hub(monkeypatch, "text-generation", UNLISTED)
+    with pytest.raises(HTTPException) as refused:
+        await enforce_pull_arch_compat("acme/model#safetensors")
+    assert refused.value.status_code == 409
+    assert refused.value.extra["total_supported"] > 0
+
+
+@pytest.mark.parametrize(
+    ("pipeline_tag", "refused"), [("text-generation", True), ("feature-extraction", False)]
+)
+def test_a_pull_judges_the_role_the_catalog_judges(monkeypatch, pipeline_tag, refused) -> None:
+    _hub(monkeypatch, pipeline_tag, TEI_ONLY)
+    expected = pytest.raises(UnsupportedArchError) if refused else nullcontext()
+    with expected:
+        get_services().model_manager.enforce_arch_compat("acme/model#safetensors")
+
+
+@pytest.mark.parametrize(("pipeline_tag", "picked"), [("text-ranking", 1), ("text-generation", 0)])
+def test_the_file_resolver_judges_the_role_of_the_repo(monkeypatch, pipeline_tag, picked) -> None:
+    ranked = rank_gguf_candidates(["m-Q4_K_M.gguf", "m-Q8_0.gguf"])
+    archs = {ranked[0]: min(IK_LLAMA_ARCHS - LLAMA_CPP_ARCHS), ranked[1]: "llama"}
+    _hub(monkeypatch, pipeline_tag)
+    offers = [EngineOffer(e, EngineState.INSTALLED) for e in (LLAMA, IK)]
+    monkeypatch.setattr(runnable, "default_offers", lambda: offers)
+    monkeypatch.setattr("lilbee.catalog.download._repo_sibling_files", lambda _: list(ranked))
+    monkeypatch.setattr(
+        "lilbee.catalog.download.file_header",
+        lambda _, name: GgufHeader(architecture=archs[name]),
+    )
+    entry = replace(make_test_catalog_model(), gguf_filename="*.gguf")
+    assert resolve_filename(entry, LLAMA) == ranked[picked]
+
+
+@pytest.mark.parametrize("error", [PermissionError("gated"), RuntimeError("offline")])
+def test_a_repo_the_hub_does_not_describe_has_no_role(monkeypatch, error) -> None:
+    def fail(*_: object) -> None:
+        raise error
+
+    monkeypatch.setattr("lilbee.catalog.download._model_info", fail)
+    assert repo_role("acme/model") is None
+
+
+@pytest.mark.parametrize("offered", [True, False])
+def test_an_installable_engine_counts_only_with_an_install_offer(monkeypatch, offered) -> None:
+    monkeypatch.setattr(
+        "lilbee.providers.fleet.engines.choice.install_offered", lambda *_: offered
+    )
+    engines = runnable_engines(LINUX, [EngineOffer(LLAMA, EngineState.INSTALLABLE)])
+    assert engines == ([LLAMA] if offered else [])
+
+
+def test_an_engine_the_host_refuses_does_not_count() -> None:
+    offers = [EngineOffer(ADAPTERS[EngineName.MLX], EngineState.INSTALLED)]
+    assert runnable_engines(LINUX, offers) == []
+
+
+def test_picks_leave_out_an_architecture_no_engine_lists(monkeypatch) -> None:
+    monkeypatch.setattr(runnable, "session_host", lambda: LINUX)
+    monkeypatch.setattr(
+        runnable, "default_offers", lambda: [EngineOffer(LLAMA, EngineState.INSTALLED)]
+    )
+    stub_hf_listing(
+        monkeypatch,
+        {"text-generation": [_row("a/known", "llama"), _row("b/unlisted", "no-such-arch")]},
+    )
+    found = picks._fetch_trending(
+        ModelTask.CHAT, 10, hf_client=get_services().hf_client, reads=picks._ProjectorReads()
+    )
+    assert [m.hf_repo for m in found] == ["a/known"]

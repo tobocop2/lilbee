@@ -8,7 +8,9 @@ them are offline: the generator reaches the network, the checks do not.
 
 from __future__ import annotations
 
+import json
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -175,3 +177,27 @@ def test_tested_repo_map_matches_the_tested_models_doc() -> None:
     )
     missing_in_doc = [r for r in _TESTED_REPO_ARCHS if r not in doc]
     assert not missing_in_doc
+
+
+_PACKS = _ROOT / "src" / "lilbee" / "providers" / "fleet" / "engine_packs.json"
+
+
+@pytest.mark.parametrize(
+    ("package", "ref_of_pack", "generated"),
+    [
+        ("llama_cpp", lambda version: f"b{version.split('.')[1]}", "ENGINE_LLAMA_CPP_REF"),
+        ("ik_llama_cpp", lambda version: version.partition("+git")[2], "IK_LLAMA_SOURCE_REF"),
+        ("mistral_rs", lambda version: f"v{version}", "MISTRALRS_SOURCE_REF"),
+        ("tei", lambda version: f"v{version}", "TEI_SOURCE_REF"),
+        ("mlx", lambda version: f"v{version}", "MLX_LM_SOURCE_REF"),
+    ],
+)
+def test_each_published_pack_is_the_version_its_set_was_read_from(
+    package: str, ref_of_pack: Callable[[str], str], generated: str
+) -> None:
+    prefix = f"lilbee_engine_{package}-"
+    files = [row["file"] for row in json.loads(_PACKS.read_text(encoding="utf-8"))]
+    versions = {name.removeprefix(prefix).split("-")[0] for name in files if prefix in name}
+    assert versions
+    for version in versions:
+        assert getattr(engine_archs, generated).startswith(ref_of_pack(version))

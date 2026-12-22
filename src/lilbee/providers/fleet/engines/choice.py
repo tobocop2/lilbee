@@ -368,8 +368,14 @@ def choose_engine(
     request = _request(preferred, override)
     of_model = f" of {model}" if model else ""
     eligible = _eligible(installed, listed)
-    if request is None or _skips_preference(request, installed, eligible):
+    if request is None:
         return _by_default(fmt, host, eligible, role, of_model)
+    if _skips_preference(request, installed, eligible):
+        chosen = _by_default(fmt, host, eligible, role, of_model)
+        if chosen.name is None:
+            return chosen
+        skipped = f"Engine {request[0]} does not support the architecture{of_model}."
+        return EngineChoice(chosen.name, f"{skipped} Using {chosen.name}.")
     name, kind = request
     loads = name in engines_loading(fmt, installed)
     # A gated role is served only for a choice made for that role; a preference skips it.

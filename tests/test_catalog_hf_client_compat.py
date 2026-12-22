@@ -69,6 +69,18 @@ def test_a_fetched_row_carries_no_verdict(monkeypatch: pytest.MonkeyPatch) -> No
     assert [m.compat for m in models] == [ModelCompat.UNKNOWN]
 
 
+def test_a_fetched_row_carries_the_declared_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = {"model_type": "llama", "architectures": ["LlamaForCausalLM"]}
+
+    def listing(*args: object, **kwargs: object) -> httpx.Response:
+        asked = "config" in str(kwargs["params"])
+        return _mock_response([_hf_row("llama") | ({"config": config} if asked else {})])
+
+    monkeypatch.setattr(httpx, "get", listing)
+    model = _client().fetch_models().models[0]
+    assert (model.model_type, model.classes) == ("llama", ("LlamaForCausalLM",))
+
+
 def test_fetch_populates_arch_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(httpx, "get", lambda *a, **kw: _mock_response([_hf_row("qwen3")]))
     client = _client()

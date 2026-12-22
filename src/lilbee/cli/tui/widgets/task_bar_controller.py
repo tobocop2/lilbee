@@ -773,5 +773,5 @@ def _download_target(
         raise RuntimeError(str(exc)) from exc
     except UnsupportedArchError as exc:
         raise RuntimeError(
-            f"Architecture {exc.architecture!r} not supported by this lilbee build."
+            msg.PULL_UNSUPPORTED_ARCH.format(arch=exc.architecture)
         ) from exc

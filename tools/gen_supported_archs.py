@@ -138,11 +138,16 @@ def arch_table(source: Source) -> frozenset[str]:
     return frozenset(names - {_UNKNOWN_ARCH})
 
 
+# One match arm: a quoted name, or several joined with ``|``.
+_MATCH_ARM_RE = re.compile(r'((?:"[A-Za-z0-9_.]+"\s*\|\s*)*"[A-Za-z0-9_.]+")\s*=>')
+
+
 def _causal_names(source: Source, loader: str) -> frozenset[str]:
     text = source.read(f"{_MISTRAL_LOADERS}/{loader}.rs")
     start = text.index("fn from_causal_lm_name")
     body = text[start : text.index("other =>", start)]
-    return frozenset(re.findall(r'"([A-Za-z0-9_.]+)"\s*=>', body))
+    arms = _MATCH_ARM_RE.findall(body)
+    return frozenset(name for arm in arms for name in re.findall(r'"([^"]+)"', arm))
 
 
 def mistral_sets(source: Source) -> dict[str, frozenset[str]]:
@@ -192,8 +197,15 @@ def tei_sets(source: Source) -> dict[str, frozenset[str]]:
     }
 
 
-def _defines(text: str) -> set[str]:
-    return {node.name for node in ast.parse(text).body if isinstance(node, ast.ClassDef)}
+def _binds(text: str) -> set[str]:
+    """The names a module defines as classes or imports at the top level."""
+    names: set[str] = set()
+    for node in ast.parse(text).body:
+        if isinstance(node, ast.ClassDef):
+            names.add(node.name)
+        elif isinstance(node, ast.ImportFrom):
+            names.update(alias.asname or alias.name for alias in node.names)
+    return names
 
 
 def mlx_model_types(source: Source) -> frozenset[str]:
@@ -201,7 +213,7 @@ def mlx_model_types(source: Source) -> frozenset[str]:
     names = {
         PurePosixPath(path).stem
         for path, text in source.under("mlx_lm/models").items()
-        if {"Model", "ModelArgs"} <= _defines(text)
+        if {"Model", "ModelArgs"} <= _binds(text)
     }
     for node in ast.walk(ast.parse(source.read("mlx_lm/utils.py"))):
         if isinstance(node, ast.Assign) and _target(node) == "MODEL_REMAPPING":
@@ -273,6 +285,9 @@ def _attribute(node: ast.expr) -> str:
     return node.attr if isinstance(node, ast.Attribute) else ""
 
 
+_PROJECTOR_ARCH = "clip"
+
+
 def converter_map(source: Source) -> dict[str, str]:
     """HF class name to GGUF architecture name, from llama.cpp's converter."""
     names = _model_arch_names(source.read("gguf-py/gguf/constants.py"))
@@ -293,7 +308,8 @@ def converter_map(source: Source) -> dict[str, str]:
     mapped: dict[str, str] = {}
     for name, found in classes.items():
         arch = names.get(arch_of(name) or "")
-        if arch:
+        # A vision projector converter registers the class name of its text model.
+        if arch and arch != _PROJECTOR_ARCH:
             mapped.update(dict.fromkeys(found.registered, arch))
     return mapped
 

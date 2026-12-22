@@ -48,6 +48,7 @@ from lilbee.catalog.xdna import write_ticket
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 
 if TYPE_CHECKING:
+    from lilbee.providers.roles import WorkerRole
     from huggingface_hub.hf_api import ModelInfo
 
     from lilbee.providers.fleet.engines.base import EngineAdapter
@@ -955,6 +956,18 @@ def _model_info(hf_repo: str, timeout: float) -> "ModelInfo":
         raise ListingFailedError(f"Cannot query files for {hf_repo}: {exc}") from exc
 
 
+def repo_role(hf_repo: str) -> WorkerRole | None:
+    """The role of *hf_repo* as the catalog lists it, or ``None`` when the Hub gives no record."""
+    # circular: query -> picks -> download
+    from lilbee.catalog.query import pipeline_to_task
+
+    try:
+        info = _model_info(hf_repo, DEFAULT_TIMEOUT)
+    except (PermissionError, RuntimeError):
+        return None
+    return runnable.TASK_ROLE[pipeline_to_task(info.pipeline_tag or "")]
+
+
 def _repo_sibling_files(hf_repo: str, *, timeout: float = DEFAULT_TIMEOUT) -> list[str]:
     """Every filename the HuggingFace Hub lists for *hf_repo*.
 
@@ -1043,12 +1056,13 @@ def resolve_filename(
     siblings = _repo_sibling_files(entry.hf_repo)
     host = runnable.session_host()
     engines = runnable.verdict_engines(host, engine)
+    role = repo_role(entry.hf_repo)
     for candidate in rank_gguf_candidates(siblings):
         header = file_header(entry.hf_repo, candidate)
         if not header.is_model:
             continue
         declared = DeclaredArch(gguf=header.architecture)
-        if classify(declared, None, engines, host) is ModelCompat.UNSUPPORTED:
+        if classify(declared, role, engines, host) is ModelCompat.UNSUPPORTED:
             unsupported = unsupported or candidate
             continue
         if can_load is not None:

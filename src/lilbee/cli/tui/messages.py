@@ -779,21 +779,22 @@ COMPAT_PILL_UNSUPPORTED = "unsupported"
 COMPAT_PILL_UNKNOWN = "untested"
 
 # Architecture compatibility copy for the catalog detail view + confirm modal.
-COMPAT_DETAIL_SENTENCE_SUPPORTED = "Supported by this lilbee build."
+COMPAT_DETAIL_SENTENCE_SUPPORTED = "An engine on this computer supports it."
 CATALOG_DETAIL_ENGINE_LABEL = "Engine: "
 CATALOG_DETAIL_ENGINE_CHOSEN = " (chosen for this file)"
 CATALOG_DETAIL_ENGINE_NOT_INSTALLED = "not installed"
 COMPAT_DETAIL_SENTENCE_UNSUPPORTED = (
-    "Architecture {arch} is not in the supported set. Pull may fail at load."
+    "No engine on this computer supports architecture {arch}. Pull may fail at load."
 )
 COMPAT_DETAIL_SENTENCE_UNKNOWN = (
     "Architecture unknown until download. Pull will probe the header first."
 )
 COMPAT_MODAL_TITLE = "Architecture not supported"
 COMPAT_MODAL_BODY = (
-    "This model uses architecture {arch}. Your lilbee build doesn't support it, "
+    "No engine on this computer supports architecture {arch}, "
     "so loading after download will probably fail. Pull anyway?"
 )
+PULL_UNSUPPORTED_ARCH = "No engine on this computer supports architecture {arch}."
 DEFAULT_VIEW = "Chat"
 CATALOG_VIEW = "Catalog"
 WIKI_VIEW = "Wiki"
