@@ -6,8 +6,12 @@ from dataclasses import dataclass
 from typing import Final
 
 from lilbee.app.engine_service import EngineReads, format_engine, saved_engine
-from lilbee.catalog.refs import canonical_ref, model_format
-from lilbee.catalog.types import ModelFormat, ModelSource
+from lilbee.catalog.query import reclassify_by_name
+from lilbee.catalog.refs import canonical_ref, is_bare_hf_repo, model_format, without_format
+from lilbee.catalog.runnable import TASK_ROLE
+from lilbee.catalog.types import ModelFormat, ModelSource, ModelTask
+from lilbee.core.config import cfg
+from lilbee.modelhub.registry import ModelRegistry
 from lilbee.providers.roles import WorkerRole
 
 _SEPARATOR: Final = " · "
@@ -39,10 +43,32 @@ class DownloadTarget:
 def download_target(
     ref: str, role: WorkerRole | None = None, reads: EngineReads | None = None
 ) -> DownloadTarget:
-    """The target of *ref*: the engine saved for it, else the one the format picker shows."""
+    """The target of *ref*: the engine saved for it, else the one that serves *role*.
+
+    With no *role*, the role is the one a pull installs *ref* as. A bare GGUF repo
+    also takes the engine saved for its installed file.
+    """
     ref = canonical_ref(ref)
-    engine = saved_engine(ref) or format_engine(ref, reads, role)[0]
+    registry = ModelRegistry(cfg.models_dir)
+    installed = ref
+    if is_bare_hf_repo(ref):
+        installed = registry.installed_ref_for_repo(ref) or ref
+    engine = (
+        saved_engine(ref)
+        or saved_engine(installed)
+        or format_engine(ref, reads, role or _pull_role(registry, installed))[0]
+    )
     return DownloadTarget(model_format(ref), engine)
+
+
+def _pull_role(registry: ModelRegistry, ref: str) -> WorkerRole | None:
+    """The role of *ref*: its installed task, else the task that its name gives."""
+    manifest = registry.get_manifest(ref)
+    if manifest is None:
+        task = ModelTask(reclassify_by_name(without_format(ref), ModelTask.CHAT))
+    else:
+        task = manifest.task
+    return TASK_ROLE.get(task)
 
 
 def describe_download(ref: str) -> str:

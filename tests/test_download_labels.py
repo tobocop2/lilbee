@@ -34,9 +34,10 @@ from lilbee.cli.tui.widgets.model_list import ModelList, _render_row
 from lilbee.cli.tui.widgets.task_bar_controller import TaskBarController, download_label
 from lilbee.core.config import cfg
 from lilbee.providers.fleet.engines.base import EngineName
+from lilbee.providers.roles import WorkerRole
 from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
-from tests.conftest import make_mock_services
+from tests.conftest import install_fake_model, make_mock_services
 from tests.test_2383_download_labels import (
     _blocked_download,
     _CatalogApp,
@@ -159,6 +160,32 @@ def test_saved_engine_wins_over_the_picker(monkeypatch):
     assert download_target(_GGUF_REF).engine == "llama.cpp"
 
 
+def test_bare_repo_takes_the_engine_saved_for_its_installed_file(monkeypatch):
+    installed = install_fake_model("acme/Qwen3-8B-GGUF", "Qwen3-8B-Q4_K_M.gguf", "chat")
+    monkeypatch.setattr(cfg, "engine_choices", json.dumps({installed: "ik_llama"}))
+    assert download_target("acme/Qwen3-8B-GGUF").engine == "ik_llama"
+    assert download_target("acme/Other-GGUF").engine == "llama.cpp"
+
+
+def test_surfaces_with_and_without_a_task_name_one_engine_for_a_reranker():
+    model = replace(
+        _model(ModelFormat.SAFETENSORS, "acme/bge-reranker", "model.safetensors"),
+        task=ModelTask.RERANK,
+    )
+    with patch("lilbee.app.engine_service.engine_for_format", _REAL_ENGINE_FOR_FORMAT):
+        with_task = download_label(model)
+        without_task = download_target(model.pull_ref).label(model.display_name)
+    assert with_task == without_task
+    assert with_task.endswith(" · safetensors · tei")
+
+
+def test_installed_task_gives_the_role_when_the_name_gives_none():
+    installed = install_fake_model("acme/plain-GGUF", "plain-Q4_K_M.gguf", "embedding")
+    with patch("lilbee.app.download_label.format_engine", return_value=(None, None)) as engine:
+        download_target(installed)
+    assert engine.call_args.args[2] is WorkerRole.EMBED
+
+
 class _Host(LilbeeAppHost):
     pass
 
@@ -241,6 +268,20 @@ def test_library_row_takes_the_engine_of_the_installed_file():
     row = catalog_to_row(_gguf_model(), installed=True)
     shown = with_installed_formats(row, [_MLX_REF, "acme/Qwen3-8B"])
     assert (shown.formats, shown.engine, shown.engine_auto) == (("MLX",), "mlx", True)
+
+
+def test_library_row_shows_the_file_of_the_listed_format():
+    # The MLX ref sorts first, so only the listed format can select the GGUF file.
+    row = catalog_to_row(_gguf_model(), installed=True)
+    shown = with_installed_formats(row, [_MLX_REF, _GGUF_REF])
+    assert (shown.formats, shown.engine) == (("GGUF", "MLX"), "llama.cpp")
+
+
+def test_library_row_marks_a_saved_engine_as_not_automatic(monkeypatch):
+    monkeypatch.setattr(cfg, "engine_choices", json.dumps({_GGUF_REF: "ik_llama"}))
+    row = catalog_to_row(_gguf_model(), installed=True)
+    shown = with_installed_formats(row, [_GGUF_REF])
+    assert (shown.engine, shown.engine_auto) == ("ik_llama", False)
 
 
 def test_a_role_that_no_engine_serves_names_no_engine(monkeypatch):
