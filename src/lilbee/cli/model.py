@@ -15,6 +15,7 @@ from rich.progress import BarColumn, TextColumn, TimeRemainingColumn
 from rich.table import Table
 from rich.text import Text
 
+from lilbee.app.download_label import download_target, pull_wire_fields
 from lilbee.app.models import (
     ListModelsResult,
     PullEvent,
@@ -43,6 +44,7 @@ from lilbee.cli.helpers import (
     print_prefixed,
 )
 from lilbee.cli.tui.messages import MODEL_PULL_CANCELLED
+from lilbee.catalog.types import ModelSource
 from lilbee.core.config import cfg
 from lilbee.providers.roles import WorkerRole
 from lilbee.runtime.asyncio_loop import run_main
@@ -53,7 +55,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from lilbee.catalog import DownloadProgress
-    from lilbee.catalog.types import ModelSource, ModelTask
+    from lilbee.catalog.types import ModelTask
     from lilbee.server.models import SetModelResponse
 
 
@@ -120,7 +122,6 @@ _yes_option = typer.Option(
 
 def _parse_source_or_bad_param(value: str | None) -> ModelSource | None:
     """Parse a CLI --source value, raising typer.BadParameter on bad input."""
-    from lilbee.catalog.types import ModelSource
 
     try:
         return ModelSource.parse(value)
@@ -261,12 +262,13 @@ def _run_pull(
 
 def _pull_json_stream(ref: str, src: ModelSource, *, allow_unsupported: bool) -> None:
     """Emit newline-delimited JSON progress events, then the final result."""
+    wire = pull_wire_fields(ref, src)
 
     def on_update(p: DownloadProgress) -> None:
         event = PullProgressEvent(
             model=ref, percent=p.percent, detail=p.detail, cache_hit=p.is_cache_hit
         )
-        json_output(event.model_dump())
+        json_output({**event.model_dump(), **wire})
 
     final = _run_pull(ref, src, on_update, allow_unsupported=allow_unsupported)
     json_output({**final.model_dump(), "event": PullEvent.DONE.value})
@@ -285,7 +287,10 @@ def _pull_interactive_progress(ref: str, src: ModelSource, *, allow_unsupported:
             console=err_console,
             transient=False,
         ) as progress:
-            task_id = progress.add_task(f"Downloading {ref}", total=100, detail="")
+            line = f"Downloading {ref}"
+            if src is ModelSource.NATIVE:
+                line = download_target(ref).label(line)
+            task_id = progress.add_task(line, total=100, detail="")
 
             def on_update(p: DownloadProgress) -> None:
                 progress.update(task_id, completed=p.percent, detail=p.detail)
@@ -329,7 +334,6 @@ def pull_cmd(
     use_global: bool = global_option,
 ) -> None:
     """Download a model."""
-    from lilbee.catalog.types import ModelSource
 
     _apply_catalog_overrides(data_dir=data_dir, use_global=use_global)
     src = _parse_source_or_bad_param(source) or ModelSource.NATIVE

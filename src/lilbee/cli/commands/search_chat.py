@@ -293,11 +293,14 @@ def search(
 
 def _prepare_ask(*, no_sync: bool) -> None:
     """Make sure ask has a chat model, a valid embedder and a synced index, or raise."""
+    from lilbee.app.download_label import describe_download
     from lilbee.app.settings import apply_settings_update
     from lilbee.modelhub.models import ensure_chat_model
 
     # The settings update below reports the no-engine notice; the pull stays silent on it.
-    pulled = ensure_chat_model(hf_client=get_services().hf_client, report_no_engine=False)
+    pulled = ensure_chat_model(
+        hf_client=get_services().hf_client, describe=describe_download, report_no_engine=False
+    )
     if pulled is not None:
         result = apply_settings_update({"chat_model": pulled})
         # stderr keeps the JSON document on stdout whole.

@@ -220,8 +220,10 @@ class TestValidateDiskAndPull:
             min_ram_gb=4,
             description="test",
         )
-        result = models.validate_disk_and_pull(info, 50.0)
-        mock_pull.assert_called_once_with(ref, console=None, report_no_engine=True)
+        result = models.validate_disk_and_pull(info, 50.0, describe=repr)
+        mock_pull.assert_called_once_with(
+            ref, describe=repr, console=None, report_no_engine=True
+        )
         assert result == ref
 
     def test_insufficient_disk_raises(self):
@@ -233,7 +235,7 @@ class TestValidateDiskAndPull:
             description="big",
         )
         with pytest.raises(RuntimeError, match="Not enough disk space"):
-            models.validate_disk_and_pull(info, 5.0)
+            models.validate_disk_and_pull(info, 5.0, describe=repr)
 
 
 class TestPullWithProgress:
@@ -251,7 +253,7 @@ class TestPullWithProgress:
 
         mock_manager.pull.side_effect = fake_pull
         set_services(mock.MagicMock(model_manager=mock_manager))
-        models.pull_with_progress("test-model")
+        models.pull_with_progress("test-model", describe=repr)
         mock_manager.pull.assert_called_once()
 
     def test_handles_zero_total(self):
@@ -268,7 +270,7 @@ class TestPullWithProgress:
 
         mock_manager.pull.side_effect = fake_pull
         set_services(mock.MagicMock(model_manager=mock_manager))
-        models.pull_with_progress("test-model")
+        models.pull_with_progress("test-model", describe=repr)
 
 
 class TestPullWithProgressProjector:
@@ -290,7 +292,7 @@ class TestPullWithProgressProjector:
             "lilbee.app.models.ensure_vision_projector",
             side_effect=lambda ref, **k: order.append(f"projector:{ref}:{k['warn_unreadable']}"),
         ):
-            models.pull_with_progress("acme/vl-GGUF")
+            models.pull_with_progress("acme/vl-GGUF", describe=repr)
         assert order == ["pull", "projector:acme/vl-GGUF:True"]
 
     def test_prints_projector_warning(self):
@@ -300,7 +302,7 @@ class TestPullWithProgressProjector:
             "lilbee.app.models.ensure_vision_projector",
             return_value="acme/vl is named as a vision model, but lists no projector file.",
         ):
-            models.pull_with_progress("acme/vl-GGUF", console=console)
+            models.pull_with_progress("acme/vl-GGUF", console=console, describe=repr)
         out = console.file.getvalue()
         assert "Warning: acme/vl is named as a vision model" in out
         assert "Model 'acme/vl-GGUF' ready." in out
@@ -312,7 +314,7 @@ class TestPullWithProgressProjector:
         )
         console = models.PlainConsole(file=io.StringIO(), width=300)
         with mock.patch("lilbee.app.models.ensure_vision_projector", return_value="no projector"):
-            models.pull_with_progress("acme/vl-GGUF", console=console)
+            models.pull_with_progress("acme/vl-GGUF", console=console, describe=repr)
         out = console.file.getvalue()
         assert (
             "Warning: The size of this model is unknown, so 8.0 GiB is reserved for it. "
@@ -342,7 +344,7 @@ class TestPullWithProgressProjector:
                 models, "live_progress", lambda *cols, **opts: _Recording(*cols, **opts)
             ),
         ):
-            models.pull_with_progress("acme/vl-GGUF", console=console)
+            models.pull_with_progress("acme/vl-GGUF", console=console, describe=repr)
         notice = (
             "Network error downloading acme/vl-GGUF: timed out. "
             "Attempt 1 of 6 failed; trying again."
@@ -354,7 +356,7 @@ class TestPullWithProgressProjector:
         self._services()
         console = models.PlainConsole(file=io.StringIO(), width=300)
         with mock.patch("lilbee.app.models.ensure_vision_projector", return_value=None):
-            models.pull_with_progress("acme/vl-GGUF", console=console)
+            models.pull_with_progress("acme/vl-GGUF", console=console, describe=repr)
         assert "Warning" not in console.file.getvalue()
 
     def test_unfetchable_projector_is_an_error(self):
@@ -366,7 +368,7 @@ class TestPullWithProgressProjector:
             ),
             pytest.raises(RuntimeError, match="Fetched the projector"),
         ):
-            models.pull_with_progress("acme/vl-GGUF")
+            models.pull_with_progress("acme/vl-GGUF", describe=repr)
 
 
 class TestEnsureChatModelAtEndOfInput:
@@ -383,7 +385,7 @@ class TestEnsureChatModelAtEndOfInput:
             mock.patch("builtins.input", side_effect=signal),
             pytest.raises(RuntimeError, match="lilbee model pull"),
         ):
-            models.ensure_chat_model(hf_client=get_services().hf_client)
+            models.ensure_chat_model(hf_client=get_services().hf_client, describe=repr)
         mock_pull.assert_not_called()
 
     @mock.patch.object(models, "pull_with_progress")
@@ -395,7 +397,7 @@ class TestEnsureChatModelAtEndOfInput:
             mock.patch.object(models.sys.stdin, "isatty", return_value=True),
             mock.patch("builtins.input", return_value=""),
         ):
-            pulled = models.ensure_chat_model(hf_client=get_services().hf_client)
+            pulled = models.ensure_chat_model(hf_client=get_services().hf_client, describe=repr)
         assert pulled == models.pick_default_model(32.0, hf_client=get_services().hf_client).ref
         mock_pull.assert_called_once()
 
@@ -410,7 +412,7 @@ class TestEnsureChatModel:
 
     def test_noop_when_chat_model_exists(self):
         with mock.patch.object(models, "list_installed_models", return_value=["llama3:latest"]):
-            assert models.ensure_chat_model(hf_client=get_services().hf_client) is None  # no pull
+            assert models.ensure_chat_model(hf_client=get_services().hf_client, describe=repr) is None  # no pull
 
     @mock.patch.object(models, "pull_with_progress")
     @mock.patch.object(models, "get_free_disk_gb", return_value=50.0)
@@ -424,7 +426,7 @@ class TestEnsureChatModel:
             mock.patch.object(models.sys.stdin, "isatty", return_value=False),
             pytest.raises(RuntimeError, match="lilbee model pull"),
         ):
-            models.ensure_chat_model(hf_client=get_services().hf_client)
+            models.ensure_chat_model(hf_client=get_services().hf_client, describe=repr)
         mock_pull.assert_not_called()
 
     @mock.patch.object(models, "pull_with_progress")
@@ -438,7 +440,7 @@ class TestEnsureChatModel:
             mock.patch.object(models.sys.stdin, "isatty", return_value=True),
             mock.patch("builtins.input", return_value="1"),
         ):
-            models.ensure_chat_model(hf_client=get_services().hf_client)
+            models.ensure_chat_model(hf_client=get_services().hf_client, describe=repr)
         mock_pull.assert_called_once_with(
             models._get_model_catalog(hf_client=get_services().hf_client)[0].ref,
             console=None,
@@ -454,7 +456,7 @@ class TestEnsureChatModel:
             mock.patch("builtins.input", return_value="1"),
             pytest.raises(RuntimeError, match="Not enough disk space"),
         ):
-            models.ensure_chat_model(hf_client=get_services().hf_client)
+            models.ensure_chat_model(hf_client=get_services().hf_client, describe=repr)
 
     @mock.patch.object(models, "pull_with_progress")
     @mock.patch.object(models, "get_free_disk_gb", return_value=50.0)
@@ -487,7 +489,7 @@ class TestEnsureChatModel:
             # The reranker is excluded, so the chat-task list is empty...
             assert models.list_installed_models() == []
             # ...and the bootstrap therefore prompts for a real chat model.
-            pulled = models.ensure_chat_model(hf_client=get_services().hf_client)
+            pulled = models.ensure_chat_model(hf_client=get_services().hf_client, describe=repr)
         assert pulled == models.pick_default_model(16.0, hf_client=get_services().hf_client).ref
         mock_pull.assert_called_once()
 
@@ -559,7 +561,7 @@ class TestEnsureChatModelWithNoEngine:
             mock.patch.object(models, "pull_with_progress") as mock_pull,
             pytest.raises(RuntimeError, match="No installed engine loads the gguf format") as err,
         ):
-            models.ensure_chat_model(hf_client=get_services().hf_client)
+            models.ensure_chat_model(hf_client=get_services().hf_client, describe=repr)
         assert ref in str(err.value)
         assert "lilbee engine list" in str(err.value)
         assert "No chat model is installed" not in str(err.value)
@@ -570,7 +572,7 @@ class TestEnsureChatModelWithNoEngine:
             mock.patch.object(models.sys.stdin, "isatty", return_value=False),
             pytest.raises(RuntimeError, match="No chat model is installed"),
         ):
-            models.ensure_chat_model(hf_client=get_services().hf_client)
+            models.ensure_chat_model(hf_client=get_services().hf_client, describe=repr)
 
     def test_an_installed_engine_that_loads_the_model_raises_nothing(self, monkeypatch):
         install_fake_model("tiny/Tiny-1B-GGUF", "tiny-1b-Q4_K_M.gguf", "chat")

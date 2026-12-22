@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, Field
 
+from lilbee.app.download_label import pull_wire_fields
 from lilbee.app.services import get_services
 from lilbee.catalog.refs import canonical_ref, model_format
 from lilbee.catalog.types import ModelCompat, ModelFormat, ModelSource, ModelTask
@@ -181,6 +182,8 @@ class PullResult(BaseModel):
     status: PullStatus
     path: str | None = None
     warning: str | None = None
+    format: str | None = None
+    engine: str | None = None
 
 
 class PullProgressEvent(BaseModel):
@@ -522,9 +525,10 @@ def pull_model_data(
     ref = canonical_ref(ref)
     manager = get_services().model_manager
 
+    wire = pull_wire_fields(ref, source)
     installed = repeat_pull_result(manager, ref, source, cancel=cancel)
     if installed is not None:
-        return installed
+        return installed.model_copy(update=wire)
 
     bytes_cb = make_download_callback(on_update) if on_update is not None else None
     notices: list[str] = []
@@ -546,6 +550,7 @@ def pull_model_data(
         warning=join_warnings(
             *notices, ensure_vision_projector(ref, warn_unreadable=True, cancel=cancel)
         ),
+        **wire,
     )
 
 

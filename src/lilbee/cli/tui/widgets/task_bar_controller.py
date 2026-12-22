@@ -13,7 +13,10 @@ from typing import TYPE_CHECKING, Any
 
 from textual.app import App
 
-from lilbee.catalog.formatting import download_task_name
+from lilbee.app.download_label import download_target
+from lilbee.catalog.refs import ModelRef, parse_model_ref
+from lilbee.catalog.runnable import TASK_ROLE
+from lilbee.catalog.types import ModelFormat
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.task_queue import (
     CancelOrigin,
@@ -343,18 +346,14 @@ class TaskBarController:
     def downloading_label_for(self, ref: str) -> str | None:
         """Return the task name if *ref*'s download is queued or active, else None.
 
-        ``ref`` is a model reference (catalog repo id or native GGUF
-        ref); the helper maps it to the canonical
-        :attr:`CatalogModel.display_name` and matches against
-        in-flight DOWNLOAD tasks. The returned label is suitable for
-        embedding in a user-facing toast.
+        ``ref`` is a model reference. A bare repo matches a download of any
+        format; a file or format ref matches its own format only.
         """
-        label = download_task_name(ref)
-        if not label:
-            return None
+        pulls = _pull_key_prefixes(ref)
         for task in self.queue.active_tasks + self.queue.queued_tasks:
-            if task.task_type == TaskType.DOWNLOAD.value and task.name == label:
-                return task.name
+            if task.task_type == TaskType.DOWNLOAD.value and task.dedupe_key is not None:
+                if task.dedupe_key.startswith(pulls):
+                    return task.name
         return None
 
     def set_pending_sync(self, count: int) -> None:
@@ -697,7 +696,7 @@ class TaskBarController:
         task's id and starts nothing.
         """
         return self.start_task(
-            model.display_name,
+            download_label(model),
             TaskType.DOWNLOAD,
             lambda reporter: _download_target(reporter, model, allow_unsupported=allow_unsupported),
             on_success=on_success,
@@ -711,7 +710,24 @@ class TaskBarController:
 
 def download_key(model: CatalogModel) -> str:
     """Identity of a pull: repo plus filename, since one repo ships several quants."""
-    return f"{model.pull_ref}::{model.gguf_filename}"
+    return f"{model.pull_ref}{_PULL_KEY_SEPARATOR}{model.gguf_filename}"
+
+
+def _pull_key_prefixes(ref: str) -> tuple[str, ...]:
+    """The starts of the download keys that fetch *ref*; empty for a malformed ref."""
+    try:
+        parsed = parse_model_ref(ref)
+    except ValueError:
+        return ()
+    pull_refs = [ModelRef(parsed.hf_repo, "", parsed.format).canonical]
+    if parsed.format is ModelFormat.GGUF and not parsed.filename:
+        pull_refs = [ModelRef(parsed.hf_repo, "", fmt).canonical for fmt in ModelFormat]
+    return tuple(f"{pull_ref}{_PULL_KEY_SEPARATOR}" for pull_ref in pull_refs)
+
+
+def download_label(model: CatalogModel) -> str:
+    """The display name of *model* with the format and engine of its download."""
+    return download_target(model.pull_ref, TASK_ROLE.get(model.task)).label(model.display_name)
 
 
 def _download_target(

@@ -83,6 +83,7 @@ from lilbee.cli.tui.screens.catalog_utils import (
     remote_to_row,
     row_delete_id,
     variant_to_row,
+    with_installed_formats,
 )
 from lilbee.cli.tui.spinner import SPINNER_FRAMES
 from lilbee.cli.tui.thread_safe import call_from_thread
@@ -96,6 +97,7 @@ from lilbee.cli.tui.widgets.model_list import ModelList, ModelListSection
 from lilbee.cli.tui.widgets.model_pick import apply_model_pick
 from lilbee.cli.tui.widgets.status_bar import ViewTabs
 from lilbee.cli.tui.widgets.task_bar import TaskBar
+from lilbee.cli.tui.widgets.task_bar_controller import download_label
 from lilbee.cli.tui.widgets.top_bars import TopBars
 from lilbee.core.config import cfg
 from lilbee.modelhub.model_manager import RemoteModel, classify_all_remote_models
@@ -1153,7 +1155,10 @@ class CatalogScreen(Screen[None]):
         installed_rows: list[LocalCatalogRow] = []
         for source in (self._all_family_rows, self._all_hf_rows, self._all_remote_rows):
             installed_rows.extend(r for r in source() if r.installed)
-        installed_rows = sort_installed(installed_rows)
+        installed_rows = [
+            with_installed_formats(r, self._installed_names, self._engine_reads)
+            for r in sort_installed(installed_rows)
+        ]
         if search:
             installed_rows = [r for r in installed_rows if matches_search(r, search)]
         frontier = self._build_frontier_rows(search)
@@ -2235,9 +2240,10 @@ class CatalogScreen(Screen[None]):
 
     def _is_pending(self, model: CatalogModel) -> bool:
         """Say so and return True when a pull of *model* is queued or running."""
-        if self.app.task_bar.pending_download(model) is None:
+        pending = self.app.task_bar.pending_download(model)
+        if pending is None:
             return False
-        self.notify(msg.CATALOG_ALREADY_DOWNLOADING.format(name=model.display_name))
+        self.notify(msg.CATALOG_ALREADY_DOWNLOADING.format(name=pending.name))
         return True
 
     def _enqueue_unless_pending(self, model: CatalogModel) -> None:
@@ -2290,7 +2296,7 @@ class CatalogScreen(Screen[None]):
                 if not verdict:
                     return
                 self.app.task_bar.start_download(model, allow_unsupported=True, on_success=_adopt)
-                self.notify(msg.CATALOG_QUEUED_DOWNLOAD.format(name=model.display_name))
+                self.notify(msg.CATALOG_QUEUED_DOWNLOAD.format(name=download_label(model)))
 
             self.app.push_screen(
                 ConfirmDialog(
@@ -2302,7 +2308,7 @@ class CatalogScreen(Screen[None]):
             return
 
         self.app.task_bar.start_download(model, on_success=_adopt)
-        self.notify(msg.CATALOG_QUEUED_DOWNLOAD.format(name=model.display_name))
+        self.notify(msg.CATALOG_QUEUED_DOWNLOAD.format(name=download_label(model)))
 
     def _adopt_first_download(self, model: CatalogModel) -> None:
         """Make the first model of an unconfigured role the active one.

@@ -1,0 +1,247 @@
+"""The download label on the JSON, MCP, toast and Library surfaces, and its lookup rules."""
+
+from __future__ import annotations
+
+import json
+from contextlib import contextmanager
+from unittest.mock import MagicMock, patch
+
+import pytest
+from textual.widgets import TabbedContent
+
+from lilbee.app.download_label import download_target, pull_wire_fields
+from lilbee.app.models import PullResult, PullStatus, pull_model_data
+from lilbee.app.services import set_services
+from lilbee.catalog import DownloadProgress
+from lilbee.catalog.models import CatalogResult
+from lilbee.catalog.types import ModelFormat, ModelSource
+from lilbee.cli import model as cli_model
+from lilbee.cli.tui.screens.catalog import CatalogScreen
+from lilbee.cli.tui.screens.catalog_utils import (
+    TAB_CHAT,
+    TAB_LIBRARY,
+    catalog_to_row,
+    with_installed_formats,
+)
+from lilbee.cli.tui.task_queue import TaskType
+from lilbee.cli.tui.widgets.catalog_card_shared import _local_card_lines
+from lilbee.cli.tui.widgets.model_grid import ModelGrid
+from lilbee.cli.tui.widgets.model_list import ModelList, _render_row
+from lilbee.cli.tui.widgets.task_bar_controller import TaskBarController
+from lilbee.core.config import cfg
+from tests._async_wait import wait_until
+from tests._lilbee_app_test_host import LilbeeAppHost
+from tests.conftest import make_mock_services
+from tests.test_2383_download_labels import (
+    _CatalogApp,
+    _blocked_download,
+    _model,
+    fixed_engines,  # noqa: F401  (autouse fixture)
+)
+
+_CATALOG = "lilbee.cli.tui.screens.catalog"
+_GGUF_REF = "acme/Qwen3-8B/Qwen3-8B-Q4_K_M.gguf"
+_MLX_REF = "acme/Qwen3-8B#mlx"
+
+
+def _gguf_model():
+    return _model(ModelFormat.GGUF, "acme/Qwen3-8B", "Qwen3-8B-Q4_K_M.gguf")
+
+
+def _mlx_model():
+    return _model(ModelFormat.MLX, "acme/Qwen3-8B", "model.safetensors")
+
+
+@contextmanager
+def _services(manager):
+    set_services(make_mock_services(model_manager=manager))
+    try:
+        with patch("lilbee.app.models.ensure_vision_projector", return_value=None):
+            yield
+    finally:
+        set_services(None)
+
+
+def _manager(*, installed: bool):
+    manager = MagicMock()
+    manager.is_installed.return_value = installed
+    manager.pull.return_value = None
+    return manager
+
+
+def test_json_pull_events_name_format_and_engine():
+    def run_pull(ref, src, on_update, **_kwargs):
+        on_update(DownloadProgress(percent=50.0, detail="half", is_cache_hit=False))
+        return PullResult(
+            model=ref, source=src.value, status=PullStatus.OK, format="mlx", engine="mlx"
+        )
+
+    with (
+        patch.object(cli_model, "_run_pull", run_pull),
+        patch.object(cli_model, "json_output") as out,
+    ):
+        cli_model._pull_json_stream(_MLX_REF, ModelSource.NATIVE, allow_unsupported=False)
+    progress, done = [c.args[0] for c in out.call_args_list]
+    assert (progress["format"], progress["engine"]) == ("mlx", "mlx")
+    assert (done["format"], done["engine"]) == ("mlx", "mlx")
+
+
+@pytest.mark.parametrize("installed", [False, True])
+def test_pull_result_names_format_and_engine(installed):
+    with _services(_manager(installed=installed)):
+        result = pull_model_data(_GGUF_REF, ModelSource.NATIVE)
+    assert (result.format, result.engine) == ("gguf", "llama.cpp")
+
+
+def test_pull_result_of_a_remote_model_names_neither():
+    with _services(_manager(installed=True)):
+        result = pull_model_data("llama3", ModelSource.REMOTE)
+    assert (result.format, result.engine) == (None, None)
+
+
+def test_remote_pull_has_no_wire_fields():
+    assert pull_wire_fields("llama3", ModelSource.REMOTE) == {}
+
+
+def test_remote_progress_line_names_no_format():
+    progress = MagicMock()
+
+    @contextmanager
+    def fake_progress(*_args, **_kwargs):
+        yield progress
+
+    done = PullResult(model="llama3", source="remote", status=PullStatus.OK)
+    with (
+        patch.object(cli_model, "live_progress", fake_progress),
+        patch.object(cli_model, "_run_pull", return_value=done),
+    ):
+        cli_model._pull_interactive_progress(
+            "llama3", ModelSource.REMOTE, allow_unsupported=False
+        )
+    assert progress.add_task.call_args.args[0] == "Downloading llama3"
+
+
+async def test_mcp_pull_result_names_format_and_engine():
+    from lilbee.mcp_server import model_pull
+
+    with _services(_manager(installed=False)):
+        result = await model_pull(_MLX_REF)
+    assert (result["format"], result["engine"]) == ("mlx", "mlx")
+
+
+def test_format_without_an_engine_has_no_engine_part():
+    with patch("lilbee.app.download_label.format_engine", return_value=(None, None)):
+        target = download_target(_MLX_REF)
+    assert target.label("Qwen3 8B") == "Qwen3 8B · MLX"
+    assert target.wire_fields() == {"format": "mlx", "engine": None}
+
+
+def test_saved_engine_wins_over_the_picker(monkeypatch):
+    monkeypatch.setattr(cfg, "engine_choices", json.dumps({_MLX_REF: "vllm"}))
+    assert download_target(_MLX_REF).label("Qwen3 8B") == "Qwen3 8B · MLX · vllm"
+    assert download_target(_GGUF_REF).engine == "llama.cpp"
+
+
+class _Host(LilbeeAppHost):
+    pass
+
+
+@pytest.mark.parametrize(
+    ("ref", "found"),
+    [
+        ("acme/Qwen3-8B", True),
+        (_MLX_REF, True),
+        (_GGUF_REF, False),
+        ("acme/Other-8B", False),
+        ("acme/Qwen3-8B#nope", False),
+    ],
+)
+async def test_ref_matches_only_its_own_format(ref, found):
+    app = _Host()
+    async with app.run_test():
+        controller = TaskBarController(app)
+        controller.queue.enqueue(
+            lambda: None,
+            "Qwen3 8B · MLX · mlx",
+            TaskType.DOWNLOAD.value,
+            dedupe_key=f"{_MLX_REF}::model.safetensors",
+        )
+        assert (controller.downloading_label_for(ref) is not None) is found
+
+
+async def test_toasts_name_format_and_engine():
+    app = _CatalogApp()
+    async with app.run_test() as pilot:
+        assert await wait_until(pilot, lambda: isinstance(app.screen, CatalogScreen))
+        screen = app.screen
+        model = _gguf_model()
+        with _blocked_download(), patch.object(screen, "notify") as notify:
+            screen._enqueue_download(model)
+            assert screen._is_pending(model)
+    queued, pending = [c.args[0] for c in notify.call_args_list]
+    assert queued == "Queued download: Qwen3 8B · GGUF · llama.cpp"
+    assert pending.startswith("Qwen3 8B · GGUF · llama.cpp is already downloading")
+
+
+def test_library_row_without_an_engine_gets_formats_only():
+    row = catalog_to_row(_gguf_model(), installed=True)
+    row.engine = None
+    shown = with_installed_formats(row, [_GGUF_REF, "acme/Qwen3-8B"])
+    assert (shown.formats, shown.engine) == (("GGUF",), None)
+
+
+def test_library_row_of_a_remote_model_is_unchanged():
+    row = catalog_to_row(_gguf_model(), installed=True)
+    row.backend = "ollama"
+    assert with_installed_formats(row, [_GGUF_REF]) is row
+
+
+def test_library_row_with_no_installed_file_is_unchanged():
+    row = catalog_to_row(_gguf_model(), installed=True)
+    assert with_installed_formats(row, ["acme/Qwen3-8B"]) is row
+
+
+def test_library_row_takes_the_engine_of_the_installed_file():
+    row = catalog_to_row(_gguf_model(), installed=True)
+    shown = with_installed_formats(row, [_MLX_REF, "acme/Qwen3-8B"])
+    assert (shown.formats, shown.engine, shown.engine_auto) == (("MLX",), "mlx", True)
+
+
+@pytest.mark.parametrize("view", ["grid", "list"])
+async def test_library_row_shows_both_installed_formats(monkeypatch, view):
+    manager = MagicMock()
+    manager.list_native_identities.return_value = [_GGUF_REF, _MLX_REF, "acme/Qwen3-8B"]
+    listing = CatalogResult(total=1, limit=1, offset=0, models=[_gguf_model()])
+    monkeypatch.setattr(f"{_CATALOG}.get_catalog", lambda **_kw: listing)
+    monkeypatch.setattr(f"{_CATALOG}.get_families", lambda **_kw: [])
+    monkeypatch.setattr(f"{_CATALOG}.classify_all_remote_models", lambda: [])
+    monkeypatch.setattr("lilbee.modelhub.model_manager.discover_api_model_groups", lambda: [])
+    set_services(make_mock_services(model_manager=manager))
+    try:
+        async with _CatalogApp().run_test(size=(120, 40)) as pilot:
+            assert await wait_until(pilot, lambda: isinstance(pilot.app.screen, CatalogScreen))
+            screen = pilot.app.screen
+            tabs = screen.query_one("#catalog-tabs", TabbedContent)
+            assert await wait_until(
+                pilot, lambda: bool(screen._hf_models) and tabs.active == TAB_CHAT, timeout=10.0
+            )
+            await pilot.app.workers.wait_for_complete()
+            await pilot.pause()
+            if view == "list":
+                await pilot.press("v")
+            await pilot.press("6")
+            assert await wait_until(pilot, lambda: tabs.active == TAB_LIBRARY, timeout=10.0)
+            await pilot.pause()
+            if view == "grid":
+                grids = screen._grid_for_tab(TAB_LIBRARY).query(ModelGrid)
+                [row] = [r for g in grids for r in g.rows]
+                lines = _local_card_lines(row, selected=False, body_width=40)
+                text = "\n".join(line.plain for line in lines if line is not None)
+            else:
+                ml = screen.query_one(f"#list-{TAB_LIBRARY}", ModelList)
+                rows = [ml.row_at(o.id) for o in ml.options if o.id is not None]
+                [row] = [r for r in rows if r is not None]
+                text = _render_row(row).plain
+            assert "GGUF, MLX" in text, text
+    finally:
+        set_services(None)

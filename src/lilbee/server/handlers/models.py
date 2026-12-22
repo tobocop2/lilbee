@@ -12,6 +12,7 @@ from cachetools import TTLCache
 from pydantic import BaseModel
 
 from lilbee.app import engine_service
+from lilbee.app.download_label import pull_wire_fields
 from lilbee.app.models import (
     ensure_vision_projector,
     join_warnings,
@@ -682,6 +683,7 @@ async def models_pull(
     src = _parse_source(source)
 
     sse = SseStream()
+    wire: dict[str, str | None] = {}
 
     def _pull_blocking() -> None:
         def _on_bytes(downloaded: int, total: int) -> None:
@@ -690,10 +692,13 @@ async def models_pull(
             # for a client that had gone.
             if sse.cancel.is_set():
                 raise TaskCancelledError
-            payload = sse_event(SseEvent.PROGRESS, {"current": downloaded, "total": total})
+            payload = sse_event(
+                SseEvent.PROGRESS, {"current": downloaded, "total": total, **wire}
+            )
             sse.loop.call_soon_threadsafe(sse.queue.put_event_nowait, payload, SseEvent.PROGRESS)
 
         try:
+            wire.update(pull_wire_fields(model, src))
             installed = repeat_pull_result(
                 manager, model, src, on_bytes=_on_bytes, cancel=sse.cancel
             )
@@ -713,7 +718,7 @@ async def models_pull(
                     *notices,
                     ensure_vision_projector(model, warn_unreadable=True, cancel=sse.cancel),
                 )
-            done = {} if warning is None else {"warning": warning}
+            done = dict(wire) if warning is None else {**wire, "warning": warning}
             sse.loop.call_soon_threadsafe(sse.queue.put_nowait, sse_done(done))
         except TaskCancelledError:
             log.info("Model pull for %s aborted: client disconnected", model)

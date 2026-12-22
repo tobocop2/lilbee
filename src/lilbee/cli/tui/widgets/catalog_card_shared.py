@@ -118,7 +118,10 @@ def _build_specs(params: str, quant: str, size: str) -> Content:
 def _build_local_status(row: LocalCatalogRow) -> Content | None:
     """Build the status pill for installed or download count."""
     if row.installed:
-        return pill("installed", "$success", "$text")
+        installed = pill("installed", "$success", "$text")
+        if not row.formats:
+            return installed
+        return Content(" ").join([installed, Content(", ".join(row.formats))])
     if row.sort_downloads > 0:
         return Content.styled(f"↓ {row.downloads}", "$text-muted")
     return None

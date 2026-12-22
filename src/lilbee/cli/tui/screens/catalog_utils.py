@@ -12,15 +12,17 @@ different sources, so they're separate types under a sealed
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Any, Literal
 
 from lilbee.app import engine_service
+from lilbee.app.download_label import FORMAT_NAMES, download_target
 from lilbee.catalog import PARAM_COUNT_RE, CatalogModel, ModelFamily, ModelVariant, extract_quant
+from lilbee.catalog.refs import parse_model_ref
 from lilbee.catalog.runnable import TASK_ROLE
-from lilbee.catalog.types import KeyStatus, ModelCompat, ModelTask
+from lilbee.catalog.types import KeyStatus, ModelCompat, ModelFormat, ModelTask
 from lilbee.modelhub.model_manager import RemoteModel
 from lilbee.providers.model_ref import format_remote_ref
 from lilbee.runtime.hardware import FitChip
@@ -155,6 +157,8 @@ class LocalCatalogRow:
     # when no engine can load the model. ``engine_auto`` says lilbee chose the engine.
     engine: str | None = None
     engine_auto: bool = False
+    # The display names of the installed weight formats; set on Library rows.
+    formats: tuple[str, ...] = ()
     kind: Literal[CatalogRowKind.LOCAL] = CatalogRowKind.LOCAL
 
 
@@ -302,6 +306,43 @@ def catalog_to_row(
         safety_stripped=m.safety_stripped,
         engine=engine or "",
         engine_auto=True,
+    )
+
+
+def _installed_refs_by_format(ref: str, identities: Iterable[str]) -> dict[ModelFormat, str]:
+    """One installed ref per weight format of the repo *ref* names."""
+    repo = parse_model_ref(ref).hf_repo
+    found: dict[ModelFormat, str] = {}
+    for identity in sorted(identities):
+        parsed = parse_model_ref(identity)
+        # The bare repo among the identities names no format of its own.
+        if parsed.hf_repo == repo and identity != repo:
+            found.setdefault(parsed.format, identity)
+    return found
+
+
+def with_installed_formats(
+    row: LocalCatalogRow,
+    identities: Iterable[str],
+    reads: engine_service.EngineReads | None = None,
+) -> LocalCatalogRow:
+    """A copy of *row* naming its installed formats and the engine of the installed file."""
+    if row.backend != NATIVE_BACKEND:
+        return row
+    refs = _installed_refs_by_format(row.ref, identities)
+    if not refs:
+        return row
+    formats = tuple(FORMAT_NAMES[fmt] for fmt in ModelFormat if fmt in refs)
+    if row.engine is None:
+        return replace(row, formats=formats)
+    listed = None if row.catalog_model is None else row.catalog_model.format
+    shown = refs[listed] if listed in refs else next(iter(refs.values()))
+    target = download_target(shown, TASK_ROLE.get(ModelTask(row.task)), reads)
+    return replace(
+        row,
+        formats=formats,
+        engine=target.engine or "",
+        engine_auto=engine_service.saved_engine(shown) is None,
     )
 
 
