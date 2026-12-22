@@ -30,9 +30,9 @@ from lilbee.catalog import (
     ModelVariant,
     disk_shortfall,
     get_catalog,
-    with_hub_data,
     get_families,
     listed_models,
+    with_hub_data,
 )
 from lilbee.catalog.compat import LayoutProbes, is_probeable_file
 from lilbee.catalog.download import (
@@ -745,7 +745,13 @@ class CatalogScreen(Screen[None]):
         self._data_version += 1
         self._fetch_installed_hub_rows(self._installed_entries)
 
-    @work(thread=True, name=_WORKER_FETCH_INSTALLED, group=_WORKER_FETCH_INSTALLED, exclusive=True)
+    @work(
+        thread=True,
+        name=_WORKER_FETCH_INSTALLED,
+        group=_WORKER_FETCH_INSTALLED,
+        exclusive=True,
+        exit_on_error=False,
+    )
     def _fetch_installed_hub_rows(self, entries: list[CatalogModel]) -> list[CatalogModel]:
         """The installed rows with what HuggingFace says about them."""
         return with_hub_data(entries, hf_client=get_services().hf_client)

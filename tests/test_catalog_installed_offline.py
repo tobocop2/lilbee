@@ -38,6 +38,9 @@ from tests.conftest import (
 )
 
 # Two unrelated models that are in no pick list and no engine list.
+# Each test stubs the transport itself, so the real listing code runs.
+pytestmark = pytest.mark.real_hf_client
+
 _CHAT_REPO = "acme/Aurora-8B-GGUF"
 _OTHER_CHAT_REPO = "lantern/Quill-3B-GGUF"
 _EMBED_REPO = "lantern/Harbor-Embed-GGUF"
@@ -157,9 +160,7 @@ def test_the_hub_row_of_an_installed_model_is_not_listed_twice(
     assert [m.gguf_filename for m in rows] == ["aurora-8b-Q4_K_M.gguf"]
 
 
-def test_an_installed_row_carries_what_the_hub_says(
-    hub_lists_the_installed_model, manager
-) -> None:
+def test_an_installed_row_carries_what_the_hub_says(hub_lists_the_installed_model, manager) -> None:
     rows = {r.hf_repo: r for r in asyncio.run(models_catalog(installed=True)).models}
     hub = rows[_CHAT_REPO]
     assert (hub.safety_stripped, hub.architecture, hub.downloads) == (True, "llama", 4321)
@@ -169,9 +170,13 @@ def test_an_installed_row_carries_what_the_hub_says(
 
 
 def test_an_installed_row_keeps_its_local_data_while_the_hub_is_down(hub_down, manager) -> None:
-    (row,) = [m for m in get_catalog(
-        hf_client=get_services().hf_client, model_manager=manager, installed=True
-    ).models if m.hf_repo == _CHAT_REPO]
+    (row,) = [
+        m
+        for m in get_catalog(
+            hf_client=get_services().hf_client, model_manager=manager, installed=True
+        ).models
+        if m.hf_repo == _CHAT_REPO
+    ]
     (entry,) = [m for m in manager.installed_entries() if m.hf_repo == _CHAT_REPO]
     assert row == entry
     assert (row.size_gb > 0, row.description, row.downloads) == (True, "", 0)
@@ -189,8 +194,12 @@ def test_a_repo_read_is_cached(hub_lists_the_installed_model, monkeypatch) -> No
 
 @pytest.mark.parametrize(
     ("name", "count"),
-    [("SmolLM2 135M", 135_000_000), ("Aurora 8B", 8_000_000_000), ("Harbor 0.6b", 600_000_000),
-     ("Lantern Q4_K_M", 0)],
+    [
+        ("SmolLM2 135M", 135_000_000),
+        ("Aurora 8B", 8_000_000_000),
+        ("Harbor 0.6b", 600_000_000),
+        ("Lantern Q4_K_M", 0),
+    ],
 )
 def test_the_parameter_count_of_a_name(name: str, count: int) -> None:
     assert parse_param_count(name) == count
@@ -292,13 +301,15 @@ async def test_the_tabs_carry_what_the_hub_says_about_an_installed_model(
         screen = await _open_chat(pilot)
         assert await wait_until(
             pilot,
-            lambda: [
-                r.safety_stripped
-                for g in screen._grid_for_tab(TAB_CHAT).query(ModelGrid)
-                for r in g.rows
-                if r.ref == _CHAT_REPO
-            ]
-            == [True],
+            lambda: (
+                [
+                    r.safety_stripped
+                    for g in screen._grid_for_tab(TAB_CHAT).query(ModelGrid)
+                    for r in g.rows
+                    if r.ref == _CHAT_REPO
+                ]
+                == [True]
+            ),
         )
 
 
@@ -315,9 +326,7 @@ async def test_a_later_hub_page_does_not_repeat_an_installed_model(hub_down, man
         assert refs.count(_CHAT_REPO) == 1
 
 
-async def test_the_for_you_rail_offers_an_installed_model(
-    hub_down, manager, monkeypatch
-) -> None:
+async def test_the_for_you_rail_offers_an_installed_model(hub_down, manager, monkeypatch) -> None:
     monkeypatch.setattr("lilbee.catalog.picks._resolve_picks", lambda **_: ())
     async with _App().run_test(size=(120, 40)) as pilot:
         screen = await _open_chat(pilot)
@@ -325,8 +334,10 @@ async def test_the_for_you_rail_offers_an_installed_model(
         rails = screen.query_one(DiscoverRails)
         assert await wait_until(
             pilot,
-            lambda: _CHAT_REPO
-            in [r.ref for r in rails.query_one("#discover-grid-for-you", ModelGrid).rows],
+            lambda: (
+                _CHAT_REPO
+                in [r.ref for r in rails.query_one("#discover-grid-for-you", ModelGrid).rows]
+            ),
         )
 
 

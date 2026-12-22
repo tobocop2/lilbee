@@ -7138,6 +7138,7 @@ async def test_catalog_delete_accepts_bare_hf_repo_row():
         mgr = ModelManager(models_dir, cfg, hf_client=make_hf_client(cfg))
         services = MagicMock()
         services.model_manager = mgr
+        services.hf_client.fetch_model.return_value = None
 
         app = CatalogTestApp()
         async with app.run_test(size=(120, 40)) as _pilot:
