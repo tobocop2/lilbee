@@ -65,6 +65,7 @@ def _script(path: Path, code: int) -> Path:
 
 def _adapter(probe: DeviceProbe | Exception) -> MagicMock:
     adapter = MagicMock()
+    adapter.runtime_env.return_value = {}
     if isinstance(probe, Exception):
         adapter.discover_devices.side_effect = probe
     else:
@@ -102,16 +103,19 @@ def test_start_check_names_a_binary_that_hangs(tmp_path: Path) -> None:
         start_check(_adapter(NO_LISTING), tmp_path / "server")
 
 
-def test_start_check_runs_the_binary_with_the_engine_environment_and_a_limit(
+def test_start_check_runs_the_binary_with_the_adapter_environment_and_a_limit(
     tmp_path: Path,
 ) -> None:
     binary = tmp_path / "server"
     done = subprocess.CompletedProcess([str(binary)], 0)
+    adapter = _adapter(NO_LISTING)
+    adapter.runtime_env.return_value = {"LD_LIBRARY_PATH": "/pack/lib"}
     with patch.object(engine_update.subprocess, "run", return_value=done) as run:
-        start_check(_adapter(NO_LISTING), binary)
+        start_check(adapter, binary)
+    adapter.runtime_env.assert_called_once_with(binary)
     run.assert_called_once_with(
         [str(binary), "--help"],
-        env=engine_environ(),
+        env={**engine_environ(), "LD_LIBRARY_PATH": "/pack/lib"},
         capture_output=True,
         timeout=engine_update.START_CHECK_TIMEOUT_S,
         check=False,
