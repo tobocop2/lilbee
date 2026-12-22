@@ -5,7 +5,9 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import socket
+import subprocess
 import sys
 import zipfile
 from dataclasses import replace
@@ -24,6 +26,7 @@ from lilbee.providers.fleet import (
     engine_index,
     engine_manifest,
     engine_store,
+    engine_update,
     host_caps,
     model_memory,
 )
@@ -262,6 +265,26 @@ def test_the_pack_lib_folder_alone_is_the_library_path_when_the_variable_is_unse
     monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
     env = LEMONADE.runtime_env(pack / "bin" / "lemond")
     assert env == {"LD_LIBRARY_PATH": str(pack.resolve() / "lib")}
+
+
+def test_the_start_check_puts_the_pack_lib_folder_before_an_inherited_library_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pack = _pack_folder(with_lib=True)
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/usr/lib/other")
+    started: list[dict[str, str]] = []
+
+    def _run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        started.append(kwargs["env"])
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(engine_update.subprocess, "run", _run)
+    engine_update.start_check(LEMONADE, pack / "bin" / "lemond")
+    [env] = started
+    assert env["LD_LIBRARY_PATH"].split(os.pathsep) == [
+        str(pack.resolve() / "lib"),
+        "/usr/lib/other",
+    ]
 
 
 def test_a_binary_with_no_lib_folder_adds_no_library_path() -> None:
