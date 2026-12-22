@@ -16,7 +16,11 @@ from lilbee.catalog.types import ModelFormat
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.adapters import NO_SPEC_VALUES, RoleServerSpec
 from lilbee.providers.fleet.devices import DeviceProbe
-from lilbee.providers.fleet.engine_manifest import pack_digest, pack_platforms
+from lilbee.providers.fleet.engine_manifest import (
+    pack_digest,
+    pack_platforms,
+    pinned_version,
+)
 from lilbee.providers.fleet.engines.base import (
     PORT_SLOT,
     EngineName,
@@ -199,14 +203,15 @@ class OvmsAdapter:
 
         host = session_host()
         windows = host.os is HostOS.WINDOWS
+        version = pinned_version(self.name.value, _VERSION, host, _BACKEND)
         return {
             "engine": self.name.value,
-            "version": _VERSION,
+            "version": version,
             "backend": _BACKEND,
-            "sha256": pack_digest(self.name.value, _VERSION, host, _BACKEND),
+            "sha256": pack_digest(self.name.value, version, host, _BACKEND),
             "tool": _TOOL,
             "launch": _PIN_LAUNCH,
-            "platforms": pack_platforms(self.name.value, _VERSION, host, _BACKEND),
+            "platforms": pack_platforms(self.name.value, version, host, _BACKEND),
             "memory": {"sizing": None, "rule": None},
             "licenses": _WINDOWS_LICENCES if windows else _LICENCES,
             "libraries": self.pack_libraries(host.os),

@@ -329,6 +329,7 @@ ENGINE_TOOLS = {
     "engine_use",
     "engine_prefer",
     "engine_install",
+    "engine_update",
 }
 
 

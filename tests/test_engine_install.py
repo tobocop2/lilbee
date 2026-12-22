@@ -133,12 +133,14 @@ def _isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     snapshot = cfg.model_copy()
     monkeypatch.setenv("LILBEE_DATA", str(tmp_path))
     monkeypatch.setenv("LILBEE_MCP_ENGINES_ENABLED", "true")
+    monkeypatch.setenv("LILBEE_ENGINE_INDEX_URL", "")
     cfg.data_root = tmp_path
     cfg.models_dir = tmp_path / "models"
     cfg.allow_http_engines = True
     cfg.mcp_engines_enabled = True
     cfg.preferred_engine = EngineSetting.AUTO
     cfg.engine_choices = None
+    cfg.engine_index_url = ""
     monkeypatch.setitem(choice.ADAPTERS, EngineName.LLAMA, GGUF_ENGINE)  # type: ignore[arg-type]
     monkeypatch.setattr(runnable, "detect", _live_host)
     yield
@@ -557,6 +559,7 @@ def test_every_surface_marks_the_second_build_with_the_same_term(
             "backend": backend,
             "not_run_on": mock.ANY,
             "differs_from_pin": differs,
+            "update": None,
         }
         for version, backend, differs in [(VERSION, "cpu", False), (VERSION, "cuda", True)]
     ]

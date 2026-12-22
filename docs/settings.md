@@ -264,6 +264,7 @@ The TUI marks an override with a pill on the setting's row: `set by you` for a `
 
 | Setting | Environment | Type | Default | TUI | MCP | HTTP | CLI | Advanced | Description |
 |---|---|---|---|---|---|---|---|---|---|
+| `engine_index_url` | `LILBEE_ENGINE_INDEX_URL` | `str` | *(built-in text)* | yes | yes | yes | `lilbee settings set` | yes | URL of the list of engine packs that engine update reads (empty: off). |
 | `lm_studio_base_url` | `LILBEE_LM_STUDIO_BASE_URL` | `str` | *(empty)* | yes | yes | yes | `lilbee settings set` | no | LM Studio server URL (blank uses http://localhost:1234/v1). |
 | `mcp_tool_threads` | `LILBEE_MCP_TOOL_THREADS` | `int` | `40` | yes | yes | yes | `lilbee settings set` | yes | Threads for synchronous MCP tool handlers; the ceiling on how many agents one daemon serves before retrieval calls queue. |
 | `ollama_base_url` | `LILBEE_OLLAMA_BASE_URL` | `str` | *(empty)* | yes | yes | yes | `lilbee settings set` | no | Ollama server URL (blank uses http://localhost:11434). |

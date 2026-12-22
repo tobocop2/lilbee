@@ -90,6 +90,7 @@ CONTROL_CHARACTER = re.compile(r"[\x00-\x1f\x7f]")
 # Model roles that can be off. An empty LILBEE_<FIELD> or config.toml value
 # clears one of these; on every other field an empty value counts as unset.
 CLEARABLE_MODEL_FIELDS = frozenset({"vision_model", "reranker_model"})
+_BLANK_TURNS_OFF = frozenset({"engine_index_url"})
 
 # What a refused value is not, by pydantic error type. An error outside this
 # map carries its own text.
@@ -112,6 +113,10 @@ _EXPECTED_BY_ERROR: dict[str, str] = {
 }
 _VALUE_ERROR_PREFIX = "Value error, "
 _USES_ITS_DEFAULT = "uses its default"
+ENGINE_INDEX_URL = (
+    "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-index/"
+    "engine_packs.json"
+)
 
 # An address can hold a user name and a password, so a refusal does not repeat its value.
 _ADDRESS_SETTINGS = frozenset({"ollama_base_url", "lm_studio_base_url"})
@@ -153,7 +158,7 @@ def value_is_set(field_name: str, raw: object) -> bool:
         return False
     # A source hands over a string or any TOML type; only a string can be blank.
     blank = isinstance(raw, str) and not raw.strip()
-    return not blank or field_name in CLEARABLE_MODEL_FIELDS
+    return not blank or field_name in CLEARABLE_MODEL_FIELDS or field_name in _BLANK_TURNS_OFF
 
 
 def _as_int(item: Any) -> int:
@@ -511,6 +516,7 @@ class Config(BaseSettings):
     # Path to a llama-server binary. Empty = the bundled lilbee-engine-llama-cpp wheel
     # binary, else a llama-server on PATH, else the llama.cpp pack installed on first use.
     llama_server_path: str = ConfigField(default="", writable=True)
+    engine_index_url: str = ConfigField(default=ENGINE_INDEX_URL, writable=True)
     # Per-server local model-manager URLs. Blank means "use the server's spec
     # default" (resolved in providers.local_servers.config_urls); the default
     # URL literal lives only in the spec, which core must not import.

@@ -17,7 +17,11 @@ from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.adapters import FLAG_NO_CONTEXT_SHIFT, RoleServerSpec, SpecType
 from lilbee.providers.fleet.binary import EngineTool
 from lilbee.providers.fleet.devices import DeviceProbe
-from lilbee.providers.fleet.engine_manifest import pack_digest, pack_platforms
+from lilbee.providers.fleet.engine_manifest import (
+    pack_digest,
+    pack_platforms,
+    pinned_version,
+)
 from lilbee.providers.fleet.engine_store import EngineStore, engines_root
 from lilbee.providers.fleet.engines.base import (
     EngineName,
@@ -158,13 +162,14 @@ class IkLlamaAdapter:
 
         host = session_host()
         backend = self.pick_build(host).backend
-        platforms = pack_platforms(self.name.value, VERSION, host, backend)
+        version = pinned_version(self.name.value, VERSION, host, backend)
+        platforms = pack_platforms(self.name.value, version, host, backend)
         return {
             "engine": self.name.value,
-            "version": VERSION,
+            "version": version,
             "upstream_ref": IK_LLAMA_COMMIT,
             "backend": backend.value,
-            "sha256": pack_digest(self.name.value, VERSION, host, backend),
+            "sha256": pack_digest(self.name.value, version, host, backend),
             "tool": EngineTool.LLAMA_SERVER.value,
             "launch": _PIN_LAUNCH,
             "platforms": platforms,
