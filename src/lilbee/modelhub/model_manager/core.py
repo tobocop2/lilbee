@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from lilbee.catalog.hf_client import HfClient
     from lilbee.core.config import Config
     from lilbee.providers.fleet.engines.base import EngineAdapter
+    from lilbee.providers.fleet.host_caps import HostCaps
 
 log = logging.getLogger(__name__)
 
@@ -276,19 +277,20 @@ class ModelManager:
             return None, str(exc)
 
     def enforce_arch_compat(self, ref: str) -> None:
-        """Raise UnsupportedArchError if no engine here lists the architecture of *ref*.
+        """Refuse a pull of *ref* that the catalog hides on this computer.
+
+        Raises ``NoEngineError`` when no engine here runs the format of *ref*, and
+        ``UnsupportedArchError`` when none lists its architecture.
 
         Public because the pull preflight on the HTTP surface runs the same
         check before starting a download, so a caller learns the model is
         unsupported before any bytes move. A malformed format qualifier has no
         architecture to read; the pull refuses it when it resolves the target.
-        A GGUF ref raises ``NoEngineError`` when no engine loads the format.
+        A GGUF ref also raises ``NoEngineError`` when no installed engine loads it.
         """
         try:
             parsed = parse_catalog_ref(ref)
         except ValueError:
-            return
-        if parsed.format is ModelFormat.XDNA:
             return
         from lilbee.catalog import runnable
         from lilbee.catalog.compat import (
@@ -300,10 +302,14 @@ class ModelManager:
         from lilbee.catalog.download import repo_role
 
         host = runnable.session_host()
-        role = repo_role(parsed.hf_repo)
         if parsed.format is ModelFormat.GGUF:
             ref = parsed.canonical
             engine = self.require_engine(ref)
+        self._require_runnable_format(parsed.format, host)
+        if parsed.format is ModelFormat.XDNA:
+            return
+        role = repo_role(parsed.hf_repo)
+        if parsed.format is ModelFormat.GGUF:
             declared = self._header_arch(ref, parsed.filename, engine)
             engines = runnable.verdict_engines(host, engine)
         else:
@@ -312,6 +318,21 @@ class ModelManager:
         if classify(declared, role, engines, host) is ModelCompat.UNSUPPORTED:
             supported = listed_names(declared, role, engines, host)
             raise UnsupportedArchError(ref, declared.label, supported)
+
+    @staticmethod
+    def _require_runnable_format(fmt: ModelFormat, host: "HostCaps") -> None:
+        """Raise ``NoEngineError`` when the catalog hides *fmt* on *host*."""
+        from lilbee.catalog import runnable
+        from lilbee.providers.base import ProviderErrorKind
+        from lilbee.providers.fleet.engines.choice import NoEngineError
+
+        hidden = runnable.explain([fmt], host, runnable.default_offers())
+        if hidden is not None:
+            reason = hidden.text.rstrip(".")
+            raise NoEngineError(
+                f"{reason}. Pass --allow-unsupported to download it anyway.",
+                kind=ProviderErrorKind.BAD_REQUEST,
+            )
 
     def _header_arch(self, ref: str, filename: str, engine: "EngineAdapter") -> DeclaredArch:
         """The architecture in the GGUF header of the file a pull of *ref* fetches."""

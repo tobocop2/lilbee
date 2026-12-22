@@ -23,21 +23,33 @@ from lilbee.app import engine_choice
 from lilbee.app.services import get_services
 from lilbee.catalog import picks, runnable
 from lilbee.catalog import query as _query
-from lilbee.catalog.compat import UnsupportedArchError, classify, listed_names
+from lilbee.catalog.compat import (
+    UnsupportedArchError,
+    candidates,
+    classify,
+    listed_names,
+)
 from lilbee.catalog.download import rank_gguf_candidates, repo_role, resolve_filename
 from lilbee.catalog.header_probe import GgufHeader
 from lilbee.catalog.hf_client import config_identifiers
 from lilbee.catalog.models import CatalogModel, CatalogResult
 from lilbee.catalog.query import get_catalog
 from lilbee.catalog.runnable import EngineOffer, EngineState, runnable_engines
-from lilbee.catalog.types import ArchKey, DeclaredArch, ModelCompat, ModelFormat, ModelTask
+from lilbee.catalog.types import (
+    ArchKey,
+    DeclaredArch,
+    ModelCompat,
+    ModelFormat,
+    ModelSource,
+    ModelTask,
+)
 from lilbee.cli.tui.screens.catalog import CatalogScreen
 from lilbee.cli.tui.widgets.task_bar_controller import _download_target
-from lilbee.core.config import cfg
+from lilbee.core.config import DEFAULT_HTTP_TIMEOUT, cfg
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet.engines import LLAMA
 from lilbee.providers.fleet.engines.base import EngineName
-from lilbee.providers.fleet.engines.choice import ADAPTERS, choose_engine
+from lilbee.providers.fleet.engines.choice import ADAPTERS, NoEngineError, choose_engine
 from lilbee.providers.fleet.engines.tei import BuildPick
 from lilbee.providers.fleet.host_caps import collect
 from lilbee.providers.roles import WorkerRole
@@ -412,3 +424,254 @@ def test_tei_lists_the_set_of_the_build_for_the_host(monkeypatch, backend, model
     known = tei.arch_set(ModelFormat.SAFETENSORS, WorkerRole.EMBED, LINUX)
     assert known is not None
     assert known.names == model_types
+
+
+MAC = collect(system="Darwin", machine="arm64", cpu_info={}, nvidia=None)
+CHAT_ONLY_CLASS = "Phi3ForCausalLM"
+
+
+@pytest.mark.parametrize(
+    ("ref", "host"),
+    [("acme/model#mlx", LINUX), ("acme/model#openvino", MAC), ("model:1b#xdna", LINUX)],
+)
+async def test_a_format_the_catalog_hides_is_refused_by_the_pull(monkeypatch, ref, host) -> None:
+    monkeypatch.setattr(runnable, "session_host", lambda: host)
+    fetched = MagicMock()
+    monkeypatch.setattr("lilbee.catalog.download_model", fetched)
+    manager = get_services().model_manager
+    with pytest.raises(NoEngineError, match="--allow-unsupported"):
+        manager.pull(ref, ModelSource.NATIVE)
+    fetched.assert_not_called()
+    with pytest.raises(HTTPException) as refused:
+        await enforce_pull_arch_compat(ref)
+    assert refused.value.status_code == 409
+
+
+def test_a_role_reads_only_its_own_set() -> None:
+    declared = DeclaredArch(ModelFormat.SAFETENSORS, classes=(CHAT_ONLY_CLASS,))
+    assert classify(declared, WorkerRole.CHAT, [MISTRAL], LINUX) is ModelCompat.SUPPORTED
+    assert classify(declared, WorkerRole.EMBED, [MISTRAL], LINUX) is ModelCompat.UNSUPPORTED
+    embed = MISTRAL.arch_set(ModelFormat.SAFETENSORS, WorkerRole.EMBED, LINUX)
+    assert embed is not None
+    assert listed_names(declared, WorkerRole.EMBED, [MISTRAL], LINUX) == embed.names
+
+
+def test_candidates_leave_out_a_format_the_engine_refuses_for_the_role() -> None:
+    assert candidates([MISTRAL], ModelFormat.GGUF, WorkerRole.EMBED) == []
+    assert candidates([MISTRAL], ModelFormat.GGUF, WorkerRole.CHAT) == [MISTRAL]
+
+
+def test_listed_names_read_only_the_engines_that_serve_the_role() -> None:
+    declared = DeclaredArch(ModelFormat.SAFETENSORS, classes=(CHAT_ONLY_CLASS,))
+    tei = ADAPTERS[EngineName.TEI]
+    chat = MISTRAL.arch_set(ModelFormat.SAFETENSORS, WorkerRole.CHAT, LINUX)
+    assert chat is not None
+    assert listed_names(declared, WorkerRole.CHAT, [tei, MISTRAL], LINUX) == chat.names
+
+
+def test_a_refused_pull_names_the_repo_the_role_and_the_host(monkeypatch) -> None:
+    _hub(monkeypatch, "feature-extraction", {"architectures": [CHAT_ONLY_CLASS]})
+    seen: list[object] = []
+    monkeypatch.setattr(
+        "lilbee.catalog.download.repo_role", lambda repo: seen.append(repo) or WorkerRole.EMBED
+    )
+    monkeypatch.setattr(
+        "lilbee.catalog.hf_client.read_model_config",
+        lambda repo: seen.append(repo) or {"architectures": [CHAT_ONLY_CLASS]},
+    )
+    with pytest.raises(UnsupportedArchError) as refused:
+        get_services().model_manager.enforce_arch_compat("acme/model#safetensors")
+    assert seen == ["acme/model", "acme/model"]
+    engines = [ADAPTERS[name] for name in FOLDER_ENGINES]
+    declared = DeclaredArch(ModelFormat.SAFETENSORS, classes=(CHAT_ONLY_CLASS,))
+    assert refused.value.supported == listed_names(declared, WorkerRole.EMBED, engines, LINUX)
+    assert CHAT_ONLY_CLASS not in refused.value.supported
+    assert str(refused.value) == (
+        f"Model 'acme/model#safetensors' uses architecture '{CHAT_ONLY_CLASS}', "
+        "which no engine on this computer supports."
+    )
+
+
+def test_a_folder_pull_reads_the_type_and_the_classes(monkeypatch) -> None:
+    asked: list[str] = []
+    config = {"model_type": "bert", "architectures": ["BertModel"]}
+    monkeypatch.setattr(
+        "lilbee.catalog.hf_client.read_model_config", lambda repo: asked.append(repo) or config
+    )
+    declared = get_services().model_manager._config_arch("acme/model", ModelFormat.SAFETENSORS)
+    assert declared == DeclaredArch(
+        ModelFormat.SAFETENSORS, model_type="bert", classes=("BertModel",)
+    )
+    assert asked == ["acme/model"]
+
+
+def test_a_gguf_pull_reads_the_header_of_the_named_file(monkeypatch) -> None:
+    read: list[str] = []
+    manager = get_services().model_manager
+    monkeypatch.setattr(
+        "lilbee.catalog.compat.resolve_arch_for_pull",
+        lambda ref, _client: read.append(ref) or "llama",
+    )
+    monkeypatch.setattr(manager, "_resolved_file_ref", MagicMock(side_effect=AssertionError))
+    manager._header_arch("org/repo/m.gguf", "m.gguf", LLAMA)
+    assert read == ["org/repo/m.gguf"]
+
+
+def test_the_hub_record_is_read_for_the_repo_with_a_timeout(monkeypatch) -> None:
+    asked: list[tuple[object, ...]] = []
+    record = SimpleNamespace(pipeline_tag="feature-extraction")
+    monkeypatch.setattr(
+        "lilbee.catalog.download._model_info", lambda *args: asked.append(args) or record
+    )
+    assert repo_role("acme/model") is WorkerRole.EMBED
+    assert asked == [("acme/model", DEFAULT_HTTP_TIMEOUT)]
+
+
+def _spy_verdicts(monkeypatch: pytest.MonkeyPatch, module: str) -> list[tuple[object, object]]:
+    """The (role, host) of each verdict that *module* asks for."""
+    seen: list[tuple[object, object]] = []
+
+    def spy(declared, role, engines, host):
+        seen.append((role, host))
+        return classify(declared, role, engines, host)
+
+    monkeypatch.setattr(f"{module}.classify", spy)
+    return seen
+
+
+def test_the_file_resolver_asks_for_the_repo_on_this_host(monkeypatch) -> None:
+    _hub(monkeypatch, "text-generation")
+    asked: list[str] = []
+    monkeypatch.setattr(
+        "lilbee.catalog.download.repo_role", lambda repo: asked.append(repo) or WorkerRole.CHAT
+    )
+    monkeypatch.setattr("lilbee.catalog.download._repo_sibling_files", lambda _: ["m.gguf"])
+    monkeypatch.setattr(
+        "lilbee.catalog.download.file_header", lambda *_: GgufHeader(architecture="llama")
+    )
+    seen = _spy_verdicts(monkeypatch, "lilbee.catalog.download")
+    entry = replace(make_test_catalog_model(), gguf_filename="*.gguf")
+    resolve_filename(entry, LLAMA)
+    assert asked == [entry.hf_repo]
+    assert seen == [(WorkerRole.CHAT, LINUX)]
+
+
+def test_a_catalog_row_is_judged_for_its_task_on_this_host(monkeypatch) -> None:
+    seen = _spy_verdicts(monkeypatch, "lilbee.catalog.runnable")
+    runnable.judged(_row("a/known", "llama"), [LLAMA], LINUX)
+    assert seen == [(WorkerRole.CHAT, LINUX)]
+
+
+def test_the_catalog_and_the_picks_judge_rows_on_this_host(monkeypatch) -> None:
+    monkeypatch.setattr(runnable, "session_host", lambda: LINUX)
+    monkeypatch.setattr(
+        runnable, "default_offers", lambda: [EngineOffer(LLAMA, EngineState.INSTALLED)]
+    )
+    _listing(monkeypatch)
+    seen = _spy_verdicts(monkeypatch, "lilbee.catalog.runnable")
+    get_catalog(task=ModelTask.CHAT, hf_client=get_services().hf_client)
+    listed = len(seen)
+    picks._fetch_trending(
+        ModelTask.CHAT,
+        10,
+        hf_client=get_services().hf_client,
+        reads=picks._ProjectorReads(answers={}),
+    )
+    assert listed and len(seen) > listed
+    assert {host for _, host in seen} == {LINUX}
+
+
+def test_the_catalog_hides_an_unlisted_pick_and_engine_row(monkeypatch) -> None:
+    monkeypatch.setattr(runnable, "session_host", lambda: LINUX)
+    offers = [
+        EngineOffer(LLAMA, EngineState.INSTALLED),
+        EngineOffer(OVMS, EngineState.INSTALLED),
+    ]
+    monkeypatch.setattr(_query, "default_offers", lambda: offers)
+    monkeypatch.setattr(_query, "get_picks", lambda **_: [_row("c/pick", "no-such-arch")])
+    monkeypatch.setattr(
+        get_services().hf_client,
+        "fetch_engine_models",
+        lambda _: [_row("d/engine", "no-such-arch"), _row("e/engine-known", "llama")],
+    )
+    stub_hf_listing(monkeypatch, {})
+    result = get_catalog(task=ModelTask.CHAT, hf_client=get_services().hf_client)
+    assert [m.hf_repo for m in result.models] == ["e/engine-known"]
+    assert sorted(h.hf_repo for h in result.hidden) == ["c/pick", "d/engine"]
+
+
+def test_an_install_offer_is_asked_for_the_engine_by_name(monkeypatch) -> None:
+    asked: list[object] = []
+    monkeypatch.setattr(
+        "lilbee.providers.fleet.engines.choice.install_offered",
+        lambda name, _: asked.append(name) or True,
+    )
+    runnable_engines(LINUX, [EngineOffer(LLAMA, EngineState.INSTALLABLE)])
+    assert asked == [LLAMA.name]
+
+
+def test_the_hidden_reason_of_an_unlisted_architecture() -> None:
+    assert runnable.unsupported_arch().text == "No engine here supports the architecture."
+
+
+@pytest.mark.parametrize("ref", ["", "model:1b#xdna"])
+def test_a_ref_with_no_weights_file_is_not_looked_up(monkeypatch, ref) -> None:
+    def resolve(*_: object) -> None:
+        raise AssertionError("there is nothing to look up")
+
+    monkeypatch.setattr(engine_choice, "resolve_model_path", resolve)
+    assert engine_choice._installed_arch(cfg, ref) is None
+
+
+def test_an_installed_gguf_is_read_from_its_path(monkeypatch, tmp_path) -> None:
+    asked: list[object] = []
+    weights = tmp_path / "m.gguf"
+    monkeypatch.setattr(
+        engine_choice, "resolve_model_path", lambda ref, _: asked.append(ref) or weights
+    )
+    monkeypatch.setattr(
+        engine_choice, "read_gguf_metadata", lambda path: asked.append(path) or {}
+    )
+    declared = engine_choice._installed_arch(cfg, "org/repo/m.gguf")
+    assert declared == DeclaredArch(gguf="")
+    assert asked == ["org/repo/m.gguf", weights]
+
+
+def test_an_installed_folder_keeps_its_classes(monkeypatch, tmp_path) -> None:
+    (tmp_path / "config.json").write_text(
+        json.dumps({"architectures": ["LlamaForCausalLM"]}), encoding="utf-8"
+    )
+    _installed(monkeypatch, tmp_path)
+    declared = engine_choice._installed_arch(cfg, "org/repo#safetensors")
+    assert declared == DeclaredArch(ModelFormat.SAFETENSORS, classes=("LlamaForCausalLM",))
+
+
+def test_the_engine_of_a_role_is_listed_for_that_role(monkeypatch) -> None:
+    roles: list[object] = []
+    monkeypatch.setattr(
+        engine_choice, "_listing_engines", lambda _c, _r, _i, role: roles.append(role)
+    )
+    engine_choice._choice_for(cfg, "org/repo/m.gguf", BOTH, WorkerRole.EMBED)
+    assert roles == [WorkerRole.EMBED]
+
+
+@pytest.mark.parametrize(
+    ("fmt", "stated"), [(ModelFormat.SAFETENSORS, False), (ModelFormat.MLX, False)]
+)
+def test_a_folder_model_that_states_nothing_is_not_judged(fmt, stated) -> None:
+    declared = DeclaredArch(fmt)
+    assert declared.stated is stated
+    assert classify(declared, WorkerRole.CHAT, [MISTRAL], LINUX) is ModelCompat.UNKNOWN
+
+
+def test_a_catalog_row_declares_its_type_and_classes() -> None:
+    model = replace(make_test_catalog_model(), model_type="bert", classes=("BertModel",))
+    assert model.declared.model_type == "bert"
+    assert model.declared.classes == ("BertModel",)
+
+
+def test_mistral_reads_the_vision_set_for_vision() -> None:
+    vision = MISTRAL.arch_set(ModelFormat.SAFETENSORS, WorkerRole.VISION, LINUX)
+    chat = MISTRAL.arch_set(ModelFormat.SAFETENSORS, WorkerRole.CHAT, LINUX)
+    assert vision is not None and chat is not None
+    assert vision.names < chat.names

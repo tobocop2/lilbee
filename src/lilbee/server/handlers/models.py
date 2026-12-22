@@ -627,9 +627,9 @@ async def models_installed(task: ModelTask | None = None) -> ModelsInstalledResp
 async def enforce_pull_arch_compat(
     model: str, *, source: str = "native", allow_unsupported: bool = False
 ) -> None:
-    """Raise HTTP 409 for a GGUF with no engine or an unsupported architecture, before the stream.
+    """Raise HTTP 409 for a model with no engine or an unsupported architecture, before the stream.
 
-    A model of another format needs no engine to download.
+    A GGUF also needs an installed engine, with or without the override.
 
     The route must await this BEFORE returning ``Stream(models_pull(...))``: a raise
     inside the ``models_pull`` async generator fires only on first iteration, after
@@ -653,6 +653,8 @@ async def enforce_pull_arch_compat(
         return
     try:
         await asyncio.to_thread(manager.enforce_arch_compat, model)
+    except NoEngineError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except UnsupportedArchError as exc:
         raise HTTPException(
             status_code=409,

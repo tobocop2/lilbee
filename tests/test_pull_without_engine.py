@@ -12,11 +12,13 @@ from textual.widgets import Static
 
 from conftest import make_hf_client
 from lilbee.app import engine_choice
+from lilbee.catalog import runnable
 from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.types import ModelFormat, ModelSource, ModelTask
 from lilbee.core.config import cfg
 from lilbee.modelhub.model_manager import ModelManager
 from lilbee.providers.fleet.engines.choice import NoEngineError
+from lilbee.providers.fleet.host_caps import collect
 from lilbee.server import handlers
 from tests._async_wait import wait_for_pull_check
 from tests._lilbee_app_test_host import LilbeeAppHost
@@ -24,11 +26,14 @@ from tests._lilbee_app_test_host import LilbeeAppHost
 SAFETENSORS_REF = "acme/tiny-model#safetensors"
 MLX_REF = "acme/tiny-model#mlx"
 GGUF_REF = "acme/tiny-model-GGUF"
+MAC = collect(system="Darwin", machine="arm64", cpu_info={}, nvidia=None)
 
 
 @pytest.fixture(autouse=True)
 def _no_engine_installed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(engine_choice, "installed_engines", lambda: {})
+    # A host that can run each format here once its engine is installed.
+    monkeypatch.setattr(runnable, "session_host", lambda: MAC)
 
 
 def _entry(ref: str, fmt: ModelFormat, task: ModelTask = ModelTask.CHAT) -> CatalogModel:
