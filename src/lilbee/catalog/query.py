@@ -335,7 +335,10 @@ def with_hub_data(rows: Sequence[CatalogModel], *, hf_client: HfClient) -> list[
         if hub is None:
             return local
         formats = runnable_formats(hub.formats, host, offers) | {local.format}
-        row = replace(hub, hf_repo=local.hf_repo, task=local.task, formats=formats)
+        params = hub.params or local.params
+        row = replace(
+            hub, hf_repo=local.hf_repo, task=local.task, formats=formats, params=params
+        )
         return runnable.judged(row, engines, host)
 
     with ThreadPoolExecutor(max_workers=_HUB_LOOKUP_WORKERS) as pool:

@@ -214,8 +214,18 @@ def test_a_repo_read_is_cached(hub_lists_the_installed_model) -> None:
     assert hub_lists_the_installed_model == [_CHAT_REPO]
 
 
-def test_a_safetensors_repo_read_keeps_its_parameter_count(monkeypatch) -> None:
+def test_an_installed_safetensors_model_keeps_its_parameter_count(monkeypatch, manager) -> None:
     repo = "acme/Tidal-7B"
+    manifest = ModelManifest(
+        hf_repo=repo,
+        gguf_filename="model.safetensors",
+        size_bytes=1,
+        task=ModelTask.CHAT,
+        downloaded_at="2026-05-15T00:00:00+00:00",
+        blob="",
+        format=ModelFormat.SAFETENSORS,
+    )
+    monkeypatch.setattr(ModelRegistry, "list_installed", lambda _self: [manifest])
     payload = {
         "id": repo,
         "pipeline_tag": "text-generation",
@@ -224,9 +234,9 @@ def test_a_safetensors_repo_read_keeps_its_parameter_count(monkeypatch) -> None:
         "siblings": [{"rfilename": "model.safetensors"}],
     }
     _serve(monkeypatch, payload)
-    row = make_hf_client(cfg).fetch_model(repo, ModelFormat.SAFETENSORS)
-    assert row is not None
-    assert (row.params, row.description) == (7e9, "A tide table model.")
+    result = get_catalog(hf_client=get_services().hf_client, model_manager=manager, installed=True)
+    (row,) = result.models
+    assert (row.params, row.size_gb, row.description) == (7e9, 13.0, "A tide table model.")
 
 
 def test_each_installed_repo_gets_its_own_hub_row(monkeypatch, manager) -> None:
