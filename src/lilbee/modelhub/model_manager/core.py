@@ -11,7 +11,12 @@ from cachetools import TTLCache
 
 from lilbee.catalog.compat import UnsupportedQuantError
 from lilbee.catalog.formatting import PARAM_COUNT_RE, clean_display_name
-from lilbee.catalog.models import CatalogModel, estimate_min_ram_gb
+from lilbee.catalog.models import (
+    BYTES_PER_GB,
+    PARAMS_PER_BILLION,
+    CatalogModel,
+    estimate_min_ram_gb,
+)
 from lilbee.catalog.refs import REPO_ID_HINT, WILDCARD, canonical_ref, model_format
 from lilbee.catalog.refs import parse_model_ref as parse_catalog_ref
 from lilbee.catalog.types import DeclaredArch, ModelCompat, ModelFormat, ModelSource, ModelTask
@@ -34,8 +39,6 @@ log = logging.getLogger(__name__)
 
 _INSTALLED_CACHE_TTL_SECONDS = 60.0
 _NATIVE_IDENTITIES_CACHE_KEY = "native-identities"
-_BYTES_PER_GIB = 1024**3
-_PARAMS_PER_BILLION = 1e9
 
 
 @dataclass(frozen=True)
@@ -48,7 +51,7 @@ class _NativeSnapshot:
 
 def _installed_entry(manifest: ModelManifest) -> CatalogModel:
     """The catalog row of an installed model, built from its manifest alone."""
-    size_gb = manifest.disk_size_bytes / _BYTES_PER_GIB
+    size_gb = manifest.disk_size_bytes / BYTES_PER_GB
     # A manifest records no parameter count, so the name is its only source.
     count = PARAM_COUNT_RE.search(clean_display_name(manifest.hf_repo))
     return CatalogModel(
@@ -60,7 +63,7 @@ def _installed_entry(manifest: ModelManifest) -> CatalogModel:
         featured=False,
         downloads=0,
         task=ModelTask(manifest.task),
-        params=int(float(count.group(1)[:-1]) * _PARAMS_PER_BILLION) if count else 0,
+        params=int(float(count.group(1)[:-1]) * PARAMS_PER_BILLION) if count else 0,
         compat=ModelCompat.SUPPORTED,
         format=manifest.format,
         formats=frozenset({manifest.format}),

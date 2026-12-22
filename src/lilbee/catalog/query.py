@@ -14,6 +14,7 @@ from lilbee.catalog import runnable
 from lilbee.catalog.compat import LAYOUT_PROBE_WORKERS
 from lilbee.catalog.hf_client import HfClient
 from lilbee.catalog.models import (
+    PARAMS_PER_BILLION,
     CatalogModel,
     CatalogResult,
     HiddenModel,
@@ -57,8 +58,6 @@ _PARAM_TIER_CEILINGS: tuple[tuple[float, CatalogSize], ...] = (
     (70.0, CatalogSize.LARGE),
 )
 
-_PARAMS_PER_BILLION = 1e9
-
 # HuggingFace rows per listing request, and the requests a browse makes per
 # pipeline tag: a filtered page scans at most 2000 rows of each tag.
 _HF_SCAN_PAGE_SIZE = 200
@@ -69,7 +68,7 @@ def size_bucket(params: int) -> CatalogSize | None:
     """Bucket a parameter count. None when the repo publishes no count."""
     if params <= 0:
         return None
-    billions = params / _PARAMS_PER_BILLION
+    billions = params / PARAMS_PER_BILLION
     for ceiling, bucket in _PARAM_TIER_CEILINGS:
         if billions < ceiling:
             return bucket
