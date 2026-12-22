@@ -15,6 +15,7 @@ from lilbee.cli.app import console, json_out
 from lilbee.cli.helpers import is_interactive_terminal, print_error_text
 from lilbee.core.config import cfg
 from lilbee.providers.fleet.engines.base import EngineName
+from lilbee.providers.fleet.engines.llama_build import ServerBuild
 from lilbee.providers.fleet.engines.proof import (
     EXPERIMENTAL_NOTE,
     experimental_clause,
@@ -65,6 +66,12 @@ def _print_engines_folder() -> None:
     console.print(engine_service.FOLDER_LINE.format(folder=folder), soft_wrap=True)
 
 
+def _print_server_build(build: ServerBuild | None) -> None:
+    """Say that the engine that runs is older than the pinned build."""
+    if build is not None and build.message:
+        console.print(build.message, soft_wrap=True, markup=False, highlight=False)
+
+
 @engine_app.command("list")
 def list_builds() -> None:
     """List the engine builds installed beside the models."""
@@ -92,10 +99,7 @@ def list_builds() -> None:
             console.print(f"{name} not installed{clause}", soft_wrap=True)
     for error in view.damaged:
         console.print(str(error), soft_wrap=True)
-    if view.server_build is not None and view.server_build.message:
-        console.print(
-            view.server_build.message, soft_wrap=True, markup=False, highlight=False
-        )
+    _print_server_build(view.server_build)
     if view.experimental():
         console.print(EXPERIMENTAL_NOTE, soft_wrap=True)
     if view.notice:

@@ -54,6 +54,8 @@ from lilbee.providers.roles import RerankMode, RoleTarget, WorkerRole
 _REQUEST_TOKENS = 2048
 """llama-server runs each input of an embed request as its own task, so --batch-size bounds
 one input and not the request. A request of about 2000 tokens ran on a 648-token batch."""
+
+
 def _load_hint() -> str | None:
     """The sentence a failed load adds when the engine is older than the pinned build."""
     # circular: llama_build -> llama via LLAMA

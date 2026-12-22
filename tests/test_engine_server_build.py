@@ -9,14 +9,13 @@ import stat
 import sys
 import types
 import zipfile
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
-from textual.widgets import Static, TabbedContent
+from textual.widgets import DataTable, Static, TabbedContent
 from typer.testing import CliRunner
 
 import lilbee.providers.fleet.client as client_mod
@@ -324,6 +323,18 @@ def test_without_offers_the_cached_pack_list_decides_the_remedy(
     assert ("lilbee engine update llama.cpp" in str(found.remedy)) is names_update
 
 
+def test_a_build_that_does_not_run_takes_no_offer_from_the_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _pack(tmp_path, monkeypatch, f"1.{OLD_BUILD}.1")
+    other = {**LLAMA.pack_pin(), "backend": "cuda"}
+    monkeypatch.setattr(type(LLAMA), "pack_pin", lambda _self: other)
+    asked: list[object] = []
+    monkeypatch.setattr(engine_update, "newer_pack", lambda *a: asked.append(a))
+    remedy = llama_build._cached_offers(("llama.cpp", other["version"], "cuda"))
+    assert (remedy, asked) == ([], [])
+
+
 def test_without_offers_an_empty_pack_list_names_no_update(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -351,8 +362,12 @@ def _list_json() -> dict[str, Any]:
     return json.loads(result.output.strip().splitlines()[-1])
 
 
-def test_every_list_surface_reports_the_same_record(tmp_path: Path) -> None:
+def test_every_list_surface_reports_the_same_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     server = _override(tmp_path, _new(OLD_BUILD))
+    # The CLI reads its settings again, so the path comes from the environment.
+    monkeypatch.setenv("LILBEE_LLAMA_SERVER_PATH", str(server))
     cfg.mcp_engines_enabled = True
     record = _list_json()["server_build"]
     assert record == {
@@ -370,8 +385,10 @@ def test_every_list_surface_reports_the_same_record(tmp_path: Path) -> None:
     assert message in engine_commands._builds_text()
 
 
-def test_a_current_engine_adds_no_line_to_the_list(tmp_path: Path) -> None:
-    _override(tmp_path, _new(BASE))
+def test_a_current_engine_adds_no_line_to_the_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LILBEE_LLAMA_SERVER_PATH", str(_override(tmp_path, _new(BASE))))
     text = CliRunner().invoke(cli_app, ["engine", "list"], env={"COLUMNS": "600"})
     assert PHRASE not in text.output
     assert PHRASE not in engine_commands._builds_text()
@@ -386,9 +403,8 @@ def test_an_engine_list_names_the_route_and_the_tool_for_the_update_command() ->
         "damaged": [],
         "server_build": {"remedy": "Run 'lilbee engine update llama.cpp'."},
     }
-    assert "POST /api/engines/update" in name_engine_list(
-        payload, lambda text: f"{text} POST /api/engines/update"
-    )["server_build"]["remedy"]
+    named = name_engine_list(payload, lambda text: f"{text} POST /api/engines/update")
+    assert "POST /api/engines/update" in named["server_build"]["remedy"]
     assert name_engine_list({"damaged": [], "server_build": None}, str)["server_build"] is None
 
 
@@ -499,10 +515,8 @@ async def test_the_engines_tab_names_an_older_engine(
         await pilot.pause()
         app.screen.query_one("#settings-tabs", TabbedContent).active = ENGINES_PANE_ID
         hint = app.screen.query_one("#engines-hint", Static)
-        ready: Callable[[], bool] = lambda: (
-            app.screen.query_one("#engines-table").row_count > 0  # type: ignore[attr-defined]
-        )
-        assert await wait_until(pilot, ready, timeout=20)
+        table = app.screen.query_one("#engines-table", DataTable)
+        assert await wait_until(pilot, lambda: table.row_count > 0, timeout=20)
         text = str(hint.render())
     assert (PHRASE in text) is shown
     assert (str(server) in text) is shown

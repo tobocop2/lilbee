@@ -694,7 +694,7 @@ def _run1() -> dict[str, Any]:
         if step["name"].startswith("engine-list"):
             listing = json.loads(step["stdout"])
             builds = [{**b, "differs_from_pin": False, "update": None} for b in listing["builds"]]
-            added = {"builds": builds, "damaged": [], "notice": None}
+            added = {"builds": builds, "damaged": [], "notice": None, "server_build": None}
             step["stdout"] = json.dumps({**listing, **added})
     return payload
 
