@@ -14,7 +14,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Container, Horizontal, VerticalScroll
 from textual.css.query import NoMatches
-from textual.events import Click, Key, MouseScrollDown
+from textual.events import Click, DescendantFocus, Key, MouseScrollDown
 from textual.notifications import SeverityLevel
 from textual.screen import Screen
 from textual.timer import Timer
@@ -235,6 +235,13 @@ def _shown_sections(container: Widget) -> tuple[list[ModelGrid], list[Static]]:
     grids = [w for w in shown if isinstance(w, ModelGrid)]
     headings = [w for w in shown if isinstance(w, Static) and w.has_class("section-heading")]
     return grids, headings
+
+
+class _CatalogPane(TabPane):
+    """A tab pane whose focus never picks its tab."""
+
+    def on_descendant_focus(self, event: DescendantFocus) -> None:
+        event.prevent_default()
 
 
 class CatalogScreen(Screen[None]):
@@ -534,29 +541,29 @@ class CatalogScreen(Screen[None]):
                 Container(id="catalog-tabs-wrap"),
                 TabbedContent(id="catalog-tabs"),
             ):
-                with TabPane(f"1 {msg.CATALOG_TAB_DISCOVER}", id=TAB_DISCOVER):
+                with _CatalogPane(f"1 {msg.CATALOG_TAB_DISCOVER}", id=TAB_DISCOVER):
                     yield DiscoverRails(id="discover-rails")
-                with TabPane(f"2 {msg.CATALOG_TAB_CHAT}", id=TAB_CHAT):
+                with _CatalogPane(f"2 {msg.CATALOG_TAB_CHAT}", id=TAB_CHAT):
                     yield VerticalScroll(
                         id=f"{_GRID_ID_PREFIX}{TAB_CHAT}", classes="catalog-grid-pane"
                     )
                     yield ModelList(id=f"{_LIST_ID_PREFIX}{TAB_CHAT}")
-                with TabPane(f"3 {msg.CATALOG_TAB_EMBED}", id=TAB_EMBED):
+                with _CatalogPane(f"3 {msg.CATALOG_TAB_EMBED}", id=TAB_EMBED):
                     yield VerticalScroll(
                         id=f"{_GRID_ID_PREFIX}{TAB_EMBED}", classes="catalog-grid-pane"
                     )
                     yield ModelList(id=f"{_LIST_ID_PREFIX}{TAB_EMBED}")
-                with TabPane(f"4 {msg.CATALOG_TAB_VISION}", id=TAB_VISION):
+                with _CatalogPane(f"4 {msg.CATALOG_TAB_VISION}", id=TAB_VISION):
                     yield VerticalScroll(
                         id=f"{_GRID_ID_PREFIX}{TAB_VISION}", classes="catalog-grid-pane"
                     )
                     yield ModelList(id=f"{_LIST_ID_PREFIX}{TAB_VISION}")
-                with TabPane(f"5 {msg.CATALOG_TAB_RERANK}", id=TAB_RERANK):
+                with _CatalogPane(f"5 {msg.CATALOG_TAB_RERANK}", id=TAB_RERANK):
                     yield VerticalScroll(
                         id=f"{_GRID_ID_PREFIX}{TAB_RERANK}", classes="catalog-grid-pane"
                     )
                     yield ModelList(id=f"{_LIST_ID_PREFIX}{TAB_RERANK}")
-                with TabPane(f"6 {msg.CATALOG_TAB_LIBRARY}", id=TAB_LIBRARY):
+                with _CatalogPane(f"6 {msg.CATALOG_TAB_LIBRARY}", id=TAB_LIBRARY):
                     yield VerticalScroll(
                         id=f"{_GRID_ID_PREFIX}{TAB_LIBRARY}", classes="catalog-grid-pane"
                     )
