@@ -167,6 +167,13 @@ def test_bare_repo_takes_the_engine_saved_for_its_installed_file(monkeypatch):
     assert download_target("acme/Other-GGUF").engine == "llama.cpp"
 
 
+def test_engine_saved_for_the_bare_repo_wins_over_the_installed_file(monkeypatch):
+    installed = install_fake_model("acme/Qwen3-8B-GGUF", "Qwen3-8B-Q4_K_M.gguf", "chat")
+    choices = {"acme/Qwen3-8B-GGUF": "vllm", installed: "ik_llama"}
+    monkeypatch.setattr(cfg, "engine_choices", json.dumps(choices))
+    assert download_target("acme/Qwen3-8B-GGUF").engine == "vllm"
+
+
 def test_surfaces_with_and_without_a_task_name_one_engine_for_a_reranker():
     model = replace(
         _model(ModelFormat.SAFETENSORS, "acme/bge-reranker", "model.safetensors"),
