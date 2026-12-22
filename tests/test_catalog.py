@@ -1536,6 +1536,9 @@ class TestGetCatalog:
             def list_installed(self) -> list[str]:
                 return ["Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M.gguf"]
 
+            def installed_entries(self) -> list[CatalogModel]:
+                return []
+
         result = get_catalog(
             installed=True, model_manager=FakeManager(), hf_client=get_services().hf_client
         )
@@ -1545,6 +1548,9 @@ class TestGetCatalog:
         class FakeManager:
             def list_installed(self) -> list[str]:
                 return ["Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M.gguf"]
+
+            def installed_entries(self) -> list[CatalogModel]:
+                return []
 
         result = get_catalog(
             installed=False, model_manager=FakeManager(), hf_client=get_services().hf_client
@@ -1556,6 +1562,8 @@ class TestGetCatalog:
         class BadManager:
             def list_installed(self) -> list[str]:
                 raise OSError("manifests unreadable")
+
+            installed_entries = list_installed
 
         with pytest.raises(OSError, match="manifests unreadable"):
             get_catalog(

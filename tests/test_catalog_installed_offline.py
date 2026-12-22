@@ -12,6 +12,8 @@ from textual.widgets import TabbedContent
 
 from lilbee import mcp_server
 from lilbee.app.services import get_services, set_services
+from lilbee.catalog.hf_client import HfClient, HfPage
+from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.query import get_catalog
 from lilbee.catalog.types import CatalogSize, ModelTask
 from lilbee.cli.tui.screens.catalog import CatalogScreen
@@ -25,7 +27,12 @@ from lilbee.modelhub.registry import ModelRegistry
 from lilbee.server.handlers.models import models_catalog
 from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
-from tests.conftest import install_fake_model, make_hf_client, make_mock_services
+from tests.conftest import (
+    install_fake_model,
+    make_hf_client,
+    make_mock_services,
+    make_test_catalog_model,
+)
 
 # Two unrelated models that are in no pick list and no engine list.
 _CHAT_REPO = "acme/Aurora-8B-GGUF"
@@ -103,6 +110,47 @@ def test_mcp_listing_shows_installed_models(hub_down, manager) -> None:
     assert {row["ref"] for row in result["models"]} == {_CHAT_REPO, _EMBED_REPO}
 
 
+def _hub_row() -> CatalogModel:
+    return make_test_catalog_model(name="Aurora", hf_repo=_CHAT_REPO)
+
+
+@pytest.fixture
+def hub_lists_the_installed_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    page = HfPage(models=[_hub_row()], next_cursor=None)
+    monkeypatch.setattr(HfClient, "fetch_models", lambda self, **_kwargs: page)
+    monkeypatch.setattr("lilbee.modelhub.model_manager.discover_api_model_groups", lambda: [])
+    monkeypatch.setattr(httpx, "get", _refuse_connection)
+
+
+def test_the_hub_row_of_an_installed_model_is_not_listed_twice(
+    hub_lists_the_installed_model, manager
+) -> None:
+    result = get_catalog(
+        hf_client=get_services().hf_client, model_manager=manager, task=ModelTask.CHAT, limit=100
+    )
+    rows = [m for m in result.models if m.hf_repo == _CHAT_REPO]
+    assert [m.gguf_filename for m in rows] == ["aurora-8b-Q4_K_M.gguf"]
+
+
+def test_an_engine_listed_row_stands_for_its_installed_model(
+    hub_down, manager, monkeypatch
+) -> None:
+    listed = _hub_row()
+    monkeypatch.setattr("lilbee.catalog.query._engine_rows", lambda offers, **_kwargs: [listed])
+    result = get_catalog(
+        hf_client=get_services().hf_client, model_manager=manager, task=ModelTask.CHAT, limit=100
+    )
+    rows = [m for m in result.models if m.hf_repo == _CHAT_REPO]
+    assert rows == [listed]
+
+
+def test_a_manifest_of_an_unknown_task_gets_no_row(tmp_path) -> None:
+    cfg.models_dir = tmp_path / "models"
+    install_fake_model(_CHAT_REPO, "aurora-8b-Q4_K_M.gguf", "hologram")
+    mm = ModelManager(cfg.models_dir, cfg, hf_client=make_hf_client(cfg))
+    assert mm.installed_entries() == []
+
+
 class _App(LilbeeAppHost):
     def on_mount(self) -> None:
         self.push_screen(CatalogScreen())
@@ -141,6 +189,28 @@ async def test_chat_and_library_tabs_show_installed_models(hub_down, manager, li
         await pilot.press("6")
         assert await wait_until(pilot, lambda: _EMBED_REPO in refs(screen, TAB_LIBRARY))
         assert refs(screen, TAB_LIBRARY).count(_CHAT_REPO) == 1
+
+
+async def test_the_tabs_list_an_installed_model_once_when_the_hub_lists_it(
+    hub_lists_the_installed_model, manager
+) -> None:
+    async with _App().run_test(size=(120, 40)) as pilot:
+        screen = await _open_chat(pilot)
+        assert await wait_until(pilot, lambda: bool(screen._hf_models))
+        assert _grid_refs(screen, TAB_CHAT).count(_CHAT_REPO) == 1
+
+
+async def test_delete_removes_an_installed_row_while_the_hub_is_down(hub_down, manager) -> None:
+    async with _App().run_test(size=(120, 40)) as pilot:
+        screen = await _open_chat(pilot)
+        await pilot.press("6")
+        assert await wait_until(pilot, lambda: _CHAT_REPO in _grid_refs(screen, TAB_LIBRARY))
+        await pilot.press("g", "d", "d")
+        assert await wait_until(pilot, lambda: len(manager.installed_entries()) == 1)
+        gone = {_CHAT_REPO, _EMBED_REPO} - {m.hf_repo for m in manager.installed_entries()}
+        assert await wait_until(
+            pilot, lambda: not gone & set(_grid_refs(screen, TAB_LIBRARY))
+        )
 
 
 async def test_search_and_discover_show_installed_models(hub_down, manager) -> None:

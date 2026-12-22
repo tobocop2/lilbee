@@ -93,8 +93,8 @@ def get_catalog(
 ) -> CatalogResult:
     """One page of the rows that pass every filter: the picks lead, HuggingFace rows follow.
 
-    With a *model_manager*, the installed models that are no pick follow the picks.
-    Their rows come from the local manifests, so no HuggingFace answer is needed.
+    With a *model_manager*, each installed model that is no pick and no engine-listed
+    row gets a row from its local manifest, so no HuggingFace answer is needed.
 
     Filters apply before paging, so *offset* counts matching rows and
     ``has_more`` means another match exists. A page that ends inside the picks
@@ -108,7 +108,11 @@ def get_catalog(
     refused: list[tuple[CatalogModel, HiddenModel]] = []
     on_disk = _installed_rows(model_manager)
     picks = list(_runnable_rows(all_picks, host, offers, refused, on_disk))
-    installed_rows = _local_rows(model_manager, picks) if listed else []
+    engine_rows: list[CatalogModel] = []
+    if not featured and listed:
+        published = _listed_rows(host, offers, hf_client)
+        engine_rows = list(_runnable_rows(published, host, offers, refused, on_disk))
+    installed_rows = _local_rows(model_manager, picks + engine_rows) if listed else []
     local = {_row_key(m) for m in installed_rows}
     keep = _row_filter(
         task=task,
@@ -119,11 +123,7 @@ def get_catalog(
     )
     fit = partial(_fit_stage, fit_filter=fit_filter, warm_fit=warm_fit)
     leading = _sort_models(list(fit(m for m in picks + installed_rows if keep(m))), sort)
-    if not featured and listed:
-        engine_rows = [m for m in _listed_rows(host, offers, hf_client) if _row_key(m) not in local]
-        leading += list(
-            fit(m for m in _runnable_rows(engine_rows, host, offers, refused, on_disk) if keep(m))
-        )
+    leading += list(fit(m for m in engine_rows if keep(m)))
     wanted = offset + limit + 1 - len(leading)
     hf_matches: list[CatalogModel] = []
     scan = _HfScan(task, search, _scan_formats(offers, host, task), hf_client=hf_client)
@@ -306,11 +306,11 @@ def _row_key(model: CatalogModel) -> tuple[str, ModelFormat]:
     return model.hf_repo, model.format
 
 
-def _local_rows(model_manager: Any, picks: Sequence[CatalogModel]) -> list[CatalogModel]:
-    """The installed models that no pick row already lists."""
+def _local_rows(model_manager: Any, others: Sequence[CatalogModel]) -> list[CatalogModel]:
+    """The installed models that none of the *others* already lists."""
     if model_manager is None:
         return []
-    listed = {_row_key(m) for m in picks}
+    listed = {_row_key(m) for m in others}
     return [m for m in model_manager.installed_entries() if _row_key(m) not in listed]
 
 
