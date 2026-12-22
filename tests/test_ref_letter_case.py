@@ -204,7 +204,9 @@ class TestRegistry:
         registry = ModelRegistry(cfg.models_dir)
         for ref in (_CHAT_REF, _CHAT_TYPED):
             assert registry.installed_ref(ref) == ref
-            assert registry.installed_ref_for_repo(ref.rsplit("/", 1)[0]) == ref
+            repo = ref.rsplit("/", 1)[0]
+            assert registry.installed_ref_for_repo(repo) == ref
+            assert registry.installed_ref(repo) == registry.repo_spelling(repo) == repo
         assert registry.remove(_CHAT_TYPED)
         assert [m.ref for m in registry.list_installed()] == [_CHAT_REF]
 
@@ -409,7 +411,7 @@ class TestCatalogScreen:
 
     def test_a_row_names_the_formats_installed_in_another_letter_case(self) -> None:
         found = _installed_refs_by_format(
-            "acme/aurora-8b", ["Acme/Aurora-8B", _MLX_REF, "Acme/Aurora-8B/a.gguf", _EMBED_REF]
+            "ACME/aurora-8b", ["Acme/Aurora-8B", _MLX_REF, "Acme/Aurora-8B/a.gguf", _EMBED_REF]
         )
         assert found == {ModelFormat.MLX: _MLX_REF, ModelFormat.GGUF: "Acme/Aurora-8B/a.gguf"}
 

@@ -20,8 +20,8 @@ from lilbee.catalog.formatting import parse_param_count
 from lilbee.catalog.hf_client import HF_API_URL
 from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.query import get_catalog
-from lilbee.catalog.runnable import Hidden, HiddenReason
-from lilbee.catalog.types import CatalogSize, ModelFormat, ModelTask
+from lilbee.catalog.runnable import EngineOffer, EngineState, Hidden, HiddenReason
+from lilbee.catalog.types import CatalogSize, ModelCompat, ModelFormat, ModelTask
 from lilbee.cli.tui.screens.catalog import CatalogScreen
 from lilbee.cli.tui.screens.catalog_utils import TAB_CHAT, TAB_DISCOVER, TAB_LIBRARY
 from lilbee.cli.tui.widgets.discover_rails import DiscoverRails
@@ -30,6 +30,7 @@ from lilbee.cli.tui.widgets.model_list import ModelList
 from lilbee.core.config import cfg
 from lilbee.modelhub.model_manager import ModelManager
 from lilbee.modelhub.registry import ModelManifest, ModelRegistry
+from lilbee.providers.fleet.engines import LLAMA
 from lilbee.server.handlers.models import models_catalog
 from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
@@ -208,6 +209,47 @@ def test_an_installed_row_keeps_its_local_data_while_the_hub_is_down(hub_down, m
     assert row.gguf_filename == "aurora-8b-Q4_K_M.gguf"
 
 
+@pytest.mark.parametrize(
+    ("arch", "compat"),
+    [("llama", ModelCompat.SUPPORTED), ("no-such-arch", ModelCompat.UNSUPPORTED)],
+)
+def test_an_installed_row_carries_the_verdict_of_the_engines(
+    monkeypatch, manager, arch, compat
+) -> None:
+    offers = [EngineOffer(LLAMA, EngineState.INSTALLED)]
+    monkeypatch.setattr("lilbee.catalog.query.default_offers", lambda: offers)
+    _serve(monkeypatch, _repo_payload(_CHAT_REPO) | {"gguf": {"total": 8, "architecture": arch}})
+    result = get_catalog(
+        hf_client=get_services().hf_client, model_manager=manager, task=ModelTask.CHAT, limit=100
+    )
+    rows = [m for m in result.models if m.hf_repo == _CHAT_REPO]
+    assert [m.compat for m in rows] == [compat]
+    assert _CHAT_REPO not in [h.hf_repo for h in result.hidden]
+
+
+def test_a_pick_of_an_unlisted_architecture_stays_when_installed_in_another_letter_case(
+    hub_down, manager, monkeypatch
+) -> None:
+    pick = SAMPLE_PICKS[0]
+    install_fake_model(pick.hf_repo.lower(), "tiny-1b-Q4_K_M.gguf", pick.task)
+    monkeypatch.setattr(
+        "lilbee.catalog.runnable.judged",
+        lambda model, *_args: replace(model, compat=ModelCompat.UNSUPPORTED),
+    )
+    result = get_catalog(
+        hf_client=get_services().hf_client, model_manager=manager, task=pick.task, featured=True
+    )
+    assert [m.hf_repo for m in result.models] == [pick.hf_repo]
+
+
+def test_a_repo_read_states_the_architecture_of_its_config(monkeypatch) -> None:
+    config = {"model_type": "tidal", "architectures": ["TidalForCausalLM"]}
+    _serve(monkeypatch, _repo_payload(_CHAT_REPO) | {"config": config})
+    row = make_hf_client(cfg).fetch_model(_CHAT_REPO, ModelFormat.GGUF)
+    assert row is not None
+    assert (row.model_type, row.classes) == ("tidal", ("TidalForCausalLM",))
+
+
 def test_a_repo_read_is_cached(hub_lists_the_installed_model) -> None:
     client = make_hf_client(cfg)
     first = client.fetch_model(_CHAT_REPO, ModelFormat.GGUF)
@@ -344,7 +386,7 @@ def test_an_installed_pick_the_host_refuses_is_not_also_listed_as_hidden(
 def test_an_engine_listed_row_stands_for_its_installed_model(
     hub_down, manager, monkeypatch
 ) -> None:
-    listed = _hub_row()
+    listed = replace(_hub_row(), compat=ModelCompat.UNKNOWN)
     monkeypatch.setattr("lilbee.catalog.query._engine_rows", lambda offers, **_kwargs: [listed])
     result = get_catalog(
         hf_client=get_services().hf_client, model_manager=manager, task=ModelTask.CHAT, limit=100
@@ -515,7 +557,7 @@ def _row_of_a_silent_hub(hub: CatalogModel, local: CatalogModel) -> CatalogModel
     """The catalog row of an installed model that the Hub describes as *hub*."""
     manager = mock.Mock()
     manager.installed_entries.return_value = [local]
-    manager.list_installed.return_value = [local.ref]
+    manager.list_installed.return_value = [local.pull_ref]
     hf_client = make_hf_client(cfg)
     with mock.patch.object(type(hf_client), "fetch_model", return_value=hub):
         rows = get_catalog(hf_client=hf_client, model_manager=manager, installed=True).models
@@ -539,6 +581,26 @@ def test_a_row_takes_each_figure_the_hub_does_not_state_from_the_install(
     row = _row_of_a_silent_hub(silent, local)
     assert (row.hf_repo, row.downloads) == (repo, 77)
     assert (row.params, row.size_gb, row.min_ram_gb) == (8 * 10**9, 3.5, 5.0)
+
+
+def test_an_installed_row_of_a_renamed_repo_keeps_its_local_id(hub_down) -> None:
+    local = make_test_catalog_model(hf_repo=_CHAT_REPO)
+    renamed = replace(make_test_catalog_model(hf_repo="acme/Borealis-8B-GGUF"), downloads=77)
+    row = _row_of_a_silent_hub(renamed, local)
+    assert (row.hf_repo, row.downloads) == (_CHAT_REPO, 77)
+
+
+def test_an_installed_row_names_its_format_on_a_host_that_does_not_run_it(
+    hub_down, monkeypatch
+) -> None:
+    both = frozenset({ModelFormat.GGUF, ModelFormat.MLX})
+    monkeypatch.setattr(
+        "lilbee.catalog.query.runnable_formats",
+        lambda formats, *_args: frozenset(formats) - {ModelFormat.MLX},
+    )
+    hub = replace(make_test_catalog_model(hf_repo=_CHAT_REPO), format=ModelFormat.MLX, formats=both)
+    local = replace(hub, formats=frozenset({ModelFormat.MLX}))
+    assert _row_of_a_silent_hub(hub, local).formats == both
 
 
 def test_both_sizes_come_from_the_hub_when_it_states_one(hub_down) -> None:

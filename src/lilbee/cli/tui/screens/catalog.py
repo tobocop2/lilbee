@@ -1370,7 +1370,7 @@ class CatalogScreen(Screen[None]):
         rows: list[LocalCatalogRow] = []
         local = self._installed_repos()
         for m in self._hf_models:
-            if repo_key(m.hf_repo) in local:
+            if m.listed_by is None and repo_key(m.hf_repo) in local:
                 continue
             installed = self._is_installed(m.ref, repo=m.hf_repo, filename=m.gguf_filename)
             rows.append(catalog_to_row(m, installed, self._engine_reads))
@@ -1383,15 +1383,16 @@ class CatalogScreen(Screen[None]):
         return {repo_key(m.hf_repo) for m in self._installed_entries}
 
     def _all_installed_rows(self) -> list[LocalCatalogRow]:
-        """One row per installed repo that no featured family lists."""
+        """One row per installed repo that no featured family and no engine's model list names."""
         key = self._local_rows_data_key()
         cached = self._installed_rows_cache
         if cached is not None and cached.key == key:
             return cached.rows
-        family_repos = {repo_key(v.hf_repo) for f in self._families for v in f.variants}
+        named = {repo_key(v.hf_repo) for f in self._families for v in f.variants}
+        named |= {repo_key(m.hf_repo) for m in self._hf_models if m.listed_by is not None}
         entries: dict[str, CatalogModel] = {}
         for m in self._installed_entries:
-            if repo_key(m.hf_repo) not in family_repos:
+            if repo_key(m.hf_repo) not in named:
                 entries.setdefault(repo_key(m.hf_repo), m)
         reads = self._engine_reads or engine_service.read_engines()
         rows = [catalog_to_row(m, True, reads) for m in entries.values()]
@@ -2308,7 +2309,9 @@ class CatalogScreen(Screen[None]):
         remote_rows = self._all_remote_rows()
         installed_rows = self._all_installed_rows()
         for_you = for_you_by_role(family_rows + installed_rows + hf_rows)
-        collection = [r for r in family_rows + installed_rows + remote_rows if r.installed][:6]
+        listed_rows = [r for r in hf_rows if r.listed_by is not None]
+        local_rows = family_rows + installed_rows + listed_rows + remote_rows
+        collection = [r for r in local_rows if r.installed][:6]
         taken_refs = {r.ref for r in for_you}
         fresh = sorted(
             (r for r in hf_rows if not r.featured and r.ref not in taken_refs),

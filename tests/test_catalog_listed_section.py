@@ -134,6 +134,27 @@ def test_an_installed_listed_row_stays_when_no_engine_lists_its_architecture(
     assert listed_models(ModelTask.CHAT, hf_client=client) == []
 
 
+def test_a_listing_without_the_listed_rows_leaves_the_installed_ones_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _browse(monkeypatch)
+    client = get_services().hf_client
+    local = dataclasses.replace(_hub_row(0), hf_repo="acme/local")
+    manager = SimpleNamespace(
+        list_installed=lambda: ["acme/local/m.gguf"], installed_entries=lambda: [local, ROWS[0]]
+    )
+    monkeypatch.setattr(client, "fetch_model", lambda repo, fmt: None)
+    refs = {}
+    for listed in (True, False):
+        page = get_catalog(
+            task=ModelTask.CHAT, listed=listed, limit=100, hf_client=client, model_manager=manager
+        )
+        refs[listed] = [m.pull_ref for m in page.models]
+    hub = [f"hub/model-{n}" for n in range(HUB_ROWS)]
+    assert sorted(refs[True]) == sorted(["acme/local", *CHAT_REFS, *hub])
+    assert refs[False] == hub
+
+
 def test_an_enriched_row_keeps_the_engine_name() -> None:
     page = _query.CatalogResult(total=1, limit=1, offset=0, models=[_listed_row()])
     assert [e.listed_by for e in enrich_catalog(page, set())] == [EngineName.LEMONADE]
@@ -280,6 +301,30 @@ async def test_the_screen_keeps_an_installed_listed_row_of_an_unlisted_architect
     async with _App().run_test(size=(120, 40)) as pilot:
         screen = await _chat_tab(pilot)
         assert _headings(screen)[-1].split("\n")[:2] == [HEADING, "1 models"]
+
+
+async def test_an_installed_listed_model_has_one_row_in_its_section(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _browse(monkeypatch)
+    held = ROWS[0]
+    manager = get_services().model_manager
+    monkeypatch.setattr(manager, "list_native_identities", lambda: frozenset({held.hf_repo}))
+    monkeypatch.setattr(manager, "installed_entries", lambda: [held])
+    monkeypatch.setattr(get_services().hf_client, "fetch_model", lambda repo, fmt: None)
+    async with _App().run_test(size=(120, 40)) as pilot:
+        screen = await _chat_tab(pilot)
+        grids = screen._grid_container.query(ModelGrid)
+        named = [(g.name, r) for g in grids for r in g.rows if r.ref == held.ref]
+        assert [(name, r.listed_by, r.installed) for name, r in named] == [
+            (HEADING, EngineName.LEMONADE, True)
+        ]
+        assert _headings(screen)[-1].split("\n")[1] == f"{len(CHAT_REFS)} models"
+        rows = screen._all_installed_rows() + screen._all_hf_rows()
+        assert [r.ref for r in rows if r.installed] == [held.ref]
+        await pilot.press("1")
+        collection = screen.query_one("#discover-grid-collection", ModelGrid)
+        assert await wait_until(pilot, lambda: [r.ref for r in collection.rows] == [held.ref])
 
 
 async def test_the_grid_keeps_the_other_rows_above_the_whole_list(
