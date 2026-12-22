@@ -115,7 +115,7 @@ linux_add_rocm_repo() {
 linux_install_rocm() {
   # Version comes from engine-versions.env; see its note on why it is pinned.
   local version="${ENGINE_ROCM_VERSION:?ENGINE_ROCM_VERSION is required}"
-  local series="${version%.*}"
+  local series="${version%.0}"
   local root="/opt/rocm-${version}"
   local codename
   codename=$(. /etc/os-release && echo "${VERSION_CODENAME}")
