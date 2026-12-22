@@ -214,6 +214,21 @@ def test_a_repo_read_is_cached(hub_lists_the_installed_model) -> None:
     assert hub_lists_the_installed_model == [_CHAT_REPO]
 
 
+def test_a_safetensors_repo_read_keeps_its_parameter_count(monkeypatch) -> None:
+    repo = "acme/Tidal-7B"
+    payload = {
+        "id": repo,
+        "pipeline_tag": "text-generation",
+        "cardData": {"description": "A tide table model."},
+        "safetensors": {"parameters": {"BF16": 7_000_000_000}, "total": 7_000_000_000},
+        "siblings": [{"rfilename": "model.safetensors"}],
+    }
+    _serve(monkeypatch, payload)
+    row = make_hf_client(cfg).fetch_model(repo, ModelFormat.SAFETENSORS)
+    assert row is not None
+    assert (row.params, row.description) == (7e9, "A tide table model.")
+
+
 def test_each_installed_repo_gets_its_own_hub_row(monkeypatch, manager) -> None:
     embed = _repo_payload(_EMBED_REPO) | {"downloads": 7}
     embed["siblings"] = [{"rfilename": "harbor-Q4_K_M.gguf"}]
@@ -235,9 +250,7 @@ def test_an_installed_row_lists_only_formats_this_host_runs(monkeypatch, manager
         "lilbee.catalog.query.runnable_formats",
         lambda formats, *_args: frozenset(formats) - {ModelFormat.MLX},
     )
-    result = get_catalog(
-        hf_client=get_services().hf_client, model_manager=manager, installed=True
-    )
+    result = get_catalog(hf_client=get_services().hf_client, model_manager=manager, installed=True)
     (row,) = [m for m in result.models if m.hf_repo == _CHAT_REPO]
     assert row.formats == frozenset({ModelFormat.GGUF})
 

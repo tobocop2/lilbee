@@ -26,8 +26,8 @@ from lilbee.catalog.picks import get_picks
 from lilbee.catalog.refs import (
     GGUF_GLOB,
     installed_keys,
-    repo_key,
     parse_model_ref,
+    repo_key,
 )
 from lilbee.catalog.runnable import (
     TASK_ROLE,

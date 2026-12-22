@@ -16,9 +16,9 @@ from lilbee.catalog.refs import (
     canonical_ref,
     hf_repo_from_ref,
     installed_keys,
-    repo_key,
     is_native_gguf_shape,
     model_format,
+    repo_key,
     without_format,
 )
 from lilbee.catalog.types import ModelCompat, ModelFormat, ModelSource, ModelTask

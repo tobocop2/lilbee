@@ -267,6 +267,12 @@ def _shown_sections(container: Widget) -> tuple[list[ModelGrid], list[Static]]:
     return grids, headings
 
 
+def _installed_name(name: str, installed: set[str]) -> str | None:
+    """The entry of *installed* that *name* spells in any letter case, or None."""
+    wanted = repo_key(name)
+    return next((n for n in installed if repo_key(n) == wanted), None)
+
+
 class _CatalogPane(TabPane):
     """A tab pane whose focus never picks its tab."""
 
@@ -1484,16 +1490,11 @@ class CatalogScreen(Screen[None]):
 
     def _is_installed(self, name: str, repo: str = "", filename: str = "") -> bool:
         """Check if a model is installed by name or source repo/filename."""
-        if self._installed_name(name) is not None:
+        if _installed_name(name, self._installed_names) is not None:
             return True
         if repo and filename:
-            return self._installed_name(f"{repo}/{filename}") is not None
+            return _installed_name(f"{repo}/{filename}", self._installed_names) is not None
         return False
-
-    def _installed_name(self, name: str) -> str | None:
-        """The installed identity that *name* spells in any letter case, or None."""
-        wanted = repo_key(name)
-        return next((n for n in self._installed_names if repo_key(n) == wanted), None)
 
     def _sort_rows(self, rows: list[LocalCatalogRow]) -> list[LocalCatalogRow]:
         """Sort rows: featured first, then by current sort column."""
@@ -1802,7 +1803,7 @@ class CatalogScreen(Screen[None]):
         if not isinstance(row, LocalCatalogRow) or not row.installed:
             return None
         ref = self._resolve_delete_ref(row.ref)
-        return self._installed_name(ref)
+        return _installed_name(ref, self._installed_names)
 
     def on_key(self, event: Key) -> None:
         """Intercept 1-6 to jump tabs even when a focused widget owns digits.
@@ -2523,7 +2524,7 @@ class CatalogScreen(Screen[None]):
         so it answers either ref shape; remote presence is asked of the
         manager directly.
         """
-        if self._installed_name(model_name) is not None:
+        if _installed_name(model_name, self._installed_names) is not None:
             return True
         return get_services().model_manager.is_installed(model_name, ModelSource.REMOTE)
 
