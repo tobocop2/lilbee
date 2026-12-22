@@ -263,44 +263,18 @@ wait_for = "Bge Reranker v2 m3"
 [scenario.steps.expect]
 screen_contains = ["Bge Reranker v2 m3", "rerank"]
 
-# Issue #2374: a number key sent while the previous tab loads can be lost. The second 6 goes when #2374 is fixed.
+# The Library tab opens with the cursor on the first Installed card, which holds the delete hint.
 [[scenario.steps]]
 kind = "tui"
-keys = ["6", "6"]
-wait_for = "lm studio"
-[scenario.steps.expect]
-screen_contains = ["scripted-writer", "installed"]
-
-# Issue #2362: a number-key tab switch drops focus, so g and d do nothing until a cursor key places the cursor.
-# Whether the grid already holds focus here depends on when its rows land, so a Down key may move the
-# cursor off the Installed cards. The filter key and Escape put focus on the first grid in both cases.
-[[scenario.steps]]
-kind = "tui"
-keys = ["/"]
-[scenario.steps.expect]
-screen_contains = ["6 Library"]
-
-[[scenario.steps]]
-kind = "tui"
-keys = ["Escape"]
-[scenario.steps.expect]
-screen_contains = ["6 Library"]
-
-[[scenario.steps]]
-kind = "tui"
-keys = ["g"]
-[scenario.steps.expect]
-screen_contains = ["6 Library"]
-
-[[scenario.steps]]
-kind = "tui"
+keys = ["6"]
 wait_for = "D / ⌫ to delete"
 [scenario.steps.expect]
-screen_contains = ["D / ⌫ to delete"]
+screen_contains = ["scripted-writer", "installed", "D / ⌫ to delete"]
 
+# The Installed cards sort by name: Qwen3 is first and scripted-writer is last.
 [[scenario.steps]]
 kind = "tui"
-keys = ["d"]
+keys = ["G", "d"]
 wait_for = "Delete scripted-writer?"
 [scenario.steps.expect]
 screen_contains = ["Delete scripted-writer? Press d again to confirm"]
@@ -313,10 +287,10 @@ wait_for = "doesn't remove them"
 [scenario.steps.expect]
 screen_contains = ["doesn't remove them"]
 
-# G moves to the Qwen card, so BSpace asks about a model that no earlier toast names.
+# g moves to the Qwen card, so BSpace asks about a model that no earlier toast names.
 [[scenario.steps]]
 kind = "tui"
-keys = ["G", "BSpace"]
+keys = ["g", "BSpace"]
 wait_for = "Delete Qwen/"
 [scenario.steps.expect]
 screen_contains = ["Delete Qwen/Qwen3-4B-GGUF? Press d again to confirm"]
