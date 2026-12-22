@@ -1810,7 +1810,8 @@ class CatalogScreen(Screen[None]):
     def _pane_grids_with_rows(self) -> list[ModelGrid]:
         """The active pane's ModelGrids that have cards and are not being removed."""
         try:
-            return [g for g in _shown_sections(self._grid_container)[0] if g.rows]
+            # A grid keeps display False from its removal until it leaves the DOM.
+            return [g for g in self._grid_container.query(ModelGrid) if g.rows and g.display]
         except NoMatches:
             return []
 
