@@ -118,7 +118,7 @@ def runnable_engines(host: HostCaps, offers: Sequence[EngineOffer]) -> list[Engi
     return [
         o.adapter
         for o in offers
-        if _lists(o.adapter, host)
+        if lists_models(o.adapter, host)
         and (
             o.state is EngineState.INSTALLED
             or (o.state is EngineState.INSTALLABLE and install_offered(o.adapter.name, host))

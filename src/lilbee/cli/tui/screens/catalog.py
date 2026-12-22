@@ -1006,7 +1006,10 @@ class CatalogScreen(Screen[None]):
     @work(thread=True, name=_WORKER_FETCH_HF)
     def _fetch_initial_hf_models_for_task(self, task: ModelTask) -> list[CatalogModel]:
         """Fetch the listed rows and the first HF page for *task*."""
-        listed = listed_models(task, hf_client=get_services().hf_client)
+        services = get_services()
+        listed = listed_models(
+            task, hf_client=services.hf_client, model_manager=services.model_manager
+        )
         return listed + self._fetch_hf_page_for_task(task)
 
     @work(thread=True, name=_WORKER_FETCH_REMOTE)

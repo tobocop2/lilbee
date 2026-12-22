@@ -171,12 +171,15 @@ def _scan_formats(
     return sorted(runnable_formats(wanted, host, ready) - {ModelFormat.XDNA})
 
 
-def listed_models(task: ModelTask, *, hf_client: HfClient) -> list[CatalogModel]:
+def listed_models(
+    task: ModelTask, *, hf_client: HfClient, model_manager: Any = None
+) -> list[CatalogModel]:
     """Every *task* row of the model lists whose engine runs on this host, in file order."""
     host = runnable.session_host()
     offers = default_offers()
     rows = _listed_rows(host, offers, hf_client)
-    return [m for m in _runnable_rows(rows, host, offers, []) if m.task == task]
+    on_disk = _installed_rows(model_manager)
+    return [m for m in _runnable_rows(rows, host, offers, [], on_disk) if m.task == task]
 
 
 def _listed_rows(

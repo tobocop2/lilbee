@@ -21,7 +21,7 @@ from lilbee.catalog import runnable
 from lilbee.catalog.formatting import enrich_catalog
 from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.query import get_catalog, listed_models
-from lilbee.catalog.types import KeyStatus, ModelFormat, ModelTask
+from lilbee.catalog.types import KeyStatus, ModelCompat, ModelFormat, ModelTask
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.screens import catalog as catalog_screen
 from lilbee.cli.tui.screens.catalog import CatalogScreen
@@ -116,6 +116,22 @@ def test_a_listed_row_that_no_engine_runs_here_is_left_out(
     monkeypatch.setattr(client, "fetch_engine_models", lambda engine: [foreign, *ROWS])
     rows = listed_models(ModelTask.CHAT, hf_client=client)
     assert [m.pull_ref for m in rows] == CHAT_REFS
+
+
+def test_an_installed_listed_row_stays_when_no_engine_lists_its_architecture(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _browse(monkeypatch)
+    monkeypatch.setattr(
+        runnable,
+        "judged",
+        lambda model, engines, host: dataclasses.replace(model, compat=ModelCompat.UNSUPPORTED),
+    )
+    client = get_services().hf_client
+    manager = SimpleNamespace(list_installed=lambda: [CHAT_REFS[0]])
+    kept = listed_models(ModelTask.CHAT, hf_client=client, model_manager=manager)
+    assert [m.pull_ref for m in kept] == CHAT_REFS[:1]
+    assert listed_models(ModelTask.CHAT, hf_client=client) == []
 
 
 def test_an_enriched_row_keeps_the_engine_name() -> None:
@@ -247,6 +263,23 @@ async def test_a_tab_key_pressed_as_the_screen_opens_still_fetches_that_tab(
             pilot, lambda: any(h.startswith(HEADING) for h in _headings(screen)), timeout=5.0
         )
         assert shown, _headings(screen)
+
+
+async def test_the_screen_keeps_an_installed_listed_row_of_an_unlisted_architecture(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _browse(monkeypatch)
+
+    def judged(model: CatalogModel, engines: object, host: object) -> CatalogModel:
+        if model.listed_by is None:
+            return model
+        return dataclasses.replace(model, compat=ModelCompat.UNSUPPORTED)
+
+    monkeypatch.setattr(runnable, "judged", judged)
+    monkeypatch.setattr(get_services().model_manager, "list_installed", lambda: [CHAT_REFS[0]])
+    async with _App().run_test(size=(120, 40)) as pilot:
+        screen = await _chat_tab(pilot)
+        assert _headings(screen)[-1].split("\n")[:2] == [HEADING, "1 models"]
 
 
 async def test_the_grid_keeps_the_other_rows_above_the_whole_list(
