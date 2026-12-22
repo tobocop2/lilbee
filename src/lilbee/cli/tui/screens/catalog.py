@@ -54,7 +54,6 @@ from lilbee.cli.tui.screens.catalog_grouping import (
     flatten_sections,
     for_you_by_role,
     group_frontier_rows,
-    group_rows_for_grid,
     group_task_rows_with_picks,
     row_cache_signature,
     sort_installed,
@@ -1171,6 +1170,7 @@ class CatalogScreen(Screen[None]):
         frontier = self._build_frontier_rows(search)
         self._render_library_list(installed_rows, frontier)
         self._render_library_grid(installed_rows, frontier)
+        self._update_sort_label()
 
     def _render_library_list(
         self,
@@ -1214,14 +1214,11 @@ class CatalogScreen(Screen[None]):
                 heading.update(section.heading)
                 grid.set_rows(section.rows)
             return
+        focus_anchor = self._capture_focused_section()
         container.remove_children()
-        for section in sections:
-            container.mount_all(
-                [
-                    Static(section.heading, classes="section-heading"),
-                    ModelGrid(section.rows, name=section.heading, classes="catalog-section"),
-                ]
-            )
+        grids = [self._mount_grid_section(section, container) for section in sections]
+        if grids and focus_anchor is not None and self._pane_is_shown(container):
+            self._restore_focused_section(grids, focus_anchor)
 
     def _get_search_text(self) -> str:
         # Deferred refresh callbacks can land while the screen is between
@@ -1437,6 +1434,9 @@ class CatalogScreen(Screen[None]):
         if self._active_tab_id_cache == TAB_DISCOVER:
             # Discover paints rails via _populate_discover_rails, never sections.
             return
+        if self._active_tab_id_cache == TAB_LIBRARY:
+            self._populate_library_list()
+            return
         if not self._grid_mounted():
             return
         prep = self._prepare_grid_refresh()
@@ -1500,22 +1500,17 @@ class CatalogScreen(Screen[None]):
             return None
         self._grid_cache_keys[active_tab] = row_key
         filter_changed = previous_key is not None and previous_key.search != search
-        if active_tab in TASK_TAB_IDS:
-            active_task = TAB_ID_TO_TASK[active_tab]
-            task_label = active_task.value.capitalize()
-            # Split locals and frontier so the picks/installed grouping
-            # only sees LocalCatalogRow (it reads .featured / .installed
-            # which FrontierCatalogRow doesn't carry). Frontier rows land
-            # under their own "Cloud" section appended below.
-            frontier_only = [r for r in tab_rows if r.kind == CatalogRowKind.FRONTIER]
-            sections = [s for s in group_task_rows_with_picks(local_tab_rows, task_label) if s.rows]
-            if frontier_only:
-                sections.append(GridSection(heading="Cloud", rows=list(frontier_only)))
-            hf_count = sum(1 for r in hf_rows if r.task == active_task.value)
-        else:
-            library_rows = sort_installed(local_tab_rows)
-            sections = [s for s in group_rows_for_grid(library_rows) if s.rows]
-            hf_count = len(hf_rows)
+        active_task = TAB_ID_TO_TASK[active_tab]
+        task_label = active_task.value.capitalize()
+        # Split locals and frontier so the picks/installed grouping only sees
+        # LocalCatalogRow (it reads .featured / .installed, which
+        # FrontierCatalogRow doesn't carry). Frontier rows land under their own
+        # "Cloud" section appended below.
+        frontier_only = [r for r in tab_rows if r.kind == CatalogRowKind.FRONTIER]
+        sections = [s for s in group_task_rows_with_picks(local_tab_rows, task_label) if s.rows]
+        if frontier_only:
+            sections.append(GridSection(heading="Cloud", rows=list(frontier_only)))
+        hf_count = sum(1 for r in hf_rows if r.task == active_task.value)
         if search:
             # A filtered catalog is one result set, not a taxonomy: matches
             # render flat so the viewport holds cards instead of headings.
@@ -1648,13 +1643,9 @@ class CatalogScreen(Screen[None]):
     ) -> list[CatalogRow]:
         """Slice the source row list for what the active task tab should render.
 
-        Library/Discover bypass this (their refresh paths build their own
-        slices). For task tabs, returns rows for the matching ModelTask
-        further filtered by the per-tab SourceMode chip; CLOUD and BOTH
-        also union the matching frontier rows.
+        Returns rows for the matching ModelTask further filtered by the per-tab
+        SourceMode chip; CLOUD and BOTH also union the matching frontier rows.
         """
-        if active_tab not in TASK_TAB_IDS:
-            return list(all_rows)
         active_task = TAB_ID_TO_TASK[active_tab]
         mode = self._source_modes.get(active_tab, SourceMode.LOCAL)
         local_for_task: list[CatalogRow] = []
@@ -1889,15 +1880,15 @@ class CatalogScreen(Screen[None]):
 
     def _refresh_list(self) -> None:
         """Rebuild the list view for the active tab; per-tab cache key skips no-op rebuilds."""
+        active_tab = self._active_tab_id_cache
+        if active_tab == TAB_LIBRARY:
+            self._populate_library_list()
+            return
         if not self._list_mounted():
             return
-        active_tab = self._active_tab_id_cache
         all_rows = self._sort_rows(self._build_rows())
-        if active_tab in TASK_TAB_IDS:
-            active_task = TAB_ID_TO_TASK[active_tab]
-            self._rows = [r for r in all_rows if r.task == active_task.value]
-        else:
-            self._rows = sort_installed(all_rows)
+        active_task = TAB_ID_TO_TASK[active_tab]
+        self._rows = [r for r in all_rows if r.task == active_task.value]
         search = self._get_search_text()
         # _data_version mirrors the grid key: worker landings must repaint
         # even when (name, installed) shapes coincide.
