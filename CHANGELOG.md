@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Remote providers now run on liter-llm 3. A Bedrock reply that the context window cuts off now reads as cut off. Gemini and Vertex AI replies blocked by Model Armor, or for a prohibited or recited image, now read as blocked. The list of hosted models comes from liter-llm, so it changes too: some models leave it (`gpt-4` and `gpt-5` at OpenAI among them) and new ones appear.
+
 In the model catalog, a tab that you pick with a number key, `<` or `>` now stays open. Before, if you pressed the key just as the previous tab finished loading, the catalog switched straight back to that tab.
 
 `lilbee engine update [ENGINE]` is new. It gets a newer engine pack without a new lilbee release. It downloads the pack, checks the digest and the licence, starts the new build once, and then removes the old build. If a step fails, the old build stays. `/engine update` in chat, the Engines tab in Settings, `POST /api/engines/update` and the `engine_update` MCP tool do the same.
