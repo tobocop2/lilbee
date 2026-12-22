@@ -13,7 +13,7 @@ from lilbee.catalog.models import ListsModels, estimate_min_ram_gb
 from lilbee.catalog.refs import parse_model_ref
 from lilbee.catalog.types import ModelFormat, ModelTask
 from lilbee.providers.fleet.engines import LLAMA
-from lilbee.providers.fleet.engines.lemonade import LEMONADE
+from lilbee.providers.fleet.engines.lemonade import _FLM_TAG, LEMONADE
 from lilbee.providers.fleet.engines.lemonade_models import parse_models
 
 PINNED = json.loads(
@@ -224,7 +224,7 @@ def test_parsing_leaves_the_payload_unchanged() -> None:
 def test_the_adapter_publishes_the_list_of_its_pinned_build() -> None:
     assert isinstance(LEMONADE, ListsModels)
     assert LEMONADE.models_url == (
-        "https://raw.githubusercontent.com/ROCm/FastFlowLM/v1.0.7/src/model_list.json"
+        f"https://raw.githubusercontent.com/ROCm/FastFlowLM/{_FLM_TAG}/src/model_list.json"
     )
     assert [m.hf_repo for m in LEMONADE.parse_models(PINNED)] == _refs(PINNED)
 

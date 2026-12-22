@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from lilbee._generated.engine_pins import TEI_VERSION
 from lilbee.core import cached_fetch
 from lilbee.core.cached_fetch import read_cache, write_cache
 from lilbee.providers.fleet import engine_index, engine_manifest
@@ -198,11 +199,11 @@ def test_the_platforms_of_a_version_hold_the_cell_of_the_host_or_nothing() -> No
     from lilbee.providers.fleet.engine_manifest import MANIFESTS
 
     key = "linux-x86_64-cpu"
-    assert engine_manifest.pack_platforms("tei", "1.9.4", HOST, "cpu") == {
-        key: MANIFESTS["tei"]["1.9.4"][key]
+    assert engine_manifest.pack_platforms("tei", TEI_VERSION, HOST, "cpu") == {
+        key: MANIFESTS["tei"][TEI_VERSION][key]
     }
     assert engine_manifest.pack_platforms("tei", "0.0.0", HOST, "cpu") == {}
-    assert engine_manifest.pack_platforms("tei", "1.9.4", HOST, None) == {}
+    assert engine_manifest.pack_platforms("tei", TEI_VERSION, HOST, None) == {}
 
 
 def test_the_tool_is_found_in_the_bin_folder_of_a_build(tmp_path: Path) -> None:

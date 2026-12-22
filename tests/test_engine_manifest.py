@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from lilbee._generated.engine_pins import TEI_VERSION
 from lilbee.catalog import runnable
 from lilbee.providers.fleet import engine_manifest, engine_store, host_caps
 from lilbee.providers.fleet.engine_manifest import MANIFESTS
@@ -272,7 +273,7 @@ def test_a_pin_whose_version_is_not_in_the_table_has_no_pack(
 def test_a_published_pack_reaches_the_pin_with_its_url_size_and_floor(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    file = wheel_name(EngineName.TEI, "1.9.4", "linux-x86_64-cpu", "2.34")
+    file = wheel_name(EngineName.TEI, TEI_VERSION, "linux-x86_64-cpu", "2.34")
     monkeypatch.setattr(engine_manifest, "MANIFESTS", render_table([(file, LINUX, 777)]))
     lock = pin_lock(_pin(monkeypatch, EngineName.TEI, "Linux", "x86_64"))
     asset = lock.platforms["linux-x86_64-cpu"]
@@ -283,7 +284,7 @@ def test_a_published_pack_reaches_the_pin_with_its_url_size_and_floor(
 def test_ik_llama_version_is_a_pep_440_version() -> None:
     from packaging.version import Version
 
-    assert ik_llama.VERSION == "0+gitacb18b1da8df"
+    assert f"0+git{ik_llama.IK_LLAMA_COMMIT[:12]}" == ik_llama.VERSION
     assert str(Version(ik_llama.VERSION)) == ik_llama.VERSION
 
 
@@ -305,14 +306,14 @@ SHIPPED_IK = {
         None,
         "linux-x86_64-cpu",
         "f54f8067f0f7d62a8c46aec0cc06f2d6e34f49fb74de6a9e012db57931548b3f",
-        "lilbee_engine_ik_llama_cpp-0+gitacb18b1da8df-4.cpu-py3-none-manylinux_2_34_x86_64.whl",
+        f"lilbee_engine_ik_llama_cpp-{ik_llama.VERSION}-4.cpu-py3-none-manylinux_2_34_x86_64.whl",
         "engine-packs-20261208-ik5",
     ),
     "cuda": (
         _IK_L4,
         "linux-x86_64-cuda",
         "46eab66cd206a58ecd4b5164a31ce11972cac620de0fe19cfb014499f886dda2",
-        "lilbee_engine_ik_llama_cpp-0+gitacb18b1da8df-3.cuda-py3-none-manylinux_2_34_x86_64.whl",
+        f"lilbee_engine_ik_llama_cpp-{ik_llama.VERSION}-3.cuda-py3-none-manylinux_2_34_x86_64.whl",
         "engine-packs-20261208-ik5",
     ),
 }

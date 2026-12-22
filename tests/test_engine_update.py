@@ -16,6 +16,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from typer.testing import CliRunner
 
+from lilbee._generated.engine_pins import TEI_VERSION
 from lilbee.app import engine_service
 from lilbee.cli import app as cli_app
 from lilbee.cli.tui.engine_commands import run_engine_command
@@ -244,13 +245,15 @@ def test_the_pinned_version_keeps_the_compiled_one_while_that_build_is_installed
     tmp_path: Path,
 ) -> None:
     cfg.models_dir = tmp_path / "models"
-    for version in ("1.9.4", "1.9.5"):
+    series, patch = TEI_VERSION.rsplit(".", 1)
+    next_patch = f"{series}.{int(patch) + 1}"
+    for version in (TEI_VERSION, next_patch):
         (engines_root(tmp_path / "models") / "tei" / f"{version}-cpu").mkdir(parents=True)
-    newer = _row(_base(), version="1.9.5")
+    newer = _row(_base(), version=next_patch)
     (engines_root(tmp_path / "models") / CACHE_NAME).write_text(
         json.dumps([newer]), encoding="utf-8"
     )
-    assert engine_manifest.pinned_version("tei", "1.9.4", HOST, "cpu") == "1.9.4"
+    assert engine_manifest.pinned_version("tei", TEI_VERSION, HOST, "cpu") == TEI_VERSION
 
 
 def test_update_refuses_an_unknown_engine() -> None:
@@ -537,7 +540,9 @@ def test_an_engine_launch_goes_on_when_the_list_cannot_be_read(tmp_path: Path) -
         record = _tei_pin(tmp_path)
         wait_for_refresh()
     fetch.assert_called_once_with(URL)
-    assert record["version"] == "1.9.4"
+    from lilbee.providers.fleet.engines import tei
+
+    assert record["version"] == tei._VERSION
 
 
 def test_an_engine_launch_reads_no_list_with_an_empty_address(tmp_path: Path) -> None:

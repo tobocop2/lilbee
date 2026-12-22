@@ -566,7 +566,7 @@ def test_the_adapter_ships_in_the_choice_table() -> None:
 
 
 INSTALL_GUIDE = "https://lemonade-server.ai/docs/guide/install/"
-EMBEDDABLE = "https://github.com/lemonade-sdk/lemonade/releases/tag/v2026.44.1"
+EMBEDDABLE = f"https://github.com/lemonade-sdk/lemonade/releases/tag/v{lemonade._VERSION}"
 USER_LEMOND = Path("/opt/lemonade/lemond")
 
 

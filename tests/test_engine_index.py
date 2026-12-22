@@ -17,6 +17,7 @@ from unittest.mock import MagicMock, patch
 import httpx
 import pytest
 
+from lilbee._generated.engine_pins import TEI_VERSION
 from lilbee.core import cached_fetch
 from lilbee.core.cached_fetch import write_cache
 from lilbee.providers.fleet import engine_index
@@ -84,9 +85,9 @@ def test_offer_names_the_newest_row_that_beats_the_installed_build() -> None:
 
 def test_offer_orders_two_builds_of_one_version_by_build_number() -> None:
     base = _base()
-    found = offer([_row(base, build=3)], "tei", "linux-x86_64-cpu", ("1.9.4", 2), LILBEE)
+    found = offer([_row(base, build=3)], "tei", "linux-x86_64-cpu", (TEI_VERSION, 2), LILBEE)
     assert found is not None and found["file"].endswith(".whl")
-    assert offer([_row(base, build=2)], "tei", "linux-x86_64-cpu", ("1.9.4", 2), LILBEE) is None
+    assert offer([_row(base, build=2)], "tei", "linux-x86_64-cpu", (TEI_VERSION, 2), LILBEE) is None
 
 
 def test_offer_orders_a_git_version_by_its_public_part_then_the_build() -> None:
@@ -418,8 +419,8 @@ def test_offer_keeps_the_first_of_two_rows_that_tie() -> None:
 
 def test_offer_names_a_row_one_build_above_the_installed_one() -> None:
     row = _row(_base(), build=3)
-    assert offer([row], "tei", "linux-x86_64-cpu", ("1.9.4", 2), LILBEE) == row
-    assert offer([row], "tei", "linux-x86_64-cpu", ("1.9.4", 3), LILBEE) is None
+    assert offer([row], "tei", "linux-x86_64-cpu", (TEI_VERSION, 2), LILBEE) == row
+    assert offer([row], "tei", "linux-x86_64-cpu", (TEI_VERSION, 3), LILBEE) is None
 
 
 def test_checked_rows_checks_every_row_range_after_a_row_with_none() -> None:

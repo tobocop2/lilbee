@@ -35,7 +35,7 @@ from tests._pack_workflow import (
 )
 from tests._published import render_table, wheel_name
 
-VERSION = "1.12032.1"
+VERSION = _WHEEL_VERSION
 SHA = "ab" * 32
 
 MAC = collect(system="Darwin", machine="arm64", cpu_info={}, nvidia=None, mac_ver="15.1")
@@ -316,8 +316,8 @@ def test_the_compute_floor_is_the_upstream_default_architecture_list_at_b12032()
 
 
 def test_the_pinned_wheel_version_is_derived_from_the_upstream_tag() -> None:
-    assert _UPSTREAM_TAG == "b12032"
-    assert _WHEEL_VERSION == "1.12032.1"
+    assert re.fullmatch(r"b\d+", _UPSTREAM_TAG)
+    assert f"1.{_UPSTREAM_TAG[1:]}.1" == _WHEEL_VERSION
 
 
 def test_the_pinned_upstream_tag_is_the_tag_the_llama_cells_build() -> None:

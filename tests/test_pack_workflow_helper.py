@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from _pytest.outcomes import Failed, Skipped
 
+from lilbee._generated.engine_pins import LLAMA_PACK_TAG
 from tests._pack_workflow import (
     CELLS_ENV,
     WORKFLOW_ENV,
@@ -48,7 +49,7 @@ def test_the_helper_skips_outside_ci_when_the_path_is_missing(
 
 
 def test_published_builds_reads_the_numbers_of_the_rows_that_name_the_wheel() -> None:
-    dist, version = "lilbee_engine_llama_cpp", "1.12032.1"
+    dist, version = "lilbee_engine_llama_cpp", f"1.{LLAMA_PACK_TAG.removeprefix('b')}.1"
     builds = published_builds(dist, version, "cpu", "manylinux_2_34_x86_64")
     assert builds
     assert all(isinstance(number, int) for number in builds)

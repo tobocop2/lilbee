@@ -331,7 +331,7 @@ def test_the_list_is_read_once_from_the_pinned_tag_and_cached(router: _Router) -
     first = client.fetch_engine_models(LEMONADE)
     second = client.fetch_engine_models(LEMONADE)
     assert router.urls == [LEMONADE.models_url]
-    assert "/v1.0.7/" in router.urls[0]
+    assert f"/{lemonade._FLM_TAG}/" in router.urls[0]
     assert (len(first), second is first) == (42, True)
 
 
