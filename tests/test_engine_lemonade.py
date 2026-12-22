@@ -17,7 +17,7 @@ from lilbee.catalog.types import ModelFormat, ModelTask
 from lilbee.core.config import cfg
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.engine_params import resolve_chat_ctx
-from lilbee.providers.fleet import engine_store, host_caps, model_memory
+from lilbee.providers.fleet import engine_index, engine_store, host_caps, model_memory
 from lilbee.providers.fleet.engines import LLAMA, choice, lemonade, proof
 from lilbee.providers.fleet.engines.base import PORT_SLOT, EngineName, LaunchRequest
 from lilbee.providers.fleet.engines.lemonade import LEMONADE
@@ -612,6 +612,23 @@ def test_g3_the_store_lookup_asks_for_lemond_of_the_pin_on_the_session_host(
     assert pin == LEMONADE.pin_record()
     assert tool == "lemond"
     assert host == runnable.session_host()
+
+
+def test_g3_the_pin_record_follows_an_installed_published_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg.models_dir = tmp_path / "models"
+    file = "lilbee_engine_lemonade-2099.1.0-1.npu-py3-none-manylinux_2_38_x86_64.whl"
+    digest = "ab" * 32
+    row = {"file": file, "url": f"https://example.com/packs/{file}", "sha256": digest, "size": 1}
+    folder = engine_store.engines_root(cfg.models_dir)
+    (folder / "lemonade" / "2099.1.0-npu").mkdir(parents=True)
+    (folder / engine_index.CACHE_NAME).write_text(json.dumps([row]), encoding="utf-8")
+    engine_index.PUBLISHED.reset()
+    monkeypatch.setattr(runnable, "session_host", lambda: _host("amd-xdna2-linux"))
+    record = LEMONADE.pin_record()
+    assert record["version"] == "2099.1.0"
+    assert record["sha256"] == digest
 
 
 def test_g3_a_missing_install_with_a_pack_gives_the_install_command(

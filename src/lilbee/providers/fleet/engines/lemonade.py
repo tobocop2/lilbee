@@ -24,7 +24,7 @@ from lilbee.providers.fleet.adapters import (
     attention_args,
 )
 from lilbee.providers.fleet.devices import DeviceProbe
-from lilbee.providers.fleet.engine_manifest import pack_digest, pack_platforms
+from lilbee.providers.fleet.engine_manifest import pack_digest, pack_platforms, pinned_version
 from lilbee.providers.fleet.engine_store import engines_root
 from lilbee.providers.fleet.engines.base import (
     PORT_SLOT,
@@ -359,14 +359,15 @@ class LemonadeAdapter:
         from lilbee.catalog.runnable import session_host
 
         host = session_host()
+        version = pinned_version(self.name.value, _VERSION, host, _BACKEND)
         return {
             "engine": self.name.value,
-            "version": _VERSION,
+            "version": version,
             "backend": _BACKEND,
-            "sha256": pack_digest(self.name.value, _VERSION, host, _BACKEND),
+            "sha256": pack_digest(self.name.value, version, host, _BACKEND),
             "tool": _TOOL,
             "launch": [_TOOL, "--port", PORT_SLOT],
-            "platforms": pack_platforms(self.name.value, _VERSION, host, _BACKEND),
+            "platforms": pack_platforms(self.name.value, version, host, _BACKEND),
             "memory": {"sizing": None, "rule": MemoryKind.FIXED_RESERVE.value},
             "licenses": _LICENCES,
             "libraries": self.pack_libraries(host.os),
