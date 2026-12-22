@@ -17,7 +17,7 @@ from lilbee.catalog.types import ModelFormat, ModelTask
 from lilbee.core.config import cfg
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.engine_params import resolve_chat_ctx
-from lilbee.providers.fleet import host_caps
+from lilbee.providers.fleet import host_caps, model_memory
 from lilbee.providers.fleet.engines import LLAMA, choice, lemonade, proof
 from lilbee.providers.fleet.engines.base import PORT_SLOT, EngineName, LaunchRequest
 from lilbee.providers.fleet.engines.lemonade import LEMONADE
@@ -364,7 +364,7 @@ def test_a_cpu_pooled_gguf_load_is_sized_as_llama_cpp_sizes_it(
     model = tmp_path / "m.gguf"
     model.write_bytes(b"GGUF")
     asked: list[MemoryRequest] = []
-    monkeypatch.setattr(type(LLAMA), "estimate_memory", lambda _, request: asked.append(request))
+    monkeypatch.setattr(model_memory, "estimate_gguf_cpu_decode", asked.append)
     request = MemoryRequest(
         model_path=model,
         ctx=2048,

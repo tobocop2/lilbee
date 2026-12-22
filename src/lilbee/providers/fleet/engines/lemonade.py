@@ -32,12 +32,11 @@ from lilbee.providers.fleet.engines.base import (
 )
 from lilbee.providers.fleet.engines.host_gate import PLATFORM_UNREAD, HostGate, npu_gate
 from lilbee.providers.fleet.engines.lemonade_models import parse_models
-from lilbee.providers.fleet.engines.llama import LLAMA
 from lilbee.providers.fleet.host_caps import HostArch, HostCaps, HostOS, NpuVendor
 from lilbee.providers.fleet.launch import InstanceLaunch
 from lilbee.providers.fleet.memory_types import MemoryEstimate, MemoryKind, MemoryRequest
-from lilbee.providers.fleet.model_memory import estimate_memory
-from lilbee.providers.gguf_meta import starts_with_gguf_magic
+from lilbee.providers.fleet.model_memory import estimate_gguf_memory, estimate_memory
+from lilbee.providers.gguf_meta import read_gguf_metadata, starts_with_gguf_magic
 from lilbee.providers.roles import RerankMode, RoleTarget, WorkerRole
 
 if TYPE_CHECKING:
@@ -391,7 +390,7 @@ class LemonadeAdapter:
 
     def estimate_memory(self, request: MemoryRequest) -> MemoryEstimate:
         if starts_with_gguf_magic(request.model_path):
-            return LLAMA.estimate_memory(request)
+            return estimate_gguf_memory(request)
         return estimate_memory(ModelFormat.XDNA, request)
 
     def check_readback(self, binary: Path) -> bool:
@@ -410,7 +409,7 @@ class LemonadeAdapter:
         holds.
         """
         if starts_with_gguf_magic(path):
-            return LLAMA.model_meta(path)
+            return read_gguf_metadata(path)
         window = read_context_length(path)
         return None if window is None else {"context_length": str(window)}
 
