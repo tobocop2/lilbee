@@ -18,6 +18,7 @@ import pytest
 
 from lilbee.app import engine_service
 from lilbee.app.services import get_services, set_services
+from lilbee.catalog import download
 from lilbee.core.config import cfg
 from lilbee.providers.fleet import engine_store
 from lilbee.providers.fleet.build_use import BuildHolds
@@ -200,6 +201,22 @@ def test_an_embedder_change_answers_409_before_the_stream_opens(
     assert world.builds() == [f"{NEW}-cpu"]
 
 
+def test_the_check_before_the_stream_asks_about_the_installed_build_of_the_offer(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.publish()
+
+    def check(store: Any, engine: str, version: str, backend: str, confirmed: bool) -> None:
+        if (engine, version, backend) == ("tei", OLD, "cpu"):
+            raise engine_service.EmbedConfirmRequiredError("docs", 3)
+
+    monkeypatch.setattr(engine_service, "_check_removal_keeps_embedder", check)
+    code, _, _ = _post(STREAM, {"engine": "tei"})
+
+    assert code == 409
+    assert world.downloads == []
+
+
 def test_an_unknown_engine_answers_422_before_the_stream_opens(world: World) -> None:
     code, text, _ = _post(STREAM, {"engine": "nonesuch"})
 
@@ -239,6 +256,16 @@ def test_a_start_is_refused_while_an_update_of_the_same_engine_runs(
     assert code == expected
 
 
+def test_the_refusal_while_every_engine_updates_says_so(world: World) -> None:
+    release = _registry().reserve("", lambda: None)
+    with create_test_client(ROUTES, debug=False) as client:
+        res = client.post(STREAM, json={"engine": "tei"})
+    release()
+
+    assert res.status_code == 409
+    assert res.json()["detail"] == "An update of every engine is already running"
+
+
 def test_a_running_install_of_the_engine_does_not_block_its_update(world: World) -> None:
     release = get_services().engine_install_registry.reserve("tei", lambda: None)
     code, _, _ = _post(STREAM, {"engine": "tei"})
@@ -264,6 +291,26 @@ async def test_a_cancel_mid_download_ends_done_cancelled_and_keeps_the_old_build
     assert world.builds() == [f"{OLD}-cpu"]
     assert await _freed()
     assert cancel_engine_update(engine) is False
+
+
+async def test_a_cancel_ends_the_wait_between_two_download_attempts(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.publish()
+
+    def before(kwargs: dict[str, Any], size: int) -> None:
+        kwargs["on_retry"](1, 3, "reset")
+        download._backoff(2.0, kwargs["cancel"])
+
+    _download_with(monkeypatch, world, before)
+    frames: list[str] = []
+    async for frame in engine_update_stream("tei", False):
+        frames.append(frame)
+        if frame.startswith("event: retry"):
+            assert cancel_engine_update("tei") is True
+
+    assert _events(frames)[-1] == ("done", {"cancelled": True})
+    assert world.builds() == [f"{OLD}-cpu"]
 
 
 async def test_a_cancel_after_the_download_does_not_stop_the_update(
