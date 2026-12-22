@@ -185,12 +185,16 @@ class Handler(BaseHTTPRequestHandler):
         """Keep the request log off the evidence."""
 
 
+class SharedPortServer(ThreadingHTTPServer):
+    allow_reuse_port = True
+
+
 def serve(port: int) -> int:
     """Write the token file and serve until the process is stopped."""
     folder = data_root() / "data"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "server.json").write_text(json.dumps({"token": TOKEN}), encoding="utf-8")
-    ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+    SharedPortServer(("127.0.0.1", port), Handler).serve_forever()
     return 0
 
 

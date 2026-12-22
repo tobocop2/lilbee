@@ -13,13 +13,13 @@ from __future__ import annotations
 import json
 import os
 import shlex
-import socket
 import subprocess
 import sys
 import threading
 import time
 import urllib.request
 from collections.abc import Iterator
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,6 +31,7 @@ from lilbee.providers.fleet import card_scope
 from lilbee.providers.fleet.launch import InstanceLaunch
 from lilbee.providers.fleet.swap_config import build_swap_config
 from lilbee.providers.roles import WorkerRole
+from tests._reserved_port import reserved_port
 from tests.conftest import child_pythonpath
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the fake card uses flock")
@@ -175,17 +176,6 @@ def procs() -> Iterator[list[subprocess.Popen[str]]]:
             proc.wait()
 
 
-def _reserve_port() -> tuple[int, socket.socket]:
-    """Bind a free port and keep it bound, so no other process takes it before the engine does.
-
-    Only a server that also sets SO_REUSEPORT, as the fake engine does, can bind it meanwhile.
-    """
-    holder = socket.socket()
-    holder.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
-    holder.bind(("127.0.0.1", 0))
-    return int(holder.getsockname()[1]), holder
-
-
 def _launch(spec: _Spec, card: Path, engine: Path) -> InstanceLaunch:
     argv = [
         sys.executable,
@@ -263,32 +253,30 @@ def _start_together(
     engine.write_text(_ENGINE_SRC, encoding="utf-8")
     lock_dir = tmp_path / "locks" if gated else None
     cards: dict[str, Path] = {}
-    jobs: list[tuple[InstanceLaunch, int, socket.socket]] = []
-    for spec in specs:
-        key = spec.card or (spec.devices if spec.devices is not None else "none")
-        if key not in cards:
-            cards[key] = tmp_path / f"card-{key}.json"
-            cards[key].write_text(
-                json.dumps({"capacity": CAPACITY, "held": {}, "events": []}), encoding="utf-8"
-            )
-        port, holder = _reserve_port()
-        jobs.append((_launch(spec, cards[key], engine), port, holder))
-    loads: list[_Load | None] = [None] * len(jobs)
-    barrier = threading.Barrier(len(jobs))
+    jobs: list[tuple[InstanceLaunch, int]] = []
+    with ExitStack() as ports:
+        for spec in specs:
+            key = spec.card or (spec.devices if spec.devices is not None else "none")
+            if key not in cards:
+                cards[key] = tmp_path / f"card-{key}.json"
+                cards[key].write_text(
+                    json.dumps({"capacity": CAPACITY, "held": {}, "events": []}), encoding="utf-8"
+                )
+            port = ports.enter_context(reserved_port())
+            jobs.append((_launch(spec, cards[key], engine), port))
+        loads: list[_Load | None] = [None] * len(jobs)
+        barrier = threading.Barrier(len(jobs))
 
-    def go(index: int) -> None:
-        barrier.wait()
-        launch, port, holder = jobs[index]
-        try:
+        def go(index: int) -> None:
+            barrier.wait()
+            launch, port = jobs[index]
             loads[index] = _first_request(launch, port, lock_dir, procs)
-        finally:
-            holder.close()
 
-    threads = [threading.Thread(target=go, args=(i,)) for i in range(len(jobs))]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
+        threads = [threading.Thread(target=go, args=(i,)) for i in range(len(jobs))]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
     return [load for load in loads if load is not None]
 
 

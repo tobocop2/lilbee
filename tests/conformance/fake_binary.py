@@ -26,13 +26,17 @@ class _Handler(BaseHTTPRequestHandler):
         time.sleep(30)
 
 
+class _SharedPortServer(HTTPServer):
+    allow_reuse_port = True
+
+
 def _serve(cfg: dict[str, object], argv: list[str]) -> None:
     port = int(argv[argv.index("--port") + 1])
     if cfg["term"] == "ignore":
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
     else:
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    HTTPServer(("127.0.0.1", port), _Handler).serve_forever()
+    _SharedPortServer(("127.0.0.1", port), _Handler).serve_forever()
 
 
 def _list_devices(cfg: dict[str, Any]) -> int:

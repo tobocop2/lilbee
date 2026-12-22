@@ -42,6 +42,7 @@ _ROWS = ("M1", "M2", "M3", "M4", "M5", "M6")
 
 
 @_POSIX_ONLY
+@pytest.mark.usefixtures("held_launch_ports")
 def test_fake_adapter_passes_the_managed_rows_through_its_own_pin() -> None:
     verdicts = run_managed(FAKE.binary(), pin=FAKE.pin_record(), timeout=15.0)
     assert set(verdicts) == set(_ROWS)

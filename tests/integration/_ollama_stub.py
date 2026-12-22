@@ -100,5 +100,9 @@ def _port_from_argv(argv: list[str]) -> int:
     raise SystemExit("--port is required")
 
 
+class _SharedPortServer(HTTPServer):
+    allow_reuse_port = True
+
+
 if __name__ == "__main__":
-    HTTPServer(("127.0.0.1", _port_from_argv(sys.argv)), _Handler).serve_forever()
+    _SharedPortServer(("127.0.0.1", _port_from_argv(sys.argv)), _Handler).serve_forever()

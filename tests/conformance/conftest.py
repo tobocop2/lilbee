@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+
+from tests._reserved_port import reserved_port
+from tests.conformance import harness
 
 _FAKE_BINARY = Path(__file__).with_name("fake_binary.py")
 DEFAULT_BINARY_CFG: dict[str, Any] = {
@@ -38,6 +42,14 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=None,
         help="Path to a pin record (JSON with binary and launch): launch it, check tiers 1 and 2.",
     )
+
+
+@pytest.fixture
+def held_launch_ports(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Hold each port that ``launch`` picks for a stand-in engine until the test ends."""
+    with contextlib.ExitStack() as holds:
+        monkeypatch.setattr(harness, "free_port", lambda: holds.enter_context(reserved_port()))
+        yield
 
 
 @pytest.fixture
