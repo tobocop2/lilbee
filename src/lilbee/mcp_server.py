@@ -1868,6 +1868,7 @@ def catalog_browse(
                 "architecture": m.architecture,
                 "compat": m.compat.value,
                 "safety_stripped": m.safety_stripped,
+                "listed_by": m.listed_by,
                 "formats": sorted(f.value for f in m.formats),
             }
             for m in result.models

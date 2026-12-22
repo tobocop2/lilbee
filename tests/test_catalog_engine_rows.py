@@ -18,7 +18,7 @@ from lilbee.catalog import runnable
 from lilbee.catalog.hf_client import HfClient
 from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.query import get_catalog
-from lilbee.catalog.runnable import EngineState, default_offers, hidden_summary
+from lilbee.catalog.runnable import EngineState, default_offers
 from lilbee.catalog.types import CatalogSize, CatalogSort, ModelFormat, ModelTask
 from lilbee.providers.fleet import host_caps
 from lilbee.providers.fleet.engines import lemonade
@@ -219,19 +219,18 @@ def test_the_installed_filter_selects_the_pulled_npu_row(listing: list[dict[str,
     assert len([r for r in off if r.endswith("#xdna")]) == 40
 
 
-def test_a_host_without_the_npu_hides_the_rows_with_the_gate_reason(
+def test_a_host_without_the_npu_neither_lists_nor_counts_the_rows(
     monkeypatch: pytest.MonkeyPatch, listing: list[dict[str, object]]
 ) -> None:
+    def _unread(engine: object) -> list[CatalogModel]:
+        raise AssertionError("a host without the NPU read the engine list")
+
     monkeypatch.setattr(runnable, "session_host", lambda: NO_NPU)
-    reason = LEMONADE.host_gate(NO_NPU).hidden_text
-    result = get_catalog(task=ModelTask.CHAT, search="qwen3:4b", hf_client=get_services().hf_client)
-    assert _refs(result) == []
-    assert [(h.hf_repo, h.reason, h.text) for h in result.hidden] == [
-        ("qwen3:4b", "host_unsupported", f"This computer cannot run it. {reason}")
-    ]
-    assert hidden_summary([h.text for h in result.hidden]) == (
-        f"1 hidden (This computer cannot run it. {reason})"
-    )
+    monkeypatch.setattr(get_services().hf_client, "fetch_engine_models", _unread)
+    for task in (ModelTask.CHAT, ModelTask.EMBEDDING):
+        result = get_catalog(task=task, limit=100, hf_client=get_services().hf_client)
+        assert [m.pull_ref for m in result.models if m.listed_by] == []
+        assert result.hidden == ()
 
 
 def test_the_hidden_text_of_a_host_without_the_npu_does_not_say_lemonade_runs_there() -> None:
@@ -251,16 +250,6 @@ def test_a_host_without_the_npu_runs_no_xdna_format() -> None:
     offers = [_lemonade_offer()]
     assert runnable.runnable_formats({ModelFormat.XDNA}, NO_NPU, offers) == frozenset()
     assert runnable.runnable_formats({ModelFormat.XDNA}, XDNA2, offers) == {ModelFormat.XDNA}
-
-
-def test_hidden_rows_follow_the_task_filter(
-    monkeypatch: pytest.MonkeyPatch, listing: list[dict[str, object]]
-) -> None:
-    monkeypatch.setattr(runnable, "session_host", lambda: NO_NPU)
-    chat = get_catalog(task=ModelTask.CHAT, limit=100, hf_client=get_services().hf_client)
-    embedding = get_catalog(task=ModelTask.EMBEDDING, limit=100, hf_client=get_services().hf_client)
-    assert (len(chat.hidden), len(embedding.hidden)) == (41, 1)
-    assert [m.hf_repo for m in chat.models] == ["hub/one", "hub/two"]
 
 
 def test_an_unknown_host_lists_the_rows(
@@ -413,7 +402,7 @@ def test_a_second_browse_with_the_publisher_down_makes_no_request(
     monkeypatch: pytest.MonkeyPatch, router: _Router
 ) -> None:
     router.mode = "connect"
-    monkeypatch.setattr(runnable, "session_host", lambda: NO_NPU)
+    monkeypatch.setattr(runnable, "session_host", lambda: XDNA2)
     stub_hf_listing(monkeypatch, {"text-generation": [_hub_row("hub/one")]})
     get_catalog(task=ModelTask.CHAT, hf_client=get_services().hf_client)
     get_catalog(task=ModelTask.CHAT, hf_client=get_services().hf_client)

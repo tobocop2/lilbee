@@ -429,7 +429,7 @@ def test_mlx_refuses_a_model_type_it_does_not_load() -> None:
 )
 def test_tei_lists_the_set_of_the_build_for_the_host(monkeypatch, backend, model_types) -> None:
     tei = ADAPTERS[EngineName.TEI]
-    monkeypatch.setattr(tei, "pick_build", lambda _: BuildPick(backend))
+    monkeypatch.setattr(type(tei), "pick_build", lambda _self, _host: BuildPick(backend))
     known = tei.arch_set(ModelFormat.SAFETENSORS, WorkerRole.EMBED, LINUX)
     assert known is not None
     assert known.names == model_types

@@ -104,7 +104,8 @@ def _names(adapter: EngineAdapter, formats: Collection[str]) -> bool:
     return bool(adapter.formats & set(formats))
 
 
-def _lists(adapter: EngineAdapter, host: HostCaps) -> bool:
+def lists_models(adapter: EngineAdapter, host: HostCaps) -> bool:
+    """True when *adapter* runs on *host* and its models do too."""
     gate = adapter.host_gate(host)
     return gate.ok and gate.lists_models
 
@@ -117,7 +118,7 @@ def runnable_engines(host: HostCaps, offers: Sequence[EngineOffer]) -> list[Engi
     return [
         o.adapter
         for o in offers
-        if _lists(o.adapter, host)
+        if lists_models(o.adapter, host)
         and (
             o.state is EngineState.INSTALLED
             or (o.state is EngineState.INSTALLABLE and install_offered(o.adapter.name, host))
@@ -141,7 +142,7 @@ def runnable_formats(
         if any(
             o.state is not EngineState.UNAVAILABLE
             and fmt in o.adapter.formats
-            and _lists(o.adapter, host)
+            and lists_models(o.adapter, host)
             for o in offers
         )
     )

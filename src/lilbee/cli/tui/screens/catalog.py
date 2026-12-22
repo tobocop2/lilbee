@@ -31,6 +31,7 @@ from lilbee.catalog import (
     disk_shortfall,
     get_catalog,
     get_families,
+    listed_models,
 )
 from lilbee.catalog.compat import LayoutProbes, is_probeable_file
 from lilbee.catalog.download import (
@@ -55,6 +56,7 @@ from lilbee.cli.tui.screens.catalog_grouping import (
     for_you_by_role,
     group_frontier_rows,
     group_task_rows_with_picks,
+    listed_sections,
     row_cache_signature,
     sort_installed,
 )
@@ -92,7 +94,7 @@ from lilbee.cli.tui.widgets.confirm_dialog import ConfirmDialog
 from lilbee.cli.tui.widgets.discover_rails import DiscoverRails
 from lilbee.cli.tui.widgets.format_picker import FormatPicker
 from lilbee.cli.tui.widgets.model_grid import ModelGrid
-from lilbee.cli.tui.widgets.model_list import ModelList, ModelListSection
+from lilbee.cli.tui.widgets.model_list import ModelList, ModelListSection, section_title
 from lilbee.cli.tui.widgets.model_pick import apply_model_pick
 from lilbee.cli.tui.widgets.status_bar import ViewTabs
 from lilbee.cli.tui.widgets.task_bar import TaskBar
@@ -100,6 +102,7 @@ from lilbee.cli.tui.widgets.task_bar_controller import download_label
 from lilbee.cli.tui.widgets.top_bars import TopBars
 from lilbee.core.config import cfg
 from lilbee.modelhub.model_manager import RemoteModel, classify_all_remote_models
+from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.sdk_backend import PROVIDER_API_KEY_FIELD
 from lilbee.runtime.hardware import FitBudget, chip_for_size, fit_budget
 
@@ -222,6 +225,22 @@ class _GridCursor(NamedTuple):
     heading: str
     position: int | None
     key: tuple[CatalogRowKind, str] | None
+
+
+def _hf_count(rows: list[LocalCatalogRow], task: ModelTask | None) -> int:
+    """The Hub rows of *task* among *rows*; a listed row has its own section count."""
+    return sum(1 for r in rows if r.listed_by is None and (task is None or r.task == task.value))
+
+
+def _list_sections(
+    rows: list[LocalCatalogRow], sources: dict[EngineName, engine_service.ModelListSource]
+) -> list[ModelListSection]:
+    """The list view of *rows*: the unlisted rows, then one section for each model list."""
+    others: list[CatalogRow] = [r for r in rows if r.listed_by is None]
+    sections = [ModelListSection(heading=None, rows=others)]
+    for section in listed_sections(rows, sources):
+        sections.append(ModelListSection(section.heading, section.rows, section.note))
+    return sections
 
 
 def _row_entry_file(row: LocalCatalogRow) -> tuple[str, str]:
@@ -623,6 +642,10 @@ class CatalogScreen(Screen[None]):
                     return
         if not self._activation_settled:
             self._activation_settled = True
+        # A tab key pressed before this point changed tabs with no first fetch.
+        shown = TAB_ID_TO_TASK.get(self._active_tab_id_cache)
+        if shown is not None:
+            self._ensure_task_initial_fetch(shown)
         self.call_after_refresh(self._refresh_grid)
         self.call_after_refresh(self._initial_focus_first_grid)
         self._fetch_remote_models()
@@ -740,6 +763,10 @@ class CatalogScreen(Screen[None]):
     def _note_hidden(self, result: CatalogResult) -> None:
         """Remember the rows the listing hid, keyed by repo, with the reason text."""
         self._hidden_texts.update({h.hf_repo: h.text for h in result.hidden})
+
+    def _list_notes(self) -> dict[EngineName, engine_service.ModelListSource]:
+        """The notes of the model lists from the last engine read."""
+        return self._engine_reads.list_sources if self._engine_reads is not None else {}
 
     def _hidden_note(self) -> str:
         """The hidden-row count and reasons, worded as the server lists them; empty when none."""
@@ -963,6 +990,7 @@ class CatalogScreen(Screen[None]):
         result = get_catalog(
             task=task,
             featured=False,
+            listed=False,
             limit=_HF_PAGE_SIZE,
             offset=offset,
             model_manager=get_services().model_manager,
@@ -977,8 +1005,12 @@ class CatalogScreen(Screen[None]):
 
     @work(thread=True, name=_WORKER_FETCH_HF)
     def _fetch_initial_hf_models_for_task(self, task: ModelTask) -> list[CatalogModel]:
-        """Fetch the first HF page for *task* (extends the merged store)."""
-        return self._fetch_hf_page_for_task(task)
+        """Fetch the listed rows and the first HF page for *task*."""
+        services = get_services()
+        listed = listed_models(
+            task, hf_client=services.hf_client, model_manager=services.model_manager
+        )
+        return listed + self._fetch_hf_page_for_task(task)
 
     @work(thread=True, name=_WORKER_FETCH_REMOTE)
     def _fetch_remote_models(self) -> list[RemoteModel]:
@@ -1039,6 +1071,7 @@ class CatalogScreen(Screen[None]):
         result = get_catalog(
             task=task,
             featured=False,
+            listed=False,
             search=query,
             limit=_HF_SEARCH_LIMIT,
             offset=offset,
@@ -1087,7 +1120,9 @@ class CatalogScreen(Screen[None]):
         sibling tab's list.
         """
         active_task = self._active_task()
-        if active_task is None or any(m.task != active_task for m in new_models):
+        # A listed section stays last, so rows cannot be appended after it.
+        listed = any(r.listed_by is not None for r in self._rows)
+        if listed or active_task is None or any(m.task != active_task for m in new_models):
             self._refresh_view()
             return
         new_rows = self._sort_rows(
@@ -1516,15 +1551,18 @@ class CatalogScreen(Screen[None]):
         # FrontierCatalogRow doesn't carry). Frontier rows land under their own
         # "Cloud" section appended below.
         frontier_only = [r for r in tab_rows if r.kind == CatalogRowKind.FRONTIER]
-        sections = [s for s in group_task_rows_with_picks(local_tab_rows, task_label) if s.rows]
-        if frontier_only:
-            sections.append(GridSection(heading="Cloud", rows=list(frontier_only)))
-        hf_count = sum(1 for r in hf_rows if r.task == active_task.value)
+        unlisted = [r for r in local_tab_rows if r.listed_by is None]
+        sections = [s for s in group_task_rows_with_picks(unlisted, task_label) if s.rows]
+        listed = listed_sections(local_tab_rows, self._list_notes())
+        cloud = [GridSection(heading="Cloud", rows=list(frontier_only))] if frontier_only else []
+        hf_count = _hf_count(hf_rows, active_task)
         if search:
             # A filtered catalog is one result set, not a taxonomy: matches
             # render flat so the viewport holds cards instead of headings.
-            sections = flatten_sections(sections, msg.HEADING_MATCHES)
-        return sections, hf_count, filter_changed
+            sections = flatten_sections(sections + cloud, msg.HEADING_MATCHES)
+            cloud = []
+        # A model list keeps its section under a search: the heading holds its count and notes.
+        return sections + listed + cloud, hf_count, filter_changed
 
     def _extend_grid_sections_in_place(self, sections: list[GridSection], hf_count: int) -> bool:
         """Update existing ModelGrids in place when section count matches.
@@ -1542,7 +1580,7 @@ class CatalogScreen(Screen[None]):
         for grid, heading, section in zip(
             existing_grids, existing_headings, sections, strict=False
         ):
-            heading.update(section.heading)
+            heading.update(section_title(section.heading, section.note))
             grid.set_rows(section.rows)
         self._refresh_grid_ctas(hf_count=hf_count)
         self._update_sort_label()
@@ -1601,7 +1639,8 @@ class CatalogScreen(Screen[None]):
     def _mount_grid_section(self, section: GridSection, container: VerticalScroll) -> ModelGrid:
         """Mount the heading and grid of *section*; the grid's name is the section identity."""
         grid = ModelGrid(section.rows, name=section.heading, classes="catalog-section")
-        container.mount_all([Static(section.heading, classes="section-heading"), grid])
+        title = section_title(section.heading, section.note)
+        container.mount_all([Static(title, classes="section-heading"), grid])
         return grid
 
     def _grid_scroll_hint_text(self, hf_count: int) -> str:
@@ -1912,14 +1951,14 @@ class CatalogScreen(Screen[None]):
             return
         self._list_cache_keys[active_tab] = list_key
         visible = [r for r in self._rows if not search or matches_search(r, search)]
-        self._list_widget.set_rows([ModelListSection(heading=None, rows=list(visible))])
+        self._list_widget.set_rows(_list_sections(visible, self._list_notes()))
         self._update_sort_label()
 
     def _filter_list(self) -> None:
         """Filter the list view to rows matching the active search."""
         search = self._get_search_text()
         visible = [r for r in self._rows if not search or matches_search(r, search)]
-        self._list_widget.set_rows([ModelListSection(heading=None, rows=list(visible))])
+        self._list_widget.set_rows(_list_sections(visible, self._list_notes()))
         # Cache key reflects the filtered shape so a no-op _refresh_list
         # immediately after a filter pass does not double-render.
         self._list_cache_keys[self._active_tab_id_cache] = (
@@ -1971,11 +2010,7 @@ class CatalogScreen(Screen[None]):
             # Count is per active task tab so the hint matches what's rendered.
             hf_rows = self._build_hf_rows(self._get_search_text()) if self._hf_fetched_any() else []
             active_task = self._active_task()
-            hf_count = (
-                sum(1 for r in hf_rows if r.task == active_task.value)
-                if active_task is not None
-                else len(hf_rows)
-            )
+            hf_count = _hf_count(hf_rows, active_task)
             self._refresh_grid_ctas(hf_count=hf_count)
 
     def _tick_loading_spinner(self) -> None:
@@ -2008,7 +2043,7 @@ class CatalogScreen(Screen[None]):
             label.update(self._frontier_label_text())
             return
         direction = "asc" if self._sort_ascending else "desc"
-        n_total = len(self._rows)
+        n_total = _hf_count(self._rows, None)
         if self._loading_more:
             count = f"{n_total} models · loading more…"
         elif self._active_task_has_more():

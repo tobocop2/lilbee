@@ -3,7 +3,7 @@
 import functools
 import re
 from dataclasses import dataclass
-from typing import Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel
 
@@ -14,6 +14,10 @@ from lilbee.catalog.refs import (
     quant_label,
 )
 from lilbee.catalog.types import DeclaredArch, ModelCompat, ModelFormat, ModelTask
+
+if TYPE_CHECKING:
+    # circular: the engine modules import the catalog
+    from lilbee.providers.fleet.engines.base import EngineName
 
 # Minimum recommended floor so a tiny model still reports a sane RAM ask.
 _MIN_RAM_FLOOR_GB = 2.0
@@ -159,6 +163,8 @@ class CatalogModel:
     # ``model_type`` and ``architectures`` of ``config.json``; empty when the repo states none.
     model_type: str = ""
     classes: tuple[str, ...] = ()
+    # The engine whose own model list names the row; None for a pick or a Hub row.
+    listed_by: "EngineName | None" = None
 
     @property
     def declared(self) -> DeclaredArch:
@@ -224,6 +230,13 @@ class ListsModels(Protocol):
 
     models_url: str
     """Where the engine's own model list is published."""
+
+    models_requirement: str
+    """The hardware the listed models need, shown when lilbee cannot read it."""
+
+    def install_step(self) -> str:
+        """How to get the engine, for a host that does not have it."""
+        ...
 
     def parse_models(self, payload: Any) -> list[CatalogModel]:
         """The catalog rows of *payload*; ``ValueError`` when it has the wrong shape."""

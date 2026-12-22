@@ -3,6 +3,7 @@
 import re
 from dataclasses import dataclass
 from pathlib import PurePosixPath, PureWindowsPath
+from typing import TYPE_CHECKING
 
 from lilbee.catalog.models import CatalogModel, CatalogResult
 from lilbee.catalog.refs import (
@@ -15,6 +16,10 @@ from lilbee.catalog.refs import (
     without_format,
 )
 from lilbee.catalog.types import ModelCompat, ModelFormat, ModelSource, ModelTask
+
+if TYPE_CHECKING:
+    # circular: the engine modules import the catalog
+    from lilbee.providers.fleet.engines.base import EngineName
 
 PARAM_COUNT_RE = re.compile(r"(\d+\.?\d*B)", re.IGNORECASE)
 
@@ -157,6 +162,7 @@ class EnrichedModel:
     compat: ModelCompat
     safety_stripped: bool
     formats: frozenset[ModelFormat]
+    listed_by: "EngineName | None"
 
 
 def enrich_catalog(result: CatalogResult, installed_refs: set[str]) -> list[EnrichedModel]:
@@ -188,6 +194,7 @@ def enrich_catalog(result: CatalogResult, installed_refs: set[str]) -> list[Enri
                 compat=m.compat,
                 safety_stripped=m.safety_stripped,
                 formats=m.formats,
+                listed_by=m.listed_by,
             )
         )
     return enriched
