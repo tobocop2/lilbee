@@ -55,7 +55,7 @@ def _reasoning(part: Any) -> str:
 
 
 def _finish_reason(reason: Any) -> str | None:
-    """Return a ``FinishReason`` member as its wire string, or ``None``."""
+    """Return a ``FinishReason`` as its wire string, ``"other"`` if unlisted, or ``None``."""
     if reason is None:
         return None
     finish = _require_sdk().FinishReason
@@ -64,10 +64,9 @@ def _finish_reason(reason: Any) -> str | None:
         finish.LENGTH: "length",
         finish.TOOL_CALLS: "tool_calls",
         finish.CONTENT_FILTER: "content_filter",
-        finish.FUNCTION_CALL: "function_call",
         finish.OTHER: "other",
     }
-    return wire[reason]
+    return wire.get(reason, "other")
 
 
 def _usage(usage: Any) -> TokenUsage:

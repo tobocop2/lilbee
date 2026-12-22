@@ -191,7 +191,7 @@ class TestCompleteOnRealTypes:
     def test_every_finish_reason_member_gives_its_wire_string(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        wires = ("stop", "length", "tool_calls", "content_filter", "function_call", "other")
+        wires = ("stop", "length", "tool_calls", "content_filter", "other")
         got = []
         for wire in wires:
             choice = {**_CHAT_BODY["choices"][0], "finish_reason": wire}
@@ -199,6 +199,12 @@ class TestCompleteOnRealTypes:
             _answer(monkeypatch, "chat", liter_llm.ChatCompletionResponse.from_json(_json(body)))
             got.append(LiterLlmBackend().complete(_completion()).finish_reason)
         assert got == list(wires)
+
+    def test_a_function_call_reply_reads_as_other(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        choice = {**_CHAT_BODY["choices"][0], "finish_reason": "function_call"}
+        body = {**_CHAT_BODY, "choices": [choice]}
+        _answer(monkeypatch, "chat", liter_llm.ChatCompletionResponse.from_json(_json(body)))
+        assert LiterLlmBackend().complete(_completion()).finish_reason == "other"
 
     def test_reasoning_effort_low_is_the_typed_request_field(
         self, monkeypatch: pytest.MonkeyPatch
@@ -342,7 +348,8 @@ class TestFakeMatchesTheLibrary:
         real = liter_llm.ChatCompletionResponse.from_json(_json(_CHAT_BODY)).choices[0]
         fake = fakes.text_response("Pong.").choices[0]
         assert _members(liter_llm.FinishReason)
-        assert _members(liter_llm.FinishReason) == _members(fakes.FinishReason)
+        # 2.x also lists FUNCTION_CALL, which the adapter reads as "other".
+        assert _members(liter_llm.FinishReason) - {"FUNCTION_CALL"} == _members(fakes.FinishReason)
         assert not isinstance(real.finish_reason, str)
         assert not isinstance(fake.finish_reason, str)
 
