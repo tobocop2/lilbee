@@ -24,7 +24,8 @@ def fetch_json(
         response = httpx.get(url, timeout=timeout, follow_redirects=True)
         response.raise_for_status()
         data = response.json()
-    except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError) as error:
+    # ImportError: a SOCKS proxy in the environment without the package that speaks it.
+    except (httpx.HTTPError, httpx.InvalidURL, ImportError, OSError, ValueError) as error:
         log.debug("The %s at %s cannot be read: %s", label, url, error)
         return None
     return validate(data)

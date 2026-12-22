@@ -73,6 +73,7 @@ from lilbee.core.config.enums import SettingSource
 from lilbee.core.security import FileLockUnavailableError
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.server_registry import ConfigReadError
+from lilbee.runtime.daemon_call import DaemonCall
 from lilbee.runtime.progress import EventType, LibraryUpgradeEvent, ProgressEvent, UpgradePhase
 
 if TYPE_CHECKING:
@@ -464,8 +465,11 @@ class LilbeeApp(App[None]):
         self.call_after_refresh(gate.start_boot)
         self.call_after_refresh(self._load_chat_screen, gate)
 
-    @work(thread=True, name="release_check", exit_on_error=False)
     def _announce_newer_release(self) -> None:
+        # Not a Textual worker: quitting waits for those, and the request can be slow.
+        DaemonCall(self._toast_newer_release, name="release_check")
+
+    def _toast_newer_release(self) -> None:
         line = pending_release_line()
         if line is not None:
             call_from_thread(self, self.notify, line, timeout=_RELEASE_TOAST_S)

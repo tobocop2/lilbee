@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -39,6 +40,15 @@ def test_fetch_logs_a_failure_and_gives_none(caplog: pytest.LogCaptureFixture) -
     with patch.object(cached_fetch.httpx, "get", side_effect=httpx.ConnectError("down")):
         assert fetch_json(URL, _text_only, label="list", timeout=1.0) is None
     assert [r.getMessage() for r in caplog.records] == [f"The list at {URL} cannot be read: down"]
+
+
+def test_a_socks_proxy_without_its_package_gives_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("ALL_PROXY", "socks5://127.0.0.1:9")
+    # A module entry of None makes its import raise, as for a package that is not installed.
+    monkeypatch.setitem(sys.modules, "socksio", None)
+    assert fetch_json(URL, _text_only, label="list", timeout=1.0) is None
 
 
 def test_a_written_cache_reads_back(tmp_path: Path) -> None:

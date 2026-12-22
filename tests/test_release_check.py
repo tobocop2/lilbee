@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
+import threading
 import time
 from collections.abc import Iterator
 from dataclasses import replace
@@ -85,6 +87,7 @@ def _frozen(**changes: object) -> HostFacts:
 
 
 NPM = (("LILBEE_LAUNCHER_ACTIVE", "1"),)
+FLATPAK = (("FLATPAK_ID", "io.github.tobocop2.lilbee.cuda"),)
 
 
 @pytest.mark.parametrize(
@@ -101,7 +104,12 @@ NPM = (("LILBEE_LAUNCHER_ACTIVE", "1"),)
         (_facts(env=NPM), InstallChannel.NPM),
         (_frozen(env=NPM, existing=frozenset({"/.dockerenv"})), InstallChannel.NPM),
         (_frozen(env=(("LILBEE_LAUNCHER_ACTIVE", "0"),)), InstallChannel.EXECUTABLE),
-        (_frozen(existing=frozenset({"/.dockerenv"}), pacman_package="x"), InstallChannel.DOCKER),
+        (_frozen(existing=frozenset({"/.dockerenv"}), pacman_package="x"), InstallChannel.AUR),
+        (_frozen(existing=frozenset({"/.dockerenv"})), InstallChannel.DOCKER),
+        (_frozen(env=FLATPAK), InstallChannel.FLATPAK),
+        (_frozen(env=(("FLATPAK_ID", "com.visualstudio.code"),)), InstallChannel.EXECUTABLE),
+        (_frozen(env=(("SNAP_NAME", "lilbee"),)), InstallChannel.EXECUTABLE),
+        (replace(_frozen(), exe="/opt/homebrew/Cellar/other/1/bin/x"), InstallChannel.EXECUTABLE),
         (_frozen(existing=frozenset({"/run/.containerenv"})), InstallChannel.DOCKER),
         (_frozen(pacman_package="lilbee-cuda"), InstallChannel.AUR),
         (replace(_frozen(), exe="/opt/homebrew/Cellar/lilbee/1/bin/x"), InstallChannel.HOMEBREW),
@@ -129,6 +137,9 @@ def test_the_channel_comes_from_the_run_time_facts(
         (InstallChannel.HOMEBREW, None, "brew upgrade lilbee"),
         (InstallChannel.SCOOP, None, "scoop update lilbee"),
         (InstallChannel.EXECUTABLE, None, "https://github.com/tobocop2/lilbee/releases/latest"),
+        (InstallChannel.HOMEBREW, "lilbee-cuda", "brew upgrade lilbee-cuda"),
+        (InstallChannel.SCOOP, "lilbee-compat", "scoop update lilbee-compat"),
+        (InstallChannel.FLATPAK, None, "flatpak update io.github.tobocop2.lilbee"),
         (InstallChannel.UNKNOWN, None, None),
     ],
 )
@@ -136,6 +147,48 @@ def test_each_channel_has_its_command(
     channel: InstallChannel, name: str | None, command: str | None
 ) -> None:
     assert upgrade_command(channel, name) == command
+
+
+@pytest.mark.parametrize(
+    ("facts", "command"),
+    [
+        (
+            replace(_frozen(), exe="/opt/homebrew/Cellar/lilbee-compat-cuda/1/bin/lilbee"),
+            "brew upgrade lilbee-compat-cuda",
+        ),
+        (
+            replace(_frozen(), exe="C:\\u\\scoop\\apps\\lilbee-cuda\\current\\lilbee.exe"),
+            "scoop update lilbee-cuda",
+        ),
+        (_frozen(env=FLATPAK), "flatpak update io.github.tobocop2.lilbee.cuda"),
+        (_facts(), "pip install --upgrade --pre lilbee"),
+        (
+            _facts(prefix="/home/u/.local/pipx/venvs/lilbee"),
+            "pipx upgrade --pip-args=--pre lilbee",
+        ),
+        (
+            _facts(prefix="/home/u/.local/share/uv/tools/lilbee"),
+            "uv tool upgrade --prerelease=allow lilbee",
+        ),
+    ],
+)
+def test_the_notice_names_the_installed_package(
+    tmp_path: Path, reply: MagicMock, facts: HostFacts, command: str
+) -> None:
+    line = _line(tmp_path / CACHE_NAME, facts)
+    assert line == f"lilbee {NEWEST} is out. To upgrade: {command}"
+
+
+def test_a_final_release_needs_no_pre_release_option(tmp_path: Path, reply: MagicMock) -> None:
+    reply.return_value.json.return_value = {"tag_name": "v1.0"}
+    line = _line(tmp_path / CACHE_NAME)
+    assert line == "lilbee 1.0 is out. To upgrade: pip install --upgrade lilbee"
+
+
+def test_a_new_process_has_not_checked_yet() -> None:
+    check = release_check._ReleaseCheck()
+    assert check.claim() is True
+    assert check.claim() is False
 
 
 @pytest.mark.parametrize(
@@ -169,7 +222,7 @@ def _line(
 
 def test_a_newer_release_names_the_version_and_command(tmp_path: Path, reply: MagicMock) -> None:
     line = _line(tmp_path / CACHE_NAME)
-    assert line == f"lilbee {NEWEST} is out. To upgrade: pip install --upgrade lilbee"
+    assert line == f"lilbee {NEWEST} is out. To upgrade: pip install --upgrade --pre lilbee"
     reply.assert_called_once_with(URL, timeout=3.0, follow_redirects=True)
 
 
@@ -230,6 +283,8 @@ def test_off_or_an_unknown_channel_makes_no_request(
         {"tag_name": f"v{NEWEST}", "prerelease": "no"},
         {"tag_name": f"v{NEWEST}", "draft": 0},
         {"tag_name": f"v{CURRENT}"},
+        {"tag_name": f"v{NEWEST}", "prerelease": True},
+        {"tag_name": f"v{NEWEST}", "draft": True},
     ],
 )
 def test_a_reply_that_names_no_newer_release_shows_nothing(
@@ -250,6 +305,28 @@ def test_an_error_status_shows_nothing(tmp_path: Path, reply: MagicMock) -> None
 def test_a_cache_that_cannot_be_written_shows_nothing(tmp_path: Path, reply: MagicMock) -> None:
     with patch.object(Path, "replace", side_effect=OSError("read only")):
         assert _line(tmp_path / CACHE_NAME) is None
+    reply.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        httpx.ConnectError("down"),
+        httpx.ReadTimeout("silent"),
+        ValueError("not JSON"),
+        ImportError("socksio"),
+    ],
+)
+def test_a_failed_request_is_not_repeated_for_a_day(
+    tmp_path: Path, reply: MagicMock, failure: Exception
+) -> None:
+    cache = tmp_path / CACHE_NAME
+    reply.side_effect = failure
+    assert _line(cache) is None
+    assert _line(cache, at=cache.stat().st_mtime + CACHE_TTL_S - 60) is None
+    assert reply.call_count == 1
+    reply.side_effect = None
+    assert _line(cache, at=cache.stat().st_mtime + CACHE_TTL_S + 60) is not None
 
 
 def test_the_setting_off_reads_no_host_facts() -> None:
@@ -307,6 +384,7 @@ def test_the_real_metadata_of_this_checkout_reads_as_an_editable_install() -> No
         ("uv", '{"dir_info": {"editable": true}}', "uv", True),
         ("pip", '{"url": "file:///x", "dir_info": {}}', "pip", False),
         ("pip", "{not json", "pip", True),
+        ("pip", '{"url": "https://example.test/a.whl", "archive_info": {}}', "pip", False),
     ],
 )
 def test_the_package_metadata_gives_installer_and_editability(
@@ -437,10 +515,33 @@ async def test_the_tui_shows_nothing_without_a_newer_release() -> None:
     with patch("lilbee.cli.tui.app.pending_release_line", return_value=None) as pending:
         host = LilbeeAppHost()
         async with host.run_test() as pilot:
-            await pilot.app.workers.wait_for_complete()
+            await wait_until(pilot, lambda: pending.called)
             await pilot.pause()
             assert [n.message for n in host._notifications] == []
     pending.assert_called_once()
+
+
+def test_quitting_the_tui_does_not_wait_for_the_check() -> None:
+    release = threading.Event()
+    started = threading.Event()
+    finished = threading.Event()
+
+    def slow_check() -> None:
+        started.set()
+        release.wait(30)
+        finished.set()
+
+    async def session() -> None:
+        async with LilbeeAppHost().run_test() as pilot:
+            await wait_until(pilot, started.is_set)
+
+    with patch("lilbee.cli.tui.app.pending_release_line", side_effect=slow_check):
+        try:
+            # asyncio.run joins the executor that Textual thread workers run on.
+            asyncio.run(session())
+            assert not finished.is_set()
+        finally:
+            release.set()
 
 
 _REPO = Path(__file__).resolve().parent.parent

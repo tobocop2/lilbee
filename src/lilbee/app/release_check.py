@@ -8,7 +8,7 @@ import shutil
 import sys
 import threading
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from enum import StrEnum
 from importlib.metadata import distribution
 from pathlib import Path
@@ -26,6 +26,10 @@ CACHE_TTL_S = 24 * 3600
 FETCH_TIMEOUT_S = 3.0
 NPM_SENTINEL = "LILBEE_LAUNCHER_ACTIVE"
 IMAGE_TAG_VARIABLE = "LILBEE_IMAGE_TAG"
+FLATPAK_VARIABLE = "FLATPAK_ID"
+FLATPAK_APP_ID = "io.github.tobocop2.lilbee"
+HOMEBREW_ROOT = "/Cellar/"
+SCOOP_ROOT = "/scoop/apps/"
 CONTAINER_MARKERS = ("/.dockerenv", "/run/.containerenv")
 PACMAN_DB = Path("/var/lib/pacman/local")
 _CACHE_LABEL = "release check"
@@ -41,6 +45,7 @@ class InstallChannel(StrEnum):
     UV_TOOL = "uv_tool"
     NPM = "npm"
     AUR = "aur"
+    FLATPAK = "flatpak"
     DOCKER = "docker"
     HOMEBREW = "homebrew"
     SCOOP = "scoop"
@@ -54,14 +59,24 @@ _COMMANDS: dict[InstallChannel, str] = {
     InstallChannel.UV_TOOL: "uv tool upgrade lilbee",
     InstallChannel.NPM: "npm install -g lilbee@latest",
     InstallChannel.AUR: msg.RELEASE_UPGRADE_AUR,
+    InstallChannel.FLATPAK: "flatpak update {name}",
     InstallChannel.DOCKER: "docker pull ghcr.io/tobocop2/lilbee:{name}",
-    InstallChannel.HOMEBREW: "brew upgrade lilbee",
-    InstallChannel.SCOOP: "scoop update lilbee",
+    InstallChannel.HOMEBREW: "brew upgrade {name}",
+    InstallChannel.SCOOP: "scoop update {name}",
     InstallChannel.EXECUTABLE: "https://github.com/tobocop2/lilbee/releases/latest",
 }
 _DEFAULT_NAMES: dict[InstallChannel, str] = {
     InstallChannel.AUR: "lilbee",
     InstallChannel.DOCKER: "latest",
+    InstallChannel.HOMEBREW: "lilbee",
+    InstallChannel.SCOOP: "lilbee",
+    InstallChannel.FLATPAK: FLATPAK_APP_ID,
+}
+# The commands that must ask for a pre-release by name.
+_PRERELEASE_COMMANDS: dict[InstallChannel, str] = {
+    InstallChannel.PIP: "pip install --upgrade --pre lilbee",
+    InstallChannel.PIPX: "pipx upgrade --pip-args=--pre lilbee",
+    InstallChannel.UV_TOOL: "uv tool upgrade --prerelease=allow lilbee",
 }
 
 
@@ -105,30 +120,51 @@ def detect_channel(facts: HostFacts) -> InstallChannel:
 
 
 def _frozen_channel(facts: HostFacts) -> InstallChannel:
-    exe = facts.exe.replace("\\", "/")
-    if facts.existing.intersection(CONTAINER_MARKERS):
-        return InstallChannel.DOCKER
+    if dict(facts.env).get(FLATPAK_VARIABLE, "").startswith(FLATPAK_APP_ID):
+        return InstallChannel.FLATPAK
+    # An AUR install inside distrobox or toolbox has both; pacman owns the file.
     if facts.pacman_package:
         return InstallChannel.AUR
-    if "/Cellar/lilbee" in exe:
+    if facts.existing.intersection(CONTAINER_MARKERS):
+        return InstallChannel.DOCKER
+    if _package_below(facts.exe, HOMEBREW_ROOT):
         return InstallChannel.HOMEBREW
-    if "/scoop/apps/lilbee" in exe:
+    if _package_below(facts.exe, SCOOP_ROOT):
         return InstallChannel.SCOOP
     return InstallChannel.EXECUTABLE
 
 
-def upgrade_command(channel: InstallChannel, name: str | None) -> str | None:
-    """The command for *channel*, with *name* as its AUR package or image tag."""
+def _package_below(exe: str, root: str) -> str | None:
+    """The lilbee package folder directly below *root* in the path *exe*."""
+    _, found, rest = exe.replace("\\", "/").partition(root)
+    name = rest.split("/", 1)[0]
+    return name if found and name.startswith("lilbee") else None
+
+
+def upgrade_command(
+    channel: InstallChannel, name: str | None, prerelease: bool = False
+) -> str | None:
+    """The command for *channel*, with *name* as its package, app id or image tag."""
     template = _COMMANDS.get(channel)
+    if prerelease:
+        template = _PRERELEASE_COMMANDS.get(channel, template)
     if template is None:
         return None
     return template.format(name=name or _DEFAULT_NAMES.get(channel, ""))
 
 
 def _command_name(channel: InstallChannel, facts: HostFacts) -> str | None:
-    if channel is InstallChannel.DOCKER:
-        return dict(facts.env).get(IMAGE_TAG_VARIABLE)
-    return facts.pacman_package
+    match channel:
+        case InstallChannel.DOCKER:
+            return dict(facts.env).get(IMAGE_TAG_VARIABLE)
+        case InstallChannel.FLATPAK:
+            return dict(facts.env).get(FLATPAK_VARIABLE)
+        case InstallChannel.HOMEBREW:
+            return _package_below(facts.exe, HOMEBREW_ROOT)
+        case InstallChannel.SCOOP:
+            return _package_below(facts.exe, SCOOP_ROOT)
+        case _:
+            return facts.pacman_package
 
 
 def newer_release(current: str, tag: str, prerelease: bool, draft: bool) -> str | None:
@@ -187,21 +223,24 @@ def reset_release_check() -> None:
 def release_line(url: str, cache: Path, facts: HostFacts, current: str, now: float) -> str | None:
     """The notice to show, or ``None``; an empty *url* turns the check off.
 
-    A notice comes only from a request that succeeds, and the age of *cache*
-    allows one such request a day.
+    *cache* is stamped before the request, so one request a day is made whatever
+    its outcome, and a notice comes only from a request that succeeds.
     """
     if not url or not _CHECK.claim():
         return None
     channel = detect_channel(facts)
-    command = upgrade_command(channel, _command_name(channel, facts))
-    if command is None or is_fresh(cache, now, CACHE_TTL_S):
+    if channel is InstallChannel.UNKNOWN or is_fresh(cache, now, CACHE_TTL_S):
+        return None
+    if not write_cache(cache, None, label=_CACHE_LABEL):
         return None
     release = fetch_json(url, _checked_release, label=_FETCH_LABEL, timeout=FETCH_TIMEOUT_S)
-    if release is None or not write_cache(cache, asdict(release), label=_CACHE_LABEL):
+    if release is None:
         return None
     version = newer_release(current, release.tag_name, release.prerelease, release.draft)
     if version is None:
         return None
+    name = _command_name(channel, facts)
+    command = upgrade_command(channel, name, Version(version).is_prerelease)
     return msg.RELEASE_AVAILABLE.format(version=version, command=command)
 
 
@@ -225,7 +264,7 @@ def host_facts() -> HostFacts:
         exe=exe,
         env=tuple(
             (name, os.environ[name])
-            for name in (NPM_SENTINEL, IMAGE_TAG_VARIABLE)
+            for name in (NPM_SENTINEL, IMAGE_TAG_VARIABLE, FLATPAK_VARIABLE)
             if name in os.environ
         ),
         existing=frozenset(path for path in CONTAINER_MARKERS if os.path.exists(path)),

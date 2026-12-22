@@ -221,7 +221,7 @@ The [usage guide](usage.md#optional-extras) covers how to configure each one.
 
 lilbee tells you when a newer release exists and names the upgrade command for the way you installed it. The terminal UI shows a notice when it starts. A command shows one line on stderr after its output, only in a terminal and never with `--json`. The HTTP, MCP and ACP servers make no check, and a source checkout shows no notice.
 
-lilbee asks GitHub for the latest release at most once a day, and the request sends nothing about you or your documents. GitHub sees your IP address, as with any web request. Without a network, nothing is shown. To turn the check off, set `LILBEE_RELEASE_CHECK_URL` (or the `release_check_url` setting) to an empty value.
+lilbee asks GitHub for the latest release at most once a day, also when the request fails, and the request sends nothing about you or your documents. GitHub sees your IP address, as with any web request. Without a network, nothing is shown. To turn the check off, set `LILBEE_RELEASE_CHECK_URL` (or the `release_check_url` setting) to an empty value.
 
 ## Hardware requirements
 
