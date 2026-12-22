@@ -389,15 +389,12 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def _stop(signum: int, frame: Any) -> None:
-    raise SystemExit(0)
-
-
 def serve(args: argparse.Namespace, backend: Backend) -> None:
     """Serve *backend* until SIGTERM; the port opens after the model is loaded."""
     server = ThreadingHTTPServer((args.host, args.port), handler_for(Service(backend, args.task, args.max_length)))
     server.daemon_threads = True
-    signal.signal(signal.SIGTERM, _stop)
+    # No request handler can catch the default action; it also replaces an inherited ignore.
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
     try:
         server.serve_forever()
     finally:
