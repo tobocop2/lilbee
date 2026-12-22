@@ -531,6 +531,44 @@ s.serve(s.parse_args(sys.argv[2:]), B())
 """
 
 
+_IGNORE_SIGTERM = """
+import signal
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+"""
+
+
+_SIGTERM_IN_A_THREAD_START = """
+import _thread, signal, sys, threading, importlib.util
+spec = importlib.util.spec_from_file_location("s", sys.argv[1])
+s = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(s)
+held = _thread.allocate_lock()
+held.acquire()
+class Signalled(s.ThreadingHTTPServer):
+    allow_reuse_port = True
+    def process_request(self, request, client_address):
+        release, bootstrap = threading.Condition._release_save, threading.Thread._bootstrap
+        def late_bootstrap(thread):
+            held.acquire()
+            bootstrap(thread)
+        def release_then_signal(condition):
+            threading.Condition._release_save = release
+            threading.Thread._bootstrap = bootstrap
+            release(condition)
+            held.release()
+            signal.raise_signal(signal.SIGTERM)
+        threading.Condition._release_save = release_then_signal
+        threading.Thread._bootstrap = late_bootstrap
+        super().process_request(request, client_address)
+s.ThreadingHTTPServer = Signalled
+s.serve(s.parse_args(sys.argv[2:]), None)
+"""
+"""SIGTERM arrives while the main thread waits for a request thread to start.
+
+The new thread is held until the wait has released its lock, so the order is the same in each run.
+"""
+
+
 _LOAD_RUNNER = """
 import importlib.util, socket, sys
 spec = importlib.util.spec_from_file_location("s", sys.argv[1])
@@ -584,18 +622,58 @@ def _model_folder(
     return folder
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the mlx server runs only on macOS")
-def test_one_sigterm_stops_the_server(tmp_path: Path) -> None:
+_posix_only = pytest.mark.skipif(
+    sys.platform == "win32", reason="the mlx server runs only on macOS"
+)
+
+
+@_posix_only
+@pytest.mark.parametrize("inherited", ["", _IGNORE_SIGTERM], ids=["default", "ignored"])
+def test_one_sigterm_stops_the_server(inherited: str) -> None:
     with reserved_port() as port:
         proc = subprocess.Popen(
-            [sys.executable, "-c", _RUNNER, str(SERVER), *_server_args(port)],
+            [sys.executable, "-c", inherited + _RUNNER, str(SERVER), *_server_args(port)],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
         try:
             _wait_for_health(port)
             proc.send_signal(signal.SIGTERM)
-            assert proc.wait(timeout=10) == 0
+            assert proc.wait(timeout=10) == -signal.SIGTERM
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+
+def _connect_until_accepted(port: int) -> socket.socket:
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            return socket.create_connection(("127.0.0.1", port), timeout=2)
+        except OSError:
+            assert time.monotonic() < deadline, "the server did not open its port"
+            time.sleep(0.1)
+
+
+@_posix_only
+def test_a_sigterm_during_a_request_thread_start_stops_the_server() -> None:
+    with reserved_port() as port:
+        proc = subprocess.Popen(
+            [sys.executable, "-c", _SIGTERM_IN_A_THREAD_START, str(SERVER), *_server_args(port)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            encoding="utf-8",
+        )
+        try:
+            with _connect_until_accepted(port):
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    _, stderr = proc.communicate()
+                    pytest.fail(f"the server kept running after SIGTERM:\n{stderr}")
+            assert proc.returncode == -signal.SIGTERM
         finally:
             if proc.poll() is None:
                 proc.kill()
