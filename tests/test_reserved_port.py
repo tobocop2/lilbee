@@ -26,9 +26,9 @@ class _SharedPortServer(HTTPServer):
 
 
 def test_another_bind_of_a_reserved_port_fails() -> None:
-    with reserved_port() as port, socket.socket() as other:
-        with pytest.raises(OSError, match=r"[Ee]rrno|WinError"):
-            other.bind(("127.0.0.1", port))
+    refused = pytest.raises(OSError, match=r"Address already in use|WinError 10048")
+    with reserved_port() as port, socket.socket() as other, refused:
+        other.bind(("127.0.0.1", port))
 
 
 def test_a_server_that_shares_the_port_serves_on_the_reserved_number() -> None:
@@ -37,7 +37,7 @@ def test_a_server_that_shares_the_port_serves_on_the_reserved_number() -> None:
         thread = threading.Thread(target=server.handle_request)
         thread.start()
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=10) as reply:  # noqa: S310
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=10) as reply:
                 assert reply.status == 200
         finally:
             thread.join(timeout=10)
