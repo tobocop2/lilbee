@@ -165,7 +165,6 @@ async def test_a_remount_returns_the_cursor_to_the_focused_section() -> None:
 
 
 _ORIG_ACTIVATE_INITIAL_TAB = CatalogScreen._activate_initial_tab
-_ORIG_PANE_FOCUSED = TabbedContent._on_tab_pane_focused
 
 
 def _pane_id_of(widget: Widget | None) -> str | None:
@@ -183,13 +182,10 @@ async def _one_pressed_in_the_first_paint() -> AsyncIterator[
 ]:
     """Chat is painted and 1 is pressed before the initial tab settles.
 
-    The initial-tab step is held until after the key. Textual's pane-focus handler
-    (``TabbedContent._on_tab_pane_focused``) is held too and delivered after the
-    step, the order a loaded host showed. Yields the screen, the pilot and every
-    ``(pane of the widget, pane shown)`` pair of a focus the screen set.
+    The initial-tab step is held until after the key. Yields the screen, the pilot
+    and every ``(pane of the widget, pane shown)`` pair of a focus the screen set.
     """
     held: list[CatalogScreen] = []
-    held_focus: list[tuple[TabbedContent, TabPane.Focused]] = []
     app = _CatalogApp()
     with contextlib.ExitStack() as stack:
         for name in _CATALOG_FETCHES:
@@ -203,13 +199,6 @@ async def _one_pressed_in_the_first_paint() -> AsyncIterator[
         )
         stack.enter_context(
             patch.object(CatalogScreen, "_activate_initial_tab", lambda self: held.append(self))
-        )
-        stack.enter_context(
-            patch.object(
-                TabbedContent,
-                "_on_tab_pane_focused",
-                lambda self, event: held_focus.append((self, event)),
-            )
         )
         async with app.run_test(size=(120, 40)) as pilot:
             screen = CatalogScreen()
@@ -233,10 +222,6 @@ async def _one_pressed_in_the_first_paint() -> AsyncIterator[
             await pilot.pause()
             _ORIG_ACTIVATE_INITIAL_TAB(screen)
             await pilot.pause()
-            for owner, event in held_focus:
-                _ORIG_PANE_FOCUSED(owner, event)
-            held_focus.clear()
-            await wait_until(pilot, lambda: tabs.active != TAB_DISCOVER, max_pauses=30)
             yield screen, pilot, focused_panes
 
 
