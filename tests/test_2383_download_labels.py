@@ -170,9 +170,11 @@ def test_first_run_progress_line(fmt, repo, filename, ref, expected):
     def fake_progress(*_args, **_kwargs):
         yield progress
 
+    from lilbee.app.services import set_services
+
+    set_services(MagicMock())
     with (
         patch.object(hub, "live_progress", fake_progress),
-        patch("lilbee.app.services.get_services", return_value=MagicMock()),
         patch("lilbee.app.models.ensure_vision_projector", return_value=None),
     ):
         hub.pull_with_progress(ref, describe=describe_download, console=MagicMock())
