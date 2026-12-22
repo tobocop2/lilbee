@@ -100,6 +100,14 @@ def completion(text: str) -> dict[str, Any]:
     }
 
 
+def stream_events(text: str) -> str:
+    """The server-sent events of a streamed completion: the text in one delta, then the stop."""
+    base = {"id": "scripted-1", "object": "chat.completion.chunk", "model": MODEL}
+    delta = {**base, "choices": [{"index": 0, "delta": {"role": "assistant", "content": text}}]}
+    stop = {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+    return "".join(f"data: {json.dumps(event)}\n\n" for event in (delta, stop)) + "data: [DONE]\n\n"
+
+
 class ScriptedChat:
     """The scripted server on a free port; every chat request adds one line to the log file."""
 
@@ -145,4 +153,6 @@ class ScriptedChat:
         text, facts = page_for(prompt, self.root, self.mode)
         with self._lock, self.log.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps({"path": request.path, **facts}) + "\n")
+        if body.get("stream"):
+            return Response(stream_events(text), content_type="text/event-stream")
         return Response(json.dumps(completion(text)), content_type="application/json")

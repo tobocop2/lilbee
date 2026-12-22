@@ -1,0 +1,78 @@
+# The Settings screen of the TUI: its tabs, its jump keys, a model picker and the way back.
+
+[[scenario]]
+id = "tui-settings:tabs-and-jumps"
+title = "The pane keys move between the settings tabs and the jump keys scroll a tab"
+frame = 3
+covers = [
+  "tui-slash:/settings",
+  "tui-key:SettingsScreen:greater_than_sign:cycle_pane(1)",
+  "tui-key:SettingsScreen:less_than_sign:cycle_pane(-1)",
+  "tui-key:SettingsScreen:G:jump_bottom", "tui-key:SettingsScreen:g:jump_top",
+  "tui-key:SettingsScreen:escape:go_back",
+]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+size = [110, 30]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/settings", "Enter"]
+wait_for = "Manage profiles"
+[scenario.steps.expect]
+screen_contains = ["Manage profiles", "Local-Servers"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = [">"]
+wait_for = "chat_model"
+[scenario.steps.expect]
+screen_contains = ["chat_model", "scripted-writer"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = [">"]
+wait_for = "Preferred engine"
+[scenario.steps.expect]
+screen_contains = ["Preferred engine"]
+screen_not_contains = ["chat_model"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["<"]
+wait_for = "chat_model"
+[scenario.steps.expect]
+screen_contains = ["chat_model"]
+screen_not_contains = ["Preferred engine"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Tab", "Tab", "Tab", "G"]
+wait_for = "Advanced (1)"
+[scenario.steps.expect]
+screen_contains = ["reranker_model", "Advanced (1)"]
+screen_not_contains = ["chat_model"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["g"]
+wait_for = "chat_model"
+[scenario.steps.expect]
+screen_contains = ["chat_model"]
+screen_not_contains = ["Advanced (1)"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+wait_for = "Press / for commands"
+[scenario.steps.expect]
+screen_contains = ["Press / for commands, or just ask."]
+screen_not_contains = ["Manage profiles"]

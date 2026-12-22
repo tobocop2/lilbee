@@ -1,0 +1,220 @@
+# The Tasks, Status and Settings views with the app keys that reach them.
+
+[[scenario]]
+id = "tui-tasks-status:tasks-status-settings"
+title = "The app keys open the Tasks view, the Status view and the Settings view, and each answers its cursor and back keys"
+frame = 3
+covers = [
+  "tui-key:LilbeeApp:S:run_sync", "tui-key:LilbeeApp:t:open_tasks",
+  "tui-key:TaskCenter:g:jump_top", "tui-key:TaskCenter:G:jump_bottom", "tui-key:TaskCenter:k:cursor_up",
+  "tui-key:TaskCenter:r:refresh_tasks", "tui-key:TaskCenter:c:cancel_task", "tui-key:TaskCenter:escape:go_back",
+  "tui-key:StatusScreen:j:cursor_down", "tui-key:StatusScreen:k:cursor_up",
+  "tui-key:StatusScreen:tab:app.focus_next", "tui-key:StatusScreen:escape:go_back",
+  "tui-key:StatusScreen:q:go_back", "tui-key:LilbeeApp:c:open_chat",
+  "tui-key:LilbeeApp:slash:global_slash_to_chat", "tui-key:LilbeeApp:f4:toggle_lilbee_path",
+  "tui-key:SettingsScreen:j:cursor_down", "tui-key:SettingsScreen:k:cursor_up",
+  "tui-key:SettingsScreen:tab:next_field_or_pane", "tui-key:SettingsScreen:ctrl+r:reset_focused",
+  "tui-key:SettingsScreen:escape:leave_field",
+]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+size = [120, 40]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "S"]
+wait_for = "Press t for Tasks"
+timeout = 60
+[scenario.steps.expect]
+screen_contains = ["Press t for Tasks"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["t"]
+wait_for = "Background Tasks"
+[scenario.steps.expect]
+screen_contains = ["Sync documents", "1 done"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["g"]
+[scenario.steps.expect]
+screen_contains = ["Sync documents"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["G"]
+[scenario.steps.expect]
+screen_contains = ["Sync documents"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["k"]
+[scenario.steps.expect]
+screen_contains = ["Sync documents"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["r"]
+[scenario.steps.expect]
+screen_contains = ["Sync documents", "1 done"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["c"]
+[scenario.steps.expect]
+screen_contains = ["Sync documents", "1 done"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+wait_for = "your local AI stack"
+[scenario.steps.expect]
+screen_contains = ["your local AI stack and personal encyclopedia."]
+screen_not_contains = ["Background Tasks"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["i", "literal:/status", "Enter"]
+wait_for = "Data dir"
+[scenario.steps.expect]
+screen_contains = ["Data dir", "Chat model"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["j"]
+[scenario.steps.expect]
+screen_contains = ["Data dir"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["k"]
+[scenario.steps.expect]
+screen_contains = ["Data dir"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Tab"]
+[scenario.steps.expect]
+screen_contains = ["Data dir"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/"]
+wait_for = "Switch chat model"
+[scenario.steps.expect]
+screen_contains = ["Switch chat model (no arg opens the catalog)"]
+screen_not_contains = ["Data dir"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "BSpace", "literal:/status", "Enter"]
+wait_for = "Data dir"
+[scenario.steps.expect]
+screen_contains = ["Data dir"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["c"]
+wait_for = "your local AI stack"
+[scenario.steps.expect]
+screen_contains = ["your local AI stack and personal encyclopedia."]
+screen_not_contains = ["Data dir"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/status", "Enter"]
+wait_for = "Data dir"
+[scenario.steps.expect]
+screen_contains = ["Data dir"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+wait_for = "your local AI stack"
+[scenario.steps.expect]
+screen_contains = ["your local AI stack and personal encyclopedia."]
+screen_not_contains = ["Data dir"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/status", "Enter"]
+wait_for = "Data dir"
+[scenario.steps.expect]
+screen_contains = ["Data dir"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["q"]
+wait_for = "your local AI stack"
+[scenario.steps.expect]
+screen_contains = ["your local AI stack and personal encyclopedia."]
+screen_not_contains = ["Data dir"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["F4"]
+[scenario.steps.expect]
+screen_contains = ["your local AI stack"]
+screen_not_contains = ["…/"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "i", "literal:/settings", "Enter"]
+wait_for = "Save as new profile"
+[scenario.steps.expect]
+screen_contains = ["Save as new profile", "Manage profiles"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = [">", ">", ">"]
+wait_for = "Scanned pages"
+[scenario.steps.expect]
+screen_contains = ["ocr   select", "Scanned pages"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["j"]
+[scenario.steps.expect]
+screen_contains = ["auto_sync"]
+screen_not_contains = ["ocr   select"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["j"]
+[scenario.steps.expect]
+screen_contains = ["ingest_chat_images"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["k"]
+[scenario.steps.expect]
+screen_contains = ["auto_sync"]
+screen_not_contains = ["ocr   select"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Tab"]
+[scenario.steps.expect]
+screen_contains = ["ocr   select"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-r"]
+[scenario.steps.expect]
+screen_contains = ["Scanned pages"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["Sessions"]
+screen_not_contains = ["ocr   select"]

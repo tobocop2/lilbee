@@ -22,6 +22,7 @@ KEYS: dict[str, bytes] = {
     "Enter": b"\r",
     "Escape": b"\x1b",
     "Tab": b"\t",
+    "BTab": CSI + b"Z",
     "BSpace": b"\x7f",
     "Space": b" ",
     "Up": CSI + b"A",

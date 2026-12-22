@@ -1,0 +1,113 @@
+# Shift+Tab walks focus backwards from a screen's first field to the profile line and the view tabs.
+
+[[scenario]]
+id = "tui-shift-tab:profile-line-and-view-tabs"
+title = "Shift+Tab reaches the profile line and the view tabs, and Enter or Space on each acts"
+frame = 3
+covers = [
+  "tui-key:SettingsScreen:shift+tab:prev_field_or_pane",
+  "tui-key:ProfileLinePill:enter:jump", "tui-key:ProfileLinePill:space:jump",
+  "tui-key:ViewTab:enter:activate",
+]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+size = [140, 40]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/settings", "Enter"]
+wait_for = "Save as new profile"
+[scenario.steps.expect]
+screen_contains = ["profile  select"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["BTab", "BTab", "Enter"]
+wait_for = "Filter conversations…"
+[scenario.steps.expect]
+screen_contains = ["Filter conversations…"]
+screen_not_contains = ["Manage profiles"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+wait_for = "Manage profiles"
+[scenario.steps.expect]
+screen_contains = ["Manage profiles"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = [">", ">", ">"]
+wait_for = "ocr   select"
+[scenario.steps.expect]
+screen_contains = ["ocr   select"]
+screen_not_contains = ["profile  select"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Tab", "BTab"]
+[scenario.steps.expect]
+screen_contains = ["ocr   select"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["BTab", "Enter"]
+wait_for = "profile  select"
+[scenario.steps.expect]
+screen_contains = ["profile  select", "Manage profiles"]
+screen_not_contains = ["ocr   select"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = [">", ">", ">"]
+wait_for = "ocr   select"
+[scenario.steps.expect]
+screen_contains = ["ocr   select"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Tab", "BTab", "BTab", "Space"]
+wait_for = "profile  select"
+[scenario.steps.expect]
+screen_contains = ["profile  select", "Manage profiles"]
+screen_not_contains = ["ocr   select"]
+
+[[scenario]]
+id = "tui-shift-tab:view-tab-space"
+title = "Space on the Sessions view tab opens the Sessions screen"
+frame = 3
+covers = ["tui-key:ViewTab:space:activate"]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+size = [140, 40]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/settings", "Enter"]
+wait_for = "Save as new profile"
+[scenario.steps.expect]
+screen_contains = ["profile  select"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["BTab", "BTab", "Space"]
+wait_for = "Filter conversations…"
+[scenario.steps.expect]
+screen_contains = ["Filter conversations…"]
+screen_not_contains = ["Manage profiles"]

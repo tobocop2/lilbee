@@ -1,0 +1,136 @@
+# The model Catalog of the TUI: tabs, grid and list, sort order, the info modal, search and the drawer.
+
+[[scenario]]
+id = "tui-catalog:browse"
+title = "The Catalog opens from the chat, switches tabs, view and sort, shows a model card and filters"
+frame = 3
+covers = [
+  "tui-screen:CatalogScreen", "tui-screen:ModelInfoModal",
+  "tui-key:LilbeeApp:m:open_catalog",
+  "tui-key:CatalogScreen:greater_than_sign:cycle_tab(1)",
+  "tui-key:CatalogScreen:less_than_sign:cycle_tab(-1)",
+  "tui-key:CatalogScreen:3:select_tab(2)", "tui-key:CatalogScreen:2:select_tab(1)",
+  "tui-key:CatalogScreen:v:toggle_view", "tui-key:CatalogScreen:s:cycle_sort",
+  "tui-key:CatalogScreen:i:show_info", "tui-key:ModelInfoModal:escape:dismiss(None)",
+  "tui-key:ModelInfoModal:q:dismiss(None)", "tui-key:ModelInfoModal:i:dismiss(None)",
+  "tui-key:CatalogScreen:slash:focus_search", "tui-key:CatalogScreen:ctrl+b:toggle_drawer",
+  "tui-key:CatalogScreen:q:go_back",
+]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+[scenario.steps.expect]
+screen_contains = ["Catalog"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "m"]
+wait_for = "1 Discover"
+timeout = 60
+[scenario.steps.expect]
+screen_contains = ["1 Discover", "Voltron", "Grid"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = [">"]
+wait_for = "Embeddinggemma Biomed"
+[scenario.steps.expect]
+screen_contains = ["Embeddinggemma Biomed", "embedding"]
+screen_not_contains = ["Voltron"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["<"]
+wait_for = "Voltron"
+[scenario.steps.expect]
+screen_contains = ["Voltron"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["3"]
+wait_for = "Embeddinggemma Biomed"
+[scenario.steps.expect]
+screen_contains = ["Embeddinggemma Biomed"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["2"]
+wait_for = "Voltron"
+[scenario.steps.expect]
+screen_contains = ["Voltron"]
+screen_not_contains = ["Embeddinggemma Biomed"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["v"]
+wait_for = "Sort: Name (asc)"
+[scenario.steps.expect]
+screen_contains = ["Sort: Name (asc)", "Bienenelfe", "chat · Q4_K_M · 39.3 GB"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["s"]
+wait_for = "Sort: Downloads (asc)"
+[scenario.steps.expect]
+screen_contains = ["Sort: Downloads (asc)", "Voltron"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["i"]
+[scenario.steps.expect]
+screen_contains = ["LFM3 1.7B"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["Sort: Downloads (asc)"]
+screen_not_contains = ["┏"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["i", "q"]
+[scenario.steps.expect]
+screen_contains = ["Sort: Downloads (asc)"]
+screen_not_contains = ["┏"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["i", "i"]
+[scenario.steps.expect]
+screen_contains = ["Sort: Downloads (asc)"]
+screen_not_contains = ["┏"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["/"]
+wait_for = "Filter models"
+[scenario.steps.expect]
+screen_contains = ["Filter models"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:qwen"]
+wait_for = "Qwen4 35B"
+[scenario.steps.expect]
+screen_contains = ["Qwen4 35B", "qwen"]
+screen_not_contains = ["Voltron"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "C-b"]
+wait_for = "Sizes"
+[scenario.steps.expect]
+screen_contains = ["Sizes"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["q"]
+wait_for = "NORMAL"
+[scenario.steps.expect]
+screen_contains = ["NORMAL", "Press / for commands, or just ask."]
