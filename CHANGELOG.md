@@ -10,6 +10,10 @@ Remote providers now run on liter-llm 3. A Bedrock reply that the context window
 
 In the model catalog, a tab that you pick with a number key, `<` or `>` now stays open. Before, if you pressed the key just as the previous tab finished loading, the catalog switched straight back to that tab.
 
+An installed model now stays in the model catalog when the Hugging Face Hub refuses a request or cannot be reached. This applies to the Chat and Library tabs, `GET /api/models/catalog` and the `catalog_browse` MCP tool. When the Hub answers, the row shows the Hub data. Where the Hub gives no size or parameter count, the row shows the figure of the installed copy.
+
+lilbee now ignores letter case in the repo id of a Hugging Face model, as the Hub does. If you installed `Qwen/Qwen3-0.6B-GGUF`, then `qwen/qwen3-0.6b-gguf` names the same model when you select, show, pull or remove it. The file name and the format must still match exactly. In `GET /api/models` and `GET /api/models/catalog`, `installed` is now true for a model that you installed under another letter case of its repo id.
+
 `lilbee engine update [ENGINE]` is new. It gets a newer engine pack without a new lilbee release. It downloads the pack, checks the digest and the licence, starts the new build once, and then removes the old build. If a step fails, the old build stays. `/engine update` in chat, the Engines tab in Settings, `POST /api/engines/update` and the `engine_update` MCP tool do the same.
 
 In the model catalog, a tab switch with a number key now puts the cursor on the first model of the new tab, so the delete and download keys work at once. In the list view, the cursor keys step over section headings, and a background refresh keeps the cursor.
