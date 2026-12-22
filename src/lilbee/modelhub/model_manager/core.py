@@ -16,7 +16,14 @@ from lilbee.catalog.models import (
     CatalogModel,
     estimate_min_ram_gb,
 )
-from lilbee.catalog.refs import REPO_ID_HINT, WILDCARD, canonical_ref, model_format
+from lilbee.catalog.refs import (
+    REPO_ID_HINT,
+    WILDCARD,
+    canonical_ref,
+    hub_spelling,
+    model_format,
+    repo_key,
+)
 from lilbee.catalog.refs import parse_model_ref as parse_catalog_ref
 from lilbee.catalog.types import DeclaredArch, ModelCompat, ModelFormat, ModelSource, ModelTask
 from lilbee.core.config import DEFAULT_HTTP_TIMEOUT
@@ -165,7 +172,7 @@ class ModelManager:
         rows: dict[tuple[str, ModelFormat], ModelManifest] = {}
         for manifest in self._native_snapshot().manifests:
             if manifest.task in set(ModelTask):
-                rows.setdefault((manifest.hf_repo, manifest.format), manifest)
+                rows.setdefault((repo_key(manifest.hf_repo), manifest.format), manifest)
         return [_installed_entry(m) for m in rows.values()]
 
     def _native_snapshot(self) -> _NativeSnapshot:
@@ -411,6 +418,16 @@ class ModelManager:
             return repo_ref
         return f"{entry.hf_repo}/{entry.gguf_filename}"
 
+    def _pull_repo(self, entry: CatalogModel) -> str:
+        """The repo id a pull of *entry* writes: the installed spelling, else that of the Hub."""
+        if entry.format is ModelFormat.XDNA:
+            return entry.hf_repo
+        installed = self._registry.repo_spelling(entry.hf_repo)
+        if installed is not None:
+            return installed
+        hub = self._hf_client.fetch_model(entry.hf_repo, entry.format)
+        return entry.hf_repo if hub is None else hub_spelling(entry.hf_repo, hub.hf_repo)
+
     def _pull_native(
         self,
         model: str,
@@ -430,6 +447,7 @@ class ModelManager:
         entry = resolve_pull_target(model, hf_client=self._hf_client)
         if entry is None:
             raise _pull_refusal(model)
+        entry = replace(entry, hf_repo=self._pull_repo(entry))
         entry = self._resolved_entry(entry, engine, verify=not allow_unsupported)
         notice = self._log_memory_need(entry, engine)
         if notice is not None and on_notice is not None:

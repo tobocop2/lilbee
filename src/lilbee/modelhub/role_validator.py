@@ -106,6 +106,7 @@ def _installed_ref_and_task(ref: str, want: ModelTask) -> tuple[str, str | None]
     uses, so it reports the vision task when *want* is vision.
     """
     registry = ModelRegistry(cfg.models_dir)
+    ref = registry.installed_ref(ref)
     if is_bare_hf_repo(ref):
         ref = registry.installed_ref_for_repo(ref) or ref
     task = _resolve_installed_task(registry, ref)

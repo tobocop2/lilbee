@@ -44,7 +44,14 @@ from lilbee.catalog.download import (
 )
 from lilbee.catalog.hf_client import hf_token
 from lilbee.catalog.models import CatalogResult, estimate_min_ram_gb
-from lilbee.catalog.refs import canonical_ref, is_gguf_filename, repo_key
+from lilbee.catalog.refs import (
+    canonical_ref,
+    first_file_ref,
+    is_bare_hf_repo,
+    is_gguf_filename,
+    matching_ref,
+    repo_key,
+)
 from lilbee.catalog.runnable import hidden_summary
 from lilbee.catalog.types import ModelCompat, ModelFormat, ModelSource, ModelTask
 from lilbee.cli.tui import messages as msg
@@ -268,9 +275,12 @@ def _shown_sections(container: Widget) -> tuple[list[ModelGrid], list[Static]]:
 
 
 def _installed_name(name: str, installed: set[str]) -> str | None:
-    """The entry of *installed* that *name* spells in any letter case, or None."""
+    """The entry of *installed* that names the model or the bare repo *name*, or None."""
+    held = matching_ref(name, installed)
+    if held is not None or not is_bare_hf_repo(name):
+        return held
     wanted = repo_key(name)
-    return next((n for n in installed if repo_key(n) == wanted), None)
+    return min((n for n in installed if repo_key(n) == wanted), default=None)
 
 
 class _CatalogPane(TabPane):
@@ -1382,7 +1392,7 @@ class CatalogScreen(Screen[None]):
         entries: dict[str, CatalogModel] = {}
         for m in self._installed_entries:
             if repo_key(m.hf_repo) not in family_repos:
-                entries.setdefault(m.hf_repo, m)
+                entries.setdefault(repo_key(m.hf_repo), m)
         reads = self._engine_reads or engine_service.read_engines()
         rows = [catalog_to_row(m, True, reads) for m in entries.values()]
         self._stamp_fit(rows)
@@ -2540,11 +2550,7 @@ class CatalogScreen(Screen[None]):
         identity = canonical_ref(identity)
         if "/" in identity and is_gguf_filename(identity):
             return identity
-        prefix = repo_key(identity + "/")
-        matches = sorted(n for n in self._installed_names if repo_key(n).startswith(prefix))
-        if matches:
-            return matches[0]
-        return identity
+        return first_file_ref(identity, self._installed_names) or identity
 
     def _get_highlighted_model_name(self) -> str | None:
         """Return the registry-compatible model ref for the focused/highlighted row."""

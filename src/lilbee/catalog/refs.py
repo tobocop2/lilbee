@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import functools
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from enum import IntEnum
 
@@ -338,6 +338,45 @@ def hf_repo_from_ref(ref: str) -> str:
 def repo_key(hf_repo: str) -> str:
     """The form of a repo id to compare by; the Hub ignores letter case."""
     return hf_repo.lower()
+
+
+def hub_spelling(hf_repo: str, hub_id: str) -> str:
+    """*hub_id* when it names *hf_repo* in any letter case, else *hf_repo*: a renamed repo."""
+    return hub_id if repo_key(hub_id) == repo_key(hf_repo) else hf_repo
+
+
+def _model_key(ref: str) -> tuple[str, str, ModelFormat] | None:
+    """What two refs of one model share; None for a ref that names no repo file or format."""
+    try:
+        parsed = parse_model_ref(ref)
+    except ValueError:
+        return None
+    if parsed.format is ModelFormat.XDNA:
+        return None
+    if parsed.format is ModelFormat.GGUF and not parsed.filename:
+        return None
+    return repo_key(parsed.hf_repo), parsed.filename, parsed.format
+
+
+def matching_ref(ref: str, refs: Collection[str]) -> str | None:
+    """The one of *refs* that names the model of *ref*, the exact string first.
+
+    The repo id matches in any letter case, the file name and the format exactly. A bare
+    name and an NPU tag match only as the exact string.
+    """
+    if ref in refs:
+        return ref
+    key = _model_key(ref)
+    if key is None:
+        return None
+    return min((held for held in refs if _model_key(held) == key), default=None)
+
+
+def first_file_ref(hf_repo: str, refs: Iterable[str]) -> str | None:
+    """The first of *refs* that names a file of *hf_repo*, the exact spelling of the repo first."""
+    prefix = f"{hf_repo}/"
+    held = [ref for ref in refs if repo_key(ref).startswith(repo_key(prefix))]
+    return min(held, key=lambda ref: (not ref.startswith(prefix), ref), default=None)
 
 
 def installed_keys(refs: Iterable[str]) -> frozenset[tuple[str, ModelFormat]]:

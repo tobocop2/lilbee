@@ -33,7 +33,7 @@ from lilbee.providers.local_servers.config_urls import (
     configured_local_servers,
     local_server_api_key,
 )
-from lilbee.providers.model_ref import format_remote_ref
+from lilbee.providers.model_ref import format_remote_ref, matching_listed_ref
 from lilbee.providers.sdk_backend import PROVIDER_KEYS
 
 log = logging.getLogger(__name__)
@@ -301,7 +301,8 @@ class KnownModelCache:
     def resolve(self, model: str) -> str | None:
         """Resolve *model* to its canonical ref, or None if unknown.
 
-        Accepts the canonical ref, an Ollama ``name:tag`` shorthand, and the clean
+        Accepts the canonical ref with its repo in any letter case, an Ollama
+        ``name:tag`` shorthand, and the clean
         agent-facing id (:func:`agent_model_id`) an agent config pins in place of
         the full GGUF path, and an absolute path to a GGUF file on disk, which the
         fleet loads without a manifest. The clean id resolves only when exactly one known ref
@@ -310,8 +311,9 @@ class KnownModelCache:
         """
         model = canonical_ref(model)
         refs = self.refs()
-        if model in refs:
-            return model
+        held = matching_listed_ref(model, refs)
+        if held is not None:
+            return held
         if install_state(model, get_services().registry) is InstallState.LOOSE_FILE:
             return model
         if "/" not in model and ":" in model:

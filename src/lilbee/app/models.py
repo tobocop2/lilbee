@@ -16,7 +16,7 @@ from lilbee.core.config import cfg
 from lilbee.modelhub.registry import ModelRegistry
 from lilbee.providers.config_rules import model_field_refusal
 from lilbee.providers.fleet.engines.choice import loadable_refs
-from lilbee.providers.model_ref import parse_model_ref
+from lilbee.providers.model_ref import matching_listed_ref, parse_model_ref
 from lilbee.providers.roles import WorkerRole
 
 log = logging.getLogger(__name__)
@@ -234,6 +234,7 @@ def adopt_embedder(ref: str) -> AdoptResult:
     unchosen = pick_refusal("embedding_model", ref, cfg)
     if unchosen is not None:
         raise ValueError(unchosen)
+    ref = ModelRegistry(cfg.models_dir).installed_ref(ref)
     manager = get_services().model_manager
     installed = manager.is_installed(ref, ModelSource.NATIVE)
     already_active = cfg.embedding_model == ref and installed
@@ -268,7 +269,7 @@ def with_configured_chat(refs: list[str], configured: str) -> list[str]:
     that advertises models to a client agrees with the routes. An empty
     *configured* means the role is unconfigured.
     """
-    if not configured or configured in refs:
+    if not configured or matching_listed_ref(configured, refs) is not None:
         return list(refs)
     if parse_model_ref(configured).is_remote or (
         get_services().known_models.resolve(configured) is not None
@@ -354,8 +355,9 @@ def show_model_data(ref: str) -> ShowModelResult:
     from lilbee.catalog import find_pick
     from lilbee.modelhub.model_manager import ModelNotFoundError
 
-    ref = canonical_ref(ref)
-    if ModelRegistry(cfg.models_dir).has_unreadable_ticket(ref):
+    registry = ModelRegistry(cfg.models_dir)
+    ref = registry.installed_ref(canonical_ref(ref))
+    if registry.has_unreadable_ticket(ref):
         raise ModelNotFoundError(
             f"model not found: {ref}. Its ticket is unreadable. Pull it again."
         )
@@ -414,6 +416,8 @@ def ensure_vision_projector(
     from lilbee.catalog import download_mmproj, resolve_pull_target
     from lilbee.catalog.download import ProjectorListingError
 
+    # The projector goes into the cache folder of the installed model.
+    ref = ModelRegistry(cfg.models_dir).installed_ref(ref)
     entry = resolve_pull_target(ref, hf_client=get_services().hf_client)
     if entry is None or not _vision_projector_missing(ref):
         return None
@@ -580,7 +584,7 @@ def remove_model_data(
     source: ModelSource | None = None,
 ) -> RemoveResult:
     """Remove *ref* and return a typed result with freed size."""
-    ref = canonical_ref(ref)
+    ref = ModelRegistry(cfg.models_dir).installed_ref(canonical_ref(ref))
     manager = get_services().model_manager
     manifests = _native_manifest_index()
     # disk_size_bytes is the full multi-shard total; size_bytes alone would report
