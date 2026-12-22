@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from unittest import mock
 
+from lilbee.app.download_label import describe_download
 from lilbee.app.services import get_services
 from lilbee.app.settings import SettingsUpdateResult
 from lilbee.catalog.types import ModelSource
@@ -120,7 +121,7 @@ class TestAskShowsWarnings:
     def test_the_pull_stays_silent_on_the_notice_the_update_reports(self) -> None:
         ensure = self._prepare(())
         ensure.assert_called_once_with(
-            hf_client=mock.ANY, describe=mock.ANY, report_no_engine=False
+            hf_client=mock.ANY, describe=describe_download, report_no_engine=False
         )
 
 
