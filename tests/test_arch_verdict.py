@@ -13,7 +13,12 @@ import pytest
 from litestar.exceptions import HTTPException
 
 from conftest import make_test_catalog_model
-from lilbee._generated.engine_archs import IK_LLAMA_ARCHS, LLAMA_CPP_ARCHS
+from lilbee._generated.engine_archs import (
+    IK_LLAMA_ARCHS,
+    LLAMA_CPP_ARCHS,
+    TEI_CPU_METAL_MODEL_TYPES,
+    TEI_CUDA_MODEL_TYPES,
+)
 from lilbee.app import engine_choice
 from lilbee.app.services import get_services
 from lilbee.catalog import picks, runnable
@@ -31,7 +36,7 @@ from lilbee.cli.tui.widgets.task_bar_controller import _download_target
 from lilbee.core.config import cfg
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet.engines import LLAMA
-from lilbee.providers.fleet.engines.base import EngineName
+from lilbee.providers.fleet.engines.base import BuildPick, EngineName
 from lilbee.providers.fleet.engines.choice import ADAPTERS, choose_engine
 from lilbee.providers.fleet.host_caps import collect
 from lilbee.providers.roles import WorkerRole
@@ -388,3 +393,21 @@ def test_picks_leave_out_an_architecture_no_engine_lists(monkeypatch) -> None:
         reads=picks._ProjectorReads(answers={}),
     )
     assert [m.hf_repo for m in found] == ["a/known"]
+
+
+def test_mlx_refuses_a_model_type_it_does_not_load() -> None:
+    declared = DeclaredArch(ModelFormat.MLX, model_type="no-such-type")
+    mlx = ADAPTERS[EngineName.MLX]
+    assert classify(declared, WorkerRole.CHAT, [mlx], LINUX) is ModelCompat.UNSUPPORTED
+
+
+@pytest.mark.parametrize(
+    ("backend", "model_types"),
+    [("cuda_sm80", TEI_CUDA_MODEL_TYPES), ("cpu", TEI_CPU_METAL_MODEL_TYPES)],
+)
+def test_tei_lists_the_set_of_the_build_for_the_host(monkeypatch, backend, model_types) -> None:
+    tei = ADAPTERS[EngineName.TEI]
+    monkeypatch.setattr(tei, "pick_build", lambda _: BuildPick(backend))
+    known = tei.arch_set(ModelFormat.SAFETENSORS, WorkerRole.EMBED, LINUX)
+    assert known is not None
+    assert known.names == model_types

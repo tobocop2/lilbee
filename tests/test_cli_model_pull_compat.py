@@ -20,7 +20,9 @@ def test_pull_exits_nonzero_on_unsupported() -> None:
     ):
         result = runner.invoke(model_app, ["pull", "acme/foo-GGUF"])
     assert result.exit_code == 1
-    assert "kimi_k2" in result.stdout
+    assert "No engine on this computer supports the architecture 'kimi_k2'." in (
+        result.stdout.replace("\n", " ")
+    )
     assert "--allow-unsupported" in result.stdout
 
 
