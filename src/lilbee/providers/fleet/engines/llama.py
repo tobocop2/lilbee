@@ -134,7 +134,7 @@ _CELL_LICENCES = {
     ],
 }
 # The pack build names the wheel 1.<N>.<release build> for the upstream tag b<N>.
-_UPSTREAM_TAG = "b12032"
+_UPSTREAM_TAG = "b13614"
 _WHEEL_VERSION = f"1.{_UPSTREAM_TAG.removeprefix('b')}.1"
 
 

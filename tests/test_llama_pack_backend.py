@@ -35,7 +35,7 @@ from tests._pack_workflow import (
 )
 from tests._published import render_table, wheel_name
 
-VERSION = "1.12032.1"
+VERSION = "1.13614.1"
 SHA = "ab" * 32
 
 MAC = collect(system="Darwin", machine="arm64", cpu_info={}, nvidia=None, mac_ver="15.1")
@@ -274,7 +274,7 @@ _PACK_RECIPE = _ROOT / "tools/wheel-build/pack_llama.sh"
 _PACK_CHECK = _ROOT / "tools/wheel-build/check_llama_wheel.sh"
 _PACK_CUDA_VERSION = re.compile(r"cuda(?:-|_dash=)(\d+)[.-](\d+)")
 # At this tag, ggml-cuda's CMakeLists.txt defaults CUDA 12 without GGML_NATIVE to 50-virtual up.
-_UPSTREAM_TAG_OF_THE_COMPUTE_FLOOR = "b12032"
+_UPSTREAM_TAG_OF_THE_COMPUTE_FLOOR = "b13614"
 _CUDA_ARCHITECTURE_OVERRIDES = ("CUDA_ARCHITECTURES", "CUDAARCHS", "GGML_NATIVE=ON")
 
 
@@ -301,7 +301,7 @@ def test_the_driver_floor_is_the_cuda_version_the_pack_is_built_with() -> None:
     assert _pack_build_cuda_versions() == {_CUDA_DRIVER_FLOOR}
 
 
-def test_the_compute_floor_is_the_upstream_default_architecture_list_at_b12032() -> None:
+def test_the_compute_floor_is_the_upstream_default_architecture_list_at_b13614() -> None:
     assets = [cell["asset"] for cell in _pack_matrix() if "asset" in cell]
     linux_build = _uncommented(_PACK_LINUX_CUDA_BUILD.read_text(encoding="utf-8"))
     recipe = _uncommented(_PACK_RECIPE.read_text(encoding="utf-8"))
@@ -316,8 +316,8 @@ def test_the_compute_floor_is_the_upstream_default_architecture_list_at_b12032()
 
 
 def test_the_pinned_wheel_version_is_derived_from_the_upstream_tag() -> None:
-    assert _UPSTREAM_TAG == "b12032"
-    assert _WHEEL_VERSION == "1.12032.1"
+    assert _UPSTREAM_TAG == "b13614"
+    assert _WHEEL_VERSION == "1.13614.1"
 
 
 def test_the_pinned_upstream_tag_is_the_tag_the_llama_cells_build() -> None:
