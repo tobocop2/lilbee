@@ -698,7 +698,12 @@ async def models_pull(
         try:
             wire.update(pull_wire_fields(model, src))
             installed = repeat_pull_result(
-                manager, model, src, on_bytes=_on_bytes, cancel=sse.cancel
+                manager,
+                model,
+                src,
+                allow_unsupported=allow_unsupported,
+                on_bytes=_on_bytes,
+                cancel=sse.cancel,
             )
             if installed is not None:
                 warning = installed.warning

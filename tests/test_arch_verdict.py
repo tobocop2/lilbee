@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
@@ -11,6 +13,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from litestar.exceptions import HTTPException
+from typer.testing import CliRunner
 
 from conftest import make_test_catalog_model
 from lilbee._generated.engine_archs import (
@@ -20,6 +23,7 @@ from lilbee._generated.engine_archs import (
     TEI_CUDA_MODEL_TYPES,
 )
 from lilbee.app import engine_choice
+from lilbee.app.models import PullStatus
 from lilbee.app.services import get_services
 from lilbee.catalog import picks, runnable
 from lilbee.catalog import query as _query
@@ -43,10 +47,13 @@ from lilbee.catalog.types import (
     ModelSource,
     ModelTask,
 )
+from lilbee.cli.model import model_app
 from lilbee.cli.tui.screens.catalog import CatalogScreen
 from lilbee.cli.tui.widgets.task_bar_controller import _download_target
 from lilbee.core.config import DEFAULT_HTTP_TIMEOUT, cfg
-from lilbee.providers.base import ProviderError
+from lilbee.mcp_server import model_pull
+from lilbee.modelhub.model_manager import ModelManager
+from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.engines import LLAMA
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.choice import ADAPTERS, NoEngineError, choose_engine
@@ -54,6 +61,8 @@ from lilbee.providers.fleet.engines.tei import BuildPick
 from lilbee.providers.fleet.host_caps import collect
 from lilbee.providers.roles import WorkerRole
 from lilbee.server.handlers.models import enforce_pull_arch_compat
+from lilbee.server.routes.models import models_pull_route
+from tests._litestar_test_client import create_test_client
 from tests.conftest import stub_hf_listing
 
 LINUX = collect(system="Linux", machine="x86_64", cpu_info={"flags": ["avx2"]}, nvidia=None)
@@ -322,7 +331,7 @@ def _hub(monkeypatch: pytest.MonkeyPatch, pipeline_tag: str, config: dict | None
     offers = [EngineOffer(ADAPTERS[name], EngineState.INSTALLED) for name in FOLDER_ENGINES]
     monkeypatch.setattr(runnable, "session_host", lambda: LINUX)
     monkeypatch.setattr(runnable, "default_offers", lambda: offers)
-    record = SimpleNamespace(pipeline_tag=pipeline_tag)
+    record = SimpleNamespace(pipeline_tag=pipeline_tag, siblings=[])
     monkeypatch.setattr("lilbee.catalog.download._model_info", lambda *_: record)
     monkeypatch.setattr("lilbee.catalog.download.repo_role", repo_role)
     monkeypatch.setattr("lilbee.catalog.hf_client.read_model_config", lambda _: config)
@@ -693,3 +702,102 @@ def test_mistral_reads_the_vision_set_for_vision() -> None:
     chat = MISTRAL.arch_set(ModelFormat.SAFETENSORS, WorkerRole.CHAT, LINUX)
     assert vision is not None and chat is not None
     assert vision.names < chat.names
+
+
+async def test_a_format_refusal_says_why_and_names_the_override(monkeypatch) -> None:
+    hidden = runnable.Hidden(runnable.HiddenReason.HOST_UNSUPPORTED, "This computer has no AVX.")
+    monkeypatch.setattr(runnable, "explain", lambda *_: hidden)
+    message = "This computer has no AVX. Pass --allow-unsupported to download it anyway."
+    with pytest.raises(NoEngineError) as refused:
+        get_services().model_manager.enforce_arch_compat("acme/model#mlx")
+    assert str(refused.value) == message
+    assert refused.value.kind is ProviderErrorKind.BAD_REQUEST
+    with pytest.raises(HTTPException) as answer:
+        await enforce_pull_arch_compat("acme/model#mlx")
+    assert (answer.value.status_code, answer.value.detail) == (409, message)
+
+
+CUDA = collect(
+    system="Linux",
+    machine="x86_64",
+    cpu_info={"flags": ["avx2"]},
+    nvidia={"cuda_driver": 12080, "gpus": [{"name": "NVIDIA RTX", "cc": [8, 9]}]},
+    accel_devices=[],
+)
+
+
+@pytest.mark.parametrize(
+    ("role", "expected"),
+    [
+        (WorkerRole.CHAT, {EngineName.LLAMA, EngineName.MISTRAL}),
+        (WorkerRole.EMBED, {EngineName.LLAMA}),
+    ],
+)
+def test_an_installed_model_is_listed_only_by_engines_of_its_role(
+    monkeypatch, tmp_path, role, expected
+) -> None:
+    installed = {name: frozenset({GGUF}) for name in (EngineName.LLAMA, EngineName.MISTRAL)}
+    _installed(monkeypatch, tmp_path / "m.gguf")
+    monkeypatch.setattr(engine_choice, "read_gguf_metadata", lambda _: {"architecture": "llama"})
+    assert engine_choice._listing_engines(cfg, "org/repo/m.gguf", installed, role) == expected
+
+
+@pytest.mark.parametrize(("host", "expected"), [(CUDA, {EngineName.TEI}), (LINUX, None)])
+def test_an_installed_model_is_listed_by_the_set_of_this_host(
+    monkeypatch, tmp_path, host, expected
+) -> None:
+    installed = {name: frozenset({ModelFormat.SAFETENSORS}) for name in FOLDER_ENGINES}
+    only_cuda = min(TEI_CUDA_MODEL_TYPES - TEI_CPU_METAL_MODEL_TYPES)
+    config = {**UNLISTED, "model_type": only_cuda}
+    (tmp_path / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    _installed(monkeypatch, tmp_path)
+    monkeypatch.setattr(runnable, "session_host", lambda: host)
+    ref = "org/repo#safetensors"
+    assert engine_choice._listing_engines(cfg, ref, installed, WorkerRole.EMBED) == expected
+
+
+INTEL_MAC = collect(system="Darwin", machine="x86_64", cpu_info={}, nvidia=None)
+REPEAT_REF = "acme/model#safetensors"
+
+
+def _route_pull(allow: bool) -> bool:
+    body = {"model": REPEAT_REF, "allow_unsupported": allow}
+    with create_test_client([models_pull_route]) as client:
+        answer = client.post("/api/models/pull", json=body)
+    return answer.status_code == 200 and "event: done" in answer.text
+
+
+def _mcp_pull(allow: bool) -> bool:
+    answer = asyncio.run(model_pull(REPEAT_REF, allow_unsupported=allow))
+    return answer.get("status") == PullStatus.ALREADY_INSTALLED
+
+
+def _cli_pull(allow: bool) -> bool:
+    override = ["--allow-unsupported"] if allow else []
+    answer = CliRunner().invoke(model_app, ["pull", REPEAT_REF, *override])
+    return answer.exit_code == 0 and "is already installed" in answer.output
+
+
+def _terminal_pull(allow: bool) -> bool:
+    model = replace(make_test_catalog_model(hf_repo="acme/model"), format=ModelFormat.SAFETENSORS)
+    assert model.pull_ref == REPEAT_REF
+    try:
+        _download_target(MagicMock(), model, allow_unsupported=allow)
+    except RuntimeError:
+        return False
+    return True
+
+
+@pytest.mark.parametrize("host", [LINUX, INTEL_MAC], ids=["unlisted-arch", "no-engine-here"])
+@pytest.mark.parametrize("pull", [_route_pull, _mcp_pull, _cli_pull, _terminal_pull])
+def test_a_repeat_pull_obeys_the_override(monkeypatch, pull: Callable[[bool], bool], host) -> None:
+    _hub(monkeypatch, "text-generation", UNLISTED)
+    monkeypatch.setattr(runnable, "session_host", lambda: host)
+    monkeypatch.setattr(ModelManager, "is_installed", lambda *_: True)
+    monkeypatch.setattr(ModelManager, "is_registered", lambda *_: True)
+    checked = MagicMock()
+    monkeypatch.setattr("lilbee.catalog.download_model", checked)
+    assert not pull(False)
+    checked.assert_not_called()
+    assert pull(True)
+    checked.assert_called_once()

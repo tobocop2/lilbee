@@ -815,7 +815,13 @@ class _PullingManager:
         return True
 
     def pull(
-        self, _ref: str, _source: object, *, on_bytes: object = None, cancel: object = None
+        self,
+        _ref: str,
+        _source: object,
+        *,
+        allow_unsupported: bool,
+        on_bytes: object = None,
+        cancel: object = None,
     ) -> None:
         fetched: list[str] = []
         with (
