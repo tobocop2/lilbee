@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -36,14 +37,17 @@ from lilbee.core.health_warnings import WarningCode
 from lilbee.mcp_server import engine_list_tool
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet import binary, engine_update, first_use, router_install
+from lilbee.providers.fleet.engine_index import CACHE_NAME
 from lilbee.providers.fleet.engine_store import EngineStore, PinLock, engines_root
 from lilbee.providers.fleet.engines import LLAMA, ik_llama, llama_build
 from lilbee.providers.fleet.engines.llama_build import BuildState, server_build
 from lilbee.providers.fleet.host_caps import collect
 from lilbee.providers.roles import WorkerRole
-from lilbee.server.route_names import name_engine_list
+from lilbee.server import handlers
+from lilbee.server.route_names import name_engine_list, name_routes, name_tools
 from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
+from tests.test_engine_index import _base, _row
 from tests.test_fleet_client import _unprobed_client
 
 pytestmark = [
@@ -56,6 +60,8 @@ OLD_BUILD = BASE - 1
 PHRASE = "older than the pinned build"
 OLD_REF = "memory-20000101-000000"
 NEW_REF = "memory-99990101-000000"
+LOCAL_MODEL = "org/repo/model.gguf"
+REMOTE_MODEL = "ollama/llama3"
 
 
 def _new(build: int, commit: str = "dde879bc4") -> str:
@@ -72,6 +78,10 @@ def _host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     cfg.models_dir = tmp_path / "models"
     cfg.engine_index_url = ""
     cfg.llama_server_path = ""
+    cfg.chat_model = LOCAL_MODEL
+    cfg.embedding_model = ""
+    cfg.reranker_model = ""
+    cfg.vision_model = ""
     monkeypatch.setenv("PATH", f"/usr/bin{os.pathsep}/bin")
     monkeypatch.setitem(sys.modules, "lilbee_engine_llama_cpp", None)
     host = collect(
@@ -306,18 +316,25 @@ def test_the_pack_remedy_follows_the_offered_updates(
         assert LLAMA_CPP_BASE_BUILD in str(found.remedy)
 
 
+def _publish(new_build: int) -> None:
+    """Cache a published list with one llama.cpp pack that needs lilbee 9.9."""
+    row = _row(_base("llama.cpp"), version=f"1.{new_build}.1", lilbee=">=9.9,<10")
+    (engines_root(cfg.models_dir) / CACHE_NAME).write_text(json.dumps([row]), encoding="utf-8")
+    cfg.engine_index_url = "https://example.test/list.json"
+
+
 @pytest.mark.parametrize(("new_build", "names_update"), [(BASE, True), (BASE - 1, False)])
 def test_without_offers_the_cached_pack_list_decides_the_remedy(
     new_build: int, names_update: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _pack(tmp_path, monkeypatch, f"1.{OLD_BUILD - 5}.1")
-    row = {"file": f"lilbee_engine_llama_cpp-1.{new_build}.1-py3-none-any.whl"}
-    monkeypatch.setattr(engine_update, "newer_pack", lambda *_a: row)
-    monkeypatch.setattr(
-        llama_build,
-        "wheel_cell",
-        lambda *_a: types.SimpleNamespace(version=f"1.{new_build}.1"),
-    )
+    other, running = f"1.{OLD_BUILD - 50}.1", f"1.{OLD_BUILD - 5}.1"
+    _pack(tmp_path, monkeypatch, other)
+    _pack(tmp_path, monkeypatch, running)
+    store = EngineStore(engines_root(cfg.models_dir))
+    # The build that does not run comes first, so the search must go past it.
+    assert [b.version for b in store.installed()] == [other, running]
+    _publish(new_build)
+    monkeypatch.setattr(llama_build, "installed_version", {"lilbee": "9.9.0"}.__getitem__)
     found = server_build()
     assert found is not None
     assert ("lilbee engine update llama.cpp" in str(found.remedy)) is names_update
@@ -403,9 +420,20 @@ def test_an_engine_list_names_the_route_and_the_tool_for_the_update_command() ->
         "damaged": [],
         "server_build": {"remedy": "Run 'lilbee engine update llama.cpp'."},
     }
-    named = name_engine_list(payload, lambda text: f"{text} POST /api/engines/update")
-    assert "POST /api/engines/update" in named["server_build"]["remedy"]
-    assert name_engine_list({"damaged": [], "server_build": None}, str)["server_build"] is None
+    over_http = name_engine_list(payload, name_routes)["server_build"]["remedy"]
+    assert "POST /api/engines/update" in over_http
+    over_mcp = name_engine_list(payload, name_tools)["server_build"]["remedy"]
+    assert "the engine_update tool" in over_mcp
+    empty = {"damaged": [], "server_build": None}
+    assert name_engine_list(empty, name_routes)["server_build"] is None
+
+
+def test_the_text_list_with_no_engine_says_nothing_of_a_build() -> None:
+    result = CliRunner().invoke(cli_app, ["engine", "list"], env={"COLUMNS": "600"})
+    assert result.exit_code == 0, result.output
+    assert engine_service.NO_BUILDS in result.output
+    assert PHRASE not in result.output
+    assert PHRASE not in engine_commands._builds_text()
 
 
 def _warnings() -> list[str]:
@@ -435,6 +463,43 @@ def test_an_engine_that_is_not_older_warns_of_nothing(
 def test_a_file_the_user_chose_warns_of_nothing(tmp_path: Path) -> None:
     _override(tmp_path, _new(OLD_BUILD))
     assert _warnings() == []
+
+
+@pytest.mark.parametrize(
+    ("chat", "embed", "warns"),
+    [
+        (REMOTE_MODEL, "ollama/nomic-embed-text", False),
+        ("", "", False),
+        ("mlx-community/chat#mlx", "", False),
+        (REMOTE_MODEL, LOCAL_MODEL, True),
+    ],
+)
+def test_health_warns_only_when_a_configured_model_runs_on_llama_server(
+    chat: str, embed: str, warns: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _on_path(tmp_path, monkeypatch, _new(OLD_BUILD))
+    cfg.chat_model = chat
+    cfg.embedding_model = embed
+    assert bool(_warnings()) is warns
+
+
+async def test_health_reads_the_engine_warnings_off_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    on_loop: list[bool] = []
+
+    def read() -> list[Any]:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            on_loop.append(False)
+        else:
+            on_loop.append(True)
+        return []
+
+    monkeypatch.setattr(get_services().provider, "health_warnings", read)
+    await handlers.health()
+    assert on_loop == [False]
 
 
 def _failed_load(tail: str, monkeypatch: pytest.MonkeyPatch, profile: Any = None) -> str:

@@ -481,8 +481,8 @@ The [engine guide](engines/README.md) has the details:
 lilbee is built against one llama.cpp build. An older `llama-server` can fail to load a model that
 the pinned build loads. If the one that runs is older, `lilbee engine list`, `/engine list`, the
 Engines tab in Settings, and the error of a failed model load name the file, its build, the pinned
-build and the fix. `GET /api/health` also reports the `engine_outdated` warning, except for a file
-that you chose with `LILBEE_LLAMA_SERVER_PATH`.
+build and the fix. `GET /api/health` also reports the `engine_outdated` warning when a configured
+model runs on `llama-server`, except for a file that you chose with `LILBEE_LLAMA_SERVER_PATH`.
 
 `lilbee --json engine list` carries the same facts under `server_build`: `source`, `file`, `build`,
 `pinned_build`, `state` (`older`, `current`, `newer` or `unknown`) and `remedy`. A build that lilbee
