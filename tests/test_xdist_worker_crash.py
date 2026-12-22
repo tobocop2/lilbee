@@ -242,14 +242,6 @@ def _run_bounded_child(
             raise watch.stalled(expired) from expired
 
 
-def _is_running(pid: int) -> bool:
-    """True while the process exists and is not a zombie waiting for a parent to reap it."""
-    try:
-        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
-    except psutil.NoSuchProcess:
-        return False
-
-
 @pytest.mark.skipif(os.name != "posix", reason="only POSIX has a process group to kill")
 def test_a_child_run_that_hits_its_limit_leaves_no_worker_alive(tmp_path: Path) -> None:
     pid_file = tmp_path / "worker.pid"
@@ -276,11 +268,11 @@ def test_a_child_run_that_hits_its_limit_leaves_no_worker_alive(tmp_path: Path) 
         assert pid_file.exists(), "the child did not start its worker before the limit"
         worker_pid = int(pid_file.read_text(encoding="utf-8"))
         deadline = time.monotonic() + _GRANDCHILD_EXIT_WAIT_S
-        while _is_running(worker_pid) and time.monotonic() < deadline:
+        while psutil.pid_exists(worker_pid) and time.monotonic() < deadline:
             time.sleep(_GRANDCHILD_POLL_S)
-        assert not _is_running(worker_pid)
+        assert not psutil.pid_exists(worker_pid)
     finally:
-        if worker_pid is not None and _is_running(worker_pid):
+        if worker_pid is not None and psutil.pid_exists(worker_pid):
             psutil.Process(worker_pid).kill()
 
 

@@ -226,13 +226,6 @@ def _wait_for(condition: Any) -> None:
     assert condition()
 
 
-def _running(pid: int) -> bool:
-    try:
-        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
-    except psutil.NoSuchProcess:
-        return False
-
-
 def test_an_engine_process_exits_when_its_parent_exits_without_stopping_it(
     tmp_path: Path,
 ) -> None:
@@ -251,9 +244,9 @@ def test_an_engine_process_exits_when_its_parent_exits_without_stopping_it(
     pid, port = (int(field) for field in ran.stdout.split())
     assert port > 0
     try:
-        _wait_for(lambda: not _running(pid))
+        _wait_for(lambda: not psutil.pid_exists(pid))
     finally:
-        if _running(pid):
+        if psutil.pid_exists(pid):
             psutil.Process(pid).kill()
 
 

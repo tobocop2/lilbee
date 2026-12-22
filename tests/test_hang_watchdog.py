@@ -190,10 +190,8 @@ def _kill_tree(child: subprocess.Popen[str]) -> None:
 
 
 def _is_running(proc: psutil.Process) -> bool:
-    try:
-        return proc.status() != psutil.STATUS_ZOMBIE
-    except psutil.NoSuchProcess:
-        return False
+    # A process the system ended still reads as running until it is reaped.
+    return proc.is_running()
 
 
 def _run_pytest(
