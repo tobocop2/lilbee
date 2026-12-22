@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from lilbee.catalog.hf_client import HfToken
-from lilbee.catalog.types import ModelFormat
+from lilbee.catalog.types import ArchSet, ModelFormat
 from lilbee.catalog.xdna import read_checkpoint, read_context_length
 from lilbee.core.config import active_config
 from lilbee.core.file_replace import replace_past_sharing_refusal
@@ -309,8 +309,8 @@ class LemonadeAdapter:
     def parse_models(self, payload: Any) -> list[CatalogModel]:
         return parse_models(payload)
 
-    def supports_architecture(self, architecture: str) -> bool:
-        return True
+    def arch_set(self, fmt: ModelFormat, role: WorkerRole | None, host: HostCaps) -> ArchSet | None:
+        return None
 
     def host_gate(self, host: HostCaps) -> HostGate:
         """Linux or Windows on x86_64; with no XDNA2 NPU it runs on the GPU or CPU, by name only."""

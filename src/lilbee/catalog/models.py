@@ -13,7 +13,7 @@ from lilbee.catalog.refs import (
     ggml_quant_block_sizes,
     quant_label,
 )
-from lilbee.catalog.types import ModelCompat, ModelFormat, ModelTask
+from lilbee.catalog.types import DeclaredArch, ModelCompat, ModelFormat, ModelTask
 
 # Minimum recommended floor so a tiny model still reports a sane RAM ask.
 _MIN_RAM_FLOOR_GB = 2.0
@@ -156,6 +156,14 @@ class CatalogModel:
     footprint_gb: float = 0.0
     # The context window in tokens that the publisher states. 0 when it states none.
     context_length: int = 0
+    # ``model_type`` and ``architectures`` of ``config.json``; empty when the repo states none.
+    model_type: str = ""
+    classes: tuple[str, ...] = ()
+
+    @property
+    def declared(self) -> DeclaredArch:
+        """The architecture identifiers of the weights a pull of this row fetches."""
+        return DeclaredArch(self.format, self.architecture, self.model_type, self.classes)
 
     @property
     def ref(self) -> str:

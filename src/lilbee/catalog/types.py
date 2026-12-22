@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from enum import StrEnum
 
 
@@ -87,8 +88,57 @@ class CatalogSort(StrEnum):
 
 
 class ModelCompat(StrEnum):
-    """Whether the bundled llama.cpp runtime supports a model's architecture."""
+    """Whether an engine that can run here lists a model's architecture."""
 
     SUPPORTED = "supported"
     UNSUPPORTED = "unsupported"
     UNKNOWN = "unknown"
+
+
+class ArchKey(StrEnum):
+    """The identifier of a model that an engine's architecture set names."""
+
+    GGUF = "gguf"  # ``general.architecture`` of a GGUF header
+    MODEL_TYPE = "model_type"  # ``model_type`` of ``config.json``
+    CLASSES = "classes"  # ``architectures`` of ``config.json``
+
+
+@dataclass(frozen=True)
+class ArchSet:
+    """The architectures one engine lists, and the identifier that names them."""
+
+    key: ArchKey
+    names: frozenset[str]
+
+
+@dataclass(frozen=True)
+class DeclaredArch:
+    """What a model says its architecture is; a field is empty when the model states none."""
+
+    format: ModelFormat = ModelFormat.GGUF
+    gguf: str = ""
+    model_type: str = ""
+    classes: tuple[str, ...] = ()
+
+    def names(self, key: ArchKey) -> frozenset[str]:
+        """The stated identifiers of *key*."""
+        stated = {
+            ArchKey.GGUF: (self.gguf,),
+            ArchKey.MODEL_TYPE: (self.model_type,),
+            ArchKey.CLASSES: self.classes,
+        }[key]
+        return frozenset(name for name in stated if name)
+
+    @property
+    def stated(self) -> bool:
+        """True when the model states an identifier that its format carries."""
+        if self.format is ModelFormat.GGUF:
+            return bool(self.gguf)
+        return bool(self.model_type or self.classes)
+
+    @property
+    def label(self) -> str:
+        """The name a message shows: the GGUF architecture, else the class, else the type."""
+        if self.format is ModelFormat.GGUF:
+            return self.gguf
+        return next((name for name in (*self.classes, self.model_type) if name), "")

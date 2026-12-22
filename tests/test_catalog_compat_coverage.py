@@ -56,7 +56,7 @@ def test_download_target_translates_unsupported_arch_to_runtime_error() -> None:
     )
 
     def _raise(*args: object, **kwargs: object) -> object:
-        raise UnsupportedArchError("acme/foo-GGUF", "kimi_k2")
+        raise UnsupportedArchError("acme/foo-GGUF", "kimi_k2", frozenset())
 
     with (
         patch("lilbee.app.models.pull_model_data", side_effect=_raise),

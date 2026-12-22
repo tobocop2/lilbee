@@ -1949,7 +1949,6 @@ async def model_pull(
                 cancel=cancel,
             )
         except UnsupportedArchError as exc:
-            engine = get_services().engines.for_ref(model)
             return {
                 "ok": False,
                 "command": "model_pull",
@@ -1957,8 +1956,8 @@ async def model_pull(
                     "code": "unsupported_arch",
                     "arch": exc.architecture,
                     "ref": exc.ref,
-                    "supported_examples": sorted(engine.architectures)[:5],
-                    "total_supported": len(engine.architectures),
+                    "supported_examples": sorted(exc.supported)[:5],
+                    "total_supported": len(exc.supported),
                 },
             }
         except (RuntimeError, PermissionError, NoEngineError, ReadOnlySourceError) as exc:

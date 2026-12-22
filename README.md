@@ -83,7 +83,7 @@ The same engine works two ways:
 
 ### And more
 
-- **Know before you download.** lilbee checks a model's fit against your GPUs, and [flags a model the engine can't run](#see-when-a-model-wont-load-before-you-download-it).
+- **Know before you download.** lilbee checks a model's fit against your GPUs, and [lists only the models an engine here can run](#only-models-that-can-run).
 - **Chunks that stand on their own.** [Prose and code are split differently](#documents-code-and-scanned-images), which is where most of the retrieval quality lives.
 - **Already on Ollama or LM Studio? Keep them.** lilbee's own manager covers the same [architectures](#supported-models) they run, and [their models show up in lilbee's pickers](#already-running-ollama-or-lm-studio-keep-them).
 - **Per-project libraries.** One library for everything, or [one per project](docs/usage.md#per-project-libraries).
@@ -244,61 +244,287 @@ Every backend reports hardware differently, so lilbee checks each one on real si
 ### Supported models
 
 <!-- supported-archs:start -->
-lilbee runs GGUF models on llama.cpp, its default engine, so it runs what llama.cpp runs: any GGUF model built on one of the architectures below. The list comes from the bundled engine itself and grows with every engine update.
+Each engine loads its own set of architectures, and the table below comes from the source of each engine at the version lilbee ships. A model is offered when an engine that runs on your computer lists its architecture. The OpenVINO backend of llama.cpp loads what llama.cpp loads. The list for OpenVINO Model Server is what OpenVINO documents as validated, not a limit.
 
 <details>
-<summary><b>All 191 supported model architectures. Click to expand.</b></summary>
+<summary><b>All 274 supported model architectures. Click to expand.</b></summary>
 
-| | | | |
-|---|---|---|---|
-| `afmoe` | `aion` | `apertus` | `arcee` |
-| `arctic` | `arwkv7` | `baichuan` | `bailingmoe` |
-| `bailingmoe2` | `bailingmoe3` | `beam` | `bert` |
-| `bienenelfe1` | `bitnet` | `bloom` | `chameleon` |
-| `chatglm` | `clef` | `clef-omni` | `clef2` |
-| `clip` | `clover_moe` | `codeshell` | `cogvlm` |
-| `cohere2` | `cohere2moe` | `cohere_asr_v2` | `command-r` |
-| `dbrx` | `deci` | `deepseek` | `deepseek2` |
-| `deepseek2-ocr` | `deepseek32` | `deepseek4` | `deepseek41` |
-| `dflash` | `domynedge` | `dots1` | `dots3note` |
-| `dream` | `eagle3` | `ergo` | `ernie4_5` |
-| `ernie4_5-moe` | `eurobert` | `exaone` | `exaone-moe` |
-| `exaone4` | `falcon` | `falcon-h1` | `flint` |
-| `gemma` | `gemma-embedding` | `gemma-embedding2` | `gemma2` |
-| `gemma3` | `gemma3n` | `gemma4` | `gemma4-assistant` |
-| `glm-dsa` | `glm4` | `glm4moe` | `glm5-next` |
-| `gpt-oss` | `gpt2` | `gptj` | `gptneox` |
-| `granite` | `granite_swa` | `granitehybrid` | `granitemoe` |
-| `graniteswitch` | `grok` | `grovemoe` | `hrm_text` |
-| `hunyuan-dense` | `hunyuan-moe` | `hunyuan_vl` | `hy_v3` |
-| `hy_v4` | `hy_v4_flash` | `inkling2` | `inkling2_loop` |
-| `internlm2` | `jais` | `jais2` | `jamba` |
-| `jina-bert-v2` | `jina-bert-v3` | `k2-horizon` | `kimi-k3` |
-| `kimi-k31` | `kimi-linear` | `kokoro` | `kolibri1` |
-| `laguna` | `lfm2` | `lfm2moe` | `lfm3` |
-| `limite` | `llada` | `llada-moe` | `llama` |
-| `llama-embed` | `llama4` | `maincoder` | `maion-coder` |
-| `mamba` | `mamba2` | `maple` | `mellum` |
-| `metis16` | `mimo2` | `minicpm` | `minicpm3` |
-| `minicpm5_moe` | `minimax-01` | `minimax-m2` | `minimax-m3` |
-| `mistral-large4` | `mistral3` | `mistral4` | `modern-bert` |
-| `moshi` | `mpt` | `muse-glimmer` | `muse-spark` |
-| `nanbeige` | `nemochonk` | `nemotron` | `nemotron_h` |
-| `nemotron_h_moe` | `neo-bert` | `nomic-bert` | `nomic-bert-moe` |
-| `olmo` | `olmo2` | `olmoe` | `openelm` |
-| `orion` | `paddleocr` | `pangu-embedded` | `phi2` |
-| `phi3` | `phimoe` | `plamo` | `plamo2` |
-| `plamo3` | `plm` | `pockettts` | `quark` |
-| `qwen` | `qwen2` | `qwen2moe` | `qwen2vl` |
-| `qwen3` | `qwen35` | `qwen35moe` | `qwen3moe` |
-| `qwen3next` | `qwen3tts` | `qwen3vl` | `qwen3vlmoe` |
-| `qwen4exp` | `raon1` | `refact` | `ricursive` |
-| `rnd1` | `rwkv6` | `rwkv6qwen2` | `rwkv7` |
-| `seed_oss` | `sensenova_u1` | `smallthinker` | `smollm3` |
-| `spark2_5` | `stablelm` | `starcoder` | `starcoder2` |
-| `step35` | `t5` | `t5encoder` | `talkie` |
-| `tiny-voca` | `vllm-decision2` | `wavtokenizer-dec` | `xing4_0` |
-| `xverse` | `zaya1` | `zonos3` |  |
+| Architecture | Engines |
+|---|---|
+| `AquilaModel` | OpenVINO Model Server |
+| `InternLMForCausalLM` | OpenVINO Model Server |
+| `InternVLChat` | OpenVINO Model Server |
+| `Klear` | MLX |
+| `LLaVA` | OpenVINO Model Server |
+| `LLaVA-NeXT` | OpenVINO Model Server |
+| `LLaVA-NeXT-Video` | OpenVINO Model Server |
+| `MiniCPMO` | mistral.rs, OpenVINO Model Server |
+| `MiniCPMV` | OpenVINO Model Server |
+| `Phi3VForCausalLM` | mistral.rs, OpenVINO Model Server |
+| `Phi4MMForCausalLM` | mistral.rs, OpenVINO Model Server |
+| `Qwen2-VL` | OpenVINO Model Server |
+| `Qwen2.5-VL` | OpenVINO Model Server |
+| `Qwen3-VL` | OpenVINO Model Server |
+| `Qwen3.5` | OpenVINO Model Server |
+| `VideoChat-Flash` | OpenVINO Model Server |
+| `afm7` | MLX |
+| `afmoe` | llama.cpp, MLX |
+| `aion` | llama.cpp |
+| `apertus` | llama.cpp, MLX |
+| `arcee` | llama.cpp |
+| `arctic` | llama.cpp, ik_llama.cpp, OpenVINO Model Server |
+| `arwkv7` | llama.cpp |
+| `baichuan` | llama.cpp, ik_llama.cpp, OpenVINO Model Server |
+| `baichuan_m1` | MLX |
+| `bailing_hybrid` | MLX |
+| `bailing_moe` | MLX |
+| `bailing_moe_linear` | MLX |
+| `bailing_moe_v3` | MLX |
+| `bailingmoe` | llama.cpp |
+| `bailingmoe2` | llama.cpp, ik_llama.cpp |
+| `bailingmoe3` | llama.cpp, ik_llama.cpp |
+| `beam` | llama.cpp |
+| `bert` | llama.cpp, ik_llama.cpp, TEI, OpenVINO Model Server |
+| `bidirectional_pplx_qwen3` | TEI |
+| `bienenelfe1` | llama.cpp |
+| `bitnet` | llama.cpp, ik_llama.cpp, MLX |
+| `bitnet-25` | ik_llama.cpp |
+| `bitnet-b1.58` | ik_llama.cpp |
+| `bloom` | llama.cpp, ik_llama.cpp, mistral.rs, OpenVINO Model Server |
+| `chameleon` | llama.cpp |
+| `chatglm` | llama.cpp, ik_llama.cpp, MLX, OpenVINO Model Server |
+| `clef` | llama.cpp |
+| `clef-omni` | llama.cpp |
+| `clef2` | llama.cpp |
+| `clip` | llama.cpp, mistral.rs, MLX, OpenVINO Model Server |
+| `clover_moe` | llama.cpp |
+| `codegen` | OpenVINO Model Server |
+| `codeshell` | llama.cpp, ik_llama.cpp |
+| `cogvlm` | llama.cpp |
+| `cohere2` | llama.cpp, ik_llama.cpp, MLX |
+| `cohere2_moe` | ik_llama.cpp |
+| `cohere2moe` | llama.cpp |
+| `cohere_asr_v2` | llama.cpp |
+| `command-r` | llama.cpp, ik_llama.cpp, MLX, OpenVINO Model Server |
+| `dbrx` | llama.cpp, ik_llama.cpp, MLX, OpenVINO Model Server |
+| `deberta-v2` | TEI |
+| `deci` | llama.cpp, ik_llama.cpp, OpenVINO Model Server |
+| `deepseek` | llama.cpp, MLX, OpenVINO Model Server |
+| `deepseek2` | llama.cpp, ik_llama.cpp, mistral.rs, MLX, OpenVINO Model Server |
+| `deepseek2-ocr` | llama.cpp |
+| `deepseek32` | llama.cpp, MLX |
+| `deepseek4` | llama.cpp, ik_llama.cpp |
+| `deepseek41` | llama.cpp, ik_llama.cpp |
+| `deepseek_v41` | MLX |
+| `deepseek_v41_text` | MLX |
+| `dflash` | llama.cpp, ik_llama.cpp |
+| `dflash-draft` | ik_llama.cpp |
+| `diffusion_gemma` | mistral.rs |
+| `domynedge` | llama.cpp |
+| `dots1` | llama.cpp, ik_llama.cpp, MLX |
+| `dots3note` | llama.cpp |
+| `dream` | llama.cpp |
+| `eagle3` | llama.cpp |
+| `ergo` | llama.cpp |
+| `ernie4_5` | llama.cpp, ik_llama.cpp, MLX |
+| `ernie4_5-moe` | llama.cpp, ik_llama.cpp, MLX |
+| `eurobert` | llama.cpp |
+| `exaone` | llama.cpp, MLX, OpenVINO Model Server |
+| `exaone-moe` | llama.cpp, MLX |
+| `exaone4` | llama.cpp, MLX, OpenVINO Model Server |
+| `falcon` | llama.cpp, ik_llama.cpp, mistral.rs, OpenVINO Model Server |
+| `falcon-h1` | llama.cpp, MLX |
+| `flint` | llama.cpp, ik_llama.cpp |
+| `gear` | MLX |
+| `gemma` | llama.cpp, ik_llama.cpp, mistral.rs, MLX, OpenVINO Model Server |
+| `gemma-embedding` | llama.cpp, mistral.rs, TEI, MLX |
+| `gemma-embedding2` | llama.cpp |
+| `gemma2` | llama.cpp, ik_llama.cpp, mistral.rs, MLX, OpenVINO Model Server |
+| `gemma3` | llama.cpp, ik_llama.cpp, mistral.rs, MLX, OpenVINO Model Server |
+| `gemma3n` | llama.cpp, mistral.rs, MLX, OpenVINO Model Server |
+| `gemma4` | llama.cpp, ik_llama.cpp, MLX |
+| `gemma4-assistant` | llama.cpp, ik_llama.cpp |
+| `gemma4_mtp` | ik_llama.cpp |
+| `gemma4_unified_text` | mistral.rs |
+| `glm-dsa` | llama.cpp, ik_llama.cpp, MLX |
+| `glm4` | llama.cpp, ik_llama.cpp, mistral.rs, MLX |
+| `glm4moe` | llama.cpp, ik_llama.cpp, mistral.rs, MLX |
+| `glm5-next` | llama.cpp, ik_llama.cpp |
+| `glm5next` | ik_llama.cpp |
+| `gpt-oss` | llama.cpp, ik_llama.cpp, mistral.rs, MLX, OpenVINO Model Server |
+| `gpt2` | llama.cpp, ik_llama.cpp, mistral.rs, MLX, OpenVINO Model Server |
+| `gpt_neo` | OpenVINO Model Server |
+| `gpt_neox_japanese` | OpenVINO Model Server |
+| `gptj` | llama.cpp, ik_llama.cpp, mistral.rs, MLX, OpenVINO Model Server |
+| `gptneox` | llama.cpp, ik_llama.cpp, mistral.rs, MLX, OpenVINO Model Server |
+| `granite` | llama.cpp, ik_llama.cpp, MLX, OpenVINO Model Server |
+| `granite_swa` | llama.cpp |
+| `granitehybrid` | llama.cpp, mistral.rs, MLX |
+| `granitemoe` | llama.cpp, ik_llama.cpp, MLX, OpenVINO Model Server |
+| `graniteswitch` | llama.cpp |
+| `grok` | llama.cpp, ik_llama.cpp |
+| `grovemoe` | llama.cpp |
+| `gte` | TEI |
+| `helium` | MLX |
+| `hrm_text` | llama.cpp |
+| `hunyuan` | MLX |
+| `hunyuan-dense` | llama.cpp, mistral.rs, MLX, OpenVINO Model Server |
+| `hunyuan-moe` | llama.cpp, ik_llama.cpp, mistral.rs |
+| `hunyuan_vl` | llama.cpp |
+| `hy_v3` | llama.cpp, ik_llama.cpp |
+| `hy_v4` | llama.cpp |
+| `hy_v4_flash` | llama.cpp |
+| `idefics2` | mistral.rs |
+| `inkling2` | llama.cpp |
+| `inkling2_loop` | llama.cpp, ik_llama.cpp |
+| `internlm2` | llama.cpp, ik_llama.cpp, MLX, OpenVINO Model Server |
+| `internlm3` | MLX |
+| `iquestcoder` | MLX |
+| `iquestloopcoder` | MLX |
+| `jais` | llama.cpp, ik_llama.cpp, OpenVINO Model Server |
+| `jais2` | llama.cpp |
+| `jamba` | llama.cpp, MLX |
+| `jina-bert-v2` | llama.cpp, ik_llama.cpp |
+| `jina-bert-v3` | llama.cpp |
+| `joyai_llm_flash` | MLX |
+| `k2-horizon` | llama.cpp, ik_llama.cpp |
+| `kimi-k3` | llama.cpp |
+| `kimi-k31` | llama.cpp |
+| `kimi-linear` | llama.cpp, MLX |
+| `kimi_k2` | MLX |
+| `kimi_k25` | MLX |
+| `kimi_k3` | MLX |
+| `kimi_vl` | MLX |
+| `kokoro` | llama.cpp |
+| `kolibri1` | llama.cpp |
+| `laguna` | llama.cpp, ik_llama.cpp, MLX |
+| `lfm2` | llama.cpp, ik_llama.cpp, mistral.rs, MLX, OpenVINO Model Server |
+| `lfm2-vl` | MLX |
+| `lfm2moe` | llama.cpp, ik_llama.cpp, mistral.rs, MLX, OpenVINO Model Server |
+| `lfm3` | llama.cpp, ik_llama.cpp |
+| `lille-130m` | MLX |
+| `limite` | llama.cpp |
+| `llada` | llama.cpp |
+| `llada-moe` | llama.cpp |
+| `llama` | llama.cpp, ik_llama.cpp, mistral.rs, TEI (CUDA only), MLX, OpenVINO Model Server |
+| `llama-embed` | llama.cpp |
+| `llama4` | llama.cpp, ik_llama.cpp, MLX |
+| `llama_bidirec` | TEI (CUDA only) |
+| `llava_next` | mistral.rs |
+| `longcat_flash` | MLX |
+| `longcat_flash_ngram` | MLX |
+| `maincoder` | llama.cpp |
+| `maion-coder` | llama.cpp |
+| `mamba` | llama.cpp, ik_llama.cpp, mistral.rs, MLX |
+| `mamba2` | llama.cpp, MLX |
+| `maple` | llama.cpp, ik_llama.cpp |
+| `mellum` | llama.cpp, ik_llama.cpp, MLX |
+| `metis16` | llama.cpp |
+| `mimo` | MLX |
+| `mimo2` | llama.cpp, ik_llama.cpp, MLX |
+| `minicpm` | llama.cpp, ik_llama.cpp, MLX, OpenVINO Model Server |
+| `minicpm3` | llama.cpp, MLX, OpenVINO Model Server |
+| `minicpm5_moe` | llama.cpp, ik_llama.cpp |
+| `minimax` | MLX |
+| `minimax-01` | llama.cpp |
+| `minimax-m2` | llama.cpp, ik_llama.cpp, MLX |
+| `minimax-m3` | llama.cpp, ik_llama.cpp |
+| `mistral-large4` | llama.cpp |
+| `mistral3` | llama.cpp, ik_llama.cpp, mistral.rs, MLX |
+| `mistral4` | llama.cpp, ik_llama.cpp, MLX |
+| `mllama` | mistral.rs |
+| `modern-bert` | llama.cpp, TEI, OpenVINO Model Server |
+| `moshi` | llama.cpp |
+| `mpnet` | TEI, OpenVINO Model Server |
+| `mpt` | llama.cpp, ik_llama.cpp, mistral.rs, OpenVINO Model Server |
+| `muse-glimmer` | llama.cpp, ik_llama.cpp |
+| `muse-spark` | llama.cpp |
+| `nanbeige` | llama.cpp, ik_llama.cpp, MLX |
+| `nanoLLaVA` | OpenVINO Model Server |
+| `nanochat` | MLX |
+| `nemochonk` | llama.cpp |
+| `nemotron` | llama.cpp, MLX |
+| `nemotron-nas` | MLX |
+| `nemotron_h` | llama.cpp, ik_llama.cpp, MLX |
+| `nemotron_h_moe` | llama.cpp, ik_llama.cpp |
+| `neo-bert` | llama.cpp |
+| `new` | TEI |
+| `nomic-bert` | llama.cpp, ik_llama.cpp |
+| `nomic-bert-moe` | llama.cpp |
+| `olmo` | llama.cpp, ik_llama.cpp, MLX, OpenVINO Model Server |
+| `olmo2` | llama.cpp, MLX |
+| `olmo_hybrid` | MLX |
+| `olmoe` | llama.cpp, MLX |
+| `openelm` | llama.cpp, ik_llama.cpp, MLX |
+| `openpangu` | ik_llama.cpp |
+| `opt` | OpenVINO Model Server |
+| `orion` | llama.cpp, ik_llama.cpp, OpenVINO Model Server |
+| `paddleocr` | llama.cpp |
+| `pangu-embedded` | llama.cpp |
+| `phi-msft` | MLX |
+| `phi2` | llama.cpp, ik_llama.cpp, mistral.rs, MLX, OpenVINO Model Server |
+| `phi3` | llama.cpp, ik_llama.cpp, mistral.rs, MLX, OpenVINO Model Server |
+| `phi3small` | MLX |
+| `phimoe` | llama.cpp, mistral.rs, MLX, OpenVINO Model Server |
+| `phixtral` | MLX |
+| `pixtral` | MLX |
+| `plamo` | llama.cpp, ik_llama.cpp, MLX |
+| `plamo2` | llama.cpp, MLX |
+| `plamo3` | llama.cpp, MLX |
+| `plm` | llama.cpp |
+| `pockettts` | llama.cpp |
+| `prism_hadamard_qwen35` | MLX |
+| `quark` | llama.cpp |
+| `qwen` | llama.cpp, ik_llama.cpp, MLX, OpenVINO Model Server |
+| `qwen2` | llama.cpp, ik_llama.cpp, mistral.rs, TEI (CUDA only), MLX, OpenVINO Model Server |
+| `qwen2moe` | llama.cpp, ik_llama.cpp, MLX, OpenVINO Model Server |
+| `qwen2vl` | llama.cpp, ik_llama.cpp |
+| `qwen3` | llama.cpp, ik_llama.cpp, mistral.rs, TEI, MLX, OpenVINO Model Server |
+| `qwen35` | llama.cpp, ik_llama.cpp, mistral.rs |
+| `qwen35moe` | llama.cpp, ik_llama.cpp |
+| `qwen3_vl` | OpenVINO Model Server |
+| `qwen3moe` | llama.cpp, ik_llama.cpp, mistral.rs, MLX, OpenVINO Model Server |
+| `qwen3next` | llama.cpp, ik_llama.cpp, mistral.rs, MLX, OpenVINO Model Server |
+| `qwen3tts` | llama.cpp |
+| `qwen3vl` | llama.cpp, ik_llama.cpp, mistral.rs, MLX |
+| `qwen3vlmoe` | llama.cpp, ik_llama.cpp, mistral.rs, MLX |
+| `qwen4exp` | llama.cpp, ik_llama.cpp |
+| `raon1` | llama.cpp, ik_llama.cpp |
+| `raon1nano` | ik_llama.cpp |
+| `recurrent_gemma` | MLX |
+| `refact` | llama.cpp, ik_llama.cpp |
+| `ricursive` | llama.cpp, ik_llama.cpp |
+| `rnd1` | llama.cpp |
+| `roberta` | OpenVINO Model Server |
+| `rwkv` | mistral.rs |
+| `rwkv6` | llama.cpp |
+| `rwkv6qwen2` | llama.cpp |
+| `rwkv7` | llama.cpp, MLX |
+| `seed_oss` | llama.cpp, ik_llama.cpp, MLX |
+| `sensenova_loop` | ik_llama.cpp |
+| `sensenova_u1` | llama.cpp |
+| `smallthinker` | llama.cpp |
+| `smollm3` | llama.cpp, ik_llama.cpp, mistral.rs, MLX |
+| `spark2_5` | llama.cpp, ik_llama.cpp, MLX |
+| `stablelm` | llama.cpp, ik_llama.cpp, MLX, OpenVINO Model Server |
+| `starcoder` | llama.cpp, ik_llama.cpp, MLX, OpenVINO Model Server |
+| `starcoder2` | llama.cpp, ik_llama.cpp, mistral.rs, MLX, OpenVINO Model Server |
+| `step35` | llama.cpp, ik_llama.cpp |
+| `step3p5` | MLX |
+| `step5` | ik_llama.cpp |
+| `t5` | llama.cpp, ik_llama.cpp |
+| `t5encoder` | llama.cpp, ik_llama.cpp |
+| `talkie` | llama.cpp, MLX |
+| `telechat3` | MLX |
+| `tiny-voca` | llama.cpp |
+| `vllm-decision2` | llama.cpp |
+| `wavtokenizer-dec` | llama.cpp |
+| `xglm` | OpenVINO Model Server |
+| `xing4_0` | llama.cpp, ik_llama.cpp |
+| `xverse` | llama.cpp, ik_llama.cpp, MLX, OpenVINO Model Server |
+| `youtu_llm` | MLX |
+| `zaya1` | llama.cpp |
+| `zonos3` | llama.cpp |
 
 </details>
 <!-- supported-archs:end -->
@@ -321,13 +547,9 @@ https://github.com/user-attachments/assets/52635a74-b69f-42df-b427-3c8f8499323f
 
 https://github.com/user-attachments/assets/13ec8b12-f931-46ac-a500-8a7940d1a2bd
 
-### See when a model won't load before you download it
+### Only models that can run
 
-Hugging Face has thousands of GGUFs, and brand-new architectures take time to reach the bundled llama.cpp. lilbee tags the models it can't run and refuses the download unless you confirm an override. You don't wait through a multi-GB pull to hit "unsupported architecture".
-
-<!-- demo: tui-unsupported | search HF Hub for deepseek-v4, see the unsupported pill in grid and list view -->
-
-https://github.com/user-attachments/assets/b42effc3-a7f6-4391-904c-3ac897712172
+Hugging Face has thousands of models, and brand-new architectures take time to reach the engines. lilbee checks each model's architecture against the engines your computer can run, and leaves out of the catalog the ones that none of them lists. A pull of such a model by name is refused unless you override it, so you don't wait through a multi-GB download to hit "unsupported architecture".
 
 ### Cloud models, when you want them
 

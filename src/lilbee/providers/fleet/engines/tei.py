@@ -8,8 +8,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from lilbee._generated.engine_archs import TEI_CPU_METAL_MODEL_TYPES, TEI_CUDA_MODEL_TYPES
 from lilbee.catalog.hf_client import HfToken
-from lilbee.catalog.types import ModelFormat
+from lilbee.catalog.types import ArchKey, ArchSet, ModelFormat
 from lilbee.core.config import active_config
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.engine_params import INPUT_HEADROOM_TOKENS
@@ -184,8 +185,12 @@ class TeiAdapter:
     bundled = False
     server_process = ServerProcess(name=_TOOL)
 
-    def supports_architecture(self, architecture: str) -> bool:
-        return True
+    def arch_set(self, fmt: ModelFormat, role: WorkerRole | None, host: HostCaps) -> ArchSet | None:
+        backend = self.pick_build(host).backend
+        cuda = backend is not None and backend.startswith(_CUDA_PREFIX)
+        return ArchSet(
+            ArchKey.MODEL_TYPE, TEI_CUDA_MODEL_TYPES if cuda else TEI_CPU_METAL_MODEL_TYPES
+        )
 
     def pick_build(self, host: HostCaps) -> BuildPick:
         """The build for *host*: CUDA by compute capability, metal on Apple silicon, else CPU."""

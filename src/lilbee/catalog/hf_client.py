@@ -8,7 +8,7 @@ import logging
 import os
 import threading
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from http import HTTPStatus
@@ -21,7 +21,6 @@ from cachetools import TTLCache
 from huggingface_hub import HfApi, hf_hub_url
 from huggingface_hub.utils import build_hf_headers, get_session, hf_raise_for_status
 
-from lilbee.catalog.compat import classify
 from lilbee.catalog.content import is_safety_stripped
 from lilbee.catalog.formats import formats_from_tags, hf_listing_params, select_files
 from lilbee.catalog.header_probe import ExpertLayout
@@ -34,12 +33,11 @@ from lilbee.catalog.models import (
     estimate_size_gb,
 )
 from lilbee.catalog.refs import GGUF_GLOB, rank_gguf_candidates
-from lilbee.catalog.types import ModelCompat, ModelFormat
+from lilbee.catalog.types import ModelFormat
 from lilbee.providers.base import is_header_safe
 
 if TYPE_CHECKING:
     from lilbee.core.config import Config
-    from lilbee.providers.fleet.engines.base import EngineAdapter
 
 log = logging.getLogger(__name__)
 
@@ -165,6 +163,7 @@ _HF_EXPAND_FIELDS: list[str] = [
     "cardData",
     "tags",
     "safetensors",
+    "config",
 ]
 
 _CONFIG_FILE = "config.json"
@@ -267,9 +266,17 @@ def _safetensors_counts(raw: dict[str, Any]) -> dict[str, int]:
     return counts
 
 
-def _compat(architecture: str, engine: EngineAdapter | None) -> ModelCompat:
-    """The engine verdict for a GGUF row; a row with no engine stays unknown."""
-    return classify(architecture, engine) if engine is not None else ModelCompat.UNKNOWN
+def config_identifiers(config: object) -> tuple[str, tuple[str, ...]]:
+    """``model_type`` and ``architectures`` of a ``config.json`` object; empty when absent."""
+    # isinstance: config.json is publisher input, so every value can have any type
+    if not isinstance(config, dict):
+        return "", ()
+    model_type = config.get("model_type")
+    classes = config.get("architectures")
+    return (
+        model_type if isinstance(model_type, str) else "",
+        tuple(c for c in classes if isinstance(c, str)) if isinstance(classes, list) else (),
+    )
 
 
 def _hf_search_value(search: str, fmt: ModelFormat = ModelFormat.GGUF) -> str:
@@ -391,11 +398,8 @@ class HfClient:
     def __init__(
         self,
         config: Config,
-        *,
-        engine_for_format: Callable[[ModelFormat], EngineAdapter | None],
     ) -> None:
         self._config = config
-        self._engine_for_format = engine_for_format
         self._cache: dict[str, tuple[float, HfPage]] = {}
         self._cache_lock = threading.Lock()
         self._arch_cache: dict[str, str] = {}
@@ -425,16 +429,6 @@ class HfClient:
         """Record the expert *layout* of *filename* in *repo* for ten minutes."""
         with self._cache_lock:
             self._layout_cache[(repo, filename)] = layout
-
-    def _page_engine(self, fmt: ModelFormat) -> EngineAdapter | None:
-        """The engine for the verdict on a page: only GGUF rows get one.
-
-        With no engine the rows stay unknown, because browsing needs none and a
-        pull refuses on its own. The caller's layer supplies the engine lookup.
-        """
-        if fmt != ModelFormat.GGUF:
-            return None
-        return self._engine_for_format(fmt)
 
     def fetch_models(
         self,
@@ -507,10 +501,9 @@ class HfClient:
         self, resp: httpx.Response, data: list[dict[str, Any]], fmt: ModelFormat
     ) -> HfPage:
         """The page that the decoded rows of a successful listing response hold."""
-        engine = self._page_engine(fmt)
         models: list[CatalogModel] = []
         for raw in data:
-            model = self._catalog_row(raw, fmt, engine)
+            model = self._catalog_row(raw, fmt)
             if model is not None:
                 models.append(model)
         return HfPage(models=models, next_cursor=_next_cursor(resp))
@@ -539,9 +532,7 @@ class HfClient:
             self._engine_cache[key] = (now, rows)
         return rows
 
-    def _catalog_row(
-        self, raw: dict[str, Any], fmt: ModelFormat, engine: EngineAdapter | None
-    ) -> CatalogModel | None:
+    def _catalog_row(self, raw: dict[str, Any], fmt: ModelFormat) -> CatalogModel | None:
         """One catalog row for a Hub repo, or None when it has no id or no file of *fmt*."""
         # Local import to avoid a cycle: query imports hf_client (this
         # module), and hf_client uses pipeline_to_task from query.
@@ -562,6 +553,7 @@ class HfClient:
             else estimate_size_gb(gguf_meta.total, filename)
         )
         self.cache_arch(raw["id"], gguf_meta.architecture)
+        model_type, classes = config_identifiers(raw.get("config"))
         return CatalogModel(
             hf_repo=raw["id"],
             gguf_filename=filename,
@@ -573,11 +565,12 @@ class HfClient:
             trending_score=raw.get("trendingScore") or 0,
             task=pipeline_to_task(raw.get("pipeline_tag") or ""),
             architecture=gguf_meta.architecture,
-            compat=_compat(gguf_meta.architecture, engine),
             params=gguf_meta.total,
             safety_stripped=is_safety_stripped(raw.get("tags") or []),
             format=fmt,
             formats=formats_from_tags(raw.get("tags") or []) | {fmt},
+            model_type=model_type,
+            classes=classes,
         )
 
     def _log_fetch_failure(self, exc: Exception, source: str = "HuggingFace") -> None:

@@ -7,13 +7,19 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from lilbee.catalog import runnable
+from lilbee.catalog.compat import candidates, lists
+from lilbee.catalog.hf_client import config_identifiers
 from lilbee.catalog.refs import model_format
-from lilbee.catalog.types import ModelFormat
+from lilbee.catalog.types import DeclaredArch, ModelFormat
+from lilbee.modelhub.registry import ModelRegistry
+from lilbee.providers.base import ProviderError
+from lilbee.providers.engine_params import resolve_model_path
 from lilbee.providers.fleet.engines.base import EngineAdapter
 from lilbee.providers.fleet.engines.choice import (
     ADAPTERS,
     EngineAssignment,
     EngineChoice,
+    EngineName,
     InstalledEngines,
     NoEngineError,
     RoleEngine,
@@ -21,6 +27,8 @@ from lilbee.providers.fleet.engines.choice import (
     installed_engines,
     unchosen_only_loader,
 )
+from lilbee.providers.folder_embed_width import read_folder_config
+from lilbee.providers.gguf_meta import read_gguf_metadata
 from lilbee.providers.roles import MODEL_FIELD_TO_ROLE, ROLE_REGISTRY, WorkerRole
 
 CHOICES_KEY = "engine_choices"
@@ -53,6 +61,44 @@ def stored_choices(raw: str | None) -> dict[str, str]:
     return _parse_choices(raw) or {}
 
 
+_A_CHOICE = 2
+
+
+def _installed_arch(config: Config, ref: str) -> DeclaredArch | None:
+    """What the installed model *ref* declares; ``None`` when it is not installed."""
+    fmt = model_format(ref)
+    if not ref or fmt is ModelFormat.XDNA:
+        return None
+    try:
+        path = resolve_model_path(ref, ModelRegistry(config.models_dir))
+    except ProviderError:
+        return None
+    if fmt is ModelFormat.GGUF:
+        meta = read_gguf_metadata(path) or {}
+        return DeclaredArch(gguf=meta.get("architecture", ""))
+    model_type, classes = config_identifiers(read_folder_config(path))
+    return DeclaredArch(fmt, model_type=model_type, classes=classes)
+
+
+def _listing_engines(
+    config: Config, ref: str, installed: InstalledEngines, role: WorkerRole | None
+) -> frozenset[EngineName] | None:
+    """The installed engines that run here and list the architecture of *ref*; ``None`` if none."""
+    if len(installed) < _A_CHOICE:  # one engine or none leaves no default to choose between
+        return None
+    declared = _installed_arch(config, ref)
+    if declared is None or not declared.stated:
+        return None
+    host = runnable.session_host()
+    adapters = [adapter for name, adapter in ADAPTERS.items() if name in installed]
+    names = frozenset(
+        EngineName(adapter.name)
+        for adapter in candidates(adapters, declared.format, role)
+        if adapter.host_gate(host).ok and lists(adapter, declared, role, host)
+    )
+    return names or None
+
+
 def _choice_for(
     config: Config, ref: str, installed: InstalledEngines, role: WorkerRole | None = None
 ) -> EngineChoice:
@@ -66,6 +112,7 @@ def _choice_for(
         override=(stored or {}).get(ref),
         role=role,
         model=ref,
+        listed=_listing_engines(config, ref, installed, role),
     )
     if stored is None and role is not None:
         return replace(chosen, notice=f"{_UNREADABLE_CHOICES} {chosen.notice or ''}".strip())
@@ -126,14 +173,6 @@ def engine_for_format(
         override=None,
     )
     return ADAPTERS[choice.require()]
-
-
-def engine_for_page(fmt: ModelFormat, config: Config) -> EngineAdapter | None:
-    """The adapter that gives a catalog page its verdicts, ``None`` when no engine loads *fmt*."""
-    try:
-        return engine_for_format(fmt, config)
-    except NoEngineError:
-        return None
 
 
 def engine_for_ref(ref: str, config: Config) -> EngineAdapter:

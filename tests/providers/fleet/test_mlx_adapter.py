@@ -16,6 +16,8 @@ import pytest
 
 from lilbee.app import engine_service
 from lilbee.catalog import runnable
+from lilbee.catalog.runnable import session_host
+from lilbee.catalog.types import ModelFormat
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import KvCacheType
 from lilbee.providers import engine_params
@@ -552,7 +554,7 @@ def test_a_published_pack_states_the_gate_floor_and_installs_its_tool(
 
 
 def test_the_members_that_need_no_reading_answer_plainly(tmp_path: Path) -> None:
-    assert MLX.supports_architecture("anything")
+    assert MLX.arch_set(ModelFormat.MLX, None, session_host()) is not None
     assert MLX.assert_loadable("repo", "file", None) is None
     assert MLX.runtime_env(Path("/b/server")) == {}
 

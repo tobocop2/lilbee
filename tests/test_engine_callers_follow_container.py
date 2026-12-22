@@ -74,13 +74,13 @@ def test_the_two_configs_name_different_engines(library_book: EngineBook) -> Non
 
 
 @pytest.mark.asyncio
-async def test_the_mcp_pull_error_lists_the_architectures_of_the_container_engine(
+async def test_the_mcp_pull_error_lists_the_architectures_the_error_carries(
     monkeypatch: pytest.MonkeyPatch, library_book: EngineBook
 ) -> None:
     from lilbee import mcp_server
 
     def _raise(*_a: object, **_kw: object) -> object:
-        raise UnsupportedArchError(REF, "kimi_k2")
+        raise UnsupportedArchError(REF, "kimi_k2", frozenset({"library_arch"}))
 
     monkeypatch.setattr("lilbee.app.models.pull_model_data", _raise)
     monkeypatch.setattr(mcp_server, "get_services", lambda: SimpleNamespace(engines=library_book))
@@ -90,11 +90,13 @@ async def test_the_mcp_pull_error_lists_the_architectures_of_the_container_engin
 
 
 @pytest.mark.asyncio
-async def test_the_rest_pull_refusal_lists_the_architectures_of_the_container_engine(
+async def test_the_rest_pull_refusal_lists_the_architectures_the_error_carries(
     monkeypatch: pytest.MonkeyPatch, library_book: EngineBook
 ) -> None:
     manager = MagicMock()
-    manager.enforce_arch_compat.side_effect = UnsupportedArchError(REF, "kimi_k2")
+    manager.enforce_arch_compat.side_effect = UnsupportedArchError(
+        REF, "kimi_k2", frozenset({"library_arch"})
+    )
     monkeypatch.setattr(
         "lilbee.server.handlers.models.get_services",
         lambda: SimpleNamespace(model_manager=manager, engines=library_book),

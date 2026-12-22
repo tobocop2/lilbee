@@ -17,6 +17,7 @@ import httpx2
 from filelock import FileLock, Timeout
 from pydantic import BaseModel
 
+from lilbee.catalog import runnable
 from lilbee.catalog.compat import UnsupportedQuantError, classify, file_header
 from lilbee.catalog.download_progress import ProgressCallback, _ProgressTracker
 from lilbee.catalog.formats import (
@@ -42,7 +43,7 @@ from lilbee.catalog.refs import (
     rank_gguf_candidates,
     split_shard_filenames,
 )
-from lilbee.catalog.types import ModelCompat, ModelFormat
+from lilbee.catalog.types import DeclaredArch, ModelCompat, ModelFormat
 from lilbee.catalog.xdna import write_ticket
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 
@@ -1040,11 +1041,14 @@ def resolve_filename(
     unsupported: str | None = None
     refused: UnsupportedQuantError | None = None
     siblings = _repo_sibling_files(entry.hf_repo)
+    host = runnable.session_host()
+    engines = runnable.verdict_engines(host, engine)
     for candidate in rank_gguf_candidates(siblings):
         header = file_header(entry.hf_repo, candidate)
         if not header.is_model:
             continue
-        if classify(header.architecture, engine) is ModelCompat.UNSUPPORTED:
+        declared = DeclaredArch(gguf=header.architecture)
+        if classify(declared, None, engines, host) is ModelCompat.UNSUPPORTED:
             unsupported = unsupported or candidate
             continue
         if can_load is not None:

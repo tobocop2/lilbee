@@ -24,6 +24,9 @@ from pytest_httpserver import HTTPServer
 from werkzeug import Request, Response
 
 from lilbee.app import engine_service
+from lilbee.catalog.compat import lists
+from lilbee.catalog.runnable import session_host
+from lilbee.catalog.types import DeclaredArch, ModelFormat
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import KvCacheType
 from lilbee.providers.base import ProviderError, ProviderErrorKind
@@ -698,7 +701,8 @@ def test_other_probes_of_the_adapter_answer_without_a_server(tmp_path: Path) -> 
     assert probe.devices == []
     assert TEI.identity(tmp_path / "router") == "tei@1.9.4"
     assert TEI.name is EngineName.TEI
-    assert TEI.supports_architecture("bert")
+    declared = DeclaredArch(ModelFormat.SAFETENSORS, model_type="bert")
+    assert lists(TEI, declared, None, session_host())
     assert TEI.model_meta(tmp_path) is None
     assert TEI.assert_loadable("org/repo", "file", None) is None
     assert TEI.runtime_env(Path("/b/server")) == {}

@@ -53,7 +53,7 @@ def test_catalog_browse_raises_on_an_unreadable_registry_instead_of_listing_no_m
 @pytest.mark.asyncio
 async def test_model_pull_returns_unsupported_arch_error() -> None:
     def _raise(*args: object, **kwargs: object) -> object:
-        raise UnsupportedArchError("acme/foo-GGUF", "kimi_k2")
+        raise UnsupportedArchError("acme/foo-GGUF", "kimi_k2", frozenset())
 
     with patch("lilbee.app.models.pull_model_data", side_effect=_raise):
         result = await model_pull(model="acme/foo-GGUF")

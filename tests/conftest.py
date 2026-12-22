@@ -1654,12 +1654,10 @@ def counting_provider():
 
 
 def make_hf_client(config=None):
-    """An HfClient with the engine lookup that the services container injects."""
-    from lilbee.app.engine_choice import engine_for_page
+    """An HfClient on *config*, the process config by default."""
     from lilbee.catalog.hf_client import HfClient
 
-    target = cfg if config is None else config
-    return HfClient(target, engine_for_format=lambda fmt: engine_for_page(fmt, target))
+    return HfClient(cfg if config is None else config)
 
 
 def make_mock_services(**overrides):

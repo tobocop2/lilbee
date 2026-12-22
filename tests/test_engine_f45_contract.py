@@ -8,7 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from lilbee.catalog.types import ModelFormat
+from lilbee.catalog.compat import lists
+from lilbee.catalog.runnable import session_host
+from lilbee.catalog.types import DeclaredArch, ModelFormat
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import KvCacheType
 from lilbee.providers.base import ProviderError, ProviderErrorKind
@@ -77,7 +79,8 @@ def test_the_pin_names_a_licence_and_a_pack_only_where_a_row_is_recorded(adapter
 
 @pytest.mark.parametrize("adapter", ADAPTERS, ids=lambda a: a.name.value)
 def test_the_fixed_answers_of_the_contract(adapter) -> None:
-    assert adapter.supports_architecture("llama")
+    declared = DeclaredArch(gguf="llama")
+    assert lists(adapter, declared, None, session_host())
     assert adapter.discover_devices(BINARY).devices == []
     assert adapter.check_readback(BINARY) is False
     assert adapter.supports_fit_target(BINARY) is False

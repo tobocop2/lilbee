@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """Render the "New model architectures" section for a release's notes.
 
-A llama.cpp pin bump commit says only "Bump the bundled llama.cpp engine to
-<ref>". The model support that bump adds is its user-visible payload, so the
-notes generate the list rather than relying on someone to write it: this reads
-``SUPPORTED_ARCHS`` out of ``lilbee/_generated/engine_archs.py`` at two tags and
-tables the difference.
+An engine pin bump commit names a ref and no model. The model support that the
+bump adds is its user-visible payload, so the notes generate the list rather than
+relying on someone to write it: this reads the architecture set of each engine out
+of ``lilbee/_generated/engine_archs.py`` at two tags and reports the difference.
 
 Text parsing, not import: both sides come from a tag rather than the working
 tree, so neither is importable as a module.
@@ -21,7 +20,7 @@ by hand::
     git show <tag>:src/lilbee/_generated/engine_archs.py > /tmp/new.py
     python tools/release_arch_table.py --old-file /tmp/old.py --new-file /tmp/new.py
 
-Prints nothing when the pin did not move or added no architectures, so the
+Prints nothing when no engine added an architecture, so the
 caller can append the output unconditionally.
 """
 
@@ -39,17 +38,32 @@ _HEADING = "## New model architectures"
 _SECTION = re.compile(rf"\n*{re.escape(_HEADING)}\n.*?(?=\n## |\Z)", re.DOTALL)
 
 _ARCH_ENTRY = re.compile(r'^\s*"([a-z0-9._-]+)",\s*$', re.IGNORECASE | re.MULTILINE)
-_SET_BLOCK = re.compile(r"SUPPORTED_ARCHS.*?frozenset\(\s*\{(.*?)\}\s*\)", re.DOTALL)
+_SET_BLOCK = r"^{name}\b[^\n]*?frozenset\(\s*\{{(.*?)\}}\s*\)"
+_LLAMA = "llama.cpp"
+# The set names of each engine. Releases up to 0.6 name the llama.cpp set SUPPORTED_ARCHS.
+_ENGINE_SETS: dict[str, tuple[str, ...]] = {
+    _LLAMA: ("LLAMA_CPP_ARCHS", "SUPPORTED_ARCHS"),
+    "ik_llama.cpp": ("IK_LLAMA_ARCHS",),
+    "mistral.rs": (
+        "MISTRALRS_GGUF_ARCHS",
+        "MISTRALRS_CHAT_CLASSES",
+        "MISTRALRS_EMBED_CLASSES",
+    ),
+    "Text Embeddings Inference": ("TEI_CUDA_MODEL_TYPES",),
+    "MLX": ("MLX_MODEL_TYPES",),
+    "OpenVINO Model Server": ("OVMS_CLASSES",),
+}
 _REF = re.compile(r'^ENGINE_LLAMA_CPP_REF\s*=\s*"([^"]+)"', re.MULTILINE)
 _COMMIT = re.compile(r'^LLAMA_CPP_COMMIT\s*=\s*"([^"]+)"', re.MULTILINE)
 
 
-def _supported_archs(source: str) -> set[str]:
-    """The architecture names in ``source``'s SUPPORTED_ARCHS frozenset."""
-    block = _SET_BLOCK.search(source)
-    if not block:
-        return set()
-    return set(_ARCH_ENTRY.findall(block.group(1)))
+def _supported_archs(source: str, engine: str = _LLAMA) -> set[str]:
+    """The architecture names of *engine*'s sets in ``source``; empty when it holds none."""
+    blocks = (
+        re.search(_SET_BLOCK.format(name=name), source, re.DOTALL | re.MULTILINE)
+        for name in _ENGINE_SETS[engine]
+    )
+    return {name for block in blocks if block for name in _ARCH_ENTRY.findall(block.group(1))}
 
 
 def engine_ref(source: str) -> str:
@@ -64,32 +78,23 @@ def engine_commit(source: str) -> str:
     return found.group(1) if found else ""
 
 
-def added_archs(old: str, new: str) -> list[str]:
-    """Architecture names present in ``new`` and not in ``old``, sorted.
+def added_archs(old: str, new: str, engine: str = _LLAMA) -> list[str]:
+    """Architecture names that *engine* lists in ``new`` and not in ``old``, sorted.
 
-    Removals are not reported. An architecture leaving the engine's table is a
+    Removals are not reported. An architecture leaving an engine's set is a
     support regression, which belongs in the notes as prose, not in a table
-    headed "new".
+    headed "new". An engine with no set in ``old`` has nothing to compare.
     """
-    old_set = _supported_archs(old)
+    old_set = _supported_archs(old, engine)
     if not old_set:
         return []
-    return sorted(_supported_archs(new) - old_set)
+    return sorted(_supported_archs(new, engine) - old_set)
 
 
-def render(old: str, new: str) -> str:
-    """The markdown section for this bump, or "" when there is nothing to say."""
-    added = added_archs(old, new)
-    if not added:
-        return ""
+def _llama_lines(old: str, new: str, added: list[str]) -> list[str]:
     old_commit = engine_commit(old)
     new_commit = engine_commit(new)
-    total_new = len(_supported_archs(new))
-    total_old = len(_supported_archs(old))
-
     lines = [
-        "## New model architectures",
-        "",
         f"The bundled llama.cpp engine moves to `{engine_ref(new)}`, which adds "
         f"{len(added)} architecture{'s' if len(added) != 1 else ''}.",
         "",
@@ -99,15 +104,30 @@ def render(old: str, new: str) -> str:
     lines += [f"| `{arch}` |" for arch in added]
     lines += [
         "",
-        f"lilbee now runs {total_new} GGUF architectures, up from {total_old}. "
-        "Pull any GGUF built on one of them and it works.",
+        f"lilbee now runs {len(_supported_archs(new))} GGUF architectures on llama.cpp, "
+        f"up from {len(_supported_archs(old))}.",
     ]
     if old_commit and new_commit:
         lines.append(
             f"The engine changes are in [{old_commit[:9]}...{new_commit[:9]}]"
             f"({_REPO}/compare/{old_commit}...{new_commit})."
         )
-    return "\n".join(lines) + "\n"
+    return lines
+
+
+def render(old: str, new: str) -> str:
+    """The markdown section for this release, or "" when there is nothing to say."""
+    added = added_archs(old, new)
+    lines = _llama_lines(old, new, added) if added else []
+    for engine in _ENGINE_SETS:
+        others = added_archs(old, new, engine) if engine != _LLAMA else []
+        if others:
+            names = ", ".join(f"`{arch}`" for arch in others)
+            lines += ["", f"{engine} adds {names}."]
+    if not lines:
+        return ""
+    body = "\n".join(lines).lstrip("\n")
+    return f"{_HEADING}\n\n{body}\n"
 
 
 def apply_to_body(body: str, table: str) -> str:

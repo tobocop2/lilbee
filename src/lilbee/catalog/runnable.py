@@ -5,10 +5,12 @@ from __future__ import annotations
 import functools
 import logging
 from collections.abc import Collection, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
+from lilbee.catalog.compat import classify
+from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.types import ModelFormat, ModelTask
 from lilbee.providers.fleet.host_caps import HostCaps, collect, detect
 from lilbee.providers.roles import WorkerRole
@@ -41,6 +43,7 @@ class HiddenReason(StrEnum):
 
     NO_ENGINE = "no_engine"
     HOST_UNSUPPORTED = "host_unsupported"
+    UNSUPPORTED_ARCH = "unsupported_arch"
 
 
 @dataclass(frozen=True)
@@ -106,6 +109,28 @@ def _lists(adapter: EngineAdapter, host: HostCaps) -> bool:
     return gate.ok and gate.lists_models
 
 
+def runnable_engines(host: HostCaps, offers: Sequence[EngineOffer]) -> list[EngineAdapter]:
+    """The engines that can run on *host*: installed, or installable with a pack."""
+    # circular: the engine modules import the catalog
+    from lilbee.providers.fleet.engines.choice import install_offered
+
+    return [
+        o.adapter
+        for o in offers
+        if _lists(o.adapter, host)
+        and (
+            o.state is EngineState.INSTALLED
+            or (o.state is EngineState.INSTALLABLE and install_offered(o.adapter.name, host))
+        )
+    ]
+
+
+def verdict_engines(host: HostCaps, selected: EngineAdapter) -> list[EngineAdapter]:
+    """The runnable engines of *host*, with the *selected* engine of a run among them."""
+    engines = runnable_engines(host, default_offers())
+    return engines if selected in engines else [*engines, selected]
+
+
 def runnable_formats(
     formats: Collection[str], host: HostCaps, offers: Sequence[EngineOffer]
 ) -> frozenset[ModelFormat]:
@@ -137,6 +162,17 @@ def explain(
         return None
     reasons = " ".join(dict.fromkeys(g.hidden_text or g.reason for g in gates if g.reason))
     return Hidden(HiddenReason.HOST_UNSUPPORTED, f"This computer cannot run it. {reasons}")
+
+
+def judged(model: CatalogModel, engines: Sequence[EngineAdapter], host: HostCaps) -> CatalogModel:
+    """*model* with the verdict of *engines* on its architecture."""
+    compat = classify(model.declared, TASK_ROLE[model.task], engines, host)
+    return replace(model, compat=compat)
+
+
+def unsupported_arch() -> Hidden:
+    """Why a row whose architecture no engine here lists is hidden."""
+    return Hidden(HiddenReason.UNSUPPORTED_ARCH, "No engine here supports the architecture.")
 
 
 def hidden_summary(texts: Collection[str]) -> str:

@@ -932,7 +932,9 @@ class TestModelsPullArchPrecheck:
         from lilbee.catalog.compat import UnsupportedArchError
 
         manager = mock.MagicMock()
-        manager.enforce_arch_compat.side_effect = UnsupportedArchError("acme/foo-GGUF", "kimi_k2")
+        manager.enforce_arch_compat.side_effect = UnsupportedArchError(
+            "acme/foo-GGUF", "kimi_k2", frozenset()
+        )
         with mock.patch(
             "lilbee.server.handlers.models.get_services",
             return_value=mock.MagicMock(model_manager=manager),
@@ -947,11 +949,12 @@ class TestModelsPullArchPrecheck:
         from lilbee.catalog.compat import UnsupportedArchError
 
         manager = mock.MagicMock()
-        manager.enforce_arch_compat.side_effect = UnsupportedArchError("acme/foo-GGUF", "kimi_k2")
-        services = mock.MagicMock(model_manager=manager)
-        services.engines.for_ref.return_value.architectures = frozenset(
-            {"qwen2", "llama", "gemma", "phi3", "mistral", "falcon", "bert"}
+        manager.enforce_arch_compat.side_effect = UnsupportedArchError(
+            "acme/foo-GGUF",
+            "kimi_k2",
+            frozenset({"qwen2", "llama", "gemma", "phi3", "mistral", "falcon", "bert"}),
         )
+        services = mock.MagicMock(model_manager=manager)
         with mock.patch("lilbee.server.handlers.models.get_services", return_value=services):
             resp = client.post(
                 "/api/models/pull", json={"model": "acme/foo-GGUF", "source": "native"}
@@ -966,7 +969,6 @@ class TestModelsPullArchPrecheck:
             "supported_examples": ["bert", "falcon", "gemma", "llama", "mistral"],
             "total_supported": 7,
         }
-        services.engines.for_ref.assert_called_once_with("acme/foo-GGUF")
 
 
 class TestSyncRoute:

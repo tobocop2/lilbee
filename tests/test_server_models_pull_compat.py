@@ -19,7 +19,9 @@ async def testenforce_arch_compat_raises_409() -> None:
     on first iteration, after the 200 SSE headers flush, and can't set the status.
     """
     mock_manager = MagicMock()
-    mock_manager.enforce_arch_compat.side_effect = UnsupportedArchError("acme/foo-GGUF", "kimi_k2")
+    mock_manager.enforce_arch_compat.side_effect = UnsupportedArchError(
+        "acme/foo-GGUF", "kimi_k2", frozenset()
+    )
 
     with (
         patch(
@@ -42,7 +44,9 @@ async def testenforce_arch_compat_raises_409() -> None:
 @pytest.mark.asyncio
 async def test_the_precheck_reads_a_ref_with_no_source_as_native() -> None:
     mock_manager = MagicMock()
-    mock_manager.enforce_arch_compat.side_effect = UnsupportedArchError("acme/foo-GGUF", "kimi_k2")
+    mock_manager.enforce_arch_compat.side_effect = UnsupportedArchError(
+        "acme/foo-GGUF", "kimi_k2", frozenset()
+    )
 
     with (
         patch(
@@ -76,7 +80,9 @@ async def test_models_pull_generator_does_not_precheck() -> None:
     late. manager.pull still enforces compatibility during the pull itself."""
     mock_manager = MagicMock()
     mock_manager.is_installed.return_value = False
-    mock_manager.enforce_arch_compat.side_effect = UnsupportedArchError("acme/foo-GGUF", "kimi_k2")
+    mock_manager.enforce_arch_compat.side_effect = UnsupportedArchError(
+        "acme/foo-GGUF", "kimi_k2", frozenset()
+    )
     mock_manager.pull.return_value = None
 
     with patch(

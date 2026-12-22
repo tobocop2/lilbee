@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, assert_never, runtime_checkable
 
 from lilbee.catalog.hf_client import HfToken
+from lilbee.catalog.types import ArchSet, ModelFormat
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet.memory_types import MemoryEstimate, MemoryKind, MemoryRequest
 from lilbee.providers.roles import RerankMode, RoleTarget, WorkerRole
@@ -252,7 +253,6 @@ class EngineAdapter(Protocol, Hashable):
     @property
     def formats(self) -> frozenset[str]: ...
 
-    architectures: frozenset[str]
     served_roles: frozenset[WorkerRole]
 
     @property
@@ -285,7 +285,12 @@ class EngineAdapter(Protocol, Hashable):
     keeps the width of one block.
     """
 
-    def supports_architecture(self, architecture: str) -> bool: ...
+    def arch_set(self, fmt: ModelFormat, role: WorkerRole | None, host: HostCaps) -> ArchSet | None:
+        """The architectures this engine loads for *fmt* and *role* on *host*.
+
+        ``None`` for an engine with no closed set, which refuses no model. A *role* of
+        ``None`` takes the set of every role."""
+        ...
 
     def host_gate(self, host: HostCaps) -> HostGate:
         """Whether *host* can run this engine; callable at any time, before ``binary()``."""

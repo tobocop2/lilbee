@@ -217,6 +217,23 @@ def _request(preferred: str, override: str | None) -> tuple[str, NoticeKind] | N
     return None
 
 
+def _eligible(
+    installed: InstalledEngines, listed: frozenset[EngineName] | None
+) -> InstalledEngines:
+    """The installed engines that may be a default: those in *listed*, or all for ``None``."""
+    if listed is None:
+        return installed
+    return {name: formats for name, formats in installed.items() if name in listed}
+
+
+def _skips_preference(
+    request: tuple[str, NoticeKind], installed: InstalledEngines, eligible: InstalledEngines
+) -> bool:
+    """True when the preference names an installed engine that does not list the model."""
+    name, kind = request
+    return kind is NoticeKind.PREFERRED_UNUSABLE and name in installed and name not in eligible
+
+
 def engines_loading(fmt: str, installed: InstalledEngines) -> list[EngineName]:
     """The installed engines whose adapter loads *fmt*."""
     return [name for name, formats in installed.items() if fmt in formats]
@@ -336,6 +353,7 @@ def choose_engine(
     override: str | None,
     role: WorkerRole | None = None,
     model: str | None = None,
+    listed: frozenset[EngineName] | None = None,
 ) -> EngineChoice:
     """Pick the engine for *fmt*: the override, else the preference, else the host default.
 
@@ -343,12 +361,15 @@ def choose_engine(
     refuses. A request that is unusable gives the host default, with a notice
     that holds the reason. An override that is installed but cannot load *fmt*
     gives no engine. A notice names *model* when given. It names *role* only when the
-    cause is specific to that role.
+    cause is specific to that role. *listed* holds the installed engines that list the
+    model's architecture; only they are defaults, and a preference for another is skipped.
+    ``None`` means no installed engine is known to list it, so every one stays eligible.
     """
     request = _request(preferred, override)
     of_model = f" of {model}" if model else ""
-    if request is None:
-        return _by_default(fmt, host, installed, role, of_model)
+    eligible = _eligible(installed, listed)
+    if request is None or _skips_preference(request, installed, eligible):
+        return _by_default(fmt, host, eligible, role, of_model)
     name, kind = request
     loads = name in engines_loading(fmt, installed)
     # A gated role is served only for a choice made for that role; a preference skips it.
@@ -379,9 +400,9 @@ def choose_engine(
     else:
         reason = f"{subject} cannot run on this computer. {answer.reason}"
         left = "that loads this model can run on this computer"
-    default = _default(fmt, host, installed, role)
+    default = _default(fmt, host, eligible, role)
     if default is None:
-        candidates = _candidates(fmt, installed, role, host)
+        candidates = _candidates(fmt, eligible, role, host)
         tail = (
             f"No engine is chosen by default. {_choose_hint(candidates, role)}"
             if candidates
