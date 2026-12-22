@@ -230,7 +230,7 @@ def test_an_npu_model_has_no_architecture_to_refuse(monkeypatch: pytest.MonkeyPa
     manager = get_services().model_manager
     monkeypatch.setattr(manager, "_header_arch", read)
     monkeypatch.setattr(manager, "_config_arch", read)
-    manager.enforce_arch_compat("acme/model-npu#xdna")
+    manager.enforce_arch_compat("model:1b#xdna")
 
 
 def test_mistral_lists_classes_for_a_folder_model() -> None:
