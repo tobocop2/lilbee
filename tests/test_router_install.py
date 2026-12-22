@@ -172,6 +172,10 @@ class TestPinTable:
         text = (REPO_ROOT / "engine-versions.env").read_text(encoding="utf-8")
         assert f"ENGINE_LLAMA_SWAP_VERSION={ROUTER_VERSION}\n" in text
 
+    def test_the_offline_install_example_names_the_pinned_archive(self) -> None:
+        text = (REPO_ROOT / "docs" / "engines" / "install.md").read_text(encoding="utf-8")
+        assert f"`{ROUTER_ASSETS['linux-x86_64'].filename}`" in text
+
     @pytest.mark.parametrize(
         ("system", "machine", "cell", "filename", "binary"),
         [
