@@ -377,6 +377,28 @@ def test_a_cpu_pooled_gguf_load_is_sized_as_llama_cpp_sizes_it(
     assert asked == [request]
 
 
+@pytest.mark.parametrize(
+    ("batch", "args"), [(2048, "--batch-size 2048 --ubatch-size 2048"), (None, None)]
+)
+def test_a_gguf_launch_passes_the_planned_batch_size(
+    tmp_path: Path, batch: int | None, args: str | None
+) -> None:
+    model = tmp_path / "embed.gguf"
+    model.write_bytes(b"GGUF")
+    request = replace(_request(model), batch_size=batch)
+    LEMONADE.launch_argv(LEMONADE.role_spec(WorkerRole.EMBED, None, None), request)
+    options = _config_file(WorkerRole.EMBED, "recipe_options.json")["user.lilbee-embed"]
+    assert options.get("llamacpp_args") == args
+
+
+def test_an_npu_ticket_takes_no_llama_server_batch_size() -> None:
+    ticket = xdna.write_ticket(cfg.models_dir, TAGS[WorkerRole.EMBED], ModelTask.EMBEDDING)
+    request = replace(_request(ticket), batch_size=2048)
+    LEMONADE.launch_argv(LEMONADE.role_spec(WorkerRole.EMBED, None, None), request)
+    options = _config_file(WorkerRole.EMBED, "recipe_options.json")["user.lilbee-embed"]
+    assert options == {"ctx_size": 2048}
+
+
 def test_a_linux_arm_host_offers_only_xdna_models(monkeypatch: pytest.MonkeyPatch) -> None:
     arm = host_caps.collect(
         system="Linux", machine="aarch64", cpu_info={}, nvidia=None, accel_devices=[]

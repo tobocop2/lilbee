@@ -76,6 +76,7 @@ _KEY_SOURCE = "source"
 _SOURCE_LOCAL = "local_path"
 _KEY_BACKEND = "llamacpp_backend"
 _BACKEND_CPU = "cpu"
+_KEY_LLAMA_ARGS = "llamacpp_args"
 _KEY_PREFER_SYSTEM = "prefer_system"
 _LABEL_EMBEDDINGS = "embeddings"
 _TMP_SUFFIX = ".tmp"
@@ -233,10 +234,16 @@ def _registration(role: WorkerRole, request: LaunchRequest) -> dict[str, dict[st
 
 
 def _recipe_options(role: WorkerRole, request: LaunchRequest) -> dict[str, dict[str, Any]]:
-    """The ``recipe_options.json`` content; only a CPU target names a backend."""
+    """The ``recipe_options.json`` content: the window, a CPU backend and the batch size.
+
+    A GGUF embed role names its batch, or llama-server refuses an input over 512 tokens.
+    """
     options: dict[str, Any] = {_KEY_CTX: request.ctx_per_slot * request.slots}
     if request.target is RoleTarget.CPU:
         options[_KEY_BACKEND] = _BACKEND_CPU
+    if request.batch_size is not None and starts_with_gguf_magic(request.model_path):
+        batch = request.batch_size
+        options[_KEY_LLAMA_ARGS] = f"--batch-size {batch} --ubatch-size {batch}"
     return {model_name(role): options}
 
 

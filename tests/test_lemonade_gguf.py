@@ -154,9 +154,7 @@ def test_c4_other_hosts_offer_no_lemonade_for_gguf(
 @pytest.mark.parametrize(
     ("role", "ref"), [(WorkerRole.CHAT, CHAT_REF), (WorkerRole.EMBED, EMBED_REF)]
 )
-def test_c5_the_saved_choice_picks_lemonade_without_a_notice(
-    role: WorkerRole, ref: str
-) -> None:
+def test_c5_the_saved_choice_picks_lemonade_without_a_notice(role: WorkerRole, ref: str) -> None:
     picked = _choose(ref, role, override="lemonade")
     assert (picked.name, picked.notice) == (EngineName.LEMONADE, None)
 
@@ -213,9 +211,7 @@ def test_l5_the_private_lemond_ignores_a_llama_server_on_path(tmp_path: Path) ->
     assert config["llamacpp"]["prefer_system"] is False
 
 
-def test_l6_the_window_comes_from_the_gguf_header(
-    tmp_path: Path, real_gguf_parser: Path
-) -> None:
+def test_l6_the_window_comes_from_the_gguf_header(tmp_path: Path, real_gguf_parser: Path) -> None:
     meta = LEMONADE.model_meta(_gguf(tmp_path / "m.gguf"))
     assert meta is not None and meta["context_length"] == str(CONTEXT)
 
