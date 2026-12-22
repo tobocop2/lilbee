@@ -428,9 +428,7 @@ def test_tei_lists_the_set_of_the_build_for_the_host(monkeypatch, backend, model
 
 MAC = collect(system="Darwin", machine="arm64", cpu_info={}, nvidia=None)
 CHAT_ONLY_CLASS = "Phi3ForCausalLM"
-NO_NPU = collect(
-    system="Linux", machine="x86_64", cpu_info={}, nvidia=None, accel_devices=[]
-)
+NO_NPU = collect(system="Linux", machine="x86_64", cpu_info={}, nvidia=None, accel_devices=[])
 XDNA2 = collect(
     system="Linux",
     machine="x86_64",
@@ -642,9 +640,7 @@ def test_an_installed_gguf_is_read_from_its_path(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(
         engine_choice, "resolve_model_path", lambda ref, _: asked.append(ref) or weights
     )
-    monkeypatch.setattr(
-        engine_choice, "read_gguf_metadata", lambda path: asked.append(path) or {}
-    )
+    monkeypatch.setattr(engine_choice, "read_gguf_metadata", lambda path: asked.append(path) or {})
     declared = engine_choice._installed_arch(cfg, "org/repo/m.gguf")
     assert declared == DeclaredArch(gguf="")
     assert asked == ["org/repo/m.gguf", weights]
