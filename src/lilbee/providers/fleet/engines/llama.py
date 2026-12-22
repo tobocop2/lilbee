@@ -106,34 +106,6 @@ _ROCM_GFX = frozenset(
     }
 )
 _PACK_LICENCES = ["MIT"]
-_UNIX_PACK_TERMS = (
-    "MIT AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND ISC AND MIT-0 AND Unlicense"
-)
-_WINDOWS_PACK_TERMS = (
-    "MIT AND Apache-2.0 WITH LLVM-exception AND LicenseRef-Microsoft-VC-Runtime AND Apache-2.0 "
-    "AND BSD-2-Clause AND BSD-3-Clause AND ISC AND MIT-0 AND Unlicense"
-)
-# Each list is the License-Expression of the published wheel of that cell.
-_CELL_LICENCES = {
-    "linux-x86_64-cpu": [_UNIX_PACK_TERMS],
-    "linux-x86_64-vulkan": [_UNIX_PACK_TERMS],
-    "macos-arm64-metal": [_UNIX_PACK_TERMS],
-    "linux-x86_64-cuda": [
-        "MIT AND LicenseRef-NVIDIA-CUDA-EULA AND Apache-2.0 AND Apache-2.0 WITH LLVM-exception "
-        "AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND ISC AND MIT-0 AND Unlicense"
-    ],
-    "linux-x86_64-rocm": [
-        "MIT AND BSD-3-Clause AND NCSA AND Apache-2.0 WITH LLVM-exception AND Apache-2.0 "
-        "AND BSD-2-Clause AND ISC AND MIT-0 AND Unlicense"
-    ],
-    "windows-x86_64-cpu": [_WINDOWS_PACK_TERMS],
-    "windows-x86_64-vulkan": [_WINDOWS_PACK_TERMS],
-    "windows-x86_64-cuda": [
-        "MIT AND LicenseRef-NVIDIA-CUDA-EULA AND Apache-2.0 WITH LLVM-exception "
-        "AND LicenseRef-Microsoft-VC-Runtime AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause "
-        "AND BSL-1.0 AND ISC AND MIT-0 AND Unlicense"
-    ],
-}
 # The pack build names the wheel 1.<N>.<release build> for the upstream tag b<N>.
 _UPSTREAM_TAG = LLAMA_PACK_TAG
 _WHEEL_VERSION = f"1.{_UPSTREAM_TAG.removeprefix('b')}.1"
@@ -241,7 +213,7 @@ class LlamaCppAdapter:
     def pin_record(self) -> Mapping[str, Any]:
         from lilbee.catalog.runnable import session_host
         from lilbee.providers.fleet.engine_manifest import (
-            cell_key,
+            pack_licences,
             pack_platforms,
             pinned_version,
         )
@@ -260,7 +232,7 @@ class LlamaCppAdapter:
             "launch": _PIN_LAUNCH,
             "platforms": platforms,
             "memory": {"sizing": _PIN_SIZING, "rule": None},
-            "licenses": _CELL_LICENCES.get(cell_key(host, backend) or "", _PACK_LICENCES),
+            "licenses": pack_licences(self.name.value, host, backend, _PACK_LICENCES),
         }
 
     def pack_pin(self) -> Mapping[str, Any]:

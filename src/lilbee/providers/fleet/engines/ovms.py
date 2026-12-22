@@ -19,6 +19,7 @@ from lilbee.providers.fleet.adapters import NO_SPEC_VALUES, RoleServerSpec
 from lilbee.providers.fleet.devices import DeviceProbe
 from lilbee.providers.fleet.engine_manifest import (
     pack_digest,
+    pack_licences,
     pack_platforms,
     pinned_version,
 )
@@ -214,7 +215,9 @@ class OvmsAdapter:
             "launch": _PIN_LAUNCH,
             "platforms": pack_platforms(self.name.value, version, host, _BACKEND),
             "memory": {"sizing": None, "rule": None},
-            "licenses": _WINDOWS_LICENCES if windows else _LICENCES,
+            "licenses": pack_licences(
+                self.name.value, host, _BACKEND, _WINDOWS_LICENCES if windows else _LICENCES
+            ),
             "libraries": self.pack_libraries(host.os),
         }
 

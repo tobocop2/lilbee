@@ -27,6 +27,7 @@ from lilbee.providers.fleet.adapters import (
 from lilbee.providers.fleet.devices import DeviceProbe, require_clean_probe_exit
 from lilbee.providers.fleet.engine_manifest import (
     pack_digest,
+    pack_licences,
     pack_platforms,
     pinned_version,
 )
@@ -322,7 +323,7 @@ class OpenvinoAdapter:
             "launch": _PIN_LAUNCH,
             "platforms": pack_platforms(_PACK_ENGINE, version, host, _BACKEND),
             "memory": {"sizing": None, "rule": None},
-            "licenses": _LICENCES,
+            "licenses": pack_licences(_PACK_ENGINE, host, _BACKEND, _LICENCES),
         }
 
     def role_spec(

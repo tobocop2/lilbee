@@ -93,6 +93,8 @@ scripts/*
 !scripts/start_pack_builds.sh
 !scripts/engine_pack_issue.sh
 !scripts/report_unpublished_packs.sh
+!scripts/apply_pack_manifests.sh
+!scripts/open_pack_list_pr.sh
 !scripts/qa/
 scripts/qa/*
 !scripts/qa/*.py

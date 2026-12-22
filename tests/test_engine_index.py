@@ -45,10 +45,18 @@ LILBEE = "0.6.5"
 
 
 def _base(engine: str = "tei", cell: str = "linux-x86_64-cpu") -> dict[str, Any]:
-    return next(
+    rows = [
         r
         for r in compiled_rows()
         if (c := wheel_cell(r["file"], r["file"])).engine == engine and c.key == cell
+    ]
+    # A git version has one public part; the release date in the url orders two of them.
+    return max(
+        rows,
+        key=lambda r: (
+            engine_index.public_version(wheel_cell(r["file"], r["file"]).version),
+            r["url"],
+        ),
     )
 
 

@@ -10,6 +10,7 @@ from typing import Any, NamedTuple
 
 PACKAGES_URL = "https://github.com/tobocop2/lilbee-engine-packs/releases/download/"
 RECORD_FILE = "engine_packs.json"
+LICENCE_FILE = "engine_licences.json"
 _FIELDS = ("file", "url", "sha256", "size")
 _ENGINES = {
     "mistral_rs": "mistral.rs",
@@ -133,3 +134,10 @@ def load_manifests() -> Manifests:
     except json.JSONDecodeError as error:
         raise PackRecordError(f"the pack record is not JSON: {error}.") from error
     return build_manifests(record)
+
+
+def load_licences() -> Mapping[str, Mapping[str, str]]:
+    """The licence expression of each published wheel, by engine and cell."""
+    record = resources.files("lilbee.providers.fleet").joinpath(LICENCE_FILE)
+    licences: Mapping[str, Mapping[str, str]] = json.loads(record.read_text(encoding="utf-8"))
+    return licences

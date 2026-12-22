@@ -23,6 +23,7 @@ from lilbee.providers.fleet.adapters import NO_SPEC_VALUES, ROLE_SPECS, RoleServ
 from lilbee.providers.fleet.devices import DeviceProbe, visible_nvidia_cards
 from lilbee.providers.fleet.engine_manifest import (
     pack_digest,
+    pack_licences,
     pack_platforms,
     pinned_version,
 )
@@ -87,18 +88,7 @@ _DAMAGED_MODEL = (
 _VERSION = MISTRALRS_VERSION
 _TOOL = "mistralrs"
 _HOST = "127.0.0.1"
-# Each expression is the License-Expression of the published wheels of that build.
-_PACK_TERMS = (
-    "MIT AND 0BSD AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND CDLA-Permissive-2.0 "
-    "AND ISC AND MPL-2.0 AND OpenSSL AND Unicode-3.0 AND Zlib"
-)
-_WINDOWS_PACK_TERMS = (
-    "MIT AND 0BSD AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 "
-    "AND CDLA-Permissive-2.0 AND ISC AND MPL-2.0 AND OpenSSL AND Unicode-3.0 AND Zlib "
-    "AND LicenseRef-Microsoft-VC-Runtime"
-)
-# A CUDA pack bundles NVIDIA runtime libraries.
-_CUDA_PACK_TERMS = f"{_PACK_TERMS} AND LicenseRef-NVIDIA-CUDA-EULA"
+_UNPUBLISHED_LICENCES = ["MIT"]
 _CPU = "cpu"
 # The one id the engine serves a model under; it answers 400 to any other.
 _SERVED_NAME = "default"
@@ -290,15 +280,6 @@ def _apportion(layers: int, ratio: tuple[int, ...]) -> tuple[int, ...] | None:
     return tuple(shares) if min(shares) > 0 else None
 
 
-def _pack_terms(host: HostCaps, backend: str) -> str:
-    """The License-Expression of the wheel of *backend* that *host* installs."""
-    if backend.startswith(_CUDA_PREFIX):
-        return _CUDA_PACK_TERMS
-    if host.os is HostOS.WINDOWS:
-        return _WINDOWS_PACK_TERMS
-    return _PACK_TERMS
-
-
 class MistralAdapter:
     """mistral.rs behind the engine contract; it serves chat, embed and vision, never rerank."""
 
@@ -367,7 +348,7 @@ class MistralAdapter:
             "launch": [_TOOL, "serve"],
             "platforms": platforms,
             "memory": {"sizing": None, "rule": MemoryKind.FIXED_RESERVE.value},
-            "licenses": [_pack_terms(host, backend)],
+            "licenses": pack_licences(self.name.value, host, backend, _UNPUBLISHED_LICENCES),
         }
 
     def binary(self) -> Path:

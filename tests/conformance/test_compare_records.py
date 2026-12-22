@@ -414,7 +414,11 @@ class TestCurrentPin:
         ]
         assert cells
         for engine, cell in cells:
-            newest = max(MANIFESTS[engine], key=Version)
+            versions = MANIFESTS[engine]
+            newest = max(
+                (v for v in versions if cell in versions[v]),
+                key=lambda v: (Version(Version(v).public), versions[v][cell]["url"]),
+            )
             row = MANIFESTS[engine][newest][cell]
             assert cr.current_pin(engine, cell) == Pin(newest, row["sha256"]), (engine, cell)
 

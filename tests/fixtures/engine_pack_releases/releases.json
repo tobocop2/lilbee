@@ -1,0 +1,418 @@
+[
+  {
+    "tag_name": "engine-packs-20261118",
+    "draft": false,
+    "published_at": "2026-11-18T18:32:10Z",
+    "assets": [
+      {
+        "name": "lilbee_engine_ik_llama_cpp-0+git13cffc006b82-1.cpu-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:8bba9afef14daa860692e6011f5cee892c544e9e0f43bb774dbe39ec83e575b5",
+        "size": 15073566
+      },
+      {
+        "name": "lilbee_engine_llama_cpp-1.12032.1-1.cpu-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:7955bb3f571422fbe4789e7f50a4b56b6a05f723b65babad8c3e1d4426b8be80",
+        "size": 45687918
+      },
+      {
+        "name": "lilbee_engine_llama_cpp-1.12032.1-1.cuda-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:12ea17e67f6931d3bb95ee529d729baadcbe0a0726ebd86501a3d1477fcab785",
+        "size": 671180426
+      },
+      {
+        "name": "lilbee_engine_llama_cpp-1.12032.1-1.metal-py3-none-macosx_14_0_arm64.whl",
+        "digest": "sha256:07d954f73523abfe72c10ed61fa21d3e1877610be0991b7901e400841db7d8ce",
+        "size": 42199089
+      },
+      {
+        "name": "lilbee_engine_llama_cpp-1.12032.1-1.rocm-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:22b8e8e0df62382db4bdb624df6a569ee4ba147c4f2fce80a42b4e2ea24853e3",
+        "size": 507195826
+      },
+      {
+        "name": "lilbee_engine_llama_cpp-1.12032.1-1.vulkan-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:4346a6bbbee15dbfa1e0e736f174fa86d568d23b52b69ab64959a5369e727662",
+        "size": 56085481
+      },
+      {
+        "name": "lilbee_engine_llama_cpp-1.12032.1-2.cpu-py3-none-win_amd64.whl",
+        "digest": "sha256:da9133af67820251f669e53d44e8adf0f2d59ce9a11107127348cbf5a68e15f9",
+        "size": 51835763
+      },
+      {
+        "name": "lilbee_engine_llama_cpp-1.12032.1-2.cuda-py3-none-win_amd64.whl",
+        "digest": "sha256:f535f6d7a796c957df2bc9799c9a82c86457202d229985bd633a0cd32cc84d69",
+        "size": 709724466
+      },
+      {
+        "name": "lilbee_engine_llama_cpp-1.12032.1-2.vulkan-py3-none-win_amd64.whl",
+        "digest": "sha256:87e5a2e2735aedb7446273d0989fa9ec69843828fa57cc8e5ca12cee0e3e992d",
+        "size": 64795105
+      },
+      {
+        "name": "lilbee_engine_mistral_rs-0.9.5-1.cpu-py3-none-manylinux_2_35_x86_64.whl",
+        "digest": "sha256:b55ace7732b20c64a0f91e46325d68370388620b02e5deeee4317d7e2e9fef4d",
+        "size": 36675724
+      },
+      {
+        "name": "lilbee_engine_mistral_rs-0.9.5-1.metal-py3-none-macosx_11_0_arm64.whl",
+        "digest": "sha256:08c30b536f6b6795587902fbe050ae2e53b27cc6873da6ceff55faca21179c2a",
+        "size": 50923671
+      },
+      {
+        "name": "lilbee_engine_tei-1.9.4-1.cpu-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:a92f666c0cdc825f173c3e29486c409a4b5435d037f57d3a60f970844eaf09b8",
+        "size": 13045675
+      },
+      {
+        "name": "lilbee_engine_tei-1.9.4-1.cuda_sm100-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:9fc0a9bff5b4a69b290858f6d761c629e4050727e76de22a29d216d20e920880",
+        "size": 708463736
+      },
+      {
+        "name": "lilbee_engine_tei-1.9.4-1.cuda_sm120-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:0482fe2efecfaed8cea2e90f6dd6f0978aa7b73878d93fd972b4bf86741ac656",
+        "size": 707695248
+      },
+      {
+        "name": "lilbee_engine_tei-1.9.4-1.cuda_sm75-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:1245143a609c9669950602affa9133e1ec5730f334c4f0f585015e84e1f518f4",
+        "size": 605572892
+      },
+      {
+        "name": "lilbee_engine_tei-1.9.4-1.cuda_sm80-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:1fd3fd7a9b50db3f0b5bae956f6fb8c2865dd23c0c454ef7e4d6a54740343cfd",
+        "size": 694539355
+      },
+      {
+        "name": "lilbee_engine_tei-1.9.4-1.cuda_sm86-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:538c78b6280c25df33acd6bf9fb0c02291a1056ff0091aad20c529b2b824fba1",
+        "size": 694146182
+      },
+      {
+        "name": "lilbee_engine_tei-1.9.4-1.cuda_sm89-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:e697869e269c936a99e39244a2098d2c0c5ee7e8ae7798de48d3714ad4a4a19b",
+        "size": 693616480
+      },
+      {
+        "name": "lilbee_engine_tei-1.9.4-1.cuda_sm90-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:61258fdcccd2322665ab3523c309204a986c2f461e843449cf1e53aeac63dca7",
+        "size": 696284765
+      },
+      {
+        "name": "lilbee_engine_tei-1.9.4-1.metal-py3-none-macosx_14_0_arm64.whl",
+        "digest": "sha256:adef1ba024f7fd18e65f335820cd9d6169eee5a3ca823108650bf67a45afed04",
+        "size": 9494777
+      }
+    ]
+  },
+  {
+    "tag_name": "engine-packs-20261119-ik",
+    "draft": false,
+    "published_at": "2026-11-19T05:30:51Z",
+    "assets": [
+      {
+        "name": "lilbee_engine_ik_llama_cpp-0+git13cffc006b82-1.cuda-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:150058088c79a6c7f3499ee5245ca5cdda4071ea8ecc473070e21990e835ee64",
+        "size": 961186455
+      },
+      {
+        "name": "lilbee_engine_ik_llama_cpp-0+git13cffc006b82-2.cpu-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:352e2eebd989d3075a283f910cf98854de655e8f0cb4396882f2d7e06473dedc",
+        "size": 14947015
+      }
+    ]
+  },
+  {
+    "tag_name": "engine-packs-20261119-ik2",
+    "draft": false,
+    "published_at": "2026-11-19T08:32:45Z",
+    "assets": [
+      {
+        "name": "lilbee_engine_ik_llama_cpp-0+git13cffc006b82-2.cuda-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:4407cb7986ceb42ce2c1c2c743be5f074317af37ab88f0f33ab17ab589142d1d",
+        "size": 961177649
+      },
+      {
+        "name": "lilbee_engine_ik_llama_cpp-0+git13cffc006b82-3.cpu-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:96d7a448b522bde5c970767094cb4d8c0e6add596e9ed5f9bb681dfde97e734c",
+        "size": 14951773
+      }
+    ]
+  },
+  {
+    "tag_name": "engine-packs-20261119-llama",
+    "draft": false,
+    "published_at": "2026-11-19T19:34:20Z",
+    "assets": [
+      {
+        "name": "lilbee_engine_llama_cpp-1.12032.1-2.cpu-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:cfa58ff9f48b238d187b8bf06c6914cec4ff30378a047cf4aa7707e222194d06",
+        "size": 45691140
+      },
+      {
+        "name": "lilbee_engine_llama_cpp-1.12032.1-2.cuda-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:4ff9e1a52a6d50762458a497307f7b0e775a9346a6b5a5eb8e9ff88c39ff6bcd",
+        "size": 671178889
+      },
+      {
+        "name": "lilbee_engine_llama_cpp-1.12032.1-2.metal-py3-none-macosx_14_0_arm64.whl",
+        "digest": "sha256:ae859d55e57d58a1f59de4084adbf41a9d5e84a7cb993562abd838ec2d17c5ab",
+        "size": 42202565
+      },
+      {
+        "name": "lilbee_engine_llama_cpp-1.12032.1-2.rocm-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:6616907f7c5c49065767ecd59a1912a8b7df454d6e459593faff08e0f59bd674",
+        "size": 507199053
+      },
+      {
+        "name": "lilbee_engine_llama_cpp-1.12032.1-2.vulkan-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:03b16d8054726674c63a61b924f470c4d9ffe0cf86b4d4c23c34f2cbf7f1e094",
+        "size": 56088704
+      },
+      {
+        "name": "lilbee_engine_llama_cpp-1.12032.1-3.cpu-py3-none-win_amd64.whl",
+        "digest": "sha256:14a0039d4348f19017aaa23549b7fac2c4b1515071214e9ec98b225e5fdae18d",
+        "size": 51838997
+      },
+      {
+        "name": "lilbee_engine_llama_cpp-1.12032.1-3.cuda-py3-none-win_amd64.whl",
+        "digest": "sha256:aa34661441f26d8e964d33ddf9c1f68c69c45d314dc8f42fa3f7d3fb69679107",
+        "size": 709727703
+      },
+      {
+        "name": "lilbee_engine_llama_cpp-1.12032.1-3.vulkan-py3-none-win_amd64.whl",
+        "digest": "sha256:a01a032c23e41f51d696d0ce6bb80bfeb87994cb5d56afc2819f30bca4296ce9",
+        "size": 64798338
+      }
+    ]
+  },
+  {
+    "tag_name": "engine-packs-20261121-llama",
+    "draft": false,
+    "published_at": "2026-11-21T23:29:27Z",
+    "assets": [
+      {
+        "name": "lilbee_engine_llama_cpp-1.12032.1-3.cpu-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:4c5dfa351e8baa59e99df0b08cf0ec097f97a5c9cdfdf80ebcb5665cfb90770b",
+        "size": 45856888
+      },
+      {
+        "name": "lilbee_engine_llama_cpp-1.12032.1-3.cuda-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:39bc41d7ae80c5ae3971a576581cf5849d2cd76714bdc2fc53b735aa3dd0664d",
+        "size": 671350130
+      },
+      {
+        "name": "lilbee_engine_llama_cpp-1.12032.1-3.metal-py3-none-macosx_14_0_arm64.whl",
+        "digest": "sha256:99058e20d0e5cb8241187c2fc95f52f9ef840e6aedfb03dd25ba44ac7b4f8537",
+        "size": 42372998
+      },
+      {
+        "name": "lilbee_engine_llama_cpp-1.12032.1-3.rocm-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:db9cffd80df56eb2d3f6c245844e99271c0103881d092d687aae3ed071106e03",
+        "size": 507364803
+      },
+      {
+        "name": "lilbee_engine_llama_cpp-1.12032.1-3.vulkan-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:4291bf88c0bf58918c4e66ac7eae0f5b2b79497a44076f04bbe87da1198a6f8f",
+        "size": 56254453
+      },
+      {
+        "name": "lilbee_engine_llama_cpp-1.12032.1-4.cpu-py3-none-win_amd64.whl",
+        "digest": "sha256:3ada06318c4b2d4a63b2ac772a0ccc90bb7de23b48f2e87bcf52d427711a0cd6",
+        "size": 51993057
+      },
+      {
+        "name": "lilbee_engine_llama_cpp-1.12032.1-4.cuda-py3-none-win_amd64.whl",
+        "digest": "sha256:ae205af3bfd9224760884630cfb0bde328597cf4f6378c9631fd28fc01a377fd",
+        "size": 709881758
+      },
+      {
+        "name": "lilbee_engine_llama_cpp-1.12032.1-4.vulkan-py3-none-win_amd64.whl",
+        "digest": "sha256:6285fad074767caebc53dd5ed42ca522d28ddabbef3240f3d53968927b74a987",
+        "size": 64952399
+      }
+    ]
+  },
+  {
+    "tag_name": "engine-packs-20261125-mistralrs",
+    "draft": false,
+    "published_at": "2026-11-25T17:17:10Z",
+    "assets": [
+      {
+        "name": "lilbee_engine_mistral_rs-0.9.5-2.cpu-py3-none-manylinux_2_35_x86_64.whl",
+        "digest": "sha256:35c70ed067923c185a5275d57c8582c9efac087022fc2b7d5486f6385e9b7ee6",
+        "size": 36675722
+      },
+      {
+        "name": "lilbee_engine_mistral_rs-0.9.5-2.cpu-py3-none-win_amd64.whl",
+        "digest": "sha256:f4c22d36171ff99d9e8ec9a11fd46cc0d2edb84fd31bc6194e981304ee377cd7",
+        "size": 33421613
+      },
+      {
+        "name": "lilbee_engine_mistral_rs-0.9.5-2.cuda_sm100-py3-none-manylinux_2_35_x86_64.whl",
+        "digest": "sha256:a027766de06b18e2ede8234c08f17d1d4236e5034e62a9eb4950aa7f20402f81",
+        "size": 1121620966
+      },
+      {
+        "name": "lilbee_engine_mistral_rs-0.9.5-2.cuda_sm120-py3-none-manylinux_2_35_x86_64.whl",
+        "digest": "sha256:83bbfc1c7e20780707b5990fba0386df3a625abf6dd6ca60341efe0cbb42de01",
+        "size": 1118555961
+      },
+      {
+        "name": "lilbee_engine_mistral_rs-0.9.5-2.cuda_sm80-py3-none-manylinux_2_35_x86_64.whl",
+        "digest": "sha256:07976991691ce2188eaa4a43293ae7fbb85dac253e8f79bc3cc3fc2f3ee43eae",
+        "size": 1119497348
+      },
+      {
+        "name": "lilbee_engine_mistral_rs-0.9.5-2.cuda_sm86-py3-none-manylinux_2_35_x86_64.whl",
+        "digest": "sha256:74f15bf25cb9112947175b513533a6438d87016a66c5edaa4dc9de19813b3e2f",
+        "size": 1118748956
+      },
+      {
+        "name": "lilbee_engine_mistral_rs-0.9.5-2.cuda_sm89-py3-none-manylinux_2_35_x86_64.whl",
+        "digest": "sha256:fbd58aa532ba8f1a6491b4be9c90a247534e25f97d7474f0b0c2fc4d41c3629e",
+        "size": 1096363057
+      },
+      {
+        "name": "lilbee_engine_mistral_rs-0.9.5-2.cuda_sm90-py3-none-manylinux_2_35_x86_64.whl",
+        "digest": "sha256:9547e8afe2ddcb8a94eea4ac20cc2ba76222adc324d2aa51491b90110173cb44",
+        "size": 1104148600
+      },
+      {
+        "name": "lilbee_engine_mistral_rs-0.9.5-2.metal-py3-none-macosx_15_0_arm64.whl",
+        "digest": "sha256:f21ef879a4072e4ba3a98910eb87908ae7a219c8d8c0cfbe4a715de3e5f1019a",
+        "size": 50923670
+      }
+    ]
+  },
+  {
+    "tag_name": "engine-packs-20261127",
+    "draft": false,
+    "published_at": "2026-11-27T23:55:17Z",
+    "assets": [
+      {
+        "name": "lilbee_engine_mlx-0.32.2-1.metal-py3-none-macosx_14_0_arm64.whl",
+        "digest": "sha256:3fc3a9edc0799f03c63b042c309e432b903abcd8229158b19d33afa894d15764",
+        "size": 116168296
+      }
+    ]
+  },
+  {
+    "tag_name": "engine-packs-20261130-openvino",
+    "draft": false,
+    "published_at": "2026-11-30T02:46:13Z",
+    "assets": [
+      {
+        "name": "lilbee_engine_llama_cpp-1.12032.1-1.openvino-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:99a8d74b44b8ed48b1b4f9eb409d46c7acd54cbe56bc354a41891c75cc37ba2c",
+        "size": 94297147
+      }
+    ]
+  },
+  {
+    "tag_name": "engine-packs-20261206-ovms",
+    "draft": false,
+    "published_at": "2026-12-06T07:46:52Z",
+    "assets": [
+      {
+        "name": "lilbee_engine_ovms-2026.4.1-1.openvino-py3-none-manylinux_2_35_x86_64.whl",
+        "digest": "sha256:f129ed040dfe14ed36099de01f473ca9bb2222965af1292cd5a6e1ca87f2c40d",
+        "size": 208660397
+      },
+      {
+        "name": "lilbee_engine_ovms-2026.4.1-1.openvino-py3-none-win_amd64.whl",
+        "digest": "sha256:d5fc875d08ba7d5671a66123cc3136686c3db469e07fafc84baa3773b376eb42",
+        "size": 114525433
+      }
+    ]
+  },
+  {
+    "tag_name": "engine-packs-20261207-ik4-mlx2",
+    "draft": false,
+    "published_at": "2026-12-07T10:06:56Z",
+    "assets": [
+      {
+        "name": "lilbee_engine_ik_llama_cpp-0+git13cffc006b82-4.cpu-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:f4b08ab2cbf90f5cd06c98be56e90d0594671de15b0aa4d8ab1a626b3bd97466",
+        "size": 14654476
+      },
+      {
+        "name": "lilbee_engine_mlx-0.32.2-2.metal-py3-none-macosx_14_0_arm64.whl",
+        "digest": "sha256:4575ae20ba50b79b738fccd1cc0502afc3b2402e1c2c1042b7087499df8c1d22",
+        "size": 116249530
+      }
+    ]
+  },
+  {
+    "tag_name": "engine-packs-20261208-tei",
+    "draft": false,
+    "published_at": "2026-12-08T09:29:40Z",
+    "assets": [
+      {
+        "name": "lilbee_engine_tei-1.9.4-2.cuda_sm100-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:81a98b2491bcbbb04ea9cb2f92e3d0d5b9f6d89867db5b7d096f0245ee2d90ec",
+        "size": 690828056
+      },
+      {
+        "name": "lilbee_engine_tei-1.9.4-2.cuda_sm120-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:fd1758bd4045ab1116e6b440f7c2049c2f299df046994bebe5358e52b12848cd",
+        "size": 690093895
+      },
+      {
+        "name": "lilbee_engine_tei-1.9.4-2.cuda_sm75-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:d9de7a6fc491ce148296e9df570f429507591526053327991a6751f2736662fa",
+        "size": 601644316
+      },
+      {
+        "name": "lilbee_engine_tei-1.9.4-2.cuda_sm80-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:0bd416bdad404a89838464025d53fe876adc26d80e7ae636524195f562d8bfc7",
+        "size": 683480360
+      },
+      {
+        "name": "lilbee_engine_tei-1.9.4-2.cuda_sm86-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:5438eaaf0fbaadf9ce98ee204157894fbc4623bd2b49ffbbd4359f4193c0ea71",
+        "size": 683087020
+      },
+      {
+        "name": "lilbee_engine_tei-1.9.4-2.cuda_sm89-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:0ed7c8d945ba4f465c038b814e46cd878ea65e63a0655912a602bf02a32556fc",
+        "size": 682557282
+      },
+      {
+        "name": "lilbee_engine_tei-1.9.4-2.cuda_sm90-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:c81bc81f80e96bd4ded7f94ad9839311893868b07628e50aa050908e7a1f2fc9",
+        "size": 685103809
+      }
+    ]
+  },
+  {
+    "tag_name": "engine-packs-20261208-ik5",
+    "draft": false,
+    "published_at": "2026-12-08T17:40:55Z",
+    "assets": [
+      {
+        "name": "lilbee_engine_ik_llama_cpp-0+gitacb18b1da8df-3.cuda-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:46eab66cd206a58ecd4b5164a31ce11972cac620de0fe19cfb014499f886dda2",
+        "size": 1131343964
+      },
+      {
+        "name": "lilbee_engine_ik_llama_cpp-0+gitacb18b1da8df-4.cpu-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:f54f8067f0f7d62a8c46aec0cc06f2d6e34f49fb74de6a9e012db57931548b3f",
+        "size": 17348432
+      }
+    ]
+  },
+  {
+    "tag_name": "engine-packs-20261215-llama-rocm",
+    "draft": false,
+    "published_at": "2026-12-15T07:07:15Z",
+    "assets": [
+      {
+        "name": "lilbee_engine_llama_cpp-1.12032.1-4.rocm-py3-none-manylinux_2_34_x86_64.whl",
+        "digest": "sha256:b3d637061a5ddaa6ac3edced045b01937b24a42fc3f34cafda328414d9c7b698",
+        "size": 507354241
+      }
+    ]
+  }
+]
