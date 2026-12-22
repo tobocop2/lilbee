@@ -2,7 +2,7 @@
 # tools/wheel-build/check_llama_wheel.sh on wheels that these tests build. Each bad wheel differs from the good wheel of
 # its cell in one thing, and the script runs with bash -x: a test names the command that fails and a command that must
 # not run after it. pip, venv, find, sha256sum and the scripts that the check calls are the real ones. ldd, objdump,
-# docker, file, otool and unzip are stand-ins that read marker files in the folder of the wheel, so that a wheel decides
+# docker, file and otool are stand-ins that read marker files in the folder of the wheel, so that a wheel decides
 # what they report. The server of the wheel is a shell script that prints its version.
 
 bats_require_minimum_version 1.5.0
@@ -62,6 +62,8 @@ stand_ins() {
     '  for site in "$3"/lib/python*/site-packages; do echo "${SHARED_SITE}" > "${site}/shared.pth"; done' \
     '  if [ "${RUNNER_OS-}" = Windows ]; then mkdir "$3/Scripts" && ln -s ../bin/python "$3/Scripts/python.exe"; fi' '  exit' 'fi' \
     'case "$*" in *assert_engine_bundle.py*) [ -z "${IMPORTS_FAIL-}" ] || { echo "FAIL: an import nothing provides" >&2; exit 1; } ;; esac' \
+    '# A marker beside the wheel makes the read of one member end with a failure after it printed it.' \
+    'if [ "${2-}" = -c ] && [ "$#" -eq 5 ] && [ -e "$(dirname "$4")/read-fails" ]; then "${REAL_PYTHON}" "$@"; exit 1; fi' \
     'exec "${REAL_PYTHON}" "$@"'
   tool ldd 'dir="$(dirname "$1")"' '[ ! -e "${dir}/ldd-fails" ] || exit 1' '[ ! -e "${dir}/ldd-missing" ] || echo "	$(cat "${dir}/ldd-missing") => not found"' \
     'echo "	libc.so.6 => /lib64/libc.so.6"'
@@ -75,26 +77,6 @@ stand_ins() {
   tool file '[ ! -e "$(dirname "$1")/file-fails" ] || exit 1' 'case "$1" in *.dylib | */llama-server) echo "$1: Mach-O 64-bit arm64" ;; *) echo "$1: ASCII text" ;; esac'
   tool otool '[ ! -e "$(dirname "$2")/otool-fails" ] || exit 1' 'printf "%s:\n" "$2"' 'echo "	@rpath/libggml.0.dylib (compatibility version 0.0.0)"' \
     '[ ! -e "$(dirname "$2")/rpath-library" ] || echo "	@rpath/$(cat "$(dirname "$2")/rpath-library") (compatibility version 0.0.0)"'
-  # The host of a test may lack unzip.
-  cat > "${BIN}/unzip" << 'STUB'
-#!/usr/bin/env bash
-"${REAL_PYTHON}" -c '
-import fnmatch, sys, zipfile
-mode, path, *rest = sys.argv[1:]
-with zipfile.ZipFile(path) as z:
-    if mode == "-p":
-        for info in z.infolist():
-            if fnmatch.fnmatchcase(info.filename, rest[0]):
-                sys.stdout.buffer.write(z.read(info))
-    else:
-        print("  Length      Date    Time    Name")
-        for info in z.infolist():
-            print("%9d  2020-01-01 00:00   %s" % (info.file_size, info.filename))
-' "$@"
-# A marker beside the wheel makes the listing of one file end with a failure, as a crash of unzip would.
-[ "$1" != -p ] || [ ! -e "$(dirname "$2")/unzip-fails" ]
-STUB
-  chmod +x "${BIN}/unzip"
 }
 
 # Choose the cell: one of linux-cpu, linux-vulkan, linux-rocm, linux-cuda, linux-openvino, windows-cpu, windows-vulkan, windows-cuda, macos-metal.
@@ -408,12 +390,12 @@ fails_without() {  # cell path failed-fragment [later fragment]
   [[ "$(seen)" != *"pip install -q"* ]]
 }
 
-@test "an unzip that fails after it printed the metadata stops the check" {
+@test "a read of the metadata that fails after it printed it stops the check" {
   cell linux-cpu
   build
-  touch "${W}/unzip-fails"
+  touch "${W}/read-fails"
   check
-  stops "unzip -p" "unzip -l"
+  stops "wheel_member" "wheel_names"
 }
 
 @test "a wheel with another licence expression than the one of the build is refused" {
@@ -421,7 +403,7 @@ fails_without() {  # cell path failed-fragment [later fragment]
   build
   printf '%s\n' "MIT AND GPL-3.0-only" > "${W}/license-expression.txt"
   check
-  stops "License-Expression: MIT AND GPL-3.0-only" "unzip -l"
+  stops "License-Expression: MIT AND GPL-3.0-only" "wheel_names"
 }
 
 @test "a wheel whose expression only starts like the one of the build is refused" {
@@ -429,7 +411,7 @@ fails_without() {  # cell path failed-fragment [later fragment]
   build
   put "${I}/METADATA" 644 "$(printf '%s\n' 'Metadata-Version: 2.1' 'Name: lilbee-engine-llama-cpp' 'Version: 1.12032.1' "License-Expression: ${EXPRESSION} AND GPL-3.0-only")"
   check
-  stops "License-Expression: ${EXPRESSION}" "unzip -l"
+  stops "License-Expression: ${EXPRESSION}" "wheel_names"
 }
 
 @test "the server starts outside the folder of the check, so that a file of the checkout cannot stand in for the wheel" {
@@ -561,7 +543,7 @@ fails_without() {  # cell path failed-fragment [later fragment]
   build
   put "${I}/METADATA" 644 "$(printf '%s\n' 'Metadata-Version: 2.1' 'Name: lilbee-engine-llama-cpp' 'Version: 1.12032.1' '' "License-Expression: ${EXPRESSION}")"
   check
-  stops "wheel lacks the licence expression" "unzip -l"
+  stops "wheel lacks the licence expression" "wheel_names"
   says "wheel lacks the licence expression ${EXPRESSION} in its METADATA header"
 }
 
