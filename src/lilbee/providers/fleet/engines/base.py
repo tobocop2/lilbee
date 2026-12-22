@@ -254,8 +254,11 @@ class EngineAdapter(Protocol, Hashable):
 
     architectures: frozenset[str]
     served_roles: frozenset[WorkerRole]
-    memory_kind: MemoryKind
-    """A fixed reserve's figure does not follow the window and has no share per card."""
+
+    @property
+    def memory_kind(self) -> MemoryKind:
+        """A fixed reserve's figure does not follow the window and has no share per card."""
+
     bundled: bool
     """Whether the engine ships in the package, so it needs no build in the engine store."""
     takes_device_names: bool

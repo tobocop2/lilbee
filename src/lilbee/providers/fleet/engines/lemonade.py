@@ -1,4 +1,4 @@
-"""The Lemonade adapter: the ``lemond`` server, which runs NPU models through its flm recipe."""
+"""The Lemonade adapter: ``lemond`` runs NPU models through flm and GGUF files through llamacpp."""
 
 from __future__ import annotations
 
@@ -18,7 +18,11 @@ from lilbee.catalog.xdna import read_checkpoint, read_context_length
 from lilbee.core.config import active_config
 from lilbee.core.file_replace import replace_past_sharing_refusal
 from lilbee.providers.base import ProviderError, ProviderErrorKind
-from lilbee.providers.fleet.adapters import NO_SPEC_VALUES, RoleServerSpec
+from lilbee.providers.fleet.adapters import (
+    NO_SPEC_VALUES,
+    RoleServerSpec,
+    attention_args,
+)
 from lilbee.providers.fleet.devices import DeviceProbe
 from lilbee.providers.fleet.engine_manifest import pack_digest, pack_platforms
 from lilbee.providers.fleet.engine_store import engines_root
@@ -35,7 +39,8 @@ from lilbee.providers.fleet.engines.lemonade_models import parse_models
 from lilbee.providers.fleet.host_caps import HostArch, HostCaps, HostOS, NpuVendor
 from lilbee.providers.fleet.launch import InstanceLaunch
 from lilbee.providers.fleet.memory_types import MemoryEstimate, MemoryKind, MemoryRequest
-from lilbee.providers.fleet.model_memory import estimate_memory
+from lilbee.providers.fleet.model_memory import estimate_gguf_memory, estimate_memory
+from lilbee.providers.gguf_meta import read_gguf_metadata, starts_with_gguf_magic
 from lilbee.providers.roles import RerankMode, RoleTarget, WorkerRole
 
 if TYPE_CHECKING:
@@ -59,7 +64,7 @@ _ENDPOINTS = {
     WorkerRole.CHAT: "/v1/chat/completions",
     WorkerRole.EMBED: "/v1/embeddings",
 }
-_DATA_DIRNAME = "lemonade-data"
+_DATA_DIRNAME = ".lemonade-data"
 _RECIPE = "flm"
 _RECIPE_LLAMACPP = "llamacpp"
 _USER_PREFIX = "user."
@@ -67,6 +72,15 @@ _KEY_CHECKPOINT = "checkpoint"
 _KEY_RECIPE = "recipe"
 _KEY_LABELS = "labels"
 _KEY_CTX = "ctx_size"
+_KEY_CHECKPOINTS = "checkpoints"
+_KEY_MAIN = "main"
+_KEY_MMPROJ = "mmproj"
+_KEY_SOURCE = "source"
+_SOURCE_LOCAL = "local_path"
+_KEY_BACKEND = "llamacpp_backend"
+_BACKEND_CPU = "cpu"
+_KEY_LLAMA_ARGS = "llamacpp_args"
+_KEY_PREFER_SYSTEM = "prefer_system"
 _LABEL_EMBEDDINGS = "embeddings"
 _TMP_SUFFIX = ".tmp"
 _INSTALL_DOCS_URL = "https://lemonade-server.ai/docs/guide/install/"
@@ -197,23 +211,63 @@ def _session_uses_npu() -> bool:
     return uses_npu(session_host())
 
 
-def _registration(role: WorkerRole, tag: str, npu: bool) -> dict[str, dict[str, Any]]:
-    """The ``user_models.json`` content: one model by its tag, on the flm or the llamacpp recipe."""
-    recipe = _RECIPE if npu else _RECIPE_LLAMACPP
-    entry: dict[str, Any] = {_KEY_CHECKPOINT: tag, _KEY_RECIPE: recipe}
+def _gguf_source(model: Path, mmproj: Path | None) -> dict[str, Any]:
+    """The entry fields that name a GGUF file on disk, with its projector when it has one."""
+    files: dict[str, Any] = {_KEY_CHECKPOINT: str(model)}
+    if mmproj is not None:
+        files = {_KEY_CHECKPOINTS: {_KEY_MAIN: str(model), _KEY_MMPROJ: str(mmproj)}}
+    return {**files, _KEY_RECIPE: _RECIPE_LLAMACPP, _KEY_SOURCE: _SOURCE_LOCAL}
+
+
+def _tag_source(ticket: Path) -> dict[str, Any]:
+    """The entry fields that name a ticket's model, which ``lemond`` downloads by its tag."""
+    recipe = _RECIPE if _session_uses_npu() else _RECIPE_LLAMACPP
+    return {_KEY_CHECKPOINT: read_checkpoint(ticket), _KEY_RECIPE: recipe}
+
+
+def _registration(role: WorkerRole, request: LaunchRequest) -> dict[str, dict[str, Any]]:
+    """The ``user_models.json`` content: the one model of *role*, a GGUF file or an NPU tag."""
+    if starts_with_gguf_magic(request.model_path):
+        entry = _gguf_source(request.model_path, request.mmproj)
+    else:
+        entry = _tag_source(request.model_path)
     if role is WorkerRole.EMBED:
         entry[_KEY_LABELS] = [_LABEL_EMBEDDINGS]
     return {_entry_name(role): entry}
+
+
+def _llama_args(request: LaunchRequest) -> list[str]:
+    """The planned flags that ``lemond`` passes on to its llama-server."""
+    args = attention_args(request.flash_attn, request.cache_type)
+    if request.batch_size is not None:
+        batch = str(request.batch_size)
+        args += ["--batch-size", batch, "--ubatch-size", batch]
+    return args
+
+
+def _recipe_options(role: WorkerRole, request: LaunchRequest) -> dict[str, dict[str, Any]]:
+    """The ``recipe_options.json`` content: the window, a CPU backend and llama-server flags.
+
+    A GGUF launch names the cache the memory estimate assumes and the planned batch size.
+    """
+    options: dict[str, Any] = {_KEY_CTX: request.ctx_per_slot * request.slots}
+    if request.target is RoleTarget.CPU:
+        options[_KEY_BACKEND] = _BACKEND_CPU
+    if starts_with_gguf_magic(request.model_path) and (args := _llama_args(request)):
+        options[_KEY_LLAMA_ARGS] = " ".join(args)
+    return {model_name(role): options}
 
 
 def _prepare(spec: RoleServerSpec, request: LaunchRequest) -> Path:
     """Write the folders, the config and the model registration of one role; safe to repeat."""
     root = role_dir(spec.role, request.replica)
     (root / "cache").mkdir(parents=True, exist_ok=True)
-    registry = _registration(spec.role, read_checkpoint(request.model_path), _session_uses_npu())
-    options = {model_name(spec.role): {_KEY_CTX: request.ctx_per_slot * request.slots}}
+    registry = _registration(spec.role, request)
+    options = _recipe_options(spec.role, request)
+    # A llama-server on PATH must not replace the one that lemond ships.
+    server = {"websocket_port": "auto", _RECIPE_LLAMACPP: {_KEY_PREFER_SYSTEM: False}}
     config = root / "config"
-    _write_atomic(config / "config.json", json.dumps({"websocket_port": "auto"}, indent=2))
+    _write_atomic(config / "config.json", json.dumps(server, indent=2))
     _write_atomic(config / "user_models.json", json.dumps(registry, indent=2))
     _write_atomic(config / "recipe_options.json", json.dumps(options, indent=2))
     return root
@@ -223,10 +277,8 @@ class LemonadeAdapter:
     """Lemonade behind the engine contract: chat and embed on an XDNA2 NPU, else the GPU or CPU."""
 
     name = EngineName.LEMONADE
-    formats = frozenset({ModelFormat.XDNA})
     architectures: frozenset[str] = frozenset()
     served_roles = frozenset(_ENDPOINTS)
-    memory_kind = MemoryKind.FIXED_RESERVE
     takes_device_names = False
     spec_values = NO_SPEC_VALUES
     max_spec_slots: int | None = None
@@ -237,6 +289,22 @@ class LemonadeAdapter:
     install_hint = _INSTALL_HINT
     install_docs_url = _INSTALL_DOCS_URL
     models_url = _MODELS_URL
+
+    @property
+    def formats(self) -> frozenset[ModelFormat]:
+        """XDNA, and GGUF on a supported host that has no XDNA2 NPU."""
+        from lilbee.catalog.runnable import session_host
+
+        host = session_host()
+        if self.host_gate(host).ok and not uses_npu(host):
+            return frozenset({ModelFormat.XDNA, ModelFormat.GGUF})
+        return frozenset({ModelFormat.XDNA})
+
+    @property
+    def memory_kind(self) -> MemoryKind:
+        """Sized where GGUF loads, so the window shrinks to fit; else a fixed reserve."""
+        sized = ModelFormat.GGUF in self.formats
+        return MemoryKind.SIZED if sized else MemoryKind.FIXED_RESERVE
 
     def parse_models(self, payload: Any) -> list[CatalogModel]:
         return parse_models(payload)
@@ -314,8 +382,8 @@ class LemonadeAdapter:
     def launch_argv(self, spec: RoleServerSpec, request: LaunchRequest) -> list[str]:
         """The ``lemond`` command, after the role folder holds its config and model entry.
 
-        ``lemond`` downloads the model on its first load and picks the ports of
-        its NPU server and WebSocket itself.
+        ``lemond`` downloads an NPU model on its first load and picks the ports of
+        its model server and WebSocket itself.
         """
         root = _prepare(spec, request)
         return [
@@ -338,6 +406,8 @@ class LemonadeAdapter:
         return DeviceProbe(devices=[], output="", spoke_protocol=False, has_listing=False)
 
     def estimate_memory(self, request: MemoryRequest) -> MemoryEstimate:
+        if starts_with_gguf_magic(request.model_path):
+            return estimate_gguf_memory(request)
         return estimate_memory(ModelFormat.XDNA, request)
 
     def check_readback(self, binary: Path) -> bool:
@@ -350,11 +420,13 @@ class LemonadeAdapter:
         return False
 
     def model_meta(self, path: Path) -> dict[str, str] | None:
-        """The window the ticket records from the publisher's list, or ``None``.
+        """The header of a GGUF file, else the window that the ticket records, or ``None``.
 
         A ticket from a release that recorded no window gives ``None``, so the default bound
         holds.
         """
+        if starts_with_gguf_magic(path):
+            return read_gguf_metadata(path)
         window = read_context_length(path)
         return None if window is None else {"context_length": str(window)}
 
