@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from conftest import make_test_catalog_model
+from lilbee._generated.engine_archs import IK_LLAMA_ARCHS, LLAMA_CPP_ARCHS
 from lilbee.app import engine_choice
 from lilbee.app.services import get_services
 from lilbee.catalog import query as _query
@@ -180,6 +181,15 @@ def test_a_gguf_install_names_the_engines_that_list_it(monkeypatch, tmp_path) ->
     )
     listed = engine_choice._listing_engines(cfg, "org/repo/m.gguf", BOTH, WorkerRole.CHAT)
     assert listed == {EngineName.IK_LLAMA}
+
+
+def test_a_run_skips_a_preferred_engine_that_does_not_list_the_model(monkeypatch, tmp_path) -> None:
+    only_llama = min(LLAMA_CPP_ARCHS - IK_LLAMA_ARCHS)
+    _installed(monkeypatch, tmp_path / "m.gguf")
+    monkeypatch.setattr(engine_choice, "installed_engines", lambda: BOTH)
+    monkeypatch.setattr(engine_choice, "read_gguf_metadata", lambda _: {"architecture": only_llama})
+    cfg.preferred_engine = EngineName.IK_LLAMA.value
+    assert engine_choice.engine_for_ref("org/repo/m.gguf", cfg).name == EngineName.LLAMA
 
 
 def test_a_folder_install_reads_its_config(monkeypatch, tmp_path) -> None:
