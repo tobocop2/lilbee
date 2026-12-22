@@ -10,14 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from tree_sitter_language_pack import (
-    PackConfig,
-    ProcessConfig,
-    detect_language,
-    has_language,
-    init,
-    process,
-)
+from tree_sitter_language_pack import ProcessConfig, detect_language, process
 
 from lilbee.core.config import cfg
 from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN
@@ -41,21 +34,6 @@ def _detect_language(file_path: Path) -> str | None:
     """Detect language from file path using tree-sitter-language-pack."""
     result: str | None = detect_language(str(file_path))
     return result
-
-
-def _ensure_language(lang: str) -> bool:
-    """Download language parser if not already available."""
-    try:
-        if has_language(lang):
-            return True
-        # tslp 1.8.0 mistypes init() against _native.PackConfig, but the
-        # public re-export is options.PackConfig (a dataclass). Runtime is
-        # fine. Both share the same fields.
-        init(PackConfig(languages=[lang]))  # type: ignore[arg-type]
-        return has_language(lang)
-    except Exception:
-        log.debug("Failed to download tree-sitter language: %s", lang)
-        return False
 
 
 def find_line(needle: str, lines: list[str], start: int) -> int:
@@ -199,18 +177,14 @@ def chunk_code(file_path: Path, source_name: str | None = None) -> list[CodeChun
         return _fallback_chunks(source_text)
 
     try:
-        if not _ensure_language(lang):
-            return _fallback_chunks(source_text)
         config = ProcessConfig(
             lang,
-            structure=True,
-            symbols=True,
-            docstrings=True,
             # tree-sitter's chunk_max_size is bytes; cfg.chunk_size is tokens,
             # so convert with the same char budget the text path uses.
             chunk_max_size=cfg.chunk_size * PROSE_CHARS_PER_TOKEN,
         )
-        result = process(source_text, config)  # type: ignore[arg-type]  # tslp 1.8.0 typing bug, see init() above
+        # The first parse of a language downloads its parser.
+        result = process(source_text, config)
     except Exception:
         log.debug("tree-sitter process() failed for %s", file_path, exc_info=True)
         return _fallback_chunks(source_text)

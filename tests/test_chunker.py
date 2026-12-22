@@ -14,7 +14,6 @@ from types import SimpleNamespace
 import pytest
 
 from lilbee.data.extract.chunk import chunk_text
-from tests._mock_effects import repeat_last
 from tests.conftest import make_mock_services
 
 
@@ -857,16 +856,6 @@ class Greeter:
         assert result is not None
         assert "python" in result.lower()
 
-    def test_ensure_language_exception_returns_false(self):
-        from unittest.mock import patch
-
-        from lilbee.data.extract.code_chunker import _ensure_language
-
-        with patch(
-            "lilbee.data.extract.code_chunker.has_language", side_effect=RuntimeError("boom")
-        ):
-            assert _ensure_language("python") is False
-
     def test_find_line_no_match_returns_start(self):
         from lilbee.data.extract.code_chunker import find_line
 
@@ -887,26 +876,6 @@ class Greeter:
         assert chunks[0].line_start == 1
         assert chunks[1].line_start == 1
 
-    def test_ensure_language_false_triggers_fallback(self):
-        from unittest.mock import patch
-
-        from lilbee.data.extract.code_chunker import chunk_code
-
-        with tempfile.NamedTemporaryFile(suffix=".py", mode="w", delete=False) as f:
-            f.write("x = 1\n" * 20)
-            f.flush()
-            path = Path(f.name)
-
-        try:
-            with patch("lilbee.data.extract.code_chunker._ensure_language", return_value=False):
-                chunks = chunk_code(path)
-                # Truthiness, not isinstance: a regression returning [] would drop
-                # the file's content from the index and still be a list.
-                assert chunks
-                assert "x = 1" in "\n".join(c.chunk for c in chunks)
-        finally:
-            path.unlink()
-
     def test_process_exception_triggers_fallback(self):
         from unittest.mock import patch
 
@@ -917,12 +886,8 @@ class Greeter:
             f.flush()
             path = Path(f.name)
 
-        # Force _ensure_language True so the try/except in chunk_code is
-        # actually entered; otherwise CI hosts without tree-sitter Python
-        # preloaded short-circuit to the no-language fallback first.
         try:
             with (
-                patch("lilbee.data.extract.code_chunker._ensure_language", return_value=True),
                 patch(
                     "lilbee.data.extract.code_chunker.process",
                     side_effect=RuntimeError("parse fail"),
@@ -948,7 +913,6 @@ class Greeter:
             # process() yielding no size-bounded chunks must fall back to text
             # chunking rather than returning nothing.
             with (
-                patch("lilbee.data.extract.code_chunker._ensure_language", return_value=True),
                 patch("lilbee.data.extract.code_chunker.process", return_value=_FakeResult([])),
             ):
                 chunks = chunk_code(path)
@@ -956,35 +920,6 @@ class Greeter:
                 assert "x = 1" in "\n".join(c.chunk for c in chunks)
         finally:
             path.unlink()
-
-    def test_ensure_language_returns_true_when_already_loaded(self):
-        """The early-return branch fires when has_language already says yes."""
-        from unittest.mock import patch
-
-        from lilbee.data.extract.code_chunker import _ensure_language
-
-        with patch("lilbee.data.extract.code_chunker.has_language", return_value=True) as has:
-            assert _ensure_language("python") is True
-            has.assert_called_once_with("python")
-
-    def test_ensure_language_runs_install_when_not_loaded(self):
-        """Cover the init()-then-recheck branch deterministically; without this,
-        coverage of that line drifts whenever the tree-sitter language pack
-        ships pre-installed for a given Python version."""
-        from unittest.mock import patch
-
-        from lilbee.data.extract.code_chunker import PackConfig, _ensure_language
-
-        with (
-            patch(
-                "lilbee.data.extract.code_chunker.has_language",
-                side_effect=repeat_last(False, True),
-            ) as has,
-            patch("lilbee.data.extract.code_chunker.init") as init_mock,
-        ):
-            assert _ensure_language("python") is True
-            assert has.call_count == 2
-            init_mock.assert_called_once_with(PackConfig(languages=["python"]))
 
     def test_chunk_code_empty_source_returns_empty(self):
         """Empty (whitespace-only) source short-circuits before tree-sitter."""
@@ -1023,7 +958,6 @@ class Greeter:
 
         try:
             with (
-                patch("lilbee.data.extract.code_chunker._ensure_language", return_value=True),
                 patch("lilbee.data.extract.code_chunker.process", return_value=result),
             ):
                 chunks = chunk_code(path, source_name="pkg/mod.py")
@@ -1050,7 +984,6 @@ class Greeter:
             path = Path(f.name)
         try:
             with (
-                patch("lilbee.data.extract.code_chunker._ensure_language", return_value=True),
                 patch("lilbee.data.extract.code_chunker.process", return_value=result),
             ):
                 return chunk_code(path, source_name=source_name)
@@ -1258,7 +1191,6 @@ class Greeter:
 
         try:
             with (
-                patch("lilbee.data.extract.code_chunker._ensure_language", return_value=True),
                 patch("lilbee.data.extract.code_chunker.process", return_value=result) as proc,
                 patch("lilbee.data.extract.code_chunker.ProcessConfig") as config_cls,
             ):
@@ -1296,7 +1228,6 @@ class Greeter:
             path = Path(f.name)
         try:
             with (
-                patch("lilbee.data.extract.code_chunker._ensure_language", return_value=True),
                 patch("lilbee.data.extract.code_chunker.process", return_value=result),
             ):
                 chunks = chunk_code(path, source_name="m.py")
@@ -1321,7 +1252,6 @@ class Greeter:
             path = Path(f.name)
         try:
             with (
-                patch("lilbee.data.extract.code_chunker._ensure_language", return_value=True),
                 patch("lilbee.data.extract.code_chunker.process", return_value=result),
             ):
                 chunks = chunk_code(path, source_name="src/x.py")
@@ -1379,7 +1309,6 @@ class Greeter:
             path = Path(f.name)
         try:
             with (
-                patch("lilbee.data.extract.code_chunker._ensure_language", return_value=True),
                 patch("lilbee.data.extract.code_chunker.process", return_value=result),
             ):
                 chunks = chunk_code(path, source_name="m.py")

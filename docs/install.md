@@ -181,6 +181,8 @@ For scanned PDFs and images, install [Tesseract](https://github.com/tesseract-oc
 
 Use this route to work on lilbee, or to import it as a library. Python 3.11 to 3.14.
 
+On Linux with a glibc older than 2.38 (Debian 12, Ubuntu 22.04, RHEL 9), `pip` and `uv` build one dependency from source. Install a C compiler first. The build downloads a Rust toolchain if the computer has none.
+
 | How             | Command | Notes |
 | --------------- | ------- | ----- |
 | **pip**         | `pip install --pre lilbee` | Runs on any x86_64 CPU with AVX2 (2013+). |

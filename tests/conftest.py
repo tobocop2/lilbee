@@ -1288,20 +1288,24 @@ def code_parsers_ready(tmp_path_factory) -> Iterator[None]:
     """
     from importlib.metadata import version
 
-    from tree_sitter_language_pack import PackConfig, ProcessConfig, configure, process
+    import tree_sitter_language_pack as pack
 
     shared = run_cache(tmp_path_factory)
     # The pack version is in the name: a run without xdist keeps this folder across runs.
     cache = shared / f"parser-cache-{version('tree-sitter-language-pack')}"
-    configure(PackConfig(cache_dir=str(cache)))
-    with FileLock(shared / "parser-cache.lock"):
-        for language in CODE_PARSER_LANGUAGES:
-            # The pack fetches a parser on its first parse, not in has_language or init.
-            try:
-                process("x\n", ProcessConfig(language))  # type: ignore[arg-type]
-            except Exception as error:
-                pytest.fail(f"The {language} parser is not available in {cache}: {error}")
-    yield
+    with pytest.MonkeyPatch.context() as env:
+        env.setenv("TREE_SITTER_LANGUAGE_PACK_CACHE_DIR", str(cache))
+        # Releases before 2 take the folder from a call, and the oldest ignore the variable.
+        if hasattr(pack, "configure"):
+            pack.configure(pack.PackConfig(cache_dir=str(cache)))
+        with FileLock(shared / "parser-cache.lock"):
+            for language in CODE_PARSER_LANGUAGES:
+                # The pack fetches a parser on its first parse.
+                try:
+                    pack.process("x\n", pack.ProcessConfig(language))
+                except Exception as error:
+                    pytest.fail(f"The {language} parser is not available in {cache}: {error}")
+        yield
 
 
 def shutdown_ingest_pool() -> None:
