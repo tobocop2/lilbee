@@ -257,6 +257,82 @@ async def test_library_rows_hold_after_the_tab_is_opened_again(cloud, list_view)
         assert rows(screen) == before
 
 
+@pytest.mark.parametrize(
+    "newly_installed", [[], ["aardvark"]], ids=["section_only", "model_sorts_first"]
+)
+async def test_library_grid_cursor_stays_on_its_card_when_a_section_appears(
+    cloud, manager, monkeypatch: pytest.MonkeyPatch, newly_installed: list[str]
+) -> None:
+    models = [_hf_model(name) for name in (*_HF_NAMES, "aardvark")]
+    listing = CatalogResult(total=len(models), limit=len(models), offset=0, models=models)
+    monkeypatch.setattr(f"{_CATALOG}.get_catalog", lambda **kwargs: listing)
+    cloud[0] = []
+    async with _library(list_view=False) as (pilot, screen):
+        await pilot.press("j", "g", "right")
+        assert _cursor_name(screen) == "bravo"
+        identities = manager.list_native_identities()
+        added = [_hf_model(name).ref for name in newly_installed]
+        manager.list_native_identities.side_effect = lambda: [*identities, *added]
+        # The install marks a delete re-reads; the cloud refresh then rebuilds the grid.
+        screen._fetch_installed_names()
+        cloud[0] = [_cloud_group("gpt-4o")]
+        await _refresh_cloud(pilot, cloud)
+        installed = [name.title() for name in newly_installed] + _ORDER
+        expected = ["# Installed", *installed, "# Cloud", "gpt-4o"]
+        assert await wait_until(pilot, lambda: _grid_rows(screen) == expected, timeout=10.0), (
+            _grid_rows(screen)
+        )
+        await pilot.pause()
+        assert _cursor_name(screen) == "bravo"
+
+
+@pytest.mark.parametrize("list_view", [False, True], ids=["grid", "list"])
+@pytest.mark.parametrize("cloud_before", [[], ["gpt-4o"]], ids=["section_appears", "in_place"])
+async def test_library_cursor_stays_on_the_second_of_two_cards_with_one_name(
+    cloud, monkeypatch: pytest.MonkeyPatch, cloud_before: list[str], list_view: bool
+) -> None:
+    monkeypatch.setattr(
+        f"{_CATALOG}.classify_all_remote_models",
+        lambda: [
+            RemoteModel("bravo", ModelTask.CHAT, "", "", provider)
+            for provider in ("ollama", "LM Studio")
+        ],
+    )
+    cloud[0] = [_cloud_group(*cloud_before)] if cloud_before else []
+    async with _library(list_view=list_view) as (pilot, screen):
+        await pilot.press(*(("g",) if list_view else ("j", "g")))
+        await pilot.press(*(("down" if list_view else "right",) * 2))
+        second = _cursor_ref(screen, list_view=list_view)
+        assert second in ("ollama/bravo", "lm_studio/bravo")
+        cloud[0] = [_cloud_group("gpt-4o", "gpt-4")]
+        await _refresh_cloud(pilot, cloud)
+        rows = _list_rows if list_view else _grid_rows
+        assert await wait_until(pilot, lambda: "gpt-4" in rows(screen), timeout=10.0), rows(screen)
+        await pilot.pause()
+        assert _cursor_ref(screen, list_view=list_view) == second
+
+
+def _cursor_ref(screen: CatalogScreen, *, list_view: bool) -> str:
+    """Ref of the row under the Library cursor."""
+    if list_view:
+        row = screen.query_one(f"#list-{TAB_LIBRARY}", ModelList).highlighted_row()
+    else:
+        grid = screen.focused
+        assert isinstance(grid, ModelGrid)
+        assert grid.highlighted is not None
+        row = grid.rows[grid.highlighted]
+    assert row is not None
+    return row.ref
+
+
+def _cursor_name(screen: CatalogScreen) -> str:
+    """Name of the card under the grid cursor."""
+    grid = screen.focused
+    assert isinstance(grid, ModelGrid)
+    assert grid.highlighted is not None
+    return grid.rows[grid.highlighted].name
+
+
 async def test_library_grid_keeps_focus_when_a_refresh_removes_a_section(cloud) -> None:
     async with _library(list_view=False) as (pilot, screen):
         await pilot.press("j", "g")
