@@ -5,7 +5,12 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING
 
-from lilbee.catalog.models import CatalogModel, CatalogResult
+from lilbee.catalog.models import (
+    PARAMS_PER_BILLION,
+    PARAMS_PER_MILLION,
+    CatalogModel,
+    CatalogResult,
+)
 from lilbee.catalog.refs import (
     FORMAT_SEPARATOR,
     canonical_ref,
@@ -13,6 +18,7 @@ from lilbee.catalog.refs import (
     installed_keys,
     is_native_gguf_shape,
     model_format,
+    repo_key,
     without_format,
 )
 from lilbee.catalog.types import ModelCompat, ModelFormat, ModelSource, ModelTask
@@ -21,7 +27,8 @@ if TYPE_CHECKING:
     # circular: the engine modules import the catalog
     from lilbee.providers.fleet.engines.base import EngineName
 
-PARAM_COUNT_RE = re.compile(r"(\d+\.?\d*B)", re.IGNORECASE)
+PARAM_COUNT_RE = re.compile(r"(\d+\.?\d*[BM])", re.IGNORECASE)
+_PARAM_UNITS = {"B": PARAMS_PER_BILLION, "M": PARAMS_PER_MILLION}
 
 # One alternation strips every kind of trailing noise from a display name:
 # name suffixes (anywhere they precede ``-`` or end-of-string), trailing GGUF
@@ -135,6 +142,15 @@ def quant_tier(quant: str) -> str:
     return QUANT_TIERS.get(quant, "--")
 
 
+def parse_param_count(name: str) -> int:
+    """The parameter count that a ``7B`` or ``135M`` token of *name* states; 0 when none."""
+    match = PARAM_COUNT_RE.search(name)
+    if match is None:
+        return 0
+    token = match.group(1)
+    return int(float(token[:-1]) * _PARAM_UNITS[token[-1].upper()])
+
+
 def derive_param_count(model: CatalogModel) -> str:
     """Parse the ``7B``-style param count from the display name; ``""`` if absent."""
     match = PARAM_COUNT_RE.search(model.display_name)
@@ -188,7 +204,7 @@ def enrich_catalog(result: CatalogResult, installed_refs: set[str]) -> list[Enri
                 display_name=m.display_name,
                 param_count=derive_param_count(m),
                 quality_tier=quant_tier(extract_quant(m.gguf_filename)),
-                installed=(m.hf_repo, m.format) in keys,
+                installed=(repo_key(m.hf_repo), m.format) in keys,
                 source=ModelSource.NATIVE,
                 architecture=m.architecture,
                 compat=m.compat,

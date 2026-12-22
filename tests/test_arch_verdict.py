@@ -168,6 +168,9 @@ class _Installed:
     def list_installed(self) -> list[str]:
         return ["b/unlisted/model.gguf"]
 
+    def installed_entries(self) -> list[CatalogModel]:
+        return []
+
 
 def test_an_installed_model_stays_listed(monkeypatch: pytest.MonkeyPatch) -> None:
     _listing(monkeypatch)

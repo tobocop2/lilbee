@@ -32,7 +32,14 @@ from lilbee.catalog import (
     picks_for,
 )
 from lilbee.catalog.compat import LayoutProbes
-from lilbee.catalog.refs import canonical_ref, hf_repo_from_ref, is_bare_hf_repo, model_format
+from lilbee.catalog.refs import (
+    canonical_ref,
+    first_file_ref,
+    installed_keys,
+    is_bare_hf_repo,
+    model_format,
+    repo_key,
+)
 from lilbee.catalog.runnable import hidden_summary
 from lilbee.catalog.types import (
     CatalogSize,
@@ -49,7 +56,12 @@ from lilbee.modelhub.role_validator import MODEL_FIELD_TO_TASK, validate_model_t
 from lilbee.providers.fleet.engines.choice import NoEngineError
 from lilbee.providers.key_check import provider_key_status
 from lilbee.providers.local_servers import local_server_for_label
-from lilbee.providers.model_ref import format_remote_ref, listing_contains, parse_model_ref
+from lilbee.providers.model_ref import (
+    format_remote_ref,
+    listing_contains,
+    matching_listed_ref,
+    parse_model_ref,
+)
 from lilbee.providers.sdk_backend import PROVIDER_KEYS
 from lilbee.runtime.cancellation import TaskCancelledError
 from lilbee.runtime.hardware import (
@@ -137,13 +149,11 @@ def _catalog_section(
 ) -> ModelCatalogSection:
     """Build a ModelCatalogSection from a featured-catalog tuple.
 
-    A featured row is "installed" when at least one quant of its
-    ``hf_repo`` has a manifest. Installed refs are full
-    ``hf_repo/filename`` strings, so the membership test compares the
-    leading ``hf_repo`` segment. Bare ``hf_repo`` entries are accepted
-    too (e.g. older clients that report just the repo).
+    A featured row is "installed" when one of the *installed* refs names its
+    ``hf_repo``, in any letter case, and its weight format. A bare
+    ``hf_repo`` entry counts as a GGUF one.
     """
-    installed_repos = {hf_repo_from_ref(ref) for ref in installed}
+    held = installed_keys(installed)
     return ModelCatalogSection(
         active=active,
         catalog=[
@@ -152,7 +162,7 @@ def _catalog_section(
                 size_gb=m.size_gb,
                 min_ram_gb=m.min_ram_gb,
                 description=m.description,
-                installed=m.hf_repo in installed_repos,
+                installed=(repo_key(m.hf_repo), m.format) in held,
             )
             for m in featured
         ],
@@ -207,11 +217,9 @@ async def _set_model(
 def _resolve_via_available_repo(model: str, available: set[str]) -> str | None:
     """Resolve a bare ``hf_repo`` to whichever quant of it *available* lists.
 
-    Sorted scan so the pick is deterministic when several quants are installed.
+    The first quant by name, so the pick is deterministic when several are installed.
     """
-    if not is_bare_hf_repo(model):
-        return None
-    return next((ref for ref in sorted(available) if ref.startswith(f"{model}/")), None)
+    return first_file_ref(model, available) if is_bare_hf_repo(model) else None
 
 
 def _resolve_via_parse(model: str, available: set[str]) -> str | None:
@@ -253,8 +261,9 @@ def _require_model_available(model: str) -> str:
         raise not_available
     model = canonical_ref(model)
     available = set(get_services().provider.list_models())
-    if model in available:
-        return model
+    held = matching_listed_ref(model, available)
+    if held is not None:
+        return held
     hit = (
         _resolve_via_available_repo(model, available)
         or _resolve_via_parse(model, available)

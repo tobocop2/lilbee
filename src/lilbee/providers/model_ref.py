@@ -7,12 +7,18 @@ lilbee.config or lilbee.models to avoid circular imports.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
-from lilbee.catalog.refs import canonical_ref, is_gguf_filename, is_native_gguf_shape, model_format
+from lilbee.catalog.refs import (
+    canonical_ref,
+    is_gguf_filename,
+    is_native_gguf_shape,
+    matching_ref,
+    model_format,
+)
 from lilbee.catalog.types import ModelFormat, ModelSource
 from lilbee.providers.base import (
     ChosenSeed,
@@ -213,6 +219,15 @@ def listing_contains(ref: ProviderModelRef, listed: Iterable[str], *, fold: bool
         return False
     spec = local_server_for_key(ref.provider)
     return key(ref.name) in {key(spec.normalize_name(e) if spec else e) for e in entries}
+
+
+def matching_listed_ref(ref: str, refs: Collection[str]) -> str | None:
+    """The one of *refs* that names the model of *ref*; a provider ref matches exactly."""
+    if ref in refs:
+        return ref
+    if not routes_to_native_model(ref):
+        return None
+    return matching_ref(ref, [held for held in refs if routes_to_native_model(held)])
 
 
 def default_first(refs: list[str], default_ref: str) -> list[str]:

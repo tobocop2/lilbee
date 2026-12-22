@@ -199,6 +199,9 @@ def test_the_installed_filter_selects_the_pulled_npu_row(listing: list[dict[str,
         def list_installed(self) -> list[str]:
             return ["qwen3:4b#xdna"]
 
+        def installed_entries(self) -> list[CatalogModel]:
+            return []
+
     on = get_catalog(
         task=ModelTask.CHAT,
         installed=True,

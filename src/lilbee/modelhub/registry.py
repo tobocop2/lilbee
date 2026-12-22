@@ -30,12 +30,15 @@ from lilbee.catalog.query import reclassify_by_name
 from lilbee.catalog.refs import (
     ModelRef,
     canonical_ref,
+    first_file_ref,
     format_native_gguf_ref,
     invalid_repo_id_message,
     is_bare_hf_repo,
     is_gguf_filename,
+    matching_ref,
     model_format,
     parse_model_ref,
+    repo_key,
     split_shard_filenames,
 )
 from lilbee.catalog.types import ModelFormat, ModelTask
@@ -319,6 +322,48 @@ class ModelRegistry:
         """The HuggingFace cache directory for *hf_repo* under this registry root."""
         return self._root / f"models--{repo_to_dir(hf_repo)}"
 
+    def _repo_manifests(self, hf_repo: str) -> list[ModelManifest]:
+        """The manifests of *hf_repo* in any letter case, those of the exact spelling first."""
+        name = repo_to_dir(hf_repo)
+        try:
+            folders = [
+                d for d in self._manifests_dir.iterdir() if repo_key(d.name) == repo_key(name)
+            ]
+        except FileNotFoundError:
+            return []
+        folders.sort(key=lambda d: (d.name != name, d.name))
+        found = (self._load_manifest_file(f) for d in folders for f in _manifest_files(d))
+        return [m for m in found if m is not None and repo_key(m.hf_repo) == repo_key(hf_repo)]
+
+    def repo_spelling(self, hf_repo: str) -> str | None:
+        """The spelling of *hf_repo* that a manifest of any format holds, the exact one first."""
+        return next((m.hf_repo for m in self._repo_manifests(hf_repo)), None)
+
+    def installed_ref(self, ref: str) -> str:
+        """The ref of the installed model that *ref* names in any letter case, else *ref*.
+
+        A bare GGUF repo gives the installed spelling of the repo. An NPU tag is no repo id
+        and stays as written.
+        """
+        try:
+            parsed = parse_model_ref(ref)
+            if parsed.format is ModelFormat.XDNA:
+                return ref
+            _validate_hf_repo(parsed.hf_repo)
+            if parsed.format is ModelFormat.GGUF and not parsed.filename:
+                return self._installed_gguf_repo(parsed.hf_repo) or ref
+            exact = self._read_manifest(*_ref_key(ref))
+        except ValueError:
+            return ref
+        if exact is not None:
+            return exact.ref
+        return matching_ref(ref, [m.ref for m in self._repo_manifests(parsed.hf_repo)]) or ref
+
+    def _installed_gguf_repo(self, hf_repo: str) -> str | None:
+        """The spelling of *hf_repo* that an installed GGUF has, the exact one first."""
+        ggufs = (m for m in self._repo_manifests(hf_repo) if m.format is ModelFormat.GGUF)
+        return next((m.hf_repo for m in ggufs if self._blob_present(m)), None)
+
     def resolve(self, ref: str) -> Path:
         """Return the loadable path for *ref*; ``KeyError`` if not installed.
 
@@ -340,6 +385,7 @@ class ModelRegistry:
         upgrade keep working without anyone purging their lilbee data dir; it is
         deliberately the exception here, not a pattern to follow elsewhere.
         """
+        ref = self.installed_ref(ref)
         parsed = parse_model_ref(ref)
         if parsed.format is ModelFormat.XDNA:
             return self._resolve_ticket(ref, parsed.hf_repo)
@@ -696,6 +742,7 @@ class ModelRegistry:
         folder, and the per-repo manifest folder) are pruned so a
         deleted model leaves no orphan bytes behind.
         """
+        ref = self.installed_ref(ref)
         try:
             parsed = parse_model_ref(ref)
             if parsed.format is ModelFormat.XDNA:
@@ -904,6 +951,7 @@ class ModelRegistry:
 
     def get_manifest(self, ref: str) -> ModelManifest | None:
         """Return the manifest for *ref* or None if not installed."""
+        ref = self.installed_ref(ref)
         try:
             parsed = parse_model_ref(ref)
             if parsed.format is ModelFormat.XDNA:
@@ -916,15 +964,11 @@ class ModelRegistry:
     def installed_ref_for_repo(self, hf_repo: str) -> str | None:
         """Full ``<repo>/<file>.gguf`` ref of an installed quant of *hf_repo*, or None.
 
-        Alphabetical-first when several quants are installed, matching
-        ``_resolve_repo_only``'s determinism.
+        The exact spelling of the repo comes before another letter case, then the
+        alphabetical-first quant, matching ``_resolve_repo_only``'s determinism.
         """
-        refs = sorted(
-            m.ref
-            for m in self.list_installed()
-            if m.hf_repo == hf_repo and m.format == ModelFormat.GGUF
-        )
-        return refs[0] if refs else None
+        ggufs = (m.ref for m in self.list_installed() if m.format == ModelFormat.GGUF)
+        return first_file_ref(hf_repo, ggufs)
 
     def _manifest_path(
         self, hf_repo: str, gguf_filename: str, fmt: ModelFormat = ModelFormat.GGUF

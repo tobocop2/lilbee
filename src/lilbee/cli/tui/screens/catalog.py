@@ -32,6 +32,7 @@ from lilbee.catalog import (
     get_catalog,
     get_families,
     listed_models,
+    with_hub_data,
 )
 from lilbee.catalog.compat import LayoutProbes, is_probeable_file
 from lilbee.catalog.download import (
@@ -43,7 +44,14 @@ from lilbee.catalog.download import (
 )
 from lilbee.catalog.hf_client import hf_token
 from lilbee.catalog.models import CatalogResult, estimate_min_ram_gb
-from lilbee.catalog.refs import canonical_ref, is_gguf_filename
+from lilbee.catalog.refs import (
+    canonical_ref,
+    first_file_ref,
+    is_bare_hf_repo,
+    is_gguf_filename,
+    matching_ref,
+    repo_key,
+)
 from lilbee.catalog.runnable import hidden_summary
 from lilbee.catalog.types import ModelCompat, ModelFormat, ModelSource, ModelTask
 from lilbee.cli.tui import messages as msg
@@ -171,6 +179,7 @@ _WORKER_FETCH_REMOTE = "fetch_remote_models"
 _WORKER_FETCH_SEARCH = "fetch_hf_search"
 _WORKER_FETCH_FRONTIER = "fetch_frontier_models"
 _WORKER_FETCH_FAMILIES = "fetch_families"
+_WORKER_FETCH_INSTALLED = "fetch_installed_hub_rows"
 _WORKER_CHECK_PULL = "check_pull"
 
 # Seconds after which the layout worker starts no further GGUF header read.
@@ -263,6 +272,15 @@ def _shown_sections(container: Widget) -> tuple[list[ModelGrid], list[Static]]:
     grids = [w for w in shown if isinstance(w, ModelGrid)]
     headings = [w for w in shown if isinstance(w, Static) and w.has_class("section-heading")]
     return grids, headings
+
+
+def _installed_name(name: str, installed: set[str]) -> str | None:
+    """The entry of *installed* that names the model or the bare repo *name*, or None."""
+    held = matching_ref(name, installed)
+    if held is not None or not is_bare_hf_repo(name):
+        return held
+    wanted = repo_key(name)
+    return min((n for n in installed if repo_key(n) == wanted), default=None)
 
 
 class _CatalogPane(TabPane):
@@ -416,6 +434,8 @@ class CatalogScreen(Screen[None]):
         self._sort_ascending: bool = True
         self._pending_delete: str | None = None
         self._installed_names: set[str] = set()
+        self._installed_entries: list[CatalogModel] = []
+        self._installed_rows_cache: _RowCacheEntry | None = None
         self._grid_view: bool = True
         self._loading_more: bool = False
         # Per-tab grid/list cache keys. Each tab tracks its own last-rendered
@@ -732,11 +752,25 @@ class CatalogScreen(Screen[None]):
         stops rather than reaching the user as a crash.
         """
         try:
-            self._installed_names = set(get_services().model_manager.list_native_identities())
+            manager = get_services().model_manager
+            self._installed_names = set(manager.list_native_identities())
+            self._installed_entries = list(manager.installed_entries())
         except Exception:
             log.warning("Could not read the model registry; catalog install marks may be stale")
             return
         self._data_version += 1
+        self._fetch_installed_hub_rows(self._installed_entries)
+
+    @work(
+        thread=True,
+        name=_WORKER_FETCH_INSTALLED,
+        group=_WORKER_FETCH_INSTALLED,
+        exclusive=True,
+        exit_on_error=False,
+    )
+    def _fetch_installed_hub_rows(self, entries: list[CatalogModel]) -> list[CatalogModel]:
+        """The installed rows with what HuggingFace says about them."""
+        return with_hub_data(entries, hf_client=get_services().hf_client)
 
     def _active_tab_id(self) -> str:
         """Return the cached active tab id; falls back to TAB_CHAT pre-mount.
@@ -1125,6 +1159,7 @@ class CatalogScreen(Screen[None]):
         if listed or active_task is None or any(m.task != active_task for m in new_models):
             self._refresh_view()
             return
+        local = self._installed_repos()
         new_rows = self._sort_rows(
             [
                 catalog_to_row(
@@ -1133,6 +1168,7 @@ class CatalogScreen(Screen[None]):
                     reads=self._engine_reads,
                 )
                 for m in new_models
+                if repo_key(m.hf_repo) not in local
             ]
         )
         if not new_rows:
@@ -1182,6 +1218,8 @@ class CatalogScreen(Screen[None]):
             self._resume_search_if_term_moved_on()
         elif name == _WORKER_FETCH_REMOTE:
             self._remote_models = result
+        elif name == _WORKER_FETCH_INSTALLED:
+            self._installed_entries = result
         elif name == _WORKER_FETCH_FRONTIER:
             self._frontier_rows = result
             self._populate_library_list()
@@ -1204,7 +1242,12 @@ class CatalogScreen(Screen[None]):
         """Render the Library tab: installed local + activated cloud APIs in both views."""
         search = self._get_search_text()
         installed_rows: list[LocalCatalogRow] = []
-        for source in (self._all_family_rows, self._all_hf_rows, self._all_remote_rows):
+        for source in (
+            self._all_family_rows,
+            self._all_installed_rows,
+            self._all_hf_rows,
+            self._all_remote_rows,
+        ):
             installed_rows.extend(r for r in source() if r.installed)
         installed_rows = [
             with_installed_formats(r, self._installed_names, self._engine_reads)
@@ -1325,11 +1368,36 @@ class CatalogScreen(Screen[None]):
         if cached is not None and cached.key == key:
             return cached.rows
         rows: list[LocalCatalogRow] = []
+        local = self._installed_repos()
         for m in self._hf_models:
+            if m.listed_by is None and repo_key(m.hf_repo) in local:
+                continue
             installed = self._is_installed(m.ref, repo=m.hf_repo, filename=m.gguf_filename)
             rows.append(catalog_to_row(m, installed, self._engine_reads))
         self._stamp_fit(rows)
         self._hf_rows_cache = _RowCacheEntry(key=key, rows=rows)
+        return rows
+
+    def _installed_repos(self) -> set[str]:
+        """The repo keys whose rows come from the local manifests."""
+        return {repo_key(m.hf_repo) for m in self._installed_entries}
+
+    def _all_installed_rows(self) -> list[LocalCatalogRow]:
+        """One row per installed repo that no featured family and no engine's model list names."""
+        key = self._local_rows_data_key()
+        cached = self._installed_rows_cache
+        if cached is not None and cached.key == key:
+            return cached.rows
+        named = {repo_key(v.hf_repo) for f in self._families for v in f.variants}
+        named |= {repo_key(m.hf_repo) for m in self._hf_models if m.listed_by is not None}
+        entries: dict[str, CatalogModel] = {}
+        for m in self._installed_entries:
+            if repo_key(m.hf_repo) not in named:
+                entries.setdefault(repo_key(m.hf_repo), m)
+        reads = self._engine_reads or engine_service.read_engines()
+        rows = [catalog_to_row(m, True, reads) for m in entries.values()]
+        self._stamp_fit(rows)
+        self._installed_rows_cache = _RowCacheEntry(key=key, rows=rows)
         return rows
 
     def _all_remote_rows(self) -> list[LocalCatalogRow]:
@@ -1390,6 +1458,7 @@ class CatalogScreen(Screen[None]):
         search = self._get_search_text()
         rows: list[LocalCatalogRow] = []
         rows.extend(self._build_family_rows(search))
+        rows.extend(self._build_installed_rows(search))
         rows.extend(self._build_hf_rows(search))
         rows.extend(self._build_remote_rows(search))
         return rows
@@ -1399,6 +1468,12 @@ class CatalogScreen(Screen[None]):
         if not search:
             return self._all_family_rows()
         return [r for r in self._all_family_rows() if matches_search(r, search)]
+
+    def _build_installed_rows(self, search: str) -> list[LocalCatalogRow]:
+        """Filter the cached installed rows against the active search."""
+        if not search:
+            return self._all_installed_rows()
+        return [r for r in self._all_installed_rows() if matches_search(r, search)]
 
     def _build_hf_rows(self, search: str) -> list[LocalCatalogRow]:
         """Filter the cached HF rows against the active search."""
@@ -1426,10 +1501,10 @@ class CatalogScreen(Screen[None]):
 
     def _is_installed(self, name: str, repo: str = "", filename: str = "") -> bool:
         """Check if a model is installed by name or source repo/filename."""
-        if name in self._installed_names:
+        if _installed_name(name, self._installed_names) is not None:
             return True
         if repo and filename:
-            return f"{repo}/{filename}" in self._installed_names
+            return _installed_name(f"{repo}/{filename}", self._installed_names) is not None
         return False
 
     def _sort_rows(self, rows: list[LocalCatalogRow]) -> list[LocalCatalogRow]:
@@ -1516,7 +1591,7 @@ class CatalogScreen(Screen[None]):
         family_rows = self._build_family_rows(search)
         remote_rows = self._build_remote_rows(search)
         hf_rows = self._build_hf_rows(search) if self._hf_fetched_any() else []
-        all_rows = family_rows + remote_rows + hf_rows
+        all_rows = family_rows + self._build_installed_rows(search) + remote_rows + hf_rows
         active_tab = self._active_tab_id_cache
         tab_rows = self._rows_for_active_tab(all_rows, active_tab)
         # Keep self._rows in sync (locals-only) so the toolbar sort-label
@@ -1739,7 +1814,7 @@ class CatalogScreen(Screen[None]):
         if not isinstance(row, LocalCatalogRow) or not row.installed:
             return None
         ref = self._resolve_delete_ref(row.ref)
-        return ref if ref in self._installed_names else None
+        return _installed_name(ref, self._installed_names)
 
     def on_key(self, event: Key) -> None:
         """Intercept 1-6 to jump tabs even when a focused widget owns digits.
@@ -2232,8 +2307,11 @@ class CatalogScreen(Screen[None]):
         family_rows = self._all_family_rows()
         hf_rows = self._all_hf_rows() if self._hf_fetched_any() else []
         remote_rows = self._all_remote_rows()
-        for_you = for_you_by_role(family_rows + hf_rows)
-        collection = [r for r in family_rows + remote_rows if r.installed][:6]
+        installed_rows = self._all_installed_rows()
+        for_you = for_you_by_role(family_rows + installed_rows + hf_rows)
+        listed_rows = [r for r in hf_rows if r.listed_by is not None]
+        local_rows = family_rows + installed_rows + listed_rows + remote_rows
+        collection = [r for r in local_rows if r.installed][:6]
         taken_refs = {r.ref for r in for_you}
         fresh = sorted(
             (r for r in hf_rows if not r.featured and r.ref not in taken_refs),
@@ -2459,7 +2537,7 @@ class CatalogScreen(Screen[None]):
         so it answers either ref shape; remote presence is asked of the
         manager directly.
         """
-        if model_name in self._installed_names:
+        if _installed_name(model_name, self._installed_names) is not None:
             return True
         return get_services().model_manager.is_installed(model_name, ModelSource.REMOTE)
 
@@ -2475,11 +2553,7 @@ class CatalogScreen(Screen[None]):
         identity = canonical_ref(identity)
         if "/" in identity and is_gguf_filename(identity):
             return identity
-        prefix = identity + "/"
-        matches = sorted(n for n in self._installed_names if n.startswith(prefix))
-        if matches:
-            return matches[0]
-        return identity
+        return first_file_ref(identity, self._installed_names) or identity
 
     def _get_highlighted_model_name(self) -> str | None:
         """Return the registry-compatible model ref for the focused/highlighted row."""

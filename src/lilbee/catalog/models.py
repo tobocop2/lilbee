@@ -24,7 +24,9 @@ _MIN_RAM_FLOOR_GB = 2.0
 # Working-set multiple over the on-disk size (weights + KV cache + overhead).
 _RAM_OVER_SIZE_FACTOR = 1.5
 
-_BYTES_PER_GB = 1024**3
+BYTES_PER_GB = 1024**3
+PARAMS_PER_BILLION = 1e9
+PARAMS_PER_MILLION = 1e6
 
 
 @functools.cache
@@ -96,7 +98,7 @@ def estimate_size_gb(params: int, gguf_filename: str) -> float:
     """
     if params <= 0:
         return 0.0  # unknown: display as "?" in UI
-    return round(params * _quant_bytes_per_param(gguf_filename) / _BYTES_PER_GB, 1)
+    return round(params * _quant_bytes_per_param(gguf_filename) / BYTES_PER_GB, 1)
 
 
 class HfGgufMeta(BaseModel):

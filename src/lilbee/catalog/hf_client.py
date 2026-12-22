@@ -37,6 +37,8 @@ from lilbee.catalog.types import ModelFormat
 from lilbee.providers.base import is_header_safe
 
 if TYPE_CHECKING:
+    from huggingface_hub.hf_api import ModelInfo
+
     from lilbee.core.config import Config
 
 log = logging.getLogger(__name__)
@@ -155,7 +157,7 @@ DEFAULT_TIMEOUT = 30.0
 
 # Fields requested from the HF listing API via ``?expand=``. Without this
 # expand, the default response omits siblings, cardData, and gguf.
-_HF_EXPAND_FIELDS: list[str] = [
+_HF_EXPAND_FIELDS: list[Any] = [
     "gguf",
     "siblings",
     "downloads",
@@ -346,6 +348,24 @@ def read_model_config(repo: str, *, token: HfToken = None) -> dict[str, Any] | N
     return config if isinstance(config, dict) else None
 
 
+def _listing_entry(info: ModelInfo) -> dict[str, Any]:
+    """A ``model_info`` answer in the shape of a listing entry."""
+    weights = info.safetensors
+    return {
+        "id": info.id,
+        "siblings": [{"rfilename": s.rfilename} for s in info.siblings or []],
+        "downloads": info.downloads,
+        "pipeline_tag": info.pipeline_tag,
+        "cardData": info.card_data.to_dict() if info.card_data else None,
+        "tags": info.tags,
+        "gguf": info.gguf,
+        "config": info.config,
+        "safetensors": (
+            {"parameters": weights.parameters, "total": weights.total} if weights else None
+        ),
+    }
+
+
 def _weights_gb(counts: dict[str, int]) -> float:
     """The weight size in GiB, to 0.1, of the listing's tensor counts; 0.0 when unknown."""
     # circular: model_memory imports lilbee.catalog.types, whose package imports this module.
@@ -407,6 +427,7 @@ class HfClient:
             maxsize=_LAYOUT_CACHE_SIZE, ttl=_LAYOUT_TTL_S
         )
         self._engine_cache: dict[str, tuple[float, list[CatalogModel]]] = {}
+        self._repo_cache: dict[tuple[str, ModelFormat], tuple[float, CatalogModel | None]] = {}
         # A source that never warned reads as -inf, not 0.0: on a freshly booted machine
         # ``time.monotonic()`` can be smaller than the window, which would push the first
         # failure to DEBUG.
@@ -507,6 +528,33 @@ class HfClient:
             if model is not None:
                 models.append(model)
         return HfPage(models=models, next_cursor=_next_cursor(resp))
+
+    def fetch_model(self, repo: str, fmt: ModelFormat) -> CatalogModel | None:
+        """The listing row of one repo, or None when the read fails or it ships no *fmt* file.
+
+        Cached for ``CACHE_TTL``, a failed read included.
+        """
+        key = (repo, fmt)
+        now = time.monotonic()
+        with self._cache_lock:
+            cached = self._repo_cache.get(key)
+            if cached and now - cached[0] < self.CACHE_TTL:
+                return cached[1]
+        row = self._read_model(repo, fmt)
+        with self._cache_lock:
+            self._repo_cache[key] = (now, row)
+        return row
+
+    def _read_model(self, repo: str, fmt: ModelFormat) -> CatalogModel | None:
+        # model_info follows the Hub's redirect from another spelling or an old name.
+        try:
+            info = HfApi(token=hf_token()).model_info(
+                repo, expand=_HF_EXPAND_FIELDS, timeout=DEFAULT_TIMEOUT
+            )
+            return self._catalog_row(_listing_entry(info), fmt)
+        except HUB_READ_ERRORS as exc:
+            self._log_fetch_failure(exc)
+            return None
 
     def fetch_engine_models(self, engine: ListsModels) -> list[CatalogModel]:
         """The rows of the model list that *engine* publishes, cached for ``CACHE_TTL``.

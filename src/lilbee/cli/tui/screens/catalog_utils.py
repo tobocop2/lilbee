@@ -20,7 +20,7 @@ from typing import Any, Literal
 from lilbee.app import engine_service
 from lilbee.app.download_label import FORMAT_NAMES, download_target
 from lilbee.catalog import PARAM_COUNT_RE, CatalogModel, ModelFamily, ModelVariant, extract_quant
-from lilbee.catalog.refs import parse_model_ref
+from lilbee.catalog.refs import parse_model_ref, repo_key
 from lilbee.catalog.runnable import TASK_ROLE
 from lilbee.catalog.types import KeyStatus, ModelCompat, ModelFormat, ModelTask
 from lilbee.modelhub.model_manager import RemoteModel
@@ -315,12 +315,12 @@ def catalog_to_row(
 
 def _installed_refs_by_format(ref: str, identities: Iterable[str]) -> dict[ModelFormat, str]:
     """One installed ref per weight format of the repo *ref* names."""
-    repo = parse_model_ref(ref).hf_repo
+    repo = repo_key(parse_model_ref(ref).hf_repo)
     found: dict[ModelFormat, str] = {}
     for identity in sorted(identities):
         parsed = parse_model_ref(identity)
         # The bare repo among the identities names no format of its own.
-        if parsed.hf_repo == repo and identity != repo:
+        if repo_key(parsed.hf_repo) == repo and repo_key(identity) != repo:
             found.setdefault(parsed.format, identity)
     return found
 
