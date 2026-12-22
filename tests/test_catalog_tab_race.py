@@ -6,17 +6,20 @@ import asyncio
 import threading
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
+from unittest.mock import MagicMock
 
 import pytest
 from textual.pilot import Pilot
 from textual.widgets import Input, TabbedContent
 
+from lilbee.app.services import set_services
 from lilbee.catalog.models import CatalogModel, CatalogResult
 from lilbee.catalog.types import ModelTask
 from lilbee.cli.tui.screens.catalog import CatalogScreen
 from lilbee.cli.tui.widgets.model_grid import ModelGrid
 from tests._async_wait import comes, wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost, send_key_burst
+from tests.conftest import make_mock_services
 
 # The oracle: the tab strip as the screen help states it, not the screen's own id table.
 _STRIP = ("discover", "chat", "embed", "vision", "rerank", "library")
@@ -69,9 +72,23 @@ def _open_all(gates: _Gates) -> None:
         gate.set()
 
 
+def _old_task(old: str) -> ModelTask:
+    """The listing in flight on *old*; a tab with none of its own waits on Chat's."""
+    return _TASKS.get(old, ModelTask.CHAT)
+
+
+def _install_late_models() -> None:
+    """Mark every late row installed, so Library mounts a grid when a listing lands."""
+    manager = MagicMock()
+    manager.list_native_identities.return_value = [_late_model(t).ref for t in _TASKS.values()]
+    set_services(make_mock_services(model_manager=manager))
+
+
 @asynccontextmanager
 async def _catalog(gates: _Gates, old: str) -> AsyncIterator[tuple[Pilot, CatalogScreen]]:
     """The catalog on *old* with its first rows painted and its listing still held."""
+    if old == "library":
+        _install_late_models()
     async with LilbeeAppHost().run_test(size=(120, 40)) as pilot:
         try:
             screen = CatalogScreen()
@@ -90,6 +107,7 @@ async def _catalog(gates: _Gates, old: str) -> AsyncIterator[tuple[Pilot, Catalo
         finally:
             # A held listing keeps its worker thread alive past the app's exit.
             _open_all(gates)
+            set_services(None)
 
 
 def _watch_tabs(screen: CatalogScreen) -> list[str]:
@@ -115,6 +133,18 @@ async def _land_until_focus_moves(screen: CatalogScreen, gate: threading.Event) 
     raise AssertionError("the landing never focused a new grid")
 
 
+async def _land_until_rails_fill(screen: CatalogScreen, gate: threading.Event) -> None:
+    """Open *gate* and return on the loop turn that puts its row on a Discover rail."""
+    late = _late_model(ModelTask.CHAT).ref
+    rails = screen.query_one("#discover-rails")
+    gate.set()
+    for _ in range(2_000_000):
+        if any(row.ref == late for grid in rails.query(ModelGrid) for row in grid.rows):
+            return
+        await asyncio.sleep(0)
+    raise AssertionError("the landing never reached the rails")
+
+
 async def _assert_only_shows(
     pilot: Pilot, screen: CatalogScreen, shown: list[str], target: str
 ) -> None:
@@ -123,14 +153,18 @@ async def _assert_only_shows(
     assert screen._active_tab_id_cache == target
 
 
-_NUMBER_CELLS = [(old, new) for old in _LOADING for new in _STRIP if new != old]
+_NUMBER_CELLS = [(old, new) for old in _STRIP for new in _STRIP if new != old]
 _NUMBER_IDS = [f"{old}-to-{new}" for old, new in _NUMBER_CELLS]
 
 
-@pytest.mark.parametrize(("old", "new"), _NUMBER_CELLS, ids=_NUMBER_IDS)
+_RACE_CELLS = [(old, new) for old, new in _NUMBER_CELLS if old != "discover"]
+_RACE_IDS = [f"{old}-to-{new}" for old, new in _RACE_CELLS]
+
+
+@pytest.mark.parametrize(("old", "new"), _RACE_CELLS, ids=_RACE_IDS)
 async def test_number_key_during_a_load_wins(gates: _Gates, old: str, new: str) -> None:
     async with _catalog(gates, old) as (pilot, screen):
-        await _land_until_focus_moves(screen, gates[_TASKS[old]])
+        await _land_until_focus_moves(screen, gates[_old_task(old)])
         shown = _watch_tabs(screen)
         await pilot.press(_key_for(new))
         await _assert_only_shows(pilot, screen, shown, new)
@@ -163,6 +197,16 @@ async def test_two_keys_in_one_burst_during_a_load_win(gates: _Gates, old: str) 
 
 
 # Rows below hold at the base and must hold at the head.
+
+
+@pytest.mark.parametrize("new", [tab for tab in _STRIP if tab != "discover"])
+async def test_number_key_from_discover_as_rows_land_switches(gates: _Gates, new: str) -> None:
+    """A landing on Discover fills the rails and moves no focus."""
+    async with _catalog(gates, "discover") as (pilot, screen):
+        await _land_until_rails_fill(screen, gates[ModelTask.CHAT])
+        shown = _watch_tabs(screen)
+        await pilot.press(_key_for(new))
+        await _assert_only_shows(pilot, screen, shown, new)
 
 
 @pytest.mark.parametrize("old", _LOADING)
