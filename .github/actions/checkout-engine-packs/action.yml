@@ -11,7 +11,8 @@ runs:
     - uses: actions/checkout@v7
       with:
         repository: tobocop2/lilbee-engine-packs
-        ref: workflow-pin-17
+        # Moves to a tag when the packs branch engines/lemonade-pack-2354 lands.
+        ref: edd4ec39477b535e41f417b015383f8ce0659277
         path: engine-packs
 
     - name: Name the workflow and the cells file for the tests

@@ -45,6 +45,7 @@ _LIBRARIES = {
     (EngineName.OVMS, HostOS.LINUX): ["openvino", "ovms_shared"],
     (EngineName.OVMS, HostOS.MACOS): ["openvino", "ovms_shared"],
     (EngineName.OVMS, HostOS.WINDOWS): ["openvino"],
+    (EngineName.LEMONADE, HostOS.LINUX): ["drm_amdgpu"],
 }
 
 
