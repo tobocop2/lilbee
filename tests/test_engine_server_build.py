@@ -36,7 +36,7 @@ from lilbee.core.config import cfg
 from lilbee.core.health_warnings import WarningCode
 from lilbee.mcp_server import engine_list_tool
 from lilbee.providers.base import ProviderError, ProviderErrorKind
-from lilbee.providers.fleet import binary, first_use, router_install
+from lilbee.providers.fleet import binary, engine_update, first_use, router_install
 from lilbee.providers.fleet.engine_store import EngineStore, PinLock, engines_root
 from lilbee.providers.fleet.engines import LLAMA, ik_llama, llama_build
 from lilbee.providers.fleet.engines.llama_build import BuildState, server_build
@@ -313,7 +313,7 @@ def test_without_offers_the_cached_pack_list_decides_the_remedy(
 ) -> None:
     _pack(tmp_path, monkeypatch, f"1.{OLD_BUILD - 5}.1")
     row = {"file": f"lilbee_engine_llama_cpp-1.{new_build}.1-py3-none-any.whl"}
-    monkeypatch.setattr(llama_build, "newer_pack", lambda *_a: row)
+    monkeypatch.setattr(engine_update, "newer_pack", lambda *_a: row)
     monkeypatch.setattr(
         llama_build,
         "wheel_cell",
@@ -328,7 +328,7 @@ def test_without_offers_an_empty_pack_list_names_no_update(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _pack(tmp_path, monkeypatch, f"1.{OLD_BUILD}.1")
-    monkeypatch.setattr(llama_build, "newer_pack", lambda *_a: None)
+    monkeypatch.setattr(engine_update, "newer_pack", lambda *_a: None)
     found = server_build()
     assert found is not None
     assert "published yet" in str(found.remedy)

@@ -28,8 +28,8 @@ from lilbee.providers.fleet.binary import (
     wheel_engine_pin,
 )
 from lilbee.providers.fleet.engine_index import PUBLISHED, public_version
+from lilbee.providers.fleet.engine_record import wheel_cell
 from lilbee.providers.fleet.engine_store import EngineStore, engines_root
-from lilbee.providers.fleet.engine_update import newer_pack, offer_rows
 from lilbee.providers.fleet.engines.llama import LLAMA
 
 _PROBE_TIMEOUT_S = 10.0
@@ -75,10 +75,14 @@ class BuildState(StrEnum):
 class OfferedUpdate(Protocol):
     """A newer pack offered for one installed build."""
 
-    engine: str
-    version: str
-    backend: str
-    new_version: str
+    @property
+    def engine(self) -> str: ...
+    @property
+    def version(self) -> str: ...
+    @property
+    def backend(self) -> str: ...
+    @property
+    def new_version(self) -> str: ...
 
 
 @dataclass(frozen=True)
@@ -255,6 +259,9 @@ def _pack_remedy(offers: Sequence[OfferedUpdate] | None) -> str:
 
 def _cached_offers(running: tuple[str, str, str]) -> list[str]:
     """The versions the cached pack list offers for the *running* build."""
+    # circular: engine_update -> engines.choice -> llama_build, which choice discovers
+    from lilbee.providers.fleet.engine_update import newer_pack, offer_rows
+
     config = active_config()
     folder = engines_root(config.models_dir)
     rows = offer_rows(config.engine_index_url, config.models_dir)
