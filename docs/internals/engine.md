@@ -48,9 +48,11 @@ the interactive warm-up (`worker_pool_eager_start`) brings every role up at once
 install or run, and no in-process binding: the engine is 100% llama.cpp, and lilbee
 adds a placement planner, a process supervisor, and a thin httpx router. All four
 roles run over HTTP: chat and vision use `/v1/chat/completions` (chat with
-`--jinja` for native tool calls; vision adds an `--mmproj` projector), embed and
-rerank use `/v1/embeddings` (rerank with `--pooling rank`; each pair goes as token
-ids in the layout the GGUF's tokenizer facts give, see `providers/fleet/rerank_pair.py`). A
+`--jinja` for native tool calls; vision adds an `--mmproj` projector), embed uses
+`/v1/embeddings`, and a cross-encoder rerank uses `/v1/rerank` on a `--pooling rank`
+server. llama-server does not cut a long pair, so lilbee cuts the texts first, and it sets
+the three special-token flags the pair layout needs, see
+`providers/fleet/rerank_pair.py`. A
 configured role whose server cannot start surfaces a user-facing `ProviderError`
 rather than degrading silently.
 
@@ -66,7 +68,7 @@ flowchart TD
     subgraph FLEET["Managed llama-server fleet"]
         direction LR
         CS["chat / vision<br/>(/v1/chat/completions)"]
-        ES["embed / rerank<br/>(/v1/embeddings)"]
+        ES["embed (/v1/embeddings)<br/>rerank (/v1/rerank)"]
     end
 
     SUP -. "spawn · pin · health · restart" .-> FLEET
@@ -529,7 +531,7 @@ chooses one.
   backoff, and the router serves only healthy clients. Teardown group-kills (SIGTERM
   then SIGKILL).
 - **Routing** (`provider.py`): each role goes to its least-in-flight healthy server;
-  rerank reuses the client's rank-pooling embeddings call and vision the chat call
+  rerank uses the client's `/v1/rerank` call and vision the chat call
   with image content. A connection-level failure marks the replica unhealthy and the
   embed/rerank call retries once on a different replica; an unhealthy replica rejoins
   the pool after a short cool-down, where recovery is probed by live traffic and

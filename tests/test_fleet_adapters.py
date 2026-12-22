@@ -44,10 +44,9 @@ def test_embed_spec_carries_embeddings_flag() -> None:
     assert ROLE_SPECS[WorkerRole.EMBED].endpoint_path == "/v1/embeddings"
 
 
-def test_rerank_spec_uses_rank_pooling_embeddings_not_rerank_endpoint() -> None:
+def test_rerank_spec_is_the_rerank_endpoint_of_a_rank_pooled_server() -> None:
     spec = ROLE_SPECS[WorkerRole.RERANK]
-    # Rank-pooling embeddings primitive (avoids /v1/rerank's template dependency).
-    assert spec.endpoint_path == "/v1/embeddings"
+    assert spec.endpoint_path == "/v1/rerank"
     assert spec.extra_args == ("--embeddings", "--pooling", "rank")
     assert "--reranking" not in spec.extra_args
 
@@ -290,8 +289,25 @@ def test_resolve_rerank_mode(reranker_type, arch, expected) -> None:
 
 
 def test_rerank_spec_selects_by_mode() -> None:
-    assert rerank_spec(RerankMode.CROSS_ENCODER) is ROLE_SPECS[WorkerRole.RERANK]
-    assert rerank_spec(RerankMode.LLM) is LLM_RERANK_SPEC
+    assert rerank_spec(RerankMode.CROSS_ENCODER, None) is ROLE_SPECS[WorkerRole.RERANK]
+    assert rerank_spec(RerankMode.LLM, None) is LLM_RERANK_SPEC
+
+
+def test_a_cross_encoder_launch_sets_the_pair_flags_of_its_model_file() -> None:
+    meta = {"tokenizer_model": "t5", "bos_token_id": "0", "eos_token_id": "2"}
+    spec = rerank_spec(RerankMode.CROSS_ENCODER, meta)
+    assert spec.extra_args == (
+        "--embeddings",
+        "--pooling",
+        "rank",
+        "--override-kv",
+        "tokenizer.ggml.add_bos_token=bool:true",
+        "--override-kv",
+        "tokenizer.ggml.add_eos_token=bool:true",
+        "--override-kv",
+        "tokenizer.ggml.add_sep_token=bool:true",
+    )
+    assert rerank_spec(RerankMode.LLM, meta) is LLM_RERANK_SPEC
 
 
 def test_llm_rerank_spec_is_generative_chat() -> None:

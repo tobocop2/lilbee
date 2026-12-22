@@ -1,5 +1,8 @@
 """The token layout a cross-encoder reads: ``head query middle document tail``.
 
+llama-server builds the pair itself from three flags. The launch sets them to this
+layout, and the client cuts the two texts to the room that the special tokens leave.
+
 The special tokens follow llama.cpp's own pair rule (``format_prompt_rerank``):
 BOS when ``add_bos_token``; EOS then SEP between the texts when ``add_eos_token``
 and ``add_sep_token``; EOS at the end when ``add_eos_token``. The converter
@@ -26,12 +29,27 @@ class RerankPair:
     middle: tuple[int, ...]
     tail: tuple[int, ...]
 
-    def ids(self, query: Sequence[int], document: Sequence[int], cap: int | None) -> list[int]:
-        """The pair's token ids, cut to *cap* tokens by Hugging Face's longest-first rule."""
-        if cap is not None:
-            room = cap - len(self.head) - len(self.middle) - len(self.tail)
-            query, document = _longest_first(query, document, room)
-        return [*self.head, *query, *self.middle, *document, *self.tail]
+    def cut(
+        self, query: Sequence[int], document: Sequence[int], cap: int | None
+    ) -> tuple[Sequence[int], Sequence[int]]:
+        """Both texts' ids, cut for a pair of *cap* tokens longest first, as Hugging Face does."""
+        if cap is None:
+            return query, document
+        room = cap - len(self.head) - len(self.middle) - len(self.tail)
+        return _longest_first(query, document, room)
+
+    def overrides(self) -> tuple[str, ...]:
+        """llama-server arguments that make the server's pair layout equal this one."""
+        flags = {
+            "add_bos_token": bool(self.head),
+            "add_eos_token": bool(self.tail),
+            "add_sep_token": len(self.middle) > len(self.tail),
+        }
+        return tuple(
+            arg
+            for key, value in flags.items()
+            for arg in ("--override-kv", f"tokenizer.ggml.{key}=bool:{str(value).lower()}")
+        )
 
     def to_state(self) -> dict[str, list[int]]:
         """JSON-safe form for the engine state file."""

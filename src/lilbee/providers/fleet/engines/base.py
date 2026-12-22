@@ -183,7 +183,7 @@ class RequestProfile:
     whole, then counts the cuts and warns. Such an engine has no ``tokenize_path``: with one, the
     client would cut the input itself and the count would add the same cut again."""
     rerank_shape: RerankShape = RerankShape.TEXTS
-    """The shape of the rerank route; it matters only when ``rerank_path`` is set."""
+    """The shape of the rerank route that the client posts to."""
     rerank_model: str | None = None
     """The model name the rerank request body carries, or None for a route that takes none."""
     device_check: UpstreamCheck | None = None

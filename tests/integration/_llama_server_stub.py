@@ -3,9 +3,10 @@
 
 Parses ``--port`` from argv, ignores every other llama-server flag, and serves
 the subset of the OpenAI surface the fleet calls: ``/health``,
-``/v1/chat/completions`` (streaming, plain, and tool-calling), and
-``/v1/embeddings`` (which also backs rank-pooling rerank). Vision OCR reuses the
-chat endpoint, so a multipart image request gets the same stub answer.
+``/v1/chat/completions`` (streaming, plain, and tool-calling), ``/v1/embeddings``,
+``/v1/rerank``, ``/tokenize`` and ``/detokenize``. As llama-server does, a stub started
+with ``--pooling rank`` refuses ``/v1/embeddings``, and only such a stub reranks. Vision
+OCR reuses the chat endpoint, so a multipart image request gets the same stub answer.
 """
 
 from __future__ import annotations
@@ -30,6 +31,9 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         length = int(self.headers.get("Content-Length", 0))
         body = json.loads(self.rfile.read(length) or b"{}")
+        # llama-swap serves a native route at /upstream/<model>/<route>.
+        parts = self.path.split("/", 3)
+        self.path = f"/{parts[3]}" if parts[1] == "upstream" else self.path
         if self.path == "/v1/chat/completions":
             if body.get("stream"):
                 self._send_sse(["stub", "-chat"])
@@ -59,16 +63,35 @@ class _Handler(BaseHTTPRequestHandler):
                 )
             else:
                 self._send_json({"choices": [{"message": {"content": "stub-chat"}}]})
+        elif self.path == "/tokenize":
+            self._send_json({"tokens": [ord(c) for c in body["content"]]})
+        elif self.path == "/detokenize":
+            self._send_json({"content": "".join(chr(i) for i in body["tokens"])})
+        elif self.path == "/v1/rerank":
+            if not self.server.rank_pooling:
+                self._refuse("This server does not support reranking.")
+                return
+            results = [
+                {"index": i, "relevance_score": float(len(text))}
+                for i, text in enumerate(body["documents"])
+            ]
+            self._send_json({"results": results})
         elif self.path == "/v1/embeddings":
+            if self.server.rank_pooling:
+                self._refuse("Pooling type 'rank' does not produce embeddings.")
+                return
             count = len(body.get("input", []))
             vector = base64.b64encode(struct.pack("<2f", 0.5, 0.5)).decode()
             self._send_json({"data": [{"embedding": vector} for _ in range(count)]})
         else:
             self.send_error(404)
 
-    def _send_json(self, payload: dict[str, object]) -> None:
+    def _refuse(self, message: str) -> None:
+        self._send_json({"error": {"code": 400, "message": message}}, status=400)
+
+    def _send_json(self, payload: dict[str, object], status: int = 200) -> None:
         body = json.dumps(payload).encode()
-        self.send_response(200)
+        self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -96,4 +119,6 @@ class _SharedPortServer(HTTPServer):
 
 
 if __name__ == "__main__":
-    _SharedPortServer(("127.0.0.1", _port_from_argv(sys.argv)), _Handler).serve_forever()
+    server = _SharedPortServer(("127.0.0.1", _port_from_argv(sys.argv)), _Handler)
+    server.rank_pooling = "rank" in sys.argv
+    server.serve_forever()

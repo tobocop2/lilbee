@@ -151,7 +151,7 @@ Evidence: row 36.
 
 ### L6 Rerank route
 
-An engine that claims rerank gets `/v1/rerank`. Rank pooling over embeddings stays for the managed llama engine only.
+An engine that claims rerank gets `/v1/rerank`. The managed llama engine serves it from a rank-pooled server.
 
 Evidence: row 19, row 20, row 32, row 33, row 46, row 47, row 78, row 89, row 90. TEI refuses rank pooling (row 19). oMLX serves `/v1/rerank` and refuses rank pooling (rows 89, 90).
 
