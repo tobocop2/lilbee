@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from textual.app import ComposeResult
@@ -20,17 +21,19 @@ from lilbee.catalog import runnable
 from lilbee.catalog.formatting import enrich_catalog
 from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.query import get_catalog, listed_models
-from lilbee.catalog.types import ModelFormat, ModelTask
+from lilbee.catalog.types import KeyStatus, ModelFormat, ModelTask
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.screens import catalog as catalog_screen
 from lilbee.cli.tui.screens.catalog import CatalogScreen
 from lilbee.cli.tui.screens.catalog_grouping import PICKS_SECTION_HEADING, listed_sections
-from lilbee.cli.tui.screens.catalog_utils import catalog_to_row
+from lilbee.cli.tui.screens.catalog_utils import CatalogRowKind, catalog_to_row
 from lilbee.cli.tui.widgets.catalog_card_shared import _local_card_lines
 from lilbee.cli.tui.widgets.catalog_detail import _description_text
 from lilbee.cli.tui.widgets.model_grid import ModelGrid
 from lilbee.cli.tui.widgets.model_list import _local_meta_strip, section_title
 from lilbee.mcp_server import catalog_browse
+from lilbee.modelhub import model_manager
+from lilbee.modelhub.model_manager.types import RemoteModel
 from lilbee.providers.fleet import host_caps
 from lilbee.providers.fleet.engines import lemonade
 from lilbee.providers.fleet.engines.base import EngineName
@@ -213,6 +216,13 @@ def _listed_options(screen: CatalogScreen) -> list[str]:
     return [str(options.get_option_at_index(i).prompt) for i in range(options.option_count)]
 
 
+def _other_options(screen: CatalogScreen) -> list[str]:
+    """The selectable list rows that no model list names."""
+    options = screen._list_widget
+    rows = [options.get_option_at_index(i) for i in range(options.option_count)]
+    return [str(o.prompt) for o in rows if not o.disabled and "first use" not in str(o.prompt)]
+
+
 async def _chat_tab(pilot: Pilot[None]) -> CatalogScreen:
     screen = CatalogScreen()
     await pilot.app.push_screen(screen)
@@ -345,3 +355,52 @@ async def test_a_list_search_keeps_the_section_and_its_notes(
         assert rows and all("Lemonade" in row for row in rows), rows
         assert f"{len(rows)} models" in notes, notes
         assert note in notes, notes
+
+
+async def test_the_list_filters_before_any_hub_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    _browse(monkeypatch)
+    # A landed Hub search repaints the list, so none may start here.
+    monkeypatch.setattr(CatalogScreen, "_REMOTE_SEARCH_DEBOUNCE_SECONDS", 3600.0)
+    async with _App().run_test(size=(120, 40)) as pilot:
+        screen = await _chat_tab(pilot)
+        await pilot.press("v")
+        await pilot.app.workers.wait_for_complete()
+        assert _other_options(screen)
+        await _search(pilot, screen)
+        filtered = await wait_until(pilot, lambda: not _other_options(screen), timeout=5.0)
+        assert filtered, _listed_options(screen)
+        prompts = _listed_options(screen)
+        assert any(p.startswith(HEADING) for p in prompts), prompts
+
+
+async def test_cloud_rows_follow_the_section_and_join_the_matches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _browse(monkeypatch)
+    name = f"{WORD}-cloud"
+    cloud = RemoteModel(
+        name=name, task=ModelTask.CHAT, family="", parameter_size="", provider="OpenAI"
+    )
+    group = SimpleNamespace(provider="openai", key_status=KeyStatus.READY, models=[cloud])
+    monkeypatch.setattr(model_manager, "discover_api_model_groups", lambda: [group])
+
+    def names(screen: CatalogScreen) -> list[str]:
+        return [h.split("\n")[0] for h in _headings(screen)]
+
+    async with _App().run_test(size=(120, 40)) as pilot:
+        screen = await _chat_tab(pilot)
+        await pilot.press("o")
+        await pilot.press("o")
+        shown = await wait_until(
+            pilot,
+            lambda: names(screen) == [PICKS_SECTION_HEADING, "Chat", HEADING, "Cloud"],
+            timeout=5.0,
+        )
+        assert shown, names(screen)
+        await _search(pilot, screen)
+        searched = await wait_until(
+            pilot, lambda: names(screen) == [msg.HEADING_MATCHES, HEADING], timeout=5.0
+        )
+        assert searched, names(screen)
+        matches = next(iter(screen._grid_container.query(ModelGrid)))
+        assert [r.name for r in matches.rows if r.kind == CatalogRowKind.FRONTIER] == [name]
