@@ -1,5 +1,7 @@
 """GGUF download, mmproj resolution, post-download hooks."""
 
+from __future__ import annotations
+
 import fnmatch
 import logging
 import ntpath
