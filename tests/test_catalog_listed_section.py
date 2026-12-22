@@ -334,6 +334,41 @@ async def test_the_list_keeps_the_section_last_when_more_rows_arrive(
         assert f"|  {msg.CATALOG_LIST_COUNT.format(count=others)}" in label, label
 
 
+def _options_by_heading(screen: CatalogScreen) -> list[tuple[str, str]]:
+    """Each model row of the list view as ``(heading above it, ref)``."""
+    options = screen._list_widget
+    heading = ""
+    shown: list[tuple[str, str]] = []
+    for option in options.options:
+        row = options.row_at(option.id)
+        if row is None:
+            heading = str(option.prompt).split("\n")[0]
+        else:
+            shown.append((heading, row.ref))
+    return shown
+
+
+async def test_the_list_shows_each_listed_row_once_and_only_in_its_section(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _browse(monkeypatch)
+    listed = [m.ref for m in ROWS if m.task is ModelTask.CHAT]
+    async with _App().run_test(size=(120, 40)) as pilot:
+        screen = await _chat_tab(pilot)
+        await pilot.press("v")
+        filled = await wait_until(
+            pilot,
+            lambda: HEADING in {h for h, _ in _options_by_heading(screen)},
+            timeout=5.0,
+        )
+        assert filled, _listed_options(screen)
+        shown = _options_by_heading(screen)
+        assert len(shown) > len(listed), shown
+        assert sorted((h, ref) for h, ref in shown if ref in listed) == sorted(
+            (HEADING, ref) for ref in listed
+        )
+
+
 async def _search(pilot: Pilot[None], screen: CatalogScreen) -> None:
     await pilot.press("slash")
     await wait_until(pilot, lambda: screen._search_focused, timeout=5.0)
