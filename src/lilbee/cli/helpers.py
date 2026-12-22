@@ -38,6 +38,14 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
+def is_stderr_terminal() -> bool:
+    """True when stderr is a terminal; a closed stream is not one."""
+    try:
+        return sys.stderr.isatty()
+    except (OSError, ValueError):
+        return False
+
+
 def is_interactive_terminal() -> bool:
     """True when stdin and stdout are both terminals; a closed stream is not one."""
     try:

@@ -4,17 +4,16 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import threading
 import time
 from importlib import resources
 from pathlib import Path
 from typing import Any, cast
 
-import httpx
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
 
+from lilbee.core.cached_fetch import fetch_json, is_fresh, read_cache, write_cache
 from lilbee.providers.fleet.engine_record import (
     RECORD_FILE,
     Manifests,
@@ -30,6 +29,8 @@ CACHE_TTL_S = 24 * 3600
 FETCH_TIMEOUT_S = 10.0
 REFRESH_THREAD = "engine-index-refresh"
 _RANGE_FIELD = "lilbee"
+_CACHE_LABEL = "engine list"
+_FETCH_LABEL = "published engine list"
 _BUILD_NUMBER_FLOOR = 0
 
 Row = dict[str, Any]
@@ -74,14 +75,7 @@ def checked_rows(data: object) -> list[Row] | None:
 
 def fetch_index(url: str) -> list[Row] | None:
     """The checked rows of the list at *url*, or ``None`` for a list that cannot be used."""
-    try:
-        response = httpx.get(url, timeout=FETCH_TIMEOUT_S, follow_redirects=True)
-        response.raise_for_status()
-        data = response.json()
-    except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError) as error:
-        log.debug("The published engine list at %s cannot be read: %s", url, error)
-        return None
-    return checked_rows(data)
+    return fetch_json(url, checked_rows, label=_FETCH_LABEL, timeout=FETCH_TIMEOUT_S)
 
 
 def public_version(version: str) -> Version:
@@ -162,7 +156,7 @@ class PublishedIndex:
         with self._state:
             if self._rows is None or self._cache != engines_folder:
                 self._cache = engines_folder
-                self._rows = _read_cache(engines_folder / CACHE_NAME) or []
+                self._rows = read_cache(engines_folder / CACHE_NAME, checked_rows) or []
             return self._rows
 
     def effective_rows(self, engines_folder: Path) -> list[Row]:
@@ -211,14 +205,15 @@ class PublishedIndex:
     def _read(self, url: str, engines_folder: Path, moment: float) -> bool:
         """Take the list from a fresh cache or from *url*; False when neither gives one."""
         cache = engines_folder / CACHE_NAME
-        if _fresh(cache, moment) and _read_cache(cache) is not None:
+        fresh = is_fresh(cache, moment, CACHE_TTL_S)
+        if fresh and read_cache(cache, checked_rows) is not None:
             return True
         fetched = fetch_index(url)
         if fetched is None:
             return False
         with self._state:
             self._rows, self._cache = fetched, engines_folder
-        _write_cache(cache, fetched)
+        write_cache(cache, fetched, label=_CACHE_LABEL)
         return True
 
     def reset(self) -> None:
@@ -227,32 +222,6 @@ class PublishedIndex:
             self._rows = self._cache = self._table = self._table_rows = None
             self._checked.clear()
             self._started.clear()
-
-
-def _read_cache(cache: Path) -> list[Row] | None:
-    try:
-        data = json.loads(cache.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return checked_rows(data)
-
-
-def _fresh(cache: Path, moment: float) -> bool:
-    try:
-        return moment - cache.stat().st_mtime < CACHE_TTL_S
-    except OSError:
-        return False
-
-
-def _write_cache(cache: Path, rows: list[Row]) -> None:
-    """Write the cache; a folder that cannot be written leaves the list unused next time."""
-    scratch = cache.with_name(f"{cache.name}.{os.getpid()}.tmp")
-    try:
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        scratch.write_text(json.dumps(rows), encoding="utf-8")
-        scratch.replace(cache)
-    except OSError as error:
-        log.debug("The engine list cache %s cannot be written: %s", cache, error)
 
 
 PUBLISHED = PublishedIndex()

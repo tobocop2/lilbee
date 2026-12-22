@@ -140,6 +140,8 @@ ENV_ONLY: dict[str, tuple[str, bool]] = {
     # Internal: not settings, and documenting them would invite misuse.
     "LILBEE_PARENT_PID": ("Process plumbing: the parent to watch and exit with", True),
     "LILBEE_LAUNCHER_SERVE_QUIET": ("Internal launcher flag", True),
+    "LILBEE_LAUNCHER_ACTIVE": ("Launcher plumbing: the npm launcher started this process", True),
+    "LILBEE_IMAGE_TAG": ("Set by the Docker images: the tag the release notice names", True),
     "LILBEE_LOAD_WARNINGS_SHOWN": (
         "Process plumbing: the load warnings this process tree already printed",
         True,

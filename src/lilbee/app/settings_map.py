@@ -1623,6 +1623,13 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         help_text="URL of the list of engine packs that engine update reads (empty: off)",
         advanced=True,
     ),
+    "release_check_url": SettingDef(
+        str,
+        nullable=False,
+        group=SettingGroup.LOCAL_SERVERS,
+        help_text="URL that lilbee reads to find a newer release (empty: off)",
+        advanced=True,
+    ),
     "wiki_summary_max_tokens": SettingDef(
         int,
         nullable=False,
