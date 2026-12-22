@@ -49,4 +49,5 @@ setup() {
   [ "$(yq -r '.jobs.bump.steps[-1].run' "${WORKFLOW}")" = "bash scripts/check_fork_sync.sh" ]
   [ "$(yq -r '.jobs.bump.steps[-1].env.GH_TOKEN' "${WORKFLOW}")" = '${{ github.token }}' ]
   [ "$(yq -r '.jobs.bump.steps[-1].if' "${WORKFLOW}")" = "null" ]
+  [ "$(yq -r '.jobs.bump.steps[-1]."continue-on-error"' "${WORKFLOW}")" = "null" ]
 }
