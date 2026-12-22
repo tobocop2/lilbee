@@ -212,18 +212,20 @@ def test_an_installed_model_named_in_millions_passes_the_small_size_filter(
     assert "lantern/Pebble-135M-GGUF" in _listed(manager, installed=True, size=CatalogSize.SMALL)
 
 
-def test_a_refused_installed_row_is_not_also_listed_as_hidden(
-    hub_lists_the_installed_model, manager, monkeypatch
+def test_an_installed_pick_the_host_refuses_is_not_also_listed_as_hidden(
+    hub_down, manager, monkeypatch
 ) -> None:
+    pick = SAMPLE_PICKS[0]
+    install_fake_model(pick.hf_repo, "tiny-1b-Q4_K_M.gguf", pick.task)
     refusal = Hidden(HiddenReason.NO_ENGINE, "no engine")
     monkeypatch.setattr("lilbee.catalog.query.explain", lambda *_args: refusal)
     result = get_catalog(
-        hf_client=get_services().hf_client, model_manager=manager, task=ModelTask.CHAT, limit=100
+        hf_client=get_services().hf_client, model_manager=manager, task=pick.task, limit=100
     )
     hidden = [h.hf_repo for h in result.hidden]
-    assert hidden, "the picks are refused, so the list is not empty"
-    assert _CHAT_REPO not in hidden
-    assert _CHAT_REPO in [m.hf_repo for m in result.models]
+    assert hidden, "the other picks of the task stay hidden"
+    assert pick.hf_repo not in hidden
+    assert pick.hf_repo in [m.hf_repo for m in result.models]
 
 
 def test_an_engine_listed_row_stands_for_its_installed_model(
