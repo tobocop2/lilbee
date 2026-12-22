@@ -15,7 +15,11 @@ from lilbee.app.services import set_services
 from lilbee.catalog.models import CatalogModel, CatalogResult, ModelFamily, ModelVariant
 from lilbee.catalog.types import KeyStatus, ModelSource, ModelTask
 from lilbee.cli.tui import messages as msg
-from lilbee.cli.tui.screens.catalog import CatalogScreen
+from lilbee.cli.tui.screens.catalog import (
+    CatalogScreen,
+    _shown_children,
+    _shown_sections,
+)
 from lilbee.cli.tui.screens.catalog_grouping import sort_installed
 from lilbee.cli.tui.screens.catalog_utils import (
     TAB_CHAT,
@@ -95,7 +99,7 @@ def manager(monkeypatch: pytest.MonkeyPatch) -> Iterator[MagicMock]:
 
 
 def _grid_names(screen: CatalogScreen) -> list[str]:
-    grids = screen._grid_for_tab(TAB_LIBRARY).query(ModelGrid)
+    grids, _headings = _shown_sections(screen._grid_for_tab(TAB_LIBRARY))
     rows = (r for g in grids for r in g.rows)
     return [r.name for r in rows if r.kind == CatalogRowKind.LOCAL and r.installed]
 
@@ -185,7 +189,7 @@ def cloud(manager: MagicMock, monkeypatch: pytest.MonkeyPatch) -> list[list[ApiM
 def _grid_rows(screen: CatalogScreen) -> list[str]:
     """Every heading and row name of the Library grid, top to bottom."""
     shown: list[str] = []
-    for child in screen._grid_for_tab(TAB_LIBRARY).children:
+    for child in _shown_children(screen._grid_for_tab(TAB_LIBRARY)):
         if isinstance(child, ModelGrid):
             shown.extend(r.name for r in child.rows)
         elif child.has_class("section-heading"):
@@ -331,6 +335,17 @@ def _cursor_name(screen: CatalogScreen) -> str:
     assert isinstance(grid, ModelGrid)
     assert grid.highlighted is not None
     return grid.rows[grid.highlighted].name
+
+
+async def test_library_grid_shows_rows_that_land_while_it_empties(manager) -> None:
+    """Rows go to a new grid, not to the one that is being removed."""
+    async with _library(list_view=False) as (pilot, screen):
+        grids, _headings = _shown_sections(screen._grid_for_tab(TAB_LIBRARY))
+        rows = [row for grid in grids for row in grid.rows]
+        screen._render_library_grid([], [])
+        screen._render_library_grid(rows, [])
+        await pilot.pause()
+        assert _grid_rows(screen) == ["# Installed", *_ORDER]
 
 
 async def test_library_grid_keeps_focus_when_a_refresh_removes_a_section(cloud) -> None:

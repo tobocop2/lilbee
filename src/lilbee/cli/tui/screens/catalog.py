@@ -261,13 +261,16 @@ def _row_entry_file(row: LocalCatalogRow) -> tuple[str, str]:
     return "", ""
 
 
-def _shown_sections(container: Widget) -> tuple[list[ModelGrid], list[Static]]:
-    """The grids and section headings of *container* that are not being removed.
+def _shown_children(container: Widget) -> list[Widget]:
+    """The children of *container* that are not being removed."""
+    # Each display flag is read live: the cached displayed_children list keeps a
+    # widget whose removal started after the last mount.
+    return [w for w in container.children if w.display]
 
-    Textual keeps a removed widget among the children until its removal ends,
-    with display False; a query would still count it.
-    """
-    shown = container.displayed_children
+
+def _shown_sections(container: Widget) -> tuple[list[ModelGrid], list[Static]]:
+    """The grids and section headings of *container* that are not being removed."""
+    shown = _shown_children(container)
     # isinstance: the children mix headings, grids and CTA lines
     grids = [w for w in shown if isinstance(w, ModelGrid)]
     headings = [w for w in shown if isinstance(w, Static) and w.has_class("section-heading")]
@@ -1291,10 +1294,7 @@ class CatalogScreen(Screen[None]):
             sections.append(GridSection(heading=msg.HEADING_INSTALLED, rows=list(installed_rows)))
         if frontier:
             sections.append(GridSection(heading="Cloud", rows=list(frontier)))
-        existing_grids = list(container.query(ModelGrid))
-        existing_headings = [
-            w for w in container.query(".section-heading") if isinstance(w, Static)
-        ]
+        existing_grids, existing_headings = _shown_sections(container)
         if existing_grids and len(existing_grids) == len(sections):
             for grid, heading, section in zip(
                 existing_grids, existing_headings, sections, strict=False
