@@ -13,9 +13,12 @@ import pytest
 from tests.conformance import harness
 from tests.conformance.harness import Verdict, run_managed
 
-pytestmark = pytest.mark.skipif(
-    sys.platform == "win32", reason="the stand-in binary is a POSIX executable script"
-)
+pytestmark = [
+    pytest.mark.skipif(
+        sys.platform == "win32", reason="the stand-in binary is a POSIX executable script"
+    ),
+    pytest.mark.usefixtures("held_launch_ports"),
+]
 
 SHA = "a" * 64
 GOOD_PIN: dict[str, Any] = {
