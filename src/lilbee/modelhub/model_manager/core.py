@@ -3,21 +3,22 @@
 import logging
 import threading
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from cachetools import TTLCache
 
 from lilbee.catalog.compat import UnsupportedQuantError
-from lilbee.catalog.models import CatalogModel
+from lilbee.catalog.formatting import PARAM_COUNT_RE, clean_display_name
+from lilbee.catalog.models import CatalogModel, estimate_min_ram_gb
 from lilbee.catalog.refs import REPO_ID_HINT, WILDCARD, canonical_ref, model_format
 from lilbee.catalog.refs import parse_model_ref as parse_catalog_ref
-from lilbee.catalog.types import DeclaredArch, ModelFormat, ModelSource, ModelTask
+from lilbee.catalog.types import DeclaredArch, ModelCompat, ModelFormat, ModelSource, ModelTask
 from lilbee.core.config import DEFAULT_HTTP_TIMEOUT
 from lilbee.core.security import validate_path_within
 from lilbee.modelhub.model_manager.types import ModelNotFoundError, ReadOnlySourceError
-from lilbee.modelhub.registry import ModelRegistry
+from lilbee.modelhub.registry import ModelManifest, ModelRegistry
 from lilbee.providers.local_servers import LOCAL_SERVERS, local_server_for_key
 from lilbee.providers.model_ref import parse_model_ref
 from lilbee.runtime.cancellation import CancelSignal
@@ -33,6 +34,37 @@ log = logging.getLogger(__name__)
 
 _INSTALLED_CACHE_TTL_SECONDS = 60.0
 _NATIVE_IDENTITIES_CACHE_KEY = "native-identities"
+_BYTES_PER_GIB = 1024**3
+_PARAMS_PER_BILLION = 1e9
+
+
+@dataclass(frozen=True)
+class _NativeSnapshot:
+    """One read of the registry: the installed manifests and their identities."""
+
+    manifests: tuple[ModelManifest, ...]
+    identities: frozenset[str]
+
+
+def _installed_entry(manifest: ModelManifest) -> CatalogModel:
+    """The catalog row of an installed model, built from its manifest alone."""
+    size_gb = manifest.disk_size_bytes / _BYTES_PER_GIB
+    # A manifest records no parameter count, so the name is its only source.
+    count = PARAM_COUNT_RE.search(clean_display_name(manifest.hf_repo))
+    return CatalogModel(
+        hf_repo=manifest.hf_repo,
+        gguf_filename=manifest.gguf_filename,
+        size_gb=size_gb,
+        min_ram_gb=estimate_min_ram_gb(size_gb),
+        description="",
+        featured=False,
+        downloads=0,
+        task=ModelTask(manifest.task),
+        params=int(float(count.group(1)[:-1]) * _PARAMS_PER_BILLION) if count else 0,
+        compat=ModelCompat.SUPPORTED,
+        format=manifest.format,
+        formats=frozenset({manifest.format}),
+    )
 
 
 def _prefixed_source(model: str) -> ModelSource | None:
@@ -81,7 +113,7 @@ class ModelManager:
         # Identity cache: refs + hf_repos of installed natives. The catalog
         # screen reads this to mark rows as installed without re-walking
         # the registry on every screen mount (~150-300 ms saved).
-        self._native_identities_cache: TTLCache[str, frozenset[str]] = TTLCache(
+        self._native_identities_cache: TTLCache[str, _NativeSnapshot] = TTLCache(
             maxsize=1, ttl=_INSTALLED_CACHE_TTL_SECONDS
         )
         # TTLCache splices an internal link list without a lock; every access holds this one.
@@ -121,18 +153,32 @@ class ModelManager:
         Raises ``OSError`` when the registry cannot be read, so an
         unreadable tree is never cached as nothing installed.
         """
+        return self._native_snapshot().identities
+
+    def installed_entries(self) -> list[CatalogModel]:
+        """One catalog row per installed native repo and format, from the manifests alone.
+
+        A manifest whose task this version does not know gets no row. Raises
+        ``OSError`` when the registry cannot be read.
+        """
+        rows: dict[tuple[str, ModelFormat], ModelManifest] = {}
+        for manifest in self._native_snapshot().manifests:
+            if manifest.task in set(ModelTask):
+                rows.setdefault((manifest.hf_repo, manifest.format), manifest)
+        return [_installed_entry(m) for m in rows.values()]
+
+    def _native_snapshot(self) -> _NativeSnapshot:
+        """The cached registry read behind the identities and the installed rows."""
         with self._cache_lock:
             cached = self._native_identities_cache.get(_NATIVE_IDENTITIES_CACHE_KEY)
         if cached is not None:
             return cached
-        identities: set[str] = set()
-        for m in self._registry.list_installed():
-            identities.add(m.ref)
-            identities.add(m.hf_repo)
-        result = frozenset(identities)
+        manifests = tuple(self._registry.list_installed())
+        identities = {m.ref for m in manifests} | {m.hf_repo for m in manifests}
+        snapshot = _NativeSnapshot(manifests, frozenset(identities))
         with self._cache_lock:
-            self._native_identities_cache[_NATIVE_IDENTITIES_CACHE_KEY] = result
-        return result
+            self._native_identities_cache[_NATIVE_IDENTITIES_CACHE_KEY] = snapshot
+        return snapshot
 
     def _invalidate_installed_cache(self) -> None:
         """Drop all cached list_installed results and the route-layer cache."""

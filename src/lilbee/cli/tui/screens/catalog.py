@@ -416,6 +416,8 @@ class CatalogScreen(Screen[None]):
         self._sort_ascending: bool = True
         self._pending_delete: str | None = None
         self._installed_names: set[str] = set()
+        self._installed_entries: list[CatalogModel] = []
+        self._installed_rows_cache: _RowCacheEntry | None = None
         self._grid_view: bool = True
         self._loading_more: bool = False
         # Per-tab grid/list cache keys. Each tab tracks its own last-rendered
@@ -732,7 +734,9 @@ class CatalogScreen(Screen[None]):
         stops rather than reaching the user as a crash.
         """
         try:
-            self._installed_names = set(get_services().model_manager.list_native_identities())
+            manager = get_services().model_manager
+            self._installed_names = set(manager.list_native_identities())
+            self._installed_entries = list(manager.installed_entries())
         except Exception:
             log.warning("Could not read the model registry; catalog install marks may be stale")
             return
@@ -1125,6 +1129,7 @@ class CatalogScreen(Screen[None]):
         if listed or active_task is None or any(m.task != active_task for m in new_models):
             self._refresh_view()
             return
+        local = self._installed_repos()
         new_rows = self._sort_rows(
             [
                 catalog_to_row(
@@ -1133,6 +1138,7 @@ class CatalogScreen(Screen[None]):
                     reads=self._engine_reads,
                 )
                 for m in new_models
+                if m.hf_repo not in local
             ]
         )
         if not new_rows:
@@ -1204,7 +1210,12 @@ class CatalogScreen(Screen[None]):
         """Render the Library tab: installed local + activated cloud APIs in both views."""
         search = self._get_search_text()
         installed_rows: list[LocalCatalogRow] = []
-        for source in (self._all_family_rows, self._all_hf_rows, self._all_remote_rows):
+        for source in (
+            self._all_family_rows,
+            self._all_installed_rows,
+            self._all_hf_rows,
+            self._all_remote_rows,
+        ):
             installed_rows.extend(r for r in source() if r.installed)
         installed_rows = [
             with_installed_formats(r, self._installed_names, self._engine_reads)
@@ -1325,11 +1336,35 @@ class CatalogScreen(Screen[None]):
         if cached is not None and cached.key == key:
             return cached.rows
         rows: list[LocalCatalogRow] = []
+        local = self._installed_repos()
         for m in self._hf_models:
+            if m.hf_repo in local:
+                continue
             installed = self._is_installed(m.ref, repo=m.hf_repo, filename=m.gguf_filename)
             rows.append(catalog_to_row(m, installed, self._engine_reads))
         self._stamp_fit(rows)
         self._hf_rows_cache = _RowCacheEntry(key=key, rows=rows)
+        return rows
+
+    def _installed_repos(self) -> set[str]:
+        """The repos whose rows come from the local manifests."""
+        return {m.hf_repo for m in self._installed_entries}
+
+    def _all_installed_rows(self) -> list[LocalCatalogRow]:
+        """One row per installed repo that no featured family lists."""
+        key = self._local_rows_data_key()
+        cached = self._installed_rows_cache
+        if cached is not None and cached.key == key:
+            return cached.rows
+        family_repos = {v.hf_repo for fam in self._families for v in fam.variants}
+        entries: dict[str, CatalogModel] = {}
+        for m in self._installed_entries:
+            if m.hf_repo not in family_repos:
+                entries.setdefault(m.hf_repo, m)
+        reads = self._engine_reads or engine_service.read_engines()
+        rows = [catalog_to_row(m, True, reads) for m in entries.values()]
+        self._stamp_fit(rows)
+        self._installed_rows_cache = _RowCacheEntry(key=key, rows=rows)
         return rows
 
     def _all_remote_rows(self) -> list[LocalCatalogRow]:
@@ -1390,6 +1425,7 @@ class CatalogScreen(Screen[None]):
         search = self._get_search_text()
         rows: list[LocalCatalogRow] = []
         rows.extend(self._build_family_rows(search))
+        rows.extend(self._build_installed_rows(search))
         rows.extend(self._build_hf_rows(search))
         rows.extend(self._build_remote_rows(search))
         return rows
@@ -1399,6 +1435,12 @@ class CatalogScreen(Screen[None]):
         if not search:
             return self._all_family_rows()
         return [r for r in self._all_family_rows() if matches_search(r, search)]
+
+    def _build_installed_rows(self, search: str) -> list[LocalCatalogRow]:
+        """Filter the cached installed rows against the active search."""
+        if not search:
+            return self._all_installed_rows()
+        return [r for r in self._all_installed_rows() if matches_search(r, search)]
 
     def _build_hf_rows(self, search: str) -> list[LocalCatalogRow]:
         """Filter the cached HF rows against the active search."""
@@ -1516,7 +1558,7 @@ class CatalogScreen(Screen[None]):
         family_rows = self._build_family_rows(search)
         remote_rows = self._build_remote_rows(search)
         hf_rows = self._build_hf_rows(search) if self._hf_fetched_any() else []
-        all_rows = family_rows + remote_rows + hf_rows
+        all_rows = family_rows + self._build_installed_rows(search) + remote_rows + hf_rows
         active_tab = self._active_tab_id_cache
         tab_rows = self._rows_for_active_tab(all_rows, active_tab)
         # Keep self._rows in sync (locals-only) so the toolbar sort-label
@@ -2232,8 +2274,9 @@ class CatalogScreen(Screen[None]):
         family_rows = self._all_family_rows()
         hf_rows = self._all_hf_rows() if self._hf_fetched_any() else []
         remote_rows = self._all_remote_rows()
-        for_you = for_you_by_role(family_rows + hf_rows)
-        collection = [r for r in family_rows + remote_rows if r.installed][:6]
+        installed_rows = self._all_installed_rows()
+        for_you = for_you_by_role(family_rows + installed_rows + hf_rows)
+        collection = [r for r in family_rows + installed_rows + remote_rows if r.installed][:6]
         taken_refs = {r.ref for r in for_you}
         fresh = sorted(
             (r for r in hf_rows if not r.featured and r.ref not in taken_refs),
