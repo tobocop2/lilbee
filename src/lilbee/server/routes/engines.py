@@ -20,9 +20,13 @@ from lilbee.core.config import cfg
 from lilbee.runtime.progress import SseErrorCode
 from lilbee.server.handlers.engines import (
     EngineInstallRunningError,
+    EngineUpdateRunningError,
     cancel_engine_install,
+    cancel_engine_update,
     engine_install_stream,
+    engine_update_stream,
     installed_response,
+    updated_response,
 )
 from lilbee.server.handlers.sse import SSE_MEDIA_TYPE
 from lilbee.server.models import (
@@ -41,6 +45,10 @@ from lilbee.server.models import (
     EngineRolesResponse,
     EngineRowResponse,
     EngineRowsResponse,
+    EngineUpdateBody,
+    EngineUpdateCancelBody,
+    EngineUpdateCancelResponse,
+    EngineUpdatedResponse,
     EngineUseBody,
 )
 from lilbee.server.route_names import name_damaged_folders, name_routes
@@ -200,6 +208,55 @@ async def engine_install_route(data: EngineInstallBody) -> EngineInstalledRespon
     """Install an engine build from its pack. Refused unless allow_http_engines is enabled."""
     built = await _call(lambda: service.install(data.engine))
     return installed_response(built)
+
+
+@post("/api/engines/update", status_code=200, guards=[_require_engines_enabled])
+async def engine_update_route(data: EngineUpdateBody) -> EngineUpdatedResponse:
+    """Update installed engine builds to the newest pack. Refused unless allow_http_engines is on.
+
+    The body names one engine, or none to update every engine. A build that the embedder
+    runs on answers 409 until confirm_embed_change is true.
+    """
+    changed = await _call(lambda: service.update(data.engine, confirmed=data.confirm_embed_change))
+    return updated_response(changed)
+
+
+@post(
+    "/api/engines/update/stream",
+    media_type=SSE_MEDIA_TYPE,
+    status_code=200,
+    guards=[_require_engines_enabled],
+)
+async def engine_update_stream_route(data: EngineUpdateBody) -> Stream:
+    """Update installed engine builds and stream the progress. Refused unless allow_http_engines.
+
+    The body names one engine, or none to update every engine. The events are ``progress``,
+    ``retry``, then ``done`` or ``error``. A refusal inside the update arrives as an ``error``
+    event. An unknown engine answers 422, and a change of the embedder answers 409 until
+    confirm_embed_change is true. Answers 409 while an update of the engine runs.
+    """
+    await _call(lambda: service.check_update(data.engine, data.confirm_embed_change))
+    try:
+        stream = engine_update_stream(data.engine, data.confirm_embed_change)
+    except EngineUpdateRunningError as exc:
+        raise HTTPException(status_code=_HTTP_CONFLICT, detail=str(exc)) from exc
+    return Stream(stream, status_code=200)
+
+
+@post("/api/engines/update/cancel", status_code=200, guards=[_require_engines_enabled])
+async def engine_update_cancel_route(
+    data: EngineUpdateCancelBody,
+) -> EngineUpdateCancelResponse:
+    """Stop an engine update. Refused unless allow_http_engines is enabled.
+
+    The body names the engine of the update, or none for the update of every engine. The
+    stream of the update ends with a ``done`` event that carries ``cancelled``. Answers 404
+    when no such update runs.
+    """
+    if not cancel_engine_update(data.engine):
+        what = "every engine" if data.engine is None else f"the engine '{data.engine}'"
+        raise HTTPException(status_code=_HTTP_NOT_FOUND, detail=f"No update of {what} is running")
+    return EngineUpdateCancelResponse(engine=data.engine, cancelling=True)
 
 
 @post(

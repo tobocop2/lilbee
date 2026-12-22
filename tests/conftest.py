@@ -760,6 +760,19 @@ def _sealed_engine_resolution(request, monkeypatch, _engine_free_path, _engine_f
     monkeypatch.setattr(shutil, "which", _engineless_which)
 
 
+@pytest.fixture(autouse=True)
+def _no_engine_index(monkeypatch):
+    """Make the published engine list unreadable, so no test reaches the network."""
+    from lilbee.providers.fleet import engine_index
+    from tests._engine_index_refresh import wait_for_refresh
+
+    monkeypatch.setattr(engine_index, "fetch_index", lambda url: None)
+    engine_index.PUBLISHED.reset()
+    yield
+    wait_for_refresh()
+    engine_index.PUBLISHED.reset()
+
+
 def _no_gguf_parser_reason() -> str:
     """The skip reason when no gguf-parser is at hand: the pinned pack, and what is installed."""
     pin = LLAMA.pack_pin()

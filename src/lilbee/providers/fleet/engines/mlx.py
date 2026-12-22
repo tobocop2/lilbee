@@ -20,7 +20,11 @@ from lilbee.catalog.types import ModelFormat
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.adapters import NO_SPEC_VALUES, ROLE_SPECS, RoleServerSpec
 from lilbee.providers.fleet.devices import DeviceProbe, FleetDevice
-from lilbee.providers.fleet.engine_manifest import pack_digest, pack_platforms
+from lilbee.providers.fleet.engine_manifest import (
+    pack_digest,
+    pack_platforms,
+    pinned_version,
+)
 from lilbee.providers.fleet.engines.base import (
     PORT_SLOT,
     EngineName,
@@ -245,14 +249,15 @@ class MlxAdapter:
         from lilbee.catalog.runnable import session_host
 
         host = session_host()
+        version = pinned_version(self.name.value, _VERSION, host, _METAL)
         return {
             "engine": self.name.value,
-            "version": _VERSION,
+            "version": version,
             "backend": _METAL,
-            "sha256": pack_digest(self.name.value, _VERSION, host, _METAL),
+            "sha256": pack_digest(self.name.value, version, host, _METAL),
             "tool": _TOOL,
             "launch": ["{binary}", "--model", "{model}", "--host", _HOST, "--port", PORT_SLOT],
-            "platforms": pack_platforms(self.name.value, _VERSION, host, _METAL),
+            "platforms": pack_platforms(self.name.value, version, host, _METAL),
             "memory": {"sizing": None, "rule": MemoryKind.FIXED_RESERVE.value},
             "licenses": _LICENCES,
         }

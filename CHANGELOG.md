@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+`lilbee engine update [ENGINE]` is new. It gets a newer engine pack without a new lilbee release. It downloads the pack, checks the digest and the licence, starts the new build once, and then removes the old build. If a step fails, the old build stays. `/engine update` in chat, the Engines tab in Settings, `POST /api/engines/update` and the `engine_update` MCP tool do the same.
+
+Over REST, `POST /api/engines/update/stream` updates with progress events, and `POST /api/engines/update/cancel` stops that update and keeps the old build.
+
+`lilbee engine list`, `/engine list` and the Engines tab now show `update available` with the new version on a build that has a newer pack. Each build in the `builds` field of `GET /api/engines` and the `engine_list` MCP tool has a new field, `update`. The response also has a new field, `notice`. It says that lilbee could not read the list of published packs, and it is `null` when lilbee read it or the check is off.
+
+The new setting `engine_index_url` (environment `LILBEE_ENGINE_INDEX_URL`) holds the address of that list. lilbee reads it once for each process and keeps a copy for 24 hours. An empty value turns the check off.
+
 One `lilbee serve` now answers chat requests for any installed chat model. When `POST /v1/chat/completions` or `POST /v1/messages` names an installed chat model that is not the one in use, the server unloads the current model and loads the named one. A request for that model waits for the switch. A stream that runs on the old model ends whole before the switch starts. The switch does not change `config.toml`, so a restart serves the configured model again. A request that names no model gets the model in use, and `/v1/models` lists that model first. If the named model does not fit in memory or does not load, the server keeps the previous model and answers with an error that names the model and the reason. A request that names an installed model that is not a chat model, such as an embedding model, gets a 400 that says so. `POST /v1/messages/count_tokens` does not switch the model: a count that names another installed chat model gets a 400, as before.
 
 `lilbee acp` is new. It runs lilbee as an agent for editors that speak the Agent Client Protocol. The editor starts the command and chats with your library over stdio. Answers stream as they are written, each cited source arrives as a link to its file, and a saved session can be loaded again from the editor. The agent reads text prompts only and refuses an attachment with an error that names it.

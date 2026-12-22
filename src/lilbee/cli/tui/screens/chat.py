@@ -1747,10 +1747,17 @@ class ChatScreen(Screen[None]):
         )
 
     def _cmd_engine(self, args: str) -> None:
-        from lilbee.cli.tui.engine_commands import install_name
+        from lilbee.cli.tui.engine_commands import install_name, update_names
         from lilbee.cli.tui.task_queue import TaskType
 
         name = install_name(args)
+        task_name = msg.ENGINE_TASK_NAME.format(engine=name)
+        updated = update_names(args)
+        if updated is not None:
+            name = updated[0] if updated else msg.ENGINE_UPDATE_ALL
+            task_name = msg.ENGINE_UPDATE_TASK_ALL
+            if updated:
+                task_name = msg.ENGINE_UPDATE_TASK_NAME.format(engine=name)
         if name is None:
             self._run_engine_command(args)
             return
@@ -1763,7 +1770,7 @@ class ChatScreen(Screen[None]):
             if not result.ok:
                 raise RuntimeError(result.text)
 
-        self._task_bar.start_task(msg.ENGINE_TASK_NAME.format(engine=name), TaskType.ENGINE, target)
+        self._task_bar.start_task(task_name, TaskType.ENGINE, target)
 
     @work(thread=True)
     def _run_engine_command(self, args: str) -> None:
