@@ -37,6 +37,8 @@ from lilbee.catalog.types import ModelFormat
 from lilbee.providers.base import is_header_safe
 
 if TYPE_CHECKING:
+    from huggingface_hub.hf_api import ModelInfo
+
     from lilbee.core.config import Config
 
 log = logging.getLogger(__name__)
@@ -155,7 +157,7 @@ DEFAULT_TIMEOUT = 30.0
 
 # Fields requested from the HF listing API via ``?expand=``. Without this
 # expand, the default response omits siblings, cardData, and gguf.
-_HF_EXPAND_FIELDS: list[str] = [
+_HF_EXPAND_FIELDS: list[Any] = [
     "gguf",
     "siblings",
     "downloads",
@@ -346,6 +348,24 @@ def read_model_config(repo: str, *, token: HfToken = None) -> dict[str, Any] | N
     return config if isinstance(config, dict) else None
 
 
+def _listing_entry(info: ModelInfo) -> dict[str, Any]:
+    """A ``model_info`` answer in the shape of a listing entry."""
+    weights = info.safetensors
+    return {
+        "id": info.id,
+        "siblings": [{"rfilename": s.rfilename} for s in info.siblings or []],
+        "downloads": info.downloads,
+        "pipeline_tag": info.pipeline_tag,
+        "cardData": info.card_data.to_dict() if info.card_data else None,
+        "tags": info.tags,
+        "gguf": info.gguf,
+        "config": info.config,
+        "safetensors": (
+            {"parameters": weights.parameters, "total": weights.total} if weights else None
+        ),
+    }
+
+
 def _weights_gb(counts: dict[str, int]) -> float:
     """The weight size in GiB, to 0.1, of the listing's tensor counts; 0.0 when unknown."""
     # circular: model_memory imports lilbee.catalog.types, whose package imports this module.
@@ -526,17 +546,13 @@ class HfClient:
         return row
 
     def _read_model(self, repo: str, fmt: ModelFormat) -> CatalogModel | None:
+        # model_info follows the Hub's redirect from another spelling or an old name.
         try:
-            resp = httpx.get(
-                f"{HF_API_URL}/{repo}",
-                params=httpx.QueryParams(expand=_HF_EXPAND_FIELDS),
-                timeout=DEFAULT_TIMEOUT,
-                headers=hf_headers(),
+            info = HfApi(token=hf_token()).model_info(
+                repo, expand=_HF_EXPAND_FIELDS, timeout=DEFAULT_TIMEOUT
             )
-            if resp.status_code >= HTTPStatus.BAD_REQUEST:
-                raise ValueError(f"HTTP {resp.status_code} for {repo}")
-            return self._catalog_row(resp.json(), fmt)
-        except (httpx.HTTPError, ValueError) as exc:
+            return self._catalog_row(_listing_entry(info), fmt)
+        except HUB_READ_ERRORS as exc:
             self._log_fetch_failure(exc)
             return None
 

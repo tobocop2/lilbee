@@ -7,6 +7,8 @@ from collections.abc import Iterator
 
 import httpx
 import pytest
+from huggingface_hub import HfApi
+from huggingface_hub.hf_api import ModelInfo
 from textual.pilot import Pilot
 from textual.widgets import TabbedContent
 
@@ -25,7 +27,7 @@ from lilbee.cli.tui.widgets.model_grid import ModelGrid
 from lilbee.cli.tui.widgets.model_list import ModelList
 from lilbee.core.config import cfg
 from lilbee.modelhub.model_manager import ModelManager
-from lilbee.modelhub.registry import ModelRegistry
+from lilbee.modelhub.registry import ModelManifest, ModelRegistry
 from lilbee.server.handlers.models import models_catalog
 from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
@@ -54,9 +56,14 @@ def _refuse_connection(url: str, **_kwargs: object) -> httpx.Response:
     raise httpx.ConnectError("refused", request=httpx.Request("GET", url))
 
 
+def _no_model_info(_api: HfApi, repo: str, **_kwargs: object) -> ModelInfo:
+    raise OSError(f"refused: {repo}")
+
+
 @pytest.fixture(params=[_refuse_429, _refuse_connection], ids=["429", "refused"])
 def hub_down(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(httpx, "get", request.param)
+    monkeypatch.setattr(HfApi, "model_info", _no_model_info)
     monkeypatch.setattr("lilbee.modelhub.model_manager.discover_api_model_groups", lambda: [])
 
 
@@ -133,21 +140,37 @@ def _repo_payload(repo: str) -> dict[str, object]:
     }
 
 
-def _answer(url: str, **_kwargs: object) -> httpx.Response:
-    """A Hub that lists the installed chat model and knows it by id."""
-    if url == HF_API_URL:
-        body: object = [_repo_payload(_CHAT_REPO)]
-    elif url == f"{HF_API_URL}/{_CHAT_REPO}":
-        body = _repo_payload(_CHAT_REPO)
-    else:
-        return httpx.Response(404, request=httpx.Request("GET", url))
-    return httpx.Response(200, json=body, request=httpx.Request("GET", url))
+def _serve(monkeypatch: pytest.MonkeyPatch, *payloads: dict[str, object]) -> list[str]:
+    """A Hub that lists *payloads* and resolves each id in any letter case; returns the reads."""
+    by_key = {str(p["id"]).lower(): p for p in payloads}
+    reads: list[str] = []
+
+    def _listing(url: str, **_kwargs: object) -> httpx.Response:
+        request = httpx.Request("GET", url)
+        if url == HF_API_URL:
+            return httpx.Response(200, json=list(payloads), request=request)
+        # A plain GET of one repo: the Hub redirects another spelling, which is not followed.
+        repo = url.removeprefix(f"{HF_API_URL}/")
+        exact = [p for p in payloads if p["id"] == repo]
+        if exact:
+            return httpx.Response(200, json=exact[0], request=request)
+        return httpx.Response(307, request=request)
+
+    def _model_info(_api: HfApi, repo: str, **_kwargs: object) -> ModelInfo:
+        reads.append(repo)
+        if repo.lower() not in by_key:
+            raise OSError(f"no such repo: {repo}")
+        return ModelInfo(**by_key[repo.lower()])
+
+    monkeypatch.setattr("lilbee.modelhub.model_manager.discover_api_model_groups", lambda: [])
+    monkeypatch.setattr(httpx, "get", _listing)
+    monkeypatch.setattr(HfApi, "model_info", _model_info)
+    return reads
 
 
 @pytest.fixture
-def hub_lists_the_installed_model(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("lilbee.modelhub.model_manager.discover_api_model_groups", lambda: [])
-    monkeypatch.setattr(httpx, "get", _answer)
+def hub_lists_the_installed_model(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    return _serve(monkeypatch, _repo_payload(_CHAT_REPO))
 
 
 def test_the_hub_row_of_an_installed_model_is_not_listed_twice(
@@ -183,13 +206,78 @@ def test_an_installed_row_keeps_its_local_data_while_the_hub_is_down(hub_down, m
     assert row.gguf_filename == "aurora-8b-Q4_K_M.gguf"
 
 
-def test_a_repo_read_is_cached(hub_lists_the_installed_model, monkeypatch) -> None:
-    calls: list[str] = []
-    monkeypatch.setattr(httpx, "get", lambda url, **_k: calls.append(url) or _answer(url))
+def test_a_repo_read_is_cached(hub_lists_the_installed_model) -> None:
     client = make_hf_client(cfg)
     first = client.fetch_model(_CHAT_REPO, ModelFormat.GGUF)
+    assert first is not None
     assert client.fetch_model(_CHAT_REPO, ModelFormat.GGUF) == first
-    assert len(calls) == 1
+    assert hub_lists_the_installed_model == [_CHAT_REPO]
+
+
+def test_each_installed_repo_gets_its_own_hub_row(monkeypatch, manager) -> None:
+    embed = _repo_payload(_EMBED_REPO) | {"downloads": 7}
+    embed["siblings"] = [{"rfilename": "harbor-Q4_K_M.gguf"}]
+    _serve(monkeypatch, _repo_payload(_CHAT_REPO), embed)
+    rows = {r.hf_repo: r for r in asyncio.run(models_catalog(installed=True)).models}
+    assert (rows[_CHAT_REPO].downloads, rows[_EMBED_REPO].downloads) == (4321, 7)
+
+
+def test_an_installed_row_keeps_the_task_it_is_installed_for(monkeypatch, manager) -> None:
+    _serve(monkeypatch, _repo_payload(_CHAT_REPO) | {"pipeline_tag": "feature-extraction"})
+    rows = {r.hf_repo: r for r in asyncio.run(models_catalog(installed=True)).models}
+    assert (rows[_CHAT_REPO].task, rows[_CHAT_REPO].downloads) == (ModelTask.CHAT, 4321)
+
+
+def test_an_installed_row_lists_only_formats_this_host_runs(monkeypatch, manager) -> None:
+    payload = _repo_payload(_CHAT_REPO) | {"tags": ["gguf", "mlx"]}
+    _serve(monkeypatch, payload)
+    monkeypatch.setattr(
+        "lilbee.catalog.query.runnable_formats",
+        lambda formats, *_args: frozenset(formats) - {ModelFormat.MLX},
+    )
+    result = get_catalog(
+        hf_client=get_services().hf_client, model_manager=manager, installed=True
+    )
+    (row,) = [m for m in result.models if m.hf_repo == _CHAT_REPO]
+    assert row.formats == frozenset({ModelFormat.GGUF})
+
+
+@pytest.mark.parametrize("installed", [None, True])
+def test_a_ref_in_another_letter_case_is_one_row_with_hub_data(
+    monkeypatch, manager, installed
+) -> None:
+    typed = _OTHER_CHAT_REPO.lower()
+    install_fake_model(typed, "quill-Q4_K_M.gguf", ModelTask.CHAT)
+    _serve(monkeypatch, _repo_payload(_OTHER_CHAT_REPO))
+    response = asyncio.run(models_catalog(installed=installed, limit=100))
+    (row,) = [r for r in response.models if r.hf_repo.lower() == typed]
+    assert (row.hf_repo, row.installed, row.downloads) == (typed, True, 4321)
+
+
+def test_a_pick_installed_in_another_letter_case_is_listed_once(hub_down, manager) -> None:
+    pick = SAMPLE_PICKS[0].hf_repo
+    install_fake_model(pick.lower(), "tiny-1b-Q4_K_M.gguf", ModelTask.CHAT)
+    response = asyncio.run(models_catalog(installed=True))
+    (row,) = [r for r in response.models if r.hf_repo.lower() == pick.lower()]
+    assert (row.hf_repo, row.installed) == (pick, True)
+
+
+def test_a_local_row_keeps_the_format_of_its_manifest(monkeypatch, manager) -> None:
+    manifest = ModelManifest(
+        hf_repo=_OTHER_CHAT_REPO,
+        gguf_filename="model.safetensors",
+        size_bytes=1,
+        task=ModelTask.CHAT,
+        downloaded_at="2026-05-15T00:00:00+00:00",
+        blob="",
+        format=ModelFormat.SAFETENSORS,
+    )
+    monkeypatch.setattr(ModelRegistry, "list_installed", lambda _self: [manifest])
+    (row,) = manager.installed_entries()
+    assert (row.format, row.formats) == (
+        ModelFormat.SAFETENSORS,
+        frozenset({ModelFormat.SAFETENSORS}),
+    )
 
 
 @pytest.mark.parametrize(
@@ -365,6 +453,20 @@ async def test_an_installed_pick_is_listed_once(hub_down, manager) -> None:
         await pilot.press("6")
         assert await wait_until(pilot, lambda: _EMBED_REPO in _grid_refs(screen, TAB_LIBRARY))
         assert _grid_refs(screen, TAB_LIBRARY).count(pick) == 1
+
+
+async def test_the_tabs_delete_a_pick_installed_in_another_letter_case(hub_down, manager) -> None:
+    pick = SAMPLE_PICKS[0].hf_repo
+    install_fake_model(pick.lower(), "tiny-1b-Q4_K_M.gguf", ModelTask.CHAT)
+    assert manager.remove(f"{_CHAT_REPO}/aurora-8b-Q4_K_M.gguf")
+    assert manager.remove(f"{_CHAT_REPO}/aurora-8b-Q8_0.gguf")
+    assert manager.remove(f"{_EMBED_REPO}/harbor-Q4_K_M.gguf")
+    async with _App().run_test(size=(120, 40)) as pilot:
+        screen = await _open_chat(pilot)
+        await pilot.press("6")
+        assert await wait_until(pilot, lambda: _grid_refs(screen, TAB_LIBRARY) == [pick])
+        await pilot.press("j", "g", "d", "d")
+        assert await wait_until(pilot, lambda: not manager.installed_entries())
 
 
 async def test_search_and_discover_show_installed_models(hub_down, manager) -> None:

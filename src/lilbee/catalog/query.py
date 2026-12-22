@@ -26,6 +26,7 @@ from lilbee.catalog.picks import get_picks
 from lilbee.catalog.refs import (
     GGUF_GLOB,
     installed_keys,
+    repo_key,
     parse_model_ref,
 )
 from lilbee.catalog.runnable import (
@@ -234,7 +235,7 @@ def _runnable_rows(
         if (
             why is None
             and model.compat is ModelCompat.UNSUPPORTED
-            and (model.hf_repo, model.format) not in on_disk()
+            and _row_key(model) not in on_disk()
         ):
             why = runnable.unsupported_arch()
         if why is None:
@@ -310,7 +311,7 @@ def _installed_rows(model_manager: Any) -> Callable[[], frozenset[tuple[str, Mod
 
 def _row_key(model: CatalogModel) -> tuple[str, ModelFormat]:
     """The identity an installed row and a listed row share."""
-    return model.hf_repo, model.format
+    return repo_key(model.hf_repo), model.format
 
 
 def _local_rows(model_manager: Any, others: Sequence[CatalogModel]) -> list[CatalogModel]:
@@ -324,7 +325,7 @@ def _local_rows(model_manager: Any, others: Sequence[CatalogModel]) -> list[Cata
 def with_hub_data(rows: Sequence[CatalogModel], *, hf_client: HfClient) -> list[CatalogModel]:
     """Each installed row as HuggingFace has it; the local row where it gives none.
 
-    The task stays the local one, which is the role the model is installed for.
+    The repo id and task stay the local ones, which name the installed model and its role.
     """
     host, offers = runnable.session_host(), default_offers()
     engines = runnable.runnable_engines(host, offers)
@@ -333,7 +334,9 @@ def with_hub_data(rows: Sequence[CatalogModel], *, hf_client: HfClient) -> list[
         hub = hf_client.fetch_model(local.hf_repo, local.format)
         if hub is None:
             return local
-        return runnable.judged(replace(hub, task=local.task), engines, host)
+        formats = runnable_formats(hub.formats, host, offers) | {local.format}
+        row = replace(hub, hf_repo=local.hf_repo, task=local.task, formats=formats)
+        return runnable.judged(row, engines, host)
 
     with ThreadPoolExecutor(max_workers=_HUB_LOOKUP_WORKERS) as pool:
         return list(pool.map(_one, rows))
@@ -349,7 +352,7 @@ def _installed_filter(
     refs = set(model_manager.list_installed())
     # A row is installed if its repo has a manifest in the row's own format.
     keys = installed_keys(refs)
-    return lambda m: ((m.hf_repo, m.format) in keys) == installed
+    return lambda m: ((repo_key(m.hf_repo), m.format) in keys) == installed
 
 
 def _fit_stage(

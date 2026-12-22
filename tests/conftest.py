@@ -2066,6 +2066,7 @@ def _hermetic_hf_client(request: pytest.FixtureRequest, monkeypatch: pytest.Monk
     # On the class, not on get_services().hf_client: this runs for every test in
     # the suite, and building the services container each time is not free.
     monkeypatch.setattr(HfClient, "fetch_models", _fetch)
+    monkeypatch.setattr(HfClient, "fetch_model", lambda _self, _repo, _fmt: None)
 
 
 @pytest.fixture

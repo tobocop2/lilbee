@@ -335,15 +335,20 @@ def hf_repo_from_ref(ref: str) -> str:
     return _gguf_ref(canonical_ref(ref)).hf_repo
 
 
+def repo_key(hf_repo: str) -> str:
+    """The form of a repo id to compare by; the Hub ignores letter case."""
+    return hf_repo.lower()
+
+
 def installed_keys(refs: Iterable[str]) -> frozenset[tuple[str, ModelFormat]]:
-    """The ``(repo, format)`` of each installed ref; a malformed format qualifier reads as GGUF."""
+    """The ``(repo_key, format)`` of each installed ref; a bad format qualifier reads as GGUF."""
     keys: set[tuple[str, ModelFormat]] = set()
     for ref in refs:
         try:
             parsed = parse_model_ref(ref)
         except ValueError:
             parsed = _gguf_ref(ref)
-        keys.add((parsed.hf_repo, parsed.format))
+        keys.add((repo_key(parsed.hf_repo), parsed.format))
     return frozenset(keys)
 
 

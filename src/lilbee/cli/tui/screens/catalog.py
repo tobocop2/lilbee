@@ -44,7 +44,7 @@ from lilbee.catalog.download import (
 )
 from lilbee.catalog.hf_client import hf_token
 from lilbee.catalog.models import CatalogResult, estimate_min_ram_gb
-from lilbee.catalog.refs import canonical_ref, is_gguf_filename
+from lilbee.catalog.refs import canonical_ref, is_gguf_filename, repo_key
 from lilbee.catalog.runnable import hidden_summary
 from lilbee.catalog.types import ModelCompat, ModelFormat, ModelSource, ModelTask
 from lilbee.cli.tui import messages as msg
@@ -1152,7 +1152,7 @@ class CatalogScreen(Screen[None]):
                     reads=self._engine_reads,
                 )
                 for m in new_models
-                if m.hf_repo not in local
+                if repo_key(m.hf_repo) not in local
             ]
         )
         if not new_rows:
@@ -1354,7 +1354,7 @@ class CatalogScreen(Screen[None]):
         rows: list[LocalCatalogRow] = []
         local = self._installed_repos()
         for m in self._hf_models:
-            if m.hf_repo in local:
+            if repo_key(m.hf_repo) in local:
                 continue
             installed = self._is_installed(m.ref, repo=m.hf_repo, filename=m.gguf_filename)
             rows.append(catalog_to_row(m, installed, self._engine_reads))
@@ -1363,8 +1363,8 @@ class CatalogScreen(Screen[None]):
         return rows
 
     def _installed_repos(self) -> set[str]:
-        """The repos whose rows come from the local manifests."""
-        return {m.hf_repo for m in self._installed_entries}
+        """The repo keys whose rows come from the local manifests."""
+        return {repo_key(m.hf_repo) for m in self._installed_entries}
 
     def _all_installed_rows(self) -> list[LocalCatalogRow]:
         """One row per installed repo that no featured family lists."""
@@ -1372,10 +1372,10 @@ class CatalogScreen(Screen[None]):
         cached = self._installed_rows_cache
         if cached is not None and cached.key == key:
             return cached.rows
-        family_repos = {v.hf_repo for fam in self._families for v in fam.variants}
+        family_repos = {repo_key(v.hf_repo) for f in self._families for v in f.variants}
         entries: dict[str, CatalogModel] = {}
         for m in self._installed_entries:
-            if m.hf_repo not in family_repos:
+            if repo_key(m.hf_repo) not in family_repos:
                 entries.setdefault(m.hf_repo, m)
         reads = self._engine_reads or engine_service.read_engines()
         rows = [catalog_to_row(m, True, reads) for m in entries.values()]
@@ -1484,11 +1484,16 @@ class CatalogScreen(Screen[None]):
 
     def _is_installed(self, name: str, repo: str = "", filename: str = "") -> bool:
         """Check if a model is installed by name or source repo/filename."""
-        if name in self._installed_names:
+        if self._installed_name(name) is not None:
             return True
         if repo and filename:
-            return f"{repo}/{filename}" in self._installed_names
+            return self._installed_name(f"{repo}/{filename}") is not None
         return False
+
+    def _installed_name(self, name: str) -> str | None:
+        """The installed identity that *name* spells in any letter case, or None."""
+        wanted = repo_key(name)
+        return next((n for n in self._installed_names if repo_key(n) == wanted), None)
 
     def _sort_rows(self, rows: list[LocalCatalogRow]) -> list[LocalCatalogRow]:
         """Sort rows: featured first, then by current sort column."""
@@ -1797,7 +1802,7 @@ class CatalogScreen(Screen[None]):
         if not isinstance(row, LocalCatalogRow) or not row.installed:
             return None
         ref = self._resolve_delete_ref(row.ref)
-        return ref if ref in self._installed_names else None
+        return self._installed_name(ref)
 
     def on_key(self, event: Key) -> None:
         """Intercept 1-6 to jump tabs even when a focused widget owns digits.
@@ -2518,7 +2523,7 @@ class CatalogScreen(Screen[None]):
         so it answers either ref shape; remote presence is asked of the
         manager directly.
         """
-        if model_name in self._installed_names:
+        if self._installed_name(model_name) is not None:
             return True
         return get_services().model_manager.is_installed(model_name, ModelSource.REMOTE)
 
@@ -2534,8 +2539,8 @@ class CatalogScreen(Screen[None]):
         identity = canonical_ref(identity)
         if "/" in identity and is_gguf_filename(identity):
             return identity
-        prefix = identity + "/"
-        matches = sorted(n for n in self._installed_names if n.startswith(prefix))
+        prefix = repo_key(identity + "/")
+        matches = sorted(n for n in self._installed_names if repo_key(n).startswith(prefix))
         if matches:
             return matches[0]
         return identity
