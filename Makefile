@@ -1,4 +1,4 @@
-.PHONY: mutation-pr coverage-gate lint license-check lint-shell test-shell format format-check typecheck test test-ci test-ci-split test-ci-serial test-integration test-presets imports-check fuzz-smoke engine-archs docs-settings docs-formats check clean install demo demo-prep demo-publish build release promote release-promote docs docs-api docs-site site site-serve site-tar dns-setup qa-pod-volume qa-pod-up qa-pod-logs qa-pod-down
+.PHONY: setup mutation-pr coverage-gatelint license-check lint-shell test-shell format format-check typecheck test test-ci test-ci-split test-ci-serial test-integration test-presets imports-check fuzz-smoke engine-archs docs-settings docs-formats check clean install demo demo-prep demo-publish build release promote release-promote docs docs-api docs-site site site-serve site-tar dns-setup qa-pod-volume qa-pod-up qa-pod-logs qa-pod-down
 
 lint: lint-shell
 	uv run ruff check src/ tests/ tools/qa/ scripts/qa/ tools/readme_media.py tools/gen_settings_reference.py tools/gen_formats_table.py tools/gen_engine_packs.py tools/build_wheel_indexes.py tools/check_pack_licences.py tools/wheel-build/metal_floor.py tools/wheel-build/llama_cuda_notice.py tools/wheel-build/repack_llama_archives.py hatch_build.py scripts/mutation_pr.py
@@ -86,8 +86,14 @@ coverage-gate:
 	uv run coverage report --include='src/lilbee/*' --omit='src/lilbee/_generated/*,$(LINE_ONLY)' --fail-under=100 --skip-covered
 	uv run coverage report --rcfile=.coveragerc-lineonly --include='$(LINE_ONLY)' --fail-under=100 --skip-covered
 
+setup:  ## Install the locked dependencies that make check needs
+	uv sync --locked --extra providers
+
+# The JUnit report of `make test`, for tools that read test results. reports/ is git-ignored.
+JUNIT_REPORT := reports/junit.xml
+
 test:
-	uv run pytest --cov=lilbee --cov-report=term-missing $(COV_FLAGS) -v $(XDIST)
+	uv run pytest --cov=lilbee --cov-report=term-missing $(COV_FLAGS) -v $(XDIST) --junitxml=$(JUNIT_REPORT)
 	$(BRANCH_CHECK)
 
 test-ci:
@@ -238,5 +244,5 @@ qa-pod-down:  ## Tear down the QA pod (the volume and its state survive)
 	sky down lilbee-qa -y
 
 clean:
-	rm -rf .mypy_cache .pytest_cache .ruff_cache htmlcov .coverage dist/ openapi.json site/api site/coverage site.tar.gz
+	rm -rf .mypy_cache .pytest_cache .ruff_cache htmlcov .coverage reports/ dist/ openapi.json site/api site/coverage site.tar.gz
 	find . -type d -name __pycache__ -exec rm -rf {} +
