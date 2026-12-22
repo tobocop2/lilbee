@@ -528,9 +528,7 @@ class RoutingProvider(LLMProvider):
         warnings = [] if notice is None else [notice]
         warnings.extend(
             dict.fromkeys(
-                choice.notice
-                for choice in engines.choices.values()
-                if choice.notice is not None
+                choice.notice for choice in engines.choices.values() if choice.notice is not None
             )
         )
         return [HealthWarning(code=WarningCode.ENGINE_FALLBACK, message=m) for m in warnings]
