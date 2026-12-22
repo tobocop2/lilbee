@@ -315,6 +315,11 @@ def test_the_compute_floor_is_the_upstream_default_architecture_list_at_b12032()
     assert _CUDA_MIN_COMPUTE == (5, 0)
 
 
+def test_the_linux_cuda_build_installs_the_nvml_header() -> None:
+    build = _uncommented(_PACK_LINUX_CUDA_BUILD.read_text(encoding="utf-8"))
+    assert '"cuda-nvml-devel-${cuda_dash}"' in build
+
+
 def test_the_pinned_wheel_version_is_derived_from_the_upstream_tag() -> None:
     assert re.fullmatch(r"b\d+", _UPSTREAM_TAG)
     assert f"1.{_UPSTREAM_TAG[1:]}.1" == _WHEEL_VERSION
