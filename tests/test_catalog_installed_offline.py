@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
+from dataclasses import replace
+from unittest import mock
 
 import httpx
 import pytest
@@ -274,7 +276,7 @@ def test_a_ref_in_another_letter_case_is_one_row_with_hub_data(
     _serve(monkeypatch, _repo_payload(_OTHER_CHAT_REPO))
     response = asyncio.run(models_catalog(installed=installed, limit=100))
     (row,) = [r for r in response.models if r.hf_repo.lower() == typed]
-    assert (row.hf_repo, row.installed, row.downloads) == (typed, True, 4321)
+    assert (row.hf_repo, row.installed, row.downloads) == (_OTHER_CHAT_REPO, True, 4321)
 
 
 def test_a_pick_installed_in_another_letter_case_is_listed_once(hub_down, manager) -> None:
@@ -507,3 +509,40 @@ async def test_search_and_discover_show_installed_models(hub_down, manager) -> N
             pilot,
             lambda: _CHAT_REPO in [r.ref for g in rails.query(ModelGrid) for r in g.rows],
         )
+
+
+def _row_of_a_silent_hub(hub: CatalogModel, local: CatalogModel) -> CatalogModel:
+    """The catalog row of an installed model that the Hub describes as *hub*."""
+    manager = mock.Mock()
+    manager.installed_entries.return_value = [local]
+    manager.list_installed.return_value = [local.ref]
+    hf_client = make_hf_client(cfg)
+    with mock.patch.object(type(hf_client), "fetch_model", return_value=hub):
+        rows = get_catalog(hf_client=hf_client, model_manager=manager, installed=True).models
+    (row,) = [m for m in rows if m.hf_repo.lower() == local.hf_repo.lower()]
+    return row
+
+
+@pytest.mark.parametrize("repo", [_CHAT_REPO, SAMPLE_PICKS[0].hf_repo], ids=["listed", "pick"])
+def test_a_row_takes_each_figure_the_hub_does_not_state_from_the_install(
+    hub_down, repo: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    local = replace(
+        make_test_catalog_model(hf_repo=repo.lower(), size_gb=3.5, min_ram_gb=5.0), params=8 * 10**9
+    )
+    silent = replace(
+        make_test_catalog_model(hf_repo=repo, size_gb=0.0, min_ram_gb=2.0), params=0, downloads=77
+    )
+    if repo != _CHAT_REPO:
+        pick = replace(silent, featured=True, formats=frozenset({ModelFormat.GGUF}))
+        monkeypatch.setattr("lilbee.catalog.query.get_picks", lambda **_kw: (pick,))
+    row = _row_of_a_silent_hub(silent, local)
+    assert (row.hf_repo, row.downloads) == (repo, 77)
+    assert (row.params, row.size_gb, row.min_ram_gb) == (8 * 10**9, 3.5, 5.0)
+
+
+def test_both_sizes_come_from_the_hub_when_it_states_one(hub_down) -> None:
+    local = make_test_catalog_model(hf_repo=_CHAT_REPO, size_gb=3.5, min_ram_gb=5.0)
+    hub = make_test_catalog_model(hf_repo=_CHAT_REPO, size_gb=4.0, min_ram_gb=0.0)
+    row = _row_of_a_silent_hub(hub, local)
+    assert (row.size_gb, row.min_ram_gb) == (4.0, 0.0)

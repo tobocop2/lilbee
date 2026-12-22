@@ -25,6 +25,7 @@ from lilbee.catalog.models import (
 from lilbee.catalog.picks import get_picks
 from lilbee.catalog.refs import (
     GGUF_GLOB,
+    hub_spelling,
     installed_keys,
     parse_model_ref,
     repo_key,
@@ -114,12 +115,18 @@ def get_catalog(
     host, offers = runnable.session_host(), default_offers()
     refused: list[tuple[CatalogModel, HiddenModel]] = []
     on_disk = _installed_rows(model_manager)
-    picks = list(_runnable_rows(all_picks, host, offers, refused, on_disk))
+    entries = [] if model_manager is None else model_manager.installed_entries()
+    held = {_row_key(m): m for m in entries}
+    picks = [
+        _with_local_facts(m, held[_row_key(m)]) if _row_key(m) in held else m
+        for m in _runnable_rows(all_picks, host, offers, refused, on_disk)
+    ]
     engine_rows: list[CatalogModel] = []
     if not featured and listed:
         published = _listed_rows(host, offers, hf_client)
         engine_rows = list(_runnable_rows(published, host, offers, refused, on_disk))
-    local_rows = _local_rows(model_manager, picks + engine_rows) if listed else []
+    listed_keys = {_row_key(m) for m in picks + engine_rows}
+    local_rows = [m for m in entries if _row_key(m) not in listed_keys] if listed else []
     installed_rows = with_hub_data(local_rows, hf_client=hf_client)
     local = {_row_key(m) for m in installed_rows}
     keep = _row_filter(
@@ -314,18 +321,25 @@ def _row_key(model: CatalogModel) -> tuple[str, ModelFormat]:
     return repo_key(model.hf_repo), model.format
 
 
-def _local_rows(model_manager: Any, others: Sequence[CatalogModel]) -> list[CatalogModel]:
-    """The installed models that none of the *others* already lists."""
-    if model_manager is None:
-        return []
-    listed = {_row_key(m) for m in others}
-    return [m for m in model_manager.installed_entries() if _row_key(m) not in listed]
+def _with_local_facts(hub: CatalogModel, local: CatalogModel) -> CatalogModel:
+    """The Hub row of an installed model, with the local fact where the Hub states none.
+
+    The two sizes come from one side, since the memory figure follows from the file size.
+    """
+    sized = hub if hub.size_gb else local
+    return replace(
+        hub,
+        formats=hub.formats | {local.format},
+        params=hub.params or local.params,
+        size_gb=sized.size_gb,
+        min_ram_gb=sized.min_ram_gb,
+    )
 
 
 def with_hub_data(rows: Sequence[CatalogModel], *, hf_client: HfClient) -> list[CatalogModel]:
     """Each installed row as HuggingFace has it; the local row where it gives none.
 
-    The repo id and task stay the local ones, which name the installed model and its role.
+    The task stays the local one, and so does the repo id of a repo that HuggingFace renamed.
     """
     host, offers = runnable.session_host(), default_offers()
     engines = runnable.runnable_engines(host, offers)
@@ -334,12 +348,13 @@ def with_hub_data(rows: Sequence[CatalogModel], *, hf_client: HfClient) -> list[
         hub = hf_client.fetch_model(local.hf_repo, local.format)
         if hub is None:
             return local
-        formats = runnable_formats(hub.formats, host, offers) | {local.format}
-        params = hub.params or local.params
         row = replace(
-            hub, hf_repo=local.hf_repo, task=local.task, formats=formats, params=params
+            hub,
+            hf_repo=hub_spelling(local.hf_repo, hub.hf_repo),
+            task=local.task,
+            formats=runnable_formats(hub.formats, host, offers),
         )
-        return runnable.judged(row, engines, host)
+        return _with_local_facts(runnable.judged(row, engines, host), local)
 
     with ThreadPoolExecutor(max_workers=_HUB_LOOKUP_WORKERS) as pool:
         return list(pool.map(_one, rows))
