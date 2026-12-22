@@ -14918,8 +14918,17 @@ async def test_catalog_get_highlighted_model_name_model_grid_branch():
             screen._active_tab_id_cache = "chat"
             screen._refresh_view = lambda: None  # type: ignore[method-assign]
             screen._refresh_grid = lambda: None  # type: ignore[method-assign]
+            tab_cursor_ran: list[bool] = []
+            focus_tab_cursor = screen._focus_tab_cursor
+
+            def record_tab_cursor() -> None:
+                focus_tab_cursor()
+                tab_cursor_ran.append(True)
+
+            screen._focus_tab_cursor = record_tab_cursor  # type: ignore[method-assign]
             app.push_screen(screen)
-            await _pilot.pause()
+            # The tab cursor moves to the first card, so it must land before this test's cursor.
+            assert await wait_until(_pilot, lambda: bool(tab_cursor_ran))
             grid = ModelGrid(rows, id="vg-name-test")
             await screen._grid_container.mount(grid)
             grid.highlighted = 2
