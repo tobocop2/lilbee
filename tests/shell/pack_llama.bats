@@ -29,7 +29,7 @@ setup() {
     'echo "BoringSSL licence" > "$2/_deps/boringssl-src/LICENSE"' 'exit "${CMAKE_STATUS:-0}"'
   tool otool 'printf "%s:\n@rpath/libggml.0.dylib\n" "$2"'
   # The wheel check uses these on a Linux wheel; the check of this test is a stand-in.
-  for name in unzip ldd objdump; do tool "${name}" 'exit 0'; done
+  for name in ldd objdump; do tool "${name}" 'exit 0'; done
   tool delocate-wheel 'echo "delocate-wheel $* | epoch=${SOURCE_DATE_EPOCH-unset}" >> "${PACK_LOG}"' 'wheel="${!#}"' 'mkdir -p repaired' \
     'repaired="repaired/${DELOCATED_NAME:-${wheel##*/}}"' 'cp "${wheel}" "${repaired}"' \
     '"${REAL_PYTHON}" -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1], \"a\").writestr(sys.argv[2], \"x\")" "${repaired}" "${GRAFT:-repaired.txt}"' \
@@ -175,10 +175,10 @@ each_stops() {  # variable=value...
 
 @test "a computer without a tool of the cell is refused before the build" {
   local bare name missing build
-  for missing in go git gh docker cmake unzip ldd objdump; do
+  for missing in go git gh docker cmake ldd objdump; do
     bare="${BATS_TEST_TMPDIR}/bare-${missing}"
     mkdir -p "${bare}"
-    for name in bash dirname uname go git gh docker cmake unzip ldd objdump; do
+    for name in bash dirname uname go git gh docker cmake ldd objdump; do
       [ "${name}" = "${missing}" ] || ln -s "$(command -v "${name}")" "${bare}/${name}"
     done
     build=source
