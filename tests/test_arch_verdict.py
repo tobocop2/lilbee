@@ -36,7 +36,8 @@ from lilbee.cli.tui.widgets.task_bar_controller import _download_target
 from lilbee.core.config import cfg
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet.engines import LLAMA
-from lilbee.providers.fleet.engines.base import BuildPick, EngineName
+from lilbee.providers.fleet.engines.base import EngineName
+from lilbee.providers.fleet.engines.tei import BuildPick
 from lilbee.providers.fleet.engines.choice import ADAPTERS, choose_engine
 from lilbee.providers.fleet.host_caps import collect
 from lilbee.providers.roles import WorkerRole
