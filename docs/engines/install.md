@@ -267,7 +267,7 @@ lilbee does not ship it for that reason.
 
 OpenVINO Model Server (`ovms`) has a pack for Linux x86_64 and for Windows x86_64. Run `lilbee engine install ovms`
 to install it. lilbee uses an installed pack before the `ovms` on `PATH`.
-The pack holds the 2026.4.1 server with its libraries and its NPU plugin. It needs glibc 2.35 or newer and these system
+The pack holds the server with its libraries and its NPU plugin. It needs glibc 2.35 or newer and these system
 libraries: libcurl, libxml2, OpenSSL 3, libuuid, zlib and, for the NPU, the Level Zero loader.
 The Intel NPU target of `ovms` is experimental, not verified on NPU hardware.
 Ubuntu 22.04 and 24.04 have them. The Windows pack holds the Microsoft Visual C++ runtime files
@@ -275,14 +275,13 @@ that the server needs. It has no video library.
 
 A computer with no pack installs `ovms` by hand. Put `ovms/bin` on `PATH`. Follow the
 [OpenVINO Model Server install guide](https://docs.openvino.ai/2026/model-server/ovms_docs_deploying_server_baremetal.html)
-and take the 2026.4.1 archive from the
+and take the archive from the
 [2026.4.1 release](https://github.com/openvinotoolkit/model_server/releases/tag/v2026.4.1).
 lilbee uses an installed pack first and the `ovms` on `PATH` second. When `ovms/lib` sits next
 to `ovms/bin`, lilbee adds it to `LD_LIBRARY_PATH` for the server it starts. If your `ovms` has
 another layout, set `LD_LIBRARY_PATH` yourself.
 
-lilbee records the engine version as 2026.4.1, the version it was tested with, whatever
-version `ovms` is.
+lilbee records the version it was tested with as the engine version, whatever version `ovms` is.
 
 ## Update an engine
 

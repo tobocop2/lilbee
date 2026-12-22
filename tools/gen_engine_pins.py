@@ -13,6 +13,8 @@ _GENERATED = "src/lilbee/_generated/engine_pins.py"
 _BUILD_PIN = "packaging/engine-wheel/lilbee_engine_llama_cpp/pins.py"
 _INSTALL_DOC = "docs/engines/install.md"
 _DOC_ARCHIVE = re.compile(r"llama-swap_\d+_linux_amd64\.tar\.gz")
+_DOC_FLM_TERMS = re.compile(r"(?<=/FastFlowLM/blob/)[^/]+(?=/TERMS\.md)")
+_DOC_OVMS = re.compile(r"\[\S+ release\]\(\S+/model_server/releases/tag/[^)]+\)")
 ROUTER_CELLS = {
     "linux-x86_64": "linux_amd64.tar.gz",
     "linux-arm64": "linux_arm64.tar.gz",
@@ -100,8 +102,11 @@ def build_pin(pins: dict[str, str]) -> str:
 
 
 def install_doc(text: str, pins: dict[str, str]) -> str:
-    """The install guide, with the router archive of its offline example at the pin."""
-    return _DOC_ARCHIVE.sub(router_file(pins["ENGINE_LLAMA_SWAP_VERSION"], "linux-x86_64"), text)
+    """The install guide, with its router archive, OVMS release and FLM terms at the pins."""
+    release = f"https://github.com/{pins['OVMS_REPO']}/releases/tag/{pins['OVMS_TAG']}"
+    text = _DOC_ARCHIVE.sub(router_file(pins["ENGINE_LLAMA_SWAP_VERSION"], "linux-x86_64"), text)
+    text = _DOC_FLM_TERMS.sub(pins["LEMONADE_FLM_TAG"], text)
+    return _DOC_OVMS.sub(f"[{pins['OVMS_VERSION']} release]({release})", text)
 
 
 def outputs(root: Path) -> dict[Path, str]:

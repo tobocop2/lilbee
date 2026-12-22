@@ -113,7 +113,15 @@ def test_the_committed_copies_follow_the_pin_files() -> None:
 def test_every_copy_takes_the_values_of_the_pin_files(
     tree: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _set(tree, TEI_TAG="v7.8.9", ENGINE_LLAMA_SWAP_VERSION="v999", LLAMA_SWAP_LINUX_X86_64_SIZE="5")
+    _set(
+        tree,
+        TEI_TAG="v7.8.9",
+        ENGINE_LLAMA_SWAP_VERSION="v999",
+        LLAMA_SWAP_LINUX_X86_64_SIZE="5",
+        LEMONADE_FLM_TAG="v8.8.8",
+        OVMS_VERSION="2031.1.0",
+        OVMS_TAG="v2031.1.0",
+    )
     assert gen.main(["--check"]) == 1
     assert "engine_pins.py is out of date; run: make engine-pins" in capsys.readouterr().err
     assert gen.main([]) == 0
@@ -122,7 +130,11 @@ def test_every_copy_takes_the_values_of_the_pin_files(
     assert '"llama-swap_999_linux_amd64.tar.gz",' in module
     assert "        5,\n" in module
     assert "+swap-v999+" in (tree / _COPIES[1]).read_text(encoding="utf-8")
-    assert "`llama-swap_999_linux_amd64.tar.gz`" in (tree / _COPIES[2]).read_text(encoding="utf-8")
+    guide = (tree / _COPIES[2]).read_text(encoding="utf-8")
+    assert "`llama-swap_999_linux_amd64.tar.gz`" in guide
+    assert "(https://github.com/ROCm/FastFlowLM/blob/v8.8.8/TERMS.md)" in guide
+    release = "https://github.com/openvinotoolkit/model_server/releases/tag/v2031.1.0"
+    assert f"[2031.1.0 release]({release})" in guide
     assert gen.main(["--check"]) == 0
 
 
