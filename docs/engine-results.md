@@ -39,7 +39,7 @@ The Machine column names the machine that the recording names. The Version colum
 | openvino-gpu-no-runtime | none | Intel i7-10750H | fail: the server aborts and does not fall back to the CPU | llama.cpp b12020 ubuntu-openvino-2026.4.1-x64 | `openvino-gpu-no-runtime.log` |
 | openvino-two-gpu | none | AMD Ryzen 5 8645HS | pass: `--list-devices` shows one CPU and two GPU devices |  | `openvino-two-gpu.list-devices.log` |
 | lemonade-ryzen-ai | chat, embed | Ryzen AI machine with an XDNA2 NPU | not recorded, no machine |  |  |
-| ik-llama-cuda | chat, embed | NVIDIA GPU | not recorded |  |  |
+| ik-llama-cuda | chat, embed | NVIDIA L4 | pass, 8 of 8 steps | ik_llama.cpp 0+gitacb18b1da8df linux-x86_64-cuda | `ik-llama-cuda.json` |
 | mlx-embed-rerank-metal | embed, rerank | Apple M3 Pro | pass, 3 of 3 steps | 0.32.2 | `mlx-embed-rerank-metal.json` |
 | mlx-metal | chat, embed, rerank | Apple M3 Pro | pass, 9 of 9 steps | 0.32.2 | `mlx-metal.json` |
 | mlx-metal-macos15 | chat, embed, rerank | Apple Paravirtual device | pass, 9 of 9 steps | 0.32.2 | `mlx-metal-macos15.json` |
@@ -68,6 +68,7 @@ The Machine column names the machine that the recording names. The Version colum
 | tei-cuda-sm120 | embed, rerank | NVIDIA GeForce RTX 5090 | pass, 3 of 3 steps | tei 1.9.4 linux-x86_64-cuda-sm120 | `tei-cuda-sm120.json` |
 | tei-cuda-sm120-r570 | embed, rerank | NVIDIA RTX PRO 6000 Blackwell Server Edition | pass, 3 of 3 steps | tei 1.9.4 linux-x86_64-cuda-sm120 | `tei-cuda-sm120-r570.json` |
 | tei-metal-macos15 | embed, rerank | Apple Paravirtual device | pass, 3 of 3 steps | tei 1.9.4 macos-arm64-metal | `tei-metal-macos15.json` |
+| mistralrs-metal | chat, embed, vision | Apple M3 Pro | pass, 9 of 9 steps | mistral.rs 0.9.5 macos-arm64-metal | `mistralrs-metal.json` |
 
 `tei-cuda-sm120-r570` is a driver-floor recording of the same cell. It ran on NVIDIA driver 570.211.01, and the driver files `tei-cuda-sm120-r570.nvidia-smi.txt`, `tei-cuda-sm120-r570.nvidia-smi-query.txt` and `tei-cuda-sm120-r570.driver-version.txt` sit beside it in the fixtures folder.
 

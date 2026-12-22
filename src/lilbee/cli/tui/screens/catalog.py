@@ -57,6 +57,7 @@ from lilbee.cli.tui.screens.catalog_grouping import (
     group_rows_for_grid,
     group_task_rows_with_picks,
     row_cache_signature,
+    sort_installed,
 )
 from lilbee.cli.tui.screens.catalog_utils import (
     SORT_KEYS,
@@ -1152,6 +1153,7 @@ class CatalogScreen(Screen[None]):
         installed_rows: list[LocalCatalogRow] = []
         for source in (self._all_family_rows, self._all_hf_rows, self._all_remote_rows):
             installed_rows.extend(r for r in source() if r.installed)
+        installed_rows = sort_installed(installed_rows)
         if search:
             installed_rows = [r for r in installed_rows if matches_search(r, search)]
         frontier = self._build_frontier_rows(search)
@@ -1499,7 +1501,8 @@ class CatalogScreen(Screen[None]):
                 sections.append(GridSection(heading="Cloud", rows=list(frontier_only)))
             hf_count = sum(1 for r in hf_rows if r.task == active_task.value)
         else:
-            sections = [s for s in group_rows_for_grid(local_tab_rows) if s.rows]
+            library_rows = sort_installed(local_tab_rows)
+            sections = [s for s in group_rows_for_grid(library_rows) if s.rows]
             hf_count = len(hf_rows)
         if search:
             # A filtered catalog is one result set, not a taxonomy: matches
@@ -1881,7 +1884,7 @@ class CatalogScreen(Screen[None]):
             active_task = TAB_ID_TO_TASK[active_tab]
             self._rows = [r for r in all_rows if r.task == active_task.value]
         else:
-            self._rows = list(all_rows)
+            self._rows = sort_installed(all_rows)
         search = self._get_search_text()
         # _data_version mirrors the grid key: worker landings must repaint
         # even when (name, installed) shapes coincide.
