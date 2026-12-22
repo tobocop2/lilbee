@@ -42,6 +42,16 @@ def row_cache_signature(row: CatalogRow) -> tuple[str, bool]:
     return (row.name, row.installed)
 
 
+def _installed_sort_key(row: LocalCatalogRow) -> tuple[str, str]:
+    return (row.name.casefold(), row.ref)
+
+
+def sort_installed(rows: list[LocalCatalogRow]) -> list[LocalCatalogRow]:
+    """Order the installed rows by name, then ref, in the positions installed rows hold."""
+    ordered = iter(sorted((r for r in rows if r.installed), key=_installed_sort_key))
+    return [next(ordered) if r.installed else r for r in rows]
+
+
 def _is_runnable_pick(row: LocalCatalogRow) -> bool:
     """Whether the row is a recommendation: supported, runnable, and either clean or opted in."""
     return (
