@@ -24,6 +24,7 @@ from lilbee.catalog.refs import parse_model_ref
 from lilbee.catalog.runnable import TASK_ROLE
 from lilbee.catalog.types import KeyStatus, ModelCompat, ModelFormat, ModelTask
 from lilbee.modelhub.model_manager import RemoteModel
+from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.model_ref import format_remote_ref
 from lilbee.runtime.hardware import FitChip
 
@@ -159,6 +160,8 @@ class LocalCatalogRow:
     engine_auto: bool = False
     # The display names of the installed weight formats; set on Library rows.
     formats: tuple[str, ...] = ()
+    # The engine whose own model list names the row.
+    listed_by: EngineName | None = None
     kind: Literal[CatalogRowKind.LOCAL] = CatalogRowKind.LOCAL
 
 
@@ -306,6 +309,7 @@ def catalog_to_row(
         safety_stripped=m.safety_stripped,
         engine=engine or "",
         engine_auto=True,
+        listed_by=m.listed_by,
     )
 
 

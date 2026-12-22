@@ -431,6 +431,7 @@ def _build_catalog_entry(
         safety_stripped=enriched.safety_stripped,
         formats=sorted(f.value for f in enriched.formats),
         format_engines=format_engines or [],
+        listed_by=enriched.listed_by,
     )
 
 

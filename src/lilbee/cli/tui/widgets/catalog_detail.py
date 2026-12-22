@@ -23,6 +23,7 @@ from lilbee.app.engine_choice import engine_for_ref
 from lilbee.catalog.formats import ModelFormat
 from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.types import ModelCompat
+from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.engine_mark import engine_mark, format_size
 from lilbee.cli.tui.screens.catalog_utils import (
     CatalogRow,
@@ -178,8 +179,6 @@ def _row_ref(row: LocalCatalogRow, installed_ref: str | None = None) -> str:
 
 def _engine_line(row: LocalCatalogRow, installed_ref: str | None = None) -> Content:
     """The labelled engine line: the engine that loads the file, or that none is installed."""
-    from lilbee.cli.tui import messages as msg
-
     engine = _engine_name(_row_ref(row, installed_ref))
     if engine is None:
         return Content(msg.CATALOG_DETAIL_ENGINE_LABEL + msg.CATALOG_DETAIL_ENGINE_NOT_INSTALLED)
@@ -190,8 +189,6 @@ def _engine_line(row: LocalCatalogRow, installed_ref: str | None = None) -> Cont
 
 def _compat_sentence(row: LocalCatalogRow) -> Content:
     """Build the architecture-compatibility sentence for the detail drawer."""
-    from lilbee.cli.tui import messages as msg
-
     if row.compat is ModelCompat.SUPPORTED:
         return Content(msg.COMPAT_DETAIL_SENTENCE_SUPPORTED)
     arch = row.catalog_model.architecture if row.catalog_model is not None else ""
@@ -206,8 +203,6 @@ def _format_engine(
     model: CatalogModel, fmt: ModelFormat, installed_ref: str | None = None
 ) -> Content:
     """The engine of one format: the installed engine, or the one to download with its size."""
-    from lilbee.cli.tui import messages as msg
-
     name = _engine_name(installed_ref or replace(model, format=fmt).pull_ref)
     if name is not None:
         return engine_mark(name)
@@ -228,8 +223,6 @@ def _formats_block(row: LocalCatalogRow, installed_ref: str | None = None) -> Co
     Only the format the row would pull has a size and a fit: the catalog fetch reads one size
     for each repo. The block is empty when the model ships one format.
     """
-    from lilbee.cli.tui import messages as msg
-
     model = row.catalog_model
     if model is None or len(model.formats) <= 1:
         return Content("")
@@ -246,6 +239,8 @@ def _formats_block(row: LocalCatalogRow, installed_ref: str | None = None) -> Co
 
 
 def _description_text(row: LocalCatalogRow) -> str:
+    if row.listed_by is not None:
+        return msg.CATALOG_LISTED_ROW.format(engine=engine_service.list_label(row.listed_by))
     if row.catalog_model is not None and row.catalog_model.description:
         return row.catalog_model.description
     if row.family is not None and row.family.description:

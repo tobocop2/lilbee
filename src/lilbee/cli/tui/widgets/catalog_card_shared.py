@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from textual.content import Content
 
+from lilbee.app import engine_service
 from lilbee.catalog.types import ModelCompat
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.pill import pill
@@ -115,10 +116,14 @@ def _build_specs(params: str, quant: str, size: str) -> Content:
     return Content(text) if text else Content("--")
 
 
+def _installed_pill() -> Content:
+    return pill("installed", "$success", "$text")
+
+
 def _build_local_status(row: LocalCatalogRow) -> Content | None:
     """Build the status pill for installed or download count."""
     if row.installed:
-        installed = pill("installed", "$success", "$text")
+        installed = _installed_pill()
         if not row.formats:
             return installed
         return Content(" ").join([installed, Content(", ".join(row.formats))])
@@ -150,6 +155,8 @@ def _local_card_lines(
     # still surface their pill since that's a meaningful distinction.
     if row.backend and row.backend != NATIVE_BACKEND:
         primary_pills.append(pill(row.backend, "$accent", "$text"))
+    if row.listed_by is not None:
+        primary_pills.append(pill(engine_service.list_label(row.listed_by), "$accent", "$text"))
     primary_line = Content(" ").join(primary_pills)
 
     secondary_pills: list[Content] = []
@@ -161,6 +168,8 @@ def _local_card_lines(
     compat_chip = _compat_pill(row.compat)
     if compat_chip is not None:
         secondary_pills.append(compat_chip)
+    if row.listed_by is not None and row.installed:
+        secondary_pills.append(_installed_pill())
     secondary_line = Content(" ").join(secondary_pills) if secondary_pills else None
 
     # Family card with multiple quants: replace the simple specs line
@@ -170,7 +179,11 @@ def _local_card_lines(
         specs = _build_size_variant_strip(row.size_variants, body_width)
     else:
         specs = _build_specs(row.params, row.quant, row.size)
-    status = _build_local_status(row)
+    # A listed model downloads its weights at its first load, installed or not.
+    if row.listed_by is None:
+        status = _build_local_status(row)
+    else:
+        status = Content.styled(msg.CATALOG_LISTED_CARD, "$text-muted")
 
     hint: Content | None = None
     if selected:

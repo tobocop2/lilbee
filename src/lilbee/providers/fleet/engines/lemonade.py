@@ -289,6 +289,7 @@ class LemonadeAdapter:
     install_hint = _INSTALL_HINT
     install_docs_url = _INSTALL_DOCS_URL
     models_url = _MODELS_URL
+    models_requirement = _MODELS_NEED_NPU
 
     @property
     def formats(self) -> frozenset[ModelFormat]:
@@ -331,18 +332,24 @@ class LemonadeAdapter:
 
     def binary(self) -> Path:
         from lilbee.catalog.runnable import session_host
-        from lilbee.providers.fleet.engines.choice import install_advice, store_tool
+        from lilbee.providers.fleet.engines.choice import store_tool
 
-        host = session_host()
-        record = self.pin_record()
-        tool = store_tool(record, _TOOL, host) or self.user_binary()
+        tool = store_tool(self.pin_record(), _TOOL, session_host()) or self.user_binary()
         if tool is None:
-            advice = install_advice(self, host) if record["sha256"] else _INSTALL_HINT
             raise ProviderError(
-                f"The Lemonade engine is not installed. {advice}",
+                f"The Lemonade engine is not installed. {self.install_step()}",
                 kind=ProviderErrorKind.NOT_FOUND,
             )
         return tool
+
+    def install_step(self) -> str:
+        """The install command when a pack is published, else the manual steps."""
+        from lilbee.catalog.runnable import session_host
+        from lilbee.providers.fleet.engines.choice import install_advice
+
+        if not self.pin_record()["sha256"]:
+            return _INSTALL_HINT
+        return install_advice(self, session_host())
 
     def user_binary(self) -> Path | None:
         """The ``lemond`` that the user put on PATH, or ``None``."""

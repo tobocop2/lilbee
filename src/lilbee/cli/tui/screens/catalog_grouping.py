@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from lilbee.app import engine_service
 from lilbee.catalog.types import ModelCompat, ModelTask
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.screens.catalog_utils import (
@@ -14,19 +15,42 @@ from lilbee.cli.tui.screens.catalog_utils import (
 )
 from lilbee.cli.tui.widgets.model_list import ModelListSection
 from lilbee.core.config import cfg
+from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.runtime.hardware import FIT_RANK, FitLevel
 
 
 @dataclass
 class GridSection:
-    """A named group of rows for the grid view."""
+    """A named group of rows; *note* holds the lines shown under the heading."""
 
     heading: str
     rows: list[CatalogRow]
+    note: str = ""
 
 
 TASK_BUCKET_ORDER = (ModelTask.CHAT, ModelTask.EMBEDDING, ModelTask.VISION, ModelTask.RERANK)
 PICKS_SECTION_HEADING = "★ Picks"
+
+
+def listed_sections(
+    rows: list[LocalCatalogRow], sources: dict[EngineName, engine_service.ModelListSource]
+) -> list[GridSection]:
+    """One section for each engine whose model list names rows of *rows*, in row order."""
+    by_engine: dict[EngineName, list[CatalogRow]] = {}
+    for row in rows:
+        if row.listed_by is not None:
+            by_engine.setdefault(row.listed_by, []).append(row)
+    sections: list[GridSection] = []
+    for engine, listed in by_engine.items():
+        source = sources.get(engine, engine_service.ModelListSource())
+        note = [
+            msg.CATALOG_LIST_COUNT.format(count=len(listed)),
+            source.requirement,
+            source.install_step,
+        ]
+        heading = msg.CATALOG_NPU_HEADING.format(engine=engine_service.list_label(engine))
+        sections.append(GridSection(heading, listed, "\n".join(filter(None, note))))
+    return sections
 
 
 def row_cache_signature(row: CatalogRow) -> tuple[str, bool]:
