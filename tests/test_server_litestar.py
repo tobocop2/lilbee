@@ -1345,12 +1345,16 @@ class TestModelsPullByFormat:
         from lilbee.catalog.types import ModelFormat
         from lilbee.providers.fleet.engines import choice
         from lilbee.providers.fleet.engines.base import EngineName
+        from lilbee.providers.fleet.engines.host_gate import PASS
         from lilbee.providers.fleet.host_caps import collect
         from tests.conformance.fake_adapter import BundledFakeAdapter
 
         class _MlxEngine(BundledFakeAdapter):
             name = "mlx"
             formats = frozenset({"mlx"})
+
+            def host_gate(self, host):
+                return PASS
 
         monkeypatch.setitem(choice.ADAPTERS, EngineName.MLX, _MlxEngine())
         monkeypatch.setattr(

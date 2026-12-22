@@ -277,10 +277,10 @@ class ModelManager:
             return None, str(exc)
 
     def enforce_arch_compat(self, ref: str) -> None:
-        """Refuse a pull of *ref* that the catalog hides on this computer.
+        """Refuse a pull of *ref* that this computer cannot run.
 
-        Raises ``NoEngineError`` when no engine here runs the format of *ref*, and
-        ``UnsupportedArchError`` when none lists its architecture.
+        Raises ``NoEngineError`` when it can run no engine of the format of *ref*, and
+        ``UnsupportedArchError`` when no engine lists its architecture.
 
         Public because the pull preflight on the HTTP surface runs the same
         check before starting a download, so a caller learns the model is
@@ -321,13 +321,16 @@ class ModelManager:
 
     @staticmethod
     def _require_runnable_format(fmt: ModelFormat, host: "HostCaps") -> None:
-        """Raise ``NoEngineError`` when the catalog hides *fmt* on *host*."""
+        """Raise ``NoEngineError`` when this computer can run no engine that loads *fmt*.
+
+        A format that no engine in this build names still downloads, with the notice.
+        """
         from lilbee.catalog import runnable
         from lilbee.providers.base import ProviderErrorKind
         from lilbee.providers.fleet.engines.choice import NoEngineError
 
         hidden = runnable.explain([fmt], host, runnable.default_offers())
-        if hidden is not None:
+        if hidden is not None and hidden.reason is runnable.HiddenReason.HOST_UNSUPPORTED:
             reason = hidden.text.rstrip(".")
             raise NoEngineError(
                 f"{reason}. Pass --allow-unsupported to download it anyway.",

@@ -428,11 +428,21 @@ def test_tei_lists_the_set_of_the_build_for_the_host(monkeypatch, backend, model
 
 MAC = collect(system="Darwin", machine="arm64", cpu_info={}, nvidia=None)
 CHAT_ONLY_CLASS = "Phi3ForCausalLM"
+NO_NPU = collect(
+    system="Linux", machine="x86_64", cpu_info={}, nvidia=None, accel_devices=[]
+)
+XDNA2 = collect(
+    system="Linux",
+    machine="x86_64",
+    cpu_info={},
+    nvidia=None,
+    accel_devices=[("0x1022", "0x17f0")],
+)
 
 
 @pytest.mark.parametrize(
     ("ref", "host"),
-    [("acme/model#mlx", LINUX), ("acme/model#openvino", MAC), ("model:1b#xdna", LINUX)],
+    [("acme/model#mlx", LINUX), ("acme/model#openvino", MAC), ("model:1b#xdna", NO_NPU)],
 )
 async def test_a_format_the_catalog_hides_is_refused_by_the_pull(monkeypatch, ref, host) -> None:
     monkeypatch.setattr(runnable, "session_host", lambda: host)
@@ -470,20 +480,23 @@ def test_listed_names_read_only_the_engines_that_serve_the_role() -> None:
 
 
 def test_a_refused_pull_names_the_repo_the_role_and_the_host(monkeypatch) -> None:
-    _hub(monkeypatch, "feature-extraction", {"architectures": [CHAT_ONLY_CLASS]})
+    config = {"model_type": "no-such-type", "architectures": [CHAT_ONLY_CLASS]}
+    _hub(monkeypatch, "feature-extraction", config)
     seen: list[object] = []
     monkeypatch.setattr(
         "lilbee.catalog.download.repo_role", lambda repo: seen.append(repo) or WorkerRole.EMBED
     )
     monkeypatch.setattr(
         "lilbee.catalog.hf_client.read_model_config",
-        lambda repo: seen.append(repo) or {"architectures": [CHAT_ONLY_CLASS]},
+        lambda repo: seen.append(repo) or config,
     )
     with pytest.raises(UnsupportedArchError) as refused:
         get_services().model_manager.enforce_arch_compat("acme/model#safetensors")
     assert seen == ["acme/model", "acme/model"]
     engines = [ADAPTERS[name] for name in FOLDER_ENGINES]
-    declared = DeclaredArch(ModelFormat.SAFETENSORS, classes=(CHAT_ONLY_CLASS,))
+    declared = DeclaredArch(
+        ModelFormat.SAFETENSORS, model_type="no-such-type", classes=(CHAT_ONLY_CLASS,)
+    )
     assert refused.value.supported == listed_names(declared, WorkerRole.EMBED, engines, LINUX)
     assert CHAT_ONLY_CLASS not in refused.value.supported
     assert str(refused.value) == (
@@ -582,10 +595,10 @@ def test_the_catalog_and_the_picks_judge_rows_on_this_host(monkeypatch) -> None:
 
 
 def test_the_catalog_hides_an_unlisted_pick_and_engine_row(monkeypatch) -> None:
-    monkeypatch.setattr(runnable, "session_host", lambda: LINUX)
+    monkeypatch.setattr(runnable, "session_host", lambda: XDNA2)
     offers = [
         EngineOffer(LLAMA, EngineState.INSTALLED),
-        EngineOffer(OVMS, EngineState.INSTALLED),
+        EngineOffer(ADAPTERS[EngineName.LEMONADE], EngineState.INSTALLED),
     ]
     monkeypatch.setattr(_query, "default_offers", lambda: offers)
     monkeypatch.setattr(_query, "get_picks", lambda **_: [_row("c/pick", "no-such-arch")])
