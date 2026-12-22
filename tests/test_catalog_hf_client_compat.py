@@ -7,14 +7,21 @@ import pytest
 
 from conftest import make_hf_client
 from lilbee.catalog.hf_client import HfClient
+from lilbee.catalog.models import CatalogModel
+from lilbee.catalog.runnable import judged, session_host
 from lilbee.catalog.types import ModelCompat
 from lilbee.core.config import cfg
+from lilbee.providers.fleet.engines import LLAMA
 
 pytestmark = pytest.mark.real_hf_client
 
 
 def _client() -> HfClient:
     return make_hf_client(cfg)
+
+
+def _verdict(model: CatalogModel) -> ModelCompat:
+    return judged(model, [LLAMA], session_host()).compat
 
 
 def _hf_row(architecture: str | None) -> dict[str, object]:
@@ -37,17 +44,15 @@ def _mock_response(rows: list[dict[str, object]]) -> httpx.Response:
 
 def test_supported_arch_classified(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(httpx, "get", lambda *a, **kw: _mock_response([_hf_row("llama")]))
-    client = _client()
-    page = client.fetch_models()
-    assert page.models[0].architecture == "llama"
-    assert page.models[0].compat is ModelCompat.SUPPORTED
+    model = _client().fetch_models().models[0]
+    assert model.architecture == "llama"
+    assert _verdict(model) is ModelCompat.SUPPORTED
 
 
 def test_unsupported_arch_classified(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(httpx, "get", lambda *a, **kw: _mock_response([_hf_row("kimi_k2_made_up")]))
-    client = _client()
-    page = client.fetch_models()
-    assert page.models[0].compat is ModelCompat.UNSUPPORTED
+    model = _client().fetch_models().models[0]
+    assert _verdict(model) is ModelCompat.UNSUPPORTED
 
 
 def test_missing_arch_is_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -58,21 +63,22 @@ def test_missing_arch_is_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
     assert page.models[0].compat is ModelCompat.UNKNOWN
 
 
-def test_a_browse_with_no_engine_lists_the_rows_as_unknown(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_a_fetched_row_carries_no_verdict(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(httpx, "get", lambda *a, **kw: _mock_response([_hf_row("llama")]))
-    monkeypatch.setattr("lilbee.app.engine_choice.installed_engines", dict)
     models = _client().fetch_models().models
     assert [m.compat for m in models] == [ModelCompat.UNKNOWN]
 
 
-def test_a_client_given_no_engine_lookup_lists_the_rows_as_unknown(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(httpx, "get", lambda *a, **kw: _mock_response([_hf_row("llama")]))
-    models = HfClient(cfg, engine_for_format=lambda fmt: None).fetch_models().models
-    assert [m.compat for m in models] == [ModelCompat.UNKNOWN]
+def test_a_fetched_row_carries_the_declared_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = {"model_type": "llama", "architectures": ["LlamaForCausalLM"]}
+
+    def listing(*args: object, **kwargs: object) -> httpx.Response:
+        asked = "config" in str(kwargs["params"])
+        return _mock_response([_hf_row("llama") | ({"config": config} if asked else {})])
+
+    monkeypatch.setattr(httpx, "get", listing)
+    model = _client().fetch_models().models[0]
+    assert (model.model_type, model.classes) == ("llama", ("LlamaForCausalLM",))
 
 
 def test_fetch_populates_arch_cache(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -90,7 +96,7 @@ def test_fetch_classifies_compat_from_the_declared_architecture(
     monkeypatch.setattr(httpx, "get", lambda *a, **kw: _mock_response(rows))
     models = _client().fetch_models().models
 
-    by_arch = {m.architecture: m.compat for m in models}
+    by_arch = {m.architecture: _verdict(m) for m in models}
     assert by_arch["qwen3"] is ModelCompat.SUPPORTED
     assert by_arch["no-such-arch-xyz"] is not ModelCompat.SUPPORTED
 

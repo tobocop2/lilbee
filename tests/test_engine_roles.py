@@ -299,7 +299,7 @@ async def test_the_mcp_pull_of_an_embedding_model_reports_the_gguf_engine(
     from lilbee.mcp_server import model_pull
 
     def _raise(*args: object, **kwargs: object) -> object:
-        raise UnsupportedArchError("acme/embedder-GGUF", "kimi_k2")
+        raise UnsupportedArchError("acme/embedder-GGUF", "kimi_k2", frozenset({"gguf_arch"}))
 
     monkeypatch.setattr("lilbee.app.models.pull_model_data", _raise)
     monkeypatch.setattr(
@@ -323,7 +323,7 @@ async def test_the_models_handler_pull_of_an_embedding_model_reports_the_gguf_en
     manager = SimpleNamespace(
         require_engine=lambda model: None,
         enforce_arch_compat=lambda model: (_ for _ in ()).throw(
-            UnsupportedArchError("acme/embedder-GGUF", "kimi_k2")
+            UnsupportedArchError("acme/embedder-GGUF", "kimi_k2", frozenset({"gguf_arch"}))
         ),
     )
     monkeypatch.setattr(

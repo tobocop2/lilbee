@@ -21,6 +21,8 @@ from typer.testing import CliRunner
 import lilbee.mcp_server as mcp_server
 from lilbee.app import engine_service
 from lilbee.catalog import runnable
+from lilbee.catalog.runnable import session_host
+from lilbee.catalog.types import ModelFormat
 from lilbee.cli import app as cli_app
 from lilbee.core.config import cfg
 from lilbee.providers.base import ProviderError, ProviderErrorKind
@@ -852,7 +854,7 @@ def test_the_probes_answer_unknown_without_running_the_binary(tmp_path: Path) ->
     assert not MISTRAL.supports_shared_kv(tmp_path)
     assert MISTRAL.model_meta(tmp_path) is None
     assert MISTRAL.assert_loadable("repo", "file", None) is None
-    assert MISTRAL.supports_architecture("anything")
+    assert MISTRAL.arch_set(ModelFormat.GGUF, None, session_host()) is not None
     assert "mistral.rs" in MISTRAL.identity(tmp_path / "mistralrs")
 
 

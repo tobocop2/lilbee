@@ -1,5 +1,6 @@
 """Catalog filtering, sorting, lookup, and ad-hoc HF resolution."""
 
+import functools
 import heapq
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import replace
@@ -33,7 +34,7 @@ from lilbee.catalog.runnable import (
     explain,
     runnable_formats,
 )
-from lilbee.catalog.types import CatalogSize, CatalogSort, ModelFormat, ModelTask
+from lilbee.catalog.types import CatalogSize, CatalogSort, ModelCompat, ModelFormat, ModelTask
 from lilbee.providers.fleet.host_caps import HostCaps
 
 
@@ -101,7 +102,8 @@ def get_catalog(
     all_picks = get_picks(hf_client=hf_client)
     host, offers = runnable.session_host(), default_offers()
     refused: list[tuple[CatalogModel, HiddenModel]] = []
-    picks = list(_runnable_rows(all_picks, host, offers, refused))
+    on_disk = _installed_rows(model_manager)
+    picks = list(_runnable_rows(all_picks, host, offers, refused, on_disk))
     keep = _row_filter(
         task=task,
         search=search,
@@ -114,7 +116,7 @@ def get_catalog(
     if not featured:
         engine_rows = _engine_rows(offers, hf_client=hf_client)
         leading += list(
-            fit(m for m in _runnable_rows(engine_rows, host, offers, refused) if keep(m))
+            fit(m for m in _runnable_rows(engine_rows, host, offers, refused, on_disk) if keep(m))
         )
     wanted = offset + limit + 1 - len(leading)
     hf_matches: list[CatalogModel] = []
@@ -123,7 +125,7 @@ def get_catalog(
         pick_repos = {m.hf_repo for m in all_picks}
         rows = (
             m
-            for m in _runnable_rows(scan.rows(), host, offers, refused)
+            for m in _runnable_rows(scan.rows(), host, offers, refused, on_disk)
             if m.hf_repo not in pick_repos
         )
         hf_matches = list(islice(fit(filter(keep, rows)), wanted))
@@ -183,10 +185,22 @@ def _runnable_rows(
     host: HostCaps,
     offers: Sequence[EngineOffer],
     refused: list[tuple[CatalogModel, HiddenModel]],
+    on_disk: Callable[[], frozenset[tuple[str, ModelFormat]]],
 ) -> Iterator[CatalogModel]:
-    """Rows an engine can run here, with their runnable formats; the others go to *refused*."""
-    for model in rows:
+    """Rows an engine can run here, with their runnable formats; the others go to *refused*.
+
+    A row whose architecture no engine lists stays when the model is installed.
+    """
+    engines = runnable.runnable_engines(host, offers)
+    for row in rows:
+        model = runnable.judged(row, engines, host)
         why = explain(model.formats, host, offers)
+        if (
+            why is None
+            and model.compat is ModelCompat.UNSUPPORTED
+            and (model.hf_repo, model.format) not in on_disk()
+        ):
+            why = runnable.unsupported_arch()
         if why is None:
             yield replace(model, formats=runnable_formats(model.formats, host, offers))
         else:
@@ -244,6 +258,18 @@ class _HfScan:
 def _by_downloads_desc(model: CatalogModel) -> int:
     """Merge key that orders rows by downloads, highest first."""
     return -model.downloads
+
+
+def _installed_rows(model_manager: Any) -> Callable[[], frozenset[tuple[str, ModelFormat]]]:
+    """The repo and format of each installed model, read on first use; empty with no manager."""
+
+    @functools.cache
+    def read() -> frozenset[tuple[str, ModelFormat]]:
+        if model_manager is None:
+            return frozenset()
+        return installed_keys(set(model_manager.list_installed()))
+
+    return read
 
 
 def _installed_filter(

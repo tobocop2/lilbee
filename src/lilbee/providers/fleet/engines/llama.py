@@ -8,9 +8,9 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from lilbee._generated.engine_archs import ENGINE_LLAMA_CPP_REF, SUPPORTED_ARCHS
+from lilbee._generated.engine_archs import ENGINE_LLAMA_CPP_REF, LLAMA_CPP_ARCHS
 from lilbee.catalog.hf_client import HfToken
-from lilbee.catalog.types import ModelFormat
+from lilbee.catalog.types import ArchKey, ArchSet, ModelFormat
 from lilbee.providers.fleet.adapters import (
     FLAG_DEVICE,
     FLAG_FIT_TARGET,
@@ -212,7 +212,6 @@ class LlamaCppAdapter:
 
     name = EngineName.LLAMA
     formats = frozenset({ModelFormat.GGUF})
-    architectures = frozenset(SUPPORTED_ARCHS)
     served_roles = frozenset(role for role, spec in ROLE_SPECS.items() if spec.server_capable)
     memory_kind = MemoryKind.SIZED
     takes_device_names = True
@@ -223,8 +222,8 @@ class LlamaCppAdapter:
     bundled = True
     server_process = ServerProcess(name="llama-server")
 
-    def supports_architecture(self, architecture: str) -> bool:
-        return architecture in self.architectures
+    def arch_set(self, fmt: ModelFormat, role: WorkerRole | None, host: HostCaps) -> ArchSet | None:
+        return ArchSet(ArchKey.GGUF, LLAMA_CPP_ARCHS)
 
     def host_gate(self, host: HostCaps) -> HostGate:
         return PASS

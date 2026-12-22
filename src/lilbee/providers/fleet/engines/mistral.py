@@ -9,8 +9,14 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from lilbee._generated.engine_archs import (
+    MISTRALRS_CHAT_CLASSES,
+    MISTRALRS_EMBED_CLASSES,
+    MISTRALRS_GGUF_ARCHS,
+    MISTRALRS_VISION_CLASSES,
+)
 from lilbee.catalog.hf_client import HfToken
-from lilbee.catalog.types import ModelFormat
+from lilbee.catalog.types import ArchKey, ArchSet, ModelFormat
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.adapters import NO_SPEC_VALUES, ROLE_SPECS, RoleServerSpec
 from lilbee.providers.fleet.devices import DeviceProbe, visible_nvidia_cards
@@ -105,6 +111,11 @@ _SUBCOMMAND = {
 }
 _TEXT = "text"
 _METAL = "metal"
+_CLASSES = {
+    WorkerRole.CHAT: MISTRALRS_CHAT_CLASSES,
+    WorkerRole.EMBED: MISTRALRS_EMBED_CLASSES,
+    WorkerRole.VISION: MISTRALRS_VISION_CLASSES,
+}
 _CUDA_PREFIX = "cuda-sm"
 # The compute capabilities (major * 10 + minor) of the CUDA 12.8 archives of the release.
 _CUDA_CELLS = (80, 86, 89, 90, 100, 120)
@@ -307,8 +318,11 @@ class MistralAdapter:
     bundled = False
     server_process = ServerProcess(name=_TOOL)
 
-    def supports_architecture(self, architecture: str) -> bool:
-        return True
+    def arch_set(self, fmt: ModelFormat, role: WorkerRole | None, host: HostCaps) -> ArchSet | None:
+        if fmt is ModelFormat.GGUF:
+            return ArchSet(ArchKey.GGUF, MISTRALRS_GGUF_ARCHS)
+        names = _CLASSES.get(role) if role is not None else None
+        return ArchSet(ArchKey.CLASSES, names or frozenset().union(*_CLASSES.values()))
 
     def host_gate(self, host: HostCaps) -> HostGate:
         if host.os is None or host.arch is None:

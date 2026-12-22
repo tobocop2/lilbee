@@ -322,7 +322,7 @@ async def test_a_bracketed_architecture_renders_as_written() -> None:
         drawer.update_for_row(row)
         await pilot.pause()
         compat = str(drawer.query_one("#catalog-detail-compat", Static).render())
-    assert "Architecture llama[/x] is not in the supported set." in compat
+    assert "No engine on this computer supports architecture llama[/x]." in compat
 
 
 async def test_a_bracketed_provider_renders_as_written() -> None:

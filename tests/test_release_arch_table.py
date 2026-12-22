@@ -65,7 +65,7 @@ def test_table_lists_every_new_arch_with_the_totals() -> None:
     assert "| `qwen4exp` |" in out
     # Both totals are counted from the two sets, so a reader sees the size of
     # the bump without opening the diff.
-    assert "runs 5 GGUF architectures, up from 3" in out
+    assert "runs 5 GGUF architectures on llama.cpp, up from 3" in out
     assert "adds 2 architectures" in out
 
 
@@ -154,3 +154,21 @@ def test_cli_body_mode_prints_the_updated_body(tmp_path, capsys) -> None:
     printed = capsys.readouterr().out
     assert "## New model architectures" in printed
     assert printed.count("What's Changed") == 1
+
+
+def _with_sets(llama: tuple[str, ...], mlx: tuple[str, ...]) -> str:
+    listed = "".join(f'    "{name}",\n' for name in mlx)
+    block = f"MLX_MODEL_TYPES: frozenset[str] = frozenset(\n    {{\n{listed}    }}\n)\n"
+    return _archs_module("memory-x", "abc1234", llama) + block
+
+
+def test_an_engine_that_added_an_architecture_is_named_on_its_own_line() -> None:
+    old = _with_sets(("llama",), ("llama",))
+    new = _with_sets(("llama",), ("llama", "lfm9"))
+    out = rat.render(old, new)
+    assert out == "## New model architectures\n\nMLX adds `lfm9`.\n"
+
+
+def test_the_old_llama_set_name_is_still_read() -> None:
+    new = _NEW.replace("SUPPORTED_ARCHS", "LLAMA_CPP_ARCHS")
+    assert "| `dots3note` |" in rat.render(_OLD, new)

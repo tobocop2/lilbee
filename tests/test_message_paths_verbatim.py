@@ -393,7 +393,7 @@ def test_upload_name_refusal_shows_the_name_as_typed(name: str, fragment: str) -
 def test_unsupported_architecture_shows_the_ref_as_typed() -> None:
     from lilbee.catalog.compat import UnsupportedArchError
 
-    _assert_verbatim(str(UnsupportedArchError(SPACED_REF, "mamba")), SPACED_REF)
+    _assert_verbatim(str(UnsupportedArchError(SPACED_REF, "mamba", frozenset())), SPACED_REF)
 
 
 def test_unsupported_quant_shows_the_ref_as_typed() -> None:

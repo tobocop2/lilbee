@@ -537,6 +537,12 @@ def _no_engine_model_lists(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_hub_role_read(monkeypatch):
+    """A pull reads no repository record from the Hub; a test of the read restores it."""
+    monkeypatch.setattr("lilbee.catalog.download.repo_role", lambda _: None)
+
+
+@pytest.fixture(autouse=True)
 def _no_router_download(monkeypatch, tmp_path):
     """Keep an engine install from downloading the router; a test of that step patches it back."""
     monkeypatch.setattr(
@@ -1654,12 +1660,10 @@ def counting_provider():
 
 
 def make_hf_client(config=None):
-    """An HfClient with the engine lookup that the services container injects."""
-    from lilbee.app.engine_choice import engine_for_page
+    """An HfClient on *config*, the process config by default."""
     from lilbee.catalog.hf_client import HfClient
 
-    target = cfg if config is None else config
-    return HfClient(target, engine_for_format=lambda fmt: engine_for_page(fmt, target))
+    return HfClient(cfg if config is None else config)
 
 
 def make_mock_services(**overrides):

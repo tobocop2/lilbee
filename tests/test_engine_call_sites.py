@@ -17,8 +17,9 @@ import httpx
 import pytest
 
 from lilbee.app.engine_choice import BookReading, EngineBook, resolve_engines
-from lilbee.catalog.compat import classify
-from lilbee.catalog.types import ModelCompat
+from lilbee.catalog.compat import classify, lists
+from lilbee.catalog.runnable import session_host
+from lilbee.catalog.types import DeclaredArch, ModelCompat
 from lilbee.core.config import cfg
 from lilbee.core.health_warnings import WarningCode
 from lilbee.data.ingest import adaptive
@@ -196,9 +197,15 @@ class TestCatalogCompat:
         [("spyarch", ModelCompat.SUPPORTED), ("llama", ModelCompat.UNSUPPORTED)],
     )
     def test_the_engine_decides_the_verdict(
-        self, spy: SpyEngine, architecture: str, verdict: ModelCompat
+        self,
+        spy: SpyEngine,
+        monkeypatch: pytest.MonkeyPatch,
+        architecture: str,
+        verdict: ModelCompat,
     ) -> None:
-        assert classify(architecture, engine=spy) is verdict
+        monkeypatch.setattr(spy, "formats", frozenset({"gguf"}), raising=False)
+        declared = DeclaredArch(gguf=architecture)
+        assert classify(declared, None, [spy], session_host()) is verdict
 
 
 class TestDeviceReads:
@@ -1633,4 +1640,4 @@ def test_the_spy_differs_from_llama_on_every_member(spy: SpyEngine) -> None:
     assert profile.label != LLAMA.request_profile(WorkerRole.CHAT).label
     assert spy.runtime_env(Path("/b/server")) != LLAMA.runtime_env(Path("/b/server"))
     assert spy.swap_extras(None) != LLAMA.swap_extras(None)  # type: ignore[arg-type]
-    assert not LLAMA.supports_architecture("spyarch")
+    assert not lists(LLAMA, DeclaredArch(gguf="spyarch"), None, session_host())

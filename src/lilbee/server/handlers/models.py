@@ -627,9 +627,9 @@ async def models_installed(task: ModelTask | None = None) -> ModelsInstalledResp
 async def enforce_pull_arch_compat(
     model: str, *, source: str = "native", allow_unsupported: bool = False
 ) -> None:
-    """Raise HTTP 409 for a GGUF with no engine or an unsupported architecture, before the stream.
+    """Raise HTTP 409 for a model with no engine or an unsupported architecture, before the stream.
 
-    A model of another format needs no engine to download, so it passes.
+    A GGUF also needs an installed engine, with or without the override.
 
     The route must await this BEFORE returning ``Stream(models_pull(...))``: a raise
     inside the ``models_pull`` async generator fires only on first iteration, after
@@ -643,19 +643,19 @@ async def enforce_pull_arch_compat(
     if _parse_source(source) is not ModelSource.NATIVE:
         return
     model = canonical_ref(model)
-    if model_format(model) is not ModelFormat.GGUF:
-        return
     manager = get_services().model_manager
-    try:
-        manager.require_engine(model)
-    except NoEngineError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if model_format(model) is ModelFormat.GGUF:
+        try:
+            manager.require_engine(model)
+        except NoEngineError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
     if allow_unsupported:
         return
     try:
         await asyncio.to_thread(manager.enforce_arch_compat, model)
+    except NoEngineError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except UnsupportedArchError as exc:
-        engine = get_services().engines.for_ref(model)
         raise HTTPException(
             status_code=409,
             detail="unsupported_arch",
@@ -663,8 +663,8 @@ async def enforce_pull_arch_compat(
                 "code": "unsupported_arch",
                 "arch": exc.architecture,
                 "ref": exc.ref,
-                "supported_examples": sorted(engine.architectures)[:5],
-                "total_supported": len(engine.architectures),
+                "supported_examples": sorted(exc.supported)[:5],
+                "total_supported": len(exc.supported),
             },
         ) from exc
 
@@ -698,7 +698,12 @@ async def models_pull(
         try:
             wire.update(pull_wire_fields(model, src))
             installed = repeat_pull_result(
-                manager, model, src, on_bytes=_on_bytes, cancel=sse.cancel
+                manager,
+                model,
+                src,
+                allow_unsupported=allow_unsupported,
+                on_bytes=_on_bytes,
+                cancel=sse.cancel,
             )
             if installed is not None:
                 warning = installed.warning

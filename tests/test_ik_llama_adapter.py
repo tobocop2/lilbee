@@ -22,7 +22,9 @@ from typer.testing import CliRunner
 
 from lilbee.app import engine_choice, engine_service
 from lilbee.catalog import runnable
-from lilbee.catalog.types import ModelFormat
+from lilbee.catalog.compat import lists
+from lilbee.catalog.runnable import session_host
+from lilbee.catalog.types import DeclaredArch, ModelFormat
 from lilbee.cli import app as cli_app
 from lilbee.core.config import cfg
 from lilbee.providers.base import ProviderError
@@ -501,7 +503,9 @@ def test_the_embed_request_budget_is_the_figure_measured_on_the_cpu_pack() -> No
 def test_the_engine_serves_chat_and_embed_and_loads_gguf() -> None:
     assert IK_LLAMA.served_roles == {WorkerRole.CHAT, WorkerRole.EMBED}
     assert IK_LLAMA.formats == frozenset({ModelFormat.GGUF})
-    assert IK_LLAMA.supports_architecture("llama") == LLAMA.supports_architecture("llama")
+    declared = DeclaredArch(gguf="llama")
+    host = session_host()
+    assert lists(IK_LLAMA, declared, None, host) == lists(LLAMA, declared, None, host)
 
 
 _SERVER_WITHOUT_LISTING = """#!/bin/sh

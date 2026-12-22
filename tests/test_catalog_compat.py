@@ -6,6 +6,7 @@ import pytest
 from cachetools import TTLCache
 
 from conftest import make_hf_client, make_test_catalog_model
+from lilbee._generated.engine_archs import LLAMA_CPP_ARCHS
 from lilbee.catalog import compat
 from lilbee.catalog.compat import (
     LAYOUT_PROBE_WORKERS,
@@ -14,11 +15,16 @@ from lilbee.catalog.compat import (
     classify,
 )
 from lilbee.catalog.header_probe import ExpertLayout, GgufHeader
-from lilbee.catalog.types import ModelCompat
+from lilbee.catalog.runnable import session_host
+from lilbee.catalog.types import DeclaredArch, ModelCompat
 from lilbee.providers.fleet.engines import LLAMA
 from lilbee.providers.model_cache import CardMemory
 
-SUPPORTED_ARCHS = LLAMA.architectures
+SUPPORTED_ARCHS = LLAMA_CPP_ARCHS
+
+
+def _verdict(arch: str) -> ModelCompat:
+    return classify(DeclaredArch(gguf=arch), None, [LLAMA], session_host())
 
 
 def test_supported_archs_includes_llama() -> None:
@@ -34,19 +40,19 @@ def test_supported_archs_nonempty() -> None:
 
 
 def test_classify_known_supported() -> None:
-    assert classify("llama", engine=LLAMA) is ModelCompat.SUPPORTED
+    assert _verdict("llama") is ModelCompat.SUPPORTED
 
 
 def test_classify_unknown_string_is_unsupported() -> None:
-    assert classify("this-arch-will-never-exist", engine=LLAMA) is ModelCompat.UNSUPPORTED
+    assert _verdict("this-arch-will-never-exist") is ModelCompat.UNSUPPORTED
 
 
 def test_classify_empty_is_unknown() -> None:
-    assert classify("", engine=LLAMA) is ModelCompat.UNKNOWN
+    assert _verdict("") is ModelCompat.UNKNOWN
 
 
 def test_unsupported_arch_error_carries_fields() -> None:
-    err = UnsupportedArchError("acme/foo-GGUF", "kimi_k2")
+    err = UnsupportedArchError("acme/foo-GGUF", "kimi_k2", frozenset())
     assert err.ref == "acme/foo-GGUF"
     assert err.architecture == "kimi_k2"
     assert "kimi_k2" in str(err)
@@ -55,7 +61,7 @@ def test_unsupported_arch_error_carries_fields() -> None:
 
 def test_unsupported_arch_error_is_exception() -> None:
     with pytest.raises(UnsupportedArchError):
-        raise UnsupportedArchError("a", "b")
+        raise UnsupportedArchError("a", "b", frozenset())
 
 
 _MOE = GgufHeader(architecture="qwen3moe", file_type="model", expert_count=128)
