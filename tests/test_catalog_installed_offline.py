@@ -205,12 +205,10 @@ async def test_delete_removes_an_installed_row_while_the_hub_is_down(hub_down, m
         screen = await _open_chat(pilot)
         await pilot.press("6")
         assert await wait_until(pilot, lambda: _CHAT_REPO in _grid_refs(screen, TAB_LIBRARY))
-        await pilot.press("g", "d", "d")
+        await pilot.press("j", "g", "d", "d")
         assert await wait_until(pilot, lambda: len(manager.installed_entries()) == 1)
         gone = {_CHAT_REPO, _EMBED_REPO} - {m.hf_repo for m in manager.installed_entries()}
-        assert await wait_until(
-            pilot, lambda: not gone & set(_grid_refs(screen, TAB_LIBRARY))
-        )
+        assert await wait_until(pilot, lambda: not gone & set(_grid_refs(screen, TAB_LIBRARY)))
 
 
 async def test_search_and_discover_show_installed_models(hub_down, manager) -> None:
