@@ -1074,10 +1074,7 @@ class Searcher:
             summary = response.text.strip()
             if summary:
                 return summary
-            # The llama-server and Ollama paths honor think=False; elsewhere a
-            # reasoning model can leave nothing after the strip. Its reasoning
-            # is itself a summary of these turns, so recover it rather than
-            # strand them. Non-reasoning models never reach here.
+            # A caller's own provider can return only reasoning with thinking off.
             reasoning = "\n\n".join(response.reasoning).strip()
             if reasoning:
                 return reasoning

@@ -314,11 +314,9 @@ def canonical_to_messages_response(
     The canonical response keeps a reasoning model's thinking as blocks;
     SEPARATE reports each as a leading ``thinking`` block so clients render a
     clean answer. INLINE folds them into the answer text, for clients that never
-    render thinking blocks. OFF drops them: the caller asked for no thinking, and
-    a template that ignores the request still thinks, so the block would
-    contradict the answer the caller asked for. OFF also drops a pseudo-thinking
-    block a model emits as plain text at the very start of the reply; after a
-    thinking block it is answer text.
+    render thinking blocks. OFF drops them: the caller asked for no thinking.
+    OFF also drops a pseudo-thinking block a model emits as plain text at the
+    very start of the reply; after a thinking block it is answer text.
     """
     reasoning = thinking_parts_of(resp.content)
     answer = text_of(resp.content)

@@ -144,8 +144,8 @@ def canonical_to_completions_response(
     tool_calls = [_response_tool_call(b) for b in resp.content if isinstance(b, ToolUseBlock)]
     # The OpenAI surface reports a reasoning model's thinking in its own field so
     # agents render a clean answer. INLINE reports the thinking as ordinary content
-    # for clients that never render reasoning_content. OFF keeps the split, because
-    # a template that ignores enable_thinking still thinks.
+    # for clients that never render reasoning_content. OFF keeps the split, so
+    # thinking never lands in the content.
     thinking = thinking_parts_of(resp.content)
     answer = text_of(resp.content)
     if mode is ReasoningMode.INLINE:
