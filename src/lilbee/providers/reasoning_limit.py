@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import functools
 import logging
 import threading
 import time
@@ -18,6 +19,8 @@ from lilbee.providers.base import (
     ChatResult,
     ChatStreamItem,
     ClosableIterator,
+    ProviderError,
+    ProviderErrorKind,
     ReasoningDelta,
     TokenUsage,
     ToolCallDelta,
@@ -41,6 +44,11 @@ STOP_THINKING_PROMPT = (
     "Stop thinking now. Give your final answer directly, without any further <think> blocks."
 )
 """The user message that opens the second call of a turn lilbee stopped."""
+
+_NO_ANSWER_MESSAGE = (
+    "{model} gave no answer after lilbee stopped its reasoning. "
+    "Use another model, or set a higher max_reasoning_tokens."
+)
 
 _QUOTE_TEMPLATE = "{prompt}\n\nContinue from your reasoning so far:\n<quote>\n{reasoning}\n</quote>"
 
@@ -227,15 +235,36 @@ def cut_reasoning(
     *,
     limit: Callable[[], ReasoningLimit],
     resend: Callable[[str], Iterator[ChatStreamItem]],
+    resend_limit: Callable[[str], ReasoningLimit],
     model: str,
 ) -> Generator[ChatStreamItem]:
     """Forward *items*, and stop reasoning that passes the limit with a second call.
 
     For engines that take no thinking budget. *limit* is read at the first
-    reasoning. *resend* takes the user message that asks for the answer.
+    reasoning. *resend* takes the user message that asks for the answer, and
+    *resend_limit* gives the limit of that second call.
+    """
+    stopped = yield from _limited(items, limit, _starts_answer)
+    if stopped is None:
+        return
+    spent, part = stopped
+    log.warning("%s", stop_message(model, spent.limit, part))
+    yield ReasoningDelta(_notice(spent.limit, part))
+    prompt = stop_thinking_prompt(_kept("".join(spent.parts), spent.limit))
+    yield from _last_call(resend(prompt), functools.partial(resend_limit, prompt), model)
+
+
+def _limited(
+    items: Iterator[ChatStreamItem],
+    limit: Callable[[], ReasoningLimit],
+    answers: Callable[[ChatStreamItem], bool],
+) -> Generator[ChatStreamItem, None, tuple[_Spent, LimitPart] | None]:
+    """Forward *items* until their reasoning passes *limit*, then close them.
+
+    Reasoning after an item that *answers* is not counted. Returns what was spent
+    and the part passed, or None when the turn ran to its end.
     """
     spent: _Spent | None = None
-    part: LimitPart | None = None
     answered = False
     try:
         for item in items:
@@ -245,20 +274,39 @@ def cut_reasoning(
                 spent.add(item.text)
                 part = spent.passed()
                 if part is not None:
-                    break
-            elif isinstance(item, str | ToolCallDelta) and item:
+                    return spent, part
+            elif answers(item):
                 answered = True
     finally:
         _close(items)
-    if spent is None or part is None:
+    return None
+
+
+def _starts_answer(item: ChatStreamItem) -> bool:
+    """True for any answer text or tool call."""
+    return isinstance(item, str | ToolCallDelta) and bool(item)
+
+
+def _is_answer(item: ChatStreamItem) -> bool:
+    """True for answer text that is not blank, or a tool call."""
+    return isinstance(item, ToolCallDelta) or (isinstance(item, str) and bool(item.strip()))
+
+
+def _last_call(
+    items: Iterator[ChatStreamItem], limit: Callable[[], ReasoningLimit], model: str
+) -> Generator[ChatStreamItem]:
+    """Forward the second call of a turn, and raise when it passes *limit* with no answer."""
+    stopped = yield from _limited(items, limit, _is_answer)
+    if stopped is None:
         return
+    spent, part = stopped
     log.warning("%s", stop_message(model, spent.limit, part))
-    yield ReasoningDelta(_notice(spent.limit, part))
-    second = resend(stop_thinking_prompt(_kept("".join(spent.parts), spent.limit)))
-    try:
-        yield from second
-    finally:
-        _close(second)
+    raise _no_answer(model)
+
+
+def _no_answer(model: str) -> ProviderError:
+    """The error of a turn whose second call gave no answer."""
+    return ProviderError(_NO_ANSWER_MESSAGE.format(model=model), kind=ProviderErrorKind.BAD_REQUEST)
 
 
 def strip_reasoning(items: Iterator[ChatStreamItem]) -> Generator[ChatStreamItem]:
@@ -275,11 +323,13 @@ def refuse_reasoning(
     items: Iterator[ChatStreamItem],
     *,
     resend: Callable[[str], Iterator[ChatStreamItem]],
+    resend_limit: Callable[[str], ReasoningLimit],
     model: str,
 ) -> Generator[ChatStreamItem]:
     """Forward a turn with thinking off, which passes no reasoning on.
 
-    Reasoning before the answer closes *items*, and *resend* asks once more.
+    Reasoning before the answer closes *items*, and *resend* asks once more, under
+    the limit that *resend_limit* gives.
     """
     answered = False
     reasoned = False
@@ -290,14 +340,15 @@ def refuse_reasoning(
                 if reasoned:
                     break
                 continue
-            answered = answered or isinstance(item, ToolCallDelta)
-            answered = answered or (isinstance(item, str) and bool(item.strip()))
+            answered = answered or _is_answer(item)
             yield item
     finally:
         _close(items)
     if reasoned:
         log.warning("%s", refused_message(model))
-        yield from strip_reasoning(resend(STOP_THINKING_PROMPT))
+        second = resend(STOP_THINKING_PROMPT)
+        limit = functools.partial(resend_limit, STOP_THINKING_PROMPT)
+        yield from strip_reasoning(_last_call(second, limit, model))
 
 
 def refused_result(
@@ -306,10 +357,10 @@ def refused_result(
     """A finished turn with thinking off: no reasoning, asked again when it only reasoned."""
     if not result.reasoning:
         return result
-    if result.text.strip() or result.tool_calls:
+    if _has_answer(result):
         return dataclasses.replace(result, reasoning=())
     log.warning("%s", refused_message(model))
-    second = resend(STOP_THINKING_PROMPT)
+    second = _answered(resend(STOP_THINKING_PROMPT), model)
     return dataclasses.replace(second, reasoning=(), usage=_summed(result.usage, second.usage))
 
 
@@ -326,7 +377,7 @@ def recut_result(
     model: str,
 ) -> ChatResult:
     """A finished turn, asked again when it only reasoned and passed the token limit."""
-    if not result.reasoning or result.text.strip() or result.tool_calls:
+    if not result.reasoning or _has_answer(result):
         return result
     bound = limit()
     reasoning = "".join(result.reasoning)
@@ -335,12 +386,24 @@ def recut_result(
         return result
     log.warning("%s", stop_message(model, bound, bound.part))
     kept = _kept(reasoning, bound)
-    second = resend(stop_thinking_prompt(kept))
+    second = _answered(resend(stop_thinking_prompt(kept)), model)
     return dataclasses.replace(
         second,
         reasoning=(kept + _notice(bound, bound.part), *second.reasoning),
         usage=_summed(result.usage, second.usage),
     )
+
+
+def _has_answer(result: ChatResult) -> bool:
+    """True when *result* holds answer text or a tool call."""
+    return bool(result.text.strip() or result.tool_calls)
+
+
+def _answered(second: ChatResult, model: str) -> ChatResult:
+    """*second*, the last call of a turn, or an error when it gave no answer."""
+    if not _has_answer(second):
+        raise _no_answer(model)
+    return second
 
 
 def _summed(first: TokenUsage, second: TokenUsage) -> TokenUsage:

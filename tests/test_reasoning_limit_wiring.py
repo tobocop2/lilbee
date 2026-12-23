@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from lilbee.core.config import cfg
-from lilbee.providers.base import ReasoningDelta
+from lilbee.providers.base import ProviderError, ReasoningDelta
 from lilbee.providers.engine_params import chat_options_to_kwargs
 from lilbee.providers.fleet.adapters import ROLE_SPECS
 from lilbee.providers.fleet.client import LlamaServerClient
@@ -387,6 +387,52 @@ class TestThinkingOff:
         first, second = (call.args[0] for call in backend.complete_stream.call_args_list)
         assert second.messages[-1] == _ASK_AGAIN
         assert second.options == first.options
+
+    @pytest.mark.parametrize("options", [None, _OFF])
+    def test_other_engine_stream_stops_a_second_call_that_runs_on(self, options):
+        engine = _Engine((["x" * 400] * 9, ""), (["x" * 400] * 9, "never"), field="reasoning")
+        cfg.max_reasoning_tokens = 100
+        client = _client(engine, profile=mlx._PROFILE)
+        items: list[object] = []
+        with pytest.raises(ProviderError, match="max_reasoning_tokens"):
+            items.extend(client.chat_stream_items(_MESSAGES, options=options))
+        assert "never" not in items
+        assert len(engine.chats) == 2
+
+    @pytest.mark.parametrize("options", [None, _OFF])
+    def test_other_engine_result_raises_when_the_second_call_has_no_answer(self, options):
+        engine = _Engine((["x" * 400] * 9, ""), ([], ""), field="reasoning")
+        cfg.max_reasoning_tokens = 100
+        client = _client(engine, profile=mlx._PROFILE)
+        with pytest.raises(ProviderError, match="max_reasoning_tokens"):
+            client.chat_result(_MESSAGES, options=options)
+        assert len(engine.chats) == 2
+
+    def test_the_second_call_is_limited_by_the_room_its_own_prompt_leaves(self):
+        # The second prompt quotes the first reasoning, so it leaves less room.
+        engine = _Engine((["x" * 4000] * 9, ""), (["x" * 4000] * 3, "never"), field="reasoning")
+        client = _client(engine, profile=mlx._PROFILE)
+        with pytest.raises(ProviderError, match="max_reasoning_tokens"):
+            list(client.chat_stream_items(_MESSAGES))
+        assert len(engine.chats) == 2
+
+    @pytest.mark.parametrize("options", [{}, {"think": False}])
+    def test_sdk_stream_stops_a_second_call_that_runs_on(self, options):
+        cfg.max_reasoning_tokens = 100
+        long = [StreamChunk(content="", reasoning="x" * 400) for _ in range(9)]
+        backend = MagicMock()
+        backend.complete_stream.side_effect = [
+            (chunk for chunk in long),
+            (chunk for chunk in [*long, StreamChunk(content="never")]),
+        ]
+        items: list[object] = []
+        stream = SdkLLMProvider(backend).chat(
+            _MESSAGES, stream=True, model="openai/gpt-x", options=options
+        )
+        with pytest.raises(ProviderError, match="max_reasoning_tokens"):
+            items.extend(stream)
+        assert "never" not in items
+        assert backend.complete_stream.call_count == 2
 
     def test_sdk_result_is_asked_again_and_carries_no_reasoning(self):
         backend = MagicMock()

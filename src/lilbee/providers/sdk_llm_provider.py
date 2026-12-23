@@ -276,12 +276,14 @@ class SdkLLMProvider(LLMProvider):
                 return refuse_reasoning(
                     frames,
                     resend=lambda prompt: self._chat_stream(nudged(prompt, given)),
+                    resend_limit=lambda _prompt: limit(),
                     model=spoken_model,
                 )
             return cut_reasoning(
                 frames,
                 limit=limit,
                 resend=lambda prompt: self._chat_stream(nudged(prompt, again)),
+                resend_limit=lambda _prompt: limit(),
                 model=spoken_model,
             )
         completed = self._complete(request)
