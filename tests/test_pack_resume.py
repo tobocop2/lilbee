@@ -20,6 +20,7 @@ import threading
 import time
 import zipfile
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -33,6 +34,7 @@ from lilbee.core.config import cfg
 from lilbee.core.config.enums import EngineSetting
 from lilbee.providers.fleet import binary as binary_mod
 from lilbee.providers.fleet import engine_store, first_use, host_caps, tool_install
+from lilbee.providers.fleet.binary import EngineTool
 from lilbee.providers.fleet.engine_store import PACK_DIR, EngineStore, engines_root
 from lilbee.providers.fleet.engines import choice
 from lilbee.providers.fleet.engines.base import EngineName
