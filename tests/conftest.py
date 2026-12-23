@@ -680,7 +680,6 @@ def _fresh_engine_help():
         _help_timeouts,
         _read_help,
         _router_release_of,
-        _warn_pack_tool,
         _warn_path_tool,
     )
 
@@ -688,7 +687,6 @@ def _fresh_engine_help():
     _router_release_of.cache_clear()
     _help_timeouts.clear()
     _warn_once.cache_clear()
-    _warn_pack_tool.cache_clear()
     _warn_path_tool.cache_clear()
     yield
     _read_help.cache_clear()
@@ -814,7 +812,7 @@ def _no_gguf_parser_reason() -> str:
 def real_gguf_parser(monkeypatch: pytest.MonkeyPatch) -> Path:
     """Point the test at the developer's own engine store and return its gguf-parser.
 
-    The product lookup runs with no install: the bundled wheel, the installed pack
+    The product lookup runs with no install: the bundled wheel, the installed download
     in the real engine store, then PATH. Nothing is installed: a host with no
     gguf-parser skips with the pinned pack named, unless LILBEE_REQUIRE_GGUF_PARSER
     is set, which turns the skip into a failure naming it too.

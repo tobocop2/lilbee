@@ -1010,12 +1010,13 @@ class TestResolve:
         monkeypatch.setattr(binary_mod, "_installed_pack_tool", lambda _tool: in_pack)
         assert resolve_llama_swap() == installed
 
-    def test_a_copy_in_the_llama_pack_is_used_when_no_router_is_installed(
+    def test_a_copy_in_the_llama_pack_does_not_stand_in_for_a_refused_download(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         in_pack = tmp_path / "pack" / "llama-swap"
         monkeypatch.setattr(binary_mod, "_installed_pack_tool", lambda _tool: in_pack)
-        assert resolve_llama_swap() == in_pack
+        with pytest.raises(ProviderError, match="^llama-swap binary not found"):
+            resolve_llama_swap()
 
     def test_the_download_wins_over_a_copy_in_the_llama_pack(
         self, release: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch

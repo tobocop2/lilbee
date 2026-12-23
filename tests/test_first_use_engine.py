@@ -107,17 +107,12 @@ def test_a_missing_engine_installs_the_pack_once_and_the_launch_gets_the_server(
     assert fetched == [CELL]
 
 
-def test_a_helper_download_that_is_refused_is_served_by_the_installed_pack(
-    fetched, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_an_installed_pack_does_not_stand_in_for_a_refused_helper_download(fetched) -> None:
+    """The pack can hold an older tool than the pin."""
     server = resolve_llama_server()
-    with caplog.at_level("WARNING", logger=binary_mod.log.name):
-        assert resolve_gguf_parser() == server.parent / "gguf-parser"
+    assert (server.parent / "gguf-parser").is_file()
+    with pytest.raises(ProviderError, match="^gguf-parser binary not found"):
         resolve_gguf_parser()
-    assert [record.getMessage() for record in caplog.records] == [
-        "lilbee could not download gguf-parser and runs the copy of the llama.cpp pack "
-        f"({server.parent / 'gguf-parser'})."
-    ]
     assert fetched == [CELL]
 
 

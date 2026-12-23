@@ -200,8 +200,8 @@ also installs on first use. To install one with no network, copy its release fil
 
 lilbee looks for each tool in this order: the engine that ships inside lilbee, the installed
 release, then `PATH`. A tool from `PATH` is used in place of a download, and the lilbee log says
-so and names the pinned version. If the download is refused, lilbee uses the copy in an installed
-llama.cpp pack.
+so and names the pinned version. lilbee does not use the copy inside an installed llama.cpp pack,
+which can be older than the pin.
 
 A router older than v259 still starts the engine. It cannot copy the output of an engine
 that writes no log of its own (TEI, MLX, OVMS and others) into the router log. In that
