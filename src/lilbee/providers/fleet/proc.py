@@ -17,7 +17,7 @@ import subprocess
 import tempfile
 from typing import IO, Any
 
-from lilbee.providers.fleet.child_guard import spawn_bound_child
+from lilbee.providers.fleet.child_guard import release_death_pipe, spawn_bound_child
 
 log = logging.getLogger(__name__)
 
@@ -97,18 +97,14 @@ def _spawn_and_wait(
         "cwd": cwd,
         "start_new_session": os.name == "posix",
     }
-    if bind_lifetime:
-        # Short-lived, so no death pipe: its watcher would outlive the child.
-        proc = spawn_bound_child(argv, death_pipe=False, **popen_kwargs)
-    else:
-        proc = subprocess.Popen(  # noqa: S603 - argv is trusted: a resolved binary or a fixed literal
-            argv, **popen_kwargs
-        )
+    proc = spawn_bound_child(argv, bind_lifetime=bind_lifetime, **popen_kwargs)
     try:
         stdout, _ = proc.communicate(timeout=timeout_s)
     except BaseException:
         _abandon_group(proc, kill_wait_s, label or argv[0])
         raise
+    finally:
+        release_death_pipe(proc.pid)
     return stdout or "", proc.returncode
 
 

@@ -15,7 +15,7 @@ import httpx
 
 from lilbee.data.store.canary import CANARY_TEXTS
 from lilbee.providers.base import ProviderError
-from lilbee.providers.fleet.child_guard import spawn_bound_child
+from lilbee.providers.fleet.child_guard import release_death_pipe, spawn_bound_child
 from lilbee.providers.fleet.engines.base import EngineAdapter, LaunchRequest
 from lilbee.providers.roles import RerankMode, RoleTarget, WorkerRole
 
@@ -160,6 +160,7 @@ def _served(
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
+        release_death_pipe(proc.pid)
 
 
 def _post(url: str, path: str, body: dict[str, Any]) -> Any:

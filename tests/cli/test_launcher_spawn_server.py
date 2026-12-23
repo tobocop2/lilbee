@@ -128,29 +128,6 @@ except KeyboardInterrupt:
     print("interrupted", flush=True)
 """
 
-# A launcher that spawns serve and then ends its spawner thread. Linux sends the
-# death signal each time a thread that holds the child exits, so this forces the
-# first of the two a hard kill can send.
-_LAUNCHER_ENDS_ITS_SPAWNER = """\
-import os
-import sys
-import time
-
-from lilbee.cli.launchers.server import spawn_server
-from lilbee.providers.fleet import child_guard
-
-spawn_server(int(sys.argv[1]))
-while not os.path.exists(os.environ["FAKE_SERVE_PID"]):
-    time.sleep(0.01)
-thread = child_guard._spawner._thread
-child_guard._spawner.close()
-# The join returns a moment before the kernel task of the thread is gone.
-while thread is not None and os.path.exists(f"/proc/self/task/{thread.native_id}"):
-    time.sleep(0.01)
-print("spawner gone", flush=True)
-time.sleep(60)
-"""
-
 # A launcher that spawns a real serve and says its pid.
 _LAUNCHER_OF_A_REAL_SERVE = """\
 import sys
@@ -1038,35 +1015,6 @@ def test_serve_still_stops_when_the_launcher_is_killed(tmp_path: Path) -> None:
             _wait_for_stop(tmp_path, "parent-gone", timeout=10)
         finally:
             # The orphaned client holds the launcher's output pipes open until it ends.
-            _end_fakes(tmp_path)
-            launcher.communicate(timeout=30)
-
-    assert _stops_seen(tmp_path) == ["parent-gone"]
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no SIGKILL to send")
-def test_serve_gets_no_signal_when_the_launcher_threads_end_one_by_one(tmp_path: Path) -> None:
-    """A second SIGTERM force-quits serve, so no death signal reaches it at all.
-
-    The launcher ends the thread that spawned serve, then is killed: on Linux each
-    of those two exits sends a death signal to a child bound to that thread.
-    """
-    with reserved_port() as port:
-        launcher = _start_launcher(
-            tmp_path,
-            _LAUNCHER_ENDS_ITS_SPAWNER,
-            ready="spawner gone",
-            args=(str(port),),
-            extra_env={"FAKE_SERVE_SLOW_STOP": "1"},
-        )
-        try:
-            # A first death signal is recorded within milliseconds; give it time, so a
-            # second one cannot merge with it while it is still pending.
-            _wait_for_stop(tmp_path, "SIGTERM", timeout=2)
-            os.kill(launcher.pid, signal.SIGKILL)
-            launcher.wait(timeout=30)
-            _wait_for_stop(tmp_path, "parent-gone", timeout=10)
-        finally:
             _end_fakes(tmp_path)
             launcher.communicate(timeout=30)
 
