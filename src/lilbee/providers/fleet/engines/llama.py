@@ -100,6 +100,7 @@ _PROFILE = RequestProfile(
     batch_overflow=re.compile("too large to process"),
     unreadable_embedding_hint="base64 embedding responses need llama-server b4391 or newer.",
     reasoning_field="reasoning_content",
+    takes_reasoning_budget=True,
     load_hint=_load_hint,
 )
 _PIN_LAUNCH = ["{binary}", "--model", "{model}", "--host", "127.0.0.1", "--port", "{port}"]

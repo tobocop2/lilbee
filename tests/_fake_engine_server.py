@@ -38,6 +38,9 @@ class _Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", 0))
         body = json.loads(self.rfile.read(length) or b"{}")
         engine = self.server.engine
+        if not self.path.endswith("/chat/completions"):
+            self.send_error(404)
+            return
         if body.get("tools"):
             # The client's template probe carries tools; it is not a chat the test holds.
             self._send_answer()

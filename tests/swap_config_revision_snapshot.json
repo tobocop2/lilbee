@@ -1,5 +1,5 @@
 {
-  "revision": 7,
+  "revision": 8,
   "configs": {
     "resident-no-logs": {
       "healthCheckTimeout": 600,

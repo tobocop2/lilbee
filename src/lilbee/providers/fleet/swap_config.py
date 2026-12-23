@@ -99,8 +99,8 @@ CONCURRENCY_LIMIT = 1024
 # 6: every launch command runs under the launch gate, which holds the lock of each card
 # the launch allocates on until the engine answers health. 7: the gate takes a host-wide
 # lock around taking its card locks, and a launch that pins no card reads the card list
-# when it starts.
-SWAP_CONFIG_REVISION = 7
+# when it starts. 8: a chat server is launched with the reasoning limit message.
+SWAP_CONFIG_REVISION = 8
 # The launch gate module (see launch_gate); llama-swap runs it in place of the engine.
 GATE_MODULE = "lilbee.providers.fleet.launch_gate"
 _DEFAULT_CHECK_ENDPOINT = "/health"

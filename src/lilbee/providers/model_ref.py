@@ -21,6 +21,7 @@ from lilbee.catalog.refs import (
 )
 from lilbee.catalog.types import ModelFormat, ModelSource
 from lilbee.providers.base import (
+    REASONING_OPTION,
     ChosenSeed,
     ProviderError,
     ProviderErrorKind,
@@ -269,6 +270,7 @@ def translate_options(options: dict[str, Any], ref: ProviderModelRef) -> dict[st
     if not ref.is_api:
         filtered = filter_options(options)
         filtered.pop("cache_prompt", None)
+        filtered.pop(REASONING_OPTION, None)
         think = filtered.pop("think", None)
         if think is False and ref.provider == ModelSource.OLLAMA:
             # Ollama maps reasoning_effort onto its think field; any value
@@ -276,6 +278,7 @@ def translate_options(options: dict[str, Any], ref: ProviderModelRef) -> dict[st
             filtered["reasoning_effort"] = OLLAMA_NO_THINKING
         return filtered
     api_options = normalize_generation_options(options)
+    api_options.pop(REASONING_OPTION, None)
     if ref.provider == "anthropic":
         # A seed lilbee chose is not the user's to remove, so it is dropped, not refused.
         chosen = isinstance(options.get("seed"), ChosenSeed)

@@ -667,7 +667,7 @@ class TestErrorPaths:
         def _overflow(_req, canonical_model):
             raise ProviderError("context overflow", kind=ProviderErrorKind.CONTEXT_OVERFLOW)
 
-        monkeypatch.setattr("lilbee.server.chat_dispatch.reasoning_cap.dispatch_chat", _overflow)
+        monkeypatch.setattr("lilbee.server.anthropic_api.routes.dispatch_chat", _overflow)
         async with AsyncTestClient(_build_app()) as client:
             resp = await client.post("/v1/messages", json=_body(), headers=_h())
         assert resp.status_code == 400
@@ -700,7 +700,7 @@ class TestErrorPaths:
         def _boom(_req, canonical_model):
             raise RuntimeError("boom")
 
-        monkeypatch.setattr("lilbee.server.chat_dispatch.reasoning_cap.dispatch_chat", _boom)
+        monkeypatch.setattr("lilbee.server.anthropic_api.routes.dispatch_chat", _boom)
         async with AsyncTestClient(_build_app()) as client:
             resp = await client.post("/v1/messages", json=_body(), headers=_h())
         assert resp.status_code == 500
@@ -885,224 +885,41 @@ class TestThinkingControlOnRoute:
         assert resp.status_code == 200
 
 
-class TestReasoningCapOnRoute:
-    """The reasoning cap bounds thinking on /v1/messages, both paths."""
+class TestThinkingBudgetOnRoute:
+    """``budget_tokens`` reaches the provider, which holds the limit on the reasoning."""
 
-    def _cap(self, monkeypatch, chars: int) -> None:
-        from lilbee.core.config import cfg
-
-        monkeypatch.setattr(cfg, "max_reasoning_chars", chars)
-
-    async def test_streaming_cap_stops_thinking_and_forces_an_answer(
-        self, services_with_chat_model, _auth_token, monkeypatch
-    ):
-        self._cap(monkeypatch, 10)
-        services_with_chat_model.provider.chat.side_effect = [
-            FakeProviderStream(
-                [ReasoningDelta("x" * 40), ReasoningDelta("still thinking"), "ignored"]
-            ),
-            FakeProviderStream(["forced answer"]),
-        ]
+    @pytest.mark.parametrize("stream", [True, False])
+    async def test_the_budget_is_a_chat_option(self, services_with_chat_model, _auth_token, stream):
+        provider = services_with_chat_model.provider
+        if stream:
+            provider.chat.return_value = FakeProviderStream(["answer"])
+        else:
+            provider.chat.return_value = ChatResult(
+                text="answer", tool_calls=(), finish_reason=FinishReason.STOP
+            )
         async with AsyncTestClient(_build_app()) as client:
             resp = await client.post(
                 "/v1/messages",
-                json=_body(stream=True, thinking={"type": "enabled"}),
+                json=_body(stream=stream, thinking={"type": "enabled", "budget_tokens": 5000}),
                 headers=_h(),
             )
-        events = _sse_events(resp.content)
-        thinking = "".join(
-            p["delta"]["thinking"]
-            for t, p in events
-            if t == "content_block_delta" and p["delta"]["type"] == "thinking_delta"
-        )
-        text = "".join(
-            p["delta"]["text"]
-            for t, p in events
-            if t == "content_block_delta" and p["delta"]["type"] == "text_delta"
-        )
-        # The cap notice rides the thinking channel, and the answer is the
-        # continuation's -- the capped stream's own answer never arrives.
-        assert "reasoning capped at 10 chars" in thinking
-        assert text == "forced answer"
-        assert "ignored" not in text
+        assert resp.status_code == 200
+        assert provider.chat.call_args.kwargs["options"]["reasoning_budget_tokens"] == 5000
+        assert provider.chat.call_count == 1
 
-    async def test_non_streaming_reasoning_only_turn_is_re_issued(
-        self, services_with_chat_model, _auth_token, monkeypatch
+    @pytest.mark.parametrize("budget", [0, 1023])
+    async def test_a_budget_below_the_anthropic_floor_is_rejected(
+        self, services_with_chat_model, _auth_token, budget
     ):
-        self._cap(monkeypatch, 10)
-        services_with_chat_model.provider.chat.side_effect = [
-            ChatResult(
-                text="",
-                tool_calls=(),
-                finish_reason=FinishReason.STOP,
-                reasoning=("x" * 50,),
-            ),
-            ChatResult(text="forced answer", tool_calls=(), finish_reason=FinishReason.STOP),
-        ]
-        async with AsyncTestClient(_build_app()) as client:
-            resp = await client.post(
-                "/v1/messages", json=_body(thinking={"type": "enabled"}), headers=_h()
-            )
-        blocks = resp.json()["content"]
-        assert {b["type"] for b in blocks} == {"thinking", "text"}
-        assert next(b["text"] for b in blocks if b["type"] == "text") == "forced answer"
-        assert services_with_chat_model.provider.chat.call_count == 2
-
-    async def test_zero_budget_is_rejected_and_cannot_erase_the_cap(
-        self, services_with_chat_model, _auth_token, monkeypatch
-    ):
-        """0 chars reads as unlimited downstream, so the wire refuses it."""
-        self._cap(monkeypatch, 10)
         async with AsyncTestClient(_build_app()) as client:
             resp = await client.post(
                 "/v1/messages",
-                json=_body(thinking={"type": "enabled", "budget_tokens": 0}),
+                json=_body(thinking={"type": "enabled", "budget_tokens": budget}),
                 headers=_h(),
             )
         assert resp.status_code == 400
         assert resp.json()["error"]["type"] == "invalid_request_error"
         services_with_chat_model.provider.chat.assert_not_called()
-
-    async def test_budget_below_the_anthropic_floor_is_rejected(
-        self, services_with_chat_model, _auth_token, monkeypatch
-    ):
-        self._cap(monkeypatch, 64_000)
-        async with AsyncTestClient(_build_app()) as client:
-            resp = await client.post(
-                "/v1/messages",
-                json=_body(thinking={"type": "enabled", "budget_tokens": 1023}),
-                headers=_h(),
-            )
-        assert resp.status_code == 400
-        assert resp.json()["error"]["type"] == "invalid_request_error"
-
-    async def test_budget_at_the_floor_tightens_the_cap(
-        self, services_with_chat_model, _auth_token, monkeypatch
-    ):
-        """1024 tokens is 4096 chars, well under the configured 64000."""
-        self._cap(monkeypatch, 64_000)
-        services_with_chat_model.provider.chat.side_effect = [
-            FakeProviderStream([ReasoningDelta("x" * 5000), "ignored"]),
-            FakeProviderStream(["forced answer"]),
-        ]
-        async with AsyncTestClient(_build_app()) as client:
-            resp = await client.post(
-                "/v1/messages",
-                json=_body(stream=True, thinking={"type": "enabled", "budget_tokens": 1024}),
-                headers=_h(),
-            )
-        events = _sse_events(resp.content)
-        text = "".join(
-            p["delta"]["text"]
-            for t, p in events
-            if t == "content_block_delta" and p["delta"]["type"] == "text_delta"
-        )
-        assert text == "forced answer"
-        assert services_with_chat_model.provider.chat.call_count == 2
-
-    async def test_budget_at_the_floor_cuts_japanese_reasoning_by_tokens(
-        self, services_with_chat_model, _auth_token, monkeypatch
-    ):
-        """1500 Japanese characters cost 4500 tokens, over 1024, though under 4096 characters."""
-        self._cap(monkeypatch, 64_000)
-        services_with_chat_model.provider.chat.side_effect = [
-            FakeProviderStream([ReasoningDelta("東京の人口は" * 250), "ignored"]),
-            FakeProviderStream(["forced answer"]),
-        ]
-        async with AsyncTestClient(_build_app()) as client:
-            resp = await client.post(
-                "/v1/messages",
-                json=_body(stream=True, thinking={"type": "enabled", "budget_tokens": 1024}),
-                headers=_h(),
-            )
-        events = _sse_events(resp.content)
-        text = "".join(
-            p["delta"]["text"]
-            for t, p in events
-            if t == "content_block_delta" and p["delta"]["type"] == "text_delta"
-        )
-        assert text == "forced answer"
-        assert services_with_chat_model.provider.chat.call_count == 2
-
-    async def test_absent_budget_leaves_the_configured_cap(
-        self, services_with_chat_model, _auth_token, monkeypatch
-    ):
-        """With no budget the configured cap still fires, rather than going unlimited.
-
-        Asserting the cap does *not* fire would pass just as well if the absent
-        budget had resolved to 0, which the cap reads as unlimited.
-        """
-        self._cap(monkeypatch, 2_000)
-        services_with_chat_model.provider.chat.side_effect = [
-            FakeProviderStream([ReasoningDelta("x" * 5000)]),
-            FakeProviderStream(["forced answer"]),
-        ]
-        async with AsyncTestClient(_build_app()) as client:
-            resp = await client.post(
-                "/v1/messages",
-                json=_body(stream=True, thinking={"type": "enabled"}),
-                headers=_h(),
-            )
-        events = _sse_events(resp.content)
-        thinking = "".join(
-            p["delta"]["thinking"]
-            for t, p in events
-            if t == "content_block_delta" and p["delta"]["type"] == "thinking_delta"
-        )
-        text = "".join(
-            p["delta"]["text"]
-            for t, p in events
-            if t == "content_block_delta" and p["delta"]["type"] == "text_delta"
-        )
-        assert "reasoning capped at 2000 chars" in thinking
-        assert text == "forced answer"
-        assert services_with_chat_model.provider.chat.call_count == 2
-
-    async def test_budget_tokens_cannot_loosen_the_configured_cap(
-        self, services_with_chat_model, _auth_token, monkeypatch
-    ):
-        """A huge budget must not buy more thinking than the operator allows."""
-        self._cap(monkeypatch, 10)
-        services_with_chat_model.provider.chat.side_effect = [
-            FakeProviderStream([ReasoningDelta("x" * 40), "ignored"]),
-            FakeProviderStream(["forced answer"]),
-        ]
-        async with AsyncTestClient(_build_app()) as client:
-            resp = await client.post(
-                "/v1/messages",
-                json=_body(stream=True, thinking={"type": "enabled", "budget_tokens": 1_000_000}),
-                headers=_h(),
-            )
-        events = _sse_events(resp.content)
-        text = "".join(
-            p["delta"]["text"]
-            for t, p in events
-            if t == "content_block_delta" and p["delta"]["type"] == "text_delta"
-        )
-        assert text == "forced answer"
-        assert services_with_chat_model.provider.chat.call_count == 2
-
-    async def test_uncapped_setting_leaves_long_reasoning_alone(
-        self, services_with_chat_model, _auth_token, monkeypatch
-    ):
-        self._cap(monkeypatch, 0)
-        services_with_chat_model.provider.chat.side_effect = [
-            FakeProviderStream([ReasoningDelta("x" * 400), "answer"]),
-        ]
-        async with AsyncTestClient(_build_app()) as client:
-            resp = await client.post(
-                "/v1/messages",
-                json=_body(stream=True, thinking={"type": "enabled"}),
-                headers=_h(),
-            )
-        events = _sse_events(resp.content)
-        text = "".join(
-            p["delta"]["text"]
-            for t, p in events
-            if t == "content_block_delta" and p["delta"]["type"] == "text_delta"
-        )
-        assert text == "answer"
-        assert services_with_chat_model.provider.chat.call_count == 1
 
 
 COUNT_PATH = "/v1/messages/count_tokens"

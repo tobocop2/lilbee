@@ -1696,7 +1696,7 @@ class TestRouteDispatchErrorBranches:
         def _raise(req: object, *, canonical_model: str | None = None) -> None:
             raise ModelNotFoundError("vendor/missing")
 
-        monkeypatch.setattr("lilbee.server.chat_dispatch.reasoning_cap.dispatch_chat", _raise)
+        monkeypatch.setattr("lilbee.server.chat_completions_api.routes.dispatch_chat", _raise)
         req = CanonicalChatRequest(
             model="vendor/missing",
             messages=(CanonicalMessage(role="user", content="hi"),),
@@ -1716,7 +1716,7 @@ class TestRouteDispatchErrorBranches:
         def _raise(req: object, *, canonical_model: str | None = None) -> None:
             raise ModelDoesNotSupportToolsError("vendor/notools")
 
-        monkeypatch.setattr("lilbee.server.chat_dispatch.reasoning_cap.dispatch_chat", _raise)
+        monkeypatch.setattr("lilbee.server.chat_completions_api.routes.dispatch_chat", _raise)
         req = CanonicalChatRequest(
             model="vendor/notools",
             messages=(CanonicalMessage(role="user", content="hi"),),
@@ -2157,27 +2157,12 @@ class TestReasoningModeOnRoute:
         assert resp.json()["choices"][0]["message"]["content"] == "hello"
 
 
-class TestReasoningCapOnRoute:
-    """The reasoning cap bounds thinking on /v1/chat/completions, both paths."""
+class TestLongReasoningOnRoute:
+    """The route forwards reasoning; the provider holds the limit on it."""
 
-    def _cap(self, monkeypatch, chars: int) -> None:
-        from lilbee.core.config import cfg
-
-        monkeypatch.setattr(cfg, "max_reasoning_chars", chars)
-
-    def _stream_deltas(self, body: bytes):
-        chunks = _sse_to_chunks(body)
-        return [c["choices"][0]["delta"] for c in chunks if isinstance(c, dict) and c["choices"]]
-
-    async def test_streaming_cap_stops_thinking_and_forces_an_answer(
-        self, services_with_chat_model, _auth_token, monkeypatch
-    ):
-        self._cap(monkeypatch, 10)
+    async def test_long_reasoning_is_one_provider_call(self, services_with_chat_model, _auth_token):
         services_with_chat_model.provider.chat.side_effect = [
-            FakeProviderStream(
-                [ReasoningDelta("x" * 40), ReasoningDelta("still thinking"), "ignored"]
-            ),
-            FakeProviderStream(["forced answer"]),
+            FakeProviderStream([ReasoningDelta("x" * 100_000), "answer"]),
         ]
         async with AsyncTestClient(_build_app()) as client:
             resp = await client.post(
@@ -2189,79 +2174,9 @@ class TestReasoningCapOnRoute:
                     "stream": True,
                 },
             )
-        deltas = self._stream_deltas(resp.content)
-        reasoning = "".join(d.get("reasoning_content") or "" for d in deltas)
-        content = "".join(d.get("content") or "" for d in deltas)
-        assert "reasoning capped at 10 chars" in reasoning
-        assert content == "forced answer"
-        assert "ignored" not in content
-
-    async def test_non_streaming_reasoning_only_turn_is_re_issued(
-        self, services_with_chat_model, _auth_token, monkeypatch
-    ):
-        self._cap(monkeypatch, 10)
-        services_with_chat_model.provider.chat.side_effect = [
-            ChatResult(
-                text="",
-                tool_calls=(),
-                finish_reason=FinishReason.STOP,
-                reasoning=("x" * 50,),
-            ),
-            ChatResult(text="forced answer", tool_calls=(), finish_reason=FinishReason.STOP),
-        ]
-        async with AsyncTestClient(_build_app()) as client:
-            resp = await client.post(
-                "/v1/chat/completions",
-                headers=_h(),
-                json={"model": INSTALLED_REF, "messages": [{"role": "user", "content": "hi"}]},
-            )
-        message = resp.json()["choices"][0]["message"]
-        assert message["content"] == "forced answer"
-        assert "reasoning capped at 10 chars" in message["reasoning_content"]
-        assert services_with_chat_model.provider.chat.call_count == 2
-
-    async def test_uncapped_setting_leaves_long_reasoning_alone(
-        self, services_with_chat_model, _auth_token, monkeypatch
-    ):
-        self._cap(monkeypatch, 0)
-        services_with_chat_model.provider.chat.side_effect = [
-            FakeProviderStream([ReasoningDelta("x" * 400), "answer"]),
-        ]
-        async with AsyncTestClient(_build_app()) as client:
-            resp = await client.post(
-                "/v1/chat/completions",
-                headers=_h(),
-                json={
-                    "model": INSTALLED_REF,
-                    "messages": [{"role": "user", "content": "hi"}],
-                    "stream": True,
-                },
-            )
-        deltas = self._stream_deltas(resp.content)
-        content = "".join(d.get("content") or "" for d in deltas)
-        assert content == "answer"
-        assert services_with_chat_model.provider.chat.call_count == 1
-
-    async def test_long_reasoning_that_answered_is_not_re_issued(
-        self, services_with_chat_model, _auth_token, monkeypatch
-    ):
-        """The cap exists to get an answer; a finished turn already has one."""
-        self._cap(monkeypatch, 10)
-        services_with_chat_model.provider.chat.side_effect = [
-            ChatResult(
-                text="real answer",
-                tool_calls=(),
-                finish_reason=FinishReason.STOP,
-                reasoning=("x" * 50,),
-            ),
-        ]
-        async with AsyncTestClient(_build_app()) as client:
-            resp = await client.post(
-                "/v1/chat/completions",
-                headers=_h(),
-                json={"model": INSTALLED_REF, "messages": [{"role": "user", "content": "hi"}]},
-            )
-        assert resp.json()["choices"][0]["message"]["content"] == "real answer"
+        chunks = _sse_to_chunks(resp.content)
+        deltas = [c["choices"][0]["delta"] for c in chunks if isinstance(c, dict) and c["choices"]]
+        assert "".join(d.get("content") or "" for d in deltas) == "answer"
         assert services_with_chat_model.provider.chat.call_count == 1
 
 

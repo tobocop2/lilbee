@@ -76,6 +76,10 @@ class ClosableIterator(Iterator[T_co], Protocol[T_co]):
     def close(self) -> None: ...
 
 
+# The LLMOptions field a request's own reasoning limit travels in.
+REASONING_OPTION = "reasoning_budget_tokens"
+
+
 class LLMOptions(BaseModel):
     """Validated options passed to LLM providers.
     Only these fields are forwarded: everything else is rejected
@@ -104,6 +108,9 @@ class LLMOptions(BaseModel):
     # False makes llama-server evaluate the whole prompt, so a seeded reply does not
     # follow from what its slots hold. The SDK translator drops it for every other provider.
     cache_prompt: bool | None = None
+    # The thinking budget one request asks for, in tokens. The fleet client sends it under
+    # the engine's own name; no other translator forwards it.
+    reasoning_budget_tokens: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Return only non-None values as a dict."""

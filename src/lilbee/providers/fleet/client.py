@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import dataclasses
+import functools
 import json
 import logging
 import math
@@ -28,6 +30,7 @@ from lilbee.core.config import active_config
 from lilbee.core.tokens import cut_to_tokens, estimate_tokens
 from lilbee.core.vectors import Vector
 from lilbee.providers.base import (
+    REASONING_OPTION,
     ChatResult,
     ChatStreamItem,
     ChatToolResult,
@@ -54,6 +57,19 @@ from lilbee.providers.fleet.repeat_guard import RepeatedLineGuard
 from lilbee.providers.fleet.rerank_pair import RerankPair, cut_longest_first
 from lilbee.providers.fleet.swap_manager import RUNNING_PATH, UNLOAD_PATH, ready_model_ids
 from lilbee.providers.reasoning import ThinkTagSplitter, message_parts
+from lilbee.providers.reasoning_limit import (
+    BUDGET_MESSAGE,
+    STOP_THINKING_PROMPT,
+    EngineLimitWatch,
+    ReasoningLimit,
+    cut_reasoning,
+    reasoning_limit,
+    recut_result,
+    refuse_reasoning,
+    refused_message,
+    refused_result,
+    strip_reasoning,
+)
 from lilbee.providers.roles import RerankMode
 from lilbee.providers.truncation import note_cut_to_limit, note_truncated
 from lilbee.runtime.asyncio_loop import run_main
@@ -770,6 +786,7 @@ _NO_RERANK_PAIR_ERROR = (
 _NO_COUNT_ROUTE_ERROR = "This inference engine has no token count route."
 _HEALTH_PATH = "/health"
 _CHAT_PATH = "/v1/chat/completions"
+_CONTROL_PATH = f"{_CHAT_PATH}/control"
 _CONTEXT_OVERFLOW_TEXT = (
     "The conversation exceeds this model's context window. "
     "Start a new conversation or shorten the input."
@@ -1582,6 +1599,30 @@ class LlamaServerClient:
         tool-call syntax into structured ``message.tool_calls``. When a model
         instead emits a bare-JSON call as content (a native miss), recover it.
         """
+        ask = functools.partial(
+            self._tools_once,
+            tools=tools,
+            tool_choice=tool_choice,
+            options=options,
+            with_defaults=with_defaults,
+        )
+        result, reasoning = ask(messages)
+        only_reasoned = not result.tool_calls and not result.content.strip() and reasoning
+        if only_reasoned and self._refuses_by_resend(options):
+            log.warning("%s", refused_message(self._spoken_model))
+            result, _ = ask(_with_prompt(messages, STOP_THINKING_PROMPT))
+        return result
+
+    def _tools_once(
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        *,
+        tools: list[dict[str, Any]],
+        tool_choice: str | dict[str, Any] | None,
+        options: dict[str, Any] | None,
+        with_defaults: bool,
+    ) -> tuple[ChatToolResult, tuple[str, ...]]:
+        """One tool-call request: the result, and the reasoning the server sent with it."""
         self._refuse_past_window(messages, tools)
         payload: dict[str, Any] = {
             "model": self._model,
@@ -1593,14 +1634,20 @@ class LlamaServerClient:
         if tool_choice is not None:
             payload["tool_choice"] = tool_choice
         with self._track():
+            watch = self._engine_limit(
+                payload, payload["messages"], tools, tool_choice, options, stream=False
+            )
             resp = self._http.post(_CHAT_PATH, json=payload)
             self._raise_for_status(resp)
             message = resp.json()["choices"][0]["message"]
-        _, content = _message_parts(message, self._profile.reasoning_field, self._lift_reasoning)
+        reasoning, content = _message_parts(
+            message, self._profile.reasoning_field, self._lift_reasoning
+        )
+        _report_finished(watch, reasoning)
         native = _parse_native_tool_calls(message.get("tool_calls"))
         if native:
-            return ChatToolResult(content=content, tool_calls=native)
-        return _recover_bare_json_tool_calls(content)
+            return ChatToolResult(content=content, tool_calls=native), reasoning
+        return _recover_bare_json_tool_calls(content), reasoning
 
     def chat_result(
         self,
@@ -1621,8 +1668,53 @@ class LlamaServerClient:
         strict alternation up front when this server's template needs it (see
         :meth:`_prepare_chat_messages`).
         """
+        prepared = self._prepare_chat_messages(messages)
+        ask = functools.partial(
+            self._result_once,
+            tools=tools,
+            tool_choice=tool_choice,
+            with_defaults=with_defaults,
+        )
+        result = ask(prepared, options=options)
+
+        def again(prompt: str, resent: dict[str, Any] | None) -> ChatResult:
+            return ask(self._prepare_chat_messages(_with_prompt(messages, prompt)), options=resent)
+
+        if self._refuses_by_resend(options):
+            return refused_result(
+                result,
+                resend=lambda prompt: again(prompt, options),
+                model=self._spoken_model,
+            )
+        if self._thinking_off(options):
+            return dataclasses.replace(result, reasoning=())
+        if not self._cuts_reasoning(options):
+            return result
+        return recut_result(
+            result,
+            limit=lambda: self._limit_for(
+                prepared,
+                tools,
+                tool_choice,
+                options,
+                self._wire_options(options, with_defaults=with_defaults),
+            ),
+            resend=lambda prompt: again(prompt, _without_thinking(options)),
+            model=self._spoken_model,
+        )
+
+    def _result_once(
+        self,
+        prepared: Sequence[Mapping[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None,
+        tool_choice: str | dict[str, Any] | None,
+        options: dict[str, Any] | None,
+        with_defaults: bool,
+    ) -> ChatResult:
+        """One non-streaming chat request for messages already shaped for this server."""
         payload = self._chat_payload(
-            self._prepare_chat_messages(messages),
+            prepared,
             tools,
             tool_choice,
             options,
@@ -1630,6 +1722,7 @@ class LlamaServerClient:
             with_defaults=with_defaults,
         )
         with self._track():
+            watch = self._engine_limit(payload, prepared, tools, tool_choice, options, stream=False)
             resp = self._http.post(_CHAT_PATH, json=payload)
             self._raise_for_status(resp)
             body = dict(resp.json())
@@ -1640,6 +1733,7 @@ class LlamaServerClient:
             message, self._profile.reasoning_field, self._lift_reasoning
         )
         finish_reason = _coerce_finish_reason(choice.get("finish_reason"))
+        _report_finished(watch, reasoning)
         native = _parse_native_tool_calls(message.get("tool_calls"))
         if native:
             return ChatResult(
@@ -1696,6 +1790,39 @@ class LlamaServerClient:
         """
         prepared = self._prepare_chat_messages(messages)
         stream = self._open_chat_stream(prepared, tools, tool_choice, options, with_defaults)
+        if self._refuses_by_resend(options):
+            stream = refuse_reasoning(
+                stream,
+                resend=lambda prompt: self._open_chat_stream(
+                    self._prepare_chat_messages(_with_prompt(messages, prompt)),
+                    tools,
+                    tool_choice,
+                    options,
+                    with_defaults,
+                ),
+                model=self._spoken_model,
+            )
+        elif self._thinking_off(options):
+            stream = strip_reasoning(stream)
+        elif self._cuts_reasoning(options):
+            stream = cut_reasoning(
+                stream,
+                limit=lambda: self._limit_for(
+                    prepared,
+                    tools,
+                    tool_choice,
+                    options,
+                    self._wire_options(options, with_defaults=with_defaults),
+                ),
+                resend=lambda prompt: self._open_chat_stream(
+                    self._prepare_chat_messages(_with_prompt(messages, prompt)),
+                    tools,
+                    tool_choice,
+                    _without_thinking(options),
+                    with_defaults,
+                ),
+                model=self._spoken_model,
+            )
         return _recover_bare_json_stream(stream) if tools else stream
 
     def _open_chat_stream(
@@ -1710,6 +1837,7 @@ class LlamaServerClient:
         payload = self._chat_payload(
             messages, tools, tool_choice, options, stream=True, with_defaults=with_defaults
         )
+        watch: EngineLimitWatch | None = None
         splitter = ThinkTagSplitter()
         on_prefill = self._on_prefill
         prefilling = False
@@ -1717,38 +1845,43 @@ class LlamaServerClient:
         ended = False
         bounded: httpx.Request | None = None
         try:
-            with (
-                self._track(),
-                self._http.stream("POST", _CHAT_PATH, json=payload) as resp,
-            ):
-                self._raise_for_status(resp)
-                bounded = self._bound_body(resp)
-                self._abortable(resp)
-                for line in self._body_lines(resp):
-                    if on_prefill is not None:
-                        progress = _prefill_progress(line)
-                        if progress is not None:
-                            prefilling = True
-                            on_prefill(progress)
-                    for item in _parse_sse_stream_items(
-                        line, splitter, self._profile.reasoning_field, self._lift_reasoning
-                    ):
-                        if prefilling and on_prefill is not None:
-                            # The first real frame proves prefill is over.
-                            prefilling = False
-                            on_prefill(None)
+            with self._track():
+                watch = self._engine_limit(
+                    payload, messages, tools, tool_choice, options, stream=True
+                )
+                with self._http.stream("POST", _CHAT_PATH, json=payload) as resp:
+                    self._raise_for_status(resp)
+                    bounded = self._bound_body(resp)
+                    self._abortable(resp)
+                    for line in self._body_lines(resp):
+                        if on_prefill is not None:
+                            progress = _prefill_progress(line)
+                            if progress is not None:
+                                prefilling = True
+                                on_prefill(progress)
+                        for item in _parse_sse_stream_items(
+                            line, splitter, self._profile.reasoning_field, self._lift_reasoning
+                        ):
+                            if prefilling and on_prefill is not None:
+                                # The first real frame proves prefill is over.
+                                prefilling = False
+                                on_prefill(None)
+                            started = True
+                            ended |= isinstance(item, StreamFinish)
+                            _watch_item(watch, item, line)
+                            yield item
+                        ended |= _is_done_line(line)
+                    for item in splitter.finish():
                         started = True
-                        ended |= isinstance(item, StreamFinish)
                         yield item
-                    ended |= _is_done_line(line)
-                for item in splitter.finish():
-                    started = True
-                    yield item
-                _raise_if_cut(started=started, ended=ended)
+                    _raise_if_cut(started=started, ended=ended)
+                    _report_finished(watch, ())
         except httpx.TransportError as exc:
             _raise_stream_failure(exc, started=started, bounded=bounded)
             raise
         finally:
+            if watch is not None:
+                watch.close()
             # A stream that dies or is closed mid-prefill must not leave a
             # stale in-progress reading on the status surface.
             if prefilling and on_prefill is not None:
@@ -1778,6 +1911,99 @@ class LlamaServerClient:
             payload["tool_choice"] = tool_choice
         payload.update(self._wire_options(options, with_defaults=with_defaults))
         return payload
+
+    @property
+    def _spoken_model(self) -> str:
+        """The model name a user recognises."""
+        return self.model_ref or self._model
+
+    def _thinking_off(self, options: dict[str, Any] | None) -> bool:
+        """True for a chat client whose request turns thinking off."""
+        template_args = (options or {}).get("chat_template_kwargs") or {}
+        return self._lift_reasoning and template_args.get("enable_thinking") is False
+
+    def _thinks(self, options: dict[str, Any] | None) -> bool:
+        """True for a chat client whose request leaves thinking on."""
+        return self._lift_reasoning and not self._thinking_off(options)
+
+    def _refuses_by_resend(self, options: dict[str, Any] | None) -> bool:
+        """True when thinking is off and the engine takes no budget to hold it there."""
+        return not self._profile.takes_reasoning_budget and self._thinking_off(options)
+
+    def _cuts_reasoning(self, options: dict[str, Any] | None) -> bool:
+        """True when the client, not the engine, must stop the reasoning."""
+        return not self._profile.takes_reasoning_budget and self._thinks(options)
+
+    def _limit_for(
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        tools: Sequence[Mapping[str, Any]] | None,
+        tool_choice: str | dict[str, Any] | None,
+        options: dict[str, Any] | None,
+        body: Mapping[str, Any],
+    ) -> ReasoningLimit:
+        """The reasoning limit of one turn; *body* holds the output cap the server reads."""
+        prompt_tokens = (
+            self._prompt_tokens(messages, tools, tool_choice, options) if self._chat_ctx else 0
+        )
+        return reasoning_limit(
+            ctx=self._chat_ctx,
+            prompt_tokens=prompt_tokens,
+            max_tokens=body.get(self._profile.option_names.get("max_tokens", "max_tokens")),
+            request=(options or {}).get(REASONING_OPTION),
+        )
+
+    def _prompt_tokens(
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        tools: Sequence[Mapping[str, Any]] | None,
+        tool_choice: str | dict[str, Any] | None,
+        options: dict[str, Any] | None,
+    ) -> int:
+        """The tokens of the prompt, or an estimate when the server cannot count them."""
+        try:
+            return self.count_chat_prompt_tokens(
+                messages, tools=tools, tool_choice=tool_choice, options=options
+            )
+        except (NotImplementedError, ProviderError, httpx.HTTPError, KeyError, ValueError) as exc:
+            log.debug("Estimating the prompt of %s: %s", self._spoken_model, exc)
+            return estimate_tokens("\n".join(_message_text(message) for message in messages))
+
+    def _engine_limit(
+        self,
+        payload: dict[str, Any],
+        messages: Sequence[Mapping[str, Any]],
+        tools: Sequence[Mapping[str, Any]] | None,
+        tool_choice: str | dict[str, Any] | None,
+        options: dict[str, Any] | None,
+        *,
+        stream: bool,
+    ) -> EngineLimitWatch | None:
+        """Put the thinking budget in *payload*, for an engine that takes one.
+
+        A request with thinking off gets a budget of zero and no watch.
+        """
+        if not self._profile.takes_reasoning_budget:
+            return None
+        if self._thinking_off(options):
+            payload["thinking_budget_tokens"] = 0
+        if not self._thinks(options):
+            return None
+        limit = self._limit_for(messages, tools, tool_choice, options, payload)
+        if limit.tokens is not None:
+            payload["thinking_budget_tokens"] = limit.tokens
+            payload["reasoning_budget_message"] = BUDGET_MESSAGE
+        if stream and limit.seconds:
+            payload["reasoning_control"] = True
+        return EngineLimitWatch(limit, self._spoken_model, self._end_thinking)
+
+    def _end_thinking(self, completion_id: str) -> None:
+        """Ask the server to end the thinking of a running turn."""
+        resp = self._http.post(
+            self._native_route(_CONTROL_PATH),
+            json={"id": completion_id, "action": "reasoning_end"},
+        )
+        resp.raise_for_status()
 
     def _refuse_past_window(
         self, messages: Sequence[Mapping[str, Any]], tools: Sequence[Mapping[str, Any]] | None
@@ -1854,6 +2080,8 @@ class LlamaServerClient:
         defaults = self._default_options if with_defaults else {}
         given = {**defaults, **self._file_sampling, **(options or {})}
         wire = {self._profile.option_names.get(k, k): v for k, v in given.items()}
+        # The thinking budget goes to the server under its own name, see _engine_limit.
+        wire.pop(REASONING_OPTION, None)
         if not self._profile.takes_cache_prompt:
             wire.pop("cache_prompt", None)
         if not self._profile.takes_seed and isinstance(wire.get("seed"), ChosenSeed):
@@ -3253,6 +3481,43 @@ def _sse_data_body(line: str) -> str | None:
     if not line.startswith(_DATA_PREFIX):
         return None
     return line[len(_DATA_PREFIX) :].strip()
+
+
+def _with_prompt(messages: Sequence[Mapping[str, Any]], prompt: str) -> list[Mapping[str, Any]]:
+    """*messages* followed by one user message holding *prompt*."""
+    return [*messages, {"role": "user", "content": prompt}]
+
+
+def _without_thinking(options: dict[str, Any] | None) -> dict[str, Any]:
+    """*options* with the model's thinking turned off."""
+    given = dict(options or {})
+    template_args = dict(given.get("chat_template_kwargs") or {})
+    given["chat_template_kwargs"] = {**template_args, "enable_thinking": False}
+    return given
+
+
+def _report_finished(watch: EngineLimitWatch | None, reasoning: tuple[str, ...]) -> None:
+    """Report a cut the engine made in a turn that is over."""
+    if watch is not None:
+        watch.reasoning("".join(reasoning), None)
+        watch.answered()
+
+
+def _watch_item(watch: EngineLimitWatch | None, item: ChatStreamItem, line: str) -> None:
+    """Show one stream frame to the limit watch."""
+    if watch is None:
+        return
+    if isinstance(item, ReasoningDelta):
+        completion_id = _completion_id(line) if watch.needs_completion_id else None
+        watch.reasoning(item.text, completion_id)
+    elif isinstance(item, str | ToolCallDelta | StreamFinish):
+        watch.answered()
+
+
+def _completion_id(line: str) -> str | None:
+    """The completion id the SSE line of a parsed frame carries."""
+    completion_id = json.loads(_sse_data_body(line) or "{}").get("id")
+    return str(completion_id) if completion_id else None
 
 
 def _parse_sse_stream_items(

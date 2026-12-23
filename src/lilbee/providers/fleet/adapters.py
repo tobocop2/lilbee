@@ -21,6 +21,7 @@ from lilbee.core.config.enums import RerankerType
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.binary import engine_help, help_lists_option, help_lists_value
 from lilbee.providers.fleet.rerank_pair import rerank_pair_from_meta
+from lilbee.providers.reasoning_limit import BUDGET_MESSAGE
 from lilbee.providers.roles import RerankMode, WorkerRole
 from lilbee.runtime.cpu import engine_thread_count
 
@@ -28,6 +29,7 @@ log = logging.getLogger(__name__)
 
 _HOST = "127.0.0.1"
 # llama-server batch flags; gguf-parser accepts the same names, so vram.py shares these.
+FLAG_REASONING_BUDGET_MESSAGE = "--reasoning-budget-message"
 FLAG_BATCH_SIZE = "--batch-size"
 FLAG_UBATCH_SIZE = "--ubatch-size"
 FLAG_DEVICE = "--device"
@@ -116,7 +118,16 @@ ROLE_SPECS: dict[WorkerRole, RoleServerSpec] = {
         # by default the server continues its text instead of answering, and rejects
         # two trailing assistant messages with a 400. Agents compacting their history
         # send both shapes, and OpenAI's API accepts them.
-        extra_args=("--jinja", "--reasoning-format", "deepseek", "--no-prefill-assistant"),
+        # --reasoning-budget-message is the text before a forced end of thinking; a build
+        # that reads it only at launch gets it here.
+        extra_args=(
+            "--jinja",
+            "--reasoning-format",
+            "deepseek",
+            "--no-prefill-assistant",
+            FLAG_REASONING_BUDGET_MESSAGE,
+            BUDGET_MESSAGE,
+        ),
         server_capable=True,
     ),
     WorkerRole.EMBED: RoleServerSpec(
@@ -379,6 +390,9 @@ _OPTIONAL_FLAGS: dict[str, _OptionalFlag] = {
     "--jinja": _OptionalFlag(0, "the model's chat template is not applied"),
     "--reasoning-format": _OptionalFlag(1, "reasoning text stays in the answer"),
     "--no-prefill-assistant": _OptionalFlag(0, "a trailing assistant message is continued"),
+    FLAG_REASONING_BUDGET_MESSAGE: _OptionalFlag(
+        1, "a reasoning limit stops the thinking without a sentence"
+    ),
     _FLAG_POOLING: _OptionalFlag(1, "the model's own pooling applies"),
     FLAG_KV_UNIFIED: _OptionalFlag(0, "the slots keep separate KV caches"),
     FLAG_NO_CONTEXT_SHIFT: _OptionalFlag(0, "the engine keeps its own context shift default"),
