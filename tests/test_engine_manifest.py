@@ -311,21 +311,21 @@ def test_no_adapter_keeps_a_single_pack_digest() -> None:
 SHIPPED_LLAMA = {
     ("Darwin", "arm64"): (
         "macos-arm64-metal",
-        "3a615c8c4eded626994bcc7b769c9918866faa476c1bf5cba42494bbf96496ee",
-        "engine-packs-20261223-llama4",
-        3,
+        "b66da9403d1bbde0a0b62971d0c9cd2d9439cf233d8f58c7f0143e78f6321087",
+        "engine-packs-20261223-llama6",
+        4,
     ),
     ("Linux", "x86_64"): (
         "linux-x86_64-cpu",
-        "29185ad9a9317a6e5080fc56e6f27a68ab66b1badb6a98de25b37a61fa198a87",
-        "engine-packs-20261223-llama4",
-        3,
+        "2ea67fd3a85838b53cee4d3197c0a26b6762ae83a8dfb3e4ac8e54267073191e",
+        "engine-packs-20261223-llama6",
+        4,
     ),
     ("Windows", "AMD64"): (
         "windows-x86_64-cpu",
-        "8306ad822fd1e38752985a034be71b47032db91ce427beb1910a4f75205a03eb",
-        "engine-packs-20261223-llama4",
-        4,
+        "5a5a651524f672a33412a9c3728104a3323a84f144b652d6da4255aeb5c960d3",
+        "engine-packs-20261223-llama6",
+        5,
     ),
 }
 
@@ -348,13 +348,13 @@ def test_each_host_resolves_its_own_llama_pack_from_the_shipped_table(
 SHIPPED_LLAMA_CUDA = {
     ("Linux", "x86_64"): (
         "linux-x86_64-cuda",
-        "553f552a236fd728270d9444962cd2ecac298a7b2cbba73db184f7b5422635d1",
-        "engine-packs-20261223-llama4",
+        "2efcd79ebc8ba53cc0af61733e7b22403420f725657da2bf5c73e8b066a374bb",
+        "engine-packs-20261223-llama6",
     ),
     ("Windows", "AMD64"): (
         "windows-x86_64-cuda",
-        "a0c61c7905a1544e1dc76fcf5a9e052fab3725b38c4305503b90258d391f1d0e",
-        "engine-packs-20261223-llama4",
+        "5377403aaa1fd2408d2c36e37261989184889d4f0dbd946aae8127f81bfa7c9b",
+        "engine-packs-20261223-llama6",
     ),
 }
 
@@ -414,12 +414,12 @@ def test_an_apple_silicon_host_resolves_the_mlx_pack_from_the_shipped_table(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pin = _pin(monkeypatch, EngineName.MLX, "Darwin", "arm64")
-    assert pin["sha256"] == "4575ae20ba50b79b738fccd1cc0502afc3b2402e1c2c1042b7087499df8c1d22"
+    assert pin["sha256"] == "5253af7196d3271211a97c0fa36b9d2eb47b949da3023c7b96c4fe19ffc76431"
     assert list(pin["platforms"]) == ["macos-arm64-metal"]
     row = pin["platforms"]["macos-arm64-metal"]
     assert row["url"].startswith(
         "https://github.com/tobocop2/lilbee-engine-packs/releases/download/"
-        "engine-packs-20261207-ik4-mlx2/"
+        "engine-packs-20261223-mlx3/"
     )
     assert row["min_os"] == "14.0"
 

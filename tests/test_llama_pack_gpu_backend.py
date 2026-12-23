@@ -431,24 +431,24 @@ def test_the_rocm_gfx_set_is_the_target_list_of_the_pack_build_less_gfx906() -> 
             "x86_64",
             ("gfx1100",),
             "linux-x86_64-rocm",
-            "9d2f7a2b91e9f0700f3965477a1356183e36b5441c2c8ba0606349f5d700bda8",
-            622386996,
+            "e9518a67f5ffa070ced2cc7c660d1bd3fbf8211c88d5ee0e52f59a79f850414c",
+            622393996,
         ),
         (
             "Linux",
             "x86_64",
             (),
             "linux-x86_64-vulkan",
-            "f224ca498261a5900b09d9a0db311538cd15812b6ef3ddcec77e7e62793adc90",
-            53432714,
+            "303213f02255eba511f1ce67a164868d75b2056495e7804896a1d1cfcd9ed6c7",
+            53439714,
         ),
         (
             "Windows",
             "AMD64",
             (),
             "windows-x86_64-vulkan",
-            "3a3c70fd2ffcdf407624c872056cfeb4c8a5fac8eabe17f452a6348d45bc4203",
-            57174992,
+            "c1169a182dd6894e97b9c558419570a6e5305b7ec2c159eb83bcd0129a57b340",
+            41278048,
         ),
     ],
 )
@@ -473,7 +473,7 @@ def test_the_shipped_table_pins_the_published_wheel_of_each_gpu_cell(
     row = engine_manifest.MANIFESTS["llama.cpp"][VERSION][cell]
     assert row["url"].startswith(
         "https://github.com/tobocop2/lilbee-engine-packs/releases/download/"
-        "engine-packs-20261223-llama4/"
+        "engine-packs-20261223-llama6/"
     )
     filename = row["url"].rsplit("/", 1)[1]
     build = "4" if system == "Windows" else "3"
