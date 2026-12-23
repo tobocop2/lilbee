@@ -88,3 +88,8 @@ build_step() {
   [ "$(tail -n 2 "${CALLS}")" = "gh release edit v1.2.3 --repo tobocop2/lilbee --prerelease=false --latest
 gh workflow run pages.yml --repo tobocop2/lilbee" ]
 }
+
+@test "the Pages workflow accepts the dispatch a manual promotion sends" {
+  run yq -r '.on | has("workflow_dispatch")' "${REPO_ROOT}/.github/workflows/pages.yml"
+  [ "$output" = "true" ]
+}
