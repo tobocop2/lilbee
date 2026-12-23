@@ -13,7 +13,7 @@ from lilbee.providers.base import NoAnswerError, ProviderError, ReasoningDelta
 from lilbee.providers.engine_params import chat_options_to_kwargs
 from lilbee.providers.fleet.adapters import ROLE_SPECS
 from lilbee.providers.fleet.client import LlamaServerClient
-from lilbee.providers.fleet.engines import llama, mlx
+from lilbee.providers.fleet.engines import llama, mlx, openvino
 from lilbee.providers.model_ref import parse_model_ref, translate_options
 from lilbee.providers.reasoning_limit import (
     BUDGET_MESSAGE,
@@ -429,9 +429,7 @@ class TestThinkingOff:
             list(client.chat_stream_items(_MESSAGES))
         assert len(engine.chats) == 2
 
-    @pytest.mark.parametrize(
-        ("options", "message"), [({}, _AT_LIMIT), ({"think": False}, _PLAIN)]
-    )
+    @pytest.mark.parametrize(("options", "message"), [({}, _AT_LIMIT), ({"think": False}, _PLAIN)])
     def test_sdk_stream_stops_a_second_call_that_runs_on(self, options, message):
         cfg.max_reasoning_tokens = 100
         long = [StreamChunk(content="", reasoning="x" * 400) for _ in range(9)]
@@ -450,8 +448,9 @@ class TestThinkingOff:
         assert backend.complete_stream.call_count == 2
 
     def test_the_second_call_with_thinking_off_is_limited_by_its_own_room(self):
-        engine = _LongerSecondPrompt((["t"], ""), (["x" * 4000] * 3, "never"), field="reasoning")
-        client = _client(engine, profile=mlx._PROFILE)
+        engine = _LongerSecondPrompt((["t"], ""), (["x" * 4000] * 3, "never"))
+        # An engine that counts prompts and takes no reasoning budget.
+        client = _client(engine, profile=openvino._PROFILE)
         items: list[object] = []
         with pytest.raises(NoAnswerError, match=_PLAIN):
             items.extend(client.chat_stream_items(_MESSAGES, options=_OFF))
@@ -512,6 +511,13 @@ class TestThinkingOff:
         with pytest.raises(NoAnswerError, match=_PLAIN):
             client.chat_tools(_MESSAGES, tools=_TOOLS, options=_OFF)
         assert len(engine.chats) == 2
+
+    def test_a_second_tool_turn_that_only_calls_a_tool_is_kept(self):
+        call = '{"name": "f", "arguments": {}}'
+        engine = _Engine((["t"], ""), (["more"], call), field="reasoning")
+        client = _client(engine, profile=mlx._PROFILE)
+        result = client.chat_tools(_MESSAGES, tools=_TOOLS, options=_OFF)
+        assert (result.content, [c.name for c in result.tool_calls]) == ("", ["f"])
 
     def test_sdk_result_is_asked_again_and_carries_no_reasoning(self):
         backend = MagicMock()

@@ -68,6 +68,7 @@ from lilbee.providers.reasoning_limit import (
     refuse_reasoning,
     refused_message,
     refused_result,
+    require_tool_answer,
     strip_reasoning,
 )
 from lilbee.providers.roles import RerankMode
@@ -1611,6 +1612,7 @@ class LlamaServerClient:
         if only_reasoned and self._refuses_by_resend(options):
             log.warning("%s", refused_message(self._spoken_model))
             result, _ = ask(_with_prompt(messages, STOP_THINKING_PROMPT))
+            require_tool_answer(result, self._spoken_model)
         return result
 
     def _tools_once(

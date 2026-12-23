@@ -17,6 +17,7 @@ from lilbee.providers.base import (
     TokenUsage,
     ToolCall,
     ToolCallDelta,
+    reply_of,
 )
 from lilbee.providers.reasoning_limit import (
     BUDGET_MESSAGE,
@@ -313,7 +314,9 @@ class TestCutReasoning:
     ):
         second = [ReasoningDelta("abcdefghijkl")]
         with pytest.raises(NoAnswerError, match=message):
-            _cut([ReasoningDelta("x" * 30)], ReasoningLimit(3, part), second, ReasoningLimit(3, part))
+            _cut(
+                [ReasoningDelta("x" * 30)], ReasoningLimit(3, part), second, ReasoningLimit(3, part)
+            )
 
     def test_a_stop_at_the_time_limit_does_not_name_the_setting(self):
         limit = ReasoningLimit(None, _ROOM, seconds=-1)
@@ -339,6 +342,15 @@ def _result(text="", reasoning=("abcdefghijkl",), tool_calls=(), usage=None) -> 
         reasoning=reasoning,
         usage=usage or TokenUsage(),
     )
+
+
+class TestReplyOf:
+    def test_an_error_with_no_reply_reaches_an_internal_call(self):
+        def _call() -> ChatResult:
+            raise NoAnswerError("no reply")
+
+        with pytest.raises(NoAnswerError, match="no reply"):
+            reply_of(_call, internal=True)
 
 
 class TestRecutResult:

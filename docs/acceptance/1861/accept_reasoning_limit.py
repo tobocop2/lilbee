@@ -48,6 +48,7 @@ from typer.testing import CliRunner
 from lilbee.app.services import set_services
 from lilbee.cli import app as cli_app
 from lilbee.core.config import cfg
+from lilbee.providers.base import NoAnswerError
 from lilbee.providers.engine_params import chat_options_to_kwargs
 from lilbee.providers.fleet.client import LlamaServerClient
 from lilbee.providers.fleet.engines import llama, mlx
@@ -586,7 +587,12 @@ def other_engine_rows(url: str) -> None:
     def check() -> str | None:
         scene(think=20_000)
         wire(url, 8192, profile=mlx._PROFILE)
-        searcher_stream()
+        try:
+            searcher_stream()
+        except NoAnswerError:  # the second request reasons past the limit too
+            pass
+        else:
+            return "a second request that only reasoned ended without an error"
         if "thinking_budget_tokens" in SCENE.chats[0]:
             return "budget sent to an engine that does not read it"
         if len(SCENE.chats) != 2:

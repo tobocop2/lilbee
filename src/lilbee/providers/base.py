@@ -383,6 +383,16 @@ class NoAnswerError(ProviderError):
         self.result = result
 
 
+def reply_of(call: Callable[[], ChatResult], *, internal: bool) -> ChatResult:
+    """The reply of *call*; an *internal* call reads a missing answer as the reply sent."""
+    try:
+        return call()
+    except NoAnswerError as exc:
+        if not internal or exc.result is None:
+            raise
+        return exc.result
+
+
 def ocr_page_text(result: ChatResult) -> str:
     """The text of a vision OCR reply; a cut or unverifiable reply is a failed page."""
     if result.finish_reason is FinishReason.LENGTH:

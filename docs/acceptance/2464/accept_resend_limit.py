@@ -64,6 +64,7 @@ from lilbee.server.chat_completions_api.routes import completions_router
 from lilbee.server.routes.search import chat_route, chat_stream_route
 from lilbee.wiki.page import request_wiki_text
 from lilbee.wiki.stats import BuildStats
+from tests.conftest import make_mock_services
 from tests.server.chat_completions_api.test_routes import (
     INSTALLED_REF,
     _installed_chat_model,
@@ -525,8 +526,7 @@ HISTORY = [
 ]
 ENTITY_SCHEMA = EntitySchema(types=[EntityType(name="part", kind=ExtractorKind.LLM)])
 CHUNKS = [
-    {"chunk": f"filter {i}", "source": "a.md", "chunk_index": i, "page_start": 1}
-    for i in range(16)
+    {"chunk": f"filter {i}", "source": "a.md", "chunk_index": i, "page_start": 1} for i in range(16)
 ]
 
 
@@ -551,7 +551,9 @@ def _only_reasons() -> tuple[SdkLLMProvider, MagicMock]:
 
 
 def _searcher(provider: SdkLLMProvider) -> Searcher:
-    return Searcher(cfg, provider, MagicMock(), MagicMock(), MagicMock(), MagicMock())
+    store = MagicMock()
+    store.entity_schema_state.return_value = None
+    return Searcher(cfg, provider, store, MagicMock(), MagicMock(), MagicMock())
 
 
 def _extraction(provider: SdkLLMProvider) -> Any:
@@ -578,12 +580,12 @@ def _compaction(provider: SdkLLMProvider) -> Any:
 
 
 def _enrichment(provider: SdkLLMProvider) -> Any:
-    set_services(_services_with(provider, [_installed_chat_model()]))
+    set_services(make_mock_services(provider=provider))
     return _enrich_texts(["a", "b"], "head", "a.md")
 
 
 def _memory_extraction(provider: SdkLLMProvider) -> Any:
-    set_services(_services_with(provider, [_installed_chat_model()]))
+    set_services(make_mock_services(provider=provider))
     return auto_extract("where is the van?", "in the yard")
 
 

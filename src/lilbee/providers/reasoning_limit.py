@@ -18,9 +18,9 @@ from lilbee.core.tokens import BUDGET_CHARS_PER_TOKEN, TextWeight, cut_to_tokens
 from lilbee.providers.base import (
     ChatResult,
     ChatStreamItem,
+    ChatToolResult,
     ClosableIterator,
-    ProviderError,
-    ProviderErrorKind,
+    NoAnswerError,
     ReasoningDelta,
     TokenUsage,
     ToolCallDelta,
@@ -45,7 +45,9 @@ STOP_THINKING_PROMPT = (
 )
 """The user message that opens the second call of a turn lilbee stopped."""
 
-_NO_ANSWER_MESSAGE = (
+_NO_ANSWER_MESSAGE = "{model} gave no answer. Use another model."
+
+_NO_ANSWER_AT_LIMIT_MESSAGE = (
     "{model} gave no answer after lilbee stopped its reasoning. "
     "Use another model, or set a higher max_reasoning_tokens."
 )
@@ -63,6 +65,9 @@ class LimitPart(StrEnum):
     TIME = "time"
     SETTING = "setting"
     REQUEST = "request"
+
+
+_PARTS_THE_SETTING_RAISES = frozenset({LimitPart.CEILING, LimitPart.SETTING})
 
 
 @dataclasses.dataclass(frozen=True)
@@ -251,7 +256,8 @@ def cut_reasoning(
     log.warning("%s", stop_message(model, spent.limit, part))
     yield ReasoningDelta(_notice(spent.limit, part))
     prompt = stop_thinking_prompt(_kept("".join(spent.parts), spent.limit))
-    yield from _last_call(resend(prompt), functools.partial(resend_limit, prompt), model)
+    second_limit = functools.partial(resend_limit, prompt)
+    yield from _last_call(resend(prompt), second_limit, model, part)
 
 
 def _limited(
@@ -293,20 +299,30 @@ def _is_answer(item: ChatStreamItem) -> bool:
 
 
 def _last_call(
-    items: Iterator[ChatStreamItem], limit: Callable[[], ReasoningLimit], model: str
+    items: Iterator[ChatStreamItem],
+    limit: Callable[[], ReasoningLimit],
+    model: str,
+    cut_at: LimitPart | None,
 ) -> Generator[ChatStreamItem]:
-    """Forward the second call of a turn, and raise when it passes *limit* with no answer."""
+    """Forward the second call of a turn, and raise when it passes *limit* with no answer.
+
+    *cut_at* is the part of the limit that stopped the first call, if one did.
+    """
     stopped = yield from _limited(items, limit, _is_answer)
     if stopped is None:
         return
     spent, part = stopped
     log.warning("%s", stop_message(model, spent.limit, part))
-    raise _no_answer(model)
+    raise _no_answer(model, cut_at)
 
 
-def _no_answer(model: str) -> ProviderError:
+def _no_answer(
+    model: str, cut_at: LimitPart | None, result: ChatResult | None = None
+) -> NoAnswerError:
     """The error of a turn whose second call gave no answer."""
-    return ProviderError(_NO_ANSWER_MESSAGE.format(model=model), kind=ProviderErrorKind.BAD_REQUEST)
+    at_limit = cut_at in _PARTS_THE_SETTING_RAISES
+    message = _NO_ANSWER_AT_LIMIT_MESSAGE if at_limit else _NO_ANSWER_MESSAGE
+    return NoAnswerError(message.format(model=model), result=result)
 
 
 def strip_reasoning(items: Iterator[ChatStreamItem]) -> Generator[ChatStreamItem]:
@@ -348,7 +364,7 @@ def refuse_reasoning(
         log.warning("%s", refused_message(model))
         second = resend(STOP_THINKING_PROMPT)
         limit = functools.partial(resend_limit, STOP_THINKING_PROMPT)
-        yield from strip_reasoning(_last_call(second, limit, model))
+        yield from strip_reasoning(_last_call(second, limit, model, None))
 
 
 def refused_result(
@@ -360,8 +376,15 @@ def refused_result(
     if _has_answer(result):
         return dataclasses.replace(result, reasoning=())
     log.warning("%s", refused_message(model))
-    second = _answered(resend(STOP_THINKING_PROMPT), model)
-    return dataclasses.replace(second, reasoning=(), usage=_summed(result.usage, second.usage))
+    second = resend(STOP_THINKING_PROMPT)
+    usage = _summed(result.usage, second.usage)
+    return _answered(dataclasses.replace(second, reasoning=(), usage=usage), model, None)
+
+
+def require_tool_answer(result: ChatToolResult, model: str) -> None:
+    """Raise when *result*, the last call of a tool turn, has neither text nor a tool call."""
+    if not (result.content.strip() or result.tool_calls):
+        raise _no_answer(model, None)
 
 
 def refused_message(model: str) -> str:
@@ -386,12 +409,13 @@ def recut_result(
         return result
     log.warning("%s", stop_message(model, bound, bound.part))
     kept = _kept(reasoning, bound)
-    second = _answered(resend(stop_thinking_prompt(kept)), model)
-    return dataclasses.replace(
+    second = resend(stop_thinking_prompt(kept))
+    reply = dataclasses.replace(
         second,
         reasoning=(kept + _notice(bound, bound.part), *second.reasoning),
         usage=_summed(result.usage, second.usage),
     )
+    return _answered(reply, model, bound.part)
 
 
 def _has_answer(result: ChatResult) -> bool:
@@ -399,11 +423,11 @@ def _has_answer(result: ChatResult) -> bool:
     return bool(result.text.strip() or result.tool_calls)
 
 
-def _answered(second: ChatResult, model: str) -> ChatResult:
-    """*second*, the last call of a turn, or an error when it gave no answer."""
-    if not _has_answer(second):
-        raise _no_answer(model)
-    return second
+def _answered(reply: ChatResult, model: str, cut_at: LimitPart | None) -> ChatResult:
+    """*reply*, built from the last call of a turn, or an error when it has no answer."""
+    if not _has_answer(reply):
+        raise _no_answer(model, cut_at, reply)
+    return reply
 
 
 def _summed(first: TokenUsage, second: TokenUsage) -> TokenUsage:
