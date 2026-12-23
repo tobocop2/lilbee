@@ -102,3 +102,28 @@ refusal() {  # workflow job tag
   [[ "$output" == *"release candidate"* ]]
   ! grep -q 'release edit' "${BATS_TEST_TMPDIR}/gh.log"
 }
+
+@test "make release hands the named version to the release script" {
+  cd "${REPO_ROOT}"
+  run make -n release VERSION=0.6.900rc1
+  [ "$output" = "bash scripts/release.sh 0.6.900rc1" ]
+}
+
+@test "a manual promotion with no tag passes over a newer release candidate" {
+  mkdir -p "${BATS_TEST_TMPDIR}/bin"
+  cat > "${BATS_TEST_TMPDIR}/bin/gh" <<'STUB'
+#!/bin/sh
+# "release list" applies its own -q filter, as gh does; "run list" finds no green run.
+case "$1 $2" in
+  "release list")
+    while [ "$1" != "-q" ]; do shift; done
+    echo '[{"tagName":"v0.6.900rc1"},{"tagName":"v0.6.90b694"}]' | jq -r "$2" ;;
+  "run list") echo 0 ;;
+esac
+STUB
+  chmod +x "${BATS_TEST_TMPDIR}/bin/gh"
+  cd "${REPO_ROOT}"
+  PATH="${BATS_TEST_TMPDIR}/bin:${PATH}" run make release-promote
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"REFUSING to promote v0.6.90b694:"* ]]
+}
