@@ -52,6 +52,21 @@ pushed() {
   [ "$status" -ne 0 ]
 }
 
+@test "a new licence text of an engine tool goes into the pin commit, and no other new file does" {
+  mkdir -p tools/wheel-build/tool-notices
+  echo old > tools/wheel-build/tool-notices/pins.env
+  git add tools/wheel-build/tool-notices/pins.env
+  git -c user.name=t -c user.email=t@example.invalid commit -qm notices
+  echo new > tools/wheel-build/tool-notices/pins.env
+  echo text > tools/wheel-build/tool-notices/LICENSE
+  echo stray > stray.txt
+  run bash "${SCRIPT}" chore/pins "Bump" "${BATS_TEST_TMPDIR}/body.md"
+  [ "$status" -eq 0 ]
+  [ "$(git -C "${BATS_TEST_TMPDIR}/remote.git" show chore/pins:tools/wheel-build/tool-notices/LICENSE)" = text ]
+  run git -C "${BATS_TEST_TMPDIR}/remote.git" show chore/pins:stray.txt
+  [ "$status" -ne 0 ]
+}
+
 @test "a missing argument is refused" {
   run bash "${SCRIPT}" chore/pins
   [ "$status" -ne 0 ]

@@ -378,16 +378,6 @@ go build -trimpath -ldflags -X main.Version=${ENGINE_GGUF_PARSER_REF} -o ${TREE}
   grep -qxF "git clone -q --depth 1 --branch ${ENGINE_GGUF_PARSER_REF} ${ENGINE_GGUF_PARSER_REPO} gguf-parser-go" "${PACK_LOG}"
 }
 
-@test "build_llama_server.sh builds gguf-parser with the version stamp of the pack" {
-  local line
-  line="$(grep -E '^\( cd .*/cmd/gguf-parser" && go build ' "${REPO_ROOT}/tools/wheel-build/build_llama_server.sh")"
-  [ "$(wc -l <<< "${line}")" -eq 1 ]
-  mkdir -p go/gguf-parser-go/cmd/gguf-parser
-  go_build_dir="${PWD}/go" pkg_bin_dir="${PWD}" exe_suffix=.exe ENGINE_GGUF_PARSER_REF=v1 run bash -euo pipefail -c "${line}"
-  [ "$status" -eq 0 ]
-  [ "$(cat "${PACK_LOG}")" = "go build -trimpath -ldflags -X main.Version=v1 -o ${PWD}/gguf-parser.exe . | toolchain=unset cwd=gguf-parser" ]
-}
-
 @test "a licence step that fails stops the pack" {
   each_stops GH_API_STATUS=3 'GO_FAIL=list std' 'GO_FAIL=build -trimpath -o' 'GO_FAIL=build -trimpath -ldflags' 'GO_FAIL= check ' 'GO_FAIL= save ' 'GO_FAIL= report ' 'GO_FAIL=env GOROOT'
 }
