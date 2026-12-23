@@ -2,14 +2,10 @@
 
 from __future__ import annotations
 
-import hashlib
-import io
 import json
 import os
 import socket
-import subprocess
 import sys
-import zipfile
 from dataclasses import replace
 from pathlib import Path
 
@@ -23,10 +19,7 @@ from lilbee.core.config import cfg
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.engine_params import resolve_chat_ctx
 from lilbee.providers.fleet import (
-    engine_index,
-    engine_manifest,
     engine_store,
-    engine_update,
     host_caps,
     model_memory,
 )
@@ -265,26 +258,6 @@ def test_the_pack_lib_folder_alone_is_the_library_path_when_the_variable_is_unse
     monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
     env = LEMONADE.runtime_env(pack / "bin" / "lemond")
     assert env == {"LD_LIBRARY_PATH": str(pack.resolve() / "lib")}
-
-
-def test_the_start_check_puts_the_pack_lib_folder_before_an_inherited_library_path(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    pack = _pack_folder(with_lib=True)
-    monkeypatch.setenv("LD_LIBRARY_PATH", "/usr/lib/other")
-    started: list[dict[str, str]] = []
-
-    def _run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
-        started.append(kwargs["env"])
-        return subprocess.CompletedProcess(argv, 0)
-
-    monkeypatch.setattr(engine_update.subprocess, "run", _run)
-    engine_update.start_check(LEMONADE, pack / "bin" / "lemond")
-    [env] = started
-    assert env["LD_LIBRARY_PATH"].split(os.pathsep) == [
-        str(pack.resolve() / "lib"),
-        "/usr/lib/other",
-    ]
 
 
 def test_a_binary_with_no_lib_folder_adds_no_library_path() -> None:
@@ -644,101 +617,6 @@ def test_g3_the_store_lookup_asks_for_lemond_of_the_pin_on_the_session_host(
     assert pin == LEMONADE.pin_record()
     assert tool == "lemond"
     assert host == runnable.session_host()
-
-
-def test_g3_the_pin_record_follows_an_installed_published_build(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    cfg.models_dir = tmp_path / "models"
-    file = "lilbee_engine_lemonade-2099.1.0-1.npu-py3-none-manylinux_2_38_x86_64.whl"
-    digest = "ab" * 32
-    row = {"file": file, "url": f"https://example.com/packs/{file}", "sha256": digest, "size": 1}
-    folder = engine_store.engines_root(cfg.models_dir)
-    (folder / "lemonade" / "2099.1.0-npu").mkdir(parents=True)
-    (folder / engine_index.CACHE_NAME).write_text(json.dumps([row]), encoding="utf-8")
-    engine_index.PUBLISHED.reset()
-    monkeypatch.setattr(runnable, "session_host", lambda: _host("amd-xdna2-linux"))
-    record = LEMONADE.pin_record()
-    assert record["version"] == "2099.1.0"
-    assert record["sha256"] == digest
-
-
-_NEEDS_THE_PACK_LIBRARIES = b"""#!/bin/sh
-case "$LD_LIBRARY_PATH" in */lilbee_engine_lemonade/lib*) exit 0 ;; esac
-exit 127
-"""
-
-
-def _pack(build: int) -> bytes:
-    out = io.BytesIO()
-    metadata = (
-        f"Metadata-Version: 2.4\nName: lilbee-engine-lemonade\nVersion: {build}\n"
-        f"License-Expression: {LEMONADE.pin_record()['licenses'][0]}\n"
-    )
-    with zipfile.ZipFile(out, "w") as archive:
-        for name, data in (
-            ("lilbee_engine_lemonade/bin/lemond", _NEEDS_THE_PACK_LIBRARIES),
-            ("lilbee_engine_lemonade/lib/libdrm_amdgpu.so.1", f"build {build}".encode()),
-            ("lilbee_engine_lemonade-1.dist-info/METADATA", metadata.encode()),
-        ):
-            info = zipfile.ZipInfo(name)
-            info.external_attr = 0o100755 << 16
-            archive.writestr(info, data)
-    return out.getvalue()
-
-
-def _pack_row(version: str, data: bytes) -> dict[str, object]:
-    file = f"lilbee_engine_lemonade-{version}-1.npu-py3-none-manylinux_2_38_x86_64.whl"
-    return {
-        "file": file,
-        "url": f"https://github.com/tobocop2/lilbee-engine-packs/releases/download/t/{file}",
-        "sha256": hashlib.sha256(data).hexdigest(),
-        "size": len(data),
-    }
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="the server is a shell script")
-def test_g3_an_update_starts_and_resolves_the_new_build(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    host = _host("amd-xdna2-linux")
-    old, new = _pack(1), _pack(2)
-    rows = [_pack_row("2026.44.1", old), _pack_row("2099.1.0", new)]
-    folder = engine_store.engines_root(cfg.models_dir)
-    folder.mkdir(parents=True)
-    (folder / engine_index.CACHE_NAME).write_text(json.dumps(rows), encoding="utf-8")
-    engine_index.PUBLISHED.reset()
-    monkeypatch.setattr(cfg, "engine_index_url", "https://index.test/engine_packs.json")
-    monkeypatch.setattr(engine_service, "refresh_session_host", lambda: host)
-    monkeypatch.setattr(engine_manifest, "host_os_version", lambda host_os: "2.39")
-
-    def _download(url: str, dest: Path, size: int, **kwargs: object) -> Path:
-        dest.mkdir(parents=True, exist_ok=True)
-        target = dest / url.rsplit("/", 1)[1]
-        target.write_bytes(new)
-        return target
-
-    monkeypatch.setattr(engine_store, "download_url", _download)
-    first = tmp_path / str(rows[0]["file"])
-    first.write_bytes(old)
-    record = LEMONADE.pin_record()
-    lock = engine_store.PinLock(
-        "lemonade",
-        "2026.44.1",
-        "npu",
-        {},
-        tuple(record["licenses"]),
-        str(rows[0]["sha256"]),
-        "lemond",
-    )
-    engine_store.EngineStore(folder).install_from_wheel(lock, first)
-
-    changed = engine_service.update("lemonade")
-
-    assert [u.new_version for u in changed] == ["2099.1.0"]
-    build = folder / "lemonade" / "2099.1.0-npu"
-    assert LEMONADE.binary().is_relative_to(build)
-    assert LEMONADE.pin_record()["platforms"]["linux-x86_64-npu"]["sha256"] == rows[1]["sha256"]
 
 
 def test_g3_a_missing_install_with_a_pack_gives_the_install_command(

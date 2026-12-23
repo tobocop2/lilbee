@@ -163,8 +163,6 @@ class Services:
     add_registry: AddRegistry = field(default_factory=AddRegistry)
     engine_install_registry: AddRegistry = field(default_factory=AddRegistry)
     """The engine installs that run, keyed by engine name, with the function that stops each."""
-    engine_update_registry: AddRegistry = field(default_factory=AddRegistry)
-    """The engine updates that run, keyed by engine name ("" for every engine)."""
     background_tasks: set[asyncio.Task[None]] = field(default_factory=set)
     """The tasks a request starts and outlives; each holds its own reference until it ends."""
     image_ingest_lock: asyncio.Lock = field(default_factory=asyncio.Lock)

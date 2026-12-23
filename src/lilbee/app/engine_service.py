@@ -6,7 +6,7 @@ import json
 import logging
 import os
 import zipfile
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from functools import partial
@@ -20,7 +20,6 @@ from lilbee.app.engine_choice import (
     stored_choices,
 )
 from lilbee.app.services import Services, _new_store, peek_services
-from lilbee.app.version import get_version
 from lilbee.catalog import runnable
 from lilbee.catalog.download import retry_reporter
 from lilbee.catalog.download_progress import make_download_callback
@@ -29,7 +28,7 @@ from lilbee.catalog.refs import ModelRef, canonical_ref, model_format, parse_mod
 from lilbee.catalog.runnable import refresh_session_host
 from lilbee.catalog.types import ModelFormat
 from lilbee.core import settings
-from lilbee.core.config import Config, active_config, cfg
+from lilbee.core.config import Config, cfg
 from lilbee.core.config.enums import EngineSetting
 from lilbee.modelhub.registry import ModelRegistry
 from lilbee.providers.base import ProviderError
@@ -39,9 +38,7 @@ from lilbee.providers.fleet.binary import (
     llama_server_ready,
     llama_server_source,
 )
-from lilbee.providers.fleet.engine_index import PUBLISHED
 from lilbee.providers.fleet.engine_manifest import UnsupportedOsError, cell_key, host_cell
-from lilbee.providers.fleet.engine_record import wheel_cell
 from lilbee.providers.fleet.engine_store import (
     BuildStamp,
     BundledEngineError,
@@ -61,13 +58,6 @@ from lilbee.providers.fleet.engine_store import (
     engines_root,
     fetch_frozen,
     launch_uses_engine,
-)
-from lilbee.providers.fleet.engine_update import (
-    StartCheckError,
-    candidate_lock,
-    newer_pack,
-    offer_rows,
-    start_check,
 )
 from lilbee.providers.fleet.engines import canary, choice
 from lilbee.providers.fleet.engines.base import (
@@ -107,13 +97,6 @@ STORE_REFUSALS = (
 NO_BUILDS = "No engine builds are installed."
 DIFFERS_FROM_PIN_TEXT = "differs from the pin"
 """The words for a build on disk that is not the build the pin names; every surface shows them."""
-UPDATE_TEXT = "update available: {version}"
-NO_UPDATES = "No engine update is available."
-PACK_LIST_NOT_READ = (
-    "lilbee could not read the list of published engine packs (engine_index_url). "
-    "The updates shown come from the last list it read, if any."
-)
-UPDATE_DONE = "Updated engine {change}."
 FOLDER_LINE = (
     "Engines folder: {folder} (shared by every data directory; LILBEE_MODELS_DIR moves it)"
 )
@@ -319,7 +302,6 @@ class BuildView:
     version: str
     backend: str
     differs_from_pin: bool = False
-    update: str | None = None
 
     @property
     def not_run_on(self) -> tuple[str, ...]:
@@ -335,8 +317,7 @@ class BuildView:
     def label(self) -> str:
         """The line a person reads: the plain label, the pin clause, the experimental clause."""
         pin = f", {DIFFERS_FROM_PIN_TEXT}" if self.differs_from_pin else ""
-        newer = f", {UPDATE_TEXT.format(version=self.update)}" if self.update else ""
-        return f"{self.plain_label}{pin}{newer}{experimental_clause(self.not_run_on)}"
+        return f"{self.plain_label}{pin}{experimental_clause(self.not_run_on)}"
 
 
 def engines_folder(config: Config = cfg) -> Path:
@@ -412,7 +393,6 @@ class EngineListView:
                     "backend": b.backend,
                     "not_run_on": list(b.not_run_on),
                     "differs_from_pin": b.differs_from_pin,
-                    "update": b.update,
                 }
                 for b in self.builds
             ],
@@ -425,38 +405,31 @@ class EngineListView:
         }
 
 
+def _upgrade_notice(builds: Sequence[BuildView], absent: Collection[str]) -> str | None:
+    """The install command of each listed engine whose pin build is missing beside an old one."""
+    old = dict.fromkeys(b.engine for b in builds if b.engine in absent)
+    host = runnable.session_host
+    lines = [choice.outdated_advice(EngineName(name), host()) for name in old]
+    return " ".join(lines) or None
+
+
 def engine_list(config: Config = cfg) -> EngineListView:
-    """The engine list with the offers of the published pack list; waits for that list.
-
-    The notice says that the published list could not be read.
-    """
-    current = fetch_pack_list(config)
-    return replace(_cached_engine_list(config), notice=None if current else PACK_LIST_NOT_READ)
-
-
-def _cached_engine_list(config: Config) -> EngineListView:
     """The installed builds, the damaged folders and the engines with no installed build.
 
     Every build of an engine with no installed build differs from the pin, because the
-    pin build is the one that is missing. The offers come from the cached pack list.
+    pin build is the one that is missing.
     """
     absent = not_installed()
-    updates = available_updates(config)
-    offers = {(u.engine, u.version, u.backend): u.new_version for u in updates}
     listed = [
-        replace(
-            b,
-            differs_from_pin=b.differs_from_pin or b.engine in absent,
-            update=offers.get((b.engine, b.version, b.backend)),
-        )
-        for b in builds(config)
+        replace(b, differs_from_pin=True) if b.engine in absent else b for b in builds(config)
     ]
     return EngineListView(
         listed,
         damaged_folders(config),
         absent,
         engines_folder(config),
-        server_build=server_build(updates),
+        notice=_upgrade_notice(listed, absent),
+        server_build=server_build(),
     )
 
 
@@ -525,171 +498,6 @@ def remove_build(
     except STORE_REFUSALS as exc:
         raise EngineRefusedError(str(exc)) from exc
     return BuildView(engine, version, backend).plain_label
-
-
-@dataclass(frozen=True)
-class EngineUpdate:
-    """An installed build and the newer pack that replaces it."""
-
-    engine: str
-    version: str
-    backend: str
-    new_version: str
-    file: str
-
-    @property
-    def label(self) -> str:
-        """The change as ``name version (backend) to version``."""
-        return f"{self.engine} {self.version} ({self.backend}) to {self.new_version}"
-
-
-def fetch_pack_list(config: Config) -> bool:
-    """Read the published list of packs once per process, and wait for it; not for a launch.
-
-    False when the list could not be read.
-    """
-    return PUBLISHED.refresh(config.engine_index_url, engines_root(config.models_dir))
-
-
-def available_updates(config: Config = cfg) -> list[EngineUpdate]:
-    """The installed builds that a newer pack in range replaces, by the cached list."""
-    folder = engines_root(config.models_dir)
-    PUBLISHED.refresh_in_background(config.engine_index_url, folder)
-    rows = offer_rows(config.engine_index_url, config.models_dir)
-    known = PUBLISHED.effective_rows(folder)
-    host = runnable.session_host()
-    found: list[EngineUpdate] = []
-    for b in EngineStore(folder).installed():
-        if not choice.host_answer(b.engine, runnable.session_host).ok:
-            continue
-        row = newer_pack(b, host, get_version(), rows, known)
-        if row is not None:
-            new_version = wheel_cell(row["file"], row["file"]).version
-            found.append(EngineUpdate(b.engine, b.version, b.backend, new_version, row["file"]))
-    return found
-
-
-def update(
-    name: str | None = None,
-    on_update: Callable[[DownloadProgress], None] | None = None,
-    on_retry: Callable[[str], None] | None = None,
-    cancel: CancelSignal | None = None,
-    confirmed: bool = False,
-) -> list[EngineUpdate]:
-    """Update the installed builds of engine *name*, or of every engine; return what changed.
-
-    A new build is installed beside the old one and started once. The old build goes last,
-    so a refusal or a failed start leaves the old build in place.
-    """
-    config = active_config()
-    wanted = _wanted_updates(name, config)
-    for found in wanted:
-        _update_one(found, config, on_update, on_retry, cancel, confirmed)
-    return wanted
-
-
-def check_update(name: str | None = None, confirmed: bool = False) -> None:
-    """Raise for an unknown engine, or for an embedder change that *confirmed* does not allow.
-
-    An engine that runs ends the check: the update itself refuses it, before it asks anything.
-    """
-    config = active_config()
-    store = EngineStore(engines_root(config.models_dir))
-    for found in _wanted_updates(name, config):
-        if launch_uses_engine(store.root, found.engine, found.version, found.backend):
-            return
-        _check_removal_keeps_embedder(store, found.engine, found.version, found.backend, confirmed)
-
-
-def _wanted_updates(name: str | None, config: Config) -> list[EngineUpdate]:
-    """The offers that an update of *name*, or of every engine, applies."""
-    if name is not None:
-        _installable(name)
-    fetch_pack_list(config)
-    return [u for u in available_updates(config) if name is None or u.engine == name]
-
-
-def _update_one(
-    found: EngineUpdate,
-    config: Config,
-    on_update: Callable[[DownloadProgress], None] | None,
-    on_retry: Callable[[str], None] | None,
-    cancel: CancelSignal | None,
-    confirmed: bool,
-) -> None:
-    """Install the pack of *found* beside its build, start it once, then remove the old build."""
-    store = EngineStore(engines_root(config.models_dir))
-    if launch_uses_engine(store.root, found.engine, found.version, found.backend):
-        raise EngineRefusedError(
-            f"Engine {found.engine} {found.version} ({found.backend}) is running. "
-            "Stop it with 'lilbee engine stop', then run the update again."
-        )
-    _check_removal_keeps_embedder(store, found.engine, found.version, found.backend, confirmed)
-    try:
-        new_build = _install_update(store, found, config, on_update, on_retry, cancel)
-        store.remove(
-            found.engine,
-            found.version,
-            found.backend,
-            in_use=partial(launch_uses_engine, store.root),
-        )
-    except STORE_REFUSALS as exc:
-        raise EngineRefusedError(str(exc)) from exc
-    log.info("Updated engine %s to %s", found.label, new_build)
-
-
-def _install_update(
-    store: EngineStore,
-    found: EngineUpdate,
-    config: Config,
-    on_update: Callable[[DownloadProgress], None] | None,
-    on_retry: Callable[[str], None] | None,
-    cancel: CancelSignal | None,
-) -> Path:
-    """Install and start the pack of *found*; a build that does not start is removed."""
-    engine = EngineName(found.engine)
-    adapter = choice.ADAPTERS[engine]
-    host = refresh_session_host()
-    pin = LLAMA.pack_pin() if engine is EngineName.LLAMA else adapter.pin_record()
-    rows = offer_rows(config.engine_index_url, config.models_dir)
-    row = next((r for r in rows if r["file"] == found.file), None)
-    if row is None:
-        raise EngineRefusedError(
-            f"Engine {found.label} cannot be updated: the list no longer offers {found.file}."
-        )
-    try:
-        lock = candidate_lock(pin, row, found.backend)
-        cell = host_cell(lock, host)
-        lock = lock.for_cell(cell)
-        on_bytes = make_download_callback(on_update) if on_update is not None else None
-        build = store.ensure(
-            lock,
-            lambda pinned, scratch: fetch_frozen(
-                pinned,
-                cell,
-                dest=scratch,
-                on_progress=on_bytes,
-                on_retry=retry_reporter(on_retry),
-                cancel=cancel,
-            ),
-        )
-    except choice.PinError as exc:
-        raise EngineRefusedError(f"Engine {found.engine} cannot be updated: {exc}.") from exc
-    except _STORE_REFUSALS as exc:
-        raise EngineRefusedError(str(exc)) from exc
-    except _UNREADABLE_WHEEL as exc:
-        raise EngineRefusedError(f"Engine {found.engine} was not updated: {exc}") from exc
-    binary = choice.built_tool(build, lock.tool)
-    try:
-        if binary is None:
-            raise StartCheckError("It has no server to start.")
-        start_check(adapter, binary)
-    except StartCheckError as exc:
-        store.remove(lock.engine, lock.version, lock.backend, in_use=lambda *_: False)
-        raise EngineRefusedError(
-            f"Engine {found.label} was not installed. {exc} The build {found.version} stays in use."
-        ) from exc
-    return build
 
 
 def roles(config: Config = cfg) -> list[RoleView]:
@@ -1043,7 +851,7 @@ def engine_rows(config: Config = cfg, listed: EngineListView | None = None) -> l
     for view in roles(config):
         if view.engine and view.model.strip():
             used.setdefault(view.engine, []).append(view.role.value)
-    listed = listed or _cached_engine_list(config)
+    listed = listed or engine_list(config)
     missing = set(listed.not_installed)
     present = offered_engines()
     store = EngineStore(listed.folder)

@@ -63,8 +63,8 @@ fixture.
 
 ## Notes on each engine
 
-llama.cpp is the bundled engine. The standalone executables and the Python package
-both carry it. If no `llama-server` is on the computer, the llama.cpp pack installs
+llama.cpp is the bundled engine. The standalone executables carry it. The Python
+package does not. If no `llama-server` is on the computer, the llama.cpp pack installs
 the first time a model needs it.
 
 ik_llama.cpp needs a CPU with AVX2 (x86_64) or NEON (ARM). The CUDA build needs Linux

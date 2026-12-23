@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import Annotated, TypeVar
+from typing import Annotated
 
 import typer
 from rich.progress import BarColumn, TextColumn
@@ -34,7 +34,6 @@ engine_app = typer.Typer(
     no_args_is_help=True,
 )
 
-_Result = TypeVar("_Result")
 _STOPPED = "Stopped the engine and freed its memory."
 _NOTHING_RUNNING = "No engine is running."
 
@@ -99,11 +98,11 @@ def list_builds() -> None:
             console.print(f"{name} not installed{clause}", soft_wrap=True)
     for error in view.damaged:
         console.print(str(error), soft_wrap=True)
+    if view.notice:
+        console.print(view.notice, soft_wrap=True, markup=False)
     _print_server_build(view.server_build)
     if view.experimental():
         console.print(EXPERIMENTAL_NOTE, soft_wrap=True)
-    if view.notice:
-        console.print(view.notice, soft_wrap=True)
     _print_engines_folder()
 
 
@@ -160,44 +159,6 @@ def install(
         console.print(built.note)
 
 
-_YES_OPTION = typer.Option(
-    False, "--yes", help="Confirm a change that can make the index vectors unusable."
-)
-
-
-@engine_app.command("update")
-def update(
-    name: str | None = typer.Argument(
-        None, help="Engine name, as 'lilbee engine list' shows it. Omit to update every engine."
-    ),
-    yes: bool = _YES_OPTION,
-) -> None:
-    """Update installed engine builds to the newest pack that fits this lilbee."""
-    err = PlainConsole(stderr=True)
-    try:
-        changed = _confirming(
-            lambda confirmed: engine_service.update(
-                name, on_retry=lambda text: err.print(text), confirmed=confirmed
-            ),
-            yes,
-        )
-    except engine_service.EngineRefusedError as exc:
-        raise _refuse("engine update", exc) from exc
-    if cfg.json_mode:
-        json_out(
-            {
-                "command": "engine update",
-                "updated": [change.label for change in changed],
-                "engines_folder": str(engine_service.engines_folder()),
-            }
-        )
-        return
-    for change in changed:
-        console.print(engine_service.UPDATE_DONE.format(change=change.label), soft_wrap=True)
-    if not changed:
-        console.print(engine_service.NO_UPDATES)
-
-
 def _refuse(command: str, exc: Exception) -> typer.Exit:
     """Show a refusal from the engine service on the surface and return the exit."""
     if cfg.json_mode:
@@ -212,7 +173,12 @@ def _refuse(command: str, exc: Exception) -> typer.Exit:
     return typer.Exit(1)
 
 
-def _confirming(action: Callable[[bool], _Result], yes: bool) -> _Result:
+_YES_OPTION = typer.Option(
+    False, "--yes", help="Confirm a change that can make the index vectors unusable."
+)
+
+
+def _confirming(action: Callable[[bool], str], yes: bool) -> str:
     """Run *action*; ask once to confirm, or refuse and name ``--yes`` when none can answer."""
     try:
         return action(yes)

@@ -73,7 +73,6 @@ def test_list_shows_each_build_as_json(models_dir: Path) -> None:
             "backend": "cpu",
             "not_run_on": [],
             "differs_from_pin": False,
-            "update": None,
         }
     ]
 

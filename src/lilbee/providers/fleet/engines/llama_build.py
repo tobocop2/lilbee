@@ -6,20 +6,15 @@ import functools
 import os
 import re
 import subprocess
-from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from importlib.metadata import version as installed_version
 from pathlib import Path
-from typing import Protocol
 
 from lilbee._generated.engine_archs import (
     ENGINE_LLAMA_CPP_REF,
     LLAMA_CPP_BASE_BUILD,
     LLAMA_CPP_COMMIT,
 )
-from lilbee.catalog import runnable
-from lilbee.core.config import active_config
 from lilbee.providers.fleet.binary import (
     EngineSource,
     binary_signature,
@@ -27,9 +22,7 @@ from lilbee.providers.fleet.binary import (
     llama_server_source,
     wheel_engine_pin,
 )
-from lilbee.providers.fleet.engine_index import PUBLISHED, public_version
-from lilbee.providers.fleet.engine_record import wheel_cell
-from lilbee.providers.fleet.engine_store import EngineStore, engines_root
+from lilbee.providers.fleet.engine_record import public_version
 from lilbee.providers.fleet.engines.llama import LLAMA
 
 _PROBE_TIMEOUT_S = 10.0
@@ -60,7 +53,6 @@ _REMEDIES = {
     ),
     EngineSource.WHEEL: "Reinstall lilbee so that its engine matches.",
 }
-_PACK_UPDATE_REMEDY = "Run 'lilbee engine update llama.cpp'."
 _PACK_UNPUBLISHED_REMEDY = "No llama.cpp pack at build {pinned} or newer is published yet."
 
 
@@ -71,19 +63,6 @@ class BuildState(StrEnum):
     CURRENT = "current"
     NEWER = "newer"
     UNKNOWN = "unknown"
-
-
-class OfferedUpdate(Protocol):
-    """A newer pack offered for one installed build."""
-
-    @property
-    def engine(self) -> str: ...
-    @property
-    def version(self) -> str: ...
-    @property
-    def backend(self) -> str: ...
-    @property
-    def new_version(self) -> str: ...
 
 
 @dataclass(frozen=True)
@@ -142,11 +121,10 @@ class _Reading:
 _UNKNOWN = _Reading(BuildState.UNKNOWN)
 
 
-def server_build(offers: Sequence[OfferedUpdate] | None = None) -> ServerBuild | None:
+def server_build() -> ServerBuild | None:
     """The build of the llama-server a launch would run, or None when there is none.
 
-    Read-only: it installs and downloads nothing. *offers* are the pack updates the caller
-    already knows; without them the cached pack list is read.
+    Read-only: it installs and downloads nothing.
     """
     found = llama_server_source()
     if found is None:
@@ -155,7 +133,10 @@ def server_build(offers: Sequence[OfferedUpdate] | None = None) -> ServerBuild |
     reading = _read(source, file)
     remedy = None
     if reading.state is BuildState.OLDER:
-        remedy = _REMEDIES.get(source) or _pack_remedy(offers)
+        # A pack runs at its pin, so an older pack means no newer one is published.
+        remedy = _REMEDIES.get(source) or _PACK_UNPUBLISHED_REMEDY.format(
+            pinned=LLAMA_CPP_BASE_BUILD
+        )
     return ServerBuild(source, file, reading.state, reading.build, reading.pinned, remedy)
 
 
@@ -242,37 +223,3 @@ def _read_version_text(text: str) -> _Reading:
     if number <= _SHALLOW_BUILDS:
         return _UNKNOWN
     return _compare(number)
-
-
-def _pack_remedy(offers: Sequence[OfferedUpdate] | None) -> str:
-    """The update command when a pack at the pinned build or newer is offered."""
-    pin = LLAMA.pack_pin()
-    running = (LLAMA.name.value, pin["version"], pin["backend"])
-    offered = (
-        [o.new_version for o in offers if (o.engine, o.version, o.backend) == running]
-        if offers is not None
-        else _cached_offers(running)
-    )
-    if any((_pack_number(v) or 0) >= _base_number() for v in offered):
-        return _PACK_UPDATE_REMEDY
-    return _PACK_UNPUBLISHED_REMEDY.format(pinned=LLAMA_CPP_BASE_BUILD)
-
-
-def _cached_offers(running: tuple[str, str, str]) -> list[str]:
-    """The versions the cached pack list offers for the *running* build."""
-    # circular: engine_update -> engines.choice -> llama_build, which choice discovers
-    from lilbee.providers.fleet.engine_update import newer_pack, offer_rows
-
-    config = active_config()
-    folder = engines_root(config.models_dir)
-    rows = offer_rows(config.engine_index_url, config.models_dir)
-    known = PUBLISHED.effective_rows(folder)
-    host = runnable.session_host()
-    found: list[str] = []
-    for build in EngineStore(folder).installed():
-        if (build.engine, build.version, build.backend) != running:
-            continue
-        row = newer_pack(build, host, installed_version("lilbee"), rows, known)
-        if row is not None:
-            found.append(wheel_cell(row["file"], row["file"]).version)
-    return found

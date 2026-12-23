@@ -29,7 +29,6 @@ from lilbee.providers.fleet.engine_manifest import (
     pack_digest,
     pack_licences,
     pack_platforms,
-    pinned_version,
 )
 from lilbee.providers.fleet.engines.base import (
     EngineName,
@@ -319,15 +318,14 @@ class OpenvinoAdapter:
         from lilbee.catalog.runnable import session_host
 
         host = session_host()
-        version = pinned_version(_PACK_ENGINE, _VERSION, host, _BACKEND)
         return {
             "engine": self.name.value,
-            "version": version,
+            "version": _VERSION,
             "backend": _BACKEND,
-            "sha256": pack_digest(_PACK_ENGINE, version, host, _BACKEND),
+            "sha256": pack_digest(_PACK_ENGINE, _VERSION, host, _BACKEND),
             "tool": _TOOL,
             "launch": _PIN_LAUNCH,
-            "platforms": pack_platforms(_PACK_ENGINE, version, host, _BACKEND),
+            "platforms": pack_platforms(_PACK_ENGINE, _VERSION, host, _BACKEND),
             "memory": {"sizing": None, "rule": None},
             "licenses": pack_licences(_PACK_ENGINE, host, _BACKEND, _LICENCES),
         }

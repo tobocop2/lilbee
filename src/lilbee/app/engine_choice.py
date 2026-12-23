@@ -25,6 +25,7 @@ from lilbee.providers.fleet.engines.choice import (
     RoleEngine,
     choose_engine,
     installed_engines,
+    outdated_engines,
     unchosen_only_loader,
 )
 from lilbee.providers.folder_embed_width import read_folder_config
@@ -113,6 +114,7 @@ def _choice_for(
         role=role,
         model=ref,
         listed=_listing_engines(config, ref, installed, role),
+        outdated=outdated_engines(installed),
     )
     if stored is None and role is not None:
         return replace(chosen, notice=f"{_UNREADABLE_CHOICES} {chosen.notice or ''}".strip())
@@ -165,12 +167,14 @@ def engine_for_format(
 
     A caller that answers for many models reads the installed engines once and passes them.
     """
+    installed = installed_engines() if installed is None else installed
     choice = choose_engine(
         fmt=fmt,
         host=runnable.session_host,
-        installed=installed_engines() if installed is None else installed,
+        installed=installed,
         preferred=str(config.preferred_engine),
         override=None,
+        outdated=outdated_engines(installed),
     )
     return ADAPTERS[choice.require()]
 

@@ -203,6 +203,7 @@ _PARTIAL_LOCK_PREFIX = "partial-"
 _PARTIAL_MAX_AGE_S = 30 * 24 * 3600.0
 _PARTIAL_KEY_LEN = 16
 _TRASH_PREFIX = ".trash-"
+_ASIDE_PREFIX = ".old-"
 _BUNDLED = "bundled"
 _NO_WAIT_S = 0.0
 _ENGINES_DIRNAME = "engines"
@@ -878,7 +879,7 @@ def discard_build(build: Path, retry: str) -> None:
     A folder stays held from the rename to the delete, so no launch starts from it then.
     *retry* is the next step the in-use refusal names.
     """
-    try:
+    with _naming_refusals(build, retry):
         if not stat.S_ISDIR(os.lstat(build).st_mode):
             delete_tree(build)
             return
@@ -886,6 +887,13 @@ def discard_build(build: Path, retry: str) -> None:
             trash = build.with_name(scratch_name(_TRASH_PREFIX))
             build.rename(trash)
             delete_tree(trash)
+
+
+@contextmanager
+def _naming_refusals(build: Path, retry: str) -> Iterator[None]:
+    """Name a refused move or delete of *build* as in use or as a read-only folder."""
+    try:
+        yield
     except BuildInUseError as exc:
         raise _in_use_error(build_label(build), retry) from exc
     except PermissionError as exc:
@@ -893,6 +901,23 @@ def discard_build(build: Path, retry: str) -> None:
         if build_in_use(build):
             raise _in_use_error(build_label(build), retry) from exc
         raise ReadOnlyFolderError(build.parent, build.parent.name, exc) from exc
+
+
+def _move_aside(build: Path, retry: str) -> Path:
+    """Rename the folder *build* to a hidden name that says which build it was."""
+    aside = build.with_name(f"{scratch_name(_ASIDE_PREFIX)}-{build.name}")
+    with _naming_refusals(build, retry), removing(build):
+        build.rename(aside)
+    return aside
+
+
+def _restore_aside(aside: Path) -> bool:
+    """Give a build that was moved aside its name back; False when a build has the name."""
+    build = aside.with_name(aside.name[len(_ASIDE_PREFIX) + _SCRATCH_ID_CHARS + 1 :])
+    if os.path.lexists(build):
+        return False
+    aside.rename(build)
+    return True
 
 
 def _read_record(directory: Path) -> InstalledEngine | None:
@@ -1036,21 +1061,28 @@ class EngineStore:
         if existing.sha256.lower() != lock.sha256.lower():
             raise EngineConflictError(
                 f"Engine {lock.engine} {lock.version} ({lock.backend}) is installed "
-                f"from a different wheel than its pin. Remove that build first."
+                f"from a different wheel than its pin. Run lilbee engine install {lock.engine}."
             )
         return existing.path
+
+    def _build_from_pin(self, lock: PinLock) -> Path | None:
+        """``complete_build``, but None for a build from another wheel: an install replaces it."""
+        try:
+            return self.complete_build(lock)
+        except EngineConflictError:
+            return None
 
     def ensure(self, lock: PinLock, fetch: Callable[[PinLock, Path], Path]) -> Path:
         """Return the build of *lock*: installed, else from a pack, else from *fetch*."""
         _check_licences(lock)
-        found = self.complete_build(lock)
+        found = self._build_from_pin(lock)
         if found is not None:
             return found
         pack = self.pack_path(lock)
         if pack.is_file():
             return self.install_from_wheel(lock, pack)
         with partial_folder(self.root, f"{lock.engine}-{lock.backend}", lock.sha256) as held:
-            found = self.complete_build(lock)
+            found = self._build_from_pin(lock)
             if found is not None:
                 return found
             try:
@@ -1110,7 +1142,7 @@ class EngineStore:
         _check_wheel(lock, wheel)
         final = self.build_dir(lock)
         with file_lock(self.root / LOCK_DIR / lock.engine, _LOCK_TIMEOUT_S):
-            if self.complete_build(lock) is not None:
+            if self._build_from_pin(lock) is not None:
                 return final
             self._refuse_held_replace(lock)
             stage = final.parent / scratch_name(STAGE_PREFIX)
@@ -1125,13 +1157,25 @@ class EngineStore:
         return final
 
     def _swap_in(self, lock: PinLock, stage: Path, binary: str | None) -> None:
-        """Write the record into *stage*, then rename it onto the final name."""
+        """Write the record into *stage*, then rename it onto the final name.
+
+        A build folder in that place is moved aside first and deleted last, so a failure
+        restores it and the sweep restores it after a stop.
+        """
         final = self.build_dir(lock)
         self._write_record(stage, lock, binary)
         make_in_use_file(stage)
-        if os.path.lexists(final):
-            discard_build(final, _INSTALL_AGAIN)
-        replace_past_sharing_refusal(stage, final)
+        if os.path.islink(final) or not os.path.isdir(final):
+            delete_tree(final)
+            replace_past_sharing_refusal(stage, final)
+            return
+        aside = _move_aside(final, _INSTALL_AGAIN)
+        try:
+            replace_past_sharing_refusal(stage, final)
+        except OSError:
+            aside.rename(final)
+            raise
+        _clean_up(aside)
 
     def _inside_root(self, path: Path) -> Path:
         """*path* when it is a real entry under the engines root, else StorePathError."""
@@ -1250,6 +1294,8 @@ class EngineStore:
     def sweep(self) -> list[Path]:
         """Remove stage, trash, download and aged partial folders that no live install holds.
 
+        A build that a stopped replace left aside gets its name back first.
+
         Never raises. The engine lock says who is live: an installer holds it from its stage
         folder to the rename, and a download holds a lock named for its folder. A folder whose
         lock is free belongs to no live install, however recent it is. A partial download also
@@ -1301,14 +1347,17 @@ class EngineStore:
         return [scratch] if gone else []
 
     def _sweep_engine(self, engine: Path) -> list[Path]:
-        """Delete the stage and trash entries of one engine folder; a link is unlinked."""
+        """Restore a build left aside, then delete the stage, trash and aside entries of
+        one engine folder; a link is unlinked."""
         try:
             with file_lock(self.root / LOCK_DIR / engine.name, _NO_WAIT_S):
-                leftovers = [
-                    engine / entry.name
-                    for entry in _entries(engine, engine.name)
-                    if entry.name.startswith((STAGE_PREFIX, _TRASH_PREFIX))
-                ]
+                leftovers = []
+                for entry in _entries(engine, engine.name):
+                    child = engine / entry.name
+                    if entry.name.startswith(_ASIDE_PREFIX) and _restore_aside(child):
+                        continue
+                    if entry.name.startswith((STAGE_PREFIX, _TRASH_PREFIX, _ASIDE_PREFIX)):
+                        leftovers.append(child)
                 return [child for child in leftovers if delete_tree(child)]
         except FileLockUnavailableError:
             return []
@@ -1395,7 +1444,7 @@ def sweep_engines(models_dir: Path) -> list[Path]:
 
 
 def prune_engines(models_dir: Path) -> list[Path]:
-    """Startup hook: remove builds no shipped pin names and no live process uses."""
+    """Startup hook: remove the builds that ``release_pins`` does not keep and no process uses."""
     if not models_dir.is_absolute():
         return []
     store = EngineStore(engines_root(models_dir))
@@ -1408,7 +1457,7 @@ def prune_engines(models_dir: Path) -> list[Path]:
         return []
     from lilbee.providers.fleet.engines.choice import release_pins
 
-    keep = release_pins(builds)
+    keep = release_pins(builds, store)
     if not keep:
         return []
     try:

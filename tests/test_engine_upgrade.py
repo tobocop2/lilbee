@@ -1,0 +1,230 @@
+"""An upgrade of lilbee keeps an installed engine until the build of the new pin is installed."""
+
+from __future__ import annotations
+
+import json
+import socket
+from pathlib import Path
+from typing import Any
+
+import pytest
+from textual.widgets import DataTable, Static, TabbedContent
+from typer.testing import CliRunner
+
+from lilbee import mcp_server
+from lilbee.app import engine_choice, engine_service
+from lilbee.app.services import get_services
+from lilbee.catalog import runnable
+from lilbee.catalog.types import ModelFormat
+from lilbee.cli.app import app as cli_app
+from lilbee.cli.tui import engine_commands
+from lilbee.cli.tui.screens.settings import SettingsScreen
+from lilbee.cli.tui.screens.settings_engines import ENGINES_PANE_ID
+from lilbee.core.config import cfg
+from lilbee.modelhub import models
+from lilbee.providers.fleet.engine_store import (
+    RECORD_NAME,
+    EngineStore,
+    engines_root,
+    prune_engines,
+)
+from lilbee.providers.fleet.engines import choice
+from lilbee.providers.fleet.engines.base import EngineName
+from lilbee.providers.fleet.host_caps import collect
+from lilbee.providers.roles import WorkerRole
+from lilbee.server.routes import engines as engine_routes
+from tests._async_wait import wait_until
+from tests._lilbee_app_test_host import LilbeeAppHost
+from tests.conftest import install_fake_model
+
+_OLD_VERSION = "0.0.1"
+_NAME = EngineName.MISTRAL
+_COMMAND = f"lilbee engine install {_NAME}"
+
+
+@pytest.fixture(autouse=True)
+def _host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Linux CPU host with an engines folder of its own."""
+    cfg.models_dir = tmp_path / "models"
+    monkeypatch.setenv("LILBEE_DATA", str(tmp_path / "data"))
+    monkeypatch.setenv("LILBEE_ENGINE_DIR", str(tmp_path / "slot"))
+    host = collect(
+        system="Linux",
+        machine="x86_64",
+        cpu_info={"flags": ["avx2"], "brand_raw": "Test CPU"},
+        nvidia=None,
+    )
+    monkeypatch.setattr(runnable, "session_host", lambda: host)
+
+
+def _pin_parts() -> tuple[str, str, str]:
+    """The version, backend and cell digest that the pin of the engine names here."""
+    lock = choice.host_lock(choice.ADAPTERS[_NAME].pin_record(), runnable.session_host())
+    return lock.version, lock.backend, lock.sha256
+
+
+def _place(version: str, backend: str, digest: str = "0" * 64) -> Path:
+    """Lay one complete build out as the store does: a folder and its record."""
+    folder = engines_root(cfg.models_dir) / _NAME / f"{version}-{backend}"
+    folder.mkdir(parents=True)
+    record = {
+        "engine": _NAME.value,
+        "version": version,
+        "backend": backend,
+        "sha256": digest,
+        "licences": ["MIT"],
+        "installed_at": "2026-11-17T00:00:00+00:00",
+        "binary": None,
+    }
+    (folder / RECORD_NAME).write_text(json.dumps(record), encoding="utf-8")
+    return folder
+
+
+def _old_build() -> Path:
+    return _place(_OLD_VERSION, _pin_parts()[1])
+
+
+def _versions() -> list[str]:
+    return [b.version for b in EngineStore(engines_root(cfg.models_dir)).installed()]
+
+
+def test_a_start_keeps_the_old_build_until_the_pin_build_is_installed() -> None:
+    old = _old_build()
+    assert prune_engines(cfg.models_dir) == []
+    assert old.is_dir()
+
+    _place(*_pin_parts())
+
+    assert prune_engines(cfg.models_dir) == [old]
+    assert _versions() == [_pin_parts()[0]]
+
+
+def test_a_pin_build_from_another_wheel_keeps_the_older_build() -> None:
+    old = _old_build()
+    _place(*_pin_parts()[:2])
+    assert prune_engines(cfg.models_dir) == []
+    assert old.is_dir()
+
+
+def test_the_engine_list_names_the_install_command_on_each_surface() -> None:
+    _old_build()
+
+    text = CliRunner().invoke(cli_app, ["engine", "list"], env={"COLUMNS": "600"})
+    assert text.exit_code == 0, text.output
+    assert _COMMAND in text.output
+    as_json = CliRunner().invoke(cli_app, ["--json", "engine", "list"])
+    assert _COMMAND in json.loads(as_json.output.strip().splitlines()[-1])["notice"]
+    assert _COMMAND in engine_commands._builds_text()
+    assert _versions() == [_OLD_VERSION]
+
+
+async def test_the_rest_and_mcp_lists_name_their_own_install(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _old_build()
+    monkeypatch.setattr(cfg, "mcp_engines_enabled", True)
+
+    rest = str((await engine_routes.engine_builds_route.fn()).notice)
+    tool = str(mcp_server.engine_list_tool()["notice"])
+
+    assert "POST /api/engines/install" in rest
+    assert "engine_install" in tool
+
+
+def test_an_engine_that_was_never_installed_adds_no_notice() -> None:
+    assert engine_service.engine_list().notice is None
+
+
+class _SettingsApp(LilbeeAppHost):
+    def on_mount(self) -> None:
+        self.push_screen(SettingsScreen())
+
+
+async def test_the_engines_tab_names_the_install_command() -> None:
+    _old_build()
+    app = _SettingsApp()
+    async with app.run_test(size=(200, 60)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#settings-tabs", TabbedContent).active = ENGINES_PANE_ID
+        hint = app.screen.query_one("#engines-hint", Static)
+        table = app.screen.query_one("#engines-table", DataTable)
+        assert await wait_until(pilot, lambda: table.row_count > 0, timeout=20)
+        assert _COMMAND in str(hint.render())
+
+
+def _chosen(preferred: str, installed: choice.InstalledEngines) -> choice.EngineChoice:
+    return choice.choose_engine(
+        fmt=ModelFormat.GGUF,
+        host=runnable.session_host,
+        installed=installed,
+        preferred=preferred,
+        override=None,
+        outdated=choice.outdated_engines(installed),
+    )
+
+
+@pytest.mark.parametrize(
+    "installed",
+    [{}, {EngineName.LLAMA: frozenset({ModelFormat.GGUF})}],
+    ids=["no-engine-loads-it", "llama-takes-over"],
+)
+def test_an_engine_start_names_the_install_command(installed: dict[Any, Any]) -> None:
+    _old_build()
+    notice = _chosen(_NAME, installed).notice
+    assert notice is not None
+    assert _COMMAND in notice
+
+
+def test_a_start_with_no_choice_names_the_old_engine_that_loads_the_format() -> None:
+    _old_build()
+    chosen = _chosen(choice.AUTO, {})
+    assert chosen.name is None
+    assert _COMMAND in str(chosen.notice)
+
+
+def test_an_engine_list_makes_no_network_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[object] = []
+
+    def refuse(*args: object, **_kwargs: object) -> Any:
+        asked.append(args)
+        raise OSError("no network in this test")
+
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)
+    monkeypatch.setattr(socket, "create_connection", refuse)
+    _old_build()
+
+    assert CliRunner().invoke(cli_app, ["engine", "list"]).exit_code == 0
+
+    assert asked == []
+
+
+def _no_engine_loads_anything(monkeypatch: pytest.MonkeyPatch) -> None:
+    for module in (choice, engine_choice, models):
+        monkeypatch.setattr(module, "installed_engines", dict)
+
+
+def test_a_model_run_names_the_install_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    _old_build()
+    _no_engine_loads_anything(monkeypatch)
+    cfg.chat_model = install_fake_model("tiny/Tiny-1B-GGUF", "tiny-1b-Q4_K_M.gguf", "chat")
+
+    notice = engine_choice.resolve_engines(cfg).choices[WorkerRole.CHAT].notice
+
+    assert _COMMAND in str(notice)
+
+
+def test_a_format_with_no_engine_names_the_install_command() -> None:
+    _old_build()
+
+    with pytest.raises(choice.NoEngineError, match=_COMMAND):
+        engine_choice.engine_for_format(ModelFormat.GGUF, cfg, installed={})
+
+
+def test_a_pull_with_no_engine_names_the_install_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    _old_build()
+    _no_engine_loads_anything(monkeypatch)
+    monkeypatch.setattr("lilbee.modelhub.model_manager.classify_all_remote_models", lambda: [])
+    install_fake_model("tiny/Tiny-1B-GGUF", "tiny-1b-Q4_K_M.gguf", "chat")
+
+    with pytest.raises(RuntimeError, match=_COMMAND):
+        models.ensure_chat_model(hf_client=get_services().hf_client, describe=repr)

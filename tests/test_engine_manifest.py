@@ -11,9 +11,8 @@ import pytest
 from lilbee._generated.engine_pins import TEI_VERSION
 from lilbee.catalog import runnable
 from lilbee.providers.fleet import engine_manifest, engine_store, host_caps
-from lilbee.providers.fleet.engine_index import public_version
 from lilbee.providers.fleet.engine_manifest import MANIFESTS
-from lilbee.providers.fleet.engine_record import PACKAGES_URL
+from lilbee.providers.fleet.engine_record import PACKAGES_URL, public_version
 from lilbee.providers.fleet.engines import ik_llama, mistral, tei
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.choice import ADAPTERS, NoPublishedPackError, pin_lock

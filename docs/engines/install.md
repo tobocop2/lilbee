@@ -10,7 +10,6 @@ See [the engine table](README.md) for the engines.
 |---|---|---|---|---|
 | List the builds | `lilbee engine list` | `/engine list` | `GET /api/engines` | `engine_list` |
 | Install an engine | `lilbee engine install ENGINE` | `/engine install ENGINE` | `POST /api/engines/install` | `engine_install` |
-| Update the builds | `lilbee engine update [ENGINE]` | `/engine update [ENGINE]` | `POST /api/engines/update` | `engine_update` |
 | Remove a build | `lilbee engine remove ENGINE VERSION BACKEND` | `/engine remove ENGINE VERSION BACKEND` | `DELETE /api/engines/{engine}/{version}/{backend}` | `engine_remove` |
 
 The body of `POST /api/engines/install` holds `engine`. The REST route and the MCP
@@ -25,18 +24,12 @@ tool take only an engine name. They do not take a pack file.
 `GET /api/engines` keeps its own shape, which is the same on the CLI, REST and MCP. The
 rows route needs no setting.
 
-The body of `POST /api/engines/update` holds `engine` and `confirm_embed_change`. With no
-`engine`, the route updates every engine. The answer holds `updated`, one line for each
-change, and `engines_folder`. `GET /api/engines`, `lilbee --json engine list` and the
-`engine_list` tool add `update` to each build. It is the newer version, or null when no
-newer pack fits this lilbee. A build that the embedder runs on answers 409 until
-`confirm_embed_change` is true.
-
-The same three surfaces add `server_build`: the llama-server that runs, its source, its
+`GET /api/engines`, `lilbee --json engine list` and the
+`engine_list` tool add `server_build`: the llama-server that runs, its source, its
 build, the pinned build, a `state` (`older`, `current`, `newer` or `unknown`) and the
 `remedy` for an older one. It is null when there is no llama-server.
 
-On the HTTP server, the install, the update and the removal need the setting
+On the HTTP server, the install and the removal need the setting
 `allow_http_engines`. The MCP engine tools need the setting `mcp_engines_enabled`.
 See [Choose the engine of a model](choose.md#every-surface).
 
@@ -50,15 +43,13 @@ and `lilbee engine install` print the line `Engines folder:` with its path. The
 The list shows only the engines that this computer can run. It prints one line
 `<engine> not installed` for each of those engines with no installed build.
 
-With `--json`, the CLI, the MCP tool and the REST route return the same six fields:
+With `--json`, the CLI, the MCP tool and the REST route return the same five fields:
 
 - `builds`: the installed builds.
 - `damaged`: each engine folder that lilbee cannot use, as its `folder` and an `error`.
 - `not_installed`: the engines with no installed build.
 - `experimental`: each engine with devices that have no record, and those devices.
 - `engines_folder`: the path that the `Engines folder:` line shows.
-- `notice`: the text that says that lilbee could not read the list of published packs,
-  or null.
 
 Each build in `builds` has a `not_run_on` field with the devices of its own cell.
 It also has a `differs_from_pin` field. The field is `true` for a build that is not the build the pin names for this computer. lilbee runs only the pin build, so a build that differs stays on disk and runs nothing. If the pin build of the engine is installed too, `engine list` ends the line of the other build with `, differs from the pin`. If the pin build is missing, see below. The Engines tab shows the same words, and keeps Remove on that row.
@@ -145,38 +136,6 @@ engine and answers `{"engine": "ENGINE", "cancelling": true}`. The stream then e
 `done` and `cancelled`. A cancel that lands after the build is installed ends with `done`
 and a note: the build stays, and the router that starts it is missing. The route answers 404 when no install of the engine runs. It needs
 `allow_http_engines`.
-
-### Update with progress over REST
-
-`POST /api/engines/update/stream` takes the body of `POST /api/engines/update` and answers
-with server-sent events. It needs `allow_http_engines`. The events are:
-
-| Event | Data |
-|---|---|
-| `progress` | `percent` and `detail` |
-| `retry` | `message`, the cause and number of a failed attempt |
-| `done` | `updated` and `engines_folder`, or `{"cancelled": true}` after a cancel |
-| `error` | `message` |
-
-Before the stream opens, an unknown engine answers 422. A change of the engine that embeds
-answers 409 with the code `embed_engine_confirm_required`, until `confirm_embed_change` is
-true. Every other refusal, such as a running engine or a wrong digest, arrives as an `error`
-event.
-
-The route answers 409 while an update of the same engine runs. An update of every engine and
-an update of one engine exclude each other. Updates of different engines run in parallel. An
-install and an update do not exclude each other. A client that closes the stream stops the
-download. The engine stays reserved until the download ends.
-
-`POST /api/engines/update/cancel` takes `{"engine": "ENGINE"}` and answers
-`{"engine": "ENGINE", "cancelling": true}`. To stop an update of every engine, send `{}`. The
-answer then holds `"engine": null`. The route answers 404 when no such update runs. It needs
-`allow_http_engines`.
-
-A cancel during a download keeps the old build, and the stream ends with `done` and
-`cancelled`. In an update of every engine, the engines that were updated before the cancel
-stay updated. A cancel after the download of an engine ends does not stop the update of that
-engine. If it was the last download, the stream ends with `done` and `updated`.
 
 ### How each llama.cpp pack reports memory
 
@@ -291,31 +250,26 @@ lilbee records the version it was tested with as the engine version, whatever ve
 
 ## Update an engine
 
-Each lilbee release names one build of each engine for each computer. This is the pin.
-To get a newer pack without a lilbee release, run `lilbee engine update [ENGINE]`.
-lilbee reads the list of published packs at `engine_index_url` (environment
-`LILBEE_ENGINE_INDEX_URL`) once for each process and caches it for 24 hours. The update
-command, the engine list and the Engines tab wait for the list. An engine start uses the
-cached list and reads the new one in the background. If lilbee cannot read the list, the
-engine list shows the updates of the cached list and says so. An empty value turns the
-check off. A pack is offered when it is newer than the installed build
-and its `lilbee` range holds the running version. The command downloads the pack,
-checks its digest and licence, installs it beside the old build, starts it once, and
-then removes the old build. If a step fails, the old build stays. The command refuses
-an engine that is running: stop it, then run the update again.
+Each lilbee release names one wheel of each engine for each computer. An engine changes
+only when you upgrade lilbee. There is no separate update command.
 
-To move to the pin of a new lilbee release, do these steps:
+An upgrade keeps the engine build that you have. When the new release names another
+version, `lilbee engine list`, the Engines tab and an engine start name the command:
 
-1. Run `lilbee engine list`. The pin build is missing, so the list shows `<engine> not
-   installed`. If an older build still runs, the line adds `: the installed build
-   <version> (<backend>) differs from the pin`.
-2. Run `lilbee engine install <engine>`. The command installs the pin build.
+```bash
+lilbee engine install ENGINE
+```
 
-lilbee runs only the pin build.
+The command installs the new build. It replaces a build of the same version that came
+from another wheel.
 
-At start, lilbee removes the builds of an older version of an engine, unless a running
-engine uses them. It keeps the builds of the pin version in other backends, and every
+lilbee runs only the build that the release names. At start, it removes the builds of an
+older version of an engine only after the new build is installed, and never one that a
+running engine uses. It keeps the builds of the new version in other backends, and every
 build of llama.cpp. To remove a build at once, see [Remove a build](#remove-a-build).
+
+To repair a broken engine pack after a release, lilbee publishes a higher build of the
+pack and a patch release that names it.
 
 ## Remove a build
 

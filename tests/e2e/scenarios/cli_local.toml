@@ -339,17 +339,8 @@ title = "The engine commands list builds and roles, set the preferred engine and
 frame = 2
 covers = [
   "cli:engine", "cli:engine list", "cli:engine roles", "cli:engine prefer", "cli:engine stop",
-  "cli:engine remove", "cli:engine update", "cli-opt:engine update:--yes",
+  "cli:engine remove",
 ]
-
-[scenario.setup]
-data = "clean"
-env = { LILBEE_ENGINE_INDEX_URL = "" }
-
-[[scenario.steps]]
-kind = "cli"
-argv = ["engine", "update", "--yes"]
-expect = { stdout_contains = ["No engine update is available."] }
 
 [[scenario.steps]]
 kind = "cli"

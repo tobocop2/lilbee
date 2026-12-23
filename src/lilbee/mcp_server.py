@@ -337,7 +337,6 @@ _ENGINE_TOOL_NAMES: frozenset[str] = frozenset(
         "engine_use",
         "engine_prefer",
         "engine_install",
-        "engine_update",
     }
 )
 
@@ -2638,26 +2637,6 @@ def engine_install_tool(engine: str) -> dict[str, Any]:
         )
 
     return _engine_result(install)
-
-
-@_tool_named("engine_update")
-def engine_update_tool(
-    engine: str | None = None, confirm_embed_change: bool = False
-) -> dict[str, Any]:
-    """Update installed engine builds to the newest pack; no engine updates every engine."""
-    from lilbee.server.models import EngineUpdatedResponse
-
-    if (refused := _engine_write_refused()) is not None:
-        return refused
-    return _engine_result(
-        lambda: EngineUpdatedResponse(
-            updated=[
-                change.label
-                for change in engine_service.update(engine, confirmed=confirm_embed_change)
-            ],
-            engines_folder=str(engine_service.engines_folder()),
-        )
-    )
 
 
 def build_mcp_server() -> LilbeeMCP:
