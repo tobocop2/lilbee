@@ -158,3 +158,13 @@ path_group() {
     "engine=needs.changes.outputs.engine == 'true'")
   [ "$output" = "${expected}" ]
 }
+
+@test "a run on any integration branch never cancels another" {
+  local group cancel
+  group="\${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integration/')) && format('ci-{0}-{1}', github.ref, github.run_id) || format('ci-{0}', github.ref) }}"
+  cancel="\${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/integration/') }}"
+  run yq -r '.concurrency.group' "${CI}"
+  [ "$output" = "${group}" ]
+  run yq -r '.concurrency."cancel-in-progress"' "${CI}"
+  [ "$output" = "${cancel}" ]
+}

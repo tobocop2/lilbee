@@ -34,8 +34,7 @@ def test_returns_metadata_for_valid_gguf(tmp_path: Path) -> None:
 
 
 def _gguf_with_duplicate_key() -> bytes:
-    """A parseable GGUF header carrying the same metadata key twice; GGUFReader
-    raises KeyError ('Duplicate ... already in list') on the second one."""
+    """A GGUF header that carries the same metadata key twice."""
 
     def gstr(s: bytes) -> bytes:
         return struct.pack("<Q", len(s)) + s
@@ -525,16 +524,11 @@ class TestParserAbsenceIsNotCached:
 
 @pytest.mark.real_engine_resolution
 @_needs_gguf_parser
-def test_duplicate_metadata_key_is_read_rather_than_refused(tmp_path: Path) -> None:
-    """A repeated key parses, because the engine's own reader accepts one.
-
-    gguf-py raised KeyError on the second copy and the whole file read as
-    unusable. gguf-parser takes a value and carries on, so a file llama-server
-    would load no longer reads as having no metadata at all.
-    """
+def test_duplicate_metadata_key_reads_as_no_metadata(tmp_path: Path) -> None:
+    """llama.cpp refuses to load a file with a repeated key, and so does the pinned parser."""
     f = tmp_path / "dup.gguf"
     f.write_bytes(_gguf_with_duplicate_key())
-    assert read_gguf_metadata(f) == {"name": "x"}
+    assert read_gguf_metadata(f) is None
 
 
 _PATH_KEYED_PARSER = """#!{python}

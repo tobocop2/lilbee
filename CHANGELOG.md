@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+The ROCm build now uses ROCm 7.2.4.
+
 On Linux, `lilbee add` and `lilbee sync` no longer print a `RuntimeWarning` about fork support. lilbee now starts the engine programs without running its own code in a copy of itself first, which also removes a small chance of a hang. On Linux, an engine program that stops with lilbee is now watched by a small `/bin/sh` process, as on macOS.
 
 A reasoning model now stops thinking in time to answer. The limit is the room left in the context, and on a streamed turn also 900 seconds, under a ceiling of 64,000 tokens. llama.cpp ends the thinking and answers in the same generation. The setting `max_reasoning_chars` is gone. In its place are `max_reasoning_tokens` (blank by default) and `max_reasoning_seconds` (900 by default). An old `max_reasoning_chars` value in `config.toml` or the environment has no effect. A `thinking.budget_tokens` value on `/v1/messages` is now the limit for that call. With thinking off, lilbee now passes no reasoning on: llama.cpp gets a budget of 0, and a model that reasons anyway elsewhere is stopped and asked again. The second request has a limit too, and lilbee does not ask a third time. If that request is not streamed and gives no answer, or if it is streamed and passes its limit before it answers, the turn ends with an error that tells you to use another model. If the token ceiling or `max_reasoning_tokens` stopped the first request, the error also names `max_reasoning_tokens`. lilbee's own internal calls treat a missing answer as an empty reply.

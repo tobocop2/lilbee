@@ -45,8 +45,8 @@ case "${BACKEND}" in
     # The LunarG SDK carries glslc and the SPIR-V headers that ggml-vulkan needs.
     sdk_dir=/opt/vulkan
     mkdir -p "${sdk_dir}"
-    curl -fsSL "https://sdk.lunarg.com/sdk/download/${ENGINE_VULKAN_SDK_VERSION}/linux/vulkansdk-linux-x86_64-${ENGINE_VULKAN_SDK_VERSION}.tar.xz" \
-      | tar -xJ -C "${sdk_dir}" --strip-components=1
+    bash "${script_dir}/fetch_vulkan_sdk.sh" /tmp/vulkan-sdk.tar.xz
+    tar -xJf /tmp/vulkan-sdk.tar.xz -C "${sdk_dir}" --strip-components=1
     export VULKAN_SDK="${sdk_dir}/x86_64"
     export PATH="${VULKAN_SDK}/bin:${PATH}"
     glslc --version | head -1
@@ -56,7 +56,7 @@ case "${BACKEND}" in
     cat > /etc/yum.repos.d/rocm.repo <<REPO
 [rocm]
 name=ROCm ${ENGINE_ROCM_VERSION}
-baseurl=https://repo.radeon.com/rocm/rhel9/${ENGINE_ROCM_VERSION%.*}/main
+baseurl=https://repo.radeon.com/rocm/rhel9/${ENGINE_ROCM_VERSION%.0}/main
 enabled=1
 gpgcheck=1
 gpgkey=https://repo.radeon.com/rocm/rocm.gpg.key

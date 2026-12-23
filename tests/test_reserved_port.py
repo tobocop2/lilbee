@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import socket
+import sys
 import threading
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -29,6 +30,22 @@ def test_another_bind_of_a_reserved_port_fails() -> None:
     refused = pytest.raises(OSError, match=r"Address already in use|WinError 10048")
     with reserved_port() as port, socket.socket() as other, refused:
         other.bind(("127.0.0.1", port))
+
+
+def test_the_holder_shares_the_port_on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    options: list[tuple[int, int, int]] = []
+
+    class _Recording(socket.socket):
+        def setsockopt(self, level: int, optname: int, value: int) -> None:  # type: ignore[override]
+            options.append((level, optname, value))
+            super().setsockopt(level, optname, value)
+
+    monkeypatch.setattr(socket, "socket", _Recording)
+    monkeypatch.setattr(sys, "platform", "win32")
+    with reserved_port():
+        pass
+
+    assert options == [(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)]
 
 
 def test_a_server_that_shares_the_port_serves_on_the_reserved_number() -> None:
