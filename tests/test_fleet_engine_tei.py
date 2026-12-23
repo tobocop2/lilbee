@@ -660,7 +660,10 @@ def test_pin_names_the_picked_build_and_refuses_a_lock_with_no_pack(
         tei_module._VERSION,
         "cuda-sm89",
     )
-    assert pin["licenses"] == ["Apache-2.0"]
+    assert pin["licenses"] == [
+        "Apache-2.0 AND BSD-3-Clause AND CC0-1.0 AND ISC AND MIT AND MPL-2.0 AND Unicode-3.0 "
+        "AND LicenseRef-NVIDIA-CUDA-EULA"
+    ]
     with pytest.raises(choice.NoPublishedPackError, match=r"No pack of tei is published yet\."):
         choice.pin_lock(pin)
 

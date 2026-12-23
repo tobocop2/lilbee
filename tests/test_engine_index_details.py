@@ -21,7 +21,7 @@ from lilbee.providers.fleet.engine_index import (
     compiled_rows,
     fetch_index,
 )
-from lilbee.providers.fleet.engine_record import PackRecordError
+from lilbee.providers.fleet.engine_record import PACKAGES_URL, PackRecordError
 from lilbee.providers.fleet.engine_store import InstalledEngine
 from lilbee.providers.fleet.engine_update import candidate_lock, newer_pack
 from lilbee.providers.fleet.engines.choice import built_tool
@@ -148,6 +148,27 @@ def test_a_published_engine_that_the_record_lacks_joins_the_compiled_table(
     monkeypatch.setattr(engine_manifest.PUBLISHED, "refresh_in_background", lambda *_a: None)
     monkeypatch.setattr(engine_manifest.PUBLISHED, "manifests", lambda folder: published)
     assert engine_manifest.effective_manifests() == published
+
+
+def test_a_new_cell_of_a_shipped_version_keeps_the_other_cells(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lilbee.core.config import cfg
+    from lilbee.providers.fleet.engine_store import engines_root
+
+    shipped = set(engine_manifest.MANIFESTS["tei"][TEI_VERSION])
+    name = f"lilbee_engine_tei-{TEI_VERSION}-1.cpu-py3-none-win_amd64.whl"
+    added = {**_base(), "file": name, "url": f"{PACKAGES_URL}engine-packs-next/{name}"}
+    monkeypatch.setattr(cfg, "models_dir", tmp_path / "models")
+    monkeypatch.setattr(cfg, "engine_index_url", "")
+    engines_root(cfg.models_dir).mkdir(parents=True)
+    write_cache(engines_root(cfg.models_dir) / CACHE_NAME, [added], label="engine list")
+
+    cells = engine_manifest.effective_manifests()["tei"][TEI_VERSION]
+
+    assert "windows-x86_64-cpu" not in shipped
+    assert set(cells) == shipped | {"windows-x86_64-cpu"}
+    assert set(engine_manifest.MANIFESTS["tei"][TEI_VERSION]) == shipped
 
 
 def test_the_newest_pack_is_held_to_the_range_of_this_lilbee() -> None:

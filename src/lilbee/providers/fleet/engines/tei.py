@@ -19,6 +19,7 @@ from lilbee.providers.fleet.adapters import NO_SPEC_VALUES, RoleServerSpec
 from lilbee.providers.fleet.devices import DeviceProbe, visible_nvidia_cards
 from lilbee.providers.fleet.engine_manifest import (
     pack_digest,
+    pack_licences,
     pack_platforms,
     pinned_version,
 )
@@ -257,7 +258,7 @@ class TeiAdapter:
             "launch": _PIN_LAUNCH,
             "platforms": platforms,
             "memory": {"sizing": None, "rule": MemoryKind.FIXED_RESERVE.value},
-            "licenses": ["Apache-2.0"],
+            "licenses": pack_licences(self.name.value, host, backend, ["Apache-2.0"]),
         }
 
     def role_spec(

@@ -11,6 +11,7 @@ import pytest
 from lilbee._generated.engine_archs import ENGINE_LLAMA_CPP_REF
 from lilbee.catalog import runnable
 from lilbee.providers.fleet import engine_manifest
+from lilbee.providers.fleet.engine_record import load_licences
 from lilbee.providers.fleet.engines import ik_llama, llama, mistral, mlx, openvino, ovms, tei
 from lilbee.providers.fleet.engines.base import PORT_SLOT, EngineName
 from lilbee.providers.fleet.engines.choice import ADAPTERS
@@ -48,7 +49,6 @@ MODULES = {
 def _fixed_fields(name: EngineName, host: HostCaps) -> dict[str, Any]:
     """The fields of the record that the installed build does not change."""
     windows = host.os is HostOS.WINDOWS
-    cell = engine_manifest.cell_key(host, "cpu") or ""
     fixed: dict[EngineName, dict[str, Any]] = {
         EngineName.LLAMA: {
             "upstream_ref": ENGINE_LLAMA_CPP_REF,
@@ -56,7 +56,7 @@ def _fixed_fields(name: EngineName, host: HostCaps) -> dict[str, Any]:
             "libraries": llama._PIN_LIBRARIES,
             "launch": llama._PIN_LAUNCH,
             "memory": {"sizing": llama._PIN_SIZING, "rule": None},
-            "licenses": llama._CELL_LICENCES.get(cell, llama._PACK_LICENCES),
+            "licenses": llama._PACK_LICENCES,
         },
         EngineName.IK_LLAMA: {
             "upstream_ref": ik_llama.IK_LLAMA_COMMIT,
@@ -69,7 +69,7 @@ def _fixed_fields(name: EngineName, host: HostCaps) -> dict[str, Any]:
             "tool": mistral._TOOL,
             "launch": [mistral._TOOL, "serve"],
             "memory": FIXED_RESERVE,
-            "licenses": [mistral._pack_terms(host, "cpu")],
+            "licenses": mistral._UNPUBLISHED_LICENCES,
         },
         EngineName.TEI: {
             "tool": tei._TOOL,
@@ -185,6 +185,9 @@ def test_the_pin_record_names_the_installed_build_in_every_field_that_follows_it
         "platforms": PLATFORMS,
         **_fixed_fields(name, host),
     }
+    cell = f"{host.os.value}-{host.arch.value}-{backend}"
+    if published := load_licences().get(engine, {}).get(cell):
+        expected["licenses"] = [published]
     if name is not EngineName.LLAMA:
         expected["sha256"] = DIGEST
         assert digested == [(engine, NEWER, host, backend)]
