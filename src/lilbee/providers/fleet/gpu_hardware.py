@@ -56,6 +56,7 @@ class _DisplayController:
 
     vendor_id: int
     bound: bool
+    display: bool
 
 
 def installed_gpu_vendor_ids() -> frozenset[int]:
@@ -83,6 +84,15 @@ def installed_gpu_counts() -> Counter[int]:
     return Counter()
 
 
+def compute_only_vendor_ids() -> frozenset[int]:
+    """Vendors whose driven cards are all compute-only, which no Vulkan build runs."""
+    if not sys.platform.startswith("linux"):
+        return frozenset()
+    driven = [card for card in _linux_display_controllers() if card.bound]
+    displays = frozenset(card.vendor_id for card in driven if card.display)
+    return frozenset(card.vendor_id for card in driven) - displays
+
+
 def undriven_gpu_vendor_ids() -> frozenset[int]:
     """PCI vendor IDs of display controllers with no bound kernel driver.
 
@@ -106,13 +116,14 @@ def _linux_display_controllers() -> Iterator[_DisplayController]:
         if class_code is None:
             continue
         vendor_id = _read_sysfs_hex(device / _SYSFS_VENDOR_FILE)
-        if vendor_id is None or not _is_gpu(class_code >> _PCI_CLASS_CODE_BASE_SHIFT, vendor_id):
+        base_class = class_code >> _PCI_CLASS_CODE_BASE_SHIFT
+        if vendor_id is None or not _is_gpu(base_class, vendor_id):
             continue
         try:
             bound = (device / _SYSFS_DRIVER_LINK).exists()
         except OSError:
             continue
-        yield _DisplayController(vendor_id, bound)
+        yield _DisplayController(vendor_id, bound, base_class == _PCI_DISPLAY_CONTROLLER_CLASS)
 
 
 def _is_gpu(base_class: int, vendor_id: int) -> bool:

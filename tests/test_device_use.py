@@ -382,6 +382,14 @@ class TestSwapManager:
         manager._check_estimates({launch.model_id})
         assert [w.code for w in manager.health_warnings()] == [WarningCode.GPU_NOT_SERVED]
 
+    def test_a_router_log_cpu_run_that_was_asked_for_warns_nothing(self, tmp_path: Path) -> None:
+        self.cause = CpuCause.CPU_BUILD
+        engine = _engine("cpu")
+        engine.writes_own_log = False
+        manager = self._manager(tmp_path, _launch(), "Layers 0-29: cpu\n", engine)
+        manager._check_estimates({_launch().model_id})
+        assert manager.health_warnings() == []
+
     def test_a_router_log_of_two_members_names_no_model(self, tmp_path: Path) -> None:
         engine = _engine("cuda")
         engine.writes_own_log = False
