@@ -20,6 +20,7 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="${script_dir}/../.."
 # shellcheck source=/dev/null
 source "${root}/engine-versions.env"
+# shellcheck source=tools/wheel-build/pack_common.sh
 source "${script_dir}/pack_common.sh"
 
 out="${1:-${script_dir}/tool-notices}"
