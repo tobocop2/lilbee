@@ -130,7 +130,7 @@ jobs:
         with:
           cuda: ${{ matrix.cuda }}
           method: network
-          sub-packages: '["nvcc","cudart","cublas","cublas_dev","thrust","visual_studio_integration"]'
+          sub-packages: '["nvcc","cudart","cublas","cublas_dev","nvml_dev","thrust","visual_studio_integration"]'
 
       - name: Set up ccache (Linux)
         if: runner.os == 'Linux'

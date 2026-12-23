@@ -167,7 +167,7 @@ jobs:
         with:
           cuda: ${{ matrix.cuda }}
           method: network
-          sub-packages: '["nvcc","cudart","cublas","cublas_dev","thrust","visual_studio_integration"]'
+          sub-packages: '["nvcc","cudart","cublas","cublas_dev","nvml_dev","thrust","visual_studio_integration"]'
 
       # The SDK tarball is the slow part of the Linux vulkan toolchain; the
       # unpack into /opt is cheap. Keyed on engine-versions.env, which pins it.
