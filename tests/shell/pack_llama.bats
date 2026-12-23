@@ -281,6 +281,8 @@ UPSTREAM_REPO
 -e
 UPSTREAM_TAG
 -e
+ENGINE_CUDA_CCCL_VERSION=${ENGINE_CUDA_CCCL_VERSION}
+-e
 BIN_DIR=/work/packaging/engine-wheel/lilbee_engine_llama_cpp/bin
 -e
 SHA_FILE=/work/cuda-libs.sha256
@@ -299,7 +301,7 @@ bash
 
 @test "each variable that a build script requires reaches the container" {
   local script name names count
-  for script in llama_gpu_manylinux.sh:5 llama_cuda_manylinux.sh:6; do
+  for script in llama_gpu_manylinux.sh:5 llama_cuda_manylinux.sh:7; do
     count="${script#*:}"
     script="${script%:*}"
     if [ "${script}" = llama_cuda_manylinux.sh ]; then export BACKEND=cuda; fi
