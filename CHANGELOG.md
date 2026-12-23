@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-The llama.cpp engine pack is now built from llama.cpp b13614. It loads Inkling 2 models such as Muse-Glimmer, which the older pack refused with `unknown pre-tokenizer inkling2`.
+The llama.cpp engine pack is now built from llama.cpp b13614. It loads Inkling 2 models such as Muse-Glimmer, which the older pack refused with `unknown pre-tokenizer inkling2`. The ROCm build now uses ROCm 7.2.4.
 
 The model catalog no longer lists a Hugging Face model twice when a search and a page of results load at the same time.
 
