@@ -75,12 +75,22 @@ publish() {  # tag
   ! grep -q '^registry' "${CALLS}"
 }
 
-@test "a dev build is neither published nor listed, and the request fails" {
-  release_files 1.2.3-beta.420.dev.711 v1.2.3b420.dev711
-  NPM_TRUSTED_PUBLISHING=enabled run publish v1.2.3b420.dev711
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"is a dev build"* ]]
-  [ ! -s "${CALLS}" ]
+@test "a release candidate is published with the rc tag and is not listed in the registry" {
+  release_files 1.2.3-rc.1 v1.2.3rc1
+  NPM_TRUSTED_PUBLISHING=enabled run publish v1.2.3rc1
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '^npm publish' "${CALLS}")" = 1 ]
+  grep -qx 'npm publish --access public --tag rc' "${CALLS}"
+  ! grep -q '^registry' "${CALLS}"
+  [[ "$output" == *"not listed in the MCP Registry"* ]]
+}
+
+@test "a release candidate npm already holds is not published again" {
+  release_files 1.2.3-rc.1 v1.2.3rc1
+  NPM_VERSIONS='["1.2.3-rc.1"]' NPM_TRUSTED_PUBLISHING=enabled run publish v1.2.3rc1
+  [ "$status" -eq 0 ]
+  ! grep -q '^npm publish' "${CALLS}"
+  ! grep -q '^registry' "${CALLS}"
 }
 
 # The resolve step that decides whether the npm job runs, as the workflow runs it.
@@ -94,12 +104,12 @@ npm_requested() {  # channels tag
   sed -n 's/^requested=//p' "${out}"
 }
 
-@test "channels all does not request npm for a dev tag, and naming npm still does" {
-  run npm_requested all v1.2.3b420.dev711
-  [ "$output" = false ]
+@test "channels all requests npm for a release candidate, as for a beta" {
+  run npm_requested all v1.2.3rc1
+  [ "$output" = true ]
   run npm_requested all v1.2.3b1000
   [ "$output" = true ]
-  run npm_requested npm v1.2.3b420.dev711
+  run npm_requested npm v1.2.3rc1
   [ "$output" = true ]
   run npm_requested homebrew,npm v1.2.3b1000
   [ "$output" = true ]

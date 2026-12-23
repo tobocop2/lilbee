@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Re-release an existing tag's source under a new version.
 #
-#   make promote FROM=v0.6.90b420.dev726 TO=0.6.90b420
-#   bash scripts/promote_release.sh v0.6.90b420.dev726 0.6.90b420
-#   DRY_RUN=1 bash scripts/promote_release.sh v0.6.90b420.dev726 0.6.90b420
+#   make promote FROM=v0.6.900rc2 TO=0.6.900
+#   bash scripts/promote_release.sh v0.6.900rc2 0.6.900
+#   DRY_RUN=1 bash scripts/promote_release.sh v0.6.900rc2 0.6.900
 #
 # release-candidate.yml calls a tag a promotion when the parent of its commit is
 # another tag's commit and nothing but the version files (scripts/release_version.sh
@@ -20,7 +20,7 @@ from="${1:-}"
 to="${2:-}"
 if [ -z "$from" ] || [ -z "$to" ]; then
   echo "usage: $0 <FROM-tag> <TO-version>" >&2
-  echo "   eg: $0 v0.6.90b420.dev726 0.6.90b420" >&2
+  echo "   eg: $0 v0.6.900rc2 0.6.900" >&2
   exit 1
 fi
 case "$from" in

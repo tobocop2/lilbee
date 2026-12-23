@@ -52,21 +52,16 @@ jobs:
           CHANNELS: ${{ inputs.channels }}
         run: |
           [ "${CHANNELS}" = "nix" ] || { echo "dry_run covers the nix channel only; set channels to 'nix'"; exit 1; }
-      # A dev tag never publishes to npm, so 'all' leaves npm out for one and
-      # the npm job shows as skipped. A run that names npm for a dev tag fails
-      # in the npm script.
       - name: Decide whether npm is requested
         id: npm
         env:
           CHANNELS: ${{ inputs.channels }}
-          TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           # Case-insensitive, as the contains() and == this replaces were.
           channels=$(printf '%s' "${CHANNELS}" | tr '[:upper:]' '[:lower:]')
           case "${channels}" in
-            *npm*) requested=true ;;
-            all) case "${TAG}" in *.dev*) requested=false ;; *) requested=true ;; esac ;;
+            *npm* | all) requested=true ;;
             *) requested=false ;;
           esac
           echo "npm requested: ${requested}"
@@ -353,7 +348,7 @@ jobs:
   # publish -- see packages/lilbee/docs/publishing.md.
   npm:
     needs: resolve
-    # The resolve job decides: 'all' leaves npm out for a dev tag.
+    # The resolve job decides.
     if: needs.resolve.outputs.npm == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20

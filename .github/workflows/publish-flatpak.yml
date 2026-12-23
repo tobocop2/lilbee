@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to publish flatpaks for (e.g. v0.6.90b420.dev727)."
+        description: "Release tag to publish flatpaks for (e.g. v0.6.900rc1)."
         required: true
       only_app:
         description: "Publish only this app id (e.g. io.github.tobocop2.lilbee.compat-cuda). Empty = every app."

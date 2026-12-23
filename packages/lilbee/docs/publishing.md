@@ -21,23 +21,25 @@ use and never looks up a newer one.
 | lilbee version | npm version | `lilbee.release` |
 | --- | --- | --- |
 | `0.6.90b691` | `0.6.90-beta.691` | `v0.6.90b691` |
+| `0.6.900rc1` | `0.6.900-rc.1` | `v0.6.900rc1` |
 | `0.6.90` | `0.6.90` | `v0.6.90` |
 
-The beta number is a separate identifier (`beta.691`), so semver sorts it as a
-number: `beta.1000` is newer than `beta.691`. Dev builds (`.devN`) are never
-published to npm. A version with no mapping (`a`, `rc`, `post`) stops the release.
+The beta or candidate number is a separate identifier (`beta.691`, `rc.1`), so
+semver sorts it as a number: `beta.1000` is newer than `beta.691`. A version with
+no mapping (`a`, `dev`, `post`) stops the release.
 
 The release also sets both `version` fields of `server.json`, the MCP Registry
 listing, to the npm version.
 
-The `npm` job checks out the tag and runs `scripts/publish_npm.sh`. A run with
-`channels: all` does not request npm for a dev tag, so the job shows as skipped.
-If you request npm for a dev tag by name, the job fails. The script stops when
+The `npm` job checks out the tag and runs `scripts/publish_npm.sh`. The script stops when
 `package.json` or `server.json` does not carry the npm version of that tag, or
 when the `server.json` name is
-not the `mcpName` of `package.json`. It publishes with `--tag latest`,
-because npm 11 refuses a prerelease publish without a dist-tag. If the version
-is already on npm, the script skips the publish.
+not the `mcpName` of `package.json`. A beta or a final release publishes with
+`--tag latest`, and a release candidate with `--tag rc`, so `latest` does not
+move. npm 11 refuses a prerelease publish without a dist-tag. If the version
+is already on npm, the script skips the publish. A release candidate is not
+listed in the MCP Registry, because the registry would rank it as the latest
+version.
 
 After the npm publish, the script lists the version in the MCP Registry. The
 registry checks the published package for `mcpName`, and the login uses the

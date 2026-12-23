@@ -57,8 +57,8 @@ seed_source_tag() {  # the tag promote_release.sh re-releases from
   git -C "${WORK}" push -q origin v1.2.3b7
 }
 
-cut() {
-  cd "${WORK}" && bash "${REPO_ROOT}/scripts/release.sh"
+cut() {  # [version]
+  cd "${WORK}" && bash "${REPO_ROOT}/scripts/release.sh" "$@"
 }
 
 promote() {
@@ -131,11 +131,73 @@ detect() {  # tag: run detect_promotion.sh at the checked-out release commit
   cd "${WORK}" && bash "${REPO_ROOT}/scripts/detect_promotion.sh" "$1"
 }
 
-@test "a dev counter moves the plugin version to the next dev counter" {
-  make_repo false 1.2.3b7.dev4
+@test "a named release candidate starts from a beta and the next cut bumps it" {
+  make_repo false 1.2.3b7
+  run cut 1.2.30rc1
+  [ "$status" -eq 0 ]
+  [ "$(git -C "${ORIGIN}" tag -l)" = "v1.2.30rc1" ]
+  grep -qx 'version = "1.2.30rc1"' "${WORK}/pyproject.toml"
+  [ "$(jq -r '.version' "${WORK}/packages/lilbee/package.json")" = "1.2.30-rc.1" ]
+  [ "$(jq -r '.lilbee.release' "${WORK}/packages/lilbee/package.json")" = "v1.2.30rc1" ]
+  [ "$(jq -r '.packages[0].version' "${WORK}/server.json")" = "1.2.30-rc.1" ]
   run cut
   [ "$status" -eq 0 ]
-  grep -q '"version": "1.2.3b7.dev5"' "${WORK}/plugins/lilbee/.claude-plugin/plugin.json"
+  [ "$(git -C "${ORIGIN}" tag -l v1.2.30rc2)" = "v1.2.30rc2" ]
+  grep -qx 'version = "1.2.30rc2"' "${WORK}/pyproject.toml"
+}
+
+@test "a two digit release candidate bumps by value" {
+  make_repo false 1.2.3rc9
+  run cut
+  [ "$status" -eq 0 ]
+  run cut
+  [ "$status" -eq 0 ]
+  [ "$(git -C "${ORIGIN}" tag -l v1.2.3rc11)" = "v1.2.3rc11" ]
+}
+
+@test "an explicit version that is not a release candidate changes nothing" {
+  make_repo false
+  for version in 1.2.3b9 1.2.4 1.2.3b7.dev1 v1.2.4rc1 1.2.4rc1.post1; do
+    run cut "${version}"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"'${version}' is not a release candidate version"* ]]
+  done
+  [ -z "$(git -C "${WORK}" tag -l)" ]
+  [ "$(git -C "${WORK}" rev-list --count HEAD)" = 1 ]
+}
+
+@test "a release whose tag already exists stops before it commits" {
+  make_repo false
+  git -C "${WORK}" -c tag.gpgsign=false tag v1.2.3b8
+  git -C "${WORK}" push -q origin v1.2.3b8
+  run cut
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"v1.2.3b8 already exists on origin"* ]]
+  [ "$(git -C "${WORK}" rev-list --count HEAD)" = 1 ]
+  [ -z "$(git -C "${WORK}" status --porcelain)" ]
+}
+
+@test "no cut creates a new dev version" {
+  make_repo false 1.2.3b7.dev4
+  run cut
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"is a .dev version"* ]]
+  [ -z "$(git -C "${WORK}" tag -l)" ]
+}
+
+@test "a release candidate promotes to its final version" {
+  make_repo false 1.2.3rc2
+  git -C "${WORK}" -c tag.gpgsign=false tag v1.2.3rc2
+  git -C "${WORK}" push -q origin v1.2.3rc2
+  cd "${WORK}"
+  run bash "${REPO_ROOT}/scripts/promote_release.sh" v1.2.3rc2 1.2.3
+  [ "$status" -eq 0 ]
+  git -C "${WORK}" fetch -q origin tag v1.2.3
+  [ "$(git -C "${WORK}" show v1.2.3:packages/lilbee/package.json | jq -r .version)" = "1.2.3" ]
+  git -C "${WORK}" checkout -q --detach v1.2.3
+  run detect v1.2.3
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"promoted_from=v1.2.3rc2" ]]
 }
 
 @test "two releases in a row are not a promotion" {
@@ -255,14 +317,6 @@ detect() {  # tag: run detect_promotion.sh at the checked-out release commit
   [ -z "$(git -C "${WORK}" tag -l)" ]
 }
 
-@test "a dev counter stamps the npm package with the dev form" {
-  make_repo false 1.2.3b7.dev4
-  run cut
-  [ "$status" -eq 0 ]
-  grep -q '^  "version": "1.2.3-beta.7.dev.5",$' "${WORK}/packages/lilbee/package.json"
-  grep -q '^    "release": "v1.2.3b7.dev5",$' "${WORK}/packages/lilbee/package.json"
-}
-
 @test "a promotion moves the npm package to the new version and is still detected" {
   make_repo false
   seed_source_tag
@@ -281,10 +335,10 @@ detect() {  # tag: run detect_promotion.sh at the checked-out release commit
   make_repo false
   seed_source_tag
   cd "${WORK}"
-  run bash "${REPO_ROOT}/scripts/promote_release.sh" v1.2.3b7 1.2.3rc1
+  run bash "${REPO_ROOT}/scripts/promote_release.sh" v1.2.3b7 1.2.3b8.dev1
   [ "$status" -ne 0 ]
-  [[ "$output" == *"'1.2.3rc1' has no npm version"* ]]
-  [ -z "$(git -C "${ORIGIN}" tag -l v1.2.3rc1)" ]
+  [[ "$output" == *"'1.2.3b8.dev1' has no npm version"* ]]
+  [ -z "$(git -C "${ORIGIN}" tag -l v1.2.3b8.dev1)" ]
 }
 
 check_publish() {  # tag, package version, package lilbee.release, listing version, listing package version, mcpName, listing name

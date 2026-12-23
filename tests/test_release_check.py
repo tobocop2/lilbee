@@ -21,6 +21,7 @@ from lilbee.app import release_check
 from lilbee.app.release_check import (
     CACHE_NAME,
     CACHE_TTL_S,
+    NPM_SENTINEL,
     HostFacts,
     InstallChannel,
     detect_channel,
@@ -179,6 +180,22 @@ def test_the_notice_names_the_installed_package(
     assert line == f"lilbee {NEWEST} is out. To upgrade: {command}"
 
 
+@pytest.mark.parametrize(
+    ("tag", "env", "command"),
+    [
+        ("v0.6.900rc1", ((NPM_SENTINEL, "1"),), "npm install -g lilbee@rc"),
+        ("v0.6.99b1", ((NPM_SENTINEL, "1"),), "npm install -g lilbee@latest"),
+        ("v0.6.900rc1", (), "pip install --upgrade --pre lilbee"),
+    ],
+)
+def test_a_release_candidate_is_asked_for_by_name_on_npm(
+    tmp_path: Path, reply: MagicMock, tag: str, env: tuple[tuple[str, str], ...], command: str
+) -> None:
+    reply.return_value.json.return_value = {"tag_name": tag}
+    line = _line(tmp_path / CACHE_NAME, _facts(env=env))
+    assert line == f"lilbee {tag.removeprefix('v')} is out. To upgrade: {command}"
+
+
 def test_a_final_release_needs_no_pre_release_option(tmp_path: Path, reply: MagicMock) -> None:
     reply.return_value.json.return_value = {"tag_name": "v1.0"}
     line = _line(tmp_path / CACHE_NAME)
@@ -196,6 +213,10 @@ def test_a_new_process_has_not_checked_yet() -> None:
     [
         (CURRENT, "v0.6.99b1", False, False, "0.6.99b1"),
         ("0.6.90rc1", "v0.6.90", False, False, "0.6.90"),
+        ("0.6.90b694", "v0.6.900rc1", False, False, "0.6.900rc1"),
+        ("0.6.900rc1", "v0.6.900", False, False, "0.6.900"),
+        ("0.6.900", "v0.6.900rc1", False, False, None),
+        ("0.6.900rc1", "v0.6.90b694", False, False, None),
         (CURRENT, f"v{CURRENT}", False, False, None),
         (CURRENT, "v0.6.1", False, False, None),
         (CURRENT, "v0.6.99b1", True, False, None),

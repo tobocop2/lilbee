@@ -158,10 +158,10 @@ demo-publish:  ## Commit + push refreshed renders on gh-pages
 build:
 	uv build
 
-release:  ## Bump the beta version, tag, and push; CI builds + publishes
-	bash scripts/release.sh
+release:  ## Bump the version, tag, and push; CI builds + publishes (VERSION=0.6.900rc1 starts a release candidate)
+	bash scripts/release.sh $(VERSION)
 
-promote:  ## Re-release an existing tag's source under a new version (FROM=v0.6.90b420.dev719 TO=0.6.90b420; DRY_RUN=1 to preview)
+promote:  ## Re-release an existing tag's source under a new version (FROM=v0.6.900rc2 TO=0.6.900; DRY_RUN=1 to preview)
 	@[ -n "$(FROM)" ] && [ -n "$(TO)" ] || { echo "promote: FROM=v... TO=<new-version> required"; exit 1; }
 	bash scripts/promote_release.sh $(FROM) $(TO)
 

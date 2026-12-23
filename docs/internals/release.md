@@ -34,7 +34,21 @@ Thick arrow = the publish path; dotted = triggered/side paths. Timings, what-wai
 | **Release candidate** | `git push v0.6.66bN` | default wheels, sdist, extra (CUDA) wheels, Vulkan/Metal executables, CUDA executables — once, all in parallel | yes | no (artifacts only); attaches everything to a GH **pre-release** |
 | **Publish to PyPI** | `gh workflow run publish.yml -f tag=v0.6.66bN` | nothing — downloads the RC run's artifacts | n/a — needs only the default wheels (no wait on executables/CUDA/QA) | PyPI, then in parallel: Docker / lilbee Homebrew / AUR / Nix via `fanout-packaging`, and `lilbee-cuda` Homebrew / AUR / Nix via `dispatch-cuda` → `publish-cuda-packages.yml` |
 | **Emergency publish** | `gh workflow run emergency-publish.yml -f tag=... -f confirm=skip-qa` | nothing — downloads the RC run's artifacts | skipped on purpose | same as Publish to PyPI; tolerates an incomplete artifact set |
-| **Promote** | `make promote FROM=v0.6.90b420.dev719 TO=0.6.90b420` | everything — the version is baked into the artifacts, so a new version is necessarily a new build | full RC gates again | a **separate, new release** of the same source under the new version, with the FROM release's notes carried over; the FROM release is never modified |
+| **Promote** | `make promote FROM=v0.6.900rc2 TO=0.6.900` | everything — the version is baked into the artifacts, so a new version is necessarily a new build | full RC gates again | a **separate, new release** of the same source under the new version, with the FROM release's notes carried over; the FROM release is never modified |
+
+### Release candidates
+
+`make release VERSION=0.6.900rc1` starts a release candidate. After that, `make release` bumps `rc1` to `rc2`. `make promote FROM=v0.6.900rc2 TO=0.6.900` releases the candidate as the final version.
+
+A release candidate goes through the same pipeline as a beta:
+
+| Channel | What a release candidate does |
+|---|---|
+| GitHub release | starts as a pre-release, then `verify-release` marks it latest, so the install script downloads it |
+| Homebrew, AUR, Nix, Scoop, Snap, Flatpak, Docker | publish it as the current version, and the moving Docker tags point at it |
+| PyPI | publishes a pre-release, so `pip` installs it only with `--pre` or an exact version |
+| npm | publishes `X.Y.Z-rc.N` under the `rc` tag, so `latest` does not move |
+| MCP Registry | does not list it |
 
 `release-candidate.yml` can also be dispatched manually against a branch/SHA — same build + QA, no pre-release attach, never publishes. That's a dry run.
 

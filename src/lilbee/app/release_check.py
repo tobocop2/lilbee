@@ -78,6 +78,11 @@ _PRERELEASE_COMMANDS: dict[InstallChannel, str] = {
     InstallChannel.PIPX: "pipx upgrade --pip-args=--pre lilbee",
     InstallChannel.UV_TOOL: "uv tool upgrade --prerelease=allow lilbee",
 }
+# The commands that must ask for a release candidate by name.
+_CANDIDATE_COMMANDS: dict[InstallChannel, str] = {
+    InstallChannel.NPM: "npm install -g lilbee@rc",
+}
+_CANDIDATE_PHASE = "rc"
 
 
 @dataclass(frozen=True)
@@ -142,12 +147,14 @@ def _package_below(exe: str, root: str) -> str | None:
 
 
 def upgrade_command(
-    channel: InstallChannel, name: str | None, prerelease: bool = False
+    channel: InstallChannel, name: str | None, version: Version | None = None
 ) -> str | None:
-    """The command for *channel*, with *name* as its package, app id or image tag."""
+    """The command for *channel* to get *version*, with *name* as its package, app id or image tag."""
     template = _COMMANDS.get(channel)
-    if prerelease:
+    if version is not None and version.is_prerelease:
         template = _PRERELEASE_COMMANDS.get(channel, template)
+    if version is not None and version.pre is not None and version.pre[0] == _CANDIDATE_PHASE:
+        template = _CANDIDATE_COMMANDS.get(channel, template)
     if template is None:
         return None
     return template.format(name=name or _DEFAULT_NAMES.get(channel, ""))
@@ -240,7 +247,7 @@ def release_line(url: str, cache: Path, facts: HostFacts, current: str, now: flo
     if version is None:
         return None
     name = _command_name(channel, facts)
-    command = upgrade_command(channel, name, Version(version).is_prerelease)
+    command = upgrade_command(channel, name, Version(version))
     return msg.RELEASE_AVAILABLE.format(version=version, command=command)
 
 
