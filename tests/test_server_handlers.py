@@ -6586,8 +6586,8 @@ class TestRunLlmStreamCancel:
         assert items[-1] is None
 
 
-class TestReasoningCapHandling:
-    """SSE handler forwards events from the shared cap-aware orchestrator."""
+class TestReasoningEventForwarding:
+    """The SSE handler forwards reasoning and answer events."""
 
     def _drain(self, queue: asyncio.Queue[str | None]) -> list[str]:
         items: list[str] = []

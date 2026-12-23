@@ -34,8 +34,6 @@ ANSWER_RESERVE_TOKENS = 1024
 PROMPT_MARGIN_TOKENS = 128
 """The room kept free beside the prompt for what the count of the prompt leaves out."""
 
-"""The chat option that carries the thinking budget a request asks for."""
-
 BUDGET_MESSAGE = " I reached the reasoning limit, so I give the final answer now."
 """Text a llama.cpp engine writes before the end of thinking it forces; no quotes or newlines."""
 
