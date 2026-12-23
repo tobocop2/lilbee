@@ -62,6 +62,7 @@ from tests._crafted_titles import (
     CRAFTED_SOURCE,
     CRAFTED_TITLES,
     PLAIN_NAMES,
+    TERMINAL_CONTROL_RE,
     crafted_label,
     linked_label,
     shown_inline,
@@ -455,15 +456,21 @@ class TestMarkdownSourceLine:
         assert "file:///etc/passwd" not in hrefs
         assert shown.endswith(", page 1")
 
+    @pytest.mark.parametrize(
+        "urls", [None, {CRAFTED_SOURCE: None}], ids=["linked", "source-with-no-file"]
+    )
     @pytest.mark.parametrize("title", CONTROL_TITLES)
-    def test_a_rendered_label_drops_the_control_characters_of_a_title(self, title):
+    def test_a_rendered_label_drops_the_control_characters_of_a_title(self, title, urls):
         from lilbee.cli.tui.widgets.message import _answer_markdown_parser
         from lilbee.retrieval.query.formatting import markdown_source_line
 
         result = _make_result(source=CRAFTED_SOURCE, content_type="text")
         ref = source_refs([result], {CRAFTED_SOURCE: title})[0]
-        _, shown = shown_inline(_answer_markdown_parser(), markdown_source_line(ref))
-        assert not any(ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in shown), repr(shown)
+        line = markdown_source_line(ref, urls)
+        hrefs, shown = shown_inline(_answer_markdown_parser(), line)
+        assert bool(hrefs) == (urls is None)
+        assert not TERMINAL_CONTROL_RE.search(line), repr(line)
+        assert not TERMINAL_CONTROL_RE.search(shown), repr(shown)
 
     def test_an_unlinked_line_shows_its_label_and_locator_as_written(self):
         from lilbee.retrieval.query.formatting import markdown_source_line
