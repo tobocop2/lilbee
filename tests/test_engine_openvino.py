@@ -307,7 +307,7 @@ def test_proof_the_npu_and_arc_are_not_run_so_auto_never_picks_openvino() -> Non
 
 
 _OPENVINO_CELL = "linux-x86_64-openvino"
-PUBLISHED_DIGEST = "99a8d74b44b8ed48b1b4f9eb409d46c7acd54cbe56bc354a41891c75cc37ba2c"
+PUBLISHED_DIGEST = "2b2f1369e668db67b0c22a25405d07c314a1edc404fe4fafc3408b4adf40e32d"
 
 
 @pytest.mark.parametrize(
