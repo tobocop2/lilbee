@@ -29,7 +29,7 @@ setup() {
   P="${PKG}/bin"
   I="${PKG}-1.12032.1.dist-info"
   EXPRESSION="MIT AND BSD-3-Clause"
-  SERVER=$'#!/bin/sh\ncase "$1" in\n  --version) echo "llama.cpp stub" ;;\n  --list-devices) echo "device 0" ;;\nesac'
+  SERVER=$'#!/bin/sh\ncase "$1" in\n  --version) echo "llama.cpp stub" ;;\n  --help) echo "  --memory   serve GET /memory" ;;\n  --list-devices) echo "device 0" ;;\nesac'
   SKIP="|"
   N=0
 }
@@ -418,7 +418,7 @@ fails_without() {  # cell path failed-fragment [later fragment]
 
 @test "the server starts outside the folder of the check, so that a file of the checkout cannot stand in for the wheel" {
   cell linux-cpu
-  SERVER=$'#!/bin/sh\n[ ! -e license-expression.txt ] || { echo "the server ran in the checkout" >&2; exit 5; }\ncase "$1" in\n  --version) echo "llama.cpp stub" ;;\nesac'
+  SERVER=$'#!/bin/sh\n[ ! -e license-expression.txt ] || { echo "the server ran in the checkout" >&2; exit 5; }\ncase "$1" in\n  --version) echo "llama.cpp stub" ;;\n  --help) echo "  --memory   serve GET /memory" ;;\nesac'
   build
   check
   passes
@@ -813,19 +813,37 @@ fails_without() {  # cell path failed-fragment [later fragment]
   [[ "${output}" != *"llama.cpp stub"* ]]
 }
 
+@test "a wheel whose server does not list --memory is refused" {
+  cell linux-cpu
+  SERVER=$'#!/bin/sh\ncase "$1" in\n  --version) echo "llama.cpp stub" ;;\n  --help) echo "  --memory-f32  no readback" ;;\nesac'
+  build
+  check
+  [ "$status" -eq 1 ]
+  [[ "${stderr}" == *"llama-server does not list --memory"* ]]
+}
+
+@test "a wheel whose server cannot print its help is refused" {
+  cell linux-cpu
+  SERVER=$'#!/bin/sh\ncase "$1" in\n  --version) echo "llama.cpp stub" ;;\n  --help) exit 6 ;;\nesac'
+  build
+  check
+  [ "$status" -eq 1 ]
+  [[ "${stderr}" == *"llama-server --help failed"* ]]
+}
+
 @test "a GPU wheel whose server cannot list its devices is refused, and a CPU wheel is not asked" {
   local name
   for name in linux-vulkan linux-rocm linux-cuda linux-openvino windows-vulkan windows-cuda; do
     echo "cell: ${name}"
     cell "${name}"
-    SERVER=$'#!/bin/sh\ncase "$1" in\n  --version) echo "llama.cpp stub" ;;\n  --list-devices) exit 4 ;;\nesac'
+    SERVER=$'#!/bin/sh\ncase "$1" in\n  --version) echo "llama.cpp stub" ;;\n  --help) echo "  --memory   serve GET /memory" ;;\n  --list-devices) exit 4 ;;\nesac'
     build
     check
     [ "$status" -eq 4 ]
     [[ "${stderr}" == *" --list-devices"* ]]
   done
   cell linux-cpu
-  SERVER=$'#!/bin/sh\ncase "$1" in\n  --version) echo "llama.cpp stub" ;;\n  --list-devices) exit 4 ;;\nesac'
+  SERVER=$'#!/bin/sh\ncase "$1" in\n  --version) echo "llama.cpp stub" ;;\n  --help) echo "  --memory   serve GET /memory" ;;\n  --list-devices) exit 4 ;;\nesac'
   build
   check
   passes

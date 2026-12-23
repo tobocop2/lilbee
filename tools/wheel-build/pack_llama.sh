@@ -4,13 +4,12 @@
 #   OUT=/path/to/out BACKEND=cpu ... bash tools/wheel-build/pack_llama.sh
 #
 # The engine-packs repository sets the variables from its cells file (scripts/pack.sh):
-#   UPSTREAM_REPO, UPSTREAM_TAG   the llama.cpp release; the pack workflow checks it against the lilbee pin
+#   UPSTREAM_REPO, UPSTREAM_TAG   the llama.cpp source; it must be the source pin of engine-versions.env
 #   WHEEL_VERSION, BUILD_NUMBER   the version and the build number of the wheel
 #   GO_LICENSES_VERSION           the go-licenses release
 #   BACKEND, PLATFORM             the backend and the platform tag of the wheel
 #   LICENSE_TERMS                 the licence terms of the cell, joined with " AND "
-#   BUILD, MANYLINUX_IMAGE        BUILD=source compiles the server in the image; it is empty for the other cells
-#   ASSET, EXTRA_ASSET            the archives that the other cells repack (EXTRA_ASSET may be empty)
+#   MANYLINUX_IMAGE               the image that compiles the server of a Linux cell
 #   MACOSX_DEPLOYMENT_TARGET      the macOS floor of the Go tools
 #   OUT                           the folder that receives the wheel and its sha256 file
 #
@@ -18,7 +17,8 @@
 # cuda-libs.sha256 and vs-licence.docx in the checkout, and out/ beside them. check_llama_wheel.sh reads them, and
 # only a wheel that passes it reaches OUT.
 #
-# The script needs Python 3.12, Go, git and a gh login. A source cell needs docker, another cell needs cmake. The build
+# Every cell compiles the server from source. The script needs Python 3.12, Go, git and a gh login. A Linux cell needs
+# docker; a macOS or Windows cell needs cmake and the toolkit of its backend. The build
 # writes into the wheel project, so the script refuses a checkout that an earlier build used.
 
 set -euo pipefail
@@ -38,14 +38,11 @@ require_inputs() {
   names=(UPSTREAM_REPO UPSTREAM_TAG WHEEL_VERSION BUILD_NUMBER GO_LICENSES_VERSION BACKEND PLATFORM LICENSE_TERMS
     MACOSX_DEPLOYMENT_TARGET OUT)
   tools=(go git gh)
-  # check_llama_wheel.sh runs these on a Linux wheel.
-  if [ "${os}" = Linux ]; then tools+=(ldd objdump); fi
-  if [ "${BUILD:-}" = source ]; then
-    [ "${os}" = Linux ] || { echo "pack_llama: no source cell builds on ${os}" >&2; return 2; }
+  if [ "${os}" = Linux ]; then
     names+=(MANYLINUX_IMAGE)
-    tools+=(docker)
+    # check_llama_wheel.sh runs ldd and objdump on a Linux wheel.
+    tools+=(docker ldd objdump)
   else
-    names+=(ASSET)
     tools+=(cmake)
   fi
   for name in "${names[@]}"; do
@@ -54,7 +51,7 @@ require_inputs() {
   for name in "${tools[@]}"; do
     command -v "${name}" > /dev/null || { echo "pack_llama: ${name} is not installed" >&2; return 2; }
   done
-  for name in upstream deps-build cuda-libs.sha256 license-expression.txt vs-licence.docx repaired out pack-venv check-venv \
+  for name in deps-build cuda-libs.sha256 license-expression.txt vs-licence.docx repaired out pack-venv check-venv \
     "${BIN}" "${WHEEL_TREE}/dist"; do
     [ ! -e "${name}" ] || { echo "pack_llama: an earlier build used this checkout (${name} exists). Use a fresh one." >&2; return 2; }
   done
@@ -69,11 +66,28 @@ require_go() {
     || { echo "pack_llama: Go ${ENGINE_GO_VERSION} is required, this computer has ${version}" >&2; return 2; }
 }
 
-fetch_archives() {
-  local name
-  for name in "${ASSET}" ${EXTRA_ASSET:+"${EXTRA_ASSET}"}; do
-    fetch_release_asset "${UPSTREAM_REPO}" "${UPSTREAM_TAG}" "${name}" upstream
-  done
+# The pack compiles the llama.cpp that lilbee pins, so GET /memory is in every cell.
+require_source_pin() {
+  local repo="${ENGINE_LLAMA_CPP_REPO#https://github.com/}"
+  repo="${repo%.git}"
+  if [ "${UPSTREAM_REPO}" != "${repo}" ] || [ "${UPSTREAM_TAG}" != "${ENGINE_LLAMA_CPP_REF}" ]; then
+    echo "pack_llama: the cell builds ${UPSTREAM_REPO} at ${UPSTREAM_TAG}, and lilbee pins ${repo} at ${ENGINE_LLAMA_CPP_REF}" >&2
+    return 2
+  fi
+}
+
+# Build the server of a macOS or Windows cell on this computer, and keep the source trees that it fetched.
+build_native() {
+  local backend="${BACKEND}" deps
+  # The CUDA 12.4 toolkit of the runner.
+  if [ "${backend}" = cuda ]; then backend=cu124; fi
+  ENGINE_SERVER_ONLY=1 BACKEND="${backend}" LLAMA_CPP_REPO="https://github.com/${UPSTREAM_REPO}.git" \
+    LLAMA_CPP_REF="${UPSTREAM_TAG}" LLAMA_BUILD_DIR="${WORK}/native" bash tools/wheel-build/build_llama_server.sh
+  deps="${WORK}/native/llama.cpp-${UPSTREAM_TAG}/server-build/_deps"
+  if [ "${BACKEND}" = cuda ]; then
+    mkdir -p deps-build/_deps
+    cp -R "${deps}/." deps-build/_deps/
+  fi
 }
 
 # Build the server with CUDA. The licence step reads the source trees that the configure step of this build fetched.
@@ -114,31 +128,13 @@ build_go_tools() {
   cp "${WORK}/gguf-parser-go/LICENSE" "${WHEEL_TREE}/LICENSE-gguf-parser"
 }
 
-# Collect the licences of llama.cpp and the code it carries.
+# Collect the licences of llama.cpp and the code it carries. No cell links fetched TLS code or the web UI.
 collect_llama_licences() {
-  local args=(--skip tools/ui) deps="" source repo tag
+  local deps=""
   git clone -q --depth 1 --branch "${UPSTREAM_TAG}" "https://github.com/${UPSTREAM_REPO}.git" "${WORK}/llama.cpp"
-  # A source cell sets LLAMA_OPENSSL=OFF and LLAMA_BUILD_UI=OFF, so it links no fetched TLS code and no web UI.
-  if [ "${BUILD:-}" != source ]; then
-    # Configure the tag with the BoringSSL flag that the four release jobs share, and compile nothing. The collector
-    # reads the licence files of what that fetched.
-    cmake -S "${WORK}/llama.cpp" -B "${WORK}/deps-build" -DLLAMA_BUILD_BORINGSSL=ON \
-      -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DGGML_NATIVE=OFF
-    args=()
-    deps="${WORK}/deps-build/_deps"
-    if [ "${BACKEND}" = cuda ]; then
-      # The CUDA asset compiles in CCCL; a configure with CUDA needs the toolkit, which the build host lacks.
-      install_build_tools python tools/wheel-build/llama-tools-windows.constraints
-      source="$(python tools/wheel-build/cccl_source.py "${WORK}/llama.cpp" "${ASSET}" "${UPSTREAM_TAG}" | tr -d '\r')"
-      read -r repo tag <<< "${source}"
-      git -c core.longpaths=true clone -q --depth 1 --branch "${tag}" "${repo}" "${deps}/cccl-src"
-      echo "CCCL ${tag} from ${repo}"
-    fi
-  elif [ "${BACKEND}" = cuda ]; then
-    # build_cuda copied the trees that its configure fetched (CCCL) here.
-    deps="${PWD}/deps-build/_deps"
-  fi
-  bash tools/wheel-build/collect_vendored_licences.sh ${args[@]+"${args[@]}"} \
+  # The CUDA build copied the trees that its configure fetched (CCCL) here.
+  if [ "${BACKEND}" = cuda ]; then deps="${PWD}/deps-build/_deps"; fi
+  bash tools/wheel-build/collect_vendored_licences.sh --skip tools/ui \
     "${WORK}/llama.cpp" "${PWD}/${WHEEL_TREE}/THIRD-PARTY/llama.cpp" "${WORK}/vendored-terms.txt" "${deps}"
 }
 
@@ -256,24 +252,20 @@ main() {
   require_inputs
   # shellcheck source=/dev/null
   . ./engine-versions.env
+  require_source_pin
   require_go
   use_build_python
   # A checkout that another umask made holds other modes.
   if [ "$(host_os)" != Windows ]; then chmod -R u=rwX,go=rX "${WHEEL_TREE}"; fi
   WORK="$(mktemp -d)"
   mkdir -p "${BIN}"
-  if [ "${BUILD:-}" != source ]; then fetch_archives; elif [ "${BACKEND}" = cuda ]; then build_cuda; fi
+  if [ "$(host_os)" != Linux ]; then build_native; elif [ "${BACKEND}" = cuda ]; then build_cuda; fi
   build_tools_and_licences
   if [ "${BACKEND}" = cuda ]; then
     python tools/wheel-build/llama_cuda_notice.py "${WHEEL_TREE}/NOTICE-NVIDIA-CUDA"
     wc -c "${WHEEL_TREE}/NOTICE-NVIDIA-CUDA"
   fi
-  if [ "${BUILD:-}" != source ]; then
-    python tools/wheel-build/repack_llama_archives.py "${BIN}" "upstream/${ASSET}" ${EXTRA_ASSET:+"upstream/${EXTRA_ASSET}"}
-    ls -l "${BIN}"
-  elif [ "${BACKEND}" != cuda ]; then
-    build_gpu
-  fi
+  if [ "$(host_os)" = Linux ] && [ "${BACKEND}" != cuda ]; then build_gpu; fi
   if [ "$(host_os)" = Windows ]; then add_windows_runtime; fi
   stamp_project
   build_wheel
