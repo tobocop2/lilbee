@@ -186,7 +186,8 @@ release-promote:  ## Manual promote: rewrite notes as headings and mark a releas
 	  bash scripts/release_notes.sh tobocop2/lilbee "$$tag" "$$prev" > "$$notes"; \
 	  gh release edit "$$tag" --repo tobocop2/lilbee --notes-file "$$notes" --prerelease=false --latest; \
 	  rm -f "$$notes"; \
-	fi
+	fi || exit 1; \
+	gh workflow run pages.yml --repo tobocop2/lilbee
 
 engine-archs:  ## Regenerate the supported-architecture list from the pinned engine
 	uv run python tools/gen_supported_archs.py

@@ -3,9 +3,8 @@ name: Pages
 # Marketing site at https://lilbee.sh/ plus the per-backend
 # PEP 503 wheel indexes under /<backend>/, /compat/ and /packs/ (the engine packs). Decoupled from package distribution:
 # it redeploys when site/ (or this workflow) changes on main, and after a
-# successful Release candidate run (which builds the full wheel-* set -- default
-# + CUDA extras), so wheel index subdirs stay current without making site
-# updates wait for a release cycle.
+# release is verified and marked latest, so the wheel index subdirs follow the
+# latest release without making site updates wait for a release cycle.
 #
 # build-site and build-wheel-indexes run in parallel; deploy merges both.
 
@@ -16,14 +15,9 @@ on:
       - 'site/**'
       - '.github/workflows/pages.yml'
   workflow_run:
-    workflows: ["Release candidate"]
+    workflows: ["Verify release"]
     types: [completed]
   workflow_dispatch:
-    inputs:
-      rc_run_id:
-        description: "Override: pull wheel artifacts from this Release-candidate run id instead of the most recent."
-        required: false
-        default: ""
 
 concurrency:
   group: pages
@@ -31,16 +25,12 @@ concurrency:
 
 permissions:
   contents: read
-  actions: read   # cross-run download-artifact for the wheel-* indexes
   pages: write
   id-token: write
 
 jobs:
   build-site:
-    # Skip only on cancelled RCs. Success and failure both produce valid wheel
-    # artifacts (the build-default-wheels / build-multigpu legs run well before
-    # QA or attach), so a flaky QA shouldn't strand the wheel indexes.
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'cancelled'
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -75,7 +65,7 @@ jobs:
           retention-days: 1
 
   build-wheel-indexes:
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'cancelled'
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -89,60 +79,11 @@ jobs:
         # dumb-pypi, pinned with hashes in uv.lock.
         run: uv sync --locked --only-group index --no-install-project
 
-      - name: Resolve wheel-source run id
-        id: wheels
+      - name: Build PEP 503 wheel indexes
+        # The engine wheels are assets of the latest release. A backend without one fails the run.
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          OVERRIDE_RUN_ID: ${{ inputs.rc_run_id }}
-        run: |
-          set -euo pipefail
-          if [ -n "${OVERRIDE_RUN_ID}" ]; then
-            run_id="${OVERRIDE_RUN_ID}"
-          elif [ "${{ github.event_name }}" = "workflow_run" ]; then
-            run_id="${{ github.event.workflow_run.id }}"
-          else
-            # Plain main pushes / manual runs: pull from the most recent
-            # completed Release candidate run -- the default + extra wheel
-            # builds run as reusable calls inside it, so that run holds the
-            # full wheel-* set whether or not a downstream leg (e.g. QA)
-            # succeeded.
-            # success, not completed: completed includes cancelled runs, and a
-            # cancelled candidate's partial wheel set replaces every backend
-            # index with wheels whose release assets no longer exist.
-            run_id=$(gh run list \
-              --workflow=release-candidate.yml \
-              --status=success \
-              --limit=1 \
-              --json databaseId \
-              -q '.[0].databaseId // ""')
-          fi
-          echo "run-id=${run_id}" >> "$GITHUB_OUTPUT"
-          if [ -z "${run_id}" ]; then
-            echo "No completed Release candidate run found; deploying site without wheel indexes."
-          else
-            echo "Pulling wheel artifacts from run ${run_id}."
-          fi
-
-      - name: Download wheel artifacts
-        if: steps.wheels.outputs.run-id != ''
-        uses: actions/download-artifact@v8
-        with:
-          pattern: "wheel-*"
-          path: artifacts/
-          run-id: ${{ steps.wheels.outputs.run-id }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build PEP 503 wheel indexes
-        run: |
-          set -euo pipefail
-          mkdir -p wheel-indexes
-          if [ -d artifacts ] && [ -n "$(ls -A artifacts 2>/dev/null)" ]; then
-            uv run --no-sync python tools/build_wheel_indexes.py engines artifacts wheel-indexes
-          else
-            # Keep the dir non-empty so upload-artifact / download-artifact
-            # have a deterministic payload to round-trip.
-            touch wheel-indexes/.empty
-          fi
+        run: uv run --no-sync python tools/build_wheel_indexes.py engines wheel-indexes
 
       - name: Build compat (pre-Haswell lancedb) index
         # Serves lilbee.sh/compat/: the +compat lancedb wheels built by the
@@ -151,7 +92,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          rm -f wheel-indexes/.empty
           uv run --no-sync python tools/build_wheel_indexes.py compat wheel-indexes --repo tobocop2/lancedb
 
       - name: Build engine pack index
@@ -160,7 +100,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          rm -f wheel-indexes/.empty
           python3 tools/build_pack_index.py wheel-indexes --repo tobocop2/lilbee-engine-packs
 
       - name: Upload wheel-indexes artifact
@@ -169,7 +108,6 @@ jobs:
           name: wheel-indexes-content
           path: wheel-indexes/
           retention-days: 1
-          include-hidden-files: true
 
   deploy:
     needs: [build-site, build-wheel-indexes]
@@ -191,12 +129,7 @@ jobs:
           path: wheel-indexes/
 
       - name: Merge wheel indexes into site
-        run: |
-          set -euo pipefail
-          rm -f wheel-indexes/.empty
-          if [ -n "$(ls -A wheel-indexes 2>/dev/null)" ]; then
-            cp -R wheel-indexes/. site/
-          fi
+        run: cp -R wheel-indexes/. site/
 
       - name: Configure Pages
         uses: actions/configure-pages@v6

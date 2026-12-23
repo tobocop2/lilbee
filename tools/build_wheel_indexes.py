@@ -2,19 +2,18 @@
 """Build the PEP 503 indexes behind lilbee.sh with dumb-pypi.
 
 Usage:
-    build_wheel_indexes.py engines ARTIFACTS SITE [--release-base-url URL]
+    build_wheel_indexes.py engines SITE [--repo OWNER/NAME]
     build_wheel_indexes.py compat SITE [--repo OWNER/NAME]
 
-``engines`` reads the engine wheels from the ``wheel-multigpu-<os>-<backend>`` artifact
-directories and writes one index for each backend under ``SITE/<backend>/``. ``compat`` writes
-the index of the pre-Haswell lancedb wheels under ``SITE/compat/``. Each link points at a
+``engines`` reads the engine wheels of the latest release and writes one index for each backend
+under ``SITE/<backend>/``. It fails when a backend has no wheel. ``compat`` writes the index of
+the pre-Haswell lancedb wheels under ``SITE/compat/``. Each link points at a
 release asset and carries the sha256 of the file. dumb-pypi is pinned in ``pyproject.toml``.
 """
 
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import re
 import shutil
@@ -23,19 +22,27 @@ import sys
 import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 
-_ARTIFACT_DIR = re.compile(r"^wheel-multigpu-(?P<rest>.+)$")
-_ENGINE_WHEEL = re.compile(r"^lilbee_engine_llama_cpp-(?P<version>[^-]+)-")
-_DEFAULT_RELEASE_BASE_URL = "https://github.com/tobocop2/lilbee/releases/download"
-_NO_BUILD_TAG_PARTS = 5
+_ENGINE_WHEEL = re.compile(r"^lilbee_engine[a-z_]*-[^-]+-1\.(?P<backend>[^-]+)-")
 # dumb-pypi links every file to one prefix. The real url replaces this one per file.
 _PLACEHOLDER_URL = "https://packages.invalid"
-_COMPAT_JQ = (
-    '.[] | select(.tag_name | test("compat")) | .assets[] '
-    '| select(.name | endswith(".whl")) '
-    "| {name, url: .browser_download_url, digest}"
+_WHEEL_ASSETS_JQ = (
+    '.assets[] | select(.name | endswith(".whl")) | {name, url: .browser_download_url, digest}'
 )
+_COMPAT_JQ = f'.[] | select(.tag_name | test("compat")) | {_WHEEL_ASSETS_JQ}'
+
+
+class Backend(StrEnum):
+    """An engine backend, with one index each."""
+
+    CPU = "cpu"
+    CU124 = "cu124"
+    CU125 = "cu125"
+    METAL = "metal"
+    ROCM = "rocm"
+    VULKAN = "vulkan"
 
 
 @dataclass(frozen=True)
@@ -47,57 +54,10 @@ class Wheel:
     url: str
 
 
-def backend_of(artifact_dir: str) -> str | None:
-    """The backend in ``wheel-multigpu-<os>-<backend>``, or None for another name."""
-    found = _ARTIFACT_DIR.match(artifact_dir)
-    return found.group("rest").rsplit("-", 1)[-1] if found else None
-
-
-def release_name(wheel_name: str, backend: str) -> str:
-    """The wheel name on the release: the build tag ``1.<backend>`` follows the version."""
-    parts = wheel_name.removesuffix(".whl").split("-")
-    if len(parts) != _NO_BUILD_TAG_PARTS:
-        raise ValueError(
-            f"wheel filename {wheel_name!r} does not match the no-buildtag layout "
-            f"(project-version-python-abi-platform.whl)"
-        )
-    project, version, python, abi, platform = parts
-    return f"{project}-{version}-1.{backend}-{python}-{abi}-{platform}.whl"
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        while block := handle.read(1 << 20):
-            digest.update(block)
-    return digest.hexdigest()
-
-
-def engine_wheels(artifacts: Path, release_base_url: str) -> dict[str, list[Wheel]]:
-    """The engine wheels of each backend, named and linked as on the release."""
-    by_backend: dict[str, list[Wheel]] = {}
-    for child in sorted(artifacts.iterdir()):
-        backend = backend_of(child.name) if child.is_dir() else None
-        if backend is None:
-            continue
-        for path in sorted(child.glob("lilbee_engine_llama_cpp-*.whl")):
-            found = _ENGINE_WHEEL.match(path.name)
-            if found is None:
-                print(f"skipping unparseable wheel filename: {path.name}", file=sys.stderr)
-                continue
-            asset = release_name(path.name, backend)
-            url = f"{release_base_url.rstrip('/')}/v{found.group('version')}/{asset}"
-            by_backend.setdefault(backend, []).append(Wheel(asset, _sha256(path), url))
-    return by_backend
-
-
-def compat_wheels(repo: str) -> list[Wheel]:
-    """The wheel assets of every compat release of *repo*."""
-    # gh is a trusted CLI on PATH and `repo` is a controlled constant (the fork).
-    out = subprocess.check_output(
-        ["gh", "api", "--paginate", f"repos/{repo}/releases", "--jq", _COMPAT_JQ],
-        text=True,
-    )
+def _release_wheels(path: str, jq: str) -> list[Wheel]:
+    """The wheel assets that *jq* selects from the GitHub API *path*."""
+    # gh is a trusted CLI on PATH and the repo in *path* is a controlled constant.
+    out = subprocess.check_output(["gh", "api", "--paginate", path, "--jq", jq], text=True)
     wheels: list[Wheel] = []
     for line in out.splitlines():
         if not line.strip():
@@ -108,6 +68,20 @@ def compat_wheels(repo: str) -> list[Wheel]:
             raise SystemExit(f"asset {asset['name']} has no sha256 digest from the API")
         wheels.append(Wheel(asset["name"], digest, asset["url"]))
     return wheels
+
+
+def engine_wheels(repo: str) -> dict[str, list[Wheel]]:
+    """The engine wheels of the latest release of *repo*, by the backend in the build tag."""
+    by_backend: dict[str, list[Wheel]] = {}
+    for wheel in _release_wheels(f"repos/{repo}/releases/latest", _WHEEL_ASSETS_JQ):
+        if found := _ENGINE_WHEEL.match(wheel.filename):
+            by_backend.setdefault(found.group("backend"), []).append(wheel)
+    return by_backend
+
+
+def compat_wheels(repo: str) -> list[Wheel]:
+    """The wheel assets of every compat release of *repo*."""
+    return _release_wheels(f"repos/{repo}/releases", _COMPAT_JQ)
 
 
 def write_index(wheels: Sequence[Wheel], root: Path) -> None:
@@ -156,9 +130,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     engines = commands.add_parser("engines")
-    engines.add_argument("artifacts", type=Path)
     engines.add_argument("site", type=Path)
-    engines.add_argument("--release-base-url", default=_DEFAULT_RELEASE_BASE_URL)
+    engines.add_argument("--repo", default="tobocop2/lilbee")
     compat = commands.add_parser("compat")
     compat.add_argument("site", type=Path)
     compat.add_argument("--repo", default="tobocop2/lancedb")
@@ -173,13 +146,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"compat index: {len(wheels)} wheels from {args.repo}")
         return 0
 
-    if not args.artifacts.is_dir():
-        print(f"input directory does not exist: {args.artifacts}", file=sys.stderr)
+    by_backend = engine_wheels(args.repo)
+    if empty := [backend for backend in Backend if backend not in by_backend]:
+        missing = ", ".join(empty)
+        print(
+            f"the latest release of {args.repo} has no engine wheel for: {missing}",
+            file=sys.stderr,
+        )
         return 1
-    by_backend = engine_wheels(args.artifacts, args.release_base_url)
-    if not by_backend:
-        print("no wheel artifacts found; nothing to index", file=sys.stderr)
-        return 0
     for backend, wheels in by_backend.items():
         write_index(wheels, args.site / backend)
         print(f"backend={backend} wheels={len(wheels)}")
