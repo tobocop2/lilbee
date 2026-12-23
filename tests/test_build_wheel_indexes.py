@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
-import hashlib
 import importlib.util
+import json
 import re
 import sys
 from pathlib import Path
 from types import ModuleType
 
 import pytest
+import yaml
 
-_SCRIPT = Path(__file__).resolve().parents[1] / "tools" / "build_wheel_indexes.py"
-BASE = "https://releases.test/download"
-RAW = "lilbee_engine_llama_cpp-0.6.90-py3-none-linux_x86_64.whl"
+_ROOT = Path(__file__).resolve().parents[1]
+_SCRIPT = _ROOT / "tools" / "build_wheel_indexes.py"
+_WORKFLOWS = _ROOT / ".github" / "workflows"
+BASE = "https://releases.test/download/v0.6.90"
+FLAVORS = ["cpu", "cu124", "cu125", "metal", "rocm", "vulkan"]
 
 
 @pytest.fixture(scope="module")
@@ -26,87 +29,81 @@ def bwi() -> ModuleType:
     return module
 
 
-def _artifact(root: Path, name: str, wheel: str = RAW, body: bytes = b"wheel") -> str:
-    (root / name).mkdir(parents=True)
-    (root / name / wheel).write_bytes(body)
-    return hashlib.sha256(body).hexdigest()
+def _engine(flavor: str, project: str = "lilbee_engine_llama_cpp") -> str:
+    return f"{project}-0.6.90-1.{flavor}-py3-none-linux_x86_64.whl"
+
+
+class _Gh:
+    """Serve one release asset listing and record the command."""
+
+    def __init__(self, names: list[str]) -> None:
+        rows = [{"name": n, "url": f"{BASE}/{n}", "digest": "sha256:" + "d" * 64} for n in names]
+        self.out = "".join(json.dumps(row) + "\n" for row in rows)
+        self.commands: list[list[str]] = []
+
+    def __call__(self, command: list[str], **_kw: object) -> str:
+        self.commands.append(command)
+        return self.out
 
 
 def _links(page: Path) -> list[str]:
     return re.findall(r'href="([^"]+)"', page.read_text(encoding="utf-8"))
 
 
-@pytest.mark.parametrize("backend", ["metal", "vulkan", "cu124", "cu125", "cu121", "cpu", "rocm"])
-def test_every_backend_wheel_gets_the_build_tag(bwi: ModuleType, backend: str) -> None:
-    name = bwi.release_name(RAW, backend)
-    assert name == f"lilbee_engine_llama_cpp-0.6.90-1.{backend}-py3-none-linux_x86_64.whl"
-
-
-def test_a_wheel_that_already_has_a_build_tag_is_refused(bwi: ModuleType) -> None:
-    with pytest.raises(ValueError, match="no-buildtag layout"):
-        bwi.release_name("p-1-1.cpu-py3-none-any.whl", "cpu")
-
-
-def test_an_artifact_directory_names_its_backend(bwi: ModuleType) -> None:
-    assert bwi.backend_of("wheel-multigpu-linux-cu125") == "cu125"
-    assert bwi.backend_of("wheel-default-linux") is None
-
-
-def test_each_backend_gets_an_index_that_links_its_own_wheel_with_the_sha256(
-    bwi: ModuleType, tmp_path: Path
+@pytest.mark.parametrize(
+    ("project", "page"),
+    [("lilbee_engine", "lilbee-engine"), ("lilbee_engine_llama_cpp", "lilbee-engine-llama-cpp")],
+)
+def test_each_flavor_index_links_the_engine_wheels_of_the_latest_release(
+    bwi: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    project: str,
+    page: str,
 ) -> None:
-    artifacts, site = tmp_path / "a", tmp_path / "site"
-    artifacts.mkdir()
-    cpu = _artifact(artifacts, "wheel-multigpu-linux-cpu", body=b"cpu bytes")
-    cuda = _artifact(artifacts, "wheel-multigpu-linux-cu125", body=b"cuda bytes")
-    assert bwi.main(["engines", str(artifacts), str(site), "--release-base-url", BASE + "/"]) == 0
-    for backend, digest in (("cpu", cpu), ("cu125", cuda)):
-        asset = f"lilbee_engine_llama_cpp-0.6.90-1.{backend}-py3-none-linux_x86_64.whl"
-        assert _links(site / backend / "lilbee-engine-llama-cpp" / "index.html") == [
-            f"{BASE}/v0.6.90/{asset}#sha256={digest}"
+    other = "lilbee-0.6.90-py3-none-any.whl"
+    gh = _Gh([other, *(_engine(flavor, project) for flavor in FLAVORS)])
+    monkeypatch.setattr(bwi.subprocess, "check_output", gh)
+    assert bwi.main(["engines", str(tmp_path), "--repo", "o/r"]) == 0
+    assert gh.commands[0][:4] == ["gh", "api", "--paginate", "repos/o/r/releases/latest"]
+    for flavor in FLAVORS:
+        assert _links(tmp_path / flavor / page / "index.html") == [
+            f"{BASE}/{_engine(flavor, project)}#sha256={'d' * 64}"
         ]
-        assert _links(site / backend / "index.html") == ["lilbee-engine-llama-cpp/index.html"]
-    assert cpu != cuda
+        assert _links(tmp_path / flavor / "index.html") == [f"{page}/index.html"]
 
 
-def test_no_link_keeps_the_placeholder_prefix(bwi: ModuleType, tmp_path: Path) -> None:
-    artifacts, site = tmp_path / "a", tmp_path / "site"
-    artifacts.mkdir()
-    _artifact(artifacts, "wheel-multigpu-linux-cpu")
-    bwi.main(["engines", str(artifacts), str(site)])
-    pages = [p for p in site.rglob("*.html")]
-    assert pages
-    assert not any("packages.invalid" in p.read_text(encoding="utf-8") for p in pages)
-    assert _links(site / "cpu" / "lilbee-engine-llama-cpp" / "index.html")[0].startswith(
-        "https://github.com/tobocop2/lilbee/releases/download/v0.6.90/"
-    )
-
-
-def test_a_missing_input_directory_is_an_error(
-    bwi: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("missing", [["rocm"], ["cpu", "vulkan"], FLAVORS])
+def test_a_flavor_without_a_wheel_fails_the_build_and_writes_nothing(
+    bwi: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    missing: list[str],
 ) -> None:
-    assert bwi.main(["engines", str(tmp_path / "none"), str(tmp_path / "site")]) == 1
-    assert "input directory does not exist" in capsys.readouterr().err
-
-
-def test_an_input_directory_without_wheels_writes_nothing(
-    bwi: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    (tmp_path / "a" / "wheel-default-linux").mkdir(parents=True)
-    assert bwi.main(["engines", str(tmp_path / "a"), str(tmp_path / "site")]) == 0
-    assert "nothing to index" in capsys.readouterr().err
+    names = [_engine(flavor) for flavor in FLAVORS if flavor not in missing]
+    monkeypatch.setattr(bwi.subprocess, "check_output", _Gh(names))
+    assert bwi.main(["engines", str(tmp_path / "site")]) == 1
+    assert f"no engine wheel for: {', '.join(missing)}\n" in capsys.readouterr().err
     assert not (tmp_path / "site").exists()
 
 
-def test_a_wheel_with_an_unparseable_name_is_skipped(
-    bwi: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    artifacts = tmp_path / "a"
-    artifacts.mkdir()
-    (artifacts / "wheel-multigpu-linux-cpu").mkdir()
-    (artifacts / "wheel-multigpu-linux-cpu" / "lilbee_engine_llama_cpp-.whl").write_bytes(b"x")
-    assert bwi.engine_wheels(artifacts, BASE) == {}
-    assert "skipping unparseable wheel filename" in capsys.readouterr().err
+def test_the_flavors_are_the_backends_the_release_builds(bwi: ModuleType) -> None:
+    jobs = yaml.safe_load((_WORKFLOWS / "build-multigpu.yml").read_text(encoding="utf-8"))["jobs"]
+    built = {cell["backend"] for cell in jobs["build-multigpu"]["strategy"]["matrix"]["include"]}
+    assert built
+    assert sorted(bwi.Backend) == sorted(built)
+
+
+def test_the_site_redeploys_after_the_workflow_that_marks_a_release_latest() -> None:
+    pages = yaml.safe_load((_WORKFLOWS / "pages.yml").read_text(encoding="utf-8"))
+    verify = yaml.safe_load((_WORKFLOWS / "verify-release.yml").read_text(encoding="utf-8"))
+    # YAML reads the bare key `on` as the boolean True.
+    assert pages[True]["workflow_run"]["workflows"] == [verify["name"]]
+    for job in ("build-site", "build-wheel-indexes"):
+        assert "workflow_run.conclusion == 'success'" in pages["jobs"][job]["if"]
+    promote = verify["jobs"]["promote"]["steps"]
+    assert any("--latest" in step.get("run", "") for step in promote)
 
 
 def test_compat_wheels_of_several_releases_share_one_project_page(
@@ -184,7 +181,6 @@ def test_no_project_page_stops_the_build(bwi: ModuleType, tmp_path: Path) -> Non
         bwi._point_links_at_assets(tmp_path, [])
 
 
-_ROOT = Path(__file__).resolve().parents[1]
 _TOOL_CALL = re.compile(r"\b(?:tools|scripts)/[\w/]+\.py\b")
 
 
