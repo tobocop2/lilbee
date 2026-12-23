@@ -12,6 +12,7 @@ from lilbee.catalog.refs import (
     ggml_bytes_per_param,
     ggml_quant_block_sizes,
     quant_label,
+    repo_key,
 )
 from lilbee.catalog.types import DeclaredArch, ModelCompat, ModelFormat, ModelTask
 
@@ -273,12 +274,13 @@ class HfPage:
 
 
 def dedupe_models(models: list[CatalogModel]) -> list[CatalogModel]:
-    """Models in first-seen order, later repeats dropped."""
+    """Models in first-seen order, later repeats of a repo in any letter case dropped."""
     seen: set[str] = set()
     unique: list[CatalogModel] = []
     for model in models:
-        if model.hf_repo not in seen:
-            seen.add(model.hf_repo)
+        key = repo_key(model.hf_repo)
+        if key not in seen:
+            seen.add(key)
             unique.append(model)
     return unique
 

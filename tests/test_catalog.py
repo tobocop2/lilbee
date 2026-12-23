@@ -3089,6 +3089,11 @@ class TestDedupeModels:
         second = make_test_catalog_model(hf_repo="b/second-GGUF")
         assert _models.dedupe_models([first, second, first]) == [first, second]
 
+    def test_a_repo_in_another_letter_case_is_a_repeat(self) -> None:
+        first = make_test_catalog_model(hf_repo="Org/Model-GGUF")
+        second = make_test_catalog_model(hf_repo="org/model-gguf")
+        assert _models.dedupe_models([first, second]) == [first]
+
     def test_empty_stays_empty(self) -> None:
         assert _models.dedupe_models([]) == []
 

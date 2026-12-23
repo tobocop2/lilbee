@@ -43,7 +43,7 @@ from lilbee.catalog.download import (
     preflight,
 )
 from lilbee.catalog.hf_client import hf_token
-from lilbee.catalog.models import CatalogResult, estimate_min_ram_gb
+from lilbee.catalog.models import CatalogResult, dedupe_models, estimate_min_ram_gb
 from lilbee.catalog.refs import (
     canonical_ref,
     first_file_ref,
@@ -261,13 +261,16 @@ def _row_entry_file(row: LocalCatalogRow) -> tuple[str, str]:
     return "", ""
 
 
-def _shown_sections(container: Widget) -> tuple[list[ModelGrid], list[Static]]:
-    """The grids and section headings of *container* that are not being removed.
+def _shown_children(container: Widget) -> list[Widget]:
+    """The children of *container* that are not being removed."""
+    # Each display flag is read live: the cached displayed_children list keeps a
+    # widget whose removal started after the last mount.
+    return [w for w in container.children if w.display]
 
-    Textual keeps a removed widget among the children until its removal ends,
-    with display False; a query would still count it.
-    """
-    shown = container.displayed_children
+
+def _shown_sections(container: Widget) -> tuple[list[ModelGrid], list[Static]]:
+    """The grids and section headings of *container* that are not being removed."""
+    shown = _shown_children(container)
     # isinstance: the children mix headings, grids and CTA lines
     grids = [w for w in shown if isinstance(w, ModelGrid)]
     headings = [w for w in shown if isinstance(w, Static) and w.has_class("section-heading")]
@@ -1015,10 +1018,9 @@ class CatalogScreen(Screen[None]):
     def _fetch_hf_page_for_task(self, task: ModelTask) -> list[CatalogModel]:
         """Fetch one HF page for *task* at the task's own offset.
 
-        Dedupes against repos already in ``self._hf_models`` so re-fetches
-        from a stale offset don't double-count rows. Writes the per-task
-        ``has_more`` directly on the screen from the worker thread; the
-        dict assignment is GIL-atomic and the main thread only reads.
+        Writes the per-task ``has_more`` directly on the screen from the
+        worker thread; the dict assignment is GIL-atomic and the main thread
+        only reads.
         """
         offset = self._hf_offset_by_task[task]
         result = get_catalog(
@@ -1034,8 +1036,7 @@ class CatalogScreen(Screen[None]):
         self._hf_truncated_by_task[task] = result.truncated
         self._engine_reads = engine_service.read_engines()
         self._note_hidden(result)
-        existing_repos = {m.hf_repo for m in self._hf_models}
-        return [m for m in result.models if not m.featured and m.hf_repo not in existing_repos]
+        return [m for m in result.models if not m.featured]
 
     @work(thread=True, name=_WORKER_FETCH_HF)
     def _fetch_initial_hf_models_for_task(self, task: ModelTask) -> list[CatalogModel]:
@@ -1101,7 +1102,6 @@ class CatalogScreen(Screen[None]):
         ``_fetch_hf_page_for_task`` writes the per-task flag: the assignment is
         GIL-atomic and the main thread only reads it.
         """
-        existing_repos = {m.hf_repo for m in self._hf_models}
         result = get_catalog(
             task=task,
             featured=False,
@@ -1116,7 +1116,7 @@ class CatalogScreen(Screen[None]):
         self._search_truncated = result.truncated
         self._engine_reads = engine_service.read_engines()
         self._note_hidden(result)
-        return [m for m in result.models if not m.featured and m.hf_repo not in existing_repos]
+        return [m for m in result.models if not m.featured]
 
     def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
         # PENDING/RUNNING fire here too; only ERROR/CANCELLED should release latches.
@@ -1129,6 +1129,7 @@ class CatalogScreen(Screen[None]):
         if not isinstance(result, list):
             return
         worker_name = event.worker.name
+        held = {repo_key(m.hf_repo) for m in self._hf_models}
         if not self._apply_worker_result(worker_name, result):
             return
         # A fast worker can complete before TabbedContent finishes mounting
@@ -1141,7 +1142,8 @@ class CatalogScreen(Screen[None]):
                 if self._grid_view:
                     self._refresh_grid()
                 else:
-                    self._append_more_hf_to_list(result)
+                    new = [m for m in result if repo_key(m.hf_repo) not in held]
+                    self._append_more_hf_to_list(new)
                 return
             self._refresh_view()
 
@@ -1196,23 +1198,21 @@ class CatalogScreen(Screen[None]):
             self._families_in_flight = False
         self._sync_loading_spinner()
 
+    def _add_hf_models(self, models: list[CatalogModel]) -> None:
+        """Hold one row per repo, the first that landed."""
+        self._hf_models = dedupe_models([*self._hf_models, *models])
+
     def _apply_worker_result(self, name: str, result: list) -> bool:
         """Land worker results into the screen's caches.
 
         Returns True when the screen should refresh its view, False when
         the worker name is unrecognized (defensive: a future @work
         decorator name won't silently rebuild the grid)."""
-        if name == _WORKER_FETCH_HF:
-            # Per-task initial fetches all share this worker name; each
-            # one carries dedup-filtered new rows (see
-            # ``_fetch_hf_page_for_task``) so extend is correct here.
-            self._hf_models.extend(result)
-            self._loading_more = False
-        elif name == _WORKER_FETCH_MORE_HF:
-            self._hf_models.extend(result)
+        if name in (_WORKER_FETCH_HF, _WORKER_FETCH_MORE_HF):
+            self._add_hf_models(result)
             self._loading_more = False
         elif name == _WORKER_FETCH_SEARCH:
-            self._hf_models.extend(result)
+            self._add_hf_models(result)
             self._search_in_flight = False
             self._update_sort_label()
             self._resume_search_if_term_moved_on()
@@ -1291,10 +1291,7 @@ class CatalogScreen(Screen[None]):
             sections.append(GridSection(heading=msg.HEADING_INSTALLED, rows=list(installed_rows)))
         if frontier:
             sections.append(GridSection(heading="Cloud", rows=list(frontier)))
-        existing_grids = list(container.query(ModelGrid))
-        existing_headings = [
-            w for w in container.query(".section-heading") if isinstance(w, Static)
-        ]
+        existing_grids, existing_headings = _shown_sections(container)
         if existing_grids and len(existing_grids) == len(sections):
             for grid, heading, section in zip(
                 existing_grids, existing_headings, sections, strict=False
