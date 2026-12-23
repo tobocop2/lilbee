@@ -6,7 +6,9 @@ Usage: collect_npm_licences.py <ui> <dist> <output> <names>
 with source maps. The source maps name each package whose script is in the page; the style imports
 of the sources name each package whose style sheet is in it. <output> receives the licence files of
 each package, and the SPDX name of each licence is appended to the file <names>. The script stops
-for a package with no licence file or with a licence that is not on the permitted list.
+for a package with no licence file or with a licence that is not on the permitted list. A package
+whose release holds no licence file takes the text of its repository from npm-supplied/. A package
+that states no licence but holds the MIT permission text counts as MIT.
 """
 
 from __future__ import annotations
@@ -25,6 +27,8 @@ _STYLE_IMPORT = re.compile(
     r"""(?:@import\s+|\bimport\s+)["']([^./$"'][^"']*)["']""",
 )
 _TEXT_NAMES = ("license", "licence", "copying", "notice")
+_SUPPLIED = Path(__file__).resolve().parent / "npm-supplied"
+_MIT_GRANT = "Permission is hereby granted, free of charge"
 
 
 def package_name(specifier: str) -> str:
@@ -66,20 +70,29 @@ def style_packages(source_root: Path) -> set[str]:
     return found
 
 
-def collect(folder: Path, output: Path) -> str:
-    """Copy the licence files of the package in *folder* to *output*; return its SPDX name."""
-    meta = json.loads((folder / "package.json").read_text(encoding="utf-8"))
-    label = f"{meta['name']}@{meta['version']}"
-    licence = str(meta.get("license", ""))
-    texts = [
+def licence_texts(folder: Path, name: str) -> list[Path]:
+    """The licence files of the package in *folder*, else the supplied text of *name*."""
+    held = [
         path
         for path in sorted(folder.iterdir())
         if path.is_file() and path.name.lower().startswith(_TEXT_NAMES)
     ]
-    if licence not in _PERMITTED:
-        raise SystemExit(f"{label} has the licence {licence!r}, which is not permitted")
+    supplied = _SUPPLIED / f"{name}.txt"
+    return held or ([supplied] if supplied.is_file() else [])
+
+
+def collect(folder: Path, output: Path) -> str:
+    """Copy the licence files of the package in *folder* to *output*; return its SPDX name."""
+    meta = json.loads((folder / "package.json").read_text(encoding="utf-8"))
+    label = f"{meta['name']}@{meta['version']}"
+    texts = licence_texts(folder, meta["name"])
     if not texts:
         raise SystemExit(f"{label} has no licence file")
+    licence = str(meta.get("license", ""))
+    if not licence and any(_MIT_GRANT in path.read_text(encoding="utf-8") for path in texts):
+        licence = "MIT"
+    if licence not in _PERMITTED:
+        raise SystemExit(f"{label} has the licence {licence!r}, which is not permitted")
     target = output / label
     target.mkdir(parents=True, exist_ok=True)
     for path in texts:
