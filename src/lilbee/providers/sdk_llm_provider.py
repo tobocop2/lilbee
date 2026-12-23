@@ -54,6 +54,8 @@ from lilbee.providers.reasoning_limit import (
     cut_reasoning,
     reasoning_limit,
     recut_result,
+    refuse_reasoning,
+    refused_result,
 )
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.sdk_backend import (
@@ -231,19 +233,28 @@ class SdkLLMProvider(LLMProvider):
                 f"chat model that advertises tool support, or remove tools from "
                 f"the request.",
             )
-        translated = translate_options(options, ref) if options else {}
-        if tools is not None:
-            translated["tools"] = tools
-        if tool_choice is not None:
-            translated["tool_choice"] = tool_choice
-        request = CompletionRequest(
-            ref=ref,
-            messages=list(messages),
-            options=translated,
-            api_base=_api_base_for(ref, route),
-            api_key=_api_key_for(ref, route),
-            role=role,
-        )
+
+        def request_for(
+            sent: list[dict[str, str]], wanted: dict[str, Any] | None
+        ) -> CompletionRequest:
+            translated = translate_options(wanted, ref) if wanted else {}
+            if tools is not None:
+                translated["tools"] = tools
+            if tool_choice is not None:
+                translated["tool_choice"] = tool_choice
+            return CompletionRequest(
+                ref=ref,
+                messages=list(sent),
+                options=translated,
+                api_base=_api_base_for(ref, route),
+                api_key=_api_key_for(ref, route),
+                role=role,
+            )
+
+        request = request_for(messages, options)
+        # OCR is a transcription, which no reasoning rule applies to.
+        if role is WorkerRole.VISION:
+            return self._chat_stream(request) if stream else self._complete(request)
         given = options or {}
         thinks = given.get("think") is not False
         limit = functools.partial(
@@ -256,43 +267,34 @@ class SdkLLMProvider(LLMProvider):
         again = {**given, "think": False}
         spoken_model = model or active_config().chat_model
 
-        def _nudged(prompt: str) -> list[dict[str, str]]:
-            return [*messages, {"role": "user", "content": prompt}]
+        def nudged(prompt: str, wanted: dict[str, Any]) -> CompletionRequest:
+            return request_for([*messages, {"role": "user", "content": prompt}], wanted)
 
         if stream:
             frames = self._chat_stream(request)
             if not thinks:
-                return frames
+                return refuse_reasoning(
+                    frames,
+                    resend=lambda prompt: self._chat_stream(nudged(prompt, given)),
+                    model=spoken_model,
+                )
             return cut_reasoning(
                 frames,
                 limit=limit,
-                resend=lambda prompt: self.chat(
-                    _nudged(prompt),
-                    stream=True,
-                    options=again,
-                    model=model,
-                    tools=tools,
-                    tool_choice=tool_choice,
-                    role=role,
-                    internal=internal,
-                ),
+                resend=lambda prompt: self._chat_stream(nudged(prompt, again)),
                 model=spoken_model,
             )
         completed = self._complete(request)
         if not thinks:
-            return completed
+            return refused_result(
+                completed,
+                resend=lambda prompt: self._complete(nudged(prompt, given)),
+                model=spoken_model,
+            )
         return recut_result(
             completed,
             limit=limit,
-            resend=lambda prompt: self.chat(
-                _nudged(prompt),
-                options=again,
-                model=model,
-                tools=tools,
-                tool_choice=tool_choice,
-                role=role,
-                internal=internal,
-            ),
+            resend=lambda prompt: self._complete(nudged(prompt, again)),
             model=spoken_model,
         )
 

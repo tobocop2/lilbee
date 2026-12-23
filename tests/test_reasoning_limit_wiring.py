@@ -10,19 +10,30 @@ import pytest
 
 from lilbee.core.config import cfg
 from lilbee.providers.base import ReasoningDelta
+from lilbee.providers.engine_params import chat_options_to_kwargs
 from lilbee.providers.fleet.adapters import ROLE_SPECS
 from lilbee.providers.fleet.client import LlamaServerClient
 from lilbee.providers.fleet.engines import llama, mlx
 from lilbee.providers.model_ref import parse_model_ref, translate_options
-from lilbee.providers.reasoning_limit import BUDGET_MESSAGE, STOP_THINKING_PROMPT
+from lilbee.providers.reasoning_limit import (
+    BUDGET_MESSAGE,
+    STOP_THINKING_PROMPT,
+    stop_thinking_prompt,
+)
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.sdk_backend import CompletionResult, StreamChunk
 from lilbee.providers.sdk_llm_provider import SdkLLMProvider
 from lilbee.server.anthropic_api.models import MessagesRequest
-from lilbee.server.anthropic_api.translate import messages_to_canonical_request
+from lilbee.server.anthropic_api.translate import (
+    messages_to_canonical_request,
+    resolve_reasoning_mode,
+)
 from lilbee.server.chat_dispatch.dispatch import _provider_options
 
 _MESSAGES = [{"role": "user", "content": "q"}]
+_OFF = {"chat_template_kwargs": {"enable_thinking": False, "tone": 1}}
+_ASK_AGAIN = {"role": "user", "content": STOP_THINKING_PROMPT}
+_TOOLS = [{"type": "function", "function": {"name": "f"}}]
 
 
 @pytest.fixture(autouse=True)
@@ -171,17 +182,9 @@ class TestEngineBudget:
         assert "/upstream/m/v1/chat/completions/control" in engine.paths
         assert caplog.messages == ["Reasoning of org/model stopped by the time limit of 1 seconds."]
 
-    @pytest.mark.parametrize(
-        ("lift", "options"),
-        [
-            (False, None),
-            (True, {"chat_template_kwargs": {"enable_thinking": False}}),
-        ],
-        ids=["vision", "thinking-off"],
-    )
-    def test_a_call_without_thinking_has_no_budget_and_no_count(self, lift, options):
+    def test_a_client_that_lifts_no_reasoning_sends_no_budget(self):
         engine = _Engine(([], "a"))
-        _client(engine, lift=lift).chat_result(_MESSAGES, options=options)
+        _client(engine, lift=False).chat_result(_MESSAGES, options=_OFF)
         assert "thinking_budget_tokens" not in engine.chats[0]
         assert engine.paths == ["/v1/chat/completions"]
 
@@ -234,15 +237,20 @@ class TestClientCut:
     def test_a_finished_turn_that_only_reasoned_is_asked_again(self):
         engine = self._engine((["abc" * 100], ""), ([], "done"))
         cfg.max_reasoning_tokens = 5
-        result = _client(engine, profile=mlx._PROFILE).chat_result(_MESSAGES)
+        options = {"chat_template_kwargs": {"tone": 1}}
+        result = _client(engine, profile=mlx._PROFILE).chat_result(_MESSAGES, options=options)
         assert result.text == "done"
-        assert engine.chats[1]["chat_template_kwargs"] == {"enable_thinking": False}
+        second = engine.chats[1]
+        assert second["chat_template_kwargs"] == {"tone": 1, "enable_thinking": False}
+        quoted = stop_thinking_prompt(("abc" * 100)[:15])
+        assert second["messages"][-1] == {"role": "user", "content": quoted}
 
-    def test_a_call_with_thinking_off_is_not_cut(self):
-        engine = self._engine((["abc" * 100], ""))
-        cfg.max_reasoning_tokens = 5
+    def test_a_turn_within_the_time_limit_is_read_whole(self):
+        engine = self._engine((["abc"] * 3, "done"))
         client = _client(engine, profile=mlx._PROFILE)
-        client.chat_result(_MESSAGES, options={"chat_template_kwargs": {"enable_thinking": False}})
+        items = list(client.chat_stream_items(_MESSAGES))
+        assert "done" in items
+        assert _reasoned(items) == "abc" * 3
         assert len(engine.chats) == 1
 
 
@@ -276,23 +284,120 @@ class TestSdkProvider:
             _MESSAGES, model="openai/gpt-x", options={"reasoning_budget_tokens": 5}
         )
         assert result.text == "done"
+        resent = backend.complete.call_args_list[1].args[0]
+        assert resent.messages[-1]["role"] == "user"
+        assert resent.messages[-1]["content"].startswith(STOP_THINKING_PROMPT)
+        assert resent.messages[:-1] == _MESSAGES
         first = backend.complete.call_args_list[0].args[0]
         assert "reasoning_budget_tokens" not in first.options
 
-    @pytest.mark.parametrize("stream", [True, False])
-    def test_thinking_off_is_not_cut(self, stream):
+    def test_a_vision_call_has_no_limit(self):
         cfg.max_reasoning_tokens = 5
         backend = MagicMock()
-        backend.complete_stream.return_value = (
-            chunk for chunk in [StreamChunk(content="", reasoning="abc" * 20)]
-        )
         backend.complete.return_value = CompletionResult(content="", reasoning=("abc" * 20,))
         result = self._provider(backend).chat(
-            _MESSAGES, stream=stream, model="openai/gpt-x", options={"think": False}
+            _MESSAGES, model="openai/gpt-x", role=WorkerRole.VISION
         )
-        if stream:
-            list(result)
-        assert backend.complete.call_count + backend.complete_stream.call_count == 1
+        assert result.reasoning == ("abc" * 20,)
+        assert backend.complete.call_count == 1
+
+
+class TestThinkingOff:
+    """A request with thinking off gets no reasoning, on every path."""
+
+    def test_llama_stream_has_a_zero_budget_and_no_reasoning(self):
+        engine = _Engine((["t"], "a"))
+        items = list(_client(engine).chat_stream_items(_MESSAGES, options=_OFF))
+        sent = engine.chats[0]
+        assert sent["thinking_budget_tokens"] == 0
+        assert sent["chat_template_kwargs"]["enable_thinking"] is False
+        assert "reasoning_control" not in sent
+        assert "a" in items
+        assert _reasoned(items) == ""
+        assert engine.paths == ["/v1/chat/completions"]
+
+    def test_llama_result_has_a_zero_budget_and_no_reasoning(self):
+        engine = _Engine((["t"], "a"))
+        result = _client(engine).chat_result(_MESSAGES, options=_OFF)
+        assert engine.chats[0]["thinking_budget_tokens"] == 0
+        assert (result.text, result.reasoning) == ("a", ())
+
+    def test_llama_tool_call_has_a_zero_budget(self):
+        engine = _Engine((["t"], ""))
+        _client(engine).chat_tools(_MESSAGES, tools=_TOOLS, options=_OFF)
+        assert [sent["thinking_budget_tokens"] for sent in engine.chats] == [0]
+
+    def test_other_engine_stream_is_cut_at_the_first_reasoning_and_asked_again(self):
+        engine = _Engine((["t"] * 3, "first"), (["more"], "done"), field="reasoning")
+        client = _client(engine, profile=mlx._PROFILE)
+        items = list(client.chat_stream_items(_MESSAGES, options=_OFF))
+        assert "done" in items
+        assert "first" not in items
+        assert _reasoned(items) == ""
+        second = engine.chats[1]
+        assert second["messages"][-1] == _ASK_AGAIN
+        assert second["chat_template_kwargs"] == _OFF["chat_template_kwargs"]
+        assert "thinking_budget_tokens" not in second
+
+    @pytest.mark.parametrize(("answer", "asked"), [("", 2), ("a", 1)])
+    def test_other_engine_result_is_asked_again_only_without_an_answer(self, answer, asked):
+        engine = _Engine((["t"], answer), (["more"], "done"), field="reasoning")
+        client = _client(engine, profile=mlx._PROFILE)
+        result = client.chat_result(_MESSAGES, options=_OFF)
+        assert (result.text, result.reasoning) == (answer or "done", ())
+        assert len(engine.chats) == asked
+        if asked == 2:
+            assert engine.chats[1]["messages"][-1] == _ASK_AGAIN
+
+    @pytest.mark.parametrize(("answer", "asked"), [("", 2), ("a", 1)])
+    def test_other_engine_tool_call_is_asked_again_only_without_an_answer(self, answer, asked):
+        engine = _Engine((["t"], answer), (["more"], "done"), field="reasoning")
+        client = _client(engine, profile=mlx._PROFILE)
+        result = client.chat_tools(_MESSAGES, tools=_TOOLS, options=_OFF)
+        assert result.content == (answer or "done")
+        assert len(engine.chats) == asked
+        if asked == 2:
+            assert engine.chats[1]["messages"][-1] == _ASK_AGAIN
+
+    @pytest.mark.parametrize("ref", ["openai/gpt-x", "ollama/qwen3"])
+    def test_sdk_stream_is_cut_and_asked_again(self, ref):
+        backend = MagicMock()
+        backend.complete_stream.side_effect = [
+            (chunk for chunk in [StreamChunk(content="", reasoning="t")]),
+            (chunk for chunk in [StreamChunk(content="done", reasoning="more")]),
+        ]
+        items = list(
+            SdkLLMProvider(backend).chat(
+                _MESSAGES, stream=True, model=ref, options={"think": False}
+            )
+        )
+        assert items == ["done"]
+        first, second = (call.args[0] for call in backend.complete_stream.call_args_list)
+        assert second.messages[-1] == _ASK_AGAIN
+        assert second.options == first.options
+
+    def test_sdk_result_is_asked_again_and_carries_no_reasoning(self):
+        backend = MagicMock()
+        backend.complete.side_effect = [
+            CompletionResult(content="", reasoning=("t",)),
+            CompletionResult(content="done", reasoning=("more",)),
+        ]
+        result = SdkLLMProvider(backend).chat(
+            _MESSAGES, model="openai/gpt-x", options={"think": False}
+        )
+        assert (result.text, result.reasoning) == ("done", ())
+        assert backend.complete.call_args_list[1].args[0].messages[-1] == _ASK_AGAIN
+
+    def test_a_messages_request_without_thinking_reaches_the_engine_with_budget_zero(self):
+        body = {"model": "m", "max_tokens": 10, "messages": _MESSAGES}
+        request = MessagesRequest(**body)
+        mode = resolve_reasoning_mode(request.thinking, default=cfg.messages_reasoning)
+        options = _provider_options(messages_to_canonical_request(request, mode=mode))
+        engine = _Engine((["t"], "a"))
+        result = _client(engine).chat_result(_MESSAGES, options=chat_options_to_kwargs(options))
+        assert engine.chats[0]["thinking_budget_tokens"] == 0
+        assert engine.chats[0]["chat_template_kwargs"] == {"enable_thinking": False}
+        assert result.reasoning == ()
 
 
 @pytest.mark.parametrize("ref", ["openai/gpt-x", "ollama/qwen3"])

@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import dataclasses
+import functools
 import json
 import logging
 import math
@@ -57,11 +59,16 @@ from lilbee.providers.fleet.swap_manager import RUNNING_PATH, UNLOAD_PATH, ready
 from lilbee.providers.reasoning import ThinkTagSplitter, message_parts
 from lilbee.providers.reasoning_limit import (
     BUDGET_MESSAGE,
+    STOP_THINKING_PROMPT,
     EngineLimitWatch,
     ReasoningLimit,
     cut_reasoning,
     reasoning_limit,
     recut_result,
+    refuse_reasoning,
+    refused_message,
+    refused_result,
+    strip_reasoning,
 )
 from lilbee.providers.roles import RerankMode
 from lilbee.providers.truncation import note_cut_to_limit, note_truncated
@@ -1592,6 +1599,30 @@ class LlamaServerClient:
         tool-call syntax into structured ``message.tool_calls``. When a model
         instead emits a bare-JSON call as content (a native miss), recover it.
         """
+        ask = functools.partial(
+            self._tools_once,
+            tools=tools,
+            tool_choice=tool_choice,
+            options=options,
+            with_defaults=with_defaults,
+        )
+        result, reasoning = ask(messages)
+        only_reasoned = not result.tool_calls and not result.content.strip() and reasoning
+        if only_reasoned and self._refuses_by_resend(options):
+            log.warning("%s", refused_message(self._spoken_model))
+            result, _ = ask(_with_prompt(messages, STOP_THINKING_PROMPT))
+        return result
+
+    def _tools_once(
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        *,
+        tools: list[dict[str, Any]],
+        tool_choice: str | dict[str, Any] | None,
+        options: dict[str, Any] | None,
+        with_defaults: bool,
+    ) -> tuple[ChatToolResult, tuple[str, ...]]:
+        """One tool-call request: the result, and the reasoning the server sent with it."""
         self._refuse_past_window(messages, tools)
         payload: dict[str, Any] = {
             "model": self._model,
@@ -1615,8 +1646,8 @@ class LlamaServerClient:
         _report_finished(watch, reasoning)
         native = _parse_native_tool_calls(message.get("tool_calls"))
         if native:
-            return ChatToolResult(content=content, tool_calls=native)
-        return _recover_bare_json_tool_calls(content)
+            return ChatToolResult(content=content, tool_calls=native), reasoning
+        return _recover_bare_json_tool_calls(content), reasoning
 
     def chat_result(
         self,
@@ -1638,6 +1669,50 @@ class LlamaServerClient:
         :meth:`_prepare_chat_messages`).
         """
         prepared = self._prepare_chat_messages(messages)
+        ask = functools.partial(
+            self._result_once,
+            tools=tools,
+            tool_choice=tool_choice,
+            with_defaults=with_defaults,
+        )
+        result = ask(prepared, options=options)
+
+        def again(prompt: str, resent: dict[str, Any] | None) -> ChatResult:
+            return ask(self._prepare_chat_messages(_with_prompt(messages, prompt)), options=resent)
+
+        if self._refuses_by_resend(options):
+            return refused_result(
+                result,
+                resend=lambda prompt: again(prompt, options),
+                model=self._spoken_model,
+            )
+        if self._thinking_off(options):
+            return dataclasses.replace(result, reasoning=())
+        if not self._cuts_reasoning(options):
+            return result
+        return recut_result(
+            result,
+            limit=lambda: self._limit_for(
+                prepared,
+                tools,
+                tool_choice,
+                options,
+                self._wire_options(options, with_defaults=with_defaults),
+            ),
+            resend=lambda prompt: again(prompt, _without_thinking(options)),
+            model=self._spoken_model,
+        )
+
+    def _result_once(
+        self,
+        prepared: Sequence[Mapping[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None,
+        tool_choice: str | dict[str, Any] | None,
+        options: dict[str, Any] | None,
+        with_defaults: bool,
+    ) -> ChatResult:
+        """One non-streaming chat request for messages already shaped for this server."""
         payload = self._chat_payload(
             prepared,
             tools,
@@ -1677,26 +1752,12 @@ class LlamaServerClient:
                 usage=usage,
                 reasoning=reasoning,
             )
-        result = ChatResult(
+        return ChatResult(
             text=content,
             tool_calls=(),
             finish_reason=finish_reason,
             usage=usage,
             reasoning=reasoning,
-        )
-        if not self._cuts_reasoning(options):
-            return result
-        return recut_result(
-            result,
-            limit=lambda: self._limit_for(prepared, tools, tool_choice, options, payload),
-            resend=lambda prompt: self.chat_result(
-                _with_prompt(messages, prompt),
-                tools=tools,
-                tool_choice=tool_choice,
-                options=_without_thinking(options),
-                with_defaults=with_defaults,
-            ),
-            model=self._spoken_model,
         )
 
     def chat_stream_items(
@@ -1729,7 +1790,21 @@ class LlamaServerClient:
         """
         prepared = self._prepare_chat_messages(messages)
         stream = self._open_chat_stream(prepared, tools, tool_choice, options, with_defaults)
-        if self._cuts_reasoning(options):
+        if self._refuses_by_resend(options):
+            stream = refuse_reasoning(
+                stream,
+                resend=lambda prompt: self._open_chat_stream(
+                    self._prepare_chat_messages(_with_prompt(messages, prompt)),
+                    tools,
+                    tool_choice,
+                    options,
+                    with_defaults,
+                ),
+                model=self._spoken_model,
+            )
+        elif self._thinking_off(options):
+            stream = strip_reasoning(stream)
+        elif self._cuts_reasoning(options):
             stream = cut_reasoning(
                 stream,
                 limit=lambda: self._limit_for(
@@ -1842,10 +1917,18 @@ class LlamaServerClient:
         """The model name a user recognises."""
         return self.model_ref or self._model
 
+    def _thinking_off(self, options: dict[str, Any] | None) -> bool:
+        """True for a chat client whose request turns thinking off."""
+        template_args = (options or {}).get("chat_template_kwargs") or {}
+        return self._lift_reasoning and template_args.get("enable_thinking") is False
+
     def _thinks(self, options: dict[str, Any] | None) -> bool:
         """True for a chat client whose request leaves thinking on."""
-        template_args = (options or {}).get("chat_template_kwargs") or {}
-        return self._lift_reasoning and template_args.get("enable_thinking") is not False
+        return self._lift_reasoning and not self._thinking_off(options)
+
+    def _refuses_by_resend(self, options: dict[str, Any] | None) -> bool:
+        """True when thinking is off and the engine takes no budget to hold it there."""
+        return not self._profile.takes_reasoning_budget and self._thinking_off(options)
 
     def _cuts_reasoning(self, options: dict[str, Any] | None) -> bool:
         """True when the client, not the engine, must stop the reasoning."""
@@ -1896,8 +1979,15 @@ class LlamaServerClient:
         *,
         stream: bool,
     ) -> EngineLimitWatch | None:
-        """Put the thinking budget in *payload*, for an engine that takes one."""
-        if not self._profile.takes_reasoning_budget or not self._thinks(options):
+        """Put the thinking budget in *payload*, for an engine that takes one.
+
+        A request with thinking off gets a budget of zero and no watch.
+        """
+        if not self._profile.takes_reasoning_budget:
+            return None
+        if self._thinking_off(options):
+            payload["thinking_budget_tokens"] = 0
+        if not self._thinks(options):
             return None
         limit = self._limit_for(messages, tools, tool_choice, options, payload)
         if limit.tokens is not None:

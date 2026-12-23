@@ -261,6 +261,63 @@ def cut_reasoning(
         _close(second)
 
 
+def strip_reasoning(items: Iterator[ChatStreamItem]) -> Generator[ChatStreamItem]:
+    """Forward *items* without their reasoning."""
+    try:
+        for item in items:
+            if not isinstance(item, ReasoningDelta):
+                yield item
+    finally:
+        _close(items)
+
+
+def refuse_reasoning(
+    items: Iterator[ChatStreamItem],
+    *,
+    resend: Callable[[str], Iterator[ChatStreamItem]],
+    model: str,
+) -> Generator[ChatStreamItem]:
+    """Forward a turn with thinking off, which passes no reasoning on.
+
+    Reasoning before the answer closes *items*, and *resend* asks once more.
+    """
+    answered = False
+    reasoned = False
+    try:
+        for item in items:
+            if isinstance(item, ReasoningDelta):
+                reasoned = not answered
+                if reasoned:
+                    break
+                continue
+            answered = answered or isinstance(item, ToolCallDelta)
+            answered = answered or (isinstance(item, str) and bool(item.strip()))
+            yield item
+    finally:
+        _close(items)
+    if reasoned:
+        log.warning("%s", refused_message(model))
+        yield from strip_reasoning(resend(STOP_THINKING_PROMPT))
+
+
+def refused_result(
+    result: ChatResult, *, resend: Callable[[str], ChatResult], model: str
+) -> ChatResult:
+    """A finished turn with thinking off: no reasoning, asked again when it only reasoned."""
+    if not result.reasoning:
+        return result
+    if result.text.strip() or result.tool_calls:
+        return dataclasses.replace(result, reasoning=())
+    log.warning("%s", refused_message(model))
+    second = resend(STOP_THINKING_PROMPT)
+    return dataclasses.replace(second, reasoning=(), usage=_summed(result.usage, second.usage))
+
+
+def refused_message(model: str) -> str:
+    """The warning for a turn that reasoned with thinking off."""
+    return f"{model} reasoned with thinking off; asking again for a direct answer."
+
+
 def recut_result(
     result: ChatResult,
     *,

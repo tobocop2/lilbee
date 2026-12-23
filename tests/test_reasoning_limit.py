@@ -26,6 +26,9 @@ from lilbee.providers.reasoning_limit import (
     engine_cut,
     reasoning_limit,
     recut_result,
+    refuse_reasoning,
+    refused_result,
+    strip_reasoning,
 )
 
 _LOGGER = "lilbee.providers.reasoning_limit"
@@ -279,3 +282,68 @@ class TestRecutResult:
         )
         assert out.usage == TokenUsage(6, 8, 1)
         assert "<quote>\nabcdefghi\n</quote>" in prompts[0]
+
+
+def _refuse(items):
+    prompts: list[str] = []
+    first = _Stream(items)
+
+    def _resend(prompt: str):
+        prompts.append(prompt)
+        return _Stream([ReasoningDelta("again"), "answer"])
+
+    out = list(refuse_reasoning(first, resend=_resend, model="org/model"))
+    return out, prompts, first
+
+
+class TestRefuseReasoning:
+    def test_reasoning_before_the_answer_closes_and_asks_again(self, caplog):
+        with caplog.at_level(logging.WARNING, _LOGGER):
+            out, prompts, first = _refuse(["\n", ReasoningDelta("t"), "never"])
+        assert out == ["\n", "answer"]
+        assert prompts == [STOP_THINKING_PROMPT]
+        assert first.closed
+        assert caplog.messages == [
+            "org/model reasoned with thinking off; asking again for a direct answer."
+        ]
+
+    @pytest.mark.parametrize(
+        "answer", ["a", ToolCallDelta(index=0, id=None, name=None, arguments_delta=None)]
+    )
+    def test_reasoning_after_the_answer_is_dropped(self, answer):
+        out, prompts, _ = _refuse([answer, ReasoningDelta("t"), "b"])
+        assert (out, prompts) == ([answer, "b"], [])
+
+    def test_stripping_keeps_everything_else_and_closes(self):
+        stream = _Stream([ReasoningDelta("t"), "a"])
+        assert list(strip_reasoning(stream)) == ["a"]
+        assert stream.closed
+
+
+class TestRefusedResult:
+    def _refused(self, result, second=None):
+        return refused_result(result, resend=lambda _prompt: second, model="org/model")
+
+    def test_a_turn_without_reasoning_is_kept(self):
+        result = _result(text="a", reasoning=())
+        assert self._refused(result) is result
+
+    @pytest.mark.parametrize(
+        "result",
+        [_result(text="a"), _result(tool_calls=(ToolCall(id="1", name="f", arguments="{}"),))],
+    )
+    def test_an_answered_turn_loses_its_reasoning(self, result):
+        kept = self._refused(result)
+        assert (kept.text, kept.tool_calls, kept.reasoning) == (result.text, result.tool_calls, ())
+
+    def test_a_turn_that_only_reasoned_is_asked_again_and_counts_both(self):
+        first = _result(usage=TokenUsage(prompt_tokens=1, completion_tokens=2))
+        second = _result(text="a", usage=TokenUsage(prompt_tokens=3, completion_tokens=4))
+        out = self._refused(first, second)
+        assert (out.text, out.reasoning) == ("a", ())
+        assert (out.usage.prompt_tokens, out.usage.completion_tokens) == (4, 6)
+
+    def test_a_deadline_not_yet_passed_does_not_stop(self):
+        items = [ReasoningDelta("a"), ReasoningDelta("b"), "answer"]
+        out, prompts, _, _ = _cut(items, ReasoningLimit(None, LimitPart.ROOM, seconds=60))
+        assert (out, prompts) == (items, [])
