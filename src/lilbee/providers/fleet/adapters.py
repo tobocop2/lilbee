@@ -81,6 +81,8 @@ CACHE_REUSE_TOKENS = 256
 # The device cache, in MiB, for the expert tensors that stay in system memory.
 FLAG_MOE_CACHE_MIB = "--moe-cache-mib"
 FLAG_OVERRIDE_TENSOR = "--override-tensor"
+FLAG_LAZY_MODE = "--lazy-mode"
+_LAZY_AUTO = "auto"
 BUFFER_TYPE_CPU = "CPU"
 # The engine serves a web page on its loopback port. Lilbee does not use it.
 FLAG_NO_WEBUI = "--no-webui"
@@ -452,6 +454,16 @@ def _require_rank_pooling(binary: Path, spec: RoleServerSpec) -> None:
         )
 
 
+def _placed_weight_args(expert_offload: tuple[str, ...], lazy_read: bool) -> list[str]:
+    """The flags that keep weights off the card or on the disk."""
+    args: list[str] = []
+    if expert_offload:
+        args += [FLAG_OVERRIDE_TENSOR, override_tensor_value(expert_offload)]
+    if lazy_read:
+        args += [FLAG_LAZY_MODE, _LAZY_AUTO]
+    return args
+
+
 def build_server_argv(
     *,
     binary: Path,
@@ -470,6 +482,7 @@ def build_server_argv(
     ubatch_size: int | None = None,
     no_mmap: bool = False,
     expert_offload: tuple[str, ...] = (),
+    lazy_read: bool = False,
     moe_cache_mib: int | None = None,
     cache_reuse: int | None = None,
     memory_endpoint: bool = False,
@@ -485,6 +498,8 @@ def build_server_argv(
     llama-server divides total context across parallel slots. ``expert_offload``
     holds the tensor-name patterns that stay in system memory; they go out as one
     ``--override-tensor`` value, the same one the memory estimate is given.
+    ``lazy_read`` sends ``--lazy-mode auto``: the engine reads its large marked tensors
+    from disk.
     ``memory_endpoint`` is set only for a binary whose ``--help`` advertises
     ``--memory`` (readback.supports_memory_readback): a stock engine dies at
     launch on the unknown flag. ``no_mmap`` sends the no-mmap flag the binary's
@@ -542,8 +557,7 @@ def build_server_argv(
         optional += ["--tensor-split", ",".join(str(r) for r in tensor_split)]
     if no_mmap:
         optional += _no_mmap_args(binary)
-    if expert_offload:
-        optional += [FLAG_OVERRIDE_TENSOR, override_tensor_value(expert_offload)]
+    optional += _placed_weight_args(expert_offload, lazy_read)
     optional += _fit_and_kv_pool_args(fit_target_mib, kv_unified_per_slot)
     optional += _host_cache_args(cache_ram_mib, ctx_checkpoints)
     if memory_endpoint:

@@ -8,11 +8,13 @@ a dedicated-VRAM host that is invisible until the box starts swapping.
 from __future__ import annotations
 
 import logging
+from types import SimpleNamespace
 
 import pytest
 
+from lilbee.providers.fleet.devices import FleetDevice
 from lilbee.providers.fleet.engines import LLAMA
-from lilbee.providers.roles import WorkerRole
+from lilbee.providers.roles import RoleTarget, WorkerRole
 
 _GB = 1024**3
 _REF = "some-org/some-model"
@@ -199,7 +201,7 @@ class TestTheHostBoundReachesAdmission:
 
         monkeypatch.setattr(planning, "_role_weights_bytes", lambda *_a: 1)
         monkeypatch.setattr(planning, "_weights_exceed_hardware", lambda *_a, **_k: False)
-        monkeypatch.setattr(planning, "_host_memory_refuses", lambda *_a: True)
+        monkeypatch.setattr(planning, "_host_memory_refuses", lambda *_a, **_k: True)
         assert (
             planning._admit_estimate(
                 _estimate(),
@@ -217,7 +219,7 @@ class TestTheHostBoundReachesAdmission:
 
         monkeypatch.setattr(planning, "_role_weights_bytes", lambda *_a: 1)
         monkeypatch.setattr(planning, "_weights_exceed_hardware", lambda *_a, **_k: False)
-        monkeypatch.setattr(planning, "_host_memory_refuses", lambda *_a: False)
+        monkeypatch.setattr(planning, "_host_memory_refuses", lambda *_a, **_k: False)
         estimate = _estimate()
         assert (
             planning._admit_estimate(
@@ -250,7 +252,9 @@ def test_the_estimators_own_host_figure_is_what_gets_judged(monkeypatch, tmp_pat
     monkeypatch.setattr(planning, "_role_weights_bytes", lambda *_a: 1)
     monkeypatch.setattr(planning, "_weights_exceed_hardware", lambda *_a, **_k: False)
     monkeypatch.setattr(
-        planning, "_host_memory_refuses", lambda _r, _f, ram, _c, _free: bool(seen.append(ram))
+        planning,
+        "_host_memory_refuses",
+        lambda _r, _f, ram, _c, _free, **_k: bool(seen.append(ram)),
     )
     model = tmp_path / "m.gguf"
     model.write_bytes(b"")
@@ -313,12 +317,26 @@ class TestTheSpillWarningFollowsAdmission:
         assert _REF in caplog.text
         assert "It will run" not in caplog.text
 
-    def test_an_admitted_spilling_role_is_told_it_will_run_slower(
+    def _place(self, *, total_vram: int) -> None:
+        """Report on a chat role placed on one discrete card of *total_vram*."""
+        from lilbee.providers.fleet import planning
+
+        card = FleetDevice(0, "CUDA", "card", total_vram, total_vram)
+        placed = SimpleNamespace(
+            instances=(SimpleNamespace(role=WorkerRole.CHAT, target=RoleTarget.GPU),)
+        )
+        planning._warn_spilled_roles(
+            placed, {WorkerRole.CHAT}, {WorkerRole.CHAT: _REF}, {WorkerRole.CHAT: LLAMA}, [card]
+        )
+
+    def test_a_placed_spilling_role_is_told_it_will_run_slower(
         self, monkeypatch, offload_configured, caplog
     ) -> None:
         self._spilling(monkeypatch, total=64 * _GB, free=64 * _GB)
         with caplog.at_level(logging.WARNING):
             estimate, admitted = self._admit()
+            assert "It will run" not in caplog.text
+            self._place(total_vram=24 * _GB)
         assert admitted is estimate
         assert "It will run" in caplog.text
         assert _REF in caplog.text
@@ -326,28 +344,17 @@ class TestTheSpillWarningFollowsAdmission:
     @pytest.mark.parametrize(
         ("total_vram", "weights", "warned"),
         [
-            pytest.param(0, 40 * _GB, False, id="no-gpu-reported"),
+            pytest.param(0, 40 * _GB, False, id="no-gpu-memory-reported"),
             pytest.param(40 * _GB, 40 * _GB, False, id="weights-equal-vram"),
             pytest.param(1, 2, True, id="one-byte-over-the-smallest-gpu"),
         ],
     )
     def test_the_spill_warning_needs_weights_past_a_nonzero_vram(
-        self, monkeypatch, offload_configured, caplog, total_vram, weights, warned
+        self, monkeypatch, caplog, total_vram, weights, warned
     ) -> None:
         from lilbee.providers.fleet import planning
 
         monkeypatch.setattr(planning, "_role_weights_bytes", lambda *_a: weights)
-        monkeypatch.setattr(planning, "_weights_exceed_hardware", lambda *_a, **_k: False)
-        monkeypatch.setattr(planning, "total_system_memory", lambda: 64 * _GB)
-        monkeypatch.setattr(planning.model_cache, "free_system_memory", lambda: 64 * _GB)
         with caplog.at_level(logging.WARNING):
-            admitted = planning._admit_estimate(
-                _estimate(),
-                WorkerRole.CHAT,
-                _REF,
-                total_vram=total_vram,
-                ram_bytes=1,
-                engine=LLAMA,
-            )
-        assert admitted is not None
+            self._place(total_vram=total_vram)
         assert ("It will run" in caplog.text) is warned

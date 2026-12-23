@@ -32,19 +32,19 @@ class TestMappedWeightsAreNotResident:
         # gguf-parser's host figure counts mmap pages, which llama.cpp maps over
         # rather than allocating. A 200 GB MoE streaming experts from local NVMe
         # is a practiced setup, and stock llama-server loads and generates.
-        monkeypatch.setattr(planning, "_host_bytes_must_be_resident", lambda _r, _f: False)
+        monkeypatch.setattr(planning, "_host_bytes_must_be_resident", lambda *_a: False)
         assert not planning._host_memory_refuses(WorkerRole.CHAT, _REF, 200 * _GB, 0, lambda: _FREE)
 
     def test_an_unmapped_model_larger_than_ram_is_refused(self, monkeypatch) -> None:
         # With --no-mmap the engine buffers the whole thing, so the bytes really
         # do have to fit.
-        monkeypatch.setattr(planning, "_host_bytes_must_be_resident", lambda _r, _f: True)
+        monkeypatch.setattr(planning, "_host_bytes_must_be_resident", lambda *_a: True)
         assert planning._host_memory_refuses(WorkerRole.CHAT, _REF, 200 * _GB, 0, lambda: _FREE)
 
 
 class TestTheBoundIsAgainstThePlanNotOneRole:
     def test_two_roles_that_each_fit_but_do_not_together_are_caught(self, monkeypatch) -> None:
-        monkeypatch.setattr(planning, "_host_bytes_must_be_resident", lambda _r, _f: True)
+        monkeypatch.setattr(planning, "_host_bytes_must_be_resident", lambda *_a: True)
         # 40 GB alone fits a 64 GB host; a second 40 GB does not.
         assert not planning._host_memory_refuses(WorkerRole.CHAT, _REF, 40 * _GB, 0, lambda: _FREE)
         assert planning._host_memory_refuses(
@@ -70,7 +70,7 @@ def test_the_estimator_fallback_is_bound_too(monkeypatch) -> None:
     monkeypatch.setattr(
         planning,
         "_host_memory_refuses",
-        lambda _r, _f, ram, committed, _free: bool(seen.append(ram)),
+        lambda _r, _f, ram, committed, _free, **_k: bool(seen.append(ram)),
     )
     monkeypatch.setattr(planning, "_fallback_floor_for", lambda *_a, **_kw: 8 * _GB)
     planning._sizing_failure_fallback(
@@ -134,7 +134,7 @@ def test_an_unsizable_model_the_host_cannot_hold_is_dropped(monkeypatch) -> None
     monkeypatch.setattr(planning, "_role_weights_bytes", lambda *_a: 1)
     monkeypatch.setattr(planning, "_weights_exceed_hardware", lambda *_a, **_k: False)
     monkeypatch.setattr(planning, "_fallback_floor_for", lambda *_a, **_kw: 400 * _GB)
-    monkeypatch.setattr(planning, "_host_memory_refuses", lambda *_a: True)
+    monkeypatch.setattr(planning, "_host_memory_refuses", lambda *_a, **_k: True)
     assert (
         planning._sizing_failure_fallback(
             WorkerRole.CHAT,

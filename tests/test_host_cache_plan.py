@@ -55,7 +55,7 @@ def host(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setattr(model_cache, "system_memory_floor", lambda: 0)
     monkeypatch.setattr(model_cache, "loopback_reserve_bytes", lambda: 0)
     monkeypatch.setattr(planning_mod, "_plan_free_system_memory", lambda _e: 2 * _GIB)
-    monkeypatch.setattr(model_memory_mod, "repacked_weight_bytes", lambda _p: 0)
+    monkeypatch.setattr(model_memory_mod, "repacked_weight_bytes", lambda *_a: 0)
     monkeypatch.setattr(model_memory_mod, "attention_shape", lambda _p: None)
     monkeypatch.setattr(cfg, "num_ctx", None, raising=False)
     checkpoint = {"bytes": _CHECKPOINT}

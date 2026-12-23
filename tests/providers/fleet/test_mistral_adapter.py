@@ -2184,7 +2184,7 @@ def test_a_model_that_could_not_be_sized_keeps_the_equal_split_rule_of_its_engin
     engine = MISTRAL if engine_name == "mistral" else LLAMA
     monkeypatch.setattr(planning, "_role_weights_bytes", lambda *_a: GIB)
     monkeypatch.setattr(planning, "_weights_exceed_hardware", lambda *_a, **_k: False)
-    monkeypatch.setattr(planning, "_host_memory_refuses", lambda *_a: False)
+    monkeypatch.setattr(planning, "_host_memory_refuses", lambda *_a, **_k: False)
     monkeypatch.setattr(planning, "_fallback_floor_for", lambda *_a, **_k: 8 * GIB)
     placed = planning._sizing_failure_fallback(
         WorkerRole.CHAT,

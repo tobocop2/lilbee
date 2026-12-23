@@ -24,6 +24,7 @@ from hypothesis import strategies as st
 
 from lilbee.core.config import cfg
 from lilbee.providers.fleet import planning
+from lilbee.providers.fleet.engines.llama import LLAMA
 from lilbee.providers.fleet.placement import (
     _normalized,
     _shifted_toward_roomiest,
@@ -262,5 +263,7 @@ def test_an_estimate_covering_the_weights_is_never_raised(weights: int, headroom
         mp.setattr(planning, "_cpu_offload_in_play", lambda: False)
         mp.setattr(planning, "_role_weights_bytes", lambda *_a: weights)
         estimate = ModelPlacementInput(WorkerRole.CHAT, weights + headroom)
-        kept = planning._floor_implausible_estimate(estimate, WorkerRole.CHAT, "org/m")
+        kept = planning._floor_implausible_estimate(
+            estimate, WorkerRole.CHAT, "org/m", engine=LLAMA
+        )
     assert kept.est_vram_bytes == weights + headroom
