@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from lilbee.core.config import cfg
-from lilbee.providers.base import ProviderError, ReasoningDelta
+from lilbee.providers.base import NoAnswerError, ProviderError, ReasoningDelta
 from lilbee.providers.engine_params import chat_options_to_kwargs
 from lilbee.providers.fleet.adapters import ROLE_SPECS
 from lilbee.providers.fleet.client import LlamaServerClient
@@ -34,6 +34,8 @@ _MESSAGES = [{"role": "user", "content": "q"}]
 _OFF = {"chat_template_kwargs": {"enable_thinking": False, "tone": 1}}
 _ASK_AGAIN = {"role": "user", "content": STOP_THINKING_PROMPT}
 _TOOLS = [{"type": "function", "function": {"name": "f"}}]
+_PLAIN = r"gave no answer\. Use another model\.$"
+_AT_LIMIT = "gave no answer .* set a higher max_reasoning_tokens"
 
 
 @pytest.fixture(autouse=True)
@@ -94,6 +96,17 @@ class _Engine:
     def _line(delta, finish=None):
         chunk = {"id": "cmpl-1", "choices": [{"delta": delta, "finish_reason": finish}]}
         return f"data: {json.dumps(chunk)}\n\n".encode()
+
+
+class _LongerSecondPrompt(_Engine):
+    """An engine that counts the second prompt as nearly the whole window."""
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/apply-template"):
+            body = json.loads(request.content)
+            if any(STOP_THINKING_PROMPT in str(m.get("content")) for m in body["messages"]):
+                self.prompt_tokens = 8000
+        return super().__call__(request)
 
 
 def _client(engine, *, profile=llama._PROFILE, ctx=8192, lift=True, **kwargs):
@@ -388,23 +401,23 @@ class TestThinkingOff:
         assert second.messages[-1] == _ASK_AGAIN
         assert second.options == first.options
 
-    @pytest.mark.parametrize("options", [None, _OFF])
-    def test_other_engine_stream_stops_a_second_call_that_runs_on(self, options):
+    @pytest.mark.parametrize(("options", "message"), [(None, _AT_LIMIT), (_OFF, _PLAIN)])
+    def test_other_engine_stream_stops_a_second_call_that_runs_on(self, options, message):
         engine = _Engine((["x" * 400] * 9, ""), (["x" * 400] * 9, "never"), field="reasoning")
         cfg.max_reasoning_tokens = 100
         client = _client(engine, profile=mlx._PROFILE)
         items: list[object] = []
-        with pytest.raises(ProviderError, match="max_reasoning_tokens"):
+        with pytest.raises(NoAnswerError, match=message):
             items.extend(client.chat_stream_items(_MESSAGES, options=options))
         assert "never" not in items
         assert len(engine.chats) == 2
 
-    @pytest.mark.parametrize("options", [None, _OFF])
-    def test_other_engine_result_raises_when_the_second_call_has_no_answer(self, options):
+    @pytest.mark.parametrize(("options", "message"), [(None, _AT_LIMIT), (_OFF, _PLAIN)])
+    def test_other_engine_result_raises_when_the_second_call_has_no_answer(self, options, message):
         engine = _Engine((["x" * 400] * 9, ""), ([], ""), field="reasoning")
         cfg.max_reasoning_tokens = 100
         client = _client(engine, profile=mlx._PROFILE)
-        with pytest.raises(ProviderError, match="max_reasoning_tokens"):
+        with pytest.raises(NoAnswerError, match=message):
             client.chat_result(_MESSAGES, options=options)
         assert len(engine.chats) == 2
 
@@ -412,12 +425,14 @@ class TestThinkingOff:
         # The second prompt quotes the first reasoning, so it leaves less room.
         engine = _Engine((["x" * 4000] * 9, ""), (["x" * 4000] * 3, "never"), field="reasoning")
         client = _client(engine, profile=mlx._PROFILE)
-        with pytest.raises(ProviderError, match="max_reasoning_tokens"):
+        with pytest.raises(NoAnswerError, match=_PLAIN):
             list(client.chat_stream_items(_MESSAGES))
         assert len(engine.chats) == 2
 
-    @pytest.mark.parametrize("options", [{}, {"think": False}])
-    def test_sdk_stream_stops_a_second_call_that_runs_on(self, options):
+    @pytest.mark.parametrize(
+        ("options", "message"), [({}, _AT_LIMIT), ({"think": False}, _PLAIN)]
+    )
+    def test_sdk_stream_stops_a_second_call_that_runs_on(self, options, message):
         cfg.max_reasoning_tokens = 100
         long = [StreamChunk(content="", reasoning="x" * 400) for _ in range(9)]
         backend = MagicMock()
@@ -429,10 +444,74 @@ class TestThinkingOff:
         stream = SdkLLMProvider(backend).chat(
             _MESSAGES, stream=True, model="openai/gpt-x", options=options
         )
-        with pytest.raises(ProviderError, match="max_reasoning_tokens"):
+        with pytest.raises(NoAnswerError, match=message):
             items.extend(stream)
         assert "never" not in items
         assert backend.complete_stream.call_count == 2
+
+    def test_the_second_call_with_thinking_off_is_limited_by_its_own_room(self):
+        engine = _LongerSecondPrompt((["t"], ""), (["x" * 4000] * 3, "never"), field="reasoning")
+        client = _client(engine, profile=mlx._PROFILE)
+        items: list[object] = []
+        with pytest.raises(NoAnswerError, match=_PLAIN):
+            items.extend(client.chat_stream_items(_MESSAGES, options=_OFF))
+        assert "never" not in items
+        assert len(engine.chats) == 2
+
+    @pytest.mark.parametrize("off", [{}, _OFF])
+    def test_the_second_call_keeps_the_limit_of_the_request(self, off):
+        engine = _Engine((["x" * 400] * 9, ""), (["x" * 400] * 9, "never"), field="reasoning")
+        client = _client(engine, profile=mlx._PROFILE)
+        options = {**off, "reasoning_budget_tokens": 20}
+        items: list[object] = []
+        with pytest.raises(NoAnswerError, match=_PLAIN):
+            items.extend(client.chat_stream_items(_MESSAGES, options=options))
+        assert "never" not in items
+        assert len(engine.chats) == 2
+
+    @pytest.mark.parametrize("off", [{}, {"think": False}])
+    def test_the_second_sdk_call_keeps_the_limit_of_the_request(self, off):
+        long = [StreamChunk(content="", reasoning="x" * 400) for _ in range(9)]
+        backend = MagicMock()
+        backend.complete_stream.side_effect = [
+            (chunk for chunk in long),
+            (chunk for chunk in [*long, StreamChunk(content="never")]),
+        ]
+        options = {**off, "reasoning_budget_tokens": 20}
+        items: list[object] = []
+        stream = SdkLLMProvider(backend).chat(
+            _MESSAGES, stream=True, model="openai/gpt-x", options=options
+        )
+        with pytest.raises(NoAnswerError, match=_PLAIN):
+            items.extend(stream)
+        assert "never" not in items
+        assert backend.complete_stream.call_count == 2
+
+    @pytest.mark.parametrize("options", [{}, {"think": False}])
+    def test_an_internal_sdk_call_gets_the_reply_without_an_answer(self, options):
+        cfg.max_reasoning_tokens = 5
+        backend = MagicMock()
+        backend.complete.return_value = CompletionResult(content="", reasoning=("abc" * 20,))
+        provider = SdkLLMProvider(backend)
+        reply = provider.chat(_MESSAGES, model="openai/gpt-x", options=options, internal=True)
+        assert (reply.text, reply.tool_calls) == ("", ())
+        assert backend.complete.call_count == 2
+        with pytest.raises(NoAnswerError):
+            provider.chat(_MESSAGES, model="openai/gpt-x", options=options)
+
+    def test_a_backend_that_fails_is_an_error_for_an_internal_call_too(self):
+        backend = MagicMock()
+        backend.complete.side_effect = RuntimeError("down")
+        with pytest.raises(ProviderError, match="down") as caught:
+            SdkLLMProvider(backend).chat(_MESSAGES, model="openai/gpt-x", internal=True)
+        assert not isinstance(caught.value, NoAnswerError)
+
+    def test_a_tool_call_with_no_answer_twice_raises(self):
+        engine = _Engine((["t"], ""), (["more"], ""), field="reasoning")
+        client = _client(engine, profile=mlx._PROFILE)
+        with pytest.raises(NoAnswerError, match=_PLAIN):
+            client.chat_tools(_MESSAGES, tools=_TOOLS, options=_OFF)
+        assert len(engine.chats) == 2
 
     def test_sdk_result_is_asked_again_and_carries_no_reasoning(self):
         backend = MagicMock()

@@ -17,6 +17,7 @@ OpenAI-compatible server, ``hosted`` rows drive the SDK provider against a fake 
 from __future__ import annotations
 
 import json
+import logging
 import os
 import time
 from collections.abc import Callable, Iterator
@@ -34,9 +35,11 @@ os.environ["LILBEE_NO_SPLASH"] = "1"
 from litestar import Litestar
 from litestar.testing import TestClient
 
+from lilbee.app.memory import auto_extract
 from lilbee.app.services import get_services, set_services
 from lilbee.core.config import cfg
-from lilbee.providers.base import ReasoningDelta, ToolCallDelta
+from lilbee.data.extract.document import _enrich_texts
+from lilbee.providers.base import ProviderError, ReasoningDelta, ToolCallDelta
 from lilbee.providers.engine_params import chat_options_to_kwargs
 from lilbee.providers.fleet.client import LlamaServerClient
 from lilbee.providers.fleet.engines import mlx
@@ -47,10 +50,20 @@ from lilbee.providers.sdk_backend import (
     StreamChunk,
 )
 from lilbee.providers.sdk_llm_provider import SdkLLMProvider
+from lilbee.retrieval.entities.extractor import (
+    ExtractionStats,
+    extract_entities,
+    induce_schema,
+)
+from lilbee.retrieval.entities.schema import EntitySchema, EntityType, ExtractorKind
+from lilbee.retrieval.query import Searcher
+from lilbee.retrieval.query.intent import QueryIntent
 from lilbee.server import auth as auth_mod
 from lilbee.server.anthropic_api.routes import anthropic_router
 from lilbee.server.chat_completions_api.routes import completions_router
 from lilbee.server.routes.search import chat_route, chat_stream_route
+from lilbee.wiki.page import request_wiki_text
+from lilbee.wiki.stats import BuildStats
 from tests.server.chat_completions_api.test_routes import (
     INSTALLED_REF,
     _installed_chat_model,
@@ -67,7 +80,9 @@ LIMIT = 100
 # second turn that runs on.
 BOUND = 1000
 ENDLESS = 2000
-MESSAGE_WORDS = ("no answer", "max_reasoning_tokens", "another model")
+MESSAGE_WORDS = ("no answer", "another model")
+# The message names this only when the reasoning limit stopped the turn.
+SETTING = "max_reasoning_tokens"
 
 RESULTS: list[tuple[str, str, str]] = []
 
@@ -272,9 +287,15 @@ def row(name: str, check: Callable[[], str | None], **config: Any) -> None:
     RESULTS.append((state, name, "" if reason is None else " ".join(str(reason).split())[:160]))
 
 
-def _message(seen: Seen) -> str | None:
-    missing = [word for word in MESSAGE_WORDS if word not in seen.error]
-    return f"no clear message: {seen.error or seen.text!r}" if missing else None
+def _wrong_message(shown: str, *, setting: bool) -> bool:
+    missing = [word for word in MESSAGE_WORDS if word not in shown]
+    return bool(missing) or (SETTING in shown) != setting
+
+
+def _message(seen: Seen, *, setting: bool) -> str | None:
+    if _wrong_message(seen.error, setting=setting):
+        return f"wrong message: {seen.error or seen.text!r}"
+    return None
 
 
 def _first() -> Turn:
@@ -319,7 +340,7 @@ def engine_rows(engine: str, build: Callable[[Scene], Callable[..., Any]]) -> No
                 return f"{len(shown)} chars of reasoning shown with thinking off"
             if len(shown) > BOUND:
                 return f"{len(shown)} chars of reasoning after the limit"
-            return _message(seen)
+            return _message(seen, setting=think)
 
         return check
 
@@ -389,7 +410,7 @@ def _time_row(build: Callable[[Scene], Callable[..., Any]]) -> Any:
             return f"{scene.chats} requests"
         if len(seen.after_cut) > 60 * len(WORD):
             return f"{len(seen.after_cut)} chars of reasoning after the limit"
-        return _message(seen)
+        return _message(seen, setting=False)
 
     return check
 
@@ -403,7 +424,7 @@ def longer_prompt_row() -> str | None:
         return f"{scene.chats} requests"
     if len(seen.after_cut) > 4500:
         return f"{len(seen.after_cut)} chars of reasoning after the limit"
-    return _message(seen)
+    return _message(seen, setting=False)
 
 
 # ---- surfaces ----
@@ -489,8 +510,145 @@ def surface_row(call: Callable[[], str]) -> Callable[[], str | None]:
             shown = f"{type(exc).__name__}: {exc}"
         if scene.chats != 2:
             return f"{scene.chats} requests: {shown[-140:]}"
-        missing = [word for word in MESSAGE_WORDS if word not in shown]
-        return f"no clear message: {shown[-140:]}" if missing else None
+        wrong = _wrong_message(shown, setting=True)
+        return f"wrong message: {shown[-140:]}" if wrong else None
+
+    return check
+
+
+# ---- internal callers: each keeps the result and the message it had before the limit ----
+
+LONG = "what did the last service of the delivery van change?"
+HISTORY = [
+    {"role": "user" if i % 2 == 0 else "assistant", "content": f"turn {i} about the van"}
+    for i in range(8)
+]
+ENTITY_SCHEMA = EntitySchema(types=[EntityType(name="part", kind=ExtractorKind.LLM)])
+CHUNKS = [
+    {"chunk": f"filter {i}", "source": "a.md", "chunk_index": i, "page_start": 1}
+    for i in range(16)
+]
+
+
+class _Warnings(logging.Handler):
+    """The warnings lilbee logs outside the provider layer."""
+
+    def __init__(self) -> None:
+        super().__init__(logging.WARNING)
+        self.lines: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if not record.name.startswith("lilbee.providers"):
+            self.lines.append(record.getMessage())
+
+
+def _only_reasons() -> tuple[SdkLLMProvider, MagicMock]:
+    backend = MagicMock()
+    backend.complete.side_effect = lambda _request: CompletionResult(
+        content="", reasoning=(WORD * ENDLESS,)
+    )
+    return SdkLLMProvider(backend), backend
+
+
+def _searcher(provider: SdkLLMProvider) -> Searcher:
+    return Searcher(cfg, provider, MagicMock(), MagicMock(), MagicMock(), MagicMock())
+
+
+def _extraction(provider: SdkLLMProvider) -> Any:
+    stats = ExtractionStats()
+    rows = extract_entities(CHUNKS, ENTITY_SCHEMA, provider=provider, stats=stats)
+    return rows, stats.llm_batches, stats.llm_batches_failed
+
+
+def _expansion(provider: SdkLLMProvider) -> Any:
+    degraded: list[Any] = []
+    return _searcher(provider)._llm_query_variants(LONG, [0.0], degraded), degraded
+
+
+def _hyde(provider: SdkLLMProvider) -> Any:
+    try:
+        return _searcher(provider)._hyde_search(LONG, 3)
+    except ProviderError as exc:
+        return "search without 'hyde:'" in str(exc)
+
+
+def _compaction(provider: SdkLLMProvider) -> Any:
+    done = _searcher(provider).summarize_history(HISTORY)
+    return done.summary, done.condensed, done.stranded
+
+
+def _enrichment(provider: SdkLLMProvider) -> Any:
+    set_services(_services_with(provider, [_installed_chat_model()]))
+    return _enrich_texts(["a", "b"], "head", "a.md")
+
+
+def _memory_extraction(provider: SdkLLMProvider) -> Any:
+    set_services(_services_with(provider, [_installed_chat_model()]))
+    return auto_extract("where is the van?", "in the yard")
+
+
+def _wiki_page(provider: SdkLLMProvider) -> Any:
+    stats = BuildStats()
+    text = request_wiki_text("van", "Write about the van.", provider, cfg, stats)
+    return text, stats.model_calls_failed, stats.last_model_failure
+
+
+@dataclass(frozen=True)
+class Caller:
+    run: Callable[[SdkLLMProvider], Any]
+    result: Any
+    requests: int
+    warning: str = ""
+
+
+CALLERS = {
+    "entity-extraction": Caller(_extraction, ([], 2, 0), 4),
+    "schema-induction": Caller(
+        lambda p: induce_schema(["a passage"], p), None, 2, "returned no parseable JSON"
+    ),
+    "query-expansion": Caller(_expansion, ([], []), 2),
+    "hyde": Caller(_hyde, True, 2),
+    "history-compaction": Caller(_compaction, ("", 0, 8), 2, "returned nothing for this batch"),
+    "question-condensing": Caller(
+        lambda p: _searcher(p)._condense_question(LONG, HISTORY), LONG, 2
+    ),
+    "intent": Caller(lambda p: _searcher(p)._classify_intent(LONG, None), QueryIntent(), 2),
+    "contextual-enrichment": Caller(_enrichment, ["", ""], 4),
+    "memory-extraction": Caller(_memory_extraction, [], 2),
+    "wiki-page": Caller(
+        _wiki_page, (None, 1, "the model returned no text"), 2, "returned an empty response"
+    ),
+}
+
+_CALLER_SETTINGS = {
+    "chat_model": "openai/gpt-x",
+    "query_expansion_count": 2,
+    "expansion_short_query_tokens": 0,
+    "contextual_enrichment": True,
+    "memory_enabled": True,
+    "memory_auto_extract": True,
+}
+
+
+def caller_row(caller: Caller) -> Callable[[], str | None]:
+    def check() -> str | None:
+        provider, backend = _only_reasons()
+        warnings = _Warnings()
+        logging.getLogger("lilbee").addHandler(warnings)
+        try:
+            got = caller.run(provider)
+        finally:
+            logging.getLogger("lilbee").removeHandler(warnings)
+        if got != caller.result:
+            return f"result {got!r}"
+        if backend.complete.call_count != caller.requests:
+            return f"{backend.complete.call_count} requests"
+        wanted = [caller.warning] if caller.warning else []
+        if len(warnings.lines) != len(wanted) or any(
+            part not in line for part, line in zip(wanted, warnings.lines, strict=True)
+        ):
+            return f"warnings {warnings.lines}"
+        return None
 
     return check
 
@@ -504,6 +662,8 @@ def main() -> None:
     row(name, longer_prompt_row, max_reasoning_tokens=None)
     for name, call in SURFACES.items():
         row(f"surface:{name}:second-passes-limit", surface_row(call))
+    for name, caller in CALLERS.items():
+        row(f"caller:{name}:base-result", caller_row(caller), **_CALLER_SETTINGS)
     for state, name, reason in RESULTS:
         print(f"{state} {name}" + (f"  {reason}" if reason else ""))
     counts = {state: sum(1 for r in RESULTS if r[0] == state) for state in ("GREEN", "RED")}

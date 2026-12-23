@@ -372,6 +372,17 @@ class ChatResult:
     reasoning: tuple[str, ...] = ()
 
 
+class NoAnswerError(ProviderError):
+    """A model that lilbee asked twice and that gave no answer.
+
+    *result* is the reply of a call read to its end, and None for a stream.
+    """
+
+    def __init__(self, message: str, *, result: ChatResult | None = None) -> None:
+        super().__init__(message, kind=ProviderErrorKind.BAD_REQUEST)
+        self.result = result
+
+
 def ocr_page_text(result: ChatResult) -> str:
     """The text of a vision OCR reply; a cut or unverifiable reply is a failed page."""
     if result.finish_reason is FinishReason.LENGTH:
