@@ -174,6 +174,14 @@ check_backend() {  # bindir
   fi
 }
 
+# GET /memory is the reason the pack builds the lilbee fork of llama.cpp, so a server without it is refused.
+check_memory_flag() {  # server
+  local help
+  help="$("$1" --help 2>&1)" || refuse "llama-server --help failed"
+  grep -qE -- '(^|[[:space:],])--memory([[:space:],=]|$)' <<< "${help}" \
+    || refuse "llama-server does not list --memory, so it does not serve GET /memory"
+}
+
 # Every library that a binary loads by @rpath or @loader_path must be a file beside it.
 check_macos() {  # bindir
   local bindir="$1" missing=0 f name kind libs
@@ -212,6 +220,7 @@ main() {
   if [ "${os}" = macOS ]; then check_macos "${bindir}"; fi
   cd /
   "${exe}" --version
+  check_memory_flag "${exe}"
   case "${BACKEND}" in cuda | vulkan | rocm | openvino) "${exe}" --list-devices ;; esac
 }
 

@@ -59,10 +59,11 @@ the same behavior, so a developer can reproduce a CI build off-runner.
 - `pack_ik.sh` — builds and checks the ik_llama.cpp engine pack of one cell, in the same
   way. The server builds in the manylinux image (`ik_llama_manylinux.sh`), and
   `check_ik_wheel.py` checks the notices and the licence expression of the wheel.
-- `pack_llama.sh` — builds the llama.cpp engine pack of one cell, in the same way. A Linux
-  cell builds the server in the manylinux image (`llama_gpu_manylinux.sh`,
-  `llama_cuda_manylinux.sh`). `repack_llama_archives.py` repacks the upstream archives of
-  the other cells, and `llama_cuda_notice.py` writes the NVIDIA notice.
+- `pack_llama.sh` — builds the llama.cpp engine pack of one cell, in the same way. Every
+  cell compiles the server from the source pin in `engine-versions.env`. A Linux cell builds
+  it in the manylinux image (`llama_gpu_manylinux.sh`, `llama_cuda_manylinux.sh`); a macOS or
+  Windows cell builds it on the runner with `build_llama_server.sh`. `llama_cuda_notice.py`
+  writes the NVIDIA notice.
 - `check_llama_wheel.sh` — installs a built llama.cpp pack, checks its files, licences and
   libraries for the backend and the host, and starts the server. `pack_llama.sh` runs it
   before the pack leaves the build.
@@ -76,8 +77,8 @@ the same behavior, so a developer can reproduce a CI build off-runner.
   `ik-tools.constraints` pins the ones that build the ik_llama.cpp server.
   `mlx-tools-macos.constraints` pins uv and delocate for the mlx pack.
   `tei-check-tools.constraints` pins the zstd and LZ4 decoders that the TEI wheel check uses on CUDA wheels.
-  `llama-tools-linux.constraints`, `llama-tools-macos.constraints` and
-  `llama-tools-windows.constraints` do the same for the llama.cpp pack.
+  `llama-tools-linux.constraints` and `llama-tools-macos.constraints` do the same for the
+  llama.cpp pack.
   `windows-bundle-tools.constraints` pins pefile, which the Windows packs of mistral.rs and
   llama.cpp use to read import tables. It is not a build tool. A Windows pack prunes each
   bundled Visual C++ runtime DLL that no file of the wheel imports
