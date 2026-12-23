@@ -8790,7 +8790,7 @@ class TestSelfCheck:
         monkeypatch.setattr("tempfile.mkdtemp", lambda *a, **k: str(work))
         fake_swap = mock.MagicMock()
         fake_client = mock.MagicMock()
-        fake_client.chat.side_effect = KeyboardInterrupt
+        fake_client.chat_result.side_effect = KeyboardInterrupt
         monkeypatch.setattr(
             setup, "_self_check_server", lambda *a, **k: (fake_swap, fake_client, work)
         )
@@ -9404,7 +9404,7 @@ class TestSelfCheckHelpers:
         from lilbee.cli.commands import setup
 
         client = mock.MagicMock()
-        client.chat.return_value = " 4"
+        client.chat_result.return_value.text = " 4"
         swap = mock.MagicMock()
         self._patch_fleet_primitives(monkeypatch, swap=swap, client=client)
 

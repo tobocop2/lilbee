@@ -193,7 +193,7 @@ expect = { stdout_contains = ["Rebuilt: 2 documents ingested"] }
 kind = "cli"
 argv = ["self-check", "--skip-embedding", "--max-tokens", "1"]
 timeout = 600
-expect = { stdout_contains = ["Chat response: '<think>'", "SELF-CHECK PASSED"], stdout_not_contains = ["Embedding dims"] }
+expect = { stdout_contains = ["Chat response:", "SELF-CHECK PASSED"], stdout_not_contains = ["<think>", "Embedding dims"] }
 
 [[scenario.steps]]
 kind = "cli"
