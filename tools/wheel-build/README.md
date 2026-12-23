@@ -59,7 +59,7 @@ the same behavior, so a developer can reproduce a CI build off-runner.
 - `pack_ik.sh` — builds and checks the ik_llama.cpp engine pack of one cell, in the same
   way. The server builds in the manylinux image (`ik_llama_manylinux.sh`), and
   `check_ik_wheel.py` checks the notices and the licence expression of the wheel.
-- `pack_llama.sh` — builds the llama.cpp engine pack of one cell, in the same way. Every
+- `pack_llama.sh`: builds the llama.cpp engine pack of one cell, in the same way. Every
   cell compiles the server from the source pin in `engine-versions.env`. A Linux cell builds
   it in the manylinux image (`llama_gpu_manylinux.sh`, `llama_cuda_manylinux.sh`); a macOS or
   Windows cell builds it on the runner with `build_llama_server.sh`. `llama_cuda_notice.py`
