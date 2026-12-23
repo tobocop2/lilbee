@@ -69,8 +69,10 @@ def _builds_text() -> str:
     lines = [view.label for view in listed.builds] or [engine_service.NO_BUILDS]
     damaged = [str(error) for error in listed.damaged]
     notices = [listed.notice] if listed.notice else []
+    build = listed.server_build
+    outdated = [build.message] if build is not None and build.message else []
     folder = engine_service.FOLDER_LINE.format(folder=listed.folder)
-    return "\n".join([*lines, *damaged, *notices, folder])
+    return "\n".join([*lines, *damaged, *outdated, *notices, folder])
 
 
 def _use(role: WorkerRole, model: str, engine: str, confirmed: bool = False) -> EngineCommandResult:

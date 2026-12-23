@@ -357,7 +357,7 @@ class TestEnginePin:
     def test_binary_signature_degrades_on_an_unstatable_path(self) -> None:
         # engine_pin runs on every state write and must not raise; an unstatable
         # binary path degrades to a fixed marker.
-        assert binary_mod._binary_signature(Path("/does/not/exist/llama-server")) == "unstatable"
+        assert binary_mod.binary_signature(Path("/does/not/exist/llama-server")) == "unstatable"
 
     def test_custom_pin_tracks_an_in_place_binary_replacement(self, tmp_path: Path) -> None:
         # Replacing the binary at the same path (a brew upgrade) must change the pin,
@@ -395,7 +395,7 @@ class TestEnginePin:
             fake = SimpleNamespace(**{**fields, **overrides})
             with monkeypatch.context() as patch:  # undone before the fixtures stat real paths
                 patch.setattr(Path, "stat", lambda self: fake)
-                return binary_mod._binary_signature(Path("/opt/llama-server"))
+                return binary_mod.binary_signature(Path("/opt/llama-server"))
 
         assert signature(**{term: fields[term] + 1}) != signature()
 

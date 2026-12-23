@@ -58,6 +58,7 @@ LIST_TOP_KEYS = frozenset(
         "experimental",
         "engines_folder",
         "notice",
+        "server_build",
     }
 )
 # Keys every cited source carries: clean_result writes the chunk's source and stamps its label.

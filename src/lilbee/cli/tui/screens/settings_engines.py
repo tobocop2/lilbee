@@ -149,6 +149,9 @@ class EnginesPane(MountWhenAttached, VerticalScroll):
             rows = engine_service.engine_rows(listed=listed)
             offered = [str(name) for name in engine_service.offered_engines()]
             notes = [str(error) for error in listed.damaged]
+            build = listed.server_build
+            if build is not None and build.message:
+                notes.append(build.message)
             if listed.notice:
                 notes.append(listed.notice)
         except OSError as exc:

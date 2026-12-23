@@ -148,7 +148,7 @@ from lilbee.runtime.progress import (
 )
 from lilbee.server import handlers
 from lilbee.server.chat_dispatch import concurrency
-from lilbee.server.route_names import name_damaged_folders, name_tools, name_warnings
+from lilbee.server.route_names import name_engine_list, name_tools, name_warnings
 from lilbee.sessions import (
     AGENT_SESSIONS_DISABLED_HINT,
     MessageRole,
@@ -2544,7 +2544,7 @@ def engine_list_tool() -> dict[str, Any]:
         return refused
     return _engine_result(
         lambda: EngineBuildsResponse.model_validate(
-            name_damaged_folders(engine_service.engine_list().payload(), _name_tools)
+            name_engine_list(engine_service.engine_list().payload(), _name_tools)
         )
     )
 

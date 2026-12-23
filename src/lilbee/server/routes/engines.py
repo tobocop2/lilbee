@@ -51,7 +51,7 @@ from lilbee.server.models import (
     EngineUpdatedResponse,
     EngineUseBody,
 )
-from lilbee.server.route_names import name_damaged_folders, name_routes
+from lilbee.server.route_names import name_engine_list, name_routes
 
 _T = TypeVar("_T")
 _HTTP_BAD_REQUEST = 400
@@ -107,7 +107,7 @@ NO_LIBRARY_KEY = "no_library"
 async def engine_builds_route() -> EngineBuildsResponse:
     """The engine builds installed beside the models."""
     view = await _call(service.engine_list)
-    return EngineBuildsResponse.model_validate(name_damaged_folders(view.payload(), name_routes))
+    return EngineBuildsResponse.model_validate(name_engine_list(view.payload(), name_routes))
 
 
 @get("/api/engines/options", opt={NO_LIBRARY_KEY: True})

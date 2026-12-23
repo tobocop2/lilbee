@@ -132,6 +132,7 @@ def test_every_surface_lists_the_same_builds() -> None:
         "experimental": _marked(absent),
         "engines_folder": _folder(),
         "notice": None,
+        "server_build": None,
     }
     assert _rest("GET", "/api/engines") == (200, full)
     assert mcp_server.engine_list_tool() == full
@@ -166,6 +167,7 @@ def test_cli_rest_and_mcp_return_the_same_list_fields() -> None:
         "experimental",
         "engines_folder",
         "notice",
+        "server_build",
     }
     assert cli_body["not_installed"] == absent
 
@@ -181,6 +183,7 @@ def test_every_surface_lists_nothing_the_same_way() -> None:
         "experimental": _marked(absent),
         "engines_folder": _folder(),
         "notice": None,
+        "server_build": None,
     }
     assert _rest("GET", "/api/engines") == (200, empty)
     assert mcp_server.engine_list_tool() == empty
@@ -305,6 +308,7 @@ def test_rest_list_stays_open_while_the_flag_is_off() -> None:
             "experimental": _marked(engine_service.not_installed()),
             "engines_folder": _folder(),
             "notice": None,
+            "server_build": None,
         },
     )
 
@@ -323,6 +327,7 @@ def test_mcp_remove_on_the_http_mount_is_refused_while_the_flag_is_off() -> None
         "experimental": _marked(engine_service.not_installed()),
         "engines_folder": _folder(),
         "notice": None,
+        "server_build": None,
     }
     assert len(_installed()) == 1
 

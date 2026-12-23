@@ -31,8 +31,17 @@ _HELP_TIMEOUT_MEMORY_S = 60.0
 # llama-swap prints its release on this flag, as "version: v272 (802f1c4), built at ...".
 _ROUTER_VERSION_FLAG = "--version"
 _ROUTER_VERSION_LINE = re.compile(r"^version: v?(\d+)\b", re.MULTILINE)
-# What _binary_signature returns for a path it cannot stat.
+# What binary_signature returns for a path it cannot stat.
 _UNSTATABLE = "unstatable"
+
+
+class EngineSource(StrEnum):
+    """Where the llama-server of a launch comes from."""
+
+    OVERRIDE = "override"
+    WHEEL = "wheel"
+    PATH = "path"
+    PACK = "pack"
 
 
 class EngineTool(StrEnum):
@@ -106,20 +115,16 @@ def engine_build_id() -> str:
 
     custom_path = active_config().llama_server_path
     if custom_path:
-        return f"custom:{custom_path}@{_binary_signature(Path(custom_path))}"
+        return f"custom:{custom_path}@{binary_signature(Path(custom_path))}"
     if _bundled_tool(EngineTool.LLAMA_SERVER) is not None:
-        import lilbee_engine_llama_cpp
-
-        try:
-            return str(lilbee_engine_llama_cpp.get_engine_pin())
-        except AttributeError:  # pre-pin wheels lack the accessor
-            return f"wheel:{_engine_wheel_version()}"
+        pin = wheel_engine_pin()
+        return f"wheel:{_engine_wheel_version()}" if pin is None else pin
     found = shutil.which(EngineTool.LLAMA_SERVER.value)
     if found is not None:
-        return f"path:{found}@{_binary_signature(Path(found))}"
+        return f"path:{found}@{binary_signature(Path(found))}"
     packed = _installed_pack_tool(EngineTool.LLAMA_SERVER)
     if packed is not None:
-        return f"pack:{packed}@{_binary_signature(packed)}"
+        return f"pack:{packed}@{binary_signature(packed)}"
     return "unpinned"
 
 
@@ -151,7 +156,7 @@ def _engine_wheel_version() -> str:
         return "unknown"
 
 
-def _binary_signature(path: Path) -> str:
+def binary_signature(path: Path) -> str:
     """A cheap build fingerprint of the binary at *path*: size, mtime, inode and ctime.
 
     A replacement changes some of these, so the pin stops matching the old build. Tar
@@ -202,9 +207,9 @@ def resolve_engine_tool(tool: EngineTool, *, install: bool = True) -> Path:
     bundled wheel).
     """
     if tool is EngineTool.LLAMA_SERVER:
-        server = _find_llama_server(_first_use_tool if install else _no_pack)
-        if server is not None:
-            return server
+        resolved = _find_llama_server(_first_use_tool if install else _no_pack)
+        if resolved is not None:
+            return resolved[1]
     else:
         bundled = _bundled_tool(tool)
         if bundled is not None:
@@ -267,7 +272,9 @@ def _no_pack(_tool: EngineTool) -> Path | None:
     return None
 
 
-def _find_llama_server(pack: Callable[[EngineTool], Path | None]) -> Path | None:
+def _find_llama_server(
+    pack: Callable[[EngineTool], Path | None],
+) -> tuple[EngineSource, Path] | None:
     """The llama-server in launch order: configured file, wheel, PATH, then *pack*'s answer.
 
     A configured path that is not a file raises ``ProviderError``.
@@ -278,14 +285,15 @@ def _find_llama_server(pack: Callable[[EngineTool], Path | None]) -> Path | None
         configured = Path(active_config().llama_server_path)
         if not configured.is_file():
             raise ProviderError(f"LILBEE_LLAMA_SERVER_PATH is not a file: {configured}")
-        return configured
+        return EngineSource.OVERRIDE, configured
     bundled = _bundled_tool(EngineTool.LLAMA_SERVER)
     if bundled is not None:
-        return bundled
+        return EngineSource.WHEEL, bundled
     found = shutil.which(EngineTool.LLAMA_SERVER.value)
     if found is not None:
-        return Path(found)
-    return pack(EngineTool.LLAMA_SERVER)
+        return EngineSource.PATH, Path(found)
+    packed = pack(EngineTool.LLAMA_SERVER)
+    return None if packed is None else (EngineSource.PACK, packed)
 
 
 def installed_llama_server() -> Path:
@@ -294,21 +302,36 @@ def installed_llama_server() -> Path:
     A launch itself raises NOT_FOUND for the same absence, the kind planning reads as "serve
     nothing". This lookup serves error text, so it carries the kind that answers 503.
     """
-    server = _find_llama_server(_known_pack_tool)
-    if server is None:
+    resolved = _find_llama_server(_known_pack_tool)
+    if resolved is None:
         raise ProviderError(
             f"llama-server binary not found. {engine_install_hint()}",
             kind=ProviderErrorKind.ENGINE_MISSING,
         )
-    return server
+    return resolved[1]
 
 
 def llama_server_ready() -> bool:
     """True when a launch finds a llama-server with no install; a bad configured path is not."""
+    return llama_server_source() is not None
+
+
+def llama_server_source() -> tuple[EngineSource, Path] | None:
+    """The llama-server a launch finds with no install, and where it comes from."""
     try:
-        return _find_llama_server(_installed_pack_tool) is not None
+        return _find_llama_server(_installed_pack_tool)
     except ProviderError:
-        return False
+        return None
+
+
+def wheel_engine_pin() -> str | None:
+    """The pin string of the bundled engine wheel, or None when it has no accessor."""
+    import lilbee_engine_llama_cpp
+
+    try:
+        return str(lilbee_engine_llama_cpp.get_engine_pin())
+    except AttributeError:  # pre-pin wheels lack the accessor
+        return None
 
 
 def _known_pack_tool(tool: EngineTool) -> Path | None:
@@ -385,7 +408,7 @@ def router_release(router: Path) -> int | None:
     The probe runs once per router file: a changed fingerprint reads again, and a file
     that cannot be statted is read each time.
     """
-    signature = _binary_signature(router)
+    signature = binary_signature(router)
     if signature == _UNSTATABLE:
         return _probe_router_release(router)
     return _router_release_of(router, signature)

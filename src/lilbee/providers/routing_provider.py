@@ -23,6 +23,9 @@ from lilbee.providers.base import (
     require_role_ref,
 )
 from lilbee.providers.factory import create_sdk_provider
+from lilbee.providers.fleet.binary import EngineSource
+from lilbee.providers.fleet.engines.choice import EngineAssignment, EngineName
+from lilbee.providers.fleet.engines.llama_build import server_build
 from lilbee.providers.model_ref import ProviderModelRef, parse_model_ref
 from lilbee.providers.roles import ROLE_REGISTRY, ChatModelAdopt, WorkerRole
 from lilbee.providers.serving import (
@@ -39,6 +42,35 @@ if TYPE_CHECKING:
     from lilbee.providers.warm_progress import WarmProgress
 
 log = logging.getLogger(__name__)
+
+
+def _models_leave_llama_server_idle(engines: EngineAssignment) -> bool:
+    """Whether models are configured and none of them runs on llama-server."""
+    config = active_config()
+    runs_there: list[bool] = []
+    for role, choice in engines.choices.items():
+        ref = str(getattr(config, ROLE_REGISTRY[role].config_field))
+        if ref:
+            local = not parse_model_ref(ref).is_remote
+            runs_there.append(local and choice.name is EngineName.LLAMA)
+    return bool(runs_there) and not any(runs_there)
+
+
+def _outdated_engine(engines: EngineAssignment) -> list[HealthWarning]:
+    """The warning for an engine older than the pinned build.
+
+    A file the user chose with LILBEE_LLAMA_SERVER_PATH raises no unprompted warning.
+    """
+    if _models_leave_llama_server_idle(engines):
+        return []
+    build = server_build()
+    if build is None or build.source is EngineSource.OVERRIDE or build.description is None:
+        return []
+    return [
+        HealthWarning(
+            code=WarningCode.ENGINE_OUTDATED, message=build.description, remedy=build.remedy
+        )
+    ]
 
 
 class RoutingProvider(LLMProvider):
@@ -482,10 +514,12 @@ class RoutingProvider(LLMProvider):
         return None if local is None else local.embed_token_cap(known_only=known_only)
 
     def health_warnings(self) -> list[HealthWarning]:
-        """Engine fallbacks plus the serving degradations of the local engine."""
-        return [*self._engine_fallbacks(), *self._local_warnings()]
+        """Engine fallbacks, an outdated engine, and the local engine's degradations."""
+        engines = resolve_engines(active_config())
+        outdated = _outdated_engine(engines)
+        return [*self._engine_fallbacks(engines), *outdated, *self._local_warnings()]
 
-    def _engine_fallbacks(self) -> list[HealthWarning]:
+    def _engine_fallbacks(self, engines: EngineAssignment) -> list[HealthWarning]:
         """One warning for each distinct reason an engine choice did not hold.
 
         While a reload runs or after one failed, the live choice may not be what the
@@ -496,9 +530,7 @@ class RoutingProvider(LLMProvider):
         warnings = [] if notice is None else [notice]
         warnings.extend(
             dict.fromkeys(
-                choice.notice
-                for choice in resolve_engines(active_config()).choices.values()
-                if choice.notice is not None
+                choice.notice for choice in engines.choices.values() if choice.notice is not None
             )
         )
         return [HealthWarning(code=WarningCode.ENGINE_FALLBACK, message=m) for m in warnings]
