@@ -36,7 +36,13 @@ from lilbee.core.config import cfg
 from lilbee.core.health_warnings import WarningCode
 from lilbee.mcp_server import engine_list_tool
 from lilbee.providers.base import ProviderError, ProviderErrorKind
-from lilbee.providers.fleet import binary, engine_update, first_use, router_install
+from lilbee.providers.fleet import (
+    binary,
+    engine_index,
+    engine_update,
+    first_use,
+    router_install,
+)
 from lilbee.providers.fleet.engine_index import CACHE_NAME
 from lilbee.providers.fleet.engine_store import EngineStore, PinLock, engines_root
 from lilbee.providers.fleet.engines import LLAMA, ik_llama, llama_build
@@ -341,6 +347,8 @@ def test_without_offers_the_cached_pack_list_decides_the_remedy(
 ) -> None:
     other, running = f"1.{OLD_BUILD - 50}.1", f"1.{OLD_BUILD - 5}.1"
     _publish(new_build)
+    # The shipped record must offer nothing, or it decides the remedy in place of the cached list.
+    monkeypatch.setattr(engine_index, "compiled_rows", list)
     _pack(tmp_path, monkeypatch, other)
     _pack(tmp_path, monkeypatch, running)
     store = EngineStore(engines_root(cfg.models_dir))
