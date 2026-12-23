@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+lilbee now downloads llama-swap and gguf-parser from their upstream releases, at pinned versions with a checked digest, and no longer builds them from source. `lilbee engine install` gets both, and each one also downloads on first use. With only your own `llama-server` installed, you no longer need `go install` for either tool. A `llama-swap` or `gguf-parser` on `PATH` is still used, and the log now names the pinned version that it replaces.
+
 The ROCm build now uses ROCm 7.2.4.
 
 On Linux, `lilbee add` and `lilbee sync` no longer print a `RuntimeWarning` about fork support. lilbee now starts the engine programs without running its own code in a copy of itself first, which also removes a small chance of a hang. On Linux, an engine program that stops with lilbee is now watched by a small `/bin/sh` process, as on macOS.
