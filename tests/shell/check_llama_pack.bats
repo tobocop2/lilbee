@@ -723,7 +723,7 @@ fails_without() {  # cell path failed-fragment [later fragment]
   build
   put "${P}/libcudart.so.12" 644 "another cudart"
   check
-  stops "libcudart.so.12: FAILED" "test -f"
+  stops "libcudart.so.12: FAILED" "bin/libggml-cuda.so"
 }
 
 @test "a Linux CUDA pack without the CUDA backend is refused" {

@@ -94,9 +94,7 @@ def test_a_program_keeps_its_execute_bit_through_a_round_trip(
 
 
 @pytest.mark.parametrize("tag", [_LINUX, _WINDOWS], ids=["tar.gz", "zip"])
-def test_a_version_with_a_plus_stays_in_the_file_name(
-    root: Path, tmp_path: Path, tag: str
-) -> None:
+def test_a_version_with_a_plus_stays_in_the_file_name(root: Path, tmp_path: Path, tag: str) -> None:
     target = _write(root, tmp_path / "out", tag, version="0+gitacb18b1da8df")
     assert target.name.startswith("llama.cpp-0+gitacb18b1da8df-4-")
     assert target.is_file()
@@ -117,9 +115,9 @@ def test_one_input_gives_one_archive_of_regular_files(
     first = _write(root, tmp_path / "first", tag)
     (root / "licenses" / "LICENSE").touch()
     second = _write(root, tmp_path / "second", tag)
-    assert hashlib.sha256(first.read_bytes()).digest() == hashlib.sha256(
-        second.read_bytes()
-    ).digest()
+    assert (
+        hashlib.sha256(first.read_bytes()).digest() == hashlib.sha256(second.read_bytes()).digest()
+    )
     names = [
         "pack.json",
         "bin/libggml.so",
