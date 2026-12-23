@@ -146,9 +146,9 @@ def _llama_table(*keys: str, version: str | None = None) -> dict[str, Any]:
     """The table the generator writes for llama.cpp wheels in cells *keys*.
 
     The engines repo names the wheel 1.<upstream build number>.<release build>, so the default
-    is the real name of the b12032 wheel, whatever the lilbee version is.
+    is the real name of the b13614 wheel, whatever the lilbee version is.
     """
-    wheel_version = version or "1.12032.1"
+    wheel_version = version or "1.13614.1"
     wheels = [
         (wheel_name(EngineName.LLAMA, wheel_version, key), f"{n}" * 64, n)
         for n, key in enumerate(keys, 1)
