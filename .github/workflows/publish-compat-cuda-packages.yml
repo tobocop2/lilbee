@@ -27,16 +27,18 @@ jobs:
   resolve:
     runs-on: ubuntu-latest
     outputs:
+      stable: ${{ steps.channels.outputs.stable }}
       tag: ${{ steps.info.outputs.tag }}
       version: ${{ steps.info.outputs.version }}
       sha_linux_compat_cuda: ${{ steps.info.outputs.sha_linux_compat_cuda }}
       sha_windows_compat_cuda: ${{ steps.info.outputs.sha_windows_compat_cuda }}
     steps:
       - uses: actions/checkout@v7
-      - name: Refuse a release candidate
+      - name: Resolve the channels
+        id: channels
         env:
           TAG: ${{ inputs.tag }}
-        run: bash scripts/release_channels.sh require-final "${TAG}" "compat CUDA packages"
+        run: bash scripts/release_channels.sh pointers "${TAG}" >> "$GITHUB_OUTPUT"
       - name: Resolve tag and compat CUDA asset digests
         id: info
         env:
@@ -69,6 +71,7 @@ jobs:
 
   homebrew:
     needs: resolve
+    if: needs.resolve.outputs.stable == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -85,6 +88,7 @@ jobs:
 
   aur:
     needs: resolve
+    if: needs.resolve.outputs.stable == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -102,6 +106,7 @@ jobs:
 
   nix-flake:
     needs: resolve
+    if: needs.resolve.outputs.stable == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -182,7 +187,7 @@ jobs:
     needs: resolve
     # The Windows compat CUDA binary is a soft cell in gpu-cells.yml; skip scoop
     # rather than fail if it wasn't attached.
-    if: needs.resolve.outputs.sha_windows_compat_cuda != ''
+    if: needs.resolve.outputs.stable == 'true' && needs.resolve.outputs.sha_windows_compat_cuda != ''
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7

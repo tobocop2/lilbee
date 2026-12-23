@@ -135,8 +135,6 @@ jobs:
   # incomplete release.
   verify-channel-assets:
     needs: [resolve]
-    # A release candidate has no channel artifacts: its publishers are not dispatched.
-    if: ${{ !contains(needs.resolve.outputs.tag, 'rc') }}
     timeout-minutes: 210
     runs-on: ubuntu-latest
     steps:

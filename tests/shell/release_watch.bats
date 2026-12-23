@@ -378,25 +378,45 @@ assert_publish_not_dispatched() {
   [[ "$output" == *"| (candidate) | unknown |"* ]]
 }
 
-candidate_release() {  # the legs a release candidate runs, and nothing else
+candidate_release() {  # every leg ran for a release candidate, which stays a pre-release
   TAG="v0.6.900rc1"
-  rm "${FIXTURE}"/runs/*.json
+  local i=1 file label
+  while IFS='|' read -r file label; do
+    make_leg "${file}" "${label}" "$((100 + i))" success
+    i=$((i + 1))
+  done <<'LEGS'
+publish.yml|Publish to PyPI
+publish-packages.yml|Publish Packages
+publish-cuda-packages.yml|Publish CUDA Packages
+publish-rocm-packages.yml|Publish ROCm Packages
+publish-compat-packages.yml|Publish compat packages
+publish-docker.yml|Publish Docker Image
+publish-flatpak.yml|Publish Flatpak
+verify-release.yml|Verify release
+publish-compat-cuda-packages.yml|Publish compat CUDA packages
+LEGS
   echo "${TAG} built" > "${FIXTURE}/heads/900"
   echo built > "${FIXTURE}/commits/${TAG}"
-  make_leg publish.yml "Publish to PyPI" 101 success
-  make_leg publish-packages.yml "Publish Packages" 102 success
-  make_leg verify-release.yml "Verify release" 108 success
   echo true > "${FIXTURE}/prerelease"
 }
 
-@test "a release candidate skips the packaging legs and passes as a pre-release" {
+@test "a release candidate watches every leg and passes as a pre-release" {
   candidate_release
   run watch
   [ "$status" -eq 0 ]
   [ ! -s "${FIXTURE}/actions.log" ]
+  [ "$(grep -c '| green | run ' "${FIXTURE}/summary.md")" = 9 ]
   run summary
-  [ "$(grep -c '| skipped | not published for a release candidate |' "${FIXTURE}/summary.md")" = 6 ]
   [[ "$output" == *"v0.6.900rc1 stays a pre-release |"* ]]
+}
+
+@test "a release candidate reruns a failed Flatpak leg" {
+  candidate_release
+  set_conclusion publish-flatpak.yml failure
+  run watch
+  [ "$status" -eq 0 ]
+  run dispatch_log
+  [[ "$output" == *"rerun 107"* ]]
 }
 
 @test "a release candidate that was marked latest is red" {

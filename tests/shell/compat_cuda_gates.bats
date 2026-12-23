@@ -143,5 +143,5 @@ input_default() {  # workflow file name, input name
   run yq -r '.jobs."dispatch-compat-cuda".needs[]' "${wf}"
   [[ "$output" == *"build-cuda"* ]]
   run yq -r '.jobs."dispatch-compat-cuda".if' "${wf}"
-  [ "$output" = "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, 'rc')" ]
+  [ "$output" = "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')" ]
 }
