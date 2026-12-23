@@ -685,7 +685,7 @@ class TestAcceleratorClass:
         vendor: PCIVendorID,
         counted: bool,
     ) -> None:
-        device = tmp_path / "0000:01:00.0"
+        device = tmp_path / "gpu"  # Windows refuses a colon in a folder name
         device.mkdir()
         (device / "class").write_text(f"0x{class_code:06x}\n", encoding="utf-8")
         (device / "vendor").write_text(f"0x{int(vendor):04x}\n", encoding="utf-8")
