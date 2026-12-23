@@ -44,14 +44,16 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
-def _llama_server_runs(engines: EngineAssignment) -> bool:
-    """Whether a configured local model runs on llama-server."""
+def _models_leave_llama_server_idle(engines: EngineAssignment) -> bool:
+    """Whether models are configured and none of them runs on llama-server."""
     config = active_config()
+    runs_there: list[bool] = []
     for role, choice in engines.choices.items():
         ref = str(getattr(config, ROLE_REGISTRY[role].config_field))
-        if ref and not parse_model_ref(ref).is_remote and choice.name is EngineName.LLAMA:
-            return True
-    return False
+        if ref:
+            local = not parse_model_ref(ref).is_remote
+            runs_there.append(local and choice.name is EngineName.LLAMA)
+    return bool(runs_there) and not any(runs_there)
 
 
 def _outdated_engine(engines: EngineAssignment) -> list[HealthWarning]:
@@ -59,7 +61,7 @@ def _outdated_engine(engines: EngineAssignment) -> list[HealthWarning]:
 
     A file the user chose with LILBEE_LLAMA_SERVER_PATH raises no unprompted warning.
     """
-    if not _llama_server_runs(engines):
+    if _models_leave_llama_server_idle(engines):
         return []
     build = server_build()
     if build is None or build.source is EngineSource.OVERRIDE or build.description is None:

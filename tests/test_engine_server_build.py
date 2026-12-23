@@ -472,12 +472,12 @@ def test_a_file_the_user_chose_warns_of_nothing(tmp_path: Path) -> None:
     ("chat", "embed", "warns"),
     [
         (REMOTE_MODEL, "ollama/nomic-embed-text", False),
-        ("", "", False),
         ("mlx-community/chat#mlx", "", False),
         (REMOTE_MODEL, LOCAL_MODEL, True),
+        ("", "", True),
     ],
 )
-def test_health_warns_only_when_a_configured_model_runs_on_llama_server(
+def test_health_is_silent_when_no_configured_model_runs_on_llama_server(
     chat: str, embed: str, warns: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _on_path(tmp_path, monkeypatch, _new(OLD_BUILD))
