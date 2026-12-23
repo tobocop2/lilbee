@@ -86,9 +86,9 @@ def test_the_backend_line_is_styled_by_whether_the_probe_answered(
 ) -> None:
     printed: list[tuple[object, str | None]] = []
     monkeypatch.setattr(
-        cli_placement.console,
+        type(cli_placement.console),
         "print",
-        lambda *args, **kwargs: printed.append((args[0], kwargs.get("style"))),
+        staticmethod(lambda *args, **kwargs: printed.append((args[0], kwargs.get("style")))),
     )
     cli_placement._render_view(_view(backend, unanswered))
     styles = [s for line, s in printed if "Engine backend:" in str(line)]

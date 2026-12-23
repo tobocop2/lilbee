@@ -770,7 +770,9 @@ def test_a_failed_removal_still_exits_at_the_deadline(
         raise RuntimeError("the removal list is corrupt")
 
     monkeypatch.setattr(cfg, "data_root", tmp_path)
-    monkeypatch.setattr(serve_logging.exit_removals, "remove_all", broken_removal)
+    monkeypatch.setattr(
+        type(serve_logging.exit_removals), "remove_all", staticmethod(broken_removal)
+    )
     monkeypatch.setattr(serve_logging.os, "_exit", record_exit)
 
     with pytest.raises(_Exited):

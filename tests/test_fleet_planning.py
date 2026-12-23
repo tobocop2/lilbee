@@ -3873,7 +3873,9 @@ class TestPlanProbe:
         """What a probe run right now would report, snapshot or no snapshot."""
         card = FleetDevice("CUDA", 0, "A", total, free)
         monkeypatch.setattr(
-            planning_mod._read_device_cache, "get", lambda _b, engine: _reading([card])
+            type(planning_mod._read_device_cache),
+            "get",
+            staticmethod(lambda _b, engine: _reading([card])),
         )
         monkeypatch.setattr(planning_mod, "resolve_devices", lambda _b, engine: [card])
 
@@ -3934,7 +3936,7 @@ class TestPlanProbe:
         def _no_engine(_binary, engine):
             raise OSError("no engine")
 
-        monkeypatch.setattr(planning_mod._read_device_cache, "get", _no_engine)
+        monkeypatch.setattr(type(planning_mod._read_device_cache), "get", staticmethod(_no_engine))
         monkeypatch.setattr("lilbee.providers.model_cache.total_system_memory", lambda: 32 * _GB)
         assert planning_mod.plan_sizing_budget(engine=LLAMA) == int(
             32 * _GB * cfg.gpu_memory_fraction
@@ -3949,7 +3951,9 @@ class TestPlanSizingIsUnified:
             "lilbee.providers.fleet.engines.llama.resolve_llama_server", lambda: Path("/bin/srv")
         )
         monkeypatch.setattr(
-            planning_mod._read_device_cache, "get", lambda _b, engine: _reading(devices)
+            type(planning_mod._read_device_cache),
+            "get",
+            staticmethod(lambda _b, engine: _reading(devices)),
         )
 
     def test_a_dedicated_card_is_charged_its_vram(self, monkeypatch) -> None:
@@ -5625,7 +5629,9 @@ def test_placeable_total_vram_reuses_the_captured_probe(monkeypatch) -> None:
 def test_placeable_total_vram_zero_when_unprobeable(monkeypatch) -> None:
     from lilbee.providers.base import ProviderError
 
-    monkeypatch.setattr(planning_mod._plan_probe_store, "captured", lambda: False)
+    monkeypatch.setattr(
+        type(planning_mod._plan_probe_store), "captured", staticmethod(lambda: False)
+    )
 
     def _boom(*_a, **_k):
         raise ProviderError("no binary")
@@ -5990,7 +5996,9 @@ class TestARefusedDeviceIsAlsoKeptFromTheEngine:
         assert planning_mod._no_device_pin(engine=LLAMA) == ()
 
     def test_no_snapshot_means_no_claim(self, monkeypatch) -> None:
-        monkeypatch.setattr(planning_mod._plan_probe_store, "captured", lambda: False)
+        monkeypatch.setattr(
+            type(planning_mod._plan_probe_store), "captured", staticmethod(lambda: False)
+        )
 
         assert planning_mod._no_device_pin(engine=LLAMA) == ()
 
@@ -6048,14 +6056,18 @@ class TestTheFleetBackendWithoutAPlanSnapshot:
     """
 
     def test_the_read_cache_answers_when_no_snapshot_exists(self, monkeypatch) -> None:
-        monkeypatch.setattr(planning_mod._plan_probe_store, "captured", lambda: False)
+        monkeypatch.setattr(
+            type(planning_mod._plan_probe_store), "captured", staticmethod(lambda: False)
+        )
         monkeypatch.setattr(
             "lilbee.providers.fleet.engines.llama.resolve_llama_server", lambda: Path("/bin/srv")
         )
         monkeypatch.setattr(
-            planning_mod._read_device_cache,
+            type(planning_mod._read_device_cache),
             "get",
-            lambda _b, engine: _reading([FleetDevice("CUDA", 0, "gpu", 24 * _GB, 23 * _GB)]),
+            staticmethod(
+                lambda _b, engine: _reading([FleetDevice("CUDA", 0, "gpu", 24 * _GB, 23 * _GB)])
+            ),
         )
 
         assert planning_mod._fleet_backend(engine=LLAMA) == "CUDA"
@@ -6066,20 +6078,28 @@ class TestTheFleetBackendWithoutAPlanSnapshot:
         def _boom(_b, engine):
             raise ProviderError("probe wedged")
 
-        monkeypatch.setattr(planning_mod._plan_probe_store, "captured", lambda: False)
+        monkeypatch.setattr(
+            type(planning_mod._plan_probe_store), "captured", staticmethod(lambda: False)
+        )
         monkeypatch.setattr(
             "lilbee.providers.fleet.engines.llama.resolve_llama_server", lambda: Path("/bin/srv")
         )
-        monkeypatch.setattr(planning_mod._read_device_cache, "get", _boom)
+        monkeypatch.setattr(type(planning_mod._read_device_cache), "get", staticmethod(_boom))
 
         assert planning_mod._fleet_backend(engine=LLAMA) is None
 
     def test_a_host_with_no_devices_yields_no_backend(self, monkeypatch) -> None:
-        monkeypatch.setattr(planning_mod._plan_probe_store, "captured", lambda: False)
+        monkeypatch.setattr(
+            type(planning_mod._plan_probe_store), "captured", staticmethod(lambda: False)
+        )
         monkeypatch.setattr(
             "lilbee.providers.fleet.engines.llama.resolve_llama_server", lambda: Path("/bin/srv")
         )
-        monkeypatch.setattr(planning_mod._read_device_cache, "get", lambda _b, engine: _reading([]))
+        monkeypatch.setattr(
+            type(planning_mod._read_device_cache),
+            "get",
+            staticmethod(lambda _b, engine: _reading([])),
+        )
 
         assert planning_mod._fleet_backend(engine=LLAMA) is None
 
@@ -6105,7 +6125,9 @@ class TestTheFleetBackendFromThePlanSnapshot:
         def _must_not_run(_b, engine):
             raise AssertionError("the live probe was consulted despite a snapshot")
 
-        monkeypatch.setattr(planning_mod._read_device_cache, "get", _must_not_run)
+        monkeypatch.setattr(
+            type(planning_mod._read_device_cache), "get", staticmethod(_must_not_run)
+        )
 
         assert planning_mod._fleet_backend(engine=LLAMA) == "CUDA"
 
@@ -6375,13 +6397,17 @@ class TestProbedDevices:
 
     def test_falls_back_to_the_read_cache(self, monkeypatch) -> None:
         card = _card(8 * _GB)
-        monkeypatch.setattr(planning_mod._plan_probe_store, "captured", lambda: False)
+        monkeypatch.setattr(
+            type(planning_mod._plan_probe_store), "captured", staticmethod(lambda: False)
+        )
         monkeypatch.setattr(
             "lilbee.providers.fleet.engines.llama.resolve_llama_server",
             lambda: Path("/bin/llama-server"),
         )
         monkeypatch.setattr(
-            planning_mod._read_device_cache, "get", lambda _binary, engine: _reading([card])
+            type(planning_mod._read_device_cache),
+            "get",
+            staticmethod(lambda _binary, engine: _reading([card])),
         )
         assert planning_mod.probed_devices(engine=LLAMA) == (card,)
 
@@ -6391,7 +6417,9 @@ class TestProbedDevices:
         def _boom() -> Path:
             raise ProviderError("no engine binary")
 
-        monkeypatch.setattr(planning_mod._plan_probe_store, "captured", lambda: False)
+        monkeypatch.setattr(
+            type(planning_mod._plan_probe_store), "captured", staticmethod(lambda: False)
+        )
         monkeypatch.setattr("lilbee.providers.fleet.engines.llama.resolve_llama_server", _boom)
         assert planning_mod.probed_devices(engine=LLAMA) == ()
 
@@ -6493,22 +6521,24 @@ class TestTheOneEngineBackendAnswer:
         A surface that read the empty device list instead would call a CUDA box
         whose probe failed a CPU box, which is what a diagnostics export is for.
         """
-        monkeypatch.setattr(planning_mod._plan_probe_store, "captured", lambda: False)
+        monkeypatch.setattr(
+            type(planning_mod._plan_probe_store), "captured", staticmethod(lambda: False)
+        )
         monkeypatch.setattr(
             "lilbee.providers.fleet.engines.llama.resolve_llama_server", lambda: Path("/bin/srv")
         )
 
         monkeypatch.setattr(
-            planning_mod._read_device_cache,
+            type(planning_mod._read_device_cache),
             "get",
-            lambda _b, engine: _reading([], EngineBackend.CPU),
+            staticmethod(lambda _b, engine: _reading([], EngineBackend.CPU)),
         )
         assert planning_mod.engine_backend(engine=LLAMA) is EngineBackend.CPU
 
         monkeypatch.setattr(
-            planning_mod._read_device_cache,
+            type(planning_mod._read_device_cache),
             "get",
-            lambda _b, engine: _reading([], EngineBackend.UNKNOWN),
+            staticmethod(lambda _b, engine: _reading([], EngineBackend.UNKNOWN)),
         )
         assert planning_mod.engine_backend(engine=LLAMA) is EngineBackend.UNKNOWN
 
@@ -6519,7 +6549,9 @@ class TestTheOneEngineBackendAnswer:
         def _must_not_run(_b, engine):
             raise AssertionError("the live probe was consulted despite a snapshot")
 
-        monkeypatch.setattr(planning_mod._read_device_cache, "get", _must_not_run)
+        monkeypatch.setattr(
+            type(planning_mod._read_device_cache), "get", staticmethod(_must_not_run)
+        )
 
         assert planning_mod.engine_backend(engine=LLAMA) is EngineBackend.METAL
 
@@ -6549,11 +6581,13 @@ class TestTheOneEngineBackendAnswer:
         def _boom(_b, engine):
             raise ProviderError("probe wedged")
 
-        monkeypatch.setattr(planning_mod._plan_probe_store, "captured", lambda: False)
+        monkeypatch.setattr(
+            type(planning_mod._plan_probe_store), "captured", staticmethod(lambda: False)
+        )
         monkeypatch.setattr(
             "lilbee.providers.fleet.engines.llama.resolve_llama_server", lambda: Path("/bin/srv")
         )
-        monkeypatch.setattr(planning_mod._read_device_cache, "get", _boom)
+        monkeypatch.setattr(type(planning_mod._read_device_cache), "get", staticmethod(_boom))
 
         assert planning_mod.engine_backend(engine=LLAMA) is EngineBackend.UNKNOWN
 

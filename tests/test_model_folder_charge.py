@@ -458,7 +458,9 @@ class TestAnUnknownSizeInThePlan:
         reading = planning.DeviceReading(devices=[card], backend=EngineBackend.CUDA)
         monkeypatch.setattr(cfg, "chat_model", _REF)
         monkeypatch.setattr(engine_params, "resolve_model_path", lambda _ref, registry=None: folder)
-        monkeypatch.setattr(planning._read_device_cache, "get", lambda _binary, _engine: reading)
+        monkeypatch.setattr(
+            type(planning._read_device_cache), "get", staticmethod(lambda _binary, _engine: reading)
+        )
         monkeypatch.setattr(type(MISTRAL), "binary", lambda _self: Path("/nonexistent/mistralrs"))
         return planning.resolve_placement_plan(None, engines={WorkerRole.CHAT: MISTRAL})
 

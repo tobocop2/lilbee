@@ -222,10 +222,12 @@ def test_planned_chat_ctx_sizes_against_the_gpu_the_fleet_will_use(
         "lilbee.providers.fleet.engines.llama.resolve_llama_server", lambda: Path("/bin/srv")
     )
     monkeypatch.setattr(
-        planning_mod._read_device_cache,
+        type(planning_mod._read_device_cache),
         "get",
-        lambda _b, engine: planning_mod.DeviceReading(
-            [FleetDevice("CUDA", 0, "gpu", 8 * 1024**3, 8 * 1024**3)], EngineBackend.CUDA
+        staticmethod(
+            lambda _b, engine: planning_mod.DeviceReading(
+                [FleetDevice("CUDA", 0, "gpu", 8 * 1024**3, 8 * 1024**3)], EngineBackend.CUDA
+            )
         ),
     )
 
