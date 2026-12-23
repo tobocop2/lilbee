@@ -74,7 +74,6 @@ def test_openvino_is_not_a_cell_here(runner_os: str) -> None:
             "RUNNER_OS": runner_os,
             "TARGET_ARCH": "x86_64",
             "PATH": "/usr/bin:/bin",
-            **extra,
         },
         check=False,
     )
@@ -111,7 +110,6 @@ def test_sycl_is_an_unknown_backend(runner_os: str, target_arch: str) -> None:
             "RUNNER_OS": runner_os,
             "TARGET_ARCH": target_arch,
             "PATH": "/usr/bin:/bin",
-            **extra,
         },
         check=False,
     )
