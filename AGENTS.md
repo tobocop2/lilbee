@@ -530,8 +530,8 @@ closure. These rules exist because each one shipped a broken artifact once.
   `executable-check.yml` narrows it to one cell with `only_asset` so a pull request that
   changes dependencies builds an executable.
 - **A failed publish leg is retried once too.** `release-watch.yml` runs
-  `scripts/release_watch.sh` after every Release candidate, waits for the seven
-  dispatched legs plus `verify-release` (which fires on the candidate's
+  `scripts/release_watch.sh` after every Release candidate, waits for every
+  dispatched leg plus `verify-release` (which fires on the candidate's
   completion, so it is watched but never re-dispatched), reruns a failed one,
   and re-issues a dispatch that never landed.
   It defers while the candidate still has failed cells: `release-selfheal` reruns a
@@ -556,7 +556,9 @@ closure. These rules exist because each one shipped a broken artifact once.
   `refs/tags/v`), which is what makes `--failed` safe to point at the run. A new
   job with a narrower `if` breaks that, and self-heal would fire it. Which
   channels a release candidate reaches is decided inside the publishers, by
-  `scripts/release_channels.sh`.
+  `scripts/release_channels.sh`. The one exception is a tag that holds `rc` and
+  is not a candidate: the four vendor dispatch jobs skip it, and a rerun skips
+  it again.
   `attach-prerelease` adds `!cancelled()`, a green `resolve` and a
   not-`failure` result for each build workflow to that shared condition, so on a
   tag build it skips when a person cancelled the run, which self-heal leaves

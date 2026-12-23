@@ -67,8 +67,48 @@ def _render(app_id: str, key_file: pathlib.Path) -> configparser.ConfigParser:
     result = _run(_FLATPAK / f"{app_id}.metainfo.xml", key_file)
     assert result.returncode == 0, result.stderr
     parsed = configparser.ConfigParser()
+    parsed.optionxform = str  # Flatpak matches the case of a key
     parsed.read_string(result.stdout)
     return parsed
+
+
+@pytest.mark.parametrize("app_id", _APP_IDS)
+def test_the_ref_carries_the_keys_flatpak_reads_in_their_case(app_id, key_file):
+    assert list(_render(app_id, key_file)[_GROUP]) == [
+        "Name",
+        "Branch",
+        "Url",
+        "Title",
+        "Comment",
+        "Homepage",
+        "IsRuntime",
+        "SuggestRemoteName",
+        "RuntimeRepo",
+        "GPGKey",
+    ]
+
+
+def test_a_ref_with_no_branch_is_refused(key_file):
+    """The publish step names the repository's branch; there is no default to fall back to."""
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(_RENDER),
+            str(_FLATPAK / f"{_APP_IDS[0]}.metainfo.xml"),
+            "--repo-url",
+            _REPO_URL,
+            "--gpg-key-file",
+            str(key_file),
+            "--remote-name",
+            "lilbee",
+        ],
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "--branch" in result.stderr
+    assert not result.stdout
 
 
 @pytest.mark.parametrize("app_id", _APP_IDS)

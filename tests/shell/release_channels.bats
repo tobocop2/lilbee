@@ -28,6 +28,7 @@ pointers() { bash "${SCRIPT}" pointers "$1" | tr '\n' ' '; }
 @test "a final release moves both pointers, a candidate only the tester one, a beta only the normal one" {
   [ "$(pointers v0.6.900)" = "stable=true test=true " ]
   [ "$(pointers v0.6.900rc1)" = "stable=false test=true " ]
+  [ "$(pointers v0.6.900rc12)" = "stable=false test=true " ]
   for tag in v0.6.90b694 v0.6.90b420.dev731 v0.6.900rc1.post1; do
     [ "$(pointers "${tag}")" = "stable=true test=false " ] || { echo "${tag}" >&2; return 1; }
   done
@@ -45,7 +46,44 @@ pointers() { bash "${SCRIPT}" pointers "$1" | tr '\n' ' '; }
   for channel in homebrew aur nix scoop; do
     run bash "${SCRIPT}" packages v0.6.900rc1 "npm,${channel}"
     [ "$status" -eq 1 ]
-    [[ "$output" == *"release candidate, which goes to PyPI, npm and a GitHub pre-release only. ${channel} takes"* ]]
+    [[ "$output" == *"release candidate, which goes to PyPI, npm, a GitHub pre-release with the snaps, the Docker rc tags and the Flatpak beta repository only. ${channel} takes"* ]]
+  done
+}
+
+off_scheme() { bash "${SCRIPT}" off-scheme "$1"; }
+
+@test "a tag that holds rc in any case and is not a candidate is off the scheme" {
+  for tag in v0.6.900rc1.post1 v0.6.900-rc1 v0.6.900RC1 v0.6.900Rc1 v0.6.900rc; do
+    [ "$(off_scheme "${tag}")" = "off_scheme=true" ] || { echo "${tag}" >&2; return 1; }
+  done
+  for tag in v0.6.900rc1 0.6.900rc12 v0.6.900 v0.6.90b694 v0.6.90b420.dev731; do
+    [ "$(off_scheme "${tag}")" = "off_scheme=false" ] || { echo "${tag}" >&2; return 1; }
+  done
+}
+
+# Run one job's or action's "scheme" step: prints its step output.
+scheme_output() {  # file yq-path-to-steps tag
+  local step out="${BATS_TEST_TMPDIR}/scheme-$3"
+  step=$(yq -r "$2[] | select(.id == \"scheme\") | .run" "${REPO_ROOT}/.github/$1")
+  [ -n "${step}" ] || return 2
+  : > "${out}"
+  (cd "${REPO_ROOT}" && TAG="$3" GITHUB_OUTPUT="${out}" bash -eo pipefail -c "${step}")
+  cat "${out}"
+}
+
+@test "each caller of a publisher reads the scheme of its own tag" {
+  for triple in "actions/fanout-packaging/action.yml|.runs.steps|\${{ inputs.tag }}" \
+    "workflows/release-candidate.yml|.jobs.resolve.steps|\${{ steps.ver.outputs.tag }}" \
+    "workflows/verify-release.yml|.jobs.resolve.steps|\${{ steps.tag.outputs.tag }}"; do
+    IFS='|' read -r file steps tag <<< "${triple}"
+    [ "$(scheme_output "${file}" "${steps}" v0.6.900rc1.post1)" = "off_scheme=true" ]
+    [ "$(scheme_output "${file}" "${steps}" v0.6.900rc1)" = "off_scheme=false" ]
+    run yq -r "${steps}[] | select(.id == \"scheme\") | .env.TAG" "${REPO_ROOT}/.github/${file}"
+    [ "$output" = "${tag}" ] || { echo "${file}: ${output}" >&2; return 1; }
+  done
+  for file in release-candidate verify-release; do
+    run yq -r '.jobs.resolve.outputs.off_scheme' "${WF}/${file}.yml"
+    [ "$output" = '${{ steps.scheme.outputs.off_scheme }}' ] || { echo "${file}: ${output}" >&2; return 1; }
   done
 }
 
@@ -74,6 +112,34 @@ docker_flavor() {  # outputs key
   [ "$(docker_flavor "${outputs}" cuda)" = "0.6.900rc1-cuda rc-cuda | rc-cuda" ]
   [ "$(docker_flavor "${outputs}" rocm)" = "0.6.900rc1-rocm rc-rocm | rc-rocm" ]
   [ "$(docker_flavor "${outputs}" compat_cuda)" = "0.6.900rc1-compat-cuda rc-compat-cuda | rc-compat-cuda" ]
+  [ "$(docker_flavor "$(docker_outputs v0.6.900rc12)" default)" = "0.6.900rc12 rc | rc" ]
+}
+
+@test "each decision step reads the tag it was given, and the Flatpak steps read the decision" {
+  for pair in publish-docker.yml=docker:info publish-packages.yml=resolve:channels \
+    publish-cuda-packages.yml=resolve:channels publish-rocm-packages.yml=resolve:channels \
+    publish-compat-packages.yml=resolve:channels publish-compat-cuda-packages.yml=resolve:channels; do
+    target="${pair#*=}"
+    run yq -r ".jobs.${target%:*}.steps[] | select(.id == \"${target#*:}\") | .env.TAG" "${WF}/${pair%=*}"
+    [ "$output" = '${{ inputs.tag }}' ] || { echo "${pair}: ${output}" >&2; return 1; }
+  done
+  action="${REPO_ROOT}/.github/actions/publish-flatpak/action.yml"
+  run yq -r '.runs.steps[] | select(.id == "repos") | .env.TAG' "${action}"
+  [ "$output" = '${{ inputs.tag }}' ]
+  for name in "Render manifest and build into the OSTree repos" "Render the flatpakref installers"; do
+    run yq -r ".runs.steps[] | select(.name == \"${name}\") | .env.TARGETS" "${action}"
+    [ "$output" = '${{ steps.repos.outputs.targets }}' ] || { echo "${name}: ${output}" >&2; return 1; }
+  done
+}
+
+@test "each snap job needs only the channel decision" {
+  for workflow in publish-packages publish-cuda-packages publish-rocm-packages publish-compat-packages \
+    publish-compat-cuda-packages; do
+    run yq -r '.jobs.snap.needs' "${WF}/${workflow}.yml"
+    [ "$output" = "resolve" ] || { echo "${workflow}: ${output}" >&2; return 1; }
+    run yq -r '.jobs.resolve.needs' "${WF}/${workflow}.yml"
+    [ "$output" = "null" ] || { echo "${workflow}: ${output}" >&2; return 1; }
+  done
 }
 
 @test "a final image moves the normal tag and the rc tag" {
@@ -228,23 +294,27 @@ installer() { grep -E '^(Branch|Url|SuggestRemoteName)=' "${BATS_TEST_TMPDIR}/tm
   [ "${seen}" -ge 8 ]
 }
 
-@test "a candidate starts every publisher" {
+@test "a candidate starts every publisher, and an off-scheme rc tag only the ones that took it" {
   for job in dispatch-cuda dispatch-rocm dispatch-compat dispatch-compat-cuda; do
     run yq -r ".jobs.${job}.if" "${WF}/release-candidate.yml"
-    [ "$output" = "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')" ] \
+    [ "$output" = "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.resolve.outputs.off_scheme != 'true'" ] \
       || { echo "${job}: ${output}" >&2; return 1; }
   done
   action="${REPO_ROOT}/.github/actions/fanout-packaging/action.yml"
-  for name in "Trigger Publish Docker Image" "Trigger Publish Packages" "Trigger Publish Flatpak"; do
+  for name in "Trigger Publish Docker Image" "Trigger Publish Flatpak"; do
     run yq -r ".runs.steps[] | select(.name == \"${name}\") | .if" "${action}"
-    [ "$output" = "null" ] || { echo "${name}: ${output}" >&2; return 1; }
+    [ "$output" = "steps.scheme.outputs.off_scheme != 'true'" ] || { echo "${name}: ${output}" >&2; return 1; }
   done
+  run yq -r '.runs.steps[] | select(.name == "Trigger Publish Packages") | .if' "${action}"
+  [ "$output" = "null" ]
 }
 
 @test "verify-release checks a candidate's channel artifacts and never marks it latest" {
   run yq -r '.jobs.promote.if' "${WF}/verify-release.yml"
   [ "$output" = "github.event_name == 'workflow_run' && !contains(needs.resolve.outputs.tag, 'rc')" ]
-  for job in verify-channel-assets verify-cuda-bundles verify-openapi verify-executables verify-wheels; do
+  run yq -r '.jobs["verify-channel-assets"].if' "${WF}/verify-release.yml"
+  [ "$output" = "needs.resolve.outputs.off_scheme != 'true'" ]
+  for job in verify-cuda-bundles verify-openapi verify-executables verify-wheels; do
     run yq -r ".jobs[\"${job}\"].if" "${WF}/verify-release.yml"
     [ "$output" = "null" ] || { echo "${job}: ${output}" >&2; return 1; }
   done

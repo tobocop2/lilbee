@@ -43,6 +43,7 @@ jobs:
       contents: write
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
+      off_scheme: ${{ steps.scheme.outputs.off_scheme }}
     steps:
       - id: tag
         env:
@@ -50,6 +51,10 @@ jobs:
         run: echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
       # The installers on lilbee.sh refuse a download that SHA256SUMS does not list.
       - uses: actions/checkout@v7
+      - id: scheme
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: bash scripts/release_channels.sh off-scheme "$TAG" >> "$GITHUB_OUTPUT"
       - name: Publish SHA256SUMS on the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -135,6 +140,8 @@ jobs:
   # incomplete release.
   verify-channel-assets:
     needs: [resolve]
+    # An off-scheme rc tag starts no Flatpak or vendor publisher.
+    if: needs.resolve.outputs.off_scheme != 'true'
     timeout-minutes: 210
     runs-on: ubuntu-latest
     steps:

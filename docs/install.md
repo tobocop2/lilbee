@@ -41,7 +41,7 @@ lilbee               # start the terminal app and pick your models
 
 ## Test a release candidate
 
-A release candidate (`X.Y.ZrcN`) is offered to testers only. A normal install never gets one.
+A release candidate (`X.Y.ZrcN`) is for testers. `pip` and `uv` with the pre-release option, as on this page, take a candidate that is newer than the latest release.
 
 | How         | Command |
 | ----------- | ------- |
@@ -51,7 +51,7 @@ A release candidate (`X.Y.ZrcN`) is offered to testers only. A normal install ne
 | **pip**     | `pip install --pre lilbee==X.Y.ZrcN` |
 | **npm**     | `npm install -g lilbee@rc` |
 
-Each release candidate page also has the Flatpak installers and snaps of the other builds. When the final version is out, `docker pull` and `flatpak update` bring it to the same tag and remote. A sideloaded snap does not update itself, so install the final snap with the command under [Every channel](#every-channel).
+Each release candidate page also has the Flatpak installers and snaps of the other builds. When the final version is out, `docker pull` and `flatpak update` bring it to the same tag and remote. A sideloaded snap does not update itself, so install the final snap with the command under [Every channel](#every-channel). A `pip` tester gets the final with `pip install -U lilbee`. An `npm` tester gets it with `npm install -g lilbee@latest`.
 
 ## NVIDIA (CUDA)
 

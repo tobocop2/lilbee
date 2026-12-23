@@ -58,12 +58,33 @@ publish-flatpak.yml|Publish Flatpak
 verify-release.yml|Verify release
 publish-compat-cuda-packages.yml|Publish compat CUDA packages
 LEGS
+  add_compat_cuda_image_run
 }
 
 make_leg() {  # file  label  run-id  conclusion
   printf '[{"databaseId":%d,"status":"completed","conclusion":"%s","displayTitle":"%s %s"}]\n' \
     "$3" "$4" "$2" "${TAG}" > "${FIXTURE}/runs/$1.json"
   echo 1 > "${FIXTURE}/attempts/$3"
+}
+
+# The compat-cuda image is a second run of the Docker workflow, titled with its variant.
+add_compat_cuda_image_run() {
+  jq -c --arg title "Publish Docker Image ${TAG} (compat-cuda)" \
+    '. + [{databaseId: 110, status: "completed", conclusion: "success", displayTitle: $title}]' \
+    "${FIXTURE}/runs/publish-docker.yml.json" > "${FIXTURE}/t"
+  mv "${FIXTURE}/t" "${FIXTURE}/runs/publish-docker.yml.json"
+  echo 1 > "${FIXTURE}/attempts/110"
+}
+
+fail_run() {  # file  run-id
+  jq -c --argjson id "$2" 'map(if .databaseId == $id then .conclusion = "failure" else . end)' \
+    "${FIXTURE}/runs/$1.json" > "${FIXTURE}/t"
+  mv "${FIXTURE}/t" "${FIXTURE}/runs/$1.json"
+}
+
+drop_run() {  # file  run-id
+  jq -c --argjson id "$2" 'map(select(.databaseId != $id))' "${FIXTURE}/runs/$1.json" > "${FIXTURE}/t"
+  mv "${FIXTURE}/t" "${FIXTURE}/runs/$1.json"
 }
 
 set_conclusion() {  # file  conclusion
@@ -135,7 +156,68 @@ summary() { cat "${FIXTURE}/summary.md"; }
   rm "${FIXTURE}/runs/publish-docker.yml.json"
   run watch
   [ "$status" -eq 1 ]
-  [ "$(grep -c 'dispatch publish-docker.yml' "${FIXTURE}/actions.log")" -eq 1 ]
+  [ "$(grep -cx 'dispatch publish-docker.yml' "${FIXTURE}/actions.log")" -eq 1 ]
+}
+
+@test "the compat CUDA image run is watched and rerun like any other leg" {
+  fail_run publish-docker.yml 110
+  run watch
+  [ "$status" -eq 0 ]
+  [ "$(dispatch_log)" = "rerun 110" ]
+  run summary
+  [[ "$output" == *"| publish-docker.yml (compat-cuda) | green |"* ]]
+}
+
+@test "a lost compat CUDA image dispatch is issued again with its variant" {
+  drop_run publish-docker.yml 110
+  run watch
+  [ "$status" -eq 1 ]
+  [ "$(dispatch_log)" = "dispatch publish-docker.yml variant=compat-cuda" ]
+}
+
+@test "an off-scheme rc tag is not dispatched a compat CUDA image it never had" {
+  TAG="v0.6.90b999-rc1"
+  local i=1 file label
+  while IFS='|' read -r file label; do
+    make_leg "${file}" "${label}" "$((100 + i))" success
+    i=$((i + 1))
+  done <<'LEGS'
+publish.yml|Publish to PyPI
+publish-packages.yml|Publish Packages
+publish-cuda-packages.yml|Publish CUDA Packages
+publish-rocm-packages.yml|Publish ROCm Packages
+publish-compat-packages.yml|Publish compat packages
+publish-docker.yml|Publish Docker Image
+publish-flatpak.yml|Publish Flatpak
+verify-release.yml|Verify release
+publish-compat-cuda-packages.yml|Publish compat CUDA packages
+LEGS
+  echo "${TAG} built" > "${FIXTURE}/heads/900"
+  echo built > "${FIXTURE}/commits/${TAG}"
+  run watch
+  [ "$status" -eq 0 ]
+  [ ! -s "${FIXTURE}/actions.log" ]
+  run summary
+  [[ "$output" != *"compat-cuda)"* ]]
+}
+
+@test "every publisher the release dispatches is in the watch table" {
+  local dispatched watched file variant
+  # "<file> <variant>" for each dispatch, with continuation lines joined.
+  dispatched=$(cat "${REPO_ROOT}/.github/workflows/release-candidate.yml" \
+      "${REPO_ROOT}/.github/actions/fanout-packaging/action.yml" \
+    | sed -e ':a' -e '/\\$/{N;s/\\\n//;ba' -e '}' \
+    | grep -o 'gh workflow run publish[a-z-]*\.yml.*' \
+    | sed -E 's/^gh workflow run ([^ ]+)(.*variant=([a-z-]+))?.*$/\1 \3/')
+  watched=$(sed -n "/^LEGS='/,/'\$/p; /^  *LEGS+=/p" "${SCRIPT}")
+  [ "$(wc -l <<< "${dispatched}")" -ge 9 ]
+  while read -r file variant; do
+    if [ -n "${variant}" ]; then
+      grep -q "${file}|[^|]*|yes|${variant}" <<< "${watched}" || { echo "${file} ${variant}" >&2; return 1; }
+    else
+      grep -Eq "(^|')${file}\|" <<< "${watched}" || { echo "${file}" >&2; return 1; }
+    fi
+  done <<< "${dispatched}"
 }
 
 # The candidate used both attempts, so the watch reads the legs, and publish.yml never appeared.
@@ -353,7 +435,7 @@ assert_publish_not_dispatched() {
   rm "${FIXTURE}/runs/publish-docker.yml.json" "${FIXTURE}/runs/publish-cuda-packages.yml.json"
   APPEAR_MINUTES=20 WATCH_MINUTES=60 run watch
   [ "$status" -eq 1 ]
-  [ "$(grep -c 'dispatch publish-docker.yml' "${FIXTURE}/actions.log")" -eq 1 ]
+  [ "$(grep -cx 'dispatch publish-docker.yml' "${FIXTURE}/actions.log")" -eq 1 ]
   [ "$(grep -c 'dispatch publish-cuda-packages.yml' "${FIXTURE}/actions.log")" -eq 1 ]
 }
 
@@ -395,6 +477,7 @@ publish-flatpak.yml|Publish Flatpak
 verify-release.yml|Verify release
 publish-compat-cuda-packages.yml|Publish compat CUDA packages
 LEGS
+  add_compat_cuda_image_run
   echo "${TAG} built" > "${FIXTURE}/heads/900"
   echo built > "${FIXTURE}/commits/${TAG}"
   echo true > "${FIXTURE}/prerelease"
@@ -405,7 +488,7 @@ LEGS
   run watch
   [ "$status" -eq 0 ]
   [ ! -s "${FIXTURE}/actions.log" ]
-  [ "$(grep -c '| green | run ' "${FIXTURE}/summary.md")" = 9 ]
+  [ "$(grep -c '| green | run ' "${FIXTURE}/summary.md")" = 10 ]
   run summary
   [[ "$output" == *"v0.6.900rc1 stays a pre-release |"* ]]
 }

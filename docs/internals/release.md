@@ -40,7 +40,7 @@ Thick arrow = the publish path; dotted = triggered/side paths. Timings, what-wai
 
 `make release VERSION=0.6.900rc1` starts a release candidate. After that, `make release` bumps `rc1` to `rc2`. `make promote FROM=v0.6.900rc2 TO=0.6.900` releases the candidate as the final version.
 
-A release candidate is built and verified like a beta. A tester can install it, and a normal install never gets it:
+A release candidate is built and verified like a beta. A tester can install it. `pip` and `uv` with the pre-release option take a candidate that is newer than the latest release:
 
 | Channel | What a release candidate does |
 |---|---|
@@ -58,6 +58,8 @@ Every release, final versions too, stays a pre-release until `verify-release.yml
 A final release also moves the Docker `rc` tags and the Flatpak beta repository, so a tester gets it with the next `docker pull` or `flatpak update`. A beta leaves both where they are.
 
 `scripts/release_channels.sh` decides this. `publish-packages.yml` with `channels: all` shows Homebrew, AUR, Nix and Scoop as skipped for a candidate, and a run that names one of them fails. The CUDA, ROCm and compat package workflows run their snap job only. `release_watch.sh` watches every leg and expects the candidate to stay a pre-release.
+
+A tag that holds `rc` in any case and is not `X.Y.ZrcN` is off the scheme. The release tools do not make one. For a hand-pushed one, the release candidate run and the fan-out start no Docker, Flatpak or vendor publisher.
 
 `release-candidate.yml` can also be dispatched manually against a branch/SHA — same build + QA, no pre-release attach, never publishes. That's a dry run.
 
