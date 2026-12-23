@@ -6,12 +6,12 @@
 
 import { cacheDir, cachedBinaryPath, installedBinary, installRelease } from "./cache.mjs";
 import { detectHost } from "./detect.mjs";
-import { compareReleaseTags, isDevBuild, latestRelease, listReleases, releaseByTag } from "./releases.mjs";
+import { compareReleaseTags, isReleaseCandidate, latestRelease, listReleases, releaseByTag } from "./releases.mjs";
 
 export { assetNameFor, parseAssetName } from "./assets.mjs";
 export { DownloadCanceledError, isDownloadCanceled } from "./download.mjs";
 export { LauncherError } from "./errors.mjs";
-export { cacheDir, cachedBinaryPath, compareReleaseTags, detectHost, installedBinary, isDevBuild, latestRelease, listReleases, releaseByTag };
+export { cacheDir, cachedBinaryPath, compareReleaseTags, detectHost, installedBinary, isReleaseCandidate, latestRelease, listReleases, releaseByTag };
 
 /**
  * Make a lilbee binary available in `cacheDir` and return it. Without `release`

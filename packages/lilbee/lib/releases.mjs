@@ -20,18 +20,36 @@ const RATE_LIMIT_STATUSES = new Set([403, 429]);
 const GITHUB_RATE_LIMITED = "GitHub's rate limit was reached; release checks reset within the hour.";
 const GFX_MANIFEST_SUFFIX = ".gfx.txt";
 
-/** An in-development build, tagged with a trailing `.dev<n>` (e.g. v0.6.90b420.dev711). */
-export function isDevBuild(tag) {
-  return /\.dev\d*$/i.test(tag);
+/** A release candidate: a tag ending in `rc<n>`, or in the `.dev<n>` of older candidates. */
+export function isReleaseCandidate(tag) {
+  return /(rc\d+|\.dev\d*)$/i.test(tag);
 }
 
-/** Order release tags like v0.6.90b423 newest-first; numeric segments compare numerically. */
+const TAG_PATTERN = /^v?(\d+(?:\.\d+)*)(?:(b|rc)(\d+))?(?:\.dev(\d+))?$/i;
+// A .dev build of a version with no suffix comes before its betas.
+const PHASE_DEV = 0;
+const PHASE_BETA = 1;
+const PHASE_CANDIDATE = 2;
+const PHASE_FINAL = 3;
+
+/** The parts of a tag, most significant first; a tag of another shape sorts oldest. */
+function orderKey(tag) {
+  const match = TAG_PATTERN.exec(String(tag));
+  if (!match) return [];
+  const [, release, suffix, number, dev] = match;
+  const parts = release.split(".").map(Number);
+  while (parts.length < 3) parts.push(0);
+  let phase = dev === undefined ? PHASE_FINAL : PHASE_DEV;
+  if (suffix) phase = suffix.toLowerCase() === "b" ? PHASE_BETA : PHASE_CANDIDATE;
+  return [...parts, phase, Number(number ?? 0), dev === undefined ? Number.MAX_SAFE_INTEGER : Number(dev)];
+}
+
+/** Order release tags newest-first: beta, then release candidate, then the final release. */
 export function compareReleaseTags(a, b) {
-  const nums = (t) => (String(t).match(/\d+/g) || []).map(Number);
-  const na = nums(a);
-  const nb = nums(b);
-  for (let i = 0; i < Math.max(na.length, nb.length); i += 1) {
-    const d = (nb[i] ?? -1) - (na[i] ?? -1);
+  const ka = orderKey(a);
+  const kb = orderKey(b);
+  for (let i = 0; i < Math.max(ka.length, kb.length); i += 1) {
+    const d = (kb[i] ?? -1) - (ka[i] ?? -1);
     if (d) return d;
   }
   return 0;
@@ -111,7 +129,7 @@ async function resolveBuild(data, fallback, host, fetchImpl) {
   }
   return {
     tag: data.tag_name,
-    dev: isDevBuild(data.tag_name),
+    releaseCandidate: isReleaseCandidate(data.tag_name),
     assetName: pick.asset.name,
     variant: pick.variant,
     detection: { ...host.detection, amd },
@@ -138,7 +156,7 @@ async function resolveQuery(query) {
   const env = query.env ?? process.env;
   return {
     repo: query.repo ?? DEFAULT_REPO,
-    includeDev: query.includeDev ?? false,
+    includeReleaseCandidates: query.includeReleaseCandidates ?? false,
     env,
     host: query.host ?? (await detectHost(env)),
     fetchImpl: query.fetch ?? (await launcherFetch(env)),
@@ -149,7 +167,7 @@ async function resolveQuery(query) {
 async function collectInstallable(q, limit) {
   const found = [];
   let stable = 0;
-  let dev = 0;
+  let candidates = 0;
   for (let page = 1; page <= RELEASE_PAGE_BUDGET; page += 1) {
     const url = `${GITHUB_API}/repos/${q.repo}/releases?per_page=${RELEASE_PAGE_SIZE}&page=${page}`;
     const res = await fetchGitHub(q.fetchImpl, url, q.env);
@@ -157,15 +175,15 @@ async function collectInstallable(q, limit) {
     const releases = await res.json();
     for (const data of releases) {
       if (data.draft || data.prerelease) continue;
-      const isDev = isDevBuild(data.tag_name);
-      if (isDev && !q.includeDev) continue;
-      if (isDev ? dev >= limit : stable >= limit) continue;
+      const isCandidate = isReleaseCandidate(data.tag_name);
+      if (isCandidate && !q.includeReleaseCandidates) continue;
+      if (isCandidate ? candidates >= limit : stable >= limit) continue;
       const fallback = baselineAsset(data, q.host);
       if (!fallback) continue;
       found.push({ data, fallback });
-      if (isDev) dev += 1;
+      if (isCandidate) candidates += 1;
       else stable += 1;
-      if (stable >= limit && (!q.includeDev || dev >= limit)) return found;
+      if (stable >= limit && (!q.includeReleaseCandidates || candidates >= limit)) return found;
     }
     if (releases.length < RELEASE_PAGE_SIZE) break;
   }
@@ -174,7 +192,7 @@ async function collectInstallable(q, limit) {
 
 /**
  * Published releases that ship a build for the host, newest first: up to `limit`
- * stable releases plus up to `limit` dev builds when `includeDev` is set.
+ * stable releases plus up to `limit` release candidates when `includeReleaseCandidates` is set.
  */
 export async function listReleases(query = {}) {
   const q = await resolveQuery(query);
