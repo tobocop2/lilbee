@@ -70,3 +70,7 @@ fetch() {
     grep -q "hashFiles(.*'tools/wheel-build/fetch_vulkan_sdk\.sh'" "${ROOT}/${file}"
   done
 }
+
+@test "a change of the fetch script builds the engines in CI" {
+  grep -q "^ *- 'tools/wheel-build/fetch_vulkan_sdk\.sh'$" "${ROOT}/.github/workflows/ci.yml"
+}
