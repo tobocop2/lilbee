@@ -1,4 +1,4 @@
-"""The llama-swap router installs from its pinned release for any engine, not only llama.cpp."""
+"""llama-swap and gguf-parser install from their pinned releases for any engine."""
 
 from __future__ import annotations
 
@@ -14,12 +14,18 @@ import threading
 import traceback
 import zipfile
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from lilbee._generated.engine_pins import (
+    GGUF_PARSER_REPO,
+    GGUF_PARSER_VERSION,
+    ROUTER_VERSION,
+)
 from lilbee.app import engine_service
 from lilbee.catalog import runnable
 from lilbee.catalog.download import OfflineDownloadError
@@ -27,8 +33,8 @@ from lilbee.core import file_replace
 from lilbee.core.config import Config, cfg
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet import binary as binary_mod
-from lilbee.providers.fleet import engine_store, first_use, router_install
-from lilbee.providers.fleet.binary import EngineTool, resolve_llama_swap
+from lilbee.providers.fleet import engine_store, first_use, tool_install
+from lilbee.providers.fleet.binary import EngineTool, resolve_gguf_parser, resolve_llama_swap
 from lilbee.providers.fleet.build_use import IN_USE_NAME, BuildHolds
 from lilbee.providers.fleet.engine_install import engine_install_hint
 from lilbee.providers.fleet.engine_store import (
@@ -41,25 +47,55 @@ from lilbee.providers.fleet.engine_store import (
     engines_root,
 )
 from lilbee.providers.fleet.host_caps import HostCaps, collect
-from lilbee.providers.fleet.router_install import (
+from lilbee.providers.fleet.tool_install import (
     LICENCE_FILE,
-    ROUTER_ASSETS,
-    ROUTER_REFUSALS,
-    ROUTER_VERSION,
+    TOOL_REFUSALS,
+    TOOLS,
     ArchiveKind,
-    RouterArchiveError,
-    RouterAsset,
-    RouterDownloadError,
-    RouterNotPublishedError,
-    install_router,
-    installed_router,
-    router_asset,
-    router_on_first_use,
+    ToolArchiveError,
+    ToolAsset,
+    ToolDownloadError,
+    ToolNotPublishedError,
+    install_tool,
+    installed_tool,
+    tool_asset,
+    tool_dir,
+    tool_on_first_use,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MIT_TEXT = "MIT License\n\nCopyright (c) 2024 Benson Wong\n"
 BINARY_BODY = b"#!/bin/sh\nexit 0\n"
+
+
+def _pinned() -> dict[str, ToolAsset]:
+    """The router assets in force, the pinned ones or what a test put in their place."""
+    return dict(TOOLS[EngineTool.LLAMA_SWAP].assets)
+
+
+def _pin(monkeypatch: pytest.MonkeyPatch, assets: dict[str, ToolAsset]) -> None:
+    pinned = replace(TOOLS[EngineTool.LLAMA_SWAP], assets=assets)
+    monkeypatch.setitem(tool_install.TOOLS, EngineTool.LLAMA_SWAP, pinned)
+
+
+def install_router(**signals: Any) -> Path:
+    return install_tool(EngineTool.LLAMA_SWAP, **signals)
+
+
+def installed_router() -> Path | None:
+    return installed_tool(EngineTool.LLAMA_SWAP)
+
+
+def router_on_first_use() -> Path:
+    return tool_on_first_use(EngineTool.LLAMA_SWAP)
+
+
+def router_asset(host: HostCaps) -> tuple[str, ToolAsset]:
+    return tool_asset(EngineTool.LLAMA_SWAP, host)
+
+
+def router_dir() -> Path:
+    return tool_dir(EngineTool.LLAMA_SWAP)
 
 
 def _linux() -> HostCaps:
@@ -86,9 +122,9 @@ def _zip(path: Path, members: dict[str, bytes | None]) -> None:
             archive.writestr(name if body is not None else f"{name}/", body or b"")
 
 
-def _asset(path: Path, kind: ArchiveKind, binary: str) -> RouterAsset:
+def _asset(path: Path, kind: ArchiveKind, binary: str) -> ToolAsset:
     data = path.read_bytes()
-    return RouterAsset(
+    return ToolAsset(
         filename=path.name,
         sha256=hashlib.sha256(data).hexdigest(),
         size=len(data),
@@ -115,7 +151,7 @@ def _isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(runnable, "session_host", lambda: host)
     monkeypatch.setattr(binary_mod, "_bundled_tool", lambda _tool: None)
     monkeypatch.setattr(binary_mod.shutil, "which", lambda _name: None)
-    monkeypatch.setattr(router_install, "_refusals", first_use.RefusedInstalls())
+    monkeypatch.setattr(tool_install, "_refusals", first_use.RefusedInstalls())
     yield
     for name in Config.model_fields:
         setattr(cfg, name, getattr(snapshot, name))
@@ -127,18 +163,14 @@ def release(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     archive = tmp_path / "release" / "llama-swap_test_linux_amd64.tar.gz"
     archive.parent.mkdir()
     _tar(archive, {"llama-swap": BINARY_BODY, LICENCE_FILE: MIT_TEXT.encode(), "README.md": b"x"})
-    monkeypatch.setattr(
-        router_install,
-        "ROUTER_ASSETS",
-        {"linux-x86_64": _asset(archive, ArchiveKind.TAR_GZ, "llama-swap")},
-    )
+    _pin(monkeypatch, {"linux-x86_64": _asset(archive, ArchiveKind.TAR_GZ, "llama-swap")})
     calls: list[str] = []
 
     def fake(url: str, dest: Path, size: int, **_signals: Any) -> Path:
         calls.append(url)
         return _place(archive, dest)
 
-    monkeypatch.setattr(router_install, "download_url", fake)
+    monkeypatch.setattr(tool_install, "download_url", fake)
     return calls
 
 
@@ -156,14 +188,14 @@ _HELD = f"router {ROUTER_VERSION} is in use"
 
 class TestPinTable:
     def test_every_cell_is_a_release_asset_of_the_pinned_version(self) -> None:
-        assert set(ROUTER_ASSETS) == {
+        assert set(_pinned()) == {
             "linux-x86_64",
             "linux-arm64",
             "macos-arm64",
             "macos-x86_64",
             "windows-x86_64",
         }
-        for asset in ROUTER_ASSETS.values():
+        for asset in _pinned().values():
             assert re.fullmatch(r"[0-9a-f]{64}", asset.sha256)
             assert asset.filename.startswith(f"llama-swap_{ROUTER_VERSION.removeprefix('v')}_")
             assert asset.size > 0
@@ -176,14 +208,14 @@ class TestPinTable:
         text = (REPO_ROOT / "engines" / "llama-swap.env").read_text(encoding="utf-8")
         pins = dict(line.split("=") for line in text.splitlines() if not line.startswith("#"))
         found = {}
-        for cell, asset in ROUTER_ASSETS.items():
+        for cell, asset in _pinned().items():
             key = "LLAMA_SWAP_" + cell.upper().replace("-", "_")
             found |= {f"{key}_SHA256": asset.sha256, f"{key}_SIZE": str(asset.size)}
         assert found == pins
 
     def test_the_offline_install_example_names_the_pinned_archive(self) -> None:
         text = (REPO_ROOT / "docs" / "engines" / "install.md").read_text(encoding="utf-8")
-        assert f"`{ROUTER_ASSETS['linux-x86_64'].filename}`" in text
+        assert f"`{_pinned()['linux-x86_64'].filename}`" in text
 
     @pytest.mark.parametrize(
         ("system", "machine", "cell", "filename", "archive", "binary"),
@@ -252,14 +284,14 @@ class TestPinTable:
     ) -> None:
         host = collect(system=system, machine=machine, cpu_info={}, nvidia=None)
         with pytest.raises(
-            RouterNotPublishedError,
+            ToolNotPublishedError,
             match=r"has no build for this computer\. Put a llama-swap binary on PATH\.",
         ):
             router_asset(host)
 
 
 class TestInstall:
-    def test_the_router_installs_beside_the_packs_with_its_licence_notice(
+    def test_the_tool_installs_beside_the_packs_with_its_licence_notice(
         self, release: list[str]
     ) -> None:
         binary = install_router()
@@ -284,9 +316,9 @@ class TestInstall:
     def test_a_failed_install_leaves_no_stage_folder(
         self, release: list[str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        good = router_install.ROUTER_ASSETS["linux-x86_64"]
-        bad = RouterAsset(good.filename, "0" * 64, good.size, good.archive, good.binary)
-        monkeypatch.setattr(router_install, "ROUTER_ASSETS", {"linux-x86_64": bad})
+        good = _pinned()["linux-x86_64"]
+        bad = ToolAsset(good.filename, "0" * 64, good.size, good.archive, good.binary)
+        _pin(monkeypatch, {"linux-x86_64": bad})
         with pytest.raises(ChecksumError):
             install_router()
         parent = engines_root(cfg.models_dir) / "router"
@@ -340,7 +372,7 @@ class TestInstall:
         (target / "keep.txt").write_text("mine", encoding="utf-8")
         link = tmp_path / "link"
         link.symlink_to(target, target_is_directory=True)
-        router_install.delete_tree(link)
+        tool_install.delete_tree(link)
         assert not link.is_symlink()
         assert list(target.iterdir()) == [target / "keep.txt"]
 
@@ -379,7 +411,7 @@ class TestInstall:
 
         monkeypatch.setattr(os, "unlink", refuse)
         with caplog.at_level("WARNING", logger=engine_store.log.name):
-            assert router_install.delete_tree(stale) is False
+            assert tool_install.delete_tree(stale) is False
         assert any(str(stale) in r.getMessage() for r in caplog.records)
 
     def test_a_read_only_file_inside_the_router_folder_is_replaced(
@@ -424,7 +456,7 @@ class TestInstall:
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         with caplog.at_level("WARNING", logger=engine_store.log.name):
-            assert router_install.delete_tree(tmp_path / "absent") is True
+            assert tool_install.delete_tree(tmp_path / "absent") is True
         assert caplog.records == []
 
     def test_a_link_that_cannot_be_unlinked_raises_with_its_path_and_keeps_its_target(
@@ -441,7 +473,7 @@ class TestInstall:
 
         monkeypatch.setattr(Path, "unlink", refuse)
         with pytest.raises(PermissionError) as raised:
-            router_install.delete_tree(link)
+            tool_install.delete_tree(link)
         # The text of the error quotes the path, which doubles each backslash on Windows.
         assert raised.value.filename == str(link)
         assert (target / "keep.txt").exists()
@@ -460,7 +492,7 @@ class TestInstall:
 
         monkeypatch.setattr(os, "rmdir", goes_first)
         with caplog.at_level("WARNING", logger=engine_store.log.name):
-            assert router_install.delete_tree(folder) is True
+            assert tool_install.delete_tree(folder) is True
         assert not folder.exists()
         assert caplog.records == []
 
@@ -503,7 +535,7 @@ class TestInstall:
         monkeypatch.setattr(os, "chmod", refuse)
         try:
             with caplog.at_level("WARNING", logger=engine_store.log.name):
-                assert router_install.delete_tree(stale) is False
+                assert tool_install.delete_tree(stale) is False
         finally:
             real_chmod(stale / "old", 0o755)
             real_chmod(stale, 0o755)
@@ -537,13 +569,13 @@ class TestInstall:
         self, release: list[str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # The suite stubs the install of the engine service; this test needs the real one.
-        monkeypatch.setattr(engine_service, "install_router", install_router)
+        monkeypatch.setattr(engine_service, "install_tool", install_tool)
         folder = install_router().parent
         (folder / "llama-swap").unlink()
         built = engine_service.InstalledBuild("fx", "1", "cpu")
         with closing(BuildHolds([folder])):
             with pytest.raises(engine_service.EngineRefusedError, match=_HELD):
-                engine_service._install_router("fx", built, None, None, None)
+                engine_service._install_tools("fx", built, None, None, None)
             with pytest.raises(ProviderError, match=_HELD):
                 resolve_llama_swap()
 
@@ -579,10 +611,10 @@ class TestInstall:
         def cannot_delete(path: Path) -> bool:
             raise PermissionError(13, "Permission denied", str(path))
 
-        monkeypatch.setattr(router_install, "_unpack", broken)
-        monkeypatch.setattr(router_install, "delete_tree", cannot_delete)
+        monkeypatch.setattr(tool_install, "_unpack", broken)
+        monkeypatch.setattr(tool_install, "delete_tree", cannot_delete)
         with (
-            caplog.at_level("WARNING", logger=router_install.log.name),
+            caplog.at_level("WARNING", logger=tool_install.log.name),
             pytest.raises(RuntimeError, match="unpack broke"),
         ):
             install_router()
@@ -592,23 +624,23 @@ class TestInstall:
         self, release: list[str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         held: list[tuple[Path, float]] = []
-        real_lock = router_install.file_lock
+        real_lock = tool_install.file_lock
 
         def record(path: Path, wait_s: float) -> Any:
             held.append((path, wait_s))
             return real_lock(path, wait_s)
 
-        monkeypatch.setattr(router_install, "file_lock", record)
+        monkeypatch.setattr(tool_install, "file_lock", record)
         install_router()
         assert held == [(engines_root(cfg.models_dir) / ".locks" / "router", 1800.0)]
 
     def test_the_download_gets_the_size_the_name_and_the_caller_signals(
         self, release: list[str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        asset = router_install.ROUTER_ASSETS["linux-x86_64"]
+        asset = _pinned()["linux-x86_64"]
         sizing: list[tuple[Path, str, int]] = []
         fetching: list[tuple[int, dict[str, Any]]] = []
-        fixture_download = router_install.download_url
+        fixture_download = tool_install.download_url
 
         def shortfall(stage: Path, name: str, size: int) -> None:
             sizing.append((stage, name, size))
@@ -618,7 +650,7 @@ class TestInstall:
             return fixture_download(url, dest, size)
 
         monkeypatch.setattr("lilbee.catalog.download.disk_shortfall", shortfall)
-        monkeypatch.setattr(router_install, "download_url", download)
+        monkeypatch.setattr(tool_install, "download_url", download)
 
         def progress(_done: int, _total: int) -> None:
             return None
@@ -636,7 +668,7 @@ class TestInstall:
     def test_a_damaged_archive_in_the_packs_folder_says_to_copy_it_again(
         self, release: list[str]
     ) -> None:
-        asset = router_install.ROUTER_ASSETS["linux-x86_64"]
+        asset = _pinned()["linux-x86_64"]
         source = next((Path(cfg.data_root) / "release").iterdir())
         pack = _packs_copy(asset.filename, source.read_bytes()[:-8])
         with pytest.raises(ChecksumError) as caught:
@@ -652,9 +684,9 @@ class TestInstall:
     def test_an_archive_with_the_wrong_digest_is_refused_and_installs_nothing(
         self, release: list[str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        good = router_install.ROUTER_ASSETS["linux-x86_64"]
-        bad = RouterAsset(good.filename, "0" * 64, good.size, good.archive, good.binary)
-        monkeypatch.setattr(router_install, "ROUTER_ASSETS", {"linux-x86_64": bad})
+        good = _pinned()["linux-x86_64"]
+        bad = ToolAsset(good.filename, "0" * 64, good.size, good.archive, good.binary)
+        _pin(monkeypatch, {"linux-x86_64": bad})
         with pytest.raises(
             ChecksumError,
             match=r"does not match its pin, so lilbee did not install it\. "
@@ -685,17 +717,13 @@ class TestInstall:
     ) -> None:
         archive = tmp_path / "release" / "odd.tar.gz"
         _tar(archive, members)
+        _pin(monkeypatch, {"linux-x86_64": _asset(archive, ArchiveKind.TAR_GZ, "llama-swap")})
         monkeypatch.setattr(
-            router_install,
-            "ROUTER_ASSETS",
-            {"linux-x86_64": _asset(archive, ArchiveKind.TAR_GZ, "llama-swap")},
-        )
-        monkeypatch.setattr(
-            router_install,
+            tool_install,
             "download_url",
             lambda url, dest, size, **_s: _place(archive, dest),
         )
-        with pytest.raises(RouterArchiveError, match=message):
+        with pytest.raises(ToolArchiveError, match=message):
             install_router()
         assert installed_router() is None
 
@@ -707,11 +735,7 @@ class TestInstall:
         _zip(archive, {"llama-swap.exe": BINARY_BODY, LICENCE_FILE: MIT_TEXT.encode()})
         host = collect(system="Windows", machine="AMD64", cpu_info={}, nvidia=None)
         monkeypatch.setattr(runnable, "session_host", lambda: host)
-        monkeypatch.setattr(
-            router_install,
-            "ROUTER_ASSETS",
-            {"windows-x86_64": _asset(archive, ArchiveKind.ZIP, "llama-swap.exe")},
-        )
+        _pin(monkeypatch, {"windows-x86_64": _asset(archive, ArchiveKind.ZIP, "llama-swap.exe")})
         _packs_copy(archive.name, archive.read_bytes())
         assert install_router().name == "llama-swap.exe"
         assert installed_router() == install_router()
@@ -733,19 +757,15 @@ class TestInstall:
         archive = tmp_path / "release" / "odd.zip"
         archive.parent.mkdir()
         _zip(archive, members)
-        monkeypatch.setattr(
-            router_install,
-            "ROUTER_ASSETS",
-            {"linux-x86_64": _asset(archive, ArchiveKind.ZIP, "llama-swap.exe")},
-        )
+        _pin(monkeypatch, {"linux-x86_64": _asset(archive, ArchiveKind.ZIP, "llama-swap.exe")})
         _packs_copy(archive.name, archive.read_bytes())
-        with pytest.raises(RouterArchiveError, match=message):
+        with pytest.raises(ToolArchiveError, match=message):
             install_router()
 
     def test_an_archive_copied_into_the_packs_folder_needs_no_download(
         self, release: list[str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        asset = router_install.ROUTER_ASSETS["linux-x86_64"]
+        asset = _pinned()["linux-x86_64"]
         source = next((Path(cfg.data_root) / "release").iterdir())
         _packs_copy(asset.filename, source.read_bytes())
         assert install_router().is_file()
@@ -755,22 +775,22 @@ class TestInstall:
     def test_an_archive_rewritten_after_the_check_installs_the_checked_bytes(
         self, release: list[str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        asset = router_install.ROUTER_ASSETS["linux-x86_64"]
+        asset = _pinned()["linux-x86_64"]
         source = next((Path(cfg.data_root) / "release").iterdir())
         pack = _packs_copy(asset.filename, source.read_bytes())
-        real_check = router_install._check_digest
+        real_check = tool_install.require_pinned_digest
 
-        def check_then_rewrite(checked: RouterAsset, digest: str, source: Path | None) -> None:
-            real_check(checked, digest, source)
+        def check_then_rewrite(*args: Any) -> None:
+            real_check(*args)
             _tar(pack, {"llama-swap": b"#!/bin/sh\nexit 9\n", LICENCE_FILE: MIT_TEXT.encode()})
 
-        monkeypatch.setattr(router_install, "_check_digest", check_then_rewrite)
+        monkeypatch.setattr(tool_install, "require_pinned_digest", check_then_rewrite)
         assert install_router().read_bytes() == BINARY_BODY
 
     def test_every_archive_open_reads_the_copy_in_the_stage_folder(
         self, release: list[str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        asset = router_install.ROUTER_ASSETS["linux-x86_64"]
+        asset = _pinned()["linux-x86_64"]
         source = next((Path(cfg.data_root) / "release").iterdir())
         pack = _packs_copy(asset.filename, source.read_bytes())
         opened: list[Path] = []
@@ -780,7 +800,7 @@ class TestInstall:
             opened.append(Path(name))
             return real_open(name, *args, **kwargs)
 
-        monkeypatch.setattr(router_install.tarfile, "open", spy)
+        monkeypatch.setattr(tool_install.tarfile, "open", spy)
         install_router()
         assert len(opened) == 1
         assert opened[0] != pack
@@ -791,13 +811,13 @@ class TestInstall:
         self, release: list[str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         stages: list[Path] = []
-        real = router_install.make_in_use_file
+        real = tool_install.make_in_use_file
 
         def spy(stage: Path) -> None:
             stages.append(stage)
             real(stage)
 
-        monkeypatch.setattr(router_install, "make_in_use_file", spy)
+        monkeypatch.setattr(tool_install, "make_in_use_file", spy)
         install_router()
         assert len(stages) == 1
         assert re.fullmatch(re.escape(STAGE_PREFIX) + "[0-9a-f]{8}", stages[0].name)
@@ -805,9 +825,9 @@ class TestInstall:
     def test_the_copy_is_gone_after_a_refused_packs_archive(
         self, release: list[str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        good = router_install.ROUTER_ASSETS["linux-x86_64"]
-        bad = RouterAsset(good.filename, "0" * 64, good.size, good.archive, good.binary)
-        monkeypatch.setattr(router_install, "ROUTER_ASSETS", {"linux-x86_64": bad})
+        good = _pinned()["linux-x86_64"]
+        bad = ToolAsset(good.filename, "0" * 64, good.size, good.archive, good.binary)
+        _pin(monkeypatch, {"linux-x86_64": bad})
         source = next((Path(cfg.data_root) / "release").iterdir())
         pack = _packs_copy(good.filename, source.read_bytes())
         with pytest.raises(ChecksumError):
@@ -821,9 +841,9 @@ class TestInstall:
         def refuse(*_a: object, **_k: object) -> Path:
             raise RuntimeError("HTTP 404")
 
-        monkeypatch.setattr(router_install, "download_url", refuse)
+        monkeypatch.setattr(tool_install, "download_url", refuse)
         with pytest.raises(
-            RouterDownloadError, match=r"Copy llama-swap_test_linux_amd64\.tar\.gz into"
+            ToolDownloadError, match=r"Copy llama-swap_test_linux_amd64\.tar\.gz into"
         ):
             install_router()
 
@@ -842,7 +862,7 @@ class TestInstall:
     ) -> None:
         host = collect(system="Windows", machine="ARM64", cpu_info={}, nvidia=None)
         monkeypatch.setattr(runnable, "session_host", lambda: host)
-        with pytest.raises(RouterNotPublishedError):
+        with pytest.raises(ToolNotPublishedError):
             install_router()
 
 
@@ -854,10 +874,10 @@ class TestFirstUse:
             release.append(url)
             raise RuntimeError("offline")
 
-        monkeypatch.setattr(router_install, "download_url", refuse)
-        with pytest.raises(RouterDownloadError) as first:
+        monkeypatch.setattr(tool_install, "download_url", refuse)
+        with pytest.raises(ToolDownloadError) as first:
             router_on_first_use()
-        with pytest.raises(RouterDownloadError) as second:
+        with pytest.raises(ToolDownloadError) as second:
             router_on_first_use()
         assert second.value is first.value
         assert len(release) == 1
@@ -868,12 +888,12 @@ class TestFirstUse:
         def refuse(*_a: object, **_k: object) -> Path:
             raise RuntimeError("offline")
 
-        monkeypatch.setattr(router_install, "download_url", refuse)
-        with pytest.raises(RouterDownloadError):
+        monkeypatch.setattr(tool_install, "download_url", refuse)
+        with pytest.raises(ToolDownloadError):
             router_on_first_use()
         depths = []
         for _ in range(3):
-            with pytest.raises(RouterDownloadError) as later:
+            with pytest.raises(ToolDownloadError) as later:
                 router_on_first_use()
             depths.append(len(traceback.extract_tb(later.value.__traceback__)))
         assert depths == [depths[0]] * 3
@@ -881,47 +901,47 @@ class TestFirstUse:
     def test_an_explicit_install_after_a_refusal_works_and_clears_it(
         self, release: list[str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        real = router_install.download_url
+        real = tool_install.download_url
 
         def offline(*_a: object, **_k: object) -> Path:
             raise RuntimeError("offline")
 
-        monkeypatch.setattr(router_install, "download_url", offline)
-        with pytest.raises(RouterDownloadError):
+        monkeypatch.setattr(tool_install, "download_url", offline)
+        with pytest.raises(ToolDownloadError):
             router_on_first_use()
-        monkeypatch.setattr(router_install, "download_url", real)
+        monkeypatch.setattr(tool_install, "download_url", real)
         installed = install_router()
         assert router_on_first_use() == installed
 
     def test_a_refusal_in_one_models_folder_does_not_stop_an_install_in_another(
         self, release: list[str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        real = router_install.download_url
+        real = tool_install.download_url
 
         def offline(*_a: object, **_k: object) -> Path:
             raise RuntimeError("offline")
 
-        monkeypatch.setattr(router_install, "download_url", offline)
-        with pytest.raises(RouterDownloadError):
+        monkeypatch.setattr(tool_install, "download_url", offline)
+        with pytest.raises(ToolDownloadError):
             router_on_first_use()
-        monkeypatch.setattr(router_install, "download_url", real)
+        monkeypatch.setattr(tool_install, "download_url", real)
         cfg.models_dir = Path(cfg.data_root) / "elsewhere" / "models"
         assert router_on_first_use().is_file()
 
     def test_an_explicit_install_clears_the_refusal_for_a_later_missing_router(
         self, release: list[str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        real = router_install.download_url
+        real = tool_install.download_url
 
         def offline(*_a: object, **_k: object) -> Path:
             raise RuntimeError("offline")
 
-        monkeypatch.setattr(router_install, "download_url", offline)
-        with pytest.raises(RouterDownloadError):
+        monkeypatch.setattr(tool_install, "download_url", offline)
+        with pytest.raises(ToolDownloadError):
             router_on_first_use()
-        monkeypatch.setattr(router_install, "download_url", real)
+        monkeypatch.setattr(tool_install, "download_url", real)
         install_router()
-        shutil.rmtree(router_install.router_dir())
+        shutil.rmtree(router_dir())
         assert router_on_first_use().is_file()
         assert len(release) == 2
 
@@ -931,17 +951,17 @@ class TestFirstUse:
         def offline(*_a: object, **_k: object) -> Path:
             raise RuntimeError("offline")
 
-        monkeypatch.setattr(router_install, "download_url", offline)
-        with pytest.raises(RouterDownloadError):
+        monkeypatch.setattr(tool_install, "download_url", offline)
+        with pytest.raises(ToolDownloadError):
             router_on_first_use()
-        placed = router_install.router_dir() / "llama-swap"
+        placed = router_dir() / "llama-swap"
         placed.parent.mkdir(parents=True)
         placed.write_bytes(BINARY_BODY)
         assert router_on_first_use() == placed
 
     def test_the_refusals_are_the_errors_a_caller_can_act_on(self) -> None:
-        assert RouterDownloadError in ROUTER_REFUSALS
-        assert ChecksumError in ROUTER_REFUSALS
+        assert ToolDownloadError in TOOL_REFUSALS
+        assert ChecksumError in TOOL_REFUSALS
 
 
 class TestResolve:
@@ -997,20 +1017,34 @@ class TestResolve:
         monkeypatch.setattr(binary_mod, "_installed_pack_tool", lambda _tool: in_pack)
         assert resolve_llama_swap() == in_pack
 
-    def test_path_is_used_when_no_router_is_installed(
-        self, monkeypatch: pytest.MonkeyPatch
+    def test_the_download_wins_over_a_copy_in_the_llama_pack(
+        self, release: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        in_pack = tmp_path / "pack" / "llama-swap"
+        monkeypatch.setattr(binary_mod, "_installed_pack_tool", lambda _tool: in_pack)
+        assert resolve_llama_swap() == router_dir() / "llama-swap"
+        assert len(release) == 1
+
+    def test_a_router_on_path_is_used_and_the_log_names_the_pin(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
         monkeypatch.setattr(binary_mod.shutil, "which", lambda name: f"/usr/bin/{name}")
-        assert resolve_llama_swap() == Path("/usr/bin/llama-swap")
+        with caplog.at_level("WARNING", logger=binary_mod.log.name):
+            assert resolve_llama_swap() == Path("/usr/bin/llama-swap")
+            resolve_llama_swap()
+        assert [record.getMessage() for record in caplog.records] == [
+            f"lilbee runs llama-swap from PATH (/usr/bin/llama-swap), not its pinned "
+            f"{ROUTER_VERSION}."
+        ]
 
     def test_an_unreadable_router_folder_reads_as_absent(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        def broken() -> Path:
+        def broken(_tool: EngineTool) -> Path:
             raise OSError("denied")
 
-        monkeypatch.setattr(router_install, "installed_router", broken)
-        assert binary_mod._installed_router() is None
+        monkeypatch.setattr(tool_install, "installed_tool", broken)
+        assert binary_mod._installed_download(EngineTool.LLAMA_SWAP) is None
 
     def test_a_refused_install_raises_the_error_with_the_fix(
         self, release: list[str], monkeypatch: pytest.MonkeyPatch
@@ -1018,7 +1052,7 @@ class TestResolve:
         def offline(*_a: object, **_k: object) -> Path:
             raise RuntimeError("offline")
 
-        monkeypatch.setattr(router_install, "download_url", offline)
+        monkeypatch.setattr(tool_install, "download_url", offline)
         with pytest.raises(
             ProviderError, match=r"llama-swap router .* cannot be downloaded"
         ) as err:
@@ -1036,7 +1070,7 @@ class TestResolve:
         def switched_off(*_a: object, **_k: object) -> Path:
             raise OfflineDownloadError("Downloads are switched off")
 
-        monkeypatch.setattr(router_install, "download_url", switched_off)
+        monkeypatch.setattr(tool_install, "download_url", switched_off)
         with pytest.raises(ProviderError) as err:
             resolve_llama_swap()
         packs = engines_root(cfg.models_dir) / PACK_DIR
@@ -1057,23 +1091,146 @@ class TestResolve:
         def switched_off(*_a: object, **_k: object) -> Path:
             raise OfflineDownloadError("Downloads are switched off")
 
-        monkeypatch.setattr(router_install, "download_url", switched_off)
-        with pytest.raises(RouterDownloadError, match=r"because offline mode is on") as err:
+        monkeypatch.setattr(tool_install, "download_url", switched_off)
+        with pytest.raises(ToolDownloadError, match=r"because offline mode is on") as err:
             install_router()
         assert "Unset HF_HUB_OFFLINE and run the install again. Or copy llama-swap_" in str(
             err.value
         )
 
-    def test_your_own_llama_server_still_gets_the_path_hint_for_a_missing_router(
-        self, release: list[str], tmp_path: Path
+    @pytest.mark.parametrize("on_path", [False, True], ids=["configured-path", "on-path"])
+    def test_your_own_llama_server_gets_the_pinned_router(
+        self,
+        release: list[str],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        on_path: bool,
     ) -> None:
         server = tmp_path / "my-llama-server"
         server.write_text("#!/bin/sh\n", encoding="utf-8")
-        cfg.llama_server_path = str(server)
-        hint = r"^llama-swap binary not found\. Install llama-swap "
-        with pytest.raises(ProviderError, match=hint):
-            resolve_llama_swap()
-        assert release == []
+        if on_path:
+            monkeypatch.setattr(
+                binary_mod.shutil,
+                "which",
+                lambda name: str(server) if name == "llama-server" else None,
+            )
+        else:
+            cfg.llama_server_path = str(server)
+        assert resolve_llama_swap() == router_dir() / "llama-swap"
+        assert len(release) == 1
+
+
+PARSER_BODY = b"#!/bin/sh\nexit 0\n"
+
+
+@pytest.fixture
+def parser_release(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """A published bare linux parser and a download that copies it and records each fetch."""
+    program = tmp_path / "parser-release" / "gguf-parser-linux-amd64"
+    program.parent.mkdir()
+    program.write_bytes(PARSER_BODY)
+    pinned = replace(
+        TOOLS[EngineTool.GGUF_PARSER],
+        assets={"linux-x86_64": _asset(program, ArchiveKind.BARE, "gguf-parser")},
+    )
+    monkeypatch.setitem(tool_install.TOOLS, EngineTool.GGUF_PARSER, pinned)
+    calls: list[str] = []
+
+    def fake(url: str, dest: Path, size: int, **_signals: Any) -> Path:
+        calls.append(url)
+        return _place(program, dest)
+
+    monkeypatch.setattr(tool_install, "download_url", fake)
+    return calls
+
+
+def _parser_dir() -> Path:
+    return engines_root(cfg.models_dir) / "gguf-parser" / GGUF_PARSER_VERSION
+
+
+class TestParser:
+    def test_every_cell_takes_its_checksum_and_size_from_the_pin_file(self) -> None:
+        text = (REPO_ROOT / "engines" / "gguf-parser.env").read_text(encoding="utf-8")
+        pins = dict(line.split("=") for line in text.splitlines() if not line.startswith("#"))
+        found = {}
+        for cell, asset in TOOLS[EngineTool.GGUF_PARSER].assets.items():
+            key = "GGUF_PARSER_" + cell.upper().replace("-", "_")
+            found |= {f"{key}_SHA256": asset.sha256, f"{key}_SIZE": str(asset.size)}
+            assert asset.archive is ArchiveKind.BARE
+        assert found == pins
+        assert set(TOOLS[EngineTool.GGUF_PARSER].assets) == set(_pinned())
+
+    def test_the_bare_program_installs_ready_to_run(self, parser_release: list[str]) -> None:
+        program = install_tool(EngineTool.GGUF_PARSER)
+        assert program == _parser_dir() / "gguf-parser"
+        assert program.read_bytes() == PARSER_BODY
+        assert os.access(program, os.X_OK)
+        assert sorted(p.name for p in program.parent.iterdir()) == [IN_USE_NAME, "gguf-parser"]
+        assert parser_release == [
+            f"{GGUF_PARSER_REPO}/releases/download/{GGUF_PARSER_VERSION}/gguf-parser-linux-amd64"
+        ]
+
+    def test_a_copy_in_the_packs_folder_needs_no_download_and_is_kept(
+        self, parser_release: list[str]
+    ) -> None:
+        pack = _packs_copy("gguf-parser-linux-amd64", PARSER_BODY)
+        assert install_tool(EngineTool.GGUF_PARSER).read_bytes() == PARSER_BODY
+        assert parser_release == []
+        assert pack.read_bytes() == PARSER_BODY
+
+    def test_a_program_with_the_wrong_digest_installs_nothing(
+        self, parser_release: list[str]
+    ) -> None:
+        _packs_copy("gguf-parser-linux-amd64", b"other bytes")
+        with pytest.raises(ChecksumError, match="the gguf-parser estimator"):
+            install_tool(EngineTool.GGUF_PARSER)
+        assert installed_tool(EngineTool.GGUF_PARSER) is None
+
+    def test_only_a_llama_server_on_path_still_gets_both_pinned_tools(
+        self,
+        release: list[str],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(
+            binary_mod.shutil,
+            "which",
+            lambda name: "/usr/bin/llama-server" if name == "llama-server" else None,
+        )
+        router = resolve_llama_swap()
+        program = tmp_path / "gguf-parser-linux-amd64"
+        program.write_bytes(PARSER_BODY)
+        pinned = replace(
+            TOOLS[EngineTool.GGUF_PARSER],
+            assets={"linux-x86_64": _asset(program, ArchiveKind.BARE, "gguf-parser")},
+        )
+        monkeypatch.setitem(tool_install.TOOLS, EngineTool.GGUF_PARSER, pinned)
+        monkeypatch.setattr(
+            tool_install, "download_url", lambda url, dest, size, **_s: _place(program, dest)
+        )
+        assert router == router_dir() / "llama-swap"
+        assert resolve_gguf_parser() == _parser_dir() / "gguf-parser"
+
+    def test_a_refused_download_leaves_the_parser_unknown_not_not_found(
+        self, parser_release: list[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def offline(*_a: object, **_k: object) -> Path:
+            raise RuntimeError("offline")
+
+        monkeypatch.setattr(tool_install, "download_url", offline)
+        with pytest.raises(ProviderError, match="^gguf-parser binary not found") as caught:
+            resolve_gguf_parser()
+        assert caught.value.kind is ProviderErrorKind.UNKNOWN
+        assert "the gguf-parser estimator" in str(caught.value).lower()
+
+    def test_a_computer_with_no_parser_build_is_refused_in_plain_words(self) -> None:
+        host = collect(system="Plan9", machine="x86_64", cpu_info={}, nvidia=None)
+        with pytest.raises(
+            ToolNotPublishedError,
+            match=rf"^The gguf-parser estimator {GGUF_PARSER_VERSION} has no build for this "
+            r"computer\. Put a gguf-parser binary on PATH\.$",
+        ):
+            tool_asset(EngineTool.GGUF_PARSER, host)
 
 
 class TestStore:

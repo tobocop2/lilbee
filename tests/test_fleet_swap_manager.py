@@ -353,9 +353,8 @@ class TestStart:
         )
         remedy = (
             f"Replace the file at {ROUTER} with llama-swap v259 or later. "
-            "Download it from https://github.com/mostlygeek/llama-swap/releases, or run "
-            "'go install github.com/mostlygeek/llama-swap@latest' and copy the llama-swap "
-            f"file from your Go bin folder to {ROUTER}. Then restart lilbee."
+            "Download it from https://github.com/mostlygeek/llama-swap/releases, or remove "
+            "the file so that lilbee downloads its pinned router. Then restart lilbee."
         )
         assert [record.getMessage() for record in caplog.records] == [f"{text} {remedy}"]
         (warning,) = mgr.health_warnings()

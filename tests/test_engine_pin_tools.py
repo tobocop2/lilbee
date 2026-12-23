@@ -20,6 +20,7 @@ _COPIES = (
     "packaging/engine-wheel/lilbee_engine_llama_cpp/pins.py",
     "docs/engines/install.md",
 )
+_NOTICE_PINS = "tools/wheel-build/tool-notices/pins.env"
 _API = "https://api.github.com/repos"
 
 
@@ -41,7 +42,7 @@ unpublished = _load("unpublished_packs")
 def tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A copy of the pin files and of every file that copies a pin."""
     mlx_lock = gen.read_pins(_ROOT)["MLX_REQUIREMENTS"]
-    for source in [*gen.pin_files(_ROOT), *(_ROOT / name for name in (*_COPIES, mlx_lock))]:
+    for source in [*gen.pin_files(_ROOT), *(_ROOT / name for name in (*_COPIES, _NOTICE_PINS, mlx_lock))]:
         target = tmp_path / source.relative_to(_ROOT)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)

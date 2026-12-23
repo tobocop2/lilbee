@@ -35,7 +35,7 @@ from lilbee.core.config import cfg
 from lilbee.core.health_warnings import WarningCode
 from lilbee.mcp_server import engine_list_tool
 from lilbee.providers.base import ProviderError, ProviderErrorKind
-from lilbee.providers.fleet import binary, first_use, router_install
+from lilbee.providers.fleet import binary, first_use, tool_install
 from lilbee.providers.fleet.engine_store import EngineStore, PinLock, engines_root
 from lilbee.providers.fleet.engines import LLAMA, ik_llama, llama_build
 from lilbee.providers.fleet.engines.llama_build import BuildState, server_build
@@ -94,7 +94,7 @@ def _host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
         raise AssertionError("the check started an install")
 
     monkeypatch.setattr(first_use, "install_pack", refuse_install)
-    monkeypatch.setattr(router_install, "router_on_first_use", refuse_install)
+    monkeypatch.setattr(tool_install, "tool_on_first_use", refuse_install)
     llama_build._probe_cached.cache_clear()
     return installs
 

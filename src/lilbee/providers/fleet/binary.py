@@ -195,8 +195,9 @@ def resolve_engine_tool(tool: EngineTool) -> Path:
     absent and cannot install.
 
     A helper (llama-swap, gguf-parser) resolves from the bundled wheel, the installed pinned
-    download, then PATH. When none has it, the pinned release downloads on first use. A tool
-    from PATH is used with a warning that names the pinned release.
+    download, then PATH. When none has it, the pinned release downloads on first use, and an
+    installed llama.cpp pack that holds the tool serves only when that download is refused.
+    A tool from PATH or from a pack is used with a warning.
     Only llama-server honors ``LILBEE_LLAMA_SERVER_PATH`` (an explicit setting beats the
     bundled wheel).
     """
@@ -214,7 +215,7 @@ def resolve_engine_tool(tool: EngineTool) -> Path:
 
 
 def _resolve_helper(tool: EngineTool) -> Path:
-    """llama-swap or gguf-parser: bundled wheel, installed download, PATH, then first use.
+    """llama-swap or gguf-parser: bundled wheel, installed download, PATH, first use, pack.
 
     A missing helper takes the kind ``UNKNOWN``, so the sizing fallback does not report it
     as a model that is not installed.
@@ -229,7 +230,24 @@ def _resolve_helper(tool: EngineTool) -> Path:
     if found is not None:
         _warn_path_tool(tool, found)
         return Path(found)
-    return _download_on_first_use(tool)
+    try:
+        return _download_on_first_use(tool)
+    except ProviderError:
+        packed = _installed_pack_tool(tool)
+        if packed is None:
+            raise
+        _warn_pack_tool(tool, packed)
+        return packed
+
+
+@functools.cache
+def _warn_pack_tool(tool: EngineTool, found: Path) -> None:
+    """Log once per file that a pack's tool stands in for a download that was refused."""
+    log.warning(
+        "lilbee could not download %s and runs the copy of the llama.cpp pack (%s).",
+        tool.value,
+        found,
+    )
 
 
 @functools.cache

@@ -50,7 +50,8 @@ from lilbee.providers.fleet.engines.choice import installed_engines
 from lilbee.providers.fleet.engines.host_gate import PASS, HostGate
 from lilbee.providers.fleet.engines.lemonade import LEMONADE
 from lilbee.providers.fleet.host_caps import Feature, HostArch, HostCaps, HostOS
-from lilbee.providers.fleet.router_install import RouterDownloadError
+from lilbee.providers.fleet.binary import EngineTool
+from lilbee.providers.fleet.tool_install import ToolDownloadError
 from lilbee.runtime.console import PlainConsole
 from lilbee.server.routes import engines as routes
 from tests._async_wait import wait_until
@@ -1452,29 +1453,30 @@ def test_the_cli_shows_download_progress_on_stderr_and_keeps_stdout_clean(
 def test_an_engine_install_also_installs_the_router_that_starts_it(
     good: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    heard: list[list[str]] = []
+    heard: list[tuple[str, list[str]]] = []
 
-    def router(**signals: object) -> Path:
-        heard.append(sorted(signals))
-        return Path("llama-swap")
+    def fetch(tool: EngineTool, **signals: object) -> Path:
+        heard.append((tool.value, sorted(signals)))
+        return Path(tool.value)
 
-    monkeypatch.setattr(engine_service, "install_router", router)
+    monkeypatch.setattr(engine_service, "install_tool", fetch)
     engine_service.install(ENGINE.value, good)
     assert _builds() == [(ENGINE.value, VERSION, "cpu")]
-    assert heard == [["cancel", "on_progress", "on_retry"]]
+    signals = ["cancel", "on_progress", "on_retry"]
+    assert heard == [("llama-swap", signals), ("gguf-parser", signals)]
 
 
 def test_a_router_that_cannot_install_names_the_engine_that_did(
     good: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def refuse(**_signals: object) -> Path:
-        raise RouterDownloadError("The router cannot be downloaded.")
+    def refuse(_tool: EngineTool, **_signals: object) -> Path:
+        raise ToolDownloadError("The router cannot be downloaded.")
 
-    monkeypatch.setattr(engine_service, "install_router", refuse)
+    monkeypatch.setattr(engine_service, "install_tool", refuse)
     with pytest.raises(engine_service.EngineRefusedError) as exc:
         engine_service.install(ENGINE.value, good)
     assert str(exc.value) == (
-        f"Engine {ENGINE} is installed, but the router that starts it is not. "
+        f"Engine {ENGINE} is installed, but the llama-swap router is not. "
         "The router cannot be downloaded."
     )
     assert _builds() == [(ENGINE.value, VERSION, "cpu")]
@@ -1486,10 +1488,10 @@ def test_a_refused_engine_install_never_reaches_the_router(
     other = tmp_path / "other.whl"
     make_wheel(other, package="lilbee_engine_other")
 
-    def fail(**_signals: object) -> Path:
+    def fail(_tool: EngineTool, **_signals: object) -> Path:
         raise AssertionError("no engine was installed, so no router is installed")
 
-    monkeypatch.setattr(engine_service, "install_router", fail)
+    monkeypatch.setattr(engine_service, "install_tool", fail)
     with pytest.raises(engine_service.EngineRefusedError, match="does not match its pin"):
         engine_service.install(ENGINE.value, other)
 
@@ -1499,11 +1501,11 @@ def test_the_router_install_hears_the_progress_the_retries_and_the_cancel(
 ) -> None:
     heard: dict[str, Any] = {}
 
-    def router(**signals: Any) -> Path:
+    def router(_tool: EngineTool, **signals: Any) -> Path:
         heard.update(signals)
         return tmp_path / "llama-swap"
 
-    monkeypatch.setattr(engine_service, "install_router", router)
+    monkeypatch.setattr(engine_service, "install_tool", router)
     cancel = threading.Event()
     retries: list[str] = []
     updates: list[DownloadProgress] = []
@@ -1523,11 +1525,11 @@ def test_a_router_install_with_no_callbacks_hears_none_and_no_cancel(
 ) -> None:
     heard: dict[str, Any] = {}
 
-    def router(**signals: Any) -> Path:
+    def router(_tool: EngineTool, **signals: Any) -> Path:
         heard.update(signals)
         return Path("llama-swap")
 
-    monkeypatch.setattr(engine_service, "install_router", router)
+    monkeypatch.setattr(engine_service, "install_tool", router)
     engine_service.install(ENGINE.value, good)
     assert heard == {"on_progress": None, "on_retry": None, "cancel": None}
 
@@ -1546,7 +1548,7 @@ def test_the_llama_pack_install_gets_the_wheel_the_progress_the_retries_and_the_
     monkeypatch.setattr(engine_service, "_pack_installable", lambda: True)
     monkeypatch.setattr(engine_service, "refresh_session_host", lambda: None)
     monkeypatch.setattr(first_use, "install_pack", install_pack)
-    monkeypatch.setattr(engine_service, "install_router", lambda **_signals: Path("llama-swap"))
+    monkeypatch.setattr(engine_service, "install_tool", lambda _tool, **_signals: Path("llama-swap"))
     cancel = threading.Event()
     retries: list[str] = []
     updates: list[DownloadProgress] = []
@@ -1579,7 +1581,7 @@ def test_the_llama_pack_install_with_no_callbacks_hears_none(
     monkeypatch.setattr(engine_service, "_pack_installable", lambda: True)
     monkeypatch.setattr(engine_service, "refresh_session_host", lambda: None)
     monkeypatch.setattr(first_use, "install_pack", install_pack)
-    monkeypatch.setattr(engine_service, "install_router", lambda **_signals: Path("llama-swap"))
+    monkeypatch.setattr(engine_service, "install_tool", lambda _tool, **_signals: Path("llama-swap"))
     engine_service.install(EngineName.LLAMA.value, None)
     assert heard == {"on_progress": None, "on_retry": None, "cancel": None}
 

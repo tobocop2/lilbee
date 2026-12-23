@@ -207,13 +207,13 @@ class TestACancelAfterTheBuildIsInstalled:
         """A router install that waits for the test, then reports one chunk of progress."""
         arrived, go = threading.Event(), threading.Event()
 
-        def router(**signals: Any) -> Path:
+        def router(_tool: str, **signals: Any) -> Path:
             arrived.set()
             assert go.wait(WAIT)
             signals["on_progress"](1, 2)
             raise AssertionError("the router saw no cancel")
 
-        monkeypatch.setattr(engine_service, "install_router", router)
+        monkeypatch.setattr(engine_service, "install_tool", router)
         return arrived, go
 
     def test_the_service_keeps_the_build_and_says_so(
@@ -221,14 +221,14 @@ class TestACancelAfterTheBuildIsInstalled:
         good: Path,  # noqa: F811
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        def router(**_signals: Any) -> Path:
+        def router(_tool: str, **_signals: Any) -> Path:
             raise TaskCancelledError
 
-        monkeypatch.setattr(engine_service, "install_router", router)
+        monkeypatch.setattr(engine_service, "install_tool", router)
         with pytest.raises(TaskCancelledError) as caught:
             engine_service.install(ENGINE.value, good)
 
-        assert isinstance(caught.value, engine_service.RouterCancelledError)
+        assert isinstance(caught.value, engine_service.ToolCancelledError)
         built = caught.value.built
         assert (built.engine, built.version, built.backend) == (ENGINE.value, VERSION, "cpu")
         assert _builds() == [(ENGINE.value, VERSION, "cpu")]

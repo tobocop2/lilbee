@@ -545,10 +545,17 @@ def _no_hub_role_read(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _no_router_download(monkeypatch, tmp_path):
-    """Keep an engine install from downloading the router; a test of that step patches it back."""
+def _no_tool_download(monkeypatch, tmp_path):
+    """Keep every tool download off the network; a test of the download patches it back."""
+    from lilbee.providers.fleet import first_use, tool_install
+
+    def no_network(*_args, **_signals):
+        raise OSError("tests reach no network")
+
+    monkeypatch.setattr(tool_install, "download_url", no_network)
+    monkeypatch.setattr(tool_install, "_refusals", first_use.RefusedInstalls())
     monkeypatch.setattr(
-        "lilbee.app.engine_service.install_router", lambda **_signals: tmp_path / "llama-swap"
+        "lilbee.app.engine_service.install_tool", lambda tool, **_signals: tmp_path / tool.value
     )
 
 
@@ -669,12 +676,20 @@ def _fresh_block_bar_answer():
 def _fresh_engine_help():
     """Read each engine binary's --help afresh per test; a cached text would leak across tests."""
     from lilbee.providers.fleet.adapters import _warn_once
-    from lilbee.providers.fleet.binary import _help_timeouts, _read_help, _router_release_of
+    from lilbee.providers.fleet.binary import (
+        _help_timeouts,
+        _read_help,
+        _router_release_of,
+        _warn_pack_tool,
+        _warn_path_tool,
+    )
 
     _read_help.cache_clear()
     _router_release_of.cache_clear()
     _help_timeouts.clear()
     _warn_once.cache_clear()
+    _warn_pack_tool.cache_clear()
+    _warn_path_tool.cache_clear()
     yield
     _read_help.cache_clear()
     _router_release_of.cache_clear()
@@ -805,7 +820,11 @@ def real_gguf_parser(monkeypatch: pytest.MonkeyPatch) -> Path:
     is set, which turns the skip into a failure naming it too.
     """
     monkeypatch.setattr(cfg, "models_dir", REAL_MODELS_DIR)
-    monkeypatch.setattr(binary_mod, "_first_use_tool", lambda _tool: None)
+
+    def no_download(tool: EngineTool) -> Path:
+        raise ProviderError(f"{tool.value} is not downloaded for a test")
+
+    monkeypatch.setattr(binary_mod, "_download_on_first_use", no_download)
     try:
         return resolve_engine_tool(EngineTool.GGUF_PARSER)
     except ProviderError:
