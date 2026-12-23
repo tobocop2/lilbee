@@ -181,7 +181,8 @@ class TestCutReasoning:
         assert (out, prompts, first.closed) == (items, [], True)
 
     def test_a_tool_call_ends_the_watch(self):
-        items = [ReasoningDelta("abc"), ToolCallDelta(index=0, id=None, name=None, arguments_delta=None), ReasoningDelta("x" * 90)]
+        call = ToolCallDelta(index=0, id=None, name=None, arguments_delta=None)
+        items = [ReasoningDelta("abc"), call, ReasoningDelta("x" * 90)]
         out, prompts, _, _ = _cut(items, ReasoningLimit(2, LimitPart.ROOM))
         assert (out, prompts) == (items, [])
 
