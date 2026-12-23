@@ -182,6 +182,7 @@ class IkLlamaAdapter:
             "memory": {"sizing": _PIN_SIZING, "rule": None},
             "licenses": pack_licences(
                 self.name.value,
+                VERSION,
                 host,
                 backend.value,
                 _CUDA_LICENCES if backend is IkBackend.CUDA else _CPU_LICENCES,

@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
-import stat
-import zipfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -28,6 +25,7 @@ from lilbee.providers.fleet.engines.choice import (
 )
 from lilbee.providers.fleet.engines.mistral import MISTRAL
 from lilbee.providers.fleet.host_caps import collect
+from tests._archives import make_pack
 from tests.conformance.fake_adapter import FakeAdapter
 
 CELL = "macos-arm64-cpu"
@@ -68,20 +66,15 @@ def mac(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(cfg, "models_dir", models_dir)
     host = collect(system="Darwin", machine="arm64", cpu_info={}, nvidia=None)
     monkeypatch.setattr(runnable, "session_host", lambda: host)
-    wheel = tmp_path / "fixture.whl"
-    with zipfile.ZipFile(wheel, "w") as archive:
-        tool = zipfile.ZipInfo("pkg/bin/mistralrs")
-        tool.external_attr = (stat.S_IFREG | 0o755) << 16
-        archive.writestr(tool, "#!/bin/sh\n")
-        archive.writestr("pkg-1.dist-info/METADATA", "License-Expression: MIT\n")
-    sha = hashlib.sha256(wheel.read_bytes()).hexdigest()
+    wheel = tmp_path / "fixture.tar.gz"
+    sha = make_pack(wheel, tool="mistralrs")
     assert sha != TOP
     adapter = _CellEngine()
     adapter.cell_sha = sha
     monkeypatch.setitem(ADAPTERS, EngineName.MISTRAL, adapter)  # type: ignore[arg-type]
     monkeypatch.setattr(type(MISTRAL), "pin_record", lambda _self: adapter.pin_record())
     lock = pin_lock(_pin(sha)).for_cell(CELL)
-    EngineStore(engines_root(models_dir)).install_from_wheel(lock, wheel)
+    EngineStore(engines_root(models_dir)).install_from_archive(lock, wheel)
     return models_dir
 
 
@@ -103,10 +96,10 @@ def test_the_engine_binary_keeps_the_conflict_text_for_a_build_of_another_wheel(
     mac: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(ADAPTERS[EngineName.MISTRAL], "cell_sha", TOP)
-    with pytest.raises(ProviderError, match="installed from a different wheel than its pin"):
+    with pytest.raises(ProviderError, match="installed from a different pack than its pin"):
         MISTRAL.binary()
 
 
 def test_the_top_digest_still_conflicts_with_a_cell_record(mac: Path) -> None:
-    with pytest.raises(EngineConflictError, match="different wheel"):
+    with pytest.raises(EngineConflictError, match="different pack"):
         EngineStore(engines_root(mac)).complete_build(pin_lock(_pin(TOP)))

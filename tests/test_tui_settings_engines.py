@@ -40,7 +40,7 @@ from lilbee.providers.fleet.host_caps import collect
 from lilbee.providers.roles import WorkerRole
 from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
-from tests._published import render_table, wheel_name
+from tests._published import pack_row, render_table
 from tests._toasts import posted_toasts
 from tests.conformance.fake_adapter import BundledFakeAdapter, FakeAdapter
 
@@ -731,7 +731,7 @@ def test_the_llama_rows_name_the_pack_backend_of_the_host_with_the_real_reads(
     backend = pack_backend(host)
     assert backend
     monkeypatch.setattr(choice, "ADAPTERS", {**choice.ADAPTERS, EngineName.LLAMA: LLAMA})
-    file = wheel_name(EngineName.LLAMA, LLAMA.pin_record()["version"], f"macos-arm64-{backend}")
+    file = pack_row(EngineName.LLAMA, LLAMA.pin_record()["version"], f"macos-arm64-{backend}")
     monkeypatch.setattr(
         engine_manifest, "MANIFESTS", render_table([(file, "1" * 64, _LLAMA_PACK_BYTES)])
     )

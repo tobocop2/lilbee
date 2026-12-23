@@ -1341,26 +1341,26 @@ class EngineOptionsResponse(BaseModel):
     options: list[EngineOptionResponse]
 
 
-WHEEL_CLI_ONLY = "The wheel option works only with the lilbee engine install command."
+ARCHIVE_CLI_ONLY = "The archive option works only with the lilbee engine install command."
 
 
-class RefusesWheel(BaseModel):
-    """Mixin for a remote engine install input: a ``wheel`` entry is refused."""
+class RefusesArchive(BaseModel):
+    """Mixin for a remote engine install input: an ``archive`` entry is refused."""
 
     @model_validator(mode="before")
     @classmethod
-    def _refuse_wheel(cls, data: Any) -> Any:
-        if isinstance(data, dict) and "wheel" in data:
-            raise ValueError(WHEEL_CLI_ONLY)
+    def _refuse_archive(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "archive" in data:
+            raise ValueError(ARCHIVE_CLI_ONLY)
         return data
 
 
 _M = TypeVar("_M", bound=BaseModel)
 
 
-def refusing_wheel(model: type[_M]) -> type[_M]:
-    """A subclass of *model* that refuses a ``wheel`` entry."""
-    return cast("type[_M]", create_model(model.__name__, __base__=(model, RefusesWheel)))
+def refusing_archive(model: type[_M]) -> type[_M]:
+    """A subclass of *model* that refuses an ``archive`` entry."""
+    return cast("type[_M]", create_model(model.__name__, __base__=(model, RefusesArchive)))
 
 
 class HidesInput(BaseModel):
@@ -1374,7 +1374,7 @@ def hiding_input(model: type[_M]) -> type[_M]:
     return cast("type[_M]", create_model(model.__name__, __base__=(model, HidesInput)))
 
 
-class EngineInstallBody(RefusesWheel):
+class EngineInstallBody(RefusesArchive):
     """Request body for installing an engine build from its pack."""
 
     engine: str

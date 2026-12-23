@@ -1,194 +1,386 @@
 [
   {
-    "file": "lilbee_engine_ik_llama_cpp-0+gitacb18b1da8df-3.cuda-py3-none-manylinux_2_34_x86_64.whl",
+    "engine": "ik_llama.cpp",
+    "version": "0+gitacb18b1da8df",
+    "build": 3,
+    "platform": "linux-x86_64",
+    "min_os": "2.34",
+    "backend": "cuda",
     "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261208-ik5/lilbee_engine_ik_llama_cpp-0+gitacb18b1da8df-3.cuda-py3-none-manylinux_2_34_x86_64.whl",
     "sha256": "46eab66cd206a58ecd4b5164a31ce11972cac620de0fe19cfb014499f886dda2",
-    "size": 1131343964
+    "size": 1131343964,
+    "license": "MIT AND LicenseRef-NVIDIA-CUDA-EULA AND Apache-2.0 AND MIT-0 AND Unlicense"
   },
   {
-    "file": "lilbee_engine_ik_llama_cpp-0+gitacb18b1da8df-4.cpu-py3-none-manylinux_2_34_x86_64.whl",
+    "engine": "ik_llama.cpp",
+    "version": "0+gitacb18b1da8df",
+    "build": 4,
+    "platform": "linux-x86_64",
+    "min_os": "2.34",
+    "backend": "cpu",
     "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261208-ik5/lilbee_engine_ik_llama_cpp-0+gitacb18b1da8df-4.cpu-py3-none-manylinux_2_34_x86_64.whl",
     "sha256": "f54f8067f0f7d62a8c46aec0cc06f2d6e34f49fb74de6a9e012db57931548b3f",
-    "size": 17348432
+    "size": 17348432,
+    "license": "MIT AND Apache-2.0 AND MIT-0 AND Unlicense AND LicenseRef-libgomp-exception"
   },
   {
-    "file": "lilbee_engine_llama_cpp-1.13614.1-2.openvino-py3-none-manylinux_2_34_x86_64.whl",
+    "engine": "llama.cpp",
+    "version": "1.13614.1",
+    "build": 2,
+    "platform": "linux-x86_64",
+    "min_os": "2.34",
+    "backend": "openvino",
     "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261223-llama6/lilbee_engine_llama_cpp-1.13614.1-2.openvino-py3-none-manylinux_2_34_x86_64.whl",
     "sha256": "eba8489e6c8163795ab0a106387aca970a492f4ca1fe1ba7c881a11a6348d324",
-    "size": 99103507
+    "size": 99103507,
+    "license": "MIT AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND ISC AND MIT-0 AND Unlicense"
   },
   {
-    "file": "lilbee_engine_llama_cpp-1.13614.1-4.cpu-py3-none-manylinux_2_34_x86_64.whl",
+    "engine": "llama.cpp",
+    "version": "1.13614.1",
+    "build": 4,
+    "platform": "linux-x86_64",
+    "min_os": "2.34",
+    "backend": "cpu",
     "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261223-llama6/lilbee_engine_llama_cpp-1.13614.1-4.cpu-py3-none-manylinux_2_34_x86_64.whl",
     "sha256": "2ea67fd3a85838b53cee4d3197c0a26b6762ae83a8dfb3e4ac8e54267073191e",
-    "size": 48789700
+    "size": 48789700,
+    "license": "MIT AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND ISC AND MIT-0 AND Unlicense"
   },
   {
-    "file": "lilbee_engine_llama_cpp-1.13614.1-4.cuda-py3-none-manylinux_2_34_x86_64.whl",
+    "engine": "llama.cpp",
+    "version": "1.13614.1",
+    "build": 4,
+    "platform": "linux-x86_64",
+    "min_os": "2.34",
+    "backend": "cuda",
     "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261223-llama6/lilbee_engine_llama_cpp-1.13614.1-4.cuda-py3-none-manylinux_2_34_x86_64.whl",
     "sha256": "2efcd79ebc8ba53cc0af61733e7b22403420f725657da2bf5c73e8b066a374bb",
-    "size": 800824909
+    "size": 800824909,
+    "license": "MIT AND LicenseRef-NVIDIA-CUDA-EULA AND Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND ISC AND MIT-0 AND Unlicense"
   },
   {
-    "file": "lilbee_engine_llama_cpp-1.13614.1-4.metal-py3-none-macosx_14_0_arm64.whl",
+    "engine": "llama.cpp",
+    "version": "1.13614.1",
+    "build": 4,
+    "platform": "macos-arm64",
+    "min_os": "14.0",
+    "backend": "metal",
     "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261223-llama6/lilbee_engine_llama_cpp-1.13614.1-4.metal-py3-none-macosx_14_0_arm64.whl",
     "sha256": "b66da9403d1bbde0a0b62971d0c9cd2d9439cf233d8f58c7f0143e78f6321087",
-    "size": 52440624
+    "size": 52440624,
+    "license": "MIT AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND ISC AND MIT-0 AND Unlicense"
   },
   {
-    "file": "lilbee_engine_llama_cpp-1.13614.1-4.rocm-py3-none-manylinux_2_34_x86_64.whl",
+    "engine": "llama.cpp",
+    "version": "1.13614.1",
+    "build": 4,
+    "platform": "linux-x86_64",
+    "min_os": "2.34",
+    "backend": "rocm",
     "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261223-llama6/lilbee_engine_llama_cpp-1.13614.1-4.rocm-py3-none-manylinux_2_34_x86_64.whl",
     "sha256": "e9518a67f5ffa070ced2cc7c660d1bd3fbf8211c88d5ee0e52f59a79f850414c",
-    "size": 622393996
+    "size": 622393996,
+    "license": "MIT AND BSD-3-Clause AND NCSA AND Apache-2.0 WITH LLVM-exception AND Apache-2.0 AND BSD-2-Clause AND ISC AND MIT-0 AND Unlicense"
   },
   {
-    "file": "lilbee_engine_llama_cpp-1.13614.1-4.vulkan-py3-none-manylinux_2_34_x86_64.whl",
+    "engine": "llama.cpp",
+    "version": "1.13614.1",
+    "build": 4,
+    "platform": "linux-x86_64",
+    "min_os": "2.34",
+    "backend": "vulkan",
     "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261223-llama6/lilbee_engine_llama_cpp-1.13614.1-4.vulkan-py3-none-manylinux_2_34_x86_64.whl",
     "sha256": "303213f02255eba511f1ce67a164868d75b2056495e7804896a1d1cfcd9ed6c7",
-    "size": 53439714
+    "size": 53439714,
+    "license": "MIT AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND ISC AND MIT-0 AND Unlicense"
   },
   {
-    "file": "lilbee_engine_llama_cpp-1.13614.1-5.cpu-py3-none-win_amd64.whl",
+    "engine": "llama.cpp",
+    "version": "1.13614.1",
+    "build": 5,
+    "platform": "windows-x86_64",
+    "min_os": null,
+    "backend": "cpu",
     "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261223-llama6/lilbee_engine_llama_cpp-1.13614.1-5.cpu-py3-none-win_amd64.whl",
     "sha256": "5a5a651524f672a33412a9c3728104a3323a84f144b652d6da4255aeb5c960d3",
-    "size": 41629869
+    "size": 41629869,
+    "license": "MIT AND LicenseRef-Microsoft-VC-Runtime AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND ISC AND MIT-0 AND Unlicense"
   },
   {
-    "file": "lilbee_engine_llama_cpp-1.13614.1-5.cuda-py3-none-win_amd64.whl",
+    "engine": "llama.cpp",
+    "version": "1.13614.1",
+    "build": 5,
+    "platform": "windows-x86_64",
+    "min_os": null,
+    "backend": "cuda",
     "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261223-llama6/lilbee_engine_llama_cpp-1.13614.1-5.cuda-py3-none-win_amd64.whl",
     "sha256": "5377403aaa1fd2408d2c36e37261989184889d4f0dbd946aae8127f81bfa7c9b",
-    "size": 825993221
+    "size": 825993221,
+    "license": "MIT AND LicenseRef-NVIDIA-CUDA-EULA AND LicenseRef-Microsoft-VC-Runtime AND Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND ISC AND MIT-0 AND Unlicense"
   },
   {
-    "file": "lilbee_engine_llama_cpp-1.13614.1-5.vulkan-py3-none-win_amd64.whl",
+    "engine": "llama.cpp",
+    "version": "1.13614.1",
+    "build": 5,
+    "platform": "windows-x86_64",
+    "min_os": null,
+    "backend": "vulkan",
     "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261223-llama6/lilbee_engine_llama_cpp-1.13614.1-5.vulkan-py3-none-win_amd64.whl",
     "sha256": "c1169a182dd6894e97b9c558419570a6e5305b7ec2c159eb83bcd0129a57b340",
-    "size": 41278048
+    "size": 41278048,
+    "license": "MIT AND LicenseRef-Microsoft-VC-Runtime AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND ISC AND MIT-0 AND Unlicense"
   },
   {
-    "file": "lilbee_engine_mistral_rs-0.9.5-2.cpu-py3-none-manylinux_2_35_x86_64.whl",
+    "engine": "mistral.rs",
+    "version": "0.9.5",
+    "build": 2,
+    "platform": "linux-x86_64",
+    "min_os": "2.35",
+    "backend": "cpu",
     "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261125-mistralrs/lilbee_engine_mistral_rs-0.9.5-2.cpu-py3-none-manylinux_2_35_x86_64.whl",
     "sha256": "35c70ed067923c185a5275d57c8582c9efac087022fc2b7d5486f6385e9b7ee6",
-    "size": 36675722
+    "size": 36675722,
+    "license": "MIT AND 0BSD AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND CDLA-Permissive-2.0 AND ISC AND MPL-2.0 AND OpenSSL AND Unicode-3.0 AND Zlib"
   },
   {
-    "file": "lilbee_engine_mistral_rs-0.9.5-2.cpu-py3-none-win_amd64.whl",
+    "engine": "mistral.rs",
+    "version": "0.9.5",
+    "build": 2,
+    "platform": "windows-x86_64",
+    "min_os": null,
+    "backend": "cpu",
     "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261125-mistralrs/lilbee_engine_mistral_rs-0.9.5-2.cpu-py3-none-win_amd64.whl",
     "sha256": "f4c22d36171ff99d9e8ec9a11fd46cc0d2edb84fd31bc6194e981304ee377cd7",
-    "size": 33421613
+    "size": 33421613,
+    "license": "MIT AND 0BSD AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND CDLA-Permissive-2.0 AND ISC AND MPL-2.0 AND OpenSSL AND Unicode-3.0 AND Zlib AND LicenseRef-Microsoft-VC-Runtime"
   },
   {
-    "file": "lilbee_engine_mistral_rs-0.9.5-2.cuda_sm100-py3-none-manylinux_2_35_x86_64.whl",
+    "engine": "mistral.rs",
+    "version": "0.9.5",
+    "build": 2,
+    "platform": "linux-x86_64",
+    "min_os": "2.35",
+    "backend": "cuda-sm100",
     "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261125-mistralrs/lilbee_engine_mistral_rs-0.9.5-2.cuda_sm100-py3-none-manylinux_2_35_x86_64.whl",
     "sha256": "a027766de06b18e2ede8234c08f17d1d4236e5034e62a9eb4950aa7f20402f81",
-    "size": 1121620966
+    "size": 1121620966,
+    "license": "MIT AND 0BSD AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND CDLA-Permissive-2.0 AND ISC AND MPL-2.0 AND OpenSSL AND Unicode-3.0 AND Zlib AND LicenseRef-NVIDIA-CUDA-EULA"
   },
   {
-    "file": "lilbee_engine_mistral_rs-0.9.5-2.cuda_sm120-py3-none-manylinux_2_35_x86_64.whl",
+    "engine": "mistral.rs",
+    "version": "0.9.5",
+    "build": 2,
+    "platform": "linux-x86_64",
+    "min_os": "2.35",
+    "backend": "cuda-sm120",
     "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261125-mistralrs/lilbee_engine_mistral_rs-0.9.5-2.cuda_sm120-py3-none-manylinux_2_35_x86_64.whl",
     "sha256": "83bbfc1c7e20780707b5990fba0386df3a625abf6dd6ca60341efe0cbb42de01",
-    "size": 1118555961
+    "size": 1118555961,
+    "license": "MIT AND 0BSD AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND CDLA-Permissive-2.0 AND ISC AND MPL-2.0 AND OpenSSL AND Unicode-3.0 AND Zlib AND LicenseRef-NVIDIA-CUDA-EULA"
   },
   {
-    "file": "lilbee_engine_mistral_rs-0.9.5-2.cuda_sm80-py3-none-manylinux_2_35_x86_64.whl",
+    "engine": "mistral.rs",
+    "version": "0.9.5",
+    "build": 2,
+    "platform": "linux-x86_64",
+    "min_os": "2.35",
+    "backend": "cuda-sm80",
     "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261125-mistralrs/lilbee_engine_mistral_rs-0.9.5-2.cuda_sm80-py3-none-manylinux_2_35_x86_64.whl",
     "sha256": "07976991691ce2188eaa4a43293ae7fbb85dac253e8f79bc3cc3fc2f3ee43eae",
-    "size": 1119497348
+    "size": 1119497348,
+    "license": "MIT AND 0BSD AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND CDLA-Permissive-2.0 AND ISC AND MPL-2.0 AND OpenSSL AND Unicode-3.0 AND Zlib AND LicenseRef-NVIDIA-CUDA-EULA"
   },
   {
-    "file": "lilbee_engine_mistral_rs-0.9.5-2.cuda_sm86-py3-none-manylinux_2_35_x86_64.whl",
+    "engine": "mistral.rs",
+    "version": "0.9.5",
+    "build": 2,
+    "platform": "linux-x86_64",
+    "min_os": "2.35",
+    "backend": "cuda-sm86",
     "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261125-mistralrs/lilbee_engine_mistral_rs-0.9.5-2.cuda_sm86-py3-none-manylinux_2_35_x86_64.whl",
     "sha256": "74f15bf25cb9112947175b513533a6438d87016a66c5edaa4dc9de19813b3e2f",
-    "size": 1118748956
+    "size": 1118748956,
+    "license": "MIT AND 0BSD AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND CDLA-Permissive-2.0 AND ISC AND MPL-2.0 AND OpenSSL AND Unicode-3.0 AND Zlib AND LicenseRef-NVIDIA-CUDA-EULA"
   },
   {
-    "file": "lilbee_engine_mistral_rs-0.9.5-2.cuda_sm89-py3-none-manylinux_2_35_x86_64.whl",
+    "engine": "mistral.rs",
+    "version": "0.9.5",
+    "build": 2,
+    "platform": "linux-x86_64",
+    "min_os": "2.35",
+    "backend": "cuda-sm89",
     "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261125-mistralrs/lilbee_engine_mistral_rs-0.9.5-2.cuda_sm89-py3-none-manylinux_2_35_x86_64.whl",
     "sha256": "fbd58aa532ba8f1a6491b4be9c90a247534e25f97d7474f0b0c2fc4d41c3629e",
-    "size": 1096363057
+    "size": 1096363057,
+    "license": "MIT AND 0BSD AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND CDLA-Permissive-2.0 AND ISC AND MPL-2.0 AND OpenSSL AND Unicode-3.0 AND Zlib AND LicenseRef-NVIDIA-CUDA-EULA"
   },
   {
-    "file": "lilbee_engine_mistral_rs-0.9.5-2.cuda_sm90-py3-none-manylinux_2_35_x86_64.whl",
+    "engine": "mistral.rs",
+    "version": "0.9.5",
+    "build": 2,
+    "platform": "linux-x86_64",
+    "min_os": "2.35",
+    "backend": "cuda-sm90",
     "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261125-mistralrs/lilbee_engine_mistral_rs-0.9.5-2.cuda_sm90-py3-none-manylinux_2_35_x86_64.whl",
     "sha256": "9547e8afe2ddcb8a94eea4ac20cc2ba76222adc324d2aa51491b90110173cb44",
-    "size": 1104148600
+    "size": 1104148600,
+    "license": "MIT AND 0BSD AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND CDLA-Permissive-2.0 AND ISC AND MPL-2.0 AND OpenSSL AND Unicode-3.0 AND Zlib AND LicenseRef-NVIDIA-CUDA-EULA"
   },
   {
-    "file": "lilbee_engine_mistral_rs-0.9.5-2.metal-py3-none-macosx_15_0_arm64.whl",
+    "engine": "mistral.rs",
+    "version": "0.9.5",
+    "build": 2,
+    "platform": "macos-arm64",
+    "min_os": "15.0",
+    "backend": "metal",
     "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261125-mistralrs/lilbee_engine_mistral_rs-0.9.5-2.metal-py3-none-macosx_15_0_arm64.whl",
     "sha256": "f21ef879a4072e4ba3a98910eb87908ae7a219c8d8c0cfbe4a715de3e5f1019a",
-    "size": 50923670
+    "size": 50923670,
+    "license": "MIT AND 0BSD AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND CDLA-Permissive-2.0 AND ISC AND MPL-2.0 AND OpenSSL AND Unicode-3.0 AND Zlib"
   },
   {
-    "file": "lilbee_engine_mlx-0.32.2-3.metal-py3-none-macosx_14_0_arm64.whl",
+    "engine": "mlx",
+    "version": "0.32.2",
+    "build": 3,
+    "platform": "macos-arm64",
+    "min_os": "14.0",
+    "backend": "metal",
     "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261223-mlx3/lilbee_engine_mlx-0.32.2-3.metal-py3-none-macosx_14_0_arm64.whl",
     "sha256": "5253af7196d3271211a97c0fa36b9d2eb47b949da3023c7b96c4fe19ffc76431",
-    "size": 117121864
+    "size": 117121864,
+    "license": "MIT AND 0BSD AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND CC0-1.0 AND CNRI-Python AND ISC AND MPL-2.0 AND PSF-2.0 AND TCL AND X11 AND Zlib AND bzip2-1.0.6"
   },
   {
-    "file": "lilbee_engine_ovms-2026.4.1-1.openvino-py3-none-manylinux_2_35_x86_64.whl",
+    "engine": "ovms",
+    "version": "2026.4.1",
+    "build": 1,
+    "platform": "linux-x86_64",
+    "min_os": "2.35",
+    "backend": "openvino",
     "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261206-ovms/lilbee_engine_ovms-2026.4.1-1.openvino-py3-none-manylinux_2_35_x86_64.whl",
     "sha256": "f129ed040dfe14ed36099de01f473ca9bb2222965af1292cd5a6e1ca87f2c40d",
-    "size": 208660397
+    "size": 208660397,
+    "license": "Apache-2.0 AND MIT AND BSD-2-Clause AND BSD-3-Clause AND ISC AND Zlib AND BSL-1.0 AND Unicode-3.0 AND curl AND libpng-2.0 AND IJG AND OpenSSL AND LicenseRef-Intel-Simplified-Software-License AND LicenseRef-libgit2-linking-exception AND LicenseRef-ittnotify-GPL-2.0-option"
   },
   {
-    "file": "lilbee_engine_ovms-2026.4.1-1.openvino-py3-none-win_amd64.whl",
+    "engine": "ovms",
+    "version": "2026.4.1",
+    "build": 1,
+    "platform": "windows-x86_64",
+    "min_os": null,
+    "backend": "openvino",
     "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261206-ovms/lilbee_engine_ovms-2026.4.1-1.openvino-py3-none-win_amd64.whl",
     "sha256": "d5fc875d08ba7d5671a66123cc3136686c3db469e07fafc84baa3773b376eb42",
-    "size": 114525433
+    "size": 114525433,
+    "license": "Apache-2.0 AND MIT AND BSD-2-Clause AND BSD-3-Clause AND ISC AND Zlib AND BSL-1.0 AND Unicode-3.0 AND curl AND libpng-2.0 AND IJG AND OpenSSL AND LicenseRef-Intel-Simplified-Software-License AND LicenseRef-libgit2-linking-exception AND LicenseRef-ittnotify-GPL-2.0-option AND LicenseRef-Microsoft-VC-Runtime"
   },
   {
-    "file": "lilbee_engine_tei-1.9.4-1.cpu-py3-none-manylinux_2_34_x86_64.whl",
+    "engine": "tei",
+    "version": "1.9.4",
+    "build": 1,
+    "platform": "linux-x86_64",
+    "min_os": "2.34",
+    "backend": "cpu",
     "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261118/lilbee_engine_tei-1.9.4-1.cpu-py3-none-manylinux_2_34_x86_64.whl",
     "sha256": "a92f666c0cdc825f173c3e29486c409a4b5435d037f57d3a60f970844eaf09b8",
-    "size": 13045675
+    "size": 13045675,
+    "license": "Apache-2.0 AND BSD-3-Clause AND CC0-1.0 AND ISC AND MIT AND MPL-2.0 AND Unicode-3.0"
   },
   {
-    "file": "lilbee_engine_tei-1.9.4-1.metal-py3-none-macosx_14_0_arm64.whl",
+    "engine": "tei",
+    "version": "1.9.4",
+    "build": 1,
+    "platform": "macos-arm64",
+    "min_os": "14.0",
+    "backend": "metal",
     "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261118/lilbee_engine_tei-1.9.4-1.metal-py3-none-macosx_14_0_arm64.whl",
     "sha256": "adef1ba024f7fd18e65f335820cd9d6169eee5a3ca823108650bf67a45afed04",
-    "size": 9494777
+    "size": 9494777,
+    "license": "Apache-2.0 AND BSD-3-Clause AND CC0-1.0 AND ISC AND MIT AND MPL-2.0 AND Unicode-3.0"
   },
   {
-    "file": "lilbee_engine_tei-1.9.4-2.cuda_sm100-py3-none-manylinux_2_34_x86_64.whl",
+    "engine": "tei",
+    "version": "1.9.4",
+    "build": 2,
+    "platform": "linux-x86_64",
+    "min_os": "2.34",
+    "backend": "cuda-sm100",
     "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261208-tei/lilbee_engine_tei-1.9.4-2.cuda_sm100-py3-none-manylinux_2_34_x86_64.whl",
     "sha256": "81a98b2491bcbbb04ea9cb2f92e3d0d5b9f6d89867db5b7d096f0245ee2d90ec",
-    "size": 690828056
+    "size": 690828056,
+    "license": "Apache-2.0 AND BSD-3-Clause AND CC0-1.0 AND ISC AND MIT AND MPL-2.0 AND Unicode-3.0 AND LicenseRef-NVIDIA-CUDA-EULA"
   },
   {
-    "file": "lilbee_engine_tei-1.9.4-2.cuda_sm120-py3-none-manylinux_2_34_x86_64.whl",
+    "engine": "tei",
+    "version": "1.9.4",
+    "build": 2,
+    "platform": "linux-x86_64",
+    "min_os": "2.34",
+    "backend": "cuda-sm120",
     "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261208-tei/lilbee_engine_tei-1.9.4-2.cuda_sm120-py3-none-manylinux_2_34_x86_64.whl",
     "sha256": "fd1758bd4045ab1116e6b440f7c2049c2f299df046994bebe5358e52b12848cd",
-    "size": 690093895
+    "size": 690093895,
+    "license": "Apache-2.0 AND BSD-3-Clause AND CC0-1.0 AND ISC AND MIT AND MPL-2.0 AND Unicode-3.0 AND LicenseRef-NVIDIA-CUDA-EULA"
   },
   {
-    "file": "lilbee_engine_tei-1.9.4-2.cuda_sm75-py3-none-manylinux_2_34_x86_64.whl",
+    "engine": "tei",
+    "version": "1.9.4",
+    "build": 2,
+    "platform": "linux-x86_64",
+    "min_os": "2.34",
+    "backend": "cuda-sm75",
     "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261208-tei/lilbee_engine_tei-1.9.4-2.cuda_sm75-py3-none-manylinux_2_34_x86_64.whl",
     "sha256": "d9de7a6fc491ce148296e9df570f429507591526053327991a6751f2736662fa",
-    "size": 601644316
+    "size": 601644316,
+    "license": "Apache-2.0 AND BSD-3-Clause AND CC0-1.0 AND ISC AND MIT AND MPL-2.0 AND Unicode-3.0 AND LicenseRef-NVIDIA-CUDA-EULA"
   },
   {
-    "file": "lilbee_engine_tei-1.9.4-2.cuda_sm80-py3-none-manylinux_2_34_x86_64.whl",
+    "engine": "tei",
+    "version": "1.9.4",
+    "build": 2,
+    "platform": "linux-x86_64",
+    "min_os": "2.34",
+    "backend": "cuda-sm80",
     "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261208-tei/lilbee_engine_tei-1.9.4-2.cuda_sm80-py3-none-manylinux_2_34_x86_64.whl",
     "sha256": "0bd416bdad404a89838464025d53fe876adc26d80e7ae636524195f562d8bfc7",
-    "size": 683480360
+    "size": 683480360,
+    "license": "Apache-2.0 AND BSD-3-Clause AND CC0-1.0 AND ISC AND MIT AND MPL-2.0 AND Unicode-3.0 AND LicenseRef-NVIDIA-CUDA-EULA"
   },
   {
-    "file": "lilbee_engine_tei-1.9.4-2.cuda_sm86-py3-none-manylinux_2_34_x86_64.whl",
+    "engine": "tei",
+    "version": "1.9.4",
+    "build": 2,
+    "platform": "linux-x86_64",
+    "min_os": "2.34",
+    "backend": "cuda-sm86",
     "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261208-tei/lilbee_engine_tei-1.9.4-2.cuda_sm86-py3-none-manylinux_2_34_x86_64.whl",
     "sha256": "5438eaaf0fbaadf9ce98ee204157894fbc4623bd2b49ffbbd4359f4193c0ea71",
-    "size": 683087020
+    "size": 683087020,
+    "license": "Apache-2.0 AND BSD-3-Clause AND CC0-1.0 AND ISC AND MIT AND MPL-2.0 AND Unicode-3.0 AND LicenseRef-NVIDIA-CUDA-EULA"
   },
   {
-    "file": "lilbee_engine_tei-1.9.4-2.cuda_sm89-py3-none-manylinux_2_34_x86_64.whl",
+    "engine": "tei",
+    "version": "1.9.4",
+    "build": 2,
+    "platform": "linux-x86_64",
+    "min_os": "2.34",
+    "backend": "cuda-sm89",
     "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261208-tei/lilbee_engine_tei-1.9.4-2.cuda_sm89-py3-none-manylinux_2_34_x86_64.whl",
     "sha256": "0ed7c8d945ba4f465c038b814e46cd878ea65e63a0655912a602bf02a32556fc",
-    "size": 682557282
+    "size": 682557282,
+    "license": "Apache-2.0 AND BSD-3-Clause AND CC0-1.0 AND ISC AND MIT AND MPL-2.0 AND Unicode-3.0 AND LicenseRef-NVIDIA-CUDA-EULA"
   },
   {
-    "file": "lilbee_engine_tei-1.9.4-2.cuda_sm90-py3-none-manylinux_2_34_x86_64.whl",
+    "engine": "tei",
+    "version": "1.9.4",
+    "build": 2,
+    "platform": "linux-x86_64",
+    "min_os": "2.34",
+    "backend": "cuda-sm90",
     "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261208-tei/lilbee_engine_tei-1.9.4-2.cuda_sm90-py3-none-manylinux_2_34_x86_64.whl",
     "sha256": "c81bc81f80e96bd4ded7f94ad9839311893868b07628e50aa050908e7a1f2fc9",
-    "size": 685103809
+    "size": 685103809,
+    "license": "Apache-2.0 AND BSD-3-Clause AND CC0-1.0 AND ISC AND MIT AND MPL-2.0 AND Unicode-3.0 AND LicenseRef-NVIDIA-CUDA-EULA"
   }
 ]

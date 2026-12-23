@@ -262,7 +262,7 @@ class TeiAdapter:
             "launch": _PIN_LAUNCH,
             "platforms": platforms,
             "memory": {"sizing": None, "rule": MemoryKind.FIXED_RESERVE.value},
-            "licenses": pack_licences(self.name.value, host, backend, ["Apache-2.0"]),
+            "licenses": pack_licences(self.name.value, _VERSION, host, backend, ["Apache-2.0"]),
         }
 
     def role_spec(

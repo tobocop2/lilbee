@@ -12,7 +12,7 @@ body="${1:?usage: open_pack_list_pr.sh <body-file>}"
 sync_branch=chore/engine-pack-sync
 list_branch=chore/engine-pack-list
 title="Add the published engine packs"
-records=(src/lilbee/providers/fleet/engine_packs.json src/lilbee/providers/fleet/engine_licences.json)
+records=(src/lilbee/providers/fleet/engine_packs.json)
 
 if git diff --quiet -- "${records[@]}"; then
   echo "the pack list did not move; nothing to do"

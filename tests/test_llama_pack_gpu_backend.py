@@ -13,7 +13,7 @@ from lilbee.providers.fleet import engine_manifest, first_use, gpu_hardware, hos
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.llama import _ROCM_GFX, LlamaCppAdapter, pack_backend
 from lilbee.providers.fleet.host_caps import HostCaps, collect, gfx_target
-from tests._published import render_table, wheel_name
+from tests._published import pack_row, render_table
 
 AMD = 0x1002
 INTEL = 0x8086
@@ -192,7 +192,7 @@ def test_the_pack_pin_names_the_cell_of_the_gpu_pack(
     monkeypatch.setattr(
         engine_manifest,
         "MANIFESTS",
-        render_table([(wheel_name(EngineName.LLAMA, VERSION, cell), SHA, 1)]),
+        render_table([(pack_row(EngineName.LLAMA, VERSION, cell), SHA, 1)]),
     )
     pin = LlamaCppAdapter().pack_pin()
     assert pin["backend"] == cell.rsplit("-", 1)[1]

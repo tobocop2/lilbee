@@ -65,7 +65,7 @@ _LICENCES = [
     "AND LicenseRef-Intel-Simplified-Software-License "
     "AND LicenseRef-libgit2-linking-exception AND LicenseRef-ittnotify-GPL-2.0-option"
 ]
-"""The licence expression of the Linux pack; the wheel of the pack states the same one."""
+"""The licence expression of the Linux pack; the pack states the same one."""
 _WINDOWS_TERM = "LicenseRef-Microsoft-VC-Runtime"
 """The licence term of the Windows pack's Visual C++ runtime files; the pack tools read it here."""
 _WINDOWS_LICENCES = [f"{_LICENCES[0]} AND {_WINDOWS_TERM}"]
@@ -220,7 +220,11 @@ class OvmsAdapter:
             "platforms": pack_platforms(self.name.value, _VERSION, host, _BACKEND),
             "memory": {"sizing": None, "rule": None},
             "licenses": pack_licences(
-                self.name.value, host, _BACKEND, _WINDOWS_LICENCES if windows else _LICENCES
+                self.name.value,
+                _VERSION,
+                host,
+                _BACKEND,
+                _WINDOWS_LICENCES if windows else _LICENCES,
             ),
             "libraries": self.pack_libraries(host.os),
         }

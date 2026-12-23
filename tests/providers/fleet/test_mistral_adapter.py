@@ -3,14 +3,11 @@
 from __future__ import annotations
 
 import dataclasses
-import hashlib
 import json
 import os
 import shlex
-import stat
 import subprocess
 import sys
-import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -58,6 +55,7 @@ from lilbee.providers.gguf_meta import snapshot_entry_of_blob
 from lilbee.providers.roles import RoleTarget, WorkerRole
 from lilbee.server.route_names import name_routes
 from lilbee.server.routes import engines as routes
+from tests._archives import make_pack as make_archive
 from tests._gguf_fixture import cut_file_of
 from tests._litestar_test_client import create_test_client
 from tests._published import publish
@@ -859,13 +857,8 @@ def test_the_probes_answer_unknown_without_running_the_binary(tmp_path: Path) ->
 
 
 def make_pack(path: Path) -> str:
-    """A wheel with one executable under pkg/bin and an MIT licence; returns its sha256."""
-    with zipfile.ZipFile(path, "w") as archive:
-        tool = zipfile.ZipInfo("pkg/bin/mistralrs")
-        tool.external_attr = (stat.S_IFREG | 0o755) << 16
-        archive.writestr(tool, "#!/bin/sh\n")
-        archive.writestr("pkg-1.dist-info/METADATA", "License-Expression: MIT\n")
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    """A pack with one executable in bin and an MIT licence; returns its sha256."""
+    return make_archive(path, tool="mistralrs")
 
 
 def test_a_missing_install_is_not_found_for_the_callers(
@@ -886,14 +879,14 @@ def test_the_engine_counts_as_installed_only_with_a_record_and_finds_its_tool(
     assert EngineName.MISTRAL not in installed_engines()
     with pytest.raises(ProviderError, match=r"engine install mistral\.rs"):
         MISTRAL.binary()
-    sha = make_pack(tmp_path / "pack.whl")
+    sha = make_pack(tmp_path / "pack.tar.gz")
     publish(monkeypatch, EngineName.MISTRAL, sha)
     pin = MISTRAL.pin_record()
     assert (pin["engine"], pin["backend"]) == ("mistral.rs", "cpu")
     lock = PinLock(pin["engine"], pin["version"], pin["backend"], {}, ("MIT",), sha, "mistralrs")
-    EngineStore(engines_root(cfg.models_dir)).install_from_wheel(lock, tmp_path / "pack.whl")
+    EngineStore(engines_root(cfg.models_dir)).install_from_archive(lock, tmp_path / "pack.tar.gz")
     assert EngineName.MISTRAL in installed_engines()
-    assert MISTRAL.binary().parts[-3:] == ("pkg", "bin", "mistralrs")
+    assert MISTRAL.binary().parts[-2:] == ("bin", "mistralrs")
 
 
 def test_a_pin_with_no_published_pack_refuses_a_lock(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -916,9 +909,9 @@ def test_the_reason_for_a_cpu_archive_reaches_the_user_through_install(
 ) -> None:
     monkeypatch.setattr(cfg, "models_dir", tmp_path / "models")
     monkeypatch.setattr(runnable, "detect", host)
-    sha = make_pack(tmp_path / "pack.whl")
+    sha = make_pack(tmp_path / "pack.tar.gz")
     publish(monkeypatch, EngineName.MISTRAL, sha)
-    built = engine_service.install("mistral.rs", tmp_path / "pack.whl")
+    built = engine_service.install("mistral.rs", tmp_path / "pack.tar.gz")
     assert (built.backend, reason in built.note) == ("cpu", True)
 
 
@@ -1005,11 +998,11 @@ def test_an_install_reads_the_host_now_and_a_list_reads_the_cached_host(
     monkeypatch.setattr(host_caps, "detect", detect_now)
     runnable.session_host()
     has_gpu[0] = True
-    sha = make_pack(tmp_path / "pack.whl")
+    sha = make_pack(tmp_path / "pack.tar.gz")
     publish(monkeypatch, EngineName.MISTRAL, sha, key="linux-x86_64-cuda-sm89")
     installed_engines()
     assert reads == [False]
-    built = engine_service.install("mistral.rs", tmp_path / "pack.whl")
+    built = engine_service.install("mistral.rs", tmp_path / "pack.tar.gz")
     assert (built.backend, built.note, reads) == ("cuda-sm89", "", [False, True])
     assert EngineName.MISTRAL in installed_engines()
     assert reads == [False, True]
@@ -1067,9 +1060,9 @@ def test_a_cold_list_with_a_build_in_the_store_reads_the_host_once(
 
     monkeypatch.setattr(runnable, "detect", detect_now)
     monkeypatch.setattr(host_caps, "detect", detect_now)
-    sha = make_pack(tmp_path / "pack.whl")
+    sha = make_pack(tmp_path / "pack.tar.gz")
     publish(monkeypatch, EngineName.MISTRAL, sha)
-    engine_service.install("mistral.rs", tmp_path / "pack.whl")
+    engine_service.install("mistral.rs", tmp_path / "pack.tar.gz")
     runnable._read_host.cache_clear()
     reads.clear()
     assert EngineName.MISTRAL in installed_engines()

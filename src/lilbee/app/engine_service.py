@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import zipfile
 from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
@@ -38,6 +37,7 @@ from lilbee.providers.fleet.binary import (
     llama_server_ready,
     llama_server_source,
 )
+from lilbee.providers.fleet.engine_archive import UNREADABLE_ARCHIVE
 from lilbee.providers.fleet.engine_manifest import UnsupportedOsError, cell_key, host_cell
 from lilbee.providers.fleet.engine_store import (
     BuildStamp,
@@ -53,7 +53,7 @@ from lilbee.providers.fleet.engine_store import (
     MissingPackError,
     PackUrlError,
     StorePathError,
-    UnsafeWheelError,
+    UnsafeArchiveError,
     UnsupportedPlatformError,
     engines_root,
     fetch_frozen,
@@ -186,20 +186,9 @@ _STORE_REFUSALS = (
     LicenceRefusedError,
     MissingPackError,
     PackUrlError,
-    UnsafeWheelError,
+    UnsafeArchiveError,
     UnsupportedOsError,
     UnsupportedPlatformError,
-)
-
-
-# What the zip reader raises for a pinned file the store cannot read: a bad archive,
-# METADATA that is not UTF-8, an encrypted member, a compression method it lacks.
-_UNREADABLE_WHEEL = (
-    OSError,
-    zipfile.BadZipFile,
-    UnicodeDecodeError,
-    RuntimeError,
-    NotImplementedError,
 )
 
 
@@ -798,7 +787,7 @@ class EngineState(StrEnum):
 
     ``USER_INSTALLED`` is an engine the user installed outside lilbee, such as a binary on PATH.
     ``DIFFERS_FROM_PIN`` is a build on disk of an engine that is not installed: another
-    version, another backend, or another wheel than the pin names.
+    version, another backend, or another pack than the pin names.
     """
 
     INSTALLED = "installed"
@@ -939,22 +928,22 @@ class ToolCancelledError(TaskCancelledError):
 
 def install(
     name: str,
-    wheel: Path | None = None,
+    archive: Path | None = None,
     on_update: Callable[[DownloadProgress], None] | None = None,
     on_retry: Callable[[str], None] | None = None,
     cancel: CancelSignal | None = None,
 ) -> InstalledBuild:
-    """Install the pinned build of engine *name* from *wheel*, a pack, or its release URL.
+    """Install the pinned build of engine *name* from *archive*, a pack, or its release URL.
 
     *on_update* hears the download bytes. *on_retry* hears each failed attempt with its
     cause and attempt number. A set *cancel* ends the download, also while it waits to try again.
 
     The host gate and the cell for this computer run first. The store checks the digest,
-    the licence and the files of the wheel and writes the record.
+    the licence and the files of the pack and writes the record.
     """
     adapter = _installable(name)
     try:
-        return _install_adapter(adapter, name, wheel, on_update, on_retry, cancel)
+        return _install_adapter(adapter, name, archive, on_update, on_retry, cancel)
     except EngineRefusedError as exc:
         raise EngineInstallRefusedError(str(exc)) from exc
 
@@ -962,7 +951,7 @@ def install(
 def _install_adapter(
     adapter: EngineAdapter,
     name: str,
-    wheel: Path | None,
+    archive: Path | None,
     on_update: Callable[[DownloadProgress], None] | None,
     on_retry: Callable[[str], None] | None,
     cancel: CancelSignal | None,
@@ -973,7 +962,7 @@ def _install_adapter(
             raise EngineRefusedError(
                 f"Engine {name} ships with lilbee. There is nothing to install."
             )
-        pack = _install_llama_pack(wheel, on_update, on_retry, cancel)
+        pack = _install_llama_pack(archive, on_update, on_retry, cancel)
         _install_tools(name, pack, on_update, on_retry, cancel)
         return pack
     host = refresh_session_host()
@@ -995,7 +984,7 @@ def _install_adapter(
     try:
         cell = host_cell(lock, host)
         lock = lock.for_cell(cell)
-        if wheel is None:
+        if archive is None:
             on_bytes = make_download_callback(on_update) if on_update is not None else None
             store.ensure(
                 lock,
@@ -1009,10 +998,10 @@ def _install_adapter(
                 ),
             )
         else:
-            store.install_from_wheel(lock, wheel)
+            store.install_from_archive(lock, archive)
     except _STORE_REFUSALS as exc:
         raise EngineRefusedError(str(exc)) from exc
-    except _UNREADABLE_WHEEL as exc:
+    except UNREADABLE_ARCHIVE as exc:
         raise EngineRefusedError(f"Engine {name} was not installed: {exc}") from exc
     built = InstalledBuild(lock.engine, lock.version, lock.backend, gate.reason)
     _install_tools(name, built, on_update, on_retry, cancel)
@@ -1053,7 +1042,7 @@ def _pack_installable() -> bool:
 
 
 def _install_llama_pack(
-    wheel: Path | None,
+    archive: Path | None,
     on_update: Callable[[DownloadProgress], None] | None,
     on_retry: Callable[[str], None] | None,
     cancel: CancelSignal | None,
@@ -1064,14 +1053,14 @@ def _install_llama_pack(
     refresh_session_host()
     try:
         lock = first_use.install_pack(
-            wheel,
+            archive,
             on_progress=make_download_callback(on_update) if on_update is not None else None,
             on_retry=retry_reporter(on_retry),
             cancel=cancel,
         )
     except first_use.INSTALL_REFUSALS as exc:
         raise EngineRefusedError(str(exc)) from exc
-    except _UNREADABLE_WHEEL as exc:
+    except UNREADABLE_ARCHIVE as exc:
         raise EngineRefusedError(f"Engine {EngineName.LLAMA} was not installed: {exc}") from exc
     return InstalledBuild(lock.engine, lock.version, lock.backend, "")
 

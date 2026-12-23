@@ -38,29 +38,20 @@ from lilbee.providers.fleet.engine_store import (
     EngineStore,
     LicenceRefusedError,
     PinLock,
-    UnsafeWheelError,
+    UnsafeArchiveError,
     licence_permitted,
     partial_folder,
 )
 from lilbee.providers.fleet.engines.choice import PinError, pin_lock
 from lilbee.providers.fleet.host_caps import Feature, HostArch, HostCaps, HostOS
+from tests._archives import Kind, Member, make_pack, pack_json, program, write_archive
 from tests._pack_workflow import pack_workflow
 from tests._unreadable import POSIX_DENIES_READS
 
 
-def make_wheel(path: Path, licence: str | None = "MIT", body: str = "#!/bin/sh\n") -> str:
-    meta = "Metadata-Version: 2.4\nName: lilbee-engine-fx\nVersion: 1\n"
-    if licence:
-        meta += f"License-Expression: {licence}\n"
-    with zipfile.ZipFile(path, "w") as archive:
-        info = zipfile.ZipInfo("lilbee_engine_fx/bin/server")
-        info.external_attr = (stat.S_IFREG | 0o755) << 16
-        archive.writestr(info, body)
-        plain = zipfile.ZipInfo("lilbee_engine_fx/data.txt")
-        plain.external_attr = (stat.S_IFREG | 0o644) << 16
-        archive.writestr(plain, "x")
-        archive.writestr("lilbee_engine_fx-1.dist-info/METADATA", meta)
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+def make_fx(path: Path, licence: str | None = "MIT", body: str = "#!/bin/sh\n") -> str:
+    """A pack of the engine fx: a server, a data file and its pack.json; return its sha256."""
+    return make_pack(path, licence=licence, body=body, extra=[Member("data.txt", "x")])
 
 
 def pin(
@@ -74,8 +65,8 @@ def pin(
 
 @pytest.fixture
 def wheel(tmp_path: Path) -> tuple[Path, str]:
-    path = tmp_path / "fx.whl"
-    return path, make_wheel(path)
+    path = tmp_path / "fx.tar.gz"
+    return path, make_fx(path)
 
 
 @pytest.fixture
@@ -95,9 +86,9 @@ def names(directory: Path) -> list[str]:
 
 def test_install_names_directory_and_lists_it(store: EngineStore, wheel: tuple[Path, str]) -> None:
     path, sha = wheel
-    build = store.install_from_wheel(pin(sha), path)
+    build = store.install_from_archive(pin(sha), path)
     assert build == store.root / "fx" / "1-cpu"
-    server = build / "lilbee_engine_fx" / "bin" / "server"
+    server = build / "bin" / "server"
     assert server.read_text(encoding="utf-8") == "#!/bin/sh\n"
     [found] = store.installed()
     assert (found.engine, found.version, found.backend, found.path) == ("fx", "1", "cpu", build)
@@ -110,19 +101,19 @@ def test_unpack_keeps_only_the_execute_bit_the_wheel_sets(
     store: EngineStore, wheel: tuple[Path, str]
 ) -> None:
     path, sha = wheel
-    build = store.install_from_wheel(pin(sha), path)
-    assert os.access(build / "lilbee_engine_fx" / "bin" / "server", os.X_OK)
-    assert not os.access(build / "lilbee_engine_fx" / "data.txt", os.X_OK)
+    build = store.install_from_archive(pin(sha), path)
+    assert os.access(build / "bin" / "server", os.X_OK)
+    assert not os.access(build / "data.txt", os.X_OK)
 
 
 def test_builds_of_one_engine_list_side_by_side(
     store: EngineStore, wheel: tuple[Path, str]
 ) -> None:
     path, sha = wheel
-    store.install_from_wheel(pin(sha, "1"), path)
-    store.install_from_wheel(pin(sha, "2"), path)
+    store.install_from_archive(pin(sha, "1"), path)
+    store.install_from_archive(pin(sha, "2"), path)
     other = PinLock("fx", "1", "cu125", {}, ("MIT",), sha, "server")
-    store.install_from_wheel(other, path)
+    store.install_from_archive(other, path)
     assert [(e.version, e.backend) for e in store.installed()] == [
         ("1", "cpu"),
         ("1", "cu125"),
@@ -140,9 +131,9 @@ def test_second_install_returns_the_build_without_unpacking(
     store: EngineStore, wheel: tuple[Path, str]
 ) -> None:
     path, sha = wheel
-    first = store.install_from_wheel(pin(sha), path)
-    with mock.patch.object(engine_store, "_unpack") as unpack:
-        second = store.install_from_wheel(pin(sha), path)
+    first = store.install_from_archive(pin(sha), path)
+    with mock.patch.object(engine_store.engine_archive, "unpack") as unpack:
+        second = store.install_from_archive(pin(sha), path)
     assert second == first
     unpack.assert_not_called()
 
@@ -158,7 +149,7 @@ _CHILD = textwrap.dedent(
 
     root, wheel, sha, marks, children = sys.argv[1:]
     marks, children, me = Path(marks), int(children), os.getpid()
-    real_unpack, real_check = es._unpack, es._check_wheel
+    real_unpack, real_check = es.engine_archive.unpack, es.check_archive
     real_lock, real_complete = es.file_lock, es.EngineStore.complete_build
     lock_path = Path(root) / es.LOCK_DIR / "fx"
 
@@ -180,7 +171,7 @@ _CHILD = textwrap.dedent(
 
     def check(lock, wheel):
         mark("tried")
-        real_check(lock, wheel)
+        return real_check(lock, wheel)
 
     def file_lock(path, timeout):
         mark("lockwait")
@@ -214,10 +205,10 @@ _CHILD = textwrap.dedent(
             raise TimeoutError("the other installers never reached the install")
         real_unpack(w, s)
 
-    es._unpack, es._check_wheel, es.file_lock = unpack, check, file_lock
+    es.engine_archive.unpack, es.check_archive, es.file_lock = unpack, check, file_lock
     es.EngineStore.complete_build = complete_build
     pin = es.PinLock("fx", "1", "cpu", {}, ("MIT",), sha, "server")
-    es.EngineStore(Path(root)).install_from_wheel(pin, Path(wheel))
+    es.EngineStore(Path(root)).install_from_archive(pin, Path(wheel))
     """
 )
 
@@ -253,7 +244,7 @@ def test_one_lock_file_per_engine_outside_the_engine_directory(
         return real(lock_path, timeout)
 
     with mock.patch.object(engine_store, "file_lock", spy):
-        store.install_from_wheel(pin(sha), path)
+        store.install_from_archive(pin(sha), path)
     assert [p.parent for p in taken] == [store.root / ".locks"] * 2
     assert taken[0].name.startswith(".download-")
     assert taken[1] == store.root / ".locks" / "fx"
@@ -270,7 +261,7 @@ def test_lock_is_taken_around_the_unpack(store: EngineStore, wheel: tuple[Path, 
         return real(lock_path, timeout)
 
     with mock.patch.object(engine_store, "file_lock", spy):
-        store.install_from_wheel(pin(sha), path)
+        store.install_from_archive(pin(sha), path)
     assert held == [False, True]
 
 
@@ -283,7 +274,7 @@ def test_install_gives_up_when_another_process_holds_the_engine_lock(
 
     def attempt() -> None:
         with pytest.raises(FileLockUnavailableError) as caught:
-            store.install_from_wheel(pin(sha), path)
+            store.install_from_archive(pin(sha), path)
         refusals.append(caught.value)
 
     worker = threading.Thread(target=attempt)
@@ -313,7 +304,7 @@ def test_install_takes_the_engine_lock_file_in_the_lock_folder(
 
     monkeypatch.setattr(engine_store, "file_lock", watched_lock)
     path, sha = wheel
-    store.install_from_wheel(pin(sha), path)
+    store.install_from_archive(pin(sha), path)
     assert (store.root / LOCK_DIR / "fx", True) in held
 
 
@@ -335,18 +326,18 @@ def test_install_takes_the_engine_lock_file_in_the_lock_folder(
 def test_gate_refuses_and_leaves_nothing(
     tmp_path: Path, licence: str | None, good: bool, expect: str
 ) -> None:
-    path = tmp_path / "w.whl"
-    sha = make_wheel(path, licence)
+    path = tmp_path / "w.tar.gz"
+    sha = make_fx(path, licence)
     store = EngineStore(tmp_path / "engines")
     lock = pin(sha if good else "0" * 64)
     if expect == "installed":
-        store.install_from_wheel(lock, path)
+        store.install_from_archive(lock, path)
         assert len(store.installed()) == 1
         return
     permitted = licence == "MIT"
     refusal = ChecksumError if permitted and not good else (ChecksumError, LicenceRefusedError)
     with pytest.raises(refusal) as caught:
-        store.install_from_wheel(lock, path)
+        store.install_from_archive(lock, path)
     if permitted and not good:
         assert f"Copy {path.name} again from the lilbee release" in str(caught.value)
     assert_no_build_or_copy(store.root)
@@ -370,7 +361,7 @@ def test_checksum_error_for_a_copied_wheel_names_the_file_and_says_to_copy_it_ag
         "version and run the install again."
     )
     with pytest.raises(ChecksumError) as caught:
-        store.install_from_wheel(pin("0" * 64), path)
+        store.install_from_archive(pin("0" * 64), path)
     assert str(caught.value) == want
 
 
@@ -378,21 +369,21 @@ def test_lock_licence_outside_the_list_is_refused_before_the_wheel_is_read(
     store: EngineStore, tmp_path: Path
 ) -> None:
     with pytest.raises(LicenceRefusedError, match=r"licence 'GPL-3\.0-only'"):
-        store.install_from_wheel(pin("0" * 64, licences=("GPL-3.0-only",)), tmp_path / "absent.whl")
+        store.install_from_archive(
+            pin("0" * 64, licences=("GPL-3.0-only",)), tmp_path / "absent.tar.gz"
+        )
 
 
 def test_lock_without_licences_is_refused(store: EngineStore, tmp_path: Path) -> None:
     with pytest.raises(LicenceRefusedError, match="lists no licence"):
-        store.install_from_wheel(pin("0" * 64, licences=()), tmp_path / "absent.whl")
+        store.install_from_archive(pin("0" * 64, licences=()), tmp_path / "absent.tar.gz")
 
 
-def test_wheel_without_metadata_is_refused(store: EngineStore, tmp_path: Path) -> None:
-    path = tmp_path / "bare.whl"
-    with zipfile.ZipFile(path, "w") as archive:
-        archive.writestr("a/b", "x")
-    sha = hashlib.sha256(path.read_bytes()).hexdigest()
+def test_a_pack_without_pack_json_is_refused(store: EngineStore, tmp_path: Path) -> None:
+    path = tmp_path / "bare.tar.gz"
+    sha = write_archive(path, [Member("a/b", "x")])
     with pytest.raises(LicenceRefusedError, match="declares the licence ''"):
-        store.install_from_wheel(pin(sha), path)
+        store.install_from_archive(pin(sha), path)
 
 
 @pytest.mark.parametrize(
@@ -647,88 +638,83 @@ def test_a_notice_file_must_hold_the_text_its_term_needs(name: str, text: str, o
     assert bool(engine_store._verified_notices([(name, text)])) is ok
 
 
-def _cuda_wheel(
+def _cuda_pack(
     path: Path,
     *,
     notice: bool,
     licence: str = _CUDA_EXPRESSION,
     tool: str = "server",
-    notice_path: str = "p-1.dist-info/licenses/NOTICE-NVIDIA-CUDA",
+    notice_path: str = "licenses/NOTICE-NVIDIA-CUDA",
     notice_text: str | bytes = "notice",
     extras: tuple[tuple[str, str | bytes], ...] = (),
 ) -> str:
-    with zipfile.ZipFile(path, "w") as archive:
-        server = zipfile.ZipInfo(f"p/bin/{tool}")
-        server.external_attr = (stat.S_IFREG | 0o755) << 16
-        archive.writestr(server, "#!/bin/sh\n")
-        archive.writestr("p-1.dist-info/METADATA", f"Name: p\nLicense-Expression: {licence}\n")
-        if notice:
-            archive.writestr(notice_path, notice_text)
-        for name, text in extras:
-            archive.writestr(name, text)
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    members = [program(f"bin/{tool}"), pack_json(licence)]
+    if notice:
+        members.append(Member(notice_path, notice_text))
+    members += [Member(name, text) for name, text in extras]
+    return write_archive(path, members)
 
 
 def test_a_cuda_wheel_with_its_notice_installs(store: EngineStore, tmp_path: Path) -> None:
-    path = tmp_path / "c.whl"
-    sha = _cuda_wheel(path, notice=True)
-    store.install_from_wheel(pin(sha), path)
+    path = tmp_path / "c.tar.gz"
+    sha = _cuda_pack(path, notice=True)
+    store.install_from_archive(pin(sha), path)
     assert len(store.installed()) == 1
 
 
 def test_a_cuda_wheel_without_its_notice_is_refused(store: EngineStore, tmp_path: Path) -> None:
-    path = tmp_path / "c.whl"
-    sha = _cuda_wheel(path, notice=False)
+    path = tmp_path / "c.tar.gz"
+    sha = _cuda_pack(path, notice=False)
     with pytest.raises(LicenceRefusedError, match="LicenseRef-NVIDIA-CUDA-EULA"):
-        store.install_from_wheel(pin(sha), path)
+        store.install_from_archive(pin(sha), path)
 
 
-def test_a_cuda_notice_outside_the_dist_info_folder_is_refused(
+def test_a_cuda_notice_outside_the_licenses_folder_is_refused(
     store: EngineStore, tmp_path: Path
 ) -> None:
-    path = tmp_path / "c.whl"
-    sha = _cuda_wheel(path, notice=True, notice_path="p/licenses/NOTICE-NVIDIA-CUDA")
+    path = tmp_path / "c.tar.gz"
+    sha = _cuda_pack(path, notice=True, notice_path="p/licenses/NOTICE-NVIDIA-CUDA")
     with pytest.raises(LicenceRefusedError, match="LicenseRef-NVIDIA-CUDA-EULA"):
-        store.install_from_wheel(pin(sha), path)
+        store.install_from_archive(pin(sha), path)
 
 
 def test_a_cuda_wheel_notice_with_a_stray_byte_still_installs(
     store: EngineStore, tmp_path: Path
 ) -> None:
-    path = tmp_path / "c.whl"
-    sha = _cuda_wheel(path, notice=True, notice_text=b"notice \xff")
-    store.install_from_wheel(pin(sha), path)
+    path = tmp_path / "c.tar.gz"
+    sha = _cuda_pack(path, notice=True, notice_text=b"notice \xff")
+    store.install_from_archive(pin(sha), path)
     assert len(store.installed()) == 1
 
 
 _VC_EXPRESSION = "MIT AND Apache-2.0 WITH LLVM-exception AND LicenseRef-Microsoft-VC-Runtime"
-_VC_NOTICE = "p-1.dist-info/licenses/NOTICE-MICROSOFT-VC-RUNTIME"
-_MPL_NOTICE = "p-1.dist-info/licenses/SOURCE-MPL-2.0"
+_VC_NOTICE = "licenses/NOTICE-MICROSOFT-VC-RUNTIME"
+_MPL_NOTICE = "licenses/SOURCE-MPL-2.0"
 
 
 def test_a_vc_runtime_wheel_with_its_notice_installs(store: EngineStore, tmp_path: Path) -> None:
-    path = tmp_path / "v.whl"
-    sha = _cuda_wheel(
+    path = tmp_path / "v.tar.gz"
+    sha = _cuda_pack(
         path, notice=True, licence=_VC_EXPRESSION, notice_path=_VC_NOTICE, notice_text=_VC_TEXT
     )
-    store.install_from_wheel(pin(sha), path)
+    store.install_from_archive(pin(sha), path)
     assert len(store.installed()) == 1
 
 
 def test_a_vc_runtime_wheel_with_the_nvidia_notice_is_refused(
     store: EngineStore, tmp_path: Path
 ) -> None:
-    path = tmp_path / "v.whl"
-    sha = _cuda_wheel(path, notice=True, licence=_VC_EXPRESSION)
+    path = tmp_path / "v.tar.gz"
+    sha = _cuda_pack(path, notice=True, licence=_VC_EXPRESSION)
     with pytest.raises(LicenceRefusedError, match="LicenseRef-Microsoft-VC-Runtime"):
-        store.install_from_wheel(pin(sha), path)
+        store.install_from_archive(pin(sha), path)
 
 
 def test_a_vc_runtime_notice_without_the_scope_sentence_is_refused(
     store: EngineStore, tmp_path: Path
 ) -> None:
-    path = tmp_path / "v.whl"
-    sha = _cuda_wheel(
+    path = tmp_path / "v.tar.gz"
+    sha = _cuda_pack(
         path,
         notice=True,
         licence=_VC_EXPRESSION,
@@ -736,7 +722,7 @@ def test_a_vc_runtime_notice_without_the_scope_sentence_is_refused(
         notice_text="Redist.txt only",
     )
     with pytest.raises(LicenceRefusedError, match="LicenseRef-Microsoft-VC-Runtime"):
-        store.install_from_wheel(pin(sha), path)
+        store.install_from_archive(pin(sha), path)
 
 
 def test_an_mpl_wheel_needs_its_source_pointer(store: EngineStore, tmp_path: Path) -> None:
@@ -745,8 +731,8 @@ def test_an_mpl_wheel_needs_its_source_pointer(store: EngineStore, tmp_path: Pat
         ("none", False, ""),
         ("repository", True, "https://github.com/mozilla/option-ext\n"),
     ):
-        refused = tmp_path / f"{name}.whl"
-        sha = _cuda_wheel(
+        refused = tmp_path / f"{name}.tar.gz"
+        sha = _cuda_pack(
             refused,
             notice=notice,
             licence="MIT AND MPL-2.0",
@@ -754,73 +740,70 @@ def test_an_mpl_wheel_needs_its_source_pointer(store: EngineStore, tmp_path: Pat
             notice_text=text,
         )
         with pytest.raises(LicenceRefusedError, match=r"MPL-2\.0"):
-            store.install_from_wheel(pin(sha), refused)
-    accepted = tmp_path / "a.whl"
-    sha = _cuda_wheel(
+            store.install_from_archive(pin(sha), refused)
+    accepted = tmp_path / "a.tar.gz"
+    sha = _cuda_pack(
         accepted,
         notice=True,
         licence="MIT AND MPL-2.0",
         notice_path=_MPL_NOTICE,
         notice_text=pointer,
     )
-    store.install_from_wheel(pin(sha), accepted)
+    store.install_from_archive(pin(sha), accepted)
     assert len(store.installed()) == 1
 
 
 def test_an_openssl_wheel_needs_its_notice(store: EngineStore, tmp_path: Path) -> None:
-    refused = tmp_path / "r.whl"
-    sha = _cuda_wheel(refused, notice=False, licence="MIT AND OpenSSL")
+    refused = tmp_path / "r.tar.gz"
+    sha = _cuda_pack(refused, notice=False, licence="MIT AND OpenSSL")
     with pytest.raises(LicenceRefusedError, match="OpenSSL"):
-        store.install_from_wheel(pin(sha), refused)
-    accepted = tmp_path / "a.whl"
-    sha = _cuda_wheel(
+        store.install_from_archive(pin(sha), refused)
+    accepted = tmp_path / "a.tar.gz"
+    sha = _cuda_pack(
         accepted,
         notice=True,
         licence="MIT AND OpenSSL",
-        notice_path="p-1.dist-info/licenses/NOTICE-OpenSSL",
+        notice_path="licenses/NOTICE-OpenSSL",
         notice_text=_OPENSSL_TEXT,
     )
-    store.install_from_wheel(pin(sha), accepted)
+    store.install_from_archive(pin(sha), accepted)
     assert len(store.installed()) == 1
 
 
 def test_a_wheel_with_two_notices_passes_both_terms(store: EngineStore, tmp_path: Path) -> None:
-    path = tmp_path / "b.whl"
+    path = tmp_path / "b.tar.gz"
     licence = f"{_CUDA_EXPRESSION} AND LicenseRef-Microsoft-VC-Runtime"
-    _cuda_wheel(path, notice=True, licence=licence)
-    with zipfile.ZipFile(path, "a") as archive:
-        archive.writestr(_VC_NOTICE, _VC_TEXT)
-    sha = hashlib.sha256(path.read_bytes()).hexdigest()
-    store.install_from_wheel(pin(sha), path)
+    sha = _cuda_pack(path, notice=True, licence=licence, extras=((_VC_NOTICE, _VC_TEXT),))
+    store.install_from_archive(pin(sha), path)
     assert len(store.installed()) == 1
 
 
 def test_a_wheel_with_an_unknown_licence_is_refused_even_with_the_notice(
     store: EngineStore, tmp_path: Path
 ) -> None:
-    path = tmp_path / "c.whl"
-    sha = _cuda_wheel(path, notice=True, licence="MIT AND LicenseRef-Mystery")
+    path = tmp_path / "c.tar.gz"
+    sha = _cuda_pack(path, notice=True, licence="MIT AND LicenseRef-Mystery")
     with pytest.raises(LicenceRefusedError, match="LicenseRef-Mystery"):
-        store.install_from_wheel(pin(sha), path)
+        store.install_from_archive(pin(sha), path)
 
 
 def test_a_cuda_wheel_with_a_nested_notice_is_refused(store: EngineStore, tmp_path: Path) -> None:
-    path = tmp_path / "c.whl"
-    sha = _cuda_wheel(
+    path = tmp_path / "c.tar.gz"
+    sha = _cuda_pack(
         path, notice=True, notice_path="p/vendor/p-1.dist-info/licenses/NOTICE-NVIDIA-CUDA"
     )
     with pytest.raises(LicenceRefusedError, match="LicenseRef-NVIDIA-CUDA-EULA"):
-        store.install_from_wheel(pin(sha), path)
+        store.install_from_archive(pin(sha), path)
 
 
 def test_a_cuda_wheel_with_an_empty_notice_is_refused(store: EngineStore, tmp_path: Path) -> None:
-    path = tmp_path / "c.whl"
-    sha = _cuda_wheel(path, notice=True, notice_text="")
+    path = tmp_path / "c.tar.gz"
+    sha = _cuda_pack(path, notice=True, notice_text="")
     with pytest.raises(LicenceRefusedError, match="LicenseRef-NVIDIA-CUDA-EULA"):
-        store.install_from_wheel(pin(sha), path)
+        store.install_from_archive(pin(sha), path)
 
 
-def test_the_mistral_cuda_pin_record_installs_a_cuda_wheel(
+def test_the_mistral_cuda_pin_record_installs_a_cuda_pack(
     store: EngineStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from lilbee.catalog import runnable
@@ -846,10 +829,10 @@ def test_the_mistral_cuda_pin_record_installs_a_cuda_wheel(
     monkeypatch.setattr(mistral, "pack_digest", lambda *args: None)
     record = mistral.MistralAdapter().pin_record()
     assert record["licenses"][0].endswith(" AND LicenseRef-NVIDIA-CUDA-EULA")
-    path = tmp_path / "m.whl"
-    sha = _cuda_wheel(path, notice=True, tool=str(record["tool"]))
+    path = tmp_path / "m.tar.gz"
+    sha = _cuda_pack(path, notice=True, tool=str(record["tool"]))
     lock = pin_lock({**record, "sha256": sha})
-    store.install_from_wheel(lock, path)
+    store.install_from_archive(lock, path)
     assert len(store.installed()) == 1
 
 
@@ -873,7 +856,7 @@ def test_a_pin_with_a_copyleft_term_is_refused() -> None:
 
 _GPL_TEXT = "GNU GENERAL PUBLIC LICENSE\nVersion 3, 29 June 2007\n"
 _LGPL_TEXT = "GNU LESSER GENERAL PUBLIC LICENSE\nVersion 2.1, February 1999\n"
-_DIST_LICENSES = "p-1.dist-info/licenses/"
+_LICENSES = "licenses/"
 _CUDA_NOTICE = Path(__file__).parent / "fixtures" / "NOTICE-NVIDIA-CUDA"
 _WRAPPED_GPL = "GNU General\nPublic   License\n\n  Version 3, 29 June 2007\n"
 _WRAPPED_LGPL = "gnu lesser\r\ngeneral public license\r\nversion 2.1\r\n"
@@ -904,12 +887,12 @@ _NUL_PADDED_GPL = b"\x00\x01" * 1000 + _GPL_TEXT.encode()
         ("p/lib/libgmp.a", "ar archive", "libgmp"),
         ("p/lib/libreadline.a", "ar archive", "libreadline"),
         ("p/lib/libhistory.a", "ar archive", "libhistory"),
-        (_DIST_LICENSES + "COPYING.LESSER", "any text", "COPYING.LESSER"),
-        (_DIST_LICENSES + "LICENSE-AGPL-3.0", "any text", "LICENSE-AGPL-3.0"),
-        (_DIST_LICENSES + "LICENSE.GPL", "any text", "LICENSE.GPL"),
-        (_DIST_LICENSES + "COPYING", _GPL_TEXT, "COPYING"),
-        (_DIST_LICENSES + "THIRD-PARTY/gmp/LICENSE", _LGPL_TEXT, "LICENSE"),
-        (_DIST_LICENSES + "THIRD-PARTY/gmp/terms.txt", _LGPL_TEXT, "terms.txt"),
+        (_LICENSES + "COPYING.LESSER", "any text", "COPYING.LESSER"),
+        (_LICENSES + "LICENSE-AGPL-3.0", "any text", "LICENSE-AGPL-3.0"),
+        (_LICENSES + "LICENSE.GPL", "any text", "LICENSE.GPL"),
+        (_LICENSES + "COPYING", _GPL_TEXT, "COPYING"),
+        (_LICENSES + "THIRD-PARTY/gmp/LICENSE", _LGPL_TEXT, "LICENSE"),
+        (_LICENSES + "THIRD-PARTY/gmp/terms.txt", _LGPL_TEXT, "terms.txt"),
         ("p/COPYING", "GNU AFFERO GENERAL PUBLIC LICENSE\nVersion 3\n", "p/COPYING"),
         ("p/LICENSE", "GNU LIBRARY GENERAL PUBLIC LICENSE\nVersion 2\n", "p/LICENSE"),
         ("p/NOTICE.txt", _GPL_TEXT, "p/NOTICE.txt"),
@@ -938,19 +921,19 @@ _NUL_PADDED_GPL = b"\x00\x01" * 1000 + _GPL_TEXT.encode()
 def test_a_wheel_that_carries_a_copyleft_file_is_refused_whatever_it_declares(
     store: EngineStore, tmp_path: Path, member: str, text: str | bytes, named: str
 ) -> None:
-    path = tmp_path / "g.whl"
-    sha = _cuda_wheel(path, notice=False, licence="MIT", extras=((member, text),))
+    path = tmp_path / "g.tar.gz"
+    sha = _cuda_pack(path, notice=False, licence="MIT", extras=((member, text),))
     with pytest.raises(LicenceRefusedError, match=rf"GPL.*{re.escape(named)}"):
-        store.install_from_wheel(pin(sha), path)
+        store.install_from_archive(pin(sha), path)
     assert store.installed() == []
 
 
 @pytest.mark.parametrize(
     ("member", "text"),
     [
-        (_DIST_LICENSES + "LICENSE", "MIT License\nPermission is hereby granted\n"),
+        (_LICENSES + "LICENSE", "MIT License\nPermission is hereby granted\n"),
         (
-            _DIST_LICENSES + "THIRD-PARTY/x/COPYING",
+            _LICENSES + "THIRD-PARTY/x/COPYING",
             "BSD 3-Clause, not the GNU general public license",
         ),
         ("p/lib/libquadmathx.so", "ELF"),
@@ -959,10 +942,10 @@ def test_a_wheel_that_carries_a_copyleft_file_is_refused_whatever_it_declares(
         ("p/doc/readline.txt", "a text file"),
         ("p/doc/history.txt", "a text file"),
         ("p/lib/libgmp.abc", "not an archive"),
-        (_DIST_LICENSES + "LICENSE-bgpl.txt", "MIT License\nPermission is hereby granted\n"),
-        (_DIST_LICENSES + "NOTICE-V3", "version 3 of the GNU General Public License applies"),
+        (_LICENSES + "LICENSE-bgpl.txt", "MIT License\nPermission is hereby granted\n"),
+        (_LICENSES + "NOTICE-V3", "version 3 of the GNU General Public License applies"),
         (
-            _DIST_LICENSES + "NOTICE-OTHER",
+            _LICENSES + "NOTICE-OTHER",
             "It names the GNU General Public License (GPL) and the GNU Lesser General "
             "Public License (LGPL), with source on request.",
         ),
@@ -983,9 +966,9 @@ def test_a_wheel_that_carries_a_copyleft_file_is_refused_whatever_it_declares(
 def test_a_wheel_with_permissive_licence_files_still_installs(
     store: EngineStore, tmp_path: Path, member: str, text: str | bytes
 ) -> None:
-    path = tmp_path / "ok.whl"
-    sha = _cuda_wheel(path, notice=False, licence="MIT", extras=((member, text),))
-    store.install_from_wheel(pin(sha), path)
+    path = tmp_path / "ok.tar.gz"
+    sha = _cuda_pack(path, notice=False, licence="MIT", extras=((member, text),))
+    store.install_from_archive(pin(sha), path)
     assert len(store.installed()) == 1
 
 
@@ -1031,41 +1014,27 @@ def test_the_real_nvidia_cuda_notice_names_the_gpl_and_still_installs(
     notice = _CUDA_NOTICE.read_bytes()
     assert b"GNU General Public License" in notice
     assert b"GNU Lesser General Public License" in notice
-    path = tmp_path / "c.whl"
-    sha = _cuda_wheel(path, notice=True, notice_text=notice)
-    store.install_from_wheel(pin(sha), path)
+    path = tmp_path / "c.tar.gz"
+    sha = _cuda_pack(path, notice=True, notice_text=notice)
+    store.install_from_archive(pin(sha), path)
     assert len(store.installed()) == 1
 
 
-def test_a_wheel_with_two_entries_of_one_notice_is_refused(
+def test_a_pack_with_two_entries_of_one_notice_is_refused(
     store: EngineStore, tmp_path: Path
 ) -> None:
-    path = tmp_path / "d.whl"
-    sha = _cuda_wheel(
+    path = tmp_path / "d.tar.gz"
+    notice = _LICENSES + "NOTICE-OpenSSL"
+    sha = _cuda_pack(
         path,
         notice=True,
         licence="MIT AND OpenSSL",
-        notice_path=_DIST_LICENSES + "NOTICE-OpenSSL",
+        notice_path=notice,
         notice_text=_OPENSSL_TEXT,
+        extras=((notice, ""),),
     )
-    with zipfile.ZipFile(path, "a") as archive, pytest.warns(UserWarning, match="Duplicate name"):
-        archive.writestr(_DIST_LICENSES + "NOTICE-OpenSSL", "")
-    sha = hashlib.sha256(path.read_bytes()).hexdigest()
-    with pytest.raises(LicenceRefusedError, match=r"two entries.*NOTICE-OpenSSL"):
-        store.install_from_wheel(pin(sha), path)
-    assert store.installed() == []
-
-
-def test_a_wheel_with_two_entries_of_a_file_that_is_no_notice_is_refused(
-    store: EngineStore, tmp_path: Path
-) -> None:
-    path = tmp_path / "d.whl"
-    _cuda_wheel(path, notice=False, licence="MIT", extras=((_DIST_LICENSES + "LICENSE", "MIT"),))
-    with zipfile.ZipFile(path, "a") as archive, pytest.warns(UserWarning, match="Duplicate name"):
-        archive.writestr(_DIST_LICENSES + "LICENSE", "MIT")
-    sha = hashlib.sha256(path.read_bytes()).hexdigest()
-    with pytest.raises(UnsafeWheelError, match=r"'p-1\.dist-info/licenses/LICENSE' \(2 entries\)"):
-        store.install_from_wheel(pin(sha), path)
+    with pytest.raises(UnsafeArchiveError, match=r"'licenses/NOTICE-OpenSSL' \(2 entries\)"):
+        store.install_from_archive(pin(sha), path)
     assert store.installed() == []
 
 
@@ -1073,112 +1042,77 @@ def test_the_repeated_name_refusal_names_every_repeated_entry_with_its_count(
     store: EngineStore, tmp_path: Path
 ) -> None:
     # zzz is written first (3 copies) and aaa second (2 copies): the text lists aaa first.
-    path = tmp_path / "d.whl"
-    make_wheel(path)
-    with zipfile.ZipFile(path, "a") as archive:
-        for name, extra in (("lilbee_engine_fx/zzz.txt", 2), ("lilbee_engine_fx/aaa.txt", 1)):
-            archive.writestr(name, "x")
-            for _ in range(extra):
-                with pytest.warns(UserWarning, match="Duplicate name"):
-                    archive.writestr(name, "x")
-    sha = hashlib.sha256(path.read_bytes()).hexdigest()
+    path = tmp_path / "d.tar.gz"
+    repeats = [Member("zzz.txt", "x")] * 3 + [Member("aaa.txt", "x")] * 2
+    sha = make_pack(path, extra=repeats)
     with pytest.raises(
-        UnsafeWheelError,
-        match=(
-            r"'lilbee_engine_fx/aaa\.txt' \(2 entries\), "
-            r"'lilbee_engine_fx/zzz\.txt' \(3 entries\)\."
-        ),
+        UnsafeArchiveError,
+        match=r"'aaa\.txt' \(2 entries\), 'zzz\.txt' \(3 entries\)\.",
     ):
-        store.install_from_wheel(pin(sha), path)
+        store.install_from_archive(pin(sha), path)
     assert store.installed() == []
 
 
-_BUNDLED_METADATA = "p/python/lib/site-packages/q-2.dist-info/METADATA"
+_BUNDLED_PACK_JSON = "python/lib/site-packages/q/pack.json"
 
 
-def _wheel_with_metadata(path: Path, entries: tuple[tuple[str, str], ...]) -> str:
-    """A wheel with a usable server and the METADATA *entries*, written in their order."""
-    with zipfile.ZipFile(path, "w") as archive:
-        server = zipfile.ZipInfo("p/bin/server")
-        server.external_attr = (stat.S_IFREG | 0o755) << 16
-        archive.writestr(server, "#!/bin/sh\n")
-        for name, licence in entries:
-            archive.writestr(name, f"Name: p\nLicense-Expression: {licence}\n")
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+def _pack_with_documents(path: Path, documents: tuple[tuple[str, str], ...]) -> str:
+    """A pack with a usable server and the (name, text) *documents*, in their order."""
+    members = [program("bin/server"), *(Member(name, text) for name, text in documents)]
+    return write_archive(path, members)
+
+
+def _stated(licence: str) -> str:
+    return json.dumps({"schema": 1, "license": licence})
 
 
 def test_the_licence_of_a_bundled_package_does_not_stand_for_the_pack(
     store: EngineStore, tmp_path: Path
 ) -> None:
-    """A nested METADATA comes first, as wheel pack writes it; the top-level one decides."""
-    path = tmp_path / "b.whl"
-    sha = _wheel_with_metadata(
-        path, ((_BUNDLED_METADATA, "MIT"), ("p-1.dist-info/METADATA", "GPL-3.0-only"))
-    )
+    path = tmp_path / "b.tar.gz"
+    documents = ((_BUNDLED_PACK_JSON, _stated("MIT")), ("pack.json", _stated("GPL-3.0-only")))
+    sha = _pack_with_documents(path, documents)
     with pytest.raises(LicenceRefusedError, match=r"'GPL-3\.0-only'"):
-        store.install_from_wheel(pin(sha), path)
+        store.install_from_archive(pin(sha), path)
     assert store.installed() == []
 
 
 def test_a_bundled_package_under_a_refused_licence_leaves_the_pack_licence_to_decide(
     store: EngineStore, tmp_path: Path
 ) -> None:
-    path = tmp_path / "b.whl"
-    sha = _wheel_with_metadata(
-        path, ((_BUNDLED_METADATA, "GPL-3.0-only"), ("p-1.dist-info/METADATA", "MIT"))
-    )
-    store.install_from_wheel(pin(sha), path)
+    path = tmp_path / "b.tar.gz"
+    documents = ((_BUNDLED_PACK_JSON, _stated("GPL-3.0-only")), ("pack.json", _stated("MIT")))
+    store.install_from_archive(pin(_pack_with_documents(path, documents)), path)
     assert len(store.installed()) == 1
 
 
-def test_a_wheel_with_two_top_level_metadata_files_is_refused(
-    store: EngineStore, tmp_path: Path
-) -> None:
-    path = tmp_path / "t.whl"
-    sha = _wheel_with_metadata(
-        path, (("p-1.dist-info/METADATA", "MIT"), ("q-1.dist-info/METADATA", "MIT"))
-    )
-    with pytest.raises(
-        LicenceRefusedError,
-        match=r"two METADATA files, 'p-1\.dist-info/METADATA' and 'q-1\.dist-info/METADATA', so",
-    ):
-        store.install_from_wheel(pin(sha), path)
-    assert store.installed() == []
-
-
-def test_a_metadata_file_outside_a_dist_info_folder_is_not_the_pack_metadata(
-    store: EngineStore, tmp_path: Path
-) -> None:
-    """A ``p/METADATA`` beside the real one is neither read nor counted as a second file."""
-    path = tmp_path / "t.whl"
-    sha = _wheel_with_metadata(
-        path, (("p/METADATA", "GPL-3.0-only"), ("p-1.dist-info/METADATA", "MIT"))
-    )
-    store.install_from_wheel(pin(sha), path)
-    assert len(store.installed()) == 1
-
-
-def test_a_metadata_file_outside_a_dist_info_folder_declares_no_licence(
-    store: EngineStore, tmp_path: Path
-) -> None:
-    """With no dist-info folder, a ``p/METADATA`` with a licence does not stand in for it."""
-    path = tmp_path / "t.whl"
-    sha = _wheel_with_metadata(path, (("p/METADATA", "MIT"),))
+def test_a_bundled_pack_json_alone_declares_no_licence(store: EngineStore, tmp_path: Path) -> None:
+    path = tmp_path / "t.tar.gz"
+    sha = _pack_with_documents(path, ((_BUNDLED_PACK_JSON, _stated("MIT")),))
     with pytest.raises(LicenceRefusedError, match="declares the licence ''"):
-        store.install_from_wheel(pin(sha), path)
+        store.install_from_archive(pin(sha), path)
     assert store.installed() == []
 
 
-def test_a_wheel_that_holds_its_metadata_entry_twice_is_refused(
-    store: EngineStore, tmp_path: Path
+@pytest.mark.parametrize("text", ["[]", '"MIT"', '{"license": 5}', '{"schema": 1}'])
+def test_a_pack_json_that_states_no_licence_text_is_refused(
+    store: EngineStore, tmp_path: Path, text: str
 ) -> None:
-    path = tmp_path / "t.whl"
-    _wheel_with_metadata(path, (("p-1.dist-info/METADATA", "MIT"),))
-    with zipfile.ZipFile(path, "a") as archive, pytest.warns(UserWarning, match="Duplicate name"):
-        archive.writestr("p-1.dist-info/METADATA", "Name: p\nLicense-Expression: GPL-3.0-only\n")
-    sha = hashlib.sha256(path.read_bytes()).hexdigest()
-    with pytest.raises(LicenceRefusedError, match="two METADATA"):
-        store.install_from_wheel(pin(sha), path)
+    path = tmp_path / "t.tar.gz"
+    sha = _pack_with_documents(path, (("pack.json", text),))
+    with pytest.raises(LicenceRefusedError, match="declares the licence ''"):
+        store.install_from_archive(pin(sha), path)
+    assert store.installed() == []
+
+
+@pytest.mark.parametrize("content", ["{", b"\xff\xfe"], ids=["cut-short", "non-utf8"])
+def test_a_pack_json_that_is_not_json_is_refused(
+    store: EngineStore, tmp_path: Path, content: str | bytes
+) -> None:
+    path = tmp_path / "t.tar.gz"
+    sha = write_archive(path, [program("bin/server"), Member("pack.json", content)])
+    with pytest.raises(LicenceRefusedError, match=r"holds a pack\.json that is not JSON"):
+        store.install_from_archive(pin(sha), path)
     assert store.installed() == []
 
 
@@ -1197,12 +1131,12 @@ def test_a_wheel_that_holds_its_metadata_entry_twice_is_refused(
 def test_a_pin_names_a_notice_term_and_the_archive_is_the_gate(
     store: EngineStore, tmp_path: Path, term: str
 ) -> None:
-    path = tmp_path / "n.whl"
-    sha = _cuda_wheel(path, notice=False, licence=f"MIT AND {term}")
+    path = tmp_path / "n.tar.gz"
+    sha = _cuda_pack(path, notice=False, licence=f"MIT AND {term}")
     lock = pin(sha, licences=(f"MIT AND {term}",))
     engine_store._check_licences(lock)
     with pytest.raises(LicenceRefusedError, match=re.escape(term)):
-        store.install_from_wheel(lock, path)
+        store.install_from_archive(lock, path)
     with pytest.raises(LicenceRefusedError, match=re.escape(term)):
         store.ensure(lock, lambda _lock, _scratch: path)
     assert store.installed() == []
@@ -1248,10 +1182,10 @@ def test_failure_while_unpacking_leaves_nothing_listed(
 ) -> None:
     path, sha = wheel
     with (
-        mock.patch.object(engine_store, "_unpack", side_effect=OSError("disk")),
+        mock.patch.object(engine_store.engine_archive, "unpack", side_effect=OSError("disk")),
         pytest.raises(OSError, match="disk"),
     ):
-        store.install_from_wheel(pin(sha), path)
+        store.install_from_archive(pin(sha), path)
     assert store.installed() == []
     assert names(store.root / "fx") == []
 
@@ -1264,7 +1198,7 @@ def test_failure_before_the_record_leaves_nothing_listed(
         mock.patch.object(EngineStore, "_write_record", side_effect=OSError("disk")),
         pytest.raises(OSError, match="disk"),
     ):
-        store.install_from_wheel(pin(sha), path)
+        store.install_from_archive(pin(sha), path)
     assert store.installed() == []
     assert names(store.root / "fx") == []
 
@@ -1277,7 +1211,7 @@ def test_failure_at_the_rename_leaves_nothing_listed(
         mock.patch.object(file_replace.os, "replace", side_effect=PermissionError("held")),
         pytest.raises(PermissionError, match="held"),
     ):
-        store.install_from_wheel(pin(sha), path)
+        store.install_from_archive(pin(sha), path)
     assert store.installed() == []
     assert names(store.root / "fx") == []
 
@@ -1287,9 +1221,9 @@ def test_killed_after_unpack_is_not_listed_and_a_retry_installs(
 ) -> None:
     path, sha = wheel
     stage = store.root / "fx" / ".stage-dead"
-    (stage / "lilbee_engine_fx" / "bin").mkdir(parents=True)
+    (stage / "bin").mkdir(parents=True)
     assert store.installed() == []
-    store.install_from_wheel(pin(sha), path)
+    store.install_from_archive(pin(sha), path)
     assert [e.version for e in store.installed()] == ["1"]
 
 
@@ -1310,7 +1244,7 @@ def test_build_directory_without_a_record_is_not_listed_and_is_replaced(
     leftover.mkdir(parents=True)
     (leftover / "partial.bin").write_text("x", encoding="utf-8")
     assert store.installed() == []
-    store.install_from_wheel(pin(sha), path)
+    store.install_from_archive(pin(sha), path)
     assert [e.version for e in store.installed()] == ["1"]
     assert not (leftover / "partial.bin").exists()
 
@@ -1352,7 +1286,7 @@ def test_hidden_directories_and_loose_files_are_not_listed(
     store: EngineStore, wheel: tuple[Path, str]
 ) -> None:
     path, sha = wheel
-    store.install_from_wheel(pin(sha), path)
+    store.install_from_archive(pin(sha), path)
     (store.root / "packs").mkdir()
     (store.root / "note.txt").write_text("x", encoding="utf-8")
     (store.root / "fx" / "stray.txt").write_text("x", encoding="utf-8")
@@ -1360,13 +1294,9 @@ def test_hidden_directories_and_loose_files_are_not_listed(
     assert [e.version for e in store.installed()] == ["1"]
 
 
-def evil_wheel(path: Path, entry: str) -> str:
-    make_wheel(path)
-    with zipfile.ZipFile(path, "a") as archive:
-        info = zipfile.ZipInfo(entry)
-        info.external_attr = (stat.S_IFREG | 0o755) << 16
-        archive.writestr(info, "x")
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+def evil_pack(path: Path, entry: str) -> str:
+    """The fx pack with one more member named *entry*; return its sha256."""
+    return make_pack(path, extra=[Member("data.txt", "x"), Member(entry, "x")])
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes")
@@ -1379,10 +1309,10 @@ def test_wheel_entry_outside_the_stage_is_refused_and_touches_nothing(
     victim.write_text("keep", encoding="utf-8")
     victim.chmod(0o644)
     entry = "../victim" if form == "relative" else str(victim)
-    path = tmp_path / "evil.whl"
-    sha = evil_wheel(path, entry)
-    with pytest.raises(UnsafeWheelError, match="points outside the engine directory"):
-        store.install_from_wheel(pin(sha), path)
+    path = tmp_path / "evil.tar.gz"
+    sha = evil_pack(path, entry)
+    with pytest.raises(UnsafeArchiveError, match="points outside the engine directory"):
+        store.install_from_archive(pin(sha), path)
     assert stat.S_IMODE(victim.stat().st_mode) == 0o644
     assert names(store.root / "fx") == ["victim"]
 
@@ -1391,10 +1321,10 @@ def test_wheel_entry_outside_the_stage_is_refused_and_touches_nothing(
 def test_other_escaping_entry_forms_are_refused(
     store: EngineStore, tmp_path: Path, entry: str
 ) -> None:
-    path = tmp_path / "evil.whl"
-    sha = evil_wheel(path, entry)
-    with pytest.raises(UnsafeWheelError):
-        store.install_from_wheel(pin(sha), path)
+    path = tmp_path / "evil.tar.gz"
+    sha = evil_pack(path, entry)
+    with pytest.raises(UnsafeArchiveError):
+        store.install_from_archive(pin(sha), path)
     assert_no_build_or_copy(store.root)
 
 
@@ -1403,11 +1333,11 @@ def test_build_whose_binary_lost_its_execute_bit_is_not_installed_and_is_replace
     store: EngineStore, wheel: tuple[Path, str]
 ) -> None:
     path, sha = wheel
-    build = store.install_from_wheel(pin(sha), path)
-    binary = build / "lilbee_engine_fx" / "bin" / "server"
+    build = store.install_from_archive(pin(sha), path)
+    binary = build / "bin" / "server"
     binary.chmod(0o644)
     assert store.installed() == []
-    store.install_from_wheel(pin(sha), path)
+    store.install_from_archive(pin(sha), path)
     assert os.access(binary, os.X_OK)
     assert len(store.installed()) == 1
 
@@ -1416,24 +1346,21 @@ def test_build_whose_binary_is_gone_is_not_installed_and_is_replaced(
     store: EngineStore, wheel: tuple[Path, str]
 ) -> None:
     path, sha = wheel
-    build = store.install_from_wheel(pin(sha), path)
-    binary = build / "lilbee_engine_fx" / "bin" / "server"
+    build = store.install_from_archive(pin(sha), path)
+    binary = build / "bin" / "server"
     assert store.installed()[0].binary == binary
     binary.unlink()
     assert store.installed() == []
-    store.install_from_wheel(pin(sha), path)
+    store.install_from_archive(pin(sha), path)
     assert binary.is_file()
     assert len(store.installed()) == 1
 
 
-def test_wheel_without_a_bin_tool_is_refused(store: EngineStore, tmp_path: Path) -> None:
-    path = tmp_path / "lib.whl"
-    with zipfile.ZipFile(path, "w") as archive:
-        archive.writestr("p/data.txt", "x")
-        archive.writestr("p-1.dist-info/METADATA", "Name: p\nLicense-Expression: MIT\n")
-    sha = hashlib.sha256(path.read_bytes()).hexdigest()
-    with pytest.raises(UnsafeWheelError, match="has no server in its bin directory"):
-        store.install_from_wheel(pin(sha), path)
+def test_a_pack_without_a_bin_tool_is_refused(store: EngineStore, tmp_path: Path) -> None:
+    path = tmp_path / "lib.tar.gz"
+    sha = write_archive(path, [Member("data.txt", "x"), pack_json()])
+    with pytest.raises(UnsafeArchiveError, match="has no server in its bin directory"):
+        store.install_from_archive(pin(sha), path)
     assert store.installed() == []
 
 
@@ -1441,14 +1368,14 @@ def test_an_install_of_the_pin_replaces_a_build_from_another_wheel(
     store: EngineStore, wheel: tuple[Path, str], tmp_path: Path
 ) -> None:
     path, sha = wheel
-    store.install_from_wheel(pin(sha), path)
-    other = tmp_path / "other.whl"
-    other_sha = evil_wheel(other, "lilbee_engine_fx/extra.txt")
+    store.install_from_archive(pin(sha), path)
+    other = tmp_path / "other.tar.gz"
+    other_sha = evil_pack(other, "extra.txt")
     with pytest.raises(EngineConflictError, match="Run lilbee engine install fx"):
         store.complete_build(pin(other_sha))
-    store.install_from_wheel(pin(other_sha), other)
+    store.install_from_archive(pin(other_sha), other)
     assert [b.sha256 for b in store.installed()] == [other_sha]
-    assert (store.root / "fx" / "1-cpu" / "lilbee_engine_fx" / "extra.txt").is_file()
+    assert (store.root / "fx" / "1-cpu" / "extra.txt").is_file()
     assert names(store.root / "fx") == ["1-cpu"]
 
 
@@ -1457,16 +1384,16 @@ def test_ensure_replaces_a_build_from_another_wheel(
     store: EngineStore, wheel: tuple[Path, str], tmp_path: Path, by_hand: bool
 ) -> None:
     path, sha = wheel
-    store.install_from_wheel(pin(sha), path)
-    other = tmp_path / "other.whl"
-    lock = pin(evil_wheel(other, "lilbee_engine_fx/extra.txt"))
+    store.install_from_archive(pin(sha), path)
+    other = tmp_path / "other.tar.gz"
+    lock = pin(evil_pack(other, "extra.txt"))
     if by_hand:
         store.pack_path(lock).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(other, store.pack_path(lock))
 
     build = store.ensure(lock, lambda _lock, _held: other)
 
-    assert (build / "lilbee_engine_fx" / "extra.txt").is_file()
+    assert (build / "extra.txt").is_file()
     assert store.complete_build(lock) == build
 
 
@@ -1477,9 +1404,9 @@ class _Stopped(BaseException):
 def _rebuilt_pack(store: EngineStore, wheel: tuple[Path, str], tmp_path: Path) -> tuple[Path, str]:
     """Install the build of *wheel*, then make a second wheel of the same version."""
     path, sha = wheel
-    store.install_from_wheel(pin(sha), path)
-    other = tmp_path / "other.whl"
-    return other, evil_wheel(other, "lilbee_engine_fx/extra.txt")
+    store.install_from_archive(pin(sha), path)
+    other = tmp_path / "other.tar.gz"
+    return other, evil_pack(other, "extra.txt")
 
 
 def _fail_the_new_build(monkeypatch: pytest.MonkeyPatch, fault: BaseException) -> None:
@@ -1504,7 +1431,7 @@ def test_a_replace_that_cannot_rename_the_new_build_keeps_the_old_one(
     _fail_the_new_build(monkeypatch, PermissionError("held"))
 
     with pytest.raises(PermissionError, match="held"):
-        store.install_from_wheel(pin(other_sha), other)
+        store.install_from_archive(pin(other_sha), other)
 
     assert [b.sha256 for b in store.installed()] == [wheel[1]]
     assert names(store.root / "fx") == ["1-cpu"]
@@ -1526,7 +1453,7 @@ def test_a_replace_that_cannot_delete_the_old_build_installs_the_new_one(
 
     with monkeypatch.context() as patched:
         patched.setattr(engine_store, "delete_tree", delete_unless_old)
-        store.install_from_wheel(pin(other_sha), other)
+        store.install_from_archive(pin(other_sha), other)
 
     assert [b.sha256 for b in store.installed()] == [other_sha]
     [left] = [name for name in names(store.root / "fx") if name != "1-cpu"]
@@ -1544,7 +1471,7 @@ def test_the_next_start_restores_a_build_whose_replace_stopped(
     with monkeypatch.context() as patched:
         _fail_the_new_build(patched, _Stopped())
         with pytest.raises(_Stopped):
-            store.install_from_wheel(pin(other_sha), other)
+            store.install_from_archive(pin(other_sha), other)
     assert store.installed() == []
     (store.root / "fx" / ".stage-left").mkdir()
 
@@ -1565,7 +1492,7 @@ def test_a_replace_that_cannot_move_the_old_build_keeps_it(
     monkeypatch.setattr(Path, "rename", mock.Mock(side_effect=PermissionError("refused")))
 
     with pytest.raises(engine_store.ReadOnlyFolderError):
-        store.install_from_wheel(pin(other_sha), other)
+        store.install_from_archive(pin(other_sha), other)
 
     assert [b.sha256 for b in store.installed()] == [wheel[1]]
 
@@ -1598,7 +1525,7 @@ def test_a_replace_whose_rename_meets_a_launch_says_to_install_again(
 
     refusal = _in_use_refusal("install it again")
     with pytest.raises(engine_store.EngineInUseError, match=refusal):
-        store.install_from_wheel(pin(other_sha), other)
+        store.install_from_archive(pin(other_sha), other)
 
 
 def test_a_remove_whose_rename_meets_a_launch_says_to_remove_again(
@@ -1624,7 +1551,7 @@ def test_a_replace_of_a_build_a_launch_takes_after_the_check_says_to_install_aga
     refusal = _in_use_refusal("install it again")
     try:
         with pytest.raises(engine_store.EngineInUseError, match=refusal):
-            store.install_from_wheel(pin(other_sha), other)
+            store.install_from_archive(pin(other_sha), other)
     finally:
         for holds in taken:
             holds.close()
@@ -1639,7 +1566,7 @@ def test_an_install_replaces_a_file_in_the_place_of_a_build(
     (store.root / "fx").mkdir(parents=True)
     (store.root / "fx" / "1-cpu").write_text("not a build", encoding="utf-8")
 
-    store.install_from_wheel(pin(sha), path)
+    store.install_from_archive(pin(sha), path)
 
     assert [b.sha256 for b in store.installed()] == [sha]
     assert names(store.root / "fx") == ["1-cpu"]
@@ -1658,7 +1585,7 @@ def test_recorded_binary_outside_the_build_is_not_installed(
     if form == "symlink" and sys.platform == "win32":
         pytest.skip("symlinks need privileges on Windows")
     path, sha = wheel
-    build = store.install_from_wheel(pin(sha), path)
+    build = store.install_from_archive(pin(sha), path)
     outside = tmp_path / "outside_file"
     outside.write_text("x", encoding="utf-8")
     outside.chmod(0o755)
@@ -1674,7 +1601,7 @@ def test_a_binary_that_is_a_symlink_loop_is_a_damaged_build(
     store: EngineStore, tmp_path: Path
 ) -> None:
     sha = installed_store(store, tmp_path, ("1", "2"))
-    binary = store.root / "fx" / "1-cpu" / "lilbee_engine_fx" / "bin" / "server"
+    binary = store.root / "fx" / "1-cpu" / "bin" / "server"
     binary.unlink()
     binary.symlink_to(binary.with_name("other"))
     binary.with_name("other").symlink_to(binary)
@@ -1691,22 +1618,18 @@ def test_a_binary_that_links_to_a_file_inside_the_build_is_usable(
     store: EngineStore, tmp_path: Path
 ) -> None:
     installed_store(store, tmp_path)
-    binary = store.root / "fx" / "1-cpu" / "lilbee_engine_fx" / "bin" / "server"
+    binary = store.root / "fx" / "1-cpu" / "bin" / "server"
     binary.rename(binary.with_name("real"))
     binary.symlink_to("real")
     assert [b.version for b in store.installed()] == ["1"]
 
 
-def test_wheel_whose_tool_is_a_symlink_is_refused(store: EngineStore, tmp_path: Path) -> None:
-    path = tmp_path / "link.whl"
-    with zipfile.ZipFile(path, "w") as archive:
-        info = zipfile.ZipInfo("p/bin/server")
-        info.external_attr = (stat.S_IFLNK | 0o755) << 16
-        archive.writestr(info, "/bin/sh")
-        archive.writestr("p-1.dist-info/METADATA", "Name: p\nLicense-Expression: MIT\n")
-    sha = hashlib.sha256(path.read_bytes()).hexdigest()
-    with pytest.raises(UnsafeWheelError, match="as a symbolic link"):
-        store.install_from_wheel(pin(sha), path)
+def test_a_pack_whose_tool_is_a_symlink_is_refused(store: EngineStore, tmp_path: Path) -> None:
+    path = tmp_path / "link.tar.gz"
+    link = Member("bin/server", kind=Kind.SYMLINK, link="/bin/sh")
+    sha = write_archive(path, [link, pack_json()])
+    with pytest.raises(UnsafeArchiveError, match="which is not a regular file"):
+        store.install_from_archive(pin(sha), path)
     assert_no_build_or_copy(store.root)
 
 
@@ -1714,10 +1637,10 @@ def test_wheel_whose_tool_is_a_symlink_is_refused(store: EngineStore, tmp_path: 
 
 
 def installed_store(store: EngineStore, tmp_path: Path, versions: tuple[str, ...] = ("1",)) -> str:
-    path = tmp_path / "fx.whl"
-    sha = make_wheel(path)
+    path = tmp_path / "fx.tar.gz"
+    sha = make_fx(path)
     for version in versions:
-        store.install_from_wheel(pin(sha, version=version), path)
+        store.install_from_archive(pin(sha, version=version), path)
     return sha
 
 
@@ -1741,14 +1664,14 @@ def test_install_refuses_to_replace_a_damaged_build_while_a_launch_holds_it(
     route: str, store: EngineStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     build = _damage_build(store, tmp_path)
-    path = tmp_path / "fx.whl"
+    path = tmp_path / "fx.tar.gz"
     lock = pin(hashlib.sha256(path.read_bytes()).hexdigest())
     seen: list[tuple[Path, str, str, str]] = []
     monkeypatch.setattr(
         engine_store, "launch_uses_engine", lambda *build_name: seen.append(build_name) or True
     )
     install = {
-        "wheel": lambda: store.install_from_wheel(lock, path),
+        "wheel": lambda: store.install_from_archive(lock, path),
         "fetch": lambda: store.ensure(lock, lambda _pin, _scratch: path),
     }[route]
     with pytest.raises(engine_store.EngineInUseError, match="lilbee engine stop"):
@@ -1760,10 +1683,10 @@ def test_install_refuses_to_replace_a_damaged_build_while_a_launch_holds_it(
 def test_install_reads_no_hold_when_the_build_is_absent(
     store: EngineStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    path = tmp_path / "fx.whl"
-    sha = make_wheel(path)
+    path = tmp_path / "fx.tar.gz"
+    sha = make_fx(path)
     monkeypatch.setattr(engine_store, "launch_uses_engine", lambda *_: True)
-    store.install_from_wheel(pin(sha), path)
+    store.install_from_archive(pin(sha), path)
     assert len(store.installed()) == 1
 
 
@@ -1906,11 +1829,11 @@ def test_sweep_removes_leftovers_that_no_install_holds_however_new(
         (store.root / "fx" / leftover / "f").write_text("x", encoding="utf-8")
     (store.root / ".download-cc").mkdir()
     (store.root / "packs").mkdir()
-    (store.root / "packs" / "fx-1-cpu.whl").write_text("pack", encoding="utf-8")
+    (store.root / "packs" / "fx-1-cpu.tar.gz").write_text("pack", encoding="utf-8")
     gone = store.sweep()
     assert sorted(p.name for p in gone) == [".download-cc", ".stage-aa", ".trash-bb"]
     assert names(store.root / "fx") == ["1-cpu"]
-    assert (store.root / "packs" / "fx-1-cpu.whl").is_file()
+    assert (store.root / "packs" / "fx-1-cpu.tar.gz").is_file()
     assert len(store.installed()) == 1
 
 
@@ -2329,13 +2252,13 @@ def test_install_keeps_a_damaged_build_a_launch_takes_after_the_check(
     store: EngineStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     build = _damage_build(store, tmp_path)
-    path = tmp_path / "fx.whl"
+    path = tmp_path / "fx.tar.gz"
     lock = pin(hashlib.sha256(path.read_bytes()).hexdigest())
     taken: list[BuildHolds] = []
     monkeypatch.setattr(engine_store, "launch_uses_engine", _launch_after_the_check(build, taken))
     try:
         with pytest.raises(engine_store.EngineInUseError, match=r"Engine fx 1 \(cpu\) is in use"):
-            store.install_from_wheel(lock, path)
+            store.install_from_archive(lock, path)
     finally:
         for holds in taken:
             holds.close()
@@ -2406,55 +2329,53 @@ def test_prune_also_clears_a_damaged_build(store: EngineStore, tmp_path: Path) -
     (store.root / "fx" / "1-cpu" / RECORD_NAME).unlink()
     (store.root / "fx" / "stray-file").write_text("x", encoding="utf-8")
     (store.root / "packs").mkdir()
-    (store.root / "packs" / "fx-1-cpu.whl").write_text("pack", encoding="utf-8")
+    (store.root / "packs" / "fx-1-cpu.tar.gz").write_text("pack", encoding="utf-8")
     gone = store.prune(keep={("fx", "2", "cpu")}, in_use=lambda *_: False)
     assert [p.name for p in gone] == ["1-cpu"]
     assert names(store.root / "fx") == ["2-cpu", "stray-file"]
-    assert (store.root / "packs" / "fx-1-cpu.whl").is_file()
+    assert (store.root / "packs" / "fx-1-cpu.tar.gz").is_file()
 
 
 def test_prune_with_no_root_removes_nothing(store: EngineStore) -> None:
     assert store.prune(keep={("fx", "1", "cpu")}, in_use=lambda *_: False) == []
 
 
-def helper_wheel(path: Path, members: dict[str, int]) -> str:
-    """A wheel holding each name of *members* under ``p/bin/`` with that file mode."""
-    with zipfile.ZipFile(path, "w") as archive:
-        for name, kind in members.items():
-            info = zipfile.ZipInfo(f"p/bin/{name}")
-            info.external_attr = (kind | 0o755) << 16
-            archive.writestr(info, "#!/bin/sh\n")
-        archive.writestr("p-1.dist-info/METADATA", "Name: p\nLicense-Expression: MIT\n")
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+def helper_pack(path: Path, members: dict[str, Kind]) -> str:
+    """A pack holding each name of *members* under ``bin/`` as that kind of member."""
+    tools = [
+        Member(f"bin/{name}", "#!/bin/sh\n", 0o755, kind, "other" if kind is Kind.SYMLINK else "")
+        for name, kind in members.items()
+    ]
+    return write_archive(path, [*tools, pack_json()])
 
 
 def test_the_record_names_the_server_when_a_helper_sorts_first(
     store: EngineStore, tmp_path: Path
 ) -> None:
-    path = tmp_path / "h.whl"
-    sha = helper_wheel(path, {"gguf-parser": stat.S_IFREG, "server": stat.S_IFREG})
-    store.install_from_wheel(pin(sha), path)
+    path = tmp_path / "h.tar.gz"
+    sha = helper_pack(path, {"gguf-parser": Kind.FILE, "server": Kind.FILE})
+    store.install_from_archive(pin(sha), path)
     [found] = store.installed()
-    assert found.binary == store.root / "fx" / "1-cpu" / "p" / "bin" / "server"
+    assert found.binary == store.root / "fx" / "1-cpu" / "bin" / "server"
 
 
 def test_a_wheel_without_the_server_is_refused_beside_a_helper(
     store: EngineStore, tmp_path: Path
 ) -> None:
-    path = tmp_path / "h.whl"
-    sha = helper_wheel(path, {"gguf-parser": stat.S_IFREG, "server.txt": stat.S_IFREG})
-    with pytest.raises(UnsafeWheelError, match="has no server in its bin directory"):
-        store.install_from_wheel(pin(sha), path)
+    path = tmp_path / "h.tar.gz"
+    sha = helper_pack(path, {"gguf-parser": Kind.FILE, "server.txt": Kind.FILE})
+    with pytest.raises(UnsafeArchiveError, match="has no server in its bin directory"):
+        store.install_from_archive(pin(sha), path)
     assert store.installed() == []
 
 
 def test_a_linked_server_is_refused_beside_a_regular_helper(
     store: EngineStore, tmp_path: Path
 ) -> None:
-    path = tmp_path / "h.whl"
-    sha = helper_wheel(path, {"gguf-parser": stat.S_IFREG, "server": stat.S_IFLNK})
-    with pytest.raises(UnsafeWheelError, match="as a symbolic link"):
-        store.install_from_wheel(pin(sha), path)
+    path = tmp_path / "h.tar.gz"
+    sha = helper_pack(path, {"gguf-parser": Kind.FILE, "server": Kind.SYMLINK})
+    with pytest.raises(UnsafeArchiveError, match="which is not a regular file"):
+        store.install_from_archive(pin(sha), path)
     assert_no_build_or_copy(store.root)
 
 
@@ -2476,86 +2397,75 @@ def test_a_pin_lock_cannot_be_built_without_a_tool() -> None:
         PinLock("fx", "1", "cpu", {}, ("MIT",), "a" * 64)  # type: ignore[call-arg]
 
 
-def _ggml_wheel(path: Path, *, mode: int = 0o755, files: tuple[str, ...] = ()) -> str:
-    """A wheel whose server has *mode*; *files* sit in bin, or in the folder they name."""
-    with zipfile.ZipFile(path, "w") as archive:
-        server = zipfile.ZipInfo("p/bin/server")
-        server.external_attr = (stat.S_IFREG | mode) << 16
-        archive.writestr(server, "#!/bin/sh\n")
-        for name in files:
-            archive.writestr(f"p/{name}" if "/" in name else f"p/bin/{name}", "x")
-        archive.writestr("p-1.dist-info/METADATA", "Name: p\nLicense-Expression: MIT\n")
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+def _ggml_pack(path: Path, *, mode: int = 0o755, files: tuple[str, ...] = ()) -> str:
+    """A pack whose server has *mode*; *files* sit in bin, or in the folder they name."""
+    others = [Member(name if "/" in name else f"bin/{name}", "x") for name in files]
+    return write_archive(path, [program("bin/server", mode=mode), *others, pack_json()])
 
 
 def test_a_wheel_with_a_runnable_server_and_its_pinned_library_installs(
     store: EngineStore, tmp_path: Path
 ) -> None:
-    path = tmp_path / "g.whl"
-    sha = _ggml_wheel(path, files=("libcore.so.0.9.5", "libextra.so"))
-    store.install_from_wheel(pin(sha, libraries=("core",)), path)
+    path = tmp_path / "g.tar.gz"
+    sha = _ggml_pack(path, files=("libcore.so.0.9.5", "libextra.so"))
+    store.install_from_archive(pin(sha, libraries=("core",)), path)
     assert [found.binary for found in store.installed()] == [
-        store.root / "fx" / "1-cpu" / "p" / "bin" / "server"
+        store.root / "fx" / "1-cpu" / "bin" / "server"
     ]
 
 
 def test_a_server_without_the_execute_bit_is_refused(store: EngineStore, tmp_path: Path) -> None:
-    path = tmp_path / "g.whl"
-    sha = _ggml_wheel(path, mode=0o644, files=("libggml-base.so.0",))
-    with pytest.raises(UnsafeWheelError, match="without the execute bit"):
-        store.install_from_wheel(pin(sha), path)
+    path = tmp_path / "g.tar.gz"
+    sha = _ggml_pack(path, mode=0o644, files=("libggml-base.so.0",))
+    with pytest.raises(UnsafeArchiveError, match="without the execute bit"):
+        store.install_from_archive(pin(sha), path)
     assert store.installed() == []
 
 
 def test_a_wheel_without_a_pinned_library_is_refused_by_name(
     store: EngineStore, tmp_path: Path
 ) -> None:
-    path = tmp_path / "g.whl"
-    sha = _ggml_wheel(path, files=("libextra.so", "libcore-extra.so"))
-    with pytest.raises(UnsafeWheelError, match="no library file for 'core' in its p folder"):
-        store.install_from_wheel(pin(sha, libraries=("core",)), path)
+    path = tmp_path / "g.tar.gz"
+    sha = _ggml_pack(path, files=("libextra.so", "libcore-extra.so"))
+    with pytest.raises(UnsafeArchiveError, match=r"no library file for 'core'\."):
+        store.install_from_archive(pin(sha, libraries=("core",)), path)
     assert store.installed() == []
 
 
 def test_a_library_outside_bin_counts_for_the_pinned_library(
     store: EngineStore, tmp_path: Path
 ) -> None:
-    path = tmp_path / "g.whl"
-    sha = _ggml_wheel(path, files=("lib/libcore.so.1",))
-    store.install_from_wheel(pin(sha, libraries=("core",)), path)
+    path = tmp_path / "g.tar.gz"
+    sha = _ggml_pack(path, files=("lib/libcore.so.1",))
+    store.install_from_archive(pin(sha, libraries=("core",)), path)
     assert len(store.installed()) == 1
 
 
 def test_a_wheel_with_no_pinned_libraries_installs_without_any(
     store: EngineStore, tmp_path: Path
 ) -> None:
-    path = tmp_path / "g.whl"
-    sha = _ggml_wheel(path)
-    store.install_from_wheel(pin(sha), path)
+    path = tmp_path / "g.tar.gz"
+    sha = _ggml_pack(path)
+    store.install_from_archive(pin(sha), path)
     assert len(store.installed()) == 1
 
 
 # --- the tool is a regular file directly under bin/ ---------------------------------------
 
 
-def make_pack_wheel(path: Path) -> str:
-    """A wheel with bin/lib/libx.so.1 beside bin/server, as a cuda pack lays it out."""
-    with zipfile.ZipFile(path, "w") as archive:
-        archive.writestr("lilbee_engine_fx/bin/lib/libx.so.1", "lib")
-        info = zipfile.ZipInfo("lilbee_engine_fx/bin/server")
-        info.external_attr = (stat.S_IFREG | 0o755) << 16
-        archive.writestr(info, "#!/bin/sh\n")
-        archive.writestr("lilbee_engine_fx-1.dist-info/METADATA", "License-Expression: MIT\n")
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+def make_lib_pack(path: Path) -> str:
+    """A pack with bin/lib/libx.so.1 beside bin/server, as a cuda pack lays it out."""
+    lib = Member("bin/lib/libx.so.1", "lib")
+    return make_pack(path, extra=[lib])
 
 
 def test_zip_route_records_bin_server_beside_a_bin_lib_folder(
     store: EngineStore, tmp_path: Path
 ) -> None:
-    path = tmp_path / "pack.whl"
-    sha = make_pack_wheel(path)
-    build = store.install_from_wheel(pin(sha), path)
-    assert [b.binary for b in store.installed()] == [build / "lilbee_engine_fx" / "bin" / "server"]
+    path = tmp_path / "pack.zip"
+    sha = make_lib_pack(path)
+    build = store.install_from_archive(pin(sha), path)
+    assert [b.binary for b in store.installed()] == [build / "bin" / "server"]
 
 
 class _PinnedAdapter:
@@ -2701,9 +2611,9 @@ def test_prune_engines_keeps_every_installed_backend_of_the_current_pin(
 ) -> None:
     models = _pruned_models(tmp_path, monkeypatch, _PinnedAdapter("3", "cpu"), ("1", "3"))
     store = EngineStore(tmp_path / "engines")
-    wheel_path = tmp_path / "fx.whl"
-    sha = make_wheel(wheel_path)
-    store.install_from_wheel(PinLock("fx", "3", "cuda", {}, ("MIT",), sha, "server"), wheel_path)
+    wheel_path = tmp_path / "fx.tar.gz"
+    sha = make_fx(wheel_path)
+    store.install_from_archive(PinLock("fx", "3", "cuda", {}, ("MIT",), sha, "server"), wheel_path)
     gone = engine_store.prune_engines(models)
     assert [p.name for p in gone] == ["1-cpu"]
     assert sorted(p.name for p in (tmp_path / "engines" / "fx").iterdir()) == ["3-cpu", "3-cuda"]
@@ -2714,12 +2624,12 @@ _HYPHEN_BACKEND = "cuda128-sm89"
 
 def _install_hyphen_backend(tmp_path: Path, version: str = "3") -> Path:
     """Install an fx build whose backend holds a hyphen; return the build directory."""
-    path = tmp_path / "fx.whl"
+    path = tmp_path / "fx.tar.gz"
     if not path.is_file():
-        make_wheel(path)
+        make_fx(path)
     sha = hashlib.sha256(path.read_bytes()).hexdigest()
     lock = PinLock("fx", version, _HYPHEN_BACKEND, {}, ("MIT",), sha, "server")
-    return EngineStore(tmp_path / "engines").install_from_wheel(lock, path)
+    return EngineStore(tmp_path / "engines").install_from_archive(lock, path)
 
 
 def test_prune_engines_keeps_the_current_pin_when_its_backend_holds_a_hyphen(
@@ -2764,9 +2674,9 @@ def test_build_dirs_report_the_record_of_a_complete_build(
 def test_build_dirs_report_a_hyphenated_version_from_its_record(
     store: EngineStore, tmp_path: Path
 ) -> None:
-    path = tmp_path / "fx-rc.whl"
-    lock = PinLock("fx", "1-rc1", "cpu", {}, ("MIT",), make_wheel(path), "server")
-    build = store.install_from_wheel(lock, path)
+    path = tmp_path / "fx-rc.tar.gz"
+    lock = PinLock("fx", "1-rc1", "cpu", {}, ("MIT",), make_fx(path), "server")
+    build = store.install_from_archive(lock, path)
     assert store.build_dirs() == [("fx", "1-rc1", "cpu", build)]
 
 
@@ -2901,10 +2811,10 @@ def test_prune_engines_never_prunes_a_build_of_a_bundled_adapter(
     monkeypatch.setitem(choice.ADAPTERS, EngineName.MISTRAL, shipped)
     other = _PinnedAdapter("9", "cpu")
     other._pin["engine"] = "other"
-    wheel = tmp_path / "fx.whl"
+    wheel = tmp_path / "fx.tar.gz"
     sha = other._pin["sha256"] = hashlib.sha256(wheel.read_bytes()).hexdigest()
     lock = PinLock("other", "9", "cpu", {}, ("MIT",), sha, "server")
-    EngineStore(tmp_path / "engines").install_from_wheel(lock, wheel)
+    EngineStore(tmp_path / "engines").install_from_archive(lock, wheel)
     monkeypatch.setitem(choice.ADAPTERS, EngineName.LLAMA, other)
     (tmp_path / "engines" / "other" / "1-cpu").mkdir(parents=True)
     gone = engine_store.prune_engines(models)
@@ -2960,7 +2870,7 @@ def test_the_install_record_names_the_build_and_the_time_of_the_install_in_utc(
     store: EngineStore, wheel: tuple[Path, str]
 ) -> None:
     path, sha = wheel
-    build = store.install_from_wheel(pin(sha), path)
+    build = store.install_from_archive(pin(sha), path)
     record = json.loads((build / RECORD_NAME).read_text(encoding="utf-8"))
     assert set(record) == {
         "engine",
@@ -2990,18 +2900,18 @@ def _on_first_open_rewrite(monkeypatch: pytest.MonkeyPatch, path: Path, other: b
     return opened
 
 
-def test_a_wheel_rewritten_after_the_check_installs_the_checked_bytes(
-    store: EngineStore, wheel: tuple[Path, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_a_pack_rewritten_after_the_check_installs_the_checked_bytes(
+    store: EngineStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    path, sha = wheel
-    other = tmp_path / "other.whl"
-    make_wheel(other, body="#!/bin/sh\necho swapped\n")
+    path, other = tmp_path / "fx.zip", tmp_path / "other.zip"
+    sha = make_fx(path)
+    make_fx(other, body="#!/bin/sh\necho swapped\n")
     opened = _on_first_open_rewrite(monkeypatch, path, other.read_bytes())
-    build = store.install_from_wheel(pin(sha), path)
+    build = store.install_from_archive(pin(sha), path)
     assert path.read_bytes() == other.read_bytes()
-    server = build / "lilbee_engine_fx" / "bin" / "server"
+    server = build / "bin" / "server"
     assert server.read_text(encoding="utf-8") == "#!/bin/sh\n"
-    assert len(opened) == 3
+    assert len(opened) == 2
     assert path not in opened
     assert all(p.is_relative_to(store.root) for p in opened)
 
@@ -3018,10 +2928,10 @@ def test_the_private_copy_is_gone_after_a_failed_install(
     good_digest: bool,
     failure: type[Exception],
 ) -> None:
-    path = tmp_path / "w.whl"
-    sha = make_wheel(path, licence)
+    path = tmp_path / "w.tar.gz"
+    sha = make_fx(path, licence)
     with pytest.raises(failure):
-        store.install_from_wheel(pin(sha if good_digest else "0" * 64), path)
+        store.install_from_archive(pin(sha if good_digest else "0" * 64), path)
     assert_no_build_or_copy(store.root)
 
 
@@ -3047,7 +2957,7 @@ class _ReadSpy:
 def test_the_wheel_is_copied_one_mebibyte_at_a_time(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    source = tmp_path / "big.whl"
+    source = tmp_path / "big.tar.gz"
     payload = b"x" * (5 * 1024 * 1024 // 2)
     source.write_bytes(payload)
     reads: list[int] = []
@@ -3058,20 +2968,20 @@ def test_the_wheel_is_copied_one_mebibyte_at_a_time(
         return _ReadSpy(handle, reads) if self == source else handle
 
     monkeypatch.setattr(Path, "open", spy_open)
-    target = tmp_path / "copy.whl"
+    target = tmp_path / "copy.tar.gz"
     digest = engine_store.copy_with_digest(source, target)
     assert reads == [1024 * 1024] * 4
     assert target.read_bytes() == payload
     assert digest == hashlib.sha256(payload).hexdigest()
 
 
-def test_the_public_wheel_check_refuses_what_the_install_refuses(tmp_path: Path) -> None:
-    good, bad = tmp_path / "good.whl", tmp_path / "bad.whl"
-    lock = pin(make_wheel(good))
-    engine_store.check_wheel(lock, good)
-    make_wheel(bad, licence="GPL-3.0-only")
+def test_the_public_archive_check_refuses_what_the_install_refuses(tmp_path: Path) -> None:
+    good, bad = tmp_path / "good.tar.gz", tmp_path / "bad.tar.gz"
+    lock = pin(make_fx(good))
+    assert engine_store.check_archive(lock, good) == "bin/server"
+    make_fx(bad, licence="GPL-3.0-only")
     with pytest.raises(LicenceRefusedError, match=re.escape("GPL-3.0-only")):
-        engine_store.check_wheel(lock, bad)
+        engine_store.check_archive(lock, bad)
 
 
 _GPL2_TEXT = "GNU GENERAL PUBLIC LICENSE\nVersion 2, June 1991\n"
@@ -3094,12 +3004,12 @@ _COPYLEFT_NOTICES = [
 def test_a_gpl_text_that_a_notice_rule_names_installs_with_its_term(
     store: EngineStore, tmp_path: Path, term: str, notice: str, text: str
 ) -> None:
-    path = tmp_path / "k.whl"
-    sha = _cuda_wheel(
-        path, notice=True, licence=f"MIT AND {term}", notice_path=_DIST_LICENSES + notice,
+    path = tmp_path / "k.tar.gz"
+    sha = _cuda_pack(
+        path, notice=True, licence=f"MIT AND {term}", notice_path=_LICENSES + notice,
         notice_text=text,
     )  # fmt: skip
-    store.install_from_wheel(pin(sha, licences=(f"MIT AND {term}",)), path)
+    store.install_from_archive(pin(sha, licences=(f"MIT AND {term}",)), path)
     assert len(store.installed()) == 1
 
 
@@ -3107,29 +3017,29 @@ def test_a_gpl_text_that_a_notice_rule_names_installs_with_its_term(
 def test_the_same_gpl_text_under_another_name_is_refused(
     store: EngineStore, tmp_path: Path, term: str, notice: str, text: str
 ) -> None:
-    path = tmp_path / "k.whl"
-    other = _DIST_LICENSES + "THIRD-PARTY/" + notice
-    sha = _cuda_wheel(
-        path, notice=True, licence=f"MIT AND {term}", notice_path=_DIST_LICENSES + notice,
+    path = tmp_path / "k.tar.gz"
+    other = _LICENSES + "THIRD-PARTY/" + notice
+    sha = _cuda_pack(
+        path, notice=True, licence=f"MIT AND {term}", notice_path=_LICENSES + notice,
         notice_text=text, extras=((other, text),),
     )  # fmt: skip
     with pytest.raises(LicenceRefusedError, match=re.escape(notice)):
-        store.install_from_wheel(pin(sha), path)
+        store.install_from_archive(pin(sha), path)
     assert store.installed() == []
 
 
 @pytest.mark.parametrize("folder", ["p", "p-1.dist-info.bak", "dist-info-p"])
 @pytest.mark.parametrize(("term", "notice", "text"), _COPYLEFT_NOTICES)
-def test_a_copyleft_notice_outside_a_dist_info_folder_is_refused(
+def test_a_copyleft_notice_outside_the_licenses_folder_is_refused(
     store: EngineStore, tmp_path: Path, folder: str, term: str, notice: str, text: str
 ) -> None:
-    path = tmp_path / "k.whl"
+    path = tmp_path / "k.tar.gz"
     misplaced = f"{folder}/licenses/{notice}"
-    sha = _cuda_wheel(
+    sha = _cuda_pack(
         path, notice=True, licence=f"MIT AND {term}", notice_path=misplaced, notice_text=text
     )
     with pytest.raises(LicenceRefusedError, match=f"carries a GPL.*{re.escape(misplaced)}"):
-        store.install_from_wheel(pin(sha, licences=(f"MIT AND {term}",)), path)
+        store.install_from_archive(pin(sha, licences=(f"MIT AND {term}",)), path)
     assert store.installed() == []
 
 
@@ -3145,12 +3055,12 @@ def test_a_copyleft_notice_outside_a_dist_info_folder_is_refused(
 def test_a_notice_name_with_the_wrong_gpl_text_is_refused(
     store: EngineStore, tmp_path: Path, notice: str, text: str
 ) -> None:
-    path = tmp_path / "k.whl"
-    sha = _cuda_wheel(
-        path, notice=True, licence="MIT", notice_path=_DIST_LICENSES + notice, notice_text=text
+    path = tmp_path / "k.tar.gz"
+    sha = _cuda_pack(
+        path, notice=True, licence="MIT", notice_path=_LICENSES + notice, notice_text=text
     )
     with pytest.raises(LicenceRefusedError, match=rf"GPL.*{re.escape(notice)}"):
-        store.install_from_wheel(pin(sha), path)
+        store.install_from_archive(pin(sha), path)
     assert store.installed() == []
 
 
@@ -3165,13 +3075,13 @@ def test_a_notice_name_with_the_wrong_gpl_text_is_refused(
 def test_a_declared_term_with_the_wrong_notice_text_is_refused(
     store: EngineStore, tmp_path: Path, term: str, notice: str, text: str
 ) -> None:
-    path = tmp_path / "k.whl"
-    sha = _cuda_wheel(
-        path, notice=True, licence=f"MIT AND {term}", notice_path=_DIST_LICENSES + notice,
+    path = tmp_path / "k.tar.gz"
+    sha = _cuda_pack(
+        path, notice=True, licence=f"MIT AND {term}", notice_path=_LICENSES + notice,
         notice_text=text,
     )  # fmt: skip
     with pytest.raises(LicenceRefusedError, match="not on the permissive list"):
-        store.install_from_wheel(pin(sha), path)
+        store.install_from_archive(pin(sha), path)
     assert store.installed() == []
 
 
@@ -3179,19 +3089,19 @@ def test_the_intel_ipp_term_passes_with_its_notice_and_fails_with_another_text(
     store: EngineStore, tmp_path: Path
 ) -> None:
     term = "LicenseRef-Intel-Simplified-Software-License"
-    notice = _DIST_LICENSES + "NOTICE-INTEL-IPP"
-    good = tmp_path / "good.whl"
-    sha = _cuda_wheel(
+    notice = _LICENSES + "NOTICE-INTEL-IPP"
+    good = tmp_path / "good.tar.gz"
+    sha = _cuda_pack(
         good, notice=True, licence=f"MIT AND {term}", notice_path=notice, notice_text=_IPP_TEXT
     )
-    store.install_from_wheel(pin(sha), good)
+    store.install_from_archive(pin(sha), good)
     assert len(store.installed()) == 1
-    bad = tmp_path / "bad.whl"
-    sha = _cuda_wheel(
+    bad = tmp_path / "bad.tar.gz"
+    sha = _cuda_pack(
         bad, notice=True, licence=f"MIT AND {term}", notice_path=notice, notice_text="MIT"
     )
     with pytest.raises(LicenceRefusedError, match=re.escape(term)):
-        store.install_from_wheel(pin(sha, version="2"), bad)
+        store.install_from_archive(pin(sha, version="2"), bad)
 
 
 _LIBGOMP_TEXT = (
@@ -3206,31 +3116,31 @@ def test_the_libgomp_term_passes_with_the_exception_text_and_fails_without_it(
     store: EngineStore, tmp_path: Path
 ) -> None:
     term = "LicenseRef-libgomp-exception"
-    notice = _DIST_LICENSES + "NOTICE-libgomp"
-    good = tmp_path / "good.whl"
-    sha = _cuda_wheel(
+    notice = _LICENSES + "NOTICE-libgomp"
+    good = tmp_path / "good.tar.gz"
+    sha = _cuda_pack(
         good, notice=True, licence=f"MIT AND {term}", notice_path=notice, notice_text=_LIBGOMP_TEXT
     )
-    store.install_from_wheel(pin(sha), good)
+    store.install_from_archive(pin(sha), good)
     assert len(store.installed()) == 1
-    bad = tmp_path / "bad.whl"
-    sha = _cuda_wheel(
+    bad = tmp_path / "bad.tar.gz"
+    sha = _cuda_pack(
         bad, notice=True, licence=f"MIT AND {term}", notice_path=notice, notice_text="MIT"
     )
     with pytest.raises(LicenceRefusedError, match=re.escape(term)):
-        store.install_from_wheel(pin(sha, version="2"), bad)
+        store.install_from_archive(pin(sha, version="2"), bad)
 
 
 @pytest.mark.parametrize(("term", "notice", "text"), _COPYLEFT_NOTICES)
 def test_the_right_gpl_text_is_refused_when_the_wheel_does_not_declare_its_term(
     store: EngineStore, tmp_path: Path, term: str, notice: str, text: str
 ) -> None:
-    path = tmp_path / "k.whl"
-    sha = _cuda_wheel(
-        path, notice=True, licence="MIT", notice_path=_DIST_LICENSES + notice, notice_text=text
+    path = tmp_path / "k.tar.gz"
+    sha = _cuda_pack(
+        path, notice=True, licence="MIT", notice_path=_LICENSES + notice, notice_text=text
     )
     with pytest.raises(LicenceRefusedError, match=rf"GPL.*{re.escape(notice)}"):
-        store.install_from_wheel(pin(sha), path)
+        store.install_from_archive(pin(sha), path)
     assert store.installed() == []
 
 
@@ -3354,16 +3264,16 @@ def test_a_new_pack_skips_an_older_folder_that_vanishes_before_its_lock(
 @pytest.mark.parametrize(
     ("entry", "expected"),
     [
-        ("p-1.dist-info/licenses/NOTICE-NVIDIA-CUDA", "NOTICE-NVIDIA-CUDA"),
+        ("licenses/NOTICE-NVIDIA-CUDA", "NOTICE-NVIDIA-CUDA"),
         ("p/licenses/NOTICE-NVIDIA-CUDA", None),
-        ("p-1.dist-info.bak/licenses/NOTICE-NVIDIA-CUDA", None),
-        ("dist-info-p/licenses/NOTICE-NVIDIA-CUDA", None),
-        ("p/vendor/p-1.dist-info/licenses/NOTICE-NVIDIA-CUDA", None),
-        ("p-1.dist-info/licenses/sub/NOTICE-NVIDIA-CUDA", None),
-        ("p-1.dist-info/licenses/NOTICE-UNKNOWN", None),
+        ("licenses.bak/NOTICE-NVIDIA-CUDA", None),
+        ("p-1.dist-info/licenses/NOTICE-NVIDIA-CUDA", None),
+        ("licenses/sub/NOTICE-NVIDIA-CUDA", None),
+        ("licenses/NOTICE-UNKNOWN", None),
+        ("NOTICE-NVIDIA-CUDA", None),
     ],
 )
-def test_a_notice_name_comes_only_from_a_top_level_dist_info_licenses_folder(
+def test_a_notice_name_comes_only_from_the_licenses_folder_of_the_pack(
     entry: str, expected: str | None
 ) -> None:
-    assert engine_store._notice_name(zipfile.ZipInfo(entry)) == expected
+    assert engine_store._notice_name(entry) == expected

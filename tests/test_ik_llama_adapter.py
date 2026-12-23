@@ -10,11 +10,9 @@ import json
 import os
 import re
 import shutil
-import stat
 import subprocess
 import sys
 import tarfile
-import zipfile
 from pathlib import Path
 from typing import Any, cast
 
@@ -36,7 +34,7 @@ from lilbee.providers.fleet.engine_store import (
     NOTICE_RULES,
     EngineStore,
     PinLock,
-    UnsafeWheelError,
+    UnsafeArchiveError,
     engines_root,
     licence_permitted,
 )
@@ -50,6 +48,7 @@ from lilbee.providers.fleet.engines.ovms import OvmsAdapter
 from lilbee.providers.fleet.host_caps import NO_NVIDIA_DRIVER, collect
 from lilbee.providers.fleet.memory_types import MemoryRequest
 from lilbee.providers.roles import RoleTarget, WorkerRole
+from tests._archives import PACK_SUFFIX, Member, make_pack
 from tests._pack_workflow import (
     Cell,
     cells_below_the_record,
@@ -75,15 +74,8 @@ def _host(system: str, machine: str, flags: list[str] | None) -> Any:
 
 
 def _make_wheel(path: Path, *, libraries: bool = True) -> str:
-    with zipfile.ZipFile(path, "w") as archive:
-        tool = zipfile.ZipInfo("lilbee_engine_ik/bin/llama-server")
-        tool.external_attr = (stat.S_IFREG | 0o755) << 16
-        archive.writestr(tool, "#!/bin/sh\n")
-        if libraries:
-            archive.writestr("lilbee_engine_ik/bin/libggml.so", "x")
-            archive.writestr("lilbee_engine_ik/bin/libllama.so", "x")
-        archive.writestr("lilbee_engine_ik-1.dist-info/METADATA", "License-Expression: MIT\n")
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    names = ("bin/libggml.so", "bin/libllama.so") if libraries else ()
+    return make_pack(path, tool="llama-server", extra=[Member(name, "x") for name in names])
 
 
 @pytest.fixture(autouse=True)
@@ -98,7 +90,7 @@ def _isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 @pytest.fixture
 def build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Install a fixture pack as the pinned build; the pin takes the digest of that pack."""
-    wheel = tmp_path / "ik.whl"
+    wheel = tmp_path / "ik.tar.gz"
     sha = _make_wheel(wheel)
     publish(monkeypatch, EngineName.IK_LLAMA, sha)
     lock = PinLock(
@@ -110,7 +102,7 @@ def build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         sha,
         "llama-server",
     )
-    return EngineStore(engines_root(cfg.models_dir)).install_from_wheel(lock, wheel)
+    return EngineStore(engines_root(cfg.models_dir)).install_from_archive(lock, wheel)
 
 
 def _pin_licences_are_permitted(pin: dict[str, Any]) -> bool:
@@ -138,20 +130,20 @@ def test_the_pin_expects_no_shared_library() -> None:
 
 
 def test_the_static_server_only_pack_installs_from_the_pin(tmp_path: Path) -> None:
-    wheel = tmp_path / "ik.whl"
+    wheel = tmp_path / "ik.tar.gz"
     sha = _make_wheel(wheel, libraries=False)
     lock = choice.pin_lock({**IK_LLAMA.pin_record(), "sha256": sha})
-    root = EngineStore(engines_root(cfg.models_dir)).install_from_wheel(lock, wheel)
+    root = EngineStore(engines_root(cfg.models_dir)).install_from_archive(lock, wheel)
     assert lock.libraries == ()
-    assert (root / "lilbee_engine_ik" / "bin" / "llama-server").is_file()
+    assert (root / "bin" / "llama-server").is_file()
 
 
 def test_the_llama_cpp_pin_refuses_the_one_ggml_library_layout(tmp_path: Path) -> None:
-    wheel = tmp_path / "ik.whl"
+    wheel = tmp_path / "ik.tar.gz"
     sha = _make_wheel(wheel)
     lock = choice.pin_lock({**LLAMA.pin_record(), "backend": "cpu", "sha256": sha})
-    with pytest.raises(UnsafeWheelError, match="no library file for 'ggml-base'"):
-        EngineStore(engines_root(cfg.models_dir)).install_from_wheel(lock, wheel)
+    with pytest.raises(UnsafeArchiveError, match="no library file for 'ggml-base'"):
+        EngineStore(engines_root(cfg.models_dir)).install_from_archive(lock, wheel)
 
 
 def test_the_engine_is_registered_and_does_not_ship_in_the_package() -> None:
@@ -176,11 +168,11 @@ def test_a_record_of_another_wheel_leaves_the_engine_not_installed(
     publish(monkeypatch, EngineName.IK_LLAMA, "1" * 64)
     with caplog.at_level("WARNING"):
         assert EngineName.IK_LLAMA not in installed_engines()
-    assert "different wheel" in caplog.text
+    assert "different pack" in caplog.text
 
 
 def test_binary_is_the_server_of_the_installed_build(build: Path) -> None:
-    assert IK_LLAMA.binary() == build / "lilbee_engine_ik" / "bin" / "llama-server"
+    assert IK_LLAMA.binary() == build / "bin" / "llama-server"
 
 
 def test_binary_without_a_build_names_the_install_command() -> None:
@@ -192,13 +184,13 @@ def test_binary_skips_a_build_of_another_version_and_one_with_no_server(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = EngineStore(engines_root(cfg.models_dir))
-    wheel = tmp_path / "ik.whl"
+    wheel = tmp_path / "ik.tar.gz"
     sha = _make_wheel(wheel)
     other = PinLock("ik_llama.cpp", "0+gitaaaaaaaaaaaa", "cpu", {}, ("MIT",), sha, "llama-server")
-    store.install_from_wheel(other, wheel)
+    store.install_from_archive(other, wheel)
     current = PinLock("ik_llama.cpp", ik_llama.VERSION, "cpu", {}, ("MIT",), sha, "llama-server")
-    for server in store.install_from_wheel(current, wheel).glob("*/bin/llama-server*"):
-        server.unlink()
+    (server,) = store.install_from_archive(current, wheel).glob("bin/llama-server*")
+    server.unlink()
     with pytest.raises(ProviderError, match="is not installed"):
         IK_LLAMA.binary()
 
@@ -210,10 +202,10 @@ def test_binary_skips_a_build_of_another_version_and_one_with_no_server(
 def test_binary_skips_a_build_of_another_version_or_backend_that_has_a_server(
     version: str, backend: str, tmp_path: Path
 ) -> None:
-    wheel = tmp_path / "ik.whl"
+    wheel = tmp_path / "ik.tar.gz"
     sha = _make_wheel(wheel)
     lock = PinLock("ik_llama.cpp", version, backend, {}, ("MIT",), sha, "llama-server")
-    EngineStore(engines_root(cfg.models_dir)).install_from_wheel(lock, wheel)
+    EngineStore(engines_root(cfg.models_dir)).install_from_archive(lock, wheel)
     with pytest.raises(ProviderError, match="is not installed"):
         IK_LLAMA.binary()
 
@@ -264,11 +256,11 @@ def test_install_with_no_published_pack_says_so_for_a_wheel_and_the_packs_folder
 ) -> None:
     monkeypatch.setattr(runnable, "detect", lambda: _host("Linux", "x86_64", ["avx2"]))
     monkeypatch.setattr(engine_manifest, "MANIFESTS", {})
-    wheel = tmp_path / "ik.whl"
+    wheel = tmp_path / "ik.tar.gz"
     _make_wheel(wheel)
     packs = engines_root(cfg.models_dir) / "packs"
     packs.mkdir(parents=True)
-    (packs / f"ik_llama.cpp-{ik_llama.VERSION}-cpu.whl").write_bytes(wheel.read_bytes())
+    (packs / f"ik_llama.cpp-{ik_llama.VERSION}-cpu{PACK_SUFFIX}").write_bytes(wheel.read_bytes())
     for given in (wheel, None):
         with pytest.raises(engine_service.EngineRefusedError) as exc:
             engine_service.install("ik_llama.cpp", given)
@@ -280,7 +272,7 @@ def test_install_from_a_pack_with_the_pinned_digest_lists_the_engine(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(runnable, "detect", lambda: _host("Linux", "x86_64", ["avx2"]))
-    wheel = tmp_path / "ik.whl"
+    wheel = tmp_path / "ik.tar.gz"
     publish(monkeypatch, EngineName.IK_LLAMA, _make_wheel(wheel))
     built = engine_service.install("ik_llama.cpp", wheel)
     assert (built.engine, built.version, built.backend) == (
@@ -295,7 +287,7 @@ def test_install_of_a_wheel_other_than_the_published_pack_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(runnable, "detect", lambda: _host("Linux", "x86_64", ["avx2"]))
-    wheel = tmp_path / "ik.whl"
+    wheel = tmp_path / "ik.tar.gz"
     _make_wheel(wheel)
     publish(monkeypatch, EngineName.IK_LLAMA, "0" * 64)
     with pytest.raises(engine_service.EngineRefusedError, match="does not match its pin"):
@@ -307,7 +299,7 @@ def test_install_on_a_system_below_the_published_floor_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(runnable, "detect", lambda: _host("Linux", "x86_64", ["avx2"]))
-    wheel = tmp_path / "ik.whl"
+    wheel = tmp_path / "ik.tar.gz"
     publish(monkeypatch, EngineName.IK_LLAMA, _make_wheel(wheel), min_os="2.40", host_os="2.31")
     with pytest.raises(engine_service.EngineRefusedError, match=r"needs glibc 2\.40 or later"):
         engine_service.install("ik_llama.cpp", wheel)
@@ -758,8 +750,8 @@ def test_binary_on_a_cuda_host_is_the_cuda_build_and_not_the_cpu_one(
     wheel = tmp_path / "ik-cuda.whl"
     sha = _make_wheel(wheel)
     lock = PinLock("ik_llama.cpp", ik_llama.VERSION, "cuda", {}, ("MIT",), sha, "llama-server")
-    cuda = EngineStore(engines_root(cfg.models_dir)).install_from_wheel(lock, wheel)
-    assert IK_LLAMA.binary() == cuda / "lilbee_engine_ik" / "bin" / "llama-server"
+    cuda = EngineStore(engines_root(cfg.models_dir)).install_from_archive(lock, wheel)
+    assert IK_LLAMA.binary() == cuda / "bin" / "llama-server"
 
 
 _BUILD_SCRIPT = Path(__file__).resolve().parents[1] / "tools/wheel-build/ik_llama_manylinux.sh"
@@ -921,8 +913,9 @@ def test_the_platform_of_the_ik_cells_is_the_tag_of_the_shipped_names() -> None:
     platform = pack_pins("ik")["PLATFORM"]
     shipped = engine_manifest.MANIFESTS["ik_llama.cpp"][ik_llama.VERSION]
     assert shipped
+    floor = ".".join(platform.split("_")[1:3])
     for name, row in shipped.items():
-        assert row["url"].endswith(f"-py3-none-{platform}.whl"), name
+        assert name.startswith("linux-x86_64-") and row["min_os"] == floor, name
 
 
 def test_the_pack_script_checks_the_wheel_against_this_adapter() -> None:

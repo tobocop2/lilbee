@@ -6,7 +6,12 @@ import platform
 from collections.abc import Mapping
 from typing import Any, TypeVar
 
-from lilbee.providers.fleet.engine_record import Manifests, load_licences, load_manifests
+from lilbee.providers.fleet.engine_record import (
+    Manifests,
+    build_licences,
+    build_manifests,
+    read_record,
+)
 from lilbee.providers.fleet.engine_store import (
     PinLock,
     PlatformAsset,
@@ -24,8 +29,9 @@ _OWN_ENGINE_HINT = ", or set LILBEE_LLAMA_SERVER_PATH to an engine you built"
 
 _T = TypeVar("_T")
 
-MANIFESTS: Manifests = load_manifests()
-LICENCES = load_licences()
+_RECORD = read_record()
+MANIFESTS: Manifests = build_manifests(_RECORD)
+LICENCES = build_licences(_RECORD)
 
 
 class UnsupportedOsError(Exception):
@@ -44,11 +50,11 @@ def cell_key(host: HostCaps, backend: str | None) -> str | None:
 
 
 def pack_licences(
-    engine: str, host: HostCaps, backend: str | None, unpublished: list[str]
+    engine: str, version: str, host: HostCaps, backend: str | None, unpublished: list[str]
 ) -> list[str]:
-    """The licence terms of the published wheel of *host*'s cell, else *unpublished*."""
+    """The licence terms of the published pack of *host*'s cell, else *unpublished*."""
     key = cell_key(host, backend)
-    expression = LICENCES.get(engine, {}).get(key) if key else None
+    expression = LICENCES.get(engine, {}).get(version, {}).get(key) if key else None
     return unpublished if expression is None else [expression]
 
 
@@ -64,7 +70,7 @@ def pack_platforms(
 
 
 def pack_digest(engine: str, version: str, host: HostCaps, backend: str | None) -> str | None:
-    """The sha256 of the wheel of *engine* at exactly *version* for *host*, or ``None``."""
+    """The sha256 of the pack of *engine* at exactly *version* for *host*, or ``None``."""
     rows = pack_platforms(engine, version, host, backend)
     return next((row["sha256"] for row in rows.values()), None)
 

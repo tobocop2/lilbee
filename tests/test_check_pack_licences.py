@@ -5,8 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
-import stat
-import zipfile
+import sys
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -19,25 +18,28 @@ from lilbee.providers.fleet import host_caps
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.choice import ADAPTERS
 from lilbee.providers.fleet.host_caps import HostCaps, HostOS
+from tests._archives import Kind, Member, program, write_archive
 from tests._pack_workflow import pack_cells, pack_workflow
 
 _SCRIPT = Path(__file__).resolve().parents[1] / "tools" / "check_pack_licences.py"
 
 
-def _load() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("check_pack_licences", _SCRIPT)
+def _load(name: str, path: Path) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(name, path)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
 
 
-cpl = _load()
+# The script imports its sibling by name, as it does when it runs from tools/.
+if "pack_manifest" not in sys.modules:
+    _load("pack_manifest", _SCRIPT.with_name("pack_manifest.py"))
+cpl = _load("check_pack_licences", _SCRIPT)
 
 _IK_VERSION = ADAPTERS[EngineName.IK_LLAMA].pin_record()["version"]
 _LLAMA_VERSION = ADAPTERS[EngineName.LLAMA].pin_record()["version"]
-_LINUX = "py3-none-manylinux_2_34_x86_64.whl"
-_WINDOWS = "py3-none-win_amd64.whl"
 _LIBRARIES = {
     (EngineName.LLAMA, HostOS.LINUX): ["ggml-base"],
     (EngineName.LLAMA, HostOS.MACOS): ["ggml-base"],
@@ -53,30 +55,40 @@ def _host(system: str, machine: str) -> HostCaps:
     return host_caps.collect(system=system, machine=machine, cpu_info={}, nvidia=None)
 
 
-def _wheel(
+def _pack(
     folder: Path,
-    name: str,
+    engine: str,
     *,
+    version: str | None = None,
+    build: int = 1,
+    backend: str = "cpu",
+    platform: str = "linux-x86_64",
     licence: str = "MIT",
     extras: tuple[tuple[str, str], ...] = (),
     tool: str = "llama-server",
 ) -> Path:
-    """A wheel named *name* whose package holds an executable *tool*."""
-    path = folder / name
-    package = name.split("-", 1)[0]
-    with zipfile.ZipFile(path, "w") as archive:
-        server = zipfile.ZipInfo(f"{package}/bin/{tool}")
-        server.external_attr = (stat.S_IFREG | 0o755) << 16
-        archive.writestr(server, "#!/bin/sh\n")
-        archive.writestr(f"{package}-1.dist-info/METADATA", f"License-Expression: {licence}\n")
-        for entry, text in extras:
-            archive.writestr(entry, text)
+    """A pack of *engine* with an executable *tool*, named as a pack release names it."""
+    stated = version or ADAPTERS[EngineName(engine)].pin_record()["version"]
+    windows = platform.startswith("windows")
+    suffix = "zip" if windows else "tar.gz"
+    path = folder / f"{engine}-{stated}-{build}-{platform}-{backend}.{suffix}"
+    document = {
+        "schema": 1,
+        "engine": engine,
+        "version": stated,
+        "build": build,
+        "platform": platform,
+        "min_os": None if windows else "2.34",
+        "backend": backend,
+        "license": licence,
+    }
+    members = [program(f"bin/{tool}"), Member("pack.json", json.dumps(document))]
+    write_archive(path, [*members, *(Member(name, text) for name, text in extras)])
     return path
 
 
 def _ik(folder: Path, **kwargs: Any) -> Path:
-    name = f"lilbee_engine_ik_llama_cpp-{_IK_VERSION}-4.cpu-{_LINUX}"
-    return _wheel(folder, name, **kwargs)
+    return _pack(folder, "ik_llama.cpp", **kwargs)
 
 
 def _plan(tmp_path: Path, plan: dict[str, list[dict[str, Any]]]) -> Path:
@@ -107,7 +119,7 @@ def test_an_empty_licence_is_refused() -> None:
     assert len(cpl.refused_terms({"llama": [{"cell": "c", "license": ""}]})) == 1
 
 
-def test_a_cell_that_declares_no_licence_is_left_to_the_wheel_check() -> None:
+def test_a_cell_that_declares_no_licence_is_left_to_the_archive_check() -> None:
     assert cpl.refused_terms({"mistralrs": [{"cell": "mistralrs-linux-x86_64-cpu"}]}) == []
 
 
@@ -123,13 +135,13 @@ def test_every_licence_that_the_cells_file_declares_passes_the_screen() -> None:
     assert cpl.refused_terms(plan) == []
 
 
-def test_a_wheel_that_the_install_accepts_passes(tmp_path: Path) -> None:
+def test_a_pack_that_the_install_accepts_passes(tmp_path: Path) -> None:
     _ik(tmp_path)
-    assert cpl.refused_wheels(tmp_path) == []
+    assert cpl.refused_archives(tmp_path) == []
 
 
 def test_the_lock_comes_from_the_shipped_adapter(tmp_path: Path) -> None:
-    lock = cpl.wheel_lock(_ik(tmp_path))
+    lock = cpl.archive_lock(_ik(tmp_path))
     pin = ADAPTERS[EngineName.IK_LLAMA].pin_record()
     assert (lock.engine, lock.version, lock.tool) == (
         EngineName.IK_LLAMA.value,
@@ -139,89 +151,97 @@ def test_the_lock_comes_from_the_shipped_adapter(tmp_path: Path) -> None:
     assert lock.backend == "cpu"
 
 
-def test_a_cuda_backend_with_a_dash_names_the_lock(tmp_path: Path) -> None:
-    name = f"lilbee_engine_ik_llama_cpp-{_IK_VERSION}-3.cuda_sm80-{_LINUX}"
-    assert cpl.wheel_lock(tmp_path / name).backend == "cuda-sm80"
+def test_the_backend_of_the_pack_json_names_the_lock(tmp_path: Path) -> None:
+    assert cpl.archive_lock(_ik(tmp_path, backend="cuda-sm80")).backend == "cuda-sm80"
 
 
-def test_a_wheel_with_a_gpl_file_is_refused_by_name(tmp_path: Path) -> None:
-    wheel = _ik(tmp_path, extras=(("lilbee_engine_ik_llama_cpp/COPYING.GPL", "text"),))
-    (line,) = cpl.refused_wheels(tmp_path)
-    assert line.startswith(f"{wheel.name}: ")
+def test_a_pack_with_a_gpl_file_is_refused_by_name(tmp_path: Path) -> None:
+    pack = _ik(tmp_path, extras=(("lib/COPYING.GPL", "text"),))
+    (line,) = cpl.refused_archives(tmp_path)
+    assert line.startswith(f"{pack.name}: ")
     assert "GPL, AGPL or LGPL file" in line
 
 
-def test_a_wheel_that_declares_a_gpl_expression_is_refused(tmp_path: Path) -> None:
+def test_a_pack_that_declares_a_gpl_expression_is_refused(tmp_path: Path) -> None:
     _ik(tmp_path, licence="GPL-3.0-only")
-    (line,) = cpl.refused_wheels(tmp_path)
+    (line,) = cpl.refused_archives(tmp_path)
     assert "'GPL-3.0-only'" in line
 
 
-def test_a_wheel_without_a_library_that_the_adapter_names_is_refused(tmp_path: Path) -> None:
+def test_a_pack_without_a_library_that_the_adapter_names_is_refused(tmp_path: Path) -> None:
     libraries = ADAPTERS[EngineName.LLAMA].pin_record()["libraries"]
     assert libraries
-    name = f"lilbee_engine_llama_cpp-{_LLAMA_VERSION}-3.cpu-{_LINUX}"
     bare, full = tmp_path / "bare", tmp_path / "full"
     bare.mkdir()
     full.mkdir()
-    _wheel(bare, name)
-    (line,) = cpl.refused_wheels(bare)
+    _pack(bare, "llama.cpp", version=_LLAMA_VERSION)
+    (line,) = cpl.refused_archives(bare)
     assert f"has no library file for {libraries[0]!r}" in line
-    package = name.split("-", 1)[0]
-    entries = tuple((f"{package}/lib/lib{library}.so", "x") for library in libraries)
-    _wheel(full, name, extras=entries)
-    assert cpl.refused_wheels(full) == []
+    entries = tuple((f"lib/lib{library}.so", "x") for library in libraries)
+    _pack(full, "llama.cpp", version=_LLAMA_VERSION, extras=entries)
+    assert cpl.refused_archives(full) == []
 
 
-@pytest.mark.parametrize(
-    ("project", "engine"),
-    [("mistral_rs", EngineName.MISTRAL), ("tei", EngineName.TEI)],
-)
-def test_a_wheel_of_an_engine_without_llama_server_passes_with_its_own_tool(
-    tmp_path: Path, project: str, engine: EngineName
+@pytest.mark.parametrize("engine", [EngineName.MISTRAL, EngineName.TEI])
+def test_a_pack_of_an_engine_without_llama_server_passes_with_its_own_tool(
+    tmp_path: Path, engine: EngineName
 ) -> None:
     pin = ADAPTERS[engine].pin_record()
     assert pin["tool"] != "llama-server"
-    _wheel(tmp_path, f"lilbee_engine_{project}-{pin['version']}-1.cpu-{_LINUX}", tool=pin["tool"])
-    assert cpl.refused_wheels(tmp_path) == []
+    _pack(tmp_path, engine.value, tool=pin["tool"])
+    assert cpl.refused_archives(tmp_path) == []
 
 
-def test_a_bad_wheel_after_a_good_one_in_the_folder_is_refused(tmp_path: Path) -> None:
-    _wheel(tmp_path, f"lilbee_engine_ik_llama_cpp-{_IK_VERSION}-4.cpu-{_LINUX}")
-    bad = _wheel(
-        tmp_path, f"lilbee_engine_ik_llama_cpp-{_IK_VERSION}-5.cpu-{_LINUX}", licence="GPL-3.0-only"
-    )
-    assert sorted(tmp_path.glob(cpl.WHEEL_GLOB))[-1] == bad
-    (line,) = cpl.refused_wheels(tmp_path)
+def test_a_bad_pack_after_a_good_one_in_the_folder_is_refused(tmp_path: Path) -> None:
+    _ik(tmp_path, build=4)
+    bad = _ik(tmp_path, build=5, licence="GPL-3.0-only")
+    (line,) = cpl.refused_archives(tmp_path)
     assert line.startswith(f"{bad.name}: ")
 
 
-def test_the_version_of_the_lock_is_the_version_of_the_wheel_name(tmp_path: Path) -> None:
+def test_the_version_of_the_lock_is_the_version_of_the_pack_json(tmp_path: Path) -> None:
     """A pack of a new upstream version passes before lilbee pins that version."""
-    name = f"lilbee_engine_ik_llama_cpp-0+git000000000000-4.cpu-{_LINUX}"
-    _wheel(tmp_path, name)
-    assert cpl.wheel_lock(tmp_path / name).version == "0+git000000000000"
-    assert cpl.refused_wheels(tmp_path) == []
+    pack = _ik(tmp_path, version="0+git000000000000")
+    assert cpl.archive_lock(pack).version == "0+git000000000000"
+    assert cpl.refused_archives(tmp_path) == []
 
 
-def test_a_wheel_of_an_engine_with_no_shipped_adapter_is_refused(
+def test_a_pack_of_an_engine_with_no_shipped_adapter_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(cpl, "shipped_adapter", lambda _name: None)
     _ik(tmp_path)
-    (line,) = cpl.refused_wheels(tmp_path)
+    (line,) = cpl.refused_archives(tmp_path)
     assert "lilbee ships no adapter for the engine ik_llama.cpp" in line
 
 
-def test_a_wheel_name_of_no_engine_project_is_refused(tmp_path: Path) -> None:
-    _wheel(tmp_path, f"lilbee_engine_nothing-1-1.cpu-{_LINUX}")
-    (line,) = cpl.refused_wheels(tmp_path)
-    assert "is not an engine project" in line
+@pytest.mark.parametrize(
+    ("members", "reason"),
+    [
+        ([program("bin/server")], "the pack holds no pack.json."),
+        ([Member("pack.json", kind=Kind.DIRECTORY)], "the pack holds no pack.json."),
+        ([Member("pack.json", '{"schema": 1, "engine": "nothing"}')], "pack.json is not valid: "),
+        ([Member("pack.json", "{")], "pack.json is not valid: "),
+    ],
+    ids=["none", "not-a-file", "unknown-engine", "not-json"],
+)
+def test_a_pack_without_a_usable_pack_json_is_refused(
+    tmp_path: Path, members: list[Member], reason: str
+) -> None:
+    write_archive(tmp_path / "x.tar.gz", members)
+    (line,) = cpl.refused_archives(tmp_path)
+    assert line.startswith(f"x.tar.gz: {reason}")
 
 
-def test_a_folder_without_a_wheel_is_refused(tmp_path: Path) -> None:
-    (tmp_path / "x.whl.sha256").write_text("x", encoding="utf-8")
-    assert cpl.refused_wheels(tmp_path) == [f"{tmp_path}: no lilbee_engine_*.whl file to check."]
+def test_a_file_that_is_no_archive_is_refused(tmp_path: Path) -> None:
+    (tmp_path / "x.zip").write_bytes(b"nothing")
+    (line,) = cpl.refused_archives(tmp_path)
+    assert line.startswith("x.zip: cannot be read: ")
+
+
+def test_a_folder_without_an_archive_is_refused(tmp_path: Path) -> None:
+    (tmp_path / "x.tar.gz.sha256").write_text("x", encoding="utf-8")
+    assert cpl.refused_archives(tmp_path) == [f"{tmp_path}: no .tar.gz or .zip file to check."]
 
 
 def test_main_terms_exits_1_and_prints_an_error_line(
@@ -242,12 +262,14 @@ def test_main_terms_exits_0_when_every_cell_passes(
     assert "lilbee accepts every pack" in capsys.readouterr().out
 
 
-def test_main_wheels_checks_the_folder(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_main_archives_checks_the_folder(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     _ik(tmp_path)
-    assert cpl.main(["wheels", str(tmp_path)]) == 0
+    assert cpl.main(["archives", str(tmp_path)]) == 0
     assert "lilbee accepts every pack" in capsys.readouterr().out
     _ik(tmp_path, licence="AGPL-3.0-only")
-    assert cpl.main(["wheels", str(tmp_path)]) == 1
+    assert cpl.main(["archives", str(tmp_path)]) == 1
     out, err = capsys.readouterr()
     assert "'AGPL-3.0-only'" in err
     assert out == ""
@@ -255,7 +277,7 @@ def test_main_wheels_checks_the_folder(tmp_path: Path, capsys: pytest.CaptureFix
 
 @pytest.mark.parametrize("host_os", list(HostOS))
 @pytest.mark.parametrize("name", list(ADAPTERS))
-def test_each_engine_names_the_libraries_of_its_wheel_for_each_platform(
+def test_each_engine_names_the_libraries_of_its_pack_for_each_platform(
     name: EngineName, host_os: HostOS
 ) -> None:
     assert list(ADAPTERS[name].pack_libraries(host_os)) == _LIBRARIES.get((name, host_os), [])
@@ -283,26 +305,31 @@ def test_an_unknown_platform_gets_the_libraries_of_the_default_pack() -> None:
 
 
 @pytest.mark.parametrize("runner", [_host("Linux", "x86_64"), _host("Windows", "AMD64")])
-def test_the_lock_of_a_wheel_lists_the_libraries_of_the_wheel_platform_not_the_runner(
-    monkeypatch: pytest.MonkeyPatch, runner: HostCaps
+def test_the_lock_of_a_pack_lists_the_libraries_of_the_pack_platform_not_the_runner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runner: HostCaps
 ) -> None:
     monkeypatch.setattr(runnable, "session_host", lambda: runner)
-    version = ADAPTERS[EngineName.OVMS].pin_record()["version"]
-    linux = cpl.wheel_lock(Path(f"lilbee_engine_ovms-{version}-1.openvino-{_LINUX}"))
-    windows = cpl.wheel_lock(Path(f"lilbee_engine_ovms-{version}-1.openvino-{_WINDOWS}"))
+    linux = cpl.archive_lock(_pack(tmp_path, "ovms", backend="openvino"))
+    windows = cpl.archive_lock(
+        _pack(tmp_path, "ovms", backend="openvino", platform="windows-x86_64")
+    )
     assert linux.libraries == ("openvino", "ovms_shared")
     assert windows.libraries == ("openvino",)
 
 
-def test_a_windows_ovms_wheel_passes_the_check_on_a_linux_runner(
+def test_a_windows_ovms_pack_passes_the_check_on_a_linux_runner(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(runnable, "session_host", lambda: _host("Linux", "x86_64"))
-    version = ADAPTERS[EngineName.OVMS].pin_record()["version"]
-    name = f"lilbee_engine_ovms-{version}-1.openvino-{_WINDOWS}"
-    package = name.split("-", 1)[0]
-    _wheel(tmp_path, name, tool="ovms.exe", extras=((f"{package}/bin/openvino.dll", "x"),))
-    assert cpl.refused_wheels(tmp_path) == []
+    _pack(
+        tmp_path,
+        "ovms",
+        backend="openvino",
+        platform="windows-x86_64",
+        tool="ovms.exe",
+        extras=(("bin/openvino.dll", "x"),),
+    )
+    assert cpl.refused_archives(tmp_path) == []
 
 
 def test_main_needs_a_check() -> None:

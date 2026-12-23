@@ -3,19 +3,17 @@
 The walk looks at each entry without following a link. An entry is absent, a build,
 damage that remove and prune delete, or unreadable. Each cell builds its case in
 tmp_path and checks the public store surface: installed() and damaged() (the engine
-list), build_dirs() and prune(), remove(), sweep() and install_from_wheel().
+list), build_dirs() and prune(), remove(), sweep() and install_from_archive().
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import os
 import shutil
 import stat
 import sys
-import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +27,7 @@ from lilbee.providers.fleet.engine_store import (
     EngineStore,
     PinLock,
 )
+from tests._archives import make_pack
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes and links")
 needs_non_root = pytest.mark.skipif(
@@ -62,16 +61,6 @@ def build(store: EngineStore, version: str, binary: str | None = None) -> Path:
     }
     (folder / RECORD_NAME).write_text(json.dumps(record), encoding="utf-8")
     return folder
-
-
-def make_wheel(path: Path) -> str:
-    meta = "Metadata-Version: 2.4\nName: lilbee-engine-fx\nVersion: 1\nLicense-Expression: MIT\n"
-    with zipfile.ZipFile(path, "w") as archive:
-        info = zipfile.ZipInfo("lilbee_engine_fx/bin/server")
-        info.external_attr = (stat.S_IFREG | 0o755) << 16
-        archive.writestr(info, "#!/bin/sh\n")
-        archive.writestr("lilbee_engine_fx-1.dist-info/METADATA", meta)
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def names(directory: Path) -> list[str]:
@@ -291,9 +280,9 @@ def test_prune_clears_a_bad_build_link(store: EngineStore, kind: str) -> None:
 def test_reinstall_over_a_bad_build_link(store: EngineStore, tmp_path: Path, kind: str) -> None:
     link = _bad_link(store, kind)
     wheel = tmp_path / "fx.whl"
-    sha = make_wheel(wheel)
+    sha = make_pack(wheel)
     lock = PinLock(ENGINE, "1", "cpu", {}, ("MIT",), sha, "server", ())
-    assert store.install_from_wheel(lock, wheel) == link
+    assert store.install_from_archive(lock, wheel) == link
     assert not link.is_symlink()
     assert [b.version for b in store.installed()] == ["1"]
 
@@ -400,7 +389,7 @@ def test_a_cleanup_failure_never_hides_the_first_error(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     wheel = tmp_path / "fx.whl"
-    make_wheel(wheel)
+    make_pack(wheel)
     lock = PinLock(ENGINE, "1", "cpu", {}, ("MIT",), "0" * 64, "server", ())
 
     def refuse(path: Path) -> bool:
@@ -408,7 +397,7 @@ def test_a_cleanup_failure_never_hides_the_first_error(
 
     monkeypatch.setattr(engine_store, "delete_tree", refuse)
     with caplog.at_level(logging.WARNING), pytest.raises(ChecksumError):
-        store.install_from_wheel(lock, wheel)
+        store.install_from_archive(lock, wheel)
     assert any(r.levelno == logging.WARNING for r in caplog.records)
 
 
@@ -461,8 +450,8 @@ def test_an_engine_folder_link_is_damage_and_remove_unlinks_it(
     (store.root / ENGINE).symlink_to(store.root / ".tei-real")
     assert [str(e.folder) for e in store.damaged()] == [str(store.root / ENGINE)]
     wheel = tmp_path / "fx.whl"
-    lock = PinLock(ENGINE, "1", "cpu", {}, ("MIT",), make_wheel(wheel), "server", ())
-    assert raised(lambda: store.install_from_wheel(lock, wheel)) is not None
+    lock = PinLock(ENGINE, "1", "cpu", {}, ("MIT",), make_pack(wheel), "server", ())
+    assert raised(lambda: store.install_from_archive(lock, wheel)) is not None
     assert store.prune({("llama-cpp", "9", "cpu")}, in_use=idle) == []
     assert (store.root / ENGINE).is_symlink()
     store.remove(ENGINE, "1", "cpu", in_use=idle)

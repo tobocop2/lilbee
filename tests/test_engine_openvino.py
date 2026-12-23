@@ -16,7 +16,7 @@ from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet import engine_manifest, engine_store, host_caps
 from lilbee.providers.fleet.engines import choice, openvino, proof
 from lilbee.providers.fleet.engines.base import EngineName, LaunchRequest
-from lilbee.providers.fleet.engines.llama import _WHEEL_VERSION
+from lilbee.providers.fleet.engines.llama import _PACK_VERSION
 from lilbee.providers.fleet.engines.openvino import (
     GPU_MISSING,
     NO_INTEL_DEVICE_LISTED,
@@ -29,7 +29,7 @@ from lilbee.providers.fleet.engines.openvino import (
 )
 from lilbee.providers.fleet.host_caps import HostCaps
 from lilbee.providers.roles import RoleTarget, WorkerRole
-from tests._published import render_table, wheel_name
+from tests._published import pack_row, render_table
 
 FIXTURES = Path(__file__).parent / "fixtures" / "host_caps"
 BINARY = Path("/engines/bin/llama-server")
@@ -342,7 +342,7 @@ _PACK_EXPRESSION = (
 def _publish_llama_cells(monkeypatch: pytest.MonkeyPatch, cells: dict[str, str]) -> None:
     """Publish a llama.cpp wheel per cell at the version of the llama.cpp packs, on Linux x86_64."""
     rows = [
-        (wheel_name(EngineName.LLAMA, _WHEEL_VERSION, key, "2.34"), sha, 1)
+        (pack_row(EngineName.LLAMA, _PACK_VERSION, key, "2.34"), sha, 1)
         for key, sha in cells.items()
     ]
     monkeypatch.setattr(engine_manifest, "MANIFESTS", render_table(rows))
@@ -360,7 +360,7 @@ def test_pack_the_openvino_cell_of_the_llama_cpp_pack_is_the_engine_pack(
 
 
 def test_pack_the_version_is_the_version_of_the_llama_cpp_packs() -> None:
-    assert OPENVINO.pin_record()["version"] == _WHEEL_VERSION
+    assert OPENVINO.pin_record()["version"] == _PACK_VERSION
 
 
 def test_pack_a_vulkan_or_cpu_llama_cpp_pack_is_not_the_openvino_pack(

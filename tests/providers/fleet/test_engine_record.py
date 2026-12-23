@@ -3,22 +3,37 @@
 from __future__ import annotations
 
 import json
-import re
 from importlib import resources
 from typing import Any
 
 import pytest
 
 from lilbee.providers.fleet import engine_manifest, engine_record
-from lilbee.providers.fleet.engine_record import PackRecordError, build_manifests, load_manifests
+from lilbee.providers.fleet.engine_record import (
+    PackRecordError,
+    build_licences,
+    build_manifests,
+    read_record,
+)
 
 PREFIX = "https://index.test/packs/"
-TEI = "lilbee_engine_tei-1.9.4-1.cpu-py3-none-manylinux_2_34_x86_64.whl"
 SHA = "a" * 64
 
 
-def entry(name: str, sha: str = SHA, size: Any = 1, url: str | None = None) -> dict[str, Any]:
-    return {"file": name, "url": url or PREFIX + name, "sha256": sha, "size": size}
+def row(**changes: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "engine": "tei",
+        "version": "1.9.4",
+        "build": 1,
+        "platform": "linux-x86_64",
+        "min_os": "2.34",
+        "backend": "cpu",
+        "url": PREFIX + "tei-1.9.4-1-linux-x86_64-cpu.tar.gz",
+        "sha256": SHA,
+        "size": 1,
+        "license": "Apache-2.0",
+    }
+    return {**base, **changes}
 
 
 def _shipped_rows() -> list[dict[str, Any]]:
@@ -31,160 +46,116 @@ def _shipped_rows() -> list[dict[str, Any]]:
     return rows
 
 
-def test_the_table_is_built_from_the_shipped_record_once() -> None:
+def test_the_tables_are_built_from_the_shipped_record() -> None:
     rows = _shipped_rows()
     assert rows
-    assert load_manifests() == engine_manifest.MANIFESTS
+    assert build_manifests(read_record()) == engine_manifest.MANIFESTS
+    assert build_licences(read_record()) == engine_manifest.LICENCES
     by_url = {
-        row["url"]: row
+        cell["url"]: cell
         for versions in engine_manifest.MANIFESTS.values()
         for cells in versions.values()
-        for row in cells.values()
+        for cell in cells.values()
     }
-    assert set(by_url) == {row["url"] for row in rows}
-    for row in rows:
-        assert (by_url[row["url"]]["sha256"], by_url[row["url"]]["size"]) == (
-            row["sha256"],
-            row["size"],
-        )
-    assert {row["file"].split("-")[0] for row in rows} == {
-        "lilbee_engine_llama_cpp",
-        "lilbee_engine_ik_llama_cpp",
-        "lilbee_engine_mistral_rs",
-        "lilbee_engine_mlx",
-        "lilbee_engine_ovms",
-        "lilbee_engine_tei",
+    assert set(by_url) == {entry["url"] for entry in rows}
+    for entry in rows:
+        got = by_url[entry["url"]]
+        assert (got["sha256"], got["size"]) == (entry["sha256"], entry["size"])
+    assert {entry["engine"] for entry in rows} == {
+        "llama.cpp",
+        "ik_llama.cpp",
+        "mistral.rs",
+        "mlx",
+        "ovms",
+        "tei",
     }
 
 
-def test_a_wheel_becomes_a_cell_of_its_engine() -> None:
-    assert build_manifests([entry(TEI, size=99)]) == {
-        "tei": {
-            "1.9.4": {
-                "linux-x86_64-cpu": {
-                    "sha256": SHA,
-                    "url": PREFIX + TEI,
-                    "size": 99,
-                    "min_os": "2.34",
-                }
-            }
-        }
-    }
+def test_a_row_becomes_a_cell_of_its_engine_and_version() -> None:
+    entry = row(size=99)
+    cell = {"sha256": SHA, "url": entry["url"], "size": 99, "min_os": "2.34"}
+    assert build_manifests([entry]) == {"tei": {"1.9.4": {"linux-x86_64-cpu": cell}}}
+    assert build_licences([entry]) == {"tei": {"1.9.4": {"linux-x86_64-cpu": "Apache-2.0"}}}
 
 
-@pytest.mark.parametrize(
-    ("tag", "cell", "floor"),
-    [
-        ("manylinux_2_28_x86_64", "linux-x86_64-cpu", "2.28"),
-        ("manylinux_2_39_aarch64", "linux-aarch64-cpu", "2.39"),
-        ("macosx_14_0_arm64", "macos-arm64-cpu", "14.0"),
-        ("macosx_13_3_arm64", "macos-arm64-cpu", "13.3"),
-        ("macosx_15_0_arm64", "macos-arm64-cpu", "15.0"),
-        ("win_amd64", "windows-x86_64-cpu", None),
-    ],
-)
-def test_the_platform_tag_gives_the_cell_and_the_floor(
-    tag: str, cell: str, floor: str | None
-) -> None:
-    name = f"lilbee_engine_tei-1.0-1.cpu-py3-none-{tag}.whl"
-    got = build_manifests([entry(name)])["tei"]["1.0"]
-    assert list(got) == [cell]
-    assert got[cell]["min_os"] == floor
-
-
-@pytest.mark.parametrize(
-    ("slug", "engine"),
-    [
-        ("mistral_rs", "mistral.rs"),
-        ("tei", "tei"),
-        ("ik_llama_cpp", "ik_llama.cpp"),
-        ("llama_cpp", "llama.cpp"),
-        ("mlx", "mlx"),
-        ("ovms", "ovms"),
-        ("lemonade", "lemonade"),
-    ],
-)
-def test_the_project_slug_gives_the_engine_name(slug: str, engine: str) -> None:
-    name = f"lilbee_engine_{slug}-1.0-1.cpu-py3-none-win_amd64.whl"
-    assert list(build_manifests([entry(name)])) == [engine]
-
-
-def test_a_lemonade_wheel_becomes_the_npu_cell_of_its_platform() -> None:
-    name = "lilbee_engine_lemonade-2026.44.1-1.npu-py3-none-manylinux_2_38_x86_64.whl"
-    cells = build_manifests([entry(name)])["lemonade"]["2026.44.1"]
-    assert list(cells) == ["linux-x86_64-npu"]
-    assert cells["linux-x86_64-npu"]["min_os"] == "2.38"
-
-
-def test_the_build_tag_gives_the_backend_with_dashes() -> None:
-    name = "lilbee_engine_llama_cpp-b1-1.cuda128_sm89-py3-none-win_amd64.whl"
-    cells = build_manifests([entry(name)])["llama.cpp"]["b1"]
-    assert list(cells) == ["windows-x86_64-cuda128-sm89"]
+def test_a_windows_row_has_no_floor() -> None:
+    entry = row(platform="windows-x86_64", min_os=None)
+    assert build_manifests([entry])["tei"]["1.9.4"]["windows-x86_64-cpu"]["min_os"] is None
 
 
 def test_each_version_of_a_cell_keeps_its_own_digest_whatever_the_row_order() -> None:
-    newer = TEI.replace("1.9.4", "1.10.0")
-    versions = build_manifests([entry(newer, "b" * 64, 2), entry(TEI)])["tei"]
+    newer = row(version="1.10.0", sha256="b" * 64)
+    versions = build_manifests([newer, row()])["tei"]
     assert versions["1.9.4"]["linux-x86_64-cpu"]["sha256"] == SHA
     assert versions["1.10.0"]["linux-x86_64-cpu"]["sha256"] == "b" * 64
 
 
-def test_two_wheels_for_one_version_and_cell_are_refused() -> None:
-    rebuilt = TEI.replace("-1.cpu", "-2.cpu")
-    with pytest.raises(PackRecordError, match=r"row 2 .*already has a wheel"):
-        build_manifests([entry(TEI), entry(rebuilt, "b" * 64)])
-
-
-def _without(field: str) -> dict[str, Any]:
-    return {key: value for key, value in entry(TEI).items() if key != field}
+def test_two_rows_for_one_version_and_cell_are_refused() -> None:
+    with pytest.raises(PackRecordError, match=r"^row 2: tei 1\.9\.4 already has a pack"):
+        build_manifests([row(), row(build=2, sha256="b" * 64)])
 
 
 @pytest.mark.parametrize(
-    ("row", "match"),
+    ("field", "value"),
     [
-        (entry("lilbee_engine_nope-1-1.cpu-py3-none-win_amd64.whl"), "not an engine project"),
-        (entry("lilbee_engine_tei-1-1.cpu-py3-none-plan9_mips.whl"), "platform tag"),
-        (entry("lilbee_engine_tei-1-cpu-py3-none-win_amd64.whl"), "build tag"),
-        (entry("lilbee_engine_tei-1.tar.gz"), "not the file name of an engine wheel"),
-        (entry(TEI, "abc"), "sha256"),
-        (entry(TEI, f"sha256:{SHA}"), "sha256"),
-        (entry(TEI, SHA.upper()), "sha256"),
-        (entry(TEI, size=0), "size 0"),
-        (entry(TEI, size=-5), "size -5"),
-        (entry(TEI, size=1.5), "size 1.5"),
-        (entry(TEI, size=True), "size True"),
-        (entry(TEI, size="5"), "size '5'"),
-        (entry(TEI, size=None), "size None"),
-        (entry(TEI, sha=None), "'sha256' is not a string"),
-        (entry(TEI, url="http://index.test/packs/" + TEI), "https"),
-        (entry(TEI, url="https://index.test/packs/other.whl"), "ends with the file"),
-        (entry(TEI, url=PREFIX + "..%2f..%2fevil/" + TEI), "ends with the file"),
-        (entry(TEI, url=PREFIX + "..%5cevil/" + TEI), "ends with the file"),
-        (entry(TEI, url=PREFIX + "..\\evil/" + TEI), "ends with the file"),
-        (entry(TEI, url=PREFIX + "/" + TEI), "ends with the file"),
-        (entry(TEI, url=PREFIX + "x//" + TEI), "ends with the file"),
-        (entry(TEI, url=PREFIX + "%252e%252e/" + TEI), "ends with the file"),
-        (entry(TEI, url=PREFIX + "t%3F/" + TEI), "ends with the file"),
-        (entry(TEI, url=PREFIX + "t%00/" + TEI), "ends with the file"),
-        (entry(TEI, url=PREFIX + "a b/" + TEI), "ends with the file"),
-        (entry(TEI, url=PREFIX + "..;/..;/" + TEI), "ends with the file"),
-        (entry(TEI, url=PREFIX + "t\n/" + TEI), "ends with the file"),
-        (entry(TEI, url=PREFIX + "../" + TEI), "ends with the file"),
-        (entry(TEI, url="https://index.test/" + TEI), "ends with the file"),
-        (entry(TEI.replace("1.9.4", "1\n9")), "not the file name of an engine wheel"),
-        (entry(TEI.replace("1.9.4", "1%2f9")), "not the file name of an engine wheel"),
-        (_without("size"), "'size' is missing"),
-        (_without("file"), "'file' is missing"),
-        (_without("url"), "'url' is missing"),
-        (_without("sha256"), "'sha256' is missing"),
+        ("engine", "nope"),
+        ("version", "1\n9"),
+        ("version", "1%2f9"),
+        ("build", 0),
+        ("build", "1"),
+        ("platform", "linux-aarch64"),
+        ("min_os", "2"),
+        ("backend", "CPU"),
+        ("sha256", "abc"),
+        ("sha256", f"sha256:{SHA}"),
+        ("sha256", SHA.upper()),
+        ("sha256", None),
+        ("size", 0),
+        ("size", -5),
+        ("size", 1.5),
+        ("size", True),
+        ("size", "5"),
+        ("size", None),
+        ("license", ""),
+        ("url", "http://index.test/packs/x.tar.gz"),
+        ("url", "https://index.test/x.tar.gz"),
+        ("url", PREFIX + "..%2f..%2fevil/x.tar.gz"),
+        ("url", PREFIX + "..%5cevil/x.tar.gz"),
+        ("url", PREFIX + "..\\evil/x.tar.gz"),
+        ("url", PREFIX + "/x.tar.gz"),
+        ("url", PREFIX + "x//x.tar.gz"),
+        ("url", PREFIX + "%252e%252e/x.tar.gz"),
+        ("url", PREFIX + "t%3F/x.tar.gz"),
+        ("url", PREFIX + "t%00/x.tar.gz"),
+        ("url", PREFIX + "a b/x.tar.gz"),
+        ("url", PREFIX + "..;/..;/x.tar.gz"),
+        ("url", PREFIX + "t\n/x.tar.gz"),
+        ("url", PREFIX + "../x.tar.gz"),
     ],
 )
-def test_a_row_the_table_cannot_state_is_refused_with_its_name(
-    row: dict[str, Any], match: str
-) -> None:
-    name = row.get("file", "no file")
-    with pytest.raises(PackRecordError, match=rf"^row 1 \({re.escape(name)}\): .*{match}"):
-        build_manifests([row])
+def test_a_bad_value_is_refused_with_the_row_and_the_field(field: str, value: object) -> None:
+    with pytest.raises(PackRecordError, match=rf"^row 1: {field}: "):
+        build_manifests([row(**{field: value})])
+
+
+@pytest.mark.parametrize("field", list(row()))
+def test_a_missing_field_is_refused_by_name(field: str) -> None:
+    entry = {key: value for key, value in row().items() if key != field}
+    with pytest.raises(PackRecordError, match=rf"^row 1: {field}: "):
+        build_manifests([entry])
+
+
+def test_an_unknown_field_is_refused() -> None:
+    with pytest.raises(PackRecordError, match=r"^row 1: file: "):
+        build_manifests([row(file="x")])
+
+
+@pytest.mark.parametrize(
+    ("platform", "floor"), [("linux-x86_64", None), ("windows-x86_64", "2.34")]
+)
+def test_only_a_windows_row_has_no_floor(platform: str, floor: str | None) -> None:
+    with pytest.raises(PackRecordError, match=r"^row 1: the row: .*only a Windows row"):
+        build_manifests([row(platform=platform, min_os=floor)])
 
 
 def test_a_record_with_no_rows_is_refused() -> None:
@@ -192,25 +163,14 @@ def test_a_record_with_no_rows_is_refused() -> None:
         build_manifests([])
 
 
-def test_a_wheel_file_name_gives_its_engine_version_cell_build_and_floor() -> None:
-    name = "lilbee_engine_llama_cpp-1.12032.1-2.cuda128_sm89-py3-none-manylinux_2_34_x86_64.whl"
-    assert engine_record.wheel_cell("x", name) == (
-        "llama.cpp",
-        "1.12032.1",
-        "linux-x86_64-cuda128-sm89",
-        2,
-        "2.34",
-    )
-
-
 def test_a_row_that_is_not_an_object_is_refused() -> None:
-    with pytest.raises(PackRecordError, match="row 2: not an object"):
-        build_manifests([entry(TEI), "x"])
+    with pytest.raises(PackRecordError, match=r"^row 2: the row: "):
+        build_manifests([row(), "x"])
 
 
 def test_a_record_that_is_not_a_list_is_refused() -> None:
     with pytest.raises(PackRecordError, match="not a list of rows"):
-        build_manifests({"file": TEI})
+        build_manifests({"engine": "tei"})
 
 
 def test_a_record_that_is_not_json_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -223,7 +183,11 @@ def test_a_record_that_is_not_json_is_refused(monkeypatch: pytest.MonkeyPatch) -
 
     monkeypatch.setattr(engine_record.resources, "files", lambda _package: _Text())
     with pytest.raises(PackRecordError, match="not JSON"):
-        load_manifests()
+        read_record()
+
+
+def test_the_public_version_drops_the_local_label() -> None:
+    assert str(engine_record.public_version("0+gitabc")) == "0"
 
 
 def test_the_pack_base_is_the_release_downloads_of_the_packs_repository() -> None:

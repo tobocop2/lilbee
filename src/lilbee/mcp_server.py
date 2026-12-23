@@ -2654,15 +2654,15 @@ def build_mcp_server() -> LilbeeMCP:
 
 def _build_tool(fn: Callable[..., Any], name: str | None) -> Tool:
     """Build the tool for *fn*, with the argument model its wire name needs."""
-    from lilbee.server.models import hiding_input, refusing_wheel
+    from lilbee.server.models import hiding_input, refusing_archive
 
     tool = Tool.from_function(fn, name=name)
     if tool.name in _PRESET_TOOL_NAMES:
         # A key sent as the wrong type must not come back in the validation error.
         tool.fn_metadata.arg_model = hiding_input(tool.fn_metadata.arg_model)
     if tool.name == "engine_install":
-        # The wheel option is CLI only: a call that sets it is refused, not dropped.
-        tool.fn_metadata.arg_model = refusing_wheel(tool.fn_metadata.arg_model)
+        # The archive option is CLI only: a call that sets it is refused, not dropped.
+        tool.fn_metadata.arg_model = refusing_archive(tool.fn_metadata.arg_model)
     return tool
 
 

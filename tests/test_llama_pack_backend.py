@@ -19,8 +19,8 @@ from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.llama import (
     _CUDA_DRIVER_FLOOR,
     _CUDA_MIN_COMPUTE,
+    _PACK_VERSION,
     _UPSTREAM_TAG,
-    _WHEEL_VERSION,
     LlamaCppAdapter,
     cuda_pack_gap,
     pack_backend,
@@ -33,9 +33,9 @@ from tests._pack_workflow import (
     pack_pins,
     pack_workflow,
 )
-from tests._published import render_table, wheel_name
+from tests._published import pack_row, render_table
 
-VERSION = _WHEEL_VERSION
+VERSION = _PACK_VERSION
 SHA = "ab" * 32
 
 MAC = collect(system="Darwin", machine="arm64", cpu_info={}, nvidia=None, mac_ver="15.1")
@@ -59,7 +59,7 @@ def _config(tmp_path: Path):
 
 def _host(monkeypatch: pytest.MonkeyPatch, host: HostCaps, cell: str) -> None:
     monkeypatch.setattr(runnable, "session_host", lambda: host)
-    file = wheel_name(EngineName.LLAMA, VERSION, cell)
+    file = pack_row(EngineName.LLAMA, VERSION, cell)
     monkeypatch.setattr(engine_manifest, "MANIFESTS", render_table([(file, SHA, 1)]))
 
 
@@ -333,7 +333,7 @@ def test_each_windows_cuda_toolkit_installs_the_nvml_header(workflow: str) -> No
 
 def test_the_pinned_wheel_version_is_derived_from_the_upstream_tag() -> None:
     assert re.fullmatch(r"b\d+", _UPSTREAM_TAG)
-    assert f"1.{_UPSTREAM_TAG[1:]}.1" == _WHEEL_VERSION
+    assert f"1.{_UPSTREAM_TAG[1:]}.1" == _PACK_VERSION
 
 
 def test_the_pin_file_names_the_release_of_the_pinned_wheel_version() -> None:
@@ -347,7 +347,7 @@ def test_the_llama_cells_hold_no_copy_of_the_source_pin() -> None:
 
 
 def test_every_llama_pack_in_the_shipped_table_has_a_cell_in_the_pack_cells() -> None:
-    shipped = set(MANIFESTS["llama.cpp"][_WHEEL_VERSION])
+    shipped = set(MANIFESTS["llama.cpp"][_PACK_VERSION])
     built = {cell["cell"] for cell in _pack_matrix()}
     assert shipped
     assert shipped - built == set()
@@ -355,7 +355,7 @@ def test_every_llama_pack_in_the_shipped_table_has_a_cell_in_the_pack_cells() ->
 
 def test_every_shipped_llama_url_names_the_wheel_of_its_cell_apart_from_the_build_number() -> None:
     cells = {cell["cell"]: cell for cell in _pack_matrix()}
-    shipped = MANIFESTS["llama.cpp"][_WHEEL_VERSION]
+    shipped = MANIFESTS["llama.cpp"][_PACK_VERSION]
     assert shipped
     for key, row in shipped.items():
         cell = cells[key]
@@ -365,7 +365,7 @@ def test_every_shipped_llama_url_names_the_wheel_of_its_cell_apart_from_the_buil
             row["url"].rsplit("/", 1)[1],
         )
         assert built == (
-            f"lilbee_engine_llama_cpp-{_WHEEL_VERSION}-{cell['build_number']}.{cell['backend']}"
+            f"lilbee_engine_llama_cpp-{_PACK_VERSION}-{cell['build_number']}.{cell['backend']}"
             f"-py3-none-{cell['platform']}.whl"
         ), key
 
@@ -378,7 +378,7 @@ def _llama_builds() -> list[Cell]:
 
 def test_no_llama_cell_builds_a_number_below_a_published_wheel_of_its_name() -> None:
     """The publish step refuses an existing file name, and that keeps one name to one wheel."""
-    assert cells_below_the_record("lilbee_engine_llama_cpp", _WHEEL_VERSION, _llama_builds()) == []
+    assert cells_below_the_record("lilbee_engine_llama_cpp", _PACK_VERSION, _llama_builds()) == []
 
 
 def test_the_windows_cells_write_the_runtime_notice_that_the_pack_check_reads() -> None:

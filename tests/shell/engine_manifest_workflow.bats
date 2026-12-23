@@ -16,7 +16,6 @@ setup() {
   git init -q --bare "${ORIGIN}"
   git init -q -b main "${WORK}"
   echo '[]' > "${WORK}/${FLEET}/engine_packs.json"
-  echo '{}' > "${WORK}/${FLEET}/engine_licences.json"
   in_work add scripts src
   in_work commit -qm main
   in_work remote add origin "${ORIGIN}"

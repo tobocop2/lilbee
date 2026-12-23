@@ -194,9 +194,9 @@ _PACKS = _ROOT / "src" / "lilbee" / "providers" / "fleet" / "engine_packs.json"
 def test_each_published_pack_is_the_version_its_set_was_read_from(
     package: str, ref_of_pack: Callable[[str], str], generated: str
 ) -> None:
-    prefix = f"lilbee_engine_{package}-"
-    files = [row["file"] for row in json.loads(_PACKS.read_text(encoding="utf-8"))]
-    versions = {name.removeprefix(prefix).split("-")[0] for name in files if prefix in name}
+    engine = {"ik_llama_cpp": "ik_llama.cpp", "mistral_rs": "mistral.rs"}.get(package, package)
+    rows = json.loads(_PACKS.read_text(encoding="utf-8"))
+    versions = {row["version"] for row in rows if row["engine"] == engine}
     assert versions
     # The record also holds the version before a move.
     assert any(getattr(engine_archs, generated).startswith(ref_of_pack(v)) for v in versions)

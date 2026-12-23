@@ -554,6 +554,17 @@ def test_a_wheel_without_the_named_library_fails_with_the_flag(
     assert "no library file for 'ggml-base'" in capsys.readouterr().err
 
 
+def test_a_library_outside_the_package_of_the_server_does_not_count(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wheel = _server_wheel(tmp_path, base=False)
+    with zipfile.ZipFile(wheel, "a") as zf:
+        zf.writestr("other_package/libggml-base.so", b"x")
+    args = ["--tool", "llama-server", "--library", "ggml-base", str(wheel)]
+    assert acb.main(args) == 1
+    assert "no library file for 'ggml-base'" in capsys.readouterr().err
+
+
 def test_a_wheel_with_the_named_library_passes_with_the_flag(tmp_path: Path) -> None:
     wheel = _server_wheel(tmp_path)
     assert acb.main(["--tool", "llama-server", "--library", "ggml-base", str(wheel)]) == 0

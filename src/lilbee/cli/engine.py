@@ -111,16 +111,18 @@ def install(
     name: str = typer.Argument(
         EngineName.LLAMA.value, help="Engine name, as 'lilbee engine roles' shows it."
     ),
-    wheel: Annotated[
+    archive: Annotated[
         Path | None,
-        typer.Option("--wheel", help="Install from this wheel file instead of the packs folder."),
+        typer.Option(
+            "--archive", help="Install from this pack archive instead of the packs folder."
+        ),
     ] = None,
 ) -> None:
-    """Install an engine build from its wheel or from a pack in the packs folder."""
-    if wheel is not None and not wheel.is_file():
+    """Install an engine build from a pack archive, the packs folder or its release."""
+    if archive is not None and not archive.is_file():
         raise _refuse(
             "engine install",
-            engine_service.EngineRefusedError(f"{wheel} is not a file. Name a wheel file."),
+            engine_service.EngineRefusedError(f"{archive} is not a file. Name a pack archive."),
         )
     err = PlainConsole(stderr=True)
     try:
@@ -138,7 +140,7 @@ def install(
                 progress.update(task_id, completed=p.percent, detail=p.detail)
 
             built = engine_service.install(
-                name, wheel, on_update=on_update, on_retry=lambda text: err.print(text)
+                name, archive, on_update=on_update, on_retry=lambda text: err.print(text)
             )
     except engine_service.EngineRefusedError as exc:
         raise _refuse("engine install", exc) from exc

@@ -4,16 +4,15 @@ from __future__ import annotations
 
 import hashlib
 import re
-import stat
-import zipfile
 from collections.abc import Callable
 from pathlib import Path, PureWindowsPath
 
 import pytest
 
-from lilbee.providers.fleet import engine_store
+from lilbee.providers.fleet import engine_archive, engine_store
 from lilbee.providers.fleet.engine_store import STAGE_PREFIX, EngineStore, PinLock, scratch_name
 from lilbee.providers.fleet.engines.base import EngineName
+from tests._archives import Member, make_pack
 
 # The engines folder of a service that runs as SYSTEM: the longest default data folder on Windows.
 WINDOWS_ENGINES = PureWindowsPath(
@@ -21,17 +20,16 @@ WINDOWS_ENGINES = PureWindowsPath(
 )
 # Windows refuses a path of 260 characters or more, with its end mark, unless the host opts in.
 WINDOWS_PATH_LIMIT = 260
-PACKAGE = "lilbee_engine_mistral_rs"
-# The deepest member of every mistral.rs 0.9.5-2 wheel: the deepgemm licence, 148 characters.
-DEEPEST_MEMBER_CHARS = 148
+# The deepest member of every mistral.rs 0.9.5 pack: the deepgemm licence.
+DEEPEST_MEMBER_CHARS = 107
 LONG_NOTICE = (
-    f"{PACKAGE}-0.9.5.dist-info/licenses/THIRD-PARTY/vendored/"
+    "licenses/THIRD-PARTY/vendored/"
     "mistral.rs__mistralrs-quant__third_party__deepgemm_sm90__LICENSE-BSD-3-CLAUSE"
 )
-ENTRIES = (f"{PACKAGE}/bin/server", f"{PACKAGE}-0.9.5.dist-info/METADATA", LONG_NOTICE)
+ENTRIES = ("bin/server", "pack.json", LONG_NOTICE)
 # The wheel on disk carries a short notice, so the files stay under the limit in any runner
 # temp folder. The limit is checked on the real member, by its path under the engines folder.
-SHORT_NOTICE = f"{PACKAGE}-0.9.5.dist-info/licenses/NOTICE"
+SHORT_NOTICE = "licenses/NOTICE"
 
 
 @pytest.fixture
@@ -43,13 +41,8 @@ def short_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
 @pytest.fixture
 def pack(short_dir: Path) -> Path:
     """A wheel with an executable, an MIT licence and a short notice."""
-    wheel = short_dir / "pack.whl"
-    with zipfile.ZipFile(wheel, "w") as archive:
-        tool = zipfile.ZipInfo(ENTRIES[0])
-        tool.external_attr = (stat.S_IFREG | 0o755) << 16
-        archive.writestr(tool, "#!/bin/sh\n")
-        archive.writestr(ENTRIES[1], "License-Expression: MIT\n")
-        archive.writestr(SHORT_NOTICE, "Apache-2.0 notice\n")
+    wheel = short_dir / "pack.tar.gz"
+    make_pack(wheel, extra=[Member(SHORT_NOTICE, "Apache-2.0 notice\n")])
     return wheel
 
 
@@ -60,16 +53,18 @@ def lock(pack: Path) -> PinLock:
     return PinLock(EngineName.MISTRAL.value, "0.9.5", "cpu", {}, ("MIT",), digest, "server")
 
 
-def _record_last_argument(monkeypatch: pytest.MonkeyPatch, name: str) -> list[Path]:
-    """Spy on the function *name* of the store; the call goes on and its folder is recorded."""
+def _record_last_argument(
+    monkeypatch: pytest.MonkeyPatch, name: str, owner: object = engine_store
+) -> list[Path]:
+    """Spy on the function *name* of *owner*; the call goes on and its folder is recorded."""
     seen: list[Path] = []
-    real: Callable[..., object] = getattr(engine_store, name)
+    real: Callable[..., object] = getattr(owner, name)
 
     def spy(*args: Path, **kwargs: object) -> object:
         seen.append(args[-1])
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(engine_store, name, spy)
+    monkeypatch.setattr(owner, name, spy)
     return seen
 
 
@@ -84,8 +79,8 @@ def test_the_stage_of_an_install_keeps_every_pack_path_under_the_windows_limit(
 ) -> None:
     root = short_dir / "e"
     assert len(LONG_NOTICE) == DEEPEST_MEMBER_CHARS
-    stages = _record_last_argument(monkeypatch, "_unpack")
-    final = EngineStore(root).install_from_wheel(lock, pack)
+    stages = _record_last_argument(monkeypatch, "unpack", engine_archive)
+    final = EngineStore(root).install_from_archive(lock, pack)
     assert len(stages) == 1
     assert _longest_on_windows(root, stages[0]) < WINDOWS_PATH_LIMIT
     assert (final / SHORT_NOTICE).read_text(encoding="utf-8") == "Apache-2.0 notice\n"
@@ -96,7 +91,7 @@ def test_the_trash_of_a_removed_build_keeps_every_pack_path_under_the_windows_li
 ) -> None:
     root = short_dir / "e"
     store = EngineStore(root)
-    final = store.install_from_wheel(lock, pack)
+    final = store.install_from_archive(lock, pack)
     deleted = _record_last_argument(monkeypatch, "delete_tree")
     store.remove(lock.engine, lock.version, lock.backend, lambda *_: False)
     assert len(deleted) == 1
@@ -109,7 +104,7 @@ def test_a_stage_left_by_a_crashed_install_is_swept(
     short_dir: Path, pack: Path, lock: PinLock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = short_dir / "e"
-    stages = _record_last_argument(monkeypatch, "_unpack")
+    stages = _record_last_argument(monkeypatch, "unpack", engine_archive)
 
     def crash(*_args: object, **_kwargs: object) -> None:
         raise RuntimeError("the process was killed")
@@ -118,7 +113,7 @@ def test_a_stage_left_by_a_crashed_install_is_swept(
     monkeypatch.setattr(engine_store, "_clean_up", lambda _folder: None)
     store = EngineStore(root)
     with pytest.raises(RuntimeError, match="the process was killed"):
-        store.install_from_wheel(lock, pack)
+        store.install_from_archive(lock, pack)
     assert len(stages) == 1
     assert stages[0].is_dir()
     assert stages[0] in store.sweep()

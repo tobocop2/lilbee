@@ -174,19 +174,19 @@ with `pip uninstall lilbee-engine-llama-cpp`, then run `lilbee engine install`.
 ### Install from a local pack
 
 To install with no network, copy the pack into the `packs` folder of the engines
-folder. Name the file `<engine>-<version>-<backend>.whl`. Then run:
+folder. Name the file `<engine>-<version>-<backend>.tar.gz`, or `.zip` on Windows. Then run:
 
 ```bash
 lilbee engine install <engine>
 ```
 
-If the pack file does not match the pin of this lilbee version, lilbee installs nothing and names the file. Copy the pack file again from the lilbee release that matches this version, or remove it from the `packs` folder to download it. A router archive in the `packs` folder and a pack file given with `--wheel` follow the same rule.
+If the pack file does not match the pin of this lilbee version, lilbee installs nothing and names the file. Copy the pack file again from the lilbee release that matches this version, or remove it from the `packs` folder to download it. A router archive in the `packs` folder and a pack file given with `--archive` follow the same rule.
 
-To install from a pack file in another place, add `--wheel`. This works only with a
+To install from a pack file in another place, add `--archive`. This works only with a
 pack file whose digest matches the pin of the engine:
 
 ```bash
-lilbee engine install <engine> --wheel /path/to/pack.whl
+lilbee engine install <engine> --archive /path/to/pack.tar.gz
 ```
 
 ### The router and the estimator
@@ -254,7 +254,7 @@ lilbee records the version it was tested with as the engine version, whatever ve
 
 ## Update an engine
 
-Each lilbee release names one wheel of each engine for each computer. An engine changes
+Each lilbee release names one pack of each engine for each computer. An engine changes
 only when you upgrade lilbee. There is no separate update command.
 
 An upgrade keeps the engine build that you have. When the new release names another
@@ -265,7 +265,7 @@ lilbee engine install ENGINE
 ```
 
 The command installs the new build. It replaces a build of the same version that came
-from another wheel.
+from another pack.
 
 lilbee runs only the build that the release names. At start, it removes the builds of an
 older version of an engine only after the new build is installed, and never one that a

@@ -584,7 +584,7 @@ def store_tool(pin: Mapping[str, Any], tool: str, host: HostCaps) -> Path | None
         return None
     if build is None:
         return None
-    return next((p for p in sorted(build.glob("*/bin/*")) if p.name in (tool, f"{tool}.exe")), None)
+    return next((p for p in sorted(build.glob("bin/*")) if p.name in (tool, f"{tool}.exe")), None)
 
 
 def _pin_build_complete(pin: Mapping[str, Any], store: EngineStore) -> bool:

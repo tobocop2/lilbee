@@ -3,13 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import os
-import stat
 import sys
 import types
-import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +40,7 @@ from lilbee.providers.fleet.host_caps import collect
 from lilbee.providers.roles import WorkerRole
 from lilbee.server import handlers
 from lilbee.server.route_names import name_engine_list, name_routes, name_tools
+from tests._archives import make_pack
 from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
 from tests.test_fleet_client import _unprobed_client
@@ -133,15 +131,10 @@ def _wheel(
 
 
 def _pack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: str) -> Path:
-    wheel = tmp_path / "pack.whl"
-    with zipfile.ZipFile(wheel, "w") as archive:
-        tool = zipfile.ZipInfo("pkg/bin/llama-server")
-        tool.external_attr = (stat.S_IFREG | 0o755) << 16
-        archive.writestr(tool, "#!/bin/sh\nexit 0\n")
-        archive.writestr("pkg-1.dist-info/METADATA", "License-Expression: MIT\n")
-    sha = hashlib.sha256(wheel.read_bytes()).hexdigest()
+    wheel = tmp_path / "pack.tar.gz"
+    sha = make_pack(wheel, tool="llama-server", body="#!/bin/sh\nexit 0\n")
     store = EngineStore(engines_root(cfg.models_dir))
-    store.install_from_wheel(
+    store.install_from_archive(
         PinLock("llama.cpp", version, "cpu", {}, ("MIT",), sha, "llama-server"), wheel
     )
     pinned = {**LLAMA.pack_pin(), "version": version, "backend": "cpu"}
