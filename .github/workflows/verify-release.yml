@@ -64,12 +64,26 @@ jobs:
   # otherwise leaves the release quietly missing an artifact and still reports green.
   verify-cuda-bundles:
     needs: [resolve]
-    # The eleven engine wheels are several GB together, most of it the CUDA fatbins
+    # The engine wheels are several GB together, most of it the CUDA fatbins
     # and cublasLt; the download dominates this job.
     timeout-minutes: 45
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      # The matrix at the tag is the one that built the release.
+      - name: Every engine wheel the matrix builds is on the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin "refs/tags/${TAG}"
+          git show FETCH_HEAD:.github/workflows/build-multigpu.yml > "${RUNNER_TEMP}/build-multigpu.yml"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq '.assets[].name' > "${RUNNER_TEMP}/engine-assets.txt"
+          bash scripts/assert_engine_wheels.sh "${RUNNER_TEMP}/engine-assets.txt" \
+            "${RUNNER_TEMP}/build-multigpu.yml"
       - name: Download every engine wheel from the release
         shell: bash
         env:

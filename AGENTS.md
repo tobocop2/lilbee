@@ -473,6 +473,9 @@ closure. These rules exist because each one shipped a broken artifact once.
   every cell, not just CUDA: cmake caches an unknown `-D` instead of failing, which is
   how the published rocm wheel shipped as a CPU build. A new flavor needs its library
   name added there or the gate asserts nothing for it.
+- **A release holds every engine wheel.** `scripts/assert_engine_wheels.sh` in
+  `verify-release` requires one wheel for each cell of the `build-multigpu.yml` matrix at
+  the tag. A new cell needs nothing added.
 - **A new publish workflow needs three ends wired.** A `publish-*.yml` is invoked by a
   dispatch job in `release-candidate.yml`, its assets belong in
   `verify-release.yml`, and it belongs in the `LEGS` table in

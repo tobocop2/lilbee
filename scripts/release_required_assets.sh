@@ -3,6 +3,7 @@
 #
 #   bash scripts/release_required_assets.sh            # the required ones
 #   bash scripts/release_required_assets.sh --soft     # the droppable ones
+#   bash scripts/release_required_assets.sh --engine-wheels   # flavor and platform
 #
 # A cell carrying `soft: true` is droppable and every other cell is required.
 # `soft` is declared once, in .github/release-cells.yml, and read once, here,
@@ -19,6 +20,24 @@
 #     channel that ships it.
 
 set -euo pipefail
+
+# --engine-wheels [workflow]: print `backend<TAB>wheel-plat` for each cell of the
+# engine wheel matrix. Every cell is required: the wheel indexes need each one.
+if [ "${1:-}" = "--engine-wheels" ]; then
+  matrix="${2:-.github/workflows/build-multigpu.yml}"
+  cells=$(yq -r '(.jobs["build-multigpu"].strategy.matrix.include // [])[]
+                 | [.backend // "", .["wheel-plat"] // ""] | @tsv' "${matrix}")
+  if [ -z "${cells}" ]; then
+    echo "release_required_assets: read no engine wheel cell out of ${matrix}." >&2
+    exit 1
+  fi
+  if ! awk -F'\t' 'NF != 2 || $1 == "" || $2 == "" { exit 1 }' <<< "${cells}"; then
+    echo "release_required_assets: a cell in ${matrix} lacks a backend or a wheel-plat." >&2
+    exit 1
+  fi
+  printf '%s\n' "${cells}"
+  exit 0
+fi
 
 want_soft=false
 if [ "${1:-}" = "--soft" ]; then
