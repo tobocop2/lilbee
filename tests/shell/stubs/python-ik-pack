@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Stand-in for the Python 3.12 of an ik_llama.cpp or llama.cpp pack build. A venv holds this stub again, pip unpacks a wheel beside
+# Stand-in for the Python 3.12 of an ik_llama.cpp or llama.cpp pack build. The llama.cpp pack builds no wheel.
+# A venv holds this stub again, pip unpacks a wheel beside
 # the venv and records that the venv got the tools of a requirements file. `build`, which wants those tools, and
 # `wheel tags` write a wheel of the project files with the licence files and the licence expression of pyproject.toml.
 # Every other call runs the real python3. tests/shell/pack_common.bats runs the real pip.

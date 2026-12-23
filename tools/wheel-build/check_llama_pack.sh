@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Check one llama.cpp engine wheel: install it, then check its files, its licences and its libraries, and start the
+# Check one llama.cpp engine pack: unpack it, then check its files, its licences and its libraries, and start the
 # server.
 #
-#   check_llama_wheel.sh <wheel>
+#   check_llama_pack.sh <archive>
 #
 # Run it in the checkout that pack_llama.sh built in. It reads license-expression.txt, cuda-libs.sha256 and
 # vs-licence.docx there. Reads:
-#   BACKEND   the backend of the wheel
+#   BACKEND   the backend of the pack
 #   RUNNER_OS the host as GitHub names it (optional on a computer that uname names)
 
 set -euo pipefail
@@ -17,16 +17,23 @@ set -euo pipefail
 root="${PWD}"
 tools="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 os="$(host_os)"
+pack="${root}/check-pack"
 
 refuse() {
   echo "$1" >&2
   return 1
 }
 
-# Fail when the listing of the wheel lacks a line that matches the pattern. A pattern that ends in $ matches the end of
-# the name.
-listed() {  # pattern message
-  grep -q "$1" wheel-listing.txt || refuse "$2"
+# Fail unless the pack holds the file.
+packed() {  # path message
+  test -f "${pack}/$1" || refuse "$2"
+}
+
+# Print one field of pack.json.
+pack_field() {  # key
+  python -I -c 'import json, sys
+with open(sys.argv[1], encoding="utf-8") as document:
+    print(json.load(document)[sys.argv[2]])' "${pack}/pack.json" "$1" | tr -d '\r'
 }
 
 unresolved() {  # server
@@ -40,61 +47,37 @@ cpu_libraries() {  # bindir
 }
 
 check_files() {  # bindir
-  local bindir="$1" tool
+  local bindir="$1" tool server=llama-server
   ls "${bindir}"
-  for tool in llama-swap gguf-parser; do
-    test -e "${bindir}/${tool}" -o -e "${bindir}/${tool}.exe" || refuse "wheel lacks ${tool}"
-  done
+  tool="$(find "${pack}" \( -name '*llama-swap*' -o -name '*gguf-parser*' \) -print -quit)"
+  [ -z "${tool}" ] || refuse "pack holds ${tool#"${pack}"/}, and no pack carries llama-swap or gguf-parser"
+  if [ "${os}" = Windows ]; then server=llama-server.exe; fi
+  packed "bin/${server}" "pack lacks ${server}"
   if [ "${os}" = Windows ]; then
     # The pack deletes each Visual C++ runtime DLL that no file imports, so a DLL is required only when a file imports it.
-    python "${tools}/qa/assert_engine_bundle.py" --imports-only "${bindir}" || refuse "a file of the wheel imports a DLL that nothing provides"
+    python "${tools}/qa/assert_engine_bundle.py" --imports-only "${bindir}" || refuse "a file of the pack imports a DLL that nothing provides"
   fi
 }
 
-# Python reads the wheel, because the Windows runner has no unzip. The names end in a newline alone on every host.
-wheel_names() {  # wheel
-  python -I -c 'import sys, zipfile
-names = zipfile.ZipFile(sys.argv[1]).namelist()
-sys.stdout.buffer.write("".join(name + "\n" for name in names).encode())' "$1"
-}
-
-wheel_member() {  # wheel pattern
-  python -I -c 'import fnmatch, sys, zipfile
-with zipfile.ZipFile(sys.argv[1]) as wheel:
-    for name in wheel.namelist():
-        if fnmatch.fnmatchcase(name, sys.argv[2]):
-            sys.stdout.buffer.write(wheel.read(name))' "$1" "$2"
-}
-
-check_licences() {  # wheel bindir
-  local wheel="$1" bindir="$2" expression lic third metadata header
-  expression="$(cat license-expression.txt)"
-  # Only the header block of METADATA counts: its description follows the first blank line.
-  metadata="$(wheel_member "${wheel}" '*.dist-info/METADATA')"
-  header="$(metadata_header <<< "${metadata}")"
-  grep -Fx "License-Expression: ${expression}" <<< "${header}" \
-    || refuse "wheel lacks the licence expression ${expression} in its METADATA header"
-  # The listing goes to a file: grep -q stops at its first match, and a pipe into it then fails with SIGPIPE under
-  # pipefail on a long listing.
-  wheel_names "${wheel}" > wheel-listing.txt
-  for lic in llama.cpp llama-swap gguf-parser; do
-    listed "dist-info/licenses/LICENSE-${lic}$" "wheel lacks the ${lic} licence"
-  done
-  for third in llama-swap gguf-parser llama.cpp; do
-    listed "dist-info/licenses/THIRD-PARTY/${third}/" "wheel lacks the ${third} third-party licences"
-  done
-  listed "dist-info/licenses/LICENSE-Go$" "wheel lacks the Go library licence"
+check_licences() {  # bindir
+  local bindir="$1" expression built third notice=licenses/NOTICE-MICROSOFT-VC-RUNTIME
+  expression="$(pack_field license)"
+  built="$(cat license-expression.txt)"
+  [ "${expression}" = "${built}" ] || refuse "pack.json states the licence expression ${expression}, and the build wrote ${built}"
+  packed licenses/LICENSE-llama.cpp "pack lacks the llama.cpp licence"
+  third="$(find "${pack}/licenses" -path '*/THIRD-PARTY/llama.cpp/*' -type f -print -quit)"
+  [ -n "${third}" ] || refuse "pack lacks the llama.cpp third-party licences"
   if [ "${os}" = Windows ]; then
-    listed "dist-info/licenses/NOTICE-MICROSOFT-VC-RUNTIME$" "wheel lacks the Visual C++ runtime notice"
-    python -I "${tools}/wheel-build/vs_distributable_terms.py" --verify vs-licence.docx "${wheel}"
+    packed "${notice}" "pack lacks the Visual C++ runtime notice"
+    python -I "${tools}/wheel-build/vs_distributable_terms.py" --verify vs-licence.docx "${pack}/${notice}"
   fi
   if [ -f "${bindir}/libomp.dll" ]; then
-    listed "dist-info/licenses/LICENSE-LLVM-OpenMP$" "wheel lacks the LLVM OpenMP licence"
+    packed licenses/LICENSE-LLVM-OpenMP "pack lacks the LLVM OpenMP licence"
   fi
   bundled_licences "${bindir}"
 }
 
-# A third-party library that the wheel carries ships with the licence file of its owner. Each entry is a file pattern of
+# A third-party library that the pack carries ships with the licence file of its owner. Each entry is a file pattern of
 # the bin folder and the name of the licence file.
 bundled_licences() {  # bindir
   local bindir="$1" entry pattern lic
@@ -102,17 +85,17 @@ bundled_licences() {  # bindir
     pattern="${entry%%:*}"
     lic="${entry#*:}"
     if [ -n "$(find "${bindir}" -maxdepth 1 -name "${pattern}" -print -quit)" ]; then
-      listed "dist-info/licenses/LICENSE-${lic}$" "wheel lacks the ${lic} licence"
+      packed "licenses/LICENSE-${lic}" "pack lacks the ${lic} licence"
     fi
   done
 }
 
 check_openvino() {  # bindir
   local bindir="$1" plugin version year minor patch suffix found
-  test -f "${bindir}/libggml-openvino.so" || refuse "wheel lacks the OpenVINO backend library libggml-openvino.so"
+  test -f "${bindir}/libggml-openvino.so" || refuse "pack lacks the OpenVINO backend library libggml-openvino.so"
   cpu_libraries "${bindir}"
   for plugin in intel_cpu intel_gpu intel_npu auto hetero; do
-    test -f "${bindir}/libopenvino_${plugin}_plugin.so" || refuse "wheel lacks the OpenVINO ${plugin} plugin"
+    test -f "${bindir}/libopenvino_${plugin}_plugin.so" || refuse "pack lacks the OpenVINO ${plugin} plugin"
   done
   # The runtime installs as libopenvino.so.<YYMP>, the year, minor and patch of the pin (2026.5.1 is 2651).
   version="$(sed -n 's/^OPENVINO_VERSION=//p' "${tools}/../engines/openvino.env")"
@@ -120,7 +103,7 @@ check_openvino() {  # bindir
   suffix="${year#20}${minor}${patch}"
   found="$(find "${bindir}" -maxdepth 1 -name 'libopenvino.so.*' | sed 's|.*/||' | sort)"
   [ "${found}" = "libopenvino.so.${suffix}" ] \
-    || refuse "wheel carries an OpenVINO runtime other than ${version} (libopenvino.so.${suffix}); found: ${found:-none}"
+    || refuse "pack carries an OpenVINO runtime other than ${version} (libopenvino.so.${suffix}); found: ${found:-none}"
   unresolved "${bindir}/llama-server"
   bash "${tools}/wheel-build/check_glibc_floor.sh" "${bindir}"
 }
@@ -149,7 +132,7 @@ check_backend() {  # bindir
     test -d "${bindir}/rocblas/library"
     cpu_libraries "${bindir}"
     for lic in hsa-rocr comgr hip-runtime-amd rocblas hipblas hipblaslt rocm-llvm roctracer rocprofiler-register; do
-      listed "dist-info/licenses/LICENSE-ROCm-${lic}$" "wheel lacks the ${lic} licence"
+      packed "licenses/LICENSE-ROCm-${lic}" "pack lacks the ${lic} licence"
     done
     unresolved "${bindir}/llama-server"
     bash "${tools}/wheel-build/check_glibc_floor.sh" "${bindir}"
@@ -159,11 +142,11 @@ check_backend() {  # bindir
   fi
   if [ "${BACKEND}" = openvino ]; then check_openvino "${bindir}"; fi
   if [ "${BACKEND}" = cuda ]; then
-    listed "dist-info/licenses/NOTICE-NVIDIA-CUDA$" "wheel lacks the NVIDIA notice"
-    listed "dist-info/licenses/THIRD-PARTY/llama.cpp/_deps/cccl/LICENSE$" "wheel lacks the CCCL licence"
+    packed licenses/NOTICE-NVIDIA-CUDA "pack lacks the NVIDIA notice"
+    packed licenses/THIRD-PARTY/llama.cpp/_deps/cccl/LICENSE "pack lacks the CCCL licence"
     if [ "${os}" = Windows ]; then
       for dll in ggml-cuda.dll cudart64_12.dll cublas64_12.dll cublasLt64_12.dll; do
-        test -f "${bindir}/${dll}" || refuse "wheel lacks ${dll}"
+        test -f "${bindir}/${dll}" || refuse "pack lacks ${dll}"
       done
     else
       # The NVIDIA files must match the toolkit's files byte for byte (EULA 2.3).
@@ -183,42 +166,56 @@ check_memory_flag() {  # server
     || refuse "llama-server does not list --memory, so it does not serve GET /memory"
 }
 
-# Every library that a binary loads by @rpath or @loader_path must be a file beside it.
+# Every Mach-O runs on the lowest macOS of the pack, and loads only files of bin/ and libraries of the system.
 check_macos() {  # bindir
-  local bindir="$1" missing=0 f name kind libs
+  local bindir="$1" failed=0 floor f name kind libs loads minos version
+  floor="$(pack_field min_os)"
   for f in "${bindir}"/*; do
     kind="$(file "${f}")" || refuse "file failed on ${f}"
     case "${kind}" in *Mach-O*) ;; *) continue ;; esac
     libs="$(otool -L "${f}")" || refuse "otool failed on ${f}"
     while IFS= read -r name; do
-      test -f "${bindir}/${name}" || { echo "${f##*/} loads ${name}: missing"; missing=1; }
-    done < <(awk 'NR > 1 && $1 ~ /^@(rpath|loader_path)\// {n = split($1, a, "/"); print a[n]}' <<< "${libs}")
+      case "${name}" in
+        /usr/lib/* | /System/Library/*) ;;
+        @*/*/*) echo "${f##*/} loads ${name}: outside bin"; failed=1 ;;
+        @rpath/* | @loader_path/* | @executable_path/*)
+          test -f "${bindir}/${name#@*/}" || { echo "${f##*/} loads ${name#@*/}: missing"; failed=1; } ;;
+        *) echo "${f##*/} loads ${name}: outside bin"; failed=1 ;;
+      esac
+    done < <(sed -n 's/^[[:space:]]\{1,\}\(.*\) (compatibility .*/\1/p' <<< "${libs}")
+    loads="$(otool -l "${f}")" || refuse "otool failed on ${f}"
+    # LC_BUILD_VERSION names the floor as minos; the older LC_VERSION_MIN_MACOSX names it as version.
+    minos="$(awk '$1 == "cmd" {c = $2}
+      (c == "LC_BUILD_VERSION" && $1 == "minos") || (c == "LC_VERSION_MIN_MACOSX" && $1 == "version") {print $2}' <<< "${loads}")"
+    [ -n "${minos}" ] || { echo "${f##*/} names no minimum macOS"; failed=1; }
+    for version in ${minos}; do
+      [ "$(printf '%s\n%s\n' "${version}" "${floor}" | sort -V | tail -1)" = "${floor}" ] \
+        || { echo "${f##*/} needs macOS ${version}, above ${floor}"; failed=1; }
+    done
   done
-  test "${missing}" -eq 0
+  test "${failed}" -eq 0
   find "${bindir}" -type l | grep . && refuse "unexpected symlink"
   du -sk "${bindir}"
 }
 
 main() {
-  local wheel exe py bindir
+  local archive exe bindir="${pack}/bin"
   if [ "$#" -ne 1 ]; then
-    echo "usage: check_llama_wheel.sh <wheel>" >&2
+    echo "usage: check_llama_pack.sh <archive>" >&2
     return 2
   fi
-  wheel="$1"
+  archive="$1"
   case "${BACKEND-}" in cpu | vulkan | rocm | cuda | openvino | metal) ;; *) refuse "unknown BACKEND: ${BACKEND-}" ;; esac
-  # A venv of an earlier check keeps its installed copy of a wheel with the same version.
-  [ ! -e check-venv ] || { echo "check_llama_wheel: an earlier check used this folder (check-venv exists). Use a fresh one." >&2; return 2; }
-  python -m venv check-venv
-  if [ "${os}" = Windows ]; then py=check-venv/Scripts/python.exe; else py=check-venv/bin/python; fi
-  "${py}" -m pip install -q "${wheel}"
-  exe="$("${py}" -c "import lilbee_engine_llama_cpp as m; print(m.get_llama_server_path().as_posix())")"
-  echo "llama-server: ${exe}"
-  bindir="$(dirname "${exe}")"
+  # Files of an earlier check would stand in for files that this archive lacks.
+  [ ! -e "${pack}" ] || { echo "check_llama_pack: an earlier check used this folder (check-pack exists). Use a fresh one." >&2; return 2; }
+  python -I "${tools}/wheel-build/pack_archive.py" unpack "${archive}" "${pack}"
   check_files "${bindir}"
-  check_licences "${wheel}" "${bindir}"
+  check_licences "${bindir}"
   check_backend "${bindir}"
   if [ "${os}" = macOS ]; then check_macos "${bindir}"; fi
+  exe="${bindir}/llama-server"
+  if [ "${os}" = Windows ]; then exe="${exe}.exe"; fi
+  echo "llama-server: ${exe}"
   cd /
   "${exe}" --version
   check_memory_flag "${exe}"

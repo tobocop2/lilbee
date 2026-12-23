@@ -109,7 +109,7 @@ def test_the_script_refuses_a_folder_that_is_not_a_git_tree(tmp_path: Path) -> N
 
 
 def test_building_the_llama_cpp_project_twice_gives_one_wheel(tmp_path: Path) -> None:
-    """pack_llama.sh needs Go, a gh login and an engine, so this builds the project itself."""
+    """The project of the bundled engine, built twice from one source time."""
     assert UV is not None
     env = dict([_epoch(_source(tmp_path)).stdout.strip().split("=", 1)])
     digests = []

@@ -2,13 +2,13 @@
 
 Usage:
   vs_distributable_terms.py LICENSE.docx OUTPUT
-  vs_distributable_terms.py --verify LICENSE.docx WHEEL
+  vs_distributable_terms.py --verify LICENSE.docx NOTICE
 
 The section starts at the paragraph "DISTRIBUTABLE CODE." and ends before the next
 paragraph that opens with an upper case heading. The first form writes the section to
 OUTPUT as UTF-8. It fails when it finds no section, or a section without the
-distribution requirements and restrictions. The second form fails unless the notice in
-WHEEL is valid UTF-8, holds the section line for line, and holds the sentence that the
+distribution requirements and restrictions. The second form fails unless the file
+NOTICE is valid UTF-8, holds the section line for line, and holds the sentence that the
 licence check needs.
 """
 
@@ -21,7 +21,6 @@ from xml.etree import ElementTree
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 _START = "DISTRIBUTABLE CODE."
 _REQUIRED = ("Distribution Requirements", "Distribution Restrictions")
-_NOTICE_SUFFIX = ".dist-info/licenses/NOTICE-MICROSOFT-VC-RUNTIME"
 _SENTENCE = "They are distributable code"
 
 
@@ -55,13 +54,10 @@ def distributable_section(lines: list[str]) -> list[str]:
     return section
 
 
-def verify_notice(section: list[str], wheel: str) -> None:
-    """Raise ValueError unless the wheel's notice is UTF-8 and holds *section* line for line."""
-    with zipfile.ZipFile(wheel) as archive:
-        names = [name for name in archive.namelist() if name.endswith(_NOTICE_SUFFIX)]
-        if len(names) != 1:
-            raise ValueError(f"the wheel has {len(names)} Visual C++ runtime notices, not one")
-        raw = archive.read(names[0])
+def verify_notice(section: list[str], notice_file: str) -> None:
+    """Raise ValueError unless *notice_file* is UTF-8 and holds *section* line for line."""
+    with open(notice_file, "rb") as source:
+        raw = source.read()
     try:
         notice = raw.decode("utf-8")
     except UnicodeDecodeError as error:
@@ -87,7 +83,7 @@ def main(argv: list[str]) -> int:
         else:
             with open(args[1], "w", encoding="utf-8", newline="\n") as out:
                 out.write("\n".join(section) + "\n")
-    except (ValueError, KeyError, zipfile.BadZipFile) as error:
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile) as error:
         print(f"vs_distributable_terms: {error}", file=sys.stderr)
         return 1
     return 0

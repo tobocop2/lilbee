@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
-# tools/wheel-build/pack_llama.sh in a copy of the tree, with stubs for docker, Go, gh, git, the macOS tools and the
-# Python build tools. The licence collector, the epoch script and the project stamp are the real ones. The notice of
+# tools/wheel-build/pack_llama.sh in a copy of the tree, with stubs for docker, gh, git and the Python build tools.
+# The licence collector, the epoch script and the archive writer are the real ones. The notice of
 # NVIDIA, the server build of macOS and Windows and the Windows runtime are stand-ins: tests/test_llama_pack_tools.py
 # tests the notice, and tests/shell/build_llama_server_only.bats tests the server build.
 
@@ -14,7 +14,6 @@ setup() {
   cp -R "${REPO_ROOT}/packaging/engine-wheel" "${ROOT}/packaging/"
   cp "${REPO_ROOT}/engine-versions.env" "${ROOT}/"
   SCRIPT="${ROOT}/tools/wheel-build/pack_llama.sh"
-  TREE="${ROOT}/packaging/engine-wheel"
   # shellcheck source=/dev/null
   . "${REPO_ROOT}/engine-versions.env"
 
@@ -22,16 +21,11 @@ setup() {
   cp "${STUBS}/python-ik-pack" "${BIN}/python"
   cp "${STUBS}/docker-llama-pack" "${BIN}/docker"
   cp "${STUBS}/git-llama-pack" "${BIN}/git"
-  cp "${STUBS}/go-llama-pack" "${BIN}/go"
-  tool gh 'echo "gh $*" >> "${PACK_LOG}"' 'echo "llama.cpp licence"' 'exit "${GH_API_STATUS:-0}"'
+  tool go 'echo "go $*" >> "${PACK_LOG}"' 'exit 1'
+  tool gh 'echo "gh $*" >> "${PACK_LOG}"' '[ -n "${EMPTY_LICENSE-}" ] || echo "llama.cpp licence"' 'exit "${GH_API_STATUS:-0}"'
   tool cmake 'exit 0'
-  tool otool 'printf "%s:\n@rpath/libggml.0.dylib\n" "$2"'
-  # The wheel check uses these on a Linux wheel; the check of this test is a stand-in.
+  # The pack check uses these on a Linux pack; the check of this test is a stand-in.
   for name in ldd objdump; do tool "${name}" 'exit 0'; done
-  tool delocate-wheel 'echo "delocate-wheel $* | epoch=${SOURCE_DATE_EPOCH-unset}" >> "${PACK_LOG}"' 'wheel="${!#}"' 'mkdir -p repaired' \
-    'repaired="repaired/${DELOCATED_NAME:-${wheel##*/}}"' 'cp "${wheel}" "${repaired}"' \
-    '"${REAL_PYTHON}" -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1], \"a\").writestr(sys.argv[2], \"x\")" "${repaired}" "${GRAFT:-repaired.txt}"' \
-    'exit "${DELOCATE_STATUS:-0}"'
   # One locale sorts the lines in the order of the bytes and the other in the reverse order, so the order of a list
   # shows the locale of its sort. A sort of another locale fails.
   tool sort 'case "${LC_ALL-unset}" in C) ;; en_US.UTF-8) set -- -r "$@" ;; *) echo "sort in the locale ${LC_ALL-unset}" >&2; exit 4 ;; esac' \
@@ -52,21 +46,19 @@ setup() {
     'fi' 'exit "${NATIVE_STATUS:-0}"' > "${ROOT}/tools/wheel-build/build_llama_server.sh"
   printf '%s\n' 'echo "runtime $*" >> "${PACK_LOG}"' 'echo runtime > "$1/vcomp140.dll"' 'echo runtime > "$1/msvcp140.dll"' 'echo notice > "$2"' 'echo docx > "$3"' \
     'exit "${RUNTIME_STATUS:-0}"' > "${ROOT}/tools/wheel-build/bundle_windows_runtime.sh"
-  # The wheel check is a stand-in that records what it saw: tests/shell/check_llama_wheel.bats tests the check.
+  # The pack check is a stand-in that records what it saw: tests/shell/check_llama_pack.bats tests the check.
   CHECK_LOG="${BATS_TEST_TMPDIR}/check.log"
   printf '%s\n' "printf '%s\n' \"\$@\" > '${CHECK_LOG}'" "[ -e \"\${OUT}\" ] && echo 'the output folder existed' >> '${CHECK_LOG}'" \
-    '[ -z "${CHECK_FAIL-}" ]' > "${ROOT}/tools/wheel-build/check_llama_wheel.sh"
+    '[ -z "${CHECK_FAIL-}" ]' > "${ROOT}/tools/wheel-build/check_llama_pack.sh"
   PATH="${BIN}:${PATH}"
 
   export REAL_PYTHON PACK_LOG="${BATS_TEST_TMPDIR}/pack.log" DOCKER_LOG="${BATS_TEST_TMPDIR}/docker.log" PYTHON_CALLS="${BATS_TEST_TMPDIR}/calls.log"
-  export GO_VERSION="go${ENGINE_GO_VERSION}"
-  export ENGINE_CUDA_CCCL_VERSION UPSTREAM_REPO=tobocop2/llama.cpp UPSTREAM_TAG="${ENGINE_LLAMA_CPP_REF}" WHEEL_VERSION=1.12032.1 GO_LICENSES_VERSION=v2.0.1 MACOSX_DEPLOYMENT_TARGET=14.0
+  export ENGINE_CUDA_CCCL_VERSION UPSTREAM_REPO=tobocop2/llama.cpp UPSTREAM_TAG="${ENGINE_LLAMA_CPP_REF}" PACK_VERSION=1.12032.1 MACOSX_DEPLOYMENT_TARGET=14.0
   export BACKEND=cpu PLATFORM=manylinux_2_34_x86_64 BUILD_NUMBER=4 LICENSE_TERMS=MIT
   export MANYLINUX_IMAGE=quay.io/pypa/x@sha256:abc RUNNER_OS=Linux OUT="${BATS_TEST_TMPDIR}/packs-out"
-  unset SOURCE_DATE_EPOCH PIP_CONSTRAINT LICENSE_EXPRESSION LC_ALL GOTOOLCHAIN
-  INFO=lilbee_engine_llama_cpp-1.12032.1.dist-info
+  unset SOURCE_DATE_EPOCH PIP_CONSTRAINT LICENSE_EXPRESSION LC_ALL
   MODULE=lilbee_engine_llama_cpp
-  wheel_of 4.cpu manylinux_2_34_x86_64
+  archive_of linux-x86_64-cpu tar.gz
   cd "${BATS_TEST_TMPDIR}"
 }
 
@@ -78,25 +70,25 @@ tool() {  # name line...
   chmod +x "${BIN}/${name}"
 }
 
-wheel_of() {  # build platform
-  WHEEL="lilbee_engine_llama_cpp-1.12032.1-$1-py3-none-$2.whl"
+archive_of() {  # platform-backend extension
+  ARCHIVE="llama.cpp-1.12032.1-4-$1.$2"
 }
 
 cuda() {
   export BACKEND=cuda LICENSE_TERMS='MIT AND LicenseRef-NVIDIA-CUDA-EULA'
-  wheel_of 4.cuda manylinux_2_34_x86_64
+  archive_of linux-x86_64-cuda tar.gz
 }
 
 rocm() {
   export BACKEND=rocm
-  wheel_of 4.rocm manylinux_2_34_x86_64
+  archive_of linux-x86_64-rocm tar.gz
 }
 
 # The Windows CUDA cell.
 windows_cuda() {
   cuda
   export RUNNER_OS=Windows PLATFORM=win_amd64 MANYLINUX_IMAGE=""
-  wheel_of 4.cuda win_amd64
+  archive_of windows-x86_64-cuda zip
   # The prune stand-in records its arguments and deletes vcomp140: tests/test_assert_engine_bundle.py tests the real one.
   mkdir -p "${ROOT}/tools/qa"
   printf '%s\n' 'import os, sys' \
@@ -106,17 +98,23 @@ windows_cuda() {
 
 macos() {
   export BACKEND=metal RUNNER_OS=macOS PLATFORM=macosx_14_0_arm64 MANYLINUX_IMAGE=""
-  wheel_of 4.metal macosx_14_0_arm64
+  archive_of macos-arm64-metal tar.gz
 }
 
-# Print one file of the wheel in the output folder.
-wheel_file() {  # path
-  "${REAL_PYTHON}" -c 'import sys, zipfile; sys.stdout.write(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]).decode())' "${OUT}/${WHEEL}" "$1"
+# Print one file of the archive in the output folder.
+pack_file() {  # path
+  "${REAL_PYTHON}" -c 'import sys, tarfile, zipfile
+path, name = sys.argv[1:]
+data = zipfile.ZipFile(path).read(name) if path.endswith(".zip") else tarfile.open(path).extractfile(name).read()
+sys.stdout.write(data.decode())' "${OUT}/${ARCHIVE}" "$1"
 }
 
-# Print the names of the bin folder of the wheel.
-wheel_bin() {
-  "${REAL_PYTHON}" -c 'import sys, zipfile; print(*sorted(n.split("/bin/")[1] for n in zipfile.ZipFile(sys.argv[1]).namelist() if "/bin/" in n))' "${OUT}/${WHEEL}"
+# Print the names of the members of the archive under a folder.
+pack_names() {  # folder
+  "${REAL_PYTHON}" -c 'import sys, tarfile, zipfile
+path, folder = sys.argv[1:]
+names = zipfile.ZipFile(path).namelist() if path.endswith(".zip") else tarfile.open(path).getnames()
+print(*sorted(n[len(folder) + 1:] for n in names if n.startswith(folder + "/")))' "${OUT}/${ARCHIVE}" "$1"
 }
 
 # Run the pack in a copy of the tree, with one variable set.
@@ -126,7 +124,7 @@ run_copy() {  # folder variable=value
   run env "$2" bash "${ROOT}-$1/tools/wheel-build/pack_llama.sh"
 }
 
-# Run the pack in a copy for each variable=value. Each run ends with a status other than 0 and leaves no wheel.
+# Run the pack in a copy for each variable=value. Each run ends with a status other than 0 and leaves no pack.
 each_stops() {  # variable=value...
   local setting
   for setting in "$@"; do
@@ -134,35 +132,51 @@ each_stops() {  # variable=value...
     run_copy "${setting//[^A-Za-z0-9]/_}" "${setting}"
     [ "$status" -ne 0 ]
     [ ! -e "${OUT}" ]
-    [ ! -e "${ROOT}-${setting//[^A-Za-z0-9]/_}/packaging/engine-wheel/dist" ]
+    [ ! -e "${ROOT}-${setting//[^A-Za-z0-9]/_}/out" ]
   done
 }
 
-@test "the wheel and its sha256 file reach the output folder" {
+@test "the archive and its sha256 file reach the output folder" {
   run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
-  [ "$(ls "${OUT}")" = "$(printf '%s\n' "${WHEEL}" "${WHEEL}.sha256")" ]
-  (cd "${OUT}" && sha256sum -c "${WHEEL}.sha256")
+  [ "$(ls "${OUT}")" = "$(printf '%s\n' "${ARCHIVE}" "${ARCHIVE}.sha256")" ]
+  (cd "${OUT}" && sha256sum -c "${ARCHIVE}.sha256")
 }
 
-@test "the wheel check reads the one wheel of the checkout before the output folder exists" {
+@test "the archive holds pack.json, the server folder and the licences, and no tool beside the server" {
   run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
-  [ "$(cat "${CHECK_LOG}")" = "out/${WHEEL}" ]
-  [ -e "${OUT}/${WHEEL}" ]
+  [ "$(pack_names bin)" = llama-server ]
+  [ "$(pack_file pack.json)" = '{"schema": 1, "engine": "llama.cpp", "version": "1.12032.1", "build": 4, "platform": "linux-x86_64", "min_os": "2.34", "backend": "cpu", "license": "MIT AND MIT-0 AND Unlicense"}' ]
+  [[ " $(pack_names licenses) " != *llama-swap* ]]
+  [[ " $(pack_names licenses) " != *gguf-parser* ]]
+  [[ " $(pack_names licenses) " != *LICENSE-Go* ]]
 }
 
-@test "a wheel that fails its check does not reach the output folder" {
+@test "the pack calls no Go" {
+  run bash "${SCRIPT}"
+  [ "$status" -eq 0 ]
+  ! grep -q '^go ' "${PACK_LOG}"
+}
+
+@test "the pack check reads the one archive of the checkout before the output folder exists" {
+  run bash "${SCRIPT}"
+  [ "$status" -eq 0 ]
+  [ "$(cat "${CHECK_LOG}")" = "out/${ARCHIVE}" ]
+  [ -e "${OUT}/${ARCHIVE}" ]
+}
+
+@test "a pack that fails its check does not reach the output folder" {
   CHECK_FAIL=1 run bash "${SCRIPT}"
   [ "$status" -ne 0 ]
   [ -e "${CHECK_LOG}" ]
   [ ! -e "${OUT}" ]
-  [ -e "${TREE}/dist/${WHEEL}" ]
+  [ -e "${ROOT}/out/${ARCHIVE}" ]
 }
 
 @test "every variable of the contract is required" {
   local name
-  for name in UPSTREAM_REPO UPSTREAM_TAG WHEEL_VERSION BUILD_NUMBER GO_LICENSES_VERSION BACKEND PLATFORM LICENSE_TERMS MACOSX_DEPLOYMENT_TARGET MANYLINUX_IMAGE OUT; do
+  for name in UPSTREAM_REPO UPSTREAM_TAG PACK_VERSION BUILD_NUMBER BACKEND PLATFORM LICENSE_TERMS MACOSX_DEPLOYMENT_TARGET MANYLINUX_IMAGE OUT; do
     run env "${name}=" bash "${SCRIPT}"
     [ "$status" -eq 2 ]
     [[ "$output" == *"${name} is not set"* ]]
@@ -172,10 +186,10 @@ each_stops() {  # variable=value...
 
 @test "a computer without a tool of the cell is refused before the build" {
   local bare name missing os
-  for missing in go git gh docker ldd objdump cmake; do
+  for missing in git gh docker ldd objdump cmake; do
     bare="${BATS_TEST_TMPDIR}/bare-${missing}"
     mkdir -p "${bare}"
-    for name in bash dirname uname go git gh docker cmake ldd objdump; do
+    for name in bash dirname uname git gh docker cmake ldd objdump; do
       [ "${name}" = "${missing}" ] || ln -s "$(command -v "${name}")" "${bare}/${name}"
     done
     os=Linux
@@ -208,8 +222,8 @@ each_stops() {  # variable=value...
 
 @test "a checkout that an earlier build used is refused" {
   local name
-  for name in deps-build cuda-libs.sha256 license-expression.txt vs-licence.docx repaired out pack-venv check-venv \
-    packaging/engine-wheel/lilbee_engine_llama_cpp/bin packaging/engine-wheel/dist; do
+  for name in deps-build cuda-libs.sha256 license-expression.txt vs-licence.docx out pack-venv pack-root check-pack \
+    packaging/engine-wheel/lilbee_engine_llama_cpp/bin; do
     mkdir "${ROOT}/${name}"
     run bash "${SCRIPT}"
     rmdir "${ROOT}/${name}"
@@ -217,17 +231,6 @@ each_stops() {  # variable=value...
     [[ "$output" == *"an earlier build used this checkout (${name} exists)"* ]]
   done
   [ ! -e "${PACK_LOG}" ]
-}
-
-@test "a Go other than the pinned one is refused, and no Go call fetches another one" {
-  GO_VERSION=go1.2.3 run bash "${SCRIPT}"
-  [ "$status" -eq 2 ]
-  [[ "$output" == *"Go ${ENGINE_GO_VERSION} is required, this computer has go1.2.3"* ]]
-  [ "$(cat "${PACK_LOG}")" = "go env GOVERSION | toolchain=local cwd=lil bee" ]
-  run bash "${SCRIPT}"
-  [ "$status" -eq 0 ]
-  run grep -E '^go .*toolchain=(unset|auto)' "${PACK_LOG}"
-  [ "$status" -eq 1 ]
 }
 
 @test "a Python other than 3.12 is refused before the build" {
@@ -263,7 +266,7 @@ OWNER=$(id -u):$(id -g)
 ${MANYLINUX_IMAGE}
 bash
 /work/tools/wheel-build/llama_gpu_manylinux.sh" ]
-  [ "$(wheel_bin)" = "gguf-parser llama-server llama-swap" ]
+  [ "$(pack_names bin)" = llama-server ]
 }
 
 @test "a CUDA cell builds in the pinned image before the licences" {
@@ -295,8 +298,8 @@ bash
 /work/tools/wheel-build/llama_cuda_manylinux.sh" ]
   [ "$(sed -n 2p "${PACK_LOG}")" = "docker llama_cuda_manylinux.sh" ]
   [ "$(cat "${ROOT}/cuda-libs.sha256")" = "cuda digests" ]
-  [ "$(wheel_file "${INFO}/licenses/THIRD-PARTY/llama.cpp/_deps/cccl/LICENSE")" = "CCCL licence" ]
-  [ "$(wheel_file "${INFO}/licenses/NOTICE-NVIDIA-CUDA")" = "NVIDIA notice" ]
+  [ "$(pack_file licenses/THIRD-PARTY/llama.cpp/_deps/cccl/LICENSE)" = "CCCL licence" ]
+  [ "$(pack_file licenses/NOTICE-NVIDIA-CUDA)" = "NVIDIA notice" ]
 }
 
 @test "each variable that a build script requires reaches the container" {
@@ -313,26 +316,21 @@ bash
   done
 }
 
-@test "a wheel of a source cell carries its notices in the order of the bytes, and no web UI" {
+@test "a pack carries its notices in the order of the bytes, and no web UI" {
   run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
-  [ "$(wheel_file "${INFO}/licenses/THIRD-PARTY/llama.cpp/MANIFEST")" = "vendor/miniaudio/miniaudio.h.NOTICE
+  [ "$(pack_file licenses/THIRD-PARTY/llama.cpp/MANIFEST)" = "vendor/miniaudio/miniaudio.h.NOTICE
 vendor/nlohmann/json.hpp.NOTICE
 vendor/stb/stb_image.h.NOTICE" ]
-  [ "$(wheel_file "${INFO}/licenses/LICENSE-llama.cpp")" = "llama.cpp licence" ]
-  [ "$(wheel_file "${INFO}/licenses/LICENSE-llama-swap")" = "llama-swap licence" ]
-  [ "$(wheel_file "${INFO}/licenses/LICENSE-gguf-parser")" = "gguf-parser licence" ]
-  [ "$(wheel_file "${INFO}/licenses/LICENSE-Go")" = "Go licence" ]
-  [ "$(wheel_file "${INFO}/licenses/THIRD-PARTY/llama-swap/module/LICENSE")" = "module licence" ]
-  [ "$(wheel_file "${INFO}/licenses/THIRD-PARTY/gguf-parser/module/LICENSE")" = "module licence" ]
+  [ "$(pack_file licenses/LICENSE-llama.cpp)" = "llama.cpp licence" ]
   grep -qxF "gh api -H Accept: application/vnd.github.raw repos/tobocop2/llama.cpp/contents/LICENSE?ref=${ENGINE_LLAMA_CPP_REF}" "${PACK_LOG}"
 }
 
-@test "the wheel states the terms of the cell, then the other terms in the order of the bytes, each one time" {
+@test "the pack states the terms of the cell, then the vendored terms, each one time" {
   LICENSE_TERMS='MIT AND Z-Term' LICENSE_EXPRESSION=other run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
-  local terms='MIT AND Z-Term AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND MIT-0 AND Unlicense'
-  [[ "$(wheel_file "${INFO}/METADATA")"$'\n' == *$'\n'"License-Expression: ${terms}"$'\n' ]]
+  local terms='MIT AND Z-Term AND MIT-0 AND Unlicense'
+  [[ "$(pack_file pack.json)" == *"\"license\": \"${terms}\""* ]]
   [ "$(cat "${ROOT}/license-expression.txt")" = "${terms}" ]
 }
 
@@ -341,51 +339,31 @@ vendor/stb/stb_image.h.NOTICE" ]
   # The host of the test needs no such locale: the stub of sort reads the name only.
   run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
-  [ "$(wheel_file "${INFO}/licenses/THIRD-PARTY/llama.cpp/MANIFEST")" = "vendor/stb/stb_image.h.NOTICE
+  [ "$(pack_file licenses/THIRD-PARTY/llama.cpp/MANIFEST)" = "vendor/stb/stb_image.h.NOTICE
 vendor/nlohmann/json.hpp.NOTICE
 vendor/miniaudio/miniaudio.h.NOTICE" ]
-  [ "$(cat "${ROOT}/license-expression.txt")" = "MIT AND Unlicense AND MIT-0 AND BSD-3-Clause AND BSD-2-Clause AND Apache-2.0" ]
+  [ "$(cat "${ROOT}/license-expression.txt")" = "MIT AND Unlicense AND MIT-0" ]
 }
 
 @test "the Windows cell lists its notices and terms in the order of the bytes" {
   windows_cuda
   LANG=en_US.UTF-8 run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
-  [ "$(wheel_file "${INFO}/licenses/THIRD-PARTY/llama.cpp/MANIFEST")" = "_deps/cccl/LICENSE
+  [ "$(pack_file licenses/THIRD-PARTY/llama.cpp/MANIFEST)" = "_deps/cccl/LICENSE
 vendor/miniaudio/miniaudio.h.NOTICE
 vendor/nlohmann/json.hpp.NOTICE
 vendor/stb/stb_image.h.NOTICE" ]
-  [ "$(cat "${ROOT}/license-expression.txt")" = "MIT AND LicenseRef-NVIDIA-CUDA-EULA AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND MIT-0 AND Unlicense" ]
-}
-
-@test "the licences of the Go modules come from the pinned go-licenses, without the standard library" {
-  run bash "${SCRIPT}"
-  [ "$status" -eq 0 ]
-  local ignore='--ignore fmt --ignore net/http' own='--ignore github.com/gpustack/gguf-parser-go/cmd/gguf-parser'
-  local tool='go run github.com/google/go-licenses/v2@v2.0.1' types='--disallowed_types=forbidden,restricted,reciprocal,unknown'
-  [ "$(grep '^go run .* check ' "${PACK_LOG}")" = "${tool} check . ${ignore} ${types} | toolchain=local cwd=llama-swap
-${tool} check . ${ignore} ${own} ${types} | toolchain=local cwd=gguf-parser" ]
-  [ "$(grep -c "^${tool} save . ${ignore} .*--save_path ${TREE}/THIRD-PARTY/" "${PACK_LOG}")" -eq 2 ]
-  [ "$(grep -c "^${tool} report . ${ignore} " "${PACK_LOG}")" -eq 2 ]
-}
-
-@test "the Go tools build from their pins, and gguf-parser carries its version" {
-  run bash "${SCRIPT}"
-  [ "$status" -eq 0 ]
-  [ "$(grep '^go build ' "${PACK_LOG}")" = "go build -trimpath -o ${TREE}/${MODULE}/bin/llama-swap . | toolchain=local cwd=llama-swap
-go build -trimpath -ldflags -X main.Version=${ENGINE_GGUF_PARSER_REF} -o ${TREE}/${MODULE}/bin/gguf-parser . | toolchain=local cwd=gguf-parser" ]
-  grep -qxF "git clone -q --depth 1 --branch ${ENGINE_LLAMA_SWAP_VERSION} https://github.com/mostlygeek/llama-swap.git llama-swap" "${PACK_LOG}"
-  grep -qxF "git clone -q --depth 1 --branch ${ENGINE_GGUF_PARSER_REF} ${ENGINE_GGUF_PARSER_REPO} gguf-parser-go" "${PACK_LOG}"
+  [ "$(cat "${ROOT}/license-expression.txt")" = "MIT AND LicenseRef-NVIDIA-CUDA-EULA AND MIT-0 AND Unlicense" ]
 }
 
 @test "a licence step that fails stops the pack" {
-  each_stops GH_API_STATUS=3 'GO_FAIL=list std' 'GO_FAIL=build -trimpath -o' 'GO_FAIL=build -trimpath -ldflags' 'GO_FAIL= check ' 'GO_FAIL= save ' 'GO_FAIL= report ' 'GO_FAIL=env GOROOT'
+  each_stops GH_API_STATUS=3
 }
 
 @test "an empty licence file stops the pack" {
   EMPTY_LICENSE=1 run bash "${SCRIPT}"
   [ "$status" -eq 1 ]
-  [[ "$output" == *"empty licence file"*"LICENSE-llama-swap"* ]]
+  [[ "$output" == *"empty licence file"*"LICENSE-llama.cpp"* ]]
   [ ! -e "${OUT}" ]
 }
 
@@ -393,7 +371,7 @@ go build -trimpath -ldflags -X main.Version=${ENGINE_GGUF_PARSER_REF} -o ${TREE}
   echo 'exit 7' >> "${ROOT}/tools/wheel-build/collect_vendored_licences.sh"
   run bash "${SCRIPT}"
   [ "$status" -eq 7 ]
-  [ ! -e "${TREE}/dist" ]
+  [ ! -e "${ROOT}/out" ]
   [ ! -e "${OUT}" ]
 }
 
@@ -409,47 +387,20 @@ go build -trimpath -ldflags -X main.Version=${ENGINE_GGUF_PARSER_REF} -o ${TREE}
   [ "$status" -eq 9 ]
 }
 
-@test "the wheel build reads the commit time of the cloned source, with the pinned tools" {
+@test "the archive carries the commit time of the cloned source, and a Linux cell installs no tool" {
   SOURCE_DATE_EPOCH=1 run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
-  local tail='| epoch=1700000000 constraint=unset locale=unset'
-  [ "$(sed -n '/-m pip install/,$p' "${PYTHON_CALLS}")" = "${ROOT}/pack-venv/bin/python -m pip install --require-hashes --force-reinstall -r tools/wheel-build/build-tools.constraints ${tail} cwd=lil bee
-${ROOT}/pack-venv/bin/python -m build --wheel --no-isolation -C--build-option=--build-number=4.cpu ${tail} cwd=engine-wheel
-${ROOT}/pack-venv/bin/python -m wheel tags --remove --platform-tag manylinux_2_34_x86_64 dist/${WHEEL/manylinux_2_34_x86_64/any} ${tail} cwd=engine-wheel" ]
+  ! grep -q -- '-m pip install' "${PYTHON_CALLS}"
+  grep -q 'pack_archive.py write pack-root out .*| epoch=1700000000 ' "${PYTHON_CALLS}"
   [ "$(grep -E ' llama\.cpp$' "${PACK_LOG}")" = "git clone -q --depth 1 --branch ${ENGINE_LLAMA_CPP_REF} https://github.com/tobocop2/llama.cpp.git llama.cpp
 git log llama.cpp" ]
 }
 
-@test "a source without a commit time stops the pack before the wheel build" {
+@test "a source without a commit time stops the pack before the archive" {
   echo 'exit 6' >> "${ROOT}/tools/wheel-build/source_date_epoch.sh"
   run bash "${SCRIPT}"
   [ "$status" -eq 6 ]
-  [ ! -e "${TREE}/dist" ]
-  [ ! -e "${OUT}" ]
-}
-
-@test "an install of the build tools that fails stops the pack before the wheel build" {
-  PIP_STATUS=5 run bash "${SCRIPT}"
-  [ "$status" -eq 5 ]
-  [ ! -e "${TREE}/dist" ]
-  [ ! -e "${OUT}" ]
-}
-
-@test "the wheel project carries the version, the licence fields and the pin of the engine" {
-  run bash "${SCRIPT}"
-  [ "$status" -eq 0 ]
-  grep -qxF 'version = "1.12032.1"' "${TREE}/pyproject.toml"
-  grep -qxF 'requires = ["setuptools>=77"]' "${TREE}/pyproject.toml"
-  grep -qxF 'license-files = ["LICENSE-*", "NOTICE-*", "THIRD-PARTY/**"]' "${TREE}/pyproject.toml"
-  [ "$(wheel_file "${MODULE}/pins.py")" = "\"\"\"Engine build identity; written by the build-packs workflow.\"\"\"
-
-ENGINE_PIN = \"llama-cpp-${ENGINE_LLAMA_CPP_REF}+swap-${ENGINE_LLAMA_SWAP_VERSION}+gguf-${ENGINE_GGUF_PARSER_REF}\"" ]
-}
-
-@test "two wheels stop the pack" {
-  BUILD_WHEELS=2 run bash "${SCRIPT}"
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"expected one wheel"* ]]
+  [ ! -e "${ROOT}/out" ]
   [ ! -e "${OUT}" ]
 }
 
@@ -457,10 +408,10 @@ ENGINE_PIN = \"llama-cpp-${ENGINE_LLAMA_CPP_REF}+swap-${ENGINE_LLAMA_SWAP_VERSIO
   rocm
   LC_ALL=C run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
-  [ "$(LC_ALL=C ls "${OUT}")" = "$(printf '%s\n' lilbee-linux-x86_64-rocm.gfx.txt "${WHEEL}" "${WHEEL}.sha256")" ]
+  [ "$(LC_ALL=C ls "${OUT}")" = "$(printf '%s\n' lilbee-linux-x86_64-rocm.gfx.txt "${ARCHIVE}" "${ARCHIVE}.sha256")" ]
   [ "$(cat "${OUT}/lilbee-linux-x86_64-rocm.gfx.txt")" = "gfx1030
 gfx90a" ]
-  [ "$(wheel_file "${INFO}/licenses/LICENSE-ROCm-HIP")" = "ROCm licence" ]
+  [ "$(pack_file licenses/LICENSE-ROCm-HIP)" = "ROCm licence" ]
 }
 
 @test "a ROCm cell without kernels stops the pack" {
@@ -476,10 +427,10 @@ gfx90a" ]
   run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
   grep -qxF "native backend=cu124 server_only=1 repo=https://github.com/tobocop2/llama.cpp.git ref=${ENGINE_LLAMA_CPP_REF}" "${PACK_LOG}"
-  [ "$(wheel_bin)" = "cudart64_12.dll ggml.dll gguf-parser.exe llama-server.exe llama-swap.exe msvcp140.dll" ]
+  [ "$(pack_names bin)" = "cudart64_12.dll ggml.dll llama-server.exe msvcp140.dll" ]
   grep -qxF "runtime packaging/engine-wheel/${MODULE}/bin packaging/engine-wheel/NOTICE-MICROSOFT-VC-RUNTIME vs-licence.docx" "${PACK_LOG}"
-  [ "$(wheel_file "${INFO}/licenses/NOTICE-MICROSOFT-VC-RUNTIME")" = notice ]
-  [ "$(wheel_file "${INFO}/licenses/NOTICE-NVIDIA-CUDA")" = "NVIDIA notice" ]
+  [ "$(pack_file licenses/NOTICE-MICROSOFT-VC-RUNTIME)" = notice ]
+  [ "$(pack_file licenses/NOTICE-NVIDIA-CUDA)" = "NVIDIA notice" ]
   [ "$(cat "${ROOT}/vs-licence.docx")" = docx ]
   [ ! -e "${DOCKER_LOG}" ]
   [ ! -e "${ROOT}/deps-build" ]
@@ -496,16 +447,16 @@ gfx90a" ]
   grep -qxF "longpaths=core.longpaths:true" "${PACK_LOG}"
 }
 
-@test "the Windows cell prunes the runtime DLLs that nothing imports, after pefile is installed and before the build" {
+@test "the Windows cell prunes the runtime DLLs that nothing imports, after pefile is installed and before the archive" {
   windows_cuda
   run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
   [ "$(cat "${BATS_TEST_TMPDIR}/prune.log")" = "--prune-runtime packaging/engine-wheel/${MODULE}/bin" ]
-  grep -qF -- "--require-hashes --force-reinstall -r tools/wheel-build/build-tools.constraints -r tools/wheel-build/windows-bundle-tools.constraints |" "${PYTHON_CALLS}"
+  grep -qF -- "--require-hashes --force-reinstall -r tools/wheel-build/windows-bundle-tools.constraints |" "${PYTHON_CALLS}"
   local pip prune build
   pip="$(grep -n 'windows-bundle-tools.constraints |' "${PYTHON_CALLS}" | cut -d: -f1)"
   prune="$(grep -n 'assert_engine_bundle.py' "${PYTHON_CALLS}" | cut -d: -f1)"
-  build="$(grep -n -- '-m build ' "${PYTHON_CALLS}" | cut -d: -f1)"
+  build="$(grep -n -- 'pack_archive.py write' "${PYTHON_CALLS}" | cut -d: -f1)"
   [ "${pip}" -lt "${prune}" ]
   [ "${prune}" -lt "${build}" ]
 }
@@ -517,50 +468,28 @@ gfx90a" ]
   ! grep -q windows-bundle-tools "${PYTHON_CALLS}"
 }
 
-@test "a prune that fails stops the Windows pack before the wheel build" {
+@test "a prune that fails stops the Windows pack before the archive" {
   windows_cuda
   printf '%s\n' 'raise SystemExit(3)' > "${ROOT}/tools/qa/assert_engine_bundle.py"
   run bash "${SCRIPT}"
   [ "$status" -eq 3 ]
-  [ ! -e "${TREE}/dist" ]
+  [ ! -e "${ROOT}/out" ]
   [ ! -e "${OUT}" ]
 }
 
-@test "the macOS cell builds with the pinned delocate and ships the repaired wheel" {
-  macos
-  run bash "${SCRIPT}"
-  [ "$status" -eq 0 ]
-  [ "$(wheel_bin)" = "gguf-parser libggml.0.dylib llama-server llama-swap" ]
-  grep -qF -- "--require-hashes --force-reinstall -r tools/wheel-build/build-tools.constraints -r tools/wheel-build/llama-tools-macos.constraints |" "${PYTHON_CALLS}"
-  grep -qxF "delocate-wheel --require-archs arm64 --require-target-macos-version 14.0 -w repaired packaging/engine-wheel/dist/${WHEEL} | epoch=1700000000" "${PACK_LOG}"
-  [ "$(wheel_file repaired.txt)" = x ]
-}
-
-@test "a macOS wheel that delocate refuses, renames or grafts a library into stops the pack" {
-  macos
-  run_copy status DELOCATE_STATUS=4
-  [ "$status" -eq 4 ]
-  run_copy name "DELOCATED_NAME=${WHEEL/14_0/15_0}"
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"wrong tag on repaired/${WHEEL/14_0/15_0}"* ]]
-  run_copy graft GRAFT=p/.dylibs/libx.dylib
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"delocate grafted a library into repaired/${WHEEL}"* ]]
+@test "a Windows cell whose tool install fails stops the pack before the archive" {
+  windows_cuda
+  PIP_STATUS=5 run bash "${SCRIPT}"
+  [ "$status" -eq 5 ]
+  [ ! -e "${ROOT}/out" ]
   [ ! -e "${OUT}" ]
 }
 
-@test "the modes of the wheel project do not come from the checkout" {
-  chmod 600 "${TREE}/${MODULE}/__init__.py"
-  chmod 700 "${TREE}/${MODULE}"
-  umask 0077
+@test "the macOS cell archives its libraries beside the server" {
+  macos
   run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
-  [ "$(find "${TREE}/${MODULE}/__init__.py" -perm 644 | wc -l)" -eq 1 ]
-  local other
-  other="$(find "${TREE}" -type d ! -perm 755)"
-  [ -z "${other}" ]
-  other="$(find "${TREE}/LICENSE-llama.cpp" "${TREE}/THIRD-PARTY" -type f ! -perm 644)"
-  [ -z "${other}" ]
+  [ "$(pack_names bin)" = "libggml.0.dylib llama-server" ]
 }
 
 # Run one manylinux script of the copy with IMAGE in place of the root of the container, up to its first cmake call.
@@ -635,8 +564,7 @@ server_stops_without_tools() {  # script
   [ "${users}" = pack_llama.sh ]
   users="$(cd "${REPO_ROOT}/tools/wheel-build" && LC_ALL=C grep -l 'llama-tools-' -- *.sh)"
   [ "${users}" = "llama_cuda_manylinux.sh
-llama_gpu_manylinux.sh
-pack_llama.sh" ]
+llama_gpu_manylinux.sh" ]
   for file in linux macos; do [ -s "${REPO_ROOT}/tools/wheel-build/llama-tools-${file}.constraints" ]; done
 }
 

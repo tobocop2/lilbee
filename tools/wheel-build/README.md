@@ -64,9 +64,10 @@ the same behavior, so a developer can reproduce a CI build off-runner.
   it in the manylinux image (`llama_gpu_manylinux.sh`, `llama_cuda_manylinux.sh`); a macOS or
   Windows cell builds it on the runner with `build_llama_server.sh`. `llama_cuda_notice.py`
   writes the NVIDIA notice.
-- `check_llama_wheel.sh` — installs a built llama.cpp pack, checks its files, licences and
-  libraries for the backend and the host, and starts the server. `pack_llama.sh` runs it
-  before the pack leaves the build.
+  The pack is a plain archive with `bin/`, `licenses/` and `pack.json` (`pack_archive.py`).
+- `check_llama_pack.sh`: unpacks a built llama.cpp pack, checks its files, licences and
+  libraries for the backend and the host, and starts the server. It refuses a pack that
+  holds llama-swap or gguf-parser. `pack_llama.sh` runs it before the pack leaves the build.
 - `pack_mlx.sh` — builds and checks the mlx engine pack of its one macOS cell, in the same
   way. `mlx_wheel.sh` builds the wheel from the pins of `engines/mlx.env`. The script checks
   the tag and the licence expression of the wheel, and starts its chat server.
@@ -77,8 +78,7 @@ the same behavior, so a developer can reproduce a CI build off-runner.
   `ik-tools.constraints` pins the ones that build the ik_llama.cpp server.
   `mlx-tools-macos.constraints` pins uv and delocate for the mlx pack.
   `tei-check-tools.constraints` pins the zstd and LZ4 decoders that the TEI wheel check uses on CUDA wheels.
-  `llama-tools-linux.constraints` and `llama-tools-macos.constraints` do the same for the
-  llama.cpp pack.
+  `llama-tools-linux.constraints` does the same for the llama.cpp pack.
   `windows-bundle-tools.constraints` pins pefile, which the Windows packs of mistral.rs and
   llama.cpp use to read import tables. It is not a build tool. A Windows pack prunes each
   bundled Visual C++ runtime DLL that no file of the wheel imports
