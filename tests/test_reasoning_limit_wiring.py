@@ -339,6 +339,18 @@ class TestThinkingOff:
         assert second["chat_template_kwargs"] == _OFF["chat_template_kwargs"]
         assert "thinking_budget_tokens" not in second
 
+    def test_other_engine_stream_without_reasoning_is_asked_once(self):
+        engine = _Engine(([], "a"), ([], "done"), field="reasoning")
+        client = _client(engine, profile=mlx._PROFILE)
+        items = list(client.chat_stream_items(_MESSAGES, options=_OFF))
+        assert "a" in items
+        assert len(engine.chats) == 1
+
+    def test_other_engine_result_resend_keeps_thinking_off(self):
+        engine = _Engine((["t"], ""), ([], "done"), field="reasoning")
+        _client(engine, profile=mlx._PROFILE).chat_result(_MESSAGES, options=_OFF)
+        assert engine.chats[1]["chat_template_kwargs"] == _OFF["chat_template_kwargs"]
+
     @pytest.mark.parametrize(("answer", "asked"), [("", 2), ("a", 1)])
     def test_other_engine_result_is_asked_again_only_without_an_answer(self, answer, asked):
         engine = _Engine((["t"], answer), (["more"], "done"), field="reasoning")
