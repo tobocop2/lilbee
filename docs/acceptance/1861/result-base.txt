@@ -1,0 +1,668 @@
+RED wire:ctx=4096,prompt=500,max=None,set=None,req=None thinking_budget_tokens None, want 2601
+RED wire:ctx=4096,prompt=500,max=None,set=None,req=5000 thinking_budget_tokens None, want 2601
+RED wire:ctx=4096,prompt=500,max=None,set=None,req=80000 thinking_budget_tokens None, want 2601
+RED wire:ctx=4096,prompt=500,max=None,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=4096,prompt=500,max=None,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=4096,prompt=500,max=None,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=4096,prompt=500,max=None,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=4096,prompt=500,max=None,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=4096,prompt=500,max=None,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=4096,prompt=500,max=None,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=4096,prompt=500,max=None,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=4096,prompt=500,max=None,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=4096,prompt=500,max=2000,set=None,req=None thinking_budget_tokens None, want 1500
+RED wire:ctx=4096,prompt=500,max=2000,set=None,req=5000 thinking_budget_tokens None, want 1500
+RED wire:ctx=4096,prompt=500,max=2000,set=None,req=80000 thinking_budget_tokens None, want 1500
+RED wire:ctx=4096,prompt=500,max=2000,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=4096,prompt=500,max=2000,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=4096,prompt=500,max=2000,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=4096,prompt=500,max=2000,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=4096,prompt=500,max=2000,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=4096,prompt=500,max=2000,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=4096,prompt=500,max=2000,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=4096,prompt=500,max=2000,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=4096,prompt=500,max=2000,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=4096,prompt=500,max=16384,set=None,req=None thinking_budget_tokens None, want 2601
+RED wire:ctx=4096,prompt=500,max=16384,set=None,req=5000 thinking_budget_tokens None, want 2601
+RED wire:ctx=4096,prompt=500,max=16384,set=None,req=80000 thinking_budget_tokens None, want 2601
+RED wire:ctx=4096,prompt=500,max=16384,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=4096,prompt=500,max=16384,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=4096,prompt=500,max=16384,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=4096,prompt=500,max=16384,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=4096,prompt=500,max=16384,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=4096,prompt=500,max=16384,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=4096,prompt=500,max=16384,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=4096,prompt=500,max=16384,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=4096,prompt=500,max=16384,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=4096,prompt=2000,max=None,set=None,req=None thinking_budget_tokens None, want 1476
+RED wire:ctx=4096,prompt=2000,max=None,set=None,req=5000 thinking_budget_tokens None, want 1476
+RED wire:ctx=4096,prompt=2000,max=None,set=None,req=80000 thinking_budget_tokens None, want 1476
+RED wire:ctx=4096,prompt=2000,max=None,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=4096,prompt=2000,max=None,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=4096,prompt=2000,max=None,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=4096,prompt=2000,max=None,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=4096,prompt=2000,max=None,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=4096,prompt=2000,max=None,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=4096,prompt=2000,max=None,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=4096,prompt=2000,max=None,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=4096,prompt=2000,max=None,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=4096,prompt=2000,max=2000,set=None,req=None thinking_budget_tokens None, want 1476
+RED wire:ctx=4096,prompt=2000,max=2000,set=None,req=5000 thinking_budget_tokens None, want 1476
+RED wire:ctx=4096,prompt=2000,max=2000,set=None,req=80000 thinking_budget_tokens None, want 1476
+RED wire:ctx=4096,prompt=2000,max=2000,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=4096,prompt=2000,max=2000,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=4096,prompt=2000,max=2000,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=4096,prompt=2000,max=2000,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=4096,prompt=2000,max=2000,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=4096,prompt=2000,max=2000,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=4096,prompt=2000,max=2000,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=4096,prompt=2000,max=2000,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=4096,prompt=2000,max=2000,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=4096,prompt=2000,max=16384,set=None,req=None thinking_budget_tokens None, want 1476
+RED wire:ctx=4096,prompt=2000,max=16384,set=None,req=5000 thinking_budget_tokens None, want 1476
+RED wire:ctx=4096,prompt=2000,max=16384,set=None,req=80000 thinking_budget_tokens None, want 1476
+RED wire:ctx=4096,prompt=2000,max=16384,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=4096,prompt=2000,max=16384,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=4096,prompt=2000,max=16384,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=4096,prompt=2000,max=16384,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=4096,prompt=2000,max=16384,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=4096,prompt=2000,max=16384,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=4096,prompt=2000,max=16384,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=4096,prompt=2000,max=16384,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=4096,prompt=2000,max=16384,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=8192,prompt=500,max=None,set=None,req=None thinking_budget_tokens None, want 6540
+RED wire:ctx=8192,prompt=500,max=None,set=None,req=5000 thinking_budget_tokens None, want 5000
+RED wire:ctx=8192,prompt=500,max=None,set=None,req=80000 thinking_budget_tokens None, want 6540
+RED wire:ctx=8192,prompt=500,max=None,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=8192,prompt=500,max=None,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=8192,prompt=500,max=None,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=8192,prompt=500,max=None,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=8192,prompt=500,max=None,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=8192,prompt=500,max=None,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=8192,prompt=500,max=None,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=8192,prompt=500,max=None,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=8192,prompt=500,max=None,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=8192,prompt=500,max=2000,set=None,req=None thinking_budget_tokens None, want 1500
+RED wire:ctx=8192,prompt=500,max=2000,set=None,req=5000 thinking_budget_tokens None, want 1500
+RED wire:ctx=8192,prompt=500,max=2000,set=None,req=80000 thinking_budget_tokens None, want 1500
+RED wire:ctx=8192,prompt=500,max=2000,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=8192,prompt=500,max=2000,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=8192,prompt=500,max=2000,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=8192,prompt=500,max=2000,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=8192,prompt=500,max=2000,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=8192,prompt=500,max=2000,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=8192,prompt=500,max=2000,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=8192,prompt=500,max=2000,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=8192,prompt=500,max=2000,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=8192,prompt=500,max=16384,set=None,req=None thinking_budget_tokens None, want 6540
+RED wire:ctx=8192,prompt=500,max=16384,set=None,req=5000 thinking_budget_tokens None, want 5000
+RED wire:ctx=8192,prompt=500,max=16384,set=None,req=80000 thinking_budget_tokens None, want 6540
+RED wire:ctx=8192,prompt=500,max=16384,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=8192,prompt=500,max=16384,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=8192,prompt=500,max=16384,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=8192,prompt=500,max=16384,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=8192,prompt=500,max=16384,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=8192,prompt=500,max=16384,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=8192,prompt=500,max=16384,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=8192,prompt=500,max=16384,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=8192,prompt=500,max=16384,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=8192,prompt=2000,max=None,set=None,req=None thinking_budget_tokens None, want 5040
+RED wire:ctx=8192,prompt=2000,max=None,set=None,req=5000 thinking_budget_tokens None, want 5000
+RED wire:ctx=8192,prompt=2000,max=None,set=None,req=80000 thinking_budget_tokens None, want 5040
+RED wire:ctx=8192,prompt=2000,max=None,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=8192,prompt=2000,max=None,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=8192,prompt=2000,max=None,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=8192,prompt=2000,max=None,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=8192,prompt=2000,max=None,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=8192,prompt=2000,max=None,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=8192,prompt=2000,max=None,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=8192,prompt=2000,max=None,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=8192,prompt=2000,max=None,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=8192,prompt=2000,max=2000,set=None,req=None thinking_budget_tokens None, want 1500
+RED wire:ctx=8192,prompt=2000,max=2000,set=None,req=5000 thinking_budget_tokens None, want 1500
+RED wire:ctx=8192,prompt=2000,max=2000,set=None,req=80000 thinking_budget_tokens None, want 1500
+RED wire:ctx=8192,prompt=2000,max=2000,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=8192,prompt=2000,max=2000,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=8192,prompt=2000,max=2000,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=8192,prompt=2000,max=2000,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=8192,prompt=2000,max=2000,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=8192,prompt=2000,max=2000,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=8192,prompt=2000,max=2000,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=8192,prompt=2000,max=2000,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=8192,prompt=2000,max=2000,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=8192,prompt=2000,max=16384,set=None,req=None thinking_budget_tokens None, want 5040
+RED wire:ctx=8192,prompt=2000,max=16384,set=None,req=5000 thinking_budget_tokens None, want 5000
+RED wire:ctx=8192,prompt=2000,max=16384,set=None,req=80000 thinking_budget_tokens None, want 5040
+RED wire:ctx=8192,prompt=2000,max=16384,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=8192,prompt=2000,max=16384,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=8192,prompt=2000,max=16384,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=8192,prompt=2000,max=16384,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=8192,prompt=2000,max=16384,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=8192,prompt=2000,max=16384,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=8192,prompt=2000,max=16384,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=8192,prompt=2000,max=16384,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=8192,prompt=2000,max=16384,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=8192,prompt=8000,max=None,set=None,req=None thinking_budget_tokens None, want 48
+RED wire:ctx=8192,prompt=8000,max=None,set=None,req=5000 thinking_budget_tokens None, want 48
+RED wire:ctx=8192,prompt=8000,max=None,set=None,req=80000 thinking_budget_tokens None, want 48
+RED wire:ctx=8192,prompt=8000,max=None,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=8192,prompt=8000,max=None,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=8192,prompt=8000,max=None,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=8192,prompt=8000,max=None,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=8192,prompt=8000,max=None,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=8192,prompt=8000,max=None,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=8192,prompt=8000,max=None,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=8192,prompt=8000,max=None,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=8192,prompt=8000,max=None,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=8192,prompt=8000,max=2000,set=None,req=None thinking_budget_tokens None, want 48
+RED wire:ctx=8192,prompt=8000,max=2000,set=None,req=5000 thinking_budget_tokens None, want 48
+RED wire:ctx=8192,prompt=8000,max=2000,set=None,req=80000 thinking_budget_tokens None, want 48
+RED wire:ctx=8192,prompt=8000,max=2000,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=8192,prompt=8000,max=2000,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=8192,prompt=8000,max=2000,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=8192,prompt=8000,max=2000,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=8192,prompt=8000,max=2000,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=8192,prompt=8000,max=2000,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=8192,prompt=8000,max=2000,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=8192,prompt=8000,max=2000,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=8192,prompt=8000,max=2000,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=8192,prompt=8000,max=16384,set=None,req=None thinking_budget_tokens None, want 48
+RED wire:ctx=8192,prompt=8000,max=16384,set=None,req=5000 thinking_budget_tokens None, want 48
+RED wire:ctx=8192,prompt=8000,max=16384,set=None,req=80000 thinking_budget_tokens None, want 48
+RED wire:ctx=8192,prompt=8000,max=16384,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=8192,prompt=8000,max=16384,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=8192,prompt=8000,max=16384,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=8192,prompt=8000,max=16384,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=8192,prompt=8000,max=16384,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=8192,prompt=8000,max=16384,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=8192,prompt=8000,max=16384,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=8192,prompt=8000,max=16384,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=8192,prompt=8000,max=16384,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=32768,prompt=500,max=None,set=None,req=None thinking_budget_tokens None, want 31116
+RED wire:ctx=32768,prompt=500,max=None,set=None,req=5000 thinking_budget_tokens None, want 5000
+RED wire:ctx=32768,prompt=500,max=None,set=None,req=80000 thinking_budget_tokens None, want 31116
+RED wire:ctx=32768,prompt=500,max=None,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=32768,prompt=500,max=None,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=32768,prompt=500,max=None,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=32768,prompt=500,max=None,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=32768,prompt=500,max=None,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=32768,prompt=500,max=None,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=32768,prompt=500,max=None,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=32768,prompt=500,max=None,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=32768,prompt=500,max=None,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=32768,prompt=500,max=2000,set=None,req=None thinking_budget_tokens None, want 1500
+RED wire:ctx=32768,prompt=500,max=2000,set=None,req=5000 thinking_budget_tokens None, want 1500
+RED wire:ctx=32768,prompt=500,max=2000,set=None,req=80000 thinking_budget_tokens None, want 1500
+RED wire:ctx=32768,prompt=500,max=2000,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=32768,prompt=500,max=2000,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=32768,prompt=500,max=2000,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=32768,prompt=500,max=2000,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=32768,prompt=500,max=2000,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=32768,prompt=500,max=2000,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=32768,prompt=500,max=2000,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=32768,prompt=500,max=2000,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=32768,prompt=500,max=2000,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=32768,prompt=500,max=16384,set=None,req=None thinking_budget_tokens None, want 15360
+RED wire:ctx=32768,prompt=500,max=16384,set=None,req=5000 thinking_budget_tokens None, want 5000
+RED wire:ctx=32768,prompt=500,max=16384,set=None,req=80000 thinking_budget_tokens None, want 15360
+RED wire:ctx=32768,prompt=500,max=16384,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=32768,prompt=500,max=16384,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=32768,prompt=500,max=16384,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=32768,prompt=500,max=16384,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=32768,prompt=500,max=16384,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=32768,prompt=500,max=16384,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=32768,prompt=500,max=16384,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=32768,prompt=500,max=16384,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=32768,prompt=500,max=16384,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=32768,prompt=2000,max=None,set=None,req=None thinking_budget_tokens None, want 29616
+RED wire:ctx=32768,prompt=2000,max=None,set=None,req=5000 thinking_budget_tokens None, want 5000
+RED wire:ctx=32768,prompt=2000,max=None,set=None,req=80000 thinking_budget_tokens None, want 29616
+RED wire:ctx=32768,prompt=2000,max=None,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=32768,prompt=2000,max=None,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=32768,prompt=2000,max=None,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=32768,prompt=2000,max=None,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=32768,prompt=2000,max=None,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=32768,prompt=2000,max=None,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=32768,prompt=2000,max=None,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=32768,prompt=2000,max=None,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=32768,prompt=2000,max=None,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=32768,prompt=2000,max=2000,set=None,req=None thinking_budget_tokens None, want 1500
+RED wire:ctx=32768,prompt=2000,max=2000,set=None,req=5000 thinking_budget_tokens None, want 1500
+RED wire:ctx=32768,prompt=2000,max=2000,set=None,req=80000 thinking_budget_tokens None, want 1500
+RED wire:ctx=32768,prompt=2000,max=2000,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=32768,prompt=2000,max=2000,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=32768,prompt=2000,max=2000,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=32768,prompt=2000,max=2000,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=32768,prompt=2000,max=2000,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=32768,prompt=2000,max=2000,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=32768,prompt=2000,max=2000,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=32768,prompt=2000,max=2000,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=32768,prompt=2000,max=2000,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=32768,prompt=2000,max=16384,set=None,req=None thinking_budget_tokens None, want 15360
+RED wire:ctx=32768,prompt=2000,max=16384,set=None,req=5000 thinking_budget_tokens None, want 5000
+RED wire:ctx=32768,prompt=2000,max=16384,set=None,req=80000 thinking_budget_tokens None, want 15360
+RED wire:ctx=32768,prompt=2000,max=16384,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=32768,prompt=2000,max=16384,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=32768,prompt=2000,max=16384,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=32768,prompt=2000,max=16384,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=32768,prompt=2000,max=16384,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=32768,prompt=2000,max=16384,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=32768,prompt=2000,max=16384,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=32768,prompt=2000,max=16384,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=32768,prompt=2000,max=16384,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=32768,prompt=8000,max=None,set=None,req=None thinking_budget_tokens None, want 23616
+RED wire:ctx=32768,prompt=8000,max=None,set=None,req=5000 thinking_budget_tokens None, want 5000
+RED wire:ctx=32768,prompt=8000,max=None,set=None,req=80000 thinking_budget_tokens None, want 23616
+RED wire:ctx=32768,prompt=8000,max=None,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=32768,prompt=8000,max=None,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=32768,prompt=8000,max=None,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=32768,prompt=8000,max=None,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=32768,prompt=8000,max=None,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=32768,prompt=8000,max=None,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=32768,prompt=8000,max=None,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=32768,prompt=8000,max=None,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=32768,prompt=8000,max=None,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=32768,prompt=8000,max=2000,set=None,req=None thinking_budget_tokens None, want 1500
+RED wire:ctx=32768,prompt=8000,max=2000,set=None,req=5000 thinking_budget_tokens None, want 1500
+RED wire:ctx=32768,prompt=8000,max=2000,set=None,req=80000 thinking_budget_tokens None, want 1500
+RED wire:ctx=32768,prompt=8000,max=2000,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=32768,prompt=8000,max=2000,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=32768,prompt=8000,max=2000,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=32768,prompt=8000,max=2000,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=32768,prompt=8000,max=2000,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=32768,prompt=8000,max=2000,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=32768,prompt=8000,max=2000,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=32768,prompt=8000,max=2000,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=32768,prompt=8000,max=2000,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=32768,prompt=8000,max=16384,set=None,req=None thinking_budget_tokens None, want 15360
+RED wire:ctx=32768,prompt=8000,max=16384,set=None,req=5000 thinking_budget_tokens None, want 5000
+RED wire:ctx=32768,prompt=8000,max=16384,set=None,req=80000 thinking_budget_tokens None, want 15360
+RED wire:ctx=32768,prompt=8000,max=16384,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=32768,prompt=8000,max=16384,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=32768,prompt=8000,max=16384,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=32768,prompt=8000,max=16384,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=32768,prompt=8000,max=16384,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=32768,prompt=8000,max=16384,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=32768,prompt=8000,max=16384,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=32768,prompt=8000,max=16384,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=32768,prompt=8000,max=16384,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=32768,prompt=30000,max=None,set=None,req=None thinking_budget_tokens None, want 1980
+RED wire:ctx=32768,prompt=30000,max=None,set=None,req=5000 thinking_budget_tokens None, want 1980
+RED wire:ctx=32768,prompt=30000,max=None,set=None,req=80000 thinking_budget_tokens None, want 1980
+RED wire:ctx=32768,prompt=30000,max=None,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=32768,prompt=30000,max=None,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=32768,prompt=30000,max=None,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=32768,prompt=30000,max=None,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=32768,prompt=30000,max=None,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=32768,prompt=30000,max=None,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=32768,prompt=30000,max=None,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=32768,prompt=30000,max=None,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=32768,prompt=30000,max=None,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=32768,prompt=30000,max=2000,set=None,req=None thinking_budget_tokens None, want 1500
+RED wire:ctx=32768,prompt=30000,max=2000,set=None,req=5000 thinking_budget_tokens None, want 1500
+RED wire:ctx=32768,prompt=30000,max=2000,set=None,req=80000 thinking_budget_tokens None, want 1500
+RED wire:ctx=32768,prompt=30000,max=2000,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=32768,prompt=30000,max=2000,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=32768,prompt=30000,max=2000,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=32768,prompt=30000,max=2000,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=32768,prompt=30000,max=2000,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=32768,prompt=30000,max=2000,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=32768,prompt=30000,max=2000,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=32768,prompt=30000,max=2000,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=32768,prompt=30000,max=2000,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=32768,prompt=30000,max=16384,set=None,req=None thinking_budget_tokens None, want 1980
+RED wire:ctx=32768,prompt=30000,max=16384,set=None,req=5000 thinking_budget_tokens None, want 1980
+RED wire:ctx=32768,prompt=30000,max=16384,set=None,req=80000 thinking_budget_tokens None, want 1980
+RED wire:ctx=32768,prompt=30000,max=16384,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=32768,prompt=30000,max=16384,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=32768,prompt=30000,max=16384,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=32768,prompt=30000,max=16384,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=32768,prompt=30000,max=16384,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=32768,prompt=30000,max=16384,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=32768,prompt=30000,max=16384,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=32768,prompt=30000,max=16384,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=32768,prompt=30000,max=16384,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=65536,prompt=500,max=None,set=None,req=None thinking_budget_tokens None, want 63884
+RED wire:ctx=65536,prompt=500,max=None,set=None,req=5000 thinking_budget_tokens None, want 5000
+RED wire:ctx=65536,prompt=500,max=None,set=None,req=80000 thinking_budget_tokens None, want 63884
+RED wire:ctx=65536,prompt=500,max=None,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=65536,prompt=500,max=None,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=65536,prompt=500,max=None,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=65536,prompt=500,max=None,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=65536,prompt=500,max=None,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=65536,prompt=500,max=None,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=65536,prompt=500,max=None,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=65536,prompt=500,max=None,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=65536,prompt=500,max=None,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=65536,prompt=500,max=2000,set=None,req=None thinking_budget_tokens None, want 1500
+RED wire:ctx=65536,prompt=500,max=2000,set=None,req=5000 thinking_budget_tokens None, want 1500
+RED wire:ctx=65536,prompt=500,max=2000,set=None,req=80000 thinking_budget_tokens None, want 1500
+RED wire:ctx=65536,prompt=500,max=2000,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=65536,prompt=500,max=2000,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=65536,prompt=500,max=2000,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=65536,prompt=500,max=2000,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=65536,prompt=500,max=2000,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=65536,prompt=500,max=2000,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=65536,prompt=500,max=2000,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=65536,prompt=500,max=2000,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=65536,prompt=500,max=2000,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=65536,prompt=500,max=16384,set=None,req=None thinking_budget_tokens None, want 15360
+RED wire:ctx=65536,prompt=500,max=16384,set=None,req=5000 thinking_budget_tokens None, want 5000
+RED wire:ctx=65536,prompt=500,max=16384,set=None,req=80000 thinking_budget_tokens None, want 15360
+RED wire:ctx=65536,prompt=500,max=16384,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=65536,prompt=500,max=16384,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=65536,prompt=500,max=16384,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=65536,prompt=500,max=16384,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=65536,prompt=500,max=16384,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=65536,prompt=500,max=16384,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=65536,prompt=500,max=16384,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=65536,prompt=500,max=16384,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=65536,prompt=500,max=16384,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=65536,prompt=2000,max=None,set=None,req=None thinking_budget_tokens None, want 62384
+RED wire:ctx=65536,prompt=2000,max=None,set=None,req=5000 thinking_budget_tokens None, want 5000
+RED wire:ctx=65536,prompt=2000,max=None,set=None,req=80000 thinking_budget_tokens None, want 62384
+RED wire:ctx=65536,prompt=2000,max=None,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=65536,prompt=2000,max=None,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=65536,prompt=2000,max=None,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=65536,prompt=2000,max=None,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=65536,prompt=2000,max=None,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=65536,prompt=2000,max=None,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=65536,prompt=2000,max=None,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=65536,prompt=2000,max=None,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=65536,prompt=2000,max=None,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=65536,prompt=2000,max=2000,set=None,req=None thinking_budget_tokens None, want 1500
+RED wire:ctx=65536,prompt=2000,max=2000,set=None,req=5000 thinking_budget_tokens None, want 1500
+RED wire:ctx=65536,prompt=2000,max=2000,set=None,req=80000 thinking_budget_tokens None, want 1500
+RED wire:ctx=65536,prompt=2000,max=2000,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=65536,prompt=2000,max=2000,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=65536,prompt=2000,max=2000,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=65536,prompt=2000,max=2000,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=65536,prompt=2000,max=2000,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=65536,prompt=2000,max=2000,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=65536,prompt=2000,max=2000,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=65536,prompt=2000,max=2000,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=65536,prompt=2000,max=2000,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=65536,prompt=2000,max=16384,set=None,req=None thinking_budget_tokens None, want 15360
+RED wire:ctx=65536,prompt=2000,max=16384,set=None,req=5000 thinking_budget_tokens None, want 5000
+RED wire:ctx=65536,prompt=2000,max=16384,set=None,req=80000 thinking_budget_tokens None, want 15360
+RED wire:ctx=65536,prompt=2000,max=16384,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=65536,prompt=2000,max=16384,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=65536,prompt=2000,max=16384,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=65536,prompt=2000,max=16384,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=65536,prompt=2000,max=16384,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=65536,prompt=2000,max=16384,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=65536,prompt=2000,max=16384,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=65536,prompt=2000,max=16384,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=65536,prompt=2000,max=16384,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=65536,prompt=8000,max=None,set=None,req=None thinking_budget_tokens None, want 56384
+RED wire:ctx=65536,prompt=8000,max=None,set=None,req=5000 thinking_budget_tokens None, want 5000
+RED wire:ctx=65536,prompt=8000,max=None,set=None,req=80000 thinking_budget_tokens None, want 56384
+RED wire:ctx=65536,prompt=8000,max=None,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=65536,prompt=8000,max=None,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=65536,prompt=8000,max=None,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=65536,prompt=8000,max=None,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=65536,prompt=8000,max=None,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=65536,prompt=8000,max=None,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=65536,prompt=8000,max=None,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=65536,prompt=8000,max=None,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=65536,prompt=8000,max=None,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=65536,prompt=8000,max=2000,set=None,req=None thinking_budget_tokens None, want 1500
+RED wire:ctx=65536,prompt=8000,max=2000,set=None,req=5000 thinking_budget_tokens None, want 1500
+RED wire:ctx=65536,prompt=8000,max=2000,set=None,req=80000 thinking_budget_tokens None, want 1500
+RED wire:ctx=65536,prompt=8000,max=2000,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=65536,prompt=8000,max=2000,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=65536,prompt=8000,max=2000,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=65536,prompt=8000,max=2000,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=65536,prompt=8000,max=2000,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=65536,prompt=8000,max=2000,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=65536,prompt=8000,max=2000,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=65536,prompt=8000,max=2000,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=65536,prompt=8000,max=2000,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=65536,prompt=8000,max=16384,set=None,req=None thinking_budget_tokens None, want 15360
+RED wire:ctx=65536,prompt=8000,max=16384,set=None,req=5000 thinking_budget_tokens None, want 5000
+RED wire:ctx=65536,prompt=8000,max=16384,set=None,req=80000 thinking_budget_tokens None, want 15360
+RED wire:ctx=65536,prompt=8000,max=16384,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=65536,prompt=8000,max=16384,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=65536,prompt=8000,max=16384,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=65536,prompt=8000,max=16384,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=65536,prompt=8000,max=16384,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=65536,prompt=8000,max=16384,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=65536,prompt=8000,max=16384,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=65536,prompt=8000,max=16384,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=65536,prompt=8000,max=16384,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=65536,prompt=30000,max=None,set=None,req=None thinking_budget_tokens None, want 34384
+RED wire:ctx=65536,prompt=30000,max=None,set=None,req=5000 thinking_budget_tokens None, want 5000
+RED wire:ctx=65536,prompt=30000,max=None,set=None,req=80000 thinking_budget_tokens None, want 34384
+RED wire:ctx=65536,prompt=30000,max=None,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=65536,prompt=30000,max=None,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=65536,prompt=30000,max=None,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=65536,prompt=30000,max=None,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=65536,prompt=30000,max=None,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=65536,prompt=30000,max=None,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=65536,prompt=30000,max=None,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=65536,prompt=30000,max=None,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=65536,prompt=30000,max=None,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=65536,prompt=30000,max=2000,set=None,req=None thinking_budget_tokens None, want 1500
+RED wire:ctx=65536,prompt=30000,max=2000,set=None,req=5000 thinking_budget_tokens None, want 1500
+RED wire:ctx=65536,prompt=30000,max=2000,set=None,req=80000 thinking_budget_tokens None, want 1500
+RED wire:ctx=65536,prompt=30000,max=2000,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=65536,prompt=30000,max=2000,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=65536,prompt=30000,max=2000,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=65536,prompt=30000,max=2000,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=65536,prompt=30000,max=2000,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=65536,prompt=30000,max=2000,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=65536,prompt=30000,max=2000,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=65536,prompt=30000,max=2000,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=65536,prompt=30000,max=2000,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=65536,prompt=30000,max=16384,set=None,req=None thinking_budget_tokens None, want 15360
+RED wire:ctx=65536,prompt=30000,max=16384,set=None,req=5000 thinking_budget_tokens None, want 5000
+RED wire:ctx=65536,prompt=30000,max=16384,set=None,req=80000 thinking_budget_tokens None, want 15360
+RED wire:ctx=65536,prompt=30000,max=16384,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=65536,prompt=30000,max=16384,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=65536,prompt=30000,max=16384,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=65536,prompt=30000,max=16384,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=65536,prompt=30000,max=16384,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=65536,prompt=30000,max=16384,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=65536,prompt=30000,max=16384,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=65536,prompt=30000,max=16384,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=65536,prompt=30000,max=16384,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=262144,prompt=500,max=None,set=None,req=None thinking_budget_tokens None, want 64000
+RED wire:ctx=262144,prompt=500,max=None,set=None,req=5000 thinking_budget_tokens None, want 5000
+OPEN wire:ctx=262144,prompt=500,max=None,set=None,req=80000 does the ceiling bound a value the user or request sets?
+RED wire:ctx=262144,prompt=500,max=None,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=262144,prompt=500,max=None,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+OPEN wire:ctx=262144,prompt=500,max=None,set=0,req=80000 does the ceiling bound a value the user or request sets?
+RED wire:ctx=262144,prompt=500,max=None,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=262144,prompt=500,max=None,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=262144,prompt=500,max=None,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=262144,prompt=500,max=None,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=262144,prompt=500,max=None,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=262144,prompt=500,max=None,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=262144,prompt=500,max=2000,set=None,req=None thinking_budget_tokens None, want 1500
+RED wire:ctx=262144,prompt=500,max=2000,set=None,req=5000 thinking_budget_tokens None, want 1500
+RED wire:ctx=262144,prompt=500,max=2000,set=None,req=80000 thinking_budget_tokens None, want 1500
+RED wire:ctx=262144,prompt=500,max=2000,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=262144,prompt=500,max=2000,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=262144,prompt=500,max=2000,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=262144,prompt=500,max=2000,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=262144,prompt=500,max=2000,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=262144,prompt=500,max=2000,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=262144,prompt=500,max=2000,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=262144,prompt=500,max=2000,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=262144,prompt=500,max=2000,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=262144,prompt=500,max=16384,set=None,req=None thinking_budget_tokens None, want 15360
+RED wire:ctx=262144,prompt=500,max=16384,set=None,req=5000 thinking_budget_tokens None, want 5000
+RED wire:ctx=262144,prompt=500,max=16384,set=None,req=80000 thinking_budget_tokens None, want 15360
+RED wire:ctx=262144,prompt=500,max=16384,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=262144,prompt=500,max=16384,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=262144,prompt=500,max=16384,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=262144,prompt=500,max=16384,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=262144,prompt=500,max=16384,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=262144,prompt=500,max=16384,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=262144,prompt=500,max=16384,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=262144,prompt=500,max=16384,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=262144,prompt=500,max=16384,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=262144,prompt=2000,max=None,set=None,req=None thinking_budget_tokens None, want 64000
+RED wire:ctx=262144,prompt=2000,max=None,set=None,req=5000 thinking_budget_tokens None, want 5000
+OPEN wire:ctx=262144,prompt=2000,max=None,set=None,req=80000 does the ceiling bound a value the user or request sets?
+RED wire:ctx=262144,prompt=2000,max=None,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=262144,prompt=2000,max=None,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+OPEN wire:ctx=262144,prompt=2000,max=None,set=0,req=80000 does the ceiling bound a value the user or request sets?
+RED wire:ctx=262144,prompt=2000,max=None,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=262144,prompt=2000,max=None,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=262144,prompt=2000,max=None,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=262144,prompt=2000,max=None,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=262144,prompt=2000,max=None,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=262144,prompt=2000,max=None,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=262144,prompt=2000,max=2000,set=None,req=None thinking_budget_tokens None, want 1500
+RED wire:ctx=262144,prompt=2000,max=2000,set=None,req=5000 thinking_budget_tokens None, want 1500
+RED wire:ctx=262144,prompt=2000,max=2000,set=None,req=80000 thinking_budget_tokens None, want 1500
+RED wire:ctx=262144,prompt=2000,max=2000,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=262144,prompt=2000,max=2000,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=262144,prompt=2000,max=2000,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=262144,prompt=2000,max=2000,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=262144,prompt=2000,max=2000,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=262144,prompt=2000,max=2000,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=262144,prompt=2000,max=2000,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=262144,prompt=2000,max=2000,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=262144,prompt=2000,max=2000,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=262144,prompt=2000,max=16384,set=None,req=None thinking_budget_tokens None, want 15360
+RED wire:ctx=262144,prompt=2000,max=16384,set=None,req=5000 thinking_budget_tokens None, want 5000
+RED wire:ctx=262144,prompt=2000,max=16384,set=None,req=80000 thinking_budget_tokens None, want 15360
+RED wire:ctx=262144,prompt=2000,max=16384,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=262144,prompt=2000,max=16384,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=262144,prompt=2000,max=16384,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=262144,prompt=2000,max=16384,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=262144,prompt=2000,max=16384,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=262144,prompt=2000,max=16384,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=262144,prompt=2000,max=16384,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=262144,prompt=2000,max=16384,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=262144,prompt=2000,max=16384,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=262144,prompt=8000,max=None,set=None,req=None thinking_budget_tokens None, want 64000
+RED wire:ctx=262144,prompt=8000,max=None,set=None,req=5000 thinking_budget_tokens None, want 5000
+OPEN wire:ctx=262144,prompt=8000,max=None,set=None,req=80000 does the ceiling bound a value the user or request sets?
+RED wire:ctx=262144,prompt=8000,max=None,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=262144,prompt=8000,max=None,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+OPEN wire:ctx=262144,prompt=8000,max=None,set=0,req=80000 does the ceiling bound a value the user or request sets?
+RED wire:ctx=262144,prompt=8000,max=None,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=262144,prompt=8000,max=None,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=262144,prompt=8000,max=None,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=262144,prompt=8000,max=None,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=262144,prompt=8000,max=None,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=262144,prompt=8000,max=None,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=262144,prompt=8000,max=2000,set=None,req=None thinking_budget_tokens None, want 1500
+RED wire:ctx=262144,prompt=8000,max=2000,set=None,req=5000 thinking_budget_tokens None, want 1500
+RED wire:ctx=262144,prompt=8000,max=2000,set=None,req=80000 thinking_budget_tokens None, want 1500
+RED wire:ctx=262144,prompt=8000,max=2000,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=262144,prompt=8000,max=2000,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=262144,prompt=8000,max=2000,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=262144,prompt=8000,max=2000,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=262144,prompt=8000,max=2000,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=262144,prompt=8000,max=2000,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=262144,prompt=8000,max=2000,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=262144,prompt=8000,max=2000,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=262144,prompt=8000,max=2000,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=262144,prompt=8000,max=16384,set=None,req=None thinking_budget_tokens None, want 15360
+RED wire:ctx=262144,prompt=8000,max=16384,set=None,req=5000 thinking_budget_tokens None, want 5000
+RED wire:ctx=262144,prompt=8000,max=16384,set=None,req=80000 thinking_budget_tokens None, want 15360
+RED wire:ctx=262144,prompt=8000,max=16384,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=262144,prompt=8000,max=16384,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=262144,prompt=8000,max=16384,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=262144,prompt=8000,max=16384,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=262144,prompt=8000,max=16384,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=262144,prompt=8000,max=16384,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=262144,prompt=8000,max=16384,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=262144,prompt=8000,max=16384,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=262144,prompt=8000,max=16384,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=262144,prompt=30000,max=None,set=None,req=None thinking_budget_tokens None, want 64000
+RED wire:ctx=262144,prompt=30000,max=None,set=None,req=5000 thinking_budget_tokens None, want 5000
+OPEN wire:ctx=262144,prompt=30000,max=None,set=None,req=80000 does the ceiling bound a value the user or request sets?
+RED wire:ctx=262144,prompt=30000,max=None,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=262144,prompt=30000,max=None,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+OPEN wire:ctx=262144,prompt=30000,max=None,set=0,req=80000 does the ceiling bound a value the user or request sets?
+RED wire:ctx=262144,prompt=30000,max=None,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=262144,prompt=30000,max=None,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=262144,prompt=30000,max=None,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=262144,prompt=30000,max=None,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=262144,prompt=30000,max=None,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=262144,prompt=30000,max=None,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=262144,prompt=30000,max=2000,set=None,req=None thinking_budget_tokens None, want 1500
+RED wire:ctx=262144,prompt=30000,max=2000,set=None,req=5000 thinking_budget_tokens None, want 1500
+RED wire:ctx=262144,prompt=30000,max=2000,set=None,req=80000 thinking_budget_tokens None, want 1500
+RED wire:ctx=262144,prompt=30000,max=2000,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=262144,prompt=30000,max=2000,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=262144,prompt=30000,max=2000,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=262144,prompt=30000,max=2000,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=262144,prompt=30000,max=2000,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=262144,prompt=30000,max=2000,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=262144,prompt=30000,max=2000,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=262144,prompt=30000,max=2000,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=262144,prompt=30000,max=2000,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=262144,prompt=30000,max=16384,set=None,req=None thinking_budget_tokens None, want 15360
+RED wire:ctx=262144,prompt=30000,max=16384,set=None,req=5000 thinking_budget_tokens None, want 5000
+RED wire:ctx=262144,prompt=30000,max=16384,set=None,req=80000 thinking_budget_tokens None, want 15360
+RED wire:ctx=262144,prompt=30000,max=16384,set=0,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=262144,prompt=30000,max=16384,set=0,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=262144,prompt=30000,max=16384,set=0,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=0, input
+RED wire:ctx=262144,prompt=30000,max=16384,set=5000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=262144,prompt=30000,max=16384,set=5000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=262144,prompt=30000,max=16384,set=5000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=5000, in
+RED wire:ctx=262144,prompt=30000,max=16384,set=30000,req=None ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=262144,prompt=30000,max=16384,set=30000,req=5000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED wire:ctx=262144,prompt=30000,max=16384,set=30000,req=80000 ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=30000, i
+RED long-20k-one-call:cli-ask 2 chat requests, want 1
+RED wire-default:cli-ask thinking_budget_tokens None, want 56384
+GREEN unchanged-short-turn:cli-ask
+GREEN long-20k-one-call:cli-ask-json
+RED wire-default:cli-ask-json thinking_budget_tokens None, want 56384
+GREEN unchanged-short-turn:cli-ask-json
+RED long-20k-one-call:tui-and-chat 2 chat requests, want 1
+RED wire-default:tui-and-chat thinking_budget_tokens None, want 56384
+GREEN unchanged-short-turn:tui-and-chat
+GREEN long-20k-one-call:searcher-raw
+RED wire-default:searcher-raw thinking_budget_tokens None, want 56384
+GREEN unchanged-short-turn:searcher-raw
+GREEN long-20k-one-call:mcp-ask
+RED wire-default:mcp-ask thinking_budget_tokens None, want 56384
+GREEN unchanged-short-turn:mcp-ask
+GREEN long-20k-one-call:openai
+RED wire-default:openai thinking_budget_tokens None, want 56384
+GREEN unchanged-short-turn:openai
+RED long-20k-one-call:openai-stream 2 chat requests, want 1
+RED wire-default:openai-stream thinking_budget_tokens None, want 56384
+GREEN unchanged-short-turn:openai-stream
+GREEN long-20k-one-call:messages
+RED wire-default:messages thinking_budget_tokens None, want 56384
+GREEN unchanged-short-turn:messages
+RED long-20k-one-call:messages-stream 2 chat requests, want 1
+RED wire-default:messages-stream thinking_budget_tokens None, want 56384
+GREEN unchanged-short-turn:messages-stream
+GREEN long-20k-one-call:api-ask
+RED wire-default:api-ask thinking_budget_tokens None, want 56384
+GREEN unchanged-short-turn:api-ask
+RED long-20k-one-call:api-ask-stream 2 chat requests, want 1
+RED wire-default:api-ask-stream thinking_budget_tokens None, want 56384
+GREEN unchanged-short-turn:api-ask-stream
+GREEN long-20k-one-call:api-chat
+RED wire-default:api-chat thinking_budget_tokens None, want 56384
+GREEN unchanged-short-turn:api-chat
+RED long-20k-one-call:api-chat-stream 2 chat requests, want 1
+RED wire-default:api-chat-stream thinking_budget_tokens None, want 56384
+GREEN unchanged-short-turn:api-chat-stream
+RED request-value:messages,stream=False thinking_budget_tokens None, want 5000
+RED request-value:messages,stream=True thinking_budget_tokens None, want 5000
+RED log:setting ValidationError: 1 validation error for Config max_reasoning_tokens Object has no attribute 'max_reasoning_tokens' [type=no_such_attribute, input_value=100, inp
+RED log:request 2 chat requests, want 1
+RED log:room warnings: []
+RED log:ceiling 2 chat requests, want 1
+RED time:derived-limit-stops-a-slow-turn ValidationError: 1 validation error for Config max_reasoning_seconds Object has no attribute 'max_reasoning_seconds' [type=no_such_attribute, input_value=1, inp
+RED time:setting-wins ValidationError: 1 validation error for Config max_reasoning_seconds Object has no attribute 'max_reasoning_seconds' [type=no_such_attribute, input_value=1, inp
+RED time:request-wins ValidationError: 1 validation error for Config max_reasoning_seconds Object has no attribute 'max_reasoning_seconds' [type=no_such_attribute, input_value=1, inp
+RED config:defaults AttributeError: 'Config' object has no attribute 'max_reasoning_tokens'
+RED config:old-name-removed max_reasoning_chars still exists
+RED other-engine:cut-keeps-thinking second call carries 0 of 6540
+GREEN unchanged:other-engine-short-turn
+GREEN unchanged:embed
+GREEN unchanged:vision-role
+GREEN unchanged:thinking-off
+SUMMARY rows=667 green=24 red=635 open=8
