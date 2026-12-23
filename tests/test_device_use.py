@@ -120,6 +120,41 @@ class TestLogEvidence:
         assert log_evidence(text).use is use
 
     @pytest.mark.parametrize(
+        ("text", "devices"),
+        [
+            ("Layers 0-27: cuda[0] (23 GB)", ("cuda0",)),
+            ("Layers 0-13: cuda[0] (11 GB)\nLayers 14-29: cpu[0]", ("cuda0",)),
+            ("mlx device: Device(gpu, 0)\nmlx device: Device(cpu, 0)", ("Metal0",)),
+        ],
+    )
+    def test_the_placement_line_names_the_gpu_devices_only(
+        self, text: str, devices: tuple[str, ...]
+    ) -> None:
+        assert log_evidence(text).devices == devices
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "load_tensors: offloaded 29/29 layers to GPU",
+            "Layers 0-27: cuda[0] (23 GB)",
+            "Layers 0-29: cpu (12 GB)",
+            "load_tensors:  Vulkan0 model buffer size = 90.00 MiB",
+            "load_tensors:  CPU_Mapped model buffer size = 90.00 MiB",
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("before", "after"), [("first\nsecond\n", "\nlast"), ("\n", ""), ("", "\n")]
+    )
+    def test_the_evidence_keeps_its_whole_line_and_no_other(
+        self, line: str, before: str, after: str
+    ) -> None:
+        assert log_evidence(before + line + after).line == line
+
+    def test_an_openvino_host_buffer_is_host_memory(self) -> None:
+        text = "load_tensors: OPENVINO1_HOST model buffer size = 90.00 MiB"
+        assert log_evidence(text).use is DeviceUse.CPU
+
+    @pytest.mark.parametrize(
         ("text", "use", "devices"),
         [
             ("load_tensors:  Vulkan0 model buffer size = 90.00 MiB", DeviceUse.GPU, ("Vulkan0",)),
@@ -141,6 +176,10 @@ class TestMemoryEvidence:
     def test_weight_bytes_on_a_card_are_gpu(self) -> None:
         evidence = memory_evidence({"data": [{"name": "CUDA0", "model": 5}]})
         assert (evidence.use, evidence.devices) == (DeviceUse.GPU, ("CUDA0",))
+
+    def test_the_evidence_line_lists_the_weight_bytes_of_each_device(self) -> None:
+        payload = {"data": [{"name": "Host", "model": 5}, {"name": "CUDA0", "model": 1}]}
+        assert memory_evidence(payload).line == "memory model bytes: CUDA0=1, Host=5"
 
     def test_weight_bytes_in_host_memory_alone_are_cpu(self) -> None:
         payload = {"data": [{"name": "Host", "model": 5}, {"name": "CUDA0", "compute": 9}]}
@@ -175,6 +214,8 @@ class TestCheckLaunch:
         assert warning is not None
         assert warning.code is WarningCode.GPU_NOT_SERVED
         assert "chat-model runs on the CPU" in warning.message
+        assert warning.remedy is not None
+        assert "GPU memory is not full" in warning.remedy
         assert "log format" not in caplog.text
         assert warning.line in caplog.text
 
@@ -199,6 +240,11 @@ class TestDeviceReport:
             (DeviceEvidence(DeviceUse.UNKNOWN), None, "device not known"),
             (DeviceEvidence(DeviceUse.UNKNOWN), CpuCause.NO_GPU, "device not known"),
             (DeviceEvidence(DeviceUse.CPU), CpuCause.NO_GPU, "on CPU (no GPU found)"),
+            (
+                DeviceEvidence(DeviceUse.CPU),
+                CpuCause.NO_USABLE_GPU,
+                "on CPU (no GPU that this pack can use)",
+            ),
             (DeviceEvidence(DeviceUse.CPU), CpuCause.GPU_LAYERS_ZERO, "on CPU (GPU layers 0)"),
             (
                 DeviceEvidence(DeviceUse.UNKNOWN),
@@ -237,6 +283,7 @@ class TestCpuCause:
         monkeypatch.setattr(device_use.sys, "platform", "linux")
         monkeypatch.setattr(device_use, "is_cuda_build", lambda _b: False)
         monkeypatch.setattr(device_use, "is_rocm_build", lambda _b: False)
+        monkeypatch.setattr(gpu_hardware, "undriven_gpu_vendor_ids", frozenset)
         monkeypatch.setattr(cfg, "n_gpu_layers", None)
         monkeypatch.setattr(cfg, "placement", "")
 
@@ -293,6 +340,44 @@ class TestCpuCause:
         assert cpu_cause(LLAMA, launch) is None
 
     @pytest.mark.parametrize(
+        ("backend", "probe", "cause"),
+        [
+            ("cuda", True, None),
+            ("cuda", False, CpuCause.NO_GPU),
+            ("rocm", True, CpuCause.NO_USABLE_GPU),
+        ],
+    )
+    def test_the_driver_probe_alone_reports_an_nvidia_card(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        backend: str,
+        probe: bool,
+        cause: CpuCause | None,
+    ) -> None:
+        _installed(monkeypatch)
+        monkeypatch.setattr(model_cache, "has_nvidia_gpu", lambda: probe)
+        assert cpu_cause(_engine(backend), _launch()) is cause
+
+    @pytest.mark.parametrize(
+        ("bound", "unbound", "cause"),
+        [
+            (frozenset({0x1A03}), frozenset(), CpuCause.NO_GPU),
+            (frozenset(), frozenset({PCIVendorID.NVIDIA}), CpuCause.NO_USABLE_GPU),
+        ],
+    )
+    def test_only_a_gpu_vendor_card_is_a_gpu_of_this_computer(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        bound: frozenset[int],
+        unbound: frozenset[int],
+        cause: CpuCause,
+    ) -> None:
+        _installed(monkeypatch)
+        monkeypatch.setattr(gpu_hardware, "installed_gpu_vendor_ids", lambda: bound)
+        monkeypatch.setattr(gpu_hardware, "undriven_gpu_vendor_ids", lambda: unbound)
+        assert cpu_cause(_engine("cuda"), _launch()) is cause
+
+    @pytest.mark.parametrize(
         ("machine", "cause"), [("arm64", None), ("x86_64", CpuCause.CPU_BUILD)]
     )
     def test_only_an_apple_silicon_build_expects_metal(
@@ -312,10 +397,11 @@ class TestCpuCause:
         [
             ("cpu", (PCIVendorID.NVIDIA,), CpuCause.CPU_BUILD),
             ("cuda", (PCIVendorID.NVIDIA,), None),
-            ("cuda", (PCIVendorID.AMD,), CpuCause.NO_GPU),
+            ("cuda", (PCIVendorID.AMD,), CpuCause.NO_USABLE_GPU),
+            ("cuda", (), CpuCause.NO_GPU),
             ("openvino", (PCIVendorID.INTEL,), None),
             ("metal", (), None),
-            ("npu", (PCIVendorID.INTEL,), CpuCause.NO_GPU),
+            ("npu", (PCIVendorID.INTEL,), CpuCause.NO_USABLE_GPU),
         ],
     )
     def test_the_build_of_another_engine_names_its_backend(
@@ -364,6 +450,54 @@ class TestSwapManager:
         manager = self._manager(tmp_path, launch, _OFFLOAD_NONE)
         manager._check_estimates({launch.model_id})
         assert manager.health_warnings() == []
+
+    @pytest.mark.parametrize(
+        ("own_log", "memory"),
+        [(True, False), (False, False), (True, True)],
+        ids=["own-log", "router-log", "memory"],
+    )
+    def test_the_warning_belongs_to_the_loaded_model_and_goes_with_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, own_log: bool, memory: bool
+    ) -> None:
+        engine = LLAMA
+        if not own_log:
+            engine = _engine("cuda")
+            engine.writes_own_log = False
+        argv = ["/bin/llama-server", *([MEMORY_FLAG] if memory else [])]
+        launch = _launch(argv=argv)
+        manager = self._manager(tmp_path, launch, _OFFLOAD_NONE, engine)
+        monkeypatch.setattr(manager, "_memory_payload", lambda _m: None)
+        manager._member_port_by_model = {launch.model_id: 5901}
+        manager.claim_loaded({launch.model_id})()
+        assert [w.code for w in manager.health_warnings()] == [WarningCode.GPU_NOT_SERVED]
+        manager._check_estimates(set())
+        assert manager.health_warnings() == []
+
+    def test_the_cause_is_asked_about_the_engine_and_launch_that_run(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        asked = mock.MagicMock(return_value=None)
+        monkeypatch.setattr(sm, "cpu_cause", asked)
+        launch = _launch()
+        manager = self._manager(tmp_path, launch, _OFFLOAD_NONE)
+        manager._check_estimates({launch.model_id})
+        asked.assert_called_with(LLAMA, launch)
+        asked.reset_mock()
+        manager.device_report(WorkerRole.CHAT)
+        asked.assert_called_once_with(LLAMA, launch)
+
+    def test_a_failed_memory_answer_is_not_evidence(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        response = mock.MagicMock(status_code=500)
+        response.json.return_value = {"data": [{"name": "CUDA0", "model": _GIB}]}
+        monkeypatch.setattr(
+            sm, "_probe_client", lambda: mock.MagicMock(get=lambda *a, **k: response)
+        )
+        launch = _launch(argv=["/bin/llama-server", MEMORY_FLAG])
+        manager = self._manager(tmp_path, launch, "")
+        manager._member_port_by_model = {launch.model_id: 5901}
+        assert manager.device_report(WorkerRole.CHAT).evidence.use is DeviceUse.UNKNOWN
 
     def test_a_gpu_run_with_no_estimate_warns_nothing(self, tmp_path: Path) -> None:
         launch = _launch()
@@ -511,6 +645,17 @@ class TestRocmModuleBuild:
             rocm_runtime.assert_rocm_devices_usable(binary, [], "")
         assert str(binary) in str(raised.value)
         assert "n_gpu_layers to 0" in str(raised.value)
+
+    def test_a_cpu_build_on_a_discrete_card_starts_with_no_device(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        (tmp_path / "libggml-cpu.so").write_bytes(b"")
+        binary = tmp_path / "llama-server"
+        binary.write_bytes(b"")
+        monkeypatch.setattr(cfg, "n_gpu_layers", None)
+        monkeypatch.setattr(rocm_runtime, "_amd_gpu_present", lambda: True)
+        monkeypatch.setattr(rocm_runtime, "_amd_discrete_gpu_proven", lambda: True)
+        rocm_runtime.assert_rocm_devices_usable(binary, [], "")
 
     def test_gpu_layers_zero_starts_a_broken_pack(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

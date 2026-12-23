@@ -48,6 +48,7 @@ from lilbee.modelhub.models import ensure_chat_model as _real_ensure_chat_model
 from lilbee.modelhub.models import list_installed_models
 from lilbee.providers.fleet.device_use import DeviceReport
 from lilbee.providers.fleet.readback import DeviceEvidence, DeviceUse
+from lilbee.providers.roles import WorkerRole
 from lilbee.retrieval.query.searcher import SearchReport
 from lilbee.runtime.cancellation import SignalFlag
 from lilbee.runtime.lock import LockingUnsupportedError, LockTimeoutError, _no_sync_running
@@ -9420,6 +9421,7 @@ class TestSelfCheckHelpers:
 
         result = setup._self_check_chat(tmp_path / "chat.gguf", max_tokens=5)
         assert result == (" 4", swap.device_report.return_value)
+        swap.device_report.assert_called_once_with(WorkerRole.CHAT)
         swap.start.assert_called_once()
         swap.shutdown.assert_called_once()  # always torn down
 
@@ -9435,6 +9437,7 @@ class TestSelfCheckHelpers:
 
         dims, _report = setup._self_check_embed(tmp_path / "embed.gguf")
         assert dims == 3
+        swap.device_report.assert_called_once_with(WorkerRole.EMBED)
         swap.shutdown.assert_called_once()
 
     def test_self_check_embed_empty_vectors_returns_zero(self, monkeypatch, tmp_path: Path) -> None:

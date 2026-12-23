@@ -57,6 +57,7 @@ class CpuCause(StrEnum):
     PLACED_ON_CPU = "placed on the CPU"
     CPU_BUILD = "CPU build"
     NO_GPU = "no GPU found"
+    NO_USABLE_GPU = "no GPU that this pack can use"
 
 
 @dataclass(frozen=True)
@@ -139,6 +140,12 @@ def _host_serves(backend: str) -> bool:
     return bool(vendors & gpu_hardware.installed_gpu_vendor_ids())
 
 
+def _has_gpu() -> bool:
+    """Whether this computer holds a card of a GPU vendor, with a driver or without."""
+    vendors = gpu_hardware.installed_gpu_vendor_ids() | gpu_hardware.undriven_gpu_vendor_ids()
+    return model_cache.has_nvidia_gpu() or not vendors.isdisjoint(PCIVendorID)
+
+
 def _placed_on_cpu(role: WorkerRole) -> bool:
     placement = active_config().placement
     if not placement:
@@ -157,5 +164,5 @@ def cpu_cause(engine: EngineAdapter, launch: InstanceLaunch) -> CpuCause | None:
     if not backends:
         return CpuCause.CPU_BUILD
     if not any(_host_serves(backend) for backend in backends):
-        return CpuCause.NO_GPU
+        return CpuCause.NO_USABLE_GPU if _has_gpu() else CpuCause.NO_GPU
     return None

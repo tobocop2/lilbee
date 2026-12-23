@@ -83,20 +83,20 @@ _MAPPED_SUFFIX = "_Mapped"
 # ggml names a row-split buffer "<backend>_Split", one allocation shared by every
 # card in the split rather than a device of its own.
 _SPLIT_SUFFIX = "_Split"
-# Host memory rather than a GPU, in three shapes: the CPU backend's own
+# Host memory rather than a GPU, in these shapes: the CPU backend's own
 # buffers (CPU, CPU_Mapped, CPU_REPACK, and AMX, which is a CPU extension),
 # every GPU backend's pinned-host allocator, named "<backend>_Host" by
 # ggml-cuda, -sycl, -vulkan, -cann and -hip alike (observed as CUDA_Host,
-# Vulkan_Host, ROCm_Host), and the single "Host" row GET /memory aggregates
-# them into. None of it occupies VRAM; charging it to a card reports a phantom
-# overrun on every partially offloaded model.
+# Vulkan_Host, ROCm_Host), OpenVINO's "<device>_HOST", and the single "Host"
+# row GET /memory aggregates them into. None of it occupies VRAM; charging it
+# to a card reports a phantom overrun on every partially offloaded model.
 _HOST_PREFIXES = ("CPU", "AMX", "Host")
-_HOST_SUFFIX = "_Host"
+_HOST_SUFFIXES = ("_Host", "_HOST")
 
 
 def _is_host_device(device: str) -> bool:
     """Whether *device* names host memory rather than a GPU."""
-    return device.startswith(_HOST_PREFIXES) or device.endswith(_HOST_SUFFIX)
+    return device.startswith(_HOST_PREFIXES) or device.endswith(_HOST_SUFFIXES)
 
 
 def parse_device_buffers(text: str) -> dict[str, int]:
@@ -263,8 +263,8 @@ def cpu_run_warning(role: WorkerRole, model: str) -> HealthWarning:
         code=WarningCode.GPU_NOT_SERVED,
         message=f"The {role.value} model {model} runs on the CPU, not on the GPU.",
         remedy=(
-            "Check the GPU driver and that the engine pack matches this GPU, or set "
-            "n_gpu_layers to 0 to run on the CPU on purpose."
+            "Check the GPU driver, that the engine pack matches this GPU and that the GPU "
+            "memory is not full, or set n_gpu_layers to 0 to run on the CPU on purpose."
         ),
     )
     log.warning("%s", warning.line)

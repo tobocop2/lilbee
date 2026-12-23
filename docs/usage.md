@@ -783,7 +783,8 @@ lilbee --json wiki wipe --yes                  # delete every generated page and
   known. It says GPU only when the engine reports it. The check fails when the
   engine build and the computer have a GPU and the model runs on the CPU. It
   passes when the CPU is asked for (`n_gpu_layers = 0`, or a CPU placement), the
-  build is for the CPU, or there is no GPU. `--json` carries a `devices` object
+  build is for the CPU, or the computer has no GPU that the build can use.
+  `--json` carries a `devices` object
   with one entry for each model: `device` (`gpu`, `partial`, `cpu` or
   `unknown`), `labels`, `layers` and `cpu_cause`.
 - **A failed notes save keeps the answer.** When a chat turn folds older turns
