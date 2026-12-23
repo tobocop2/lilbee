@@ -1548,7 +1548,9 @@ def test_the_llama_pack_install_gets_the_wheel_the_progress_the_retries_and_the_
     monkeypatch.setattr(engine_service, "_pack_installable", lambda: True)
     monkeypatch.setattr(engine_service, "refresh_session_host", lambda: None)
     monkeypatch.setattr(first_use, "install_pack", install_pack)
-    monkeypatch.setattr(engine_service, "install_tool", lambda _tool, **_signals: Path("llama-swap"))
+    monkeypatch.setattr(
+        engine_service, "install_tool", lambda _tool, **_signals: Path("llama-swap")
+    )
     cancel = threading.Event()
     retries: list[str] = []
     updates: list[DownloadProgress] = []
@@ -1581,7 +1583,9 @@ def test_the_llama_pack_install_with_no_callbacks_hears_none(
     monkeypatch.setattr(engine_service, "_pack_installable", lambda: True)
     monkeypatch.setattr(engine_service, "refresh_session_host", lambda: None)
     monkeypatch.setattr(first_use, "install_pack", install_pack)
-    monkeypatch.setattr(engine_service, "install_tool", lambda _tool, **_signals: Path("llama-swap"))
+    monkeypatch.setattr(
+        engine_service, "install_tool", lambda _tool, **_signals: Path("llama-swap")
+    )
     engine_service.install(EngineName.LLAMA.value, None)
     assert heard == {"on_progress": None, "on_retry": None, "cancel": None}
 

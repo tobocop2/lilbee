@@ -110,9 +110,7 @@ def _archive_kind(filename: str) -> ArchiveKind:
     return ArchiveKind.BARE
 
 
-def _assets(
-    tool: EngineTool, files: Mapping[str, tuple[str, str, int]]
-) -> Mapping[str, ToolAsset]:
+def _assets(tool: EngineTool, files: Mapping[str, tuple[str, str, int]]) -> Mapping[str, ToolAsset]:
     return {
         cell: ToolAsset(
             filename=filename,

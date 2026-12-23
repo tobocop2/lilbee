@@ -154,7 +154,9 @@ def build_pin(pins: dict[str, str]) -> str:
 def install_doc(text: str, pins: dict[str, str]) -> str:
     """The install guide, with its router archive, OVMS release and FLM terms at the pins."""
     release = f"https://github.com/{pins['OVMS_REPO']}/releases/tag/{pins['OVMS_TAG']}"
-    text = _DOC_ARCHIVE.sub(LLAMA_SWAP.file(pins["ENGINE_LLAMA_SWAP_VERSION"], "linux-x86_64"), text)
+    text = _DOC_ARCHIVE.sub(
+        LLAMA_SWAP.file(pins["ENGINE_LLAMA_SWAP_VERSION"], "linux-x86_64"), text
+    )
     text = _DOC_FLM_TERMS.sub(pins["LEMONADE_FLM_TAG"], text)
     return _DOC_OVMS.sub(f"[{pins['OVMS_VERSION']} release]({release})", text)
 

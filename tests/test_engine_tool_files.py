@@ -189,8 +189,7 @@ def test_notices_of_other_versions_than_the_pins_are_a_fault(tmp_path: Path) -> 
     notices = tmp_path / "tools" / "wheel-build" / "tool-notices" / "pins.env"
     notices.parent.mkdir(parents=True)
     notices.write_text(
-        "ENGINE_LLAMA_SWAP_VERSION=v1\n"
-        f"ENGINE_GGUF_PARSER_REF={pins['ENGINE_GGUF_PARSER_REF']}\n",
+        f"ENGINE_LLAMA_SWAP_VERSION=v1\nENGINE_GGUF_PARSER_REF={pins['ENGINE_GGUF_PARSER_REF']}\n",
         encoding="utf-8",
     )
     stale = gen.notices_fault(tmp_path)
