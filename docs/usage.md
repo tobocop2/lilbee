@@ -775,7 +775,17 @@ lilbee --json wiki wipe --yes                  # delete every generated page and
   streams send a `search_degraded` event before the first token, and the MCP
   `search` tool returns `warnings` in its structured result. The first search
   after the engine pack installs on a computer with a GPU the pack cannot use
-  carries one more warning, with the code `gpu_not_served`, once.
+  carries one more warning, with the code `gpu_not_served`, once. The same code
+  appears in the engine health warnings when a model runs on the CPU although its
+  engine build and this computer have a GPU for it.
+- **Self-check names the device.** `lilbee self-check` prints where each model
+  runs: on the GPU with its layer count, partly on the GPU, on the CPU, or not
+  known. It says GPU only when the engine reports it. The check fails when the
+  engine build and the computer have a GPU and the model runs on the CPU. It
+  passes when the CPU is asked for (`n_gpu_layers = 0`, or a CPU placement), the
+  build is for the CPU, or there is no GPU. `--json` carries a `devices` object
+  with one entry for each model: `device` (`gpu`, `partial`, `cpu` or
+  `unknown`), `labels`, `layers` and `cpu_cause`.
 - **A failed notes save keeps the answer.** When a chat turn folds older turns
   into notes and the session cannot save them (for example, on a full disk),
   the client still gets the answer. `/api/chat` adds a warning with the code

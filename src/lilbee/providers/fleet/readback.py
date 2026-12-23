@@ -32,6 +32,8 @@ from __future__ import annotations
 
 import logging
 import re
+from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -130,6 +132,143 @@ _LOAD_FINISHED_RE = re.compile(r"load_model:\s+initializing\b")
 # engine's own first line. Carried into the format-drift warning so the report
 # names the exact build to re-verify against.
 _BUILD_RE = re.compile(r"build\s+(?P<build>\d+)\s+\((?P<commit>[0-9a-f]+)\)")
+
+
+# "load_tensors: offloaded 29/29 layers to GPU".
+_OFFLOADED_RE = re.compile(r"\boffloaded (?P<done>\d+)/(?P<total>\d+) layers\b")
+# "llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090)" names the label.
+# The engine opens the device even when no layer goes on it, so this names, and never proves.
+_USING_DEVICE_RE = re.compile(r"\busing device (?P<label>\S+)")
+# "Layers 0-27: cuda[0] (23 GB)" is a placement line that names kind and index.
+_PLACED_LAYERS_RE = re.compile(r"\bLayers \d+-\d+: (?P<kind>[A-Za-z]+)\[(?P<index>\d+)\]")
+# "Starting ... model on Cuda(CudaDevice(DeviceId(1)))" names the device kind. The number is a
+# counter of the runtime, not the index of the GPU, so only the kind is read.
+_MODEL_ON_RE = re.compile(r"\bmodel on (?P<kind>[A-Za-z]+)\(\w+\(DeviceId\(\d+\)\)\)")
+_MODEL_ON_CPU_RE = re.compile(r"\bmodel on Cpu\b")
+# "Layers 0-29: cpu" is the placement line of a CPU run; it has no index.
+_PLACED_ON_CPU_RE = re.compile(r"\bLayers \d+-\d+: cpu\b")
+# "mlx device: Device(gpu, 0) (Apple M3 Pro)". The Apple GPU is named "gpu" and runs on Metal.
+_MLX_DEVICE_RE = re.compile(r"\bmlx device: Device\((?P<kind>gpu|cpu), (?P<index>\d+)\)")
+_MLX_LABELS = {"gpu": "Metal", "cpu": "CPU"}
+
+
+class DeviceUse(StrEnum):
+    """Where an engine says it put the weights of one model."""
+
+    GPU = "gpu"
+    PARTIAL = "partial"
+    CPU = "cpu"
+    UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True)
+class DeviceEvidence:
+    """What one engine reported about the device of a model, and the line that says it."""
+
+    use: DeviceUse
+    devices: tuple[str, ...] = ()
+    layers: tuple[int, int] | None = None
+    line: str = ""
+
+
+def logged_devices(text: str) -> list[str]:
+    """The device labels that the startup lines in *text* name."""
+    labels = {m["kind"] for m in _MODEL_ON_RE.finditer(text)}
+    labels.update(m["label"] for m in _USING_DEVICE_RE.finditer(text))
+    labels.update(f"{m['kind']}{m['index']}" for m in _PLACED_LAYERS_RE.finditer(text))
+    labels.update(f"{_MLX_LABELS[m['kind']]}{m['index']}" for m in _MLX_DEVICE_RE.finditer(text))
+    return sorted(labels)
+
+
+def _gpu_labels(labels: list[str]) -> tuple[str, ...]:
+    return tuple(label for label in labels if not _is_host_device(label.upper()))
+
+
+def _line_at(text: str, match: re.Match[str]) -> str:
+    start = text.rfind("\n", 0, match.start()) + 1
+    end = text.find("\n", match.end())
+    return text[start : end if end >= 0 else len(text)].strip()
+
+
+def _layer_evidence(text: str) -> DeviceEvidence | None:
+    """The evidence of the last layer count in *text*, or None when it has none."""
+    matches = list(_OFFLOADED_RE.finditer(text))
+    if not matches:
+        return None
+    done, total = int(matches[-1]["done"]), int(matches[-1]["total"])
+    offloaded = DeviceUse.GPU if done >= total else DeviceUse.PARTIAL
+    use = offloaded if done else DeviceUse.CPU
+    devices = () if use is DeviceUse.CPU else _gpu_labels(logged_devices(text))
+    return DeviceEvidence(use, devices, (done, total), _line_at(text, matches[-1]))
+
+
+def _placement_evidence(text: str) -> DeviceEvidence | None:
+    """The evidence of the placement lines of an engine that counts no layers."""
+    placed = [(m["kind"].lower(), m) for m in _PLACED_LAYERS_RE.finditer(text)]
+    placed += [(m["kind"].lower(), m) for m in _MODEL_ON_RE.finditer(text)]
+    placed += [("cpu", m) for m in _MODEL_ON_CPU_RE.finditer(text)]
+    placed += [("cpu", m) for m in _PLACED_ON_CPU_RE.finditer(text)]
+    placed += [(m["kind"], m) for m in _MLX_DEVICE_RE.finditer(text)]
+    if not placed:
+        return None
+    kinds = {kind == "cpu" for kind, _ in placed}
+    if kinds == {True}:
+        return DeviceEvidence(DeviceUse.CPU, line=_line_at(text, placed[0][1]))
+    use = DeviceUse.PARTIAL if True in kinds else DeviceUse.GPU
+    return DeviceEvidence(use, _gpu_labels(logged_devices(text)), line=_line_at(text, placed[0][1]))
+
+
+def _buffer_evidence(text: str) -> DeviceEvidence:
+    """The evidence of the weight buffers; compute and KV buffers say nothing about weights."""
+    weights = [
+        m
+        for m in _BUFFER_RE.finditer(text)
+        if _MODEL_BUFFER_RE.search(m["kind"]) and float(m["mib"]) > 0
+    ]
+    on_gpu = [m for m in weights if not _is_host_device(m["device"])]
+    if on_gpu:
+        labels = {m["device"].removesuffix(_MAPPED_SUFFIX) for m in on_gpu}
+        return DeviceEvidence(DeviceUse.GPU, tuple(sorted(labels)), line=_line_at(text, on_gpu[0]))
+    if weights:
+        return DeviceEvidence(DeviceUse.CPU, line=_line_at(text, weights[0]))
+    return DeviceEvidence(DeviceUse.UNKNOWN)
+
+
+def log_evidence(text: str) -> DeviceEvidence:
+    """What an engine's own output says about the device: layers, placement, then weights."""
+    return _layer_evidence(text) or _placement_evidence(text) or _buffer_evidence(text)
+
+
+def memory_evidence(payload: object) -> DeviceEvidence:
+    """What a ``GET /memory`` payload says about the device, from the weight bytes alone."""
+    weights = parse_memory_rows(payload, fields=_MEMORY_WEIGHT_FIELDS)
+    held = {label: size for label, size in weights.items() if size > 0}
+    if not held:
+        return DeviceEvidence(DeviceUse.UNKNOWN)
+    line = "memory model bytes: " + ", ".join(f"{k}={v}" for k, v in sorted(held.items()))
+    on_gpu = tuple(sorted(label for label in held if not _is_host_device(label)))
+    return DeviceEvidence(DeviceUse.GPU if on_gpu else DeviceUse.CPU, on_gpu, line=line)
+
+
+def merge_evidence(logged: DeviceEvidence, served: DeviceEvidence) -> DeviceEvidence:
+    """A layer count wins; otherwise the served weight bytes win over the log."""
+    if logged.layers is not None or served.use is DeviceUse.UNKNOWN:
+        return logged
+    return served
+
+
+def cpu_run_warning(role: WorkerRole, model: str) -> HealthWarning:
+    """Log and return the warning for a model that runs on the CPU on a computer with a GPU."""
+    warning = HealthWarning(
+        code=WarningCode.GPU_NOT_SERVED,
+        message=f"The {role.value} model {model} runs on the CPU, not on the GPU.",
+        remedy=(
+            "Check the GPU driver and that the engine pack matches this GPU, or set "
+            "n_gpu_layers to 0 to run on the CPU on purpose."
+        ),
+    )
+    log.warning("%s", warning.line)
+    return warning
 
 
 def engine_build(text: str) -> str:
@@ -310,6 +449,8 @@ def check_launch(
         # unnoticed: the check returned None forever and read as "estimate fine".
         # report_missing_log is how a caller that knows the engine is up says so.
         return None
+    if log_evidence(text).use is DeviceUse.CPU:
+        return cpu_run_warning(role, model)
     buffers = parse_device_buffers(text)
     spill = report_host_spill(role, model, _host_weight_bytes(text), est_host_bytes)
     if spill is not None and spills is not None:

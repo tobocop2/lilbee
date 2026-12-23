@@ -33,6 +33,8 @@ if TYPE_CHECKING:
 # PCI base class 0x03 is "display controller"; sysfs writes the full 24-bit
 # class code (0x030000 for VGA), so the base class is its high byte.
 _PCI_DISPLAY_CONTROLLER_CLASS = 0x03
+# Base class 0x12 is "processing accelerator": a compute-only GPU, and also an NPU.
+_PCI_ACCELERATOR_CLASS = 0x12
 _PCI_CLASS_CODE_BASE_SHIFT = 16
 _SYSFS_PCI_DEVICE_DIR = Path("/sys/bus/pci/devices")
 _SYSFS_CLASS_FILE = "class"
@@ -50,7 +52,7 @@ _PCI_VENDOR_ID_PATTERN = re.compile(r"ven_([0-9a-f]{4})", re.IGNORECASE)
 
 @dataclass(frozen=True, slots=True)
 class _DisplayController:
-    """One readable sysfs display controller, bound to a driver or not."""
+    """One readable sysfs GPU, bound to a driver or not."""
 
     vendor_id: int
     bound: bool
@@ -94,7 +96,7 @@ def undriven_gpu_vendor_ids() -> frozenset[int]:
 
 
 def _linux_display_controllers() -> Iterator[_DisplayController]:
-    """Yield each readable display controller: vendor ID and whether a driver is bound."""
+    """Yield each readable GPU: vendor ID and whether a driver is bound."""
     try:
         devices = sorted(_SYSFS_PCI_DEVICE_DIR.iterdir())
     except OSError:
@@ -103,16 +105,25 @@ def _linux_display_controllers() -> Iterator[_DisplayController]:
         class_code = _read_sysfs_hex(device / _SYSFS_CLASS_FILE)
         if class_code is None:
             continue
-        if class_code >> _PCI_CLASS_CODE_BASE_SHIFT != _PCI_DISPLAY_CONTROLLER_CLASS:
-            continue
         vendor_id = _read_sysfs_hex(device / _SYSFS_VENDOR_FILE)
-        if vendor_id is None:
+        if vendor_id is None or not _is_gpu(class_code >> _PCI_CLASS_CODE_BASE_SHIFT, vendor_id):
             continue
         try:
             bound = (device / _SYSFS_DRIVER_LINK).exists()
         except OSError:
             continue
         yield _DisplayController(vendor_id, bound)
+
+
+def _is_gpu(base_class: int, vendor_id: int) -> bool:
+    """A display controller, or an NVIDIA or AMD accelerator; Intel's accelerator is an NPU."""
+    # circular: gpu_select -> gpu_hardware via installed_gpu_vendor_ids
+    from lilbee.providers.fleet.gpu_select import PCIVendorID
+
+    if base_class == _PCI_DISPLAY_CONTROLLER_CLASS:
+        return True
+    compute_vendors = (PCIVendorID.NVIDIA, PCIVendorID.AMD)
+    return base_class == _PCI_ACCELERATOR_CLASS and vendor_id in compute_vendors
 
 
 def _read_sysfs_hex(path: Path) -> int | None:
