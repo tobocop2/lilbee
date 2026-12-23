@@ -105,7 +105,8 @@ refusal() {  # workflow job tag
 
 @test "make release hands the named version to the release script" {
   cd "${REPO_ROOT}"
-  run make -n release VERSION=0.6.900rc1
+  # The suite runs under make, which would add its directory lines.
+  run make --no-print-directory -n release VERSION=0.6.900rc1
   [ "$output" = "bash scripts/release.sh 0.6.900rc1" ]
 }
 
