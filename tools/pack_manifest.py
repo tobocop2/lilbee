@@ -8,28 +8,40 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from lilbee.providers.fleet.engine_record import wheel_cell
-
 REPOSITORY = "tobocop2/lilbee-engine-packs"
 MANIFEST = "engine-manifest.json"
-SCHEMA = 1
+SCHEMA = 2
+PACK_FILE = "pack.json"
+ARCHIVE_SUFFIXES = (".tar.gz", ".zip")
 _JQ = ".[] | {tag_name, draft, published_at, assets: [.assets[] | {name, digest, size}]}"
 
 
-class PackFile(BaseModel):
-    """One engine wheel of a release."""
+class PackFields(BaseModel):
+    """What a manifest row and ``pack.json`` both state about one archive."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    engine: str
-    version: str
-    platform: str
-    backend: str
-    file: str
+    engine: Literal["llama.cpp", "ik_llama.cpp", "mistral.rs", "tei", "mlx", "ovms", "lemonade"]
+    version: str = Field(min_length=1)
+    build: int = Field(ge=1)
+    platform: Literal["linux-x86_64", "windows-x86_64", "macos-arm64"]
+    min_os: str | None
+    backend: str = Field(pattern="^[a-z0-9-]+$")
+    license: str = Field(min_length=1)
+
+
+class PackDocument(PackFields):
+    """The ``pack.json`` of one archive."""
+
+    schema_: Literal[1] = Field(alias="schema")
+
+
+class PackFile(PackFields):
+    """One engine archive of a release."""
+
     url: str
     sha256: str = Field(pattern="^[0-9a-f]{64}$")
     size: int = Field(gt=0)
-    license: str = Field(min_length=1)
 
 
 class Manifest(BaseModel):
@@ -37,7 +49,7 @@ class Manifest(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    schema_: Literal[1] = Field(alias="schema")
+    schema_: Literal[2] = Field(alias="schema")
     files: list[PackFile]
 
 
@@ -52,18 +64,11 @@ def releases() -> list[dict[str, Any]]:
     return [json.loads(line) for line in out.splitlines() if line]
 
 
-def wheel_assets(release: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """The engine wheel assets of *release* by file name."""
-    return {a["name"]: a for a in release["assets"] if a["name"].endswith(".whl")}
+def archive_assets(release: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The engine archive assets of *release* by file name."""
+    return {a["name"]: a for a in release["assets"] if a["name"].endswith(ARCHIVE_SUFFIXES)}
 
 
 def digest(asset: dict[str, Any]) -> str:
     """The hex sha256 the release API states for *asset*; empty when it states none."""
     return str(asset["digest"] or "").removeprefix("sha256:")
-
-
-def wheel_parts(name: str) -> tuple[str, str, str]:
-    """The version, backend and platform tag of an engine wheel file name."""
-    wheel_cell(name, name)  # refuses a name that is not one of an engine wheel
-    _, version, build, _, _, platform = name.removesuffix(".whl").split("-")
-    return version, build.split(".", 1)[1], platform
