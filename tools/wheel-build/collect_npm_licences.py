@@ -39,7 +39,7 @@ def package_name(specifier: str) -> str:
 
 def package_folder(source: str) -> str | None:
     """The folder under node_modules of the package that holds *source*, nested ones included."""
-    head, found, inside = source.partition(_MODULES)
+    _, found, inside = source.partition(_MODULES)
     if not found:
         return None
     folders = inside.split(_MODULES)

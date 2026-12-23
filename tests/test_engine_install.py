@@ -37,6 +37,7 @@ from lilbee.cli.tui.task_queue import TaskStatus
 from lilbee.core.config import Config, cfg
 from lilbee.core.config.enums import EngineSetting
 from lilbee.providers.fleet import engine_manifest, engine_store, first_use, host_caps
+from lilbee.providers.fleet.binary import EngineTool
 from lilbee.providers.fleet.build_use import BuildHolds
 from lilbee.providers.fleet.engine_store import (
     LOCK_DIR,
@@ -50,7 +51,6 @@ from lilbee.providers.fleet.engines.choice import installed_engines
 from lilbee.providers.fleet.engines.host_gate import PASS, HostGate
 from lilbee.providers.fleet.engines.lemonade import LEMONADE
 from lilbee.providers.fleet.host_caps import Feature, HostArch, HostCaps, HostOS
-from lilbee.providers.fleet.binary import EngineTool
 from lilbee.providers.fleet.tool_install import ToolDownloadError
 from lilbee.runtime.console import PlainConsole
 from lilbee.server.routes import engines as routes
