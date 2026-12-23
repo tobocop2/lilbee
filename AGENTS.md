@@ -589,8 +589,11 @@ closure. These rules exist because each one shipped a broken artifact once.
   both crawl legs with a `::warning::`. If it cannot resolve the HuggingFace host
   after a retried probe, the smoke skips the download leg with a `::warning::`.
   A leg that fails once its name resolves still fails the gate.
-  Executable cells, the `smoke-wheels` PyPI-channel job, and `verify-release.yml`
-  (against the downloadable assets) all run it. `--version`/`--help` passing is
+  Executable cells, the `smoke-wheels` PyPI-channel job, the `smoke-pip-install`
+  job and `verify-release.yml` (against the downloadable assets) all run it.
+  `smoke-pip-install` runs `tools/qa/pip_install_smoke.sh`: the lilbee wheel
+  alone, so the first use downloads the engine pack. Every dispatch job needs it,
+  and `release_watch.sh` dispatches no leg after a failed `smoke-` cell. `--version`/`--help` passing is
   the "test passes but covers nothing" smell applied to a binary — it does not
   count as verification, and nothing marks a tag latest without a green
   `verify-release` run. That workflow promotes the tag itself as its last job.

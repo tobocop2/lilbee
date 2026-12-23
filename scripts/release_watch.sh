@@ -54,6 +54,9 @@ trap 'rm -rf "${state_dir}" || echo "release_watch: could not remove ${state_dir
 # Set when the candidate's dropped cells could not be established. The legs may
 # all be green while a build cell is missing, so the report cannot claim success.
 candidate_unread=0
+# Set when a release smoke cell of the candidate failed. A publish leg it
+# gated never appears, and must not be dispatched in its place.
+smoke_failed=0
 
 # A release candidate skips the packaging legs and stays a pre-release.
 candidate=0
@@ -92,6 +95,7 @@ defer_to_selfheal() {
     return 1
   }
   rc_failed=$(printf '%s' "${rc_cells}" | grep -c .)
+  if grep -q '^smoke-' <<< "${rc_cells}"; then smoke_failed=1; fi
 
   if [ "${rc_conclusion}" = "success" ] && [ "${rc_failed:-0}" -eq 0 ]; then
     return 1
@@ -149,6 +153,10 @@ handle_missing_leg() {  # file  title  redispatchable
   [ -f "${deadline_file}" ] || echo "$(( $(now) + APPEAR_MINUTES * 60 ))" > "${deadline_file}"
   [ "$(now)" -lt "$(cat "${deadline_file}")" ] && return 0
 
+  if [ "${smoke_failed}" -eq 1 ] && [ "${redispatchable}" = "yes" ]; then
+    settle "${file}" red "never appeared; a release smoke check failed, so it is not dispatched"
+    return 0
+  fi
   if [ "${redispatchable}" != "yes" ] || [ -f "${state_dir}/${file}.redispatched" ]; then
     settle "${file}" red "never appeared"
     return 0

@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Stand-in for the python that tools/qa/pip_install_smoke.sh drives: it makes the
+# venv, records pip, and answers the engine checks.
+#
+# Reads:
+#   PIP_SMOKE_CALLS   file each call is appended to (required)
+#   PIP_SMOKE_LILBEE  stub that the venv gets as its lilbee entrypoint (required)
+#   PIP_SMOKE_FAIL    check that fails: no-wheel, pack or pip (default: none)
+
+set -euo pipefail
+
+echo "$*" >> "${PIP_SMOKE_CALLS}"
+
+if [ "${1:-}" = "-m" ] && [ "${2:-}" = "venv" ]; then
+  mkdir -p "$3/bin"
+  cp "$0" "$3/bin/python"
+  cp "${PIP_SMOKE_LILBEE}" "$3/bin/lilbee"
+  exit 0
+fi
+if [ "${2:-}" = "pip" ]; then
+  [ "${PIP_SMOKE_FAIL:-}" != "pip" ] || { echo "stub pip: no matching distribution" >&2; exit 1; }
+  exit 0
+fi
+if [ "${1:-}" = "-I" ]; then
+  [ "${PIP_SMOKE_FAIL:-}" != "$3" ] || { echo "FAIL: stub $3 check" >&2; exit 1; }
+  exit 0
+fi
+echo "stub python: unhandled $*" >&2
+exit 1

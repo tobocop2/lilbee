@@ -31,7 +31,7 @@ from lilbee.cli.helpers import is_interactive_terminal, json_output, print_prefi
 from lilbee.cli.tui import messages as msg
 from lilbee.core.config import cfg
 from lilbee.crawler import CrawlerBrowserError, bootstrap_chromium, chromium_installed
-from lilbee.providers.base import is_header_safe
+from lilbee.providers.base import aux_options, is_header_safe
 from lilbee.providers.factory import sdk_library
 from lilbee.providers.fleet.placement_spec import PlacementError
 from lilbee.providers.fleet.redact import redact_output
@@ -50,6 +50,7 @@ _SELF_CHECK_CHAT_REPO = "Qwen/Qwen3-0.6B-GGUF"
 _SELF_CHECK_CHAT_FILE = "Qwen3-0.6B-Q8_0.gguf"
 _SELF_CHECK_EMBED_REPO = "nomic-ai/nomic-embed-text-v1.5-GGUF"
 _SELF_CHECK_EMBED_FILE = "nomic-embed-text-v1.5.Q4_K_M.gguf"
+_SELF_CHECK_MAX_TOKENS = 64
 
 
 def _download_tls_context() -> ssl.SSLContext:
@@ -129,7 +130,9 @@ _self_check_embed_path_option = typer.Option(
     "--embed-model-path",
     help="Path to an embedding GGUF file. Skips the HuggingFace download.",
 )
-_self_check_max_tokens_option = typer.Option(5, MAX_TOKENS_FLAG, help="Tokens to generate.")
+_self_check_max_tokens_option = typer.Option(
+    _SELF_CHECK_MAX_TOKENS, MAX_TOKENS_FLAG, help="Tokens to generate."
+)
 _self_check_skip_embedding_option = typer.Option(
     False,
     "--skip-embedding",
@@ -214,14 +217,16 @@ def _self_check_server(
 
 def _self_check_chat(model_path: Path, max_tokens: int) -> str:
     """Run a chat model through a one-off llama-swap, request a tiny completion, tear down."""
+    from lilbee.providers.engine_params import chat_options_to_kwargs
+
     swap, client, work_dir = _self_check_server(WorkerRole.CHAT, model_path)
     try:
-        result = client.chat(
+        result = client.chat_result(
             [{"role": "user", "content": "2+2="}],
-            options={"max_tokens": max_tokens},
-            stream=False,
+            options=chat_options_to_kwargs(aux_options(max_tokens)),
+            with_defaults=False,
         )
-        return str(result)
+        return result.text
     finally:
         swap.shutdown()
         shutil.rmtree(work_dir, ignore_errors=True)
@@ -309,7 +314,7 @@ def self_check_cmd(
     nothing suitable is installed does a leg download a pinned tiny model to a
     temp dir, removed when the leg finishes:
 
-    1. **Chat**: ``Qwen3-0.6B-Q8_0.gguf`` (~500MB), spawns a chat server, and
+    1. **Chat**: ``Qwen3-0.6B-Q8_0.gguf`` (~640MB), spawns a chat server, and
        requests a tiny completion.
     2. **Embedding**: ``nomic-embed-text-v1.5.Q4_K_M.gguf`` (~84MB), spawns an
        embedding server, and requests one embedding vector.

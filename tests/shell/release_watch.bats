@@ -138,6 +138,28 @@ summary() { cat "${FIXTURE}/summary.md"; }
   [ "$(grep -c 'dispatch publish-docker.yml' "${FIXTURE}/actions.log")" -eq 1 ]
 }
 
+@test "a publish leg that a failed smoke check gated is not dispatched in its place" {
+  echo 2 > "${FIXTURE}/attempts/900"
+  echo failure > "${FIXTURE}/conclusions/900"
+  rc_jobs "smoke-pip-install (ubuntu-latest):failure"
+  rm "${FIXTURE}/runs/publish.yml.json"
+  run watch
+  [ "$status" -eq 1 ]
+  [ ! -s "${FIXTURE}/actions.log" ]
+  run summary
+  [[ "$output" == *"a release smoke check failed"* ]]
+}
+
+@test "a lost dispatch is issued again when the failed cell is not a smoke check" {
+  echo 2 > "${FIXTURE}/attempts/900"
+  echo failure > "${FIXTURE}/conclusions/900"
+  rc_jobs "build-cuda (ubuntu):failure"
+  rm "${FIXTURE}/runs/publish.yml.json"
+  run watch
+  run dispatch_log
+  [[ "$output" == *"dispatch publish.yml"* ]]
+}
+
 @test "a state folder that cannot be removed keeps the exit code of a pass" {
   stub_failing_rm "${BATS_TEST_TMPDIR}/failrm"
   PATH="${BATS_TEST_TMPDIR}/failrm:${PATH}"

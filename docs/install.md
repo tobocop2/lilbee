@@ -15,7 +15,7 @@ irm https://lilbee.sh/install.ps1 | iex
 Then check that it runs:
 
 ```bash
-lilbee self-check    # ~90 MB download; runs an inference and an embedding
+lilbee self-check    # downloads ~720 MB of test models if none are installed; runs an inference and an embedding
 lilbee               # start the terminal app and pick your models
 ```
 
