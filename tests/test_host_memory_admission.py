@@ -326,7 +326,7 @@ class TestTheSpillWarningFollowsAdmission:
             instances=(SimpleNamespace(role=WorkerRole.CHAT, target=RoleTarget.GPU),)
         )
         planning._warn_spilled_roles(
-            placed, {WorkerRole.CHAT: _REF}, {WorkerRole.CHAT: LLAMA}, [card]
+            placed, {WorkerRole.CHAT}, {WorkerRole.CHAT: _REF}, {WorkerRole.CHAT: LLAMA}, [card]
         )
 
     def test_a_placed_spilling_role_is_told_it_will_run_slower(

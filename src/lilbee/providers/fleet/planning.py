@@ -5395,16 +5395,21 @@ def _log_placement_findings(
 
 def _warn_spilled_roles(
     placement: Placement,
+    launched: Collection[WorkerRole],
     model_refs: Mapping[WorkerRole, str],
     engines: Mapping[WorkerRole, EngineAdapter],
     devices: Sequence[FleetDevice],
 ) -> None:
-    """Warn for each role placed on a card whose resident weights exceed all the cards."""
+    """Warn for each role launched on a card whose resident weights exceed all the cards."""
     if all(device.unified for device in devices):
         return
     total_vram = sum(device.total_bytes for device in devices)
-    placed = (inst.role for inst in placement.instances if inst.target is not RoleTarget.CPU)
-    for role in dict.fromkeys(placed):
+    on_card = (
+        inst.role
+        for inst in placement.instances
+        if inst.role in launched and inst.target is not RoleTarget.CPU
+    )
+    for role in dict.fromkeys(on_card):
         weights = _resident_weights_bytes(role, model_refs[role], engine=engines[role])
         if total_vram and weights > total_vram:
             _warn_weights_spill(role, model_refs[role], weights, total_vram)
@@ -5571,7 +5576,6 @@ def _planned_launches(
         capacity=capacity,
     )
     _log_placement_findings(placement, model_refs)
-    _warn_spilled_roles(placement, model_refs, engines, devices)
     _log_roles_left_unpinned(placement, by_index, engines)
     for inp in inputs:
         if not inp.size_known:
@@ -5593,6 +5597,8 @@ def _planned_launches(
     unlaunched = {**canary_refused, **unlaunched}
     for reason in unlaunched.values():
         log.warning(reason)
+    launched = {launch.role for launch in launches}
+    _warn_spilled_roles(placement, launched, model_refs, engines, devices)
     return FleetPlan(
         launches=tuple(launches),
         swap_classes=placement.swap_classes,

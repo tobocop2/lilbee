@@ -222,6 +222,21 @@ class TestCommandLine:
         argv = LLAMA.launch_argv(ROLE_SPECS[WorkerRole.CHAT], request)
         assert ("--lazy-mode" in argv) is sent
 
+    def test_expert_offload_and_the_disk_read_share_one_launch(self) -> None:
+        request = LaunchRequest(
+            binary=Path("/bin/llama-server"),
+            model_path=Path("/models/chat.gguf"),
+            devices=(0,),
+            n_gpu_layers=-1,
+            slots=1,
+            ctx_per_slot=4096,
+            expert_offload=("exps",),
+            disk_tensors=DiskTensors((TABLE,), 1),
+        )
+        argv = LLAMA.launch_argv(ROLE_SPECS[WorkerRole.CHAT], request)
+        assert "exps" in argv[argv.index("--override-tensor") + 1]
+        assert argv[argv.index("--lazy-mode") + 1] == "auto"
+
     def test_any_other_launch_is_unchanged(self) -> None:
         assert "--lazy-mode" not in self._argv(lazy_read=False)
 

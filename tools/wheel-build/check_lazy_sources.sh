@@ -8,6 +8,11 @@ src="$1"
 # Sorted model file names; the llama adapter lists the same architectures.
 expected="deepseek41 gemma4 hy-v4-flash qwen4exp "
 
+if [ ! -f "${src}/common/arg.cpp" ]; then
+  echo "lazy tensor check: ${src}/common/arg.cpp is absent, so the flag cannot be read" >&2
+  exit 1
+fi
+
 # A source without the flag reads no tensor from disk.
 grep -q -- '--lazy-mode' "${src}/common/arg.cpp" || exit 0
 

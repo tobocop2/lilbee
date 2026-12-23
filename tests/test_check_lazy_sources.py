@@ -54,6 +54,20 @@ def test_any_other_set_of_marked_files_stops_the_build(tmp_path: Path, marked: s
     assert "lazy tensor sources changed" in result.stderr
 
 
+def test_a_source_without_the_argument_file_stops_the_build(tmp_path: Path) -> None:
+    source = _source(tmp_path, set(_LAZY_ARCHS) | {"newarch"})
+    (source / "common" / "arg.cpp").rename(source / "common" / "args.cpp")
+    result = _check(source)
+    assert result.returncode == 1
+    assert "arg.cpp is absent" in result.stderr
+
+
+def _active_lines(path: Path) -> list[str]:
+    """The stripped lines of *path* that are not comments."""
+    lines = (line.strip() for line in path.read_text(encoding="utf-8").splitlines())
+    return [line for line in lines if not line.startswith("#")]
+
+
 def test_a_source_without_the_flag_is_accepted(tmp_path: Path) -> None:
     assert _check(_source(tmp_path, set(), flag=False)).returncode == 0
 
@@ -63,10 +77,10 @@ def test_a_source_without_the_flag_is_accepted(tmp_path: Path) -> None:
     ["workflows/ci.yml", "workflows/build-multigpu.yml", "actions/bundle-llama-server/action.yml"],
 )
 def test_a_change_to_the_check_rebuilds_the_engine(listing: str) -> None:
-    text = (_TOOLS.parents[1] / ".github" / listing).read_text(encoding="utf-8")
-    assert "tools/wheel-build/check_lazy_sources.sh" in text
+    lines = _active_lines(_TOOLS.parents[1] / ".github" / listing)
+    assert any("'tools/wheel-build/check_lazy_sources.sh'" in line for line in lines)
 
 
 def test_the_engine_build_runs_the_check() -> None:
-    build = (_TOOLS / "build_llama_server.sh").read_text(encoding="utf-8")
-    assert '"${script_dir}/check_lazy_sources.sh" "${llama_src}"' in build
+    call = '"${script_dir}/check_lazy_sources.sh" "${llama_src}"'
+    assert call in _active_lines(_TOOLS / "build_llama_server.sh")

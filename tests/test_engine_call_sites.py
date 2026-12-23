@@ -1852,6 +1852,53 @@ class TestWeightsOnlyChecksUseTheResidentSize:
         assert {r.disk_tensors for r in disk_spy.launched} == {ON_DISK}
         assert "It will run" in caplog.text
 
+    def test_a_model_the_launch_refuses_is_not_told_it_will_run(
+        self, disk_spy: DiskSpy, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        monkeypatch.setattr(cfg, "cpu_moe", True)
+        monkeypatch.setattr(cfg, "chat_model", "org/repo/spy.gguf")
+        monkeypatch.setattr(planning, "_role_weights_bytes", lambda *_a: 1 << 45)
+        monkeypatch.setattr(planning.model_cache, "total_system_memory", lambda: 1 << 50)
+        monkeypatch.setattr(disk_spy, "model_meta", lambda _p: SPY_META | {"context_length": "256"})
+        with caplog.at_level("WARNING"):
+            plan = planning.plan_all_launches(engines=engines_for_all_roles(disk_spy))
+        assert WorkerRole.CHAT in plan.refused_roles
+        assert "so it will not be served" in caplog.text
+        assert "It will run" not in caplog.text
+
+    @pytest.mark.parametrize("site", ["admission", "sizing-failure"])
+    def test_host_memory_is_judged_on_the_part_that_is_not_on_disk(
+        self, disk_spy: DiskSpy, monkeypatch: pytest.MonkeyPatch, site: str
+    ) -> None:
+        # The resident part fits under the no-mmap limit of this host; the whole file does not.
+        total = self.WEIGHTS
+        over_total = total + 1
+        monkeypatch.setattr(cfg, "cpu_moe", True)
+        monkeypatch.setattr(planning, "is_network_path", lambda _p: True)
+        monkeypatch.setattr(planning, "total_system_memory", lambda: total)
+        monkeypatch.setattr(planning.model_cache, "total_system_memory", lambda: total)
+        monkeypatch.setattr(planning, "_plan_free_system_memory", lambda _e: 0)
+        monkeypatch.setattr(planning, "_fallback_floor_for", lambda *_a, **_k: over_total)
+        if site == "admission":
+            result = planning._admit_estimate(
+                self._input(1),
+                WorkerRole.CHAT,
+                "ref",
+                total_vram=1 << 40,
+                ram_bytes=over_total,
+                engine=disk_spy,
+            )
+        else:
+            result = planning._sizing_failure_fallback(
+                WorkerRole.CHAT,
+                "ref",
+                OSError("no parser"),
+                device_count=1,
+                total_vram=1 << 40,
+                engine=disk_spy,
+            )
+        assert result is None
+
     def test_a_chat_split_across_two_cards_fits_its_window_without_the_tensors(
         self, disk_spy: DiskSpy, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1893,6 +1940,10 @@ class TestWeightsOnlyChecksUseTheResidentSize:
         card = dataclasses.replace(SPY_DEVICE, total_bytes=card_bytes, unified=unified)
         placed = SimpleNamespace(instances=(SimpleNamespace(role=WorkerRole.CHAT, target=target),))
         planning._warn_spilled_roles(
-            placed, {WorkerRole.CHAT: "ref"}, engines_for_all_roles(disk_spy), [card]
+            placed,
+            {WorkerRole.CHAT},
+            {WorkerRole.CHAT: "ref"},
+            engines_for_all_roles(disk_spy),
+            [card],
         )
         assert ("It will run" in caplog.text) is warns
