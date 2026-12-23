@@ -744,6 +744,8 @@ def _provider_options(req: CanonicalChatRequest) -> dict[str, Any] | None:
         out["stop"] = req.stop
     if req.think is not None:
         out["think"] = req.think
+    if req.reasoning_budget_tokens is not None:
+        out["reasoning_budget_tokens"] = req.reasoning_budget_tokens
     if req.response_format is not None:
         out["response_format"] = req.response_format
     return out or None

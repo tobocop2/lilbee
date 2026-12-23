@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import contextvars
 import logging
 import threading
@@ -39,12 +38,9 @@ from lilbee.retrieval.query.searcher import (
     RagContext,
 )
 from lilbee.retrieval.reasoning import (
-    CAP_NOTICE_TEMPLATE,
     REASONING_EXHAUSTED_NOTICE,
-    CapNotice,
     StreamToken,
-    effective_reasoning_cap,
-    stream_chat_with_cap,
+    stream_chat_tokens,
 )
 from lilbee.runtime.progress import SseErrorCode, SseEvent
 from lilbee.server.chat_completions_api.errors import (
@@ -67,7 +63,6 @@ from lilbee.server.chat_dispatch.dispatch import (
     dispatch_chat,
     dispatch_chat_stream,
 )
-from lilbee.server.chat_dispatch.reasoning_cap import nudged_request
 from lilbee.server.handlers.sse import (
     SseErrorCodeValue,
     SseStream,
@@ -288,7 +283,7 @@ def _run_llm_stream(
     answer_parts: list[str],
     cite_filter: StreamingCitationFilter | None,
 ) -> None:
-    """Forward tokens from the cap-aware chat orchestrator into the SSE queue.
+    """Forward the tokens of one chat call into the SSE queue.
 
     Answer tokens (not reasoning) are also accumulated into *answer_parts* so the
     caller can feed the finished answer to auto-extraction. When *cite_filter* is
@@ -297,25 +292,17 @@ def _run_llm_stream(
     SOURCES event; ungrounded turns pass ``None`` and stream verbatim.
     """
     try:
-        events = stream_chat_with_cap(
+        events = stream_chat_tokens(
             get_services().provider,
             cast("list[dict[str, Any]]", messages),
             options=opts,
             show_reasoning=cfg.show_reasoning,
-            cap_chars=effective_reasoning_cap(),
         )
         for event in events:
             if cancel.is_set():
                 events.close()
                 break
-            if isinstance(event, CapNotice):
-                put(
-                    sse_event(
-                        SseEvent.REASONING,
-                        {"token": CAP_NOTICE_TEMPLATE.format(chars=event.cap_chars)},
-                    )
-                )
-            elif event.is_reasoning:
+            if event.is_reasoning:
                 put(sse_event(SseEvent.REASONING, {"token": event.content}))
             else:
                 _put_answer_token(event.content, put, cite_filter, answer_parts)
@@ -906,7 +893,7 @@ async def _chat_answer_frames(
     # need a model-generated Sources block suppressed.
     cite_filter = StreamingCitationFilter() if sources else None
     try:
-        async for event in _cap_aware_chat_events(req):
+        async for event in _chat_events(req):
             frame = _chat_answer_frame(event, cite_filter, answer_parts)
             if frame:
                 yield frame
@@ -925,100 +912,36 @@ async def _chat_answer_frames(
         yield frame
 
 
-async def _cap_aware_chat_events(
-    req: CanonicalChatRequest,
-) -> AsyncIterator[StreamToken | CapNotice]:
-    """Run ``dispatch_chat_stream``, split reasoning, and re-issue on cap-fire.
+async def _chat_events(req: CanonicalChatRequest) -> AsyncIterator[StreamToken]:
+    """Run ``dispatch_chat_stream`` and split reasoning from the answer.
 
-    Mirrors :func:`stream_chat_with_cap` but consumes the canonical async
-    stream. ``CapNotice`` is yielded once between the truncated reasoning
-    and the continuation answer; ``StreamToken`` carries the
-    reasoning-vs-response split for downstream SSE shaping. When reasoning
-    runs but no final answer follows, a closing ``StreamToken`` carrying
-    ``REASONING_EXHAUSTED_NOTICE`` is yielded so the run isn't silent (bb-cpu).
+    A run that reasons but gives no answer closes with a ``StreamToken``
+    carrying ``REASONING_EXHAUSTED_NOTICE``.
     """
-    cap_chars = effective_reasoning_cap()
-    show = cfg.show_reasoning
+    reasoned = False
     answered = False
-
-    first = _ReasoningTally()
-    async for tok in _drive_stream(dispatch_chat_stream(req), first, show, cap_chars):
-        answered = answered or (not tok.is_reasoning and bool(tok.content))
-        yield tok
-
-    if cap_chars > 0 and first.chars > cap_chars:
-        yield CapNotice(cap_chars=cap_chars)
-        nudged = nudged_request(req)
-        async for tok in _drive_stream(
-            dispatch_chat_stream(nudged), _ReasoningTally(), show, cap_chars=0
-        ):
-            answered = answered or bool(tok.content)
-            # Continuation tokens are always treated as final-answer text.
-            yield StreamToken(content=tok.content, is_reasoning=False)
-
-    if first.chars > 0 and not answered:
-        # The model spent its budget reasoning and produced no final answer;
-        # a distinct notice tells a reasoning-only run apart from a completed one.
+    async for event in dispatch_chat_stream(req):
+        if not isinstance(event, ContentBlockDelta):
+            continue
+        if isinstance(event.delta, ThinkingDelta) and event.delta.text:
+            reasoned = True
+            if cfg.show_reasoning:
+                yield StreamToken(content=event.delta.text, is_reasoning=True)
+        elif isinstance(event.delta, TextDelta) and event.delta.text:
+            answered = True
+            yield StreamToken(content=event.delta.text, is_reasoning=False)
+    if reasoned and not answered:
         yield StreamToken(content=REASONING_EXHAUSTED_NOTICE, is_reasoning=False)
 
 
-@dataclass
-class _ReasoningTally:
-    """Characters of reasoning one stream has carried, hidden or shown."""
-
-    chars: int = 0
-
-
-async def _drive_stream(
-    stream: AsyncIterator[Any],
-    tally: _ReasoningTally,
-    show: bool,
-    cap_chars: int,
-) -> AsyncIterator[StreamToken]:
-    """Classify the text and thinking deltas of *stream*; stop on cap-fire.
-
-    Reasoning counts toward *tally* whether or not *show* lets it through.
-    """
-    cap_fired = False
-    try:
-        async for event in stream:
-            if not isinstance(event, ContentBlockDelta):
-                continue
-            if isinstance(event.delta, ThinkingDelta):
-                tally.chars += len(event.delta.text)
-                if show and event.delta.text:
-                    yield StreamToken(content=event.delta.text, is_reasoning=True)
-                if cap_chars > 0 and tally.chars > cap_chars:
-                    cap_fired = True
-                    break
-            elif isinstance(event.delta, TextDelta) and event.delta.text:
-                yield StreamToken(content=event.delta.text, is_reasoning=False)
-    finally:
-        if cap_fired:
-            await _aclose(stream)
-
-
-async def _aclose(stream: AsyncIterator[Any]) -> None:
-    """Best-effort close for async-generator-shaped streams."""
-    if not isinstance(stream, AsyncGenerator):
-        return
-    with contextlib.suppress(Exception):
-        await stream.aclose()
-
-
-def _sse_for_chat_event(event: StreamToken | CapNotice) -> str:
-    """Render one orchestrator event as an SSE frame with the right channel."""
-    if isinstance(event, CapNotice):
-        return sse_event(
-            SseEvent.REASONING,
-            {"token": CAP_NOTICE_TEMPLATE.format(chars=event.cap_chars)},
-        )
+def _sse_for_chat_event(event: StreamToken) -> str:
+    """Render one chat event as an SSE frame with the right channel."""
     kind = SseEvent.REASONING if event.is_reasoning else SseEvent.TOKEN
     return sse_event(kind, {"token": event.content})
 
 
 def _chat_answer_frame(
-    event: StreamToken | CapNotice,
+    event: StreamToken,
     cite_filter: StreamingCitationFilter | None,
     answer_parts: list[str],
 ) -> str:
@@ -1029,14 +952,10 @@ def _chat_answer_frame(
     answer, so it is left out of *answer_parts*: it seeds no memory and is not
     treated as a citation source.
     """
-    is_answer = (
-        isinstance(event, StreamToken)
-        and not event.is_reasoning
-        and event.content != REASONING_EXHAUSTED_NOTICE
-    )
+    is_answer = not event.is_reasoning and event.content != REASONING_EXHAUSTED_NOTICE
     if not is_answer:
         return _sse_for_chat_event(event)
-    content = cast("StreamToken", event).content
+    content = event.content
     if cite_filter is None:
         answer_parts.append(content)
         return _sse_for_chat_event(event)

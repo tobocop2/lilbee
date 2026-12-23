@@ -156,7 +156,7 @@ def test_a_completions_503_from_the_chat_call_carries_retry_after_only_when_it_c
             return_value="m",
         ),
         mock.patch(
-            "lilbee.server.chat_completions_api.routes.cap_aware_chat",
+            "lilbee.server.chat_completions_api.routes.dispatch_chat",
             side_effect=ProviderError("x", kind=kind),
         ),
     ):

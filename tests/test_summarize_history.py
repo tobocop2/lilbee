@@ -5,6 +5,8 @@ from __future__ import annotations
 from unittest.mock import MagicMock
 
 from lilbee.core.config import cfg
+from lilbee.providers.sdk_backend import CompletionResult
+from lilbee.providers.sdk_llm_provider import SdkLLMProvider
 from lilbee.retrieval.query import Searcher
 from lilbee.retrieval.query.compaction import MAX_COMPACT_CALLS, plan_compaction, summary_cap
 
@@ -70,14 +72,8 @@ def test_a_reasoning_model_does_not_strand_every_turn() -> None:
     assert result.stranded == 0, "turns must not be dropped for a summary that was never written"
 
 
-def test_a_non_native_reasoning_model_recovers_the_reasoning() -> None:
-    """think=False reaches only llama-server; other providers strip it.
-
-    Over Ollama, LM Studio, or a cloud API a reasoning model can spend the whole
-    budget reasoning even with think=False requested, because that provider
-    ignored the flag. The reasoning is a summary of the turns, so it must be
-    recovered rather than the turns stranded for an empty answer.
-    """
+def test_a_callers_provider_that_only_reasons_keeps_its_reasoning() -> None:
+    """A caller's own provider can ignore think=False and return only reasoning."""
     provider = MagicMock()
     # An answerless reply, as a provider that could not disable thinking returns.
     only_reasoning = ("They discussed head bolt torque: 30, 60, then 90 deg.",)
@@ -86,6 +82,16 @@ def test_a_non_native_reasoning_model_recovers_the_reasoning() -> None:
     assert "90 deg" in result.summary, "the reasoning content is the recovered summary"
     assert result.condensed > 0
     assert result.stranded == 0
+
+
+def test_a_shipped_provider_that_only_reasons_strands_the_turns(monkeypatch) -> None:
+    """Its reasoning never reaches the caller, so the turns are counted, not lost."""
+    monkeypatch.setattr(cfg, "chat_model", "openai/gpt-x")
+    backend = MagicMock()
+    backend.complete.return_value = CompletionResult(content="", reasoning=("t",))
+    result = _searcher(SdkLLMProvider(backend)).summarize_history(_msgs(6), "")
+    assert backend.complete.call_count == 2
+    assert (result.summary, result.condensed, result.stranded) == ("", 0, 6)
 
 
 def test_an_overflowing_batch_splits_instead_of_stranding() -> None:

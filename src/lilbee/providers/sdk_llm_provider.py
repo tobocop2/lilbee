@@ -14,6 +14,7 @@ schema for image inputs.
 from __future__ import annotations
 
 import contextlib
+import functools
 import logging
 from collections.abc import Callable
 from typing import Any, Literal, overload
@@ -23,6 +24,7 @@ import numpy as np
 from lilbee.core.config import active_config
 from lilbee.core.vectors import Vector
 from lilbee.providers.base import (
+    REASONING_OPTION,
     VISION_CAPABILITY,
     ChatMessage,
     ChatResult,
@@ -48,6 +50,13 @@ from lilbee.providers.local_servers.config_urls import (
     local_server_api_key,
 )
 from lilbee.providers.model_ref import ProviderModelRef, parse_model_ref, translate_options
+from lilbee.providers.reasoning_limit import (
+    cut_reasoning,
+    reasoning_limit,
+    recut_result,
+    refuse_reasoning,
+    refused_result,
+)
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.sdk_backend import (
     CompletionRequest,
@@ -224,21 +233,73 @@ class SdkLLMProvider(LLMProvider):
                 f"chat model that advertises tool support, or remove tools from "
                 f"the request.",
             )
-        translated = translate_options(options, ref) if options else {}
-        if tools is not None:
-            translated["tools"] = tools
-        if tool_choice is not None:
-            translated["tool_choice"] = tool_choice
-        request = CompletionRequest(
-            ref=ref,
-            messages=list(messages),
-            options=translated,
-            api_base=_api_base_for(ref, route),
-            api_key=_api_key_for(ref, route),
-            role=role,
+
+        def request_for(
+            sent: list[dict[str, str]], wanted: dict[str, Any] | None
+        ) -> CompletionRequest:
+            translated = translate_options(wanted, ref) if wanted else {}
+            if tools is not None:
+                translated["tools"] = tools
+            if tool_choice is not None:
+                translated["tool_choice"] = tool_choice
+            return CompletionRequest(
+                ref=ref,
+                messages=list(sent),
+                options=translated,
+                api_base=_api_base_for(ref, route),
+                api_key=_api_key_for(ref, route),
+                role=role,
+            )
+
+        request = request_for(messages, options)
+        # OCR is a transcription, which no reasoning rule applies to.
+        if role is WorkerRole.VISION:
+            return self._chat_stream(request) if stream else self._complete(request)
+        given = options or {}
+        thinks = given.get("think") is not False
+        limit = functools.partial(
+            reasoning_limit,
+            ctx=None,
+            prompt_tokens=0,
+            max_tokens=given.get("num_predict"),
+            request=given.get(REASONING_OPTION),
         )
+        again = {**given, "think": False}
+        spoken_model = model or active_config().chat_model
+
+        def nudged(prompt: str, wanted: dict[str, Any]) -> CompletionRequest:
+            return request_for([*messages, {"role": "user", "content": prompt}], wanted)
+
         if stream:
-            return self._chat_stream(request)
+            frames = self._chat_stream(request)
+            if not thinks:
+                return refuse_reasoning(
+                    frames,
+                    resend=lambda prompt: self._chat_stream(nudged(prompt, given)),
+                    model=spoken_model,
+                )
+            return cut_reasoning(
+                frames,
+                limit=limit,
+                resend=lambda prompt: self._chat_stream(nudged(prompt, again)),
+                model=spoken_model,
+            )
+        completed = self._complete(request)
+        if not thinks:
+            return refused_result(
+                completed,
+                resend=lambda prompt: self._complete(nudged(prompt, given)),
+                model=spoken_model,
+            )
+        return recut_result(
+            completed,
+            limit=limit,
+            resend=lambda prompt: self._complete(nudged(prompt, again)),
+            model=spoken_model,
+        )
+
+    def _complete(self, request: CompletionRequest) -> ChatResult:
+        """One finished chat call, with a backend failure reported as ``ProviderError``."""
         try:
             result = self._backend.complete(request)
         except ProviderError:

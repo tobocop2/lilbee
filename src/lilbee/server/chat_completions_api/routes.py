@@ -27,7 +27,6 @@ from lilbee.core.config.enums import ReasoningMode
 from lilbee.providers.fleet.engines.choice import loadable_refs
 from lilbee.providers.model_ref import default_first
 from lilbee.providers.roles import WorkerRole
-from lilbee.retrieval.reasoning import effective_reasoning_cap
 from lilbee.server.auth import auth_checked_in_handler, session_manager
 from lilbee.server.chat_completions_api.errors import (
     CompletionsErrorCode,
@@ -57,11 +56,11 @@ from lilbee.server.chat_dispatch.concurrency import (
 )
 from lilbee.server.chat_dispatch.dispatch import (
     admit_images,
+    dispatch_chat,
     dispatch_chat_stream,
     preflight_chat_request,
 )
 from lilbee.server.chat_dispatch.image_ingest import schedule_image_ingest
-from lilbee.server.chat_dispatch.reasoning_cap import cap_aware_chat, cap_aware_chat_stream
 from lilbee.server.handlers.sse import SSE_MEDIA_TYPE
 from lilbee.server.routes.engines import NO_LIBRARY_KEY
 from lilbee.server.validation_format import body_read_handler, format_validation
@@ -273,15 +272,10 @@ async def _run_non_stream(
 ) -> Response:
     """Dispatch a non-streaming chat call, translating errors to the wire envelope."""
     try:
-        # cap_aware_chat blocks for the whole generation; run it off the event loop
+        # dispatch_chat blocks for the whole generation; run it off the event loop
         # so a slow chat does not stall other admitted requests. The preflight
         # already resolved the model, so hand it in to avoid re-running it.
-        resp = await asyncio.to_thread(
-            cap_aware_chat,
-            req,
-            canonical_model=canonical_model,
-            cap_chars=effective_reasoning_cap(),
-        )
+        resp = await asyncio.to_thread(dispatch_chat, req, canonical_model=canonical_model)
     except Exception as exc:
         classified = classify_provider_error(exc)
         if classified is None:
@@ -309,7 +303,7 @@ async def _gated_completions_stream(
     include_usage: bool = False,
     mode: ReasoningMode = ReasoningMode.SEPARATE,
 ) -> AsyncGenerator[bytes, None]:
-    """Drive ``cap_aware_chat_stream`` -> translate -> SSE-encode, freeing the slot on exit.
+    """Drive ``dispatch_chat_stream`` -> translate -> SSE-encode, freeing the slot on exit.
 
     Pre-flight errors (unknown model, tools-against-non-tool-model) are
     surfaced as a single SSE ``data:`` frame carrying the error
@@ -324,12 +318,7 @@ async def _gated_completions_stream(
     response_id = _response_id()
     try:
         try:
-            events = cap_aware_chat_stream(
-                dispatch_chat_stream(req, canonical_model=model),
-                req,
-                canonical_model=model,
-                cap_chars=effective_reasoning_cap(),
-            )
+            events = dispatch_chat_stream(req, canonical_model=model)
             chunks = canonical_stream_to_completions_chunks(
                 events,
                 model=model,
