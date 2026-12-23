@@ -375,7 +375,7 @@ def _pack(
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
-        path.chmod(tool_mode if name == "bin/mistralrs" else 0o644)
+        path.chmod(tool_mode if name.startswith("bin/mistralrs") else 0o644)
     # A pack needs a file in bin/ to be written at all.
     (root / "bin").mkdir(exist_ok=True)
     (root / "bin" / "README").write_bytes(b"")
@@ -982,9 +982,9 @@ def test_the_check_passes_a_cuda_wheel_that_holds_the_nvidia_licences(tmp_path: 
 def test_the_check_fails_a_cuda_wheel_that_lacks_an_nvidia_licence(
     tmp_path: Path, name: str
 ) -> None:
-    done = _cuda_licence_check(tmp_path, drop="licenses/{name}")
+    done = _cuda_licence_check(tmp_path, drop=f"licenses/{name}")
     assert done.returncode == 1
-    assert f"wheel lacks {name}" in done.stderr
+    assert f"pack lacks {name}" in done.stderr
 
 
 def test_the_check_fails_a_cuda_wheel_whose_expression_lacks_the_cuda_eula(
