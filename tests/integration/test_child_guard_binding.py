@@ -5,9 +5,8 @@ dispatch and fallbacks but not that the binding fires. These do the real thing o
 each OS: a middle process spawns a child through the actual spawn_bound_child path,
 the middle is killed, and the child's fate is checked against the platform contract.
 
-  Linux:   PR_SET_PDEATHSIG -> the child dies with its parent.
   Windows: kill-on-close job object -> the child dies with its parent.
-  macOS:   death pipe -> the watcher sees EOF and the child dies with its parent.
+  POSIX:   death pipe -> the watcher sees EOF and the child dies with its parent.
 
 Run on CI's real ubuntu/windows/macos integration jobs (make test-integration).
 """
@@ -25,7 +24,7 @@ import pytest
 pytestmark = pytest.mark.slow
 
 # The middle process spawns a long-lived child through the real binding path and
-# prints its pid. A bare python sleeper is portable and dies on SIGTERM (Linux) or
+# prints its pid. A bare python sleeper is portable and dies on SIGTERM (POSIX) or
 # a job-close TerminateProcess (Windows).
 _CHILD = [sys.executable, "-c", "import time; time.sleep(600)"]
 _MIDDLE_SRC = (
@@ -68,20 +67,6 @@ def _kill(proc_or_pid: subprocess.Popen[bytes] | int) -> None:
 
 
 @pytest.mark.timeout(60)
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="PR_SET_PDEATHSIG is Linux-only")
-def test_pdeathsig_reaps_the_child_when_the_parent_dies() -> None:
-    middle, child_pid = _spawn_child_via_middle()
-    try:
-        assert psutil.pid_exists(child_pid), "child was not running before the kill"
-        middle.kill()  # simulate a lilbee crash
-        middle.wait(timeout=10)
-        assert _child_gone_within(child_pid, 10), "PR_SET_PDEATHSIG did not reap the child"
-    finally:
-        _kill(child_pid)
-        _kill(middle)
-
-
-@pytest.mark.timeout(60)
 @pytest.mark.skipif(sys.platform != "win32", reason="job objects are Windows-only")
 def test_job_object_kills_the_child_when_the_parent_exits() -> None:
     middle, child_pid = _spawn_child_via_middle()
@@ -96,7 +81,7 @@ def test_job_object_kills_the_child_when_the_parent_exits() -> None:
 
 
 @pytest.mark.timeout(60)
-@pytest.mark.skipif(sys.platform != "darwin", reason="the death pipe covers macOS")
+@pytest.mark.skipif(sys.platform == "win32", reason="the death pipe is POSIX-only")
 def test_death_pipe_reaps_the_child_when_the_parent_is_killed() -> None:
     # SIGKILL specifically: no handler, no atexit, nothing in-process runs. Only
     # the kernel closing the pipe's write end can reach the child here.

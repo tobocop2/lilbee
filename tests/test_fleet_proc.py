@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import sys
@@ -9,7 +10,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from lilbee.providers.fleet import proc
+from lilbee.providers.fleet import child_guard, proc
 
 
 def test_returns_stdout_and_returncode() -> None:
@@ -124,17 +125,27 @@ def test_binding_is_opt_in_so_a_polled_probe_leaks_no_job_handle(monkeypatch) ->
     """
     bound: dict[str, object] = {}
     monkeypatch.setattr(proc, "spawn_bound_child", _fake_spawn(bound))
-    plain: dict[str, object] = {}
-    monkeypatch.setattr(proc.subprocess, "Popen", _fake_spawn(plain))
     proc.run_bounded(["smi"], timeout_s=10, kill_wait_s=1)
-    assert bound == {}  # spawn_bound_child never reached
-    assert plain["start_new_session"] is (os.name == "posix")
+    assert bound["bind_lifetime"] is False
+    assert bound["start_new_session"] is (os.name == "posix")
 
 
-def test_an_opted_in_child_is_bound_without_a_death_pipe(monkeypatch) -> None:
-    """The device probe holds a GPU context, so it binds; a seconds-long child
-    needs no death-pipe watcher, which would outlive it."""
-    seen: dict[str, object] = {}
-    monkeypatch.setattr(proc, "spawn_bound_child", _fake_spawn(seen))
-    proc.run_bounded(["probe"], timeout_s=10, kill_wait_s=1, bind_lifetime=True)
-    assert seen["death_pipe"] is False
+@pytest.mark.skipif(os.name != "posix", reason="the death pipe is POSIX-only")
+@pytest.mark.parametrize("timeout_s", [30, 0.2], ids=["finishes", "times-out"])
+def test_a_bound_probe_is_watched_only_while_it_runs(monkeypatch, timeout_s) -> None:
+    """The device probe holds a GPU context, so it binds, and leaves no watcher behind."""
+    watched: list[int] = []
+    real_watch = child_guard._watch_via_death_pipe
+
+    def _watch(pid: int) -> None:
+        real_watch(pid)
+        watched.extend(child_guard._death_pipe_write_fds)
+
+    monkeypatch.setattr(child_guard, "_watch_via_death_pipe", _watch)
+    seconds = "0" if timeout_s > 1 else "30"
+    argv = [sys.executable, "-c", f"import time; time.sleep({seconds})"]
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        proc.run_bounded(argv, timeout_s=timeout_s, kill_wait_s=5, bind_lifetime=True)
+
+    assert len(watched) == 1
+    assert child_guard._death_pipe_write_fds == {}

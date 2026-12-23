@@ -639,7 +639,7 @@ one when none does, so a reaper that died is replaced by the next user. A
 build spawns the engine unbound only after its reaper holds the lock; when no
 reaper reports running, the engine is bound to its builder. On a filesystem
 without kernel-arbitrated locks the users cannot be counted, so the engine is
-bound to its builder (PDEATHSIG, a kill-on-close job object, or a death pipe).
+bound to its builder (a death pipe, or a kill-on-close job object on Windows).
 `keep_engine_warm` opts the engine into outliving lilbee: it is spawned
 detached, and its weights stay loaded while any lilbee process holds a user
 lock. Each opt-in is a marker file that holds that installation's
