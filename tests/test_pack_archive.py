@@ -194,3 +194,44 @@ def test_the_unpack_command_restores_the_files(root: Path, tmp_path: Path) -> No
     target = _write(root, tmp_path / "out")
     assert archive.main(["unpack", str(target), str(tmp_path / "installed")]) == 0
     assert (tmp_path / "installed" / "bin" / "llama-server").read_bytes() == b"server"
+
+
+def _verify(target: Path, **changed: str) -> int:
+    cell = {
+        "engine": "llama.cpp",
+        "version": "1.0",
+        "build": "4",
+        "platform-tag": _LINUX,
+        "backend": "cpu",
+        "license": "MIT",
+        **changed,
+    }
+    options = [word for key, value in cell.items() for word in (f"--{key}", value)]
+    return archive.main(["verify", str(target), *options])
+
+
+@pytest.mark.parametrize("tag", [_LINUX, _WINDOWS])
+def test_the_verify_command_accepts_the_archive_of_the_cell(
+    root: Path, tmp_path: Path, tag: str
+) -> None:
+    target = _write(root, tmp_path / "out", tag)
+    assert _verify(target, **{"platform-tag": tag}) == 0
+
+
+@pytest.mark.parametrize(
+    ("changed", "problem"),
+    [
+        pytest.param({"build": "5"}, "wrong name", id="build"),
+        pytest.param({"license": "Apache-2.0"}, "license 'MIT', expected 'Apache-2.0'", id="lic"),
+    ],
+)
+def test_the_verify_command_refuses_another_cell(
+    root: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    changed: dict[str, str],
+    problem: str,
+) -> None:
+    target = _write(root, tmp_path / "out")
+    assert _verify(target, **changed) == 1
+    assert problem in capsys.readouterr().err

@@ -3,11 +3,14 @@
 Usage:
   pack_archive.py write ROOT OUT --engine E --version V --build N --platform-tag T --backend B
       --license L
+  pack_archive.py verify ARCHIVE --engine E --version V --build N --platform-tag T --backend B
+      --license L
   pack_archive.py unpack ARCHIVE DEST
 
 ROOT holds ``bin/``, ``licenses/`` and whatever else the server needs. ``write`` adds ``pack.json``,
 writes ``<engine>-<version>-<build>-<platform>-<backend>`` as a ``.tar.gz``, or a ``.zip`` for
-Windows, into OUT, and prints the path. ``unpack`` restores the files with their modes.
+Windows, into OUT, and prints the path. ``verify`` fails unless the file name and ``pack.json``
+of an archive state these values. ``unpack`` restores the files with their modes.
 ``SOURCE_DATE_EPOCH`` sets the time of every member, so one input gives one archive.
 """
 
@@ -152,6 +155,28 @@ def write(root: Path, out: Path, pack: Pack) -> Path:
     return target
 
 
+def read_document(archive: Path) -> dict[str, object]:
+    """The ``pack.json`` of *archive*."""
+    if archive.suffix == ".zip":
+        with zipfile.ZipFile(archive) as packed:
+            return json.loads(packed.read(PACK_FILE))
+    with tarfile.open(archive) as tar:
+        member = tar.extractfile(PACK_FILE)
+        assert member is not None  # a pack.json that is not a file is not a pack
+        return json.loads(member.read())
+
+
+def verify(archive: Path, pack: Pack) -> None:
+    """Fail unless the name and the ``pack.json`` of *archive* are those of *pack*."""
+    if archive.name != pack.file_name:
+        raise PackError(f"wrong name {archive.name}: expected {pack.file_name}")
+    found, wanted = read_document(archive), json.loads(pack.document())
+    if found != wanted:
+        wrong = sorted(k for k in {*found, *wanted} if found.get(k) != wanted.get(k))
+        details = ", ".join(f"{k} {found.get(k)!r}, expected {wanted.get(k)!r}" for k in wrong)
+        raise PackError(f"pack.json of {archive.name} states {details}")
+
+
 def unpack(archive: Path, dest: Path) -> None:
     """Restore the files of *archive* into *dest*, with the execute bit of each program."""
     if archive.suffix != ".zip":
@@ -171,9 +196,12 @@ def main(argv: list[str] | None = None) -> int:
     writing = commands.add_parser("write")
     writing.add_argument("root", type=Path)
     writing.add_argument("out", type=Path)
-    for name in ("engine", "version", "platform-tag", "backend", "license"):
-        writing.add_argument(f"--{name}", required=True)
-    writing.add_argument("--build", type=int, required=True)
+    verifying = commands.add_parser("verify")
+    verifying.add_argument("archive", type=Path)
+    for command in (writing, verifying):
+        for name in ("engine", "version", "platform-tag", "backend", "license"):
+            command.add_argument(f"--{name}", required=True)
+        command.add_argument("--build", type=int, required=True)
     unpacking = commands.add_parser("unpack")
     unpacking.add_argument("archive", type=Path)
     unpacking.add_argument("dest", type=Path)
@@ -185,6 +213,9 @@ def main(argv: list[str] | None = None) -> int:
         platform, min_os = host_of(args.platform_tag)
         backend = args.backend.replace("_", "-")
         pack = Pack(args.engine, args.version, args.build, platform, min_os, backend, args.license)
+        if args.command == "verify":
+            verify(args.archive, pack)
+            return 0
         target = write(args.root, args.out, pack)
     except PackError as error:
         print(f"pack_archive: {error}", file=sys.stderr)

@@ -1,8 +1,8 @@
 #!/usr/bin/env bats
 # tools/wheel-build/pack_tei.sh in a copy of the tree, with stubs for docker and the Rust tools. The venvs and their pip
 # are real. pip installs stand-ins for the build tools from a folder, by the names of the real requirements files. The
-# wheel build script, the wheel check and the smoke test are the real ones, on a wheel whose router is a shell script.
-# tests/test_tei_wheel_tools.py tests tei_manylinux.sh, tei_wheel.sh, check_tei_wheel.py and smoke_tei.sh.
+# pack stage script, the pack check and the smoke test are the real ones, on a pack whose router is a shell script.
+# tests/test_tei_wheel_tools.py tests tei_manylinux.sh, tei_pack.sh, check_tei_pack.py and smoke_tei.sh.
 
 # Make one venv that the tests copy, of a Python 3.12 with the pip that the Python bundles. A computer without such a
 # Python fails the tests.
@@ -26,15 +26,13 @@ setup() {
   STUBS="${BATS_TEST_DIRNAME}/stubs"
   ROOT="${BATS_TEST_TMPDIR}/lil bee"
   BIN="${BATS_TEST_TMPDIR}/bin"
-  mkdir -p "${ROOT}/packaging" "${ROOT}/tools" "${BIN}" "${BATS_TEST_TMPDIR}/tmp"
+  mkdir -p "${ROOT}/tools" "${BIN}" "${BATS_TEST_TMPDIR}/tmp"
   cp -R "${REPO_ROOT}/tools/wheel-build" "${ROOT}/tools/"
-  cp -R "${REPO_ROOT}/packaging/engine-wheel-tei" "${ROOT}/packaging/"
   SCRIPT="${ROOT}/tools/wheel-build/pack_tei.sh"
-  TREE="${ROOT}/packaging/engine-wheel-tei"
 
   cp "${STUBS}/python-tei-pack" "${BIN}/python"
   cp "${STUBS}/docker-tei-pack" "${BIN}/docker"
-  cp "${STUBS}/tei-wheel-pack" "${STUBS}/uname" "${BIN}/"
+  cp "${STUBS}/tei-pack-root" "${STUBS}/uname" "${BIN}/"
   # The real qemu and ldd do not read a shell script.
   tool qemu-x86_64-static 'echo "$*" >> "${QEMU_LOG}"' '[ -z "${QEMU_FAIL-}" ] || exit 132' 'shift 2' 'exec "$@"'
   tool ldd 'echo "${LDD_TEXT:-libc.so.6 => /lib/libc.so.6}"'
@@ -49,7 +47,7 @@ setup() {
   export MANYLINUX_IMAGE=quay.io/pypa/x@sha256:abc RUNNER_OS=Linux OUT="${BATS_TEST_TMPDIR}/packs-out"
   export PIP_NO_INDEX=1 PIP_FIND_LINKS="${BATS_TEST_TMPDIR}/wheels" PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_CONFIG_FILE=/dev/null
   unset SOURCE_DATE_EPOCH EMULATE_CPU STUB_DIR PIP_CONSTRAINT PIP_REQUIRE_HASHES CARGO_HOME RUSTFLAGS
-  WHEEL=lilbee_engine_tei-1.9.4-2.cpu-py3-none-manylinux_2_34_x86_64.whl
+  ARCHIVE=tei-1.9.4-2-linux-x86_64-cpu.tar.gz
   cd "${BATS_TEST_TMPDIR}"
 }
 
@@ -63,14 +61,14 @@ tool() {  # name line...
 
 cuda() {
   export BACKEND=cuda-sm80 CUDA_CC=80
-  WHEEL=lilbee_engine_tei-1.9.4-2.cuda_sm80-py3-none-manylinux_2_34_x86_64.whl
+  ARCHIVE=tei-1.9.4-2-linux-x86_64-cuda-sm80.tar.gz
   "${REAL_PYTHON}" "${BATS_TEST_DIRNAME}/tei_build_tools.py" "${PIP_FIND_LINKS}" "${ROOT}/tools/wheel-build/tei-check-tools.constraints"
 }
 
 # Set up the macOS cell. The Rust and Mac tools append to STEP_LOG, in the order of the calls.
 metal() {
   export BACKEND=metal PLATFORM=macosx_14_0_arm64 MACOSX_DEPLOYMENT_TARGET=14.0 RUNNER_OS=macOS UNAME_S=Darwin
-  WHEEL=lilbee_engine_tei-1.9.4-2.metal-py3-none-macosx_14_0_arm64.whl
+  ARCHIVE=tei-1.9.4-2-macos-arm64-metal.tar.gz
   WORK="${BATS_TEST_TMPDIR}/tmp/lilbee-tei-v1.9.4"
   SRC="${WORK}/src"
   tool otool 'echo /usr/lib/libSystem.B.dylib'
@@ -85,14 +83,14 @@ metal() {
     'for commit in ${COMPILERS-192 192}; do printf "/rustc/%040d/library/core\0" "${commit}"; done'
   # The stand-in of delocate that pip installs runs this one.
   tool stub-delocate-wheel 'echo "delocate $* | epoch=${SOURCE_DATE_EPOCH-unset}" >> "${STEP_LOG}"' '[ -z "${DELOCATE_FAIL-}" ] || exit 1' \
-    'mkdir -p out/repaired' 'cp out/dist/*.whl out/repaired/' \
-    '[ -z "${GRAFT-}" ] || (cd out/repaired && "${REAL_PYTHON}" -c "import glob, zipfile; zipfile.ZipFile(glob.glob(\"*.whl\")[0], \"a\").writestr(\"lilbee_engine_tei/.dylibs/libx.dylib\", \"x\")")'
+    'while [ "$#" -gt 1 ]; do [ "$1" != -w ] || repaired="$2"; shift; done' 'mkdir -p "${repaired}"' 'cp "$1" "${repaired}/"' \
+    '[ -z "${GRAFT-}" ] || (cd "${repaired}" && "${REAL_PYTHON}" -c "import glob, zipfile; zipfile.ZipFile(glob.glob(\"*.whl\")[0], \"a\").writestr(\"lilbee_engine_tei/.dylibs/libx.dylib\", \"x\")")'
   printf '%s\n' 'echo "cargo-about | home=${CARGO_HOME-}" >> "${STEP_LOG}"' 'echo about > "$1/cargo-about"' > "${ROOT}/tools/wheel-build/install_cargo_about.sh"
   # The real script, after a line in the log.
-  mv "${ROOT}/tools/wheel-build/tei_wheel.sh" "${ROOT}/tools/wheel-build/real_tei_wheel.sh"
+  mv "${ROOT}/tools/wheel-build/tei_pack.sh" "${ROOT}/tools/wheel-build/real_tei_pack.sh"
   printf '%s\n' 'test -s "$2"' 'test "$(cat "${1%/src}/bin/cargo-about")" = about' \
-    'echo "wheel ${*:3} | src=$1 router=$2 python=${PYTHON} locale=${LC_ALL-} path=${PATH%%:*}" >> "${STEP_LOG}"' \
-    'exec bash "$(dirname "$0")/real_tei_wheel.sh" "$@"' > "${ROOT}/tools/wheel-build/tei_wheel.sh"
+    'echo "pack ${*:3} | src=$1 router=$2 python=${PYTHON} locale=${LC_ALL-} path=${PATH%%:*}" >> "${STEP_LOG}"' \
+    'exec bash "$(dirname "$0")/real_tei_pack.sh" "$@"' > "${ROOT}/tools/wheel-build/tei_pack.sh"
   "${REAL_PYTHON}" "${BATS_TEST_DIRNAME}/tei_build_tools.py" "${PIP_FIND_LINKS}" \
     "${ROOT}/tools/wheel-build/build-tools.constraints" "${ROOT}/tools/wheel-build/tei-tools-macos.constraints"
   mkdir -p "${TEI_REPO}"
@@ -113,11 +111,11 @@ source_commit() {  # commit time
   GIT_COMMITTER_DATE="$1 +0000" git -C "${TEI_REPO}" -c user.name=t -c user.email=t@example.test -c commit.gpgsign=false commit -q --allow-empty -m source
 }
 
-@test "the wheel, its sha256 file and the licence expression reach the output folder" {
+@test "the archive, its sha256 file and the licence expression reach the output folder" {
   run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
-  [ "$(ls "${OUT}")" = "$(printf '%s\n' license-expression.txt "${WHEEL}" "${WHEEL}.sha256" | sort)" ]
-  (cd "${OUT}" && sha256sum -c "${WHEEL}.sha256")
+  [ "$(ls "${OUT}")" = "$(printf '%s\n' license-expression.txt "${ARCHIVE}" "${ARCHIVE}.sha256" | sort)" ]
+  (cd "${OUT}" && sha256sum -c "${ARCHIVE}.sha256")
   [ "$(cat "${OUT}/license-expression.txt")" = "Apache-2.0 AND MIT" ]
 }
 
@@ -178,7 +176,7 @@ source_commit() {  # commit time
 
 @test "each folder that an earlier build leaves is refused" {
   local name
-  for name in out wheel pack-venv check-venv; do
+  for name in out pack-venv check-pack; do
     mkdir -p "${ROOT}-${name}"
     cp -R "${ROOT}/." "${ROOT}-${name}/"
     mkdir "${ROOT}-${name}/${name}"
@@ -206,7 +204,7 @@ source_commit() {  # commit time
   local want
   want="$(printf '%s\n' run --rm -v "${ROOT}:/work" -w /work)"
   local name
-  for name in TEI_REPO TEI_TAG RUSTC_VERSION WHEEL_VERSION BUILD_NUMBER BACKEND CUDA_CC CUDA_PACKAGE_SUFFIX CUDA_VERSION; do
+  for name in TEI_REPO TEI_TAG RUSTC_VERSION WHEEL_VERSION CUDA_CC CUDA_PACKAGE_SUFFIX CUDA_VERSION; do
     want="${want}
 -e
 ${name}"
@@ -230,52 +228,26 @@ bash
   [ ! -e "${OUT}" ]
 }
 
-@test "two wheels stop the pack" {
-  WHEEL_COUNT=2 run bash "${SCRIPT}"
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"expected one wheel"* ]]
-  [ ! -e "${OUT}" ]
+# Run the pack in a copy of the tree, with one variable set.
+run_copy() {  # folder variable=value
+  mkdir -p "${ROOT}-$1"
+  cp -R "${ROOT}/." "${ROOT}-$1/"
+  run env "$2" bash "${ROOT}-$1/tools/wheel-build/pack_tei.sh"
 }
 
-@test "a wheel with a wrong tag in its name is refused" {
-  local name
-  for name in \
-    lilbee_engine_tei-1.9.4-2.cpu-py3-none-linux_x86_64.whl \
-    lilbee_engine_tei-1.9.4-2.cpu-py3-none-manylinux_2_34_x86_64.manylinux_2_28_x86_64.whl \
-    lilbee_engine_tei-1.9.4-2.metal-py3-none-manylinux_2_34_x86_64.whl \
-    lilbee_engine_tei-1.9.5-2.cpu-py3-none-manylinux_2_34_x86_64.whl \
-    lilbee_engine_tei-1.9.4-1.cpu-py3-none-manylinux_2_34_x86_64.whl \
-    lilbee_engine_tei-1.9.4-2.cpu-cp312-none-manylinux_2_34_x86_64.whl; do
-    mkdir -p "${ROOT}-${name}"
-    cp -R "${ROOT}/." "${ROOT}-${name}/"
-    WHEEL_NAME="${name}" run bash "${ROOT}-${name}/tools/wheel-build/pack_tei.sh"
+@test "an archive with a wrong name is refused" {
+  local good="${ARCHIVE}" name
+  tool rename-archive 'cp "$1" "${1%/*}/${WRONG_NAME}"' 'mv "$1" "${0%/*}/moved"' 'mv "$1.sha256" "${0%/*}/moved.sha256"'
+  printf '%s\n' 'eval "real_$(declare -f write_pack)"' \
+    'write_pack() { real_write_pack "$@"; rename-archive "$3"/*.tar.gz; }' >> "${ROOT}/tools/wheel-build/pack_common.sh"
+  for name in "${good/1.9.4/1.9.5}" "${good/-2-/-1-}" "${good/-cpu./-metal.}" "${good/linux-x86_64/windows-x86_64}"; do
+    [ "${name}" != "${good}" ]
+    run_copy "${name}" "WRONG_NAME=${name}"
     [ "$status" -eq 1 ]
-    [[ "$output" == *"wrong tag on ${name}"* ]]
+    [[ "$output" == *"wrong name ${name}"* ]]
   done
   [ ! -e "${OUT}" ]
   [ ! -e "${ROUTER_LOG}" ]
-}
-
-@test "a wheel with a wrong tag in its WHEEL file is refused" {
-  WHEEL_TAG=linux_x86_64 run bash "${SCRIPT}"
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"lacks the tag py3-none-manylinux_2_34_x86_64"* ]]
-  [ ! -e "${OUT}" ]
-}
-
-@test "a wheel with CRLF line ends in METADATA and WHEEL passes" {
-  WHEEL_CRLF=1 run bash "${SCRIPT}"
-  [ "$status" -eq 0 ]
-  [ -f "${OUT}/${WHEEL}" ]
-  python -m zipfile -e "${OUT}/${WHEEL}" "${BATS_TEST_TMPDIR}/wheel"
-  grep -q $'^Tag: .*\r$' "${BATS_TEST_TMPDIR}/wheel/lilbee_engine_tei-1.9.4.dist-info/WHEEL"
-  grep -q $'^License-Expression: .*\r$' "${BATS_TEST_TMPDIR}/wheel/lilbee_engine_tei-1.9.4.dist-info/METADATA"
-}
-
-@test "a wrong tag in a WHEEL file with CRLF line ends is refused" {
-  WHEEL_CRLF=1 WHEEL_TAG=linux_x86_64 run bash "${SCRIPT}"
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"lacks the tag py3-none-manylinux_2_34_x86_64"* ]]
 }
 
 @test "the build tools go into a venv of the checkout" {
@@ -290,21 +262,21 @@ only_venv_python() {  # call...
   local call
   sed '1,/ -m venv pack-venv$/d' "${PYTHON_CALLS}" > calls.after
   for call in "$@"; do grep -qF -- "${ROOT}/pack-venv/bin/python ${call}" calls.after; done
-  run grep -vF -e "${ROOT}/pack-venv/bin/python " -e "${ROOT}/pack-venv/bin/python3 " -e 'check-venv/bin/python ' calls.after
+  run grep -vF -e "${ROOT}/pack-venv/bin/python " -e "${ROOT}/pack-venv/bin/python3 " calls.after
   [ "$status" -eq 1 ]
 }
 
-@test "a Linux cell checks its wheel with the Python of the build venv" {
+@test "a Linux cell checks its archive with the Python of the build venv" {
   run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
-  only_venv_python '-c import pathlib' 'tools/wheel-build/check_tei_wheel.py ' '-m venv check-venv'
+  only_venv_python 'tools/wheel-build/pack_archive.py write ' 'tools/wheel-build/check_tei_pack.py '
 }
 
-@test "the macOS cell builds and checks its wheel with the Python of the build venv" {
+@test "the macOS cell builds and checks its archive with the Python of the build venv" {
   metal
   run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
-  only_venv_python '-m pip install --require-hashes --force-reinstall -r ' '-m build --wheel --no-isolation ' '-m wheel tags ' '-m zipfile -l ' 'tools/wheel-build/check_tei_wheel.py ' '-m venv check-venv'
+  only_venv_python '-m pip install --require-hashes --force-reinstall -r ' '-m wheel pack ' '-m zipfile -l ' 'tools/wheel-build/check_tei_pack.py '
 }
 
 @test "a CUDA cell installs the decoders of the PTX check before the check" {
@@ -312,7 +284,7 @@ only_venv_python() {  # call...
   run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
   grep -qF -- '-m pip install --require-hashes --force-reinstall -r tools/wheel-build/tei-check-tools.constraints | ' "${PYTHON_LOG}"
-  [ "$(grep -n 'tei-check-tools.constraints' "${PYTHON_CALLS}" | cut -d: -f1)" -lt "$(grep -n 'check_tei_wheel.py' "${PYTHON_CALLS}" | cut -d: -f1)" ]
+  [ "$(grep -n 'tei-check-tools.constraints' "${PYTHON_CALLS}" | cut -d: -f1)" -lt "$(grep -n 'check_tei_pack.py' "${PYTHON_CALLS}" | cut -d: -f1)" ]
 }
 
 @test "a CPU cell installs no decoder of the PTX check" {
@@ -322,13 +294,13 @@ only_venv_python() {  # call...
   [ "$status" -eq 1 ]
 }
 
-@test "a wheel that lacks a licence is refused" {
+@test "an archive that lacks a licence is refused" {
   cuda
   local name
   for name in LICENSE-tei LICENSE-openssl THIRD-PARTY/tei/LICENSES.txt NOTICE-NVIDIA-CUDA cutlass/LICENSE.txt; do
     mkdir -p "${ROOT}-${name##*/}"
     cp -R "${ROOT}/." "${ROOT}-${name##*/}/"
-    WHEEL_WITHOUT="${name}" run bash "${ROOT}-${name##*/}/tools/wheel-build/pack_tei.sh"
+    PACK_WITHOUT="${name}" run bash "${ROOT}-${name##*/}/tools/wheel-build/pack_tei.sh"
     [ "$status" -eq 1 ]
     [[ "$output" == *"licen"* ]]
   done
@@ -338,7 +310,7 @@ only_venv_python() {  # call...
 
 @test "a CUDA router with PTX newer than its toolkit writes is refused" {
   cuda
-  WHEEL_PTX_ISA=9.0 run bash "${SCRIPT}"
+  PTX_ISA=9.0 run bash "${SCRIPT}"
   [ "$status" -ne 0 ]
   [[ "$output" == *"PTX of ISA 9.0, above ISA 8.7 of CUDA 12.8"* ]]
   [ ! -e "${OUT}" ]
@@ -375,7 +347,7 @@ only_venv_python() {  # call...
   [ "$(cat "${ROUTER_LOG}")" = "router --version
 router --version" ]
   [ "$(wc -l < "${QEMU_LOG}")" -eq 1 ]
-  [[ "$(cat "${QEMU_LOG}")" == "-cpu Nehalem "*"/lilbee_engine_tei/bin/text-embeddings-router --version" ]]
+  [[ "$(cat "${QEMU_LOG}")" == "-cpu Nehalem "*"/check-pack/bin/text-embeddings-router --version" ]]
 }
 
 @test "a CPU router serves a model on this CPU and on the emulated CPU" {
@@ -403,15 +375,15 @@ router --version" ]
 ${ROOT}/out/stubs" ]
 }
 
-@test "the modes of the wheel project do not come from the checkout" {
-  chmod 600 "${TREE}/lilbee_engine_tei/__init__.py"
-  chmod 700 "${TREE}/lilbee_engine_tei"
+@test "the modes of the members do not come from the shell" {
   umask 0077
   run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
-  [ "$(find "${TREE}/lilbee_engine_tei/__init__.py" -perm 644 | wc -l)" -eq 1 ]
-  [ "$(find "${TREE}" -type d ! -perm 755 | wc -l)" -eq 0 ]
-  [ "$(find "${ROOT}/out" -maxdepth 0 -perm 755 | wc -l)" -eq 1 ]
+  "${REAL_PYTHON}" -c '
+import sys, tarfile
+modes = {m.name: m.mode for m in tarfile.open(sys.argv[1])}
+assert modes.pop("bin/text-embeddings-router") == 0o755, modes
+assert set(modes.values()) == {0o644}, modes' "${OUT}/${ARCHIVE}"
 }
 
 @test "the Metal build compiles the candle and metal backends for the first Apple CPU" {
@@ -423,7 +395,7 @@ ${ROOT}/out/stubs" ]
   grep -qx 'rustup toolchain install 1.92.0 --profile minimal' "${STEP_LOG}"
   grep -q '^cargo build .* toolchain=1.92.0 .* floor=14.0 ' "${STEP_LOG}"
   [[ "$output" == *"Xcode 26.0"* ]]
-  [ "$(ls "${OUT}")" = "$(printf '%s\n' license-expression.txt "${WHEEL}" "${WHEEL}.sha256" | sort)" ]
+  [ "$(ls "${OUT}")" = "$(printf '%s\n' license-expression.txt "${ARCHIVE}" "${ARCHIVE}.sha256" | sort)" ]
 }
 
 @test "the Metal build uses one folder for a tag and a cargo home of its own" {
@@ -466,7 +438,7 @@ ${ROOT}/out/stubs" ]
     [[ "$output" == *"pack_tei: the router comes from "*", not from Rust 1.92.0 "* ]]
   done
   [ "$(grep -c '^cargo build ' "${STEP_LOG}")" -eq 3 ]
-  run grep '^wheel ' "${STEP_LOG}"
+  run grep '^pack ' "${STEP_LOG}"
   [ "$status" -eq 1 ]
   [ ! -e "${OUT}" ]
 }
@@ -528,12 +500,11 @@ other_cargo_about() {  # triple
   [ ! -e "${OUT}" ]
 }
 
-@test "the Metal wheel comes from the router of the build and builds without isolation" {
+@test "the Metal pack comes from the router of the build" {
   metal
   run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
-  grep -qxF "wheel candle,metal,http aarch64-apple-darwin metal macosx_14_0_arm64 out | src=${SRC} router=${SRC}/target/release/text-embeddings-router python=python locale=C path=${WORK}/bin" "${STEP_LOG}"
-  grep -qxF 'build --wheel --no-isolation -C--build-option=--build-number=2.metal | cwd=engine-wheel-tei' "${STEP_LOG}"
+  grep -qxF "pack candle,metal,http aarch64-apple-darwin out | src=${SRC} router=${SRC}/target/release/text-embeddings-router python=python locale=C path=${WORK}/bin" "${STEP_LOG}"
 }
 
 @test "the Metal build installs each tool of its two files, and no other, with the pip that the Python bundles" {
@@ -547,19 +518,12 @@ other_cargo_about() {  # triple
   [ "$(find "${site}" -maxdepth 1 -name '*-99.dist-info' -exec basename {} \; | sort)" = "${want}" ]
 }
 
-@test "the variables of the Metal build do not reach the checks" {
-  metal
-  run bash "${SCRIPT}"
-  [ "$status" -eq 0 ]
-  grep -q '^-m pip install -q wheel/.* | constraint=unset flags=unset ' "${PYTHON_LOG}"
-}
-
-# Pass when the Metal build stops at pip, before the wheel build.
+# Pass when the Metal build stops at pip, before the pack stage.
 stops_at_pip() {  # text
   [ "$status" -eq 1 ]
   [[ "$output" == *"$1"* ]]
   grep -q '^cargo build ' "${STEP_LOG}"
-  run grep '^wheel ' "${STEP_LOG}"
+  run grep '^pack ' "${STEP_LOG}"
   [ "$status" -eq 1 ]
   [ ! -e "${OUT}" ]
 }
@@ -589,12 +553,12 @@ stops_at_pip() {  # text
   done
 }
 
-@test "delocate runs after the wheel build with the commit time of the source and the macOS floor" {
+@test "delocate runs after the pack stage with the commit time of the source and the macOS floor" {
   metal
   SOURCE_DATE_EPOCH=1 run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
-  [ "$(sed -E 's/[ -].*//' "${STEP_LOG}" | tr '\n' ' ')" = "rustup cargo cargo wheel build delocate " ]
-  grep -qxF "delocate --require-archs arm64 --require-target-macos-version 14.0 -w out/repaired out/dist/${WHEEL} | epoch=1700000000" "${STEP_LOG}"
+  [ "$(sed -E 's/[ -].*//' "${STEP_LOG}" | tr '\n' ' ')" = "rustup cargo cargo pack delocate " ]
+  grep -qxF "delocate --require-archs arm64 --require-target-macos-version 14.0 -w ${WORK}/delocate/repaired ${WORK}/delocate/dist/lilbee_engine_tei-99-py3-none-any.whl | epoch=1700000000" "${STEP_LOG}"
 }
 
 @test "a binary above the macOS floor stops the pack" {

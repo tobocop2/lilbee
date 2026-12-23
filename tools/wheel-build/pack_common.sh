@@ -127,6 +127,17 @@ sha256_line() {  # file
   fi
 }
 
+# Write a throwaway wheel that holds one server binary, for auditwheel and delocate: each reads only wheels.
+binary_wheel() {  # python binary version platform-tag folder
+  local python="$1" binary="$2" version="$3" platform="$4" out="$5" tree="$5/tree" info
+  info="${tree}/lilbee_engine_tei-${version}.dist-info"
+  mkdir -p "${tree}/lilbee_engine_tei/bin" "${info}"
+  cp "${binary}" "${tree}/lilbee_engine_tei/bin/"
+  printf 'Metadata-Version: 2.1\nName: lilbee-engine-tei\nVersion: %s\n' "${version}" > "${info}/METADATA"
+  printf 'Wheel-Version: 1.0\nRoot-Is-Purelib: false\nTag: py3-none-%s\n' "${platform}" > "${info}/WHEEL"
+  "${python}" -m wheel pack "${tree}" -d "${out}/dist"
+}
+
 # Write the archive of a pack into a folder, and its sha256 file beside it. Run it at the root of the checkout.
 write_pack() {  # python pack-root output-folder pack_archive-argument...
   local python="$1" root="$2" out="$3" archive

@@ -4,26 +4,23 @@
 #   OUT=/path/to/out BACKEND=cpu ... bash tools/wheel-build/pack_ik.sh
 #
 # The engine-packs repository sets the variables from its cells file (scripts/pack.sh):
-#   UPSTREAM_REPO, UPSTREAM_COMMIT   the server source; the wheel version names the first 12 digits of the commit
-#   BACKEND, PLATFORM                the backend (cpu or cuda) and the platform tag of the wheel
-#   BUILD_NUMBER                     the build number of the wheel
+#   UPSTREAM_REPO, UPSTREAM_COMMIT   the server source; the pack version names the first 12 digits of the commit
+#   BACKEND, PLATFORM                the backend (cpu or cuda) and the platform tag of the pack
+#   BUILD_NUMBER                     the build number of the pack
 #   LICENSE_TERMS                    the licence terms of the cell, joined with " AND "
 #   MANYLINUX_IMAGE                  the build image
-#   OUT                              the folder that receives the checked wheel and its sha256 file
+#   OUT                              the folder that receives the checked archive and its sha256 file
 #
-# The script needs Linux, Python 3.12, git, docker and objdump. The build writes into the wheel project, so the
+# The script needs Linux, Python 3.12, git, docker and objdump. The build writes into pack-root/, so the
 # script refuses a checkout that an earlier build used.
 
 set -euo pipefail
 
-# The mode of each file goes into the wheel.
-umask 022
-
 # shellcheck source=tools/wheel-build/pack_common.sh
 . "$(dirname "${BASH_SOURCE[0]}")/pack_common.sh"
 
-WHEEL_TREE=packaging/engine-wheel-ik-llama-cpp
-PACKAGE=lilbee_engine_ik_llama_cpp
+BIN=pack-root/bin
+LICENSES=pack-root/licenses
 ADAPTER=src/lilbee/providers/fleet/engines/ik_llama.py
 PIN_FILE=engines/ik.env
 # The server starts in this image, which holds no OpenMP runtime. The runner and the build image do hold one.
@@ -40,8 +37,7 @@ require_inputs() {
   for name in git docker objdump; do
     command -v "${name}" > /dev/null || { echo "pack_ik: ${name} is not installed" >&2; return 2; }
   done
-  for name in ik-src cuda-libs.sha256 cuda-stub vendored-terms.txt wheel pack-venv check-venv \
-    "${WHEEL_TREE}/${PACKAGE}/bin" "${WHEEL_TREE}/dist"; do
+  for name in ik-src cuda-libs.sha256 cuda-stub vendored-terms.txt out pack-venv pack-root check-pack; do
     [ ! -e "${name}" ] || { echo "pack_ik: an earlier build used this checkout (${name} exists). Use a fresh one." >&2; return 2; }
   done
 }
@@ -49,26 +45,26 @@ require_inputs() {
 # Fetch the commit and build the server in the manylinux image. A CUDA build also copies the NVIDIA files unchanged
 # and writes cuda-libs.sha256 and NOTICE-NVIDIA-CUDA. ik_llama_manylinux.sh installs the pinned build tools there.
 build_server() {
-  mkdir -p "${WHEEL_TREE}/${PACKAGE}/bin"
+  mkdir -p "${BIN}" "${LICENSES}"
   docker run --rm -v "${PWD}:/work" -w /work \
     -e UPSTREAM_REPO -e UPSTREAM_COMMIT -e BACKEND \
-    -e "BIN_DIR=/work/${WHEEL_TREE}/${PACKAGE}/bin" \
+    -e "BIN_DIR=/work/${BIN}" \
     -e SRC_DIR=/work/ik-src \
     -e SHA_FILE=/work/cuda-libs.sha256 \
-    -e "NOTICE_FILE=/work/${WHEEL_TREE}/${NOTICE_NAME}" \
+    -e "NOTICE_FILE=/work/${LICENSES}/${NOTICE_NAME}" \
     -e "OWNER=$(id -u):$(id -g)" \
     "${MANYLINUX_IMAGE}" \
     bash /work/tools/wheel-build/ik_llama_manylinux.sh
-  ls -l "${WHEEL_TREE}/${PACKAGE}/bin"
+  ls -l "${BIN}"
   if [ "${BACKEND}" = cuda ]; then cat cuda-libs.sha256; fi
-  [ -s "${WHEEL_TREE}/${NOTICE_NAME}" ] || { echo "pack_ik: the build wrote no ${NOTICE_NAME}" >&2; return 1; }
+  [ -s "${LICENSES}/${NOTICE_NAME}" ] || { echo "pack_ik: the build wrote no ${NOTICE_NAME}" >&2; return 1; }
   df -h / | tail -1
 }
 
 # Collect the licences of the server and the code it carries, and set LICENSE_EXPRESSION.
 collect_licences() {
-  local lic="${PWD}/${WHEEL_TREE}" file newline=$'\n'
-  # The locale sets the order of the licence terms and of the list of the copied files, which are in the wheel.
+  local lic="${PWD}/${LICENSES}" file newline=$'\n'
+  # The locale sets the order of the licence terms and of the list of the copied files, which are in the pack.
   local -x LC_ALL=C
   cp ik-src/LICENSE "${lic}/LICENSE-ik_llama.cpp"
   # The server compiles in two web pages and the sqlite_modern_cpp headers, all under skipped folders.
@@ -77,7 +73,7 @@ collect_licences() {
     --ship examples/server/public_llamacpp/index_llamacpp.html.gz \
     --ship examples/server/sqlite_modern_cpp \
     ik-src "${lic}/THIRD-PARTY/ik_llama.cpp" vendored-terms.txt
-  # The wheel states every licence it carries: the terms of the cell, then the vendored terms.
+  # The pack states every licence it carries: the terms of the cell, then the vendored terms.
   # A CPU server carries the OpenMP runtime of GCC, and the notice of that runtime states its term.
   LICENSE_EXPRESSION="$({
     printf '%s\n' "${LICENSE_TERMS// AND /${newline}}"
@@ -91,28 +87,18 @@ collect_licences() {
   find "${lic}/THIRD-PARTY" -type f | wc -l
 }
 
-# The subshell keeps the build variables away from the checks.
-build_wheel() (
-  # The wheel build and the retag stamp every entry with the commit time of the source.
+# Write the archive into out. Each member carries the commit time of the source. The subshell keeps that variable here.
+write_archive() (
   epoch="$(bash tools/wheel-build/source_date_epoch.sh ik-src)"
   export "${epoch?}"
-  python tools/wheel-build/stamp_engine_wheel.py "${WHEEL_TREE}/pyproject.toml" "0+git${UPSTREAM_COMMIT:0:12}" "${LICENSE_EXPRESSION}"
-  cd "${WHEEL_TREE}"
-  install_build_tools python ../../tools/wheel-build/build-tools.constraints
-  grep -E '^(version|license|requires)' pyproject.toml
-  build_wheel_with_tools python -C--build-option="--build-number=${BUILD_NUMBER}.${BACKEND}"
-  python -m wheel tags --remove --platform-tag "${PLATFORM}" dist/*.whl
-  ls dist
+  write_pack python pack-root out --engine ik_llama.cpp --version "0+git${UPSTREAM_COMMIT:0:12}" \
+    --build "${BUILD_NUMBER}" --platform-tag "${PLATFORM}" --backend "${BACKEND}" --license "${LICENSE_EXPRESSION}"
 )
 
-check_tag() {  # wheel
-  local name info
-  name="$(basename "$1")"
-  [ "${name}" = "${PACKAGE}-0+git${UPSTREAM_COMMIT:0:12}-${BUILD_NUMBER}.${BACKEND}-py3-none-${PLATFORM}.whl" ] \
-    || { echo "pack_ik: wrong name ${name}: expected version 0+git${UPSTREAM_COMMIT:0:12}, build ${BUILD_NUMBER}.${BACKEND} and platform ${PLATFORM}" >&2; return 1; }
-  info="$(dist_info "$1" WHEEL)" || return 1
-  grep -qxF "Tag: py3-none-${PLATFORM}" <<< "${info}" \
-    || { echo "pack_ik: the WHEEL file of ${name} lacks the tag py3-none-${PLATFORM}" >&2; return 1; }
+check_identity() {  # archive
+  python -I tools/wheel-build/pack_archive.py verify "$1" --engine ik_llama.cpp \
+    --version "0+git${UPSTREAM_COMMIT:0:12}" --build "${BUILD_NUMBER}" --platform-tag "${PLATFORM}" \
+    --backend "${BACKEND}" --license "${LICENSE_EXPRESSION}"
 }
 
 # The server links the driver library, which a build host lacks. The toolkit stub stands in for it.
@@ -124,14 +110,12 @@ fetch_driver_stub() {
   ls -l cuda-stub
 }
 
-# Install the wheel, check the libraries of its server and start it in the minimal image. The subshell keeps the variables here.
-start_server() (  # wheel
+# Unpack the archive, check the libraries of its server and start it in the minimal image. The subshell keeps the variables here.
+start_server() (  # archive
   root="${PWD}"
-  python -m venv check-venv
-  check-venv/bin/python -m pip install -q "$1"
-  exe="$(check-venv/bin/python -c "import ${PACKAGE} as m, pathlib; print(pathlib.Path(m.__file__).parent / 'bin' / 'llama-server')")"
-  echo "llama-server: ${exe}"
-  bindir="$(dirname "${exe}")"
+  python -I tools/wheel-build/pack_archive.py unpack "$1" check-pack
+  bindir="${root}/check-pack/bin"
+  echo "llama-server: ${bindir}/llama-server"
   ls -l "${bindir}"
   # The server runs in a container with no OpenMP runtime and no library path of this computer: a library that the
   # pack lacks stays missing there, where the runner and the build image would supply it.
@@ -148,27 +132,25 @@ start_server() (  # wheel
 )
 
 main() {
-  local wheel
+  local archives
   cd "$(dirname "${BASH_SOURCE[0]}")/../.."
   require_inputs
   # The licence notice of the build: the NVIDIA EULA for CUDA, the runtime exception of libgomp for CPU.
   NOTICE_NAME=NOTICE-libgomp
   if [ "${BACKEND}" = cuda ]; then NOTICE_NAME=NOTICE-NVIDIA-CUDA; fi
   use_build_python
-  # A checkout that another umask made holds other modes.
-  chmod -R u=rwX,go=rX "${WHEEL_TREE}"
   build_server
   collect_licences
-  build_wheel
-  collect_wheel "${WHEEL_TREE}/dist" wheel
-  wheel="$(ls wheel/*.whl)"
-  check_tag "${wheel}"
-  python tools/wheel-build/check_ik_wheel.py "${wheel}" "${BACKEND}" "${LICENSE_EXPRESSION}" "${UPSTREAM_COMMIT}" "${ADAPTER}" "${PIN_FILE}"
+  write_archive
+  # The archive sorts before its sha256 file.
+  archives=(out/ik_llama.cpp-*)
+  check_identity "${archives[0]}"
+  python tools/wheel-build/check_ik_pack.py "${archives[0]}" "${BACKEND}" "${LICENSE_EXPRESSION}" "${UPSTREAM_COMMIT}" "${ADAPTER}" "${PIN_FILE}"
   if [ "${BACKEND}" = cuda ]; then fetch_driver_stub; fi
-  start_server "${wheel}"
-  # Only a wheel that passed its checks reaches the output folder.
+  start_server "${archives[0]}"
+  # Only a pack that passed its checks reaches the output folder.
   mkdir -p "${OUT}"
-  cp wheel/* "${OUT}/"
+  cp out/* "${OUT}/"
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then

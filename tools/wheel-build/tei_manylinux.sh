@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the text-embeddings-router wheel for Linux x86_64 inside the manylinux_2_34 image
+# Build the text-embeddings-router pack folder for Linux x86_64 inside the manylinux_2_34 image
 # (AlmaLinux 9, glibc 2.34). Runs as root in the container.
 #
 # Reads:
@@ -8,13 +8,11 @@
 #   CUDA_CC              the CUDA compute capability to build for, for example 89; empty for the CPU build
 #   CUDA_PACKAGE_SUFFIX  the toolkit version in package names, for example 12-8
 #   CUDA_VERSION         the full toolkit version, for example 12.8.1; names the EULA text of the notice
-#   WHEEL_VERSION        the version of the wheel
-#   BUILD_NUMBER         the build number of the wheel
-#   BACKEND              the backend of the wheel build tag, for example cuda-sm89
+#   WHEEL_VERSION        the version of the pack
 #   WORK                 the repository checkout (bind mounted)
-#   OUT                  the directory for the wheel and its notes (bind mounted)
+#   OUT                  the directory for the pack folder and its notes (bind mounted)
 #   OWNER                uid:gid that owns the files left behind
-# Writes OUT/repaired/*.whl, OUT/license-expression.txt and, for a CUDA build, OUT/stubs/libcuda.so.1.
+# Writes OUT/pack-root, OUT/license-expression.txt, OUT/source-date-epoch and, for a CUDA build, OUT/stubs/libcuda.so.1.
 #
 # The CUDA runtime and the cuBLAS libraries are linked into the router as static libraries and are
 # not changed by this script, except that nvprune drops the GPU code of other architectures from
@@ -23,13 +21,13 @@
 
 set -euo pipefail
 
-: "${TEI_REPO:?}" "${TEI_TAG:?}" "${RUSTC_VERSION:?}" "${WHEEL_VERSION:?}" "${BUILD_NUMBER:?}" "${BACKEND:?}" "${WORK:?}" "${OUT:?}" "${OWNER:?}"
+: "${TEI_REPO:?}" "${TEI_TAG:?}" "${RUSTC_VERSION:?}" "${WHEEL_VERSION:?}" "${WORK:?}" "${OUT:?}" "${OWNER:?}"
 # shellcheck source=tools/wheel-build/pack_common.sh
 . "${WORK}/tools/wheel-build/pack_common.sh"
 CUDA_CC="${CUDA_CC:-}"
 jobs="$(nproc)"
 py=/opt/python/cp312-cp312/bin
-# The wheel build sees every package of its Python, and the Python of the image holds some. So it uses a new venv.
+# The Python of the image holds other packages, so the build tools go into a new venv.
 venv=/tmp/build-venv
 [ ! -e "${venv}" ] || { echo "tei_manylinux: an earlier build used this container (${venv} exists). Use a new one." >&2; exit 2; }
 
@@ -56,7 +54,7 @@ bash "${WORK}/tools/wheel-build/install_cargo_about.sh" /usr/local/bin
 
 src=/tmp/tei
 git clone -q --depth 1 --branch "${TEI_TAG}" "${TEI_REPO}" "${src}"
-# The wheel build, the retag and auditwheel stamp every entry with the commit time of the source.
+# auditwheel stamps every entry with the commit time of the source.
 export "$(bash "${WORK}/tools/wheel-build/source_date_epoch.sh" "${src}")"
 
 features=candle,http
@@ -100,24 +98,36 @@ binary="${src}/target/release/text-embeddings-router"
 test -x "${binary}"
 if [ -n "${CUDA_CC}" ]; then
   # The notice names the NVIDIA libraries that the build linked, and stops on one that Attachment A does not list.
-  "${py}/python" "${WORK}/tools/wheel-build/write_cuda_notice.py" "${WORK}/packaging/engine-wheel-tei/NOTICE-NVIDIA-CUDA" \
+  mkdir -p "${OUT}/pack-root/licenses"
+  "${py}/python" "${WORK}/tools/wheel-build/write_cuda_notice.py" "${OUT}/pack-root/licenses/NOTICE-NVIDIA-CUDA" \
     "${CUDA_VERSION}" "${build_log}"
 fi
 "${binary}" --version || true
 
 mkdir -p "${OUT}"
-export WHEEL_VERSION BUILD_NUMBER OPENSSL_LICENSE=/usr/share/licenses/openssl-libs/LICENSE.txt PYTHON="${venv}/bin/python"
-bash "${WORK}/tools/wheel-build/tei_wheel.sh" "${src}" "${binary}" "${features}" x86_64-unknown-linux-gnu \
-  "${BACKEND}" linux_x86_64 "${OUT}"
+export OPENSSL_LICENSE=/usr/share/licenses/openssl-libs/LICENSE.txt PYTHON="${venv}/bin/python"
+bash "${WORK}/tools/wheel-build/tei_pack.sh" "${src}" "${binary}" "${features}" x86_64-unknown-linux-gnu "${OUT}"
 
+# auditwheel copies each library that the manylinux policy does not give, from a throwaway wheel of the router.
+graft=/tmp/graft
+binary_wheel "${venv}/bin/python" "${binary}" "${WHEEL_VERSION}" linux_x86_64 "${graft}"
 # The router loads libcuda from the GPU driver; every other library is in the image or grafted.
 exclude=()
 [ -z "${CUDA_CC}" ] || exclude=(--exclude libcuda.so.1)
 auditwheel repair --plat manylinux_2_34_x86_64 --disable-isa-ext-check ${exclude[@]+"${exclude[@]}"} \
-  -w "${OUT}/repaired" "${OUT}"/dist/*.whl
+  -w "${graft}/repaired" "${graft}"/dist/*.whl
+"${venv}/bin/python" -m zipfile -e "${graft}"/repaired/*.whl "${graft}/unpacked"
+# The pack holds the grafted libraries beside the router, which finds them there.
+bin="${OUT}/pack-root/bin"
+cp "${graft}/unpacked/lilbee_engine_tei/bin/text-embeddings-router" "${bin}/"
+for lib in "${graft}"/unpacked/*.libs/*; do
+  [ ! -e "${lib}" ] || cp "${lib}" "${bin}/"
+done
+# shellcheck disable=SC2016  # $ORIGIN is a literal for the dynamic loader
+patchelf --set-rpath '$ORIGIN' "${bin}/text-embeddings-router"
 
 if [ -n "${CUDA_CC}" ]; then
   mkdir -p "${OUT}/stubs"
   cp "${cuda_dir}/lib64/stubs/libcuda.so" "${OUT}/stubs/libcuda.so.1"
 fi
-chown -R "${OWNER}" "${OUT}" "${WORK}/packaging/engine-wheel-tei"
+chown -R "${OWNER}" "${OUT}"
