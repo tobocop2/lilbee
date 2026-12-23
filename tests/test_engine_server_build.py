@@ -198,6 +198,15 @@ def test_the_version_output_of_a_path_engine_decides_the_state(
     assert _host == []
 
 
+def test_an_older_path_engine_is_answered_with_the_pack_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _host: list[str]
+) -> None:
+    _on_path(tmp_path, monkeypatch, _new(OLD_BUILD))
+    found = server_build()
+    assert found is not None
+    assert "lilbee engine install llama.cpp" in str(found.remedy)
+
+
 def test_the_version_printed_on_stderr_is_read(tmp_path: Path) -> None:
     _override(tmp_path, _new(OLD_BUILD), stream=">&2")
     found = server_build()

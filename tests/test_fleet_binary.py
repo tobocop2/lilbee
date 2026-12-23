@@ -13,6 +13,7 @@ import pytest
 from lilbee.core.config import cfg
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet import binary as binary_mod
+from lilbee.providers.fleet import engine_manifest
 from lilbee.providers.fleet import swap_config as swap_config_mod
 from lilbee.providers.fleet.binary import (
     EngineTool,
@@ -161,6 +162,7 @@ def test_llama_server_unset_falls_back_to_bundled_then_path(
         sys.modules, "lilbee_engine_llama_cpp", _fake_engine(wheel_dir, make_files=True)
     )
     monkeypatch.setattr(_WHICH, lambda _name: "/usr/local/bin/llama-server")
+    monkeypatch.setattr(engine_manifest, "MANIFESTS", {})  # no pack to install
     assert resolve_llama_server() == wheel_dir / "llama-server"
     monkeypatch.setitem(
         sys.modules, "lilbee_engine_llama_cpp", _fake_engine(empty_wheel_dir, make_files=False)
@@ -170,6 +172,7 @@ def test_llama_server_unset_falls_back_to_bundled_then_path(
 
 def test_llama_server_falls_back_to_path(monkeypatch: pytest.MonkeyPatch) -> None:
     cfg.llama_server_path = ""
+    monkeypatch.setattr(engine_manifest, "MANIFESTS", {})  # no pack to install
     monkeypatch.setattr(_WHICH, lambda _name: "/usr/local/bin/llama-server")
     assert resolve_llama_server() == Path("/usr/local/bin/llama-server")
 
@@ -530,6 +533,7 @@ class TestEngineResolutionSeal:
         monkeypatch.setattr(cfg, "llama_server_path", "")
         planted = _plant_host_binary(tmp_path, EngineTool.LLAMA_SERVER)
         monkeypatch.setenv("PATH", str(tmp_path))
+        monkeypatch.setattr(engine_manifest, "MANIFESTS", {})  # no pack to install
         assert resolve_llama_server() == planted
 
 

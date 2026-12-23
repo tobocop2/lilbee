@@ -1613,7 +1613,7 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         str,
         nullable=False,
         group=SettingGroup.API_KEYS,
-        help_text="llama-server path (empty: bundled wheel, PATH, then the engine pack)",
+        help_text="llama-server path (empty: bundled wheel, the engine pack, then PATH)",
         advanced=True,
     ),
     "engine_index_url": SettingDef(

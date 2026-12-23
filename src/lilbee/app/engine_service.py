@@ -34,7 +34,11 @@ from lilbee.core.config.enums import EngineSetting
 from lilbee.modelhub.registry import ModelRegistry
 from lilbee.providers.base import ProviderError
 from lilbee.providers.engine_params import resolve_model_path
-from lilbee.providers.fleet.binary import llama_server_ready
+from lilbee.providers.fleet.binary import (
+    EngineSource,
+    llama_server_ready,
+    llama_server_source,
+)
 from lilbee.providers.fleet.engine_index import PUBLISHED
 from lilbee.providers.fleet.engine_manifest import UnsupportedOsError, cell_key, host_cell
 from lilbee.providers.fleet.engine_record import wheel_cell
@@ -1231,14 +1235,9 @@ def _install_router(
 
 
 def _pack_installable() -> bool:
-    """True on a computer where no wheel, path or PATH entry supplies llama.cpp."""
-    from lilbee.providers.fleet.binary import EngineTool, resolve_engine_tool
-
-    try:
-        resolve_engine_tool(EngineTool.LLAMA_SERVER, install=False)
-    except ProviderError:
-        return True
-    return False
+    """True on a computer where no wheel or configured path supplies llama.cpp."""
+    found = llama_server_source()
+    return found is None or found[0] not in (EngineSource.OVERRIDE, EngineSource.WHEEL)
 
 
 def _install_llama_pack(

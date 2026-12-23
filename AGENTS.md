@@ -87,7 +87,7 @@ All settings except `linked_roots` override via environment variables:
 - `LILBEE_OCR_TIMEOUT` — per-page vision OCR timeout in seconds (default: `300`, `0` = no limit)
 - `LILBEE_SSE_HEARTBEAT_INTERVAL` — seconds between SSE heartbeat events when the producer queue is idle (default: `30`). Set to `0` to disable.
 - `LILBEE_LLM_PROVIDER` — provider: `auto` (default; runs models locally on the managed `llama-server` fleet) or `remote` (external OpenAI-compatible endpoint; requires `pip install lilbee[providers]`).
-- `LILBEE_LLAMA_SERVER_PATH`: path to a `llama-server` binary; when set it always wins, even over the bundled wheel (default: the bundled wheel's binary, else PATH)
+- `LILBEE_LLAMA_SERVER_PATH`: path to a `llama-server` binary; when set it always wins, even over the bundled wheel (default: the bundled wheel's binary, else the llama.cpp pack, installed on first use, else PATH when the pack cannot install)
 - `LILBEE_ENGINE_INDEX_URL`: URL of the published list of engine packs that `lilbee engine update` reads (default: the `engine-index` release of lilbee-engine-packs; empty turns the check off)
 - `LILBEE_RELEASE_CHECK_URL`: URL that lilbee reads once a day to name a newer release and its upgrade command (default: the latest GitHub release of lilbee; empty turns the check off)
 - `LILBEE_OLLAMA_BASE_URL` — Ollama server URL (blank uses `http://localhost:11434`)

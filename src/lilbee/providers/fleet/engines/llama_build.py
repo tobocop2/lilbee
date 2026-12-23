@@ -55,7 +55,8 @@ _FAILED_LOAD = (
 _REMEDIES = {
     EngineSource.OVERRIDE: "Point LILBEE_LLAMA_SERVER_PATH at a newer llama-server, or unset it.",
     EngineSource.PATH: (
-        "Update that llama-server, or remove it from PATH so that lilbee uses its llama.cpp pack."
+        "Update that llama-server, or run 'lilbee engine install llama.cpp' "
+        "to use the llama.cpp pack."
     ),
     EngineSource.WHEEL: "Reinstall lilbee so that its engine matches.",
 }
