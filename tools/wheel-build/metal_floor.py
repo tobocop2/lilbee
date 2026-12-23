@@ -1,6 +1,6 @@
-"""Fail when a Metal library in a wheel targets a newer macOS than the platform tag names.
+"""Fail when a Metal library in a pack targets a newer macOS than the platform tag names.
 
-Usage: metal_floor.py <wheel> <platform tag>
+Usage: metal_floor.py <pack folder> <platform tag>
 
 The layout of the library header is the one that Metal.jl reads and writes (read_metallib in
 src/metallib/model.jl of https://github.com/JuliaGPU/Metal.jl).
@@ -11,7 +11,6 @@ from __future__ import annotations
 import re
 import struct
 import sys
-import zipfile
 from pathlib import Path
 
 # Two letters after these four bytes are the name of a Metal class, MTLBuffer for example. The two
@@ -42,31 +41,31 @@ def target(data: bytes, start: int, place: str) -> Version:
     return major, minor, patch
 
 
-def targets(wheel: Path) -> list[Version]:
-    """The macOS version of each Metal library in a wheel, also of one inside another file."""
+def targets(pack: Path) -> list[Version]:
+    """The macOS version of each Metal library in a pack, also of one inside another file."""
     found = []
-    with zipfile.ZipFile(wheel) as archive:
-        for name in archive.namelist():
-            data = archive.read(name)
-            for match in LIBRARY.finditer(data):
-                place = f"the Metal library at byte {match.start()} of {name}"
-                found.append(target(data, match.start(), place))
+    for path in sorted(p for p in pack.rglob("*") if p.is_file()):
+        data = path.read_bytes()
+        for match in LIBRARY.finditer(data):
+            name = path.relative_to(pack).as_posix()
+            place = f"the Metal library at byte {match.start()} of {name}"
+            found.append(target(data, match.start(), place))
     return found
 
 
-def check(wheel: Path, platform: str) -> None:
+def check(pack: Path, platform: str) -> None:
     tag = re.fullmatch(r"macosx_([0-9]+)_([0-9]+)_arm64", platform)
     if tag is None:
         raise SystemExit(f"metal_floor: the platform {platform} names no macOS version for arm64")
-    found = targets(wheel)
+    found = targets(pack)
     if not found:
         raise SystemExit(
-            f"metal_floor: {wheel.name} holds no Metal library, so its macOS floor is unknown"
+            "metal_floor: the pack holds no Metal library, so its macOS floor is unknown"
         )
     named, needed = (int(tag[1]), int(tag[2]), 0), max(found)
     if needed > named:
         raise SystemExit(
-            f"metal_floor: the Metal libraries of {wheel.name} need macOS {text(needed)}, "
+            f"metal_floor: the Metal libraries of the pack need macOS {text(needed)}, "
             f"but its tag names macOS {text(named)}"
         )
 

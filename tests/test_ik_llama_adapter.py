@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import fnmatch
 import hashlib
+import io
 import json
 import os
 import re
@@ -12,6 +13,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 import zipfile
 from pathlib import Path
 from typing import Any, cast
@@ -855,10 +857,9 @@ def test_the_build_script_strips_exactly_the_first_party_files() -> None:
 # The ik cells of the packs repository build the wheels that the shipped table names.
 # tests/shell/pack_ik.bats tests the script that builds and checks one cell.
 
-_WHEEL_CHECK = _BUILD_SCRIPT.parent / "check_ik_wheel.py"
+_WHEEL_CHECK = _BUILD_SCRIPT.parent / "check_ik_pack.py"
 _THIRD = "licenses/THIRD-PARTY/ik_llama.cpp/"
 _GRANT = "Permission is hereby granted, free of charge, to any person obtaining a copy"
-_DIST = f"lilbee_engine_ik_llama_cpp-{ik_llama.VERSION}.dist-info/"
 
 
 def _workflow_job(name: str) -> dict[str, Any]:
@@ -1118,7 +1119,7 @@ _LIBGOMP_NOTICE = (
 
 
 def _notice_entries(backend: str) -> dict[str, str]:
-    """A wheel that holds every notice the check wants, each with the text it wants."""
+    """A pack that holds every notice the check wants, each with the text it wants."""
     apache = (_BUILD_SCRIPT.parent / "LICENSE-Apache-2.0").read_text(encoding="utf-8")
     entries = {
         "licenses/LICENSE-ik_llama.cpp": f"MIT License\n\n{_GRANT}",
@@ -1152,25 +1153,24 @@ def _run_wheel_check(
     metadata: str | None = None,
     pin_commit: str | None = None,
     adapter_without: str | None = None,
-    metadata_files: int = 1,
 ) -> subprocess.CompletedProcess[str]:
-    """Run the check on a fake wheel: *built* is the job's expression, *metadata* the wheel's.
+    """Run the check on a fake pack: *built* is the job's expression, *metadata* the pack's.
 
-    The wheel holds the entry *empty_first* two times: first empty, then with its text.
+    The pack holds the entry *empty_first* two times: first empty, then with its text.
     """
     pinned = (ik_llama._CUDA_LICENCES if backend == "cuda" else ik_llama._CPU_LICENCES)[0]
     entries = _notice_entries(backend)
     entries.update(text or {})
-    wheel = tmp_path / "ik.whl"
-    with zipfile.ZipFile(wheel, "w") as archive:
-        if empty_first is not None:
-            archive.writestr(_DIST + empty_first, "")
-        for name, body in entries.items():
-            if drop is None or not name.endswith(drop):
-                archive.writestr(_DIST + name, body)
-        for number in range(metadata_files):
-            folder = _DIST if number == 0 else f"other-{number}.dist-info/"
-            archive.writestr(folder + "METADATA", f"License-Expression: {metadata or pinned}\n")
+    members = [(empty_first, "")] if empty_first is not None else []
+    members += [(n, body) for n, body in entries.items() if drop is None or not n.endswith(drop)]
+    members.append(("pack.json", json.dumps({"license": metadata or pinned})))
+    pack = tmp_path / "ik.tar.gz"
+    with tarfile.open(pack, "w:gz") as archive:
+        for name, body in members:
+            data = body.encode()
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
     adapter = Path(ik_llama.__file__)
     if adapter_without is not None:
         source = adapter.read_text(encoding="utf-8")
@@ -1182,7 +1182,7 @@ def _run_wheel_check(
     commit = pin_commit or ik_llama.IK_LLAMA_COMMIT
     pin_file.write_text(f"IK_LLAMA_COMMIT={commit}\n", encoding="utf-8")
     argv = [
-        str(wheel),
+        str(pack),
         backend,
         built or pinned,
         ik_llama.IK_LLAMA_COMMIT,
@@ -1198,7 +1198,7 @@ def _run_wheel_check(
 
 
 @pytest.mark.parametrize("backend", ["cpu", "cuda"])
-def test_the_wheel_check_accepts_a_wheel_with_every_notice(tmp_path: Path, backend: str) -> None:
+def test_the_pack_check_accepts_a_wheel_with_every_notice(tmp_path: Path, backend: str) -> None:
     done = _run_wheel_check(tmp_path, backend)
     assert done.returncode == 0, done.stderr
     assert "ok" in done.stdout
@@ -1215,7 +1215,7 @@ _REQUIRED_NOTICES = [
 
 
 @pytest.mark.parametrize("notice", _REQUIRED_NOTICES)
-def test_the_wheel_check_refuses_a_wheel_without_a_notice(tmp_path: Path, notice: str) -> None:
+def test_the_pack_check_refuses_a_wheel_without_a_notice(tmp_path: Path, notice: str) -> None:
     done = _run_wheel_check(tmp_path, "cpu", drop=notice)
     assert done.returncode != 0
     assert "the wheel holds 0 entries that end with " in done.stderr
@@ -1223,7 +1223,7 @@ def test_the_wheel_check_refuses_a_wheel_without_a_notice(tmp_path: Path, notice
 
 
 @pytest.mark.parametrize("notice", [n for n in _REQUIRED_NOTICES if n.endswith("NOTICE")])
-def test_the_wheel_check_refuses_a_notice_that_holds_no_licence_text(
+def test_the_pack_check_refuses_a_notice_that_holds_no_licence_text(
     tmp_path: Path, notice: str
 ) -> None:
     name = next(n for n in _notice_entries("cpu") if n.endswith(notice))
@@ -1259,41 +1259,32 @@ _NOTICE_PHRASES = [
 
 
 @pytest.mark.parametrize(("notice", "phrase"), _NOTICE_PHRASES)
-def test_the_wheel_check_refuses_a_notice_that_lacks_one_phrase(
+def test_the_pack_check_refuses_a_notice_that_lacks_one_phrase(
     tmp_path: Path, notice: str, phrase: str
 ) -> None:
     whole = _notice_entries("cuda")[notice]
     assert phrase in whole
     done = _run_wheel_check(tmp_path, "cuda", text={notice: whole.replace(phrase, "")})
     assert done.returncode == 1
-    assert done.stderr.splitlines() == [f"dist-info/{notice} lacks the text: {phrase}"]
+    assert done.stderr.splitlines() == [f"{notice} lacks the text: {phrase}"]
 
 
 @pytest.mark.parametrize("notice", _notice_entries("cuda"))
-def test_the_wheel_check_refuses_a_notice_that_the_wheel_holds_two_times(
+def test_the_pack_check_refuses_a_notice_that_the_wheel_holds_two_times(
     tmp_path: Path, notice: str
 ) -> None:
-    with pytest.warns(UserWarning, match="Duplicate name"):
-        done = _run_wheel_check(tmp_path, "cuda", empty_first=notice)
+    done = _run_wheel_check(tmp_path, "cuda", empty_first=notice)
     assert done.returncode == 1
-    refusal = f"the wheel holds 2 entries that end with dist-info/{notice}, not one"
+    refusal = f"the pack holds 2 entries that end with {notice}, not one"
     if notice.endswith("LICENSE-Apache-2.0"):
         refusal = "the Apache-2.0 text is in 2 licence files, not one"
     assert refusal in done.stderr
 
 
-def test_the_wheel_check_refuses_two_metadata_entries_with_one_name(tmp_path: Path) -> None:
-    with pytest.warns(UserWarning, match="Duplicate name"):
-        done = _run_wheel_check(tmp_path, "cpu", empty_first="METADATA")
-    assert done.returncode == 1
-    refusal = "the wheel holds 2 entries that end with .dist-info/METADATA, not one"
-    assert done.stderr.splitlines() == [refusal]
-
-
 @pytest.mark.parametrize(
     ("length", "problems"), [(19999, ["NOTICE-NVIDIA-CUDA is shorter than the EULA"]), (20000, [])]
 )
-def test_the_wheel_check_wants_a_cuda_notice_of_the_length_of_the_eula(
+def test_the_pack_check_wants_a_cuda_notice_of_the_length_of_the_eula(
     tmp_path: Path, length: int, problems: list[str]
 ) -> None:
     notice = "Attachment A: libcudart libcublas libcublasLt".ljust(length, ".")
@@ -1302,7 +1293,7 @@ def test_the_wheel_check_wants_a_cuda_notice_of_the_length_of_the_eula(
     assert done.returncode == len(problems)
 
 
-def test_the_wheel_check_refuses_a_cuda_notice_without_the_eula(tmp_path: Path) -> None:
+def test_the_pack_check_refuses_a_cuda_notice_without_the_eula(tmp_path: Path) -> None:
     done = _run_wheel_check(tmp_path, "cuda", text={"licenses/NOTICE-NVIDIA-CUDA": "NVIDIA\n"})
     assert done.returncode != 0
     assert "NOTICE-NVIDIA-CUDA lacks the text: Attachment A" in done.stderr
@@ -1310,16 +1301,16 @@ def test_the_wheel_check_refuses_a_cuda_notice_without_the_eula(tmp_path: Path) 
     assert _run_wheel_check(tmp_path, "cuda", drop="NOTICE-NVIDIA-CUDA").returncode != 0
 
 
-def test_the_wheel_check_wants_the_runtime_notice_in_a_cpu_wheel_only(tmp_path: Path) -> None:
+def test_the_pack_check_wants_the_runtime_notice_in_a_cpu_wheel_only(tmp_path: Path) -> None:
     missing = _run_wheel_check(tmp_path, "cpu", drop="NOTICE-libgomp")
     assert missing.returncode == 1
-    assert "the wheel holds 0 entries that end with dist-info/licenses/NOTICE-libgomp" in (
+    assert "the pack holds 0 entries that end with licenses/NOTICE-libgomp" in (
         missing.stderr
     )
     bare = _run_wheel_check(tmp_path, "cpu", text={"licenses/NOTICE-libgomp": "libgomp\n"})
     assert bare.returncode == 1
     assert bare.stderr.splitlines() == [
-        "dist-info/licenses/NOTICE-libgomp lacks the text: GCC RUNTIME LIBRARY EXCEPTION"
+        "licenses/NOTICE-libgomp lacks the text: GCC RUNTIME LIBRARY EXCEPTION"
     ]
     assert "licenses/NOTICE-libgomp" not in _notice_entries("cuda")
     assert _run_wheel_check(tmp_path, "cuda").returncode == 0
@@ -1346,7 +1337,7 @@ def test_the_build_script_turns_openmp_off_for_cuda_only() -> None:
     )
 
 
-def test_the_wheel_check_wants_the_apache_text_once(tmp_path: Path) -> None:
+def test_the_pack_check_wants_the_apache_text_once(tmp_path: Path) -> None:
     missing = _run_wheel_check(tmp_path, "cpu", drop="LICENSE-Apache-2.0")
     assert missing.returncode != 0
     assert "the Apache-2.0 text is in 0 licence files" in missing.stderr
@@ -1356,55 +1347,49 @@ def test_the_wheel_check_wants_the_apache_text_once(tmp_path: Path) -> None:
     assert "the Apache-2.0 text is in 2 licence files" in twice.stderr
 
 
-def test_the_wheel_check_refuses_an_expression_that_the_pin_does_not_name(tmp_path: Path) -> None:
+def test_the_pack_check_refuses_an_expression_that_the_pin_does_not_name(tmp_path: Path) -> None:
     stated = "MIT AND Apache-2.0"
     done = _run_wheel_check(tmp_path, "cpu", built=stated, metadata=stated)
     assert done.returncode != 0
-    refusal = f"the lilbee pin names {ik_llama._CPU_LICENCES}, the wheel states {stated}"
+    refusal = f"the lilbee pin names {ik_llama._CPU_LICENCES}, the pack states {stated}"
     assert refusal in done.stderr
-    assert "METADATA lacks" not in done.stderr
+    assert "pack.json states" not in done.stderr
 
 
-def test_the_wheel_check_refuses_a_wheel_whose_metadata_differs_from_the_build(
+def test_the_pack_check_refuses_a_pack_whose_expression_differs_from_the_build(
     tmp_path: Path,
 ) -> None:
     done = _run_wheel_check(tmp_path, "cpu", metadata="MIT")
     assert done.returncode != 0
-    assert f"METADATA lacks License-Expression: {ik_llama._CPU_LICENCES[0]}" in done.stderr
+    refusal = f"pack.json states the licence 'MIT', not {ik_llama._CPU_LICENCES[0]!r}"
+    assert refusal in done.stderr
 
 
-def test_the_wheel_check_refuses_a_pin_for_another_commit(tmp_path: Path) -> None:
+def test_the_pack_check_refuses_a_pin_for_another_commit(tmp_path: Path) -> None:
     done = _run_wheel_check(tmp_path, "cpu", pin_commit="0" * 40)
     assert done.returncode != 0
     assert "another ik_llama.cpp commit" in done.stderr
 
 
 @pytest.mark.parametrize("name", ["_CPU_LICENCES", "_CUDA_LICENCES"])
-def test_the_wheel_check_refuses_an_adapter_without_a_pin(tmp_path: Path, name: str) -> None:
+def test_the_pack_check_refuses_an_adapter_without_a_pin(tmp_path: Path, name: str) -> None:
     done = _run_wheel_check(tmp_path, "cpu", adapter_without=name)
     assert done.returncode != 0
     assert f"the adapter at the lilbee tag has no {name}" in done.stderr
 
 
-@pytest.mark.parametrize("count", [0, 2])
-def test_the_wheel_check_wants_one_metadata_file(tmp_path: Path, count: int) -> None:
-    done = _run_wheel_check(tmp_path, "cpu", metadata_files=count)
-    assert done.returncode != 0
-    assert f"the wheel holds {count} entries that end with .dist-info/METADATA" in done.stderr
-
-
-def test_the_wheel_check_refuses_a_long_cuda_notice_that_names_no_library(tmp_path: Path) -> None:
+def test_the_pack_check_refuses_a_long_cuda_notice_that_names_no_library(tmp_path: Path) -> None:
     notice = {"licenses/NOTICE-NVIDIA-CUDA": "Attachment A\n" + "EULA text. " * 3000}
     done = _run_wheel_check(tmp_path, "cuda", text=notice)
     assert done.returncode != 0
     assert done.stderr.splitlines() == [
-        f"dist-info/{_NVIDIA} lacks the text: {library}"
+        f"{_NVIDIA} lacks the text: {library}"
         for library in ("libcublasLt", "libcudart", "libcublas")
     ]
 
 
-def test_the_wheel_check_without_its_arguments_prints_the_usage() -> None:
+def test_the_pack_check_without_its_arguments_prints_the_usage() -> None:
     argv = [sys.executable, "-I", str(_WHEEL_CHECK)]
     done = subprocess.run(argv, capture_output=True, encoding="utf-8", check=False)
     assert done.returncode == 1
-    assert "Usage: check_ik_wheel.py" in done.stderr
+    assert "Usage: check_ik_pack.py" in done.stderr

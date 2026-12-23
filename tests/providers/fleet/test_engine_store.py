@@ -1221,8 +1221,8 @@ def test_the_windows_pack_workflow_writes_the_notice_the_check_reads() -> None:
             1,
         ),
         "pack_mistralrs.sh": ((tools / "pack_mistralrs.sh").read_text(encoding="utf-8"), 1),
-        "check_mistralrs_wheel.sh": (
-            (tools / "check_mistralrs_wheel.sh").read_text(encoding="utf-8"),
+        "check_mistralrs_pack.sh": (
+            (tools / "check_mistralrs_pack.sh").read_text(encoding="utf-8"),
             1,
         ),
     }

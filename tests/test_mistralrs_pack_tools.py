@@ -7,12 +7,11 @@ import importlib.util
 import io
 import os
 import shutil
-import stat
 import struct
 import subprocess
 import sys
-import sysconfig
 import tarfile
+import tempfile
 import time
 import zipfile
 from pathlib import Path
@@ -27,13 +26,13 @@ from tests._pe_fixture import pe_file
 TOOLS = Path(__file__).resolve().parents[1] / "tools" / "wheel-build"
 QA = Path(__file__).resolve().parents[1] / "tools" / "qa"
 WHEEL_SERVER = QA.parents[1] / "src" / "lilbee" / "providers" / "fleet" / "wheel_server.py"
-PACKAGING = Path(__file__).resolve().parents[1] / "packaging" / "engine-wheel-mistral-rs"
 
 
 def _load(name: str) -> ModuleType:
     spec = importlib.util.spec_from_file_location(name, TOOLS / f"{name}.py")
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -41,6 +40,7 @@ def _load(name: str) -> ModuleType:
 repack = _load("repack_mistralrs")
 rust_licences = _load("rust_licences")
 rust_notices = _load("rust_notices")
+pack_archive = _load("pack_archive")
 
 
 def _tar(path: Path, entries: dict[str, bytes]) -> Path:
@@ -303,11 +303,6 @@ def _tree(tmp_path: Path) -> Path:
     root = tmp_path / "lilbee"
     if not root.exists():
         shutil.copytree(TOOLS, root / "tools" / "wheel-build")
-        shutil.copytree(
-            PACKAGING,
-            root / "packaging" / PACKAGING.name,
-            ignore=shutil.ignore_patterns("bin", "__pycache__", "*.egg-info"),
-        )
         (root / "tools" / "qa").mkdir()
         shutil.copy(QA / "assert_engine_bundle.py", root / "tools" / "qa")
         # The script loads the wheel rules of the engine server from the source tree beside it.
@@ -338,79 +333,89 @@ def _pack_stage(tmp_path: Path, stage: str, **env: str) -> subprocess.CompletedP
     )
 
 
-_INFO = "lilbee_engine_mistral_rs-0.9.5.dist-info"
-_LICENCES = f"{_INFO}/licenses"
 _EXPRESSION = "MIT AND MPL-2.0 AND OpenSSL"
-_HOST_PLATFORM = sysconfig.get_platform().replace("-", "_").replace(".", "_")
+_HOST_PLATFORM = (
+    "macosx_14_0_arm64"
+    if sys.platform == "darwin"
+    else "win_amd64"
+    if sys.platform == "win32"
+    else "manylinux_2_35_x86_64"
+)
 _HELD = {
-    f"{_LICENCES}/LICENSE-mistral.rs": "mit",
-    f"{_LICENCES}/SOURCE-MPL-2.0": "mpl",
-    f"{_LICENCES}/NOTICE-OpenSSL": "ssl",
-    f"{_LICENCES}/NOTICE-MICROSOFT-VC-RUNTIME": "vc",
-    f"{_LICENCES}/THIRD-PARTY/mistral.rs/MIT-001.txt": "mit",
-    f"{_LICENCES}/THIRD-PARTY/vendored/mistral.rs__NOTICE": "notice",
+    "licenses/LICENSE-mistral.rs": "mit",
+    "licenses/SOURCE-MPL-2.0": "mpl",
+    "licenses/NOTICE-OpenSSL": "ssl",
+    "licenses/NOTICE-MICROSOFT-VC-RUNTIME": "vc",
+    "licenses/THIRD-PARTY/mistral.rs/MIT-001.txt": "mit",
+    "licenses/THIRD-PARTY/vendored/mistral.rs__NOTICE": "notice",
 }
 
 
-def _wheel(
+def _pack(
     tmp_path: Path,
     drop: str | None = None,
     tool: bytes = b"#!/bin/sh\necho mistralrs 0.9.5\n",
     tool_mode: int = 0o755,
-    tag: str = f"py3-none-{_HOST_PLATFORM}",
-    name_tag: str = f"1.cpu-py3-none-{_HOST_PLATFORM}",
+    platform: str = _HOST_PLATFORM,
+    build: int = 1,
+    backend: str = "cpu",
     expression: str = _EXPRESSION,
-    newline: str = "\n",
     more: dict[str, bytes] | None = None,
-    description: str = "",
 ) -> Path:
-    """An installable mistral.rs wheel that a check passes, unless an argument breaks it."""
+    """A mistral.rs pack archive that a check passes, unless an argument breaks it."""
     files: dict[str, bytes] = {
-        "lilbee_engine_mistral_rs/__init__.py": b"",
-        "lilbee_engine_mistral_rs/bin/mistralrs": tool,
-        f"{_INFO}/METADATA": (
-            "Metadata-Version: 2.4\nName: lilbee-engine-mistral-rs\nVersion: 0.9.5\n"
-            f"License-Expression: {expression}\n" + (f"\n{description}\n" if description else "")
-        )
-        .replace("\n", newline)
-        .encode(),
-        f"{_INFO}/WHEEL": (
-            "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\n"
-            f"Tag: {tag}\nBuild: 1.cpu\n"
-        )
-        .replace("\n", newline)
-        .encode(),
+        "bin/mistralrs": tool,
         **{name: text.encode() for name, text in _HELD.items()},
         **(more or {}),
     }
     if drop is not None:
         files = {name: data for name, data in files.items() if not name.startswith(drop)}
-    files[f"{_INFO}/RECORD"] = "".join(f"{name},,\n" for name in files).encode()
-    wheel = tmp_path / f"lilbee_engine_mistral_rs-0.9.5-{name_tag}.whl"
-    with zipfile.ZipFile(wheel, "w") as archive:
-        for name, data in files.items():
-            info = zipfile.ZipInfo(name)
-            mode = tool_mode if "/bin/mistralrs" in name else 0o644
-            info.external_attr = (stat.S_IFREG | mode) << 16
-            archive.writestr(info, data)
-    return wheel
+    root = Path(tempfile.mkdtemp(dir=tmp_path))
+    for name, data in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        path.chmod(tool_mode if name == "bin/mistralrs" else 0o644)
+    # A pack needs a file in bin/ to be written at all.
+    (root / "bin").mkdir(exist_ok=True)
+    (root / "bin" / "README").write_bytes(b"")
+    (root / "licenses").mkdir(exist_ok=True)
+    (root / "licenses" / "README").write_bytes(b"")
+    host, min_os = pack_archive.host_of(platform)
+    pack = pack_archive.Pack("mistral.rs", "0.9.5", build, host, min_os, backend, expression)
+    return pack_archive.write(root, Path(tempfile.mkdtemp(dir=tmp_path)), pack)
+
+
+def _unpacked(tmp_path: Path, archive: Path) -> Path:
+    folder = Path(tempfile.mkdtemp(dir=tmp_path))
+    pack_archive.unpack(archive, folder)
+    return folder
 
 
 def _check(
     tmp_path: Path,
-    wheel: Path,
+    pack: Path,
     stage: str = "main",
     crates: Path | None = None,
     expression: str = _EXPRESSION,
     **env: str,
 ) -> subprocess.CompletedProcess[str]:
-    """Run the wheel check, or one stage of it, the way the pack script does."""
+    """Run the pack check, or one stage of it, the way the pack script does.
+
+    A stage that reads an unpacked pack receives the folder of *pack*, which may be a folder already.
+    """
     if crates is None:
         crates = tmp_path / "crate-licences.txt"
         crates.write_text("MIT\nMPL-2.0\nOpenSSL\n", encoding="utf-8", newline="\n")
-    script = _tree(tmp_path) / "tools" / "wheel-build" / "check_mistralrs_wheel.sh"
-    args = [wheel.as_posix()]
-    if stage in ("main", "check_licences"):
+    script = _tree(tmp_path) / "tools" / "wheel-build" / "check_mistralrs_pack.sh"
+    if stage not in ("main", "check_identity") and pack.is_file():
+        pack = _unpacked(tmp_path, pack)
+    args = [pack.as_posix()]
+    if stage == "main":
+        args += [crates.as_posix(), expression]
+    elif stage == "check_identity":
+        args += [expression]
+    elif stage == "check_licences":
         args += [crates.as_posix(), expression]
     settings = {
         "RUNNER_OS": "Linux",
@@ -418,6 +423,7 @@ def _check(
         "BACKEND": "cpu",
         "PLATFORM": _HOST_PLATFORM,
         "BUILD_NUMBER": "1",
+        "MISTRALRS_TAG": "v0.9.5",
         "MISTRALRS_CHAT_MODEL": "owner/model",
         **env,
     }
@@ -439,14 +445,8 @@ def _check(
 
 
 @pytest.mark.parametrize("runner", ["Linux", "macOS", "Windows"])
-def test_the_check_passes_a_wheel_that_holds_every_licence(tmp_path: Path, runner: str) -> None:
-    done = _check(tmp_path, _wheel(tmp_path), "check_licences", RUNNER_OS=runner)
-    assert done.returncode == 0, done.stdout + done.stderr
-
-
-@pytest.mark.parametrize("stage", ["check_tag", "check_licences"])
-def test_the_check_reads_the_crlf_files_of_a_windows_build(tmp_path: Path, stage: str) -> None:
-    done = _check(tmp_path, _wheel(tmp_path, newline="\r\n"), stage, RUNNER_OS="Windows")
+def test_the_check_passes_a_pack_that_holds_every_licence(tmp_path: Path, runner: str) -> None:
+    done = _check(tmp_path, _pack(tmp_path), "check_licences", RUNNER_OS=runner)
     assert done.returncode == 0, done.stdout + done.stderr
 
 
@@ -460,12 +460,12 @@ def test_the_check_reads_the_crlf_files_of_a_windows_build(tmp_path: Path, stage
         ("THIRD-PARTY/vendored/", "the vendored notices"),
     ],
 )
-def test_the_check_fails_a_wheel_that_lacks_a_licence(
+def test_the_check_fails_a_pack_that_lacks_a_licence(
     tmp_path: Path, missing: str, named: str
 ) -> None:
-    bad = _check(tmp_path, _wheel(tmp_path, drop=f"{_LICENCES}/{missing}"), "check_licences")
+    bad = _check(tmp_path, _pack(tmp_path, drop=f"licenses/{missing}"), "check_licences")
     assert bad.returncode == 1
-    assert f"wheel lacks {named}" in bad.stderr
+    assert f"pack lacks {named}" in bad.stderr
 
 
 @pytest.mark.parametrize("kind", ["missing", "folder", "empty"])
@@ -475,66 +475,52 @@ def test_the_check_fails_without_the_list_of_crate_licences(tmp_path: Path, kind
         crates.mkdir()
     elif kind == "empty":
         crates.touch()
-    wheel = _wheel(tmp_path, drop=f"{_LICENCES}/NOTICE-OpenSSL")
-    bad = _check(tmp_path, wheel, "check_licences", crates=crates)
+    pack = _pack(tmp_path, drop="licenses/NOTICE-OpenSSL")
+    bad = _check(tmp_path, pack, "check_licences", crates=crates)
     assert bad.returncode == 1
     assert "no crate licences in" in bad.stderr
 
 
-def test_the_whole_check_stops_at_a_wheel_that_lacks_a_licence(tmp_path: Path) -> None:
-    bad = _check(tmp_path, _wheel(tmp_path, drop=f"{_LICENCES}/NOTICE-OpenSSL"))
+def test_the_whole_check_stops_at_a_pack_that_lacks_a_licence(tmp_path: Path) -> None:
+    bad = _check(tmp_path, _pack(tmp_path, drop="licenses/NOTICE-OpenSSL"))
     assert bad.returncode == 1
-    assert "wheel lacks NOTICE-OpenSSL" in bad.stderr
+    assert "pack lacks NOTICE-OpenSSL" in bad.stderr
     assert "mistralrs:" not in bad.stdout
 
 
-def test_the_check_fails_a_wheel_with_another_licence_expression(tmp_path: Path) -> None:
-    bad = _check(tmp_path, _wheel(tmp_path, expression="MIT"), "check_licences")
+def test_the_check_fails_a_pack_with_another_licence_expression(tmp_path: Path) -> None:
+    bad = _check(tmp_path, _pack(tmp_path, expression="MIT"), "check_identity")
     assert bad.returncode == 1
-    assert f"wheel lacks the licence expression {_EXPRESSION}" in bad.stderr
-
-
-def test_the_check_ignores_a_licence_expression_in_the_description(tmp_path: Path) -> None:
-    wheel = _wheel(tmp_path, expression="MIT", description=f"License-Expression: {_EXPRESSION}")
-    bad = _check(tmp_path, wheel, "check_licences")
-    assert bad.returncode == 1
-    assert f"wheel lacks the licence expression {_EXPRESSION}" in bad.stderr
+    assert f"license 'MIT', expected '{_EXPRESSION}'" in bad.stderr
 
 
 @pytest.mark.parametrize(("runner", "status"), [("Linux", 0), ("macOS", 0), ("Windows", 1)])
-def test_only_a_windows_wheel_needs_the_runtime_notice(
+def test_only_a_windows_pack_needs_the_runtime_notice(
     tmp_path: Path, runner: str, status: int
 ) -> None:
-    wheel = _wheel(tmp_path, drop=f"{_LICENCES}/NOTICE-MICROSOFT")
-    done = _check(tmp_path, wheel, "check_licences", RUNNER_OS=runner)
+    pack = _pack(tmp_path, drop="licenses/NOTICE-MICROSOFT")
+    done = _check(tmp_path, pack, "check_licences", RUNNER_OS=runner)
     assert done.returncode == status
-    assert ("wheel lacks the Visual C++ runtime notice" in done.stderr) == bool(status)
+    assert ("pack lacks the Visual C++ runtime notice" in done.stderr) == bool(status)
 
 
 @pytest.mark.parametrize(
-    ("broken", "message"),
-    [
-        ({"name_tag": f"1.cuda-py3-none-{_HOST_PLATFORM}"}, "wrong tag on"),
-        ({"name_tag": "1.cpu-py3-none-any"}, "wrong tag on"),
-        ({"name_tag": f"2.cpu-py3-none-{_HOST_PLATFORM}"}, "wrong tag on"),
-        ({"tag": "py3-none-any"}, "lacks the tag py3-none-"),
-    ],
+    "broken", [{"backend": "cuda"}, {"platform": "win_amd64"}, {"build": 2}]
 )
-def test_the_whole_check_fails_a_wheel_with_a_wrong_tag(
-    tmp_path: Path, broken: dict[str, str], message: str
+def test_the_whole_check_fails_a_pack_with_a_wrong_name(
+    tmp_path: Path, broken: dict[str, str]
 ) -> None:
-    bad = _check(tmp_path, _wheel(tmp_path, **broken))
+    bad = _check(tmp_path, _pack(tmp_path, **broken), PLATFORM="manylinux_2_35_x86_64")
     assert bad.returncode == 1
-    assert message in bad.stderr
+    assert "wrong name" in bad.stderr
 
 
-def test_the_tag_check_takes_the_build_number_of_the_cell(tmp_path: Path) -> None:
-    second = _wheel(tmp_path, name_tag=f"2.cpu-py3-none-{_HOST_PLATFORM}")
-    ok = _check(tmp_path, second, "check_tag", BUILD_NUMBER="2")
+def test_the_identity_check_takes_the_build_number_of_the_cell(tmp_path: Path) -> None:
+    ok = _check(tmp_path, _pack(tmp_path, build=2), "check_identity", BUILD_NUMBER="2")
     assert ok.returncode == 0, ok.stdout + ok.stderr
-    first = _check(tmp_path, _wheel(tmp_path), "check_tag", BUILD_NUMBER="2")
+    first = _check(tmp_path, _pack(tmp_path), "check_identity", BUILD_NUMBER="2")
     assert first.returncode == 1
-    assert "wrong tag on" in first.stderr
+    assert "wrong name" in first.stderr
 
 
 _AIR_15 = b"\0air64-apple-macosx15.0.0\0"
@@ -554,15 +540,15 @@ def _library(
     return struct.pack("<4sHHHBBHBBQ", b"MTLB", *version) + body
 
 
-def _metal_wheel(
+def _metal_pack(
     tmp_path: Path, platform: str, *parts: bytes, more: dict[str, bytes] | None = None
 ) -> Path:
-    """A Metal wheel with that platform tag. Its tool holds these parts."""
-    return _wheel(
+    """A Metal pack with that platform tag. Its tool holds these parts."""
+    return _pack(
         tmp_path,
         tool=b"\xcf\xfa\xed\xfe" + b"".join(parts),
-        name_tag=f"1.metal-py3-none-{platform}",
-        tag=f"py3-none-{platform}",
+        platform=platform,
+        backend="metal",
         more=more,
     )
 
@@ -570,9 +556,9 @@ def _metal_wheel(
 def _metal_floor(
     tmp_path: Path, platform: str, *parts: bytes, more: dict[str, bytes] | None = None
 ) -> subprocess.CompletedProcess[str]:
-    """Run the floor check on a Metal wheel with these parts in its tool."""
-    wheel = _metal_wheel(tmp_path, platform, *parts, more=more)
-    return _check(tmp_path, wheel, "check_metal_floor", BACKEND="metal", PLATFORM=platform)
+    """Run the floor check on a Metal pack with these parts in its tool."""
+    pack = _metal_pack(tmp_path, platform, *parts, more=more)
+    return _check(tmp_path, pack, "check_metal_floor", BACKEND="metal", PLATFORM=platform)
 
 
 @pytest.mark.parametrize(
@@ -586,7 +572,7 @@ def _metal_floor(
         ("macosx_15_0_arm64", [b"\0MTLBuffer\0MTLResidencySetDescriptor\0", _library(15)]),
     ],
 )
-def test_the_check_passes_a_metal_wheel_whose_tag_covers_its_libraries(
+def test_the_check_passes_a_metal_pack_whose_tag_covers_its_libraries(
     tmp_path: Path, platform: str, parts: list[bytes]
 ) -> None:
     done = _metal_floor(tmp_path, platform, *parts)
@@ -605,14 +591,14 @@ def test_the_check_passes_a_metal_wheel_whose_tag_covers_its_libraries(
         ("macosx_15_0_arm64", [_library(15, 0, 1)], "15.0.1", "15.0.0"),
     ],
 )
-def test_the_whole_check_fails_a_metal_wheel_whose_libraries_need_a_newer_macos(
+def test_the_whole_check_fails_a_metal_pack_whose_libraries_need_a_newer_macos(
     tmp_path: Path, platform: str, parts: list[bytes], needs: str, names: str
 ) -> None:
-    wheel = _metal_wheel(tmp_path, platform, *parts)
-    bad = _check(tmp_path, wheel, BACKEND="metal", PLATFORM=platform)
+    pack = _metal_pack(tmp_path, platform, *parts)
+    bad = _check(tmp_path, pack, BACKEND="metal", PLATFORM=platform)
     assert bad.returncode == 1
     assert (
-        f"the Metal libraries of {wheel.name} need macOS {needs}, "
+        f"the Metal libraries of the pack need macOS {needs}, "
         f"but its tag names macOS {names}\n" in bad.stderr
     )
 
@@ -653,8 +639,8 @@ def test_the_check_reads_the_headers_that_the_metal_compiler_writes(
     assert f"need macOS {needs}, but its tag names macOS 11.0.0" in bad.stderr
 
 
-def test_the_check_reads_the_metal_libraries_of_the_whole_wheel(tmp_path: Path) -> None:
-    more = {"lilbee_engine_mistral_rs/share/kernels.bin": b"kernels" + _library(26)}
+def test_the_check_reads_the_metal_libraries_of_the_whole_pack(tmp_path: Path) -> None:
+    more = {"bin/kernels.bin": b"kernels" + _library(26)}
     bad = _metal_floor(tmp_path, "macosx_15_0_arm64", _library(15), more=more)
     assert bad.returncode == 1
     assert "need macOS 26.0.0, but its tag names macOS 15.0.0" in bad.stderr
@@ -679,7 +665,7 @@ def test_the_check_fails_a_metal_library_that_names_no_macos(
     bad = _metal_floor(tmp_path, "macosx_15_0_arm64", other, _library(15))
     assert bad.returncode == 1
     assert (
-        "the Metal library at byte 4 of lilbee_engine_mistral_rs/bin/mistralrs names no macOS "
+        "the Metal library at byte 4 of bin/mistralrs names no macOS "
         f"version: its container version is {platform:#06x} "
         f"and its operating system is {system:#04x}"
     ) in bad.stderr
@@ -698,31 +684,30 @@ def test_the_check_fails_a_metal_library_whose_header_ends_the_file(tmp_path: Pa
     [[], [b"cannot build for air64-apple-macosx15.0.0"], [b"\0MTLBuffer\0"]],
     ids=["nothing", "a-target-in-a-message", "a-class-name"],
 )
-def test_the_whole_check_fails_a_metal_wheel_without_a_metal_library(
+def test_the_whole_check_fails_a_metal_pack_without_a_metal_library(
     tmp_path: Path, parts: list[bytes]
 ) -> None:
-    wheel = _metal_wheel(tmp_path, "macosx_15_0_arm64", *parts)
-    bad = _check(tmp_path, wheel, BACKEND="metal", PLATFORM="macosx_15_0_arm64")
+    pack = _metal_pack(tmp_path, "macosx_15_0_arm64", *parts)
+    bad = _check(tmp_path, pack, BACKEND="metal", PLATFORM="macosx_15_0_arm64")
     assert bad.returncode == 1
-    assert f"{wheel.name} holds no Metal library" in bad.stderr
+    assert "the pack holds no Metal library" in bad.stderr
 
 
-@pytest.mark.parametrize("platform", ["win_amd64", "macosx_15_0_x86_64"])
-def test_the_whole_check_fails_a_metal_wheel_whose_platform_names_no_macos(
+@pytest.mark.parametrize("platform", ["win_amd64", "manylinux_2_35_x86_64"])
+def test_the_floor_check_fails_a_metal_pack_whose_platform_names_no_macos(
     tmp_path: Path, platform: str
 ) -> None:
-    wheel = _metal_wheel(tmp_path, platform, _library(15))
-    bad = _check(tmp_path, wheel, BACKEND="metal", PLATFORM=platform)
+    bad = _metal_floor(tmp_path, platform, _library(15))
     assert bad.returncode == 1
     assert f"the platform {platform} names no macOS version for arm64" in bad.stderr
 
 
-def test_the_check_reads_the_metal_floor_of_a_metal_wheel_only(tmp_path: Path) -> None:
-    wheel = _wheel(tmp_path, more={f"{_LICENCES}/notes.txt": b"air64-apple-macosx99.0.0"})
-    cpu = _check(tmp_path, wheel, "check_metal_floor")
+def test_the_check_reads_the_metal_floor_of_a_metal_pack_only(tmp_path: Path) -> None:
+    pack = _pack(tmp_path, more={"licenses/notes.txt": b"air64-apple-macosx99.0.0"})
+    cpu = _check(tmp_path, pack, "check_metal_floor")
     assert cpu.returncode == 0, cpu.stdout + cpu.stderr
     metal = _check(
-        tmp_path, wheel, "check_metal_floor", BACKEND="metal", PLATFORM="macosx_15_0_arm64"
+        tmp_path, pack, "check_metal_floor", BACKEND="metal", PLATFORM="macosx_15_0_arm64"
     )
     assert metal.returncode == 1
     assert "holds no Metal library" in metal.stderr
@@ -734,42 +719,42 @@ _POSIX_TOOL = pytest.mark.skipif(
 
 
 @_POSIX_TOOL
-def test_the_whole_check_starts_the_tool_and_asks_a_cpu_wheel_one_question(tmp_path: Path) -> None:
-    done = _check(tmp_path, _wheel(tmp_path))
+def test_the_whole_check_starts_the_tool_and_asks_a_cpu_pack_one_question(tmp_path: Path) -> None:
+    done = _check(tmp_path, _pack(tmp_path))
     assert done.returncode == 0, done.stdout + done.stderr
     assert "mistralrs 0.9.5" in done.stdout
     asked = (tmp_path / "lilbee" / "tools" / "qa" / "asked").read_text(encoding="utf-8")
     exe, model = asked.splitlines()
-    assert exe.endswith("lilbee_engine_mistral_rs/bin/mistralrs")
+    assert exe.endswith("bin/mistralrs")
     assert model == "owner/model"
 
 
 @_POSIX_TOOL
 def test_the_check_asks_a_metal_wheel_no_question(tmp_path: Path) -> None:
-    done = _check(tmp_path, _wheel(tmp_path), "start_tool", BACKEND="metal")
+    done = _check(tmp_path, _pack(tmp_path), "start_tool", BACKEND="metal")
     assert done.returncode == 0, done.stdout + done.stderr
     assert not (tmp_path / "lilbee" / "tools" / "qa" / "asked").exists()
 
 
 @_POSIX_TOOL
 def test_the_check_fails_a_wheel_whose_tool_fails_to_start(tmp_path: Path) -> None:
-    bad = _check(tmp_path, _wheel(tmp_path, tool=b"#!/bin/sh\nexit 3\n"), "start_tool")
+    bad = _check(tmp_path, _pack(tmp_path, tool=b"#!/bin/sh\nexit 3\n"), "start_tool")
     assert bad.returncode == 1
-    assert "the installed tool does not start" in bad.stderr
+    assert "the tool of the pack does not start" in bad.stderr
 
 
 @_POSIX_TOOL
 def test_the_check_fails_a_wheel_whose_tool_is_not_executable(tmp_path: Path) -> None:
-    bad = _check(tmp_path, _wheel(tmp_path, tool_mode=0o644), "start_tool")
+    bad = _check(tmp_path, _pack(tmp_path, tool_mode=0o644), "start_tool")
     assert bad.returncode == 1
-    assert "the installed tool is not executable" in bad.stderr
+    assert "the tool of the pack is not executable" in bad.stderr
 
 
 @_POSIX_TOOL
 def test_the_check_fails_a_wheel_without_the_tool(tmp_path: Path) -> None:
-    bad = _check(tmp_path, _wheel(tmp_path, drop="lilbee_engine_mistral_rs/bin/"), "start_tool")
+    bad = _check(tmp_path, _pack(tmp_path, drop="bin/mistralrs"), "start_tool")
     assert bad.returncode == 1
-    assert "the installed wheel lacks mistralrs" in bad.stderr
+    assert "pack lacks mistralrs" in bad.stderr
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the test renames a library of an ELF file")
@@ -781,10 +766,10 @@ def test_the_check_fails_a_wheel_whose_tool_needs_a_library_that_does_not_resolv
     good = Path(true).read_bytes()
     assert b"libc.so.6\0" in good
     tool = good.replace(b"libc.so.6\0", b"libq.so.6\0")
-    bad = _check(tmp_path, _wheel(tmp_path, tool=tool), "start_tool", BACKEND="metal")
+    bad = _check(tmp_path, _pack(tmp_path, tool=tool), "start_tool", BACKEND="metal")
     assert bad.returncode == 1
     assert "libq.so.6" in bad.stderr
-    assert "the installed tool does not start" in bad.stderr
+    assert "the tool of the pack does not start" in bad.stderr
 
 
 @_POSIX_TOOL
@@ -808,7 +793,7 @@ def test_the_check_fails_a_macos_tool_that_loads_a_library_outside_the_system(
         encoding="utf-8",
     )
     otool.chmod(0o755)
-    done = _check(tmp_path, _wheel(tmp_path), "start_tool", RUNNER_OS="macOS", BACKEND="metal")
+    done = _check(tmp_path, _pack(tmp_path), "start_tool", RUNNER_OS="macOS", BACKEND="metal")
     assert done.returncode == status, done.stdout + done.stderr
     assert ("loads a library outside the system" in done.stderr) == bool(status)
 
@@ -820,7 +805,7 @@ def test_the_check_fails_a_macos_tool_whose_otool_fails(tmp_path: Path) -> None:
     otool = stubs / "otool"
     otool.write_text('#!/bin/sh\necho "$2:"\nexit 1\n', encoding="utf-8")
     otool.chmod(0o755)
-    done = _check(tmp_path, _wheel(tmp_path), "start_tool", RUNNER_OS="macOS", BACKEND="metal")
+    done = _check(tmp_path, _pack(tmp_path), "start_tool", RUNNER_OS="macOS", BACKEND="metal")
     assert done.returncode == 1
     assert "otool failed on" in done.stderr
     assert "loads a library outside the system" not in done.stderr
@@ -846,10 +831,10 @@ def _windows_check(tmp_path: Path, bundled: dict[str, bytes]) -> subprocess.Comp
         encoding="utf-8",
     )
     stub.chmod(0o755)
-    folder = "lilbee_engine_mistral_rs/bin"
+    folder = "bin"
     more = {f"{folder}/{name}": data for name, data in bundled.items()}
     more[f"{folder}/mistralrs.exe"] = b"#!/bin/sh\necho mistralrs 0.9.5\n"
-    return _check(tmp_path, _wheel(tmp_path, more=more), "start_tool", RUNNER_OS="Windows")
+    return _check(tmp_path, _pack(tmp_path, more=more), "start_tool", RUNNER_OS="Windows")
 
 
 @_POSIX_TOOL
@@ -885,7 +870,8 @@ def test_the_check_fails_a_windows_wheel_whose_delay_loaded_dll_is_not_bundled(
 @pytest.mark.parametrize("name", ["LICENSE-mistral.rs", "NOTICE-OpenSSL", "SOURCE-MPL-2.0"])
 def test_the_pack_refuses_an_empty_licence_file(tmp_path: Path, name: str) -> None:
     root = _tree(tmp_path)
-    tree = root / "packaging" / PACKAGING.name
+    tree = root / "pack-root" / "licenses"
+    tree.mkdir(parents=True)
     (root / "crate-licences.txt").write_text("MIT\n", encoding="utf-8", newline="\n")
     for held in ("LICENSE-mistral.rs", "NOTICE-OpenSSL", "SOURCE-MPL-2.0"):
         (tree / held).write_text("text", encoding="utf-8")
@@ -894,100 +880,40 @@ def test_the_pack_refuses_an_empty_licence_file(tmp_path: Path, name: str) -> No
     (tree / name).write_text("", encoding="utf-8")
     bad = _pack_stage(tmp_path, "name_licences")
     assert bad.returncode == 1
-    assert f"empty licence file packaging/{PACKAGING.name}/{name}" in bad.stderr
+    assert f"empty licence file pack-root/licenses/{name}" in bad.stderr
 
 
-def _wheel_listing(tmp_path: Path) -> set[str]:
-    """Build the wheel as the pack script does and list the files under dist-info/licenses."""
-    tree = _tree(tmp_path) / "packaging" / PACKAGING.name
-    report = _mpl_report("selectors", "0.26.0")
-    report["licenses"].append(_entry("OpenSSL", "ssl text", "aws-lc-sys"))
-    checkout = tmp_path / "checkout"
-    (checkout / "sub").mkdir(parents=True)
-    (checkout / "sub" / "NOTICE").write_text("checkout notice", encoding="utf-8")
-    names = rust_notices.write_notices(report, _LOCK, checkout, tmp_path / "registry", tree)
-    assert {"SOURCE-MPL-2.0", "NOTICE-OpenSSL"} <= set(names)
-    (tree / "LICENSE-mistral.rs").write_text("mistral.rs licence", encoding="utf-8")
-    crates = tree / "THIRD-PARTY" / "mistral.rs"
-    crates.mkdir(parents=True)
-    (crates / "MIT.txt").write_text("mit", encoding="utf-8")
-    stamped = _pack_stage(
-        tmp_path, "stamp_project", MISTRALRS_TAG="v0.9.5", LICENSE_EXPRESSION=_EXPRESSION
-    )
-    assert stamped.returncode == 0, stamped.stdout + stamped.stderr
-    uv = shutil.which("uv")
-    assert uv is not None
-    subprocess.run(
-        [uv, "build", "--wheel", "--out-dir", str(tmp_path / "dist")],
-        cwd=tree,
-        check=True,
-        capture_output=True,
-    )
-    (wheel,) = (tmp_path / "dist").glob("*.whl")
-    with zipfile.ZipFile(wheel) as archive:
-        return {
-            name.split(".dist-info/licenses/")[1]
-            for name in archive.namelist()
-            if ".dist-info/licenses/" in name
-        }
-
-
-def test_the_built_wheel_holds_every_licence_file_the_pack_writes(tmp_path: Path) -> None:
-    held = _wheel_listing(tmp_path)
-    assert {
-        "SOURCE-MPL-2.0",
-        "NOTICE-OpenSSL",
-        "LICENSE-mistral.rs",
-        "THIRD-PARTY/mistral.rs/MIT.txt",
-        "THIRD-PARTY/vendored/mistral.rs__sub__NOTICE",
-    } <= held
-
-
-def _wrap_archive(tmp_path: Path, run: str, archive: Path, checkout_time: int) -> str:
-    """Wrap *archive* into a copy of the wheel project, the way the job does, and hash the wheel."""
-    tree = tmp_path / run / "project"
-    shutil.copytree(
-        PACKAGING, tree, ignore=shutil.ignore_patterns("bin", "__pycache__", "*.egg-info")
-    )
-    packed = subprocess.run(
-        [
-            sys.executable,
-            "-I",
-            str(TOOLS / "repack_mistralrs.py"),
-            str(archive),
-            str(tree / "lilbee_engine_mistral_rs" / "bin"),
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-    )
-    for path in (tree, *tree.rglob("*")):
-        os.utime(path, (checkout_time, checkout_time))
-    env = dict(line.split("=", 1) for line in packed.stdout.splitlines())
-    uv = shutil.which("uv")
-    assert uv is not None
-    subprocess.run(
-        [uv, "build", "--wheel", "--out-dir", str(tmp_path / run / "dist")],
-        cwd=tree,
-        env={**os.environ, **env},
-        check=True,
-        capture_output=True,
-    )
-    (wheel,) = (tmp_path / run / "dist").glob("*.whl")
-    return hashlib.sha256(wheel.read_bytes()).hexdigest()
-
-
-def test_wrapping_one_archive_twice_gives_one_wheel(tmp_path: Path) -> None:
+def test_wrapping_one_archive_twice_gives_one_pack(tmp_path: Path) -> None:
     archive = tmp_path / "a.tar.gz"
     with tarfile.open(archive, "w:gz") as tar:
         info = tarfile.TarInfo("mistralrs")
         info.size = 3
         info.mtime = 1_700_000_000
         tar.addfile(info, io.BytesIO(b"bin"))
-    first = _wrap_archive(tmp_path, "first", archive, 1_750_000_000)
-    second = _wrap_archive(tmp_path, "second", archive, 1_760_000_000)
-    assert first == second
+    digests = []
+    for run, checkout_time in (("first", 1_750_000_000), ("second", 1_760_000_000)):
+        root = tmp_path / run / "root"
+        epoch = repack.repack(archive, root / "bin")
+        (root / "licenses").mkdir()
+        (root / "licenses" / "LICENSE").write_text("mit", encoding="utf-8")
+        for path in root.rglob("*"):
+            os.utime(path, (checkout_time, checkout_time))
+        subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                str(TOOLS / "pack_archive.py"),
+                *("write", str(root), str(tmp_path / run / "out")),
+                *("--engine", "mistral.rs", "--version", "0.9.5", "--build", "1"),
+                *("--platform-tag", "win_amd64", "--backend", "cpu", "--license", "MIT"),
+            ],
+            env={**os.environ, "SOURCE_DATE_EPOCH": str(epoch)},
+            check=True,
+            capture_output=True,
+        )
+        (written,) = (tmp_path / run / "out").iterdir()
+        digests.append(hashlib.sha256(written.read_bytes()).hexdigest())
+    assert digests[0] == digests[1]
 
 
 @pytest.mark.parametrize(
@@ -1033,19 +959,18 @@ def test_the_repack_stage_exports_the_archive_time_to_the_later_stages(tmp_path:
 
 _CUDA_EXPRESSION = f"{_EXPRESSION} AND LicenseRef-NVIDIA-CUDA-EULA"
 _CUDA_NOTICES = {
-    f"{_LICENCES}/NOTICE-NVIDIA-CUDA": b"eula",
-    f"{_LICENCES}/LICENSE-NCCL": b"bsd",
+    "licenses/NOTICE-NVIDIA-CUDA": b"eula",
+    "licenses/LICENSE-NCCL": b"bsd",
 }
-_CUDA_SM86 = f"1.cuda_sm86-py3-none-{_HOST_PLATFORM}"
 
 
 def _cuda_licence_check(
     tmp_path: Path, drop: str | None = None, expression: str = _CUDA_EXPRESSION
 ) -> subprocess.CompletedProcess[str]:
-    wheel = _wheel(
-        tmp_path, drop=drop, name_tag=_CUDA_SM86, expression=expression, more=_CUDA_NOTICES
+    pack = _pack(
+        tmp_path, drop=drop, backend="cuda-sm86", expression=expression, more=_CUDA_NOTICES
     )
-    return _check(tmp_path, wheel, "check_licences", expression=expression, BACKEND="cuda-sm86")
+    return _check(tmp_path, pack, "check_licences", expression=expression, BACKEND="cuda-sm86")
 
 
 def test_the_check_passes_a_cuda_wheel_that_holds_the_nvidia_licences(tmp_path: Path) -> None:
@@ -1057,7 +982,7 @@ def test_the_check_passes_a_cuda_wheel_that_holds_the_nvidia_licences(tmp_path: 
 def test_the_check_fails_a_cuda_wheel_that_lacks_an_nvidia_licence(
     tmp_path: Path, name: str
 ) -> None:
-    done = _cuda_licence_check(tmp_path, drop=f"{_LICENCES}/{name}")
+    done = _cuda_licence_check(tmp_path, drop="licenses/{name}")
     assert done.returncode == 1
     assert f"wheel lacks {name}" in done.stderr
 
@@ -1070,9 +995,9 @@ def test_the_check_fails_a_cuda_wheel_whose_expression_lacks_the_cuda_eula(
     assert "lacks LicenseRef-NVIDIA-CUDA-EULA" in done.stderr
 
 
-def test_the_check_names_a_cuda_cell_by_its_wheel_local_tag(tmp_path: Path) -> None:
-    wheel = _wheel(tmp_path, name_tag=_CUDA_SM86)
-    done = _check(tmp_path, wheel, "check_tag", BACKEND="cuda-sm86")
+def test_the_check_names_a_cuda_cell_by_its_backend(tmp_path: Path) -> None:
+    pack = _pack(tmp_path, backend="cuda-sm86")
+    done = _check(tmp_path, pack, "check_identity", BACKEND="cuda-sm86")
     assert done.returncode == 0, done.stdout + done.stderr
 
 
@@ -1103,13 +1028,13 @@ def test_the_whole_check_of_a_cuda_wheel_stops_at_the_libraries_not_at_the_start
     tmp_path: Path,
 ) -> None:
     """A build runner has no driver, so the tool cannot start; the check reads the libraries."""
-    wheel = _wheel(
+    wheel = _pack(
         tmp_path,
-        name_tag=_CUDA_SM86,
+        backend="cuda-sm86",
         expression=_CUDA_EXPRESSION,
         more={
             **_CUDA_NOTICES,
-            **{f"lilbee_engine_mistral_rs/bin/lib/{name}": b"lib" for name in CUDA_LIBS},
+            **{f"bin/lib/{name}": b"lib" for name in CUDA_LIBS},
         },
         tool=b"#!/bin/sh\nexit 99\n",
     )
@@ -1146,7 +1071,8 @@ def test_the_pack_names_the_cuda_eula_in_the_licence_expression_of_a_cuda_cell(
     tmp_path: Path,
 ) -> None:
     root = _tree(tmp_path)
-    tree = root / "packaging" / PACKAGING.name
+    tree = root / "pack-root" / "licenses"
+    tree.mkdir(parents=True)
     (root / "crate-licences.txt").write_text("MIT\n", encoding="utf-8", newline="\n")
     (tree / "LICENSE-mistral.rs").write_text("text", encoding="utf-8")
     cuda = _pack_stage(tmp_path, "name_licences", BACKEND="cuda-sm86")
@@ -1159,7 +1085,7 @@ def test_the_pack_has_a_cuda_stage() -> None:
     job = yaml.safe_load(pack_workflow().read_text(encoding="utf-8"))["jobs"]["mistralrs"]
     assert job["steps"]
     pack = (TOOLS / "pack_mistralrs.sh").read_text(encoding="utf-8")
-    check = (TOOLS / "check_mistralrs_wheel.sh").read_text(encoding="utf-8")
+    check = (TOOLS / "check_mistralrs_pack.sh").read_text(encoding="utf-8")
     for word in ("add_cuda_notices", "NCCL_TAG", "LicenseRef-NVIDIA-CUDA-EULA"):
         assert word in pack
     assert "check_cuda_libs" in check
@@ -1236,8 +1162,9 @@ def _notice_stage(tmp_path: Path, backend: str) -> tuple[subprocess.CompletedPro
     """Run the notice step on a tree whose bin/lib holds the five libraries; curl is a stub."""
     root = _tree(tmp_path)
     _offline_notice_writer(root)
-    lib = root / "packaging" / PACKAGING.name / "lilbee_engine_mistral_rs" / "bin" / "lib"
+    lib = root / "pack-root" / "bin" / "lib"
     lib.mkdir(parents=True)
+    (root / "pack-root" / "licenses").mkdir()
     for name in CUDA_LIBS:
         (lib / name).write_bytes(name.encode())
     stubs = tmp_path / "stubs"
@@ -1251,7 +1178,7 @@ def _notice_stage(tmp_path: Path, backend: str) -> tuple[subprocess.CompletedPro
     done = _pack_stage(
         tmp_path, "add_cuda_notices", BACKEND=backend, CUDA_VERSION="12.8.1", NCCL_TAG="v2.25.1-1"
     )
-    return done, root / "packaging" / PACKAGING.name
+    return done, root / "pack-root" / "licenses"
 
 
 @_SHA256SUM

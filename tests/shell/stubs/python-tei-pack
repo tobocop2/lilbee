@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # The Python 3.12 of a text-embeddings-inference pack build, with a log of its calls. It runs a real Python: a venv is
-# real and its pip is the one that the Python bundles. One call is a stand-in: the install of the pack's own wheel
-# unpacks it, because pip refuses the wheel of another platform.
+# real and its pip is the one that the Python bundles.
 #
 # Reads:
 #   REAL_PYTHON     the Python that makes the venvs (required)
@@ -28,13 +27,5 @@ case "${1-} ${2-} ${3-}" in
     exit ;;
   "-m pip "*)
     echo "$* | constraint=${PIP_CONSTRAINT-unset} flags=${RUSTFLAGS-unset} cwd=${PWD##*/}" >> "${PYTHON_LOG:?}" ;;
-esac
-case "$*" in
-  "-m pip install -q "*.whl)
-    exec "${real}" -c '
-import os, sys, sysconfig, zipfile
-with zipfile.ZipFile(sys.argv[1]) as wheel:
-    for info in wheel.infolist():
-        os.chmod(wheel.extract(info, sysconfig.get_path("purelib")), info.external_attr >> 16)' "${!#}" ;;
 esac
 exec "${real}" "$@"
