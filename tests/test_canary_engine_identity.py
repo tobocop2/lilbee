@@ -72,7 +72,14 @@ def installed(
 
 
 def test_engines_other_than_llama_serve_embeddings() -> None:
-    assert len(OTHER_EMBED_ENGINES) >= 5
+    assert set(OTHER_EMBED_ENGINES) == {
+        EngineName.IK_LLAMA,
+        EngineName.MISTRAL,
+        EngineName.MLX,
+        EngineName.TEI,
+        EngineName.LEMONADE,
+        EngineName.OVMS,
+    }
 
 
 def test_a_new_version_of_the_engine_is_another_trigger(installed: SimpleNamespace) -> None:
@@ -130,9 +137,9 @@ def test_a_llama_build_change_is_another_trigger_while_llama_embeds(
 
     after = _trigger()
 
-    assert before is not None and before.startswith(f"llama-1|{model}@1-")
-    assert after is not None and after.startswith(f"llama-2|{model}@1-")
-    assert "|engine=" not in after
+    file = f"{model}@1-{model.stat().st_mtime_ns}"
+    assert before == f"llama-1|{file}"
+    assert after == f"llama-2|{file}"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the PATH lookup wants an .exe on Windows")
