@@ -78,10 +78,10 @@ require_source_pin() {
 
 # Build the server of a macOS or Windows cell on this computer, and keep the source trees that it fetched.
 build_native() {
-  local backend="${BACKEND}" deps
+  local toolkit="${BACKEND}" deps
   # The CUDA 12.4 toolkit of the runner.
-  if [ "${backend}" = cuda ]; then backend=cu124; fi
-  ENGINE_SERVER_ONLY=1 BACKEND="${backend}" LLAMA_CPP_REPO="https://github.com/${UPSTREAM_REPO}.git" \
+  if [ "${toolkit}" = cuda ]; then toolkit=cu124; fi
+  ENGINE_SERVER_ONLY=1 BACKEND="${toolkit}" LLAMA_CPP_REPO="https://github.com/${UPSTREAM_REPO}.git" \
     LLAMA_CPP_REF="${UPSTREAM_TAG}" LLAMA_BUILD_DIR="${WORK}/native" bash tools/wheel-build/build_llama_server.sh
   deps="${WORK}/native/llama.cpp-${UPSTREAM_TAG}/server-build/_deps"
   if [ "${BACKEND}" = cuda ]; then
