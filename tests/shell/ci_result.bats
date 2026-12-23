@@ -160,9 +160,11 @@ path_group() {
 }
 
 @test "a run on any integration branch never cancels another" {
-  local lines
-  lines="$(grep -E '^  (group|cancel-in-progress):' "${CI}")"
-  [ "$(grep -c "startsWith(github.ref, 'refs/heads/integration/')" <<< "${lines}")" -eq 2 ]
-  run grep -E 'refs/heads/integration/[a-z0-9]' <<< "${lines}"
-  [ "$status" -eq 1 ]
+  local group cancel
+  group="\${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integration/')) && format('ci-{0}-{1}', github.ref, github.run_id) || format('ci-{0}', github.ref) }}"
+  cancel="\${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/integration/') }}"
+  run yq -r '.concurrency.group' "${CI}"
+  [ "$output" = "${group}" ]
+  run yq -r '.concurrency."cancel-in-progress"' "${CI}"
+  [ "$output" = "${cancel}" ]
 }
