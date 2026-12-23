@@ -1,15 +1,15 @@
 #!/usr/bin/env bats
-# tools/wheel-build/pack_llama.sh in a copy of the tree, with stubs for docker, Go, gh, git, cmake, the macOS tools and
-# the Python build tools. The licence collector, the epoch script, the repack and the project stamp are the real ones.
-# The notice of NVIDIA, the CCCL source and the Windows runtime are stand-ins: tests/test_llama_pack_tools.py tests the
-# notice and the repack.
+# tools/wheel-build/pack_llama.sh in a copy of the tree, with stubs for docker, Go, gh, git, the macOS tools and the
+# Python build tools. The licence collector, the epoch script and the project stamp are the real ones. The notice of
+# NVIDIA, the server build of macOS and Windows and the Windows runtime are stand-ins: tests/test_llama_pack_tools.py
+# tests the notice, and tests/shell/build_llama_server_only.bats tests the server build.
 
 setup() {
   REPO_ROOT="$(cd "${BATS_TEST_DIRNAME}/../.." && pwd)"
   STUBS="${BATS_TEST_DIRNAME}/stubs"
   ROOT="${BATS_TEST_TMPDIR}/lil bee"
   BIN="${BATS_TEST_TMPDIR}/bin"
-  mkdir -p "${ROOT}/packaging" "${ROOT}/tools" "${BIN}" "${BATS_TEST_TMPDIR}/assets"
+  mkdir -p "${ROOT}/packaging" "${ROOT}/tools" "${BIN}"
   cp -R "${REPO_ROOT}/tools/wheel-build" "${ROOT}/tools/"
   cp -R "${REPO_ROOT}/packaging/engine-wheel" "${ROOT}/packaging/"
   cp "${REPO_ROOT}/engine-versions.env" "${ROOT}/"
@@ -23,10 +23,8 @@ setup() {
   cp "${STUBS}/docker-llama-pack" "${BIN}/docker"
   cp "${STUBS}/git-llama-pack" "${BIN}/git"
   cp "${STUBS}/go-llama-pack" "${BIN}/go"
-  cp "${STUBS}/gh-pack" "${BIN}/gh-release"
-  tool gh 'if [ "$1" != api ]; then exec gh-release "$@"; fi' 'echo "gh $*" >> "${PACK_LOG}"' 'echo "llama.cpp licence"' 'exit "${GH_API_STATUS:-0}"'
-  tool cmake 'echo "cmake $*" >> "${PACK_LOG}"' 'while [ "$1" != -B ]; do shift; done' 'mkdir -p "$2/_deps/boringssl-src"' \
-    'echo "BoringSSL licence" > "$2/_deps/boringssl-src/LICENSE"' 'exit "${CMAKE_STATUS:-0}"'
+  tool gh 'echo "gh $*" >> "${PACK_LOG}"' 'echo "llama.cpp licence"' 'exit "${GH_API_STATUS:-0}"'
+  tool cmake 'exit 0'
   tool otool 'printf "%s:\n@rpath/libggml.0.dylib\n" "$2"'
   # The wheel check uses these on a Linux wheel; the check of this test is a stand-in.
   for name in ldd objdump; do tool "${name}" 'exit 0'; done
@@ -39,7 +37,19 @@ setup() {
   tool sort 'case "${LC_ALL-unset}" in C) ;; en_US.UTF-8) set -- -r "$@" ;; *) echo "sort in the locale ${LC_ALL-unset}" >&2; exit 4 ;; esac' \
     'LC_ALL=C exec "'"$(command -v sort)"'" "$@"'
   printf '%s\n' 'import pathlib, sys' 'pathlib.Path(sys.argv[1]).write_text("NVIDIA notice\n")' > "${ROOT}/tools/wheel-build/llama_cuda_notice.py"
-  printf '%s\n' 'import os, sys' 'print("https://example.test/cccl", "v" + sys.argv[3])' 'sys.exit(int(os.environ.get("CCCL_STATUS", "0")))' > "${ROOT}/tools/wheel-build/cccl_source.py"
+  # The stand-in records its contract and writes what the real build leaves in the checkout.
+  printf '%s\n' 'set -euo pipefail' \
+    'echo "native backend=${BACKEND} server_only=${ENGINE_SERVER_ONLY} repo=${LLAMA_CPP_REPO} ref=${LLAMA_CPP_REF}" >> "${PACK_LOG}"' \
+    'bin=packaging/engine-wheel/lilbee_engine_llama_cpp/bin' 'mkdir -p "${bin}"' \
+    'case "${RUNNER_OS}" in' \
+    'Windows) echo server > "${bin}/llama-server.exe"; echo ggml > "${bin}/ggml.dll" ;;' \
+    '*) echo server > "${bin}/llama-server"; echo ggml > "${bin}/libggml.0.dylib" ;;' \
+    'esac' \
+    'if [ "${BACKEND}" = cu124 ]; then' \
+    '  echo cudart > "${bin}/cudart64_12.dll"' \
+    '  deps="${LLAMA_BUILD_DIR}/llama.cpp-${LLAMA_CPP_REF}/server-build/_deps/cccl-src"' \
+    '  mkdir -p "${deps}"; echo "CCCL licence" > "${deps}/LICENSE"' \
+    'fi' 'exit "${NATIVE_STATUS:-0}"' > "${ROOT}/tools/wheel-build/build_llama_server.sh"
   printf '%s\n' 'echo "runtime $*" >> "${PACK_LOG}"' 'echo runtime > "$1/vcomp140.dll"' 'echo runtime > "$1/msvcp140.dll"' 'echo notice > "$2"' 'echo docx > "$3"' \
     'exit "${RUNTIME_STATUS:-0}"' > "${ROOT}/tools/wheel-build/bundle_windows_runtime.sh"
   # The wheel check is a stand-in that records what it saw: tests/shell/check_llama_wheel.bats tests the check.
@@ -49,9 +59,9 @@ setup() {
   PATH="${BIN}:${PATH}"
 
   export REAL_PYTHON PACK_LOG="${BATS_TEST_TMPDIR}/pack.log" DOCKER_LOG="${BATS_TEST_TMPDIR}/docker.log" PYTHON_CALLS="${BATS_TEST_TMPDIR}/calls.log"
-  export GH_ASSETS="${BATS_TEST_TMPDIR}/assets" GH_LOG="${BATS_TEST_TMPDIR}/gh.log" GO_VERSION="go${ENGINE_GO_VERSION}"
-  export UPSTREAM_REPO=ggml-org/llama.cpp UPSTREAM_TAG=b12032 WHEEL_VERSION=1.12032.1 GO_LICENSES_VERSION=v2.0.1 MACOSX_DEPLOYMENT_TARGET=14.0
-  export BUILD=source BACKEND=cpu PLATFORM=manylinux_2_34_x86_64 BUILD_NUMBER=4 LICENSE_TERMS=MIT ASSET="" EXTRA_ASSET=""
+  export GO_VERSION="go${ENGINE_GO_VERSION}"
+  export UPSTREAM_REPO=tobocop2/llama.cpp UPSTREAM_TAG="${ENGINE_LLAMA_CPP_REF}" WHEEL_VERSION=1.12032.1 GO_LICENSES_VERSION=v2.0.1 MACOSX_DEPLOYMENT_TARGET=14.0
+  export BACKEND=cpu PLATFORM=manylinux_2_34_x86_64 BUILD_NUMBER=4 LICENSE_TERMS=MIT
   export MANYLINUX_IMAGE=quay.io/pypa/x@sha256:abc RUNNER_OS=Linux OUT="${BATS_TEST_TMPDIR}/packs-out"
   unset SOURCE_DATE_EPOCH PIP_CONSTRAINT LICENSE_EXPRESSION LC_ALL GOTOOLCHAIN
   INFO=lilbee_engine_llama_cpp-1.12032.1.dist-info
@@ -82,31 +92,21 @@ rocm() {
   wheel_of 4.rocm manylinux_2_34_x86_64
 }
 
-# The Windows CUDA cell: a server archive and an archive of the runtime.
+# The Windows CUDA cell.
 windows_cuda() {
   cuda
-  export BUILD="" RUNNER_OS=Windows PLATFORM=win_amd64 ASSET=server.zip EXTRA_ASSET=runtime.zip MANYLINUX_IMAGE=""
+  export RUNNER_OS=Windows PLATFORM=win_amd64 MANYLINUX_IMAGE=""
   wheel_of 4.cuda win_amd64
   # The prune stand-in records its arguments and deletes vcomp140: tests/test_assert_engine_bundle.py tests the real one.
   mkdir -p "${ROOT}/tools/qa"
   printf '%s\n' 'import os, sys' \
-    "open('${BATS_TEST_TMPDIR}/prune.log', 'a').write(' '.join(sys.argv[1:]) + '\n')" \
+    "open('${BATS_TEST_TMPDIR}/prune.log', 'a').write(' '.join(sys.argv[1:]) + '\\n')" \
     'os.remove(os.path.join(sys.argv[2], "vcomp140.dll"))' > "${ROOT}/tools/qa/assert_engine_bundle.py"
-  "${REAL_PYTHON}" -c '
-import sys, zipfile
-for name, members in (("server.zip", {"llama-server.exe": "server", "ggml.dll": "ggml"}), ("runtime.zip", {"cudart64_12.dll": "cudart"})):
-    with zipfile.ZipFile(f"{sys.argv[1]}/{name}", "w") as z:
-        for member, text in members.items():
-            z.writestr(member, text)' "${GH_ASSETS}"
 }
 
 macos() {
-  export BUILD="" BACKEND=metal RUNNER_OS=macOS PLATFORM=macosx_14_0_arm64 ASSET=server.tar.gz MANYLINUX_IMAGE=""
+  export BACKEND=metal RUNNER_OS=macOS PLATFORM=macosx_14_0_arm64 MANYLINUX_IMAGE=""
   wheel_of 4.metal macosx_14_0_arm64
-  mkdir -p "${BATS_TEST_TMPDIR}/archive/llama"
-  echo server > "${BATS_TEST_TMPDIR}/archive/llama/llama-server"
-  echo ggml > "${BATS_TEST_TMPDIR}/archive/llama/libggml.0.1.dylib"
-  tar -czf "${GH_ASSETS}/server.tar.gz" -C "${BATS_TEST_TMPDIR}/archive" llama
 }
 
 # Print one file of the wheel in the output folder.
@@ -167,41 +167,48 @@ each_stops() {  # variable=value...
     [ "$status" -eq 2 ]
     [[ "$output" == *"${name} is not set"* ]]
   done
-  BUILD="" run bash "${SCRIPT}"
-  [ "$status" -eq 2 ]
-  [[ "$output" == *"ASSET is not set"* ]]
   [ ! -e "${PACK_LOG}" ]
 }
 
 @test "a computer without a tool of the cell is refused before the build" {
-  local bare name missing build
-  for missing in go git gh docker cmake ldd objdump; do
+  local bare name missing os
+  for missing in go git gh docker ldd objdump cmake; do
     bare="${BATS_TEST_TMPDIR}/bare-${missing}"
     mkdir -p "${bare}"
     for name in bash dirname uname go git gh docker cmake ldd objdump; do
       [ "${name}" = "${missing}" ] || ln -s "$(command -v "${name}")" "${bare}/${name}"
     done
-    build=source
-    if [ "${missing}" = cmake ]; then build=""; fi
-    BUILD="${build}" ASSET=a.zip PATH="${bare}" run "${bare}/bash" "${SCRIPT}"
+    os=Linux
+    if [ "${missing}" = cmake ]; then os=macOS; fi
+    RUNNER_OS="${os}" PATH="${bare}" run "${bare}/bash" "${SCRIPT}"
     [ "$status" -eq 2 ]
     [[ "$output" == *"${missing} is not installed"* ]]
   done
   [ ! -e "${PACK_LOG}" ]
 }
 
-@test "macOS and Windows build no source cell" {
-  local os
-  for os in macOS Windows; do
-    RUNNER_OS="${os}" run bash "${SCRIPT}"
+@test "a cell that does not build the source pin of lilbee is refused before the build" {
+  local setting
+  for setting in UPSTREAM_REPO=ggml-org/llama.cpp UPSTREAM_TAG=b13614; do
+    run env "${setting}" bash "${SCRIPT}"
     [ "$status" -eq 2 ]
-    [[ "$output" == *"no source cell builds on ${os}"* ]]
+    [[ "$output" == *"lilbee pins tobocop2/llama.cpp at ${ENGINE_LLAMA_CPP_REF}"* ]]
   done
+  [ ! -e "${PACK_LOG}" ]
+  [ ! -e "${OUT}" ]
+}
+
+@test "a macOS or Windows cell builds the server from the pinned source, and runs no container" {
+  macos
+  run bash "${SCRIPT}"
+  [ "$status" -eq 0 ]
+  grep -qxF "native backend=metal server_only=1 repo=https://github.com/tobocop2/llama.cpp.git ref=${ENGINE_LLAMA_CPP_REF}" "${PACK_LOG}"
+  [ ! -e "${DOCKER_LOG}" ]
 }
 
 @test "a checkout that an earlier build used is refused" {
   local name
-  for name in upstream deps-build cuda-libs.sha256 license-expression.txt vs-licence.docx repaired out pack-venv check-venv \
+  for name in deps-build cuda-libs.sha256 license-expression.txt vs-licence.docx repaired out pack-venv check-venv \
     packaging/engine-wheel/lilbee_engine_llama_cpp/bin packaging/engine-wheel/dist; do
     mkdir "${ROOT}/${name}"
     run bash "${SCRIPT}"
@@ -316,7 +323,7 @@ vendor/stb/stb_image.h.NOTICE" ]
   [ "$(wheel_file "${INFO}/licenses/LICENSE-Go")" = "Go licence" ]
   [ "$(wheel_file "${INFO}/licenses/THIRD-PARTY/llama-swap/module/LICENSE")" = "module licence" ]
   [ "$(wheel_file "${INFO}/licenses/THIRD-PARTY/gguf-parser/module/LICENSE")" = "module licence" ]
-  grep -qxF "gh api -H Accept: application/vnd.github.raw repos/ggml-org/llama.cpp/contents/LICENSE?ref=b12032" "${PACK_LOG}"
+  grep -qxF "gh api -H Accept: application/vnd.github.raw repos/tobocop2/llama.cpp/contents/LICENSE?ref=${ENGINE_LLAMA_CPP_REF}" "${PACK_LOG}"
 }
 
 @test "the wheel states the terms of the cell, then the other terms in the order of the bytes, each one time" {
@@ -334,9 +341,7 @@ vendor/stb/stb_image.h.NOTICE" ]
   [ "$status" -eq 0 ]
   [ "$(wheel_file "${INFO}/licenses/THIRD-PARTY/llama.cpp/MANIFEST")" = "vendor/stb/stb_image.h.NOTICE
 vendor/nlohmann/json.hpp.NOTICE
-vendor/miniaudio/miniaudio.h.NOTICE
-tools/ui/LICENSE
-_deps/boringssl/LICENSE" ]
+vendor/miniaudio/miniaudio.h.NOTICE" ]
   [ "$(cat "${ROOT}/license-expression.txt")" = "MIT AND Unlicense AND MIT-0 AND BSD-3-Clause AND BSD-2-Clause AND Apache-2.0" ]
 }
 
@@ -344,9 +349,7 @@ _deps/boringssl/LICENSE" ]
   windows_cuda
   LANG=en_US.UTF-8 run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
-  [ "$(wheel_file "${INFO}/licenses/THIRD-PARTY/llama.cpp/MANIFEST")" = "_deps/boringssl/LICENSE
-_deps/cccl/LICENSE
-tools/ui/LICENSE
+  [ "$(wheel_file "${INFO}/licenses/THIRD-PARTY/llama.cpp/MANIFEST")" = "_deps/cccl/LICENSE
 vendor/miniaudio/miniaudio.h.NOTICE
 vendor/nlohmann/json.hpp.NOTICE
 vendor/stb/stb_image.h.NOTICE" ]
@@ -408,9 +411,9 @@ go build -trimpath -ldflags -X main.Version=${ENGINE_GGUF_PARSER_REF} -o ${TREE}
   each_stops DOCKER_FAIL=2
 }
 
-@test "a Windows cell that fails at a fetch, a configure, the CCCL source or the runtime stops the pack" {
+@test "a Windows cell whose server build or runtime step fails stops the pack" {
   windows_cuda
-  each_stops GH_DOWNLOAD_STATUS=1 GH_DIGEST=sha256:0 CMAKE_STATUS=5 CCCL_STATUS=5 RUNTIME_STATUS=9
+  each_stops NATIVE_STATUS=5 RUNTIME_STATUS=9
   [ "$status" -eq 9 ]
 }
 
@@ -421,7 +424,7 @@ go build -trimpath -ldflags -X main.Version=${ENGINE_GGUF_PARSER_REF} -o ${TREE}
   [ "$(sed -n '/-m pip install/,$p' "${PYTHON_CALLS}")" = "${ROOT}/pack-venv/bin/python -m pip install --require-hashes --force-reinstall -r tools/wheel-build/build-tools.constraints ${tail} cwd=lil bee
 ${ROOT}/pack-venv/bin/python -m build --wheel --no-isolation -C--build-option=--build-number=4.cpu ${tail} cwd=engine-wheel
 ${ROOT}/pack-venv/bin/python -m wheel tags --remove --platform-tag manylinux_2_34_x86_64 dist/${WHEEL/manylinux_2_34_x86_64/any} ${tail} cwd=engine-wheel" ]
-  [ "$(grep -E ' llama\.cpp$' "${PACK_LOG}")" = "git clone -q --depth 1 --branch b12032 https://github.com/ggml-org/llama.cpp.git llama.cpp
+  [ "$(grep -E ' llama\.cpp$' "${PACK_LOG}")" = "git clone -q --depth 1 --branch ${ENGINE_LLAMA_CPP_REF} https://github.com/tobocop2/llama.cpp.git llama.cpp
 git log llama.cpp" ]
 }
 
@@ -448,7 +451,7 @@ git log llama.cpp" ]
   grep -qxF 'license-files = ["LICENSE-*", "NOTICE-*", "THIRD-PARTY/**"]' "${TREE}/pyproject.toml"
   [ "$(wheel_file "${MODULE}/pins.py")" = "\"\"\"Engine build identity; written by the build-packs workflow.\"\"\"
 
-ENGINE_PIN = \"llama-cpp-b12032+swap-${ENGINE_LLAMA_SWAP_VERSION}+gguf-${ENGINE_GGUF_PARSER_REF}\"" ]
+ENGINE_PIN = \"llama-cpp-${ENGINE_LLAMA_CPP_REF}+swap-${ENGINE_LLAMA_SWAP_VERSION}+gguf-${ENGINE_GGUF_PARSER_REF}\"" ]
 }
 
 @test "two wheels stop the pack" {
@@ -476,17 +479,16 @@ gfx90a" ]
   [ ! -e "${OUT}" ]
 }
 
-@test "the Windows CUDA cell repacks its archives and carries the runtime, the notices and the CCCL licence" {
+@test "the Windows CUDA cell builds with CUDA 12.4 and carries the runtime, the notices and the CCCL licence" {
   windows_cuda
   run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
+  grep -qxF "native backend=cu124 server_only=1 repo=https://github.com/tobocop2/llama.cpp.git ref=${ENGINE_LLAMA_CPP_REF}" "${PACK_LOG}"
   [ "$(wheel_bin)" = "cudart64_12.dll ggml.dll gguf-parser.exe llama-server.exe llama-swap.exe msvcp140.dll" ]
   grep -qxF "runtime packaging/engine-wheel/${MODULE}/bin packaging/engine-wheel/NOTICE-MICROSOFT-VC-RUNTIME vs-licence.docx" "${PACK_LOG}"
   [ "$(wheel_file "${INFO}/licenses/NOTICE-MICROSOFT-VC-RUNTIME")" = notice ]
   [ "$(wheel_file "${INFO}/licenses/NOTICE-NVIDIA-CUDA")" = "NVIDIA notice" ]
   [ "$(cat "${ROOT}/vs-licence.docx")" = docx ]
-  grep -qxF "git -c core.longpaths=true clone -q --depth 1 --branch vb12032 https://example.test/cccl cccl-src" "${PACK_LOG}"
-  grep -qF "python -m pip install --require-hashes --force-reinstall -r tools/wheel-build/llama-tools-windows.constraints |" "${PYTHON_CALLS}"
   [ ! -e "${DOCKER_LOG}" ]
 }
 
@@ -518,15 +520,6 @@ gfx90a" ]
   [ "$status" -eq 3 ]
   [ ! -e "${TREE}/dist" ]
   [ ! -e "${OUT}" ]
-}
-
-@test "a cell that repacks configures the tag with BoringSSL and compiles nothing" {
-  macos
-  run bash "${SCRIPT}"
-  [ "$status" -eq 0 ]
-  [ "$(grep -c '^cmake ' "${PACK_LOG}")" -eq 1 ]
-  grep -qE '^cmake -S .*/llama\.cpp -B .*/deps-build -DLLAMA_BUILD_BORINGSSL=ON -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DGGML_NATIVE=OFF$' "${PACK_LOG}"
-  [ ! -e "${DOCKER_LOG}" ]
 }
 
 @test "the macOS cell builds with the pinned delocate and ships the repaired wheel" {
@@ -640,16 +633,13 @@ server_stops_without_tools() {  # script
   [ "${users}" = "llama_cuda_manylinux.sh
 llama_gpu_manylinux.sh
 pack_llama.sh" ]
-  for file in linux macos windows; do [ -s "${REPO_ROOT}/tools/wheel-build/llama-tools-${file}.constraints" ]; done
+  for file in linux macos; do [ -s "${REPO_ROOT}/tools/wheel-build/llama-tools-${file}.constraints" ]; done
 }
 
 @test "each requirements file pins its tools, each one time, to one version and one digest" {
   local hash='--hash=sha256:[0-9a-f]{64}' lines want
   lines="$(grep -v '^#' "${REPO_ROOT}/tools/wheel-build/llama-tools-linux.constraints")"
   printf -v want '^cmake==[0-9.]+ [\\]\n    %s\nninja==[0-9.]+ [\\]\n    %s$' "${hash}" "${hash}"
-  [[ "${lines}" =~ ${want} ]]
-  lines="$(grep -v '^#' "${REPO_ROOT}/tools/wheel-build/llama-tools-windows.constraints")"
-  printf -v want '^pyyaml==[0-9.]+ [\\]\n    %s$' "${hash}"
   [[ "${lines}" =~ ${want} ]]
   lines="$(grep -v '^#' "${REPO_ROOT}/tools/wheel-build/llama-tools-macos.constraints")"
   printf -v want '^altgraph==[0-9.]+ [\\]\n    %s\ndelocate==0\\.13\\.0 [\\]\n    %s\nmacholib==[0-9.]+ [\\]\n    %s\ntyping_extensions==[0-9.]+ [\\]\n    %s$' "${hash}" "${hash}" "${hash}" "${hash}"
