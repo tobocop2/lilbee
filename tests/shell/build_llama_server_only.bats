@@ -36,3 +36,17 @@ tool() {  # name line...
   grep -q -- "-DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF" "${CMAKE_LOG}"
   ! grep -q '^go ' "${CMAKE_LOG}"
 }
+
+@test "the server-only build on Windows leaves the Visual C++ runtime to the pack recipe" {
+  tool uname 'if [ "${1-}" = -m ]; then echo x86_64; else echo MINGW64_NT-10.0; fi'
+  printf '%s\n' 'echo "runtime-bundled" >> "${CMAKE_LOG}"' > "${ROOT}/tools/wheel-build/bundle_windows_runtime.sh"
+  # A CPU build must leave two variant modules.
+  tool cmake 'case "$1" in' \
+    '-S) echo "$*" >> "${CMAKE_LOG}" ;;' \
+    '--build) mkdir -p "$2/bin"; printf "#!/bin/sh\nexit 0\n" > "$2/bin/llama-server"; chmod +x "$2/bin/llama-server"; echo a > "$2/bin/ggml-cpu-a.dll"; echo b > "$2/bin/ggml-cpu-b.dll" ;;' \
+    'esac'
+  export BACKEND=cpu RUNNER_OS=Windows
+  ENGINE_SERVER_ONLY=1 run bash "${ROOT}/tools/wheel-build/build_llama_server.sh"
+  [ "$status" -eq 0 ]
+  ! grep -q runtime-bundled "${CMAKE_LOG}"
+}

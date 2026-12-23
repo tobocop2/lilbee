@@ -495,6 +495,17 @@ gfx90a" ]
   [ ! -e "${ROOT}/deps-build" ]
 }
 
+@test "the Windows CUDA build lets git write the long paths of the CCCL tree" {
+  windows_cuda
+  local build="${ROOT}/tools/wheel-build/build_llama_server.sh"
+  printf '%s\n' 'echo "longpaths=${GIT_CONFIG_KEY_0-unset}:${GIT_CONFIG_VALUE_0-unset}" >> "${PACK_LOG}"' \
+    | cat - "${build}" > "${BATS_TEST_TMPDIR}/native.sh"
+  cp "${BATS_TEST_TMPDIR}/native.sh" "${build}"
+  run bash "${SCRIPT}"
+  [ "$status" -eq 0 ]
+  grep -qxF "longpaths=core.longpaths:true" "${PACK_LOG}"
+}
+
 @test "the Windows cell prunes the runtime DLLs that nothing imports, after pefile is installed and before the build" {
   windows_cuda
   run bash "${SCRIPT}"
