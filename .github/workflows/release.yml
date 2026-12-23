@@ -157,7 +157,7 @@ jobs:
           echo "LILBEE_VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "LILBEE_NUITKA_VERSION=$NUITKA_VERSION" >> "$GITHUB_ENV"
 
-      # manylinux_2_34 (AlmaLinux 9) is dnf-based; install Vulkan SDK from LunarG.
+      # manylinux_2_34 (AlmaLinux 9) is dnf-based; install the mirrored Vulkan SDK.
       - name: Install Vulkan SDK (manylinux container)
         if: matrix.container != ''
         shell: bash
@@ -175,7 +175,7 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "/opt/vulkan/x86_64/bin" >> "$GITHUB_PATH"
 
-      # GPU build SDK on macOS/Windows; Linux uses the LunarG step above.
+      # GPU build SDK on macOS/Windows; Linux uses the SDK step above.
       - name: Install GPU build toolkit
         if: matrix.container == '' && matrix.backend != 'metal'
         shell: bash
