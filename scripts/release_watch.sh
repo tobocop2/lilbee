@@ -239,10 +239,11 @@ watch_legs() {
 
 report() {  # -> 0 when everything shipped
   local failed=0 file label redispatchable for_candidate state reason prerelease wanted=false
-  local shipped="is promoted to latest" unshipped="is not promoted"
+  local shipped="is promoted to latest" unshipped="is not promoted" standing="is latest"
   if [ "${candidate}" -eq 1 ]; then
     wanted=true
     shipped="stays a pre-release"
+    standing="stays a pre-release"
     unshipped="must stay a pre-release"
   fi
   {
@@ -282,7 +283,7 @@ report() {  # -> 0 when everything shipped
 
   echo >> "${SUMMARY}"
   if [ "${failed}" -eq 0 ]; then
-    echo "Every channel ${TAG} goes to published, and ${TAG} ${shipped}. Nothing was left for a person." >> "${SUMMARY}"
+    echo "Every channel published and ${TAG} ${standing}. Nothing was left for a person." >> "${SUMMARY}"
     return 0
   fi
   echo "A row above did not reach green. An unknown candidate means a build cell may be missing. Each failing leg was retried once; read its logs before rerunning, because a second failure is a defect until proven otherwise." >> "${SUMMARY}"

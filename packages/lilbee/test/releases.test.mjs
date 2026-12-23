@@ -73,7 +73,7 @@ test("release candidates sort after every beta and before their final release", 
 });
 
 test("the default channel leaves a release candidate out, and the option adds it", async () => {
-  const gh = github({ pages: [[release("v0.6.900rc1", LINUX_ASSETS), release("v0.6.90b694", LINUX_ASSETS)]] });
+  const gh = github({ pages: [[release("v0.6.900rc1", LINUX_ASSETS, { prerelease: true }), release("v0.6.90b694", LINUX_ASSETS)]] });
   assert.equal((await latestRelease({ host: LINUX, fetch: gh.fetch })).tag, "v0.6.90b694");
   const candidate = await latestRelease({ host: LINUX, fetch: gh.fetch, includeReleaseCandidates: true });
   assert.equal(candidate.tag, "v0.6.900rc1");

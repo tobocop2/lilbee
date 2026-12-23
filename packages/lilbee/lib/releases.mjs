@@ -174,9 +174,11 @@ async function collectInstallable(q, limit) {
     if (!res.ok) throw new LauncherError("http", `GET ${url} -> HTTP ${res.status}`, { status: res.status });
     const releases = await res.json();
     for (const data of releases) {
-      if (data.draft || data.prerelease) continue;
+      if (data.draft) continue;
       const isCandidate = isReleaseCandidate(data.tag_name);
       if (isCandidate && !q.includeReleaseCandidates) continue;
+      // A release candidate stays a GitHub pre-release.
+      if (data.prerelease && !isCandidate) continue;
       if (isCandidate ? candidates >= limit : stable >= limit) continue;
       const fallback = baselineAsset(data, q.host);
       if (!fallback) continue;

@@ -139,9 +139,9 @@ export interface ResolvedRelease {
 
 /**
  * Published releases that ship a build for the host, newest first: up to `limit` stable
- * releases plus up to `limit` release candidates when `includeReleaseCandidates` is set. Drafts, prereleases,
- * and releases without a build for the host are left out. Throws with a plain message
- * when GitHub rate-limits the request.
+ * releases plus up to `limit` release candidates when `includeReleaseCandidates` is set.
+ * Drafts, releases without a build for the host, and pre-releases that are not release
+ * candidates are left out. Throws with a plain message when GitHub rate-limits the request.
  */
 export function listReleases(query?: ReleaseQuery & { limit?: number }): Promise<ResolvedRelease[]>;
 
