@@ -130,9 +130,12 @@ case "${backend}_${runner_os}" in
     args="${dispatch_x86} -DGGML_VULKAN=ON -DGGML_CUDA=OFF -DGGML_BLAS=OFF"
     ;;
   vulkan_Windows)
-    # Same backend split as vulkan_Linux, still AVX-capped: Nuitka ships DL
-    # .dll modules through --include-data-files, unvalidated with variants.
+    # The executable stays AVX-capped: Nuitka ships DL .dll modules through
+    # --include-data-files, unvalidated with variants. The engine pack builds as vulkan_Linux does.
     args="${common_x86} -DGGML_VULKAN=ON -DGGML_CUDA=OFF -DGGML_BLAS=OFF"
+    if [ -n "${ENGINE_SERVER_ONLY:-}" ]; then
+      args="${dispatch_x86} -DGGML_VULKAN=ON -DGGML_CUDA=OFF -DGGML_BLAS=OFF"
+    fi
     ;;
   cu121_Linux|cu121_Windows|cu122_Linux|cu122_Windows|cu123_Linux|cu123_Windows|cu124_Linux|cu124_Windows|cu125_Linux|cu125_Windows)
     args="${common_x86} -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=all-major -DGGML_VULKAN=OFF -DGGML_BLAS=OFF"
