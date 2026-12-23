@@ -16,6 +16,7 @@ import pytest
 
 from lilbee.app.session_sources import message_sources, posted_message
 from lilbee.cli.tui.screens.chat_helpers import LinkOpenResult, open_local_file
+from lilbee.cli.tui.widgets.message import _answer_markdown_parser
 from lilbee.core import settings
 from lilbee.core.config import cfg, config_scope
 from lilbee.retrieval.query.formatting import (
@@ -26,6 +27,7 @@ from lilbee.retrieval.query.formatting import (
     source_ref_link,
 )
 from lilbee.sessions import MessageRole, StoredSourceRef
+from tests._crafted_titles import shown_inline
 
 _HELPERS = "lilbee.cli.tui.screens.chat_helpers"
 
@@ -169,7 +171,10 @@ class TestLinkBuilder:
             line = _renderers()[renderer](_ref(source))
             assert "file:" not in line, (source, line)
             assert "](" not in line, (source, line)
-            if renderer != "markdown_line":
+            if renderer == "markdown_line":
+                hrefs, _ = shown_inline(_answer_markdown_parser(), line)
+                assert hrefs == [], (source, line)
+            else:
                 assert line == source, (source, line)
 
     def test_generated_keys_link_exactly_when_the_oracle_says_inside(self, world):
@@ -184,8 +189,10 @@ class TestLinkBuilder:
     @pytest.mark.parametrize("renderer", sorted(_renderers()))
     def test_a_source_inside_a_root_whose_file_is_gone_shows_as_plain_text(self, world, renderer):
         line = _renderers()[renderer](_ref("missing-file.md"))
-        assert "file:" not in line
-        assert "missing-file.md" in line
+        if renderer == "markdown_line":
+            assert shown_inline(_answer_markdown_parser(), line) == ([], "missing-file.md")
+        else:
+            assert line == "missing-file.md"
 
     def test_a_sibling_directory_with_the_root_name_as_prefix_is_outside(self, world):
         line = source_ref_link(_ref(str(world["tmp"] / "docs-evil" / "x.md")))
