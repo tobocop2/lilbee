@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-The llama.cpp engine pack is now built from llama.cpp b13614. It loads Inkling 2 models such as Muse-Glimmer, which the older pack refused with `unknown pre-tokenizer inkling2`. The ROCm build now uses ROCm 7.2.4.
+The llama.cpp engine pack is now built from llama.cpp b13614. It knows the tokenizer of Inkling 2 models such as Muse-Glimmer, which the older pack refused with `unknown pre-tokenizer inkling2`. The ROCm build now uses ROCm 7.2.4.
 
 lilbee now works with version 2 of tree-sitter-language-pack, which splits source code into chunks. Version 2 checks each downloaded parser against a digest before it loads it. It also takes longer on each code file, because it loads the parser again for each one. Version 2.1 and later have no wheel for Intel Macs or for Linux with a glibc older than 2.38, such as Debian 12 or Ubuntu 22.04. There, `pip` builds it from source and needs a C compiler.
 
