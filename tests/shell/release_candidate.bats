@@ -169,19 +169,39 @@ needs_of() {  # job
   yq -r "(.jobs.\"$1\".needs // [])[]" "${CANDIDATE}"
 }
 
+@test "every dispatch job waits for the plain pip install check" {
+  local jobs job
+  jobs=$(yq -r '.jobs | keys | .[] | select(test("^dispatch-"))' "${CANDIDATE}")
+  [[ "${jobs}" == *"dispatch-publish"* ]]
+  while IFS= read -r job; do
+    echo "${job}" >&2
+    needs_of "${job}" | grep -qx 'smoke-pip-install'
+  done <<< "${jobs}"
+}
+
+@test "the plain pip install check installs the lilbee wheel alone and runs the script" {
+  [ "$(yq -r '.jobs.smoke-pip-install.strategy.matrix.os | join(" ")' "${CANDIDATE}")" = \
+    "ubuntu-latest macos-latest windows-latest" ]
+  run yq -r '.jobs.smoke-pip-install.steps[] | .with.name // .run // ""' "${CANDIDATE}"
+  [[ "$output" == *"wheel-default"* ]]
+  [[ "$output" != *"wheel-multigpu"* ]]
+  [[ "$output" == *"tools/qa/pip_install_smoke.sh"* ]]
+}
+
 @test "every dispatch job is gated on the build workflow it ships assets from" {
   # A dispatch that outruns its assets starts a publisher that skips the
   # missing one and still concludes success, which no rerun corrects. Only the
   # implicit success() on a `needs` entry makes the dispatch skip instead.
   # attach-prerelease is excluded from the walk: it is the one job that runs on
   # purpose with a cell missing, so reaching a build workflow through it gates
-  # nothing.
+  # nothing. smoke-pip-install is excluded too: it gates every dispatch and
+  # ships no asset.
   local jobs job direct reach hop
   jobs=$(yq -r '.jobs | keys | .[] | select(test("^dispatch-"))' "${CANDIDATE}")
   # A walk over no jobs passes without checking anything, so name one that must be in it.
   [[ "${jobs}" == *"dispatch-compat-cuda"* ]]
   while IFS= read -r job; do
-    direct=$(echo "$(needs_of "${job}")" | grep -v '^attach-prerelease$' || true)
+    direct=$(echo "$(needs_of "${job}")" | grep -Ev '^(attach-prerelease|smoke-pip-install)$' || true)
     reach="${direct}"
     while IFS= read -r hop; do
       [ -n "${hop}" ] && reach="${reach}"$'\n'"$(needs_of "${hop}")"

@@ -98,3 +98,12 @@ class TestACardWithNoDriverDoesNotWinTheChoice:
         assert result is not None
         assert "intel*" not in result
         assert "nv*" in result.split(",")
+
+
+def test_a_compute_only_card_is_no_hardware_for_a_vulkan_driver(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    both = {PCIVendorID.AMD, PCIVendorID.INTEL}
+    monkeypatch.setattr(gpu_select, "installed_gpu_vendor_ids", lambda: frozenset(both))
+    monkeypatch.setattr(gpu_select, "compute_only_vendor_ids", lambda: frozenset({PCIVendorID.AMD}))
+    assert gpu_select._vendors_with_hardware(both) == {PCIVendorID.INTEL}

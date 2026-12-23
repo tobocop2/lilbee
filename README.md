@@ -142,7 +142,7 @@ Or use your package manager:
 Then start it:
 
 ```bash
-lilbee self-check    # ~90 MB download; one inference and one embedding; prints "SELF-CHECK PASSED"
+lilbee self-check    # ~720 MB of test models if none are installed; prints "SELF-CHECK PASSED"
 lilbee               # the terminal app; pick your models on first run
 ```
 

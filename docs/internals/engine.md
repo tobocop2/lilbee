@@ -639,7 +639,7 @@ one when none does, so a reaper that died is replaced by the next user. A
 build spawns the engine unbound only after its reaper holds the lock; when no
 reaper reports running, the engine is bound to its builder. On a filesystem
 without kernel-arbitrated locks the users cannot be counted, so the engine is
-bound to its builder (PDEATHSIG, a kill-on-close job object, or a death pipe).
+bound to its builder (a death pipe, or a kill-on-close job object on Windows).
 `keep_engine_warm` opts the engine into outliving lilbee: it is spawned
 detached, and its weights stay loaded while any lilbee process holds a user
 lock. Each opt-in is a marker file that holds that installation's
@@ -658,6 +658,14 @@ because a shared engine outlives the holder. The command
 `lilbee engine stop` frees everything now, whoever started it. Reaping never
 disagrees with binding: an engine answering on its proxy is spared, anything
 else is stopped through its state record.
+
+An engine bound to its builder can outlive lilbee on Linux and macOS. This
+happens if the host has no `/bin/sh`, if the watcher process is killed, or if
+lilbee is killed between the start of the engine and the start of the watcher.
+lilbee writes an INFO log line when it cannot start the watcher. The next
+lilbee run that starts an engine in the same folder stops a llama-swap that
+has no record or does not answer, and keeps one that answers. The device probe
+and the model check server have no record, so no run stops a leftover one.
 
 Two costs ride along. A model or placement change in the process that built
 the engine restarts only the moved groups; a process that only binds drops its

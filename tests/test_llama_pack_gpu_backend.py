@@ -98,7 +98,9 @@ def _sysfs_host(
         machine="x86_64",
         cpu_info={},
         nvidia=None,
-        display_vendors=gpu_hardware.installed_gpu_vendor_ids(),
+        display_vendors=(
+            gpu_hardware.installed_gpu_vendor_ids() - gpu_hardware.compute_only_vendor_ids()
+        ),
         amd_gfx=gfx,
         vulkan_loader=True,
         libnuma=numa,
@@ -479,3 +481,14 @@ def test_the_shipped_table_pins_the_published_wheel_of_each_gpu_cell(
         f"lilbee_engine_llama_cpp-{VERSION}-{build}.{cell.rsplit('-', 1)[1]}-"
     )
     assert row["min_os"] == ("2.34" if system == "Linux" else None)
+
+
+@pytest.mark.parametrize(
+    ("compute_only", "vendors"), [(frozenset(), {AMD}), (frozenset({AMD}), set())]
+)
+def test_a_compute_only_card_offers_no_vulkan_pack(
+    monkeypatch: pytest.MonkeyPatch, compute_only: frozenset[int], vendors: set[int]
+) -> None:
+    monkeypatch.setattr(host_caps, "installed_gpu_vendor_ids", lambda: frozenset({AMD}))
+    monkeypatch.setattr(host_caps, "compute_only_vendor_ids", lambda: compute_only)
+    assert host_caps.detect().display_vendors == vendors

@@ -235,7 +235,34 @@ class TestRecorderMain:
                 "--device-url",
                 engine,
             )
-        assert seen == [""]
+        assert set(seen) == {""}
+
+    def test_a_gpu_label_over_a_log_with_no_layer_on_the_gpu_writes_nothing(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        log = _log(tmp_path, _LLAMA_CUDA_LOG + "load_tensors: offloaded 0/29 layers to GPU\n")
+        with _engine(_rows("CUDA0")) as url, pytest.raises(SystemExit, match="says cpu"):
+            _record(monkeypatch, tmp_path, url, "cuda", "--engine-log", log)
+        assert not (tmp_path / "rec.log").exists()
+
+    def test_a_gpu_label_with_compute_bytes_alone_writes_nothing(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        payload = {"data": [{"name": "CUDA0", "compute": 9}]}
+        with _engine(payload) as url, pytest.raises(SystemExit, match="says unknown"):
+            _record(monkeypatch, tmp_path, url, "cuda")
+        assert not (tmp_path / "rec.log").exists()
+
+    def test_the_evidence_line_is_saved_beside_the_recording(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        line = "load_tensors: offloaded 29/29 layers to GPU"
+        log = _log(tmp_path, f"{_LLAMA_CUDA_LOG}{line}\n")
+        with _engine(None) as url:
+            _, out = _record(monkeypatch, tmp_path, url, "cuda", "--engine-log", log)
+        lines = out.with_suffix(".log").read_text(encoding="utf-8").splitlines()
+        assert "device-use: gpu" in lines
+        assert f"device-evidence: {line}" in lines
 
 
 # Startup lines copied from the committed recording tests/conformance/fixtures/engines/tei-cuda.log

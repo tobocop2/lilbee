@@ -11,6 +11,7 @@ import pytest
 
 from lilbee.core.config import cfg
 from lilbee.providers.base import ChatResult, FinishReason, ToolCall
+from lilbee.providers.fleet.readback import DeviceEvidence, DeviceUse
 from lilbee.providers.routing_provider import RoutingProvider
 from tests import _fake_sdk as fakes
 from tests.conformance import harness, preset_check, record_presets, request_set
@@ -582,12 +583,17 @@ def test_the_recorder_log_names_the_front_only_when_one_is_set(tmp_path: Path) -
     out = ["--out", str(tmp_path / "e.json")]
     results = {"chat": preset_check.Outcome(True, "Rome")}
     none = record_presets.DeviceSource.NONE
-    plain = record_presets.run_log(parser.parse_args([*_ARGS, *out]), results, [], none)
+    unknown = DeviceEvidence(DeviceUse.UNKNOWN)
+    plain = record_presets.run_log(parser.parse_args([*_ARGS, *out]), results, [], none, unknown)
     fronted = record_presets.run_log(
-        parser.parse_args([*_ARGS, "--front", "llama-swap v267", *out]), results, [], none
+        parser.parse_args([*_ARGS, "--front", "llama-swap v267", *out]),
+        results,
+        [],
+        none,
+        unknown,
     )
     assert "front:" not in plain
-    assert fronted.splitlines()[8] == "front: llama-swap v267"
+    assert fronted.splitlines()[10] == "front: llama-swap v267"
 
 
 def test_a_failed_step_names_the_harness_address_not_its_random_port(
@@ -624,7 +630,12 @@ def test_the_recorder_log_names_the_run(tmp_path: Path) -> None:
         [*_ARGS[:-2], "--backend", "cuda", "--out", str(tmp_path / "e.json")]
     )
     results = {"chat": preset_check.Outcome(True, "Rome")}
-    log = record_presets.run_log(args, results, ["CUDA0"], record_presets.DeviceSource.MEMORY)
+    evidence = DeviceEvidence(DeviceUse.GPU, line="offloaded 29/29 layers to GPU")
+    log = record_presets.run_log(
+        args, results, ["CUDA0"], record_presets.DeviceSource.MEMORY, evidence
+    )
+    assert "device-use: gpu" in log.splitlines()
+    assert "device-evidence: offloaded 29/29 layers to GPU" in log.splitlines()
     assert log.splitlines()[:2] == ["engine: e", "version: 1"]
     assert "backend: cuda" in log
     assert "reported-backend: cuda" in log
@@ -641,5 +652,7 @@ def test_the_recorder_log_names_the_server_flags(tmp_path: Path) -> None:
         [*_ARGS[:-2], "--server-flags", flags, "--out", str(tmp_path / "e.json")]
     )
     results = {"chat": preset_check.Outcome(True, "Rome")}
-    log = record_presets.run_log(args, results, [], record_presets.DeviceSource.NONE)
+    log = record_presets.run_log(
+        args, results, [], record_presets.DeviceSource.NONE, DeviceEvidence(DeviceUse.UNKNOWN)
+    )
     assert f"server-flags: {flags}" in log.splitlines()

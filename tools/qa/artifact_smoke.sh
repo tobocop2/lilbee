@@ -58,12 +58,9 @@ with_timeout() {  # seconds command...
   fi
 }
 
-case "$(uname -s)" in
-  Darwin) default_models="$HOME/Library/Application Support/lilbee/models" ;;
-  MINGW* | MSYS* | CYGWIN*) default_models="$HOME/AppData/Local/lilbee/models" ;;
-  *) default_models="$HOME/.local/share/lilbee/models" ;;
-esac
-models_dir="${MODELS_DIR:-$default_models}"
+# shellcheck source=tools/qa/default_models_dir.sh
+. "$(dirname "${BASH_SOURCE[0]}")/default_models_dir.sh"
+models_dir="${MODELS_DIR:-$(default_models_dir)}"
 export LILBEE_MODELS_DIR="${models_dir}"
 
 chat_gguf=$(find "${models_dir}" -name 'Qwen3-0.6B-Q8_0.gguf' \( -type f -o -type l \) | head -1)

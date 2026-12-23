@@ -8,18 +8,26 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import sys
 from pathlib import Path
 
+from lilbee.core.config import active_config
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet.devices import AMD_BACKENDS, FleetDevice
-from lilbee.providers.fleet.engine_diagnostics import device_probe_diagnostic, links_any
+from lilbee.providers.fleet.engine_diagnostics import (
+    device_probe_diagnostic,
+    links_any,
+    ships_file,
+)
 from lilbee.providers.fleet.gpu_select import PCIVendorID, discrete_gpu_from_vendor
 
 log = logging.getLogger(__name__)
 
 # A ROCm build links these and none of the CUDA sonames.
 _HIP_SONAMES: tuple[str, ...] = ("libamdhip64.so", "librocblas.so", "libhipblas.so")
+# A build that loads its backends at run time links none of the above on llama-server.
+_HIP_MODULE_RE = re.compile(r"libggml-hip\.so(?:\.[\d.]+)?")
 # PCI vendor id for AMD, as sysfs reports it.
 _AMD_PCI_VENDOR_ID = "0x1002"
 # AMD's escape hatch: the runtime treats every device as the given gfx version.
@@ -27,8 +35,13 @@ _HSA_OVERRIDE_VAR = "HSA_OVERRIDE_GFX_VERSION"
 
 
 def _links_hip_runtime(binary: Path, env: dict[str, str]) -> bool:
-    """True when *binary* lists a HIP runtime soname (a ROCm build), resolved or not."""
-    return links_any(binary, env, _HIP_SONAMES)
+    """True when the HIP backend module sits beside *binary*, or *binary* links HIP."""
+    return ships_file(binary.parent, _HIP_MODULE_RE) or links_any(binary, env, _HIP_SONAMES)
+
+
+def is_rocm_build(binary: Path) -> bool:
+    """True when *binary* is a ROCm build."""
+    return _links_hip_runtime(binary, dict(os.environ))
 
 
 def _amd_gpu_present() -> bool:
@@ -186,14 +199,15 @@ def assert_rocm_devices_usable(binary: Path, devices: list[FleetDevice], probe_o
     *devices* and *probe_output* are the engine's own ``--list-devices`` result.
     An enumerated card is checked against the bundled rocBLAS kernels; an empty
     list on an AMD host means the runtime loaded and enumerated no device, which
-    would otherwise silently fall back to CPU.
+    would otherwise silently fall back to CPU. GPU layers 0 asks for the CPU, so
+    an empty list is then expected.
     """
     if not sys.platform.startswith("linux"):
         return
     _assert_rocblas_covers_enumerated_devices(binary, devices)
-    if devices:
+    if devices or active_config().n_gpu_layers == 0:
         return
-    if not (_links_hip_runtime(binary, dict(os.environ)) and _amd_gpu_present()):
+    if not (is_rocm_build(binary) and _amd_gpu_present()):
         return
     if not _amd_discrete_gpu_proven():
         # An APU is an AMD GPU by every check above: amdgpu exposes /dev/kfd for
@@ -220,5 +234,7 @@ def assert_rocm_devices_usable(binary: Path, devices: list[FleetDevice], probe_o
         "driver; the GPU's gfx target is not supported by this ROCm build (check with "
         "'rocminfo'); no read/write permission on /dev/kfd (the user is usually added "
         "to the 'render' and 'video' groups); or a restrictive ROCR_VISIBLE_DEVICES or "
-        f"HIP_VISIBLE_DEVICES.{_rocm_support_facts(binary)}"
+        f"HIP_VISIBLE_DEVICES.{_rocm_support_facts(binary)}\n"
+        f"The engine is {binary}. To start anyway, install another engine pack (the "
+        "Vulkan or CPU build), or set n_gpu_layers to 0 to run on the CPU."
     )

@@ -13,6 +13,7 @@ def enrol_launch(
     manager: SwapManager, launch: InstanceLaunch, engine: EngineAdapter = LLAMA
 ) -> None:
     """Record *launch* and the log file its engine writes, or none when it writes none."""
+    manager._engines = {launch.role: engine}
     manager._launch_by_model = {launch.model_id: launch}
     log_path = engine_log_of(engine, launch, manager.log_path.parent)
     manager._engine_logs = {} if log_path is None else {launch.model_id: log_path}
