@@ -12,7 +12,7 @@ runs:
       with:
         repository: tobocop2/lilbee-engine-packs
         # The llama.cpp cells from the fork with the Lemonade cells. Moves to a tag when both packs branches land.
-        ref: 4c7c51fb17c8e040d0ef80ad90314ed483132ee8
+        ref: e9c8f602924b5a94194bfb27ce7a29caf1c97d0d
         path: engine-packs
 
     - name: Name the workflow and the cells file for the tests
