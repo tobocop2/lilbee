@@ -55,3 +55,18 @@ fetch() {
   run grep -rn 'sdk\.lunarg\.com' "${ROOT}/tools" "${ROOT}/.github"
   [ "$status" -eq 1 ]
 }
+
+@test "every Linux Vulkan build fetches the SDK with the script" {
+  local caller
+  for caller in tools/wheel-build/llama_gpu_manylinux.sh tools/wheel-build/install_gpu_toolkit.sh \
+    .github/workflows/release.yml .github/workflows/flatpak-validate.yml; do
+    grep -q '^[^#]*bash .*fetch_vulkan_sdk\.sh' "${ROOT}/${caller}"
+  done
+}
+
+@test "a change of the fetch script makes a new engine cache key" {
+  local file
+  for file in .github/actions/bundle-llama-server/action.yml .github/workflows/build-multigpu.yml; do
+    grep -q "hashFiles(.*'tools/wheel-build/fetch_vulkan_sdk\.sh'" "${ROOT}/${file}"
+  done
+}
