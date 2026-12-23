@@ -632,10 +632,10 @@ RED long-20k-one-call:openai-stream 2 chat requests, want 1
 RED wire-default:openai-stream thinking_budget_tokens None, want 56384
 GREEN unchanged-short-turn:openai-stream
 GREEN long-20k-one-call:messages
-RED wire-default:messages thinking_budget_tokens None, want 56384
+RED wire-default:messages thinking_budget_tokens None, want 0
 GREEN unchanged-short-turn:messages
 RED long-20k-one-call:messages-stream 2 chat requests, want 1
-RED wire-default:messages-stream thinking_budget_tokens None, want 56384
+RED wire-default:messages-stream thinking_budget_tokens None, want 0
 GREEN unchanged-short-turn:messages-stream
 GREEN long-20k-one-call:api-ask
 RED wire-default:api-ask thinking_budget_tokens None, want 56384
@@ -664,5 +664,5 @@ RED other-engine:cut-keeps-thinking second call carries 0 of 6540
 GREEN unchanged:other-engine-short-turn
 GREEN unchanged:embed
 GREEN unchanged:vision-role
-GREEN unchanged:thinking-off
-SUMMARY rows=667 green=24 red=635 open=8
+RED thinking-off:budget-zero thinking_budget_tokens None, want 0
+SUMMARY rows=667 green=23 red=636 open=8

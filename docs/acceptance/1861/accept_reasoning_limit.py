@@ -467,7 +467,9 @@ def surface_rows(url: str) -> None:
             call()
             body = SCENE.chats[-1]
             # An Anthropic request and the OpenAI default both leave max_tokens unbounded here.
-            want = expected_limit(65536, 8000, body.get("max_tokens"), None, None)
+            # A messages request with no thinking field turns thinking off: a budget of zero.
+            off = name.startswith("messages")
+            want = 0 if off else expected_limit(65536, 8000, body.get("max_tokens"), None, None)
             got = body.get("thinking_budget_tokens")
             return None if got == want else f"thinking_budget_tokens {got}, want {want}"
 
@@ -625,10 +627,17 @@ def context_rows(url: str) -> None:
 
     row("unchanged:embed", embed)
     row("unchanged:vision-role", lambda: plain(False, {}))
-    row(
-        "unchanged:thinking-off",
-        lambda: plain(True, {"chat_template_kwargs": {"enable_thinking": False}}),
-    )
+
+    def off() -> str | None:
+        scene(think=0)
+        client = LlamaServerClient(url, "m", lift_reasoning=True, profile=llama._PROFILE)
+        client.chat_result(MESSAGES, options={"chat_template_kwargs": {"enable_thinking": False}})
+        budget = SCENE.chats[-1].get("thinking_budget_tokens")
+        if "reasoning_control" in SCENE.chats[-1]:
+            return "a turn with thinking off can be controlled"
+        return None if budget == 0 else f"thinking_budget_tokens {budget}, want 0"
+
+    row("thinking-off:budget-zero", off)
 
 
 def main() -> int:
