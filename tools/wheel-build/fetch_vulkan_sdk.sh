@@ -28,6 +28,7 @@ if pinned "${tarball}"; then exit 0; fi
 curl -fsSL --retry 3 -o "${tarball}.part" "${mirror}/vulkansdk-linux-x86_64-${version}.tar.xz"
 if ! pinned "${tarball}.part"; then
   echo "fetch_vulkan_sdk: the download of Vulkan SDK ${version} does not have the sha256 ${sha256}" >&2
+  rm -f "${tarball}.part"
   exit 1
 fi
 mv "${tarball}.part" "${tarball}"
