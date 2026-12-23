@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isDevBuild, latestRelease, listReleases, releaseByTag } from "../lib/releases.mjs";
+import { compareReleaseTags, isReleaseCandidate, latestRelease, listReleases, releaseByTag } from "../lib/releases.mjs";
 
 const DETECTED_AT = "2026-09-04T12:00:00.000Z";
 const DETECTION = { nvidia: { status: "missing", error: "spawn nvidia-smi ENOENT" }, amd: { status: "missing" }, cpu: { status: "detected", avx2: true }, detectedAt: DETECTED_AT };
@@ -49,23 +49,49 @@ function github({ pages = [], tags = {}, manifests = {}, status = null } = {}) {
   return { fetch, calls };
 }
 
-test("isDevBuild recognises the .dev suffix", () => {
-  assert.equal(isDevBuild("v0.6.90b420.dev711"), true);
-  assert.equal(isDevBuild("v0.6.90b420"), false);
+test("isReleaseCandidate recognises rc tags and the older .dev tags", () => {
+  assert.equal(isReleaseCandidate("v0.6.900rc1"), true);
+  assert.equal(isReleaseCandidate("v0.6.90b420.dev711"), true);
+  assert.equal(isReleaseCandidate("v0.6.90b420"), false);
+  assert.equal(isReleaseCandidate("v0.6.900"), false);
 });
 
-test("stable and dev builds fill separate quotas, so a run of dev builds cannot hide stable ones", async () => {
+test("release candidates sort after every beta and before their final release", () => {
+  const newestFirst = [
+    "v0.6.900",
+    "v0.6.900rc10",
+    "v0.6.900rc2",
+    "v0.6.900rc1",
+    "v0.6.90b694",
+    "v0.6.90b420",
+    "v0.6.90b420.dev726",
+    "v0.6.90b420.dev9",
+    "v0.6.90b419",
+  ];
+  assert.deepEqual([...newestFirst].reverse().sort(compareReleaseTags), newestFirst);
+  assert.deepEqual(["v0.6.90b1", "latest", "v0.6.90.dev1"].sort(compareReleaseTags), ["v0.6.90b1", "v0.6.90.dev1", "latest"]);
+});
+
+test("the default channel leaves a release candidate out, and the option adds it", async () => {
+  const gh = github({ pages: [[release("v0.6.900rc1", LINUX_ASSETS, { prerelease: true }), release("v0.6.90b694", LINUX_ASSETS)]] });
+  assert.equal((await latestRelease({ host: LINUX, fetch: gh.fetch })).tag, "v0.6.90b694");
+  const candidate = await latestRelease({ host: LINUX, fetch: gh.fetch, includeReleaseCandidates: true });
+  assert.equal(candidate.tag, "v0.6.900rc1");
+  assert.equal(candidate.releaseCandidate, true);
+});
+
+test("stable and candidate builds fill separate quotas, so a run of candidates cannot hide stable ones", async () => {
   const devs = Array.from({ length: 100 }, (_, i) => release(`v0.6.90b430.dev${900 - i}`, LINUX_ASSETS));
   const stables = [release("v0.6.90b430", LINUX_ASSETS), release("v0.6.90b429", LINUX_ASSETS), release("v0.6.90b428", LINUX_ASSETS)];
   const gh = github({ pages: [devs, stables] });
 
   const stable = await listReleases({ host: LINUX, fetch: gh.fetch, limit: 2 });
   assert.deepEqual(stable.map((r) => r.tag), ["v0.6.90b430", "v0.6.90b429"]);
-  assert.ok(stable.every((r) => r.dev === false));
+  assert.ok(stable.every((r) => r.releaseCandidate === false));
 
-  const both = await listReleases({ host: LINUX, fetch: gh.fetch, limit: 2, includeDev: true });
+  const both = await listReleases({ host: LINUX, fetch: gh.fetch, limit: 2, includeReleaseCandidates: true });
   assert.deepEqual(both.map((r) => r.tag), ["v0.6.90b430.dev900", "v0.6.90b430.dev899", "v0.6.90b430", "v0.6.90b429"]);
-  assert.deepEqual(both.map((r) => r.dev), [true, true, false, false]);
+  assert.deepEqual(both.map((r) => r.releaseCandidate), [true, true, false, false]);
 });
 
 test("paging stops at a short page and never reads past the page budget", async () => {
@@ -96,7 +122,7 @@ test("a CUDA host takes the matching CUDA build and falls back to the default bu
   const [v2, v1] = await listReleases({ host: CUDA, fetch: gh.fetch });
   assert.deepEqual(v2, {
     tag: "v2",
-    dev: false,
+    releaseCandidate: false,
     assetName: "lilbee-linux-x86_64-cu125",
     variant: "cu125",
     detection: CUDA.detection,
@@ -187,7 +213,7 @@ test("a GitHub token from the environment rides along as a bearer header; none i
 test("latestRelease is the newest entry on the channel and fails plainly when there is none", async () => {
   const gh = github({ pages: [[release("v2.dev5", LINUX_ASSETS), release("v2", LINUX_ASSETS), release("v1", LINUX_ASSETS)]] });
   assert.equal((await latestRelease({ host: LINUX, fetch: gh.fetch })).tag, "v2");
-  assert.equal((await latestRelease({ host: LINUX, fetch: gh.fetch, includeDev: true })).tag, "v2.dev5");
+  assert.equal((await latestRelease({ host: LINUX, fetch: gh.fetch, includeReleaseCandidates: true })).tag, "v2.dev5");
   await assert.rejects(latestRelease({ host: LINUX, fetch: github({ pages: [[]] }).fetch }), /No installable lilbee release/);
 });
 
@@ -195,7 +221,7 @@ test("releaseByTag resolves one release the same way and names a missing tag or 
   const gh = github({ tags: { "v0.6.90b432": release("v0.6.90b432", LINUX_ASSETS), "v0.6.90b432.dev3": release("v0.6.90b432.dev3", ["lilbee-macos-arm64"]) } });
   const r = await releaseByTag("v0.6.90b432", { host: CUDA, fetch: gh.fetch });
   assert.equal(r.assetName, "lilbee-linux-x86_64-cu125");
-  assert.equal(r.dev, false);
+  assert.equal(r.releaseCandidate, false);
   assert.match(gh.calls[0].url, /\/repos\/tobocop2\/lilbee\/releases\/tags\/v0\.6\.90b432$/);
   await assert.rejects(releaseByTag("v0.0.0", { host: CUDA, fetch: gh.fetch }), /Release v0\.0\.0 was not found/);
   await assert.rejects(releaseByTag("v0.6.90b432.dev3", { host: CUDA, fetch: gh.fetch }), /no build for linux\/x64\.$/);

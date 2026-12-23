@@ -30,6 +30,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Refuse a release candidate
+        env:
+          TAG: ${{ inputs.tag }}
+        run: bash scripts/release_channels.sh require-final "${TAG}" "Docker"
+
       - name: Resolve version from tag
         id: info
         env:

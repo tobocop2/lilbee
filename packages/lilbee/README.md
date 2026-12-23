@@ -50,7 +50,7 @@ The [usage guide](https://github.com/tobocop2/lilbee/blob/main/docs/usage.md) co
 
 The package is a small launcher with zero runtime dependencies. On first use it detects your hardware and downloads the matching standalone binary of **the lilbee release this package version is** — CUDA on NVIDIA, ROCm on AMD, Metal on Apple silicon, and an AVX-baseline build on older x86-64 CPUs — sha256-verified against the release manifest and cached. A CUDA build is chosen only when `nvidia-smi` reports the driver's CUDA version; on any other NVIDIA host the default build's Vulkan engine drives the card. Every later run execs the cached binary directly, with no network.
 
-The first download is large (about 370MB on macOS, more for CUDA builds). Run `lilbee prepare` once to do it ahead of time. The npm version is the lilbee version (`0.6.90-beta.691` is lilbee `0.6.90b691`), and the launcher runs exactly that release; to get a newer lilbee, install a newer package version. `lilbee prepare <tag>` installs one exact release instead.
+The first download is large (about 370MB on macOS, more for CUDA builds). Run `lilbee prepare` once to do it ahead of time. The npm version is the lilbee version (`0.6.90-beta.691` is lilbee `0.6.90b691`), and the launcher runs exactly that release; to get a newer lilbee, install a newer package version. `lilbee prepare <tag>` installs one exact release instead. A release candidate is published under the `rc` tag: `npm install -g lilbee@rc`.
 
 ## MCP
 

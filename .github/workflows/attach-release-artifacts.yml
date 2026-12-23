@@ -15,7 +15,7 @@ on:
         description: "Release tag to attach to (e.g. v0.6.66b494)."
         required: true
       version:
-        description: "PEP 440 version controlling the prerelease flag (e.g. 0.6.66b494)."
+        description: "PEP 440 version, for a release this has to create (e.g. 0.6.66b494)."
         required: true
 
 permissions:
@@ -91,6 +91,13 @@ jobs:
       - name: List assets
         run: ls -lh bins/ default-wheels/ multigpu-wheels/ schema/ || true
 
+      - name: Create the pre-release if it is missing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          VERSION: ${{ inputs.version }}
+        run: bash scripts/create_prerelease.sh "$TAG" "$VERSION" "$GITHUB_REPOSITORY"
+
       - name: Attach to the GH release
         uses: softprops/action-gh-release@v3
         with:
@@ -101,4 +108,3 @@ jobs:
             multigpu-wheels/*
             schema/*
           generate_release_notes: true
-          prerelease: ${{ contains(inputs.version, 'a') || contains(inputs.version, 'b') || contains(inputs.version, 'rc') }}

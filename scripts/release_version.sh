@@ -3,15 +3,15 @@
 # a PEP 440 version becomes the npm (semver) version.
 #
 #   release_version.sh npm-version 0.6.90b691      -> 0.6.90-beta.691
+#   release_version.sh npm-version 0.6.900rc1      -> 0.6.900-rc.1
 #   release_version.sh files                       -> the files a release stamps
 #   release_version.sh stamp <root> <old> <new>    -> stamp those files under <root>
 #   release_version.sh check v0.6.90b691           -> fail unless package.json and server.json are that release
 #
-# Mapping: X.Y.Z -> X.Y.Z, X.Y.ZbN -> X.Y.Z-beta.N, a trailing .devM adds a
-# dev.M prerelease identifier (dev builds are never published to npm).
+# Mapping: X.Y.Z -> X.Y.Z, X.Y.ZbN -> X.Y.Z-beta.N, X.Y.ZrcN -> X.Y.Z-rc.N.
 # Semver compares alphanumeric identifiers as text, so -bN would sort b1000
-# before b691; the separate numeric identifier in -beta.N sorts by value.
-# Any other form (a, rc, post) has no mapping and is refused.
+# before b691; the separate numeric identifier in -beta.N and -rc.N sorts by value.
+# Any other form (a, dev, post) has no mapping and is refused.
 set -euo pipefail
 
 FILES=(
@@ -25,15 +25,14 @@ FILES=(
 
 npm_version() {
   local version="$1"
-  local re='^([0-9]+\.[0-9]+\.[0-9]+)(b([0-9]+))?(\.dev([0-9]+))?$'
+  local re='^([0-9]+\.[0-9]+\.[0-9]+)((b|rc)([0-9]+))?$'
   if ! [[ "$version" =~ $re ]]; then
-    echo "release_version: '${version}' has no npm version; only X.Y.Z, X.Y.ZbN and a trailing .devN are supported" >&2
+    echo "release_version: '${version}' has no npm version; only X.Y.Z, X.Y.ZbN and X.Y.ZrcN are supported" >&2
     return 1
   fi
-  local out="${BASH_REMATCH[1]}" pre=""
-  [ -z "${BASH_REMATCH[3]}" ] || pre="beta.$((10#${BASH_REMATCH[3]}))"
-  [ -z "${BASH_REMATCH[5]}" ] || pre="${pre:+${pre}.}dev.$((10#${BASH_REMATCH[5]}))"
-  echo "${out}${pre:+-${pre}}"
+  local out="${BASH_REMATCH[1]}" phase="${BASH_REMATCH[3]}"
+  [ "$phase" != "b" ] || phase="beta"
+  echo "${out}${phase:+-${phase}.$((10#${BASH_REMATCH[4]}))}"
 }
 
 fail_stamp() {

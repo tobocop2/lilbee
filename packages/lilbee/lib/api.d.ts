@@ -84,10 +84,10 @@ export function assetNameFor(platform: string, arch: string, variant?: Variant |
 /** The host and variant an asset name encodes, or null for an asset that is not a lilbee binary. */
 export function parseAssetName(name: string): { platform: Platform; arch: Arch; variant: Variant } | null;
 
-/** An in-development build, tagged with a trailing `.dev<n>` (e.g. v0.6.90b420.dev711). */
-export function isDevBuild(tag: string): boolean;
+/** A release candidate: a tag ending in `rc<n>`, or in the `.dev<n>` of older candidates. */
+export function isReleaseCandidate(tag: string): boolean;
 
-/** Order release tags newest-first; numeric segments compare numerically. */
+/** Order release tags newest-first: beta, then release candidate, then the final release. */
 export function compareReleaseTags(a: string, b: string): number;
 
 /** The minimum of the Fetch API the launcher uses: GET with headers and an abort signal. */
@@ -109,8 +109,8 @@ export interface FetchResponseLike {
 export interface ReleaseQuery {
     /** GitHub "owner/repo"; defaults to tobocop2/lilbee. */
     repo?: string;
-    /** Offer `.dev` builds as well as stable releases. Default false: stable releases only. */
-    includeDev?: boolean;
+    /** Offer release candidates as well as stable releases. Default false: stable releases only. */
+    includeReleaseCandidates?: boolean;
     /** The host to resolve builds for; defaults to detectHost(). */
     host?: Host;
     /**
@@ -125,7 +125,7 @@ export interface ReleaseQuery {
 /** A release with the build this host should run resolved. */
 export interface ResolvedRelease {
     tag: string;
-    dev: boolean;
+    releaseCandidate: boolean;
     assetName: string;
     variant: Variant;
     /** The host's detection with `amd` refined for this release: "unsupported" carries why ROCm was refused. */
@@ -139,9 +139,9 @@ export interface ResolvedRelease {
 
 /**
  * Published releases that ship a build for the host, newest first: up to `limit` stable
- * releases plus up to `limit` dev builds when `includeDev` is set. Drafts, prereleases,
- * and releases without a build for the host are left out. Throws with a plain message
- * when GitHub rate-limits the request.
+ * releases plus up to `limit` release candidates when `includeReleaseCandidates` is set.
+ * Drafts, releases without a build for the host, and pre-releases that are not release
+ * candidates are left out. Throws with a plain message when GitHub rate-limits the request.
  */
 export function listReleases(query?: ReleaseQuery & { limit?: number }): Promise<ResolvedRelease[]>;
 

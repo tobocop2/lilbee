@@ -36,7 +36,12 @@ pyproject_version() {
   [ "$(bash "${SCRIPT}" npm-version 0.6.90b691)" = "0.6.90-beta.691" ]
   [ "$(bash "${SCRIPT}" npm-version 0.6.90b1000)" = "0.6.90-beta.1000" ]
   [ "$(bash "${SCRIPT}" npm-version 0.6.90)" = "0.6.90" ]
-  [ "$(bash "${SCRIPT}" npm-version 0.6.90b420.dev711)" = "0.6.90-beta.420.dev.711" ]
+}
+
+@test "the release candidate number becomes a numeric prerelease identifier" {
+  [ "$(bash "${SCRIPT}" npm-version 0.6.900rc1)" = "0.6.900-rc.1" ]
+  [ "$(bash "${SCRIPT}" npm-version 0.6.900rc12)" = "0.6.900-rc.12" ]
+  [ "$(bash "${SCRIPT}" npm-version 0.6.900rc08)" = "0.6.900-rc.8" ]
 }
 
 @test "a four digit beta sorts after a three digit beta" {
@@ -48,7 +53,7 @@ pyproject_version() {
 }
 
 @test "a version with no npm mapping is refused with its name" {
-  for version in 0.7.0rc1 0.7.0a1 0.7.0b1.post1 0.7 v0.7.0; do
+  for version in 0.7.0a1 0.7.0b1.post1 0.7.0rc1.post1 0.7.0.dev1 0.7.0b1.dev2 0.7.0rc 0.7 v0.7.0; do
     run bash "${SCRIPT}" npm-version "${version}"
     [ "$status" -eq 1 ]
     [[ "$output" == *"'${version}' has no npm version"* ]]
@@ -64,4 +69,24 @@ pyproject_version() {
   while read -r name; do
     [ -f "${name}" ] || { echo "missing: ${name}"; return 1; }
   done <<< "${listed}"
+}
+
+# The "Compute version" step of an executable build workflow, as the workflow runs it.
+nuitka_version() {  # workflow version
+  local dir="${BATS_TEST_TMPDIR}/nuitka" step
+  mkdir -p "${dir}"
+  printf 'version = "%s"\n' "$2" > "${dir}/pyproject.toml"
+  step=$(yq -r '.jobs.build.steps[] | select(.name == "Compute version") | .run' "${REPO_ROOT}/.github/workflows/$1")
+  [ -n "${step}" ] || return 2
+  : > "${dir}/env"
+  (cd "${dir}" && GITHUB_ENV="${dir}/env" bash -c "${step}") || return
+  sed -n 's/^LILBEE_NUITKA_VERSION=//p' "${dir}/env"
+}
+
+@test "every executable build gives Nuitka four integers for a beta, a candidate and a final version" {
+  for workflow in release.yml build-gpu-executables.yml build-oldmac-executables.yml; do
+    [ "$(nuitka_version "${workflow}" 0.6.90b694)" = "0.6.90.694" ]
+    [ "$(nuitka_version "${workflow}" 0.6.900rc1)" = "0.6.900.1" ]
+    [ "$(nuitka_version "${workflow}" 0.6.900)" = "0.6.900.0" ]
+  done
 }

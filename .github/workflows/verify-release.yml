@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to verify (e.g. v0.6.90b420.dev710)."
+        description: "Release tag to verify (e.g. v0.6.900rc1)."
         required: true
   workflow_run:
     workflows: ["Release candidate"]
@@ -121,6 +121,8 @@ jobs:
   # incomplete release.
   verify-channel-assets:
     needs: [resolve]
+    # A release candidate has no channel artifacts: its publishers are not dispatched.
+    if: ${{ !contains(needs.resolve.outputs.tag, 'rc') }}
     timeout-minutes: 210
     runs-on: ubuntu-latest
     steps:
@@ -358,7 +360,8 @@ jobs:
     # tag on demand, including an old one, and promoting there would move
     # `latest` backwards onto a superseded release. Use `make release-promote`
     # for a tag this workflow did not fire for on its own.
-    if: github.event_name == 'workflow_run'
+    # A release candidate stays a pre-release, so `latest` stays on the last normal release.
+    if: github.event_name == 'workflow_run' && !contains(needs.resolve.outputs.tag, 'rc')
     runs-on: ubuntu-latest
     permissions:
       contents: write

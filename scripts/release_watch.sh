@@ -33,19 +33,19 @@ POLL_SECONDS="${POLL_SECONDS:-60}"
 PACKAGE="${PACKAGE:-lilbee}"
 SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/stdout}"
 
-# file | run-name prefix | may this leg be re-dispatched?
+# file | run-name prefix | may this leg be re-dispatched? | runs for a release candidate?
 #
 # verify-release must not be re-dispatched: its promote job is gated on
 # github.event_name == 'workflow_run', so a dispatched copy never marks latest.
-LEGS='publish.yml|Publish to PyPI|yes
-publish-packages.yml|Publish Packages|yes
-publish-cuda-packages.yml|Publish CUDA Packages|yes
-publish-rocm-packages.yml|Publish ROCm Packages|yes
-publish-compat-packages.yml|Publish compat packages|yes
-publish-compat-cuda-packages.yml|Publish compat CUDA packages|yes
-publish-docker.yml|Publish Docker Image|yes
-publish-flatpak.yml|Publish Flatpak|yes
-verify-release.yml|Verify release|no'
+LEGS='publish.yml|Publish to PyPI|yes|yes
+publish-packages.yml|Publish Packages|yes|yes
+publish-cuda-packages.yml|Publish CUDA Packages|yes|no
+publish-rocm-packages.yml|Publish ROCm Packages|yes|no
+publish-compat-packages.yml|Publish compat packages|yes|no
+publish-compat-cuda-packages.yml|Publish compat CUDA packages|yes|no
+publish-docker.yml|Publish Docker Image|yes|no
+publish-flatpak.yml|Publish Flatpak|yes|no
+verify-release.yml|Verify release|no|yes'
 
 state_dir="$(mktemp -d "${TMPDIR:-/tmp}/release-watch.XXXXXX")"
 # A delete that fails is reported, and it does not change the exit code.
@@ -54,6 +54,10 @@ trap 'rm -rf "${state_dir}" || echo "release_watch: could not remove ${state_dir
 # Set when the candidate's dropped cells could not be established. The legs may
 # all be green while a build cell is missing, so the report cannot claim success.
 candidate_unread=0
+
+# A release candidate skips the packaging legs and stays a pre-release.
+candidate=0
+if bash "$(dirname "$0")/release_channels.sh" is-candidate "${TAG}"; then candidate=1; fi
 
 note() { echo "$*"; }
 now() { date +%s; }
@@ -195,14 +199,18 @@ handle_completed_leg() {  # file  run-json
 # Not `gh run watch <id> --exit-status`: a leg that never appeared has no run id,
 # and the fan-in needs one deadline and one attempt bound across all eight.
 watch_legs() {
-  local watch_deadline pending file label redispatchable title run status
+  local watch_deadline pending file label redispatchable for_candidate title run status
   watch_deadline=$(( $(now) + WATCH_MINUTES * 60 ))
 
   while true; do
     pending=0
-    while IFS='|' read -r file label redispatchable; do
+    while IFS='|' read -r file label redispatchable for_candidate; do
       [ -n "${file}" ] || continue
       [ -f "${state_dir}/${file}.state" ] && continue
+      if [ "${candidate}" -eq 1 ] && [ "${for_candidate}" = "no" ]; then
+        settle "${file}" skipped "not published for a release candidate"
+        continue
+      fi
       pending=1
       title="${label} ${TAG}"
 
@@ -230,7 +238,14 @@ watch_legs() {
 }
 
 report() {  # -> 0 when everything shipped
-  local failed=0 file label redispatchable state reason prerelease
+  local failed=0 file label redispatchable for_candidate state reason prerelease wanted=false
+  local shipped="is promoted to latest" unshipped="is not promoted" standing="is latest"
+  if [ "${candidate}" -eq 1 ]; then
+    wanted=true
+    shipped="stays a pre-release"
+    standing="stays a pre-release"
+    unshipped="must stay a pre-release"
+  fi
   {
     echo "## Release watch ${TAG}"
     echo
@@ -238,7 +253,7 @@ report() {  # -> 0 when everything shipped
     echo "| --- | --- | --- |"
   } >> "${SUMMARY}"
 
-  while IFS='|' read -r file label redispatchable; do
+  while IFS='|' read -r file label redispatchable for_candidate; do
     [ -n "${file}" ] || continue
     if [ -f "${state_dir}/${file}.state" ]; then
       state=$(cat "${state_dir}/${file}.state")
@@ -247,18 +262,18 @@ report() {  # -> 0 when everything shipped
       state="unsettled"
       reason="still running when the watch budget ran out"
     fi
-    [ "${state}" = "green" ] || failed=1
+    [ "${state}" = "green" ] || [ "${state}" = "skipped" ] || failed=1
     echo "| ${file} | ${state} | ${reason} |" >> "${SUMMARY}"
   done <<< "${LEGS}"
 
-  # isPrerelease=false is the definition of a shipped release. verify-release
-  # going green only implies it.
+  # isPrerelease=false is the definition of a shipped release, and true of a
+  # shipped candidate. verify-release going green only implies it.
   prerelease=$(gh release view "${TAG}" --repo "${REPO}" --json isPrerelease -q .isPrerelease 2>/dev/null) || prerelease="unknown"
-  if [ "${prerelease}" = "false" ]; then
-    echo "| (release) | green | ${TAG} is promoted to latest |" >> "${SUMMARY}"
+  if [ "${prerelease}" = "${wanted}" ]; then
+    echo "| (release) | green | ${TAG} ${shipped} |" >> "${SUMMARY}"
   else
     failed=1
-    echo "| (release) | red | ${TAG} is not promoted (isPrerelease=${prerelease}) |" >> "${SUMMARY}"
+    echo "| (release) | red | ${TAG} ${unshipped} (isPrerelease=${prerelease}) |" >> "${SUMMARY}"
   fi
 
   if [ "${candidate_unread}" -eq 1 ]; then
@@ -268,7 +283,7 @@ report() {  # -> 0 when everything shipped
 
   echo >> "${SUMMARY}"
   if [ "${failed}" -eq 0 ]; then
-    echo "Every channel published and ${TAG} is latest. Nothing was left for a person." >> "${SUMMARY}"
+    echo "Every channel published and ${TAG} ${standing}. Nothing was left for a person." >> "${SUMMARY}"
     return 0
   fi
   echo "A row above did not reach green. An unknown candidate means a build cell may be missing. Each failing leg was retried once; read its logs before rerunning, because a second failure is a defect until proven otherwise." >> "${SUMMARY}"
