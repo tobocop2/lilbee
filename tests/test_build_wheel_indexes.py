@@ -100,6 +100,8 @@ def test_the_site_redeploys_after_the_workflow_that_marks_a_release_latest() -> 
     verify = yaml.safe_load((_WORKFLOWS / "verify-release.yml").read_text(encoding="utf-8"))
     # YAML reads the bare key `on` as the boolean True.
     assert pages[True]["workflow_run"]["workflows"] == [verify["name"]]
+    for job in ("build-site", "build-wheel-indexes"):
+        assert "workflow_run.conclusion == 'success'" in pages["jobs"][job]["if"]
     promote = verify["jobs"]["promote"]["steps"]
     assert any("--latest" in step.get("run", "") for step in promote)
 
