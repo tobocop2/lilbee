@@ -36,7 +36,7 @@ unresolved() {  # server
 }
 
 cpu_libraries() {  # bindir
-  test "$(find "$1" -name 'libggml-cpu-*.so' | wc -l)" -ge 2
+  test "$(find "$1" \( -name 'libggml-cpu-*.so' -o -name 'ggml-cpu-*.dll' \) | wc -l)" -ge 2
 }
 
 check_files() {  # bindir
@@ -135,6 +135,7 @@ check_backend() {  # bindir
   if [ "${BACKEND}" = vulkan ]; then
     if [ "${os}" = Windows ]; then
       test -f "${bindir}/ggml-vulkan.dll"
+      cpu_libraries "${bindir}"
     else
       test -f "${bindir}/libggml-vulkan.so"
       cpu_libraries "${bindir}"

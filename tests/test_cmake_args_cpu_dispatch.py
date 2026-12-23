@@ -57,6 +57,12 @@ def test_converted_x86_cells_build_runtime_dispatch(backend: str, runner_os: str
     assert "-DGGML_AVX2=OFF" not in flags
 
 
+def test_the_windows_vulkan_engine_pack_picks_the_cpu_variant_at_runtime() -> None:
+    flags = _flags("vulkan", "Windows", "x86_64", ENGINE_SERVER_ONLY="1")
+    assert {"-DGGML_BACKEND_DL=ON", "-DGGML_CPU_ALL_VARIANTS=ON", "-DGGML_VULKAN=ON"} <= set(flags)
+    assert "-DGGML_AVX2=OFF" not in flags
+
+
 def test_vulkan_linux_dispatch_keeps_the_vulkan_backend() -> None:
     flags = _flags("vulkan", "Linux", "x86_64")
     assert "-DGGML_VULKAN=ON" in flags

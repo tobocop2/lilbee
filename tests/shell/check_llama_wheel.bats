@@ -184,6 +184,8 @@ build() {
     windows-vulkan)
       windows_runtime
       put "${P}/ggml-vulkan.dll" 644
+      put "${P}/ggml-cpu-a.dll" 644
+      put "${P}/ggml-cpu-b.dll" 644
       ;;
     windows-cuda)
       windows_runtime
@@ -568,6 +570,10 @@ fails_without() {  # cell path failed-fragment [later fragment]
 
 @test "a Linux Vulkan wheel without the Vulkan backend is refused" {
   fails_without linux-vulkan "${P}/libggml-vulkan.so" "libggml-vulkan.so" "-name 'libggml-cpu"
+}
+
+@test "a Windows Vulkan wheel with one CPU library is refused" {
+  fails_without windows-vulkan "${P}/ggml-cpu-b.dll" "-ge 2"
 }
 
 @test "a Linux Vulkan wheel with one CPU library is refused" {
