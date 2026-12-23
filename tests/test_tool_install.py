@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import os
 import re
 import shutil
@@ -31,6 +32,7 @@ from lilbee.catalog import runnable
 from lilbee.catalog.download import OfflineDownloadError
 from lilbee.core import file_replace
 from lilbee.core.config import Config, cfg
+from lilbee.providers import gguf_meta
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet import binary as binary_mod
 from lilbee.providers.fleet import engine_store, first_use, tool_install
@@ -1015,7 +1017,7 @@ class TestResolve:
     ) -> None:
         in_pack = tmp_path / "pack" / "llama-swap"
         monkeypatch.setattr(binary_mod, "_installed_pack_tool", lambda _tool: in_pack)
-        with pytest.raises(ProviderError, match="^llama-swap binary not found"):
+        with pytest.raises(ProviderError, match=r"^llama-swap binary not found"):
             resolve_llama_swap()
 
     def test_the_download_wins_over_a_copy_in_the_llama_pack(
@@ -1219,10 +1221,28 @@ class TestParser:
             raise RuntimeError("offline")
 
         monkeypatch.setattr(tool_install, "download_url", offline)
-        with pytest.raises(ProviderError, match="^gguf-parser binary not found") as caught:
+        with pytest.raises(ProviderError, match=r"^gguf-parser binary not found") as caught:
             resolve_gguf_parser()
         assert caught.value.kind is ProviderErrorKind.UNKNOWN
         assert "the gguf-parser estimator" in str(caught.value).lower()
+
+    def test_an_install_makes_the_next_read_in_the_process_ask_the_parser(
+        self, parser_release: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def offline(*_a: object, **_k: object) -> Path:
+            raise RuntimeError("offline")
+
+        monkeypatch.setattr(tool_install, "download_url", offline)
+        metadata = [{"key": "general.architecture", "valueType": 8, "value": "bert"}]
+        answer = json.dumps({"header": {"metadataKV": metadata}})
+        monkeypatch.setattr("lilbee.core.system.default_cache_dir", lambda: tmp_path / "cache")
+        monkeypatch.setattr("lilbee.providers.fleet.proc.run_bounded", lambda *a, **k: (answer, 0))
+        model = tmp_path / "m.gguf"
+        model.write_bytes(b"GGUF" + b"x" * 28)
+        assert gguf_meta.read_gguf_metadata(model) is None
+        _packs_copy(TOOLS[EngineTool.GGUF_PARSER].assets["linux-x86_64"].filename, PARSER_BODY)
+        install_tool(EngineTool.GGUF_PARSER)
+        assert gguf_meta.read_gguf_metadata(model) == {"architecture": "bert"}
 
     def test_a_computer_with_no_parser_build_is_refused_in_plain_words(self) -> None:
         host = collect(system="Plan9", machine="x86_64", cpu_info={}, nvidia=None)

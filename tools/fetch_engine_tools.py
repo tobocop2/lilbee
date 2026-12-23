@@ -52,7 +52,7 @@ def download(url: str) -> bytes:
     """The bytes of the file at *url*; curl retries a failed transfer."""
     with tempfile.TemporaryDirectory() as folder:
         target = Path(folder) / "download"
-        subprocess.run([*_CURL, "--output", str(target), url], check=True)
+        subprocess.run([*_CURL, "--output", str(target), url], check=True)  # noqa: S603 - pinned URL
         return target.read_bytes()
 
 

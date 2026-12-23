@@ -49,6 +49,7 @@ from lilbee.providers.fleet.engine_store import (
 )
 from lilbee.providers.fleet.first_use import RefusedInstalls
 from lilbee.providers.fleet.host_caps import HostCaps
+from lilbee.providers.gguf_meta import forget_unanswered_reads
 from lilbee.runtime.cancellation import CancelSignal
 
 log = logging.getLogger(__name__)
@@ -328,6 +329,7 @@ def install_tool(
             replace_past_sharing_refusal(stage, final)
         finally:
             _discard(stage, "stage")
+    forget_unanswered_reads()
     _refusals.forget(_refusal_key(tool))
     return final / asset.binary
 

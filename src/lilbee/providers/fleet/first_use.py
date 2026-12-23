@@ -37,7 +37,6 @@ from lilbee.providers.fleet.engines.llama import (
 )
 from lilbee.providers.fleet.gpu_select import PCIVendorID
 from lilbee.providers.fleet.host_caps import HostArch, HostCaps, HostOS
-from lilbee.providers.gguf_meta import forget_unanswered_reads
 from lilbee.runtime.cancellation import CancelSignal
 
 log = logging.getLogger(__name__)
@@ -236,7 +235,6 @@ def install_pack(
             store.install_from_wheel(lock, wheel)
         else:
             store.ensure(lock, download)
-    forget_unanswered_reads()
     _refusals.forget((str(store.root), lock.version, cell))
     return lock
 

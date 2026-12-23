@@ -111,7 +111,7 @@ def test_an_installed_pack_does_not_stand_in_for_a_refused_helper_download(fetch
     """The pack can hold an older tool than the pin."""
     server = resolve_llama_server()
     assert (server.parent / "gguf-parser").is_file()
-    with pytest.raises(ProviderError, match="^gguf-parser binary not found"):
+    with pytest.raises(ProviderError, match=r"^gguf-parser binary not found"):
         resolve_gguf_parser()
     assert fetched == [CELL]
 
@@ -126,7 +126,7 @@ def test_an_unpublished_pack_gives_the_named_error_and_says_there_is_nothing_to_
 
 
 def test_a_refused_helper_is_unknown_not_not_found_and_installs_no_pack(fetched) -> None:
-    with pytest.raises(ProviderError, match="^gguf-parser binary not found") as excinfo:
+    with pytest.raises(ProviderError, match=r"^gguf-parser binary not found") as excinfo:
         resolve_engine_tool(EngineTool.GGUF_PARSER)
     assert excinfo.value.kind is ProviderErrorKind.UNKNOWN
     assert fetched == []
@@ -584,13 +584,14 @@ def test_your_own_server_gets_the_pinned_helper_and_no_pack(
 
 @pytest.mark.parametrize("on_path", [False, True], ids=["configured-path", "on-path"])
 @pytest.mark.parametrize("tool", [EngineTool.GGUF_PARSER, EngineTool.LLAMA_SWAP])
-def test_an_installed_pack_gives_the_helper_even_with_your_own_server(
+def test_an_installed_pack_gives_no_helper_to_your_own_server(
     tool: EngineTool, on_path: bool, fetched, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pack_server = resolve_llama_server()
-    assert fetched == [CELL]
+    assert (pack_server.parent / tool.value).is_file()
     _own_server(monkeypatch, tmp_path, on_path=on_path)
-    assert resolve_engine_tool(tool) == pack_server.parent / tool.value
+    with pytest.raises(ProviderError, match=f"^{tool.value} binary not found"):
+        resolve_engine_tool(tool)
     assert fetched == [CELL]
 
 
@@ -598,7 +599,7 @@ def test_a_server_the_install_does_not_supply_is_named_as_missing(
     fetched, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(binary_mod, "_first_use_server", lambda _tool: None)
-    with pytest.raises(ProviderError, match="^llama-server binary not found") as excinfo:
+    with pytest.raises(ProviderError, match=r"^llama-server binary not found") as excinfo:
         resolve_llama_server()
     assert excinfo.value.kind is ProviderErrorKind.NOT_FOUND
     assert fetched == []
@@ -689,40 +690,6 @@ def test_the_install_command_fetches_the_pack_over_a_server_on_the_path(
     assert result.exit_code == 0, result.output
     assert fetched == [CELL]
     assert resolve_llama_server() != own_server
-
-
-def test_a_pack_install_makes_the_next_read_in_the_process_ask_the_new_parser(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import json
-
-    from lilbee.providers import gguf_meta
-
-    payload = {
-        "header": {
-            "metadataKV": [
-                {"key": "general.architecture", "valueType": 8, "value": "bert"},
-                {"key": "bert.embedding_length", "valueType": 4, "value": 1024},
-            ]
-        }
-    }
-    monkeypatch.setattr("lilbee.core.system.default_cache_dir", lambda: tmp_path / "cache")
-    monkeypatch.setattr(
-        "lilbee.providers.fleet.proc.run_bounded", lambda *a, **k: (json.dumps(payload), 0)
-    )
-    gguf_meta._METADATA_CACHE.clear()
-    gguf_meta._UNANSWERED.clear()
-    model = tmp_path / "m.gguf"
-    model.write_bytes(b"GGUF" + b"x" * 28)
-    # Nothing is published, so the first read finds no pack to install.
-    assert gguf_meta.read_gguf_metadata(model) is None
-    wheel = tmp_path / "given.whl"
-    publish(monkeypatch, make_pack(wheel))
-    first_use.install_pack(wheel)
-    assert gguf_meta.read_gguf_metadata(model) == {
-        "architecture": "bert",
-        "embedding_length": "1024",
-    }
 
 
 def test_a_failed_first_use_install_is_not_retried_in_the_same_process(
