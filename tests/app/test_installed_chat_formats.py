@@ -103,7 +103,7 @@ def test_list_installed_models_hides_a_format_no_engine_loads() -> None:
         assert models.list_installed_models() == [GGUF_REF]
 
 
-def test_model_bar_picker_hides_a_format_no_engine_loads() -> None:
+def test_model_bar_offers_a_model_that_no_engine_loads() -> None:
     from lilbee.cli.tui.widgets import model_bar
     from lilbee.modelhub.registry import ModelRegistry
 
@@ -118,4 +118,4 @@ def test_model_bar_picker_hides_a_format_no_engine_loads() -> None:
         patch(ENGINES, return_value=LLAMA_ONLY),
     ):
         model_bar._collect_native_models(buckets, set())
-    assert [o.ref for o in buckets[ModelTask.CHAT]] == [GGUF_REF]
+    assert sorted(o.ref for o in buckets[ModelTask.CHAT]) == sorted([MLX_REF, GGUF_REF])

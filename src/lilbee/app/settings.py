@@ -640,6 +640,7 @@ def apply_settings_update(
     updates: dict[str, Any],
     *,
     allow_model_roles: bool = True,
+    check: Callable[[Mapping[str, Any]], None] | None = None,
 ) -> SettingsUpdateResult:
     """Validate, apply, persist, and invalidate caches for a batch of updates.
 
@@ -654,6 +655,8 @@ def apply_settings_update(
     ``embedding_model`` / ``vision_model`` / ``reranker_model`` at the
     boundary; the HTTP PATCH /api/config surface uses this to route role
     writes through PUT /api/models/<role>.
+
+    ``check`` sees config.toml inside its write lock and raises to refuse the update.
 
     Runs inside ``_settings_transaction``, which holds the lock and owns
     the provider-reset exception contract.
@@ -688,7 +691,7 @@ def apply_settings_update(
         try:
             # A write can fail part way: the update lands and the delete raises.
             if to_persist:
-                written = persistent_settings.update_values(cfg.data_root, to_persist)
+                written = persistent_settings.update_values(cfg.data_root, to_persist, check=check)
             if to_delete:
                 written = written.merged(
                     persistent_settings.delete_values(cfg.data_root, to_delete)

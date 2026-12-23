@@ -388,38 +388,21 @@ async def test_start_download_permission_error_gets_gated_repo_message() -> None
 
 
 @pytest.mark.asyncio
-async def test_notify_model_installed_refreshes_chat_screen() -> None:
-    """When a DOWNLOAD finalizes DONE the ChatScreen's model bar is refreshed."""
+async def test_a_finished_download_announces_that_the_models_changed() -> None:
+    """A DOWNLOAD that finalizes DONE publishes the models-changed signal."""
     from lilbee.cli.tui.app import LilbeeApp
 
     with ready_services():
         app = LilbeeApp()
         async with app.run_test() as pilot:
-            screen = await await_chat(app, pilot)
-            with patch.object(screen, "refresh_model_bar") as mock_refresh:
-                app.task_bar._notify_model_installed()
-                assert mock_refresh.called
-
-
-@pytest.mark.asyncio
-async def test_notify_model_installed_with_no_bar_mounted() -> None:
-    """A finalize that lands before the bar mounts must not crash.
-
-    This used to be a caller-side ``except QueryError`` around the refresh,
-    pinned by a test that raised the error from a mock. The refresh is a no-op
-    until the bar exists, so the real state is built here instead of simulated:
-    remove the bar and drive the same finalize path.
-    """
-    from lilbee.cli.tui.app import LilbeeApp
-    from lilbee.cli.tui.widgets.model_bar import ModelBar
-
-    with ready_services():
-        app = LilbeeApp()
-        async with app.run_test() as pilot:
-            screen = await await_chat(app, pilot)
-            await screen.query_one("#model-bar", ModelBar).remove()
-            assert not screen.query("#model-bar"), "the bar is still mounted; nothing to test"
-            app.task_bar._notify_model_installed()  # must not raise
+            await await_chat(app, pilot)
+            with patch.object(app.models_changed_signal, "publish") as publish:
+                task_id = app.task_bar.queue.enqueue(
+                    lambda: None, "Download", TaskType.DOWNLOAD.value
+                )
+                app.task_bar.queue.advance(TaskType.DOWNLOAD.value)
+                app.task_bar.complete_task(task_id)
+                publish.assert_called_once_with(None)
 
 
 @pytest.mark.asyncio

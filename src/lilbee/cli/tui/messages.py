@@ -516,7 +516,7 @@ KEY_STATUS_READY = "ready"
 KEY_STATUS_NEEDS_KEY = "needs key"
 KEY_STATUS_KEY_REJECTED = "key rejected"
 CATALOG_USING_REMOTE = "Using {name} (remote)"
-CATALOG_ALREADY_INSTALLED = "{name} is already installed"
+CATALOG_USING_INSTALLED = "Using {name}"
 CATALOG_ALREADY_DOWNLOADING = "{name} is already downloading, press t to watch it"
 CATALOG_QUEUED_DOWNLOAD = "Queued download: {name}"
 CATALOG_WELCOME = "Pick a model to start chatting. The fit chip shows what runs on this machine."
@@ -1079,7 +1079,8 @@ MODEL_PICKER_LATE_PICK_SKIPPED = (
 )
 MODEL_PICKER_ENGINE_LABEL = "engine:"
 MODEL_PICKER_ENGINE_AUTO = "(auto)"
-MODEL_PICKER_ENGINE_NONE = "none"
+MODEL_PICKER_ENGINE_NONE = "none installed can load it"
+MODEL_PICKER_ENGINE_UNCHOSEN = "none chosen, press ctrl+l"
 
 # Settings Profile tab, the profile line, and the Apply and Save-as dialogs
 PROFILE_TAB_LABEL = "Profile"

@@ -1906,12 +1906,12 @@ async def model_pull(
     allow_unsupported: bool = False,
     ctx: Context | None = None,
 ) -> dict[str, Any]:
-    """Download a model and stream progress.
+    """Download a model; native pulls fill an empty role.
 
-    ``source`` is ``native`` (GGUF) or ``remote`` (SDK).
-    ``allow_unsupported`` overrides the architecture refusal.
+    ``source``: ``native`` (GGUF) or ``remote`` (SDK).
+    ``allow_unsupported``: skip the arch check.
     """
-    from lilbee.app.models import pull_model_data
+    from lilbee.app.models import pull_model_data, with_role_adopted
     from lilbee.catalog import DownloadProgress
     from lilbee.catalog.compat import UnsupportedArchError
     from lilbee.modelhub.model_manager import ReadOnlySourceError
@@ -1962,6 +1962,7 @@ async def model_pull(
             }
         except (RuntimeError, PermissionError, NoEngineError, ReadOnlySourceError) as exc:
             return _error(str(exc))
+        result = await asyncio.to_thread(with_role_adopted, result)
     return result.model_dump()
 
 

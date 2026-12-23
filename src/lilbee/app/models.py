@@ -3,26 +3,31 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING
+from functools import partial
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
 
 from lilbee.app.download_label import pull_wire_fields
 from lilbee.app.services import get_services
-from lilbee.catalog.refs import canonical_ref, model_format
+from lilbee.catalog.refs import canonical_ref, is_bare_hf_repo, model_format
 from lilbee.catalog.types import ModelCompat, ModelFormat, ModelSource, ModelTask
 from lilbee.core.config import cfg
+from lilbee.core.config.enums import SettingSource
+from lilbee.core.config.resolve import SettingLayers, read_layers, resolve
 from lilbee.modelhub.registry import ModelRegistry
 from lilbee.providers.config_rules import model_field_refusal
 from lilbee.providers.fleet.engines.choice import loadable_refs
 from lilbee.providers.model_ref import matching_listed_ref, parse_model_ref
 from lilbee.providers.roles import WorkerRole
+from lilbee.providers.server_registry import ConfigReadError
 
 log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
 
     from lilbee.catalog import CatalogModel, DownloadProgress
     from lilbee.modelhub.model_manager import ModelManager, RemoteModel
@@ -32,6 +37,7 @@ if TYPE_CHECKING:
 
 _BYTES_PER_GB = 1024**3  # Model sizes are reported to users in GiB.
 _BACKEND_LIST_TIMEOUT_S = 2.0  # Keep `model list` snappy when backend is down.
+_REBUILD_NOTICE = "The index was built with another embedding model. Run lilbee rebuild."
 
 
 def _bytes_to_gb(n: int) -> float:
@@ -184,6 +190,7 @@ class PullResult(BaseModel):
     warning: str | None = None
     format: ModelFormat | None = None
     engine: str | None = None
+    role_set: str | None = None
 
 
 class PullProgressEvent(BaseModel):
@@ -566,6 +573,84 @@ def pull_model_data(
         ),
     )
     return result.model_copy(update=wire)
+
+
+@dataclass(frozen=True)
+class RoleAdoption:
+    """The model field a pulled model filled, and what the user must know about it."""
+
+    role_set: str | None = None
+    notice: str | None = None
+
+
+def empty_model_field(task: ModelTask) -> str | None:
+    """The model field of *task* when nothing sets it, else None.
+
+    A value in cfg, in config.toml or in the environment counts as set, a role
+    turned off there too.
+    """
+    from lilbee.modelhub.role_validator import MODEL_FIELD_TO_TASK
+
+    field = next(name for name, of_field in MODEL_FIELD_TO_TASK.items() if of_field == task)
+    if getattr(cfg, field) or _is_set(field, read_layers(cfg.data_root)):
+        return None
+    return field
+
+
+def _is_set(field: str, layers: SettingLayers) -> bool:
+    """True when the environment, config.toml or a profile sets *field*."""
+    return resolve(field, layers).source is not SettingSource.BUILT_IN
+
+
+def _refuse_filled(field: str, persisted: Mapping[str, Any]) -> None:
+    """Refuse the write when *persisted*, the config.toml being replaced, sets *field*."""
+    if _is_set(field, read_layers(cfg.data_root, persisted)):
+        raise ValueError(f"{field} is already set")
+
+
+def _installed_model(ref: str) -> tuple[str, ModelTask] | None:
+    """The installed ref and task that *ref* names, or None when the registry has neither."""
+    registry = ModelRegistry(cfg.models_dir)
+    ref = registry.installed_ref(canonical_ref(ref))
+    if is_bare_hf_repo(ref):
+        ref = registry.installed_ref_for_repo(ref) or ref
+    manifest = registry.get_manifest(ref)
+    if manifest is None or manifest.task not in tuple(ModelTask):
+        return None
+    return ref, ModelTask(manifest.task)
+
+
+def adopt_pulled_model(ref: str) -> RoleAdoption:
+    """Set the pulled model *ref* as the model of its role when that role has none.
+
+    A settings write that fails does not fail the pull: the notice says why.
+    """
+    from lilbee.app.settings import apply_settings_update
+
+    installed = _installed_model(ref)
+    if installed is None:
+        return RoleAdoption()
+    ref, task = installed
+    field = empty_model_field(task)
+    if field is None:
+        return RoleAdoption()
+    try:
+        result = apply_settings_update({field: ref}, check=partial(_refuse_filled, field))
+    except (ValueError, OSError, RuntimeError, ConfigReadError) as exc:
+        return RoleAdoption(notice=f"{ref} is not set as {field}: {exc}")
+    rebuild = _REBUILD_NOTICE if result.reindex_required else None
+    return RoleAdoption(role_set=field, notice=join_warnings(*result.warnings, rebuild))
+
+
+def with_role_adopted(result: PullResult) -> PullResult:
+    """*result* with the role its model filled, for a surface that reports a pull."""
+    adopted = adopt_pulled_model(result.model)
+    return result.model_copy(
+        update={
+            "role_set": adopted.role_set,
+            "warning": join_warnings(result.warning, adopted.notice),
+        }
+    )
 
 
 def _legacy_disk_size(ref: str, *, fallback: int) -> int:

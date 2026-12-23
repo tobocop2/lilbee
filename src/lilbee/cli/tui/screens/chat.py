@@ -1682,6 +1682,7 @@ class ChatScreen(Screen[None]):
             # "installed?" a second way and disagree with `lilbee model rm`.
             if mgr.remove(name):
                 call_from_thread(self, self.notify, msg.CMD_REMOVE_SUCCESS.format(name=name))
+                call_from_thread(self, self.app.models_changed_signal.publish, None)
             else:
                 call_from_thread(
                     self, self.notify, msg.CMD_REMOVE_NOT_FOUND.format(name=name), severity="error"

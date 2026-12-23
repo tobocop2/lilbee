@@ -145,7 +145,7 @@ def test_cli_progress_line(fmt, repo, filename, ref, expected):
     def fake_progress(*_args, **_kwargs):
         yield progress
 
-    done = SimpleNamespace(status=PullStatus.OK, warning=None)
+    done = SimpleNamespace(status=PullStatus.OK, warning=None, role_set=None)
     with (
         patch.object(cli_model, "live_progress", fake_progress),
         patch.object(cli_model, "_run_pull", return_value=done),

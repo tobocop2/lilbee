@@ -40,7 +40,6 @@ from lilbee.cli.tui.thread_safe import call_from_thread
 from lilbee.cli.tui.widgets.model_pick import apply_model_pick, config_key_for_scope
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import ChatMode
-from lilbee.providers.fleet.engines.choice import loadable_refs
 from lilbee.providers.model_ref import format_remote_ref, parse_model_ref
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.sdk_backend import PROVIDER_KEYS
@@ -124,14 +123,11 @@ def _collect_native_models(buckets: dict[ModelTask, list[ModelOption]], seen: se
     for m in manifests:
         repo_counts[m.hf_repo] = repo_counts.get(m.hf_repo, 0) + 1
 
-    loadable = set(loadable_refs(m.ref for m in manifests))
     for manifest in manifests:
         ref = manifest.ref
         if _is_mmproj(manifest.gguf_filename) or ref in seen:
             continue
         task = manifest.task
-        if task == ModelTask.CHAT and ref not in loadable:
-            continue
         label = _native_label(
             manifest.hf_repo, manifest.gguf_filename, repo_counts[manifest.hf_repo]
         )
@@ -787,6 +783,7 @@ class ModelBar(Widget, can_focus=False):
         self.refresh_engines()
         self._scan_models()
         self.app.settings_changed_signal.subscribe(self, self._on_settings_changed)
+        self.app.models_changed_signal.subscribe(self, self._on_models_changed)
 
     def on_resize(self, event: events.Resize) -> None:
         """Toggle the narrow-layout class so the bar degrades instead of clipping."""
@@ -806,6 +803,9 @@ class ModelBar(Widget, can_focus=False):
         self.refresh_engines()
         if key == "chat_model":
             self._refresh_cloud_warning()
+
+    def _on_models_changed(self, _payload: None) -> None:
+        self._scan_models()
 
     @work(thread=True)
     def _scan_models(self) -> None:
