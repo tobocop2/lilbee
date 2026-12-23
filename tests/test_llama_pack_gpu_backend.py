@@ -476,7 +476,7 @@ def test_the_shipped_table_pins_the_published_wheel_of_each_gpu_cell(
         "engine-packs-20261223-llama6/"
     )
     filename = row["url"].rsplit("/", 1)[1]
-    build = "4" if system == "Windows" else "3"
+    build = "5" if system == "Windows" else "4"
     assert filename.startswith(
         f"lilbee_engine_llama_cpp-{VERSION}-{build}.{cell.rsplit('-', 1)[1]}-"
     )
