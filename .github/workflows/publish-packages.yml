@@ -44,7 +44,12 @@ jobs:
       sha_windows: ${{ steps.info.outputs.sha_windows }}
       sha_windows_cu125: ${{ steps.info.outputs.sha_windows_cu125 }}
       sha_windows_cu124: ${{ steps.info.outputs.sha_windows_cu124 }}
-      npm: ${{ steps.npm.outputs.requested }}
+      homebrew: ${{ steps.channels.outputs.homebrew }}
+      aur: ${{ steps.channels.outputs.aur }}
+      nix: ${{ steps.channels.outputs.nix }}
+      snap: ${{ steps.channels.outputs.snap }}
+      scoop: ${{ steps.channels.outputs.scoop }}
+      npm: ${{ steps.channels.outputs.npm }}
     steps:
       - name: A dry run publishes nothing
         if: inputs.dry_run
@@ -52,20 +57,16 @@ jobs:
           CHANNELS: ${{ inputs.channels }}
         run: |
           [ "${CHANNELS}" = "nix" ] || { echo "dry_run covers the nix channel only; set channels to 'nix'"; exit 1; }
-      - name: Decide whether npm is requested
-        id: npm
+      - uses: actions/checkout@v7
+      # "all" leaves out the channels a release candidate skips; naming one fails.
+      - name: Decide which channels to publish
+        id: channels
         env:
+          TAG: ${{ inputs.tag }}
           CHANNELS: ${{ inputs.channels }}
         run: |
           set -euo pipefail
-          # Case-insensitive, as the contains() and == this replaces were.
-          channels=$(printf '%s' "${CHANNELS}" | tr '[:upper:]' '[:lower:]')
-          case "${channels}" in
-            *npm* | all) requested=true ;;
-            *) requested=false ;;
-          esac
-          echo "npm requested: ${requested}"
-          echo "requested=${requested}" >> "${GITHUB_OUTPUT}"
+          bash scripts/release_channels.sh packages "${TAG}" "${CHANNELS}" | tee -a "${GITHUB_OUTPUT}"
       - name: Resolve tag and asset digests
         id: info
         env:
@@ -109,7 +110,7 @@ jobs:
 
   homebrew:
     needs: resolve
-    if: inputs.channels == 'all' || contains(inputs.channels, 'homebrew')
+    if: needs.resolve.outputs.homebrew == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -146,7 +147,7 @@ jobs:
 
   aur:
     needs: resolve
-    if: inputs.channels == 'all' || contains(inputs.channels, 'aur')
+    if: needs.resolve.outputs.aur == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -164,7 +165,7 @@ jobs:
 
   snap:
     needs: resolve
-    if: inputs.channels == 'all' || contains(inputs.channels, 'snap')
+    if: needs.resolve.outputs.snap == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -209,7 +210,7 @@ jobs:
 
   nix-flake:
     needs: resolve
-    if: inputs.channels == 'all' || contains(inputs.channels, 'nix')
+    if: needs.resolve.outputs.nix == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -253,7 +254,7 @@ jobs:
   # manifests are rendered and installed here, then pushed there.
   scoop:
     needs: resolve
-    if: inputs.channels == 'all' || contains(inputs.channels, 'scoop')
+    if: needs.resolve.outputs.scoop == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7

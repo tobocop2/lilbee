@@ -328,7 +328,9 @@ jobs:
   # Auto-dispatch the CUDA packaging fan-out once cu125 is on the release.
   dispatch-cuda:
     needs: [resolve, attach-prerelease, build-cuda]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+      && !contains(github.ref_name, 'rc')
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -344,7 +346,9 @@ jobs:
   # waits its full 180 minutes for it before refusing to promote the tag.
   dispatch-rocm:
     needs: [resolve, attach-prerelease, build-cuda]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+      && !contains(github.ref_name, 'rc')
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -359,7 +363,9 @@ jobs:
   # on the release. Fire-and-forget: a compat failure never blocks the release.
   dispatch-compat:
     needs: [resolve, attach-prerelease, build-binaries]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+      && !contains(github.ref_name, 'rc')
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -377,7 +383,9 @@ jobs:
   # build attaches the Linux binary.
   dispatch-compat-cuda:
     needs: [resolve, attach-prerelease, build-cuda]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+      && !contains(github.ref_name, 'rc')
     runs-on: ubuntu-latest
     permissions:
       actions: write

@@ -32,6 +32,11 @@ jobs:
       sha_linux_compat_cuda: ${{ steps.info.outputs.sha_linux_compat_cuda }}
       sha_windows_compat_cuda: ${{ steps.info.outputs.sha_windows_compat_cuda }}
     steps:
+      - uses: actions/checkout@v7
+      - name: Refuse a release candidate
+        env:
+          TAG: ${{ inputs.tag }}
+        run: bash scripts/release_channels.sh require-final "${TAG}" "compat CUDA packages"
       - name: Resolve tag and compat CUDA asset digests
         id: info
         env:

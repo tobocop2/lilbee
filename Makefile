@@ -167,7 +167,8 @@ promote:  ## Re-release an existing tag's source under a new version (FROM=v0.6.
 
 release-promote:  ## Manual promote: rewrite notes as headings and mark a release latest (TAG=... or newest). verify-release.yml promotes on its own; use this to rewrite notes or to promote a tag it never ran for
 	@tag="$(TAG)"; \
-	[ -n "$$tag" ] || tag=$$(gh release list --repo tobocop2/lilbee --limit 30 --json tagName -q "first(.[].tagName | select(startswith(\"v\")))"); \
+	[ -n "$$tag" ] || tag=$$(gh release list --repo tobocop2/lilbee --limit 30 --json tagName -q "first(.[].tagName | select(startswith(\"v\") and (contains(\"rc\") | not)))"); \
+	bash scripts/release_channels.sh require-final "$$tag" "The latest flag" || exit 1; \
 	verified=$$(gh run list --repo tobocop2/lilbee --workflow=verify-release.yml --limit 50 --json displayTitle,conclusion -q "[.[] | select(.displayTitle == \"Verify release $$tag\" and .conclusion == \"success\")] | length"); \
 	if [ "$$verified" = "0" ]; then \
 	  echo "REFUSING to promote $$tag: no green 'Verify release' run for it."; \

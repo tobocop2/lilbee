@@ -40,15 +40,17 @@ Thick arrow = the publish path; dotted = triggered/side paths. Timings, what-wai
 
 `make release VERSION=0.6.900rc1` starts a release candidate. After that, `make release` bumps `rc1` to `rc2`. `make promote FROM=v0.6.900rc2 TO=0.6.900` releases the candidate as the final version.
 
-A release candidate goes through the same pipeline as a beta:
+A release candidate is built and verified like a beta. It goes to PyPI, npm and a GitHub pre-release, and nowhere else:
 
 | Channel | What a release candidate does |
 |---|---|
-| GitHub release | starts as a pre-release, then `verify-release` marks it latest, so the install script downloads it |
-| Homebrew, AUR, Nix, Scoop, Snap, Flatpak, Docker | publish it as the current version, and the moving Docker tags point at it |
+| GitHub release | stays a pre-release, so the latest flag, the install script and the update notice stay on the last normal release |
 | PyPI | publishes a pre-release, so `pip` installs it only with `--pre` or an exact version |
 | npm | publishes `X.Y.Z-rc.N` under the `rc` tag, so `latest` does not move |
+| Homebrew, AUR, Nix, Scoop, Snap, Flatpak, Docker | nothing, in every flavor |
 | MCP Registry | does not list it |
+
+`scripts/release_channels.sh` decides this. `publish-packages.yml` with `channels: all` shows the excluded channels as skipped. A run that names one of them for a candidate fails, and so does each of the other packaging workflows. `release_watch.sh` marks the excluded legs skipped and expects the candidate to stay a pre-release.
 
 `release-candidate.yml` can also be dispatched manually against a branch/SHA — same build + QA, no pre-release attach, never publishes. That's a dry run.
 

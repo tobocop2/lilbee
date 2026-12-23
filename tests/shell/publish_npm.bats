@@ -97,11 +97,11 @@ publish() {  # tag
 npm_requested() {  # channels tag
   local wf="${REPO_ROOT}/.github/workflows/publish-packages.yml" out="${BATS_TEST_TMPDIR}/github_output"
   : > "${out}"
-  step=$(yq -r '.jobs.resolve.steps[] | select(.id == "npm") | .run' "${wf}")
+  step=$(yq -r '.jobs.resolve.steps[] | select(.id == "channels") | .run' "${wf}")
   [ -n "${step}" ] || return 2
-  # The step's log line goes to the job log; only its output counts here.
-  CHANNELS="$1" TAG="$2" GITHUB_OUTPUT="${out}" bash -c "${step}" > /dev/null || return
-  sed -n 's/^requested=//p' "${out}"
+  # The step's log lines go to the job log; only its output counts here.
+  (cd "${REPO_ROOT}" && CHANNELS="$1" TAG="$2" GITHUB_OUTPUT="${out}" bash -c "${step}") > /dev/null || return
+  sed -n 's/^npm=//p' "${out}"
 }
 
 @test "channels all requests npm for a release candidate, as for a beta" {
@@ -124,7 +124,7 @@ npm_requested() {  # channels tag
   run yq -r '.jobs.npm.if' "${REPO_ROOT}/.github/workflows/publish-packages.yml"
   [ "$output" = "needs.resolve.outputs.npm == 'true'" ]
   run yq -r '.jobs.resolve.outputs.npm' "${REPO_ROOT}/.github/workflows/publish-packages.yml"
-  [ "$output" = '${{ steps.npm.outputs.requested }}' ]
+  [ "$output" = '${{ steps.channels.outputs.npm }}' ]
 }
 
 @test "a version npm already holds is not published again, and the listing still runs" {

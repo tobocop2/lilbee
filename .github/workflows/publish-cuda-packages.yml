@@ -27,6 +27,11 @@ jobs:
       version: ${{ steps.info.outputs.version }}
       sha_linux_cuda: ${{ steps.info.outputs.sha_linux_cuda }}
     steps:
+      - uses: actions/checkout@v7
+      - name: Refuse a release candidate
+        env:
+          TAG: ${{ inputs.tag }}
+        run: bash scripts/release_channels.sh require-final "${TAG}" "CUDA packages"
       - name: Resolve tag and CUDA asset digest
         id: info
         env:

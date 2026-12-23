@@ -31,6 +31,11 @@ jobs:
       sha_windows_compat: ${{ steps.info.outputs.sha_windows_compat }}
       sha_linux_compat: ${{ steps.info.outputs.sha_linux_compat }}
     steps:
+      - uses: actions/checkout@v7
+      - name: Refuse a release candidate
+        env:
+          TAG: ${{ inputs.tag }}
+        run: bash scripts/release_channels.sh require-final "${TAG}" "compat packages"
       - name: Resolve tag and compat asset digests
         id: info
         env:

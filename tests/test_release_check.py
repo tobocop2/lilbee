@@ -21,7 +21,6 @@ from lilbee.app import release_check
 from lilbee.app.release_check import (
     CACHE_NAME,
     CACHE_TTL_S,
-    NPM_SENTINEL,
     HostFacts,
     InstallChannel,
     detect_channel,
@@ -178,22 +177,6 @@ def test_the_notice_names_the_installed_package(
 ) -> None:
     line = _line(tmp_path / CACHE_NAME, facts)
     assert line == f"lilbee {NEWEST} is out. To upgrade: {command}"
-
-
-@pytest.mark.parametrize(
-    ("tag", "env", "command"),
-    [
-        ("v0.6.900rc1", ((NPM_SENTINEL, "1"),), "npm install -g lilbee@rc"),
-        ("v0.6.99b1", ((NPM_SENTINEL, "1"),), "npm install -g lilbee@latest"),
-        ("v0.6.900rc1", (), "pip install --upgrade --pre lilbee"),
-    ],
-)
-def test_a_release_candidate_is_asked_for_by_name_on_npm(
-    tmp_path: Path, reply: MagicMock, tag: str, env: tuple[tuple[str, str], ...], command: str
-) -> None:
-    reply.return_value.json.return_value = {"tag_name": tag}
-    line = _line(tmp_path / CACHE_NAME, _facts(env=env))
-    assert line == f"lilbee {tag.removeprefix('v')} is out. To upgrade: {command}"
 
 
 def test_a_final_release_needs_no_pre_release_option(tmp_path: Path, reply: MagicMock) -> None:
