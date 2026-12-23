@@ -45,10 +45,12 @@ A release candidate is built and verified like a beta. It goes to PyPI, npm and 
 | Channel | What a release candidate does |
 |---|---|
 | GitHub release | stays a pre-release, so the latest flag, the install script and the update notice stay on the last normal release |
-| PyPI | publishes a pre-release, so `pip` installs it only with `--pre` or an exact version |
+| PyPI | publishes a pre-release. Until a final version is on PyPI, everybody who follows the install page gets the candidate, as they get a beta today |
 | npm | publishes `X.Y.Z-rc.N` under the `rc` tag, so `latest` does not move |
 | Homebrew, AUR, Nix, Scoop, Snap, Flatpak, Docker | nothing, in every flavor |
 | MCP Registry | does not list it |
+
+Every release, final versions too, stays a pre-release until `verify-release.yml` or `make release-promote` marks it latest. The attach steps do not send the flag.
 
 `scripts/release_channels.sh` decides this. `publish-packages.yml` with `channels: all` shows the excluded channels as skipped. A run that names one of them for a candidate fails, and so does each of the other packaging workflows. `release_watch.sh` marks the excluded legs skipped and expects the candidate to stay a pre-release.
 

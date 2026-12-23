@@ -70,7 +70,8 @@ refusal() {  # workflow job tag
 @test "a candidate dispatches none of the excluded publishers" {
   for job in dispatch-cuda dispatch-rocm dispatch-compat dispatch-compat-cuda; do
     run yq -r ".jobs.${job}.if" "${WF}/release-candidate.yml"
-    [[ "$output" == *"!contains(github.ref_name, 'rc')"* ]] || { echo "${job}: ${output}" >&2; return 1; }
+    [ "$output" = "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, 'rc')" ] \
+      || { echo "${job}: ${output}" >&2; return 1; }
   done
   action="${REPO_ROOT}/.github/actions/fanout-packaging/action.yml"
   for name in "Trigger Publish Docker Image" "Trigger Publish Flatpak"; do
@@ -127,4 +128,79 @@ STUB
   PATH="${BATS_TEST_TMPDIR}/bin:${PATH}" run make release-promote
   [ "$status" -ne 0 ]
   [[ "$output" == *"REFUSING to promote v0.6.90b694:"* ]]
+}
+
+# A gh that keeps each release's pre-release flag in a file.
+release_state_gh() {
+  mkdir -p "${BATS_TEST_TMPDIR}/bin" "${BATS_TEST_TMPDIR}/releases"
+  cat > "${BATS_TEST_TMPDIR}/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+state="${BATS_TEST_TMPDIR}/releases/$3"
+case "$2" in
+  view)
+    [ -f "${state}" ] || exit 1
+    case "$*" in
+      *assets,isPrerelease*)
+        printf '{"isPrerelease":%s,"assets":[{"name":"lilbee-linux-x86_64","digest":"sha256:ab"}]}\n' "$(cat "${state}")" ;;
+      *isPrerelease*) cat "${state}" ;;
+    esac ;;
+  create)
+    case " $* " in *" --prerelease "*) echo true > "${state}" ;; *) echo false > "${state}" ;; esac ;;
+  edit) case " $* " in *" --prerelease=false "*) echo false > "${state}" ;; esac ;;
+  upload) cp "$4" "${BATS_TEST_TMPDIR}/SHA256SUMS" ;;
+esac
+STUB
+  chmod +x "${BATS_TEST_TMPDIR}/bin/gh"
+  export PATH="${BATS_TEST_TMPDIR}/bin:${PATH}" GH_TOKEN=x GITHUB_REPOSITORY=o/r
+  export GITHUB_STEP_SUMMARY="${BATS_TEST_TMPDIR}/summary"
+}
+
+# Run one workflow step's script, with the two expressions the guards use filled in.
+step_of() {  # file yq-path-to-steps name tag
+  local step
+  step=$(yq -r "$2[] | select(.name == \"$3\") | .run" "${REPO_ROOT}/.github/$1")
+  [ -n "${step}" ] || return 2
+  step=${step//'${{ inputs.tag }}'/$4}
+  step=${step//'${{ github.repository }}'/o/r}
+  (cd "${REPO_ROOT}" && TAG="$4" VERSION="${4#v}" bash -eo pipefail -c "${step}")
+}
+
+create_step() {  # tag
+  step_of actions/attach-prerelease/action.yml .runs.steps "Create the pre-release if it is missing" "$1"
+}
+
+@test "no attach step sends the pre-release flag, and each creates the release first" {
+  local file path
+  for pair in actions/attach-prerelease/action.yml=.runs.steps \
+    workflows/release-candidate.yml=.jobs.attach-multigpu.steps \
+    workflows/attach-release-artifacts.yml=.jobs.attach.steps; do
+    file="${REPO_ROOT}/.github/${pair%=*}" path="${pair#*=}"
+    run yq -r "[${path}[] | select((.uses // \"\") == \"softprops/*\") | .with | has(\"prerelease\")] | join(\",\")" "${file}"
+    [ "$output" = "false" ] || { echo "${pair}: ${output}" >&2; return 1; }
+    run yq -r "[${path}[] | select(.name == \"Create the pre-release if it is missing\") | .run] | join(\",\")" "${file}"
+    [[ "$output" == *"scripts/create_prerelease.sh"* ]] || { echo "${pair}: ${output}" >&2; return 1; }
+  done
+}
+
+@test "an rc, a beta and a final tag are each created as a pre-release, and a promoted one stays full" {
+  release_state_gh
+  for tag in v0.6.900rc1 v0.6.90b695 v0.6.900; do
+    create_step "${tag}"
+    [ "$(cat "${BATS_TEST_TMPDIR}/releases/${tag}")" = "true" ]
+  done
+  echo false > "${BATS_TEST_TMPDIR}/releases/v0.6.900"
+  create_step v0.6.900
+  [ "$(cat "${BATS_TEST_TMPDIR}/releases/v0.6.900")" = "false" ]
+}
+
+@test "a final version passes the publish guards and gets its checksums before it is promoted" {
+  release_state_gh
+  create_step v0.6.900
+  step_of workflows/publish.yml .jobs.guard.steps "Refuse if tag already has a non-prerelease published" v0.6.900
+  run bash "${REPO_ROOT}/scripts/write_release_sums.sh" v0.6.900 o/r
+  [ "$status" -eq 0 ]
+  grep -q 'ab  lilbee-linux-x86_64' "${BATS_TEST_TMPDIR}/SHA256SUMS"
+  step_of workflows/verify-release.yml .jobs.promote.steps "Mark the release latest" v0.6.900
+  run step_of workflows/publish.yml .jobs.guard.steps "Refuse if tag already has a non-prerelease published" v0.6.900
+  [ "$status" -eq 1 ]
 }

@@ -458,9 +458,15 @@ jobs:
           count=$(find multigpu-wheels -name '*.whl' | wc -l | tr -d ' ')
           echo "::notice::multi-gpu wheels attached: ${count}"
 
+      - name: Create the pre-release if it is missing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: bash scripts/create_prerelease.sh "$TAG" "$VERSION" "$GITHUB_REPOSITORY"
+
       - name: Attach multi-gpu wheels to the release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.resolve.outputs.tag }}
           files: multigpu-wheels/*
-          prerelease: ${{ contains(needs.resolve.outputs.version, 'a') || contains(needs.resolve.outputs.version, 'b') || contains(needs.resolve.outputs.version, 'rc') }}
