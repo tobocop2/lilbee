@@ -263,10 +263,15 @@ def test_an_unreadable_engine_store_gives_the_engine_error_not_a_raw_os_error(
     assert "lilbee engine install" in str(excinfo.value)
 
 
-def test_an_engine_on_the_path_wins_over_the_pack(fetched, monkeypatch) -> None:
-    monkeypatch.setattr(binary_mod.shutil, "which", lambda name: f"/usr/bin/{name}")
-    assert resolve_llama_server() == Path("/usr/bin/llama-server")
-    assert fetched == []
+def test_a_missing_pack_installs_over_a_llama_server_on_the_path(
+    fetched, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    own_server = _own_server(monkeypatch, tmp_path, on_path=True)
+    served = resolve_llama_server()
+    assert served != own_server
+    assert served.is_relative_to(engines_root(cfg.models_dir))
+    assert fetched == [CELL]
+    assert binary_mod.engine_build_id().startswith(f"pack:{served}@")
 
 
 def test_the_install_hint_does_not_name_the_engine_extra(monkeypatch) -> None:
@@ -569,7 +574,7 @@ def test_a_wheel_that_is_not_a_zip_is_refused_by_name(
         engine_service.install(EngineName.LLAMA.value, broken)
 
 
-def _own_server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, on_path: bool) -> None:
+def _own_server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, on_path: bool) -> Path:
     server = tmp_path / "my" / "llama-server"
     server.parent.mkdir()
     server.write_text("#!/bin/sh\n", encoding="utf-8")
@@ -580,6 +585,7 @@ def _own_server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, on_path: boo
         )
     else:
         cfg.llama_server_path = str(server)
+    return server
 
 
 @pytest.mark.parametrize("on_path", [False, True], ids=["configured-path", "on-path"])
@@ -631,11 +637,12 @@ def test_an_installed_pack_gives_the_helper_even_with_your_own_server(
     ],
     ids=["llama-server", "gguf-parser"],
 )
-def test_a_lookup_that_may_not_install_names_the_missing_tool(
-    tool: EngineTool, kind: ProviderErrorKind, fetched
+def test_a_tool_the_install_does_not_supply_is_named_as_missing(
+    tool: EngineTool, kind: ProviderErrorKind, fetched, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(binary_mod, "_first_use_tool", lambda _tool: None)
     with pytest.raises(ProviderError, match=f"^{tool.value} binary not found") as excinfo:
-        resolve_engine_tool(tool, install=False)
+        resolve_engine_tool(tool)
     assert excinfo.value.kind is kind
     assert fetched == []
 
@@ -651,14 +658,80 @@ def test_a_helper_on_path_loses_to_the_installed_pack(
     assert resolve_gguf_parser() == pack_server.parent / "gguf-parser"
 
 
-def test_a_llama_server_on_path_still_beats_the_installed_pack(
+def test_the_installed_pack_beats_a_llama_server_on_the_path(
     fetched, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pack_server = resolve_llama_server()
     _own_server(monkeypatch, tmp_path, on_path=True)
-    own_server = tmp_path / "my" / "llama-server"
-    assert resolve_llama_server() == own_server != pack_server
+    assert resolve_llama_server() == pack_server
+    assert binary_mod.installed_llama_server() == pack_server
+    assert binary_mod.llama_server_source() == (binary_mod.EngineSource.PACK, pack_server)
+    assert binary_mod.engine_build_id().startswith(f"pack:{pack_server}@")
     assert fetched == [CELL]
+
+
+def test_a_lookup_that_may_not_install_takes_the_server_on_the_path(
+    fetched, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    own_server = _own_server(monkeypatch, tmp_path, on_path=True)
+    assert binary_mod.installed_llama_server() == own_server
+    assert binary_mod.llama_server_source() == (binary_mod.EngineSource.PATH, own_server)
+    assert binary_mod.engine_build_id().startswith(f"path:{own_server}@")
+    assert fetched == []
+
+
+@pytest.mark.parametrize("published", [True, False], ids=["download-fails", "no-pack"])
+def test_a_pack_that_cannot_install_leaves_the_path_server_and_warns_once(
+    published: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    attempts: list[str] = []
+
+    def offline(*_args: object, **_kwargs: object) -> Path:
+        attempts.append("fetch")
+        raise OSError("no network")
+
+    if published:
+        publish(monkeypatch, make_pack(tmp_path / "w.whl"))
+    monkeypatch.setattr(first_use, "fetch_frozen", offline)
+    own_server = _own_server(monkeypatch, tmp_path, on_path=True)
+    cause = "cannot be downloaded" if published else "is not published yet"
+    with caplog.at_level("WARNING", logger="lilbee.providers.fleet.binary"):
+        assert resolve_llama_server() == own_server
+        assert resolve_llama_server() == own_server
+        assert binary_mod.installed_llama_server() == own_server
+    warnings = [r.getMessage() for r in caplog.records if r.name == binary_mod.log.name]
+    assert len(warnings) == 1
+    assert str(own_server) in warnings[0]
+    assert "could not be installed" in warnings[0]
+    assert cause in warnings[0]
+    assert attempts == (["fetch"] if published else [])
+
+
+@pytest.mark.parametrize("source", ["configured-path", "bundled-wheel"])
+def test_a_configured_path_and_the_bundled_wheel_beat_the_installed_pack(
+    source: str, fetched, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolve_llama_server()
+    expected = _own_server(monkeypatch, tmp_path, on_path=False)
+    if source == "bundled-wheel":
+        cfg.llama_server_path = ""
+        monkeypatch.setattr(binary_mod, "_bundled_tool", lambda _tool: expected)
+    monkeypatch.setattr(binary_mod.shutil, "which", lambda name: f"/usr/bin/{name}")
+    assert resolve_llama_server() == expected
+    assert fetched == [CELL]
+
+
+def test_the_install_command_fetches_the_pack_over_a_server_on_the_path(
+    fetched, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    own_server = _own_server(monkeypatch, tmp_path, on_path=True)
+    result = CliRunner().invoke(cli_app, ["engine", "install"])
+    assert result.exit_code == 0, result.output
+    assert fetched == [CELL]
+    assert resolve_llama_server() != own_server
 
 
 def test_a_pack_install_makes_the_next_read_in_the_process_ask_the_new_parser(

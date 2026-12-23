@@ -569,8 +569,8 @@ chooses one.
   model is rejected. A per-call vision model that differs from the configured one
   is rejected, and a role with no healthy server surfaces a `ProviderError`. Fleet build is single-flight
   and the in-flight counter is atomic, because the HTTP and MCP servers route concurrently.
-- **Binary** (`binary.py`): the bundled wheel ships `llama-server`; resolution falls
-  back to `LILBEE_LLAMA_SERVER_PATH` / PATH. Never auto-downloaded.
+- **Binary** (`binary.py`): resolution takes `LILBEE_LLAMA_SERVER_PATH`, then the bundled
+  wheel, then the llama.cpp pack (installed on first use), then PATH.
 - **Delegate alternative:** to use an external fleet (GPUStack, vLLM), point the
   `remote` provider at it (`LILBEE_LLM_PROVIDER=remote`); the managed fleet is the
   local, single-box option.
