@@ -9,13 +9,14 @@
 #   OWNER                         uid:gid that owns the files left behind
 #   SHA_FILE                      where to write the sha256 of the three toolkit libraries
 #   DEPS_DIR                      where to copy the source trees that the configure step fetched
+#   ENGINE_CUDA_CCCL_VERSION      the CCCL tag to compile in, from engine-versions.env
 # Writes BIN_DIR/*, SHA_FILE (the byte check compares the wheel against it) and DEPS_DIR/<name>-src.
 #
 # The NVIDIA files are copied as they are: no strip, no patchelf, no auditwheel graft (EULA 2.3).
 
 set -euo pipefail
 
-: "${UPSTREAM_REPO:?}" "${UPSTREAM_TAG:?}" "${BIN_DIR:?}" "${OWNER:?}" "${SHA_FILE:?}" "${DEPS_DIR:?}"
+: "${UPSTREAM_REPO:?}" "${UPSTREAM_TAG:?}" "${BIN_DIR:?}" "${OWNER:?}" "${SHA_FILE:?}" "${DEPS_DIR:?}" "${ENGINE_CUDA_CCCL_VERSION:?}"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=tools/wheel-build/pack_common.sh
 . "${script_dir}/pack_common.sh"
@@ -50,7 +51,7 @@ cmake -S "${src}" -B "${src}/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_OPENSSL=OFF \
   -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
   -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_OPENMP=OFF \
-  -DGGML_CUDA=ON -DGGML_CUDA_CCCL_VERSION=v3.4.3 \
+  -DGGML_CUDA=ON -DGGML_CUDA_CCCL_VERSION="${ENGINE_CUDA_CCCL_VERSION}" \
   -DGGML_VULKAN=OFF -DGGML_BLAS=OFF -DGGML_METAL=OFF
 # The configure step fetched CCCL at the pinned tag; the licence collector reads the fetched trees from DEPS_DIR.
 mkdir -p "${DEPS_DIR}"

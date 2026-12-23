@@ -30,7 +30,7 @@ _ARM_CELLS = [("cpu", "macOS", "arm64"), ("metal", "macOS", "arm64")]
 _SCRIPT = pathlib.Path(__file__).resolve().parents[1] / "tools/wheel-build/cmake_args.sh"
 
 
-def _flags(backend: str, runner_os: str, target_arch: str) -> list[str]:
+def _flags(backend: str, runner_os: str, target_arch: str, **extra: str) -> list[str]:
     """The CMAKE_ARGS the script emits for one build cell."""
     result = subprocess.run(
         ["bash", str(_SCRIPT), "--print"],
@@ -41,6 +41,7 @@ def _flags(backend: str, runner_os: str, target_arch: str) -> list[str]:
             "RUNNER_OS": runner_os,
             "TARGET_ARCH": target_arch,
             "PATH": "/usr/bin:/bin",
+            **extra,
         },
         check=True,
     )
@@ -73,6 +74,7 @@ def test_openvino_is_not_a_cell_here(runner_os: str) -> None:
             "RUNNER_OS": runner_os,
             "TARGET_ARCH": "x86_64",
             "PATH": "/usr/bin:/bin",
+            **extra,
         },
         check=False,
     )
@@ -109,6 +111,7 @@ def test_sycl_is_an_unknown_backend(runner_os: str, target_arch: str) -> None:
             "RUNNER_OS": runner_os,
             "TARGET_ARCH": target_arch,
             "PATH": "/usr/bin:/bin",
+            **extra,
         },
         check=False,
     )
@@ -147,3 +150,20 @@ def test_cells_that_bundle_their_own_openmp_keep_it(backend: str, runner_os: str
 
 def test_the_linux_openmp_cells_are_a_nonempty_set() -> None:
     assert {"cpu", "vulkan", "cu124"} <= {b for b, _ in _LINUX_GCC_CELLS}
+
+
+def test_the_windows_cuda_engine_pack_builds_like_the_linux_one() -> None:
+    flags = _flags("cu124", "Windows", "x86_64", ENGINE_SERVER_ONLY="1")
+    assert {"-DGGML_BACKEND_DL=ON", "-DGGML_CPU_ALL_VARIANTS=ON", "-DGGML_CUDA=ON"} <= set(flags)
+    assert any(f.startswith("-DGGML_CUDA_CCCL_VERSION=v") for f in flags)
+    # The compute floor of the pack is the default architecture list of llama.cpp.
+    assert not any(f.startswith("-DCMAKE_CUDA_ARCHITECTURES") for f in flags)
+
+
+@pytest.mark.parametrize(
+    ("runner_os", "server_only"), [("Windows", ""), ("Linux", "1")], ids=["executable", "linux"]
+)
+def test_other_cuda_builds_keep_their_flags(runner_os: str, server_only: str) -> None:
+    flags = _flags("cu124", runner_os, "x86_64", ENGINE_SERVER_ONLY=server_only)
+    assert "-DCMAKE_CUDA_ARCHITECTURES=all-major" in flags
+    assert "-DGGML_BACKEND_DL=ON" not in flags
