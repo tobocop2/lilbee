@@ -1,10 +1,9 @@
 """The plumbing that binds a spawned llama-swap to this process.
 
-The kernel-level behaviour (PR_SET_PDEATHSIG firing on Linux, a job object killing
-its members on Windows) can only be verified on those platforms and is covered in
-CI, not here. What is verified here is platform dispatch, the process-lifetime
-spawner thread, and that every failure path falls back to a plain spawn so a
-binding problem never fails a launch.
+A POSIX host binds through a death pipe and a ``sh`` watcher. Windows binds through
+a job object, which only CI on Windows verifies. Verified here: platform dispatch,
+the watcher against real processes, that no spawn runs Python in a fork, and that a
+binding failure never fails a spawn.
 """
 
 from __future__ import annotations
@@ -176,8 +175,9 @@ class TestTheDeathPipe:
             os.close(read_fd)
 
     @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
-    def test_a_forked_child_holds_no_death_pipe_write_end(self):
+    def test_a_forked_child_holds_no_death_pipe_write_end(self, monkeypatch):
         """A real fork drops every inherited write end; the parent keeps its own."""
+        monkeypatch.setattr(child_guard, "_death_pipe_write_fds", {})
         victim = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
         try:
             child_guard._watch_via_death_pipe(victim.pid)
@@ -227,6 +227,61 @@ class TestTheDeathPipe:
             for pid in (victim_pid, lingerer_pid):
                 if psutil.pid_exists(pid):
                     os.kill(pid, signal.SIGKILL)
+
+    @_POSIX_ONLY
+    def test_a_release_does_not_signal_the_pid(self, monkeypatch):
+        """A released pid can name a new process, so the watcher exits without a signal."""
+        monkeypatch.setattr(child_guard, "_death_pipe_write_fds", {})
+        real_popen = subprocess.Popen
+        watchers: list[subprocess.Popen[bytes]] = []
+
+        def _recording(argv, **kw):
+            watchers.append(real_popen(argv, **kw))
+            return watchers[-1]
+
+        bystander = real_popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        monkeypatch.setattr(child_guard.subprocess, "Popen", _recording)
+        try:
+            child_guard._watch_via_death_pipe(bystander.pid)
+
+            child_guard.release_death_pipe(bystander.pid)
+
+            watchers[0].wait(timeout=15)
+            with pytest.raises(subprocess.TimeoutExpired):
+                bystander.wait(timeout=1)
+        finally:
+            bystander.kill()
+            bystander.wait(timeout=10)
+
+    @_POSIX_ONLY
+    def test_a_release_after_the_watcher_died_closes_the_write_end(self, monkeypatch):
+        read_fd, write_fd = os.pipe()
+        os.close(read_fd)
+        held = {1234: write_fd}
+        monkeypatch.setattr(child_guard, "_death_pipe_write_fds", held)
+
+        child_guard.release_death_pipe(1234)
+
+        assert held == {}
+        with pytest.raises(OSError):
+            os.fstat(write_fd)
+
+    def test_an_absent_watcher_script_is_logged_and_starts_nothing(
+        self, monkeypatch, tmp_path, caplog
+    ):
+        held: dict[int, int] = {}
+        monkeypatch.setattr(child_guard, "_death_pipe_write_fds", held)
+        monkeypatch.setattr(child_guard, "_DEATH_PIPE_WATCHER", tmp_path / "absent.sh")
+        popen = _stub_popen(monkeypatch)
+
+        with caplog.at_level("INFO", logger=child_guard.__name__):
+            child_guard._watch_via_death_pipe(1234)
+
+        assert held == {}
+        popen.assert_not_called()
+        assert [r.getMessage() for r in caplog.records] == [
+            "Could not bind the engine to this process; the next launch reaps it."
+        ]
 
     def test_release_death_pipe_closes_the_write_end_for_a_stopped_child(self, monkeypatch):
         """Release closes the write end and drops the entry, idempotently."""

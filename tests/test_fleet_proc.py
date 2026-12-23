@@ -105,10 +105,15 @@ def test_a_ctrl_c_kills_the_child_not_just_a_timeout(monkeypatch) -> None:
     assert killed == [fake]
 
 
+# Above the largest pid Linux hands out, so it names no process and no group.
+_NO_SUCH_PID = 2**22 + 1
+
+
 def _fake_spawn(record: dict[str, object]):
     def _spy(argv: list[str], **kwargs: object) -> MagicMock:
         record.update(kwargs)
         fake = MagicMock()
+        fake.pid = _NO_SUCH_PID
         fake.communicate.return_value = ("", None)
         fake.returncode = 0
         return fake
@@ -125,6 +130,8 @@ def test_binding_is_opt_in_so_a_polled_probe_leaks_no_job_handle(monkeypatch) ->
     """
     bound: dict[str, object] = {}
     monkeypatch.setattr(proc, "spawn_bound_child", _fake_spawn(bound))
+    # A raise in the call must not reach a real process group.
+    monkeypatch.setattr(proc.os, "killpg", lambda *a: None, raising=False)
     proc.run_bounded(["smi"], timeout_s=10, kill_wait_s=1)
     assert bound["bind_lifetime"] is False
     assert bound["start_new_session"] is (os.name == "posix")
@@ -134,6 +141,7 @@ def test_binding_is_opt_in_so_a_polled_probe_leaks_no_job_handle(monkeypatch) ->
 @pytest.mark.parametrize("timeout_s", [30, 0.2], ids=["finishes", "times-out"])
 def test_a_bound_probe_is_watched_only_while_it_runs(monkeypatch, timeout_s) -> None:
     """The device probe holds a GPU context, so it binds, and leaves no watcher behind."""
+    monkeypatch.setattr(child_guard, "_death_pipe_write_fds", {})
     watched: list[int] = []
     real_watch = child_guard._watch_via_death_pipe
 

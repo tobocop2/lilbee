@@ -54,6 +54,8 @@ _death_pipe_write_fds: dict[int, int] = {}
 _DEATH_PIPE_WATCHER = Path(__file__).with_name("death_pipe_watch.sh")
 """The watcher script; it takes the pid as its argument, never as script text."""
 
+_UNBOUND = "Could not bind the engine to this process; the next launch reaps it."
+
 
 def bind_lifetime_to_parent(parent_pid: int) -> None:
     """Bind this process's lifetime to *parent_pid*, where the kernel supports it.
@@ -139,22 +141,25 @@ def _assign_to_kill_on_close_job(pid: int) -> None:  # pragma: no cover - Window
 
 
 def _watch_via_death_pipe(pid: int) -> None:
-    """Signal *pid* from a detached ``sh`` watcher script once a pipe reaches EOF.
+    """Signal *pid* from a detached ``sh`` watcher script once this process dies.
 
     Portable stand-in for prctl/job objects: we hold the pipe's write end until the
     child stops or we die, and the watcher (reading the read end as its stdin)
-    signals *pid* at EOF. The write end is O_CLOEXEC, so exec'd children never
-    inherit it, and a forked child closes its copy at the fork.
+    signals *pid* at EOF without a line, which is our death. The write end is
+    O_CLOEXEC, so exec'd children never inherit it, and a forked child closes its
+    copy at the fork.
 
     The read end is passed as the watcher's stdin rather than redirected with
     ``<&N``: dash mis-dups a multi-digit fd there, silently binding the wrong one.
-    Best-effort; ``kill -0`` skips an already-dead pid, and :func:`release_death_pipe`
-    keeps the pid-recycle window to the child's own stop.
+    Best-effort; ``kill -0`` skips an already-dead pid.
     """
+    if not _DEATH_PIPE_WATCHER.is_file():
+        log.info(_UNBOUND)
+        return
     try:
         read_fd, write_fd = os.pipe()
     except OSError:
-        log.info("Could not bind the engine to this process; the next launch reaps it.")
+        log.info(_UNBOUND)
         return
     try:
         subprocess.Popen(  # noqa: S603 - a fixed script and a pid
@@ -166,7 +171,7 @@ def _watch_via_death_pipe(pid: int) -> None:
         )
     except OSError:
         os.close(write_fd)
-        log.info("Could not bind the engine to this process; the next launch reaps it.")
+        log.info(_UNBOUND)
     else:
         # A crashed-without-release child can leave a stale entry the OS recycles
         # this pid into; close it before the overwrite so it never leaks.
@@ -177,14 +182,17 @@ def _watch_via_death_pipe(pid: int) -> None:
 
 
 def release_death_pipe(pid: int) -> None:
-    """Close the death pipe guarding *pid* so its watcher wakes and exits.
+    """Tell the watcher of *pid* to exit without a signal, and close its death pipe.
 
-    Called when the guarded child is stopped while this process lives on (fleet
-    reload / model switch), instead of leaving the watcher parked until our death.
+    Called after the guarded child is stopped while this process lives on (fleet
+    reload / model switch). The pid can name a new process by then.
     A no-op for a pid with no death pipe (Windows, or already released).
     """
     write_fd = _death_pipe_write_fds.pop(pid, None)
     if write_fd is not None:
+        # A line means released; a watcher that is gone leaves a broken pipe.
+        with contextlib.suppress(OSError):
+            os.write(write_fd, b"\n")
         with contextlib.suppress(OSError):
             os.close(write_fd)
 
@@ -211,7 +219,7 @@ def spawn_bound_child(
         try:
             _assign_to_kill_on_close_job(proc.pid)
         except OSError:
-            log.info("Could not bind the engine to this process; the next launch reaps it.")
+            log.info(_UNBOUND)
     else:
         _watch_via_death_pipe(proc.pid)
     return proc
