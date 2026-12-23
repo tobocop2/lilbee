@@ -154,10 +154,12 @@ class LocalCatalogRow:
     fit: FitChip | None = None
     compat: ModelCompat = ModelCompat.UNKNOWN
     safety_stripped: bool = False
-    # The model picker sets these two. ``engine`` is None when the row shows no engine, and ""
-    # when no engine can load the model. ``engine_auto`` says lilbee chose the engine.
+    # The model picker sets these three. ``engine`` is None when the row shows no engine, and ""
+    # when the model has no engine. ``engine_auto`` says lilbee chose the engine, and
+    # ``engine_choosable`` says an installed engine loads a model that has none.
     engine: str | None = None
     engine_auto: bool = False
+    engine_choosable: bool = False
     # The display names of the installed weight formats; set on Library rows.
     formats: tuple[str, ...] = ()
     # The engine whose own model list names the row.

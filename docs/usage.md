@@ -89,8 +89,11 @@ contrast and layering are the same either way.
 A fresh install opens on the model catalog. Each card carries a fit chip that
 says whether the model runs on this machine. Pick a chat model and pull it; the
 first model you install becomes the active one, and a toast tells you chat is
-ready. Models pulled earlier from the CLI are adopted automatically, and that
-launch lands straight in chat.
+ready. A model that you pull from the command line, the HTTP API or MCP is also
+set when its role has no model, and the command says so. A pull never replaces a
+model that is already set. A pull with `--source remote` sets no model, because
+the external server owns that model. Models pulled earlier from the CLI are
+adopted automatically, and that launch lands straight in chat.
 
 An embedding model works the same way, but nothing asks for one up front. The
 first feature that needs one (Search mode, `/remember`, indexing) sends you to
@@ -827,7 +830,8 @@ lilbee --json wiki wipe --yes                  # delete every generated page and
 // for a pull from a remote server, progress events omit both and the done line sets both to null
 {"event": "progress", "model": "...", "bytes": 12345678, "total": 999999999, "format": "gguf", "engine": "llama.cpp"}
 {"event": "done", "model": "...", "installed": true, "format": "gguf", "engine": "llama.cpp"}
-// "warning" is optional: it is a string only when the pull could not confirm a vision projector
+// "role_set" is a string only when the pull filled a model setting, such as "embedding_model"
+// "warning" is a string only when the pull has something to tell you
 {"event": "done", "model": "...", "installed": true, "warning": "... is named as a vision model, but its repo lists no projector file."}
 ```
 
@@ -1002,7 +1006,7 @@ Every TUI action is also a CLI command. Indexing and search need an embedding
 model installed first (the default Nomic v1.5 GGUF is fine):
 
 ```bash
-lilbee model pull nomic-ai/nomic-embed-text-v1.5-GGUF   # required before `lilbee add`
+lilbee model pull nomic-ai/nomic-embed-text-v1.5-GGUF   # sets the embedding model when none is set
 lilbee model browse                                     # pick a chat model interactively
 ```
 

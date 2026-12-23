@@ -201,9 +201,9 @@ def test_an_update_writes_the_file_after_the_new_embedder_and_its_dim_publish(
     real_update = persistent_settings.update_values
     seen: list[tuple[tuple[str, int], dict[str, Any]]] = []
 
-    def write_and_look(root: Any, updates: dict[str, Any]) -> None:
+    def write_and_look(root: Any, updates: dict[str, Any], *, check: Any = None) -> None:
         live = (appset.cfg.embedding_model, appset.cfg.embedding_dim)
-        real_update(root, updates)
+        real_update(root, updates, check=check)
         seen.append((live, persistent_settings.load(root)))
 
     monkeypatch.setattr(persistent_settings, "update_values", write_and_look)

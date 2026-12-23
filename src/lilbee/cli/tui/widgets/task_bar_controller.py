@@ -11,9 +11,8 @@ from contextlib import contextmanager
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
-from textual.app import App
-
 from lilbee.app.download_label import download_target
+from lilbee.app.models import empty_model_field
 from lilbee.catalog.refs import ModelRef, parse_model_ref
 from lilbee.catalog.runnable import TASK_ROLE
 from lilbee.catalog.types import ModelFormat
@@ -34,6 +33,7 @@ from lilbee.runtime.progress import EventType, LibraryUpgradeEvent, SetupProgres
 
 if TYPE_CHECKING:
     from lilbee.catalog import CatalogModel
+    from lilbee.cli.tui.app import LilbeeApp
 
 log = logging.getLogger(__name__)
 
@@ -169,7 +169,7 @@ class TaskBarController:
     this controller: never by a screen that may dismiss mid-flight.
     """
 
-    def __init__(self, app: App[Any]) -> None:
+    def __init__(self, app: LilbeeApp) -> None:
         self.app = app
         self.queue = TaskQueue(capacity={TaskType.DOWNLOAD.value: _DOWNLOAD_CONCURRENCY})
         # task_id -> (target, on_success), from the hold that enqueues the row until its
@@ -325,7 +325,7 @@ class TaskBarController:
         ``_try_start_next``).
         """
         if task_type == TaskType.DOWNLOAD.value:
-            self._notify_model_installed()
+            self.app.models_changed_signal.publish(None)
         elif task_type in (TaskType.SYNC.value, TaskType.WIKI.value):
             self.reload_wiki_screens()
 
@@ -654,24 +654,26 @@ class TaskBarController:
         if task_type:
             self._try_start_next(task_type)
 
-    def _notify_model_installed(self) -> None:
-        """Refresh any ChatScreen's ModelBar so the new model is selectable.
+    def _adopt_download(self, model: CatalogModel) -> None:
+        """Make a downloaded model the active one when its role has none.
 
-        The dropdowns are built once on mount from the registry; without
-        this nudge, a freshly-downloaded model only appears after the
-        user reopens the screen. A bar that is not mounted yet is no longer
-        this caller's problem: refresh_model_bar is a no-op until the bar
-        exists, and the bar scans on its own mount.
+        A role that already has a model keeps it. Chat announces itself, since the
+        user's next step (start chatting) can be on another screen.
         """
-        # Late import to avoid a circular (ChatScreen imports this module).
-        from lilbee.cli.tui.screens.chat import ChatScreen
+        # circular: model_pick -> app -> task_bar_controller
+        from lilbee.cli.tui.widgets.model_pick import apply_model_pick
 
-        for screen in self.app.screen_stack:
-            # screen_stack is typed Screen[Any]; narrow at runtime to
-            # locate the one screen that owns the ModelBar.
-            if isinstance(screen, ChatScreen):
-                screen.refresh_model_bar()
-                break
+        field = empty_model_field(model.task)
+        if field is None:
+            return
+
+        def _announce() -> None:
+            if field == "chat_model":
+                self.app.notify(msg.CHAT_READY_TOAST)
+
+        apply_model_pick(
+            self.app, key=field, ref=model.pull_ref, on_done=_announce, reload_worker=False
+        )
 
     def reload_wiki_screens(self) -> None:
         """Rescan open wiki and drafts screens after a task rewrote pages or drafts on disk."""
@@ -689,9 +691,8 @@ class TaskBarController:
         model: CatalogModel,
         *,
         allow_unsupported: bool = False,
-        on_success: Callable[[], None] | None = None,
     ) -> str:
-        """Enqueue a download; ``on_success`` runs on the worker thread once the file is on disk.
+        """Enqueue a download; a finished one fills an empty role with the model.
 
         Re-requesting a download that is already queued or running returns that
         task's id and starts nothing.
@@ -700,7 +701,7 @@ class TaskBarController:
             download_label(model),
             TaskType.DOWNLOAD,
             lambda reporter: _download_target(reporter, model, allow_unsupported=allow_unsupported),
-            on_success=on_success,
+            on_success=lambda: call_from_thread(self.app, self._adopt_download, model),
             dedupe_key=download_key(model),
         )
 

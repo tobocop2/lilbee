@@ -39,9 +39,9 @@ def persisted(monkeypatch):
     writes: list[dict] = []
     write_to_file = appset.persistent_settings.update_values
 
-    def record_and_write(root, values):
+    def record_and_write(root, values, *, check=None):
         writes.append(values)
-        write_to_file(root, values)
+        write_to_file(root, values, check=check)
 
     monkeypatch.setattr(appset.persistent_settings, "update_values", record_and_write)
     return writes

@@ -22,7 +22,7 @@ from lilbee.providers.roles import MODEL_FIELD_TO_ROLE
 
 if TYPE_CHECKING:
     from textual.app import App
-    from textual.widget import Widget
+    from textual.message_pump import MessagePump
 
     from lilbee.cli.tui.app import LilbeeApp
     from lilbee.cli.tui.screens.model_picker import PickerScope
@@ -47,7 +47,7 @@ def config_key_for_scope(scope: PickerScope) -> str:
 
 
 def apply_model_pick(
-    host: Widget,
+    host: MessagePump,
     *,
     key: str,
     ref: str | None,
@@ -109,7 +109,7 @@ def _ask_embed_swap(
     )
 
 
-def _open_catalog_for_key(host: Widget, key: str) -> None:
+def _open_catalog_for_key(host: MessagePump, key: str) -> None:
     """Push CatalogScreen focused on the task tab matching the role's key."""
     # circular: model_pick -> catalog (catalog imports settings_widgets which
     # imports model_picker, which transitively pulls in model_pick).

@@ -36,7 +36,7 @@ from lilbee.cli.tui.widgets.model_list import ModelList, ModelListSection
 from lilbee.cli.tui.widgets.model_pick import config_key_for_scope
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import EngineSetting
-from lilbee.providers.fleet.engines.choice import AUTO, NoEngineError
+from lilbee.providers.fleet.engines.choice import AUTO, NoEngineError, loadable_refs
 from lilbee.providers.model_ref import routes_to_native_model
 
 if TYPE_CHECKING:
@@ -174,6 +174,7 @@ def _option_to_row(
         compat=ModelCompat.SUPPORTED,
         engine=engine,
         engine_auto=engine_auto,
+        engine_choosable=engine == "" and bool(loadable_refs([option.ref])),
     )
 
 

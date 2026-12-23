@@ -185,7 +185,18 @@ async def test_a_model_that_no_engine_loads_says_none(monkeypatch: pytest.Monkey
     _PickerApp.options = [ModelOption("Gemma", MLX_REF)]
     app = _PickerApp()
     async with app.run_test(size=(120, 40)) as pilot:
-        assert "engine: none" in _rows(await _open(app, pilot))[0]
+        assert "engine: none installed can load it" in _rows(await _open(app, pilot))[0]
+
+
+async def test_a_model_whose_installed_engine_is_not_chosen_says_to_choose_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delitem(choice.ADAPTERS, EngineName.MLX)
+    monkeypatch.setattr(_Openvino, "formats", frozenset({"gguf", "mlx"}))
+    _PickerApp.options = [ModelOption("Gemma", MLX_REF)]
+    app = _PickerApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        assert "engine: none chosen, press ctrl+l" in _rows(await _open(app, pilot))[0]
 
 
 async def test_a_remote_model_shows_no_engine_and_skips_the_engine_step() -> None:
