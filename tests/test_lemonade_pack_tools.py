@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import stat
+import sys
 import tarfile
 import zipfile
 from pathlib import Path
@@ -107,9 +108,12 @@ def test_repack_drops_the_command_line_client(tmp_path: Path) -> None:
 def test_the_server_is_executable_and_the_resources_are_not(tmp_path: Path) -> None:
     tree = tmp_path / "tree"
     repack.repack(_tar(tmp_path / "a.tar.gz", _files()), tree)
-    assert (tree / PACKAGE / "bin" / "lemond").stat().st_mode & stat.S_IXUSR
+    server = tree / PACKAGE / "bin" / "lemond"
     resource = tree / PACKAGE / "bin" / "resources" / "defaults.json"
-    assert not resource.stat().st_mode & stat.S_IXUSR
+    assert server.is_file() and resource.is_file()
+    if sys.platform != "win32":  # Windows has no exec bit
+        assert server.stat().st_mode & stat.S_IXUSR
+        assert not resource.stat().st_mode & stat.S_IXUSR
 
 
 def test_repack_reads_the_windows_zip(tmp_path: Path) -> None:

@@ -478,7 +478,8 @@ def test_small_disk_on_a_big_file_system_fails_naming_the_variable(
     monkeypatch.setenv(driver.SMALL_DISK_ENV, str(tmp_path))
     free = driver.SMALL_DISK_MAX_FREE
     monkeypatch.setattr(driver.shutil, "disk_usage", lambda _: SimpleNamespace(free=free))
-    expected = rf"LILBEE_E2E_SMALL_DISK names {tmp_path}, which has 300 MB free"
+    folder = re.escape(str(tmp_path))
+    expected = rf"LILBEE_E2E_SMALL_DISK names {folder}, which has 300 MB free"
     with pytest.raises(StepFailure, match=expected):
         driver.expand_env_value("{small_disk}/models", tmp_path)
 
@@ -488,7 +489,7 @@ def test_small_disk_that_does_not_exist_fails_naming_the_variable(
 ) -> None:
     gone = tmp_path / "no-such-mount"
     monkeypatch.setenv(driver.SMALL_DISK_ENV, str(gone))
-    expected = rf"LILBEE_E2E_SMALL_DISK names {gone}, which cannot be read"
+    expected = rf"LILBEE_E2E_SMALL_DISK names {re.escape(str(gone))}, which cannot be read"
     with pytest.raises(StepFailure, match=expected):
         driver.expand_env_value("{small_disk}/models", tmp_path)
 
