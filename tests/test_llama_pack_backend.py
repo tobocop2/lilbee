@@ -273,7 +273,7 @@ _PACK_LINUX_CUDA_BUILD = _ROOT / "tools/wheel-build/llama_cuda_manylinux.sh"
 _PACK_RECIPE = _ROOT / "tools/wheel-build/pack_llama.sh"
 _PACK_CHECK = _ROOT / "tools/wheel-build/check_llama_wheel.sh"
 _PACK_CUDA_VERSION = re.compile(r"""cuda(?:-|_dash=|: ')(\d+)[.-](\d+)""")
-# At this fork tag, ggml-cuda's CMakeLists.txt defaults CUDA 12 without GGML_NATIVE to 50-virtual up.
+# At this fork tag, ggml-cuda defaults CUDA 12 without GGML_NATIVE to 50-virtual and up.
 _FORK_REF_OF_THE_COMPUTE_FLOOR = "memory-20261222-111419"
 _CUDA_ARCHITECTURE_OVERRIDES = ("CUDA_ARCHITECTURES", "CUDAARCHS", "GGML_NATIVE=ON")
 
