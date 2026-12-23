@@ -22,41 +22,41 @@ PUBLISHED = {
         "f54f8067f0f7d62a8c46aec0cc06f2d6e34f49fb74de6a9e012db57931548b3f",
         17348432,
     ),
-    "lilbee_engine_llama_cpp-1.12032.1-1.openvino-py3-none-manylinux_2_34_x86_64.whl": (
-        "99a8d74b44b8ed48b1b4f9eb409d46c7acd54cbe56bc354a41891c75cc37ba2c",
-        94297147,
+    "lilbee_engine_llama_cpp-1.13614.1-1.openvino-py3-none-manylinux_2_34_x86_64.whl": (
+        "2b2f1369e668db67b0c22a25405d07c314a1edc404fe4fafc3408b4adf40e32d",
+        99096508,
     ),
-    "lilbee_engine_llama_cpp-1.12032.1-3.cpu-py3-none-manylinux_2_34_x86_64.whl": (
-        "4c5dfa351e8baa59e99df0b08cf0ec097f97a5c9cdfdf80ebcb5665cfb90770b",
-        45856888,
+    "lilbee_engine_llama_cpp-1.13614.1-3.cpu-py3-none-manylinux_2_34_x86_64.whl": (
+        "29185ad9a9317a6e5080fc56e6f27a68ab66b1badb6a98de25b37a61fa198a87",
+        48782702,
     ),
-    "lilbee_engine_llama_cpp-1.12032.1-3.cuda-py3-none-manylinux_2_34_x86_64.whl": (
-        "39bc41d7ae80c5ae3971a576581cf5849d2cd76714bdc2fc53b735aa3dd0664d",
-        671350130,
+    "lilbee_engine_llama_cpp-1.13614.1-3.cuda-py3-none-manylinux_2_34_x86_64.whl": (
+        "553f552a236fd728270d9444962cd2ecac298a7b2cbba73db184f7b5422635d1",
+        800801201,
     ),
-    "lilbee_engine_llama_cpp-1.12032.1-3.metal-py3-none-macosx_14_0_arm64.whl": (
-        "99058e20d0e5cb8241187c2fc95f52f9ef840e6aedfb03dd25ba44ac7b4f8537",
-        42372998,
+    "lilbee_engine_llama_cpp-1.13614.1-3.metal-py3-none-macosx_14_0_arm64.whl": (
+        "3a615c8c4eded626994bcc7b769c9918866faa476c1bf5cba42494bbf96496ee",
+        44410204,
     ),
-    "lilbee_engine_llama_cpp-1.12032.1-3.rocm-py3-none-manylinux_2_34_x86_64.whl": (
-        "db9cffd80df56eb2d3f6c245844e99271c0103881d092d687aae3ed071106e03",
-        507364803,
+    "lilbee_engine_llama_cpp-1.13614.1-3.rocm-py3-none-manylinux_2_34_x86_64.whl": (
+        "9d2f7a2b91e9f0700f3965477a1356183e36b5441c2c8ba0606349f5d700bda8",
+        622386996,
     ),
-    "lilbee_engine_llama_cpp-1.12032.1-3.vulkan-py3-none-manylinux_2_34_x86_64.whl": (
-        "4291bf88c0bf58918c4e66ac7eae0f5b2b79497a44076f04bbe87da1198a6f8f",
-        56254453,
+    "lilbee_engine_llama_cpp-1.13614.1-3.vulkan-py3-none-manylinux_2_34_x86_64.whl": (
+        "f224ca498261a5900b09d9a0db311538cd15812b6ef3ddcec77e7e62793adc90",
+        53432714,
     ),
-    "lilbee_engine_llama_cpp-1.12032.1-4.cpu-py3-none-win_amd64.whl": (
-        "3ada06318c4b2d4a63b2ac772a0ccc90bb7de23b48f2e87bcf52d427711a0cd6",
-        51993057,
+    "lilbee_engine_llama_cpp-1.13614.1-4.cpu-py3-none-win_amd64.whl": (
+        "8306ad822fd1e38752985a034be71b47032db91ce427beb1910a4f75205a03eb",
+        54582370,
     ),
-    "lilbee_engine_llama_cpp-1.12032.1-4.cuda-py3-none-win_amd64.whl": (
-        "ae205af3bfd9224760884630cfb0bde328597cf4f6378c9631fd28fc01a377fd",
-        709881758,
+    "lilbee_engine_llama_cpp-1.13614.1-4.cuda-py3-none-win_amd64.whl": (
+        "a0c61c7905a1544e1dc76fcf5a9e052fab3725b38c4305503b90258d391f1d0e",
+        838911819,
     ),
-    "lilbee_engine_llama_cpp-1.12032.1-4.vulkan-py3-none-win_amd64.whl": (
-        "6285fad074767caebc53dd5ed42ca522d28ddabbef3240f3d53968927b74a987",
-        64952399,
+    "lilbee_engine_llama_cpp-1.13614.1-4.vulkan-py3-none-win_amd64.whl": (
+        "3a3c70fd2ffcdf407624c872056cfeb4c8a5fac8eabe17f452a6348d45bc4203",
+        57174992,
     ),
     "lilbee_engine_mistral_rs-0.9.5-2.cpu-py3-none-manylinux_2_35_x86_64.whl": (
         "35c70ed067923c185a5275d57c8582c9efac087022fc2b7d5486f6385e9b7ee6",
@@ -159,8 +159,7 @@ def test_each_row_has_the_published_sha256_and_size(row: dict[str, object]) -> N
     assert (row["sha256"], row["size"]) == PUBLISHED[str(row["file"])]
 
 
-def test_every_llama_row_names_the_release_built_with_the_bumped_helpers() -> None:
-    """The release before this one ships gguf-parser v0.27.0 and llama-swap v267."""
+def test_every_llama_cpu_and_gpu_row_names_one_release() -> None:
     rows = [
         r
         for r in RECORD
@@ -168,7 +167,7 @@ def test_every_llama_row_names_the_release_built_with_the_bumped_helpers() -> No
         and ".openvino-" not in str(r["file"])
     ]
     assert len(rows) == 8
-    assert {str(r["url"]).rsplit("/", 2)[1] for r in rows} == {"engine-packs-20261121-llama"}
+    assert {str(r["url"]).rsplit("/", 2)[1] for r in rows} == {"engine-packs-20261223-llama4"}
 
 
 def test_the_mlx_row_is_the_apple_silicon_wheel_of_its_release() -> None:
@@ -183,4 +182,4 @@ def test_the_openvino_row_names_the_release_that_holds_its_wheel() -> None:
     rows = [r for r in RECORD if str(r["file"]).startswith("lilbee_engine_llama_cpp-")]
     rows = [r for r in rows if ".openvino-" in str(r["file"])]
     assert len(rows) == 1
-    assert str(rows[0]["url"]).rsplit("/", 2)[1] == "engine-packs-20261130-openvino"
+    assert str(rows[0]["url"]).rsplit("/", 2)[1] == "engine-packs-20261223-llama4"

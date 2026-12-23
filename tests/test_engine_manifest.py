@@ -362,20 +362,20 @@ def test_no_adapter_keeps_a_single_pack_digest() -> None:
 SHIPPED_LLAMA = {
     ("Darwin", "arm64"): (
         "macos-arm64-metal",
-        "99058e20d0e5cb8241187c2fc95f52f9ef840e6aedfb03dd25ba44ac7b4f8537",
-        "engine-packs-20261121-llama",
+        "3a615c8c4eded626994bcc7b769c9918866faa476c1bf5cba42494bbf96496ee",
+        "engine-packs-20261223-llama4",
         3,
     ),
     ("Linux", "x86_64"): (
         "linux-x86_64-cpu",
-        "4c5dfa351e8baa59e99df0b08cf0ec097f97a5c9cdfdf80ebcb5665cfb90770b",
-        "engine-packs-20261121-llama",
+        "29185ad9a9317a6e5080fc56e6f27a68ab66b1badb6a98de25b37a61fa198a87",
+        "engine-packs-20261223-llama4",
         3,
     ),
     ("Windows", "AMD64"): (
         "windows-x86_64-cpu",
-        "3ada06318c4b2d4a63b2ac772a0ccc90bb7de23b48f2e87bcf52d427711a0cd6",
-        "engine-packs-20261121-llama",
+        "8306ad822fd1e38752985a034be71b47032db91ce427beb1910a4f75205a03eb",
+        "engine-packs-20261223-llama4",
         4,
     ),
 }
@@ -399,13 +399,13 @@ def test_each_host_resolves_its_own_llama_pack_from_the_shipped_table(
 SHIPPED_LLAMA_CUDA = {
     ("Linux", "x86_64"): (
         "linux-x86_64-cuda",
-        "39bc41d7ae80c5ae3971a576581cf5849d2cd76714bdc2fc53b735aa3dd0664d",
-        "engine-packs-20261121-llama",
+        "553f552a236fd728270d9444962cd2ecac298a7b2cbba73db184f7b5422635d1",
+        "engine-packs-20261223-llama4",
     ),
     ("Windows", "AMD64"): (
         "windows-x86_64-cuda",
-        "ae205af3bfd9224760884630cfb0bde328597cf4f6378c9631fd28fc01a377fd",
-        "engine-packs-20261121-llama",
+        "a0c61c7905a1544e1dc76fcf5a9e052fab3725b38c4305503b90258d391f1d0e",
+        "engine-packs-20261223-llama4",
     ),
 }
 
