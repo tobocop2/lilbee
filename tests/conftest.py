@@ -1072,13 +1072,20 @@ def pytest_sessionstart(session: pytest.Session) -> Iterator[None]:
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_teardown(item: pytest.Item) -> Iterator[None]:
     """Fail a test whose patch on a shared lilbee object outlives it, and remove the patch."""
-    yield
-    leaks = left_patches()
-    for _, shared, attribute in leaks:
-        vars(shared).pop(attribute)
-    if leaks:
-        names = ", ".join(sorted(f"{name}.{attribute}" for name, _, attribute in leaks))
-        pytest.fail(f"patch left on a shared object: {names}. Patch its class instead.")
+    try:
+        yield
+    finally:
+        leaks = left_patches()
+        for _, shared, attribute in leaks:
+            vars(shared).pop(attribute)
+        if leaks:
+            names = ", ".join(
+                sorted(
+                    f"{type(shared).__qualname__}.{attribute} held by {holder}"
+                    for holder, shared, attribute in leaks
+                )
+            )
+            pytest.fail(f"patch left on a shared object: {names}. Patch its class instead.")
 
 
 @pytest.hookimpl(hookwrapper=True)
