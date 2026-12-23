@@ -51,6 +51,7 @@ os.environ.setdefault("LILBEE_SKIP_MODEL_TASK_VALIDATION", "1")
 # that assert defaults. Matches CI, which has no config.toml. (bb-e7d)
 os.environ.setdefault("LILBEE_SKIP_TOML_CONFIG", "1")
 
+from lilbee._generated.engine_pins import GGUF_PARSER_VERSION
 from lilbee.catalog import CatalogModel
 from lilbee.catalog.refs import format_native_gguf_ref
 from lilbee.catalog.types import ModelCompat, ModelTask
@@ -70,8 +71,7 @@ from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet import binary as binary_mod
 from lilbee.providers.fleet.binary import EngineTool, resolve_engine_tool
 from lilbee.providers.fleet.engine_install import engine_install_hint
-from lilbee.providers.fleet.engine_store import EngineStore, engines_root
-from lilbee.providers.fleet.engines import LLAMA
+from lilbee.providers.fleet.engine_store import engines_root
 from lilbee.runtime.lock import _no_sync_running
 
 # The literal name, not read from the code under test: a wrong name must fail the tests.
@@ -793,18 +793,11 @@ def _no_release_request(monkeypatch):
 
 
 def _no_gguf_parser_reason() -> str:
-    """The skip reason when no gguf-parser is at hand: the pinned pack, and what is installed."""
-    pin = LLAMA.pack_pin()
-    installed = ", ".join(
-        f"{build.engine} {build.version}-{build.backend}"
-        for build in EngineStore(engines_root(REAL_MODELS_DIR)).installed()
-    )
+    """The skip reason when no gguf-parser is at hand: the pinned version and where it goes."""
     return (
         "gguf-parser is not on PATH and the engines folder "
-        f"{engines_root(REAL_MODELS_DIR)} holds no gguf-parser for the pinned pack "
-        f"{LLAMA.name.value} {pin['version']}-{pin['backend']}"
-        + (f" (installed: {installed})" if installed else "")
-        + f". {engine_install_hint()}"
+        f"{engines_root(REAL_MODELS_DIR)} holds no gguf-parser {GGUF_PARSER_VERSION}. "
+        f"{engine_install_hint()}"
     )
 
 
@@ -814,7 +807,7 @@ def real_gguf_parser(monkeypatch: pytest.MonkeyPatch) -> Path:
 
     The product lookup runs with no install: the bundled wheel, the installed download
     in the real engine store, then PATH. Nothing is installed: a host with no
-    gguf-parser skips with the pinned pack named, unless LILBEE_REQUIRE_GGUF_PARSER
+    gguf-parser skips with the pinned version named, unless LILBEE_REQUIRE_GGUF_PARSER
     is set, which turns the skip into a failure naming it too.
     """
     monkeypatch.setattr(cfg, "models_dir", REAL_MODELS_DIR)

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-lilbee now downloads llama-swap and gguf-parser from their upstream releases, at pinned versions with a checked digest, and no longer builds them from source. `lilbee engine install` gets both, and each one also downloads on first use. With only your own `llama-server` installed, you no longer need `go install` for either tool. A `llama-swap` or `gguf-parser` on `PATH` is still used, and the log now names the pinned version that it replaces.
+lilbee now downloads llama-swap and gguf-parser from their upstream releases, at pinned versions with a checked digest, and no longer builds them from source. `lilbee engine install` gets both, and each one also downloads on first use. With only your own `llama-server` installed, you no longer need `go install` for either tool. A `llama-swap` or `gguf-parser` on `PATH` is still used, and the log now names the pinned version that it replaces. lilbee no longer runs the copies inside an installed llama.cpp pack. To install the two tools with no network, copy their release files into the `packs` folder.
 
 The ROCm build now uses ROCm 7.2.4.
 
