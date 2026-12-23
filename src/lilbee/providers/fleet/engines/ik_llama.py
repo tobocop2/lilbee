@@ -21,6 +21,7 @@ from lilbee.providers.fleet.binary import EngineTool
 from lilbee.providers.fleet.devices import DeviceProbe
 from lilbee.providers.fleet.engine_manifest import (
     pack_digest,
+    pack_licences,
     pack_platforms,
     pinned_version,
 )
@@ -173,7 +174,12 @@ class IkLlamaAdapter:
             "launch": _PIN_LAUNCH,
             "platforms": platforms,
             "memory": {"sizing": _PIN_SIZING, "rule": None},
-            "licenses": _CUDA_LICENCES if backend is IkBackend.CUDA else _CPU_LICENCES,
+            "licenses": pack_licences(
+                self.name.value,
+                host,
+                backend.value,
+                _CUDA_LICENCES if backend is IkBackend.CUDA else _CPU_LICENCES,
+            ),
         }
 
     def role_spec(

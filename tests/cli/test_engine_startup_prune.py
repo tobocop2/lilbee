@@ -10,6 +10,7 @@ from typer.testing import CliRunner
 
 from lilbee.cli import app
 from lilbee.core.config import cfg
+from lilbee.providers.fleet.engine_index import public_version
 from lilbee.providers.fleet.engine_manifest import MANIFESTS
 from lilbee.providers.fleet.engine_store import RECORD_NAME, EngineStore, engines_root
 
@@ -24,13 +25,21 @@ _PRUNABLE = ("ik_llama.cpp", "mistral.rs", "tei")
 Build = tuple[str, str, str]
 
 
+def newest_version(engine: str) -> str:
+    """The version of *engine* that the latest release of the shipped table holds."""
+    versions = MANIFESTS[engine]
+    return max(
+        versions,
+        key=lambda v: (public_version(v), max(row["url"] for row in versions[v].values())),
+    )
+
+
 def listed_builds() -> set[Build]:
-    """Every (engine, version, backend) that a row of the shipped pack table names."""
+    """Every (engine, version, backend) of the newest version of each shipped pack."""
     return {
-        (engine, version, key.split("-", 2)[2])
-        for engine, versions in MANIFESTS.items()
-        for version, cells in versions.items()
-        for key in cells
+        (engine, newest_version(engine), key.split("-", 2)[2])
+        for engine in MANIFESTS
+        for key in MANIFESTS[engine][newest_version(engine)]
     }
 
 

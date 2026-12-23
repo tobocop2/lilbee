@@ -58,7 +58,7 @@ def test_the_pin_builds_the_version_the_adapter_launches() -> None:
 
 def _row_floor() -> str:
     """The OS floor of the published mlx row, which is the only floor of the engine."""
-    cells = next(iter(engine_manifest.MANIFESTS["mlx"].values()))
+    cells = engine_manifest.MANIFESTS["mlx"][mlx._VERSION]
     return str(cells["macos-arm64-metal"]["min_os"])
 
 

@@ -9,7 +9,7 @@ from typing import Any, TypeVar
 
 from lilbee.core.config import active_config
 from lilbee.providers.fleet.engine_index import PUBLISHED, public_version
-from lilbee.providers.fleet.engine_record import Manifests, load_manifests
+from lilbee.providers.fleet.engine_record import Manifests, load_licences, load_manifests
 from lilbee.providers.fleet.engine_store import (
     PinLock,
     PlatformAsset,
@@ -29,6 +29,7 @@ _OWN_ENGINE_HINT = ", or set LILBEE_LLAMA_SERVER_PATH to an engine you built"
 _T = TypeVar("_T")
 
 MANIFESTS: Manifests = load_manifests()
+LICENCES = load_licences()
 
 
 class UnsupportedOsError(Exception):
@@ -46,6 +47,15 @@ def cell_key(host: HostCaps, backend: str | None) -> str | None:
     return _join(host.os.value, host.arch.value, backend)
 
 
+def pack_licences(
+    engine: str, host: HostCaps, backend: str | None, unpublished: list[str]
+) -> list[str]:
+    """The licence terms of the published wheel of *host*'s cell, else *unpublished*."""
+    key = cell_key(host, backend)
+    expression = LICENCES.get(engine, {}).get(key) if key else None
+    return unpublished if expression is None else [expression]
+
+
 def effective_manifests() -> Manifests:
     """The compiled table plus the cached published rows; never waits for the network."""
     config = active_config()
@@ -56,7 +66,9 @@ def effective_manifests() -> Manifests:
         return MANIFESTS
     merged = {engine: dict(versions) for engine, versions in MANIFESTS.items()}
     for engine, versions in published.items():
-        merged.setdefault(engine, {}).update(versions)
+        table = merged.setdefault(engine, {})
+        for version, cells in versions.items():
+            table[version] = {**table.get(version, {}), **cells}
     return merged
 
 

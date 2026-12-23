@@ -24,6 +24,7 @@ from lilbee.providers.fleet.adapters import NO_SPEC_VALUES, ROLE_SPECS, RoleServ
 from lilbee.providers.fleet.devices import DeviceProbe, FleetDevice
 from lilbee.providers.fleet.engine_manifest import (
     pack_digest,
+    pack_licences,
     pack_platforms,
     pinned_version,
 )
@@ -261,7 +262,7 @@ class MlxAdapter:
             "launch": ["{binary}", "--model", "{model}", "--host", _HOST, "--port", PORT_SLOT],
             "platforms": pack_platforms(self.name.value, version, host, _METAL),
             "memory": {"sizing": None, "rule": MemoryKind.FIXED_RESERVE.value},
-            "licenses": _LICENCES,
+            "licenses": pack_licences(self.name.value, host, _METAL, _LICENCES),
         }
 
     def role_spec(

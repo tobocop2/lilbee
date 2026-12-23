@@ -1,0 +1,55 @@
+name: engine-manifest
+
+# Brings each published engine pack batch into the pack list and the licence record, each day.
+# The list goes to the open engine pack pull request, else to one of its own. The branch push
+# uses a deploy key (ENGINE_PIN_SYNC_KEY secret) so the pull request's CI runs.
+on:
+  schedule:
+    - cron: "0 9 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: engine-manifest
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ssh-key: ${{ secrets.ENGINE_PIN_SYNC_KEY }}
+          ref: main
+          fetch-depth: 0
+
+      - name: Take the pins of the pack pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -n "$(gh pr list --head chore/engine-pack-sync --state open --json number --jq '.[].number')" ]; then
+            git fetch origin chore/engine-pack-sync
+            git checkout -B chore/engine-pack-sync FETCH_HEAD
+          fi
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "latest"
+
+      - name: Apply the manifests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/apply_pack_manifests.sh "$RUNNER_TEMP/body.md"
+
+      # A failed batch does not hold back the list of the good ones.
+      - name: Commit to the pack pull request, or open one
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/open_pack_list_pr.sh "$RUNNER_TEMP/body.md"
