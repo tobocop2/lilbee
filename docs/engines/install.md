@@ -187,15 +187,15 @@ serves `GET /memory`.
 <!-- readback-cells:start -->
 | Pack cell | Memory readback |
 |---|---|
-| `windows-x86_64-cpu` | startup log |
-| `windows-x86_64-cuda` | startup log |
-| `macos-arm64-metal` | startup log |
-| `linux-x86_64-cuda` | startup log |
-| `linux-x86_64-cpu` | startup log |
-| `windows-x86_64-vulkan` | startup log |
-| `linux-x86_64-vulkan` | startup log |
-| `linux-x86_64-rocm` | startup log |
-| `linux-x86_64-openvino` | startup log |
+| `windows-x86_64-cpu` | `GET /memory` |
+| `windows-x86_64-cuda` | `GET /memory` |
+| `macos-arm64-metal` | `GET /memory` |
+| `linux-x86_64-cuda` | `GET /memory` |
+| `linux-x86_64-cpu` | `GET /memory` |
+| `windows-x86_64-vulkan` | `GET /memory` |
+| `linux-x86_64-vulkan` | `GET /memory` |
+| `linux-x86_64-rocm` | `GET /memory` |
+| `linux-x86_64-openvino` | `GET /memory` |
 <!-- readback-cells:end -->
 
 ### A llama-server that you supply

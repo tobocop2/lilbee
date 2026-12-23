@@ -14,6 +14,7 @@
 #                      the newer CUDA kernels)
 #   TARGET_ARCH        cross-compile target (optional; defaults to host)
 #   LLAMA_BUILD_DIR    work dir (default /tmp/llama-build)
+#   ENGINE_SERVER_ONLY set to 1 to stop after llama-server and its libraries, for the pack recipe
 
 set -euxo pipefail
 
@@ -79,6 +80,12 @@ llama_src="${src}"
 # link deps. BUILD_SHARED_LIBS=ON keeps ggml/llama/mtmd as separate libs we ship
 # next to the binary, so a CUDA fatbin isn't statically duplicated per server.
 eval "$(BACKEND="${backend}" TARGET_ARCH="${target_arch}" "${script_dir}/cmake_args.sh")"
+
+# The pack recipe collects the licences itself, so its build links no web UI and no test or example code.
+server_only="${ENGINE_SERVER_ONLY:-}"
+if [ -n "${server_only}" ]; then
+  CMAKE_ARGS="${CMAKE_ARGS} -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF"
+fi
 
 # CMAKE_CUDA_ARCHITECTURES=all-major is a CMake 3.23+ keyword. On older cmake it
 # expands to an empty arch and nvcc fails ("Unsupported gpu architecture
@@ -185,8 +192,10 @@ fi
 # the binary and fails when a redistributable file is absent.
 case "$(uname -s)" in
   MINGW* | MSYS* | CYGWIN*)
-    mkdir -p "${notices_dir}"
-    bash "${script_dir}/bundle_windows_runtime.sh" "${pkg_bin_dir}" "${notices_dir}/NOTICE-MICROSOFT-VC-RUNTIME"
+    if [ -z "${server_only}" ]; then
+      mkdir -p "${notices_dir}"
+      bash "${script_dir}/bundle_windows_runtime.sh" "${pkg_bin_dir}" "${notices_dir}/NOTICE-MICROSOFT-VC-RUNTIME"
+    fi
     ;;
 esac
 
@@ -301,6 +310,11 @@ if [ "${backend}" = "vulkan" ] && [ "$(uname -s)" = "Linux" ] && [ -z "${target_
       exit 1
     fi
   done
+fi
+
+if [ -n "${server_only}" ]; then
+  echo "Built llama-server (${backend}) -> ${pkg_bin_dir}/"
+  exit 0
 fi
 
 # Build the two Go engine helpers into the same wheel bin/. llama-swap is the
