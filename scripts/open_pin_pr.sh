@@ -18,6 +18,8 @@ fi
 git config user.name "engine-pin-sync"
 git config user.email "engine-pin-sync@users.noreply.github.com"
 git checkout -B "${branch}"
+# A version move can add licence files of the engine tools, which -a does not stage.
+if [ -d tools/wheel-build/tool-notices ]; then git add -- tools/wheel-build/tool-notices; fi
 git commit -am "${title}"
 git push -f origin "${branch}"
 

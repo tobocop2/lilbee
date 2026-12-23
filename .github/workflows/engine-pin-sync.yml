@@ -44,6 +44,21 @@ jobs:
         with:
           version: "latest"
 
+      - name: Read the pinned Go toolchain
+        run: |
+          source engine-versions.env
+          echo "ENGINE_GO_VERSION=${ENGINE_GO_VERSION}" >> "${GITHUB_ENV}"
+
+      # Go and Node collect the licence texts of the tools when their pins move.
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.ENGINE_GO_VERSION }}
+          cache: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
       - name: Move the bundled pins and regenerate their copies
         env:
           TAG: ${{ steps.fork.outputs.tag }}
@@ -53,6 +68,9 @@ jobs:
           uv run python tools/bump_engine_pins.py bundled > "$RUNNER_TEMP/bump.txt"
           cat "$RUNNER_TEMP/bump.txt"
           make engine-pins engine-archs
+          if ! python3 tools/gen_engine_pins.py --check; then
+            bash tools/wheel-build/collect_tool_notices.sh
+          fi
 
       - name: Open or refresh the rolling PR
         env:
