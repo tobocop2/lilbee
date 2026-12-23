@@ -515,7 +515,7 @@ class Config(BaseSettings):
     seed: int | None = ConfigField(default=None, writable=True)
     llm_provider: LlmProvider = ConfigField(default=LlmProvider.AUTO, writable=True)
     # Path to a llama-server binary. Empty = the bundled lilbee-engine-llama-cpp wheel
-    # binary, else a llama-server on PATH, else the llama.cpp pack installed on first use.
+    # binary, else the llama.cpp pack installed on first use, else a llama-server on PATH.
     llama_server_path: str = ConfigField(default="", writable=True)
     engine_index_url: str = ConfigField(default=ENGINE_INDEX_URL, writable=True)
     release_check_url: str = ConfigField(default=RELEASE_CHECK_URL, writable=True)

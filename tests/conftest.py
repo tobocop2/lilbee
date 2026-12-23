@@ -67,6 +67,7 @@ from lilbee.data.store import CitationRecord, SourceSummary
 from lilbee.modelhub.registry import ModelManifest, ModelRegistry
 from lilbee.providers.availability import provider_sdk_available as _real_provider_sdk_available
 from lilbee.providers.base import ProviderError
+from lilbee.providers.fleet import binary as binary_mod
 from lilbee.providers.fleet.binary import EngineTool, resolve_engine_tool
 from lilbee.providers.fleet.engine_install import engine_install_hint
 from lilbee.providers.fleet.engine_store import EngineStore, engines_root
@@ -817,8 +818,9 @@ def real_gguf_parser(monkeypatch: pytest.MonkeyPatch) -> Path:
     is set, which turns the skip into a failure naming it too.
     """
     monkeypatch.setattr(cfg, "models_dir", REAL_MODELS_DIR)
+    monkeypatch.setattr(binary_mod, "_first_use_tool", lambda _tool: None)
     try:
-        return resolve_engine_tool(EngineTool.GGUF_PARSER, install=False)
+        return resolve_engine_tool(EngineTool.GGUF_PARSER)
     except ProviderError:
         message = _no_gguf_parser_reason()
         if os.environ.get("LILBEE_REQUIRE_GGUF_PARSER"):

@@ -58,11 +58,11 @@ import pytest
 _CHILD = (
     "import shutil\\n"
     "from lilbee.providers.base import ProviderError\\n"
-    "from lilbee.providers.fleet.binary import EngineTool, resolve_engine_tool\\n"
+    "from lilbee.providers.fleet.binary import installed_llama_server\\n"
     "print(shutil.which('llama-server'))\\n"
     "print(shutil.which('host-helper'))\\n"
     "try:\\n"
-    "    print(resolve_engine_tool(EngineTool.LLAMA_SERVER, install=False))\\n"
+    "    print(installed_llama_server())\\n"
     "except ProviderError:\\n"
     "    print('NOT_FOUND')\\n"
 )
@@ -141,9 +141,9 @@ from tests.conftest import child_pythonpath
 
 _CHILD = (
     "from lilbee.providers.base import ProviderError\\n"
-    "from lilbee.providers.fleet.binary import EngineTool, resolve_engine_tool\\n"
+    "from lilbee.providers.fleet.binary import installed_llama_server\\n"
     "try:\\n"
-    "    print(resolve_engine_tool(EngineTool.LLAMA_SERVER, install=False))\\n"
+    "    print(installed_llama_server())\\n"
     "except ProviderError:\\n"
     "    print('NOT_FOUND')\\n"
 )

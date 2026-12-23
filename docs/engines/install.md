@@ -204,11 +204,13 @@ serves `GET /memory`.
 
 ### A llama-server that you supply
 
-If lilbee finds a `llama-server` of its own, it runs that one and leaves the
-llama.cpp pack unused. lilbee looks in this order: the path in
-`LILBEE_LLAMA_SERVER_PATH`, the `lilbee-engine-llama-cpp` wheel, `PATH`, and then
-the pack. To run the pack instead of the wheel, remove the wheel with
-`pip uninstall lilbee-engine-llama-cpp`, then run `lilbee engine install`.
+lilbee looks for `llama-server` in this order: the path in
+`LILBEE_LLAMA_SERVER_PATH`, the `lilbee-engine-llama-cpp` wheel, the llama.cpp
+pack, and then `PATH`. If there is no wheel, lilbee installs the pack on first use.
+A `llama-server` on `PATH` runs only when the pack is absent and cannot install, and
+lilbee logs a warning that names the reason. To run your own build, set
+`LILBEE_LLAMA_SERVER_PATH`. To run the pack instead of the wheel, remove the wheel
+with `pip uninstall lilbee-engine-llama-cpp`, then run `lilbee engine install`.
 
 ### Install from a local pack
 

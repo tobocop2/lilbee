@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import logging
 import re
 import shutil
 import subprocess
@@ -19,6 +20,8 @@ from cachetools import TTLCache
 from lilbee.catalog.download import refused_by_offline_mode
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.engine_install import engine_install_hint
+
+log = logging.getLogger(__name__)
 
 # --help exits from arg parsing, before any backend or model load, so this is
 # generous; a binary that cannot even print usage in this time is not one the
@@ -103,7 +106,7 @@ def engine_build_id() -> str:
     """The identity of the llama-server ``resolve_engine_tool`` returns, or unpinned.
 
     The order is the launch order: configured path, wheel pin (only for a wheel
-    that carries a llama-server file), PATH, the installed pack.
+    that carries a llama-server file), the installed pack, PATH.
 
     A BYO (``custom:``) or PATH-resolved (``path:``) binary is identified by its
     location AND a cheap build fingerprint (size, mtime, inode, ctime), so replacing the binary
@@ -119,12 +122,12 @@ def engine_build_id() -> str:
     if _bundled_tool(EngineTool.LLAMA_SERVER) is not None:
         pin = wheel_engine_pin()
         return f"wheel:{_engine_wheel_version()}" if pin is None else pin
-    found = shutil.which(EngineTool.LLAMA_SERVER.value)
-    if found is not None:
-        return f"path:{found}@{binary_signature(Path(found))}"
     packed = _installed_pack_tool(EngineTool.LLAMA_SERVER)
     if packed is not None:
         return f"pack:{packed}@{binary_signature(packed)}"
+    found = shutil.which(EngineTool.LLAMA_SERVER.value)
+    if found is not None:
+        return f"path:{found}@{binary_signature(Path(found))}"
     return "unpinned"
 
 
@@ -194,20 +197,23 @@ def engine_binary_identity(binary: Path) -> str:
         return f"{binary}@unreadable"
 
 
-def resolve_engine_tool(tool: EngineTool, *, install: bool = True) -> Path:
-    """Resolve *tool*: configured llama-server path, then bundled wheel, then PATH, then the pack.
+def resolve_engine_tool(tool: EngineTool) -> Path:
+    """Resolve *tool*; llama-server: configured path, bundled wheel, llama.cpp pack, then PATH.
+
+    The pack installs on first use, and a llama-server on PATH serves only when the pack is
+    absent and cannot install.
 
     A helper (llama-swap, gguf-parser) reads the installed router (llama-swap) and the
     installed pack before PATH, so the lookup does not depend on which llama-server the host
     has. When none of those has the tool, the router (llama-swap) or the llama.cpp pack
-    installs on first use (unless *install* is false). A user who has a llama-server (a
-    configured path, the bundled wheel or one on PATH) never gets a pack or router installed:
-    a missing helper raises an error that names the helper and the command that installs it.
+    installs on first use. A helper lookup installs nothing when a
+    llama-server is at hand (a configured path, the bundled wheel or one on PATH): a missing
+    helper raises an error that names the helper and the command that installs it.
     Only llama-server honors ``LILBEE_LLAMA_SERVER_PATH`` (an explicit setting beats the
     bundled wheel).
     """
     if tool is EngineTool.LLAMA_SERVER:
-        resolved = _find_llama_server(_first_use_tool if install else _no_pack)
+        resolved = _find_llama_server(_first_use_tool)
         if resolved is not None:
             return resolved[1]
     else:
@@ -225,13 +231,12 @@ def resolve_engine_tool(tool: EngineTool, *, install: bool = True) -> Path:
 
         if _has_server():
             raise ProviderError(
-                f"{tool.value} binary not found. lilbee already has a llama-server, so it "
-                f"installs no engine pack. Install {tool.value} with '{_HELPER_INSTALL[tool]}' "
-                f"and put it on PATH.",
+                f"{tool.value} binary not found. Install {tool.value} with "
+                f"'{_HELPER_INSTALL[tool]}' and put it on PATH.",
                 kind=ProviderErrorKind.UNKNOWN,
             )
 
-        packed = _first_use_tool(tool) if install else None
+        packed = _first_use_tool(tool)
         if packed is not None:
             return packed
 
@@ -267,17 +272,13 @@ def _installed_helper(tool: EngineTool) -> Path | None:
     return _installed_pack_tool(tool)
 
 
-def _no_pack(_tool: EngineTool) -> Path | None:
-    """The pack step of a lookup that never reads the pack."""
-    return None
-
-
 def _find_llama_server(
     pack: Callable[[EngineTool], Path | None],
 ) -> tuple[EngineSource, Path] | None:
-    """The llama-server in launch order: configured file, wheel, PATH, then *pack*'s answer.
+    """The llama-server in launch order: configured file, wheel, *pack*'s answer, then PATH.
 
-    A configured path that is not a file raises ``ProviderError``.
+    A configured path that is not a file raises ``ProviderError``. A refusal from *pack*
+    raises only when PATH has no llama-server.
     """
     from lilbee.core.config import active_config
 
@@ -289,11 +290,31 @@ def _find_llama_server(
     bundled = _bundled_tool(EngineTool.LLAMA_SERVER)
     if bundled is not None:
         return EngineSource.WHEEL, bundled
+    refusal: ProviderError | None = None
+    try:
+        packed = pack(EngineTool.LLAMA_SERVER)
+    except ProviderError as exc:
+        packed, refusal = None, exc
+    if packed is not None:
+        return EngineSource.PACK, packed
     found = shutil.which(EngineTool.LLAMA_SERVER.value)
-    if found is not None:
-        return EngineSource.PATH, Path(found)
-    packed = pack(EngineTool.LLAMA_SERVER)
-    return None if packed is None else (EngineSource.PACK, packed)
+    if found is None:
+        if refusal is not None:
+            raise refusal
+        return None
+    if refusal is not None:
+        _warn_path_fallback(found, str(refusal.__cause__))
+    return EngineSource.PATH, Path(found)
+
+
+@functools.cache
+def _warn_path_fallback(found: str, reason: str) -> None:
+    """Log once per cause that the PATH server stands in for a pack that did not install."""
+    log.warning(
+        "lilbee runs %s from PATH because the llama.cpp pack could not be installed: %s",
+        found,
+        reason,
+    )
 
 
 def installed_llama_server() -> Path:

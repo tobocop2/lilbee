@@ -1070,7 +1070,8 @@ class TestResolve:
         server = tmp_path / "my-llama-server"
         server.write_text("#!/bin/sh\n", encoding="utf-8")
         cfg.llama_server_path = str(server)
-        with pytest.raises(ProviderError, match="installs no engine pack"):
+        hint = r"^llama-swap binary not found\. Install llama-swap "
+        with pytest.raises(ProviderError, match=hint):
             resolve_llama_swap()
         assert release == []
 
