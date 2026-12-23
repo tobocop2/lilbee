@@ -100,10 +100,11 @@ def main(argv: list[str]) -> None:
         raise SystemExit(__doc__)
     archive, backend, expression, commit, adapter, pin_file = argv[1:]
     with tarfile.open(archive) as tar:
-        # A list: a tar file can hold two members with one name, and each one counts.
         members = [(m.name, tar.extractfile(m)) for m in tar.getmembers() if m.isfile()]
         contents = [(name, stream.read()) for name, stream in members if stream is not None]
-    files = [(name, data) for name, data in contents if name.startswith("licenses/")]
+    # Two members can have one name: each one counts, with the bytes that unpacking leaves.
+    unpacked = dict(contents)
+    files = [(name, unpacked[name]) for name, _ in contents if name.startswith("licenses/")]
     stated = json.loads(dict(contents)["pack.json"])["license"]
     found = [
         *notice_problems(files, backend),
