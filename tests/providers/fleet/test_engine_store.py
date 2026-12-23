@@ -1570,6 +1570,68 @@ def test_a_replace_that_cannot_move_the_old_build_keeps_it(
     assert [b.sha256 for b in store.installed()] == [wheel[1]]
 
 
+def _in_use_refusal(retry: str) -> str:
+    text = f"Engine fx 1 (cpu) is in use. Stop the engine with 'lilbee engine stop' and {retry}."
+    return f"^{re.escape(text)}$"
+
+
+def _lose_the_rename_to_a_launch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse each rename as Windows does for a launch that opens the build after the probe."""
+    launched: list[bool] = []
+
+    def refuse(_source: Path, _target: Path) -> None:
+        launched.append(True)
+        raise PermissionError("open")
+
+    monkeypatch.setattr(Path, "rename", refuse)
+    monkeypatch.setattr(engine_store, "build_in_use", lambda _build: bool(launched))
+
+
+def test_a_replace_whose_rename_meets_a_launch_says_to_install_again(
+    store: EngineStore,
+    wheel: tuple[Path, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    other, other_sha = _rebuilt_pack(store, wheel, tmp_path)
+    _lose_the_rename_to_a_launch(monkeypatch)
+
+    refusal = _in_use_refusal("install it again")
+    with pytest.raises(engine_store.EngineInUseError, match=refusal):
+        store.install_from_wheel(pin(other_sha), other)
+
+
+def test_a_remove_whose_rename_meets_a_launch_says_to_remove_again(
+    store: EngineStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    installed_store(store, tmp_path)
+    _lose_the_rename_to_a_launch(monkeypatch)
+
+    with pytest.raises(engine_store.EngineInUseError, match=_in_use_refusal("remove it again")):
+        store.remove("fx", "1", "cpu", in_use=lambda *_name: False)
+
+
+def test_a_replace_of_a_build_a_launch_takes_after_the_check_says_to_install_again(
+    store: EngineStore,
+    wheel: tuple[Path, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    other, other_sha = _rebuilt_pack(store, wheel, tmp_path)
+    taken: list[BuildHolds] = []
+    check = _launch_after_the_check(store.root / "fx" / "1-cpu", taken)
+    monkeypatch.setattr(engine_store, "launch_uses_engine", check)
+    refusal = _in_use_refusal("install it again")
+    try:
+        with pytest.raises(engine_store.EngineInUseError, match=refusal):
+            store.install_from_wheel(pin(other_sha), other)
+    finally:
+        for holds in taken:
+            holds.close()
+
+    assert [b.sha256 for b in store.installed()] == [wheel[1]]
+
+
 def test_an_install_replaces_a_file_in_the_place_of_a_build(
     store: EngineStore, wheel: tuple[Path, str]
 ) -> None:

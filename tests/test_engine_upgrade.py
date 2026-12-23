@@ -57,18 +57,18 @@ def _host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(runnable, "session_host", lambda: host)
 
 
-def _pin_parts() -> tuple[str, str, str]:
+def _pin_parts(name: EngineName = _NAME) -> tuple[str, str, str]:
     """The version, backend and cell digest that the pin of the engine names here."""
-    lock = choice.host_lock(choice.ADAPTERS[_NAME].pin_record(), runnable.session_host())
+    lock = choice.host_lock(choice.ADAPTERS[name].pin_record(), runnable.session_host())
     return lock.version, lock.backend, lock.sha256
 
 
-def _place(version: str, backend: str, digest: str = "0" * 64) -> Path:
+def _place(version: str, backend: str, digest: str = "0" * 64, name: EngineName = _NAME) -> Path:
     """Lay one complete build out as the store does: a folder and its record."""
-    folder = engines_root(cfg.models_dir) / _NAME / f"{version}-{backend}"
+    folder = engines_root(cfg.models_dir) / name / f"{version}-{backend}"
     folder.mkdir(parents=True)
     record = {
-        "engine": _NAME.value,
+        "engine": name.value,
         "version": version,
         "backend": backend,
         "sha256": digest,
@@ -180,6 +180,30 @@ def test_a_start_with_no_choice_names_the_old_engine_that_loads_the_format() -> 
     chosen = _chosen(choice.AUTO, {})
     assert chosen.name is None
     assert _COMMAND in str(chosen.notice)
+
+
+_TWO_OLD_ADVICE = (
+    "The installed ik_llama.cpp build is not the one this lilbee uses. "
+    "Run lilbee engine install ik_llama.cpp. "
+    "The installed mistral.rs build is not the one this lilbee uses. "
+    "Run lilbee engine install mistral.rs."
+)
+
+
+def _two_old_builds() -> None:
+    for name in (EngineName.IK_LLAMA, EngineName.MISTRAL):
+        _place(_OLD_VERSION, _pin_parts(name)[1], name=name)
+
+
+def test_the_list_notice_names_each_old_engine() -> None:
+    _two_old_builds()
+    assert engine_service.engine_list().notice == _TWO_OLD_ADVICE
+
+
+def test_the_start_hint_names_each_old_engine_that_loads_the_format() -> None:
+    _two_old_builds()
+    notice = _chosen(choice.AUTO, {}).notice
+    assert notice == f"No installed engine loads the gguf format. {_TWO_OLD_ADVICE}"
 
 
 def test_an_engine_list_makes_no_network_request(monkeypatch: pytest.MonkeyPatch) -> None:
