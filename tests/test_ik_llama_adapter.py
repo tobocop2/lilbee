@@ -489,7 +489,7 @@ def test_the_request_profile_differs_from_llama_cpp_in_its_wording_only() -> Non
         for field in mine.__dataclass_fields__
         if getattr(mine, field) != getattr(theirs, field)
     }
-    assert differing == {"label", "unreadable_embedding_hint"}
+    assert differing == {"label", "unreadable_embedding_hint", "load_hint"}
 
 
 def test_the_embed_request_budget_is_the_figure_measured_on_the_cpu_pack() -> None:

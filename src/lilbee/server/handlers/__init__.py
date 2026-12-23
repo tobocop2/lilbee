@@ -156,6 +156,8 @@ async def health() -> HealthResponse:
     prefill = provider.chat_prefill_progress()
     store_warnings, upgrade = await asyncio.to_thread(_store_health, services.store)
     ctx_steps = provider.served_chat_ctx_steps()
+    # The engine version probe is a subprocess, so the warnings are read off the loop.
+    provider_warnings = await asyncio.to_thread(provider.health_warnings)
     return HealthResponse(
         status="ok",
         version=get_version(),
@@ -172,7 +174,7 @@ async def health() -> HealthResponse:
         embed_engine=role_engine(WorkerRole.EMBED),
         embed_ready=provider.role_ready(WorkerRole.EMBED),
         embed_token_cap=provider.embed_token_cap(),
-        warnings=name_warnings([*store_warnings, *provider.health_warnings()], name_routes),
+        warnings=name_warnings([*store_warnings, *provider_warnings], name_routes),
         upgrade=upgrade,
     )
 

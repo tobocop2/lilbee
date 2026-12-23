@@ -54,6 +54,17 @@ from lilbee.providers.roles import RerankMode, RoleTarget, WorkerRole
 _REQUEST_TOKENS = 2048
 """llama-server runs each input of an embed request as its own task, so --batch-size bounds
 one input and not the request. A request of about 2000 tokens ran on a 648-token batch."""
+
+
+def _load_hint() -> str | None:
+    """The sentence a failed load adds when the engine is older than the pinned build."""
+    # circular: llama_build -> llama via LLAMA
+    from lilbee.providers.fleet.engines.llama_build import server_build
+
+    build = server_build()
+    return None if build is None else build.failed_load_sentence
+
+
 _PROFILE = RequestProfile(
     request_tokens=_REQUEST_TOKENS,
     embed_fields={"embd_normalize": -1},
@@ -69,6 +80,7 @@ _PROFILE = RequestProfile(
     batch_overflow=re.compile("too large to process"),
     unreadable_embedding_hint="base64 embedding responses need llama-server b4391 or newer.",
     reasoning_field="reasoning_content",
+    load_hint=_load_hint,
 )
 _PIN_LAUNCH = ["{binary}", "--model", "{model}", "--host", "127.0.0.1", "--port", "{port}"]
 _PIN_LIBRARIES = ["ggml-base"]

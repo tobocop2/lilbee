@@ -476,6 +476,18 @@ The [engine guide](engines/README.md) has the details:
 - [Install, list and remove engine builds](engines/install.md): packs, local
   installs, and the engines you install yourself.
 
+### When your llama-server is older than lilbee expects
+
+lilbee is built against one llama.cpp build. An older `llama-server` can fail to load a model that
+the pinned build loads. If the one that runs is older, `lilbee engine list`, `/engine list`, the
+Engines tab in Settings, and the error of a failed model load name the file, its build, the pinned
+build and the fix. `GET /api/health` also reports the `engine_outdated` warning, except for a file
+that you chose with `LILBEE_LLAMA_SERVER_PATH`, and when none of your models runs on `llama-server`.
+
+`lilbee --json engine list` carries the same facts under `server_build`: `source`, `file`, `build`,
+`pinned_build`, `state` (`older`, `current`, `newer` or `unknown`) and `remedy`. A build that lilbee
+cannot read is `unknown`, and lilbee says nothing about it.
+
 ## Memory
 
 lilbee can remember durable facts about you and standing preferences for how

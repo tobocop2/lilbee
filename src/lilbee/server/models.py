@@ -41,7 +41,9 @@ from lilbee.core.health_warnings import HealthWarning
 from lilbee.core.profile_files import ProfileEntry, ProfileFolder, ProfileValidation
 from lilbee.data.store import ChunkType, IndexMismatch, MemoryKind, scope_to_chunk_type
 from lilbee.data.types import SkippedSource
+from lilbee.providers.fleet.binary import EngineSource
 from lilbee.providers.fleet.engines.base import EngineName
+from lilbee.providers.fleet.engines.llama_build import BuildState
 from lilbee.providers.fleet.launch import CtxStep
 from lilbee.providers.roles import EngineBackend, RoleTarget, WorkerRole
 from lilbee.providers.server_registry import RerankWire
@@ -1255,6 +1257,17 @@ class EngineDamagedResponse(BaseModel):
     error: str
 
 
+class EngineServerBuildResponse(BaseModel):
+    """The llama-server that runs and how its build compares with the pinned one."""
+
+    source: EngineSource
+    file: str
+    build: str | None
+    pinned_build: str
+    state: BuildState
+    remedy: str | None
+
+
 class EngineBuildsResponse(BaseModel):
     """Response for the installed engine builds."""
 
@@ -1264,6 +1277,7 @@ class EngineBuildsResponse(BaseModel):
     experimental: dict[str, list[str]]
     engines_folder: str
     notice: str | None = None
+    server_build: EngineServerBuildResponse | None = None
 
 
 class EngineRemovedResponse(BaseModel):

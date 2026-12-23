@@ -48,6 +48,15 @@ _ROUTES: tuple[_Route, ...] = (
         tool="engine_list",
         tool_note=", which needs mcp_engines_enabled",
     ),
+    _Route(
+        "lilbee engine update",
+        "POST",
+        "/api/engines/update",
+        ", which needs allow_http_engines",
+        tool="engine_update",
+        tool_note=", which needs mcp_engines_enabled",
+        http_tool_note=", which needs mcp_engines_enabled and allow_http_engines",
+    ),
     _Route("lilbee setup crawler", "POST", "/setup/crawler"),
     _Route(
         "lilbee rebuild",
@@ -101,9 +110,13 @@ def name_warnings(
     ]
 
 
-def name_damaged_folders(payload: dict[str, Any], namer: Callable[[str], str]) -> dict[str, Any]:
-    """The engine list *payload* with *namer* applied to the error of each damaged folder."""
+def name_engine_list(payload: dict[str, Any], namer: Callable[[str], str]) -> dict[str, Any]:
+    """The engine list *payload* with *namer* applied to each text that names a command."""
+    build = payload["server_build"]
+    if build is not None and build["remedy"] is not None:
+        build = {**build, "remedy": namer(build["remedy"])}
     return {
         **payload,
         "damaged": [{**row, "error": namer(row["error"])} for row in payload["damaged"]],
+        "server_build": build,
     }

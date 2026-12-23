@@ -32,6 +32,10 @@ change, and `engines_folder`. `GET /api/engines`, `lilbee --json engine list` an
 newer pack fits this lilbee. A build that the embedder runs on answers 409 until
 `confirm_embed_change` is true.
 
+The same three surfaces add `server_build`: the llama-server that runs, its source, its
+build, the pinned build, a `state` (`older`, `current`, `newer` or `unknown`) and the
+`remedy` for an older one. It is null when there is no llama-server.
+
 On the HTTP server, the install, the update and the removal need the setting
 `allow_http_engines`. The MCP engine tools need the setting `mcp_engines_enabled`.
 See [Choose the engine of a model](choose.md#every-surface).
