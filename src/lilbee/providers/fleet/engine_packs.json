@@ -12,58 +12,58 @@
     "size": 17348432
   },
   {
-    "file": "lilbee_engine_llama_cpp-1.13614.1-1.openvino-py3-none-manylinux_2_34_x86_64.whl",
-    "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261223-llama4/lilbee_engine_llama_cpp-1.13614.1-1.openvino-py3-none-manylinux_2_34_x86_64.whl",
-    "sha256": "2b2f1369e668db67b0c22a25405d07c314a1edc404fe4fafc3408b4adf40e32d",
-    "size": 99096508
+    "file": "lilbee_engine_llama_cpp-1.13614.1-2.openvino-py3-none-manylinux_2_34_x86_64.whl",
+    "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261223-llama6/lilbee_engine_llama_cpp-1.13614.1-2.openvino-py3-none-manylinux_2_34_x86_64.whl",
+    "sha256": "eba8489e6c8163795ab0a106387aca970a492f4ca1fe1ba7c881a11a6348d324",
+    "size": 99103507
   },
   {
-    "file": "lilbee_engine_llama_cpp-1.13614.1-3.cpu-py3-none-manylinux_2_34_x86_64.whl",
-    "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261223-llama4/lilbee_engine_llama_cpp-1.13614.1-3.cpu-py3-none-manylinux_2_34_x86_64.whl",
-    "sha256": "29185ad9a9317a6e5080fc56e6f27a68ab66b1badb6a98de25b37a61fa198a87",
-    "size": 48782702
+    "file": "lilbee_engine_llama_cpp-1.13614.1-4.cpu-py3-none-manylinux_2_34_x86_64.whl",
+    "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261223-llama6/lilbee_engine_llama_cpp-1.13614.1-4.cpu-py3-none-manylinux_2_34_x86_64.whl",
+    "sha256": "2ea67fd3a85838b53cee4d3197c0a26b6762ae83a8dfb3e4ac8e54267073191e",
+    "size": 48789700
   },
   {
-    "file": "lilbee_engine_llama_cpp-1.13614.1-3.cuda-py3-none-manylinux_2_34_x86_64.whl",
-    "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261223-llama4/lilbee_engine_llama_cpp-1.13614.1-3.cuda-py3-none-manylinux_2_34_x86_64.whl",
-    "sha256": "553f552a236fd728270d9444962cd2ecac298a7b2cbba73db184f7b5422635d1",
-    "size": 800801201
+    "file": "lilbee_engine_llama_cpp-1.13614.1-4.cuda-py3-none-manylinux_2_34_x86_64.whl",
+    "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261223-llama6/lilbee_engine_llama_cpp-1.13614.1-4.cuda-py3-none-manylinux_2_34_x86_64.whl",
+    "sha256": "2efcd79ebc8ba53cc0af61733e7b22403420f725657da2bf5c73e8b066a374bb",
+    "size": 800824909
   },
   {
-    "file": "lilbee_engine_llama_cpp-1.13614.1-3.metal-py3-none-macosx_14_0_arm64.whl",
-    "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261223-llama4/lilbee_engine_llama_cpp-1.13614.1-3.metal-py3-none-macosx_14_0_arm64.whl",
-    "sha256": "3a615c8c4eded626994bcc7b769c9918866faa476c1bf5cba42494bbf96496ee",
-    "size": 44410204
+    "file": "lilbee_engine_llama_cpp-1.13614.1-4.metal-py3-none-macosx_14_0_arm64.whl",
+    "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261223-llama6/lilbee_engine_llama_cpp-1.13614.1-4.metal-py3-none-macosx_14_0_arm64.whl",
+    "sha256": "b66da9403d1bbde0a0b62971d0c9cd2d9439cf233d8f58c7f0143e78f6321087",
+    "size": 52440624
   },
   {
-    "file": "lilbee_engine_llama_cpp-1.13614.1-3.rocm-py3-none-manylinux_2_34_x86_64.whl",
-    "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261223-llama4/lilbee_engine_llama_cpp-1.13614.1-3.rocm-py3-none-manylinux_2_34_x86_64.whl",
-    "sha256": "9d2f7a2b91e9f0700f3965477a1356183e36b5441c2c8ba0606349f5d700bda8",
-    "size": 622386996
+    "file": "lilbee_engine_llama_cpp-1.13614.1-4.rocm-py3-none-manylinux_2_34_x86_64.whl",
+    "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261223-llama6/lilbee_engine_llama_cpp-1.13614.1-4.rocm-py3-none-manylinux_2_34_x86_64.whl",
+    "sha256": "e9518a67f5ffa070ced2cc7c660d1bd3fbf8211c88d5ee0e52f59a79f850414c",
+    "size": 622393996
   },
   {
-    "file": "lilbee_engine_llama_cpp-1.13614.1-3.vulkan-py3-none-manylinux_2_34_x86_64.whl",
-    "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261223-llama4/lilbee_engine_llama_cpp-1.13614.1-3.vulkan-py3-none-manylinux_2_34_x86_64.whl",
-    "sha256": "f224ca498261a5900b09d9a0db311538cd15812b6ef3ddcec77e7e62793adc90",
-    "size": 53432714
+    "file": "lilbee_engine_llama_cpp-1.13614.1-4.vulkan-py3-none-manylinux_2_34_x86_64.whl",
+    "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261223-llama6/lilbee_engine_llama_cpp-1.13614.1-4.vulkan-py3-none-manylinux_2_34_x86_64.whl",
+    "sha256": "303213f02255eba511f1ce67a164868d75b2056495e7804896a1d1cfcd9ed6c7",
+    "size": 53439714
   },
   {
-    "file": "lilbee_engine_llama_cpp-1.13614.1-4.cpu-py3-none-win_amd64.whl",
-    "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261223-llama4/lilbee_engine_llama_cpp-1.13614.1-4.cpu-py3-none-win_amd64.whl",
-    "sha256": "8306ad822fd1e38752985a034be71b47032db91ce427beb1910a4f75205a03eb",
-    "size": 54582370
+    "file": "lilbee_engine_llama_cpp-1.13614.1-5.cpu-py3-none-win_amd64.whl",
+    "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261223-llama6/lilbee_engine_llama_cpp-1.13614.1-5.cpu-py3-none-win_amd64.whl",
+    "sha256": "5a5a651524f672a33412a9c3728104a3323a84f144b652d6da4255aeb5c960d3",
+    "size": 41629869
   },
   {
-    "file": "lilbee_engine_llama_cpp-1.13614.1-4.cuda-py3-none-win_amd64.whl",
-    "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261223-llama4/lilbee_engine_llama_cpp-1.13614.1-4.cuda-py3-none-win_amd64.whl",
-    "sha256": "a0c61c7905a1544e1dc76fcf5a9e052fab3725b38c4305503b90258d391f1d0e",
-    "size": 838911819
+    "file": "lilbee_engine_llama_cpp-1.13614.1-5.cuda-py3-none-win_amd64.whl",
+    "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261223-llama6/lilbee_engine_llama_cpp-1.13614.1-5.cuda-py3-none-win_amd64.whl",
+    "sha256": "5377403aaa1fd2408d2c36e37261989184889d4f0dbd946aae8127f81bfa7c9b",
+    "size": 825993221
   },
   {
-    "file": "lilbee_engine_llama_cpp-1.13614.1-4.vulkan-py3-none-win_amd64.whl",
-    "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261223-llama4/lilbee_engine_llama_cpp-1.13614.1-4.vulkan-py3-none-win_amd64.whl",
-    "sha256": "3a3c70fd2ffcdf407624c872056cfeb4c8a5fac8eabe17f452a6348d45bc4203",
-    "size": 57174992
+    "file": "lilbee_engine_llama_cpp-1.13614.1-5.vulkan-py3-none-win_amd64.whl",
+    "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261223-llama6/lilbee_engine_llama_cpp-1.13614.1-5.vulkan-py3-none-win_amd64.whl",
+    "sha256": "c1169a182dd6894e97b9c558419570a6e5305b7ec2c159eb83bcd0129a57b340",
+    "size": 41278048
   },
   {
     "file": "lilbee_engine_mistral_rs-0.9.5-2.cpu-py3-none-manylinux_2_35_x86_64.whl",
@@ -120,10 +120,10 @@
     "size": 50923670
   },
   {
-    "file": "lilbee_engine_mlx-0.32.2-2.metal-py3-none-macosx_14_0_arm64.whl",
-    "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261207-ik4-mlx2/lilbee_engine_mlx-0.32.2-2.metal-py3-none-macosx_14_0_arm64.whl",
-    "sha256": "4575ae20ba50b79b738fccd1cc0502afc3b2402e1c2c1042b7087499df8c1d22",
-    "size": 116249530
+    "file": "lilbee_engine_mlx-0.32.2-3.metal-py3-none-macosx_14_0_arm64.whl",
+    "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261223-mlx3/lilbee_engine_mlx-0.32.2-3.metal-py3-none-macosx_14_0_arm64.whl",
+    "sha256": "5253af7196d3271211a97c0fa36b9d2eb47b949da3023c7b96c4fe19ffc76431",
+    "size": 117121864
   },
   {
     "file": "lilbee_engine_ovms-2026.4.1-1.openvino-py3-none-manylinux_2_35_x86_64.whl",
