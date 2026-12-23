@@ -158,3 +158,11 @@ path_group() {
     "engine=needs.changes.outputs.engine == 'true'")
   [ "$output" = "${expected}" ]
 }
+
+@test "a run on any integration branch never cancels another" {
+  local lines
+  lines="$(grep -E '^  (group|cancel-in-progress):' "${CI}")"
+  [ "$(grep -c "startsWith(github.ref, 'refs/heads/integration/')" <<< "${lines}")" -eq 2 ]
+  run grep -E 'refs/heads/integration/[a-z0-9]' <<< "${lines}"
+  [ "$status" -eq 1 ]
+}
