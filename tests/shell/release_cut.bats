@@ -423,3 +423,32 @@ STUB
   [[ "$stderr" == *"is already version 1.2.3b7"* ]]
   [[ "$stderr" == *"could not remove"* ]]
 }
+
+@test "after a promotion, a bump does not cut a candidate of the released version" {
+  make_repo false 1.2.30rc2
+  git -C "${WORK}" push -q origin HEAD:refs/tags/v1.2.30
+  run cut
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"1.2.30 is released; start the next one with: make release VERSION=1.2.31rc1"* ]]
+  [ "$(git -C "${WORK}" log --format=%s -1)" = "Initial" ]
+}
+
+@test "a candidate lower than the current version is refused" {
+  make_repo false 1.2.30rc3
+  for lower in 1.2.29rc9 1.2.30rc2 1.1.40rc1; do
+    run cut "${lower}"
+    [ "$status" -eq 1 ] || { echo "${lower}: ${output}" >&2; return 1; }
+    [[ "$output" == *"is lower than the current version 1.2.30rc3"* ]]
+  done
+  run cut 1.2.30rc10
+  [ "$status" -eq 0 ]
+}
+
+@test "a tag that exists only in the clone stops the release before it commits" {
+  make_repo false
+  git -C "${WORK}" tag --no-sign v1.2.3b8
+  run cut
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"exists in this clone and not on origin"* ]]
+  [ "$(git -C "${WORK}" log --format=%s -1)" = "Initial" ]
+}
