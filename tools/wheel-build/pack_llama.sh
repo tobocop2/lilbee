@@ -31,6 +31,8 @@ umask 022
 
 WHEEL_TREE=packaging/engine-wheel
 BIN="${WHEEL_TREE}/lilbee_engine_llama_cpp/bin"
+# The source trees that a CUDA configure fetched (CCCL), for the licence step.
+CUDA_DEPS=""
 
 require_inputs() {
   local os name names tools
@@ -76,9 +78,9 @@ require_source_pin() {
   fi
 }
 
-# Build the server of a macOS or Windows cell on this computer, and keep the source trees that it fetched.
+# Build the server of a macOS or Windows cell on this computer, and note the source trees that it fetched.
 build_native() {
-  local toolkit="${BACKEND}" deps
+  local toolkit="${BACKEND}"
   # The CUDA 12.4 toolkit of the runner.
   if [ "${toolkit}" = cuda ]; then
     toolkit=cu124
@@ -87,15 +89,13 @@ build_native() {
   fi
   ENGINE_SERVER_ONLY=1 BACKEND="${toolkit}" LLAMA_CPP_REPO="https://github.com/${UPSTREAM_REPO}.git" \
     LLAMA_CPP_REF="${UPSTREAM_TAG}" LLAMA_BUILD_DIR="${WORK}/native" bash tools/wheel-build/build_llama_server.sh
-  deps="${WORK}/native/llama.cpp-${UPSTREAM_TAG}/server-build/_deps"
-  if [ "${BACKEND}" = cuda ]; then
-    mkdir -p deps-build/_deps
-    cp -R "${deps}/." deps-build/_deps/
-  fi
+  # A copy of the CCCL tree fails on Windows at its symlinks, so the licence step reads it in place.
+  if [ "${BACKEND}" = cuda ]; then CUDA_DEPS="${WORK}/native/llama.cpp-${UPSTREAM_TAG}/server-build/_deps"; fi
 }
 
 # Build the server with CUDA. The licence step reads the source trees that the configure step of this build fetched.
 build_cuda() {
+  CUDA_DEPS="${PWD}/deps-build/_deps"
   docker run --rm -v "${PWD}:/work" -w /work \
     -e UPSTREAM_REPO -e UPSTREAM_TAG -e "ENGINE_CUDA_CCCL_VERSION=${ENGINE_CUDA_CCCL_VERSION}" \
     -e "BIN_DIR=/work/${BIN}" \
@@ -136,8 +136,7 @@ build_go_tools() {
 collect_llama_licences() {
   local deps=""
   git clone -q --depth 1 --branch "${UPSTREAM_TAG}" "https://github.com/${UPSTREAM_REPO}.git" "${WORK}/llama.cpp"
-  # The CUDA build copied the trees that its configure fetched (CCCL) here.
-  if [ "${BACKEND}" = cuda ]; then deps="${PWD}/deps-build/_deps"; fi
+  if [ "${BACKEND}" = cuda ]; then deps="${CUDA_DEPS}"; fi
   bash tools/wheel-build/collect_vendored_licences.sh --skip tools/ui \
     "${WORK}/llama.cpp" "${PWD}/${WHEEL_TREE}/THIRD-PARTY/llama.cpp" "${WORK}/vendored-terms.txt" "${deps}"
 }

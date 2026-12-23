@@ -492,6 +492,7 @@ gfx90a" ]
   [ "$(wheel_file "${INFO}/licenses/NOTICE-NVIDIA-CUDA")" = "NVIDIA notice" ]
   [ "$(cat "${ROOT}/vs-licence.docx")" = docx ]
   [ ! -e "${DOCKER_LOG}" ]
+  [ ! -e "${ROOT}/deps-build" ]
 }
 
 @test "the Windows cell prunes the runtime DLLs that nothing imports, after pefile is installed and before the build" {
