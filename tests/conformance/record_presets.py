@@ -18,8 +18,17 @@ from typing import Any
 import psutil
 from tools.qa.engine_demo.scrub import scrub_recording
 
+from lilbee.providers.fleet import readback
 from lilbee.providers.fleet.engines.base import EngineName
-from lilbee.providers.fleet.readback import _is_host_device, parse_memory_rows
+from lilbee.providers.fleet.readback import (
+    DeviceEvidence,
+    DeviceUse,
+    _is_host_device,
+    log_evidence,
+    memory_evidence,
+    merge_evidence,
+    parse_memory_rows,
+)
 from tests.conformance.preset_check import (
     Outcome,
     Setup,
@@ -135,19 +144,6 @@ _LABEL_BACKENDS = {
 }
 
 
-# "Starting FlashBert model on Cuda(CudaDevice(DeviceId(1)))" names the device kind; the number is
-# a counter of candle, not the index of the GPU, so only the kind is recorded.
-_LOG_DEVICE_KIND = re.compile(r"\bmodel on (?P<kind>[A-Za-z]+)\(\w+\(DeviceId\(\d+\)\)\)")
-# "llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090)" names the label.
-_LOG_DEVICE_LABEL = re.compile(r"\busing device (?P<label>\S+)")
-# "Layers 0-27: cuda[0] (23 GB)" is the placement line of mistral.rs; it names kind and index.
-_LOG_DEVICE_LAYERS = re.compile(r"\bLayers \d+-\d+: (?P<kind>[A-Za-z]+)\[(?P<index>\d+)\]")
-# "mlx device: Device(gpu, 0) (Apple M3 Pro)" is the MLX server's own line; MLX names its Apple
-# GPU "gpu", and the mlx pack builds only for Metal, so the label of its gpu is Metal0.
-_LOG_DEVICE_MLX = re.compile(r"\bmlx device: Device\((?P<kind>gpu|cpu), (?P<index>\d+)\)")
-_MLX_LABELS = {"gpu": "Metal", "cpu": "CPU"}
-
-
 class DeviceSource(StrEnum):
     """Where the recorder read the devices of a run."""
 
@@ -156,18 +152,23 @@ class DeviceSource(StrEnum):
     NONE = "none"
 
 
-def reported_devices(url: str, token: str | None) -> list[str]:
-    """The device labels in the ``/memory`` reply of the engine at *url*; empty if none."""
+def memory_payload(url: str, token: str | None) -> object:
+    """The ``/memory`` reply of the engine at *url*, or None when it gives none."""
     # S310: the URL is the engine address the operator passes on the command line, never a reply.
     request = urllib.request.Request(url.rstrip("/") + "/memory")  # noqa: S310
     if token:
         request.add_header("Authorization", f"Bearer {token}")
     try:
         with urllib.request.urlopen(request, timeout=_PROBE_TIMEOUT_S) as resp:  # noqa: S310
-            payload = json.loads(resp.read())
+            return json.loads(resp.read())
     except (OSError, ValueError):
-        return []
-    return sorted(label for label, size in parse_memory_rows(payload).items() if size > 0)
+        return None
+
+
+def reported_devices(url: str, token: str | None) -> list[str]:
+    """The device labels in the ``/memory`` reply of the engine at *url*; empty if none."""
+    rows = parse_memory_rows(memory_payload(url, token))
+    return sorted(label for label, size in rows.items() if size > 0)
 
 
 def require_engine_output(url: str, path: Path) -> None:
@@ -225,17 +226,32 @@ def _holds_open(pid: int, path: Path) -> bool:
         return False
 
 
-def logged_devices(path: Path) -> list[str]:
-    """The device labels that the startup lines in *path* name; SystemExit if unreadable."""
+def engine_log_text(path: Path) -> str:
+    """The text of the engine output at *path*; SystemExit if unreadable."""
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        return path.read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
         raise SystemExit(f"--engine-log {path}: {exc.strerror}") from exc
-    labels = {m["kind"] for m in _LOG_DEVICE_KIND.finditer(text)}
-    labels.update(m["label"] for m in _LOG_DEVICE_LABEL.finditer(text))
-    labels.update(f"{m['kind']}{m['index']}" for m in _LOG_DEVICE_LAYERS.finditer(text))
-    labels.update(f"{_MLX_LABELS[m['kind']]}{m['index']}" for m in _LOG_DEVICE_MLX.finditer(text))
-    return sorted(labels)
+
+
+def logged_devices(path: Path) -> list[str]:
+    """The device labels that the startup lines in *path* name; SystemExit if unreadable."""
+    return readback.logged_devices(engine_log_text(path))
+
+
+def run_evidence(url: str, token: str | None, engine_log: Path | None) -> DeviceEvidence:
+    """Where the engine put the weights, read the way the product reads it."""
+    logged = log_evidence(engine_log_text(engine_log) if engine_log else "")
+    return merge_evidence(logged, memory_evidence(memory_payload(url, token)))
+
+
+def check_device_use(asked: str, evidence: DeviceEvidence) -> None:
+    """SystemExit for a GPU record whose evidence does not put weights on a GPU."""
+    if asked != _CPU and evidence.use in (DeviceUse.CPU, DeviceUse.UNKNOWN):
+        raise SystemExit(
+            f"--backend {asked}: the device evidence says {evidence.use}, "
+            f"so the run is not shown to use {asked}"
+        )
 
 
 def device_evidence(
@@ -289,6 +305,7 @@ def run_log(
     results: dict[str, Outcome],
     devices: list[str],
     source: DeviceSource,
+    evidence: DeviceEvidence,
 ) -> str:
     """The text saved beside a recording: engine, version, host, backends, devices, steps."""
     lines = [
@@ -299,6 +316,8 @@ def run_log(
         f"reported-backend: {reported_backend(devices)}",
         f"devices: {','.join(devices) or _NO_REPORT}",
         f"devices-from: {source}",
+        f"device-use: {evidence.use}",
+        f"device-evidence: {evidence.line or _NO_REPORT}",
         f"models: {args.models}",
     ]
     if args.server_flags:
@@ -350,12 +369,13 @@ def main() -> int:
     ):
         results = run_steps(setup)
     device_url = args.device_url or args.url
-    devices, source = device_evidence(
-        device_url, token if device_url == args.url else None, args.engine_log
-    )
+    device_token = token if device_url == args.url else None
+    devices, source = device_evidence(device_url, device_token, args.engine_log)
     check_backend(args.backend, reported_backend(devices))
+    evidence = run_evidence(device_url, device_token, args.engine_log)
+    check_device_use(args.backend, evidence)
     doc = fixture_json(args.server, args.version, setup, results, tape)
-    log = write_recording(args.out, doc, run_log(args, results, devices, source))
+    log = write_recording(args.out, doc, run_log(args, results, devices, source, evidence))
     print(log, end="")
     return 0 if all(o.ok for o in results.values()) else 1
 

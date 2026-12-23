@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from enum import IntEnum, StrEnum
 from functools import lru_cache
 
-from lilbee.providers.fleet.gpu_hardware import installed_gpu_vendor_ids
+from lilbee.providers.fleet.gpu_hardware import compute_only_vendor_ids, installed_gpu_vendor_ids
 from lilbee.providers.fleet.pci import PciAddress
 from lilbee.providers.fleet.redact import redact_output
 from lilbee.providers.fleet.vulkan_icd_discovery import (
@@ -1128,7 +1128,7 @@ def _vendors_with_hardware(vendors: set[PCIVendorID]) -> set[PCIVendorID]:
     disable the one ICD that drives the machine. Empty when the device tree
     cannot be read, which leaves the choice to the manifests alone.
     """
-    present = installed_gpu_vendor_ids()
+    present = installed_gpu_vendor_ids() - compute_only_vendor_ids()
     return {vendor for vendor in vendors if vendor in present}
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import functools
 import importlib
 import json
@@ -42,6 +43,7 @@ from lilbee.runtime.progress import EventType, SetupProgressEvent
 
 if TYPE_CHECKING:
     from lilbee.providers.fleet.client import LlamaServerClient
+    from lilbee.providers.fleet.device_use import DeviceReport
     from lilbee.providers.fleet.swap_manager import SwapManager
 
 _LegResultT = TypeVar("_LegResultT")
@@ -140,9 +142,9 @@ _self_check_skip_embedding_option = typer.Option(
 )
 
 
-def _self_check_emit_failure(error: str) -> None:
+def _self_check_emit_failure(error: str, **details: Any) -> None:
     if cfg.json_mode:
-        json_output({"ok": False, "error": error})
+        json_output({"ok": False, "error": error, **details})
     else:
         print_prefixed(console, "SELF-CHECK FAILED: ", error, style=theme.ERROR)
 
@@ -191,10 +193,15 @@ def _self_check_server(
     from lilbee.providers.fleet.groups import SwapGroup
     from lilbee.providers.fleet.planning import build_single_role_launch
     from lilbee.providers.fleet.provider import load_role
+    from lilbee.providers.fleet.readback import load_report_env
     from lilbee.providers.fleet.swap_manager import SwapManager
 
     engine = resolve_engines(cfg).for_role(role).adapter
     launch = build_single_role_launch(role, model_path, engine=engine)
+    # The layer count of the load report is the device evidence.
+    launch = dataclasses.replace(
+        launch, env_overrides={**launch.env_overrides, **load_report_env()}
+    )
     work_dir = Path(tempfile.mkdtemp(prefix="lilbee-self-check-"))
     swap = SwapManager(work_dir, SwapGroup(role.value))
     try:
@@ -215,8 +222,8 @@ def _self_check_server(
     return swap, client, work_dir
 
 
-def _self_check_chat(model_path: Path, max_tokens: int) -> str:
-    """Run a chat model through a one-off llama-swap, request a tiny completion, tear down."""
+def _self_check_chat(model_path: Path, max_tokens: int) -> tuple[str, DeviceReport]:
+    """Request a tiny completion from a one-off llama-swap, report its device, tear down."""
     from lilbee.providers.engine_params import chat_options_to_kwargs
 
     swap, client, work_dir = _self_check_server(WorkerRole.CHAT, model_path)
@@ -226,18 +233,19 @@ def _self_check_chat(model_path: Path, max_tokens: int) -> str:
             options=chat_options_to_kwargs(aux_options(max_tokens)),
             with_defaults=False,
         )
-        return result.text
+        return result.text, swap.device_report(WorkerRole.CHAT)
     finally:
         swap.shutdown()
         shutil.rmtree(work_dir, ignore_errors=True)
 
 
-def _self_check_embed(model_path: Path) -> int:
-    """Run an embedding model through a one-off llama-swap, return one vector's dim."""
+def _self_check_embed(model_path: Path) -> tuple[int, DeviceReport]:
+    """Embed on a one-off llama-swap, return the vector dim and the device report."""
     swap, client, work_dir = _self_check_server(WorkerRole.EMBED, model_path)
     try:
         vectors = client.embed(["test"])
-        return len(vectors[0]) if vectors else 0
+        dims = len(vectors[0]) if vectors else 0
+        return dims, swap.device_report(WorkerRole.EMBED)
     finally:
         swap.shutdown()
         shutil.rmtree(work_dir, ignore_errors=True)
@@ -271,6 +279,33 @@ def _self_check_leg(
     return result, model_path
 
 
+def _missed_gpu_errors(reports: dict[WorkerRole, tuple[DeviceReport, Path]]) -> list[str]:
+    """One error line for each model that ran on the CPU where a GPU run was expected."""
+    from lilbee.providers.fleet.readback import cpu_run_warning
+
+    return [
+        cpu_run_warning(role, path.name).line
+        for role, (report, path) in reports.items()
+        if report.missed_gpu
+    ]
+
+
+def _print_devices(reports: dict[WorkerRole, tuple[DeviceReport, Path]]) -> None:
+    """Print the device of each model, with a warning for a partial offload."""
+    from lilbee.providers.fleet.readback import DeviceUse
+
+    for role, (report, _path) in reports.items():
+        line = f"{role.value.capitalize()} device: {report.text}"
+        console.print(Text(line), soft_wrap=True)
+        if report.evidence.use is DeviceUse.PARTIAL:
+            print_prefixed(
+                console,
+                "Warning: ",
+                f"part of the {role.value} model runs on the CPU, so it is slower.",
+                style=theme.WARNING,
+            )
+
+
 @contextlib.contextmanager
 def _teardown_on_sigterm() -> Iterator[None]:
     """Convert SIGTERM into an exception so the self-check teardown runs.
@@ -293,6 +328,50 @@ def _teardown_on_sigterm() -> Iterator[None]:
         yield
     finally:
         signal.signal(signal.SIGTERM, previous)
+
+
+def _self_check_report(
+    reports: dict[WorkerRole, tuple[DeviceReport, Path]],
+    text: str,
+    chat_path: Path,
+    embedding_dims: int | None,
+) -> None:
+    """Print the result of the legs; exit 1 when a model missed the GPU."""
+    devices = {role.value: report.to_payload() for role, (report, _) in reports.items()}
+    errors = _missed_gpu_errors(reports)
+    if errors:
+        if not cfg.json_mode:
+            _print_devices(reports)
+        _self_check_emit_failure(" ".join(errors), devices=devices)
+        raise typer.Exit(1)
+
+    provider_kwargs = _resolved_provider_kwargs()
+    if cfg.json_mode:
+        payload: dict[str, Any] = {
+            "ok": True,
+            "chat_response": text,
+            "chat_model": str(chat_path),
+            "provider": provider_kwargs,
+            "devices": devices,
+        }
+        if embedding_dims is not None:
+            payload["embedding_dims"] = embedding_dims
+        json_output(payload)
+    else:
+        console.print(f"Chat response: {text!r}")
+        if embedding_dims is not None:
+            console.print(f"Embedding dims: {embedding_dims}")
+        _print_devices(reports)
+        console.print(
+            f"Provider: num_ctx={provider_kwargs['num_ctx']} "
+            f"num_ctx_max={provider_kwargs['num_ctx_max']} "
+            f"chat_n_ctx_target={provider_kwargs['chat_n_ctx_target']} "
+            f"flash_attention={provider_kwargs['flash_attention']} "
+            f"kv_cache_type={provider_kwargs['kv_cache_type']} "
+            f"n_gpu_layers={provider_kwargs['n_gpu_layers']} "
+            f"gpu_devices={provider_kwargs['gpu_devices']}",
+        )
+        console.print(styled(("SELF-CHECK PASSED", theme.ACCENT)))
 
 
 def self_check_cmd(
@@ -335,7 +414,7 @@ def self_check_cmd(
         raise typer.Exit(1) from exc
 
     with _teardown_on_sigterm():
-        text, chat_path = _self_check_leg(
+        (text, chat_device), chat_path = _self_check_leg(
             chat_model_path,
             _SELF_CHECK_CHAT_REPO,
             _SELF_CHECK_CHAT_FILE,
@@ -347,9 +426,10 @@ def self_check_cmd(
             _self_check_emit_failure("empty inference response")
             raise typer.Exit(1)
 
+        reports = {WorkerRole.CHAT: (chat_device, chat_path)}
         embedding_dims: int | None = None
         if not skip_embedding:
-            embedding_dims, _ = _self_check_leg(
+            (embedding_dims, embed_device), embed_path = _self_check_leg(
                 embed_model_path,
                 _SELF_CHECK_EMBED_REPO,
                 _SELF_CHECK_EMBED_FILE,
@@ -360,32 +440,9 @@ def self_check_cmd(
             if not embedding_dims:
                 _self_check_emit_failure("empty embedding vector")
                 raise typer.Exit(1)
+            reports[WorkerRole.EMBED] = (embed_device, embed_path)
 
-    provider_kwargs = _resolved_provider_kwargs()
-    if cfg.json_mode:
-        payload: dict[str, Any] = {
-            "ok": True,
-            "chat_response": text,
-            "chat_model": str(chat_path),
-            "provider": provider_kwargs,
-        }
-        if embedding_dims is not None:
-            payload["embedding_dims"] = embedding_dims
-        json_output(payload)
-    else:
-        console.print(f"Chat response: {text!r}")
-        if embedding_dims is not None:
-            console.print(f"Embedding dims: {embedding_dims}")
-        console.print(
-            f"Provider: num_ctx={provider_kwargs['num_ctx']} "
-            f"num_ctx_max={provider_kwargs['num_ctx_max']} "
-            f"chat_n_ctx_target={provider_kwargs['chat_n_ctx_target']} "
-            f"flash_attention={provider_kwargs['flash_attention']} "
-            f"kv_cache_type={provider_kwargs['kv_cache_type']} "
-            f"n_gpu_layers={provider_kwargs['n_gpu_layers']} "
-            f"gpu_devices={provider_kwargs['gpu_devices']}",
-        )
-        console.print(styled(("SELF-CHECK PASSED", theme.ACCENT)))
+    _self_check_report(reports, text, chat_path, embedding_dims)
 
 
 _SELF_CHECK_EXTRAS = ("providers", "crawlberg", "ada_url", "spacy", "graspologic_native", "xberg")

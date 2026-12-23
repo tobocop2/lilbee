@@ -14,8 +14,10 @@ from typer.testing import CliRunner
 
 from lilbee.cli.app import app
 from lilbee.providers.fleet.client import LlamaServerClient
+from lilbee.providers.fleet.device_use import DeviceReport
 from lilbee.providers.fleet.engines.ik_llama import IK_LLAMA
 from lilbee.providers.fleet.engines.llama import LLAMA
+from lilbee.providers.fleet.readback import DeviceEvidence, DeviceUse
 from lilbee.providers.roles import WorkerRole
 
 _ANSWER = "4"
@@ -68,9 +70,11 @@ def _run_self_check(tmp_path: Path, engine: Any, reply: Reply) -> tuple[int, str
     work.mkdir()
     model = tmp_path / "chat.gguf"
     model.write_bytes(b"chat")
+    swap = mock.MagicMock()
+    swap.device_report.return_value = DeviceReport(DeviceEvidence(DeviceUse.UNKNOWN), None)
     with mock.patch(
         "lilbee.cli.commands.setup._self_check_server",
-        return_value=(mock.MagicMock(), client, work),
+        return_value=(swap, client, work),
     ):
         result = runner.invoke(
             app, ["self-check", "--chat-model-path", str(model), "--skip-embedding"]

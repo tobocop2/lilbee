@@ -46,6 +46,9 @@ from lilbee.data.ingest import SyncResult
 from lilbee.data.store import IndexMismatch, SearchChunk, SourceSummary, SourceType
 from lilbee.modelhub.models import ensure_chat_model as _real_ensure_chat_model
 from lilbee.modelhub.models import list_installed_models
+from lilbee.providers.fleet.device_use import DeviceReport
+from lilbee.providers.fleet.readback import DeviceEvidence, DeviceUse
+from lilbee.providers.roles import WorkerRole
 from lilbee.retrieval.query.searcher import SearchReport
 from lilbee.runtime.cancellation import SignalFlag
 from lilbee.runtime.lock import LockingUnsupportedError, LockTimeoutError, _no_sync_running
@@ -240,6 +243,11 @@ def isolated_env(tmp_path, monkeypatch):
         setattr(cfg, name, getattr(snapshot, name))
     root.setLevel(old_level)
     root.handlers[:] = old_handlers
+
+
+def _unknown_device() -> DeviceReport:
+    """A device report with no evidence, which never fails a self-check."""
+    return DeviceReport(DeviceEvidence(DeviceUse.UNKNOWN), None)
 
 
 class TestStatus:
@@ -8752,11 +8760,11 @@ class TestSelfCheck:
         return (
             mock.patch(
                 "lilbee.cli.commands.setup._self_check_chat",
-                return_value=chat_text,
+                return_value=(chat_text, _unknown_device()),
             ),
             mock.patch(
                 "lilbee.cli.commands.setup._self_check_embed",
-                return_value=embed_dims,
+                return_value=(embed_dims, _unknown_device()),
             ),
         )
 
@@ -9135,7 +9143,8 @@ class TestSelfCheck:
         chat = tmp_path / "chat.gguf"
         chat.write_bytes(b"chat")
         with mock.patch(
-            "lilbee.cli.commands.setup._self_check_chat", return_value=" ok"
+            "lilbee.cli.commands.setup._self_check_chat",
+            return_value=(" ok", _unknown_device()),
         ) as check_chat:
             result = runner.invoke(
                 app,
@@ -9160,10 +9169,12 @@ class TestSelfCheck:
         emb.write_bytes(b"emb")
         with (
             mock.patch(
-                "lilbee.cli.commands.setup._self_check_chat", return_value=" ok"
+                "lilbee.cli.commands.setup._self_check_chat",
+                return_value=(" ok", _unknown_device()),
             ) as check_chat,
             mock.patch(
-                "lilbee.cli.commands.setup._self_check_embed", return_value=4
+                "lilbee.cli.commands.setup._self_check_embed",
+                return_value=(4, _unknown_device()),
             ) as check_embed,
         ):
             result = runner.invoke(
@@ -9266,7 +9277,7 @@ class TestSelfCheck:
         with (
             mock.patch(
                 "lilbee.cli.commands.setup._self_check_chat",
-                return_value=" 4",
+                return_value=(" 4", _unknown_device()),
             ),
             mock.patch(
                 "lilbee.cli.commands.setup._self_check_embed",
@@ -9297,11 +9308,11 @@ class TestSelfCheck:
         with (
             mock.patch(
                 "lilbee.cli.commands.setup._self_check_chat",
-                return_value=" 4",
+                return_value=(" 4", _unknown_device()),
             ),
             mock.patch(
                 "lilbee.cli.commands.setup._self_check_embed",
-                return_value=0,
+                return_value=(0, _unknown_device()),
             ),
         ):
             result = runner.invoke(
@@ -9409,7 +9420,8 @@ class TestSelfCheckHelpers:
         self._patch_fleet_primitives(monkeypatch, swap=swap, client=client)
 
         result = setup._self_check_chat(tmp_path / "chat.gguf", max_tokens=5)
-        assert result == " 4"
+        assert result == (" 4", swap.device_report.return_value)
+        swap.device_report.assert_called_once_with(WorkerRole.CHAT)
         swap.start.assert_called_once()
         swap.shutdown.assert_called_once()  # always torn down
 
@@ -9423,7 +9435,9 @@ class TestSelfCheckHelpers:
         swap = mock.MagicMock()
         self._patch_fleet_primitives(monkeypatch, swap=swap, client=client)
 
-        assert setup._self_check_embed(tmp_path / "embed.gguf") == 3
+        dims, _report = setup._self_check_embed(tmp_path / "embed.gguf")
+        assert dims == 3
+        swap.device_report.assert_called_once_with(WorkerRole.EMBED)
         swap.shutdown.assert_called_once()
 
     def test_self_check_embed_empty_vectors_returns_zero(self, monkeypatch, tmp_path: Path) -> None:
@@ -9436,7 +9450,8 @@ class TestSelfCheckHelpers:
         swap = mock.MagicMock()
         self._patch_fleet_primitives(monkeypatch, swap=swap, client=client)
 
-        assert setup._self_check_embed(tmp_path / "embed.gguf") == 0
+        dims, _report = setup._self_check_embed(tmp_path / "embed.gguf")
+        assert dims == 0
 
     def test_self_check_tears_down_swap_on_inference_failure(
         self, monkeypatch, tmp_path: Path

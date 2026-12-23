@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from lilbee.providers.fleet.gpu_backends.nvidia import CUDA_MAJOR_UNIT, CUDA_MINOR_UNIT, host_facts
-from lilbee.providers.fleet.gpu_hardware import installed_gpu_vendor_ids
+from lilbee.providers.fleet.gpu_hardware import compute_only_vendor_ids, installed_gpu_vendor_ids
 from lilbee.runtime import cpu_features
 
 NO_NVIDIA_DRIVER = "no NVIDIA driver"
@@ -337,7 +337,7 @@ def detect() -> HostCaps:
         nvidia=host_facts(),
         mac_ver=platform.mac_ver()[0],
         accel_devices=_accel_devices() if system == "Linux" else None,
-        display_vendors=installed_gpu_vendor_ids(),
+        display_vendors=installed_gpu_vendor_ids() - compute_only_vendor_ids(),
         amd_gfx=_amd_gfx_targets() if system == "Linux" else (),
         vulkan_loader=_has_library("vulkan-1" if system == "Windows" else "vulkan"),
         libnuma=system == "Linux" and _has_library("numa"),

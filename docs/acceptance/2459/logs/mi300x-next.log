@@ -1,0 +1,24 @@
+0.00.059.779 I cmn  common_param: common_params_print_info: build 1 (de66854) with GNU 13.3.1 for Linux x86_64
+0.00.123.315 I llama_prepare_model_devices: using device ROCm0 (AMD Instinct MI300X VF) (0000:83:00.0) - 195958 MiB free
+0.00.221.423 I load_tensors: offloading output layer to GPU
+0.00.221.425 I load_tensors: offloading 27 repeating layers to GPU
+0.00.221.425 I load_tensors: offloaded 29/29 layers to GPU
+0.00.221.428 I load_tensors:        ROCm0 model buffer size =     0.00 MiB
+0.00.221.429 I load_tensors:    ROCm_Host model buffer size =     0.00 MiB
+0.00.223.107 I llama_context:  ROCm_Host  output buffer size =     2.32 MiB
+0.00.223.193 I llama_kv_cache:      ROCm0 KV buffer size =     0.00 MiB
+0.00.253.842 I sched_reserve:      ROCm0 compute buffer size =    68.51 MiB
+0.00.253.843 I sched_reserve:  ROCm_Host compute buffer size =    16.02 MiB
+0.00.297.191 I llama_prepare_model_devices: using device ROCm0 (AMD Instinct MI300X VF) (0000:83:00.0) - 195816 MiB free
+0.00.413.542 I load_tensors: offloading output layer to GPU
+0.00.413.544 I load_tensors: offloading 27 repeating layers to GPU
+0.00.413.545 I load_tensors: offloaded 29/29 layers to GPU
+0.00.413.547 I load_tensors:   CPU_Mapped model buffer size =   125.19 MiB
+0.00.413.548 I load_tensors:        ROCm0 model buffer size =   934.70 MiB
+0.00.543.985 I llama_context:  ROCm_Host  output buffer size =     2.32 MiB
+0.00.544.356 I llama_kv_cache:      ROCm0 KV buffer size =   112.00 MiB
+0.00.562.461 I sched_reserve:      ROCm0 compute buffer size =    65.51 MiB
+0.00.562.463 I sched_reserve:  ROCm_Host compute buffer size =    19.02 MiB
+0.00.674.400 I srv    load_model: initializing, n_slots = 4, n_ctx_slot = 4096, kv_unified = 'true'
+0.03.693.411 D ~llama_context:      ROCm0 compute buffer size is  65.5099 MiB, matches expectation of  65.5099 MiB
+0.03.693.415 D ~llama_context:  ROCm_Host compute buffer size is  19.0176 MiB, matches expectation of  19.0176 MiB
