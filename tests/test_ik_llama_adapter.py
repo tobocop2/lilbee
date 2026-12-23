@@ -1218,7 +1218,7 @@ _REQUIRED_NOTICES = [
 def test_the_pack_check_refuses_a_wheel_without_a_notice(tmp_path: Path, notice: str) -> None:
     done = _run_wheel_check(tmp_path, "cpu", drop=notice)
     assert done.returncode != 0
-    assert "the wheel holds 0 entries that end with " in done.stderr
+    assert "the pack holds 0 entries that end with " in done.stderr
     assert notice in done.stderr
 
 
