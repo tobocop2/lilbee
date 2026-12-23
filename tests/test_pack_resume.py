@@ -25,6 +25,7 @@ from pathlib import Path
 import pytest
 from huggingface_hub import constants as hub_constants
 
+from lilbee._generated.engine_pins import ROUTER_VERSION
 from lilbee.app import engine_service
 from lilbee.app.services import set_services
 from lilbee.catalog import download, runnable
