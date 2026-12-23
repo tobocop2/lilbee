@@ -68,6 +68,9 @@ jobs:
           uv run python tools/bump_engine_pins.py bundled > "$RUNNER_TEMP/bump.txt"
           cat "$RUNNER_TEMP/bump.txt"
           make engine-pins engine-archs
+
+      - name: Collect the licence texts of the engine tools
+        run: |
           if ! python3 tools/gen_engine_pins.py --check; then
             bash tools/wheel-build/collect_tool_notices.sh
           fi

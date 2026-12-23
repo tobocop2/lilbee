@@ -737,7 +737,7 @@ def _raise_walk_error(exc: OSError) -> None:
 
 
 def _names_engine(name: str) -> bool:
-    """True for an engine; the root also holds the router, the files of a server and strays."""
+    """True for an engine; the root also holds the two tools, the files of a server and strays."""
     # circular: the engines import engine_store
     from lilbee.providers.fleet.engines.base import EngineName
 
