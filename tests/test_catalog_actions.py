@@ -764,8 +764,10 @@ async def test_activate_initial_tab_swallows_missing_tabs(monkeypatch) -> None:
                 raise RuntimeError("torn down")
             return original_query(selector, *args, **kwargs)
 
-        monkeypatch.setattr(screen, "query_one", boom)
-        screen._activate_initial_tab()
+        # The patch ends before a worker's refresh can query the tab strip.
+        with monkeypatch.context() as patched:
+            patched.setattr(screen, "query_one", boom)
+            screen._activate_initial_tab()
         assert screen._activation_settled is True
 
 
@@ -836,9 +838,10 @@ async def test_action_select_tab_swallows_missing_tabs(monkeypatch) -> None:
                 raise RuntimeError("torn down")
             return original_query(selector, *args, **kwargs)
 
-        monkeypatch.setattr(screen, "query_one", boom)
-        # Should not raise.
-        screen.action_select_tab(2)
+        # The patch ends before a worker's refresh can query the tab strip.
+        with monkeypatch.context() as patched:
+            patched.setattr(screen, "query_one", boom)
+            screen.action_select_tab(2)  # must not raise
 
 
 @pytest.mark.xdist_group("tui_pilot")

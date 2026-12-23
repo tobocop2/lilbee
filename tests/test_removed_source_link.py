@@ -8,6 +8,9 @@ from unittest import mock
 import pytest
 
 from lilbee.app.cited_source import cited_source_path_checked
+from lilbee.app.services import get_services, set_services
+from lilbee.cli.tui.app import LilbeeApp
+from lilbee.cli.tui.widgets.message import AssistantMessage, _answer_markdown_parser
 from lilbee.core import settings
 from lilbee.core.config import cfg, config_scope
 from lilbee.data.ingest.discovery import resolve_source_path_checked
@@ -17,6 +20,10 @@ from lilbee.retrieval.query.formatting import (
     source_ref_line,
     source_ref_link,
 )
+from lilbee.sessions import MessageRole, SessionMessage, StoredSourceRef
+from tests._async_wait import wait_until
+from tests._lilbee_app_test_host import await_chat
+from tests.conftest import make_mock_services
 
 
 @pytest.fixture()
@@ -91,3 +98,69 @@ class TestSourcesLine:
         assert "file:" not in line
         assert "](" not in line
         assert line.startswith("kept.md") or line.startswith("kept\\.md")
+
+
+@pytest.fixture()
+def chat():
+    """What the chat screen needs to open with no model."""
+    store = mock.MagicMock()
+    store.get_sources.return_value = []
+    set_services(make_mock_services(store=store))
+    with (
+        mock.patch("lilbee.cli.tui.app.chat_ready", return_value=True),
+        mock.patch("lilbee.cli.tui.app.embedding_ready", return_value=True),
+        mock.patch("lilbee.cli.tui.screens.chat.ChatScreen._embedding_ready", return_value=False),
+        mock.patch("lilbee.cli.tui.widgets.model_bar.ModelBar.on_mount"),
+    ):
+        yield
+    set_services(None)
+
+
+def _resumed_links(screen) -> tuple[list[str], str]:
+    """The link targets and the shown text of the last answer's bubble."""
+    from textual.widgets import Markdown
+
+    source = screen.query(AssistantMessage).last().query_one(Markdown).source
+    hrefs: list[str] = []
+    shown: list[str] = []
+    for token in _answer_markdown_parser().parse(source):
+        for child in token.children or []:
+            if child.type == "link_open":
+                hrefs.append(str(child.attrGet("href")))
+            elif child.type == "text":
+                shown.append(child.content)
+    return hrefs, "".join(shown)
+
+
+@pytest.mark.parametrize("width", [60, 120])
+async def test_a_cited_file_removed_before_a_resume_shows_as_plain_text(chat, width):
+    cfg.documents_dir.mkdir(parents=True, exist_ok=True)
+    cited = cfg.documents_dir / "notes.md"
+    cited.write_text("x", encoding="utf-8")
+    sessions = get_services().session_store
+    session_id = sessions.create(model_ref=cfg.chat_model, scope="both")
+    sessions.add_message(session_id, SessionMessage(role=MessageRole.USER, content="q"))
+    sessions.add_message(
+        session_id,
+        SessionMessage(
+            role=MessageRole.ASSISTANT,
+            content="Answer [1].",
+            sources=("notes.md",),
+            source_refs=(StoredSourceRef("notes.md", 1, "page 3"),),
+        ),
+    )
+    app = LilbeeApp()
+    async with app.run_test(size=(width, 40)) as pilot:
+        screen = await await_chat(app, pilot)
+        screen.resume_session(session_id)
+        assert await wait_until(pilot, lambda: bool(screen.query(AssistantMessage)))
+        await pilot.pause()
+        hrefs, shown = _resumed_links(screen)
+        assert hrefs == [cited.resolve().as_uri()]
+        assert "notes.md, page 3" in shown
+        cited.unlink()
+        screen.resume_session(session_id)
+        await pilot.pause()
+        hrefs, shown = _resumed_links(screen)
+        assert hrefs == []
+        assert "notes.md, page 3" in shown

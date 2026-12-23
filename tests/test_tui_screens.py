@@ -15404,11 +15404,12 @@ async def test_catalog_get_highlighted_model_name_model_grid_out_of_range():
             await _pilot.pause()
             grid = ModelGrid(rows, id="vg-oob-test")
             await screen._grid_container.mount(grid)
-            grid.highlighted = 99
             grid.focus()
             assert await wait_until(_pilot, lambda: screen.focused is grid), (
                 "the widget never got focus"
             )
+            # Set after the last await: a late tab activation moves the cursor to the first card.
+            grid.highlighted = 99
             assert screen._get_highlighted_model_name() is None
 
 

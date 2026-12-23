@@ -51,7 +51,11 @@ async def _scrolled_to_the_end(pilot, app: _GridApp) -> tuple[ModelGrid, Vertica
     pane = app.query_one("#pane", VerticalScroll)
     app.query_one("#other", Input).focus()
     pane.scroll_end(animate=False)
-    assert await wait_until(pilot, lambda: pane.scroll_y == pane.max_scroll_y > 0)
+    # The offset is set before the layout moves the grid under it.
+    assert await wait_until(
+        pilot,
+        lambda: pane.scroll_y == pane.max_scroll_y > 0 and grid.region.bottom <= pane.region.bottom,
+    )
     assert not grid.has_focus
     assert grid.size.height > pane.size.height, "the grid must be taller than its pane"
     return grid, pane

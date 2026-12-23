@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path, PurePosixPath
 
 import pytest
@@ -75,7 +76,9 @@ def test_the_scenario_paths_render_the_same_on_every_host() -> None:
 
 
 @pytest.mark.parametrize("name", sorted(CONFIGS))
-def test_the_config_is_byte_identical_to_the_golden(name: str) -> None:
+def test_the_config_is_byte_identical_to_the_golden(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     launches = _launches()
     ports = {launch.model_id: BASE_PORT + i for i, launch in enumerate(launches)}
     golden = json.loads(GOLDEN.read_text(encoding="utf-8"))
@@ -87,5 +90,7 @@ def test_the_config_is_byte_identical_to_the_golden(name: str) -> None:
             for launch in launches
             if (path := engine_log_of(LLAMA, launch, log_dir)) is not None
         }
-    rendered = build_swap_config(launches, ports, engine_logs=engine_logs, **CONFIGS[name])
+    with monkeypatch.context() as patched:
+        patched.setattr(sys, "platform", "linux")  # the golden text has POSIX quoting
+        rendered = build_swap_config(launches, ports, engine_logs=engine_logs, **CONFIGS[name])
     assert rendered == golden[name]

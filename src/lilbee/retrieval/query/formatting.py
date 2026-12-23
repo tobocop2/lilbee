@@ -69,6 +69,7 @@ _BLOCK_MARK_RE = re.compile(
     f"^[{re.escape(''.join(c for c in string.punctuation if c not in _MARKDOWN_SPECIAL))}]"
 )
 _LIST_NUMBER_RE = re.compile(r"^(\d+)([.)])(?=\s|$)")
+_PUNCTUATION_RE = re.compile(f"[{re.escape(string.punctuation)}]")
 
 
 def source_label(source: str, title: str = "") -> str:
@@ -93,6 +94,12 @@ def markdown_text(text: str) -> str:
     escaped = _MARKDOWN_SPECIAL_RE.sub(r"\\\g<0>", plain)
     escaped = _BLOCK_MARK_RE.sub(r"\\\g<0>", escaped)
     return _LIST_NUMBER_RE.sub(r"\1\\\2", escaped)
+
+
+def _unlinked_text(text: str) -> str:
+    """*text* on one line as markdown with no markup and no web address to link."""
+    plain = strip_control_characters(collapse_whitespace(text))
+    return _PUNCTUATION_RE.sub(r"\\\g<0>", plain)
 
 
 def _source_file_url(source: str, source_type: SourceType | None = None) -> str | None:
@@ -146,7 +153,8 @@ def source_file_urls(refs: Sequence[SourceRef]) -> dict[str, str | None]:
 def source_ref_link(ref: SourceRef, urls: Mapping[str, str | None] | None = None) -> str:
     """*ref* as the ``[label](file-url)`` link of a Sources line, the label as plain text;
     the plain label when no path resolves. *urls* gives the file URLs already resolved."""
-    return _linked_label(ref, ref.label, urls)
+    url = _ref_url(ref, urls)
+    return f"[{ref.label}]({url})" if url else ref.label
 
 
 def source_ref_line(ref: SourceRef, urls: Mapping[str, str | None] | None = None) -> str:
@@ -157,7 +165,8 @@ def source_ref_line(ref: SourceRef, urls: Mapping[str, str | None] | None = None
 def markdown_source_line(ref: SourceRef, urls: Mapping[str, str | None] | None = None) -> str:
     """*ref* as a Markdown renderer shows its Sources line: its label and locator as
     written, linked to the file of its own source."""
-    line = _linked_label(ref, markdown_text(ref.label), urls)
+    url = _ref_url(ref, urls)
+    line = f"[{markdown_text(ref.label)}]({url})" if url else _unlinked_text(ref.label)
     return f"{line}, {markdown_text(ref.locator)}" if ref.locator else line
 
 
@@ -173,10 +182,9 @@ def _source_url(source: str, source_type: SourceType | None = None) -> str | Non
     return _source_file_url(source, source_type)
 
 
-def _linked_label(ref: SourceRef, label: str, urls: Mapping[str, str | None] | None = None) -> str:
-    """*label* linked to the file of *ref*'s source, or plain when it has no file."""
-    url = _source_url(ref.source, ref.source_type) if urls is None else urls.get(ref.source)
-    return f"[{label}]({url})" if url else label
+def _ref_url(ref: SourceRef, urls: Mapping[str, str | None] | None) -> str | None:
+    """The file URL of *ref*'s source, from *urls* when given."""
+    return _source_url(ref.source, ref.source_type) if urls is None else urls.get(ref.source)
 
 
 def unique_sources(results: list[SearchChunk]) -> list[SearchChunk]:
