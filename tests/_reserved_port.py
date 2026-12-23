@@ -14,10 +14,10 @@ def reserved_port() -> Iterator[int]:
 
     The stand-in server that takes it sets ``allow_reuse_port``. Another bind without that option
     fails, and the system gives the number to no other ``bind`` to port 0 or ``connect``.
-    Windows shares the port through ``SO_REUSEADDR``, which ``HTTPServer`` sets already.
+    Windows shares the port through ``SO_REUSEADDR``, which both this socket and ``HTTPServer`` set.
     """
     with socket.socket() as holder:
-        if sys.platform != "win32":
-            holder.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        shared = socket.SO_REUSEADDR if sys.platform == "win32" else socket.SO_REUSEPORT
+        holder.setsockopt(socket.SOL_SOCKET, shared, 1)
         holder.bind(("127.0.0.1", 0))
         yield int(holder.getsockname()[1])
