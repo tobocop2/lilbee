@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stand-in for docker when pack_llama.sh builds a source cell. It writes what llama_cuda_manylinux.sh or
+# Stand-in for docker when pack_llama.sh builds a cell. It writes what llama_cuda_manylinux.sh or
 # llama_gpu_manylinux.sh leaves in the mounted checkout.
 #
 # Reads:

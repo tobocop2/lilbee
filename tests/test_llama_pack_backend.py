@@ -271,7 +271,7 @@ def test_the_mixed_host_with_an_old_nvidia_card_and_an_amd_gpu_warns_once(
 _ROOT = Path(__file__).resolve().parents[1]
 _PACK_LINUX_CUDA_BUILD = _ROOT / "tools/wheel-build/llama_cuda_manylinux.sh"
 _PACK_RECIPE = _ROOT / "tools/wheel-build/pack_llama.sh"
-_PACK_CHECK = _ROOT / "tools/wheel-build/check_llama_wheel.sh"
+_PACK_CHECK = _ROOT / "tools/wheel-build/check_llama_pack.sh"
 _PACK_CUDA_VERSION = re.compile(r"""cuda(?:-|_dash=|: ')(\d+)[.-](\d+)""")
 # At this fork tag, ggml-cuda defaults CUDA 12 without GGML_NATIVE to 50-virtual and up.
 _FORK_REF_OF_THE_COMPUTE_FLOOR = "memory-20261222-111419"
@@ -382,15 +382,15 @@ def test_no_llama_cell_builds_a_number_below_a_published_wheel_of_its_name() -> 
     assert cells_below_the_record("lilbee_engine_llama_cpp", _WHEEL_VERSION, _llama_builds()) == []
 
 
-def test_the_windows_cells_write_the_runtime_notice_that_the_wheel_check_reads() -> None:
+def test_the_windows_cells_write_the_runtime_notice_that_the_pack_check_reads() -> None:
     job = _pack_workflow_yaml()["jobs"]["cell"]
     recipe = _uncommented(_PACK_RECIPE.read_text(encoding="utf-8"))
     bundle = [line for line in recipe.splitlines() if "bundle_windows_runtime.sh" in line]
     assert len(bundle) == 1
     assert f'"${{WHEEL_TREE}}/{_NOTICE_NAME}" vs-licence.docx' in bundle[0]
-    # tests/shell/check_llama_wheel.bats runs the check of the notice on a Windows wheel.
+    # tests/shell/check_llama_pack.bats runs the check of the notice on a Windows pack.
     check = _uncommented(_PACK_CHECK.read_text(encoding="utf-8"))
-    assert check.count(f'dist-info/licenses/{_NOTICE_NAME}$"') == 1
+    assert check.count(f"licenses/{_NOTICE_NAME}") == 1
     assert "vs-licence.docx" in check
     assert not [step["name"] for step in job["steps"] if _NOTICE_NAME in step.get("run", "")]
     windows_cells = [c for c in _pack_matrix() if c["cell"].startswith("windows-")]
@@ -408,10 +408,10 @@ def _assert_step_stops_on_failure(step: dict[str, Any]) -> None:
     assert not _NON_FATAL_SHELL.search(_uncommented(step["run"]))
 
 
-def test_a_failed_wheel_check_fails_the_pack_step_and_the_job() -> None:
+def test_a_failed_pack_check_fails_the_pack_step_and_the_job() -> None:
     job = _pack_workflow_yaml()["jobs"]["cell"]
     assert not job.get("continue-on-error")
-    # tests/shell/pack_llama.bats runs the pack with a failing check: no wheel reaches the output.
+    # tests/shell/pack_llama.bats runs the pack with a failing check: no archive reaches the output.
     (build,) = (s for s in job["steps"] if "pack.sh" in s.get("run", ""))
     assert build["name"] == "Build and check the pack"
     assert build["run"] == 'bash scripts/pack.sh "${CELL}"'

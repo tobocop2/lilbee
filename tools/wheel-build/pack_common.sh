@@ -127,6 +127,16 @@ sha256_line() {  # file
   fi
 }
 
+# Write the archive of a pack into a folder, and its sha256 file beside it. Run it at the root of the checkout.
+write_pack() {  # python pack-root output-folder pack_archive-argument...
+  local python="$1" root="$2" out="$3" archive
+  shift 3
+  archive="$("${python}" tools/wheel-build/pack_archive.py write "${root}" "${out}" "$@" | tr -d '\r')" || return 1
+  sha256_line "${archive}" > "${archive}.sha256" || return 1
+  cat "${archive}.sha256"
+  ls -l "${out}"
+}
+
 # Download one asset of a GitHub release into a folder and compare it to the digest that GitHub lists.
 fetch_release_asset() {  # repository tag asset folder
   local repo="$1" tag="$2" name="$3" dir="$4" want got
