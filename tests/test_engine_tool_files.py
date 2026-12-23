@@ -58,6 +58,7 @@ def _zip_bytes(name: str) -> bytes:
         ("Darwin", "arm64", "macos-arm64"),
         ("Darwin", "x86_64", "macos-x86_64"),
         ("Windows", "AMD64", "windows-x86_64"),
+        ("Linux", "amd64", "linux-x86_64"),
     ],
 )
 def test_the_host_gets_the_cell_of_the_pin_tables(system: str, machine: str, cell: str) -> None:

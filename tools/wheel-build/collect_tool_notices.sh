@@ -35,8 +35,8 @@ golicenses() { "${WORK}/bin/go-licenses" "$@"; }
 git clone -q --depth 1 --branch "${ENGINE_LLAMA_SWAP_VERSION}" "${ENGINE_LLAMA_SWAP_REPO}" "${WORK}/llama-swap"
 git clone -q --depth 1 --branch "${ENGINE_GGUF_PARSER_REF}" "${ENGINE_GGUF_PARSER_REPO}" "${WORK}/gguf-parser-go"
 
-files="${WORK}/files"
-mkdir -p "${files}/THIRD-PARTY"
+collected="${WORK}/files"
+mkdir -p "${collected}/THIRD-PARTY"
 : > "${WORK}/names.txt"
 for goos in linux darwin windows; do
   mkdir -p "${WORK}/${goos}/THIRD-PARTY"
@@ -44,14 +44,14 @@ for goos in linux darwin windows; do
     export GOOS="${goos}" CGO_ENABLED=0
     collect_go_licences "${WORK}/${goos}" "${WORK}/llama-swap" "${WORK}/gguf-parser-go/cmd/gguf-parser"
   )
-  cp -Rf "${WORK}/${goos}/." "${files}/"
+  cp -Rf "${WORK}/${goos}/." "${collected}/"
 done
-cp "${WORK}/llama-swap/LICENSE.md" "${files}/LICENSE-llama-swap"
-cp "${WORK}/gguf-parser-go/LICENSE" "${files}/LICENSE-gguf-parser"
+cp "${WORK}/llama-swap/LICENSE.md" "${collected}/LICENSE-llama-swap"
+cp "${WORK}/gguf-parser-go/LICENSE" "${collected}/LICENSE-gguf-parser"
 
 ( cd "${WORK}/llama-swap/ui" && npm ci --no-audit --no-fund && npx vite build --sourcemap --outDir "${WORK}/ui-dist" --emptyOutDir )
 python3 -I "${script_dir}/collect_npm_licences.py" "${WORK}/llama-swap/ui" "${WORK}/ui-dist" \
-  "${files}/THIRD-PARTY/llama-swap-ui" "${WORK}/names.txt"
+  "${collected}/THIRD-PARTY/llama-swap-ui" "${WORK}/names.txt"
 
 # Each release file names the Go modules that are in it.
 for cell in linux-x86_64 linux-arm64 macos-arm64 macos-x86_64 windows-x86_64; do
@@ -64,7 +64,7 @@ for cell in linux-x86_64 linux-arm64 macos-arm64 macos-x86_64 windows-x86_64; do
     while IFS= read -r module; do
       # The root module of gguf-parser has its text in LICENSE-gguf-parser.
       [ "${module}" != github.com/gpustack/gguf-parser-go ] || continue
-      [ -d "${files}/THIRD-PARTY/${tool}/${module}" ] || {
+      [ -d "${collected}/THIRD-PARTY/${tool}/${module}" ] || {
         echo "the ${cell} ${tool} release file holds ${module}, which has no collected licence" >&2
         exit 1
       }
@@ -74,7 +74,7 @@ done
 
 mkdir -p "${out}"
 rm -rf "${out:?}/files"
-cp -R "${files}" "${out}/files"
+cp -R "${collected}" "${out}/files"
 # BSD-3-Clause is the licence of the Go library, in files/LICENSE-Go.
 { cat "${WORK}/names.txt"; echo BSD-3-Clause; } | tr -d '\r' | grep -v '^$' | LC_ALL=C sort -u > "${out}/licences.txt"
 printf 'ENGINE_LLAMA_SWAP_VERSION=%s\nENGINE_GGUF_PARSER_REF=%s\n' \

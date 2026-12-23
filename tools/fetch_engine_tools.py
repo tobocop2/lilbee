@@ -24,7 +24,13 @@ from gen_engine_pins import LLAMA_SWAP, TOOL_RELEASES, ToolRelease, read_pins
 
 _ROOT = Path(__file__).resolve().parents[1]
 _SYSTEMS = {"Linux": "linux", "Darwin": "macos", "Windows": "windows"}
-_ARCHES = {"x86_64": "x86_64", "AMD64": "x86_64", "aarch64": "arm64", "arm64": "arm64"}
+_ARCHES = {
+    "x86_64": "x86_64",
+    "AMD64": "x86_64",
+    "amd64": "x86_64",
+    "aarch64": "arm64",
+    "arm64": "arm64",
+}
 _CURL = ("curl", "--fail", "--silent", "--show-error", "--location", "--retry", "5")
 
 

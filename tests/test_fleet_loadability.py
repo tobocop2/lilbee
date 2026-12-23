@@ -6,6 +6,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -44,6 +45,20 @@ def _returns(monkeypatch: pytest.MonkeyPatch, output: str, returncode: int) -> l
     def _run(argv: list[str], **_kwargs: object) -> tuple[str, int]:
         calls.append(argv)
         return output, returncode
+
+    monkeypatch.setattr(loadability, "run_bounded", _run)
+    return calls
+
+
+def _returns_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[tuple[list[str], dict[str, str] | None]]:
+    """Stub run_bounded with a clean read, capturing each argv and environment."""
+    calls: list[tuple[list[str], dict[str, str] | None]] = []
+
+    def _run(argv: list[str], **kwargs: Any) -> tuple[str, int]:
+        calls.append((argv, kwargs["env"]))
+        return "{}", 0
 
     monkeypatch.setattr(loadability, "run_bounded", _run)
     return calls
@@ -131,27 +146,26 @@ class TestArgv:
         assert argv[argv.index("--hf-file") + 1] == _FILE
         assert "--skip-estimate" in argv
 
-    def test_passes_a_token_when_there_is_one(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        calls = _returns(monkeypatch, "{}", 0)
-        assert_engine_can_load(_REPO, _FILE, "hf_secret")
-        argv = calls[-1]
-        assert argv[argv.index("--token") + 1] == "hf_secret"
-
-    def test_omits_the_token_flag_when_there_is_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """A blank token would be sent as an empty bearer and rejected."""
-        calls = _returns(monkeypatch, "{}", 0)
-        assert_engine_can_load(_REPO, _FILE, "")
-        assert "--token" not in calls[-1]
-
-    @pytest.mark.parametrize("anonymous", [False, None])
-    def test_an_anonymous_token_sends_no_token_flag(
-        self, monkeypatch: pytest.MonkeyPatch, anonymous: bool | None
+    def test_a_token_reaches_the_parser_in_its_environment_not_its_argv(
+        self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """False means anonymous by choice; it is not a token and must not reach the argv."""
-        calls = _returns(monkeypatch, "{}", 0)
+        """An argument would show the token in the process list."""
+        calls = _returns_env(monkeypatch)
+        assert_engine_can_load(_REPO, _FILE, "hf_secret")
+        argv, env = calls[-1]
+        assert "hf_secret" not in argv
+        assert env is not None
+        assert env["HF_TOKEN"] == "hf_secret"
+
+    @pytest.mark.parametrize("anonymous", ["", False, None])
+    def test_no_token_leaves_the_environment_of_the_parser_alone(
+        self, monkeypatch: pytest.MonkeyPatch, anonymous: str | bool | None
+    ) -> None:
+        """A blank token would be sent as an empty bearer and rejected."""
+        calls = _returns_env(monkeypatch)
         assert_engine_can_load(_REPO, _FILE, anonymous)
-        argv = calls[-1]
-        assert "--token" not in argv
+        argv, env = calls[-1]
+        assert env is None
         assert all(isinstance(arg, str) for arg in argv)
 
 
@@ -229,6 +243,7 @@ _GATED = "failed to parse GGUF file: open http file: stat: do head request: stat
 
 _FAKE_PARSER = """#!{python}
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -238,7 +253,8 @@ calls = me.with_name(me.name + ".calls")
 with calls.open("a") as fh:
     fh.write(json.dumps(sys.argv[1:]) + "\\n")
 n = len(calls.read_text().splitlines())
-if any(item not in sys.argv for item in plan["needs"]):
+wrong_token = plan["token"] is not None and os.environ.get("HF_TOKEN") != plan["token"]
+if wrong_token or any(item not in sys.argv for item in plan["needs"]):
     print(plan["refusal"])
     sys.exit(1)
 out, code = plan["results"][min(n, len(plan["results"])) - 1]
@@ -252,13 +268,14 @@ def _plant_parser(
     monkeypatch: pytest.MonkeyPatch,
     *results: tuple[str, int],
     needs: tuple[str, ...] = (),
+    token: str | None = None,
 ) -> Path:
-    """A stand-in parser run as a real process; a run missing any of *needs* gets a 401."""
+    """A stand-in parser run as a real process; a run without *needs* or *token* gets a 401."""
     exe = tmp_path / "fake-gguf-parser"
     exe.write_text(_FAKE_PARSER.format(python=sys.executable), encoding="utf-8")
     exe.chmod(0o755)
     exe.with_name(exe.name + ".json").write_text(
-        json.dumps({"results": results, "needs": needs, "refusal": _GATED}),
+        json.dumps({"results": results, "needs": needs, "token": token, "refusal": _GATED}),
         encoding="utf-8",
     )
     monkeypatch.setattr(loadability, "resolve_gguf_parser", lambda: exe)
@@ -283,7 +300,8 @@ class TestAgainstARealParserProcess:
             tmp_path,
             monkeypatch,
             (_TENSOR_FAILURE, 1),
-            needs=("--hf-repo", _REPO, "--hf-file", _FILE, "--token", "hf_secret"),
+            needs=("--hf-repo", _REPO, "--hf-file", _FILE),
+            token="hf_secret",
         )
         with pytest.raises(UnsupportedQuantError):
             assert_engine_can_load(_REPO, _FILE, "hf_secret")
@@ -292,11 +310,13 @@ class TestAgainstARealParserProcess:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Control: the stand-in does refuse a caller that sends no token."""
+        monkeypatch.delenv("HF_TOKEN", raising=False)
         _plant_parser(
             tmp_path,
             monkeypatch,
             (_TENSOR_FAILURE, 1),
-            needs=("--hf-repo", _REPO, "--hf-file", _FILE, "--token", "hf_secret"),
+            needs=("--hf-repo", _REPO, "--hf-file", _FILE),
+            token="hf_secret",
         )
         assert assert_engine_can_load(_REPO, _FILE) is None
 
@@ -320,7 +340,7 @@ class TestAgainstARealParserProcess:
         first, second = _recorded_runs(exe)
         assert first == second
         assert first[first.index("--hf-repo") + 1] == _REPO
-        assert first[first.index("--token") + 1] == "hf_secret"
+        assert "hf_secret" not in first
 
 
 _SECRETS = (
