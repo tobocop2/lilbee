@@ -269,6 +269,21 @@ def _write_stub_dpkg(bin_dir: pathlib.Path, rocm_tree: pathlib.Path) -> None:
     stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
 
 
+def _write_foreign_rpm(bin_dir: pathlib.Path) -> None:
+    """An rpm on a dpkg system: installed, with an empty database, so it owns no file."""
+    stub = bin_dir / "rpm"
+    stub.write_text(
+        "#!/usr/bin/env bash\n"
+        'case "$1" in\n'
+        '  -qf) echo "file ${!#} is not owned by any package" ;;\n'
+        '  -ql) echo "package ${!#} is not installed" ;;\n'
+        "esac\n"
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+
+
 def _link_real_tools(stub_dir: pathlib.Path) -> None:
     stub_dir.mkdir(parents=True, exist_ok=True)
     for tool in _REAL_TOOLS:
@@ -322,11 +337,14 @@ def _run(
     build_calls_solver: bool = False,
     rm_fails: bool = False,
     dpkg: bool = False,
+    foreign_rpm: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     stub_dir = tmp_path / "stub"
     _write_stub_readelf(stub_dir, _NEEDED if needed is None else needed)
     _write_stub_nm(stub_dir)
     (_write_stub_dpkg if dpkg else _write_stub_rpm)(stub_dir, rocm_tree)
+    if foreign_rpm:
+        _write_foreign_rpm(stub_dir)
     if with_patchelf:
         _write_stub_patchelf(stub_dir, tmp_path / "patchelf.log")
     _link_real_tools(stub_dir)
@@ -804,6 +822,14 @@ def test_a_dpkg_image_names_each_licence_without_the_version_suffix(bin_dir, roc
     assert written == [f"LICENSE-ROCm-{package}" for package in _NOTICE_PACKAGES]
     llvm = (tmp_path / "notices/LICENSE-ROCm-rocm-llvm").read_text(encoding="utf-8")
     assert _licence_text("rocm-llvm") in llvm
+
+
+def test_a_dpkg_image_that_also_has_rpm_asks_dpkg(bin_dir, rocm_tree, tmp_path):
+    """The Ubuntu runner carries rpm, and its ROCm packages are dpkg packages."""
+    result = _run(bin_dir, rocm_tree, tmp_path, dpkg=True, foreign_rpm=True)
+    assert result.returncode == 0, result.stderr
+    written = sorted(path.name for path in (tmp_path / "notices").iterdir())
+    assert written == [f"LICENSE-ROCm-{package}" for package in _NOTICE_PACKAGES]
 
 
 def test_a_package_without_a_licence_file_stops_the_bundle(bin_dir, rocm_tree, tmp_path):
