@@ -80,7 +80,11 @@ require_source_pin() {
 build_native() {
   local toolkit="${BACKEND}" deps
   # The CUDA 12.4 toolkit of the runner.
-  if [ "${toolkit}" = cuda ]; then toolkit=cu124; fi
+  if [ "${toolkit}" = cuda ]; then
+    toolkit=cu124
+    # The CCCL tree that the configure step clones has paths over the Windows limit of git.
+    export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.longpaths GIT_CONFIG_VALUE_0=true
+  fi
   ENGINE_SERVER_ONLY=1 BACKEND="${toolkit}" LLAMA_CPP_REPO="https://github.com/${UPSTREAM_REPO}.git" \
     LLAMA_CPP_REF="${UPSTREAM_TAG}" LLAMA_BUILD_DIR="${WORK}/native" bash tools/wheel-build/build_llama_server.sh
   deps="${WORK}/native/llama.cpp-${UPSTREAM_TAG}/server-build/_deps"
@@ -93,7 +97,7 @@ build_native() {
 # Build the server with CUDA. The licence step reads the source trees that the configure step of this build fetched.
 build_cuda() {
   docker run --rm -v "${PWD}:/work" -w /work \
-    -e UPSTREAM_REPO -e UPSTREAM_TAG \
+    -e UPSTREAM_REPO -e UPSTREAM_TAG -e "ENGINE_CUDA_CCCL_VERSION=${ENGINE_CUDA_CCCL_VERSION}" \
     -e "BIN_DIR=/work/${BIN}" \
     -e SHA_FILE=/work/cuda-libs.sha256 -e DEPS_DIR=/work/deps-build/_deps -e "OWNER=$(id -u):$(id -g)" \
     "${MANYLINUX_IMAGE}" \
