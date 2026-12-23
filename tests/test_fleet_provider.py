@@ -31,6 +31,7 @@ from lilbee.providers.base import (
     VISION_PAGE_UNKNOWN_FINISH_ERROR,
     ChatResult,
     FinishReason,
+    NoAnswerError,
     ProviderError,
     ProviderErrorKind,
 )
@@ -11321,3 +11322,17 @@ class TestAskedRoles:
                         f"{path.name}:{node.lineno} plans every role"
                     )
         assert calls >= 3
+
+
+@pytest.mark.parametrize("internal", [True, False])
+def test_chat_without_an_answer_raises_only_for_the_users_own_call(internal) -> None:
+    reply = ChatResult(text="", tool_calls=(), finish_reason=FinishReason.STOP)
+    client = _fake_client()
+    client.chat_result.side_effect = NoAnswerError("m gave no answer.", result=reply)
+    provider = _provider_with_clients({WorkerRole.CHAT: [client]})
+    messages = [{"role": "user", "content": "q"}]
+    if internal:
+        assert provider.chat(messages, internal=True) is reply
+    else:
+        with pytest.raises(NoAnswerError):
+            provider.chat(messages)

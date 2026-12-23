@@ -51,6 +51,7 @@ from lilbee.providers.base import (
     byte_token_estimate,
     ocr_page_text,
     prompt_token_budget,
+    reply_of,
 )
 from lilbee.providers.fleet import planning
 from lilbee.providers.fleet.adapters import FLAG_MMPROJ
@@ -3853,12 +3854,16 @@ class FleetProvider:
             return self._with_rediscover(
                 lambda: _call_reserved(
                     self._chat_pool(hold),
-                    lambda client: client.chat_result(
-                        messages,
-                        tools=tools,
-                        tool_choice=tool_choice,
-                        options=server_options,
-                        with_defaults=not internal,
+                    lambda client: reply_of(
+                        functools.partial(
+                            client.chat_result,
+                            messages,
+                            tools=tools,
+                            tool_choice=tool_choice,
+                            options=server_options,
+                            with_defaults=not internal,
+                        ),
+                        internal=internal,
                     ),
                 ),
                 role=WorkerRole.CHAT,

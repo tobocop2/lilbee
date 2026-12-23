@@ -10,10 +10,14 @@ from lilbee.core.config import cfg
 from lilbee.providers.base import (
     ChatResult,
     FinishReason,
+    NoAnswerError,
+    ProviderError,
+    ProviderErrorKind,
     ReasoningDelta,
     TokenUsage,
     ToolCall,
     ToolCallDelta,
+    reply_of,
 )
 from lilbee.providers.reasoning_limit import (
     BUDGET_MESSAGE,
@@ -164,7 +168,21 @@ class _Stream:
         self.closed = True
 
 
-def _cut(items, limit, second=("answer",)):
+_NO_ANSWER = r"^org/model gave no answer\. Use another model\.$"
+_NO_ANSWER_AT_LIMIT = (
+    "org/model gave no answer .* another model, or set a higher max_reasoning_tokens"
+)
+_PARTS = [
+    (LimitPart.SETTING, _NO_ANSWER_AT_LIMIT),
+    (LimitPart.CEILING, _NO_ANSWER_AT_LIMIT),
+    (LimitPart.ROOM, _NO_ANSWER),
+    (LimitPart.REQUEST, _NO_ANSWER),
+]
+_ROOM = LimitPart.ROOM
+_WIDE = ReasoningLimit(None, _ROOM)
+
+
+def _cut(items, limit, second=("answer",), second_limit=_WIDE):
     prompts: list[str] = []
     stream = _Stream(second)
 
@@ -173,7 +191,15 @@ def _cut(items, limit, second=("answer",)):
         return stream
 
     first = _Stream(items)
-    out = list(cut_reasoning(first, limit=lambda: limit, resend=_resend, model="org/model"))
+    out = list(
+        cut_reasoning(
+            first,
+            limit=lambda: limit,
+            resend=_resend,
+            resend_limit=lambda _prompt: second_limit,
+            model="org/model",
+        )
+    )
     return out, prompts, first, stream
 
 
@@ -212,6 +238,7 @@ class TestCutReasoning:
                 iter([ReasoningDelta("abcdefghijkl")]),
                 limit=lambda: ReasoningLimit(3, LimitPart.ROOM),
                 resend=lambda _prompt: iter(["answer"]),
+                resend_limit=lambda _prompt: _WIDE,
                 model="org/model",
             )
         )
@@ -224,6 +251,82 @@ class TestCutReasoning:
             "\n[reasoning stopped after -1 seconds, asking for a direct answer]\n"
         )
         assert "<quote>\na\n</quote>" in prompts[0]
+
+    def test_the_second_call_counts_from_zero_under_its_own_limit(self):
+        items = [ReasoningDelta("x" * 30)]
+        second = [ReasoningDelta("abcdef"), "answer"]
+        out, *_ = _cut(items, ReasoningLimit(3, LimitPart.ROOM), second, ReasoningLimit(3, _ROOM))
+        assert out[-2:] == second
+
+    def test_a_second_call_past_its_limit_is_closed_and_raises(self, caplog):
+        second = [ReasoningDelta("abcdef"), ReasoningDelta("ghijkl"), "never"]
+        stream = _Stream(second)
+        prompts: list[str] = []
+
+        def _limit(prompt: str) -> ReasoningLimit:
+            prompts.append(prompt)
+            return ReasoningLimit(3, LimitPart.SETTING)
+
+        out: list[object] = []
+        calls = cut_reasoning(
+            _Stream([ReasoningDelta("x" * 30)]),
+            limit=lambda: ReasoningLimit(3, LimitPart.ROOM),
+            resend=lambda _prompt: stream,
+            resend_limit=_limit,
+            model="org/model",
+        )
+        with (
+            caplog.at_level(logging.WARNING, _LOGGER),
+            pytest.raises(NoAnswerError, match=_NO_ANSWER) as caught,
+        ):
+            out.extend(calls)
+        assert caught.value.kind is ProviderErrorKind.BAD_REQUEST
+        assert out[-2:] == second[:2]
+        assert stream.closed
+        assert prompts[0].startswith(STOP_THINKING_PROMPT)
+        assert caplog.messages[-1] == (
+            "Reasoning of org/model stopped at the setting limit of 3 tokens."
+        )
+
+    def test_blank_text_is_no_answer_from_the_second_call(self):
+        second = ["\n\n", ReasoningDelta("abcdefghijkl")]
+        with pytest.raises(ProviderError, match=_NO_ANSWER):
+            _cut(
+                [ReasoningDelta("x" * 30)],
+                ReasoningLimit(3, _ROOM),
+                second,
+                ReasoningLimit(3, _ROOM),
+            )
+
+    @pytest.mark.parametrize(
+        "answer", ["a", ToolCallDelta(index=0, id=None, name=None, arguments_delta=None)]
+    )
+    def test_reasoning_after_the_second_answer_is_not_limited(self, answer):
+        second = [answer, ReasoningDelta("x" * 90)]
+        out, *_ = _cut(
+            [ReasoningDelta("x" * 30)], ReasoningLimit(3, _ROOM), second, ReasoningLimit(3, _ROOM)
+        )
+        assert out[-2:] == second
+
+    @pytest.mark.parametrize(("part", "message"), _PARTS)
+    def test_the_message_names_the_setting_only_for_a_stop_at_the_reasoning_limit(
+        self, part, message
+    ):
+        second = [ReasoningDelta("abcdefghijkl")]
+        with pytest.raises(NoAnswerError, match=message):
+            _cut(
+                [ReasoningDelta("x" * 30)], ReasoningLimit(3, part), second, ReasoningLimit(3, part)
+            )
+
+    def test_a_stop_at_the_time_limit_does_not_name_the_setting(self):
+        limit = ReasoningLimit(None, _ROOM, seconds=-1)
+        with pytest.raises(NoAnswerError, match=_NO_ANSWER):
+            _cut([ReasoningDelta("a")], limit, [ReasoningDelta("b")], limit)
+
+    def test_an_empty_text_item_does_not_end_the_count(self):
+        items = ["", ReasoningDelta("x" * 30)]
+        out, prompts, _, _ = _cut(items, ReasoningLimit(3, _ROOM))
+        assert (len(prompts), out[-1]) == (1, "answer")
 
     def test_no_bound_never_stops(self):
         items = [ReasoningDelta("x" * 9000), "answer"]
@@ -239,6 +342,15 @@ def _result(text="", reasoning=("abcdefghijkl",), tool_calls=(), usage=None) -> 
         reasoning=reasoning,
         usage=usage or TokenUsage(),
     )
+
+
+class TestReplyOf:
+    def test_an_error_with_no_reply_reaches_an_internal_call(self):
+        def _call() -> ChatResult:
+            raise NoAnswerError("no reply")
+
+        with pytest.raises(NoAnswerError, match="no reply"):
+            reply_of(_call, internal=True)
 
 
 class TestRecutResult:
@@ -271,6 +383,42 @@ class TestRecutResult:
         out, prompts = self._recut(result, ReasoningLimit(tokens, LimitPart.ROOM))
         assert (out, prompts) == (result, [])
 
+    @pytest.mark.parametrize("second", [_result(reasoning=()), _result("\n")])
+    def test_a_second_turn_without_an_answer_raises(self, second):
+        with pytest.raises(NoAnswerError, match=_NO_ANSWER) as caught:
+            recut_result(
+                _result(),
+                limit=lambda: ReasoningLimit(3, _ROOM),
+                resend=lambda _prompt: second,
+                model="org/model",
+            )
+        reply = caught.value.result
+        assert reply is not None
+        assert reply.text == second.text
+        assert reply.reasoning[0].startswith("abcdefghi\n[reasoning stopped")
+
+    @pytest.mark.parametrize(("part", "message"), _PARTS)
+    def test_the_message_names_the_setting_only_for_a_stop_at_the_reasoning_limit(
+        self, part, message
+    ):
+        with pytest.raises(NoAnswerError, match=message):
+            recut_result(
+                _result(),
+                limit=lambda: ReasoningLimit(3, part),
+                resend=lambda _prompt: _result(reasoning=()),
+                model="org/model",
+            )
+
+    def test_a_second_turn_that_calls_a_tool_is_kept(self):
+        call = ToolCall(id="c", name="f", arguments="{}")
+        out = recut_result(
+            _result(),
+            limit=lambda: ReasoningLimit(3, _ROOM),
+            resend=lambda _prompt: _result(reasoning=(), tool_calls=(call,)),
+            model="org/model",
+        )
+        assert out.tool_calls == (call,)
+
     def test_a_turn_that_only_reasoned_past_the_limit_is_asked_again(self):
         out, prompts = self._recut(
             _result(usage=TokenUsage(1, 2, 0)), ReasoningLimit(3, LimitPart.CEILING)
@@ -292,7 +440,11 @@ def _refuse(items):
         prompts.append(prompt)
         return _Stream([ReasoningDelta("again"), "answer"])
 
-    out = list(refuse_reasoning(first, resend=_resend, model="org/model"))
+    out = list(
+        refuse_reasoning(
+            first, resend=_resend, resend_limit=lambda _prompt: _WIDE, model="org/model"
+        )
+    )
     return out, prompts, first
 
 
@@ -313,6 +465,37 @@ class TestRefuseReasoning:
     def test_reasoning_after_the_answer_is_dropped(self, answer):
         out, prompts, _ = _refuse([answer, ReasoningDelta("t"), "b"])
         assert (out, prompts) == ([answer, "b"], [])
+
+    def test_a_second_call_past_its_limit_shows_no_reasoning_and_raises(self):
+        second = _Stream([ReasoningDelta("abcdef"), ReasoningDelta("ghijkl"), "never"])
+        out: list[object] = []
+        calls = refuse_reasoning(
+            _Stream([ReasoningDelta("t")]),
+            resend=lambda _prompt: second,
+            resend_limit=lambda _prompt: ReasoningLimit(3, _ROOM),
+            model="org/model",
+        )
+        with pytest.raises(ProviderError, match=_NO_ANSWER):
+            out.extend(calls)
+        assert out == []
+        assert second.closed
+
+    def test_the_second_limit_is_read_for_the_prompt_that_is_sent(self):
+        asked: list[str] = []
+
+        def _limit(prompt: str) -> ReasoningLimit:
+            asked.append(prompt)
+            return _WIDE
+
+        list(
+            refuse_reasoning(
+                _Stream([ReasoningDelta("t")]),
+                resend=lambda _prompt: _Stream([ReasoningDelta("u"), "answer"]),
+                resend_limit=_limit,
+                model="org/model",
+            )
+        )
+        assert asked == [STOP_THINKING_PROMPT]
 
     def test_stripping_keeps_everything_else_and_closes(self):
         stream = _Stream([ReasoningDelta("t"), "a"])
@@ -335,6 +518,12 @@ class TestRefusedResult:
     def test_an_answered_turn_loses_its_reasoning(self, result):
         kept = self._refused(result)
         assert (kept.text, kept.tool_calls, kept.reasoning) == (result.text, result.tool_calls, ())
+
+    def test_a_second_turn_without_an_answer_raises(self):
+        with pytest.raises(NoAnswerError, match=_NO_ANSWER) as caught:
+            self._refused(_result(), _result(reasoning=("more",)))
+        assert caught.value.result is not None
+        assert caught.value.result.reasoning == ()
 
     def test_a_turn_that_only_reasoned_is_asked_again_and_counts_both(self):
         first = _result(usage=TokenUsage(prompt_tokens=1, completion_tokens=2))

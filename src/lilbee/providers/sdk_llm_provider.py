@@ -40,6 +40,7 @@ from lilbee.providers.base import (
     ToolCallDelta,
     byte_token_estimate,
     ocr_page_text,
+    reply_of,
     require_role_ref,
 )
 from lilbee.providers.key_check import provider_api_key_in_use
@@ -220,8 +221,8 @@ class SdkLLMProvider(LLMProvider):
         text, any tool-call frames the model emitted, and a finish reason.
         Streaming yields :data:`ChatStreamItem` frames (text tokens, reasoning
         deltas and tool-call deltas). *role* is the role a server preset must serve: vision for OCR.
-        *internal* marks a call that lilbee makes for itself; a hosted backend has no
-        default to withhold and ignores it.
+        *internal* marks a call that lilbee makes for itself. A hosted backend has no
+        default to withhold, and a missing answer is not an error for such a call.
         """
         self._ensure_initialized()
         ref = parse_model_ref(require_role_ref(model or active_config().chat_model, role))
@@ -276,27 +277,33 @@ class SdkLLMProvider(LLMProvider):
                 return refuse_reasoning(
                     frames,
                     resend=lambda prompt: self._chat_stream(nudged(prompt, given)),
+                    resend_limit=lambda _prompt: limit(),
                     model=spoken_model,
                 )
             return cut_reasoning(
                 frames,
                 limit=limit,
                 resend=lambda prompt: self._chat_stream(nudged(prompt, again)),
+                resend_limit=lambda _prompt: limit(),
                 model=spoken_model,
             )
         completed = self._complete(request)
         if not thinks:
-            return refused_result(
+            finish = functools.partial(
+                refused_result,
                 completed,
                 resend=lambda prompt: self._complete(nudged(prompt, given)),
                 model=spoken_model,
             )
-        return recut_result(
-            completed,
-            limit=limit,
-            resend=lambda prompt: self._complete(nudged(prompt, again)),
-            model=spoken_model,
-        )
+        else:
+            finish = functools.partial(
+                recut_result,
+                completed,
+                limit=limit,
+                resend=lambda prompt: self._complete(nudged(prompt, again)),
+                model=spoken_model,
+            )
+        return reply_of(finish, internal=internal)
 
     def _complete(self, request: CompletionRequest) -> ChatResult:
         """One finished chat call, with a backend failure reported as ``ProviderError``."""
