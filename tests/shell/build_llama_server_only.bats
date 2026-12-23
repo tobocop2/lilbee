@@ -10,7 +10,8 @@ setup() {
   cp -R "${REPO_ROOT}/tools/wheel-build" "${ROOT}/tools/"
   cp "${REPO_ROOT}/engine-versions.env" "${ROOT}/"
   tool uname 'if [ "${1-}" = -m ]; then echo arm64; else echo Darwin; fi'
-  tool git 'if [ "$1" = clone ]; then mkdir -p "${!#}"; fi'
+  # The build reads common/arg.cpp of the clone; a source with no lazy flag passes that check.
+  tool git 'if [ "$1" = clone ]; then mkdir -p "${!#}/common" && : > "${!#}/common/arg.cpp"; fi'
   tool cmake 'case "$1" in' \
     '-S) echo "$*" >> "${CMAKE_LOG}" ;;' \
     '--build) mkdir -p "$2/bin"; printf "#!/bin/sh\nexit 0\n" > "$2/bin/llama-server"; chmod +x "$2/bin/llama-server"; echo lib > "$2/bin/libggml.0.dylib" ;;' \
