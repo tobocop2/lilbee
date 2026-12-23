@@ -51,7 +51,7 @@ const seed = (cache, release, assetName) => {
 
 test("the package entry exports the whole contract", () => {
   for (const name of [
-    "detectHost", "assetNameFor", "parseAssetName", "isDevBuild", "compareReleaseTags",
+    "detectHost", "assetNameFor", "parseAssetName", "isReleaseCandidate", "compareReleaseTags",
     "listReleases", "latestRelease", "releaseByTag", "cacheDir", "cachedBinaryPath",
     "installedBinary", "ensureBinary", "DownloadCanceledError", "isDownloadCanceled",
   ]) {

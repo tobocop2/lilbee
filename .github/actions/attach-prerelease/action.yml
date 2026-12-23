@@ -6,7 +6,7 @@ inputs:
     description: "Tag to attach to (release will be created if missing)."
     required: true
   version:
-    description: "PEP 440 version string used to compute prerelease=true."
+    description: "PEP 440 version string, for a release this has to create."
     required: true
   generate-notes:
     description: "Regenerate GitHub release notes ('true'/'false'). Promoted tags pass false to keep the notes copied from the source release."
@@ -51,7 +51,17 @@ runs:
       shell: bash
       run: bash scripts/assert_required_binaries.sh bins
 
-    - name: Create GH pre-release with binaries and the lilbee wheel
+    # The attach step sends no pre-release flag, so it keeps the one the release
+    # has: only a verified release is marked full.
+    - name: Create the pre-release if it is missing
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ inputs.tag }}
+        VERSION: ${{ inputs.version }}
+      run: bash scripts/create_prerelease.sh "$TAG" "$VERSION" "$GITHUB_REPOSITORY"
+
+    - name: Attach binaries and the lilbee wheel to the release
       uses: softprops/action-gh-release@v3
       with:
         tag_name: ${{ inputs.tag }}
@@ -60,7 +70,6 @@ runs:
           lilbee-wheel/*
           schema/openapi.json
         generate_release_notes: ${{ inputs.generate-notes == 'true' }}
-        prerelease: ${{ contains(inputs.version, 'a') || contains(inputs.version, 'b') || contains(inputs.version, 'rc') }}
 
     # A llama.cpp pin bump reaches the notes as one line ("Bump the bundled
     # llama.cpp engine to <ref>"), which hides the model support it adds. Append

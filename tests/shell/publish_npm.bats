@@ -75,31 +75,41 @@ publish() {  # tag
   ! grep -q '^registry' "${CALLS}"
 }
 
-@test "a dev build is neither published nor listed, and the request fails" {
-  release_files 1.2.3-beta.420.dev.711 v1.2.3b420.dev711
-  NPM_TRUSTED_PUBLISHING=enabled run publish v1.2.3b420.dev711
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"is a dev build"* ]]
-  [ ! -s "${CALLS}" ]
+@test "a release candidate is published with the rc tag and is not listed in the registry" {
+  release_files 1.2.3-rc.1 v1.2.3rc1
+  NPM_TRUSTED_PUBLISHING=enabled run publish v1.2.3rc1
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '^npm publish' "${CALLS}")" = 1 ]
+  grep -qx 'npm publish --access public --tag rc' "${CALLS}"
+  ! grep -q '^registry' "${CALLS}"
+  [[ "$output" == *"not listed in the MCP Registry"* ]]
+}
+
+@test "a release candidate npm already holds is not published again" {
+  release_files 1.2.3-rc.1 v1.2.3rc1
+  NPM_VERSIONS='["1.2.3-rc.1"]' NPM_TRUSTED_PUBLISHING=enabled run publish v1.2.3rc1
+  [ "$status" -eq 0 ]
+  ! grep -q '^npm publish' "${CALLS}"
+  ! grep -q '^registry' "${CALLS}"
 }
 
 # The resolve step that decides whether the npm job runs, as the workflow runs it.
 npm_requested() {  # channels tag
   local wf="${REPO_ROOT}/.github/workflows/publish-packages.yml" out="${BATS_TEST_TMPDIR}/github_output"
   : > "${out}"
-  step=$(yq -r '.jobs.resolve.steps[] | select(.id == "npm") | .run' "${wf}")
+  step=$(yq -r '.jobs.resolve.steps[] | select(.id == "channels") | .run' "${wf}")
   [ -n "${step}" ] || return 2
-  # The step's log line goes to the job log; only its output counts here.
-  CHANNELS="$1" TAG="$2" GITHUB_OUTPUT="${out}" bash -c "${step}" > /dev/null || return
-  sed -n 's/^requested=//p' "${out}"
+  # The step's log lines go to the job log; only its output counts here.
+  (cd "${REPO_ROOT}" && CHANNELS="$1" TAG="$2" GITHUB_OUTPUT="${out}" bash -c "${step}") > /dev/null || return
+  sed -n 's/^npm=//p' "${out}"
 }
 
-@test "channels all does not request npm for a dev tag, and naming npm still does" {
-  run npm_requested all v1.2.3b420.dev711
-  [ "$output" = false ]
+@test "channels all requests npm for a release candidate, as for a beta" {
+  run npm_requested all v1.2.3rc1
+  [ "$output" = true ]
   run npm_requested all v1.2.3b1000
   [ "$output" = true ]
-  run npm_requested npm v1.2.3b420.dev711
+  run npm_requested npm v1.2.3rc1
   [ "$output" = true ]
   run npm_requested homebrew,npm v1.2.3b1000
   [ "$output" = true ]
@@ -114,7 +124,7 @@ npm_requested() {  # channels tag
   run yq -r '.jobs.npm.if' "${REPO_ROOT}/.github/workflows/publish-packages.yml"
   [ "$output" = "needs.resolve.outputs.npm == 'true'" ]
   run yq -r '.jobs.resolve.outputs.npm' "${REPO_ROOT}/.github/workflows/publish-packages.yml"
-  [ "$output" = '${{ steps.npm.outputs.requested }}' ]
+  [ "$output" = '${{ steps.channels.outputs.npm }}' ]
 }
 
 @test "a version npm already holds is not published again, and the listing still runs" {

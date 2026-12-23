@@ -309,3 +309,40 @@ summary() { cat "${FIXTURE}/summary.md"; }
   [[ "$output" != *"Every channel published"* ]]
   [[ "$output" == *"| (candidate) | unknown |"* ]]
 }
+
+candidate_release() {  # the legs a release candidate runs, and nothing else
+  TAG="v0.6.900rc1"
+  rm "${FIXTURE}"/runs/*.json
+  echo "${TAG} built" > "${FIXTURE}/heads/900"
+  echo built > "${FIXTURE}/commits/${TAG}"
+  make_leg publish.yml "Publish to PyPI" 101 success
+  make_leg publish-packages.yml "Publish Packages" 102 success
+  make_leg verify-release.yml "Verify release" 108 success
+  echo true > "${FIXTURE}/prerelease"
+}
+
+@test "a release candidate skips the packaging legs and passes as a pre-release" {
+  candidate_release
+  run watch
+  [ "$status" -eq 0 ]
+  [ ! -s "${FIXTURE}/actions.log" ]
+  run summary
+  [ "$(grep -c '| skipped | not published for a release candidate |' "${FIXTURE}/summary.md")" = 6 ]
+  [[ "$output" == *"v0.6.900rc1 stays a pre-release |"* ]]
+}
+
+@test "a release candidate that was marked latest is red" {
+  candidate_release
+  echo false > "${FIXTURE}/prerelease"
+  run watch
+  [ "$status" -eq 1 ]
+  run summary
+  [[ "$output" == *"must stay a pre-release"* ]]
+}
+
+@test "a release candidate still reruns a failed npm leg" {
+  candidate_release
+  set_conclusion publish-packages.yml failure
+  run watch
+  grep -q 'rerun 102' "${FIXTURE}/actions.log"
+}

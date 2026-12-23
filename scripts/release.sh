@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Cut a beta release: bump the trailing counter (the .devNNN when the version has
-# one, else the bNNN), commit, tag, and push from main.
+# Cut a release: bump the trailing counter (bNNN or rcN), commit, tag, and push
+# from main. An argument names a release candidate to start instead.
+#   release.sh                 0.6.90b693 -> 0.6.90b694, 0.6.900rc1 -> 0.6.900rc2
+#   release.sh 0.6.900rc1      start a release candidate
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -13,21 +15,56 @@ git fetch -q origin main
 [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] \
   || { echo "release: main is not in sync with origin/main" >&2; exit 1; }
 
+# X.Y.Z[bN|rcN] as a string that sorts in release order: beta, candidate, final.
+release_key() {
+  [[ "$1" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)((b|rc)([0-9]+))? ]] || return 1
+  local phase=2
+  case "${BASH_REMATCH[5]}" in b) phase=0 ;; rc) phase=1 ;; esac
+  printf '%06d%06d%06d%d%06d' "$((10#${BASH_REMATCH[1]}))" "$((10#${BASH_REMATCH[2]}))" \
+    "$((10#${BASH_REMATCH[3]}))" "${phase}" "$((10#${BASH_REMATCH[6]:-0}))"
+}
+
 cur=$(awk -F'"' '/^version *= */ { print $2; exit }' pyproject.toml)
-# The counter must END the version: 0.7.0b1.post1 passes a "contains bN" test
-# and then fails inside the arithmetic below, after the branch and sync checks.
-case "$cur" in
-  *.dev[0-9]|*.dev[0-9][0-9]*|*b[0-9]|*b[0-9][0-9]*) ;;
-  *) echo "release: version '$cur' does not end in a bNNN or .devNNN counter to bump" >&2; exit 1;;
-esac
-# Bump the last numeric segment: the dev counter when the version carries one
-# (0.6.90b420.dev710 -> .dev711), otherwise the beta counter (0.6.66b507 -> b508).
-# 10# keeps a zero-padded counter out of bash's octal interpretation.
-case "$cur" in
-  *.dev[0-9]*) next="${cur%.dev*}.dev$(( 10#${cur##*.dev} + 1 ))" ;;
-  *)           next="${cur%b*}b$(( 10#${cur##*b} + 1 ))" ;;
-esac
+target="${1:-}"
+if [ -n "$target" ]; then
+  [[ "$target" =~ ^[0-9]+\.[0-9]+\.[0-9]+rc[0-9]+$ ]] \
+    || { echo "release: '$target' is not a release candidate version X.Y.ZrcN" >&2; exit 1; }
+  if [[ "$(release_key "$target")" < "$(release_key "$cur")" ]]; then
+    echo "release: ${target} is lower than the current version ${cur}" >&2
+    exit 1
+  fi
+  next="$target"
+else
+  # The counter must END the version: 0.7.0rc1.post1 passes a "contains rcN" test
+  # and then fails inside the arithmetic below.
+  # 10# keeps a zero-padded counter out of bash's octal interpretation.
+  case "$cur" in
+    *.dev*)                    echo "release: '$cur' is a .dev version; name a release candidate, X.Y.ZrcN" >&2; exit 1 ;;
+    *rc[0-9]|*rc[0-9][0-9]*)   next="${cur%rc*}rc$(( 10#${cur##*rc} + 1 ))" ;;
+    *b[0-9]|*b[0-9][0-9]*)     next="${cur%b*}b$(( 10#${cur##*b} + 1 ))" ;;
+    *) echo "release: version '$cur' does not end in a bNNN or rcN counter to bump" >&2; exit 1 ;;
+  esac
+fi
 tag="v${next}"
+# A tag that exists is a release that exists: stop before the commit.
+published=$(git ls-remote --tags origin "refs/tags/${tag}")
+if [ -n "$published" ]; then
+  echo "release: ${tag} already exists on origin" >&2
+  exit 1
+fi
+if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+  echo "release: ${tag} exists in this clone and not on origin; delete the local tag first" >&2
+  exit 1
+fi
+# A promotion leaves main on the candidate, so a bump can name a released version.
+if "${here}/release_channels.sh" is-candidate "$tag"; then
+  final="${next%rc*}"
+  released=$(git ls-remote --tags origin "refs/tags/v${final}")
+  if [ -n "$released" ]; then
+    echo "release: ${final} is released; start the next one with: make release VERSION=${final%.*}.$(( 10#${final##*.} + 1 ))rc1" >&2
+    exit 1
+  fi
+fi
 echo "release: $cur -> $next ($tag)"
 
 # One helper stamps every file that carries the version: pyproject, uv.lock, the
@@ -48,5 +85,9 @@ git tag --no-sign "$tag"
 git push --atomic origin main "$tag"
 
 echo "release: pushed ${tag}. The pipeline takes it from here: it builds, publishes"
-echo "release: every channel, retries a leg that flakes, and promotes the tag itself."
+if "${here}/release_channels.sh" is-candidate "$tag"; then
+  echo "release: PyPI, npm and a GitHub pre-release, and retries a leg that flakes."
+else
+  echo "release: every channel, retries a leg that flakes, and promotes the tag itself."
+fi
 echo "release: a red 'Watch ${tag}' run is the only thing that wants your attention."

@@ -153,7 +153,7 @@ jobs:
         shell: bash
         run: |
           VERSION=$(awk -F'"' '/^version *= */ { print $2; exit }' pyproject.toml)
-          NUITKA_VERSION=$(echo "$VERSION" | tr -cs '0-9' ' ' | awk '{ printf "%s.%s.%s.%s", $1, $2, $3, $4 }')
+          NUITKA_VERSION=$(echo "$VERSION" | tr -cs '0-9' ' ' | awk '{ printf "%d.%d.%d.%d", $1, $2, $3, $4 }')
           echo "LILBEE_VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "LILBEE_NUITKA_VERSION=$NUITKA_VERSION" >> "$GITHUB_ENV"
 

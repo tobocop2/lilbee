@@ -196,6 +196,10 @@ def test_a_new_process_has_not_checked_yet() -> None:
     [
         (CURRENT, "v0.6.99b1", False, False, "0.6.99b1"),
         ("0.6.90rc1", "v0.6.90", False, False, "0.6.90"),
+        ("0.6.90b694", "v0.6.900rc1", False, False, "0.6.900rc1"),
+        ("0.6.900rc1", "v0.6.900", False, False, "0.6.900"),
+        ("0.6.900", "v0.6.900rc1", False, False, None),
+        ("0.6.900rc1", "v0.6.90b694", False, False, None),
         (CURRENT, f"v{CURRENT}", False, False, None),
         (CURRENT, "v0.6.1", False, False, None),
         (CURRENT, "v0.6.99b1", True, False, None),
