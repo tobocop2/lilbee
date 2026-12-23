@@ -21,12 +21,11 @@ from lilbee.data.ingest import SyncResult
 from lilbee.data.store import FailedPage, SearchChunk, SourceType
 from lilbee.providers.base import ProviderError, ProviderErrorKind, ReasoningDelta
 from lilbee.retrieval.query.searcher import RagContext, SearchReport
-from lilbee.retrieval.reasoning import CapNotice, StreamToken
+from lilbee.retrieval.reasoning import REASONING_EXHAUSTED_NOTICE, StreamToken
 from lilbee.runtime.hardware import FitBudget
 from lilbee.runtime.progress import OcrBackendUsed, SseErrorCode
 from lilbee.server import handlers
 from lilbee.server.chat_dispatch.canonical import CanonicalChatRequest, CanonicalMessage
-from lilbee.server.chat_dispatch.reasoning_cap import nudged_request
 from lilbee.server.handlers import (
     ingest as _ingest_h,
 )
@@ -1685,7 +1684,7 @@ class TestChat:
         assert extract_calls == []
 
 
-_CAP_REQ = CanonicalChatRequest(
+_STREAM_REQ = CanonicalChatRequest(
     model="vendor/Model-GGUF/model-Q4.gguf",
     messages=[CanonicalMessage.from_string(role="user", text="hi")],
 )
@@ -1696,151 +1695,49 @@ async def _aiter(events):
         yield event
 
 
-class TestReasoningCapInTheStream:
-    """The reasoning cap in the streamed chat: where it fires and what the continuation shows."""
+class TestReasoningInTheStream:
+    """How the streamed chat splits reasoning from the answer."""
 
     @staticmethod
-    async def _events(monkeypatch, streams, *, cap, show):
+    async def _events(monkeypatch, stream, *, show):
         calls: list = []
 
         def _fake(req):
             calls.append(req)
-            return _aiter(streams[len(calls) - 1])
+            return _aiter(stream)
 
         monkeypatch.setattr(_rag_h, "dispatch_chat_stream", _fake)
-        monkeypatch.setattr(cfg, "max_reasoning_chars", cap)
         monkeypatch.setattr(cfg, "show_reasoning", show)
-        out = [e async for e in _rag_h._cap_aware_chat_events(_CAP_REQ)]
+        out = [e async for e in _rag_h._chat_events(_STREAM_REQ)]
         return out, calls
 
-    async def test_rag_with_no_cap_never_sends_a_cap_notice(self, monkeypatch):
-        out, _ = await self._events(
+    async def test_long_reasoning_is_one_request_with_no_notice(self, monkeypatch):
+        out, calls = await self._events(
             monkeypatch,
-            [_part_stream(("thinking", ["abc"]), ("text", ["x"]))],
-            cap=0,
+            _part_stream(("thinking", ["x" * 100_000]), ("text", ["ok"])),
             show=False,
         )
-        assert [e for e in out if isinstance(e, CapNotice)] == []
+        assert out == [StreamToken("ok", is_reasoning=False)]
+        assert len(calls) == 1
 
-    async def test_rag_with_a_cap_of_one_caps_two_chars_of_reasoning(self, monkeypatch):
-        out, _ = await self._events(
-            monkeypatch,
-            [
-                _part_stream(("thinking", ["ab"]), ("text", ["late"])),
-                _part_stream(("text", ["ans"])),
-            ],
-            cap=1,
-            show=False,
-        )
-        assert [e for e in out if isinstance(e, CapNotice)] == [CapNotice(cap_chars=1)]
-
-    async def test_rag_reasoning_of_exactly_the_cap_sends_no_cap_notice(self, monkeypatch):
-        out, _ = await self._events(
-            monkeypatch,
-            [_part_stream(("thinking", ["ab"]), ("text", ["ok"]))],
-            cap=2,
-            show=False,
-        )
-        assert [e for e in out if isinstance(e, CapNotice)] == []
-
-    async def test_the_rag_continuation_shows_its_thinking_uncapped_as_answer_text(
-        self, monkeypatch
-    ):
-        out, _ = await self._events(
-            monkeypatch,
-            [
-                _part_stream(("thinking", ["ab"])),
-                _part_stream(("thinking", ["t2"]), ("text", ["ans"])),
-            ],
-            cap=1,
-            show=True,
-        )
-        assert out[2:] == [
-            StreamToken("t2", is_reasoning=False),
-            StreamToken("ans", is_reasoning=False),
+    async def test_reasoning_with_no_answer_closes_with_the_notice(self, monkeypatch):
+        out, _ = await self._events(monkeypatch, _part_stream(("thinking", ["ab"])), show=True)
+        assert out == [
+            StreamToken("ab", is_reasoning=True),
+            StreamToken(REASONING_EXHAUSTED_NOTICE, is_reasoning=False),
         ]
 
-    async def test_the_rag_continuation_sends_the_nudged_request(self, monkeypatch):
-        _, calls = await self._events(
-            monkeypatch,
-            [_part_stream(("thinking", ["ab"])), _part_stream(("text", ["ans"]))],
-            cap=1,
-            show=False,
-        )
-        assert calls[1] == nudged_request(_CAP_REQ)
+    async def test_the_first_stream_sends_the_request_as_given(self, monkeypatch):
+        _, calls = await self._events(monkeypatch, _part_stream(("text", ["ans"])), show=False)
+        assert calls == [_STREAM_REQ]
 
-    async def test_the_rag_first_stream_sends_the_request_as_given(self, monkeypatch):
-        _, calls = await self._events(
-            monkeypatch, [_part_stream(("text", ["ans"]))], cap=0, show=False
-        )
-        assert calls == [_CAP_REQ]
-
-    async def test_a_rag_stream_with_no_reasoning_and_no_answer_yields_nothing(self, monkeypatch):
-        out, _ = await self._events(monkeypatch, [_part_stream()], cap=0, show=False)
+    async def test_no_reasoning_and_no_answer_yields_nothing(self, monkeypatch):
+        out, _ = await self._events(monkeypatch, _part_stream(), show=False)
         assert out == []
 
-    async def test_one_char_of_reasoning_and_no_answer_yields_the_exhausted_notice(
-        self, monkeypatch
-    ):
-        from lilbee.retrieval.reasoning import REASONING_EXHAUSTED_NOTICE
-
-        out, _ = await self._events(
-            monkeypatch, [_part_stream(("thinking", ["r"]))], cap=0, show=False
-        )
-        assert out == [StreamToken(REASONING_EXHAUSTED_NOTICE, is_reasoning=False)]
-
-    @staticmethod
-    async def _driven(events, cap, *, show=False):
-        tally = _rag_h._ReasoningTally()
-        tokens = [t async for t in _rag_h._drive_stream(_aiter(events), tally, show, cap)]
-        return tokens, tally
-
-    async def test_the_stream_driver_sums_every_reasoning_delta(self):
-        _, tally = await self._driven(_part_stream(("thinking", ["ab", "cd"])), 0)
-        assert tally.chars == 4
-
-    async def test_the_stream_driver_with_no_cap_keeps_the_answer(self):
-        tokens, _ = await self._driven(_part_stream(("thinking", ["ab"]), ("text", ["x"])), 0)
-        assert tokens == [StreamToken("x", is_reasoning=False)]
-
-    async def test_the_stream_driver_with_a_cap_of_one_stops_at_two_chars(self):
-        tokens, _ = await self._driven(_part_stream(("thinking", ["ab"]), ("text", ["x"])), 1)
-        assert tokens == []
-
-    async def test_the_stream_driver_keeps_going_at_exactly_the_cap(self):
-        tokens, _ = await self._driven(_part_stream(("thinking", ["ab"]), ("text", ["x"])), 2)
-        assert tokens == [StreamToken("x", is_reasoning=False)]
-
-    async def test_the_stream_driver_closes_the_stream_when_the_cap_fires(self):
-        closed: list[bool] = []
-
-        async def _stream():
-            try:
-                for event in _part_stream(("thinking", ["ab"]), ("text", ["x"])):
-                    yield event
-            finally:
-                closed.append(True)
-
-        tally = _rag_h._ReasoningTally()
-        [t async for t in _rag_h._drive_stream(_stream(), tally, False, 1)]
-        assert closed == [True]
-
-    async def test_the_stream_driver_drops_an_empty_text_delta(self):
-        tokens, _ = await self._driven(_part_stream(("text", ["", "x"])), 0)
-        assert tokens == [StreamToken("x", is_reasoning=False)]
-
-    async def test_the_stream_driver_marks_shown_thinking_as_reasoning(self):
-        tokens, _ = await self._driven(
-            _part_stream(("thinking", ["ab"]), ("text", ["x"])), 0, show=True
-        )
-        assert tokens == [
-            StreamToken("ab", is_reasoning=True),
-            StreamToken("x", is_reasoning=False),
-        ]
-
-    async def test_the_stream_driver_marks_answer_text_as_not_reasoning(self):
-        tokens, _ = await self._driven(_part_stream(("text", ["x"])), 0)
-        assert tokens[0].is_reasoning is False
+    async def test_an_empty_text_delta_is_dropped(self, monkeypatch):
+        out, _ = await self._events(monkeypatch, _part_stream(("text", ["", "x"])), show=False)
+        assert out == [StreamToken("x", is_reasoning=False)]
 
 
 class TestChatTurnFields:
@@ -6701,156 +6598,56 @@ class TestReasoningCapHandling:
             items.append(value)
         return items
 
-    def test_cap_fire_emits_notice_event(self):
-        """When the orchestrator yields a CapNotice, the handler turns it into an SSE event."""
+    def test_long_reasoning_is_one_call_and_streams_as_reasoning(self):
         import threading
 
-        from lilbee.retrieval.reasoning import CAP_NOTICE_TEMPLATE
+        mock_provider = MagicMock()
+        mock_provider.chat.return_value = iter([ReasoningDelta("x " * 40_000), "the answer"])
+        queue: asyncio.Queue[str | None] = asyncio.Queue()
+        with patch("lilbee.server.handlers.rag.get_services") as mock_svc:
+            mock_svc.return_value.provider = mock_provider
+            _rag_h._run_llm_stream(
+                [{"role": "user", "content": "hi"}],
+                None,
+                queue.put_nowait,
+                threading.Event(),
+                [],
+                [],
+                None,
+            )
 
-        notice_marker = CAP_NOTICE_TEMPLATE.format(chars=512).strip()
+        events = self._drain(queue)
+        assert mock_provider.chat.call_count == 1
+        assert any("the answer" in e for e in events)
 
-        snapshot_cap = cfg.max_reasoning_chars
-        try:
-            cfg.max_reasoning_chars = 512
-
-            mock_provider = MagicMock()
-            long_reasoning = ReasoningDelta("x " * 400)
-            mock_provider.chat.side_effect = [iter([long_reasoning]), iter(["final ", "answer."])]
-
-            queue: asyncio.Queue[str | None] = asyncio.Queue()
-            cancel = threading.Event()
-            error_holder: list[BaseException] = []
-
-            with patch("lilbee.server.handlers.rag.get_services") as mock_svc:
-                mock_svc.return_value.provider = mock_provider
-                _rag_h._run_llm_stream(
-                    [{"role": "user", "content": "explain quantum tunneling"}],
-                    None,
-                    queue.put_nowait,
-                    cancel,
-                    error_holder,
-                    [],
-                    None,
-                )
-
-            events = self._drain(queue)
-            assert any(notice_marker in e for e in events)
-            assert any("final " in e for e in events)
-            assert any("answer." in e for e in events)
-            assert mock_provider.chat.call_count == 2
-        finally:
-            cfg.max_reasoning_chars = snapshot_cap
-
-    def test_cap_does_not_fire_under_threshold(self):
-        """Short reasoning skips the re-issue path entirely."""
+    def test_cancel_stops_emitting(self):
         import threading
 
-        from lilbee.retrieval.reasoning import CAP_NOTICE_TEMPLATE
+        cancel = threading.Event()
 
-        snapshot_cap = cfg.max_reasoning_chars
-        try:
-            cfg.max_reasoning_chars = 64_000
-
-            mock_provider = MagicMock()
-            mock_provider.chat.return_value = iter([ReasoningDelta("brief"), "the ", "answer"])
-
-            queue: asyncio.Queue[str | None] = asyncio.Queue()
-            cancel = threading.Event()
-            error_holder: list[BaseException] = []
-
-            with patch("lilbee.server.handlers.rag.get_services") as mock_svc:
-                mock_svc.return_value.provider = mock_provider
-                _rag_h._run_llm_stream(
-                    [{"role": "user", "content": "hi"}],
-                    None,
-                    queue.put_nowait,
-                    cancel,
-                    error_holder,
-                    [],
-                    None,
-                )
-
-            assert mock_provider.chat.call_count == 1
-            events = self._drain(queue)
-            notice_marker = CAP_NOTICE_TEMPLATE.format(chars=64_000).strip()
-            assert not any(notice_marker in e for e in events)
-        finally:
-            cfg.max_reasoning_chars = snapshot_cap
-
-    def test_cap_fire_with_cancel_skips_continuation(self):
-        """If the user cancels mid-stream, the continuation re-issue does not run."""
-        import threading
-
-        snapshot_cap = cfg.max_reasoning_chars
-        try:
-            cfg.max_reasoning_chars = 512
-
-            mock_provider = MagicMock()
-
-            def first_pass():
-                for _ in range(400):
-                    yield ReasoningDelta("x ")
-
-            mock_provider.chat.return_value = first_pass()
-
-            queue: asyncio.Queue[str | None] = asyncio.Queue()
-            cancel = threading.Event()
+        def _stream():
+            yield "first chunk "
             cancel.set()
-            error_holder: list[BaseException] = []
+            yield "second chunk should be ignored"
 
-            with patch("lilbee.server.handlers.rag.get_services") as mock_svc:
-                mock_svc.return_value.provider = mock_provider
-                _rag_h._run_llm_stream(
-                    [{"role": "user", "content": "hi"}],
-                    None,
-                    queue.put_nowait,
-                    cancel,
-                    error_holder,
-                    [],
-                    None,
-                )
+        mock_provider = MagicMock()
+        mock_provider.chat.return_value = _stream()
+        queue: asyncio.Queue[str | None] = asyncio.Queue()
+        with patch("lilbee.server.handlers.rag.get_services") as mock_svc:
+            mock_svc.return_value.provider = mock_provider
+            _rag_h._run_llm_stream(
+                [{"role": "user", "content": "hi"}],
+                None,
+                queue.put_nowait,
+                cancel,
+                [],
+                [],
+                None,
+            )
 
-            assert mock_provider.chat.call_count == 1
-        finally:
-            cfg.max_reasoning_chars = snapshot_cap
-
-    def test_cancel_during_continuation_stops_emitting(self):
-        """Cancel set mid-second-wave breaks the continuation loop without crashing."""
-        import threading
-
-        snapshot_cap = cfg.max_reasoning_chars
-        try:
-            cfg.max_reasoning_chars = 512
-            cancel = threading.Event()
-            mock_provider = MagicMock()
-            long_reasoning = ReasoningDelta("x " * 400)
-
-            def second_pass():
-                yield "first chunk "
-                cancel.set()
-                yield "second chunk should be ignored"
-
-            mock_provider.chat.side_effect = [iter([long_reasoning]), second_pass()]
-            queue: asyncio.Queue[str | None] = asyncio.Queue()
-            error_holder: list[BaseException] = []
-
-            with patch("lilbee.server.handlers.rag.get_services") as mock_svc:
-                mock_svc.return_value.provider = mock_provider
-                _rag_h._run_llm_stream(
-                    [{"role": "user", "content": "long question"}],
-                    None,
-                    queue.put_nowait,
-                    cancel,
-                    error_holder,
-                    [],
-                    None,
-                )
-
-            events = self._drain(queue)
-            assert any("first chunk" in e for e in events)
-            assert not any("second chunk" in e for e in events)
-        finally:
-            cfg.max_reasoning_chars = snapshot_cap
+        events = self._drain(queue)
+        assert any("first chunk" in e for e in events)
+        assert not any("second chunk" in e for e in events)
 
 
 class TestParseOcrParams:

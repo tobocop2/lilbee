@@ -1293,13 +1293,23 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         group=SettingGroup.GENERATION,
         help_text="Hard cap on generated tokens per response (blank = the model's context window)",
     ),
-    "max_reasoning_chars": SettingDef(
+    "max_reasoning_tokens": SettingDef(
+        int,
+        nullable=True,
+        group=SettingGroup.GENERATION,
+        help_text=(
+            "Most reasoning tokens in one turn (blank = the room left in the context, "
+            "at most 64,000; 0 = only the room). A value also turns off the time limit"
+        ),
+        advanced=True,
+    ),
+    "max_reasoning_seconds": SettingDef(
         int,
         nullable=False,
         group=SettingGroup.GENERATION,
         help_text=(
-            "Maximum reasoning characters before lilbee forces the model to answer "
-            "(0 = unlimited; per-model overrides apply on top)"
+            "Most seconds of reasoning in one streamed turn when no token value is set "
+            "(0 = no time limit)"
         ),
         advanced=True,
     ),

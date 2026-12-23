@@ -102,9 +102,7 @@ from lilbee.retrieval.reasoning import (
     RetrievalNotice,
     StreamToken,
     answer_text,
-    cap_events_as_stream_tokens,
-    effective_reasoning_cap,
-    stream_chat_with_cap,
+    stream_chat_tokens,
 )
 from lilbee.retrieval.rerank_failure import rerank_failure
 from lilbee.runtime.temporal import document_instant, local_now
@@ -1912,15 +1910,14 @@ class Searcher:
         messages = self.direct_messages(question, history)
         provider_messages = self._messages_for_provider(messages)
         opts = options if options is not None else self._config.generation_options()
-        events = stream_chat_with_cap(
+        events = stream_chat_tokens(
             self._provider,
             cast("list[dict[str, Any]]", provider_messages),
             options=opts,
             show_reasoning=self._config.show_reasoning,
-            cap_chars=effective_reasoning_cap(),
         )
         try:
-            yield from cap_events_as_stream_tokens(events)
+            yield from events
         except (ConnectionError, OSError) as exc:
             yield StreamToken(content=f"\n\n[Connection lost: {exc}]", is_reasoning=False)
 
@@ -1964,12 +1961,11 @@ class Searcher:
         # applied is the streaming path's protection.
         provider_messages = self._messages_for_provider(messages)
         opts = options if options is not None else self._config.generation_options()
-        events = stream_chat_with_cap(
+        events = stream_chat_tokens(
             self._provider,
             cast("list[dict[str, Any]]", provider_messages),
             options=opts,
             show_reasoning=self._config.show_reasoning,
-            cap_chars=effective_reasoning_cap(),
         )
         yield from self._filtered_answer_tokens(events)
         # A model that emits its own trailing Sources block has had it dropped by
@@ -1989,7 +1985,7 @@ class Searcher:
         """
         cite_filter = StreamingCitationFilter()
         try:
-            for token in cap_events_as_stream_tokens(events):
+            for token in events:
                 if token.is_reasoning:
                     yield token
                     continue

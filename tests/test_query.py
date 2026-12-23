@@ -1925,6 +1925,15 @@ class TestGenerationOptions:
         assert mock_svc.provider.chat.call_args[1]["options"] is None
 
 
+class TestAskStreamReasoning:
+    def test_shown_reasoning_passes_the_citation_filter(self, mock_svc, monkeypatch):
+        monkeypatch.setattr(cfg, "show_reasoning", True)
+        mock_svc.store.search.return_value = [_make_result()]
+        _answer_stream(mock_svc, iter([ReasoningDelta("Sources:"), "answer"]))
+        events = list(get_services().searcher.ask_stream("test"))
+        assert [e.content for e in events if getattr(e, "is_reasoning", False)] == ["Sources:"]
+
+
 class TestAskStreamError:
     def test_stream_handles_disconnect(self, mock_svc):
         mock_svc.store.search.return_value = [_make_result()]
@@ -1974,54 +1983,6 @@ def _disable_pre_chat_llm_calls():
     yield
     cfg.query_expansion_count = snapshot_expand
     cfg.hyde = snapshot_hyde
-
-
-class TestAskStreamCapNotice:
-    """Cap-fire surfaces a reasoning notice + the continuation answer in both streaming paths."""
-
-    def test_ask_stream_emits_cap_notice_then_answer(self, mock_svc, _disable_pre_chat_llm_calls):
-        from lilbee.retrieval.reasoning import CAP_NOTICE_TEMPLATE
-
-        mock_svc.store.search.return_value = [_make_result()]
-        long_reasoning = ReasoningDelta("x " * 400)
-        _answer_stream(mock_svc, iter([long_reasoning]), iter(["final ", "answer"]))
-        snapshot_cap = cfg.max_reasoning_chars
-        try:
-            cfg.max_reasoning_chars = 512
-            stream_tokens = list(get_services().searcher.ask_stream("q"))
-        finally:
-            cfg.max_reasoning_chars = snapshot_cap
-        body = _shown(stream_tokens)
-        assert CAP_NOTICE_TEMPLATE.format(chars=512) in body
-        assert "final answer" in body
-        assert len(_calls_beyond_intent(mock_svc)) == 2
-
-    def test_direct_stream_emits_cap_notice_then_answer(
-        self, mock_svc, _disable_pre_chat_llm_calls
-    ):
-        """When the searcher takes the no-RAG branch (chat mode), cap-fire still surfaces."""
-        from lilbee.core.config.enums import ChatMode
-        from lilbee.retrieval.reasoning import CAP_NOTICE_TEMPLATE
-
-        mock_svc.store.search.return_value = []
-        long_reasoning = ReasoningDelta("x " * 400)
-        mock_svc.provider.chat.side_effect = [
-            iter([long_reasoning]),
-            iter(["direct ", "answer"]),
-        ]
-        snapshot_cap = cfg.max_reasoning_chars
-        snapshot_mode = cfg.chat_mode
-        try:
-            cfg.max_reasoning_chars = 512
-            cfg.chat_mode = ChatMode.CHAT.value
-            stream_tokens = list(get_services().searcher.ask_stream("q"))
-        finally:
-            cfg.max_reasoning_chars = snapshot_cap
-            cfg.chat_mode = snapshot_mode
-        body = "".join(st.content for st in stream_tokens)
-        assert CAP_NOTICE_TEMPLATE.format(chars=512) in body
-        assert "direct answer" in body
-        assert mock_svc.provider.chat.call_count == 2
 
 
 class TestProviderError:

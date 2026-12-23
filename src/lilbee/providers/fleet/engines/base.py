@@ -139,6 +139,8 @@ class RequestProfile:
     """What to tell the user when embedding vectors do not decode."""
     reasoning_field: str
     """The response field that carries reasoning text apart from the answer."""
+    takes_reasoning_budget: bool = False
+    """True when the engine stops the thinking at a budget a chat body names."""
     structured_output: bool = True
     """Whether the server enforces ``response_format``; if not, the client drops or refuses it."""
     works_on_after_disconnect: bool = False

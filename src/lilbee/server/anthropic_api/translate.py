@@ -114,7 +114,15 @@ def messages_to_canonical_request(
         max_tokens=request.max_tokens,
         stop=list(request.stop_sequences) if request.stop_sequences else None,
         stream=request.stream,
+        reasoning_budget_tokens=_budget_tokens(request.thinking),
     )
+
+
+def _budget_tokens(thinking: AnthropicThinking | None) -> int | None:
+    """The thinking budget this request asks for; ``disabled`` carries none."""
+    if thinking is None or thinking.type == _THINKING_DISABLED:
+        return None
+    return thinking.budget_tokens
 
 
 def _canonical_prompt(request: _PromptBody, *, mode: ReasoningMode) -> CanonicalChatRequest:

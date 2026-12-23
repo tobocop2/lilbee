@@ -717,6 +717,17 @@ def _argv(text: str) -> list[str]:
     return [str(Path(token)) if token.startswith("/") else token for token in text.split()]
 
 
+_MESSAGE = [
+    "--reasoning-budget-message",
+    " I reached the reasoning limit, so I give the final answer now.",
+]
+
+
+def _with_message(argv: list[str]) -> list[str]:
+    at = argv.index("--pooling") if "--pooling" in argv else len(argv)
+    return argv[:at] + _MESSAGE + argv[at:]
+
+
 _FULL_ARGV = _argv(
     "/bin/llama-server --model /models/chat.gguf --host 127.0.0.1 --n-gpu-layers "
     "-1 --parallel 1 --cont-batching --ctx-size 4096 --threads 4 --flash-attn on "
@@ -912,7 +923,11 @@ def _tail(without: str | None = None) -> list[str]:
     return [token for flag, tokens in _TAILS.items() if flag != without for token in tokens]
 
 
-_ARGV_WITHOUT = {flag: argv + _PING + _SPEC + _tail() for flag, argv in _ARGV_WITHOUT.items()}
+_ARGV_WITHOUT = {
+    flag: _with_message(argv) + _PING + _SPEC + _tail() for flag, argv in _ARGV_WITHOUT.items()
+}
+_ARGV_WITHOUT["--reasoning-budget-message"] = _FULL_ARGV + _PING + _SPEC + _tail()
+_FULL_ARGV = _with_message(_FULL_ARGV)
 _ARGV_WITHOUT["--sse-ping-interval"] = _FULL_ARGV + _SPEC + _tail()
 _ARGV_WITHOUT["--spec-type"] = _FULL_ARGV + _PING + _tail()
 for _flag in _TAILS:
@@ -920,8 +935,8 @@ for _flag in _TAILS:
 _FULL_ARGV = _FULL_ARGV + _PING + _SPEC + _tail()
 
 
-def test_the_optional_flag_table_holds_23_flags() -> None:
-    assert len(_OPTIONAL) == 23
+def test_the_optional_flag_table_holds_24_flags() -> None:
+    assert len(_OPTIONAL) == 24
 
 
 def test_the_stream_heartbeat_is_written_every_thirty_seconds_when_the_help_lists_it(

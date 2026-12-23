@@ -3582,6 +3582,7 @@ _NON_SIZING_LAUNCH_FLAGS = {
     "--no-prefill-assistant",
     "--no-context-shift",
     "--reasoning-format",
+    "--reasoning-budget-message",
     "--embeddings",
     "--pooling",
     "--threads",

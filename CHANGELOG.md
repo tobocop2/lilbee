@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+A reasoning model now stops thinking in time to answer. The limit is the room left in the context, and on a streamed turn also 900 seconds, under a ceiling of 64,000 tokens. llama.cpp ends the thinking and answers in the same generation. The setting `max_reasoning_chars` is gone. In its place are `max_reasoning_tokens` (blank by default) and `max_reasoning_seconds` (900 by default). An old `max_reasoning_chars` value in `config.toml` or the environment has no effect. A `thinking.budget_tokens` value on `/v1/messages` is now the limit for that call.
+
 The model catalog no longer lists a Hugging Face model twice when a search and a page of results load at the same time.
 
 lilbee now works with version 2 of tree-sitter-language-pack, which splits source code into chunks. Version 2 checks each downloaded parser against a digest before it loads it. It also takes longer on each code file, because it loads the parser again for each one. Version 2.1 and later have no wheel for Intel Macs or for Linux with a glibc older than 2.38, such as Debian 12 or Ubuntu 22.04. There, `pip` builds it from source and needs a C compiler.

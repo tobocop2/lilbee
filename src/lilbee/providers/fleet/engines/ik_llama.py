@@ -69,6 +69,7 @@ _REFUSAL_TAIL = "ik_llama.cpp needs a CPU with AVX2 or NEON."
 _PROFILE = dataclasses.replace(
     LLAMA.request_profile(WorkerRole.CHAT),
     label="ik_llama.cpp server",
+    takes_reasoning_budget=False,
     load_hint=None,
     unreadable_embedding_hint="The ik_llama.cpp server answered embeddings that cannot be decoded.",
 )

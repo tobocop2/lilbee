@@ -39,8 +39,6 @@ _TOKENS_PER_STREAM = 40
 _BARRIER_WAIT_S = 10
 _THINKING_REQUEST = {"type": "enabled", "budget_tokens": 4000}
 _TOOLS_REQUEST = [{"name": "lookup", "description": "d", "input_schema": {"type": "object"}}]
-# One thought is 14 or 15 characters: under the cap alone, over it when two are summed.
-_SMALL_REASONING_CAP = 20
 
 
 class _Kind(StrEnum):
@@ -322,14 +320,6 @@ class TestConcurrentMessagesStreams:
         assert run.defects == []
         assert run.peak == streams, f"the streams were not all open at once (peak {run.peak})"
         assert len(set(run.message_ids)) == streams * _ROUNDS, "a message id was reused"
-
-    async def test_a_small_reasoning_cap_never_fires_on_another_streams_thought(self, monkeypatch):
-        """Each thought fits the cap alone, so no stream may be capped by the others' thoughts."""
-        monkeypatch.setattr(cfg, "max_reasoning_chars", _SMALL_REASONING_CAP)
-        assert len(_thought_for("r0s0")) < _SMALL_REASONING_CAP < 2 * len(_thought_for("r0s0"))
-        run = await _run_rounds(8, _Kind.THINKING, rendezvous=8)
-        assert run.defects == []
-        assert run.peak == 8
 
     @pytest.mark.parametrize("kind", [_Kind.TEXT, _Kind.THINKING])
     async def test_one_mapper_shared_between_requests_is_caught(self, monkeypatch, kind):

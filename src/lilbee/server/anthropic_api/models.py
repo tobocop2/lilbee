@@ -136,8 +136,8 @@ class AnthropicToolChoice(_AnthropicModel):
 class AnthropicThinking(_AnthropicModel):
     """The ``thinking`` parameter: whether the model may reason on this call.
 
-    ``budget_tokens`` tightens the reasoning cap for this call; it never
-    loosens it. ``1024`` is Anthropic's documented minimum.
+    ``budget_tokens`` bounds the reasoning of this call, within the room left
+    in the context. ``1024`` is Anthropic's documented minimum.
     """
 
     type: ThinkingType
