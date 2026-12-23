@@ -283,7 +283,7 @@ def test_the_exit_after_a_signal_gives_the_stragglers_the_whole_budget(
 ):
     deadlines: list[float] = []
     exits: list[int] = []
-    monkeypatch.setattr(services_mod._lifecycle, "stop_for_exit", lambda: False)
+    monkeypatch.setattr(type(services_mod._lifecycle), "stop_for_exit", staticmethod(lambda: False))
     monkeypatch.setattr(services_mod, "_exit_now", lambda status, note: exits.append(status))
     monkeypatch.setattr(
         services_mod, "_exit_if_stragglers", lambda status, deadline: deadlines.append(deadline)
@@ -299,8 +299,10 @@ def test_the_exit_after_a_signal_gives_the_stragglers_the_whole_budget(
 
 
 def test_an_exit_that_cuts_the_stop_logs_the_step_it_cut(monkeypatch, restored_signals, caplog):
-    monkeypatch.setattr(services_mod._lifecycle, "stop_for_exit", lambda: True)
-    monkeypatch.setattr(services_mod._lifecycle, "wait_stopped", lambda timeout: False)
+    monkeypatch.setattr(type(services_mod._lifecycle), "stop_for_exit", staticmethod(lambda: True))
+    monkeypatch.setattr(
+        type(services_mod._lifecycle), "wait_stopped", staticmethod(lambda timeout: False)
+    )
     monkeypatch.setattr(services_mod._lifecycle, "stop_step", _StopStep.ANSWER_WAITERS)
     monkeypatch.setattr(services_mod, "_exit_now", lambda status, note: None)
     monkeypatch.setattr(services_mod, "_exit_if_stragglers", lambda status, deadline: None)
@@ -322,8 +324,12 @@ def test_an_exit_that_cuts_no_stop_ends_nothing_and_logs_nothing(
     monkeypatch, restored_signals, caplog, stop_began_here, stop_finished
 ):
     exits: list[int] = []
-    monkeypatch.setattr(services_mod._lifecycle, "stop_for_exit", lambda: stop_began_here)
-    monkeypatch.setattr(services_mod._lifecycle, "wait_stopped", lambda timeout: stop_finished)
+    monkeypatch.setattr(
+        type(services_mod._lifecycle), "stop_for_exit", staticmethod(lambda: stop_began_here)
+    )
+    monkeypatch.setattr(
+        type(services_mod._lifecycle), "wait_stopped", staticmethod(lambda timeout: stop_finished)
+    )
     monkeypatch.setattr(services_mod, "_exit_now", lambda status, note: exits.append(status))
     monkeypatch.setattr(services_mod, "_exit_if_stragglers", lambda status, deadline: None)
 

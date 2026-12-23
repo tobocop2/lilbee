@@ -737,7 +737,7 @@ class TestErrorPaths:
         def _raise(_header):
             raise NotAuthorizedException
 
-        monkeypatch.setattr(_auth_mod.session_manager, "validate", _raise)
+        monkeypatch.setattr(type(_auth_mod.session_manager), "validate", staticmethod(_raise))
         async with AsyncTestClient(_build_app()) as client:
             resp = await client.post("/v1/messages", json=_body(), headers=_h())
         assert resp.status_code == 401

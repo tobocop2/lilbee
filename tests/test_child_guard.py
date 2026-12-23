@@ -55,7 +55,7 @@ class TestPlatformDispatch:
             captured["kwargs"] = kwargs
             return "proc"
 
-        monkeypatch.setattr(child_guard._spawner, "spawn", _spawn)
+        monkeypatch.setattr(type(child_guard._spawner), "spawn", staticmethod(_spawn))
 
         result = child_guard.spawn_bound_child(["/x/llama-swap"], stdout=7)
 
@@ -76,7 +76,7 @@ class TestPlatformDispatch:
             captured["kwargs"] = kwargs
             return mock.MagicMock(pid=99)
 
-        monkeypatch.setattr(child_guard._spawner, "spawn", _spawn)
+        monkeypatch.setattr(type(child_guard._spawner), "spawn", staticmethod(_spawn))
 
         child_guard.spawn_bound_child(["/x/llama-swap"], bind_lifetime=False)
 
@@ -123,7 +123,7 @@ class TestPlatformDispatch:
                 raise OSError("preexec unavailable")
             return proc
 
-        monkeypatch.setattr(child_guard._spawner, "spawn", _spawn)
+        monkeypatch.setattr(type(child_guard._spawner), "spawn", staticmethod(_spawn))
 
         assert child_guard.spawn_bound_child(["/x/llama-swap"]) is proc
         assert watched == [77]
@@ -209,7 +209,7 @@ class TestFailureNeverFailsASpawn:
                 raise OSError("preexec rejected")
             return proc
 
-        monkeypatch.setattr(child_guard._spawner, "spawn", _spawn)
+        monkeypatch.setattr(type(child_guard._spawner), "spawn", staticmethod(_spawn))
 
         assert child_guard.spawn_bound_child(["/x/llama-swap"]) is proc
 
@@ -555,7 +555,9 @@ class TestTheDeathPipe:
         """Release closes the write end and drops the entry, idempotently."""
         held: dict[int, int] = {}
         monkeypatch.setattr(child_guard, "_death_pipe_write_fds", held)
-        monkeypatch.setattr(child_guard._spawner, "spawn", lambda *a, **k: mock.MagicMock())
+        monkeypatch.setattr(
+            type(child_guard._spawner), "spawn", staticmethod(lambda *a, **k: mock.MagicMock())
+        )
 
         child_guard._watch_via_death_pipe(1234)
         write_fd = held[1234]
@@ -571,7 +573,9 @@ class TestTheDeathPipe:
         """A dropped reference would close the pipe early and kill a healthy engine."""
         held: dict[int, int] = {}
         monkeypatch.setattr(child_guard, "_death_pipe_write_fds", held)
-        monkeypatch.setattr(child_guard._spawner, "spawn", lambda *a, **k: mock.MagicMock())
+        monkeypatch.setattr(
+            type(child_guard._spawner), "spawn", staticmethod(lambda *a, **k: mock.MagicMock())
+        )
 
         child_guard._watch_via_death_pipe(1234)
 
@@ -590,7 +594,9 @@ class TestTheDeathPipe:
         """Re-binding a pid whose stale entry was never released closes the old fd."""
         held: dict[int, int] = {}
         monkeypatch.setattr(child_guard, "_death_pipe_write_fds", held)
-        monkeypatch.setattr(child_guard._spawner, "spawn", lambda *a, **k: mock.MagicMock())
+        monkeypatch.setattr(
+            type(child_guard._spawner), "spawn", staticmethod(lambda *a, **k: mock.MagicMock())
+        )
 
         child_guard._watch_via_death_pipe(1234)
         stale_fd = held[1234]
@@ -611,7 +617,7 @@ class TestTheDeathPipe:
             recorded["argv"], recorded["kw"] = argv, kw
             return mock.MagicMock()
 
-        monkeypatch.setattr(child_guard._spawner, "spawn", _capture)
+        monkeypatch.setattr(type(child_guard._spawner), "spawn", staticmethod(_capture))
         child_guard._watch_via_death_pipe(4242)
 
         assert "<&" not in recorded["argv"][2]  # no fd-number redirect
@@ -641,7 +647,7 @@ class TestTheDeathPipe:
             recorded["argv"], recorded["kw"] = argv, kw
             return mock.MagicMock()
 
-        monkeypatch.setattr(child_guard._spawner, "spawn", _capture)
+        monkeypatch.setattr(type(child_guard._spawner), "spawn", staticmethod(_capture))
         child_guard._watch_via_death_pipe(4242)
 
         (read_fd, write_fd), kw = ends[0], recorded["kw"]
@@ -660,7 +666,9 @@ class TestTheDeathPipe:
         held: dict[int, int] = {}
         monkeypatch.setattr(child_guard, "_death_pipe_write_fds", held)
         monkeypatch.setattr(
-            child_guard._spawner, "spawn", mock.MagicMock(side_effect=OSError("no sh"))
+            type(child_guard._spawner),
+            "spawn",
+            staticmethod(mock.MagicMock(side_effect=OSError("no sh"))),
         )
         before = len(os.listdir("/dev/fd")) if sys.platform != "win32" else None
 

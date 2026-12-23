@@ -438,7 +438,7 @@ def exit_calls(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[list
     monkeypatch.setattr(serve_logging.os, "_exit", statuses.append)
     monkeypatch.setattr(serve_logging.signal, "setitimer", lambda *_args: None, raising=False)
     monkeypatch.setattr(serve_logging, "_exit_deadline", fresh)
-    monkeypatch.setattr(serve_logging._fault_log, "dump_on_alarm", lambda: None)
+    monkeypatch.setattr(type(serve_logging._fault_log), "dump_on_alarm", staticmethod(lambda: None))
     yield statuses
     if fresh._timer is not None:
         fresh._timer.cancel()

@@ -637,7 +637,7 @@ class TestMixedPlanPins:
                 raise OSError("probe failed")
             return real_get(binary, engine)
 
-        monkeypatch.setattr(planning._read_device_cache, "get", reading)
+        monkeypatch.setattr(type(planning._read_device_cache), "get", staticmethod(reading))
         with caplog.at_level(logging.WARNING, logger=_PLANNING_LOG):
             plan = planning.plan_all_launches(engines={C: chat, E: embed})
         assert {launch.role for launch in plan.launches} == {C}

@@ -145,8 +145,12 @@ def test_a_published_engine_that_the_record_lacks_joins_the_compiled_table(
     row = _row(_base(), version="1.9.5")
     published = {"tei": {"1.9.5": {"linux-x86_64-cpu": {"sha256": row["sha256"]}}}}
     monkeypatch.setattr(engine_manifest, "MANIFESTS", {})
-    monkeypatch.setattr(engine_manifest.PUBLISHED, "refresh_in_background", lambda *_a: None)
-    monkeypatch.setattr(engine_manifest.PUBLISHED, "manifests", lambda folder: published)
+    monkeypatch.setattr(
+        type(engine_manifest.PUBLISHED), "refresh_in_background", staticmethod(lambda *_a: None)
+    )
+    monkeypatch.setattr(
+        type(engine_manifest.PUBLISHED), "manifests", staticmethod(lambda folder: published)
+    )
     assert engine_manifest.effective_manifests() == published
 
 
