@@ -769,19 +769,6 @@ def _sealed_engine_resolution(request, monkeypatch, _engine_free_path, _engine_f
 
 
 @pytest.fixture(autouse=True)
-def _no_engine_index(monkeypatch):
-    """Make the published engine list unreadable, so no test reaches the network."""
-    from lilbee.providers.fleet import engine_index
-    from tests._engine_index_refresh import wait_for_refresh
-
-    monkeypatch.setattr(engine_index, "fetch_index", lambda url: None)
-    engine_index.PUBLISHED.reset()
-    yield
-    wait_for_refresh()
-    engine_index.PUBLISHED.reset()
-
-
-@pytest.fixture(autouse=True)
 def _no_release_request(monkeypatch):
     """Make the latest release unreadable, so no test reaches the network."""
     from lilbee.app import release_check

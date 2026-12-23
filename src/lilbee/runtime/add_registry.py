@@ -50,10 +50,6 @@ class AddRegistry:
 
         return release
 
-    def running(self) -> frozenset[str]:
-        """The ids that are held now."""
-        return frozenset(self._stops)
-
     def cancel(self, add_id: str) -> bool:
         """Stop the add with *add_id* as the user's cancel; False when none runs."""
         stop = self._stops.get(add_id)

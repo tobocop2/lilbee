@@ -38,7 +38,6 @@ BUILD = {
     "backend": "cpu",
     "not_run_on": [],
     "differs_from_pin": False,
-    "update": None,
 }
 BUNDLED_REFUSAL = "inside the executable"
 MISSING_REFUSAL = "Engine fx 9 (cpu) is not installed."
@@ -65,14 +64,12 @@ def _isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("LILBEE_DATA", str(tmp_path))
     monkeypatch.setenv("LILBEE_ENGINE_DIR", str(tmp_path / "slot"))
     monkeypatch.setenv("LILBEE_MCP_ENGINES_ENABLED", "true")
-    monkeypatch.setenv("LILBEE_ENGINE_INDEX_URL", "")
     # These tests install an fx build that no shipped pin names; the startup prune would remove it.
     monkeypatch.setattr("lilbee.providers.fleet.engine_store.prune_engines", lambda _models: [])
     cfg.data_root = tmp_path
     cfg.models_dir = tmp_path / "models"
     cfg.allow_http_engines = True
     cfg.mcp_engines_enabled = True
-    cfg.engine_index_url = ""
     yield
     mcp_server.set_http_mounted(False)
     for name in Config.model_fields:
@@ -85,7 +82,6 @@ ENGINE_ROUTES = [
     ("GET", "/api/engines/roles", None, 200),
     ("PUT", "/api/engines/roles/chat", {"model": "m", "engine": "e"}, 409),
     ("PUT", "/api/engines/preferred", {"engine": "e"}, 409),
-    ("POST", "/api/engines/update", {}, 409),
 ]
 
 
@@ -352,7 +348,7 @@ def test_the_setting_on_registers_the_list_and_remove_tools() -> None:
     before = {t.name for t in mcp_server.build_mcp_server()._tool_manager.list_tools()}
     cfg.mcp_engines_enabled = True
     after = {t.name for t in mcp_server.build_mcp_server()._tool_manager.list_tools()}
-    assert {"engine_list", "engine_remove", "engine_update"} <= after - before
+    assert {"engine_list", "engine_remove"} <= after - before
 
 
 def test_a_rest_remove_does_not_block_the_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:

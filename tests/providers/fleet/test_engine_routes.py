@@ -19,7 +19,6 @@ from lilbee.providers.fleet import engine_store
 from lilbee.providers.fleet.engine_store import (
     PARTIAL_DIR,
     ChecksumError,
-    EngineConflictError,
     EngineDiskError,
     EngineStore,
     LicenceRefusedError,
@@ -152,13 +151,17 @@ def test_damaged_build_is_fetched_and_replaced(
     assert len(store.installed()) == 1
 
 
-def test_installed_build_of_another_wheel_conflicts_before_any_fetch(
-    store: EngineStore, wheel: tuple[Path, str]
+def test_a_build_of_another_wheel_is_fetched_and_replaced(
+    store: EngineStore, wheel: tuple[Path, str], tmp_path: Path
 ) -> None:
     path, sha = wheel
     store.install_from_wheel(lock_of(sha), path)
-    with pytest.raises(EngineConflictError, match="different wheel"):
-        store.ensure(lock_of("b" * 64), never_called)
+    other = tmp_path / "other.whl"
+    new_sha = make_wheel(other, body="#!/bin/sh\nexit 0\n")
+
+    build = store.ensure(lock_of(new_sha), lambda _lock, _dest: other)
+
+    assert store.complete_build(lock_of(new_sha)) == build
 
 
 def test_licence_outside_the_list_is_refused_before_any_download(store: EngineStore) -> None:

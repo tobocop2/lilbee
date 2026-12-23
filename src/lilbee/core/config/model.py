@@ -90,7 +90,7 @@ CONTROL_CHARACTER = re.compile(r"[\x00-\x1f\x7f]")
 # Model roles that can be off. An empty LILBEE_<FIELD> or config.toml value
 # clears one of these; on every other field an empty value counts as unset.
 CLEARABLE_MODEL_FIELDS = frozenset({"vision_model", "reranker_model"})
-_BLANK_TURNS_OFF = frozenset({"engine_index_url", "release_check_url"})
+_BLANK_TURNS_OFF = frozenset({"release_check_url"})
 
 # What a refused value is not, by pydantic error type. An error outside this
 # map carries its own text.
@@ -113,10 +113,6 @@ _EXPECTED_BY_ERROR: dict[str, str] = {
 }
 _VALUE_ERROR_PREFIX = "Value error, "
 _USES_ITS_DEFAULT = "uses its default"
-ENGINE_INDEX_URL = (
-    "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-index/"
-    "engine_packs.json"
-)
 RELEASE_CHECK_URL = "https://api.github.com/repos/tobocop2/lilbee/releases/latest"
 
 # An address can hold a user name and a password, so a refusal does not repeat its value.
@@ -517,7 +513,6 @@ class Config(BaseSettings):
     # Path to a llama-server binary. Empty = the bundled lilbee-engine-llama-cpp wheel
     # binary, else the llama.cpp pack installed on first use, else a llama-server on PATH.
     llama_server_path: str = ConfigField(default="", writable=True)
-    engine_index_url: str = ConfigField(default=ENGINE_INDEX_URL, writable=True)
     release_check_url: str = ConfigField(default=RELEASE_CHECK_URL, writable=True)
     # Per-server local model-manager URLs. Blank means "use the server's spec
     # default" (resolved in providers.local_servers.config_urls); the default

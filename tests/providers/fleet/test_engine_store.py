@@ -1437,17 +1437,211 @@ def test_wheel_without_a_bin_tool_is_refused(store: EngineStore, tmp_path: Path)
     assert store.installed() == []
 
 
-def test_second_wheel_with_another_sha_is_refused_and_keeps_the_build(
+def test_an_install_of_the_pin_replaces_a_build_from_another_wheel(
     store: EngineStore, wheel: tuple[Path, str], tmp_path: Path
 ) -> None:
     path, sha = wheel
     store.install_from_wheel(pin(sha), path)
     other = tmp_path / "other.whl"
     other_sha = evil_wheel(other, "lilbee_engine_fx/extra.txt")
-    with pytest.raises(EngineConflictError, match="different wheel than its pin"):
+    with pytest.raises(EngineConflictError, match="Run lilbee engine install fx"):
+        store.complete_build(pin(other_sha))
+    store.install_from_wheel(pin(other_sha), other)
+    assert [b.sha256 for b in store.installed()] == [other_sha]
+    assert (store.root / "fx" / "1-cpu" / "lilbee_engine_fx" / "extra.txt").is_file()
+    assert names(store.root / "fx") == ["1-cpu"]
+
+
+@pytest.mark.parametrize("by_hand", [False, True])
+def test_ensure_replaces_a_build_from_another_wheel(
+    store: EngineStore, wheel: tuple[Path, str], tmp_path: Path, by_hand: bool
+) -> None:
+    path, sha = wheel
+    store.install_from_wheel(pin(sha), path)
+    other = tmp_path / "other.whl"
+    lock = pin(evil_wheel(other, "lilbee_engine_fx/extra.txt"))
+    if by_hand:
+        store.pack_path(lock).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(other, store.pack_path(lock))
+
+    build = store.ensure(lock, lambda _lock, _held: other)
+
+    assert (build / "lilbee_engine_fx" / "extra.txt").is_file()
+    assert store.complete_build(lock) == build
+
+
+class _Stopped(BaseException):
+    """Stands for a process that stops in the middle of a swap."""
+
+
+def _rebuilt_pack(store: EngineStore, wheel: tuple[Path, str], tmp_path: Path) -> tuple[Path, str]:
+    """Install the build of *wheel*, then make a second wheel of the same version."""
+    path, sha = wheel
+    store.install_from_wheel(pin(sha), path)
+    other = tmp_path / "other.whl"
+    return other, evil_wheel(other, "lilbee_engine_fx/extra.txt")
+
+
+def _fail_the_new_build(monkeypatch: pytest.MonkeyPatch, fault: BaseException) -> None:
+    """Make the rename of the stage folder onto the final name raise *fault*."""
+    real = engine_store.replace_past_sharing_refusal
+
+    def replace_unless_stage(source: Path, target: Path) -> None:
+        if source.name.startswith(engine_store.STAGE_PREFIX):
+            raise fault
+        real(source, target)
+
+    monkeypatch.setattr(engine_store, "replace_past_sharing_refusal", replace_unless_stage)
+
+
+def test_a_replace_that_cannot_rename_the_new_build_keeps_the_old_one(
+    store: EngineStore,
+    wheel: tuple[Path, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    other, other_sha = _rebuilt_pack(store, wheel, tmp_path)
+    _fail_the_new_build(monkeypatch, PermissionError("held"))
+
+    with pytest.raises(PermissionError, match="held"):
         store.install_from_wheel(pin(other_sha), other)
-    assert store.installed()[0].sha256 == sha
-    assert not (store.root / "fx" / "1-cpu" / "lilbee_engine_fx" / "extra.txt").exists()
+
+    assert [b.sha256 for b in store.installed()] == [wheel[1]]
+    assert names(store.root / "fx") == ["1-cpu"]
+
+
+def test_a_replace_that_cannot_delete_the_old_build_installs_the_new_one(
+    store: EngineStore,
+    wheel: tuple[Path, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    other, other_sha = _rebuilt_pack(store, wheel, tmp_path)
+    real = engine_store.delete_tree
+
+    def delete_unless_old(path: Path) -> bool:
+        if path.name.startswith(".old-"):
+            raise OSError("cannot delete")
+        return real(path)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(engine_store, "delete_tree", delete_unless_old)
+        store.install_from_wheel(pin(other_sha), other)
+
+    assert [b.sha256 for b in store.installed()] == [other_sha]
+    [left] = [name for name in names(store.root / "fx") if name != "1-cpu"]
+    assert [p.name for p in store.sweep()] == [left]
+    assert [b.sha256 for b in store.installed()] == [other_sha]
+
+
+def test_the_next_start_restores_a_build_whose_replace_stopped(
+    store: EngineStore,
+    wheel: tuple[Path, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    other, other_sha = _rebuilt_pack(store, wheel, tmp_path)
+    with monkeypatch.context() as patched:
+        _fail_the_new_build(patched, _Stopped())
+        with pytest.raises(_Stopped):
+            store.install_from_wheel(pin(other_sha), other)
+    assert store.installed() == []
+    (store.root / "fx" / ".stage-left").mkdir()
+
+    gone = store.sweep()
+
+    assert [p.name for p in gone] == [".stage-left"]
+    assert [b.sha256 for b in store.installed()] == [wheel[1]]
+    assert names(store.root / "fx") == ["1-cpu"]
+
+
+def test_a_replace_that_cannot_move_the_old_build_keeps_it(
+    store: EngineStore,
+    wheel: tuple[Path, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    other, other_sha = _rebuilt_pack(store, wheel, tmp_path)
+    monkeypatch.setattr(Path, "rename", mock.Mock(side_effect=PermissionError("refused")))
+
+    with pytest.raises(engine_store.ReadOnlyFolderError):
+        store.install_from_wheel(pin(other_sha), other)
+
+    assert [b.sha256 for b in store.installed()] == [wheel[1]]
+
+
+def _in_use_refusal(retry: str) -> str:
+    text = f"Engine fx 1 (cpu) is in use. Stop the engine with 'lilbee engine stop' and {retry}."
+    return f"^{re.escape(text)}$"
+
+
+def _lose_the_rename_to_a_launch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse each rename as Windows does for a launch that opens the build after the probe."""
+    launched: list[bool] = []
+
+    def refuse(_source: Path, _target: Path) -> None:
+        launched.append(True)
+        raise PermissionError("open")
+
+    monkeypatch.setattr(Path, "rename", refuse)
+    monkeypatch.setattr(engine_store, "build_in_use", lambda _build: bool(launched))
+
+
+def test_a_replace_whose_rename_meets_a_launch_says_to_install_again(
+    store: EngineStore,
+    wheel: tuple[Path, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    other, other_sha = _rebuilt_pack(store, wheel, tmp_path)
+    _lose_the_rename_to_a_launch(monkeypatch)
+
+    refusal = _in_use_refusal("install it again")
+    with pytest.raises(engine_store.EngineInUseError, match=refusal):
+        store.install_from_wheel(pin(other_sha), other)
+
+
+def test_a_remove_whose_rename_meets_a_launch_says_to_remove_again(
+    store: EngineStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    installed_store(store, tmp_path)
+    _lose_the_rename_to_a_launch(monkeypatch)
+
+    with pytest.raises(engine_store.EngineInUseError, match=_in_use_refusal("remove it again")):
+        store.remove("fx", "1", "cpu", in_use=lambda *_name: False)
+
+
+def test_a_replace_of_a_build_a_launch_takes_after_the_check_says_to_install_again(
+    store: EngineStore,
+    wheel: tuple[Path, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    other, other_sha = _rebuilt_pack(store, wheel, tmp_path)
+    taken: list[BuildHolds] = []
+    check = _launch_after_the_check(store.root / "fx" / "1-cpu", taken)
+    monkeypatch.setattr(engine_store, "launch_uses_engine", check)
+    refusal = _in_use_refusal("install it again")
+    try:
+        with pytest.raises(engine_store.EngineInUseError, match=refusal):
+            store.install_from_wheel(pin(other_sha), other)
+    finally:
+        for holds in taken:
+            holds.close()
+
+    assert [b.sha256 for b in store.installed()] == [wheel[1]]
+
+
+def test_an_install_replaces_a_file_in_the_place_of_a_build(
+    store: EngineStore, wheel: tuple[Path, str]
+) -> None:
+    path, sha = wheel
+    (store.root / "fx").mkdir(parents=True)
+    (store.root / "fx" / "1-cpu").write_text("not a build", encoding="utf-8")
+
+    store.install_from_wheel(pin(sha), path)
+
+    assert [b.sha256 for b in store.installed()] == [sha]
     assert names(store.root / "fx") == ["1-cpu"]
 
 
@@ -2181,7 +2375,7 @@ def test_prune_engines_keeps_the_running_build_and_removes_the_stale_one(
     store = EngineStore(engine_store.engines_root(tmp_path / "models"))
     installed_store(store, tmp_path, ("1", "2", "3"))
     monkeypatch.setattr(
-        "lilbee.providers.fleet.engines.choice.release_pins", lambda _b: {("fx", "3", "cpu")}
+        "lilbee.providers.fleet.engines.choice.release_pins", lambda _b, _s: {("fx", "3", "cpu")}
     )
     holds = BuildHolds([store.root / "fx" / "2-cpu"])
     try:
@@ -2370,7 +2564,15 @@ class _PinnedAdapter:
     bundled = False
 
     def __init__(self, version: str, backend: object) -> None:
-        self._pin = {"engine": "fx", "version": version, "backend": backend}
+        self._pin = {
+            "engine": "fx",
+            "version": version,
+            "backend": backend,
+            "sha256": "0" * 64,
+            "tool": "server",
+            "licenses": ["MIT"],
+            "platforms": {},
+        }
 
     def pin_record(self) -> dict[str, object]:
         return self._pin
@@ -2386,7 +2588,9 @@ def _pruned_models(tmp_path: Path, monkeypatch, adapter: object, versions: tuple
     monkeypatch.setenv("LILBEE_DATA", str(tmp_path / "data"))
     for var in ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
         monkeypatch.setenv(var, str(tmp_path / "xdg"))
-    installed_store(EngineStore(tmp_path / "engines"), tmp_path, versions)
+    sha = installed_store(EngineStore(tmp_path / "engines"), tmp_path, versions)
+    if isinstance(adapter, _PinnedAdapter):
+        adapter._pin["sha256"] = sha
     return tmp_path / "models"
 
 
@@ -2510,8 +2714,10 @@ _HYPHEN_BACKEND = "cuda128-sm89"
 
 def _install_hyphen_backend(tmp_path: Path, version: str = "3") -> Path:
     """Install an fx build whose backend holds a hyphen; return the build directory."""
-    path = tmp_path / "fx-hyphen.whl"
-    sha = make_wheel(path)
+    path = tmp_path / "fx.whl"
+    if not path.is_file():
+        make_wheel(path)
+    sha = hashlib.sha256(path.read_bytes()).hexdigest()
     lock = PinLock("fx", version, _HYPHEN_BACKEND, {}, ("MIT",), sha, "server")
     return EngineStore(tmp_path / "engines").install_from_wheel(lock, path)
 
@@ -2521,6 +2727,7 @@ def test_prune_engines_keeps_the_current_pin_when_its_backend_holds_a_hyphen(
 ) -> None:
     adapter = _PinnedAdapter("3", _HYPHEN_BACKEND)
     models = _pruned_models(tmp_path, monkeypatch, adapter, ("1",))
+    assert engine_store.prune_engines(models) == []
     build = _install_hyphen_backend(tmp_path)
     assert [p.name for p in engine_store.prune_engines(models)] == ["1-cpu"]
     assert build.is_dir()
@@ -2593,7 +2800,7 @@ def test_prune_keeps_a_damaged_build_when_a_launch_uses_any_reading(store: Engin
         ("1.0.0-rc1", _HYPHEN_BACKEND),
     ],
 )
-def test_prune_engines_keeps_a_pinned_build_with_no_record(
+def test_prune_engines_keeps_every_build_beside_a_pinned_build_with_no_record(
     tmp_path: Path, monkeypatch, version: str, backend: str
 ) -> None:
     models = _pruned_models(tmp_path, monkeypatch, _PinnedAdapter(version, backend), ("1",))
@@ -2601,17 +2808,17 @@ def test_prune_engines_keeps_a_pinned_build_with_no_record(
     pinned.mkdir()
     stale = tmp_path / "engines" / "fx" / f"0.1-{_HYPHEN_BACKEND}"
     stale.mkdir()
-    assert sorted(p.name for p in engine_store.prune_engines(models)) == sorted(
-        ["1-cpu", stale.name]
-    )
+    assert engine_store.prune_engines(models) == []
     assert pinned.is_dir()
+    assert stale.is_dir()
 
 
 @pytest.mark.parametrize(("pin_version", "stale"), [("3", "3-1-cpu"), ("1.0.0", "1.0.0-rc1-cpu")])
 def test_prune_engines_keeps_a_stale_build_with_no_record_that_starts_with_the_pinned_version(
     tmp_path: Path, monkeypatch, pin_version: str, stale: str
 ) -> None:
-    models = _pruned_models(tmp_path, monkeypatch, _PinnedAdapter(pin_version, "cpu"), ("1",))
+    adapter = _PinnedAdapter(pin_version, "cpu")
+    models = _pruned_models(tmp_path, monkeypatch, adapter, ("1", pin_version))
     ambiguous = tmp_path / "engines" / "fx" / stale
     ambiguous.mkdir()
     assert [p.name for p in engine_store.prune_engines(models)] == ["1-cpu"]
@@ -2694,18 +2901,24 @@ def test_prune_engines_never_prunes_a_build_of_a_bundled_adapter(
     monkeypatch.setitem(choice.ADAPTERS, EngineName.MISTRAL, shipped)
     other = _PinnedAdapter("9", "cpu")
     other._pin["engine"] = "other"
+    wheel = tmp_path / "fx.whl"
+    sha = other._pin["sha256"] = hashlib.sha256(wheel.read_bytes()).hexdigest()
+    lock = PinLock("other", "9", "cpu", {}, ("MIT",), sha, "server")
+    EngineStore(tmp_path / "engines").install_from_wheel(lock, wheel)
     monkeypatch.setitem(choice.ADAPTERS, EngineName.LLAMA, other)
     (tmp_path / "engines" / "other" / "1-cpu").mkdir(parents=True)
     gone = engine_store.prune_engines(models)
     assert [p.parent.name for p in gone] == ["other"]
+    assert _versions(tmp_path) == ["1", "9"]
+
+
+@pytest.mark.parametrize("backend", ["cpu", None])
+def test_prune_engines_keeps_the_old_build_until_the_pin_is_installed(
+    tmp_path: Path, monkeypatch, backend: str | None
+) -> None:
+    models = _pruned_models(tmp_path, monkeypatch, _PinnedAdapter("3", backend), ("1",))
+    assert engine_store.prune_engines(models) == []
     assert _versions(tmp_path) == ["1"]
-
-
-def test_prune_engines_removes_a_store_holding_only_an_old_pin(tmp_path: Path, monkeypatch) -> None:
-    models = _pruned_models(tmp_path, monkeypatch, _PinnedAdapter("3", "cpu"), ("1",))
-    gone = engine_store.prune_engines(models)
-    assert [p.name for p in gone] == ["1-cpu"]
-    assert _versions(tmp_path) == []
 
 
 def test_prune_engines_lets_a_probe_error_reach_the_caller(tmp_path: Path, monkeypatch) -> None:

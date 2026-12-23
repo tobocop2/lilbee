@@ -26,7 +26,6 @@ from lilbee.providers.fleet.engine_manifest import (
     pack_digest,
     pack_licences,
     pack_platforms,
-    pinned_version,
 )
 from lilbee.providers.fleet.engines.base import (
     PORT_SLOT,
@@ -258,15 +257,14 @@ class MlxAdapter:
         from lilbee.catalog.runnable import session_host
 
         host = session_host()
-        version = pinned_version(self.name.value, _VERSION, host, _METAL)
         return {
             "engine": self.name.value,
-            "version": version,
+            "version": _VERSION,
             "backend": _METAL,
-            "sha256": pack_digest(self.name.value, version, host, _METAL),
+            "sha256": pack_digest(self.name.value, _VERSION, host, _METAL),
             "tool": _TOOL,
             "launch": ["{binary}", "--model", "{model}", "--host", _HOST, "--port", PORT_SLOT],
-            "platforms": pack_platforms(self.name.value, version, host, _METAL),
+            "platforms": pack_platforms(self.name.value, _VERSION, host, _METAL),
             "memory": {"sizing": None, "rule": MemoryKind.FIXED_RESERVE.value},
             "licenses": pack_licences(self.name.value, host, _METAL, _LICENCES),
         }

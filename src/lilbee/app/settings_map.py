@@ -1626,13 +1626,6 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         help_text="llama-server path (empty: bundled wheel, the engine pack, then PATH)",
         advanced=True,
     ),
-    "engine_index_url": SettingDef(
-        str,
-        nullable=False,
-        group=SettingGroup.LOCAL_SERVERS,
-        help_text="URL of the list of engine packs that engine update reads (empty: off)",
-        advanced=True,
-    ),
     "release_check_url": SettingDef(
         str,
         nullable=False,

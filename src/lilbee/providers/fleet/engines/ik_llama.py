@@ -23,7 +23,6 @@ from lilbee.providers.fleet.engine_manifest import (
     pack_digest,
     pack_licences,
     pack_platforms,
-    pinned_version,
 )
 from lilbee.providers.fleet.engine_store import EngineStore, engines_root
 from lilbee.providers.fleet.engines.base import (
@@ -170,14 +169,13 @@ class IkLlamaAdapter:
 
         host = session_host()
         backend = self.pick_build(host).backend
-        version = pinned_version(self.name.value, VERSION, host, backend)
-        platforms = pack_platforms(self.name.value, version, host, backend)
+        platforms = pack_platforms(self.name.value, VERSION, host, backend)
         return {
             "engine": self.name.value,
-            "version": version,
+            "version": VERSION,
             "upstream_ref": IK_LLAMA_COMMIT,
             "backend": backend.value,
-            "sha256": pack_digest(self.name.value, version, host, backend),
+            "sha256": pack_digest(self.name.value, VERSION, host, backend),
             "tool": EngineTool.LLAMA_SERVER.value,
             "launch": _PIN_LAUNCH,
             "platforms": platforms,

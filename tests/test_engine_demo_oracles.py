@@ -67,7 +67,6 @@ def _build(engine: str = _ENGINE, version: str = _PIN) -> dict[str, object]:
         "backend": "cpu",
         "not_run_on": [],
         "differs_from_pin": False,
-        "update": None,
     }
 
 
@@ -694,7 +693,7 @@ def _run1() -> dict[str, Any]:
     for step in payload["steps"]:
         if step["name"].startswith("engine-list"):
             listing = json.loads(step["stdout"])
-            builds = [{**b, "differs_from_pin": False, "update": None} for b in listing["builds"]]
+            builds = [{**b, "differs_from_pin": False} for b in listing["builds"]]
             added = {"builds": builds, "damaged": [], "notice": None, "server_build": None}
             step["stdout"] = json.dumps({**listing, **added})
     return payload

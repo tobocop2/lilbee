@@ -134,14 +134,12 @@ def _isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     snapshot = cfg.model_copy()
     monkeypatch.setenv("LILBEE_DATA", str(tmp_path))
     monkeypatch.setenv("LILBEE_MCP_ENGINES_ENABLED", "true")
-    monkeypatch.setenv("LILBEE_ENGINE_INDEX_URL", "")
     cfg.data_root = tmp_path
     cfg.models_dir = tmp_path / "models"
     cfg.allow_http_engines = True
     cfg.mcp_engines_enabled = True
     cfg.preferred_engine = EngineSetting.AUTO
     cfg.engine_choices = None
-    cfg.engine_index_url = ""
     monkeypatch.setitem(choice.ADAPTERS, EngineName.LLAMA, GGUF_ENGINE)  # type: ignore[arg-type]
     monkeypatch.setattr(runnable, "detect", _live_host)
     yield
@@ -483,15 +481,15 @@ def test_a_licence_off_the_permissive_list_is_refused(
     assert _builds() == []
 
 
-def test_a_build_of_another_wheel_is_refused_not_replaced(
+def test_an_install_replaces_a_build_of_another_wheel(
     good: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     engine_service.install(ENGINE.value, good)
     other = tmp_path / "other.whl"
     sha = make_wheel(other, package="lilbee_engine_other")
     monkeypatch.setitem(choice.ADAPTERS, ENGINE, StandIn(sha))  # type: ignore[arg-type]
-    with pytest.raises(engine_service.EngineRefusedError, match="different wheel than its pin"):
-        engine_service.install(ENGINE.value, other)
+    engine_service.install(ENGINE.value, other)
+    assert ENGINE in installed_engines()
     assert _builds() == [(ENGINE.value, VERSION, "cpu")]
 
 
@@ -560,7 +558,6 @@ def test_every_surface_marks_the_second_build_with_the_same_term(
             "backend": backend,
             "not_run_on": mock.ANY,
             "differs_from_pin": differs,
-            "update": None,
         }
         for version, backend, differs in [(VERSION, "cpu", False), (VERSION, "cuda", True)]
     ]
@@ -704,7 +701,8 @@ def test_the_cli_lists_a_build_that_differs_from_the_pin_on_one_line(
     engine_service.install(ENGINE.value, good)
     monkeypatch.setitem(choice.ADAPTERS, ENGINE, StandIn("0" * 64))  # type: ignore[arg-type]
     output = " ".join(CliRunner().invoke(cli_app, ["engine", "list"]).output.split())
-    assert output.count(ENGINE.value) == 1
+    assert output.count(f"{ENGINE} not installed") == 1
+    assert f"lilbee engine install {ENGINE}" in output
     assert f"{ENGINE} not installed: the installed build {VERSION} (cpu) differs from the pin" in (
         output
     )

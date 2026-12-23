@@ -4,22 +4,15 @@ from __future__ import annotations
 
 import copy
 import hashlib
-import http.server
 import json
 import shutil
-import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from lilbee.core.config import cfg
-from lilbee.core.config.model import ENGINE_INDEX_URL
-from lilbee.providers.fleet import engine_manifest
-from lilbee.providers.fleet.engine_index import fetch_index
-from lilbee.providers.fleet.engine_record import PACKAGES_URL, RECORD_FILE, build_manifests
-from lilbee.providers.fleet.engine_store import engines_root
+from lilbee.providers.fleet.engine_record import PACKAGES_URL, build_manifests
 from tests._pack_tools import (
     FIXTURES,
     PINS,
@@ -31,7 +24,6 @@ from tests._pack_tools import (
     read_json,
     releases_by_tag,
 )
-from tests.test_engine_update import HOST
 
 ROCM = "lilbee_engine_llama_cpp-1.12032.1-4.rocm-py3-none-manylinux_2_34_x86_64.whl"
 
@@ -244,31 +236,6 @@ def test_unreadable_releases_write_nothing(
     assert lane.text("engine_packs.json") == "[]"
 
 
-def test_the_list_the_tool_writes_is_the_index_lilbee_reads(lane: Lane) -> None:
-    lane.publish(UNSHIPPED)
-    body = lane.run().rows.encode()
-
-    class ListFile(http.server.BaseHTTPRequestHandler):
-        def do_GET(self) -> None:
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-        def log_message(self, format: str, *args: object) -> None:
-            return None
-
-    name = ENGINE_INDEX_URL.rsplit("/", 1)[-1]
-    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), ListFile) as server:
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        try:
-            rows = fetch_index(f"http://127.0.0.1:{server.server_address[1]}/{name}")
-        finally:
-            server.shutdown()
-    assert name == RECORD_FILE
-    assert rows == json.loads(body)
-
-
 TEI_RELEASE = "engine-packs-20261208-tei"
 
 
@@ -345,11 +312,6 @@ def test_a_version_move_keeps_the_row_an_older_install_counts(
     before, after = rows_by_file(committed()[0]), rows_by_file(done.rows)
     assert set(after) == set(before) | set(moved_names("1.9.5").values())
     assert {name: after[name] for name in before} == before
-    table = build_manifests(json.loads(done.rows))
-    monkeypatch.setattr(engine_manifest, "MANIFESTS", table)
-    monkeypatch.setattr(cfg, "models_dir", tmp_path / "models")
-    (engines_root(cfg.models_dir) / "tei" / f"1.9.4-{CUDA_CELL}").mkdir(parents=True)
-    assert engine_manifest.pinned_version("tei", "1.9.5", HOST, CUDA_CELL) == "1.9.4"
 
 
 def test_a_third_version_drops_the_oldest(lane: Lane) -> None:

@@ -173,7 +173,6 @@ def test_l2_every_json_row_has_not_run_on(unproven: None, wheel: Path) -> None:
             "backend": "cpu",
             "not_run_on": [DEVICE],
             "differs_from_pin": False,
-            "update": None,
         }
     ]
     assert listed["experimental"] == {ENGINE.value: [DEVICE]}

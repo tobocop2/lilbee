@@ -2,11 +2,11 @@
 
 Usage: apply_pack_manifests.py
 
-Rewrites engine_packs.json, the list lilbee reads at ``engine_index_url``, and
+Rewrites engine_packs.json, the list compiled into lilbee, and
 engine_licences.json. A release that fails a check is skipped whole and printed as
 ``failed <engine>: <tag>: <reason>``. A moved cell is printed as
 ``changed <engine> <cell>: <file>``. A new version of a cell stands beside
-the one before it, for the installs that hold the older build. The exit code
+the one before it. The exit code
 is 1 when a release failed or the releases cannot be read.
 """
 
@@ -21,7 +21,6 @@ from pathlib import Path
 from typing import Any
 
 from gen_engine_pins import read_pins
-from lilbee.providers.fleet.engine_index import public_version
 from lilbee.providers.fleet.engine_record import (
     LICENCE_FILE,
     PACKAGES_URL,
@@ -29,6 +28,7 @@ from lilbee.providers.fleet.engine_record import (
     PackRecordError,
     WheelCell,
     build_manifests,
+    public_version,
     wheel_cell,
 )
 from pack_manifest import (

@@ -25,7 +25,6 @@ from lilbee.providers.fleet.engine_manifest import (
     pack_digest,
     pack_licences,
     pack_platforms,
-    pinned_version,
 )
 from lilbee.providers.fleet.engines.base import (
     PORT_SLOT,
@@ -343,13 +342,12 @@ class MistralAdapter:
 
         host = session_host()
         backend = self.pick_build(host).backend or _CPU
-        version = pinned_version(self.name.value, _VERSION, host, backend)
-        platforms = pack_platforms(self.name.value, version, host, backend)
+        platforms = pack_platforms(self.name.value, _VERSION, host, backend)
         return {
             "engine": self.name.value,
-            "version": version,
+            "version": _VERSION,
             "backend": backend,
-            "sha256": pack_digest(self.name.value, version, host, backend),
+            "sha256": pack_digest(self.name.value, _VERSION, host, backend),
             "tool": _TOOL,
             "launch": [_TOOL, "serve"],
             "platforms": platforms,

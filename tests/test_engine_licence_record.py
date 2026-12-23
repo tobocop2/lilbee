@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
+from importlib import resources
 from typing import Any
 
 import pytest
 
 from lilbee.catalog import runnable
 from lilbee.providers.fleet import engine_manifest, host_caps
-from lilbee.providers.fleet.engine_index import compiled_rows
-from lilbee.providers.fleet.engine_record import load_licences, wheel_cell
+from lilbee.providers.fleet.engine_record import RECORD_FILE, load_licences, wheel_cell
 from lilbee.providers.fleet.engine_store import NOTICE_RULES, licence_permitted
 from lilbee.providers.fleet.engines import ik_llama, lemonade, mistral, openvino, ovms
 from lilbee.providers.fleet.engines.base import EngineName
@@ -89,6 +90,7 @@ def test_an_unrecorded_cell_keeps_the_licence_terms_of_its_adapter(
 def test_every_published_wheel_has_a_permitted_licence_in_the_record() -> None:
     record = load_licences()
     notices = frozenset(rule.file for rule in NOTICE_RULES.values())
-    for row in compiled_rows():
+    compiled = resources.files("lilbee.providers.fleet").joinpath(RECORD_FILE)
+    for row in json.loads(compiled.read_text(encoding="utf-8")):
         parts = wheel_cell(row["file"], row["file"])
         assert licence_permitted(record[parts.engine][parts.key], notices), row["file"]

@@ -52,10 +52,6 @@ surface = "tui-key:CrawlDialog:escape:cancel"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:EnginesPane:u:update_build"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:FleetDrawer:ctrl+s:apply"
 issue = "#2070"
 

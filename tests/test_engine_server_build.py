@@ -10,7 +10,6 @@ import stat
 import sys
 import types
 import zipfile
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -36,8 +35,7 @@ from lilbee.core.config import cfg
 from lilbee.core.health_warnings import WarningCode
 from lilbee.mcp_server import engine_list_tool
 from lilbee.providers.base import ProviderError, ProviderErrorKind
-from lilbee.providers.fleet import binary, engine_update, first_use, router_install
-from lilbee.providers.fleet.engine_index import CACHE_NAME
+from lilbee.providers.fleet import binary, first_use, router_install
 from lilbee.providers.fleet.engine_store import EngineStore, PinLock, engines_root
 from lilbee.providers.fleet.engines import LLAMA, ik_llama, llama_build
 from lilbee.providers.fleet.engines.llama_build import BuildState, server_build
@@ -47,7 +45,6 @@ from lilbee.server import handlers
 from lilbee.server.route_names import name_engine_list, name_routes, name_tools
 from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
-from tests.test_engine_index import _base, _row
 from tests.test_fleet_client import _unprobed_client
 
 pytestmark = [
@@ -76,7 +73,6 @@ def _old(build: int, commit: str = "e2ef8fe42") -> str:
 def _host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """A Linux CPU host with no engine, and a list of the install calls made."""
     cfg.models_dir = tmp_path / "models"
-    cfg.engine_index_url = ""
     cfg.llama_server_path = ""
     cfg.chat_model = LOCAL_MODEL
     cfg.embedding_model = ""
@@ -151,14 +147,6 @@ def _pack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: str) -> Path
     pinned = {**LLAMA.pack_pin(), "version": version, "backend": "cpu"}
     monkeypatch.setattr(type(LLAMA), "pack_pin", lambda _self: pinned)
     return next(b.binary for b in store.installed() if b.binary is not None)
-
-
-@dataclass
-class _Offer:
-    engine: str
-    version: str
-    backend: str
-    new_version: str
 
 
 @pytest.mark.parametrize(
@@ -300,78 +288,14 @@ def test_a_pack_engine_is_identified_by_its_version(
     assert (found.source, found.state) == (binary.EngineSource.PACK, state)
 
 
-@pytest.mark.parametrize(
-    ("offered", "names_update"),
-    [
-        ([], False),
-        ([(f"1.{OLD_BUILD}.2", "cpu")], False),
-        ([(f"1.{BASE}.1", "cuda")], False),
-        ([(f"1.{BASE}.1", "cpu")], True),
-    ],
-)
-def test_the_pack_remedy_follows_the_offered_updates(
-    offered: list[tuple[str, str]],
-    names_update: bool,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    running = f"1.{OLD_BUILD}.1"
-    _pack(tmp_path, monkeypatch, running)
-    offers = [_Offer("llama.cpp", running, backend, new) for new, backend in offered]
-    found = server_build(offers)
-    assert found is not None
-    assert ("lilbee engine update llama.cpp" in str(found.remedy)) is names_update
-    if not names_update:
-        assert LLAMA_CPP_BASE_BUILD in str(found.remedy)
-
-
-def _publish(new_build: int) -> None:
-    """Cache a published list with one llama.cpp pack that needs lilbee 9.9."""
-    row = _row(_base("llama.cpp"), version=f"1.{new_build}.1", lilbee=">=9.9,<10")
-    folder = engines_root(cfg.models_dir)
-    folder.mkdir(parents=True, exist_ok=True)
-    # The process reads the cached list once, so it is written before the first read.
-    (folder / CACHE_NAME).write_text(json.dumps([row]), encoding="utf-8")
-    cfg.engine_index_url = "https://example.test/list.json"
-
-
-@pytest.mark.parametrize(("new_build", "names_update"), [(BASE, True), (BASE - 1, False)])
-def test_without_offers_the_cached_pack_list_decides_the_remedy(
-    new_build: int, names_update: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    other, running = f"1.{OLD_BUILD - 50}.1", f"1.{OLD_BUILD - 5}.1"
-    _publish(new_build)
-    _pack(tmp_path, monkeypatch, other)
-    _pack(tmp_path, monkeypatch, running)
-    store = EngineStore(engines_root(cfg.models_dir))
-    # The build that does not run comes first, so the search must go past it.
-    assert [b.version for b in store.installed()] == [other, running]
-    monkeypatch.setattr(llama_build, "installed_version", {"lilbee": "9.9.0"}.__getitem__)
-    found = server_build()
-    assert found is not None
-    assert ("lilbee engine update llama.cpp" in str(found.remedy)) is names_update
-
-
-def test_a_build_that_does_not_run_takes_no_offer_from_the_cache(
+def test_an_older_pack_says_that_no_newer_pack_is_published(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _pack(tmp_path, monkeypatch, f"1.{OLD_BUILD}.1")
-    other = {**LLAMA.pack_pin(), "backend": "cuda"}
-    monkeypatch.setattr(type(LLAMA), "pack_pin", lambda _self: other)
-    asked: list[object] = []
-    monkeypatch.setattr(engine_update, "newer_pack", lambda *a: asked.append(a))
-    remedy = llama_build._cached_offers(("llama.cpp", other["version"], "cuda"))
-    assert (remedy, asked) == ([], [])
-
-
-def test_without_offers_an_empty_pack_list_names_no_update(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _pack(tmp_path, monkeypatch, f"1.{OLD_BUILD}.1")
-    monkeypatch.setattr(engine_update, "newer_pack", lambda *_a: None)
     found = server_build()
     assert found is not None
-    assert "published yet" in str(found.remedy)
+    expected = f"No llama.cpp pack at build {LLAMA_CPP_BASE_BUILD} or newer is published yet."
+    assert found.remedy == expected
 
 
 def test_no_engine_has_no_build(_host: list[str]) -> None:
@@ -427,16 +351,17 @@ def test_no_engine_lists_a_null_server_build() -> None:
     assert _list_json()["server_build"] is None
 
 
-def test_an_engine_list_names_the_route_and_the_tool_for_the_update_command() -> None:
+def test_an_engine_list_names_the_route_and_the_tool_for_the_install_command() -> None:
     payload = {
         "damaged": [],
-        "server_build": {"remedy": "Run 'lilbee engine update llama.cpp'."},
+        "notice": None,
+        "server_build": {"remedy": "Run 'lilbee engine install llama.cpp'."},
     }
     over_http = name_engine_list(payload, name_routes)["server_build"]["remedy"]
-    assert "POST /api/engines/update" in over_http
+    assert "POST /api/engines/install" in over_http
     over_mcp = name_engine_list(payload, name_tools)["server_build"]["remedy"]
-    assert "the engine_update tool" in over_mcp
-    empty = {"damaged": [], "server_build": None}
+    assert "the engine_install tool" in over_mcp
+    empty = {"damaged": [], "notice": None, "server_build": None}
     assert name_engine_list(empty, name_routes)["server_build"] is None
 
 
@@ -597,14 +522,3 @@ async def test_the_engines_tab_names_an_older_engine(
         text = str(hint.render())
     assert (PHRASE in text) is shown
     assert (str(server) in text) is shown
-
-
-def test_the_list_of_the_service_uses_its_own_offers(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    running = f"1.{OLD_BUILD}.1"
-    _pack(tmp_path, monkeypatch, running)
-    offers = [_Offer("llama.cpp", running, "cpu", f"1.{BASE}.1")]
-    monkeypatch.setattr(engine_service, "available_updates", lambda *_a, **_k: offers)
-    record = _list_json()["server_build"]
-    assert record["remedy"] == "Run 'lilbee engine update llama.cpp'."

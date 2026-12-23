@@ -22,6 +22,7 @@ from lilbee.providers.fleet.engines.choice import (
     choose_engine,
     installed_engines,
     loadable_refs,
+    outdated_engines,
 )
 from lilbee.providers.roles import WorkerRole
 from lilbee.runtime.console import PlainConsole, live_progress, styled
@@ -362,13 +363,15 @@ def _refuse_a_model_with_no_engine() -> None:
     refs = _registry_chat_refs()
     if not refs:
         return
+    installed = installed_engines()
     choice = choose_engine(
         fmt=model_format(refs[0]),
         host=session_host,
-        installed=installed_engines(),
+        installed=installed,
         preferred=str(cfg.preferred_engine),
         override=None,
         model=refs[0],
+        outdated=outdated_engines(installed),
     )
     if choice.name is None:
         raise RuntimeError(choice.notice)

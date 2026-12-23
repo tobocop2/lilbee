@@ -87,7 +87,6 @@ def listing() -> dict[str, object]:
                 "backend": "cpu",
                 "not_run_on": [],
                 "differs_from_pin": False,
-                "update": None,
             }
             for engine in installed()
         ]

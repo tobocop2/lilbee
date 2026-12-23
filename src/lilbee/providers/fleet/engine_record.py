@@ -8,6 +8,8 @@ from collections.abc import Mapping
 from importlib import resources
 from typing import Any, NamedTuple
 
+from packaging.version import Version
+
 PACKAGES_URL = "https://github.com/tobocop2/lilbee-engine-packs/releases/download/"
 RECORD_FILE = "engine_packs.json"
 LICENCE_FILE = "engine_licences.json"
@@ -91,6 +93,11 @@ def wheel_cell(label: str, name: str) -> WheelCell:
     os_name, arch, min_os = _host(label, wheel["platform"])
     key = f"{os_name}-{arch}-{build['backend'].replace('_', '-')}"
     return WheelCell(engine, wheel["version"], key, int(build["number"]), min_os)
+
+
+def public_version(version: str) -> Version:
+    """The public part of a wheel version: the text before a ``+`` local label."""
+    return Version(version.split("+")[0])
 
 
 def _cell(label: str, entry: Mapping[str, Any]) -> tuple[str, str, str, dict[str, Any]]:

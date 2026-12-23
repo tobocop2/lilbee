@@ -329,6 +329,7 @@ def _by_default(
     installed: InstalledEngines,
     role: WorkerRole | None,
     of_model: str,
+    outdated: Collection[EngineName],
 ) -> EngineChoice:
     """The host default with no notice, or no engine and the notice that says why."""
     default = _default(fmt, host, installed, role)
@@ -350,7 +351,9 @@ def _by_default(
             for name, answer in refused
         )
     else:
-        text = f"No installed engine loads the {fmt} format{of_model}. {LIST_HINT}"
+        old = [name for name in outdated if fmt in ADAPTERS[name].formats]
+        hint = " ".join(outdated_advice(name, host()) for name in sorted(old)) or LIST_HINT
+        text = f"No installed engine loads the {fmt} format{of_model}. {hint}"
     return EngineChoice(None, f"For {role.value}: {text}" if role else text)
 
 
@@ -364,6 +367,7 @@ def choose_engine(
     role: WorkerRole | None = None,
     model: str | None = None,
     listed: frozenset[EngineName] | None = None,
+    outdated: Collection[EngineName] = frozenset(),
 ) -> EngineChoice:
     """Pick the engine for *fmt*: the override, else the preference, else the host default.
 
@@ -374,13 +378,15 @@ def choose_engine(
     cause is specific to that role. *listed* holds the installed engines that list the
     model's architecture; only they are defaults, and a preference for another is skipped.
     ``None`` means no installed engine is known to list it, so every one stays eligible.
+    *outdated* holds the engines with a build that is not the pin; a notice names the
+    install command for them.
     """
     request = _request(preferred, override)
     of_model = f" of {model}" if model else ""
     eligible = _eligible(installed, listed)
     if request is None or _skips_preference(request, installed, eligible):
         return _telling_the_skip(
-            request, _by_default(fmt, host, eligible, role, of_model), of_model
+            request, _by_default(fmt, host, eligible, role, of_model, outdated), of_model
         )
     name, kind = request
     loads = name in engines_loading(fmt, installed)
@@ -398,7 +404,7 @@ def choose_engine(
     left = f"loads the {fmt} format"
     if name not in installed:
         reason = f"{subject} is not installed."
-        hint = f" {LIST_HINT}"
+        hint = f" {outdated_advice(EngineName(name), host()) if name in outdated else LIST_HINT}"
     elif not loads:
         reason = f"{role_subject} cannot load the {fmt} format{of_model}."
         if kind is NoticeKind.OVERRIDE_UNUSABLE:
@@ -420,7 +426,8 @@ def choose_engine(
             if candidates
             else f"No installed engine {left}."
         )
-        return EngineChoice(None, f"{reason} {tail}")
+        advice = hint if name in outdated else ""
+        return EngineChoice(None, f"{reason} {tail}{advice}")
     if loads and not serves and kind is NoticeKind.PREFERRED_UNUSABLE:
         # A preference that skips a role leaves it on the next engine without a notice.
         return EngineChoice(default, None)
@@ -458,6 +465,13 @@ def installed_engines() -> InstalledEngines:
         for name, adapter in ADAPTERS.items()
         if _is_installed(name, adapter, store)
     }
+
+
+def outdated_engines(installed: InstalledEngines) -> frozenset[EngineName]:
+    """The engines that hold a build in the store and are not in *installed*."""
+    store = EngineStore(engines_root(active_config().models_dir))
+    held = {b.engine for b in store.installed()}
+    return frozenset(name for name in ADAPTERS if name in held and name not in installed)
 
 
 class PinError(Exception):
@@ -511,6 +525,14 @@ def install_advice(adapter: EngineAdapter, host: HostCaps) -> str:
     return floor.reason if not floor.ok else f"Run lilbee engine install {adapter.name}."
 
 
+def outdated_advice(name: EngineName, host: HostCaps) -> str:
+    """The advice for an engine whose installed build is not the one this lilbee uses."""
+    return (
+        f"The installed {name} build is not the one this lilbee uses. "
+        f"{install_advice(ADAPTERS[name], host)}"
+    )
+
+
 def install_offered(name: str, host: HostCaps) -> bool:
     """True when a shipped engine *name* serves *host*, meets its OS floor and has a pack."""
     adapter = shipped_adapter(name)
@@ -560,20 +582,27 @@ def store_tool(pin: Mapping[str, Any], tool: str, host: HostCaps) -> Path | None
         raise ProviderError(str(exc)) from exc
     except BUILD_UNREADABLE:
         return None
-    return None if build is None else built_tool(build, tool)
-
-
-def built_tool(build: Path, tool: str) -> Path | None:
-    """The executable *tool* inside the build folder *build*, or ``None`` when it has none."""
+    if build is None:
+        return None
     return next((p for p in sorted(build.glob("*/bin/*")) if p.name in (tool, f"{tool}.exe")), None)
 
 
-def release_pins(builds: Sequence[tuple[str, str, str, Path]]) -> set[tuple[str, str, str]]:
+def _pin_build_complete(pin: Mapping[str, Any], store: EngineStore) -> bool:
+    """True when the store holds the complete build of *pin* for this host."""
+    from lilbee.catalog.runnable import session_host
+
+    return store.complete_build(host_lock(pin, session_host())) is not None
+
+
+def release_pins(
+    builds: Sequence[tuple[str, str, str, Path]], store: EngineStore
+) -> set[tuple[str, str, str]]:
     """The builds to keep, as (engine, version, backend), for the installed *builds*.
 
-    A build stays when its engine ships in the package, when it has the version
-    of the current pin in any backend, or when the pin names no backend. The pin
-    itself is always in the set, so a store with only older builds still prunes.
+    Every build of an engine stays while the build of its pin is not installed, and every
+    build of an engine that ships in the package stays. Otherwise the builds of the pin
+    version stay, in every backend when the pin names none. The pin itself is always in
+    the set.
     """
     keep: set[tuple[str, str, str]] = set()
     for adapter in ADAPTERS.values():
@@ -583,11 +612,14 @@ def release_pins(builds: Sequence[tuple[str, str, str, Path]]) -> set[tuple[str,
         pin = adapter.pin_record()
         named = isinstance(pin["backend"], str)
         keep.add((pin["engine"], pin["version"], pin["backend"] if named else ""))
-        keep.update(
-            (e, v, b)
-            for e, v, b, _ in builds
-            if e == pin["engine"] and (not named or v == pin["version"])
-        )
+        held = [(e, v, b) for e, v, b, _ in builds if e == pin["engine"]]
+        if not held:
+            continue
+        try:
+            replaced = _pin_build_complete(pin, store)
+        except BUILD_UNREADABLE:
+            replaced = False
+        keep.update(b for b in held if not (replaced and named) or b[1] == pin["version"])
     return keep
 
 
@@ -601,13 +633,10 @@ def _is_installed(name: EngineName, adapter: EngineAdapter, store: EngineStore) 
         return True
     if isinstance(adapter, UserInstalled) and adapter.user_binary() is not None:
         return True
-    from lilbee.catalog.runnable import session_host
-
     try:
         if not (store.root / name.value).is_dir():
             return False
-        lock = host_lock(adapter.pin_record(), session_host())
-        return store.complete_build(lock) is not None
+        return _pin_build_complete(adapter.pin_record(), store)
     except NoPublishedPackError:
         return False
     except BUILD_UNREADABLE as exc:

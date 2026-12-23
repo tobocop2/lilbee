@@ -245,19 +245,14 @@ class LlamaCppAdapter:
 
     def pin_record(self) -> Mapping[str, Any]:
         from lilbee.catalog.runnable import session_host
-        from lilbee.providers.fleet.engine_manifest import (
-            pack_licences,
-            pack_platforms,
-            pinned_version,
-        )
+        from lilbee.providers.fleet.engine_manifest import pack_licences, pack_platforms
 
         host = session_host()
         backend = pack_backend(host)
-        version = pinned_version(self.name.value, _WHEEL_VERSION, host, backend)
-        platforms = pack_platforms(self.name.value, version, host, backend)
+        platforms = pack_platforms(self.name.value, _WHEEL_VERSION, host, backend)
         return {
             "engine": self.name.value,
-            "version": version,
+            "version": _WHEEL_VERSION,
             "upstream_ref": ENGINE_LLAMA_CPP_REF,
             "backend": None,
             "tool": EngineTool.LLAMA_SERVER.value,
@@ -278,7 +273,7 @@ class LlamaCppAdapter:
         pin = dict(self.pin_record())
         pin.update(
             backend=backend,
-            sha256=pack_digest(self.name.value, pin["version"], host, backend),
+            sha256=pack_digest(self.name.value, _WHEEL_VERSION, host, backend),
         )
         return pin
 
