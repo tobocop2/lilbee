@@ -24,7 +24,7 @@ from lilbee.providers.fleet.adapters import (
     build_server_argv,
     spec_type_value,
 )
-from lilbee.providers.fleet.devices import DeviceProbe, require_clean_probe_exit
+from lilbee.providers.fleet.devices import DeviceProbe, FleetDevice, require_clean_probe_exit
 from lilbee.providers.fleet.engine_manifest import (
     pack_digest,
     pack_licences,
@@ -43,7 +43,13 @@ from lilbee.providers.fleet.engines.llama import _WHEEL_VERSION as _LLAMA_PACK_V
 from lilbee.providers.fleet.engines.llama import LLAMA
 from lilbee.providers.fleet.host_caps import HostArch, HostCaps, HostOS, NpuVendor
 from lilbee.providers.fleet.launch import InstanceLaunch
-from lilbee.providers.fleet.memory_types import MemoryEstimate, MemoryKind, MemoryRequest
+from lilbee.providers.fleet.memory_types import (
+    NO_DISK_TENSORS,
+    DiskTensors,
+    MemoryEstimate,
+    MemoryKind,
+    MemoryRequest,
+)
 from lilbee.providers.fleet.model_memory import estimate_memory
 from lilbee.providers.fleet.proc import run_bounded
 from lilbee.providers.gguf_meta import read_gguf_metadata
@@ -407,6 +413,11 @@ class OpenvinoAdapter:
         roles, AVX-512 and ARM are not measured.
         """
         return estimate_memory(ModelFormat.GGUF, replace(request, cpu_repack=False))
+
+    def disk_tensors(
+        self, model_path: Path, binary: Path, devices: Sequence[FleetDevice]
+    ) -> DiskTensors:
+        return NO_DISK_TENSORS
 
     def check_readback(self, binary: Path) -> bool:
         return False

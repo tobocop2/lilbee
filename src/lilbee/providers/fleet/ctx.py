@@ -15,7 +15,12 @@ from pathlib import Path
 from lilbee.core.config.enums import KvCacheType
 from lilbee.providers.engine_params import chat_ctx_ceiling
 from lilbee.providers.fleet.engines import EngineAdapter
-from lilbee.providers.fleet.memory_types import MemoryRequest, chat_ubatch_size
+from lilbee.providers.fleet.memory_types import (
+    NO_DISK_TENSORS,
+    DiskTensors,
+    MemoryRequest,
+    chat_ubatch_size,
+)
 from lilbee.providers.fleet.placement import _vram_proportional_split
 from lilbee.providers.model_cache import _DYNAMIC_CTX_FLOOR, _DYNAMIC_CTX_QUANTUM
 from lilbee.providers.roles import WorkerRole
@@ -63,6 +68,7 @@ def fit_single_ctx(
     on_cpu: bool,
     ctx_ceiling: int,
     expert_offload: tuple[str, ...],
+    disk_tensors: DiskTensors = NO_DISK_TENSORS,
     mtp_layers: int,
 ) -> int:
     """Largest quantized n_ctx whose gguf-parser estimate fits *available_bytes*.
@@ -94,6 +100,7 @@ def fit_single_ctx(
                 kv_cache_type=kv_cache_type,
                 ubatch_size=chat_ubatch_size(gpu_layers=gpu_layers, one_pool=unified),
                 expert_offload=expert_offload,
+                disk_tensors=disk_tensors,
                 mtp_layers=mtp_layers,
                 on_cpu=on_cpu,
                 role=WorkerRole.CHAT,
@@ -117,6 +124,7 @@ def fit_split_ctx(
     kv_cache_type: KvCacheType,
     ctx_ceiling: int,
     expert_offload: tuple[str, ...],
+    disk_tensors: DiskTensors = NO_DISK_TENSORS,
     mtp_layers: int,
 ) -> int:
     """Largest quantized per-slot n_ctx that fits every card, capped at *ctx_ceiling*.
@@ -169,6 +177,7 @@ def fit_split_ctx(
                 tensor_split=ratio,
                 ubatch_size=chat_ubatch_size(gpu_layers=gpu_layers, one_pool=False),
                 expert_offload=expert_offload,
+                disk_tensors=disk_tensors,
                 mtp_layers=mtp_layers,
                 role=WorkerRole.CHAT,
             )

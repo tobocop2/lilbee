@@ -12,12 +12,18 @@ from typing import TYPE_CHECKING, Any, Protocol, assert_never, runtime_checkable
 from lilbee.catalog.hf_client import HfToken
 from lilbee.catalog.types import ArchSet, ModelFormat
 from lilbee.providers.base import ProviderError
-from lilbee.providers.fleet.memory_types import MemoryEstimate, MemoryKind, MemoryRequest
+from lilbee.providers.fleet.memory_types import (
+    NO_DISK_TENSORS,
+    DiskTensors,
+    MemoryEstimate,
+    MemoryKind,
+    MemoryRequest,
+)
 from lilbee.providers.roles import RerankMode, RoleTarget, WorkerRole
 
 if TYPE_CHECKING:
     from lilbee.providers.fleet.adapters import RoleServerSpec, SpecType
-    from lilbee.providers.fleet.devices import DeviceProbe
+    from lilbee.providers.fleet.devices import DeviceProbe, FleetDevice
     from lilbee.providers.fleet.engines.host_gate import HostGate
     from lilbee.providers.fleet.host_caps import HostCaps, HostOS
     from lilbee.providers.fleet.launch import InstanceLaunch
@@ -87,6 +93,7 @@ class LaunchRequest:
     ubatch_size: int | None = None
     no_mmap: bool = False
     expert_offload: tuple[str, ...] = ()
+    disk_tensors: DiskTensors = NO_DISK_TENSORS
     moe_cache_mib: int | None = None
     cache_reuse: int | None = None
     memory_endpoint: bool = False
@@ -327,6 +334,12 @@ class EngineAdapter(Protocol, Hashable):
 
     def estimate_memory(self, request: MemoryRequest) -> MemoryEstimate:
         """Size one instance; ``per_device`` follows a ratio only if ``launch_argv`` honours it."""
+        ...
+
+    def disk_tensors(
+        self, model_path: Path, binary: Path, devices: Sequence[FleetDevice]
+    ) -> DiskTensors:
+        """The weights of *model_path* that *binary* leaves on disk on a host with *devices*."""
         ...
 
     def check_readback(self, binary: Path) -> bool:

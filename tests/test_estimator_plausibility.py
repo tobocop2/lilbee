@@ -10,6 +10,7 @@ a layer holds depends on the attention it runs, and the planner does not model t
 from __future__ import annotations
 
 from lilbee.providers.fleet import planning
+from lilbee.providers.fleet.engines.llama import LLAMA
 from lilbee.providers.roles import WorkerRole
 
 _GB = 1024**3
@@ -37,7 +38,9 @@ def test_the_floor_replaces_an_impossible_estimate(monkeypatch, caplog) -> None:
     monkeypatch.setattr(planning, "_role_weights_bytes", lambda *_a: 8 * _GB)
     tiny = ModelPlacementInput(WorkerRole.CHAT, 1 * _GB)
     with caplog.at_level("WARNING"):
-        corrected = planning._floor_implausible_estimate(tiny, WorkerRole.CHAT, "org/m")
+        corrected = planning._floor_implausible_estimate(
+            tiny, WorkerRole.CHAT, "org/m", engine=LLAMA
+        )
     assert corrected.est_vram_bytes == 8 * _GB
     assert "org/m" in caplog.text
 
@@ -56,7 +59,9 @@ def test_a_cache_smaller_than_dense_attention_would_hold_is_kept(monkeypatch, ca
     monkeypatch.setattr(planning, "_fallback_floor_for", _refuse)
     measured = ModelPlacementInput(WorkerRole.CHAT, 26 * _GB)
     with caplog.at_level("WARNING"):
-        kept = planning._floor_implausible_estimate(measured, WorkerRole.CHAT, "org/qwen")
+        kept = planning._floor_implausible_estimate(
+            measured, WorkerRole.CHAT, "org/qwen", engine=LLAMA
+        )
     assert kept.est_vram_bytes == 26 * _GB
     assert not caplog.text
 
@@ -70,6 +75,6 @@ def test_an_offloaded_model_may_hold_less_than_its_weights(monkeypatch, caplog) 
     monkeypatch.setattr(planning, "_role_weights_bytes", lambda *_a: 60 * _GB)
     split = ModelPlacementInput(WorkerRole.CHAT, 12 * _GB)
     with caplog.at_level("WARNING"):
-        kept = planning._floor_implausible_estimate(split, WorkerRole.CHAT, "org/moe")
+        kept = planning._floor_implausible_estimate(split, WorkerRole.CHAT, "org/moe", engine=LLAMA)
     assert kept.est_vram_bytes == 12 * _GB
     assert not caplog.text

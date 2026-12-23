@@ -72,6 +72,7 @@ if [ ! -d "${src}" ]; then
   clone_with_retry --depth 1 --branch "${version}" "${repo}" "${src}"
 fi
 llama_src="${src}"
+"${script_dir}/check_lazy_sources.sh" "${llama_src}"
 
 # Same backend flags as the wheel build (GGML_* cmake flags apply to the server
 # target verbatim), plus the server target and a baked install-rpath. SSL/CURL

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -35,9 +35,15 @@ from lilbee.providers.fleet.engines import LLAMA
 from lilbee.providers.fleet.engines.base import EngineName, RequestProfile
 from lilbee.providers.fleet.engines.choice import ADAPTERS, NoEngineError
 from lilbee.providers.fleet.launch import InstanceLaunch
-from lilbee.providers.fleet.memory_types import MemoryEstimate, MemoryKind, MemoryRequest
+from lilbee.providers.fleet.memory_types import (
+    NO_DISK_TENSORS,
+    DiskTensors,
+    MemoryEstimate,
+    MemoryKind,
+    MemoryRequest,
+)
 from lilbee.providers.fleet.model_memory import UNKNOWN_SIZE_RESERVE_BYTES, fixed_weights_estimate
-from lilbee.providers.fleet.placement import InstancePlan
+from lilbee.providers.fleet.placement import InstancePlan, ModelPlacementInput
 from lilbee.providers.fleet.provider import FleetProvider
 from lilbee.providers.roles import EngineBackend, RoleTarget, WorkerRole
 from lilbee.providers.routing_provider import RoutingProvider
@@ -1641,3 +1647,252 @@ def test_the_spy_differs_from_llama_on_every_member(spy: SpyEngine) -> None:
     assert spy.runtime_env(Path("/b/server")) != LLAMA.runtime_env(Path("/b/server"))
     assert spy.swap_extras(None) != LLAMA.swap_extras(None)  # type: ignore[arg-type]
     assert not lists(LLAMA, DeclaredArch(gguf="spyarch"), None, session_host())
+
+
+ON_DISK = DiskTensors(("table",), 3 * 1024**3)
+
+
+class DiskSpy(SpyEngine):
+    """A spy that leaves one table of every model on disk."""
+
+    def __init__(self, binary: Path, on_disk: DiskTensors = ON_DISK) -> None:
+        super().__init__(binary)
+        self.on_disk = on_disk
+        self.listed: list[list[FleetDevice]] = []
+        self.launched: list[Any] = []
+
+    def disk_tensors(
+        self, model_path: Path, binary: Path, devices: Sequence[FleetDevice]
+    ) -> DiskTensors:
+        self.listed.append(list(devices))
+        return self.on_disk
+
+    def launch_argv(self, spec: Any, request: Any) -> list[str]:
+        self.launched.append(request)
+        return super().launch_argv(spec, request)
+
+
+@pytest.fixture
+def disk_spy(spy: SpyEngine) -> DiskSpy:
+    return DiskSpy(spy.binary())
+
+
+class TestEveryEstimateLeavesTheDiskTensorsOut:
+    """Each planner site that sizes a model names the weights that stay on disk."""
+
+    def _all_named(self, engine: DiskSpy) -> bool:
+        return bool(engine.sized) and {r.disk_tensors for r in engine.sized} == {ON_DISK}
+
+    @pytest.mark.parametrize("role", [WorkerRole.CHAT, WorkerRole.EMBED, WorkerRole.RERANK])
+    def test_every_estimate_of_a_launch_and_the_launch(
+        self, disk_spy: DiskSpy, role: WorkerRole
+    ) -> None:
+        plan = InstancePlan(role=role, devices=(SPY_DEVICE.index,))
+        planning._launch_for(plan, "ref", {SPY_DEVICE.index: SPY_DEVICE}, engine=disk_spy)
+        assert self._all_named(disk_spy)
+        assert [r.disk_tensors for r in disk_spy.launched] == [ON_DISK]
+
+    @pytest.mark.parametrize("role", [WorkerRole.CHAT, WorkerRole.EMBED])
+    def test_the_placement_estimate(self, disk_spy: DiskSpy, role: WorkerRole) -> None:
+        planning._estimate_role(role, "ref", engine=disk_spy)
+        assert self._all_named(disk_spy)
+
+    def test_the_split_peak_and_the_window_fits(self, disk_spy: DiskSpy, model_file: Path) -> None:
+        engines = engines_for_all_roles(disk_spy)
+        planning._peak_estimator({WorkerRole.CHAT: "ref"}, engines)(WorkerRole.CHAT, (1, 1), ())
+        planning.fit_chat_ctx(
+            model_file, dict(SPY_META), available_bytes=1 << 40, ctx_ceiling=4096, engine=disk_spy
+        )
+        fitter, _target = planning._chat_split_ctx_objective({WorkerRole.CHAT: "ref"}, engines)
+        assert fitter is not None
+        fitter((1, 1), [1024 * BYTES_PER_CTX] * 2)
+        assert self._all_named(disk_spy)
+
+    def test_the_adapter_sees_the_cards_the_engine_lists(
+        self, disk_spy: DiskSpy, model_file: Path
+    ) -> None:
+        planning._disk_tensors(model_file, engine=disk_spy)
+        assert disk_spy.listed == [[SPY_DEVICE]]
+
+    def test_an_engine_with_no_binary_reads_nothing_from_disk(
+        self, spy: SpyEngine, model_file: Path
+    ) -> None:
+        assert planning._disk_tensors(model_file, engine=_binaryless(spy)) == NO_DISK_TENSORS
+
+    def test_the_host_estimate_holds_the_bytes_read_from_disk(
+        self, disk_spy: DiskSpy, model_file: Path
+    ) -> None:
+        estimate = planning._chat_host_estimate(model_file, 100, 2, disk_spy)
+        assert estimate == 100 * 2 * BYTES_PER_CTX + 7 + ON_DISK.nbytes
+        assert self._all_named(disk_spy)
+
+
+class TestWeightsOnlyChecksUseTheResidentSize:
+    """The checks that compare weights with memory leave out what stays on disk."""
+
+    WEIGHTS = 10 * 1024**3
+    RESIDENT = WEIGHTS - ON_DISK.nbytes
+
+    @pytest.fixture(autouse=True)
+    def _weights(self, spy: SpyEngine, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Expert offload lifts the weight bounds these checks are about.
+        monkeypatch.setattr(cfg, "cpu_moe", False)
+        monkeypatch.setattr(planning, "_role_weights_bytes", lambda *_a: self.WEIGHTS)
+
+    def _input(self, footprint: int) -> ModelPlacementInput:
+        return ModelPlacementInput(role=WorkerRole.CHAT, est_vram_bytes=footprint)
+
+    def test_the_resident_size(self, disk_spy: DiskSpy, spy: SpyEngine) -> None:
+        role = WorkerRole.CHAT
+        assert planning._resident_weights_bytes(role, "ref", engine=disk_spy) == self.RESIDENT
+        assert planning._resident_weights_bytes(role, "ref", engine=spy) == self.WEIGHTS
+
+    def test_admission(self, disk_spy: DiskSpy, spy: SpyEngine) -> None:
+        def admit(engine: SpyEngine) -> ModelPlacementInput | None:
+            return planning._admit_estimate(
+                self._input(1),
+                WorkerRole.CHAT,
+                "ref",
+                total_vram=self.RESIDENT,
+                ram_bytes=0,
+                engine=engine,
+            )
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(planning.model_cache, "total_system_memory", lambda: 1)
+            assert admit(disk_spy) is not None
+            assert admit(spy) is None
+
+    def test_the_implausible_floor(self, disk_spy: DiskSpy) -> None:
+        floored = planning._floor_implausible_estimate(
+            self._input(1), WorkerRole.CHAT, "ref", engine=disk_spy
+        )
+        assert floored.est_vram_bytes == self.RESIDENT
+
+    def test_the_sizing_failure_fallback(self, disk_spy: DiskSpy, spy: SpyEngine) -> None:
+        def charge(engine: SpyEngine) -> int:
+            fallback = planning._sizing_failure_fallback(
+                WorkerRole.EMBED,
+                "ref",
+                OSError("no parser"),
+                device_count=1,
+                total_vram=1 << 40,
+                engine=engine,
+            )
+            assert fallback is not None
+            return fallback.est_vram_bytes
+
+        assert self.RESIDENT <= charge(disk_spy) < self.WEIGHTS <= charge(spy)
+
+    def test_the_cpu_role_fallback(
+        self, disk_spy: DiskSpy, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def _fail(*_a: Any, **_k: Any) -> None:
+            raise OSError("no parser")
+
+        monkeypatch.setattr(planning, "_estimate_role", _fail)
+        sized = planning._estimate_cpu_role(
+            WorkerRole.EMBED, "ref", engine=disk_spy, skipped_not_installed={}
+        )
+        assert sized is not None
+        assert sized.est_ram_bytes == self.RESIDENT
+
+    def test_two_roles_of_one_file_take_the_resident_file_off_once(
+        self, spy: SpyEngine, model_file: Path
+    ) -> None:
+        model_file.write_bytes(b"x" * 100)
+        engine = DiskSpy(spy.binary(), DiskTensors(("table",), 60))
+        charged = {model_file}
+        shared = planning._without_shared_file(self._input(1000), "ref", charged, engine=engine)
+        assert shared.est_vram_bytes == 960
+
+    def test_a_resident_part_that_fits_is_placeable(
+        self, disk_spy: DiskSpy, spy: SpyEngine, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(planning.model_cache, "total_system_memory", lambda: 1)
+        role = WorkerRole.CHAT
+        assert planning.role_model_placeable(
+            role, "org/repo/model.gguf", self.RESIDENT, engine=disk_spy
+        )
+        assert not planning.role_model_placeable(
+            role, "org/repo/model.gguf", self.RESIDENT, engine=spy
+        )
+
+    def test_a_launch_sizes_the_load_on_the_resident_part(
+        self, disk_spy: DiskSpy, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        mapped: list[int] = []
+        held: list[int] = []
+        monkeypatch.setattr(planning, "_weights_bytes", lambda _p: self.WEIGHTS)
+        monkeypatch.setattr(planning, "is_network_path", lambda _p: True)
+        monkeypatch.setattr(planning, "_chat_no_mmap", lambda size, **_k: bool(mapped.append(size)))
+
+        def _held(*_a: Any, **kwargs: Any) -> tuple[int, int]:
+            held.append(kwargs["weights_bytes"])
+            return 0, 0
+
+        monkeypatch.setattr(planning, "_held_host_memory", _held)
+        plan = InstancePlan(role=WorkerRole.CHAT, devices=(SPY_DEVICE.index,))
+        launch = planning._launch_for(plan, "ref", {SPY_DEVICE.index: SPY_DEVICE}, engine=disk_spy)
+        assert set(mapped) == {self.RESIDENT}
+        assert held == [self.RESIDENT]
+        # The load still reads the whole file, so the ready timeout keeps its size.
+        assert launch.weights_bytes == self.WEIGHTS
+
+    def test_a_plan_launches_with_the_tensors_and_reports_a_spill(
+        self, disk_spy: DiskSpy, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        monkeypatch.setattr(cfg, "cpu_moe", True)
+        monkeypatch.setattr(cfg, "chat_model", "org/repo/spy.gguf")
+        monkeypatch.setattr(planning, "_role_weights_bytes", lambda *_a: 1 << 45)
+        monkeypatch.setattr(planning.model_cache, "total_system_memory", lambda: 1 << 50)
+        with caplog.at_level("WARNING"):
+            plan = planning.plan_all_launches(engines=engines_for_all_roles(disk_spy))
+        assert plan.launches
+        assert {r.disk_tensors for r in disk_spy.launched} == {ON_DISK}
+        assert "It will run" in caplog.text
+
+    def test_a_chat_split_across_two_cards_fits_its_window_without_the_tensors(
+        self, disk_spy: DiskSpy, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        second = dataclasses.replace(SPY_DEVICE, index=SPY_DEVICE.index + 1)
+        cards = {d.index: d for d in (SPY_DEVICE, second)}
+        monkeypatch.setattr(cfg, "num_ctx", None)
+        plan = InstancePlan(role=WorkerRole.CHAT, devices=tuple(cards), tensor_split=(1, 1))
+        planning._launch_for(plan, "ref", cards, engine=disk_spy)
+        assert any(r.tensor_split for r in disk_spy.sized)
+        assert {r.disk_tensors for r in disk_spy.sized} == {ON_DISK}
+
+    def test_the_resident_bytes_decide_whether_host_memory_must_hold_them(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        asked: list[int] = []
+        monkeypatch.setattr(planning, "is_network_path", lambda _p: True)
+        monkeypatch.setattr(planning, "_chat_no_mmap", lambda size, **_k: asked.append(size))
+        planning._host_bytes_must_be_resident(WorkerRole.CHAT, "ref", ON_DISK.nbytes)
+        assert asked == [self.RESIDENT]
+
+    @pytest.mark.parametrize(
+        ("card_bytes", "unified", "target", "warns"),
+        [
+            (RESIDENT - 1, False, RoleTarget.GPU, True),
+            (RESIDENT, False, RoleTarget.GPU, False),
+            (RESIDENT - 1, True, RoleTarget.GPU, False),
+            (RESIDENT - 1, False, RoleTarget.CPU, False),
+        ],
+    )
+    def test_the_spill_line_follows_a_placement_on_a_discrete_card(
+        self,
+        disk_spy: DiskSpy,
+        caplog: pytest.LogCaptureFixture,
+        card_bytes: int,
+        unified: bool,
+        target: RoleTarget,
+        warns: bool,
+    ) -> None:
+        card = dataclasses.replace(SPY_DEVICE, total_bytes=card_bytes, unified=unified)
+        placed = SimpleNamespace(instances=(SimpleNamespace(role=WorkerRole.CHAT, target=target),))
+        planning._warn_spilled_roles(
+            placed, {WorkerRole.CHAT: "ref"}, engines_for_all_roles(disk_spy), [card]
+        )
+        assert ("It will run" in caplog.text) is warns

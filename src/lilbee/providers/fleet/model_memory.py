@@ -655,7 +655,7 @@ def _parse(request: MemoryRequest, *, gpu_layers: int, with_projector: bool) -> 
         tensor_split=request.tensor_split,
         batch_size=request.batch_size,
         ubatch_size=request.ubatch_size,
-        expert_offload=request.expert_offload,
+        expert_offload=request.expert_offload + request.disk_tensors.patterns,
     )
 
 
@@ -710,6 +710,8 @@ def estimate_gguf(request: MemoryRequest) -> MemoryEstimate:
     A CPU chat load keeps the parser figure, which its own estimator corrects. A CPU load
     also holds the repacked copy of the weights when the request says the engine keeps one.
 
+    The tensors the request leaves on disk are in no figure.
+
     A cut-off file, or a split set with a missing shard, has no known size; it is charged the
     reserve, or the bytes on disk when those are larger. A request with MTP layers is charged
     the draft context the parser leaves out.
@@ -730,8 +732,9 @@ def estimate_gguf(request: MemoryRequest) -> MemoryEstimate:
         host_bytes=parsed.ram_bytes,
         shared_bytes=parsed.unified_bytes + compute_buffer,
         mapped_weights_bytes=parsed.mapped_weights_bytes
+        - request.disk_tensors.nbytes
         + (
-            repacked_weight_bytes(request.model_path)
+            repacked_weight_bytes(request.model_path, request.disk_tensors.names)
             if request.on_cpu and request.cpu_repack
             else 0
         ),

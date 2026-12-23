@@ -373,7 +373,7 @@ class TestACutFileOnTheCpuDecodePath:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         repacked = 5
-        monkeypatch.setattr(mm, "repacked_weight_bytes", lambda _path: repacked)
+        monkeypatch.setattr(mm, "repacked_weight_bytes", lambda *_a: repacked)
         model = _write(tmp_path / "m.gguf", _gguf())
         request = replace(_request(model), on_cpu=True, flash_attn=True)
         est = LLAMA.estimate_memory(request)
