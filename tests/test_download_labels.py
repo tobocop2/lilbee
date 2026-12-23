@@ -20,7 +20,7 @@ from lilbee.catalog.models import CatalogResult
 from lilbee.catalog.refs import ModelRef
 from lilbee.catalog.types import ModelCompat, ModelFormat, ModelSource, ModelTask
 from lilbee.cli import model as cli_model
-from lilbee.cli.tui.screens.catalog import CatalogScreen
+from lilbee.cli.tui.screens.catalog import CatalogScreen, _shown_sections
 from lilbee.cli.tui.screens.catalog_utils import (
     TAB_CHAT,
     TAB_LIBRARY,
@@ -29,7 +29,6 @@ from lilbee.cli.tui.screens.catalog_utils import (
 )
 from lilbee.cli.tui.task_queue import TaskType
 from lilbee.cli.tui.widgets.catalog_card_shared import _local_card_lines
-from lilbee.cli.tui.widgets.model_grid import ModelGrid
 from lilbee.cli.tui.widgets.model_list import ModelList, _render_row
 from lilbee.cli.tui.widgets.task_bar_controller import TaskBarController, download_label
 from lilbee.core.config import cfg
@@ -386,7 +385,7 @@ async def test_library_row_shows_both_installed_formats(monkeypatch, view):
             assert await wait_until(pilot, lambda: tabs.active == TAB_LIBRARY, timeout=10.0)
             await pilot.pause()
             if view == "grid":
-                grids = screen._grid_for_tab(TAB_LIBRARY).query(ModelGrid)
+                grids, _headings = _shown_sections(screen._grid_for_tab(TAB_LIBRARY))
                 [row] = [r for g in grids for r in g.rows]
                 lines = _local_card_lines(row, selected=False, body_width=40)
                 text = "\n".join(line.plain for line in lines if line is not None)
