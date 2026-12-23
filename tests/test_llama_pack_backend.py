@@ -318,6 +318,14 @@ def test_the_linux_cuda_build_installs_the_nvml_header() -> None:
     assert '"cuda-nvml-devel-${cuda_dash}"' in build
 
 
+@pytest.mark.parametrize("workflow", ["build-gpu-executables.yml", "build-multigpu.yml"])
+def test_each_windows_cuda_toolkit_installs_the_nvml_header(workflow: str) -> None:
+    text = (_ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8")
+    toolkits = [line for line in _uncommented(text).splitlines() if '"cublas_dev"' in line]
+    assert toolkits
+    assert all('"nvml_dev"' in line for line in toolkits)
+
+
 def test_the_pinned_wheel_version_is_derived_from_the_upstream_tag() -> None:
     assert re.fullmatch(r"b\d+", _UPSTREAM_TAG)
     assert f"1.{_UPSTREAM_TAG[1:]}.1" == _WHEEL_VERSION
