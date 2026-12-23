@@ -642,7 +642,7 @@ expect = { stdout_contains = ["Registered 1 source(s)", "Added: 1"] }
 
 [[scenario.steps]]
 kind = "cli"
-argv = ["engine", "remove", "llama.cpp", "1.12032.1", "cpu", "--yes"]
+argv = ["engine", "remove", "llama.cpp", "1.13614.1", "cpu", "--yes"]
 timeout = 300
 expect = { stdout_contains = ["Removed engine llama.cpp"] }
 

@@ -36,7 +36,7 @@ unresolved() {  # server
 }
 
 cpu_libraries() {  # bindir
-  test "$(find "$1" -name 'libggml-cpu-*.so' | wc -l)" -ge 2
+  test "$(find "$1" \( -name 'libggml-cpu-*.so' -o -name 'ggml-cpu-*.dll' \) | wc -l)" -ge 2
 }
 
 check_files() {  # bindir
@@ -51,17 +51,32 @@ check_files() {  # bindir
   fi
 }
 
+# Python reads the wheel, because the Windows runner has no unzip. The names end in a newline alone on every host.
+wheel_names() {  # wheel
+  python -I -c 'import sys, zipfile
+names = zipfile.ZipFile(sys.argv[1]).namelist()
+sys.stdout.buffer.write("".join(name + "\n" for name in names).encode())' "$1"
+}
+
+wheel_member() {  # wheel pattern
+  python -I -c 'import fnmatch, sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as wheel:
+    for name in wheel.namelist():
+        if fnmatch.fnmatchcase(name, sys.argv[2]):
+            sys.stdout.buffer.write(wheel.read(name))' "$1" "$2"
+}
+
 check_licences() {  # wheel bindir
   local wheel="$1" bindir="$2" expression lic third metadata header
   expression="$(cat license-expression.txt)"
   # Only the header block of METADATA counts: its description follows the first blank line.
-  metadata="$(unzip -p "${wheel}" '*.dist-info/METADATA')"
+  metadata="$(wheel_member "${wheel}" '*.dist-info/METADATA')"
   header="$(metadata_header <<< "${metadata}")"
   grep -Fx "License-Expression: ${expression}" <<< "${header}" \
     || refuse "wheel lacks the licence expression ${expression} in its METADATA header"
-  # The listing goes to a file: grep -q stops at its first match, and a pipe from unzip then fails with SIGPIPE under
+  # The listing goes to a file: grep -q stops at its first match, and a pipe into it then fails with SIGPIPE under
   # pipefail on a long listing.
-  unzip -l "${wheel}" > wheel-listing.txt
+  wheel_names "${wheel}" > wheel-listing.txt
   for lic in llama.cpp llama-swap gguf-parser; do
     listed "dist-info/licenses/LICENSE-${lic}$" "wheel lacks the ${lic} licence"
   done
@@ -120,6 +135,7 @@ check_backend() {  # bindir
   if [ "${BACKEND}" = vulkan ]; then
     if [ "${os}" = Windows ]; then
       test -f "${bindir}/ggml-vulkan.dll"
+      cpu_libraries "${bindir}"
     else
       test -f "${bindir}/libggml-vulkan.so"
       cpu_libraries "${bindir}"
@@ -157,6 +173,14 @@ check_backend() {  # bindir
       unresolved "${bindir}/llama-server"
     fi
   fi
+}
+
+# GET /memory is the reason the pack builds the lilbee fork of llama.cpp, so a server without it is refused.
+check_memory_flag() {  # server
+  local help
+  help="$("$1" --help 2>&1)" || refuse "llama-server --help failed"
+  grep -qE -- '(^|[[:space:],])--memory([[:space:],=]|$)' <<< "${help}" \
+    || refuse "llama-server does not list --memory, so it does not serve GET /memory"
 }
 
 # Every library that a binary loads by @rpath or @loader_path must be a file beside it.
@@ -197,6 +221,7 @@ main() {
   if [ "${os}" = macOS ]; then check_macos "${bindir}"; fi
   cd /
   "${exe}" --version
+  check_memory_flag "${exe}"
   case "${BACKEND}" in cuda | vulkan | rocm | openvino) "${exe}" --list-devices ;; esac
 }
 

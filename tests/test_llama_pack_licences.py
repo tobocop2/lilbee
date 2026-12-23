@@ -12,24 +12,24 @@ from lilbee.providers.fleet.engines.llama import LlamaCppAdapter
 from lilbee.providers.fleet.host_caps import HostCaps, collect
 from tests._published import render_table, wheel_name
 
-VERSION = "1.12032.1"
+VERSION = "1.13614.1"
 AMD = 0x1002
 _CARD = {"driver": "550.135", "cuda_driver": 12040, "gpus": [{"name": "card", "cc": [8, 6]}]}
 
-# License-Expression of each wheel in release engine-packs-20261121-llama, read from its METADATA.
+# License-Expression of each wheel in release engine-packs-20261223-llama6, read from its METADATA.
 _UNIX = "MIT AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND ISC AND MIT-0 AND Unlicense"
 _WINDOWS = (
-    "MIT AND Apache-2.0 WITH LLVM-exception AND LicenseRef-Microsoft-VC-Runtime AND Apache-2.0 "
-    "AND BSD-2-Clause AND BSD-3-Clause AND ISC AND MIT-0 AND Unlicense"
+    "MIT AND LicenseRef-Microsoft-VC-Runtime AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause "
+    "AND ISC AND MIT-0 AND Unlicense"
 )
 _LINUX_CUDA = (
     "MIT AND LicenseRef-NVIDIA-CUDA-EULA AND Apache-2.0 AND Apache-2.0 WITH LLVM-exception "
     "AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND ISC AND MIT-0 AND Unlicense"
 )
 _WINDOWS_CUDA = (
-    "MIT AND LicenseRef-NVIDIA-CUDA-EULA AND Apache-2.0 WITH LLVM-exception "
-    "AND LicenseRef-Microsoft-VC-Runtime AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause "
-    "AND BSL-1.0 AND ISC AND MIT-0 AND Unlicense"
+    "MIT AND LicenseRef-NVIDIA-CUDA-EULA AND LicenseRef-Microsoft-VC-Runtime AND Apache-2.0 "
+    "AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND ISC "
+    "AND MIT-0 AND Unlicense"
 )
 _ROCM = (
     "MIT AND BSD-3-Clause AND NCSA AND Apache-2.0 WITH LLVM-exception AND Apache-2.0 "

@@ -18,7 +18,7 @@ from tests._published import render_table, wheel_name
 AMD = 0x1002
 INTEL = 0x8086
 NVIDIA = 0x10DE
-VERSION = "1.12032.1"
+VERSION = "1.13614.1"
 SHA = "cd" * 32
 _ROOT = Path(__file__).resolve().parents[1]
 
@@ -431,24 +431,24 @@ def test_the_rocm_gfx_set_is_the_target_list_of_the_pack_build_less_gfx906() -> 
             "x86_64",
             ("gfx1100",),
             "linux-x86_64-rocm",
-            "db9cffd80df56eb2d3f6c245844e99271c0103881d092d687aae3ed071106e03",
-            507364803,
+            "e9518a67f5ffa070ced2cc7c660d1bd3fbf8211c88d5ee0e52f59a79f850414c",
+            622393996,
         ),
         (
             "Linux",
             "x86_64",
             (),
             "linux-x86_64-vulkan",
-            "4291bf88c0bf58918c4e66ac7eae0f5b2b79497a44076f04bbe87da1198a6f8f",
-            56254453,
+            "303213f02255eba511f1ce67a164868d75b2056495e7804896a1d1cfcd9ed6c7",
+            53439714,
         ),
         (
             "Windows",
             "AMD64",
             (),
             "windows-x86_64-vulkan",
-            "6285fad074767caebc53dd5ed42ca522d28ddabbef3240f3d53968927b74a987",
-            64952399,
+            "c1169a182dd6894e97b9c558419570a6e5305b7ec2c159eb83bcd0129a57b340",
+            41278048,
         ),
     ],
 )
@@ -473,10 +473,10 @@ def test_the_shipped_table_pins_the_published_wheel_of_each_gpu_cell(
     row = engine_manifest.MANIFESTS["llama.cpp"][VERSION][cell]
     assert row["url"].startswith(
         "https://github.com/tobocop2/lilbee-engine-packs/releases/download/"
-        "engine-packs-20261121-llama/"
+        "engine-packs-20261223-llama6/"
     )
     filename = row["url"].rsplit("/", 1)[1]
-    build = "4" if system == "Windows" else "3"
+    build = "5" if system == "Windows" else "4"
     assert filename.startswith(
         f"lilbee_engine_llama_cpp-{VERSION}-{build}.{cell.rsplit('-', 1)[1]}-"
     )

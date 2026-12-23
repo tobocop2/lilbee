@@ -479,7 +479,7 @@ def test_a_row_without_a_device_label_is_a_fault() -> None:
 
 @pytest.mark.no_mutation_copy
 def test_a_recorded_row_needs_a_recording_under_the_engines_folder() -> None:
-    compare = "tests/conformance/fixtures/compare/llama.cpp-linux-x86_64-cpu/1.12032.1.json"
+    compare = "tests/conformance/fixtures/compare/llama.cpp-linux-x86_64-cpu/1.13614.1.json"
     assert row_faults(_row(status=Coverage.RECORDED, record="")) == ["no record"]
     assert row_faults(_row(status=Coverage.RECORDED, record=compare)) == [
         f"record is outside {RECORDING_DIR}"
