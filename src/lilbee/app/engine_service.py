@@ -79,7 +79,7 @@ from lilbee.providers.fleet.engines.llama import LLAMA, pack_backend
 from lilbee.providers.fleet.engines.llama_build import ServerBuild, server_build
 from lilbee.providers.fleet.engines.proof import experimental_clause, experimental_devices
 from lilbee.providers.fleet.placement_spec import PlacementSpec
-from lilbee.providers.fleet.router_install import ROUTER_REFUSALS, install_router
+from lilbee.providers.fleet.tool_install import TOOL_REFUSALS, TOOLS, install_tool
 from lilbee.providers.roles import ROLE_REGISTRY, RoleTarget, WorkerRole, unserved_role_message
 from lilbee.retrieval.canary_probe import embedder_trigger
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
@@ -926,10 +926,10 @@ def _installable(name: str) -> EngineAdapter:
     return adapter
 
 
-class RouterCancelledError(TaskCancelledError):
-    """A cancel arrived after the build was installed, while the router downloaded.
+class ToolCancelledError(TaskCancelledError):
+    """A cancel arrived after the build was installed, while a tool it needs downloaded.
 
-    The build stays in the store; only the router that starts it is missing.
+    The build stays in the store; only a tool that it needs is missing.
     """
 
     def __init__(self, built: InstalledBuild) -> None:
@@ -1013,33 +1013,35 @@ def _install_adapter(
     except _UNREADABLE_WHEEL as exc:
         raise EngineRefusedError(f"Engine {name} was not installed: {exc}") from exc
     built = InstalledBuild(lock.engine, lock.version, lock.backend, gate.reason)
-    _install_router(name, built, on_update, on_retry, cancel)
+    _install_tools(name, built, on_update, on_retry, cancel)
     return built
 
 
-def _install_router(
+def _install_tools(
     name: str,
     built: InstalledBuild,
     on_update: Callable[[DownloadProgress], None] | None,
     on_retry: Callable[[str], None] | None,
     cancel: CancelSignal | None,
 ) -> None:
-    """Install the router that starts every engine; a router already installed is kept.
+    """Install the router and the estimator that every engine needs; an installed one is kept.
 
-    A cancel raises :class:`RouterCancelledError`, which carries *built*, the build installed.
+    A cancel raises :class:`ToolCancelledError`, which carries *built*, the build installed.
     """
-    try:
-        install_router(
-            on_progress=make_download_callback(on_update) if on_update is not None else None,
-            on_retry=retry_reporter(on_retry),
-            cancel=cancel,
-        )
-    except ROUTER_REFUSALS as exc:
-        raise EngineRefusedError(
-            f"Engine {name} is installed, but the router that starts it is not. {exc}"
-        ) from exc
-    except TaskCancelledError as exc:
-        raise RouterCancelledError(built) from exc
+    for tool, pinned in TOOLS.items():
+        try:
+            install_tool(
+                tool,
+                on_progress=make_download_callback(on_update) if on_update is not None else None,
+                on_retry=retry_reporter(on_retry),
+                cancel=cancel,
+            )
+        except TOOL_REFUSALS as exc:
+            raise EngineRefusedError(
+                f"Engine {name} is installed, but {pinned.label} is not. {exc}"
+            ) from exc
+        except TaskCancelledError as exc:
+            raise ToolCancelledError(built) from exc
 
 
 def _pack_installable() -> bool:

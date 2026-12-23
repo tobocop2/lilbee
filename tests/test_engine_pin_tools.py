@@ -119,6 +119,8 @@ def test_every_copy_takes_the_values_of_the_pin_files(
         ENGINE_LLAMA_SWAP_VERSION="v999",
         LLAMA_SWAP_LINUX_X86_64_SIZE="5",
         LEMONADE_FLM_TAG="v8.8.8",
+        ENGINE_GGUF_PARSER_REF="v7.7.7",
+        GGUF_PARSER_WINDOWS_X86_64_SIZE="6",
         OVMS_VERSION="2031.1.0",
         OVMS_TAG="v2031.1.0",
     )
@@ -129,6 +131,9 @@ def test_every_copy_takes_the_values_of_the_pin_files(
     assert 'TEI_VERSION = "7.8.9"' in module
     assert '"llama-swap_999_linux_amd64.tar.gz",' in module
     assert "        5,\n" in module
+    assert 'GGUF_PARSER_VERSION = "v7.7.7"' in module
+    assert '"gguf-parser-windows-amd64.exe",' in module
+    assert "        6,\n" in module
     assert "+swap-v999+" in (tree / _COPIES[1]).read_text(encoding="utf-8")
     guide = (tree / _COPIES[2]).read_text(encoding="utf-8")
     assert "`llama-swap_999_linux_amd64.tar.gz`" in guide
@@ -147,19 +152,23 @@ def test_a_key_in_two_pin_files_is_refused(tree: Path) -> None:
 def test_the_router_moves_with_the_digest_or_the_hash_of_its_bytes(
     tree: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    names = [gen.router_file("v999", cell) for cell in gen.ROUTER_CELLS]
+    names = [gen.LLAMA_SWAP.file("v999", cell) for cell in gen.LLAMA_SWAP.suffixes]
+    parsers = [gen.GGUF_PARSER.file("v9.0.0", cell) for cell in gen.GGUF_PARSER.suffixes]
     release = _release("v999", *names)
     release["assets"][0]["digest"] = None
     answers = {
         **_releases("mostlygeek/llama-swap", release, _release("v1000", draft=True)),
         names[0]: b"router bytes",
-        **_releases("gpustack/gguf-parser-go", _release("v9.0.0")),
+        **_releases("gpustack/gguf-parser-go", _release("v9.0.0", *parsers)),
     }
     _serve(monkeypatch, answers)
     assert bump.main(["bundled"]) == 0
     pins = gen.read_pins(tree)
     assert pins["ENGINE_LLAMA_SWAP_VERSION"] == "v999"
     assert pins["ENGINE_GGUF_PARSER_REF"] == "v9.0.0"
+    for cell in gen.GGUF_PARSER.suffixes:
+        key = gen.GGUF_PARSER.key(cell)
+        assert (pins[f"{key}_SHA256"], pins[f"{key}_SIZE"]) == ("a" * 64, "7")
     assert pins["LLAMA_SWAP_LINUX_X86_64_SHA256"] == hashlib.sha256(b"router bytes").hexdigest()
     assert pins["LLAMA_SWAP_LINUX_ARM64_SHA256"] == "a" * 64
     assert pins["LLAMA_SWAP_WINDOWS_X86_64_SIZE"] == "7"
@@ -176,8 +185,22 @@ def test_a_release_without_a_router_file_is_held_by_name(
     }
     _serve(monkeypatch, answers)
     assert bump.main(["bundled"]) == 0
-    missing = gen.router_file("v999", "linux-x86_64")
+    missing = gen.LLAMA_SWAP.file("v999", "linux-x86_64")
     assert f"held llama-swap: v999 has no {missing}" in capsys.readouterr().out
+    assert gen.read_pins(tree) == before
+
+
+def test_a_release_without_a_parser_file_is_held_by_name(
+    tree: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    before = gen.read_pins(tree)
+    answers = {
+        **_releases("mostlygeek/llama-swap"),
+        **_releases("gpustack/gguf-parser-go", _release("v9.0.0")),
+    }
+    _serve(monkeypatch, answers)
+    assert bump.main(["bundled"]) == 0
+    assert "held gguf-parser: v9.0.0 has no gguf-parser-linux-amd64" in capsys.readouterr().out
     assert gen.read_pins(tree) == before
 
 

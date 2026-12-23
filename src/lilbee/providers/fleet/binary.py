@@ -55,15 +55,6 @@ class EngineTool(StrEnum):
     GGUF_PARSER = "gguf-parser"
 
 
-ROUTER_GO_INSTALL = "go install github.com/mostlygeek/llama-swap@latest"
-"""The command that builds the newest llama-swap router from source."""
-
-_HELPER_INSTALL = {
-    EngineTool.LLAMA_SWAP: ROUTER_GO_INSTALL,
-    EngineTool.GGUF_PARSER: "go install github.com/gpustack/gguf-parser-go/cmd/gguf-parser@latest",
-}
-"""The command that installs a helper tool next to a llama-server the user supplies."""
-
 _BUNDLED_ACCESSORS = {
     EngineTool.LLAMA_SERVER: "get_llama_server_path",
     EngineTool.LLAMA_SWAP: "get_llama_swap_path",
@@ -203,73 +194,56 @@ def resolve_engine_tool(tool: EngineTool) -> Path:
     The pack installs on first use, and a llama-server on PATH serves only when the pack is
     absent and cannot install.
 
-    A helper (llama-swap, gguf-parser) reads the installed router (llama-swap) and the
-    installed pack before PATH, so the lookup does not depend on which llama-server the host
-    has. When none of those has the tool, the router (llama-swap) or the llama.cpp pack
-    installs on first use. A helper lookup installs nothing when a
-    llama-server is at hand (a configured path, the bundled wheel or one on PATH): a missing
-    helper raises an error that names the helper and the command that installs it.
+    A helper (llama-swap, gguf-parser) resolves from the bundled wheel, the installed pinned
+    download, then PATH. When none has it, the pinned release downloads on first use. A tool
+    from PATH is used with a warning that names the pinned release.
     Only llama-server honors ``LILBEE_LLAMA_SERVER_PATH`` (an explicit setting beats the
     bundled wheel).
     """
-    if tool is EngineTool.LLAMA_SERVER:
-        resolved = _find_llama_server(_first_use_tool)
-        if resolved is not None:
-            return resolved[1]
-    else:
-        bundled = _bundled_tool(tool)
-        if bundled is not None:
-            return bundled
-
-        packed = _installed_helper(tool)
-        if packed is not None:
-            return packed
-
-        found = shutil.which(tool.value)
-        if found is not None:
-            return Path(found)
-
-        if _has_server():
-            raise ProviderError(
-                f"{tool.value} binary not found. Install {tool.value} with "
-                f"'{_HELPER_INSTALL[tool]}' and put it on PATH.",
-                kind=ProviderErrorKind.UNKNOWN,
-            )
-
-        packed = _first_use_tool(tool)
-        if packed is not None:
-            return packed
-
+    if tool is not EngineTool.LLAMA_SERVER:
+        return _resolve_helper(tool)
+    resolved = _find_llama_server(_first_use_server)
+    if resolved is not None:
+        return resolved[1]
     # Only llama-server carries NOT_FOUND: it marks the engine-less host that
-    # legitimately serves nothing. A missing sibling tool (gguf-parser) must not
-    # take that kind, or the sizing fallback would misreport it as a model that
-    # isn't installed.
-    kind = (
-        ProviderErrorKind.NOT_FOUND
-        if tool is EngineTool.LLAMA_SERVER
-        else ProviderErrorKind.UNKNOWN
-    )
-    raise ProviderError(f"{tool.value} binary not found. {engine_install_hint()}", kind=kind)
-
-
-def _has_server() -> bool:
-    """True when a llama-server is at hand: a configured path, the bundled wheel, or PATH."""
-    from lilbee.core.config import active_config
-
-    return (
-        bool(active_config().llama_server_path)
-        or _bundled_tool(EngineTool.LLAMA_SERVER) is not None
-        or shutil.which(EngineTool.LLAMA_SERVER.value) is not None
+    # legitimately serves nothing.
+    raise ProviderError(
+        f"{tool.value} binary not found. {engine_install_hint()}",
+        kind=ProviderErrorKind.NOT_FOUND,
     )
 
 
-def _installed_helper(tool: EngineTool) -> Path | None:
-    """*tool* from the installed router or the installed pack, the router first."""
-    if tool is EngineTool.LLAMA_SWAP:
-        router = _installed_router()
-        if router is not None:
-            return router
-    return _installed_pack_tool(tool)
+def _resolve_helper(tool: EngineTool) -> Path:
+    """llama-swap or gguf-parser: bundled wheel, installed download, PATH, then first use.
+
+    A missing helper takes the kind ``UNKNOWN``, so the sizing fallback does not report it
+    as a model that is not installed.
+    """
+    bundled = _bundled_tool(tool)
+    if bundled is not None:
+        return bundled
+    installed = _installed_download(tool)
+    if installed is not None:
+        return installed
+    found = shutil.which(tool.value)
+    if found is not None:
+        _warn_path_tool(tool, found)
+        return Path(found)
+    return _download_on_first_use(tool)
+
+
+@functools.cache
+def _warn_path_tool(tool: EngineTool, found: str) -> None:
+    """Log once per file that a tool on PATH stands in for the pinned download."""
+    # circular: tool_install -> binary
+    from lilbee.providers.fleet.tool_install import TOOLS
+
+    log.warning(
+        "lilbee runs %s from PATH (%s), not its pinned %s.",
+        tool.value,
+        found,
+        TOOLS[tool].version,
+    )
 
 
 def _find_llama_server(
@@ -373,39 +347,45 @@ def _refused(tool: EngineTool, exc: Exception) -> ProviderError:
         if tool is EngineTool.LLAMA_SERVER
         else ProviderErrorKind.UNKNOWN
     )
-    # The router refusal already names the router; llama-server's names the pack.
-    from_pack = tool not in (EngineTool.LLAMA_SERVER, EngineTool.LLAMA_SWAP)
-    source = f" {tool.value} comes from the llama.cpp pack." if from_pack else ""
     # The install command fails the same way in offline mode; the refusal text has the way out.
     advice = "" if refused_by_offline_mode(exc) else f" {engine_install_hint()}"
-    return ProviderError(f"{tool.value} binary not found.{source} {exc}{advice}", kind=kind)
+    return ProviderError(f"{tool.value} binary not found. {exc}{advice}", kind=kind)
 
 
-def _installed_router() -> Path | None:
-    """The installed router, or ``None``; total, as the pin runs on each state write."""
-    # circular: router_install -> first_use -> engines.llama -> binary
-    from lilbee.providers.fleet import router_install
+def _installed_download(tool: EngineTool) -> Path | None:
+    """The installed download of *tool*, or ``None``; total, so a lookup never fails on it."""
+    # circular: tool_install -> binary
+    from lilbee.providers.fleet import tool_install
 
     try:
-        return router_install.installed_router()
+        return tool_install.installed_tool(tool)
     except (OSError, ValueError):
         return None
 
 
-def _first_use_tool(tool: EngineTool) -> Path | None:
-    """The router, or the tool from the llama.cpp pack, installed on first use; raises if not.
+def _first_use_server(tool: EngineTool) -> Path | None:
+    """llama-server from the llama.cpp pack, installed on first use; raises if it cannot.
 
     Nothing is installed when the release is not published, or when the install fails: the
     error names the fix, and carries the kind of a missing engine.
     """
     # circular: first_use -> engines.llama -> binary
-    from lilbee.providers.fleet import first_use, router_install
+    from lilbee.providers.fleet import first_use
 
     try:
-        if tool is EngineTool.LLAMA_SWAP:
-            return router_install.router_on_first_use()
         return first_use.first_use_tool(tool.value)
-    except (*first_use.INSTALL_REFUSALS, *router_install.ROUTER_REFUSALS) as exc:
+    except first_use.INSTALL_REFUSALS as exc:
+        raise _refused(tool, exc) from exc
+
+
+def _download_on_first_use(tool: EngineTool) -> Path:
+    """The pinned download of *tool*, installed now; raises if it cannot be."""
+    # circular: tool_install -> binary
+    from lilbee.providers.fleet import tool_install
+
+    try:
+        return tool_install.tool_on_first_use(tool)
+    except tool_install.TOOL_REFUSALS as exc:
         raise _refused(tool, exc) from exc
 
 
@@ -423,8 +403,8 @@ def router_release(router: Path) -> int | None:
     """The release number the llama-swap at *router* reports, or None when it has none.
 
     A release build prints its tag (``version: v272 (802f1c4), built at ...``). A
-    ``go build`` from source, as the engine wheel and ``go install`` make, prints
-    ``version: 0``, so it has no number to compare. A router that does not answer
+    ``go build`` from source, as ``go install`` makes, prints ``version: 0``, so it has no
+    number to compare. A router that does not answer
     the probe has no number either; its own start then reports what is wrong with it.
     The probe runs once per router file: a changed fingerprint reads again, and a file
     that cannot be statted is read each time.

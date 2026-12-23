@@ -6,37 +6,77 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parents[1]
 _GENERATED = "src/lilbee/_generated/engine_pins.py"
 _BUILD_PIN = "packaging/engine-wheel/lilbee_engine_llama_cpp/pins.py"
 _INSTALL_DOC = "docs/engines/install.md"
+_NOTICE_PINS = "tools/wheel-build/tool-notices/pins.env"
 _DOC_ARCHIVE = re.compile(r"llama-swap_\d+_linux_amd64\.tar\.gz")
 _DOC_FLM_TERMS = re.compile(r"(?<=/FastFlowLM/blob/)[^/]+(?=/TERMS\.md)")
 _DOC_OVMS = re.compile(r"\[\S+ release\]\(\S+/model_server/releases/tag/[^)]+\)")
-ROUTER_CELLS = {
-    "linux-x86_64": "linux_amd64.tar.gz",
-    "linux-arm64": "linux_arm64.tar.gz",
-    "macos-arm64": "darwin_arm64.tar.gz",
-    "macos-x86_64": "darwin_amd64.tar.gz",
-    "windows-x86_64": "windows_amd64.zip",
-}
+
+
+@dataclass(frozen=True)
+class ToolRelease:
+    """One tool that is downloaded from its upstream release, and its file for each computer."""
+
+    name: str
+    constant: str
+    version_key: str
+    repo_key: str
+    stem: str
+    suffixes: dict[str, str]
+
+    def repository(self, pins: dict[str, str]) -> str:
+        """The address of the upstream repository."""
+        return pins[self.repo_key].removesuffix(".git")
+
+    def key(self, cell: str) -> str:
+        """The prefix of the pin keys of the download of *cell*."""
+        return f"{self.name}_{cell}".upper().replace("-", "_")
+
+    def file(self, version: str, cell: str) -> str:
+        """The name of the release file of *cell* in the release *version*."""
+        return self.stem.format(version=version.removeprefix("v")) + self.suffixes[cell]
+
+
+LLAMA_SWAP = ToolRelease(
+    name="llama-swap",
+    constant="ROUTER",
+    version_key="ENGINE_LLAMA_SWAP_VERSION",
+    repo_key="ENGINE_LLAMA_SWAP_REPO",
+    stem="llama-swap_{version}_",
+    suffixes={
+        "linux-x86_64": "linux_amd64.tar.gz",
+        "linux-arm64": "linux_arm64.tar.gz",
+        "macos-arm64": "darwin_arm64.tar.gz",
+        "macos-x86_64": "darwin_amd64.tar.gz",
+        "windows-x86_64": "windows_amd64.zip",
+    },
+)
+GGUF_PARSER = ToolRelease(
+    name="gguf-parser",
+    constant="GGUF_PARSER",
+    version_key="ENGINE_GGUF_PARSER_REF",
+    repo_key="ENGINE_GGUF_PARSER_REPO",
+    stem="gguf-parser-",
+    suffixes={
+        "linux-x86_64": "linux-amd64",
+        "linux-arm64": "linux-arm64",
+        "macos-arm64": "darwin-arm64",
+        "macos-x86_64": "darwin-amd64",
+        "windows-x86_64": "windows-amd64.exe",
+    },
+)
+TOOL_RELEASES = (LLAMA_SWAP, GGUF_PARSER)
 
 
 def pin_files(root: Path) -> list[Path]:
     """The files that hold the engine pins."""
     return [root / "engine-versions.env", *sorted((root / "engines").glob("*.env"))]
-
-
-def router_key(cell: str) -> str:
-    """The prefix of the pin keys of one router download."""
-    return "LLAMA_SWAP_" + cell.upper().replace("-", "_")
-
-
-def router_file(version: str, cell: str) -> str:
-    """The name of the router archive of *cell* in the release *version*."""
-    return f"llama-swap_{version.removeprefix('v')}_{ROUTER_CELLS[cell]}"
 
 
 def read_pins(root: Path) -> dict[str, str]:
@@ -62,7 +102,8 @@ def render(pins: dict[str, str]) -> str:
         "MISTRALRS_VERSION": pins["MISTRALRS_TAG"].removeprefix("v"),
         "MLX_LM_VERSION": pins["MLX_LM_VERSION"],
         "OVMS_VERSION": pins["OVMS_VERSION"],
-        "ROUTER_VERSION": pins["ENGINE_LLAMA_SWAP_VERSION"],
+        **{f"{tool.constant}_VERSION": pins[tool.version_key] for tool in TOOL_RELEASES},
+        **{f"{tool.constant}_REPO": tool.repository(pins) for tool in TOOL_RELEASES},
         "TEI_VERSION": pins["TEI_TAG"].removeprefix("v"),
     }
     lines = [
@@ -74,21 +115,30 @@ def render(pins: dict[str, str]) -> str:
         "",
         "from __future__ import annotations",
         "",
-        *(f'{name} = "{value}"' for name, value in names.items()),
-        "",
-        "# The file name, sha256 and size of each router download, by computer.",
-        "ROUTER_FILES: dict[str, tuple[str, str, int]] = {",
+        *(f'{name} = "{value}"' for name, value in sorted(names.items())),
     ]
-    for cell in ROUTER_CELLS:
-        key = router_key(cell)
+    for tool in TOOL_RELEASES:
+        lines += _file_table(tool, pins)
+    return "\n".join([*lines, ""])
+
+
+def _file_table(tool: ToolRelease, pins: dict[str, str]) -> list[str]:
+    """The lines of the generated table of the downloads of *tool*."""
+    lines = [
+        "",
+        f"# The file name, sha256 and size of each {tool.name} download, by computer.",
+        f"{tool.constant}_FILES: dict[str, tuple[str, str, int]] = {{",
+    ]
+    for cell in tool.suffixes:
+        key = tool.key(cell)
         lines += [
             f'    "{cell}": (',
-            f'        "{router_file(names["ROUTER_VERSION"], cell)}",',
+            f'        "{tool.file(pins[tool.version_key], cell)}",',
             f'        "{pins[key + "_SHA256"]}",',
             f"        {pins[key + '_SIZE']},",
             "    ),",
         ]
-    return "\n".join([*lines, "}", ""])
+    return [*lines, "}"]
 
 
 def build_pin(pins: dict[str, str]) -> str:
@@ -104,7 +154,7 @@ def build_pin(pins: dict[str, str]) -> str:
 def install_doc(text: str, pins: dict[str, str]) -> str:
     """The install guide, with its router archive, OVMS release and FLM terms at the pins."""
     release = f"https://github.com/{pins['OVMS_REPO']}/releases/tag/{pins['OVMS_TAG']}"
-    text = _DOC_ARCHIVE.sub(router_file(pins["ENGINE_LLAMA_SWAP_VERSION"], "linux-x86_64"), text)
+    text = _DOC_ARCHIVE.sub(LLAMA_SWAP.file(pins["ENGINE_LLAMA_SWAP_VERSION"], "linux-x86_64"), text)
     text = _DOC_FLM_TERMS.sub(pins["LEMONADE_FLM_TAG"], text)
     return _DOC_OVMS.sub(f"[{pins['OVMS_VERSION']} release]({release})", text)
 
@@ -120,8 +170,25 @@ def outputs(root: Path) -> dict[Path, str]:
     }
 
 
+def notices_fault(root: Path) -> str | None:
+    """Why the committed licence texts of the tools do not belong to the pins, or None."""
+    pins = read_pins(root)
+    wanted = [f"{tool.version_key}={pins[tool.version_key]}" for tool in TOOL_RELEASES]
+    path = root / _NOTICE_PINS
+    held = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    if held == wanted:
+        return None
+    return (
+        f"the licence texts of the engine tools belong to {', '.join(held) or 'no version'}, "
+        f"the pins are {', '.join(wanted)}; run: tools/wheel-build/collect_tool_notices.sh"
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
-    """Write each stale copy, or with ``--check`` name it and exit 1."""
+    """Write each stale copy, or with ``--check`` name it and exit 1.
+
+    ``--check`` also fails when the licence texts of the tools belong to other versions.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="fail on a stale file, write nothing")
     args = parser.parse_args(argv)
@@ -135,6 +202,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{name} is out of date; run: make engine-pins", file=sys.stderr)
         else:
             path.write_text(text, encoding="utf-8", newline="\n")
+    if args.check and (fault := notices_fault(_ROOT)) is not None:
+        stale = True
+        print(fault, file=sys.stderr)
     return 1 if stale and args.check else 0
 
 

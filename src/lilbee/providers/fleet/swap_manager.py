@@ -33,7 +33,6 @@ from lilbee.core.health_warnings import HealthWarning, WarningCode
 from lilbee.parent_monitor import boot_identity, linux_age_s, linux_start_stamp, macos_start_stamp
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.binary import (
-    ROUTER_GO_INSTALL,
     engine_pin,
     resolve_llama_swap,
     router_release,
@@ -120,7 +119,7 @@ def _raise_open_file_limit() -> None:
 
 
 _HOST = "127.0.0.1"
-# Where a router older than ROUTER_FLOOR is replaced from, beside ROUTER_GO_INSTALL.
+# Where a router older than ROUTER_FLOOR is replaced from.
 _ROUTER_RELEASES_URL = "https://github.com/mostlygeek/llama-swap/releases"
 # One llama-swap per swap group: the group name lands in the config filename so
 # each group's processes are identified (and stopped) by their own config path,
@@ -560,9 +559,8 @@ class SwapManager:
                 ),
                 remedy=(
                     f"Replace the file at {router} with llama-swap v{ROUTER_FLOOR} or later. "
-                    f"Download it from {_ROUTER_RELEASES_URL}, or run '{ROUTER_GO_INSTALL}' "
-                    f"and copy the llama-swap file from your Go bin folder to {router}. "
-                    "Then restart lilbee."
+                    f"Download it from {_ROUTER_RELEASES_URL}, or remove the file so that "
+                    "lilbee downloads its pinned router. Then restart lilbee."
                 ),
             )
             log.warning("%s", warning.line)
