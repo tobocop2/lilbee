@@ -184,9 +184,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         platform, min_os = host_of(args.platform_tag)
         backend = args.backend.replace("_", "-")
-        pack = Pack(
-            args.engine, args.version, args.build, platform, min_os, backend, args.license
-        )
+        pack = Pack(args.engine, args.version, args.build, platform, min_os, backend, args.license)
         target = write(args.root, args.out, pack)
     except PackError as error:
         print(f"pack_archive: {error}", file=sys.stderr)

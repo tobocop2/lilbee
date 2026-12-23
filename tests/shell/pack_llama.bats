@@ -296,7 +296,7 @@ OWNER=$(id -u):$(id -g)
 ${MANYLINUX_IMAGE}
 bash
 /work/tools/wheel-build/llama_cuda_manylinux.sh" ]
-  [ "$(sed -n 2p "${PACK_LOG}")" = "docker llama_cuda_manylinux.sh" ]
+  [ "$(sed -n 1p "${PACK_LOG}")" = "docker llama_cuda_manylinux.sh" ]
   [ "$(cat "${ROOT}/cuda-libs.sha256")" = "cuda digests" ]
   [ "$(pack_file licenses/THIRD-PARTY/llama.cpp/_deps/cccl/LICENSE)" = "CCCL licence" ]
   [ "$(pack_file licenses/NOTICE-NVIDIA-CUDA)" = "NVIDIA notice" ]
