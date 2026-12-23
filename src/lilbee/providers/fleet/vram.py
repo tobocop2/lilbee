@@ -8,10 +8,12 @@ from __future__ import annotations
 import json
 import math
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from typing import Any, cast
 
 from lilbee.core.config.enums import KV_CACHE_TYPE_BYTES, KvCacheType
 from lilbee.providers.base import ProviderError, ProviderErrorKind
@@ -48,6 +50,7 @@ _FLAG_RAW = "--raw"
 # build repacks two-dimensional Q4_0, Q4_K and IQ4_NL tensors into an anonymous copy
 # (measured on an AVX2 host; other quant types stay in the mapped file).
 _KEY_TENSOR_INFOS = "tensorInfos"
+_KEY_TENSOR_NAME = "name"
 _KEY_TENSOR_TYPE = "type"
 _KEY_TENSOR_DIMS = "nDimensions"
 _KEY_TENSOR_SHAPE = "dimensions"
@@ -398,32 +401,72 @@ def _run_parser(argv: list[str], path_str: str) -> str:
     return stdout
 
 
-def repacked_weight_bytes(model_path: Path) -> int:
-    """Bytes of the weights the llama.cpp CPU build copies into its repacked layout."""
+def repacked_weight_bytes(model_path: Path, skip: tuple[str, ...] = ()) -> int:
+    """Bytes of the weights the llama.cpp CPU build copies into its repacked layout.
+
+    A tensor named in *skip* stays on disk and is not copied.
+    """
     stat = model_path.stat()
     return _cached_repacked_bytes(
-        engine_build_identity(), str(model_path), stat.st_mtime_ns, stat.st_size
+        engine_build_identity(), str(model_path), stat.st_mtime_ns, stat.st_size, skip
     )
 
 
 @lru_cache(maxsize=_CACHE_SIZE)
-def _cached_repacked_bytes(_engine_id: str, path_str: str, _mtime_ns: int, _size: int) -> int:
+def _cached_repacked_bytes(
+    _engine_id: str, path_str: str, _mtime_ns: int, _size: int, skip: tuple[str, ...]
+) -> int:
     """Memoised sum of the matrix tensors that have a repacked CPU layout."""
+    with _readable_tensors(path_str):
+        return sum(
+            _tensor_size(tensor)
+            for tensor in _tensor_table(path_str)
+            if tensor[_KEY_TENSOR_TYPE] in _REPACKED_TYPES
+            and tensor[_KEY_TENSOR_DIMS] == _MATRIX_DIMS
+            and not (skip and tensor[_KEY_TENSOR_NAME] in skip)
+        )
+
+
+def tensor_bytes(model_path: Path, name: str) -> int:
+    """Bytes of the tensor *name* in a GGUF file or split set; 0 when it has none."""
+    stat = model_path.stat()
+    return _cached_tensor_bytes(
+        engine_build_identity(), str(model_path), stat.st_mtime_ns, stat.st_size, name
+    )
+
+
+@lru_cache(maxsize=_CACHE_SIZE)
+def _cached_tensor_bytes(
+    _engine_id: str, path_str: str, _mtime_ns: int, _size: int, name: str
+) -> int:
+    """Memoised size of one named tensor from the raw header."""
+    with _readable_tensors(path_str):
+        return sum(
+            _tensor_size(tensor)
+            for tensor in _tensor_table(path_str)
+            if tensor[_KEY_TENSOR_NAME] == name
+        )
+
+
+def _tensor_table(path_str: str) -> list[dict[str, Any]]:
+    """The parser's raw tensor list; the first shard of a split set lists every shard's."""
+    argv = [str(resolve_gguf_parser()), _FLAG_PATH, path_str, _FLAG_RAW]
+    return cast("list[dict[str, Any]]", json.loads(_run_parser(argv, path_str))[_KEY_TENSOR_INFOS])
+
+
+def _tensor_size(tensor: Mapping[str, Any]) -> int:
+    """Bytes of one raw tensor entry."""
     from gguf.constants import GGML_QUANT_SIZES, GGMLQuantizationType
 
-    argv = [str(resolve_gguf_parser()), _FLAG_PATH, path_str, _FLAG_RAW]
+    block, type_size = GGML_QUANT_SIZES[GGMLQuantizationType(tensor[_KEY_TENSOR_TYPE])]
+    return int(math.prod(tensor[_KEY_TENSOR_SHAPE]) // block * type_size)
+
+
+@contextmanager
+def _readable_tensors(path_str: str) -> Iterator[None]:
+    """Name a tensor table the reader cannot take as a user-facing error."""
     try:
-        tensors = json.loads(_run_parser(argv, path_str))[_KEY_TENSOR_INFOS]
-        total = 0
-        for tensor in tensors:
-            if (
-                tensor[_KEY_TENSOR_TYPE] not in _REPACKED_TYPES
-                or tensor[_KEY_TENSOR_DIMS] != _MATRIX_DIMS
-            ):
-                continue
-            block, type_size = GGML_QUANT_SIZES[GGMLQuantizationType(tensor[_KEY_TENSOR_TYPE])]
-            total += math.prod(tensor[_KEY_TENSOR_SHAPE]) // block * type_size
-        return total
+        yield
     except (ValueError, KeyError, TypeError) as exc:
         raise ProviderError(
             f"Could not size the model '{path_str}': the estimator returned unreadable output.",

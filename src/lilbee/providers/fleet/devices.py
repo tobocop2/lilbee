@@ -94,7 +94,7 @@ _BACKEND_RANK = {name: rank for name, (rank, _) in _BACKENDS.items()}
 _REPORTED_BACKEND = {name: reported for name, (_, reported) in _BACKENDS.items()}
 # Backends whose memory is always the host's: Apple Silicon reports a working-set
 # slice of system RAM, never a dedicated pool.
-_UNIFIED_BACKENDS = frozenset({"MTL", "Metal"})
+METAL_BACKENDS = frozenset({"MTL", "Metal"})
 # Below this, a reported total is a BIOS carveout rather than a card's own pool.
 # An APU hands out a fixed slice of system RAM as "VRAM", often a few hundred
 # MiB, and planned as a dedicated device that size it refuses every role while
@@ -579,7 +579,7 @@ def _is_unified(backend: str, name: str) -> bool:
     host whose Vulkan loader sees adapters but no discrete one has no discrete
     GPU for another backend to be enumerating.
     """
-    if backend in _UNIFIED_BACKENDS:
+    if backend in METAL_BACKENDS:
         return True
     if backend == VULKAN_BACKEND:
         return _vulkan_device_type(name) is VkDeviceType.INTEGRATED_GPU

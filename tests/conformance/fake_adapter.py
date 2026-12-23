@@ -13,12 +13,18 @@ from typing import Any
 from lilbee.catalog.hf_client import HfToken
 from lilbee.catalog.types import ArchKey, ArchSet, ModelFormat
 from lilbee.providers.fleet.adapters import NO_SPEC_VALUES, RoleServerSpec
-from lilbee.providers.fleet.devices import DeviceProbe
+from lilbee.providers.fleet.devices import DeviceProbe, FleetDevice
 from lilbee.providers.fleet.engines.base import LaunchRequest, RequestProfile, ServerProcess
 from lilbee.providers.fleet.engines.host_gate import HostGate, gate_on
 from lilbee.providers.fleet.host_caps import Feature, HostCaps, HostOS
 from lilbee.providers.fleet.launch import InstanceLaunch
-from lilbee.providers.fleet.memory_types import MemoryEstimate, MemoryKind, MemoryRequest
+from lilbee.providers.fleet.memory_types import (
+    NO_DISK_TENSORS,
+    DiskTensors,
+    MemoryEstimate,
+    MemoryKind,
+    MemoryRequest,
+)
 from lilbee.providers.roles import RerankMode, RoleTarget, WorkerRole
 
 _FAKE_BINARY = Path(__file__).with_name("fake_binary.py")
@@ -148,6 +154,11 @@ class FakeAdapter:
 
     def target_env(self, target: RoleTarget, cards: int) -> Mapping[str, str]:
         return {}
+
+    def disk_tensors(
+        self, model_path: Path, binary: Path, devices: Sequence[FleetDevice]
+    ) -> DiskTensors:
+        return NO_DISK_TENSORS
 
     def check_readback(self, binary: Path) -> bool:
         return False

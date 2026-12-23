@@ -67,7 +67,13 @@ from lilbee.providers.fleet.gpu_env import (
 from lilbee.providers.fleet.gpu_select import PCIVendorID
 from lilbee.providers.fleet.groups import class_label, class_roles, swap_summary
 from lilbee.providers.fleet.launch import CtxLimit, CtxStep, InstanceLaunch, ctx_steps_text
-from lilbee.providers.fleet.memory_types import MemoryKind, MemoryRequest, chat_ubatch_size
+from lilbee.providers.fleet.memory_types import (
+    NO_DISK_TENSORS,
+    DiskTensors,
+    MemoryKind,
+    MemoryRequest,
+    chat_ubatch_size,
+)
 from lilbee.providers.fleet.model_memory import (
     UNKNOWN_SIZE_RESERVE_BYTES,
     installed_folder_weight_bytes,
@@ -638,6 +644,7 @@ def _fit_slots(
                     mmproj_path=mmproj_path,
                     ubatch_size=_role_ubatch(role, gpu_layers=layers, one_pool=unified),
                     expert_offload=_role_expert_offload(model_path, engine=engine),
+                    disk_tensors=_disk_tensors(model_path, engine=engine),
                     mtp_layers=_role_mtp_layers(role, model_path, engine=engine, slots=slots),
                     role=role,
                 )
@@ -683,6 +690,7 @@ def fit_chat_ctx(
         on_cpu=on_cpu,
         ctx_ceiling=ctx_ceiling,
         expert_offload=_role_expert_offload(model_path, engine=engine),
+        disk_tensors=_disk_tensors(model_path, engine=engine),
         mtp_layers=_role_mtp_layers(WorkerRole.CHAT, model_path, engine=engine, slots=1),
     )
     needed = engine_params.min_usable_chat_ctx()
@@ -722,6 +730,7 @@ def _engine_binary(engine: EngineAdapter) -> Path | None:
 
 def _chat_host_estimate(model_path: Path, ctx: int, slots: int, engine: EngineAdapter) -> int:
     """Host bytes gguf-parser expects chat to hold at its configured offload; 0 when unsized."""
+    on_disk = _disk_tensors(model_path, engine=engine)
     try:
         estimate = engine.estimate_memory(
             MemoryRequest(
@@ -729,6 +738,7 @@ def _chat_host_estimate(model_path: Path, ctx: int, slots: int, engine: EngineAd
                 ctx=ctx,
                 slots=slots,
                 gpu_layers=_role_gpu_layers(WorkerRole.CHAT),
+                disk_tensors=on_disk,
                 flash_attn=_role_flash(WorkerRole.CHAT, engine=engine),
                 kv_cache_type=_role_kv_cache_type(WorkerRole.CHAT, engine=engine),
                 expert_offload=_role_expert_offload(model_path, engine=engine),
@@ -740,7 +750,20 @@ def _chat_host_estimate(model_path: Path, ctx: int, slots: int, engine: EngineAd
         )
     except (ProviderError, OSError):
         return 0
-    return estimate.host_bytes if estimate.size_known else 0
+    if not estimate.size_known or not estimate.host_bytes:
+        return 0
+    # The engine reports the bytes it reads from disk as host memory.
+    return estimate.host_bytes + on_disk.nbytes
+
+
+def _disk_tensors(model_path: Path, *, engine: EngineAdapter) -> DiskTensors:
+    """The weights of *model_path* the engine leaves on disk on this host."""
+    binary = _engine_binary(engine)
+    if binary is None:
+        return NO_DISK_TENSORS
+    probe = _current_plan_probe(engine)
+    devices = list(probe.devices) if probe is not None else _live_sizing_devices(engine)
+    return engine.disk_tensors(model_path, binary, devices)
 
 
 def _declared_reserve(engine: EngineAdapter, request: MemoryRequest, *, unified: bool) -> int:
@@ -1341,6 +1364,7 @@ def _estimate_role(
             batch_size=_pooled_batch_size(role, rerank_mode, ctx),
             ubatch_size=_role_ubatch(role, gpu_layers=layers, one_pool=one_pool),
             expert_offload=_role_expert_offload(path, engine=engine),
+            disk_tensors=_disk_tensors(path, engine=engine),
             mtp_layers=_role_mtp_layers(role, path, engine=engine, slots=slots),
             on_cpu=on_cpu,
             role=role,
@@ -1533,6 +1557,7 @@ def _peak_estimator(
                 batch_size=_pooled_batch_size(role, rerank_mode, ctx),
                 ubatch_size=_role_ubatch(role, gpu_layers=_role_gpu_layers(role), one_pool=False),
                 expert_offload=_role_expert_offload(path, engine=engine),
+                disk_tensors=_disk_tensors(path, engine=engine),
                 mtp_layers=_role_mtp_layers(role, path, engine=engine, slots=slots),
                 role=role,
             )
@@ -1573,6 +1598,7 @@ def _chat_split_ctx_objective(
             kv_cache_type=_role_kv_cache_type(WorkerRole.CHAT, engine=engine),
             ctx_ceiling=target,
             expert_offload=_role_expert_offload(path, engine=engine),
+            disk_tensors=_disk_tensors(path, engine=engine),
             mtp_layers=_role_mtp_layers(
                 WorkerRole.CHAT, path, engine=engine, slots=_SPLIT_CHAT_SLOTS
             ),
@@ -1605,6 +1631,21 @@ def _role_weights_bytes(role: WorkerRole, ref: str) -> int:
     except (ProviderError, OSError):
         return 0
     return size
+
+
+def _resident_weights_bytes(role: WorkerRole, ref: str, *, engine: EngineAdapter) -> int:
+    """:func:`_role_weights_bytes` less the weights the engine leaves on disk."""
+    weights = _role_weights_bytes(role, ref)
+    return max(0, weights - _ref_disk_bytes(ref, engine=engine)) if weights else 0
+
+
+def _ref_disk_bytes(ref: str, *, engine: EngineAdapter) -> int:
+    """Bytes of *ref* the engine leaves on disk; 0 when the file cannot be resolved."""
+    try:
+        path = engine_params.resolve_model_path(ref)
+    except (ProviderError, OSError):
+        return 0
+    return _disk_tensors(path, engine=engine).nbytes
 
 
 def _expert_count(meta: dict[str, str] | None) -> int:
@@ -1769,7 +1810,7 @@ def _estimate_or_fallback(
             host_committed=host_committed,
         )
     return _admit_estimate(
-        _floor_implausible_estimate(estimate, role, ref),
+        _floor_implausible_estimate(estimate, role, ref, engine=engine),
         role,
         ref,
         total_vram=total_vram,
@@ -1802,7 +1843,9 @@ def _estimate_cpu_role(
             skipped_not_installed[role] = ref
             return None
         return ModelPlacementInput(
-            role=role, est_vram_bytes=0, est_ram_bytes=_role_weights_bytes(role, ref)
+            role=role,
+            est_vram_bytes=0,
+            est_ram_bytes=_resident_weights_bytes(role, ref, engine=engine),
         )
     return replace(sized, est_vram_bytes=0, est_ram_bytes=sized.est_vram_bytes)
 
@@ -1823,16 +1866,19 @@ def _admit_estimate(
     unless something offloads, and whatever offloading puts in system memory must
     fit the system.
     """
-    weights = _role_weights_bytes(role, ref)
+    weights = _resident_weights_bytes(role, ref, engine=engine)
     if _weights_exceed_hardware(weights, total_vram, is_moe=_ref_is_moe(ref, engine=engine)):
         _warn_weights_exceed(role, ref, weights, total_vram)
         return None
     if _host_memory_refuses(
-        role, ref, ram_bytes, host_committed, lambda: _plan_free_system_memory(engine)
+        role,
+        ref,
+        ram_bytes,
+        host_committed,
+        lambda: _plan_free_system_memory(engine),
+        on_disk=_ref_disk_bytes(ref, engine=engine),
     ):
         return None
-    if total_vram > 0 and weights > total_vram:
-        _warn_weights_spill(role, ref, weights, total_vram)
     return estimate
 
 
@@ -1884,7 +1930,7 @@ def _estimate_is_implausible(*, estimated: int, floor: int) -> bool:
 
 
 def _floor_implausible_estimate(
-    estimate: ModelPlacementInput, role: WorkerRole, ref: str
+    estimate: ModelPlacementInput, role: WorkerRole, ref: str, *, engine: EngineAdapter
 ) -> ModelPlacementInput:
     """*estimate*, or the model's weight bytes when it reports less than those.
 
@@ -1900,7 +1946,7 @@ def _floor_implausible_estimate(
     """
     if estimate.kind is MemoryKind.FIXED_RESERVE or _cpu_offload_in_play():
         return estimate
-    weights = _role_weights_bytes(role, ref)
+    weights = _resident_weights_bytes(role, ref, engine=engine)
     if not _estimate_is_implausible(estimated=estimate.est_vram_bytes, floor=weights):
         return estimate
     log.warning(
@@ -1930,7 +1976,7 @@ def _sizing_failure_fallback(
 
     The host bound applies here too. Charging the whole floor to VRAM and
     skipping it let an unsizable model past a check every sized model faces."""
-    weights = _role_weights_bytes(role, ref)
+    weights = _resident_weights_bytes(role, ref, engine=engine)
     if weights == 0:
         log.warning("Skipping %s server: could not size model '%s' (%s).", role.value, ref, exc)
         return None
@@ -1948,7 +1994,12 @@ def _sizing_failure_fallback(
         memory_size_text(floor),
     )
     if _host_memory_refuses(
-        role, ref, floor, host_committed, lambda: _plan_free_system_memory(engine)
+        role,
+        ref,
+        floor,
+        host_committed,
+        lambda: _plan_free_system_memory(engine),
+        on_disk=_ref_disk_bytes(ref, engine=engine),
     ):
         return None
     return ModelPlacementInput(
@@ -2030,7 +2081,7 @@ def _cpu_offload_in_play() -> bool:
     return _expert_offload_configured() or active_config().n_gpu_layers is not None
 
 
-def _host_bytes_must_be_resident(role: WorkerRole, ref: str) -> bool:
+def _host_bytes_must_be_resident(role: WorkerRole, ref: str, on_disk: int = 0) -> bool:
     """Whether *role*'s host bytes have to fit RAM rather than page in and out.
 
     The estimator's host figure counts mmap pages, and llama.cpp maps CPU-side
@@ -2051,7 +2102,8 @@ def _host_bytes_must_be_resident(role: WorkerRole, ref: str) -> bool:
         return False
     if not is_network_path(path):
         return False
-    return _chat_no_mmap(_role_weights_bytes(role, ref), on_network_fs=True)
+    weights = max(0, _role_weights_bytes(role, ref) - on_disk)
+    return _chat_no_mmap(weights, on_network_fs=True)
 
 
 def _host_committed(admitted: Mapping[WorkerRole, ModelPlacementInput]) -> int:
@@ -2060,7 +2112,13 @@ def _host_committed(admitted: Mapping[WorkerRole, ModelPlacementInput]) -> int:
 
 
 def _host_memory_refuses(
-    role: WorkerRole, ref: str, ram_bytes: int, committed: int, free: Callable[[], int]
+    role: WorkerRole,
+    ref: str,
+    ram_bytes: int,
+    committed: int,
+    free: Callable[[], int],
+    *,
+    on_disk: int = 0,
 ) -> bool:
     """Whether *role*'s system-memory half is too big for this machine to load.
 
@@ -2079,7 +2137,7 @@ def _host_memory_refuses(
         return False
     wanted = committed + ram_bytes
     total = total_system_memory()
-    if total and wanted > total and _host_bytes_must_be_resident(role, ref):
+    if total and wanted > total and _host_bytes_must_be_resident(role, ref, on_disk):
         log.warning(
             "The %s model %s cannot load: this plan puts %s in system memory, which "
             "cannot be paged out here, and the machine has %s in total. Use a smaller "
@@ -2187,7 +2245,8 @@ def _unplaceable_cause(
         return "remote"
     if lacks_projector(role, ref):
         return "projector"
-    weights = _role_weights_bytes(role, ref)  # 0 when not installed / unresolvable
+    # 0 when not installed / unresolvable
+    weights = _resident_weights_bytes(role, ref, engine=engine)
     if weights == 0:
         return "weights"
     if _weights_exceed_hardware(weights, total_vram, is_moe=_ref_is_moe(ref, engine=engine)):
@@ -2227,7 +2286,7 @@ def role_unplaceable_reason(
 
 
 def _without_shared_file(
-    estimate: ModelPlacementInput, ref: str, charged_files: set[Path]
+    estimate: ModelPlacementInput, ref: str, charged_files: set[Path], *, engine: EngineAdapter
 ) -> ModelPlacementInput:
     """*estimate* less its file when an earlier role on the same shared pool maps that file."""
     try:
@@ -2237,7 +2296,7 @@ def _without_shared_file(
     if path not in charged_files:
         charged_files.add(path)
         return estimate
-    file_bytes = _weights_bytes(path)
+    file_bytes = _disk_tensors(path, engine=engine).resident(_weights_bytes(path))
     floor = 0 if estimate.size_known else UNKNOWN_SIZE_RESERVE_BYTES
     if estimate.est_vram_bytes:
         return replace(estimate, est_vram_bytes=max(floor, estimate.est_vram_bytes - file_bytes))
@@ -2304,7 +2363,7 @@ def _server_model_inputs(
         if estimate is None:
             return
         if unified_budget is not None or role in cpu_roles:
-            estimate = _without_shared_file(estimate, ref, charged_files)
+            estimate = _without_shared_file(estimate, ref, charged_files, engine=engines[role])
         inputs[role] = estimate
         model_refs[role] = ref
 
@@ -2697,6 +2756,21 @@ def _without_failed_canaries(
     return replace(placement, instances=kept), refused
 
 
+def _warn_network_mmap(model_ref: str, resident: int, on_network_fs: bool) -> None:
+    """Warn once for a chat model that must stay mapped over a network filesystem."""
+    if (
+        on_network_fs
+        and not _chat_no_mmap(resident, on_network_fs=True)
+        and _first_warning(_LaunchWarning.NETWORK_FS, model_ref)
+    ):
+        log.warning(
+            "Chat model %s is served from a network filesystem and is too large to load "
+            "into host RAM; mmap over the network can stall the load in uninterruptible "
+            "I/O. Stage it on local disk for a reliable load.",
+            model_ref,
+        )
+
+
 def _draft_launch(
     plan: InstancePlan,
     model_ref: str,
@@ -2721,6 +2795,7 @@ def _draft_launch(
     # so it hands the path over instead of asking for one to be resolved.
     model_path = model_path or engine_params.resolve_model_path(model_ref)
     weights_bytes = _weights_bytes(model_path)
+    on_disk = _disk_tensors(model_path, engine=engine)
     meta = role_meta(engine, plan.role, model_path)
     pinned = _pinned_devices(chosen, plan, engine)
     reserved = _reserved_by_engine_index(reserved_by_device or {}, planned, chosen)
@@ -2733,17 +2808,7 @@ def _draft_launch(
     is_chat = plan.role is WorkerRole.CHAT
     mmproj = _role_mmproj(plan.role, model_ref)
     chat_on_network_fs = is_chat and is_network_path(model_path)
-    if (
-        chat_on_network_fs
-        and not _chat_no_mmap(weights_bytes, on_network_fs=True)
-        and _first_warning(_LaunchWarning.NETWORK_FS, model_ref)
-    ):
-        log.warning(
-            "Chat model %s is served from a network filesystem and is too large to load "
-            "into host RAM; mmap over the network can stall the load in uninterruptible "
-            "I/O. Stage it on local disk for a reliable load.",
-            model_ref,
-        )
+    _warn_network_mmap(model_ref, on_disk.resident(weights_bytes), chat_on_network_fs)
     # A tensor-split chat serves one full-context sequence sized against the busiest
     # card's headroom. A cfg.num_ctx pin overrides the fit (handled by _role_ctx).
     multi_card_chat = is_chat and len(chosen) > 1
@@ -2779,6 +2844,7 @@ def _draft_launch(
                     WorkerRole.CHAT, model_path, meta, engine=engine
                 ),
                 expert_offload=_role_expert_offload(model_path, engine=engine),
+                disk_tensors=on_disk,
                 mtp_layers=_role_mtp_layers(
                     WorkerRole.CHAT, model_path, engine=engine, slots=slots
                 ),
@@ -2846,8 +2912,10 @@ def _draft_launch(
         cache_type=chat_cache_type_flag(engine) if is_chat else None,
         batch_size=_pooled_batch_size(plan.role, rerank_mode, ctx),
         ubatch_size=ubatch,
-        no_mmap=is_chat and _chat_no_mmap(weights_bytes, on_network_fs=chat_on_network_fs),
+        no_mmap=is_chat
+        and _chat_no_mmap(on_disk.resident(weights_bytes), on_network_fs=chat_on_network_fs),
         expert_offload=_role_expert_offload(model_path, engine=engine),
+        disk_tensors=on_disk,
         cache_reuse=CACHE_REUSE_TOKENS if is_chat else None,
         device_names=_device_names(pinned) or _no_device_pin(engine),
         target=plan.target,
@@ -2876,6 +2944,7 @@ def _draft_launch(
                 mmproj_path=mmproj,
                 ubatch_size=ubatch,
                 expert_offload=_role_expert_offload(model_path, engine=engine),
+                disk_tensors=on_disk,
                 mtp_layers=_role_mtp_layers(plan.role, model_path, engine=engine, slots=slots),
                 on_cpu=plan.target is RoleTarget.CPU,
                 role=plan.role,
@@ -2948,12 +3017,13 @@ def _draft_launch(
             batch_size=_pooled_batch_size(plan.role, rerank_mode, ctx),
             ubatch_size=ubatch,
             expert_offload=_role_expert_offload(model_path, engine=engine),
+            disk_tensors=on_disk,
             mtp_layers=_role_mtp_layers(plan.role, model_path, engine=engine, slots=slots),
             on_cpu=on_cpu,
             role=plan.role,
         ),
         one_pool=one_pool,
-        weights_bytes=weights_bytes,
+        weights_bytes=on_disk.resident(weights_bytes),
     )
     return _LaunchDraft(
         launch=launch,
@@ -5323,6 +5393,28 @@ def _log_placement_findings(
         log.info("%s", swap_summary(placement.swap_classes))
 
 
+def _warn_spilled_roles(
+    placement: Placement,
+    launched: Collection[WorkerRole],
+    model_refs: Mapping[WorkerRole, str],
+    engines: Mapping[WorkerRole, EngineAdapter],
+    devices: Sequence[FleetDevice],
+) -> None:
+    """Warn for each role launched on a card whose resident weights exceed all the cards."""
+    if all(device.unified for device in devices):
+        return
+    total_vram = sum(device.total_bytes for device in devices)
+    on_card = (
+        inst.role
+        for inst in placement.instances
+        if inst.role in launched and inst.target is not RoleTarget.CPU
+    )
+    for role in dict.fromkeys(on_card):
+        weights = _resident_weights_bytes(role, model_refs[role], engine=engines[role])
+        if total_vram and weights > total_vram:
+            _warn_weights_spill(role, model_refs[role], weights, total_vram)
+
+
 def _other_processes_clause(launch: InstanceLaunch, devices: list[FleetDevice]) -> str:
     """A sentence naming the memory other processes hold on the cards, or ``""``.
 
@@ -5505,6 +5597,8 @@ def _planned_launches(
     unlaunched = {**canary_refused, **unlaunched}
     for reason in unlaunched.values():
         log.warning(reason)
+    launched = {launch.role for launch in launches}
+    _warn_spilled_roles(placement, launched, model_refs, engines, devices)
     return FleetPlan(
         launches=tuple(launches),
         swap_classes=placement.swap_classes,

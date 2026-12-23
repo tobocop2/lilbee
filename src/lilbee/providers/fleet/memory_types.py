@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -31,6 +32,26 @@ def chat_ubatch_size(*, gpu_layers: int, one_pool: bool) -> int | None:
 
 
 @dataclass(frozen=True)
+class DiskTensors:
+    """Weights the engine leaves on disk and reads row by row during inference."""
+
+    names: tuple[str, ...] = ()
+    nbytes: int = 0
+
+    def resident(self, weights: int) -> int:
+        """The bytes of a *weights* figure that are loaded rather than left on disk."""
+        return max(0, weights - self.nbytes)
+
+    @property
+    def patterns(self) -> tuple[str, ...]:
+        """One anchored tensor-name pattern per name, as ``--override-tensor`` takes them."""
+        return tuple(f"^{re.escape(name)}$" for name in self.names)
+
+
+NO_DISK_TENSORS = DiskTensors()
+
+
+@dataclass(frozen=True)
 class MemoryRequest:
     """What the memory estimate needs to know about one instance."""
 
@@ -46,6 +67,8 @@ class MemoryRequest:
     ubatch_size: int | None = None
     """The ``--ubatch-size`` of a launch that raises only the micro-batch (discrete chat)."""
     expert_offload: tuple[str, ...] = ()
+    disk_tensors: DiskTensors = NO_DISK_TENSORS
+    """Weights left on disk; no memory figure holds their bytes."""
     on_cpu: bool = False
     """True when the weights load into the CPU backend, not onto a card."""
     cpu_repack: bool = True

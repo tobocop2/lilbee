@@ -205,7 +205,7 @@ def parser_for(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ParserFor:
         vram_mod._cached_attention_shape.cache_clear()
         monkeypatch.setattr(vram_mod, "resolve_gguf_parser", lambda: Path("/fake/gguf-parser"))
         monkeypatch.setattr(
-            model_memory_mod, "repacked_weight_bytes", lambda _p: MODELS[name].repacked_bytes
+            model_memory_mod, "repacked_weight_bytes", lambda *_a: MODELS[name].repacked_bytes
         )
         fake = _Parser(name)
         monkeypatch.setattr(vram_mod, "_run_parser", fake)

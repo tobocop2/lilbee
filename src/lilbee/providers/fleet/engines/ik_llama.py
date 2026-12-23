@@ -18,7 +18,7 @@ from lilbee.core.config import active_config
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.adapters import FLAG_NO_CONTEXT_SHIFT, RoleServerSpec, SpecType
 from lilbee.providers.fleet.binary import EngineTool
-from lilbee.providers.fleet.devices import DeviceProbe
+from lilbee.providers.fleet.devices import DeviceProbe, FleetDevice
 from lilbee.providers.fleet.engine_manifest import (
     pack_digest,
     pack_licences,
@@ -36,7 +36,13 @@ from lilbee.providers.fleet.engines.host_gate import HostGate, gate_on
 from lilbee.providers.fleet.engines.llama import LLAMA, has_usable_cuda
 from lilbee.providers.fleet.host_caps import HostArch, HostCaps, HostOS
 from lilbee.providers.fleet.launch import InstanceLaunch
-from lilbee.providers.fleet.memory_types import MemoryEstimate, MemoryKind, MemoryRequest
+from lilbee.providers.fleet.memory_types import (
+    NO_DISK_TENSORS,
+    DiskTensors,
+    MemoryEstimate,
+    MemoryKind,
+    MemoryRequest,
+)
 from lilbee.providers.roles import RerankMode, RoleTarget, WorkerRole
 
 log = logging.getLogger(__name__)
@@ -221,6 +227,11 @@ class IkLlamaAdapter:
         roles, AVX-512, ARM and the CUDA build at zero GPU layers are not measured.
         """
         return LLAMA.estimate_memory(dataclasses.replace(request, cpu_repack=False))
+
+    def disk_tensors(
+        self, model_path: Path, binary: Path, devices: Sequence[FleetDevice]
+    ) -> DiskTensors:
+        return NO_DISK_TENSORS
 
     def check_readback(self, binary: Path) -> bool:
         return LLAMA.check_readback(binary)

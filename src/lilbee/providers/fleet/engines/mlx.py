@@ -39,7 +39,13 @@ from lilbee.providers.fleet.engines.base import (
 from lilbee.providers.fleet.engines.host_gate import PASS, PLATFORM_UNREAD, HostGate
 from lilbee.providers.fleet.host_caps import HostArch, HostCaps, HostOS
 from lilbee.providers.fleet.launch import InstanceLaunch
-from lilbee.providers.fleet.memory_types import MemoryEstimate, MemoryKind, MemoryRequest
+from lilbee.providers.fleet.memory_types import (
+    NO_DISK_TENSORS,
+    DiskTensors,
+    MemoryEstimate,
+    MemoryKind,
+    MemoryRequest,
+)
 from lilbee.providers.fleet.model_memory import estimate_memory
 from lilbee.providers.fleet.proc import run_bounded
 from lilbee.providers.folder_embed_width import read_folder_config, read_generation_config
@@ -335,6 +341,11 @@ class MlxAdapter:
     def estimate_memory(self, request: MemoryRequest) -> MemoryEstimate:
         """The weights of the model folder plus its cache at the planned context and slots."""
         return estimate_memory(ModelFormat.MLX, request)
+
+    def disk_tensors(
+        self, model_path: Path, binary: Path, devices: Sequence[FleetDevice]
+    ) -> DiskTensors:
+        return NO_DISK_TENSORS
 
     def check_readback(self, binary: Path) -> bool:
         return False

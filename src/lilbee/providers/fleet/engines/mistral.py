@@ -20,7 +20,7 @@ from lilbee.catalog.hf_client import HfToken
 from lilbee.catalog.types import ArchKey, ArchSet, ModelFormat
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.adapters import NO_SPEC_VALUES, ROLE_SPECS, RoleServerSpec
-from lilbee.providers.fleet.devices import DeviceProbe, visible_nvidia_cards
+from lilbee.providers.fleet.devices import DeviceProbe, FleetDevice, visible_nvidia_cards
 from lilbee.providers.fleet.engine_manifest import (
     pack_digest,
     pack_licences,
@@ -39,7 +39,13 @@ from lilbee.providers.fleet.engines.cuda_cells import cuda_cell
 from lilbee.providers.fleet.engines.host_gate import PASS, PLATFORM_UNREAD, HostGate
 from lilbee.providers.fleet.host_caps import HostArch, HostCaps, HostOS
 from lilbee.providers.fleet.launch import InstanceLaunch
-from lilbee.providers.fleet.memory_types import MemoryEstimate, MemoryKind, MemoryRequest
+from lilbee.providers.fleet.memory_types import (
+    NO_DISK_TENSORS,
+    DiskTensors,
+    MemoryEstimate,
+    MemoryKind,
+    MemoryRequest,
+)
 from lilbee.providers.fleet.model_memory import estimate_memory, fixed_file_estimate
 from lilbee.providers.folder_embed_width import read_folder_config
 from lilbee.providers.gguf_meta import (
@@ -489,6 +495,11 @@ class MistralAdapter:
         if request.model_path.is_dir():
             return estimate_memory(ModelFormat.SAFETENSORS, request)
         return fixed_file_estimate(request.model_path)
+
+    def disk_tensors(
+        self, model_path: Path, binary: Path, devices: Sequence[FleetDevice]
+    ) -> DiskTensors:
+        return NO_DISK_TENSORS
 
     def check_readback(self, binary: Path) -> bool:
         return False

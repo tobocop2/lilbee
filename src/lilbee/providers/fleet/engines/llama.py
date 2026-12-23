@@ -12,10 +12,12 @@ from lilbee._generated.engine_archs import ENGINE_LLAMA_CPP_REF, LLAMA_CPP_ARCHS
 from lilbee._generated.engine_pins import LLAMA_PACK_TAG
 from lilbee.catalog.hf_client import HfToken
 from lilbee.catalog.types import ArchKey, ArchSet, ModelFormat
+from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet.adapters import (
     FLAG_DEVICE,
     FLAG_FIT_TARGET,
     FLAG_KV_UNIFIED_PER_SLOT,
+    FLAG_LAZY_MODE,
     LLAMA_SPEC_VALUES,
     NO_DEVICE,
     ROLE_SPECS,
@@ -32,7 +34,12 @@ from lilbee.providers.fleet.binary import (
     llama_server_runtime_env,
     resolve_llama_server,
 )
-from lilbee.providers.fleet.devices import DeviceProbe, probe_devices
+from lilbee.providers.fleet.devices import (
+    METAL_BACKENDS,
+    DeviceProbe,
+    FleetDevice,
+    probe_devices,
+)
 from lilbee.providers.fleet.engines.base import (
     EngineName,
     LaunchRequest,
@@ -45,12 +52,25 @@ from lilbee.providers.fleet.gpu_select import PCIVendorID
 from lilbee.providers.fleet.host_caps import HostArch, HostCaps, HostOS
 from lilbee.providers.fleet.launch import InstanceLaunch
 from lilbee.providers.fleet.loadability import assert_engine_can_load
-from lilbee.providers.fleet.memory_types import MemoryEstimate, MemoryKind, MemoryRequest
+from lilbee.providers.fleet.memory_types import (
+    NO_DISK_TENSORS,
+    DiskTensors,
+    MemoryEstimate,
+    MemoryKind,
+    MemoryRequest,
+)
 from lilbee.providers.fleet.model_memory import estimate_gguf_memory
 from lilbee.providers.fleet.readback import engine_advertises, supports_memory_readback
+from lilbee.providers.fleet.vram import tensor_bytes
 from lilbee.providers.gguf_meta import read_gguf_metadata
 from lilbee.providers.roles import RerankMode, RoleTarget, WorkerRole
 
+_LAZY_ARCHS = frozenset({"gemma4", "deepseek41", "hy_v4_flash", "qwen4exp"})
+"""The architectures whose per-layer table the engine marks for a read from disk.
+The engine build check holds the matching source files."""
+_PER_LAYER_TABLE = "per_layer_token_embd.weight"
+_LAZY_AUTO_MIN_BYTES = 4 * 1024**3
+"""``--lazy-mode auto`` reads only a marked tensor above this size from disk."""
 _REQUEST_TOKENS = 2048
 """llama-server runs each input of an embed request as its own task, so --batch-size bounds
 one input and not the request. A request of about 2000 tokens ran on a 648-token batch."""
@@ -298,6 +318,7 @@ class LlamaCppAdapter:
             ubatch_size=request.ubatch_size,
             no_mmap=request.no_mmap,
             expert_offload=request.expert_offload,
+            lazy_read=bool(request.disk_tensors.names),
             moe_cache_mib=request.moe_cache_mib,
             cache_reuse=request.cache_reuse,
             memory_endpoint=request.memory_endpoint,
@@ -331,6 +352,29 @@ class LlamaCppAdapter:
 
     def estimate_memory(self, request: MemoryRequest) -> MemoryEstimate:
         return estimate_gguf_memory(request)
+
+    def disk_tensors(
+        self, model_path: Path, binary: Path, devices: Sequence[FleetDevice]
+    ) -> DiskTensors:
+        """The per-layer table when the engine's lazy ``auto`` rule reads it from disk.
+
+        An integrated card that is not Metal cannot map the file, so the engine loads the
+        whole table there.
+        """
+        if any(d.unified and d.backend not in METAL_BACKENDS for d in devices):
+            return NO_DISK_TENSORS
+        try:
+            meta = read_gguf_metadata(model_path)
+            if meta is None or meta.get("architecture") not in _LAZY_ARCHS:
+                return NO_DISK_TENSORS
+            if not engine_advertises(binary, FLAG_LAZY_MODE):
+                return NO_DISK_TENSORS
+            nbytes = tensor_bytes(model_path, _PER_LAYER_TABLE)
+        except (ProviderError, OSError):
+            return NO_DISK_TENSORS
+        if nbytes <= _LAZY_AUTO_MIN_BYTES:
+            return NO_DISK_TENSORS
+        return DiskTensors((_PER_LAYER_TABLE,), nbytes)
 
     def check_readback(self, binary: Path) -> bool:
         return supports_memory_readback(binary)

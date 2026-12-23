@@ -349,7 +349,7 @@ class TestASharedFile:
 
         monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", _missing)
         estimate = ModelPlacementInput(WorkerRole.EMBED, 9000)
-        assert planning_mod._without_shared_file(estimate, "ref", set()) is estimate
+        assert planning_mod._without_shared_file(estimate, "ref", set(), engine=LLAMA) is estimate
 
     def test_a_card_charges_each_role_its_file(
         self, model: Path, monkeypatch: pytest.MonkeyPatch
@@ -380,7 +380,8 @@ class TestASharedFile:
     ) -> None:
         charged: set[Path] = {model}
         # The 4-byte file is larger than the 3-byte estimate.
-        assert getattr(planning_mod._without_shared_file(estimate, "ref", charged), field) == 0
+        shared = planning_mod._without_shared_file(estimate, "ref", charged, engine=LLAMA)
+        assert getattr(shared, field) == 0
 
     @pytest.mark.parametrize("field", ["est_vram_bytes", "est_ram_bytes"])
     def test_an_unknown_size_never_drops_below_the_reserve(self, model: Path, field: str) -> None:
@@ -392,7 +393,7 @@ class TestASharedFile:
             size_known=False,
         )
         # The 4-byte file is a sliver of the reserve, which is a stated charge, not the file.
-        shared = planning_mod._without_shared_file(estimate, "ref", {model})
+        shared = planning_mod._without_shared_file(estimate, "ref", {model}, engine=LLAMA)
         assert getattr(shared, field) == reserve
 
     def test_an_unknown_size_over_the_reserve_loses_only_what_is_above_it(
@@ -400,7 +401,7 @@ class TestASharedFile:
     ) -> None:
         reserve = model_memory_mod.UNKNOWN_SIZE_RESERVE_BYTES
         estimate = ModelPlacementInput(WorkerRole.EMBED, reserve + 10, size_known=False)
-        shared = planning_mod._without_shared_file(estimate, "ref", {model})
+        shared = planning_mod._without_shared_file(estimate, "ref", {model}, engine=LLAMA)
         assert shared.est_vram_bytes == reserve + 6
 
 

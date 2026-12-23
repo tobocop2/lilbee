@@ -44,7 +44,7 @@ def host(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setattr(model_cache, "system_memory_floor", lambda: 0)
     # The CPU estimate reads the header for the repacked weight copy and the attention shape;
     # the fake file has no header, so both reads are stubbed as in test_cpu_repack_charge.py.
-    monkeypatch.setattr(model_memory_mod, "repacked_weight_bytes", lambda _p: 0)
+    monkeypatch.setattr(model_memory_mod, "repacked_weight_bytes", lambda *_a: 0)
     monkeypatch.setattr(model_memory_mod, "attention_shape", lambda _p: None)
     # A launch reads the binary from its adapter, so the host has the bundled one.
     monkeypatch.setattr(
