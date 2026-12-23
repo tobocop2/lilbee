@@ -251,7 +251,7 @@ class TestACancelAfterTheBuildIsInstalled:
         assert name == "done" and "cancelled" not in body
         assert (body["engine"], body["version"], body["backend"]) == (ENGINE.value, VERSION, "cpu")
         assert body["note"] == (
-            "The engine is installed. The router that starts it is not. Install again."
+            "The engine is installed. A tool that it needs is not. Install again."
         )
         assert _builds() == [(ENGINE.value, VERSION, "cpu")]
         assert await _freed()

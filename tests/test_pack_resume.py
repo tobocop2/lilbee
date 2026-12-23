@@ -245,7 +245,7 @@ class RouterArena(Arena):
         monkeypatch.setattr(binary_mod.shutil, "which", lambda _name: None)
         monkeypatch.setattr(tool_install, "_refusals", first_use.RefusedInstalls())
         # The real download against the local server; the suite stubs it for other tests.
-        monkeypatch.setattr(tool_install, "download_url", download_url)
+        monkeypatch.setattr(tool_install, "download_url", download.download_url)
 
     @property
     def server_path(self) -> str:  # type: ignore[override]

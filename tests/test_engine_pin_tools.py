@@ -141,6 +141,12 @@ def test_every_copy_takes_the_values_of_the_pin_files(
     assert "(https://github.com/ROCm/FastFlowLM/blob/v8.8.8/TERMS.md)" in guide
     release = "https://github.com/openvinotoolkit/model_server/releases/tag/v2031.1.0"
     assert f"[2031.1.0 release]({release})" in guide
+    capsys.readouterr()
+    assert gen.main(["--check"]) == 1
+    assert "collect_tool_notices.sh" in capsys.readouterr().err
+    (tree / _NOTICE_PINS).write_text(
+        "ENGINE_LLAMA_SWAP_VERSION=v999\nENGINE_GGUF_PARSER_REF=v7.7.7\n", encoding="utf-8"
+    )
     assert gen.main(["--check"]) == 0
 
 
