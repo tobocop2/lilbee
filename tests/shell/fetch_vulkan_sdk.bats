@@ -35,6 +35,7 @@ fetch() {
   [ "$status" -eq 1 ]
   [[ "$output" == *"does not have the sha256"* ]]
   [ ! -e "${SDK}" ]
+  [ ! -e "${SDK}.part" ]
 }
 
 @test "a tarball with the pinned checksum is not downloaded again" {
