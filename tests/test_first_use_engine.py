@@ -42,6 +42,7 @@ from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.llama import _WHEEL_VERSION
 from lilbee.providers.fleet.host_caps import collect
 from lilbee.providers.roles import WorkerRole
+from lilbee.runtime.cancellation import TaskCancelledError
 from tests._published import render_table, wheel_name
 
 PACKAGE = "lilbee_engine_llama_cpp"
@@ -415,6 +416,65 @@ def test_installing_the_pack_reports_bytes_and_retries_and_honours_cancel(
     assert retries == ["Transfer failed: reset. Attempt 1 of 3 failed; trying again."]
     assert seen["cancel"] is cancel
     assert fetched == [CELL]
+
+
+def _tool_download_ends_in(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> tuple[list[float], list[str], list[object]]:
+    """A tool download that reports progress and one retry, then raises *error*."""
+    updates: list[float] = []
+    retries: list[str] = []
+    cancels: list[object] = []
+
+    def download(_tool: EngineTool, **signals: Any) -> Path:
+        cancels.append(signals["cancel"])
+        signals["on_progress"](1, 2)
+        signals["on_retry"](1, 3, "Transfer failed: reset")
+        raise error
+
+    monkeypatch.setattr(engine_service, "install_tool", download)
+    return updates, retries, cancels
+
+
+def _install_llama(updates: list[float], retries: list[str], cancel: threading.Event) -> None:
+    engine_service.install(
+        EngineName.LLAMA.value,
+        on_update=lambda p: updates.append(p.percent),
+        on_retry=retries.append,
+        cancel=cancel,
+    )
+
+
+def test_a_refused_tool_download_names_llama_cpp_and_was_heard(
+    fetched, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    updates, retries, cancels = _tool_download_ends_in(
+        monkeypatch, tool_install.ToolDownloadError("No network.")
+    )
+    cancel = threading.Event()
+    with pytest.raises(engine_service.EngineRefusedError) as refused:
+        _install_llama(updates, retries, cancel)
+    assert str(refused.value) == (
+        "Engine llama.cpp is installed, but the llama-swap router is not. No network."
+    )
+    assert updates == [50.0]
+    assert retries == ["Transfer failed: reset. Attempt 1 of 3 failed; trying again."]
+    assert cancels == [cancel]
+
+
+def test_a_cancel_during_the_tool_download_carries_the_installed_pack(
+    fetched, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    updates, retries, cancels = _tool_download_ends_in(monkeypatch, TaskCancelledError())
+    cancel = threading.Event()
+    with pytest.raises(engine_service.ToolCancelledError) as cancelled:
+        _install_llama(updates, retries, cancel)
+    built = cancelled.value.built
+    assert built.engine == EngineName.LLAMA.value
+    assert built in EngineStore(engines_root(cfg.models_dir)).installed()
+    assert updates == [50.0]
+    assert retries == ["Transfer failed: reset. Attempt 1 of 3 failed; trying again."]
+    assert cancels == [cancel]
 
 
 def test_the_install_command_names_the_missing_pack_when_none_is_published() -> None:

@@ -341,3 +341,16 @@ def test_a_small_shortfall_is_not_shown_as_zero_gigabytes(
     assert dl.disk_shortfall(tmp_path, "acme/tool", 9 * 1024**2) == (
         "Not enough disk space for acme/tool: needs 9.0 MB, 2.0 MB free."
     )
+
+
+@pytest.mark.parametrize(
+    ("size", "shown"),
+    [
+        (1024**3 / 10, "0.1 GB"),
+        (1024**3 // 10, "102.4 MB"),
+        (100 * 1024**2, "100.0 MB"),
+    ],
+    ids=["at-the-boundary", "just-below-it", "megabytes"],
+)
+def test_a_size_is_shown_in_gigabytes_from_a_tenth_of_one(size: float, shown: str) -> None:
+    assert dl._size_text(size) == shown
