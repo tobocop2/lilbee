@@ -29,6 +29,13 @@ def _load() -> ModuleType:
 
 acb = _load()
 
+
+def _tools(windows: bool) -> tuple[str, str]:
+    """The two engine tools that the llama.cpp bundle carries, as *windows* or not names them."""
+    suffix = ".exe" if windows else ""
+    return (f"llama-swap{suffix}", f"gguf-parser{suffix}")
+
+
 _LINUX_RUNTIME = ("libcudart.so.12", "libcublas.so.12", "libcublasLt.so.12")
 _WINDOWS_RUNTIME = ("cudart64_12.dll", "cublas64_12.dll", "cublasLt64_12.dll")
 _WINDOWS_CRT = ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll", "vcomp140.dll")
@@ -47,7 +54,7 @@ _WINDOWS_VARIANTS = ("ggml-cpu-x64.dll", "ggml-cpu-haswell.dll")
 def _wheel(tmp_path: Path, name: str, bin_files: tuple[str, ...]) -> Path:
     path = tmp_path / name
     with zipfile.ZipFile(path, "w") as zf:
-        for entry in bin_files:
+        for entry in (*bin_files, *_tools("win_amd64" in name)):
             zf.writestr(f"lilbee_engine_llama_cpp/bin/{entry}", b"x")
     return path
 
@@ -131,6 +138,7 @@ def _vulkan_windows_wheel(tmp_path: Path, imports: tuple[str, ...]) -> Path:
         "llama-server.exe": _pe(("kernel32.dll", *imports)),
         "ggml-vulkan.dll": b"x",
         "msvcp140.dll": _pe(("kernel32.dll",)),
+        **dict.fromkeys(_tools(windows=True), b"x"),
     }
     with zipfile.ZipFile(path, "w") as zf:
         for entry, data in files.items():
@@ -496,6 +504,10 @@ def _server_wheel(
             info = zipfile.ZipInfo(f"lilbee_engine_llama_cpp/bin/{server}")
             info.external_attr = (0o100000 | mode) << 16
             zf.writestr(info, b"x")
+        for tool in _tools(windows=False):
+            info = zipfile.ZipInfo(f"lilbee_engine_llama_cpp/bin/{tool}")
+            info.external_attr = 0o100755 << 16
+            zf.writestr(info, b"x")
         zf.writestr("lilbee_engine_llama_cpp/bin/libggml-cpu-x64.so", b"x")
         zf.writestr("lilbee_engine_llama_cpp/bin/libggml-cpu-haswell.so", b"x")
         if base:
@@ -521,6 +533,21 @@ def test_a_wheel_whose_server_cannot_run_fails_the_server_check(
     wheel = _server_wheel(tmp_path, server=server, mode=mode)
     problems = acb.check(wheel, "cpu", tool="llama-server")
     assert [p for p in problems if message in p]
+
+
+@pytest.mark.parametrize("tool", ["llama-swap", "gguf-parser"])
+def test_a_wheel_tool_without_the_execute_bit_fails_the_server_check(
+    tmp_path: Path, tool: str
+) -> None:
+    wheel = _file_wheel(tmp_path, "w-1-py3-none-manylinux_2_34_x86_64.whl", {})
+    with zipfile.ZipFile(wheel, "w") as zf:
+        for entry in ("llama-server", *_tools(windows=False), *_LINUX_VARIANTS):
+            info = zipfile.ZipInfo(f"lilbee_engine_llama_cpp/bin/{entry}")
+            info.external_attr = (0o100644 if entry == tool else 0o100755) << 16
+            zf.writestr(info, b"x")
+    assert acb.check(wheel, "cpu", tool="llama-server") == [
+        f"{wheel.name}: holds 'lilbee_engine_llama_cpp/bin/{tool}' without the execute bit"
+    ]
 
 
 def test_the_server_check_asks_for_no_library_of_one_engine(tmp_path: Path) -> None:
@@ -689,7 +716,9 @@ def test_the_release_candidate_windows_wheel_prunes_then_checks_imports_after_th
 
 def _bin_dir(tmp_path: Path, bin_files: tuple[str, ...]) -> Path:
     root = tmp_path / "dist" / "lilbee.dist" / "lilbee_engine_llama_cpp" / "bin"
-    for entry in bin_files:
+    windows = any(entry.endswith((".exe", ".dll")) for entry in bin_files)
+    server = "llama-server.exe" if windows else "llama-server"
+    for entry in dict.fromkeys((*bin_files, server, *_tools(windows))):
         (root / entry).parent.mkdir(parents=True, exist_ok=True)
         (root / entry).write_bytes(b"x")
     return root
@@ -791,7 +820,7 @@ _WIN_CPU = ("ggml-cpu-x64.dll", "ggml-cpu-haswell.dll")
 def _windows_wheel(tmp_path: Path, files: dict[str, bytes]) -> Path:
     path = tmp_path / _WIN_WHEEL
     with zipfile.ZipFile(path, "w") as zf:
-        for entry, data in files.items():
+        for entry, data in {**dict.fromkeys(_tools(windows=True), b"x"), **files}.items():
             zf.writestr(f"lilbee_engine_llama_cpp/bin/{entry}", data)
     return path
 
@@ -1195,7 +1224,7 @@ def test_a_pyd_that_imports_only_bundled_and_system_dlls_passes(tmp_path: Path) 
 def test_a_wheel_with_two_entries_of_the_same_name_is_rejected(tmp_path: Path) -> None:
     path = tmp_path / "lilbee_engine_llama_cpp-1.0-1.cpu-py3-none-manylinux_2_17_x86_64.whl"
     with zipfile.ZipFile(path, "w") as zf:
-        for entry in ("llama-server", *_LINUX_VARIANTS):
+        for entry in ("llama-server", *_LINUX_VARIANTS, *_tools(windows=False)):
             zf.writestr(f"lilbee_engine_llama_cpp/bin/{entry}", b"x")
         with pytest.warns(UserWarning, match="Duplicate name"):
             zf.writestr("lilbee_engine_llama_cpp/bin/llama-server", b"y")
@@ -1207,7 +1236,7 @@ def test_a_wheel_with_two_entries_of_the_same_name_is_rejected(tmp_path: Path) -
 def test_two_repeated_names_are_both_reported_in_name_order(tmp_path: Path) -> None:
     path = tmp_path / "lilbee_engine_llama_cpp-1.0-1.cpu-py3-none-manylinux_2_17_x86_64.whl"
     with zipfile.ZipFile(path, "w") as zf:
-        for entry in ("llama-server", *_LINUX_VARIANTS):
+        for entry in ("llama-server", *_LINUX_VARIANTS, *_tools(windows=False)):
             zf.writestr(f"lilbee_engine_llama_cpp/bin/{entry}", b"x")
         for entry in ("llama-server", "libggml-cpu-x64.so"):
             with pytest.warns(UserWarning, match="Duplicate name"):
@@ -1561,8 +1590,9 @@ def _linux_cpu_files(server_needs: list[str], extra: dict[str, bytes] | None = N
 
 def _file_wheel(tmp_path: Path, name: str, files: dict[str, bytes]) -> Path:
     path = tmp_path / name
+    tools = dict.fromkeys(_tools("win_amd64" in name), b"x")
     with zipfile.ZipFile(path, "w") as zf:
-        for entry, data in files.items():
+        for entry, data in {**tools, **files}.items():
             zf.writestr(f"lilbee_engine_llama_cpp/bin/{entry}", data)
     return path
 
@@ -1642,3 +1672,163 @@ def test_a_macos_bundle_is_not_read_for_elf_needs(tmp_path: Path) -> None:
     root = _bin_dir(tmp_path, ("llama-server", "libggml-metal.dylib"))
     (root / "llama-server").write_bytes(_elf(["libgomp.so.1"]))
     assert acb.check(root, "metal", "macOS") == []
+
+
+_MANYLINUX = "manylinux_2_17_x86_64"
+_TOOL_BUNDLES = {
+    "linux": (f"cpu-py3-none-{_MANYLINUX}", ("llama-server", *_LINUX_VARIANTS), ""),
+    "windows": (
+        "cpu-py3-none-win_amd64",
+        ("llama-server.exe", *_WINDOWS_VARIANTS, *_WINDOWS_CRT),
+        ".exe",
+    ),
+    "macos": ("metal-py3-none-macosx_14_0_arm64", ("llama-server", "libggml-metal.dylib"), ""),
+}
+
+
+def _raw_wheel(
+    tmp_path: Path, platform: str, tools: tuple[str, ...], empty: str | None = None
+) -> Path:
+    """A *platform* wheel with its server files and exactly *tools*; *empty* has no bytes."""
+    tag, base, _ = _TOOL_BUNDLES[platform]
+    path = tmp_path / f"lilbee_engine_llama_cpp-1.0-1.{tag}.whl"
+    with zipfile.ZipFile(path, "w") as zf:
+        for entry in (*base, *tools):
+            data = b"" if entry == empty else b"x"
+            zf.writestr(f"lilbee_engine_llama_cpp/bin/{entry}", data)
+    return path
+
+
+def _missing_line(name: str, file: str, kind: str = "wheel") -> str:
+    return (
+        f"{name}: {kind} is missing {file} from lilbee_engine_llama_cpp/bin/ "
+        "(lilbee downloads it on first use, which fails on an offline machine)"
+    )
+
+
+@pytest.mark.parametrize("platform", list(_TOOL_BUNDLES))
+@pytest.mark.parametrize("gone", ["llama-swap", "gguf-parser"])
+def test_a_wheel_without_an_engine_tool_names_the_tool(
+    tmp_path: Path, platform: str, gone: str
+) -> None:
+    suffix = _TOOL_BUNDLES[platform][2]
+    kept = tuple(t for t in _tools(suffix == ".exe") if not t.startswith(gone))
+    wheel = _raw_wheel(tmp_path, platform, kept)
+    assert acb.check(wheel) == [_missing_line(wheel.name, f"{gone}{suffix}")]
+
+
+@pytest.mark.parametrize("platform", list(_TOOL_BUNDLES))
+def test_a_wheel_without_both_engine_tools_names_each(tmp_path: Path, platform: str) -> None:
+    suffix = _TOOL_BUNDLES[platform][2]
+    wheel = _raw_wheel(tmp_path, platform, ())
+    assert acb.check(wheel) == [
+        _missing_line(wheel.name, f"llama-swap{suffix}"),
+        _missing_line(wheel.name, f"gguf-parser{suffix}"),
+    ]
+
+
+@pytest.mark.parametrize("platform", list(_TOOL_BUNDLES))
+@pytest.mark.parametrize(
+    "decoy",
+    ["llama-swap{}/LICENSE", "LICENSE-llama-swap", "tools/llama-swap{}", "Llama-Swap{}"],
+)
+def test_a_file_that_only_holds_the_name_of_a_tool_does_not_count(
+    tmp_path: Path, platform: str, decoy: str
+) -> None:
+    suffix = _TOOL_BUNDLES[platform][2]
+    wheel = _raw_wheel(tmp_path, platform, (decoy.format(suffix), f"gguf-parser{suffix}"))
+    assert acb.check(wheel) == [_missing_line(wheel.name, f"llama-swap{suffix}")]
+
+
+@pytest.mark.parametrize("platform", list(_TOOL_BUNDLES))
+def test_a_tool_named_for_another_system_does_not_count(tmp_path: Path, platform: str) -> None:
+    suffix = _TOOL_BUNDLES[platform][2]
+    wheel = _raw_wheel(tmp_path, platform, _tools(suffix != ".exe"))
+    assert len(acb.check(wheel)) == 2
+
+
+@pytest.mark.parametrize("windows", [False, True])
+def test_a_wheel_of_an_unknown_platform_takes_either_name(tmp_path: Path, windows: bool) -> None:
+    path = tmp_path / "lilbee_engine_llama_cpp-1.0-py3-none-any.whl"
+    with zipfile.ZipFile(path, "w") as zf:
+        for entry in ("llama-server", *_tools(windows)):
+            zf.writestr(f"lilbee_engine_llama_cpp/bin/{entry}", b"x")
+    assert acb.check(path) == []
+
+
+_PROGRAMS = ["llama-server", "llama-swap", "gguf-parser"]
+
+
+@pytest.mark.parametrize("platform", list(_TOOL_BUNDLES))
+@pytest.mark.parametrize("program", _PROGRAMS)
+def test_a_wheel_with_an_empty_program_says_it_is_empty(
+    tmp_path: Path, platform: str, program: str
+) -> None:
+    suffix = _TOOL_BUNDLES[platform][2]
+    file = f"{program}{suffix}"
+    wheel = _raw_wheel(tmp_path, platform, _tools(suffix == ".exe"), empty=file)
+    assert acb.check(wheel) == [
+        f"{wheel.name}: wheel has an empty {file} in lilbee_engine_llama_cpp/bin/"
+    ]
+
+
+@pytest.mark.parametrize("program", _PROGRAMS)
+@pytest.mark.parametrize(
+    ("runner_os", "backend", "files", "suffix"),
+    [
+        ("Linux", "cpu", _LINUX_VARIANTS, ""),
+        ("Windows", "cpu", (*_WINDOWS_VARIANTS, *_WINDOWS_CRT), ".exe"),
+        ("macOS", "metal", ("libggml-metal.dylib",), ""),
+    ],
+)
+def test_an_executable_folder_with_an_empty_program_says_it_is_empty(
+    tmp_path: Path, runner_os: str, backend: str, files: tuple[str, ...], suffix: str, program: str
+) -> None:
+    root = _bin_dir(tmp_path, (f"llama-server{suffix}", *files))
+    (root / f"{program}{suffix}").write_bytes(b"")
+    assert acb.check(root, backend, runner_os) == [
+        f"{root}: executable has an empty {program}{suffix} in lilbee_engine_llama_cpp/bin/"
+    ]
+
+
+def test_a_wheel_without_its_server_gets_one_line(tmp_path: Path) -> None:
+    wheel = _server_wheel(tmp_path, server=None)
+    assert acb.check(wheel, "cpu", tool="llama-server") == [
+        f"{wheel.name}: has no llama-server in its bin directory"
+    ]
+
+
+@pytest.mark.parametrize("gone", _PROGRAMS)
+@pytest.mark.parametrize(
+    ("runner_os", "files", "suffix"),
+    [
+        ("Linux", ("llama-server", *_LINUX_VARIANTS), ""),
+        ("Windows", ("llama-server.exe", *_WINDOWS_VARIANTS, *_WINDOWS_CRT), ".exe"),
+    ],
+)
+def test_an_executable_folder_without_an_engine_program_names_it(
+    tmp_path: Path, runner_os: str, files: tuple[str, ...], suffix: str, gone: str
+) -> None:
+    root = _bin_dir(tmp_path, files)
+    assert acb.check(root, "cpu", runner_os) == []
+    (root / f"{gone}{suffix}").unlink()
+    assert acb.check(root, "cpu", runner_os) == [
+        _missing_line(str(root), f"{gone}{suffix}", "executable")
+    ]
+
+
+def test_the_import_check_of_a_pack_asks_for_no_engine_tool(tmp_path: Path) -> None:
+    root = _runtime_bundle(tmp_path, {"llama-server.exe": _KERNEL})
+    assert acb.main(["--imports-only", str(root)]) == 0
+
+
+def test_the_engine_tools_are_the_ones_the_build_fetches() -> None:
+    # A name of its own, so the pin modules that other tests hold stay as they are.
+    name = "gen_engine_pins_for_the_bundle_check"
+    path = _SCRIPT.parents[1] / "gen_engine_pins.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    assert tuple(tool.name for tool in module.TOOL_RELEASES) == acb.ENGINE_TOOLS
