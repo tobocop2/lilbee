@@ -422,7 +422,7 @@ class Config(BaseSettings):
     )
     # Caption each PDF figure through vision_model and index it as its own chunk.
     # Off by default; vision_model alone does not turn it on. Without a vision
-    # model, no figure is captioned.
+    # model, no figure is captioned. A picture with no caption still gets OCR.
     figure_captions: bool = ConfigField(
         default=False, writable=True, profile=ProfileScope.INGEST, reindex=True
     )

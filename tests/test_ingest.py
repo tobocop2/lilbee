@@ -7401,7 +7401,7 @@ class TestPageTextAccumulator:
 
         pages: list = []
         doc = ExtractedDocument(content="  \n\t ", mime_type="text/plain")
-        _capture_result_page_texts(doc, "blank.txt", "text", pages)
+        _capture_result_page_texts(doc, "blank.txt", "text", pages, {})
         assert pages == []
 
 

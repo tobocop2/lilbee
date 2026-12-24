@@ -11,7 +11,7 @@ from typing import Protocol, TypeVar
 
 from lilbee.data.extract.vision_gate import vision_gate, vision_slot_limit
 from lilbee.providers.base import LLMProvider, ProviderError
-from lilbee.runtime.cancellation import CancelSignal
+from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 from lilbee.vision import FIGURE_CAPTION_PROMPT
 
 log = logging.getLogger(__name__)
@@ -61,10 +61,11 @@ _MIN_FIGURE_SIDE_PX = 32
 
 @dataclass(frozen=True)
 class Figure:
-    """One figure: the page it sits on and the text the vision model gave for it."""
+    """One figure: its page, its picture, and the text the vision model gave for it."""
 
     page: int
     text: str
+    picture: bytes
 
 
 def _covers(box: _Box, page_size: tuple[float, float], fraction: float) -> bool:
@@ -170,6 +171,27 @@ def _uncaptioned_pictures(
     return pictures
 
 
+def _ocr_picture(ask: Callable[[bytes, int, str], str], data: bytes, page: int, prompt: str) -> str:
+    """OCR one picture; a failure leaves it out, as in xberg's image OCR."""
+    try:
+        return ask(data, page, prompt)
+    except TaskCancelledError:
+        raise
+    except Exception:
+        log.warning("Could not read a picture on page %d", page, exc_info=True)
+        return ""
+
+
+def texts_by_page(images: Sequence[FigureImage], figures: Sequence[Figure]) -> dict[int, list[str]]:
+    """The text of each figure picture, on each page that shows the picture."""
+    text_of = {figure.picture: figure.text for figure in figures}
+    shown: dict[int, dict[bytes, str]] = {}
+    for image in images:
+        if image.page_number is not None and image.data in text_of:
+            shown.setdefault(image.page_number, {})[image.data] = text_of[image.data]
+    return {page: list(texts.values()) for page, texts in shown.items()}
+
+
 def _caption(
     picked: Sequence[FigureImage], ask: Callable[[bytes, int, str], str]
 ) -> tuple[list[Figure], set[bytes]]:
@@ -182,7 +204,7 @@ def _caption(
             continue
         text = ask(image.data, page, FIGURE_CAPTION_PROMPT)
         if text:
-            figures.append(Figure(page=page, text=text))
+            figures.append(Figure(page=page, text=text, picture=image.data))
             captioned.add(image.data)
     return figures, captioned
 
@@ -209,7 +231,7 @@ def read_figures(
         return figures
     pictures = _uncaptioned_pictures(images, captioned, text_pages, page_sizes)
     for data, pages in pictures.items():
-        text = ask(data, min(pages), ocr_prompt)
+        text = _ocr_picture(ask, data, min(pages), ocr_prompt)
         if text:
-            figures.extend(Figure(page=page, text=text) for page in sorted(pages))
+            figures.extend(Figure(page=page, text=text, picture=data) for page in sorted(pages))
     return figures

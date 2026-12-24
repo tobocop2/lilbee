@@ -17,12 +17,20 @@ from PIL import Image
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
 
-from lilbee.app.services import set_services
+from lilbee.app.services import get_services, set_services
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import OcrMode
+from lilbee.data.export import (
+    DatasetFormat,
+    build_page_dataset,
+    deserialize_dataset,
+    import_dataset,
+    serialize_dataset,
+)
 from lilbee.data.extract.backends.vision_ocr import VisionOcrBackend
 from lilbee.data.extract.document import extract_batching, ingest_archive
 from lilbee.data.ingest import ingest_document
+from lilbee.data.store import ChunkWrite, PageTextRecord, SourceType, Store
 from lilbee.data.types import OcrBackendName
 from lilbee.providers.base import ProviderError
 from lilbee.vision import FIGURE_CAPTION_PROMPT
@@ -267,3 +275,36 @@ async def test_a_pdf_in_an_archive_reads_a_small_figure_once(requests, tmp_path)
     words = _words([record for member in members for record in member.records])
     assert requests.image_ocr == ["label"]
     assert words.count("words read from label") == 1
+
+
+async def test_an_imported_dataset_keeps_the_words_of_each_picture(requests, tmp_path) -> None:
+    provider = get_services().provider
+    embedder = make_mock_services().embedder
+    embedder.embed_batch.side_effect = lambda texts, **_: [[0.1] * cfg.embedding_dim for _ in texts]
+    origin = Store(cfg.model_copy(update={"lancedb_dir": tmp_path / "origin"}))
+    copy = Store(cfg.model_copy(update={"lancedb_dir": tmp_path / "copy"}))
+    set_services(make_mock_services(provider=provider, store=origin, embedder=embedder))
+    path = tmp_path / "doc.pdf"
+    path.write_bytes(_pdf("text", ["pump", "label"], 2))
+    pages: list[PageTextRecord] = []
+    records, meta, _, _ = await ingest_document(path, "doc.pdf", "pdf", page_texts_out=pages)
+    write = ChunkWrite(
+        source="doc.pdf",
+        file_hash="",
+        records=[dict(record) for record in records],
+        needs_cleanup=False,
+        page_texts=[dict(page) for page in pages],
+        meta=meta,
+    )
+    origin.write_chunks_batch([write])
+
+    data = serialize_dataset(build_page_dataset(origin).reader(), DatasetFormat.JSONL)
+    set_services(make_mock_services(provider=provider, store=copy, embedder=embedder))
+    await import_dataset(copy, deserialize_dataset(data, DatasetFormat.JSONL))
+
+    imported = copy.get_chunks_by_source("doc.pdf", SourceType.IMPORTED)
+    for page in (2, 3):
+        words = " ".join(chunk.chunk for chunk in imported if chunk.page_start == page)
+        assert "Line 0 of the native text layer" in words
+        assert "caption of pump" in words
+        assert "words read from label" in words

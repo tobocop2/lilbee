@@ -7,7 +7,7 @@ import asyncio
 import contextvars
 import logging
 import time
-from collections.abc import AsyncGenerator, Callable, Generator, Sequence
+from collections.abc import AsyncGenerator, Callable, Generator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -59,7 +59,7 @@ from .chunk import (
     fit_token_budget,
     token_budget,
 )
-from .figures import Figure, pick_figures, read_figures
+from .figures import Figure, pick_figures, read_figures, texts_by_page
 from .trace import ExtractionTrace, trace_extraction, trace_log
 from .xberg import failed_ocr_pages
 
@@ -604,21 +604,25 @@ def _capture_result_page_texts(
     source_name: str,
     content_type: str,
     page_texts_out: list[PageTextRecord] | None,
+    picture_texts: Mapping[int, Sequence[str]],
 ) -> None:
     """Append an extraction's page texts to the export accumulator.
 
     Paginated documents yield one row per ``doc.pages`` entry; others have no
-    page split, so the full ``doc.content`` is recorded as page 0.
+    page split, so the full ``doc.content`` is recorded as page 0. The row of a
+    page also holds the *picture_texts* of that page.
     """
     if page_texts_out is None:
         return
-    if doc.pages:
-        page_texts_out.extend(
-            _page_text_record(source_name, page.page_number, page.content, content_type)
-            for page in doc.pages
-        )
-    elif doc.content.strip():
-        page_texts_out.append(_page_text_record(source_name, 0, doc.content, content_type))
+    pages = {page.page_number: page.content for page in doc.pages or []}
+    if not pages and doc.content.strip():
+        pages = {0: doc.content}
+    for number, texts in picture_texts.items():
+        parts = (pages.get(number, ""), *texts)
+        pages[number] = "\n\n".join(part for part in parts if part.strip())
+    page_texts_out.extend(
+        _page_text_record(source_name, number, text, content_type) for number, text in pages.items()
+    )
 
 
 def _document_tables(doc: ExtractedDocument) -> list[_ExtractedTable]:
@@ -1025,7 +1029,8 @@ async def _records_from_document(
     table_pieces = await to_ingest_thread(_table_pieces, [table.markdown for table in tables])
     figure_pieces = await to_ingest_thread(_figure_pieces, [f.text for f in figures])
     enforce_chunk_limit(len(pieces) + len(table_pieces) + len(figure_pieces))
-    _capture_result_page_texts(doc, source_name, content_type, page_texts_out)
+    picture_texts = texts_by_page(doc.images or [], figures)
+    _capture_result_page_texts(doc, source_name, content_type, page_texts_out, picture_texts)
 
     # One EXTRACT event per file so progress subscribers show "extracted N pages"
     # before embedding; result.pages, or the chunk count for non-paginated docs.
