@@ -2,6 +2,7 @@
 # Report an engine pack that was not built or published, in one issue per engine.
 #
 # Usage: engine_pack_issue.sh <engine> <what> <problem> <cause> <fix> <raw> [<other-name>]
+# A <raw> of "-" is read from stdin, for a message above the size limit of one argument.
 # Opens "Engine pack failed: <engine>, <what>", or comments on the open issue of that engine or of
 # <other-name>. A raw message that the issue already holds is not posted again. Needs GH_TOKEN with
 # issues: write.
@@ -16,14 +17,18 @@ cause="${4:?${usage}}"
 fix="${5:?${usage}}"
 raw="${6:?${usage}}"
 other="${7:-}"
+[ "${raw}" != - ] || raw="$(cat)"
 # GitHub refuses a body of more than 65536 characters.
 raw="${raw:0:50000}"
+# A fence that the raw message cannot close.
+fence='```'
+while [[ "${raw}" == *"${fence}"* ]]; do fence+='`'; done
 
 message="## Problem"$'\n\n'"${problem}"$'\n\n'"## Cause"$'\n\n'"${cause}"$'\n\n'"## Fix"$'\n\n'"${fix}"
 if [ -n "${GITHUB_RUN_ID:-}" ]; then
   message+=$'\n\n'"Run of the job: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
 fi
-message+=$'\n\n'"<details>"$'\n'"<summary>Raw message of the job</summary>"$'\n\n'"${raw}"$'\n\n'"</details>"
+message+=$'\n\n'"<details>"$'\n'"<summary>Raw message of the job</summary>"$'\n\n'"${fence}"$'\n'"${raw}"$'\n'"${fence}"$'\n\n'"</details>"
 
 # The list, not the search: the search index lags and would let a second issue open.
 numbers=$(gh issue list --state open --limit 1000 --json number,title | jq -r '
@@ -37,17 +42,22 @@ numbers=$(gh issue list --state open --limit 1000 --json number,title | jq -r '
 first=""
 for number in ${numbers}; do
   # The raw message is the same each day for one failure; the run link is not.
-  if gh issue view "${number}" --json body,comments \
-    | jq -e --arg raw "${raw}" \
-      '[.body, .comments[].body] | any(.[] | split("\n")[]; rtrimstr("\r") == $raw)' >/dev/null; then
+  # An assignment, not a pipe: an issue that cannot be read must end the run.
+  view=$(gh issue view "${number}" --json body,comments)
+  if jq -e --rawfile raw <(printf '%s' "${raw}") \
+    '[.body, .comments[].body] | any(.[] | split("\n")[]; rtrimstr("\r") == $raw)' <<<"${view}" >/dev/null; then
     echo "#${number} already says this"
     exit 0
   fi
   first="${first:-${number}}"
 done
 
+body=$(mktemp)
 if [ -z "${first}" ]; then
-  gh issue create --title "Engine pack failed: ${engine}, ${what}" --body "${message}"
+  printf '%s' "${message}" >"${body}"
+  gh issue create --title "Engine pack failed: ${engine}, ${what}" --body-file "${body}"
 else
-  gh issue comment "${first}" --body "${message}"
+  # The title names the first failure only.
+  printf 'Failure: %s.\n\n%s' "${what}" "${message}" >"${body}"
+  gh issue comment "${first}" --body-file "${body}"
 fi

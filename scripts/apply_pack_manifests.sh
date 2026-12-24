@@ -31,11 +31,12 @@ while IFS= read -r line; do
     "  "*) cause+=$'\n'"${line#  }" ;;
     "fix "*) fix=${line#fix } ;;
     "raw "*)
-      bash "${report}" "${engine}" "not in the pack list" \
-        "The release \`${tag}\` is published, but its engine packs are not in the pack list of lilbee." \
-        "${cause}" "${fix} The daily job reads the release again on its next run." \
-        "A published engine pack batch did not reach the pack list. ${tag}: ${line#raw }" \
-        "${tag}" || status=1
+      # On stdin: a long message is above the size limit of one argument.
+      printf '%s' "A published engine pack batch did not reach the pack list. ${tag}: ${line#raw }" \
+        | bash "${report}" "${engine}" "not in the pack list" \
+          "The release \`${tag}\` is published, but its engine packs are not in the pack list of lilbee." \
+          "${cause}" "${fix} The daily job reads the release again on its next run." \
+          - "${tag}" || status=1
       ;;
   esac
 done <"${output}"
