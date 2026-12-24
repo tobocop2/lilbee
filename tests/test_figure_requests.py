@@ -124,6 +124,7 @@ _KINDS: dict[str, tuple[list[str], list[str]]] = {
     "scanned": ([], ["scan"]),
     "sparse": (["Stamped copy"], []),
     "stamped": (["Stamped copy"], ["scan"]),
+    "bare": ([], []),
 }
 
 
@@ -308,3 +309,28 @@ async def test_an_imported_dataset_keeps_the_words_of_each_picture(requests, tmp
         assert "Line 0 of the native text layer" in words
         assert "caption of pump" in words
         assert "words read from label" in words
+
+
+async def _page_rows(tmp_path, kind: str) -> dict[int, str]:
+    path = tmp_path / "doc.pdf"
+    path.write_bytes(_pdf(kind, ["pump"], 1))
+    pages: list[PageTextRecord] = []
+    await ingest_document(path, "doc.pdf", "pdf", page_texts_out=pages)
+    return {page["page"]: page["text"] for page in pages}
+
+
+async def test_the_stored_text_of_a_textless_page_is_the_caption(
+    requests, monkeypatch, tmp_path
+) -> None:
+    monkeypatch.setattr(cfg, "ocr", OcrMode.OFF)
+
+    rows = await _page_rows(tmp_path, "bare")
+
+    assert rows[2] == "caption of pump"
+
+
+async def test_the_stored_text_of_a_text_page_starts_with_its_own_text(requests, tmp_path) -> None:
+    rows = await _page_rows(tmp_path, "text")
+
+    assert rows[2].startswith("Line 0 of the native text layer")
+    assert rows[2].endswith("caption of pump")
