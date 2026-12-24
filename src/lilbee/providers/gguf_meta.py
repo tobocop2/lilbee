@@ -320,8 +320,7 @@ def _report_via_parser(model_path: Path) -> dict[str, Any] | None:
     magic, so a file that is not a GGUF (a saved login page, a truncated
     download) never reaches a parser.
 
-    gguf-parser is built from the pin that builds llama-server, so the tensor
-    types it accepts are the ones the engine can decode. gguf-py carries its own
+    gguf-parser is a pinned release with its own reader of tensor types. gguf-py carries its own
     table and trails llama.cpp: a Q2_0 file (tensor type 42) that the engine
     loads makes ``GGUFReader`` raise while it builds tensor descriptors nothing
     here reads, and every field in the file becomes unreadable with it.

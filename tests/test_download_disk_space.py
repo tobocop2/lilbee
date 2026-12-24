@@ -332,3 +332,12 @@ def test_a_cache_plain_error_falls_back_to_the_error_text_without_a_reason(
 
     with pytest.raises(RuntimeError, match=r"acme--big-GGUF: disk went away\. Check that"):
         dl.discard_partial_blobs(tmp_path, "acme/big-GGUF", ["abc123"])
+
+
+def test_a_small_shortfall_is_not_shown_as_zero_gigabytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(dl.shutil, "disk_usage", lambda _p: _usage(2 * 1024**2))
+    assert dl.disk_shortfall(tmp_path, "acme/tool", 9 * 1024**2) == (
+        "Not enough disk space for acme/tool: needs 9.0 MB, 2.0 MB free."
+    )

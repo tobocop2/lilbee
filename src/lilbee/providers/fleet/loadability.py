@@ -75,10 +75,8 @@ def _named_quant(detail: str) -> str:
 def assert_engine_can_load(hf_repo: str, filename: str, token: HfToken = None) -> None:
     """Raise :class:`UnsupportedQuantError` when the engine cannot decode *filename*.
 
-    gguf-parser is the engine's own reader, built from the same pin as
-    llama-server, so the types it accepts are the binary's rather than a table
-    lilbee would have to keep in step. It range-reads the header and downloads
-    none of the weights.
+    gguf-parser is a pinned release, so lilbee keeps no table of tensor types of
+    its own. It range-reads the header and downloads none of the weights.
 
     Anything that is not a tensor failure (a 404, DNS, an expired token) is not a
     verdict: the probe stays quiet and lets the download report the real problem,

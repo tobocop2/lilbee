@@ -142,6 +142,13 @@ def _free_bytes(path: Path) -> int | None:
             probe = probe.parent
 
 
+def _size_text(size: int) -> str:
+    """*size* in GB, or in MB when GB would read as zero."""
+    if size >= _BYTES_PER_GB / 10:
+        return f"{size / _BYTES_PER_GB:.1f} GB"
+    return f"{size / (_BYTES_PER_GB / 1024):.1f} MB"
+
+
 def disk_shortfall(models_dir: Path, hf_repo: str, needed: int) -> str | None:
     """Describe why *needed* bytes will not fit, or None when they will.
 
@@ -157,7 +164,7 @@ def disk_shortfall(models_dir: Path, hf_repo: str, needed: int) -> str | None:
         return None
     return (
         f"Not enough disk space for {hf_repo}: needs "
-        f"{needed / _BYTES_PER_GB:.1f} GB, {free / _BYTES_PER_GB:.1f} GB free."
+        f"{_size_text(needed)}, {_size_text(free)} free."
     )
 
 
@@ -274,7 +281,7 @@ def _raise_if_disk_exhausted(
         return
     raise RuntimeError(
         f"Ran out of disk space downloading {entry.hf_repo}: "
-        f"{free / _BYTES_PER_GB:.1f} GB free. {type(cause).__name__}: {cause}"
+        f"{_size_text(free)} free. {type(cause).__name__}: {cause}"
     ) from None
 
 

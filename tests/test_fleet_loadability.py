@@ -303,8 +303,10 @@ class TestAgainstARealParserProcess:
             needs=("--hf-repo", _REPO, "--hf-file", _FILE),
             token="hf_secret",
         )
-        with pytest.raises(UnsupportedQuantError):
+        with pytest.raises(UnsupportedQuantError) as excinfo:
             assert_engine_can_load(_REPO, _FILE, "hf_secret")
+        # A second run with no token gets the refusal of the gate, which names no type.
+        assert excinfo.value.quant == "GGMLType(42)"
 
     def test_a_gated_repo_is_not_a_verdict_without_the_token(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
