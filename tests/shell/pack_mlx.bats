@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
-# tools/wheel-build/pack_mlx.sh in a copy of the tree, with a stand-in for mlx_wheel.sh that writes a small wheel and a
-# stand-in for the Python of the build venv. The tag check, the licence check and the start of the chat server are the
-# real ones, on a wheel whose server is a shell script. tests/test_engine_mlx_pin.py tests mlx_wheel.sh.
+# tools/wheel-build/pack_mlx.sh in a copy of the tree, with a stand-in for mlx_pack.sh that writes a small pack root and
+# a stand-in for the Python of the build venv. The archive, its checks and the start of the chat server are the real
+# ones, on a pack whose server is a shell script. tests/test_engine_mlx_pin.py tests mlx_pack.sh.
 
 setup() {
   REPO_ROOT="$(cd "${BATS_TEST_DIRNAME}/../.." && pwd)"
@@ -10,7 +10,7 @@ setup() {
   mkdir -p "${ROOT}/tools" "${ROOT}/engines" "${BIN}"
   cp -R "${REPO_ROOT}/tools/wheel-build" "${ROOT}/tools/"
   cp "${REPO_ROOT}/engines/mlx.env" "${ROOT}/engines/"
-  cp "${BATS_TEST_DIRNAME}/stubs/mlx-wheel-pack" "${ROOT}/tools/wheel-build/mlx_wheel.sh"
+  cp "${BATS_TEST_DIRNAME}/stubs/mlx-pack-root" "${ROOT}/tools/wheel-build/mlx_pack.sh"
   SCRIPT="${ROOT}/tools/wheel-build/pack_mlx.sh"
 
   REAL_PYTHON="$(command -v python3)"
@@ -23,19 +23,19 @@ setup() {
   export MLX_BUILD_LOG="${BATS_TEST_TMPDIR}/build.log" MLX_SERVER_LOG="${BATS_TEST_TMPDIR}/server.log"
   export BACKEND=metal PLATFORM=macosx_14_0_arm64 BUILD_NUMBER=1 LICENSE_TERMS=MIT
   export RUNNER_OS=macOS OUT="${BATS_TEST_TMPDIR}/packs-out"
-  WHEEL=lilbee_engine_mlx-0.32.2-1.metal-py3-none-macosx_14_0_arm64.whl
+  ARCHIVE=mlx-0.32.2-1-macos-arm64-metal.tar.gz
   cd "${BATS_TEST_TMPDIR}"
 }
 
-@test "the wheel, its sha256 file and the licence expression reach the output folder" {
+@test "the archive, its sha256 file and the licence expression reach the output folder" {
   run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
-  [ "$(ls "${OUT}" | sort)" = "$(printf '%s\n' "${WHEEL}" "${WHEEL}.sha256" license-expression.txt | sort)" ]
-  (cd "${OUT}" && sha256sum -c "${WHEEL}.sha256")
+  [ "$(ls "${OUT}" | sort)" = "$(printf '%s\n' "${ARCHIVE}" "${ARCHIVE}.sha256" license-expression.txt | sort)" ]
+  (cd "${OUT}" && sha256sum -c "${ARCHIVE}.sha256")
   [ "$(cat "${OUT}/license-expression.txt")" = "MIT AND Apache-2.0" ]
 }
 
-@test "the expression of the wheel is the expression the build wrote, not only the cell terms" {
+@test "the expression of the pack is the expression the build wrote, not only the cell terms" {
   MLX_EXPRESSION="MIT AND PSF-2.0 AND MPL-2.0" run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
   [ "$(cat "${OUT}/license-expression.txt")" = "MIT AND PSF-2.0 AND MPL-2.0" ]
@@ -73,42 +73,15 @@ setup() {
   [ ! -e "${MLX_BUILD_LOG}" ]
 }
 
-# A real wheel holds files at 644, the chat server at 755 and the RECORD of the wheel at 664. The command prints each
-# file with another mode, and RECORD when its mode is not 664.
-unexpected_modes() {
-  find "$1" -type f ! -path "$1/lilbee_engine_mlx-*.dist-info/RECORD" ! -perm 644 ! -perm 755
-  find "$1" -type f -path "$1/lilbee_engine_mlx-*.dist-info/RECORD" ! -perm 664
-}
-
-@test "the files of the unpacked wheel keep the modes of a real build under a restrictive umask" {
+@test "the members of the archive are 755 or 644 under a restrictive umask" {
   umask 077
   run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
-  [ -n "$(find "${ROOT}/check" -type f -name mlx-lm-server -perm 755)" ]
-  [ -n "$(find "${ROOT}/check" -type f -name METADATA -perm 644)" ]
-  [ -n "$(find "${ROOT}/check" -type f -name RECORD -perm 664)" ]
-  [ -z "$(unexpected_modes "${ROOT}/check")" ]
-}
-
-@test "the mode check refuses a file with a mode that a real build does not give" {
-  local mode
-  run bash "${SCRIPT}"
+  run tar -tvzf "${OUT}/${ARCHIVE}"
   [ "$status" -eq 0 ]
-  for mode in 666 600 775; do
-    chmod "${mode}" "${ROOT}/check/lilbee_engine_mlx/__init__.py"
-    [ -n "$(unexpected_modes "${ROOT}/check")" ]
-    chmod 644 "${ROOT}/check/lilbee_engine_mlx/__init__.py"
-    chmod "${mode}" "${ROOT}/check/lilbee_engine_mlx-0.32.2.dist-info/RECORD"
-    [ -n "$(unexpected_modes "${ROOT}/check")" ]
-    chmod 664 "${ROOT}/check/lilbee_engine_mlx-0.32.2.dist-info/RECORD"
-  done
-  chmod 664 "${ROOT}/check/lilbee_engine_mlx/__init__.py"
-  [ -n "$(unexpected_modes "${ROOT}/check")" ]
-  chmod 644 "${ROOT}/check/lilbee_engine_mlx/__init__.py"
-  chmod 644 "${ROOT}/check/lilbee_engine_mlx-0.32.2.dist-info/RECORD"
-  [ -n "$(unexpected_modes "${ROOT}/check")" ]
-  chmod 664 "${ROOT}/check/lilbee_engine_mlx-0.32.2.dist-info/RECORD"
-  [ -z "$(unexpected_modes "${ROOT}/check")" ]
+  grep -q '^-rwxr-xr-x .* bin/mlx-lm-server$' <<< "$output"
+  grep -q '^-rw-r--r-- .* mlx_embed_server.py$' <<< "$output"
+  [ -z "$(grep -v -e '^-rwxr-xr-x ' -e '^-rw-r--r-- ' <<< "$output")" ]
 }
 
 @test "the chat server starts in a folder that holds no pack files" {
@@ -118,7 +91,7 @@ unexpected_modes() {
   cwd="$(cat "${BATS_TEST_TMPDIR}/server-cwd")"
   [ -n "${cwd}" ]
   [ ! -e "${cwd}/tools/wheel-build/pack_mlx.sh" ]
-  [ ! -e "${cwd}/check" ]
+  [ ! -e "${cwd}/check-pack" ]
 }
 
 @test "a backend that the pin file does not name is refused before the build" {
@@ -137,7 +110,7 @@ unexpected_modes() {
 
 @test "each folder that an earlier build leaves is refused" {
   local name
-  for name in out wheel pack-venv check; do
+  for name in out pack-venv check-pack; do
     mkdir "${ROOT}/${name}"
     run bash "${SCRIPT}"
     [ "$status" -eq 2 ]
@@ -164,10 +137,10 @@ unexpected_modes() {
   grep -qF " exe=${ROOT}/pack-venv/bin/python" "${PYTHON_LOG}"
 }
 
-@test "the build gets the build number and the uv and delocate-wheel of the build venv" {
-  BUILD_NUMBER=7 MLX_WHEEL_NAME=lilbee_engine_mlx-0.32.2-7.metal-py3-none-macosx_14_0_arm64.whl run bash "${SCRIPT}"
+@test "the build gets the output folder and the uv and delocate-wheel of the build venv" {
+  run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
-  grep -qx "args=out build=7" "${MLX_BUILD_LOG}"
+  grep -qx "args=out" "${MLX_BUILD_LOG}"
   grep -qx "uv=${ROOT}/pack-venv/bin/uv delocate=${ROOT}/pack-venv/bin/delocate-wheel" "${MLX_BUILD_LOG}"
 }
 
@@ -184,18 +157,22 @@ unexpected_modes() {
   [ ! -e "${OUT}" ]
 }
 
-@test "a wheel with another build number in its name is refused" {
-  MLX_WHEEL_NAME=lilbee_engine_mlx-0.32.2-2.metal-py3-none-macosx_14_0_arm64.whl run bash "${SCRIPT}"
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"not ${WHEEL}"* ]]
-  [ ! -e "${OUT}" ]
+@test "the archive takes the build number of the cell" {
+  BUILD_NUMBER=7 run bash "${SCRIPT}"
+  [ "$status" -eq 0 ]
+  [ -f "${OUT}/mlx-0.32.2-7-macos-arm64-metal.tar.gz" ]
 }
 
-@test "a wheel with a wrong tag in its WHEEL file is refused" {
-  MLX_WHEEL_TAG=py3-none-macosx_11_0_arm64 run bash "${SCRIPT}"
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"does not carry macosx_14_0_arm64"* ]]
-  [ ! -e "${OUT}" ]
+@test "an archive with another build number is refused" {
+  run bash "${SCRIPT}"
+  [ "$status" -eq 0 ]
+  export LICENSE_EXPRESSION="MIT AND Apache-2.0"
+  local load='cd "$1" && . tools/wheel-build/pack_mlx.sh'
+  run bash -c "${load} && check_identity out/archive/${ARCHIVE}" _ "${ROOT}"
+  [ "$status" -eq 0 ]
+  BUILD_NUMBER=2 run bash -c "${load} && check_identity out/archive/${ARCHIVE}" _ "${ROOT}"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"wrong name"* ]]
 }
 
 @test "a licence expression that does not start with the cell terms is refused" {
@@ -211,7 +188,7 @@ unexpected_modes() {
   [ ! -e "${OUT}" ]
 }
 
-@test "the chat server of the unpacked wheel starts with --help" {
+@test "the chat server of the unpacked archive starts with --help" {
   run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
   [ "$(cat "${MLX_SERVER_LOG}")" = "--help" ]
@@ -220,6 +197,6 @@ unexpected_modes() {
 @test "a chat server that does not start is refused" {
   MLX_SERVER_FAIL=1 run bash "${SCRIPT}"
   [ "$status" -ne 0 ]
-  [[ "$output" == *"chat server of the wheel does not start"* ]]
+  [[ "$output" == *"chat server of the pack does not start"* ]]
   [ ! -e "${OUT}" ]
 }
