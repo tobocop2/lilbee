@@ -482,6 +482,7 @@ class _Hang:
         self.started = 0
         self.cancelled = 0
         self.index_in: Store | None = None
+        self.on_second_start: Callable[[], None] = lambda: None
 
     async def stream(self, files: list[tuple[str, bytes]]) -> AsyncGenerator[str, None]:
         _write(files)
@@ -489,12 +490,29 @@ class _Hang:
             name, raw = files[0]
             self.index_in.upsert_source(name, hashlib.sha256(raw).hexdigest(), 1)
         self.started += 1
+        if self.started == 2:
+            self.on_second_start()
         try:
             await asyncio.sleep(60)
         except asyncio.CancelledError:
             self.cancelled += 1
             raise
         yield "event"
+
+
+class _AddOrderSet(set):
+    """A set of tasks that iterates in the order they were added."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.added: list[asyncio.Task[None]] = []
+
+    def add(self, task: asyncio.Task[None]) -> None:
+        self.added.append(task)
+        super().add(task)
+
+    def __iter__(self):
+        return (task for task in self.added if task in self)
 
 
 async def _wait_for(condition: Callable[[], bool]) -> None:
@@ -525,6 +543,43 @@ class TestStoppingSeveralIngests:
             await _wait_for(lambda: not tasks)
         assert hang.started == 1
         assert hang.cancelled == 1
+
+    async def test_no_save_starts_between_the_cancels_of_a_stop(self, provider, monkeypatch):
+        hang = _Hang()
+        monkeypatch.setattr(
+            "lilbee.server.chat_dispatch.image_ingest.add_uploads_stream", hang.stream
+        )
+        tasks = _AddOrderSet()
+        get_services().background_tasks = tasks
+        turn_over = threading.Event()
+        forced: list[bool] = []
+        async with AsyncTestClient(_app()) as client:
+            for raw in (PNG_BYTES, OTHER_BYTES):
+                resp = await client.post(
+                    "/v1/messages", json=_messages_body(_anthropic_image(raw)), headers=_headers()
+                )
+                assert resp.status_code == 200
+                await _wait_for(lambda: hang.started == 1)
+            saving, waiting = tasks.added
+            loop = saving.get_loop()
+            hang.on_second_start = turn_over.set
+            loop.call_soon_threadsafe(waiting.add_done_callback, lambda _: turn_over.set())
+            post = loop.call_soon_threadsafe
+
+            def post_then_wait(callback, *args):
+                handle = post(callback, *args)
+                if callback == saving.cancel:
+                    # The second save starts or ends before its own cancel is posted.
+                    forced.append(turn_over.wait(timeout=5))
+                return handle
+
+            monkeypatch.setattr(loop, "call_soon_threadsafe", post_then_wait)
+            reset_services()
+            await _wait_for(lambda: not tasks)
+        assert forced == [True]
+        assert hang.started == 1
+        assert hang.cancelled == 1
+        assert not (cfg.documents_dir / _name(OTHER_BYTES, "png")).exists()
 
     def test_a_task_on_a_closed_loop_does_not_stop_the_shutdown(self, provider):
         loop = asyncio.new_event_loop()
