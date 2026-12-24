@@ -4930,7 +4930,7 @@ def _roles_without_a_pin(
     )
 
 
-def _runs_off_cards(engine: EngineAdapter, devices: Iterable[FleetDevice]) -> bool:
+def _runs_off_cards(engine: EngineAdapter, devices: Sequence[FleetDevice]) -> bool:
     """Whether *engine* picks its own GPU and cannot use every one of *devices*."""
     from lilbee.providers.fleet.gpu_select import vulkan_adapters_of
 
@@ -4938,11 +4938,11 @@ def _runs_off_cards(engine: EngineAdapter, devices: Iterable[FleetDevice]) -> bo
     if vendors is None:
         return False
     # A loader card can have no name, so its loader index says whose it is.
-    loader = {adapter.index for adapter in vulkan_adapters_of(vendors)}
-    return any(
-        d.index not in loader if d.from_loader else HostCards.vendor_of(d) not in vendors
-        for d in devices
-    )
+    nameless = [d for d in devices if d.from_loader and not d.name]
+    if nameless:
+        theirs = {adapter.index for adapter in vulkan_adapters_of(vendors)}
+        return any(d.index not in theirs for d in nameless)
+    return any(HostCards.vendor_of(d) not in vendors for d in devices)
 
 
 def _pin_reaches(engine: EngineAdapter, devices: list[FleetDevice]) -> bool:
