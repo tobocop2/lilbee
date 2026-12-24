@@ -233,6 +233,12 @@ def _runs_a_server_per_card(row: RolePlacementView) -> bool:
     return one_per_card and row.replicas > 1 and row.target is not RoleTarget.CPU
 
 
+def _keeps_the_plan(row: RolePlacementView, view: PlacementView) -> bool:
+    """Whether the saved spec leaves an unnamed role to the planner."""
+    holds_no_card = row.target is RoleTarget.GPU and not row.devices
+    return holds_no_card or row.role in view.co_tenants or _runs_a_server_per_card(row)
+
+
 def _edits_from_view(view: PlacementView) -> dict[WorkerRole, _RoleEdit]:
     """One editor row per role: what the saved spec names, else what the plan runs.
 
@@ -251,7 +257,7 @@ def _edits_from_view(view: PlacementView) -> dict[WorkerRole, _RoleEdit]:
                 set(r.devices),
                 r.replicas,
                 r.tensor_split,
-                planned=r.role in view.co_tenants or _runs_a_server_per_card(r),
+                planned=_keeps_the_plan(r, view),
                 engine=r.engine,
             )
         elif view.rejected_spec_json:

@@ -2772,6 +2772,18 @@ def _warn_network_mmap(model_ref: str, resident: int, on_network_fs: bool) -> No
         )
 
 
+def _require_own_gpu(
+    plan: InstancePlan, engine: EngineAdapter, devices: Iterable[FleetDevice]
+) -> None:
+    """Raise :class:`CardNotListedError` when an off-card GPU role's engine has no GPU."""
+    if (
+        plan.target is RoleTarget.GPU
+        and _runs_off_cards(engine, devices)
+        and RoleTarget.GPU not in _engine_targets(engine)
+    ):
+        raise CardNotListedError(no_gpu_reason(plan.role, engine.name))
+
+
 def _draft_launch(
     plan: InstancePlan,
     model_ref: str,
@@ -2790,12 +2802,7 @@ def _draft_launch(
     Raises :class:`CardNotListedError` when the engine lists a planned card as another card,
     or has no GPU for a role that holds no card of the plan.
     """
-    if (
-        plan.target is RoleTarget.GPU
-        and _runs_off_cards(engine, by_index.values())
-        and RoleTarget.GPU not in _engine_targets(engine)
-    ):
-        raise CardNotListedError(no_gpu_reason(plan.role, engine.name))
+    _require_own_gpu(plan, engine, by_index.values())
     planned = tuple(by_index[i] for i in plan.devices)
     chosen = _in_engine_reading(planned, engine, plan.role)
     binary = engine.binary()

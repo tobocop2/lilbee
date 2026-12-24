@@ -28,6 +28,7 @@ from lilbee.providers.fleet.engine_store import (
     engines_root,
 )
 from lilbee.providers.fleet.engines.base import (
+    PLAN_CARDS,
     EngineName,
     LaunchRequest,
     RequestProfile,
@@ -185,7 +186,7 @@ class TeiAdapter:
     served_roles = _SERVED
     memory_kind = MemoryKind.FIXED_RESERVE
     takes_device_names = False
-    gpu_vendors = None
+    gpu_vendors = PLAN_CARDS
     spec_values = NO_SPEC_VALUES
     max_spec_slots: int | None = None
     concatenates_pooling = False

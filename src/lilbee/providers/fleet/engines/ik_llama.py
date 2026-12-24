@@ -26,6 +26,7 @@ from lilbee.providers.fleet.engine_manifest import (
 )
 from lilbee.providers.fleet.engine_store import EngineStore, engines_root
 from lilbee.providers.fleet.engines.base import (
+    PLAN_CARDS,
     EngineName,
     LaunchRequest,
     RequestProfile,
@@ -101,7 +102,7 @@ class IkLlamaAdapter:
     served_roles = frozenset({WorkerRole.CHAT, WorkerRole.EMBED})
     memory_kind = MemoryKind.SIZED
     takes_device_names = True
-    gpu_vendors = None
+    gpu_vendors = PLAN_CARDS
     spec_values = _SPEC_VALUES
     max_spec_slots: int | None = 1
     concatenates_pooling = False

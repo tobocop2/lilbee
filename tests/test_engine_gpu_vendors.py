@@ -4,16 +4,21 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from lilbee.app.placement import PlacementView, RolePlacementView
+from lilbee.cli.tui.widgets.fleet_body import FleetBody, _edits_from_view
 from lilbee.core.config import cfg
 from lilbee.providers.fleet import gpu_select, planning
 from lilbee.providers.fleet.devices import FleetDevice
 from lilbee.providers.fleet.engines.base import MemoryEstimate, MemoryKind
+from lilbee.providers.fleet.engines.llama import LLAMA
 from lilbee.providers.fleet.engines.openvino import OPENVINO, OpenvinoAdapter, parse_devices
 from lilbee.providers.fleet.engines.ovms import OVMS
 from lilbee.providers.fleet.gpu_select import PCIVendorID, VkDeviceType, VulkanDevice
+from lilbee.providers.fleet.placement import RolePlacement
 from lilbee.providers.roles import RoleTarget, WorkerRole
 from tests._fleet_engines import GIB, CardEngine, Role, prepare_host
 
@@ -103,7 +108,9 @@ def _engines(
     roles: tuple[Role, ...] = ROLES,
     chat=OPENVINO,
 ) -> dict:
-    llama = CardEngine("llama", tmp_path / "llama-server", roles, devices)
+    llama = CardEngine(
+        LLAMA.name, tmp_path / "llama-server", roles, devices, takes_device_names=True
+    )
     return {WorkerRole.CHAT: chat, WorkerRole.EMBED: llama}
 
 
@@ -212,3 +219,14 @@ def test_an_intel_engine_reads_only_the_intel_cards_of_the_vulkan_loader(
         (0, IGPU_NAME, IGPU_BYTES, True)
     ]
     assert all(d.from_loader for d in devices)
+
+
+def test_the_placement_editor_saves_a_gpu_row_that_holds_no_card() -> None:
+    rows = (
+        RolePlacementView(WorkerRole.CHAT, "org/chat.gguf", (), None, 1, "openvino"),
+        RolePlacementView(WorkerRole.EMBED, "org/embed.gguf", (0,), None, 1, "llama.cpp"),
+    )
+    view = PlacementView(gpus=(), roles=rows, unplaceable=(), manual=False, spec_json=None)
+    spec = FleetBody._spec_from_editor(SimpleNamespace(_edits=_edits_from_view(view)))
+    assert spec.roles[WorkerRole.CHAT] == RolePlacement(devices=(), target=RoleTarget.AUTO)
+    assert spec.roles[WorkerRole.EMBED].devices == (0,)

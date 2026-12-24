@@ -418,6 +418,7 @@ class _NeverAsked:
     """An engine a gpu role must not question about targets."""
 
     takes_device_names = True
+    gpu_vendors = None
 
     def device_targets(self, binary: Path) -> frozenset[RoleTarget]:
         raise AssertionError("a gpu role asked for device targets")

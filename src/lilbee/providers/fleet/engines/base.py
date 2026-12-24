@@ -34,6 +34,10 @@ if TYPE_CHECKING:
 PORT_SLOT = "{port}"
 
 
+# The ``gpu_vendors`` of an engine that takes the cards of the plan.
+PLAN_CARDS: frozenset[PCIVendorID] | None = None
+
+
 class EngineName(StrEnum):
     """The engines the fleet can launch."""
 

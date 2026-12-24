@@ -27,6 +27,7 @@ from lilbee.providers.fleet.engine_manifest import (
     pack_platforms,
 )
 from lilbee.providers.fleet.engines.base import (
+    PLAN_CARDS,
     PORT_SLOT,
     EngineName,
     LaunchRequest,
@@ -298,7 +299,7 @@ class MistralAdapter:
     memory_kind = MemoryKind.FIXED_RESERVE
     equal_split_only = True
     takes_device_names = False
-    gpu_vendors = None
+    gpu_vendors = PLAN_CARDS
     spec_values = NO_SPEC_VALUES
     max_spec_slots: int | None = None
     concatenates_pooling = True
