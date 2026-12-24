@@ -473,8 +473,9 @@ closure. These rules exist because each one shipped a broken artifact once.
   how the published rocm wheel shipped as a CPU build. A new flavor needs its library
   name added there or the gate asserts nothing for it.
 - **The engine wheel and the executable carry llama-swap and gguf-parser.**
-  `assert_engine_bundle.py` fails a bundle without them, because lilbee downloads a
-  missing one on first use and no smoke test sees it. An engine pack carries neither.
+  `assert_engine_bundle.py` fails a bundle that lacks one or holds an empty one, and an
+  executable folder without llama-server, because lilbee downloads a missing one on first
+  use and no smoke test sees it. An engine pack carries neither helper.
 - **A release holds every engine wheel.** `scripts/assert_engine_wheels.sh` in
   `verify-release` requires one wheel for each cell of the `build-multigpu.yml` matrix at
   the tag. A new cell needs nothing added.

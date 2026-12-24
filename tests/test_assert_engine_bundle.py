@@ -505,7 +505,9 @@ def _server_wheel(
             info.external_attr = (0o100000 | mode) << 16
             zf.writestr(info, b"x")
         for tool in _tools(windows=False):
-            zf.writestr(f"lilbee_engine_llama_cpp/bin/{tool}", b"x")
+            info = zipfile.ZipInfo(f"lilbee_engine_llama_cpp/bin/{tool}")
+            info.external_attr = 0o100755 << 16
+            zf.writestr(info, b"x")
         zf.writestr("lilbee_engine_llama_cpp/bin/libggml-cpu-x64.so", b"x")
         zf.writestr("lilbee_engine_llama_cpp/bin/libggml-cpu-haswell.so", b"x")
         if base:
@@ -531,6 +533,21 @@ def test_a_wheel_whose_server_cannot_run_fails_the_server_check(
     wheel = _server_wheel(tmp_path, server=server, mode=mode)
     problems = acb.check(wheel, "cpu", tool="llama-server")
     assert [p for p in problems if message in p]
+
+
+@pytest.mark.parametrize("tool", ["llama-swap", "gguf-parser"])
+def test_a_wheel_tool_without_the_execute_bit_fails_the_server_check(
+    tmp_path: Path, tool: str
+) -> None:
+    wheel = _file_wheel(tmp_path, "w-1-py3-none-manylinux_2_34_x86_64.whl", {})
+    with zipfile.ZipFile(wheel, "w") as zf:
+        for entry in ("llama-server", *_tools(windows=False), *_LINUX_VARIANTS):
+            info = zipfile.ZipInfo(f"lilbee_engine_llama_cpp/bin/{entry}")
+            info.external_attr = (0o100644 if entry == tool else 0o100755) << 16
+            zf.writestr(info, b"x")
+    assert acb.check(wheel, "cpu", tool="llama-server") == [
+        f"{wheel.name}: holds 'lilbee_engine_llama_cpp/bin/{tool}' without the execute bit"
+    ]
 
 
 def test_the_server_check_asks_for_no_library_of_one_engine(tmp_path: Path) -> None:
@@ -700,7 +717,8 @@ def test_the_release_candidate_windows_wheel_prunes_then_checks_imports_after_th
 def _bin_dir(tmp_path: Path, bin_files: tuple[str, ...]) -> Path:
     root = tmp_path / "dist" / "lilbee.dist" / "lilbee_engine_llama_cpp" / "bin"
     windows = any(entry.endswith((".exe", ".dll")) for entry in bin_files)
-    for entry in (*bin_files, *_tools(windows)):
+    server = "llama-server.exe" if windows else "llama-server"
+    for entry in dict.fromkeys((*bin_files, server, *_tools(windows))):
         (root / entry).parent.mkdir(parents=True, exist_ok=True)
         (root / entry).write_bytes(b"x")
     return root
@@ -1668,13 +1686,16 @@ _TOOL_BUNDLES = {
 }
 
 
-def _raw_wheel(tmp_path: Path, platform: str, tools: tuple[str, ...]) -> Path:
-    """A *platform* wheel that holds its server files and exactly *tools* beside them."""
+def _raw_wheel(
+    tmp_path: Path, platform: str, tools: tuple[str, ...], empty: str | None = None
+) -> Path:
+    """A *platform* wheel with its server files and exactly *tools*; *empty* has no bytes."""
     tag, base, _ = _TOOL_BUNDLES[platform]
     path = tmp_path / f"lilbee_engine_llama_cpp-1.0-1.{tag}.whl"
     with zipfile.ZipFile(path, "w") as zf:
         for entry in (*base, *tools):
-            zf.writestr(f"lilbee_engine_llama_cpp/bin/{entry}", b"x")
+            data = b"" if entry == empty else b"x"
+            zf.writestr(f"lilbee_engine_llama_cpp/bin/{entry}", data)
     return path
 
 
@@ -1707,12 +1728,15 @@ def test_a_wheel_without_both_engine_tools_names_each(tmp_path: Path, platform: 
 
 
 @pytest.mark.parametrize("platform", list(_TOOL_BUNDLES))
+@pytest.mark.parametrize(
+    "decoy",
+    ["llama-swap{}/LICENSE", "LICENSE-llama-swap", "tools/llama-swap{}", "Llama-Swap{}"],
+)
 def test_a_file_that_only_holds_the_name_of_a_tool_does_not_count(
-    tmp_path: Path, platform: str
+    tmp_path: Path, platform: str, decoy: str
 ) -> None:
     suffix = _TOOL_BUNDLES[platform][2]
-    decoys = (f"llama-swap{suffix}/LICENSE", "LICENSE-llama-swap", f"gguf-parser{suffix}")
-    wheel = _raw_wheel(tmp_path, platform, decoys)
+    wheel = _raw_wheel(tmp_path, platform, (decoy.format(suffix), f"gguf-parser{suffix}"))
     assert acb.check(wheel) == [_missing_line(wheel.name, f"llama-swap{suffix}")]
 
 
@@ -1732,7 +1756,49 @@ def test_a_wheel_of_an_unknown_platform_takes_either_name(tmp_path: Path, window
     assert acb.check(path) == []
 
 
-@pytest.mark.parametrize("gone", ["llama-swap", "gguf-parser"])
+_PROGRAMS = ["llama-server", "llama-swap", "gguf-parser"]
+
+
+@pytest.mark.parametrize("platform", list(_TOOL_BUNDLES))
+@pytest.mark.parametrize("program", _PROGRAMS)
+def test_a_wheel_with_an_empty_program_says_it_is_empty(
+    tmp_path: Path, platform: str, program: str
+) -> None:
+    suffix = _TOOL_BUNDLES[platform][2]
+    file = f"{program}{suffix}"
+    wheel = _raw_wheel(tmp_path, platform, _tools(suffix == ".exe"), empty=file)
+    assert acb.check(wheel) == [
+        f"{wheel.name}: wheel has an empty {file} in lilbee_engine_llama_cpp/bin/"
+    ]
+
+
+@pytest.mark.parametrize("program", _PROGRAMS)
+@pytest.mark.parametrize(
+    ("runner_os", "backend", "files", "suffix"),
+    [
+        ("Linux", "cpu", _LINUX_VARIANTS, ""),
+        ("Windows", "cpu", (*_WINDOWS_VARIANTS, *_WINDOWS_CRT), ".exe"),
+        ("macOS", "metal", ("libggml-metal.dylib",), ""),
+    ],
+)
+def test_an_executable_folder_with_an_empty_program_says_it_is_empty(
+    tmp_path: Path, runner_os: str, backend: str, files: tuple[str, ...], suffix: str, program: str
+) -> None:
+    root = _bin_dir(tmp_path, (f"llama-server{suffix}", *files))
+    (root / f"{program}{suffix}").write_bytes(b"")
+    assert acb.check(root, backend, runner_os) == [
+        f"{root}: executable has an empty {program}{suffix} in lilbee_engine_llama_cpp/bin/"
+    ]
+
+
+def test_a_wheel_without_its_server_gets_one_line(tmp_path: Path) -> None:
+    wheel = _server_wheel(tmp_path, server=None)
+    assert acb.check(wheel, "cpu", tool="llama-server") == [
+        f"{wheel.name}: has no llama-server in its bin directory"
+    ]
+
+
+@pytest.mark.parametrize("gone", _PROGRAMS)
 @pytest.mark.parametrize(
     ("runner_os", "files", "suffix"),
     [
@@ -1740,7 +1806,7 @@ def test_a_wheel_of_an_unknown_platform_takes_either_name(tmp_path: Path, window
         ("Windows", ("llama-server.exe", *_WINDOWS_VARIANTS, *_WINDOWS_CRT), ".exe"),
     ],
 )
-def test_an_executable_folder_without_an_engine_tool_names_it(
+def test_an_executable_folder_without_an_engine_program_names_it(
     tmp_path: Path, runner_os: str, files: tuple[str, ...], suffix: str, gone: str
 ) -> None:
     root = _bin_dir(tmp_path, files)
