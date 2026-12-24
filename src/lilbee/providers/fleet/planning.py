@@ -2772,16 +2772,22 @@ def _warn_network_mmap(model_ref: str, resident: int, on_network_fs: bool) -> No
         )
 
 
-def _require_own_gpu(
-    plan: InstancePlan, engine: EngineAdapter, devices: Iterable[FleetDevice]
-) -> None:
-    """Raise :class:`CardNotListedError` when an off-card GPU role's engine has no GPU."""
+def _launch_cards(
+    plan: InstancePlan, by_index: dict[int, FleetDevice], engine: EngineAdapter
+) -> tuple[tuple[FleetDevice, ...], tuple[FleetDevice, ...]]:
+    """The cards of *plan*, then the same cards as *engine* lists them.
+
+    Raises :class:`CardNotListedError` when the engine lists a planned card as another card,
+    or has no GPU for a role that holds no card of the plan.
+    """
     if (
         plan.target is RoleTarget.GPU
-        and _runs_off_cards(engine, devices)
+        and _runs_off_cards(engine, by_index.values())
         and RoleTarget.GPU not in _engine_targets(engine)
     ):
         raise CardNotListedError(no_gpu_reason(plan.role, engine.name))
+    planned = tuple(by_index[i] for i in plan.devices)
+    return planned, _in_engine_reading(planned, engine, plan.role)
 
 
 def _draft_launch(
@@ -2802,9 +2808,7 @@ def _draft_launch(
     Raises :class:`CardNotListedError` when the engine lists a planned card as another card,
     or has no GPU for a role that holds no card of the plan.
     """
-    _require_own_gpu(plan, engine, by_index.values())
-    planned = tuple(by_index[i] for i in plan.devices)
-    chosen = _in_engine_reading(planned, engine, plan.role)
+    planned, chosen = _launch_cards(plan, by_index, engine)
     binary = engine.binary()
     # The self-check holds a downloaded file rather than a configured reference,
     # so it hands the path over instead of asking for one to be resolved.

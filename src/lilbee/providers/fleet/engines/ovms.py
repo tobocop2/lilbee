@@ -158,7 +158,7 @@ class OvmsAdapter:
     served_roles = frozenset(_TASKS)
     memory_kind = MemoryKind.SIZED
     takes_device_names = False
-    gpu_vendors = frozenset({PCIVendorID.INTEL})
+    gpu_vendors: frozenset[PCIVendorID] | None = frozenset({PCIVendorID.INTEL})
     spec_values = NO_SPEC_VALUES
     max_spec_slots: int | None = None
     concatenates_pooling = False

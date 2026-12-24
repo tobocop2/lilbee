@@ -238,7 +238,7 @@ class OpenvinoAdapter:
     served_roles = frozenset({WorkerRole.CHAT})
     memory_kind = MemoryKind.SIZED
     takes_device_names = False
-    gpu_vendors = frozenset({PCIVendorID.INTEL})
+    gpu_vendors: frozenset[PCIVendorID] | None = frozenset({PCIVendorID.INTEL})
     spec_values = LLAMA_SPEC_VALUES
     max_spec_slots: int | None = None
     concatenates_pooling = False
