@@ -1,7 +1,7 @@
 .PHONY: setup mutation-pr coverage-gate lint license-check lint-shell test-shell format format-check typecheck test test-ci test-ci-split test-ci-serial test-integration test-presets imports-check fuzz-smoke engine-archs engine-pins docs-settings docs-formats check clean install demo demo-prep demo-publish build release promote release-promote docs docs-api docs-site site site-serve site-tar dns-setup qa-pod-volume qa-pod-up qa-pod-logs qa-pod-down
 
 lint: lint-shell
-	uv run ruff check src/ tests/ tools/qa/ scripts/qa/ tools/readme_media.py tools/gen_settings_reference.py tools/gen_formats_table.py tools/pack_manifest.py tools/write_pack_manifest.py tools/apply_pack_manifests.py tools/gen_engine_pins.py tools/bump_engine_pins.py tools/fetch_engine_tools.py tools/wheel-build/collect_npm_licences.py tools/unpublished_packs.py tools/build_wheel_indexes.py tools/check_pack_licences.py tools/wheel-build/metal_floor.py tools/wheel-build/llama_cuda_notice.py tools/wheel-build/pack_archive.py hatch_build.py scripts/mutation_pr.py
+	uv run ruff check src/ tests/ tools/qa/ scripts/qa/ tools/readme_media.py tools/gen_settings_reference.py tools/gen_formats_table.py tools/pack_manifest.py tools/write_pack_manifest.py tools/apply_pack_manifests.py tools/gen_engine_pins.py tools/bump_engine_pins.py tools/fetch_engine_tools.py tools/wheel-build/collect_npm_licences.py tools/unpublished_packs.py tools/build_wheel_indexes.py tools/check_pack_licences.py tools/wheel-build/metal_floor.py tools/wheel-build/llama_cuda_notice.py tools/wheel-build/pack_archive.py hatch_build.py scripts/mutation_pr.py scripts/check_shards.py
 	uv run python scripts/check_style_rules.py
 	# docs/settings.md is generated from the Config fields; a new setting must
 	# land in the reference with the code that adds it.
@@ -33,10 +33,10 @@ test-shell:  ## Run the bats and Pester tests for the release scripts
 	else echo "test-shell: pwsh is not installed, skipping Pester"; fi
 
 format:
-	uv run ruff format src/ tests/ tools/qa/ scripts/qa/ tools/readme_media.py tools/gen_settings_reference.py tools/gen_formats_table.py tools/pack_manifest.py tools/write_pack_manifest.py tools/apply_pack_manifests.py tools/gen_engine_pins.py tools/bump_engine_pins.py tools/fetch_engine_tools.py tools/wheel-build/collect_npm_licences.py tools/unpublished_packs.py tools/build_wheel_indexes.py tools/check_pack_licences.py tools/wheel-build/llama_cuda_notice.py tools/wheel-build/pack_archive.py hatch_build.py scripts/mutation_pr.py
+	uv run ruff format src/ tests/ tools/qa/ scripts/qa/ tools/readme_media.py tools/gen_settings_reference.py tools/gen_formats_table.py tools/pack_manifest.py tools/write_pack_manifest.py tools/apply_pack_manifests.py tools/gen_engine_pins.py tools/bump_engine_pins.py tools/fetch_engine_tools.py tools/wheel-build/collect_npm_licences.py tools/unpublished_packs.py tools/build_wheel_indexes.py tools/check_pack_licences.py tools/wheel-build/llama_cuda_notice.py tools/wheel-build/pack_archive.py hatch_build.py scripts/mutation_pr.py scripts/check_shards.py
 
 format-check:
-	uv run ruff format --check src/ tests/ tools/qa/ scripts/qa/ tools/readme_media.py tools/gen_settings_reference.py tools/gen_formats_table.py tools/pack_manifest.py tools/write_pack_manifest.py tools/apply_pack_manifests.py tools/gen_engine_pins.py tools/bump_engine_pins.py tools/fetch_engine_tools.py tools/wheel-build/collect_npm_licences.py tools/unpublished_packs.py tools/build_wheel_indexes.py tools/check_pack_licences.py tools/wheel-build/llama_cuda_notice.py tools/wheel-build/pack_archive.py hatch_build.py scripts/mutation_pr.py
+	uv run ruff format --check src/ tests/ tools/qa/ scripts/qa/ tools/readme_media.py tools/gen_settings_reference.py tools/gen_formats_table.py tools/pack_manifest.py tools/write_pack_manifest.py tools/apply_pack_manifests.py tools/gen_engine_pins.py tools/bump_engine_pins.py tools/fetch_engine_tools.py tools/wheel-build/collect_npm_licences.py tools/unpublished_packs.py tools/build_wheel_indexes.py tools/check_pack_licences.py tools/wheel-build/llama_cuda_notice.py tools/wheel-build/pack_archive.py hatch_build.py scripts/mutation_pr.py scripts/check_shards.py
 
 typecheck:
 	uv run mypy src/lilbee/
@@ -46,7 +46,7 @@ typecheck:
 	uv run mypy tools/qa/placement_matrix/ tools/qa/engine_demo/ tools/qa/multi_gpu_smoke.py
 	# hatch_build.py builds the PyPI long description, so a break here breaks
 	# the release rather than a test.
-	uv run mypy tools/readme_media.py tools/gen_formats_table.py tools/pack_manifest.py tools/write_pack_manifest.py tools/apply_pack_manifests.py tools/gen_engine_pins.py tools/bump_engine_pins.py tools/fetch_engine_tools.py tools/wheel-build/collect_npm_licences.py tools/unpublished_packs.py tools/build_wheel_indexes.py tools/check_pack_licences.py tools/wheel-build/llama_cuda_notice.py tools/wheel-build/pack_archive.py hatch_build.py scripts/mutation_pr.py
+	uv run mypy tools/readme_media.py tools/gen_formats_table.py tools/pack_manifest.py tools/write_pack_manifest.py tools/apply_pack_manifests.py tools/gen_engine_pins.py tools/bump_engine_pins.py tools/fetch_engine_tools.py tools/wheel-build/collect_npm_licences.py tools/unpublished_packs.py tools/build_wheel_indexes.py tools/check_pack_licences.py tools/wheel-build/llama_cuda_notice.py tools/wheel-build/pack_archive.py hatch_build.py scripts/mutation_pr.py scripts/check_shards.py
 
 # A replaced worker deadlocks --dist loadgroup (pytest-dev/pytest-xdist#1378),
 # so a worker that dies fails the run instead.
@@ -97,17 +97,32 @@ test:
 	uv run pytest --cov=lilbee --cov-report=term-missing $(COV_FLAGS) -v $(XDIST) --junitxml=$(JUNIT_REPORT)
 	$(BRANCH_CHECK)
 
+# A shard run, `make test-ci SHARDS=n SHARD=i`, runs shard i of n and writes its data to
+# SHARD_DIR. It applies no coverage threshold: scripts/check_shards.py and one report over the
+# combined data of all shards do. A test that starts make must not inherit the shard.
+SHARDS ?=
+SHARD ?=
+SHARD_DIR ?= shard-out
+PYTEST_EXTRA ?=
+unexport SHARDS SHARD SHARD_DIR PYTEST_EXTRA
+# make also hands command line variables to a child make through MAKEFLAGS.
+MAKEOVERRIDES := $(filter-out SHARDS=% SHARD=% SHARD_DIR=% PYTEST_EXTRA=%,$(MAKEOVERRIDES))
+CI_REPORTS = $(if $(SHARDS),--cov-report=,--cov-report=term-missing --cov-report=html)
+# $(1) names the pytest session, so each session of a shard writes its own files.
+shard_env = $(if $(SHARDS),COVERAGE_FILE=$(SHARD_DIR)/coverage.dat LILBEE_TEST_SHARD_COLLECTED=$(SHARD_DIR)/collected-$(1).txt)
+shard_args = $(if $(SHARDS),--splits $(SHARDS) --group $(SHARD) --splitting-algorithm=least_duration --report-log=$(SHARD_DIR)/report-$(1).jsonl --cov-fail-under=0)
+
 test-ci:
-	uv run pytest --cov=lilbee --cov-report=term-missing --cov-report=html $(COV_FLAGS) -v $(XDIST)
-	$(BRANCH_CHECK)
+	$(call shard_env,all) uv run pytest --cov=lilbee $(CI_REPORTS) $(COV_FLAGS) -v $(XDIST) $(call shard_args,all) $(PYTEST_EXTRA)
+	$(if $(SHARDS),,$(BRANCH_CHECK))
 
 # One coverage session over the whole suite stalls the TUI pilot past its 30 s
 # screen wait on the 3 vCPU macOS runner; two shorter sessions do not.
 TUI_TESTS := tests/test_tui*.py
 
 test-ci-split:
-	uv run pytest --cov=lilbee --cov-report= --cov-fail-under=0 -v $(XDIST) $(wildcard $(TUI_TESTS))
-	uv run pytest --cov=lilbee --cov-append --cov-report=term-missing --cov-report=html -v $(XDIST) '--ignore-glob=$(TUI_TESTS)'
+	$(call shard_env,tui) uv run pytest --cov=lilbee --cov-report= --cov-fail-under=0 -v $(XDIST) $(wildcard $(TUI_TESTS)) $(call shard_args,tui) $(PYTEST_EXTRA)
+	$(call shard_env,rest) uv run pytest --cov=lilbee --cov-append $(CI_REPORTS) -v $(XDIST) '--ignore-glob=$(TUI_TESTS)' $(call shard_args,rest) $(PYTEST_EXTRA)
 
 test-ci-serial:
 	uv run pytest --cov=lilbee --cov-report=term-missing --cov-report=html -v -p no:xdist

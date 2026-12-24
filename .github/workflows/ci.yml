@@ -50,6 +50,7 @@ jobs:
               - 'engines/**'
               - 'packaging/engine-mlx/**'
               - 'scripts/check_style_rules.py'
+              - 'scripts/check_shards.py'
               - 'tools/qa/**'
               - 'packages/lilbee/**'
               - 'server.json'
@@ -263,30 +264,79 @@ jobs:
   test:
     needs: [changes]
     if: needs.changes.outputs.code == 'true'
-    # Bumped from 60 to 120: Windows 3.11 runs the suite serially (no
-    # xdist) to dodge reactive-timing flakes, which exceeds 60 min. All
-    # other matrix entries finish well under the original budget.
     timeout-minutes: 120
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest]
         python-version: ["3.11", "3.12", "3.13"]
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "latest"
+          enable-cache: true
+
+      - name: Set up Python ${{ matrix.python-version }}
+        run: uv python install ${{ matrix.python-version }}
+
+      - uses: ./.github/actions/checkout-engine-packs
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Run unit tests
+        run: make test-ci
+        shell: bash
+        env:
+          LILBEE_DATA: ${{ runner.temp }}/lilbee
+          # Backstop for a wedged xdist worker, which pytest-timeout's thread method cannot
+          # break: its callback is Python and never runs while the GIL is held. Above the 60s
+          # per-test pytest-timeout so this only fires when that fails; faulthandler's C
+          # watchdog dumps every thread and _exits the worker, so a wedge fails fast with a
+          # traceback instead of hanging to timeout-minutes. A Python timer at 75% of each
+          # test's timeout also prints every stack to this log before pytest-timeout ends a
+          # stuck test. See tests/_hang_watchdog.py.
+          # The Makefile sets LILBEE_TEST_HANG_DUMP_S (90); CI sets only the folder.
+          LILBEE_TEST_HANG_DUMP_DIR: ${{ runner.temp }}/hang-dumps
+          # When py-spy is installed, a stalled child run in a test attaches it to each
+          # descendant; Ubuntu's ptrace scope allows that for root only. The runner has
+          # passwordless sudo. Without py-spy the variable has no effect.
+          LILBEE_TEST_STALL_SUDO: '1'
+
+      - name: Surface hang-watchdog stack dumps
+        # Runs even when the test step failed/was killed: the wedged worker
+        # cannot print its own dump. Empty dirs/files mean no wedge fired.
+        if: always()
+        shell: bash
+        run: bash scripts/show_hang_dumps.sh "${{ runner.temp }}/hang-dumps"
+
+  # The Windows and macOS unit tests run as shards, so that no Windows job takes over 35 minutes.
+  # A shard applies no coverage threshold: the coverage job gates the combined data.
+  test-shard:
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
+    timeout-minutes: 90
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS 3.11 is not run: a fork-per-test runner crashed every Textual
+        # app.run_test() there, because forking a multi-threaded Cocoa-linked process is
+        # unsafe on macOS. Windows 3.11 hangs under pytest-xdist (ProactorEventLoop +
+        # reactive-timing scheduler thread-accumulation wedge).
+        os: [windows-latest, macos-latest]
+        python-version: ["3.12", "3.13"]
+        shard: [1, 2, 3, 4]
         exclude:
-          # macOS 3.11 is not run: a fork-per-test runner crashed every
-          # Textual app.run_test() there, because forking a multi-threaded
-          # Cocoa-linked process is unsafe on macOS.
           - os: macos-latest
-            python-version: "3.11"
-          # Windows 3.11 hangs under pytest-xdist (ProactorEventLoop +
-          # reactive-timing scheduler thread-accumulation wedge), so the
-          # only reliable path was serial -p no:xdist, which pushes the
-          # job past 60 minutes wall-clock. 3.12 and 3.13 still own the
-          # Windows coverage story; re-enable once 3.11 reaches end-of-life
-          # or asyncio's Windows transport teardown is patched upstream.
-          - os: windows-latest
-            python-version: "3.11"
+            shard: 3
+          - os: macos-latest
+            shard: 4
 
     steps:
       - uses: actions/checkout@v7
@@ -310,52 +360,86 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked
 
-      - name: Run unit tests
-        # Windows measures with .coveragerc-windows: same 100% gate, minus the
-        # two POSIX-only modules the Linux/macOS lanes already hold at 100%.
+      - name: Run one shard of the unit tests
+        # Windows measures with .coveragerc-windows, which omits the two POSIX-only modules.
         # macOS runs the TUI files and the rest as two sessions on one coverage file.
         run: |
           if [ "${{ runner.os }}" = "Windows" ]; then
-            make test-ci COV_FLAGS="--cov-config=.coveragerc-windows" BRANCH_CHECK=true
-          elif [ "${{ runner.os }}" = "macOS" ]; then
-            make test-ci-split
+            make test-ci COV_FLAGS="--cov-config=.coveragerc-windows" SHARDS="${SHARD_COUNT}" SHARD=${{ matrix.shard }}
           else
-            make test-ci
+            make test-ci-split SHARDS="${SHARD_COUNT}" SHARD=${{ matrix.shard }}
           fi
         shell: bash
         env:
+          SHARD_COUNT: ${{ matrix.os == 'windows-latest' && 4 || 2 }}
           LILBEE_DATA: ${{ runner.temp }}/lilbee
-          # Backstop for the xdist worker wedge (ProactorEventLoop /
-          # reactive-timing thread-accumulation), which pytest-timeout's thread
-          # method cannot break on Windows: its callback is Python and never runs
-          # while the GIL is held. Above the 60s per-test pytest-timeout so this
-          # only fires when that fails; faulthandler's C watchdog dumps every
-          # thread and _exits the worker, so a wedge fails fast with a traceback
-          # instead of hanging to timeout-minutes. A Python timer at 75% of each
-          # test's timeout also prints every stack to this log before
-          # pytest-timeout ends a stuck test. See tests/_hang_watchdog.py.
-          # The Makefile sets LILBEE_TEST_HANG_DUMP_S (90); CI sets only the folder.
+          # See the `test` job for the hang watchdog.
           LILBEE_TEST_HANG_DUMP_DIR: ${{ runner.temp }}/hang-dumps
-          # When py-spy is installed, a stalled child run in a test attaches it to each
-          # descendant; Ubuntu's ptrace scope allows that for root only. The runner has
-          # passwordless sudo. Without py-spy the variable has no effect.
-          LILBEE_TEST_STALL_SUDO: ${{ runner.os == 'Linux' && '1' || '' }}
 
       - name: Surface hang-watchdog stack dumps
-        # Runs even when the test step failed/was killed: the wedged worker
-        # cannot print its own dump. Empty dirs/files mean no wedge fired.
         if: always()
         shell: bash
+        run: bash scripts/show_hang_dumps.sh "${{ runner.temp }}/hang-dumps"
+
+      - name: Upload the shard data
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: shard-${{ matrix.os }}-${{ matrix.python-version }}-${{ matrix.shard }}
+          path: shard-out/
+          if-no-files-found: error
+          overwrite: true
+
+  # Checks that the shards ran each test once, combines their coverage and applies 100%.
+  coverage:
+    needs: [changes, test-shard]
+    if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}
+    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+        python-version: ["3.12", "3.13"]
+
+    steps:
+      - name: Every shard passed
+        if: needs.test-shard.result != 'success'
+        run: exit 1
+
+      - uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "latest"
+          enable-cache: true
+
+      - name: Set up Python ${{ matrix.python-version }}
+        run: uv python install ${{ matrix.python-version }}
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Download the shard data
+        uses: actions/download-artifact@v8
+        with:
+          pattern: shard-${{ matrix.os }}-${{ matrix.python-version }}-*
+          path: shards
+
+      - name: Each test ran in one shard
+        env:
+          SHARD_COUNT: ${{ matrix.os == 'windows-latest' && 4 || 2 }}
+        run: uv run python scripts/check_shards.py --os "${{ matrix.os }}" "${SHARD_COUNT}" shards/*
+
+      - name: Combine the coverage and apply 100%
+        # A test can load a lilbee module from a temporary folder of its own runner. The report
+        # takes the source tree only, because that file does not exist here.
+        env:
+          RCFILE: ${{ matrix.os == 'windows-latest' && '.coveragerc-windows' || 'pyproject.toml' }}
         run: |
-          dir="${{ runner.temp }}/hang-dumps"
-          found=""
-          for f in "$dir"/hang-*.txt; do
-            [ -s "$f" ] || continue
-            found=1
-            echo "===== $f ====="
-            cat "$f"
-          done
-          [ -n "$found" ] || echo "no hang-watchdog dumps (no worker wedged)"
+          uv run coverage combine --rcfile="${RCFILE}" shards/*/coverage.dat
+          uv run coverage report --rcfile="${RCFILE}" --include='src/lilbee/*' --fail-under=100 --skip-covered
 
   integration:
     needs: [changes]
@@ -587,7 +671,7 @@ jobs:
   # The one check branch protection requires.
   ci-result:
     if: always()
-    needs: [changes, lint, shell, npm-launcher, claude-plugin, fuzz-smoke, test, integration, flake, engine]
+    needs: [changes, lint, shell, npm-launcher, claude-plugin, fuzz-smoke, test, test-shard, coverage, integration, flake, engine]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -595,4 +679,4 @@ jobs:
       - name: Every needed job passed or was rightly skipped
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
-        run: bash scripts/ci_result.sh changes
+        run: bash scripts/ci_result.sh changes ${{ needs.changes.outputs.code == 'true' && 'test-shard coverage' || '' }}
