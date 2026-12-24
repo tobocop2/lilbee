@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import zipfile
 from collections.abc import Iterator
 from dataclasses import dataclass
 
@@ -16,6 +17,7 @@ from lilbee.core.config import cfg
 from lilbee.core.config.enums import OcrMode
 from lilbee.data.extract.backends.vision_ocr import VisionOcrBackend
 from lilbee.data.extract.document import extract_batching
+from lilbee.data.extract.document import ingest_archive
 from lilbee.data.ingest import ingest_document
 from lilbee.data.types import OcrBackendName
 from lilbee.providers.base import ProviderError
@@ -165,3 +167,13 @@ async def test_a_page_forced_to_ocr_gets_no_figure_ocr(requests, monkeypatch, tm
     monkeypatch.setattr(cfg, "force_ocr_pages", [1])
     await _ingest(tmp_path, _SMALL_FIGURE)
     assert (requests.page_ocr, requests.image_ocr) == (1, 0)
+
+
+async def test_a_pdf_in_an_archive_reads_a_small_figure_once(requests, tmp_path):
+    source = tmp_path / "bundle.zip"
+    with zipfile.ZipFile(source, "w") as archive:
+        archive.writestr("doc.pdf", _pdf(_SMALL_FIGURE))
+    members = await ingest_archive(source, "bundle.zip", "zip")
+    text = "\n".join(record["chunk"] for member in members for record in member.records)
+    assert requests.image_ocr == 1
+    assert text.count("words read from label") == 1

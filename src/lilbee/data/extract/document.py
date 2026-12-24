@@ -635,17 +635,20 @@ def _document_tables(doc: ExtractedDocument) -> list[_ExtractedTable]:
     return [t for t in (doc.tables or []) if t.markdown and t.markdown.strip()]
 
 
-def _figure_jobs(doc: ExtractedDocument, model: str) -> list[tuple[FigureImage, list[str]]]:
+def _figure_jobs(
+    doc: ExtractedDocument, model: str, *, image_ocr_ran: bool
+) -> list[tuple[FigureImage, list[str]]]:
     """Each figure to read, with the prompts to try in order.
 
-    A figure that gets no caption is read by OCR under ``ocr = auto``, unless OCR
-    reads its whole page.
+    A figure that gets no caption is read by OCR under ``ocr = auto``, unless the
+    extraction ran image OCR or OCR reads its whole page.
     """
     images = doc.images or []
     scanned = _scanned_pages(doc)
     picked = pick_figures(images, scanned, _page_sizes(doc))
     read_pages = {*scanned, *active_config().force_ocr_pages}
-    ocr_prompts = [resolve_ocr_prompt(model)] if _effective_ocr_mode() is OcrMode.AUTO else []
+    reads = not image_ocr_ran and _effective_ocr_mode() is OcrMode.AUTO
+    ocr_prompts = [resolve_ocr_prompt(model)] if reads else []
     jobs: list[tuple[FigureImage, list[str]]] = [
         (image, [FIGURE_CAPTION_PROMPT, *([] if image.page_number in read_pages else ocr_prompts)])
         for image in picked
@@ -655,14 +658,18 @@ def _figure_jobs(doc: ExtractedDocument, model: str) -> list[tuple[FigureImage, 
 
 
 def _document_figures(
-    doc: ExtractedDocument, content_type: str, cancel: CancelSignal | None
+    doc: ExtractedDocument,
+    content_type: str,
+    cancel: CancelSignal | None,
+    *,
+    image_ocr_ran: bool,
 ) -> list[Figure]:
     """The figures of a PDF with their text, when figure captions are on; else none."""
     if content_type != PDF_CONTENT_TYPE or not _captions_figures():
         return []
     model = str(active_config().vision_model)
     return read_figures(
-        _figure_jobs(doc, model),
+        _figure_jobs(doc, model, image_ocr_ran=image_ocr_ran),
         get_services().provider,
         model,
         timeout=_effective_ocr_timeout(),
@@ -751,6 +758,7 @@ async def ingest_document(
         on_progress=on_progress,
         page_texts_out=page_texts_out,
         ocr_backend=ocr.backend,
+        image_ocr_ran=False,
         cancel=cancel,
     )
     return DocumentRecords(records, meta, ocr, failed_ocr_pages(doc, source_name))
@@ -809,6 +817,8 @@ async def _collect_members(
                 on_progress=on_progress,
                 page_texts_out=page_texts,
                 ocr_backend=ocr_backend,
+                # The archive is not a PDF, so its extraction OCRs the images of each member.
+                image_ocr_ran=True,
             )
         except ChunkLimitError as exc:
             raise ChunkLimitError(exc.count, exc.limit, member=name) from None
@@ -1006,6 +1016,7 @@ async def _records_from_document(
     on_progress: DetailedProgressCallback,
     page_texts_out: list[PageTextRecord] | None,
     ocr_backend: OcrBackendUsed,
+    image_ocr_ran: bool,
     cancel: CancelSignal | None = None,
 ) -> tuple[list[ChunkRecord], SourceMeta]:
     """Chunk-cap, page-capture, and embed one extracted document into its records."""
@@ -1014,7 +1025,9 @@ async def _records_from_document(
 
     tables = _document_tables(doc)
     # Figure text is content, so a document of figures alone is not empty.
-    figures = await to_ingest_thread(_document_figures, doc, content_type, cancel)
+    figures = await to_ingest_thread(
+        _document_figures, doc, content_type, cancel, image_ocr_ran=image_ocr_ran
+    )
     if not doc.chunks and not tables and not figures:
         if content_type in (PDF_CONTENT_TYPE, IMAGE_CONTENT_TYPE):
             _warn_empty_ocr(source_name, "scanned documents", ocr_backend)

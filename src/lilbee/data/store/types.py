@@ -151,7 +151,7 @@ class ChunkType(StrEnum):
     """Values for the ``chunk_type`` column.
 
     Documents ingest as ``RAW``, extracted tables as ``TABLE`` (when table
-    extraction is on), captioned figures as ``FIGURE`` (when figure captions
+    extraction is on), the text of figures as ``FIGURE`` (when figure captions
     are on), and wiki pages written by the wiki producer as ``WIKI``. Callers
     filter with ``Store.search(chunk_type=...)``; a ``RAW`` filter also covers
     table and figure chunks, since all three are document content.
