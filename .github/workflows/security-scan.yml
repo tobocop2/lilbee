@@ -84,9 +84,15 @@ jobs:
           #   (CVE-2025-45768). Upstream rejects: HMAC key length is the
           #   application's choice, not the library's; no fixed version. pyjwt
           #   is transitive via mcp; lilbee never imports it.
+          # - CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9): Pillow ImageMath integer
+          #   divide and modulo can raise a hardware exception. No fixed
+          #   release; neither lilbee nor an installed dependency calls
+          #   ImageMath. Remove when Pillow releases the fix.
           ignore-vulns: |
             CVE-2025-69872
             PYSEC-2025-183
+            CVE-2026-137940
+            GHSA-rr9w-vmjp-9cg9
 
   osv-scan:
     name: OSV-Scanner (multi-ecosystem CVEs)
