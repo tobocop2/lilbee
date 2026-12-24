@@ -390,13 +390,14 @@ def _captions_figures() -> bool:
     return config.figure_captions and bool(config.vision_model)
 
 
-def _image_options() -> ImageExtractionConfig | None:
+def _image_options(is_pdf: bool) -> ImageExtractionConfig | None:
     """Image extraction when figures are captioned, else None."""
     if not _captions_figures():
         return None
     from xberg import ImageExtractionConfig
 
-    return ImageExtractionConfig(extract_images=True)
+    # A PDF figure is captioned, so OCR of the same image would be a second vision request.
+    return ImageExtractionConfig(extract_images=True, run_ocr_on_images=not is_pdf)
 
 
 def warn_if_table_model_ignored() -> None:
@@ -423,7 +424,9 @@ def _layout_config() -> LayoutDetectionConfig | None:
     return LayoutDetectionConfig(strategy=LayoutStrategy.AUTO, table_model=config.table_model)
 
 
-def extraction_config(mode: ExtractMode, *, ocr_token: str | None = None) -> ExtractionConfig:
+def extraction_config(
+    mode: ExtractMode, is_pdf: bool = False, *, ocr_token: str | None = None
+) -> ExtractionConfig:
     """Build ExtractionConfig for the given extraction mode."""
     from xberg import ExtractionConfig, PageConfig
 
@@ -444,7 +447,7 @@ def extraction_config(mode: ExtractMode, *, ocr_token: str | None = None) -> Ext
             disable_ocr=disable_ocr,
             force_ocr=force_ocr,
             pdf_options=_pdf_options(),
-            images=_image_options(),
+            images=_image_options(is_pdf),
             extraction_timeout_secs=_extraction_timeout_secs(),
             ocr_strategy=_ocr_strategy(),
             force_ocr_pages=_force_ocr_pages(),
@@ -929,13 +932,16 @@ async def _extract_document(
 
     trace_log.debug("extract-start source=%r type=%s", source_name, content_type)
     started = time.perf_counter()
+    is_pdf = content_type == PDF_CONTENT_TYPE
     with ocr_request(timeout=_effective_ocr_timeout(), cancel=cancel) as request:
         try:
             batcher = active_extract_batcher()
             if batcher is not None:
-                doc = await batcher.submit(mode, data, path.name, request.token, on_page)
+                doc = await batcher.submit(
+                    mode, data, path.name, request.token, on_page, is_pdf=is_pdf
+                )
             else:
-                config = extraction_config(mode, ocr_token=request.token)
+                config = extraction_config(mode, is_pdf, ocr_token=request.token)
                 # xberg's extract is async; awaiting it keeps the OCR page loop off this thread.
                 doc = await aextract_document(
                     data, filename=path.name, config=config, on_progress=on_page
