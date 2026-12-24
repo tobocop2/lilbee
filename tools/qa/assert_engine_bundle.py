@@ -3,6 +3,8 @@
 
 A bundle is a wheel, or the ``lilbee_engine_llama_cpp/bin`` directory of an executable's
 standalone tree. Both go through the same checks; only the wheel has a size limit.
+Each one must hold llama-swap and gguf-parser beside the server. An engine pack holds
+neither, and uses ``--imports-only`` or ``--prune-runtime``.
 
 Both checks read the payload, because neither failure shows in a build log or on a
 driverless runner. A flavor missing its ggml backend library is a build whose flag
@@ -62,6 +64,9 @@ wheel_server = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(wheel_server)
 
 BIN_DIR = "lilbee_engine_llama_cpp/bin/"
+
+# The tools that the engine build puts beside llama-server (tools/fetch_engine_tools.py).
+ENGINE_TOOLS = ("llama-swap", "gguf-parser")
 
 # GitHub caps a single artifact at 2 GiB, and every wheel travels as one. A bundled
 # ROCm engine is the only flavor near it: its runtime and per-gfx kernels are most of
@@ -527,6 +532,17 @@ def _linux_import_problems(
     ]
 
 
+def _missing_tools(name: str, platform: str, entries: list[str], kind: str) -> list[str]:
+    """One problem line for each engine tool that *entries* does not hold."""
+    suffixes = {"win_amd64": (".exe",), "other": ("", ".exe")}.get(platform, ("",))
+    return [
+        f"{name}: {kind} is missing {tool}{suffixes[0]} from {BIN_DIR} "
+        "(lilbee downloads it on first use, which fails on an offline machine)"
+        for tool in ENGINE_TOOLS
+        if not any(f"{tool}{suffix}" in entries for suffix in suffixes)
+    ]
+
+
 def _rocm_runtime_problems(name: str, entries: list[str], kind: str) -> list[str]:
     """The ROCm runtime libraries a rocm bundle lacks, once its HIP backend is there."""
     return [
@@ -604,6 +620,7 @@ def check(
         return [*problems, f"{name}: no {BIN_DIR} payload at all"]
 
     problems.extend(_server_problems(bundle, name, tool, libraries))
+    problems.extend(_missing_tools(name, platform, entries, kind))
     backend = backend or _backend_of(name)
     platform = _judged_platform(bundle, name, backend, platform, entries)
     missing = _missing_backend_library(name, backend, platform, entries, kind) if backend else None
