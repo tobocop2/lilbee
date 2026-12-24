@@ -4442,7 +4442,6 @@ def _resolve_placement(
             devices,
             engines=engines,
             unified_budget=unified_budget,
-            named_cpu=cpu_present,
         )
     placed = _auto_placement(
         inputs,
@@ -4619,7 +4618,6 @@ def _with_auto_cpu_findings(
     *,
     engines: Mapping[WorkerRole, EngineAdapter],
     unified_budget: int | None,
-    named_cpu: frozenset[WorkerRole] = frozenset(),
 ) -> Placement:
     """*placed* with the low free memory finding of each role the auto planner loads on the CPU.
 
@@ -4627,20 +4625,18 @@ def _with_auto_cpu_findings(
     load into the CPU backend when the placement runs it there, or when the engine has no
     card or no layer goes to one. The pool is admitted against total memory, so the free
     figure is read here, and only when such a role launches. Every role in the pool, on the
-    CPU or not, holds its footprint. A role in *named_cpu* has its own bound.
+    CPU or not, holds its footprint. A role whose spec names the CPU holds no pool bytes,
+    so the finding of its own bound stays.
     """
     if unified_budget is None:
         return placed
     cpu = frozenset(
         inst.role
         for inst in placed.instances
-        if inst.role not in named_cpu
-        and (
-            inst.runs_on is RunsOn.CPU
-            or (
-                inst.runs_on is RunsOn.SHARED_POOL
-                and _weights_on_cpu(engines[inst.role], _role_gpu_layers(inst.role))
-            )
+        if inst.runs_on is RunsOn.CPU
+        or (
+            inst.runs_on is RunsOn.SHARED_POOL
+            and _weights_on_cpu(engines[inst.role], _role_gpu_layers(inst.role))
         )
     )
     if not cpu:

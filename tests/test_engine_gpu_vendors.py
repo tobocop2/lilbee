@@ -341,3 +341,16 @@ def test_a_loader_card_with_no_name_is_matched_to_its_vendor(
     cards = planning._loader_devices(None)
     assert [card.name for card in cards] == [""] * len(adapters)
     assert planning._runs_off_cards(OPENVINO, cards) is off_cards
+
+
+def test_the_view_says_where_each_role_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _host(tmp_path, monkeypatch, [IGPU, NVIDIA])
+    reading = BookReading(adapters=_engines(tmp_path, NVIDIA_CUDA), notices={})
+    monkeypatch.setattr(app_placement, "_planning_engines", lambda: reading)
+    rows = app_placement.get_placement().roles
+    assert {row.role: row.runs_on for row in rows} == {
+        WorkerRole.CHAT: RunsOn.OWN_GPU,
+        WorkerRole.EMBED: RunsOn.CARDS,
+    }

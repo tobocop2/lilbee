@@ -510,3 +510,44 @@ def test_each_step_charges_the_place_the_role_runs(cell, tmp_path, monkeypatch, 
     observed = observe(tmp_path, monkeypatch, caplog, cell)
     expected = CELLS[cell]
     assert {column: observed.get(column) for column in expected} == expected
+
+
+@pytest.mark.parametrize("kind", ["openvino", "ovms"])
+def test_weights_past_computer_memory_cannot_load_on_an_engines_own_gpu(
+    kind: str, tmp_path, monkeypatch, caplog
+) -> None:
+    # Past the computer's 32 GiB, inside the 32 GiB plus the 4 GiB card.
+    said = _observe_weights(
+        tmp_path,
+        monkeypatch,
+        caplog,
+        COMPUTERS["intel+nvidia"],
+        WorkerRole.CHAT,
+        kind,
+        34 * GIB,
+    )
+    assert said == "too-big"
+
+
+def test_a_role_named_cpu_keeps_the_figures_of_its_own_bound(tmp_path, monkeypatch) -> None:
+    engines, _under = _setup(tmp_path, monkeypatch, COMPUTERS["mac"], WorkerRole.CHAT, "llama")
+    monkeypatch.setattr(planning.model_cache, "free_system_memory", lambda: 1 << 20)
+    monkeypatch.setattr(cfg, "placement", _spec(WorkerRole.CHAT, "cpu", "auto").to_json())
+    bounds: list = []
+    warned: dict[WorkerRole, int] = {}
+    bound = planning._cpu_roles_past_memory
+
+    def keep(*args, **kwargs):
+        refused, tight = bound(*args, **kwargs)
+        bounds.append({role: short.wanted for role, short in tight.items()})
+        return refused, tight
+
+    def warn(role, _ref, wanted, _free, **_k) -> None:
+        warned[role] = wanted
+
+    monkeypatch.setattr(planning, "_cpu_roles_past_memory", keep)
+    monkeypatch.setattr(planning, "_warn_low_free_memory", warn)
+    planning.capture_plan_probe(engines)
+    planning.plan_all_launches(engines=engines)
+    assert warned == bounds[-1]
+    assert list(warned) == [WorkerRole.CHAT]
