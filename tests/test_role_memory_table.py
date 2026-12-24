@@ -30,6 +30,8 @@ SPILL_WEIGHTS = 12 * GIB
 
 IGPU_NAME = "Intel(R) UHD Graphics 630 (CFL GT2)"
 DGPU_NAME = "NVIDIA GeForce GTX 1650 Ti"
+ARC_NAME = "Intel(R) Arc(TM) A380 Graphics (DG2)"
+AMD_NAME = "AMD Radeon 780M Graphics (RADV PHOENIX)"
 ROLES = ("chat", "embed", "vision", "rerank")
 ENGINE_KINDS = ("llama", "openvino", "ovms")
 
@@ -46,6 +48,9 @@ IGPU = _adapter(0, IGPU_NAME, PCIVendorID.INTEL, 7, VkDeviceType.INTEGRATED_GPU)
 NV1 = _adapter(1, DGPU_NAME, PCIVendorID.NVIDIA, 4, VkDeviceType.DISCRETE_GPU)
 NV2 = _adapter(2, DGPU_NAME, PCIVendorID.NVIDIA, 4, VkDeviceType.DISCRETE_GPU)
 NV0 = _adapter(0, DGPU_NAME, PCIVendorID.NVIDIA, 4, VkDeviceType.DISCRETE_GPU)
+ARC = _adapter(0, ARC_NAME, PCIVendorID.INTEL, 4, VkDeviceType.DISCRETE_GPU)
+AMD_IGPU = _adapter(1, AMD_NAME, PCIVendorID.AMD, 7, VkDeviceType.INTEGRATED_GPU)
+AMD_ALONE = _adapter(0, AMD_NAME, PCIVendorID.AMD, 7, VkDeviceType.INTEGRATED_GPU)
 
 
 def _card(backend: str, index: int, name: str, gib: int, unified: bool = False) -> FleetDevice:
@@ -78,6 +83,19 @@ COMPUTERS = {
         (_card("CUDA", 0, DGPU_NAME, 4), _card("CUDA", 1, DGPU_NAME, 4)), (NV0, NV1)
     ),
     "cpu": Computer((), (), EngineBackend.CPU),
+    "arc+nvidia": Computer(
+        (_card("Vulkan", 0, ARC_NAME, 4), _card("Vulkan", 1, DGPU_NAME, 4)),
+        (ARC, NV1),
+        EngineBackend.VULKAN,
+    ),
+    "arc+amd-igpu": Computer(
+        (_card("Vulkan", 0, ARC_NAME, 4), _card("Vulkan", 1, AMD_NAME, 7, True)),
+        (ARC, AMD_IGPU),
+        EngineBackend.VULKAN,
+    ),
+    "amd-igpu": Computer(
+        (_card("Vulkan", 0, AMD_NAME, 7, True),), (AMD_ALONE,), EngineBackend.VULKAN
+    ),
     "mac": Computer((_card("MTL", 0, "Apple M3 Pro", 24, True),), (), EngineBackend.METAL),
 }
 
@@ -409,12 +427,40 @@ _LLAMA = {
 }
 
 
+# A llama.cpp role on a computer with an Arc card: the card it takes, and no pin.
+_LLAMA_BESIDE_ARC = {
+    "arc+nvidia": {
+        "chat": _on_cards([[0]], argv=[0], pin=False, ubatch=1024),
+        "embed": _on_cards([[0], [1]], argv=[0, 1], pin=False, batch=648),
+        "vision": _on_cards([[0]], argv=[0], pin=False),
+        "rerank": _on_cards([[0]], argv=[0], pin=False, batch=648),
+    },
+    "arc+amd-igpu": {
+        "chat": _on_cards([[0]], argv=[0], pin=False, ubatch=1024),
+        "embed": _on_cards([[0]], argv=[0], pin=False, batch=648),
+        "vision": _on_cards([[0]], argv=[0], pin=False),
+        "rerank": _on_cards([[0]], argv=[0], pin=False, batch=648),
+    },
+}
+_LLAMA.update(_LLAMA_BESIDE_ARC)
+
+# An Intel engine whose only GPU is a dedicated Arc card holds that card, like a llama.cpp role.
+_ON_THE_ARC = {
+    "chat": _on_cards([[0]], argv=[0], pin=False, ubatch=1024),
+    "embed": _on_cards([[0]], argv=[0], pin=False, batch=648),
+    "vision": _on_cards([[0]], argv=[0], pin=False),
+    "rerank": _on_cards([[0]], argv=[0], pin=False, batch=648),
+}
+
+
 def _auto(name: str, role: str, kind: str) -> dict:
     """What the rule expects of one automatic cell."""
     if kind == "llama":
         return _LLAMA[name][role] if name in _LLAMA else _no_card(role)
-    if kind == "openvino" and name in ("nvidia", "two-nvidia"):
+    if kind == "openvino" and name in ("nvidia", "two-nvidia", "amd-igpu"):
         return _NO_GPU
+    if name in _LLAMA_BESIDE_ARC:
+        return _ON_THE_ARC[role]
     return _no_card(role)
 
 
@@ -455,7 +501,7 @@ def _named_npu(name: str, role: str, kind: str) -> dict:
 
 
 def _named_cpu(name: str, role: str, kind: str) -> dict:
-    if kind == "openvino" and name in ("nvidia", "two-nvidia", "cpu"):
+    if kind == "openvino" and name in ("nvidia", "two-nvidia", "cpu", "amd-igpu"):
         return _refused(f"{role}: {_NO_DEVICE}")
     record = _no_card(role)
     del record["warning"]

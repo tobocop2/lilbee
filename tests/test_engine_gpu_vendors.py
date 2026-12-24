@@ -63,6 +63,8 @@ def _adapter(
 IGPU = _adapter(0, IGPU_NAME, PCIVendorID.INTEL, IGPU_BYTES, VkDeviceType.INTEGRATED_GPU)
 NVIDIA = _adapter(1, DGPU_NAME, PCIVendorID.NVIDIA, DGPU_BYTES, VkDeviceType.DISCRETE_GPU)
 ARC = _adapter(0, ARC_NAME, PCIVendorID.INTEL, DGPU_BYTES, VkDeviceType.DISCRETE_GPU)
+AMD_NAME = "AMD Radeon 780M Graphics (RADV PHOENIX)"
+AMD = _adapter(0, AMD_NAME, PCIVendorID.AMD, IGPU_BYTES, VkDeviceType.INTEGRATED_GPU)
 
 
 @pytest.fixture(autouse=True)
@@ -196,20 +198,35 @@ def test_a_pin_to_the_nvidia_card_is_still_refused(
     assert "lists a different card at device 0" in plan.refused_roles[WorkerRole.CHAT]
 
 
-@pytest.mark.parametrize("cards", [1, 2], ids=["one NVIDIA card", "two NVIDIA cards"])
+_NO_GPU_TEXT = (
+    "chat: the openvino engine has no GPU that it can use on this computer. "
+    "Choose another engine for this role."
+)
+
+
+@pytest.mark.parametrize(
+    ("adapters", "devices"),
+    [
+        ([NVIDIA], [FleetDevice("CUDA", 0, DGPU_NAME, DGPU_BYTES, DGPU_BYTES)]),
+        (
+            [NVIDIA],
+            [FleetDevice("CUDA", i, DGPU_NAME, DGPU_BYTES, DGPU_BYTES) for i in range(2)],
+        ),
+        ([AMD], [FleetDevice("Vulkan", 0, AMD_NAME, IGPU_BYTES, IGPU_BYTES, unified=True)]),
+    ],
+    ids=["one NVIDIA card", "two NVIDIA cards", "one AMD integrated GPU"],
+)
 def test_an_openvino_build_that_lists_no_gpu_refuses_chat_alone(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cards: int
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    adapters: list[VulkanDevice],
+    devices: list[FleetDevice],
 ) -> None:
-    """An NVIDIA computer: chat is refused and embed still runs on an NVIDIA card."""
-    _host(tmp_path, monkeypatch, [NVIDIA], openvino_list=OPENVINO_NO_GPU_LIST, roles=SMALL_ROLES)
-    devices = [FleetDevice("CUDA", i, DGPU_NAME, DGPU_BYTES, DGPU_BYTES) for i in range(cards)]
+    """No Intel GPU: chat is refused with no CPU advice, and embed still runs."""
+    _host(tmp_path, monkeypatch, adapters, openvino_list=OPENVINO_NO_GPU_LIST, roles=SMALL_ROLES)
     plan = _plan(_engines(tmp_path, devices, SMALL_ROLES))
     assert [launch.role for launch in plan.launches] == [WorkerRole.EMBED]
-    assert plan.refused_roles == {
-        WorkerRole.CHAT: "chat is set to the GPU, but the openvino engine has no GPU that it "
-        "can use on this computer. Set the chat target to cpu, or choose another engine for "
-        "this role."
-    }
+    assert plan.refused_roles == {WorkerRole.CHAT: _NO_GPU_TEXT}
 
 
 @pytest.mark.parametrize("adapter", [OPENVINO, OVMS], ids=["openvino", "ovms"])
@@ -354,3 +371,305 @@ def test_the_view_says_where_each_role_runs(
         WorkerRole.CHAT: RunsOn.OWN_GPU,
         WorkerRole.EMBED: RunsOn.CARDS,
     }
+
+
+def _vulkan(index: int, name: str, gib: int, unified: bool = False) -> FleetDevice:
+    return FleetDevice("Vulkan", index, name, gib * GIB, gib * GIB, unified=unified)
+
+
+ARC_16 = _adapter(0, ARC_NAME, PCIVendorID.INTEL, 16 * GIB, VkDeviceType.DISCRETE_GPU)
+NV_1 = _adapter(1, DGPU_NAME, PCIVendorID.NVIDIA, 4 * GIB, VkDeviceType.DISCRETE_GPU)
+AMD_1 = _adapter(1, AMD_NAME, PCIVendorID.AMD, IGPU_BYTES, VkDeviceType.INTEGRATED_GPU)
+IGPU_2 = _adapter(2, IGPU_NAME, PCIVendorID.INTEL, IGPU_BYTES, VkDeviceType.INTEGRATED_GPU)
+ARC_LINE = _vulkan(0, ARC_NAME, 16)
+BESIDE_ARC = {
+    "NVIDIA": ([ARC_16, NV_1], [ARC_LINE, _vulkan(1, DGPU_NAME, 4)]),
+    "AMD integrated": ([ARC_16, AMD_1], [ARC_LINE, _vulkan(1, AMD_NAME, 7, unified=True)]),
+}
+CHAT_ON_THE_ARC = '{"chat": {"devices": [0], "target": "gpu"}, "embed": {"target": "%s"}}'
+
+
+def _arc_engines(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    adapters: list[VulkanDevice],
+    devices: list[FleetDevice],
+    *gib: float,
+    ram: int = 32,
+    chat_weights: int | None = None,
+) -> tuple[dict, tuple[Role, ...]]:
+    """A host of *adapters*: chat on OpenVINO and embed on llama.cpp, sized *gib* each."""
+    chat, embed = gib
+    roles = (Role(WorkerRole.CHAT, chat), Role(WorkerRole.EMBED, embed))
+    _host(tmp_path, monkeypatch, adapters, roles=roles)
+    monkeypatch.setattr(planning, "total_system_memory", lambda: ram * GIB)
+    monkeypatch.setattr(planning.model_cache, "total_system_memory", lambda: ram * GIB)
+    monkeypatch.setattr(planning.model_cache, "free_system_memory", lambda: ram * GIB)
+    if chat_weights is not None:
+        monkeypatch.setattr(
+            planning,
+            "_resident_weights_bytes",
+            lambda role, *_a, **_k: chat_weights * GIB if role is WorkerRole.CHAT else GIB,
+        )
+    return _engines(tmp_path, devices, roles), roles
+
+
+def _resolve(engines: dict, spec: str | None = None):
+    planning.capture_plan_probe(engines)
+    return planning.resolve_placement_plan(
+        None if spec is None else PlacementSpec.from_json(spec), engines=engines
+    )
+
+
+def _cards_of_roles(resolved) -> dict[WorkerRole, list[tuple[int, ...]]]:
+    held: dict[WorkerRole, list[tuple[int, ...]]] = {}
+    for inst in resolved.instances:
+        held.setdefault(inst.role, []).append(inst.devices)
+    return held
+
+
+@pytest.mark.parametrize("computer", BESIDE_ARC)
+def test_the_only_intel_card_is_not_filled_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, computer: str
+) -> None:
+    """Two 10 GiB models and one 16 GiB Arc card: one of them is refused."""
+    engines, _roles = _arc_engines(tmp_path, monkeypatch, *BESIDE_ARC[computer], 10, 10)
+    resolved = _resolve(engines)
+    assert _cards_of_roles(resolved) == {WorkerRole.EMBED: [(0,)]}
+    assert resolved.unplaceable_roles == (WorkerRole.CHAT,)
+
+
+@pytest.mark.parametrize("computer", BESIDE_ARC)
+def test_the_memory_of_the_only_intel_card_is_room_for_its_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, computer: str
+) -> None:
+    """12 GiB of weights and 8 GiB of system memory: the 16 GiB Arc card holds them."""
+    engines, _roles = _arc_engines(
+        tmp_path, monkeypatch, *BESIDE_ARC[computer], 12, 0.3, ram=8, chat_weights=12
+    )
+    plan = _plan(engines)
+    assert plan.refused_roles == {}
+    assert _cards_of_roles(_resolve(engines))[WorkerRole.CHAT] == [(0,)]
+    assert WorkerRole.CHAT in [launch.role for launch in plan.launches]
+
+
+@pytest.mark.parametrize("computer", BESIDE_ARC)
+def test_a_refusal_names_the_role_pinned_to_the_arc_card(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, computer: str
+) -> None:
+    engines, _roles = _arc_engines(tmp_path, monkeypatch, *BESIDE_ARC[computer], 10, 10)
+    with pytest.raises(TargetRefusedError) as refused:
+        _resolve(engines, CHAT_ON_THE_ARC % "auto")
+    assert "memory left beside chat. Use" in refused.value.reasons[WorkerRole.EMBED]
+
+
+TWO_INTEL = (
+    [ARC_16, NV_1, IGPU_2],
+    [ARC_LINE, _vulkan(1, DGPU_NAME, 4), _vulkan(2, IGPU_NAME, 7, unified=True)],
+)
+
+
+@pytest.mark.parametrize(
+    "computer", [*BESIDE_ARC.values(), TWO_INTEL], ids=[*BESIDE_ARC, "two Intel GPUs"]
+)
+def test_a_role_pinned_to_the_arc_card_is_sized_against_that_card(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, computer: tuple
+) -> None:
+    engines, _roles = _arc_engines(
+        tmp_path, monkeypatch, *computer, 12, 0.3, ram=8, chat_weights=12
+    )
+    monkeypatch.setattr(cfg, "placement", CHAT_ON_THE_ARC % "cpu")
+    plan = _plan(engines)
+    assert plan.refused_roles == {}
+    assert sorted(launch.role for launch in plan.launches) == [WorkerRole.CHAT, WorkerRole.EMBED]
+
+
+def test_a_refusal_beside_two_intel_gpus_names_the_pinned_role(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engines, _roles = _arc_engines(tmp_path, monkeypatch, *TWO_INTEL, 10, 10)
+    with pytest.raises(TargetRefusedError) as refused:
+        _resolve(engines, CHAT_ON_THE_ARC % "auto")
+    assert "memory left beside chat. Use" in refused.value.reasons[WorkerRole.EMBED]
+
+
+@pytest.mark.parametrize(
+    "computer",
+    [TWO_INTEL, ([ARC_16, NV_1, IGPU_2], [ARC_LINE, _vulkan(1, DGPU_NAME, 4)])],
+    ids=["both listed", "the integrated one only in the loader"],
+)
+def test_with_two_intel_gpus_the_role_holds_no_card(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, computer: tuple
+) -> None:
+    engines, _roles = _arc_engines(tmp_path, monkeypatch, *computer, 1, 0.3)
+    assert _cards_of_roles(_resolve(engines))[WorkerRole.CHAT] == [()]
+
+
+def test_a_build_that_lists_no_gpu_does_not_take_the_arc_card(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _host(
+        tmp_path,
+        monkeypatch,
+        [ARC_16, NV_1],
+        openvino_list=OPENVINO_NO_GPU_LIST,
+        roles=SMALL_ROLES,
+    )
+    devices = [ARC_LINE, _vulkan(1, DGPU_NAME, 4)]
+    plan = _plan(_engines(tmp_path, devices, SMALL_ROLES))
+    assert plan.refused_roles == {WorkerRole.CHAT: _NO_GPU_TEXT}
+
+
+def test_a_role_that_takes_only_the_arc_card_picks_before_a_role_that_takes_any(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    nv = _adapter(1, DGPU_NAME, PCIVendorID.NVIDIA, 12 * GIB, VkDeviceType.DISCRETE_GPU)
+    engines, _roles = _arc_engines(
+        tmp_path, monkeypatch, [ARC_16, nv], [ARC_LINE, _vulkan(1, DGPU_NAME, 12)], 9, 10
+    )
+    resolved = _resolve(engines)
+    assert _cards_of_roles(resolved) == {WorkerRole.CHAT: [(0,)], WorkerRole.EMBED: [(1,)]}
+
+
+def _bigger_nvidia(gib: int) -> tuple[list[VulkanDevice], list[FleetDevice]]:
+    nv = _adapter(1, DGPU_NAME, PCIVendorID.NVIDIA, gib * GIB, VkDeviceType.DISCRETE_GPU)
+    return [ARC_16, nv], [ARC_LINE, _vulkan(1, DGPU_NAME, gib)]
+
+
+def test_the_refusal_of_a_role_on_the_arc_card_gives_the_figures_of_that_card(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    roles = (Role(WorkerRole.CHAT, 10), Role(WorkerRole.EMBED, 13), Role(WorkerRole.RERANK, 5))
+    adapters, devices = _bigger_nvidia(12)
+    _host(tmp_path, monkeypatch, adapters, roles=roles)
+    engines = _engines(tmp_path, devices, roles)
+    engines[WorkerRole.RERANK] = engines[WorkerRole.EMBED]
+    reason = _resolve(engines).unplaceable_reasons[WorkerRole.CHAT]
+    assert "the GPU with the most room has 1.4 GiB left" in reason
+    assert "beside the other models (embed)" in reason
+
+
+def test_a_model_past_the_arc_card_is_refused_with_the_size_of_that_card(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engines, _roles = _arc_engines(tmp_path, monkeypatch, *_bigger_nvidia(24), 20, 1)
+    reason = _resolve(engines).unplaceable_reasons[WorkerRole.CHAT]
+    assert "more than any one GPU can hold (14.4 GiB usable)" in reason
+
+
+def test_a_model_past_the_arc_card_stays_on_it_when_one_engine_serves_all(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    roles = (Role(WorkerRole.CHAT, 20), Role(WorkerRole.EMBED, 1))
+    adapters, devices = _bigger_nvidia(24)
+    _host(tmp_path, monkeypatch, adapters, roles=roles)
+    engines = dict.fromkeys((WorkerRole.CHAT, WorkerRole.EMBED), OPENVINO)
+    planning.capture_plan_probe({**engines, WorkerRole.RERANK: _engines(tmp_path, devices)[
+        WorkerRole.EMBED
+    ]})
+    resolved = planning.resolve_placement_plan(None, engines=engines)
+    assert _cards_of_roles(resolved) == {WorkerRole.CHAT: [(0,)], WorkerRole.EMBED: [(0,)]}
+    assert WorkerRole.CHAT in resolved.tight_roles
+
+
+@pytest.mark.parametrize("chat_engine", ["llama.cpp", "openvino"], ids=["mixed", "one engine"])
+def test_each_replica_of_an_intel_role_stays_on_the_arc_card(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chat_engine: str
+) -> None:
+    roles = (Role(WorkerRole.CHAT, 1), Role(WorkerRole.EMBED, 1, replicas=2))
+    adapters, devices = _bigger_nvidia(24)
+    _host(tmp_path, monkeypatch, adapters, roles=roles)
+    llama = _engines(tmp_path, devices, roles)[WorkerRole.EMBED]
+    engines = {
+        WorkerRole.CHAT: llama if chat_engine == "llama.cpp" else OPENVINO,
+        WorkerRole.EMBED: OPENVINO,
+    }
+    planning.capture_plan_probe({**engines, WorkerRole.RERANK: llama})
+    resolved = planning.resolve_placement_plan(None, engines=engines)
+    assert _cards_of_roles(resolved)[WorkerRole.EMBED] == [(0,), (0,)]
+
+
+def test_a_model_past_the_arc_card_is_warned_as_spilled_from_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """18 GiB of weights is past the 16 GiB Arc card, though inside both cards together."""
+    engines, _roles = _arc_engines(
+        tmp_path, monkeypatch, *BESIDE_ARC["NVIDIA"], 10, 0.3, chat_weights=18
+    )
+    _plan(engines)
+    spilled = [r.getMessage() for r in caplog.records if "of GPU memory, so" in r.getMessage()]
+    assert [m.split(" model ")[0] for m in spilled] == ["The chat"]
+    assert "has 16.0 GiB of GPU memory" in spilled[0]
+
+
+def test_an_intel_role_on_a_computer_with_one_pool_is_charged_to_the_pool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    roles = (Role(WorkerRole.CHAT, 10), Role(WorkerRole.EMBED, 10))
+    _host(tmp_path, monkeypatch, [AMD, IGPU_2], roles=roles)
+    devices = [_vulkan(0, AMD_NAME, 16, unified=True)]
+    resolved = _resolve(_engines(tmp_path, devices, roles))
+    assert resolved.unplaceable_roles == (WorkerRole.CHAT,)
+
+
+def test_an_explicit_count_gives_that_many_servers_on_the_engines_own_gpu(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    roles = (Role(WorkerRole.CHAT, 1), Role(WorkerRole.EMBED, 1, replicas=2))
+    _host(tmp_path, monkeypatch, [IGPU, NVIDIA], roles=roles)
+    llama = _engines(tmp_path, NVIDIA_CUDA, roles)[WorkerRole.EMBED]
+    engines = {WorkerRole.CHAT: llama, WorkerRole.EMBED: OPENVINO}
+    planning.capture_plan_probe(engines)
+    resolved = planning.resolve_placement_plan(None, engines=engines)
+    assert _cards_of_roles(resolved)[WorkerRole.EMBED] == [(), ()]
+
+
+def test_the_free_memory_of_an_intel_card_is_the_drivers_figure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    arc = VulkanDevice(
+        index=0,
+        device_type=VkDeviceType.DISCRETE_GPU,
+        device_name=ARC_NAME,
+        vendor_id=PCIVendorID.INTEL,
+        vram_bytes=16 * GIB,
+        free_bytes=3 * GIB,
+    )
+    monkeypatch.setattr(gpu_select, "_enumerate_vulkan_devices", lambda: [arc])
+    cards = planning._loader_devices(OPENVINO.gpu_vendors)
+    assert [(c.total_bytes, c.free_bytes) for c in cards] == [(16 * GIB, 3 * GIB)]
+
+
+@pytest.mark.parametrize("kind", [VkDeviceType.VIRTUAL_GPU, VkDeviceType.CPU])
+def test_an_intel_adapter_that_is_not_a_gpu_is_not_a_card(
+    monkeypatch: pytest.MonkeyPatch, kind: VkDeviceType
+) -> None:
+    adapter = _adapter(0, ARC_NAME, PCIVendorID.INTEL, DGPU_BYTES, kind)
+    monkeypatch.setattr(gpu_select, "_enumerate_vulkan_devices", lambda: [adapter])
+    assert gpu_select.vulkan_adapters_of(frozenset({PCIVendorID.INTEL})) == []
+
+
+@pytest.mark.parametrize(
+    ("runs_on", "co_tenants"),
+    [(RunsOn.SHARED_POOL, ()), (RunsOn.CARDS, (WorkerRole.CHAT,))],
+    ids=["shared pool", "a role that shares a server"],
+)
+def test_the_placement_editor_leaves_a_row_with_no_cards_of_its_own_to_the_planner(
+    runs_on: RunsOn, co_tenants: tuple[WorkerRole, ...]
+) -> None:
+    cards = () if runs_on is RunsOn.SHARED_POOL else (0,)
+    rows = (
+        RolePlacementView(
+            WorkerRole.CHAT, "org/chat.gguf", cards, None, 1, "llama.cpp", runs_on=runs_on
+        ),
+    )
+    view = PlacementView(
+        gpus=(),
+        roles=rows,
+        unplaceable=(),
+        manual=False,
+        spec_json=None,
+        co_tenants=co_tenants,
+    )
+    spec = FleetBody._spec_from_editor(SimpleNamespace(_edits=_edits_from_view(view)))
+    assert spec.roles[WorkerRole.CHAT] == RolePlacement(devices=(), target=RoleTarget.AUTO)

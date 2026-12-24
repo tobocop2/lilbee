@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, TypeAlias
 
 from lilbee.catalog.header_probe import SPLIT_GGUF_NAME
@@ -2313,14 +2314,15 @@ def _server_model_inputs(
     device_count: int = 0,
     total_vram: int = 0,
     cpu_roles: frozenset[WorkerRole] = frozenset(),
-    own_gpu_roles: frozenset[WorkerRole] = frozenset(),
+    role_cards: Mapping[WorkerRole, tuple[FleetDevice, ...]] = MappingProxyType({}),
 ) -> tuple[list[ModelPlacementInput], dict[WorkerRole, str], int, dict[WorkerRole, str]]:
     """Build placement inputs for the configured server roles.
 
     Each role is sized by its own engine in *engines*; a role with no engine there
     is not planned. A role in *cpu_roles* is sized with no layers on a card and
-    charged wholly to system memory. A role in *own_gpu_roles* runs on its engine's own
-    GPU, so no card bounds it and it counts one GPU.
+    charged wholly to system memory. A role in *role_cards* may take only those cards,
+    which alone bound it and set its GPU count; with none it runs on its engine's own
+    GPU and counts one.
 
     The search and vision roles are estimated first; chat is then sized against the
     budget minus the search footprint (the ``reservation``) so a large chat cannot
@@ -2347,6 +2349,7 @@ def _server_model_inputs(
             return
         if _vision_without_mmproj(role, ref):
             return  # no projector -> vision can't run on a server
+        cards = role_cards.get(role)
         estimate = (
             _estimate_cpu_role(
                 role, ref, engine=engines[role], skipped_not_installed=skipped_not_installed
@@ -2358,16 +2361,16 @@ def _server_model_inputs(
                 engine=engines[role],
                 unified_budget=unified_budget,
                 chat_reservation=chat_reservation,
-                device_count=1 if role in own_gpu_roles else device_count,
-                total_vram=0 if role in own_gpu_roles else total_vram,
+                device_count=device_count if cards is None else max(1, len(cards)),
+                total_vram=total_vram if cards is None else sum(d.total_bytes for d in cards),
                 skipped_not_installed=skipped_not_installed,
                 host_committed=_host_committed(inputs),
             )
         )
         if estimate is None:
             return
-        if role in own_gpu_roles:
-            estimate = replace(estimate, own_gpu=True)
+        if cards is not None:
+            estimate = replace(estimate, cards=frozenset(d.index for d in cards))
         if unified_budget is not None or role in cpu_roles:
             estimate = _without_shared_file(estimate, ref, charged_files, engine=engines[role])
         inputs[role] = estimate
@@ -2395,12 +2398,12 @@ def _model_inputs_for_devices(
     spec: PlacementSpec | None,
 ) -> tuple[list[ModelPlacementInput], dict[WorkerRole, str], int, dict[WorkerRole, str]]:
     """Placement inputs sized against *devices*, for both the launch and the placement view."""
-    # Beside dedicated cards, an engine that cannot use every card uses its own GPU.
-    own_gpu_roles = frozenset(
-        role
+    # Beside dedicated cards, an engine that cannot use every card takes only some, or none.
+    role_cards = {
+        role: _cards_beside_others(role, engine, devices, spec)
         for role, engine in engines.items()
         if unified_budget is None and _runs_off_cards(engine, devices)
-    )
+    }
     return _server_model_inputs(
         roles,
         engines=engines,
@@ -2408,8 +2411,33 @@ def _model_inputs_for_devices(
         device_count=len(devices),
         total_vram=sum(d.total_bytes for d in devices),
         cpu_roles=_cpu_roles(spec),
-        own_gpu_roles=own_gpu_roles,
+        role_cards=role_cards,
     )
+
+
+def _cards_beside_others(
+    role: WorkerRole,
+    engine: EngineAdapter,
+    devices: Sequence[FleetDevice],
+    spec: PlacementSpec | None,
+) -> tuple[FleetDevice, ...]:
+    """The cards of *devices* that *role* takes on an *engine* that cannot use them all.
+
+    A pin names them. With no pin, the engine's only GPU is taken when it is a dedicated
+    card of *devices*. Otherwise the engine picks its own GPU and the answer is empty.
+    """
+    from lilbee.providers.fleet.gpu_select import vulkan_adapters_of
+
+    usable = _usable_cards(engine, devices)
+    entry = spec.roles.get(role) if spec else None
+    if entry is not None and entry.device_target is RoleTarget.GPU:
+        pinned = tuple(card for card in usable if card.index in entry.devices)
+        if pinned:
+            return pinned
+    if len(usable) != 1 or usable[0].unified or RoleTarget.GPU not in _engine_targets(engine):
+        return ()
+    vendors = engine.gpu_vendors or frozenset()
+    return () if len(vulkan_adapters_of(vendors)) > 1 else tuple(usable)
 
 
 def _evicted_by(
@@ -4505,7 +4533,7 @@ def _auto_roles_past_named(
     """The reason for each auto role left out beside the *named* roles and the auto roles placed."""
     sizes = {model.role: model.est_vram_bytes for model in inputs}
     own_gpu = {model.role for model in inputs if model.own_gpu}
-    holders = {*named, *(inst.role for inst in placed.instances)} - own_gpu
+    holders = {*named, *(inst.role for inst in placed.instances if inst.role not in own_gpu)}
     beside = ", ".join(sorted(role.value for role in holders))
     return {
         role: f"{role.value}: needs {memory_size_text(sizes[role])}, which does not fit in the "
@@ -4921,24 +4949,32 @@ def _roles_without_a_pin(
         model.role
         for model in inputs
         if model.est_vram_bytes > 0
-        and not model.own_gpu
+        and model.cards is None
         and not _pin_reaches(engines[model.role], devices)
     )
 
 
-def _runs_off_cards(engine: EngineAdapter, devices: Sequence[FleetDevice]) -> bool:
-    """Whether *engine* picks its own GPU and cannot use every one of *devices*."""
+def _usable_cards(engine: EngineAdapter, devices: Sequence[FleetDevice]) -> list[FleetDevice]:
+    """The cards of *devices* that *engine* can use."""
     from lilbee.providers.fleet.gpu_select import vulkan_adapters_of
 
     vendors = engine.gpu_vendors
     if vendors is None:
-        return False
+        return list(devices)
     # A loader card can have no name, so its loader index says whose it is.
-    nameless = [d for d in devices if d.from_loader and not d.name]
-    if nameless:
-        theirs = {adapter.index for adapter in vulkan_adapters_of(vendors)}
-        return any(d.index not in theirs for d in nameless)
-    return any(HostCards.vendor_of(d) not in vendors for d in devices)
+    theirs = (
+        frozenset()
+        if all(d.name for d in devices)
+        else frozenset(adapter.index for adapter in vulkan_adapters_of(vendors))
+    )
+    return [
+        d for d in devices if (HostCards.vendor_of(d) in vendors if d.name else d.index in theirs)
+    ]
+
+
+def _runs_off_cards(engine: EngineAdapter, devices: Sequence[FleetDevice]) -> bool:
+    """Whether *engine* picks its own GPU and cannot use every one of *devices*."""
+    return len(_usable_cards(engine, devices)) != len(devices)
 
 
 def _pin_reaches(engine: EngineAdapter, devices: list[FleetDevice]) -> bool:
@@ -5363,20 +5399,28 @@ def _unplaceable_reasons(
     mixed = _is_mixed(engines)
     unpinnable = _roles_without_a_pin(inputs, devices, engines, unified_budget, host_cards)
     charges = {model.role: model.est_vram_bytes for model in inputs}
-    largest_usable = max(capacity.values(), default=0) * usable_vram_fraction()
+    only = {model.role: model.cards for model in inputs if model.cards}
     on_cards = [role for role in placement.unplaceable_roles if role in charges]
     fits_alone = (
         _roles_that_fit_alone(on_cards, model_refs, engines, inputs, capacity)
         if unified_budget is None
         else set()
     )
-    room = max(placement.room_left.values(), default=0.0)
     unsized = (
         {model.role for model in inputs if not model.size_known}
         if unified_budget is not None
         else set()
     )
     for role in placement.unplaceable_roles:
+        mine = only.get(role)
+        largest_usable = (
+            max((size for idx, size in capacity.items() if not mine or idx in mine), default=0)
+            * usable_vram_fraction()
+        )
+        room = max(
+            (left for idx, left in placement.room_left.items() if not mine or idx in mine),
+            default=0.0,
+        )
         engine = engines[role].name
         model = f"{model_refs[role]} ({engine})" if mixed else model_refs[role]
         if unified_budget is not None and role in unsized:
@@ -5412,6 +5456,7 @@ def _unplaceable_reasons(
                 inst.role.value
                 for inst in placement.instances
                 if inst.runs_on is not RunsOn.OWN_GPU
+                and (not mine or mine.intersection(inst.devices))
             }
             others = ", ".join(sorted(holders))
             reasons[role] = (
@@ -5497,13 +5542,14 @@ def _warn_spilled_roles(
     """Warn for each role launched on a card whose resident weights exceed all the cards."""
     if all(device.unified for device in devices):
         return
-    total_vram = sum(device.total_bytes for device in devices)
-    on_card = (
-        inst.role
-        for inst in placement.instances
-        if inst.role in launched and inst.runs_on not in (RunsOn.CPU, RunsOn.OWN_GPU)
-    )
-    for role in dict.fromkeys(on_card):
+    on_card: dict[WorkerRole, set[int]] = {}
+    for inst in placement.instances:
+        if inst.role in launched and inst.runs_on not in (RunsOn.CPU, RunsOn.OWN_GPU):
+            on_card.setdefault(inst.role, set()).update(inst.devices)
+    for role, held in on_card.items():
+        # An engine that cannot use every card spills from the cards its role holds.
+        only = _runs_off_cards(engines[role], devices)
+        total_vram = sum(d.total_bytes for d in devices if not only or d.index in held)
         weights = _resident_weights_bytes(role, model_refs[role], engine=engines[role])
         if total_vram and weights > total_vram:
             _warn_weights_spill(role, model_refs[role], weights, total_vram)

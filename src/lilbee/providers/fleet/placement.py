@@ -96,8 +96,13 @@ class ModelPlacementInput:
     """True when the engine launches a split only as an equal share on each card."""
     engine_fits: bool = False
     """True when the engine's own fit moves the layers that do not fit off the card at load."""
-    own_gpu: bool = False
-    """True when the engine picks its own GPU, so the role takes no card of the plan."""
+    cards: frozenset[int] | None = None
+    """The cards of the plan the role may take: None for any, empty for the engine's own GPU."""
+
+    @property
+    def own_gpu(self) -> bool:
+        """Whether the role takes no card of the plan."""
+        return self.cards == frozenset()
 
 
 @dataclass(frozen=True)
@@ -285,6 +290,13 @@ def plan_placement(
     )
 
 
+def _open_cards(model: ModelPlacementInput, remaining: Mapping[int, float]) -> dict[int, float]:
+    """A copy of *remaining* with only the cards *model* may take."""
+    return {
+        idx: room for idx, room in remaining.items() if model.cards is None or idx in model.cards
+    }
+
+
 def _room_left(remaining: Mapping[int, float]) -> dict[int, float]:
     """Each card's usable bytes left; a fit-placed chat that drew past the usable share leaves 0."""
     return {idx: max(0.0, room) for idx, room in remaining.items()}
@@ -350,9 +362,13 @@ def _fewest_refusals(
 ) -> _RefusingPack:
     """The pack that refuses the fewest roles, the lowest rank first among equals."""
     lowest_first = list(reversed(by_priority))
+    orders = [by_priority, by_size]
+    if any(model.cards is not None for model in by_priority):
+        # A role that may take only some cards picks before the roles that may take any.
+        orders.append(sorted(by_priority, key=lambda model: model.cards is None))
     for count in range(len(by_priority) + 1):
         for dropped in itertools.combinations(lowest_first, count):
-            for order in (by_priority, by_size):
+            for order in orders:
                 kept = [m for m in order if m not in dropped]
                 packed = _pack_refusing(kept, cards, placer)
                 if not packed.refused:
@@ -671,7 +687,7 @@ def _place_tight(
     """
     refunds, group_yields = _refundable(model.role, charges, swap)
     freed = _free_room(remaining, refunds, swap, group_yields)
-    devices = _tight_device_group(model.est_vram_bytes, remaining)
+    devices = _tight_device_group(model.est_vram_bytes, _open_cards(model, remaining))
     if model.kind is MemoryKind.FIXED_RESERVE:
         devices = devices[:1]
     if model.engine_fits:
@@ -743,6 +759,7 @@ def _persistent_single(model: ModelPlacementInput) -> ModelPlacementInput:
         replicas=1,
         equal_split_only=model.equal_split_only,
         engine_fits=model.engine_fits,
+        cards=model.cards,
     )
 
 
@@ -770,24 +787,28 @@ def _place_single(
     With *spill_ok*, a model whose engine fit moves layers off the card is placed on the
     roomiest card when no split fits, instead of None.
     """
-    single = _best_single_device(model.est_vram_bytes, remaining)
+    room = _open_cards(model, remaining)
+    single = _best_single_device(model.est_vram_bytes, room)
     if single is not None:
-        remaining[single] -= model.est_vram_bytes
-        return _Placed(
+        placed: _Placed | None = _Placed(
             plan=InstancePlan(role=model.role, devices=(single,)),
             charges={single: float(model.est_vram_bytes)},
         )
-    split = _place_split(
-        model,
-        remaining,
-        estimate_peak,
-        shard_fit=shard_fit,
-        chat_ctx_target=chat_ctx_target,
-        misses=misses,
-    )
-    if split is None and spill_ok and model.engine_fits:
-        return _place_spilling(model, remaining, fit_slack)
-    return split
+    else:
+        placed = _place_split(
+            model,
+            dict(room),
+            estimate_peak,
+            shard_fit=shard_fit,
+            chat_ctx_target=chat_ctx_target,
+            misses=misses,
+        )
+        if placed is None and spill_ok and model.engine_fits:
+            placed = _place_spilling(model, dict(room), fit_slack)
+    if placed is not None:
+        for idx, charge in placed.charges.items():
+            remaining[idx] -= charge
+    return placed
 
 
 def _place_spilling(
@@ -1039,7 +1060,8 @@ def _place_replicas(
     used = _role_cards(model.role, placed) if one_per_card else set()
     plans: list[InstancePlan] = []
     for replica in range(start, model.replicas):
-        candidates = [idx for idx, free in remaining.items() if free >= model.est_vram_bytes]
+        room = _open_cards(model, remaining)
+        candidates = [idx for idx, free in room.items() if free >= model.est_vram_bytes]
         fresh = [idx for idx in candidates if idx not in used]
         pool = fresh if fresh or one_per_card else candidates
         if not pool:
@@ -1047,7 +1069,7 @@ def _place_replicas(
         pick = max(pool, key=lambda idx: remaining[idx])
         remaining[pick] -= model.est_vram_bytes
         used.add(pick)
-        if len(used) == len(remaining) and not one_per_card:
+        if len(used) == len(room) and not one_per_card:
             used = set()
         plans.append(InstancePlan(role=model.role, devices=(pick,), replica=replica))
     return plans
@@ -1497,11 +1519,10 @@ def unseen_card_reason(
 
 
 def no_gpu_reason(role: WorkerRole, engine: str) -> str:
-    """The sentence for *role* on the GPU of an *engine* that has none it can use."""
+    """The sentence for *role* on an *engine* that has no GPU it can use."""
     return (
-        f"{role.value} is set to the GPU, but the {engine} engine has no GPU that it can "
-        f"use on this computer. Set the {role.value} target to cpu, or choose another "
-        "engine for this role."
+        f"{role.value}: the {engine} engine has no GPU that it can use on this computer. "
+        "Choose another engine for this role."
     )
 
 
