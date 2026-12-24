@@ -79,7 +79,7 @@ metal() {
   # cargo-about writes the file that -o names.
   tool cargo 'if [ "$1" = about ]; then text=licences; while [ "$#" -gt 0 ]; do case "$1" in --format) text="{\"licenses\":[{\"id\":\"MIT\"}]}" ;; -o) out="$2" ;; esac; shift; done; echo "${text}" > "${out}"; exit; fi' \
     'mkdir -p "${CARGO_HOME}/registry/src/index-1/kernels-0.1.0"' 'echo notice > "${CARGO_HOME}/registry/src/index-1/kernels-0.1.0/NOTICE"' 'echo "cargo $* | flags=${RUSTFLAGS-} toolchain=${RUSTUP_TOOLCHAIN-} home=${CARGO_HOME-} target=${CARGO_TARGET_DIR-unset} encoded=${CARGO_ENCODED_RUSTFLAGS-unset} wrapper=${RUSTC_WRAPPER-unset} rustc=${RUSTC-unset} workspace=${RUSTC_WORKSPACE_WRAPPER-unset} floor=${MACOSX_DEPLOYMENT_TARGET-} cwd=${PWD}" >> "${STEP_LOG}"' \
-    '[ -z "${COMPILE_FAIL-}" ] || exit 101' 'mkdir -p target/release' 'exec > target/release/text-embeddings-router' 'printf "router\0"' \
+    '[ -z "${COMPILE_FAIL-}" ] || exit 101' 'mkdir -p target/release' 'exec > target/release/text-embeddings-router' 'printf "%s\n" "#!/bin/sh" "echo \"router \$*\" >> \"\$ROUTER_LOG\"" "[ -z \"\$ROUTER_FAIL\" ] || exit 1" "exit 0"' \
     'for commit in ${COMPILERS-192 192}; do printf "/rustc/%040d/library/core\0" "${commit}"; done'
   # The stand-in of delocate that pip installs runs this one.
   tool stub-delocate-wheel 'echo "delocate $* | epoch=${SOURCE_DATE_EPOCH-unset}" >> "${STEP_LOG}"' '[ -z "${DELOCATE_FAIL-}" ] || exit 1' \
@@ -572,7 +572,7 @@ stops_at_pip() {  # text
   metal
   GRAFT=1 run bash "${SCRIPT}"
   [ "$status" -eq 1 ]
-  [[ "$output" == *"delocate grafted a library"* ]]
+  [[ "$output" == *"the router loads a library outside the system"* ]]
   [ ! -e "${OUT}" ]
 }
 

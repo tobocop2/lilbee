@@ -1304,9 +1304,7 @@ def test_the_pack_check_refuses_a_cuda_notice_without_the_eula(tmp_path: Path) -
 def test_the_pack_check_wants_the_runtime_notice_in_a_cpu_wheel_only(tmp_path: Path) -> None:
     missing = _run_wheel_check(tmp_path, "cpu", drop="NOTICE-libgomp")
     assert missing.returncode == 1
-    assert "the pack holds 0 entries that end with licenses/NOTICE-libgomp" in (
-        missing.stderr
-    )
+    assert "the pack holds 0 entries that end with licenses/NOTICE-libgomp" in (missing.stderr)
     bare = _run_wheel_check(tmp_path, "cpu", text={"licenses/NOTICE-libgomp": "libgomp\n"})
     assert bare.returncode == 1
     assert bare.stderr.splitlines() == [
