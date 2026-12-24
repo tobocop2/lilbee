@@ -11388,3 +11388,26 @@ def test_an_unreadable_tokenize_reply_leaves_compaction_to_the_estimate() -> Non
     p = _provider_with_clients({WorkerRole.CHAT: [client]})
     history: list = [{"role": "user", "content": "x" * 900}]
     assert not compaction_due(history, "", max_tokens=1024, count=p.count_chat_text_tokens)
+
+
+def _numbered_client(serial: int, counts_tokens: bool = True) -> MagicMock:
+    client = _fake_client()
+    client.serial = serial
+    client.counts_tokens = counts_tokens
+    return client
+
+
+def test_embed_count_key_names_the_embed_clients_that_count() -> None:
+    p = _provider_with_clients({WorkerRole.EMBED: [_numbered_client(4), _numbered_client(5)]})
+    assert p.embed_count_key() == (4, 5)
+    p._clients[WorkerRole.EMBED] = [_numbered_client(6)]
+    assert p.embed_count_key() == (6,)
+
+
+def test_embed_count_key_is_none_with_no_embed_client() -> None:
+    assert _provider_with_clients({}).embed_count_key() is None
+
+
+def test_embed_count_key_is_none_when_a_count_is_an_estimate() -> None:
+    clients = [_numbered_client(4), _numbered_client(5, counts_tokens=False)]
+    assert _provider_with_clients({WorkerRole.EMBED: clients}).embed_count_key() is None

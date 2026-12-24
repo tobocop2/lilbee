@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Hashable, Iterator
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, overload, runtime_checkable
@@ -448,6 +448,10 @@ class LLMProvider(Protocol):
     def embed(self, texts: list[str]) -> list[Vector]:
         """Embed a batch of texts, return list of vectors."""
         ...
+
+    def embed_count_key(self) -> Hashable | None:
+        """Names what counts embed tokens now; None when a count must not be reused."""
+        return None
 
     def count_tokens(self, text: str) -> int:
         """Exact token count of *text* under the embedding model's tokenizer.

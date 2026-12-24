@@ -21,7 +21,7 @@ import re
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Hashable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Generic, Literal, NamedTuple, NoReturn, TypeVar, overload
@@ -3998,6 +3998,14 @@ class FleetProvider:
     def _embed_once(self, texts: list[str]) -> list[Vector]:
         pool = self._live_pool(WorkerRole.EMBED)
         return _call_with_failover(pool, lambda client: client.embed(texts))
+
+    def embed_count_key(self) -> Hashable | None:
+        """The embed clients' serials; None with no client or with estimated counts."""
+        with self._lock:
+            clients = self._clients.get(WorkerRole.EMBED, [])
+            if not clients or not all(client.counts_tokens for client in clients):
+                return None
+            return tuple(client.serial for client in clients)
 
     def count_tokens(self, text: str) -> int:
         """Exact token count of *text* under the embedding model's tokenizer.

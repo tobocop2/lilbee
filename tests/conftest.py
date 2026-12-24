@@ -1463,6 +1463,8 @@ def _default_provider_mock():
     provider.chat_write_refusal.return_value = None
     # The chunker bounds its budget to the embed cap; None keeps the configured budget.
     provider.embed_token_cap.return_value = None
+    # No count is reused: a test that changes the answer of count_tokens sees it.
+    provider.embed_count_key.return_value = None
     # Four characters to a token, as the chunker assumed before it counted tokens; the
     # one-character registration probe xberg sends counts one.
     provider.count_tokens.side_effect = lambda text: max(1, len(text) // 4)

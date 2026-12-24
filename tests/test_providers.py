@@ -4564,3 +4564,37 @@ class TestRoutingModelListBuildsNoEngine:
             assert rp.count_chat_text_tokens("hello") == 7
         assert built.call_count == 1
         assert rp._local is engine
+
+
+class TestRoutingEmbedCountKey:
+    def _routing(self, served: object) -> object:
+        from lilbee.providers.routing_provider import RoutingProvider
+
+        rp = RoutingProvider()
+        rp._local = mock.MagicMock()
+        rp._local.embed_count_key.return_value = served
+        return rp
+
+    def test_the_key_names_the_configured_embedder_and_its_servers(self) -> None:
+        rp = self._routing((3,))
+        cfg.embedding_model = "org/first-GGUF/first.gguf"
+        first = rp.embed_count_key()
+        cfg.embedding_model = "org/second-GGUF/second.gguf"
+        assert first == ("org/first-GGUF/first.gguf", (3,))
+        assert rp.embed_count_key() == ("org/second-GGUF/second.gguf", (3,))
+
+    def test_no_key_without_a_local_server_that_counts(self) -> None:
+        cfg.embedding_model = "org/first-GGUF/first.gguf"
+        assert self._routing(None).embed_count_key() is None
+
+    @pytest.mark.parametrize("ref", ["", "openai/text-embedding-3-small"])
+    def test_no_key_for_a_remote_or_unset_embedder(self, ref: str) -> None:
+        cfg.embedding_model = ref
+        assert self._routing((3,)).embed_count_key() is None
+
+    def test_the_base_provider_reuses_no_count(self) -> None:
+        from lilbee.providers.base import LLMProvider
+
+        class _Bare(LLMProvider): ...
+
+        assert _Bare().embed_count_key() is None
