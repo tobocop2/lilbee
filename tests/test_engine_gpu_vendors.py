@@ -7,8 +7,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from typer.testing import CliRunner
 
+from lilbee.app import placement as app_placement
+from lilbee.app.engine_choice import BookReading
 from lilbee.app.placement import PlacementView, RolePlacementView
+from lilbee.cli.placement import placement_app
 from lilbee.cli.tui.widgets.fleet_body import FleetBody, _edits_from_view
 from lilbee.core.config import cfg
 from lilbee.providers.fleet import gpu_select, planning
@@ -269,3 +273,31 @@ def test_a_role_off_the_cards_is_not_warned_as_spilled_from_them(
     _plan(_engines(tmp_path, NVIDIA_CUDA))
     spilled = [r.getMessage() for r in caplog.records if "GPU memory" in r.getMessage()]
     assert [m.split(" model ")[0] for m in spilled] == ["The embed"]
+
+
+def _show_output(monkeypatch: pytest.MonkeyPatch, engines: dict) -> str:
+    """What `lilbee placement show` prints for the plan of *engines*."""
+    reading = BookReading(adapters=engines, notices={})
+    monkeypatch.setattr(app_placement, "_planning_engines", lambda: reading)
+    result = CliRunner().invoke(placement_app, ["show"])
+    assert result.exit_code == 0, result.output
+    return " ".join(result.output.split())
+
+
+def test_placement_show_says_why_chat_is_refused_and_not_that_it_does_not_fit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _host(tmp_path, monkeypatch, [NVIDIA], openvino_list=OPENVINO_NO_GPU_LIST, roles=SMALL_ROLES)
+    out = _show_output(monkeypatch, _engines(tmp_path, NVIDIA_CUDA, SMALL_ROLES))
+    assert "the openvino engine has no GPU that it can use on this computer" in out
+    assert "does not fit" not in out
+
+
+def test_placement_show_places_chat_on_the_intel_gpu_with_no_complaint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _host(tmp_path, monkeypatch, [IGPU, NVIDIA])
+    out = _show_output(monkeypatch, _engines(tmp_path, NVIDIA_CUDA))
+    assert "does not fit" not in out
+    assert "no GPU that it can use" not in out
+    assert "lists a different card" not in out

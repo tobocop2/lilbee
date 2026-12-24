@@ -425,17 +425,84 @@ AUTO_CELLS = {
     for kind in ENGINE_KINDS
     if not (name == "mac" and kind != "llama")
 }
-NPU_CELLS = {
-    (name, role, kind, "npu"): _npu(
-        role,
-        computer_mem=computer_mem,
-        ubatch=1024 if (name, role) == ("intel+nvidia", "chat") else None,
-    )
-    for name, computer_mem in (("intel+nvidia", HOST_GIB), ("intel", ROLE_GIB))
-    for role in ("chat", "embed")
-    for kind in ("llama", "openvino")
+
+NAMED_ROLES = ("chat", "embed")
+# The computer memory of a llama.cpp role named for the NPU, and its chat ubatch.
+_NPU_HOSTS = {
+    "intel+nvidia": (HOST_GIB, 1024),
+    "intel": (ROLE_GIB, None),
+    "nvidia": (HOST_GIB, 1024),
+    "cpu": (ROLE_GIB, None),
 }
-CELLS = {**AUTO_CELLS, **NPU_CELLS}
+_NO_DEVICE = "this engine's installed build lists no device that it "
+_NO_NPU = "this engine's installed build cannot run on an NPU. Choose"
+_NO_PIN = "this engine's installed build cannot run on a GPU. Choose"
+
+
+def _refused(text: str) -> dict:
+    """A named target that is refused: nothing starts, and the surface raises *text*."""
+    return {"refusal": text[:60], "launched": 0, "card_mem": 0.0, "pin_env": [], "argv_devices": []}
+
+
+def _named_npu(name: str, role: str, kind: str) -> dict:
+    computer_mem, chat_ubatch = _NPU_HOSTS[name]
+    if name in ("nvidia", "cpu") and kind == "openvino":
+        return _refused(f"{role}: {_NO_DEVICE}")
+    if kind == "ovms" and name in ("nvidia", "cpu"):
+        return _refused(f"{role}: {_NO_NPU}")
+    ubatch = chat_ubatch if role == "chat" else None
+    return _npu(role, computer_mem=computer_mem, ubatch=ubatch)
+
+
+def _named_cpu(name: str, role: str, kind: str) -> dict:
+    if kind == "openvino" and name in ("nvidia", "two-nvidia", "cpu"):
+        return _refused(f"{role}: {_NO_DEVICE}")
+    record = _no_card(role)
+    del record["warning"]
+    return record
+
+
+def _named_pin(name: str, role: str, kind: str) -> dict:
+    """A card pin on an Intel engine: kept on an Intel GPU, refused elsewhere."""
+    if name == "intel":
+        ubatch, batch = _POOL_BATCHES[role]
+        return {
+            "refusal": "none",
+            "launched": 1,
+            "cards": [[0]],
+            "card_mem": ROLE_GIB,
+            "computer_mem": ROLE_GIB,
+            "argv_devices": [0],
+            "ubatch": ubatch,
+            "batch": batch,
+        }
+    if name == "intel+nvidia":
+        return {"refusal": "other-card", "launched": 0, "card_mem": 0.0, "argv_devices": []}
+    if name == "cpu":
+        return _refused(f"{role} is pinned to device 0, but this machine lists no device")
+    return _refused(f"{role}: {_NO_DEVICE if kind == 'openvino' else _NO_PIN}")
+
+
+NPU_CELLS = {
+    (name, role, kind, "npu"): _named_npu(name, role, kind)
+    for name in _NPU_HOSTS
+    for role in NAMED_ROLES
+    for kind in ENGINE_KINDS
+}
+CPU_CELLS = {
+    (name, role, kind, "cpu"): _named_cpu(name, role, kind)
+    for name in COMPUTERS
+    for role in NAMED_ROLES
+    for kind in ENGINE_KINDS
+    if not (name == "mac" and kind != "llama")
+}
+PIN_CELLS = {
+    (name, role, kind, "pin"): _named_pin(name, role, kind)
+    for name in _NPU_HOSTS
+    for role in NAMED_ROLES
+    for kind in ("openvino", "ovms")
+}
+CELLS = {**AUTO_CELLS, **NPU_CELLS, **CPU_CELLS, **PIN_CELLS}
 
 
 @pytest.mark.parametrize("cell", CELLS, ids=["|".join(c) for c in CELLS])

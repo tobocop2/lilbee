@@ -4420,6 +4420,7 @@ def _resolve_placement(
                 outside=_held_outside(devices, capacity),
             ),
             inputs,
+            devices,
             engines,
         )
         cpu_present = _cpu_roles(placement).intersection(model_refs)
@@ -4456,7 +4457,7 @@ def _resolve_placement(
         refuse_oversize=_is_mixed(engines),
     )
     return _with_auto_cpu_findings(
-        _with_run_locations(placed, inputs, engines),
+        _with_run_locations(placed, inputs, devices, engines),
         inputs,
         model_refs,
         devices,
@@ -4582,11 +4583,13 @@ def _low_free(held: int, need: int, free: int) -> LowFreeMemory | None:
 def _with_run_locations(
     placed: Placement,
     inputs: Sequence[ModelPlacementInput],
+    devices: Sequence[FleetDevice],
     engines: Mapping[WorkerRole, EngineAdapter],
 ) -> Placement:
     """*placed* with where each instance runs, and the roles no GPU or CPU can run.
 
-    An engine that picks its own GPU and lists neither a GPU nor the CPU gets no server.
+    An engine that cannot use every one of *devices* and lists neither a GPU nor the CPU
+    gets no server.
     """
     own_gpu = {model.role for model in inputs if model.own_gpu}
     instances: list[InstancePlan] = []
@@ -4600,7 +4603,7 @@ def _with_run_locations(
             instances.append(replace(inst, runs_on=RunsOn.CARDS))
         elif _runnable_target(engine, inst.target) is RoleTarget.CPU:
             instances.append(replace(inst, target=RoleTarget.CPU, runs_on=RunsOn.CPU))
-        elif engine.gpu_vendors is not None and RoleTarget.GPU not in _engine_targets(engine):
+        elif _runs_off_cards(engine, devices) and RoleTarget.GPU not in _engine_targets(engine):
             refusals[inst.role] = no_gpu_reason(inst.role, engine.name)
         else:
             runs_on = RunsOn.OWN_GPU if inst.role in own_gpu else RunsOn.SHARED_POOL

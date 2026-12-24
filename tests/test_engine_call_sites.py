@@ -45,7 +45,7 @@ from lilbee.providers.fleet.memory_types import (
 from lilbee.providers.fleet.model_memory import UNKNOWN_SIZE_RESERVE_BYTES, fixed_weights_estimate
 from lilbee.providers.fleet.placement import InstancePlan, ModelPlacementInput
 from lilbee.providers.fleet.provider import FleetProvider
-from lilbee.providers.roles import EngineBackend, RoleTarget, WorkerRole
+from lilbee.providers.roles import EngineBackend, RoleTarget, RunsOn, WorkerRole
 from lilbee.providers.routing_provider import RoutingProvider
 from tests._fleet_engines import engines_for_all_roles
 from tests.conformance.fake_adapter import BundledFakeAdapter
@@ -1920,12 +1920,13 @@ class TestWeightsOnlyChecksUseTheResidentSize:
         assert asked == [self.RESIDENT]
 
     @pytest.mark.parametrize(
-        ("card_bytes", "unified", "target", "warns"),
+        ("card_bytes", "unified", "runs_on", "warns"),
         [
-            (RESIDENT - 1, False, RoleTarget.GPU, True),
-            (RESIDENT, False, RoleTarget.GPU, False),
-            (RESIDENT - 1, True, RoleTarget.GPU, False),
-            (RESIDENT - 1, False, RoleTarget.CPU, False),
+            (RESIDENT - 1, False, RunsOn.CARDS, True),
+            (RESIDENT, False, RunsOn.CARDS, False),
+            (RESIDENT - 1, True, RunsOn.CARDS, False),
+            (RESIDENT - 1, False, RunsOn.CPU, False),
+            (RESIDENT - 1, False, RunsOn.OWN_GPU, False),
         ],
     )
     def test_the_spill_line_follows_a_placement_on_a_discrete_card(
@@ -1934,11 +1935,12 @@ class TestWeightsOnlyChecksUseTheResidentSize:
         caplog: pytest.LogCaptureFixture,
         card_bytes: int,
         unified: bool,
-        target: RoleTarget,
+        runs_on: RunsOn,
         warns: bool,
     ) -> None:
         card = dataclasses.replace(SPY_DEVICE, total_bytes=card_bytes, unified=unified)
-        placed = SimpleNamespace(instances=(SimpleNamespace(role=WorkerRole.CHAT, target=target),))
+        instance = SimpleNamespace(role=WorkerRole.CHAT, runs_on=runs_on)
+        placed = SimpleNamespace(instances=(instance,))
         planning._warn_spilled_roles(
             placed,
             {WorkerRole.CHAT},
