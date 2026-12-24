@@ -38,7 +38,7 @@ from lilbee.providers.fleet.engines.base import (
     gates,
 )
 from lilbee.providers.fleet.engines.host_gate import PASS, PLATFORM_UNREAD, HostGate, npu_gate
-from lilbee.providers.fleet.engines.llama import _WHEEL_VERSION as _LLAMA_PACK_VERSION
+from lilbee.providers.fleet.engines.llama import _PACK_VERSION as _LLAMA_PACK_VERSION
 from lilbee.providers.fleet.engines.llama import LLAMA
 from lilbee.providers.fleet.host_caps import HostArch, HostCaps, HostOS, NpuVendor
 from lilbee.providers.fleet.launch import InstanceLaunch
@@ -54,7 +54,7 @@ from lilbee.providers.fleet.proc import run_bounded
 from lilbee.providers.gguf_meta import read_gguf_metadata
 from lilbee.providers.roles import RerankMode, RoleTarget, WorkerRole
 
-# The pack is the openvino cell of the llama.cpp pack build: the llama.cpp wheel at the version
+# The pack is the openvino cell of the llama.cpp pack build: the llama.cpp pack at the version
 # of the other llama.cpp packs, built from the same llama.cpp tag, with the build tag "openvino".
 _VERSION = _LLAMA_PACK_VERSION
 _PACK_ENGINE = EngineName.LLAMA.value
@@ -327,7 +327,7 @@ class OpenvinoAdapter:
             "launch": _PIN_LAUNCH,
             "platforms": pack_platforms(_PACK_ENGINE, _VERSION, host, _BACKEND),
             "memory": {"sizing": None, "rule": None},
-            "licenses": pack_licences(_PACK_ENGINE, host, _BACKEND, _LICENCES),
+            "licenses": pack_licences(_PACK_ENGINE, _VERSION, host, _BACKEND, _LICENCES),
         }
 
     def role_spec(

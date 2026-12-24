@@ -10,7 +10,7 @@ from lilbee.providers.fleet.engine_store import NOTICE_RULES, licence_permitted
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.llama import LlamaCppAdapter
 from lilbee.providers.fleet.host_caps import HostCaps, collect
-from tests._published import render_table, wheel_name
+from tests._published import pack_row, render_table
 
 VERSION = "1.13614.1"
 AMD = 0x1002
@@ -150,7 +150,7 @@ def test_the_pin_of_each_cell_equals_the_terms_of_its_wheel(
     host: HostCaps, cell: str, terms: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(runnable, "session_host", lambda: host)
-    file = wheel_name(EngineName.LLAMA, VERSION, cell)
+    file = pack_row(EngineName.LLAMA, VERSION, cell)
     monkeypatch.setattr(engine_manifest, "MANIFESTS", render_table([(file, "ab" * 32, 1)]))
     pin = LlamaCppAdapter().pack_pin()
     assert list(pin["platforms"]) == [cell]

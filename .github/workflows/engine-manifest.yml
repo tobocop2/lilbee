@@ -1,6 +1,6 @@
 name: engine-manifest
 
-# Brings each published engine pack batch into the pack list and the licence record, each day.
+# Brings each published engine pack batch into the pack list, each day.
 # The list goes to the open engine pack pull request, else to one of its own. The branch push
 # uses a deploy key (ENGINE_PIN_SYNC_KEY secret) so the pull request's CI runs.
 on:

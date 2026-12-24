@@ -6,11 +6,9 @@ import hashlib
 import io
 import json
 import re
-import stat
 import sys
 import tarfile
 import threading
-import zipfile
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -39,27 +37,24 @@ from lilbee.providers.fleet.engine_install import engine_install_hint
 from lilbee.providers.fleet.engine_store import EngineStore, engines_root
 from lilbee.providers.fleet.engines import LLAMA, proof
 from lilbee.providers.fleet.engines.base import EngineName
-from lilbee.providers.fleet.engines.llama import _WHEEL_VERSION
+from lilbee.providers.fleet.engines.llama import _PACK_VERSION
 from lilbee.providers.fleet.host_caps import collect
 from lilbee.providers.roles import WorkerRole
 from lilbee.runtime.cancellation import TaskCancelledError
-from tests._published import render_table, wheel_name
+from tests._archives import PACK_SUFFIX, Kind, Member, program
+from tests._archives import make_pack as make_archive
+from tests._published import pack_row, render_table
 
-PACKAGE = "lilbee_engine_llama_cpp"
 CELL = "linux-x86_64-cpu"
-NAMED = f"The llama.cpp pack {_WHEEL_VERSION} for linux-x86_64-cpu is not published yet."
+NAMED = f"The llama.cpp pack {_PACK_VERSION} for linux-x86_64-cpu is not published yet."
 
 
 def make_pack(path: Path) -> str:
-    """A llama.cpp wheel with the three tools and the base library; returns its sha256."""
-    with zipfile.ZipFile(path, "w") as archive:
-        for tool in ("llama-server", "llama-swap", "gguf-parser"):
-            info = zipfile.ZipInfo(f"{PACKAGE}/bin/{tool}")
-            info.external_attr = (stat.S_IFREG | 0o755) << 16
-            archive.writestr(info, "#!/bin/sh\n")
-        archive.writestr(f"{PACKAGE}/libggml-base.so", "lib")
-        archive.writestr(f"{PACKAGE}-1.dist-info/METADATA", "License-Expression: MIT\n")
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    """A llama.cpp pack with the three tools and the base library; returns its sha256."""
+    others = [program(f"bin/{tool}") for tool in ("llama-swap", "gguf-parser")]
+    return make_archive(
+        path, tool="llama-server", extra=[*others, Member("lib/libggml-base.so", "lib")]
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -80,7 +75,7 @@ def _isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 
 def publish(monkeypatch: pytest.MonkeyPatch, sha: str) -> None:
-    file = wheel_name(EngineName.LLAMA, _WHEEL_VERSION, CELL)
+    file = pack_row(EngineName.LLAMA, _PACK_VERSION, CELL)
     table = render_table([(file, sha, 1)])
     monkeypatch.setattr(engine_manifest, "MANIFESTS", table)
 
@@ -275,7 +270,7 @@ def test_a_failed_download_names_the_pack_to_copy(
 
     monkeypatch.setattr(first_use, "fetch_frozen", offline)
     with pytest.raises(
-        ProviderError, match=re.escape(f"Copy llama.cpp-{_WHEEL_VERSION}-cpu.whl")
+        ProviderError, match=re.escape(f"Copy llama.cpp-{_PACK_VERSION}-cpu{PACK_SUFFIX}")
     ) as caught:
         resolve_llama_server()
     assert str(caught.value).endswith(engine_install_hint())
@@ -296,7 +291,7 @@ def test_a_lazy_install_that_offline_mode_refuses_names_it_and_drops_the_install
         resolve_llama_server()
     text = str(caught.value)
     assert "because offline mode is on (HF_HUB_OFFLINE is set). Unset HF_HUB_OFFLINE" in text
-    assert f"Or copy llama.cpp-{_WHEEL_VERSION}-cpu.whl into " in text
+    assert f"Or copy llama.cpp-{_PACK_VERSION}-cpu{PACK_SUFFIX} into " in text
     assert text.endswith("and run the install again.")
     assert "lilbee engine install" not in text
 
@@ -380,7 +375,7 @@ def test_the_served_by_version_is_the_version_the_engine_list_shows(
 
     resolve_llama_server()
     listed = [b.version for b in engine_service.engine_list().builds if b.engine == "llama.cpp"]
-    assert listed == [_WHEEL_VERSION]
+    assert listed == [_PACK_VERSION]
     provider = RoutingProvider()
     served = served_by("org/chat-GGUF/chat.gguf", LLAMA, native=True)
     with caplog.at_level("INFO", logger="lilbee.providers.routing_provider"):
@@ -488,7 +483,7 @@ def test_the_install_command_names_the_missing_pack_when_none_is_published() -> 
 def test_a_host_older_than_the_floor_of_the_pack_gets_the_floor_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    file = wheel_name(EngineName.LLAMA, _WHEEL_VERSION, CELL, "2.28")
+    file = pack_row(EngineName.LLAMA, _PACK_VERSION, CELL, "2.28")
     monkeypatch.setattr(
         engine_manifest, "MANIFESTS", render_table([(file, make_pack(tmp_path / "w.whl"), 1)])
     )
@@ -513,9 +508,9 @@ def test_the_install_command_reports_a_lock_held_too_long(
 @pytest.mark.parametrize(
     ("engine", "version", "backend"),
     [
-        ("fx", _WHEEL_VERSION, "cpu"),
+        ("fx", _PACK_VERSION, "cpu"),
         ("llama.cpp", "0.0.1", "cpu"),
-        ("llama.cpp", _WHEEL_VERSION, "cuda"),
+        ("llama.cpp", _PACK_VERSION, "cuda"),
     ],
     ids=["other-engine", "old-version", "other-backend"],
 )
@@ -703,6 +698,16 @@ def test_a_wheel_that_is_not_a_zip_is_refused_by_name(
     publish(monkeypatch, hashlib.sha256(broken.read_bytes()).hexdigest())
     with pytest.raises(engine_service.EngineRefusedError, match="was not installed"):
         engine_service.install(EngineName.LLAMA.value, broken)
+
+
+def test_a_llama_pack_with_a_link_is_refused_by_the_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pack = tmp_path / f"linked{PACK_SUFFIX}"
+    link = Member("bin/link", kind=Kind.SYMLINK, link="llama-server")
+    publish(monkeypatch, make_archive(pack, tool="llama-server", extra=[link]))
+    with pytest.raises(engine_service.EngineRefusedError, match="not a regular file"):
+        engine_service.install(EngineName.LLAMA.value, pack)
 
 
 def _own_server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, on_path: bool) -> Path:
@@ -1002,7 +1007,7 @@ def test_an_unreadable_computer_is_named_this_computer_in_the_unpublished_error(
     monkeypatch.setattr(runnable, "session_host", lambda: unreadable)
     with pytest.raises(ProviderError) as excinfo:
         resolve_llama_server()
-    assert f"The llama.cpp pack {_WHEEL_VERSION} for this computer is not published yet." in str(
+    assert f"The llama.cpp pack {_PACK_VERSION} for this computer is not published yet." in str(
         excinfo.value
     )
 

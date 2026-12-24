@@ -30,7 +30,7 @@ covers = [
   "cli-opt:chat:--temperature",
   "cli-opt:chat:--top-k-sampling",
   "cli-opt:chat:--top-p",
-  "cli-opt:engine install:--wheel",
+  "cli-opt:engine install:--archive",
   "cli-opt:export:--format",
   "cli-opt:export:--source",
   "cli-opt:import:--format",
@@ -305,7 +305,7 @@ expect = { stdout_contains = ["No models installed."] }
 
 [[scenario.steps]]
 kind = "cli"
-argv = ["engine", "install", "llama.cpp", "--wheel", "nothing.whl"]
+argv = ["engine", "install", "llama.cpp", "--archive", "nothing.tar.gz"]
 expect = { rc = 1, stderr_contains = ["nothing.whl is not a file"] }
 
 [[scenario.steps]]

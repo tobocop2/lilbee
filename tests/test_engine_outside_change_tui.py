@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import hashlib
 import os
-import stat
 import threading
-import zipfile
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -35,6 +32,7 @@ from lilbee.providers.fleet.engine_store import (
     EngineStore,
     engines_root,
 )
+from tests._archives import make_pack
 from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
 
@@ -60,15 +58,10 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def install_elsewhere(models: Path, engine: str = "tei", version: str = "0.9") -> None:
     """Install a build through a second store, as another process does; the app learns nothing."""
     tool = "llama-server" if "llama" in engine else "text-embeddings-router"
-    wheel = models.parent / f"{engine}.whl"
-    with zipfile.ZipFile(wheel, "w") as archive:
-        info = zipfile.ZipInfo(f"lilbee_engine_{engine.replace('.', '_')}/bin/{tool}")
-        info.external_attr = (stat.S_IFREG | 0o755) << 16
-        archive.writestr(info, "#!/bin/sh\n")
-        archive.writestr("x-1.dist-info/METADATA", "License-Expression: MIT\n")
-    sha = hashlib.sha256(wheel.read_bytes()).hexdigest()
+    wheel = models.parent / f"{engine}.tar.gz"
+    sha = make_pack(wheel, tool=tool)
     lock = PinLock(engine, version, "cpu", {}, ("MIT",), sha, tool)
-    EngineStore(engines_root(models)).install_from_wheel(lock, wheel)
+    EngineStore(engines_root(models)).install_from_archive(lock, wheel)
 
 
 def remove_elsewhere(engine: str = "tei", version: str = "0.9") -> None:

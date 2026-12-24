@@ -352,7 +352,9 @@ class MistralAdapter:
             "launch": [_TOOL, "serve"],
             "platforms": platforms,
             "memory": {"sizing": None, "rule": MemoryKind.FIXED_RESERVE.value},
-            "licenses": pack_licences(self.name.value, host, backend, _UNPUBLISHED_LICENCES),
+            "licenses": pack_licences(
+                self.name.value, _VERSION, host, backend, _UNPUBLISHED_LICENCES
+            ),
         }
 
     def binary(self) -> Path:

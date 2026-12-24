@@ -6,28 +6,23 @@
 # The engine-packs repository sets the variables from its cells file (scripts/pack.sh):
 #   TEI_REPO, TEI_TAG          the router source
 #   RUSTC_VERSION              the Rust toolchain, which rust-toolchain.toml of the tag must name
-#   WHEEL_VERSION              the version of the wheel
-#   BUILD_NUMBER               the build number of the wheel
-#   BACKEND, PLATFORM          the backend and the platform tag of the wheel
+#   WHEEL_VERSION              the version of the pack
+#   BUILD_NUMBER               the build number of the pack
+#   BACKEND, PLATFORM          the backend and the platform tag of the pack
 #   CUDA_CC                    the CUDA compute capability of a Linux cell; empty for the CPU cell
 #   CUDA_VERSION, CUDA_PACKAGE_SUFFIX   the CUDA toolkit of the Linux cells
 #   MANYLINUX_IMAGE            the build image of the Linux cells
 #   MACOSX_DEPLOYMENT_TARGET   the macOS floor of the macOS cell
-#   OUT                        the folder that receives the checked wheel, its sha256 file and its licence expression
+#   OUT                        the folder that receives the checked archive, its sha256 file and its licence expression
 #
 # The script needs Python 3.12 and git. A Linux cell also needs docker and qemu-x86_64-static, the macOS cell
 # Xcode, rustup and jq. The macOS cell builds under ${TMPDIR}/lilbee-tei-<tag>, because Rust writes the source paths
-# into the router. The build writes into the wheel project, so the script refuses a checkout that an earlier build used.
+# into the router. The build writes into out/, so the script refuses a checkout that an earlier build used.
 
 set -euo pipefail
 
-# The mode of each file goes into the wheel.
-umask 022
-
 # shellcheck source=tools/wheel-build/pack_common.sh
 . "$(dirname "${BASH_SOURCE[0]}")/pack_common.sh"
-
-WHEEL_TREE=packaging/engine-wheel-tei
 
 # The folder of the macOS build.
 metal_work() {
@@ -36,7 +31,7 @@ metal_work() {
 }
 
 require_inputs() {
-  local os name names tools used=(out wheel pack-venv check-venv)
+  local os name names tools used=(out pack-venv check-pack)
   os="$(host_os)"
   names=(TEI_REPO TEI_TAG RUSTC_VERSION WHEEL_VERSION BUILD_NUMBER BACKEND PLATFORM OUT)
   case "${os}" in
@@ -65,18 +60,18 @@ require_inputs() {
   done
 }
 
-# Build the repaired wheel in the manylinux image. tei_manylinux.sh installs the pinned build tools there.
+# Build the pack folder in the manylinux image. tei_manylinux.sh installs the pinned build tools there.
 build_linux() {
   docker run --rm -v "${PWD}:/work" -w /work \
-    -e TEI_REPO -e TEI_TAG -e RUSTC_VERSION -e WHEEL_VERSION -e BUILD_NUMBER -e BACKEND -e CUDA_CC -e CUDA_PACKAGE_SUFFIX -e CUDA_VERSION \
+    -e TEI_REPO -e TEI_TAG -e RUSTC_VERSION -e WHEEL_VERSION -e CUDA_CC -e CUDA_PACKAGE_SUFFIX -e CUDA_VERSION \
     -e WORK=/work -e OUT=/work/out -e "OWNER=$(id -u):$(id -g)" \
     "${MANYLINUX_IMAGE}" \
     bash /work/tools/wheel-build/tei_manylinux.sh
-  ls -l out out/repaired
+  ls -lR out/pack-root/bin
   df -h / | tail -1
 }
 
-# Build the repaired wheel on this Mac. The subshell keeps the build variables away from the checks.
+# Build the pack folder on this Mac. The subshell keeps the build variables away from the checks.
 build_metal() (
   work="$(metal_work)"
   src="${work}/src"
@@ -102,42 +97,38 @@ build_metal() (
   [ "${compiled}" = "${pinned}" ] \
     || { echo "pack_tei: the router comes from ${compiled:-no known compiler}, not from Rust ${RUSTC_VERSION} (${pinned})" >&2; exit 1; }
   install_build_tools python tools/wheel-build/build-tools.constraints tools/wheel-build/tei-tools-macos.constraints
-  # The wheel build, the retag and delocate stamp every entry with the commit time of the source.
+  # delocate stamps every entry with the commit time of the source.
   epoch="$(bash tools/wheel-build/source_date_epoch.sh "${src}")"
   export "${epoch?}"
-  PYTHON=python bash tools/wheel-build/tei_wheel.sh "${src}" "${src}/target/release/text-embeddings-router" \
-    "${features}" aarch64-apple-darwin "${BACKEND}" "${PLATFORM}" out
-  # Fails when any Mach-O needs a newer macOS than the tag (macosx_14_0) allows.
-  delocate-wheel --require-archs arm64 --require-target-macos-version 14.0 -w out/repaired out/dist/*.whl
-  python -m zipfile -l out/repaired/*.whl > wheel-listing.txt
-  if grep -q '\.dylibs/' wheel-listing.txt; then echo "pack_tei: delocate grafted a library into the wheel" >&2; exit 1; fi
-  ls -l out out/repaired
+  PYTHON=python bash tools/wheel-build/tei_pack.sh "${src}" "${src}/target/release/text-embeddings-router" \
+    "${features}" aarch64-apple-darwin out
+  # Fails when any Mach-O needs a newer macOS than the tag (macosx_14_0) allows. delocate reads only wheels.
+  binary_wheel python "${src}/target/release/text-embeddings-router" "${WHEEL_VERSION}" "${PLATFORM}" "${work}/delocate"
+  delocate-wheel --require-archs arm64 --require-target-macos-version 14.0 -w "${work}/delocate/repaired" \
+    "${work}"/delocate/dist/*.whl
+  python -m zipfile -l "${work}"/delocate/repaired/*.whl > wheel-listing.txt
+  if grep -q '\.dylibs/' wheel-listing.txt; then echo "pack_tei: the router loads a library outside the system" >&2; exit 1; fi
+  ls -l out/pack-root/bin
 )
 
-check_tag() {  # wheel
-  local name info
-  name="$(basename "$1")"
-  case "${name}" in
-    lilbee_engine_tei-"${WHEEL_VERSION}-${BUILD_NUMBER}.${BACKEND//-/_}-py3-none-${PLATFORM}.whl") ;;
-    *)
-      echo "pack_tei: wrong tag on ${name}: expected version ${WHEEL_VERSION}, build ${BUILD_NUMBER}.${BACKEND//-/_} and platform ${PLATFORM}" >&2
-      return 1
-      ;;
-  esac
-  info="$(dist_info "$1" WHEEL)" || return 1
-  grep -qxF "Tag: py3-none-${PLATFORM}" <<< "${info}" \
-    || { echo "pack_tei: the WHEEL file of ${name} lacks the tag py3-none-${PLATFORM}" >&2; return 1; }
+# Write the archive into out. Each member carries the commit time of the source. The subshell keeps that variable here.
+write_archive() (  # licence-expression
+  export "$(cat out/source-date-epoch)"
+  write_pack python out/pack-root out/archive --engine tei --version "${WHEEL_VERSION}" --build "${BUILD_NUMBER}" \
+    --platform-tag "${PLATFORM}" --backend "${BACKEND}" --license "$1"
+)
+
+check_identity() {  # archive licence-expression
+  python -I tools/wheel-build/pack_archive.py verify "$1" --engine tei --version "${WHEEL_VERSION}" \
+    --build "${BUILD_NUMBER}" --platform-tag "${PLATFORM}" --backend "${BACKEND}" --license "$2"
 }
 
-# Install the wheel and start its router. A Linux router also starts on an emulated CPU: the CPU of a runner can have
+# Unpack the archive and start its router. A Linux router also starts on an emulated CPU: the CPU of a runner can have
 # AVX-512, so a start on it cannot see a router built for it. Nehalem has SSE4.2 and no AVX, the same floor as the
 # x86-64-v2 build; qemu stops the router with SIGILL on any newer instruction.
-start_router() {  # wheel
-  local root="${PWD}" router stubs="" cpu cpus=("")
-  python -m venv check-venv
-  # No pin: the wheel needs no other package, so pip installs this one local file.
-  check-venv/bin/python -m pip install -q "$1"
-  router="$(check-venv/bin/python -c "import lilbee_engine_tei as m, pathlib; print(pathlib.Path(m.__file__).parent / 'bin' / 'text-embeddings-router')")"
+start_router() {  # archive
+  local root="${PWD}" router="${PWD}/check-pack/bin/text-embeddings-router" stubs="" cpu cpus=("")
+  python -I tools/wheel-build/pack_archive.py unpack "$1" check-pack
   echo "router: ${router}"
   if [ -d out/stubs ]; then stubs="${root}/out/stubs"; fi
   if [ "$(host_os)" = Linux ]; then cpus+=(Nehalem); fi
@@ -147,25 +138,25 @@ start_router() {  # wheel
 }
 
 main() {
-  local wheel
+  local archives expression
   cd "$(dirname "${BASH_SOURCE[0]}")/../.."
   require_inputs
   use_build_python
-  # A checkout that another umask made holds other modes.
-  chmod -R u=rwX,go=rX "${WHEEL_TREE}"
   mkdir out
   if [ "$(host_os)" = Linux ]; then build_linux; else build_metal; fi
-  collect_wheel out/repaired wheel
-  cp out/license-expression.txt wheel/
-  wheel="$(ls wheel/*.whl)"
-  check_tag "${wheel}"
+  expression="$(cat out/license-expression.txt)"
+  write_archive "${expression}"
+  # The archive sorts before its sha256 file.
+  archives=(out/archive/tei-*)
+  cp out/license-expression.txt out/archive/
+  check_identity "${archives[0]}" "${expression}"
   # The check decompresses the PTX of a CUDA router, which needs the decoders.
   case "${BACKEND}" in cuda*) install_build_tools python tools/wheel-build/tei-check-tools.constraints ;; esac
-  python tools/wheel-build/check_tei_wheel.py "${wheel}" "${BACKEND}" wheel/license-expression.txt "${CUDA_VERSION:-}"
-  start_router "${wheel}"
-  # Only a wheel that passed its checks reaches the output folder.
+  python tools/wheel-build/check_tei_pack.py "${archives[0]}" "${BACKEND}" out/license-expression.txt "${CUDA_VERSION:-}"
+  start_router "${archives[0]}"
+  # Only a pack that passed its checks reaches the output folder.
   mkdir -p "${OUT}"
-  cp wheel/* "${OUT}/"
+  cp out/archive/* "${OUT}/"
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then

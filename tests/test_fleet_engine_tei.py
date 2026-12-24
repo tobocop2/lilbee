@@ -5,14 +5,11 @@ from __future__ import annotations
 import base64
 import contextlib
 import dataclasses
-import hashlib
 import json
 import logging
 import re
-import stat
 import threading
 import time
-import zipfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -45,6 +42,7 @@ from lilbee.providers.fleet.model_memory import ENCODER_RUNTIME_BYTES, UNKNOWN_S
 from lilbee.providers.fleet.placement import ModelPlacementInput, Placement, plan_placement
 from lilbee.providers.roles import RoleTarget, WorkerRole
 from lilbee.providers.truncation import note_truncated, truncation_scope
+from tests._archives import make_pack
 from tests._safetensors import safetensors_bytes, safetensors_mixed_bytes
 from tests._stated_sizes import state_size
 
@@ -690,18 +688,13 @@ def test_binary_comes_from_the_store_record_of_the_pin(
     monkeypatch.setattr(cfg, "models_dir", tmp_path / "models")
     with pytest.raises(ProviderError, match="Run lilbee engine install tei"):
         TEI.binary()
-    wheel = tmp_path / "tei.whl"
-    with zipfile.ZipFile(wheel, "w") as archive:
-        tool = zipfile.ZipInfo("tei_fx/bin/text-embeddings-router")
-        tool.external_attr = (stat.S_IFREG | 0o755) << 16
-        archive.writestr(tool, "#!/bin/sh\n")
-        archive.writestr("tei_fx-1.dist-info/METADATA", "License-Expression: Apache-2.0\n")
-    digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+    wheel = tmp_path / "tei.tar.gz"
+    digest = make_pack(wheel, tool="text-embeddings-router", licence="Apache-2.0")
     lock = PinLock(
         "tei", tei_module._VERSION, "cpu", {}, ("Apache-2.0",), digest, "text-embeddings-router"
     )
-    EngineStore(tmp_path / "engines").install_from_wheel(lock, wheel)
-    want = tmp_path / "engines" / "tei" / f"{tei_module._VERSION}-cpu" / "tei_fx" / "bin"
+    EngineStore(tmp_path / "engines").install_from_archive(lock, wheel)
+    want = tmp_path / "engines" / "tei" / f"{tei_module._VERSION}-cpu" / "bin"
     assert TEI.binary() == want / "text-embeddings-router"
 
 

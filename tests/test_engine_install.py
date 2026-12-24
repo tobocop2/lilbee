@@ -54,6 +54,7 @@ from lilbee.providers.fleet.host_caps import Feature, HostArch, HostCaps, HostOS
 from lilbee.providers.fleet.tool_install import ToolDownloadError
 from lilbee.runtime.console import PlainConsole
 from lilbee.server.routes import engines as routes
+from tests._archives import PACK_SUFFIX, Kind, Member, make_pack, write_archive
 from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import await_chat
 from tests._litestar_test_client import create_test_client
@@ -90,13 +91,8 @@ INSTALL_REFUSED = "engine_install_refused"
 
 
 def make_wheel(path: Path, package: str = "lilbee_engine_fx") -> str:
-    """A wheel with one executable and an MIT licence; returns its sha256."""
-    with zipfile.ZipFile(path, "w") as archive:
-        tool = zipfile.ZipInfo(f"{package}/bin/server")
-        tool.external_attr = (stat.S_IFREG | 0o755) << 16
-        archive.writestr(tool, "#!/bin/sh\n")
-        archive.writestr(f"{package}-1.dist-info/METADATA", "License-Expression: MIT\n")
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    """A pack with one executable and an MIT licence; *package* makes its bytes differ."""
+    return make_pack(path, extra=[Member(f"lib/{package}", "x")])
 
 
 class StandIn(FakeAdapter):
@@ -176,7 +172,7 @@ def _cell(
 @pytest.fixture
 def good(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, release: ReleaseServer) -> Path:
     """Register the stand-in with the sha of a good wheel; its cell is a 404 on the server."""
-    wheel = tmp_path / "good.whl"
+    wheel = tmp_path / "good.tar.gz"
     sha = make_wheel(wheel)
     cells = _cell(f"{release.url}/gone.whl", sha)
     monkeypatch.setitem(choice.ADAPTERS, ENGINE, StandIn(sha, cells=cells))  # type: ignore[arg-type]
@@ -206,7 +202,7 @@ def test_a_good_wheel_is_installed_and_the_engine_is_listed(good: Path) -> None:
 def test_a_wheel_that_does_not_match_its_pin_is_refused_with_the_text_to_copy_it_again(
     good: Path, tmp_path: Path, root: Path
 ) -> None:
-    other = tmp_path / "other.whl"
+    other = tmp_path / "other.tar.gz"
     make_wheel(other, package="lilbee_engine_other")
     with pytest.raises(engine_service.EngineRefusedError) as exc:
         engine_service.install(ENGINE.value, other)
@@ -220,7 +216,7 @@ def test_no_pack_and_no_network_gives_the_missing_pack_text(good: Path, root: Pa
         engine_service.install(ENGINE.value)
     assert str(exc.value) == (
         f"Engine {ENGINE} {VERSION} (cpu) is not installed and cannot be downloaded. "
-        f"Copy {ENGINE}-{VERSION}-cpu.whl into {root / 'packs'} and run the install again."
+        f"Copy {ENGINE}-{VERSION}-cpu{PACK_SUFFIX} into {root / 'packs'} and run the install again."
     )
     assert _builds() == []
 
@@ -230,7 +226,7 @@ def test_a_damaged_pack_in_the_packs_folder_is_refused_with_the_text_to_copy_it_
 ) -> None:
     damaged = good.read_bytes()[:-8]
     (root / "packs").mkdir(parents=True)
-    pack = root / "packs" / f"{ENGINE}-{VERSION}-cpu.whl"
+    pack = root / "packs" / f"{ENGINE}-{VERSION}-cpu{PACK_SUFFIX}"
     pack.write_bytes(damaged)
     with pytest.raises(engine_service.EngineRefusedError) as exc:
         engine_service.install(ENGINE.value)
@@ -246,9 +242,9 @@ def test_a_damaged_pack_in_the_packs_folder_is_refused_with_the_text_to_copy_it_
 def test_a_download_from_the_release_url_installs_the_build(
     good: Path, release: ReleaseServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    release.files["/fx.whl"] = good.read_bytes()
+    release.files["/fx.tar.gz"] = good.read_bytes()
     sha = hashlib.sha256(good.read_bytes()).hexdigest()
-    cells = _cell(f"{release.url}/fx.whl", sha, size=good.stat().st_size)
+    cells = _cell(f"{release.url}/fx.tar.gz", sha, size=good.stat().st_size)
     monkeypatch.setitem(choice.ADAPTERS, ENGINE, StandIn(sha, cells=cells))  # type: ignore[arg-type]
     built = engine_service.install(ENGINE.value)
     assert (built.engine, built.version, built.backend) == (ENGINE.value, VERSION, "cpu")
@@ -259,9 +255,9 @@ def test_a_download_from_the_release_url_installs_the_build(
 def test_a_download_that_does_not_match_its_pin_says_to_run_the_install_again(
     good: Path, release: ReleaseServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    release.files["/fx.whl"] = good.read_bytes()
+    release.files["/fx.tar.gz"] = good.read_bytes()
     sha = "0" * 64
-    cells = _cell(f"{release.url}/fx.whl", sha, size=good.stat().st_size)
+    cells = _cell(f"{release.url}/fx.tar.gz", sha, size=good.stat().st_size)
     monkeypatch.setitem(choice.ADAPTERS, ENGINE, StandIn(sha, cells=cells))  # type: ignore[arg-type]
     with pytest.raises(engine_service.EngineRefusedError) as exc:
         engine_service.install(ENGINE.value)
@@ -272,7 +268,7 @@ def test_a_download_that_does_not_match_its_pin_says_to_run_the_install_again(
 def test_a_host_with_no_cell_is_refused_and_no_request_is_sent(
     good: Path, release: ReleaseServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    other = {"macos-arm64-metal": _cell(f"{release.url}/fx.whl")["linux-x86_64-cpu"]}
+    other = {"macos-arm64-metal": _cell(f"{release.url}/fx.tar.gz")["linux-x86_64-cpu"]}
     monkeypatch.setitem(choice.ADAPTERS, ENGINE, StandIn("a" * 64, cells=other))  # type: ignore[arg-type]
     with pytest.raises(engine_service.EngineRefusedError) as exc:
         engine_service.install(ENGINE.value)
@@ -286,7 +282,7 @@ def test_a_host_with_no_cell_is_refused_and_no_request_is_sent(
 def test_a_system_below_the_floor_is_refused_on_the_download_and_the_wheel_route(
     good: Path, release: ReleaseServer, monkeypatch: pytest.MonkeyPatch, with_wheel: bool
 ) -> None:
-    cells = _cell(f"{release.url}/fx.whl", min_os="2.34")
+    cells = _cell(f"{release.url}/fx.tar.gz", min_os="2.34")
     monkeypatch.setitem(choice.ADAPTERS, ENGINE, StandIn("a" * 64, cells=cells))  # type: ignore[arg-type]
     monkeypatch.setattr(engine_manifest, "host_os_version", lambda _os: "2.31")
     with pytest.raises(engine_service.EngineRefusedError) as exc:
@@ -317,10 +313,10 @@ def test_a_host_the_manifest_cannot_name_is_refused(
 def test_a_download_the_network_keeps_cutting_gives_the_missing_pack_text(
     good: Path, release: ReleaseServer, monkeypatch: pytest.MonkeyPatch, root: Path
 ) -> None:
-    release.files["/fx.whl"] = good.read_bytes()
+    release.files["/fx.tar.gz"] = good.read_bytes()
     release.reset_next = 10
     sha = hashlib.sha256(good.read_bytes()).hexdigest()
-    cells = _cell(f"{release.url}/fx.whl", sha, size=good.stat().st_size)
+    cells = _cell(f"{release.url}/fx.tar.gz", sha, size=good.stat().st_size)
     monkeypatch.setitem(choice.ADAPTERS, ENGINE, StandIn(sha, cells=cells))  # type: ignore[arg-type]
     with (
         mock.patch.object(download.time, "sleep"),
@@ -329,16 +325,16 @@ def test_a_download_the_network_keeps_cutting_gives_the_missing_pack_text(
         engine_service.install(ENGINE.value)
     assert str(exc.value) == (
         f"Engine {ENGINE} {VERSION} (cpu) is not installed and cannot be downloaded. "
-        f"Copy {ENGINE}-{VERSION}-cpu.whl into {root / 'packs'} and run the install again."
+        f"Copy {ENGINE}-{VERSION}-cpu{PACK_SUFFIX} into {root / 'packs'} and run the install again."
     )
     assert len(release.requests) == 3
     assert _builds() == []
 
 
 def _downloadable(good: Path, release: ReleaseServer, monkeypatch: pytest.MonkeyPatch) -> None:
-    release.files["/fx.whl"] = good.read_bytes()
+    release.files["/fx.tar.gz"] = good.read_bytes()
     sha = hashlib.sha256(good.read_bytes()).hexdigest()
-    cells = _cell(f"{release.url}/fx.whl", sha, size=good.stat().st_size)
+    cells = _cell(f"{release.url}/fx.tar.gz", sha, size=good.stat().st_size)
     monkeypatch.setitem(choice.ADAPTERS, ENGINE, StandIn(sha, cells=cells))  # type: ignore[arg-type]
 
 
@@ -435,7 +431,7 @@ def test_a_pack_in_the_packs_folder_is_installed_without_a_wheel_argument(
     good: Path, root: Path
 ) -> None:
     (root / "packs").mkdir(parents=True)
-    (root / "packs" / f"{ENGINE}-{VERSION}-cpu.whl").write_bytes(good.read_bytes())
+    (root / "packs" / f"{ENGINE}-{VERSION}-cpu{PACK_SUFFIX}").write_bytes(good.read_bytes())
     engine_service.install(ENGINE.value)
     assert _builds() == [(ENGINE.value, VERSION, "cpu")]
 
@@ -474,7 +470,7 @@ def test_the_engine_in_the_package_is_refused(tmp_path: Path) -> None:
 def test_a_licence_off_the_permissive_list_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    wheel = tmp_path / "good.whl"
+    wheel = tmp_path / "good.tar.gz"
     stand_in = StandIn(make_wheel(wheel), licences=("GPL-3.0-only",))
     monkeypatch.setitem(choice.ADAPTERS, ENGINE, stand_in)  # type: ignore[arg-type]
     with pytest.raises(engine_service.EngineRefusedError, match=re.escape("GPL-3.0-only")):
@@ -486,7 +482,7 @@ def test_an_install_replaces_a_build_of_another_wheel(
     good: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     engine_service.install(ENGINE.value, good)
-    other = tmp_path / "other.whl"
+    other = tmp_path / "other.tar.gz"
     sha = make_wheel(other, package="lilbee_engine_other")
     monkeypatch.setitem(choice.ADAPTERS, ENGINE, StandIn(sha))  # type: ignore[arg-type]
     engine_service.install(ENGINE.value, other)
@@ -498,7 +494,7 @@ def test_the_engines_tab_row_of_a_build_of_another_wheel_removes_it_so_install_w
     good: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     engine_service.install(ENGINE.value, good)
-    other = tmp_path / "other.whl"
+    other = tmp_path / "other.tar.gz"
     sha = make_wheel(other, package="lilbee_engine_other")
     monkeypatch.setitem(choice.ADAPTERS, ENGINE, StandIn(sha))  # type: ignore[arg-type]
     rows = [r for r in engine_service.engine_rows() if r.engine == ENGINE.value]
@@ -524,10 +520,10 @@ def test_the_engines_tab_row_of_a_build_of_another_wheel_removes_it_so_install_w
 
 def _install_second_build(tmp_path: Path) -> None:
     """Put the pin version in another backend beside the pin build; the startup prune keeps it."""
-    wheel = tmp_path / "second.whl"
+    wheel = tmp_path / "second.tar.gz"
     sha = make_wheel(wheel)
     lock = engine_store.PinLock(ENGINE.value, VERSION, "cuda", {}, ("MIT",), sha, "server")
-    EngineStore(engines_root(cfg.models_dir)).install_from_wheel(lock, wheel)
+    EngineStore(engines_root(cfg.models_dir)).install_from_archive(lock, wheel)
 
 
 def _cli_list_json() -> dict[str, Any]:
@@ -585,13 +581,13 @@ def test_a_build_of_an_engine_whose_pin_names_no_pack_differs_from_the_pin(
 def test_a_llama_build_differs_from_the_pin_when_its_backend_is_not_the_one_of_the_host(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    wheel = tmp_path / "llama.whl"
+    wheel = tmp_path / "llama.tar.gz"
     sha = make_wheel(wheel)
     version = choice.ADAPTERS[EngineName.LLAMA].pin_record()["version"]
     store = EngineStore(engines_root(cfg.models_dir))
     for backend in ("cpu", "cuda"):
         lock = engine_store.PinLock("llama.cpp", version, backend, {}, ("MIT",), sha, "server")
-        store.install_from_wheel(lock, wheel)
+        store.install_from_archive(lock, wheel)
     monkeypatch.setattr(engine_service, "_bundled_backend", lambda _name: "cpu")
     assert [(b.backend, b.differs_from_pin) for b in engine_service.builds()] == [
         ("cpu", False),
@@ -621,8 +617,8 @@ def test_a_missing_wheel_and_a_pinned_file_that_is_not_a_wheel_are_refused(
     good: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with pytest.raises(engine_service.EngineRefusedError, match="was not installed"):
-        engine_service.install(ENGINE.value, tmp_path / "absent.whl")
-    junk = tmp_path / "junk.whl"
+        engine_service.install(ENGINE.value, tmp_path / "absent.tar.gz")
+    junk = tmp_path / "junk.tar.gz"
     junk.write_text("not a zip", encoding="utf-8")
     pinned = hashlib.sha256(junk.read_bytes()).hexdigest()
     monkeypatch.setitem(choice.ADAPTERS, ENGINE, StandIn(pinned))  # type: ignore[arg-type]
@@ -681,7 +677,7 @@ def _spy_connects(monkeypatch: pytest.MonkeyPatch, allow: tuple[str, ...] = ()) 
 
 
 def test_the_cli_installs_and_lists_the_engine(good: Path) -> None:
-    code, body = _cli("install", ENGINE.value, "--wheel", str(good))
+    code, body = _cli("install", ENGINE.value, "--archive", str(good))
     assert (code, body) == (
         0,
         {
@@ -710,7 +706,9 @@ def test_the_cli_lists_a_build_that_differs_from_the_pin_on_one_line(
 
 
 def test_the_cli_text_mode_says_what_was_installed(good: Path) -> None:
-    result = CliRunner().invoke(cli_app, ["engine", "install", ENGINE.value, "--wheel", str(good)])
+    result = CliRunner().invoke(
+        cli_app, ["engine", "install", ENGINE.value, "--archive", str(good)]
+    )
     assert result.exit_code == 0
     assert f"Installed engine {ENGINE} {VERSION} (cpu)." in result.output
 
@@ -728,7 +726,7 @@ def test_with_lilbee_data_set_the_cli_names_the_shared_engines_folder(
     assert not folder.is_relative_to(resolved.data_root)
 
     installed = CliRunner().invoke(
-        cli_app, ["engine", "install", ENGINE.value, "--wheel", str(good)]
+        cli_app, ["engine", "install", ENGINE.value, "--archive", str(good)]
     )
     listed = CliRunner().invoke(cli_app, ["engine", "list"])
 
@@ -742,19 +740,21 @@ def test_with_lilbee_data_set_the_cli_names_the_shared_engines_folder(
 
 
 def test_the_cli_refuses_with_the_service_text(good: Path, tmp_path: Path) -> None:
-    other = tmp_path / "other.whl"
+    other = tmp_path / "other.tar.gz"
     make_wheel(other, package="lilbee_engine_other")
-    assert _cli("install", ENGINE.value, "--wheel", str(other)) == (
+    assert _cli("install", ENGINE.value, "--archive", str(other)) == (
         1,
         {"command": "engine install", "error": bad_copy(other), "code": INSTALL_REFUSED},
     )
-    result = CliRunner().invoke(cli_app, ["engine", "install", ENGINE.value, "--wheel", str(other)])
+    result = CliRunner().invoke(
+        cli_app, ["engine", "install", ENGINE.value, "--archive", str(other)]
+    )
     assert result.exit_code == 1
 
 
 def test_rest_installs_a_pack_from_the_packs_folder(good: Path, root: Path) -> None:
     (root / "packs").mkdir(parents=True)
-    (root / "packs" / f"{ENGINE}-{VERSION}-cpu.whl").write_bytes(good.read_bytes())
+    (root / "packs" / f"{ENGINE}-{VERSION}-cpu{PACK_SUFFIX}").write_bytes(good.read_bytes())
     assert _rest({"engine": ENGINE.value}) == (
         200,
         {
@@ -779,7 +779,7 @@ def test_rest_refuses_with_a_422_and_the_service_text(good: Path) -> None:
 def test_rest_install_is_gated_like_the_other_writes(good: Path, root: Path) -> None:
     cfg.allow_http_engines = False
     (root / "packs").mkdir(parents=True)
-    (root / "packs" / f"{ENGINE}-{VERSION}-cpu.whl").write_bytes(good.read_bytes())
+    (root / "packs" / f"{ENGINE}-{VERSION}-cpu{PACK_SUFFIX}").write_bytes(good.read_bytes())
     code, body = _rest({"engine": ENGINE.value})
     assert (code, body["detail"]) == (409, engine_service.http_refused_message())
     assert _builds() == []
@@ -790,7 +790,7 @@ def test_mcp_installs_and_refuses(good: Path, root: Path) -> None:
     assert "cannot be downloaded" in refused["error"]
     assert refused["code"] == INSTALL_REFUSED
     (root / "packs").mkdir(parents=True)
-    (root / "packs" / f"{ENGINE}-{VERSION}-cpu.whl").write_bytes(good.read_bytes())
+    (root / "packs" / f"{ENGINE}-{VERSION}-cpu{PACK_SUFFIX}").write_bytes(good.read_bytes())
     assert mcp_server.engine_install_tool(ENGINE.value) == {
         "engine": ENGINE.value,
         "version": VERSION,
@@ -804,10 +804,10 @@ def test_mcp_installs_and_refuses(good: Path, root: Path) -> None:
 
 def test_every_install_surface_names_the_folder_the_list_names(good: Path, root: Path) -> None:
     (root / "packs").mkdir(parents=True)
-    (root / "packs" / f"{ENGINE}-{VERSION}-cpu.whl").write_bytes(good.read_bytes())
+    (root / "packs" / f"{ENGINE}-{VERSION}-cpu{PACK_SUFFIX}").write_bytes(good.read_bytes())
     expected = str(cfg.models_dir.parent / "engines")
     folders = {
-        "cli": _cli("install", ENGINE.value, "--wheel", str(good))[1]["engines_folder"],
+        "cli": _cli("install", ENGINE.value, "--archive", str(good))[1]["engines_folder"],
         "rest": _rest({"engine": ENGINE.value})[1]["engines_folder"],
         "mcp": mcp_server.engine_install_tool(ENGINE.value)["engines_folder"],
         "list": mcp_server.engine_list_tool()["engines_folder"],
@@ -838,7 +838,7 @@ def test_the_mcp_tool_is_refused_on_the_http_server_unless_allowed(good: Path) -
 
 def test_the_slash_command_installs_from_the_packs_folder(good: Path, root: Path) -> None:
     (root / "packs").mkdir(parents=True)
-    (root / "packs" / f"{ENGINE}-{VERSION}-cpu.whl").write_bytes(good.read_bytes())
+    (root / "packs" / f"{ENGINE}-{VERSION}-cpu{PACK_SUFFIX}").write_bytes(good.read_bytes())
     out = run_engine_command(f"install {ENGINE.value}")
     assert out.ok
     folder = engine_service.FOLDER_LINE.format(folder=engine_service.engines_folder())
@@ -864,14 +864,14 @@ def test_an_engine_with_no_published_pack_is_refused_on_every_surface_and_touche
         reads.append("store")
 
     monkeypatch.setattr(EngineStore, "ensure", spy)
-    monkeypatch.setattr(EngineStore, "install_from_wheel", spy)
+    monkeypatch.setattr(EngineStore, "install_from_archive", spy)
     connects = _spy_connects(monkeypatch)
-    pack = tmp_path / "pack.whl"
+    pack = tmp_path / "pack.tar.gz"
     pack.write_bytes(b"not read")
     with pytest.raises(engine_service.EngineRefusedError) as exc:
         engine_service.install(ENGINE.value, pack)
     assert str(exc.value) == NO_PACK
-    assert _cli("install", ENGINE.value, "--wheel", str(pack))[1] == {
+    assert _cli("install", ENGINE.value, "--archive", str(pack))[1] == {
         "command": "engine install",
         "error": NO_PACK,
         "code": INSTALL_REFUSED,
@@ -1045,7 +1045,7 @@ def test_the_server_app_serves_the_install_route() -> None:
 
 # ------------------------------------------------------------------ review answers
 
-WHEEL_CLI_ONLY = "The wheel option works only with the lilbee engine install command."
+ARCHIVE_CLI_ONLY = "The archive option works only with the lilbee engine install command."
 
 
 def _pinned(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
@@ -1053,11 +1053,28 @@ def _pinned(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
     monkeypatch.setitem(choice.ADAPTERS, ENGINE, StandIn(sha))  # type: ignore[arg-type]
 
 
+def _truncated_tar(path: Path) -> None:
+    """The first half of a tar.gz, cut inside the bytes of a member that do not compress."""
+    noise = b"".join(hashlib.sha256(i.to_bytes(2, "big")).digest() for i in range(4096))
+    write_archive(path, [Member("pack.json", '{"license": "MIT"}'), Member("lib/noise", noise)])
+    path.write_bytes(path.read_bytes()[: path.stat().st_size // 2])
+
+
 def _damaged_wheel(path: Path, kind: str) -> None:
-    """A wheel that is a zip file but fails when the store reads it."""
+    """An archive that opens but fails when the store reads it."""
+    if kind == "truncated":
+        _truncated_tar(path)
+        return
+    method = zipfile.ZIP_DEFLATED if kind == "deflate" else zipfile.ZIP_STORED
     with zipfile.ZipFile(path, "w") as archive:
-        data = b"\xff\xfe" if kind == "non-utf8" else b"License-Expression: MIT\n"
-        archive.writestr("lilbee_engine_fx-1.dist-info/METADATA", data)
+        info = zipfile.ZipInfo("pack.json")
+        info.external_attr = (stat.S_IFREG | 0o644) << 16
+        archive.writestr(info, '{"license": "MIT"}', compress_type=method)
+    if kind == "deflate":
+        raw = bytearray(path.read_bytes())
+        # The first byte after the local header and the name: a block type that does not exist.
+        raw[30 + len("pack.json")] = 0x07
+        path.write_bytes(bytes(raw))
     patches = {"encrypted": ((6, 1), (8, 1)), "compression": ((8, 99), (10, 99))}
     if kind in patches:
         raw = bytearray(path.read_bytes())
@@ -1068,26 +1085,26 @@ def _damaged_wheel(path: Path, kind: str) -> None:
         path.write_bytes(bytes(raw))
 
 
-DAMAGED = ["non-utf8", "encrypted", "compression"]
+DAMAGED = ["encrypted", "compression", "truncated", "deflate"]
 
 
 @pytest.mark.parametrize("kind", DAMAGED)
 def test_a_pinned_wheel_the_store_cannot_read_is_refused_on_every_surface(
     kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    wheel = tmp_path / "damaged.whl"
+    wheel = tmp_path / "damaged.tar.gz"
     _damaged_wheel(wheel, kind)
     _pinned(monkeypatch, wheel)
     with pytest.raises(engine_service.EngineRefusedError, match="was not installed") as exc:
         engine_service.install(ENGINE.value, wheel)
     expected = str(exc.value)
-    assert _cli("install", ENGINE.value, "--wheel", str(wheel)) == (
+    assert _cli("install", ENGINE.value, "--archive", str(wheel)) == (
         1,
         {"command": "engine install", "error": expected, "code": INSTALL_REFUSED},
     )
     root_dir = engines_root(cfg.models_dir)
     (root_dir / "packs").mkdir(parents=True)
-    (root_dir / "packs" / f"{ENGINE}-{VERSION}-cpu.whl").write_bytes(wheel.read_bytes())
+    (root_dir / "packs" / f"{ENGINE}-{VERSION}-cpu{PACK_SUFFIX}").write_bytes(wheel.read_bytes())
     code, body = _rest({"engine": ENGINE.value})
     assert (code, body["detail"]) == (422, expected)
     assert mcp_server.engine_install_tool(ENGINE.value) == {
@@ -1121,17 +1138,17 @@ def test_the_unknown_name_list_for_install_leaves_out_auto() -> None:
 
 
 def test_the_cli_takes_only_a_regular_file_as_the_wheel(good: Path, tmp_path: Path) -> None:
-    missing = tmp_path / "absent.whl"
-    code, body = _cli("install", ENGINE.value, "--wheel", str(missing))
+    missing = tmp_path / "absent.tar.gz"
+    code, body = _cli("install", ENGINE.value, "--archive", str(missing))
     assert (code, body) == (
         1,
-        {"command": "engine install", "error": f"{missing} is not a file. Name a wheel file."},
+        {"command": "engine install", "error": f"{missing} is not a file. Name a pack archive."},
     )
     assert "Errno" not in body["error"]
     folder = tmp_path / "folder"
     folder.mkdir()
-    assert _cli("install", ENGINE.value, "--wheel", str(folder))[1]["error"] == (
-        f"{folder} is not a file. Name a wheel file."
+    assert _cli("install", ENGINE.value, "--archive", str(folder))[1]["error"] == (
+        f"{folder} is not a file. Name a pack archive."
     )
 
 
@@ -1139,38 +1156,38 @@ def test_the_cli_takes_only_a_regular_file_as_the_wheel(good: Path, tmp_path: Pa
 def test_the_cli_returns_at_once_for_a_fifo_as_the_wheel(good: Path, tmp_path: Path) -> None:
     import os
 
-    fifo = tmp_path / "pipe.whl"
+    fifo = tmp_path / "pipe.tar.gz"
     os.mkfifo(fifo)
     held = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
     try:
-        assert _cli("install", ENGINE.value, "--wheel", str(fifo))[1]["error"] == (
-            f"{fifo} is not a file. Name a wheel file."
+        assert _cli("install", ENGINE.value, "--archive", str(fifo))[1]["error"] == (
+            f"{fifo} is not a file. Name a pack archive."
         )
     finally:
         os.close(held)
 
 
 @pytest.mark.parametrize("as_null", [False, True], ids=["path", "null"])
-def test_rest_refuses_a_wheel_field_and_installs_nothing(
+def test_rest_refuses_an_archive_field_and_installs_nothing(
     good: Path, root: Path, as_null: bool
 ) -> None:
     (root / "packs").mkdir(parents=True)
-    (root / "packs" / f"{ENGINE}-{VERSION}-cpu.whl").write_bytes(good.read_bytes())
-    code, body = _rest({"engine": ENGINE.value, "wheel": None if as_null else str(good)})
+    (root / "packs" / f"{ENGINE}-{VERSION}-cpu{PACK_SUFFIX}").write_bytes(good.read_bytes())
+    code, body = _rest({"engine": ENGINE.value, "archive": None if as_null else str(good)})
     assert code == 400
-    assert WHEEL_CLI_ONLY in json.dumps(body["extra"])
+    assert ARCHIVE_CLI_ONLY in json.dumps(body["extra"])
     assert _builds() == []
 
 
-def test_rest_still_ignores_an_unknown_field_other_than_wheel(good: Path, root: Path) -> None:
+def test_rest_still_ignores_an_unknown_field_other_than_archive(good: Path, root: Path) -> None:
     (root / "packs").mkdir(parents=True)
-    (root / "packs" / f"{ENGINE}-{VERSION}-cpu.whl").write_bytes(good.read_bytes())
+    (root / "packs" / f"{ENGINE}-{VERSION}-cpu{PACK_SUFFIX}").write_bytes(good.read_bytes())
     code, body = _rest({"engine": ENGINE.value, "client_tag": "plugin"})
     assert (code, body["engine"]) == (200, ENGINE.value)
     assert _builds() == [(ENGINE.value, VERSION, "cpu")]
 
 
-def test_the_rest_install_schema_lists_no_wheel_field() -> None:
+def test_the_rest_install_schema_lists_no_archive_field() -> None:
     with create_test_client(ROUTES, debug=False) as client:
         schema = client.get("/schema/openapi.json").json()
     body = schema["components"]["schemas"]["EngineInstallBody"]
@@ -1178,21 +1195,21 @@ def test_the_rest_install_schema_lists_no_wheel_field() -> None:
 
 
 @pytest.mark.parametrize("as_null", [False, True], ids=["path", "null"])
-def test_mcp_refuses_a_wheel_argument_and_installs_nothing(
+def test_mcp_refuses_an_archive_argument_and_installs_nothing(
     good: Path, root: Path, as_null: bool
 ) -> None:
     (root / "packs").mkdir(parents=True)
-    (root / "packs" / f"{ENGINE}-{VERSION}-cpu.whl").write_bytes(good.read_bytes())
+    (root / "packs" / f"{ENGINE}-{VERSION}-cpu{PACK_SUFFIX}").write_bytes(good.read_bytes())
     server = mcp_server.build_mcp_server()
-    arguments = {"engine": ENGINE.value, "wheel": None if as_null else str(good)}
-    with pytest.raises(ToolError, match=re.escape(WHEEL_CLI_ONLY)):
+    arguments = {"engine": ENGINE.value, "archive": None if as_null else str(good)}
+    with pytest.raises(ToolError, match=re.escape(ARCHIVE_CLI_ONLY)):
         asyncio.run(server.call_tool("engine_install", arguments))
     assert _builds() == []
 
 
-def test_mcp_still_ignores_an_unknown_argument_other_than_wheel(good: Path, root: Path) -> None:
+def test_mcp_still_ignores_an_unknown_argument_other_than_archive(good: Path, root: Path) -> None:
     (root / "packs").mkdir(parents=True)
-    (root / "packs" / f"{ENGINE}-{VERSION}-cpu.whl").write_bytes(good.read_bytes())
+    (root / "packs" / f"{ENGINE}-{VERSION}-cpu{PACK_SUFFIX}").write_bytes(good.read_bytes())
     server = mcp_server.build_mcp_server()
     asyncio.run(server.call_tool("engine_install", {"engine": ENGINE.value, "client_tag": "x"}))
     assert _builds() == [(ENGINE.value, VERSION, "cpu")]
@@ -1212,18 +1229,18 @@ def test_a_note_from_the_host_gate_reaches_every_install_surface(
 ) -> None:
     root = engines_root(cfg.models_dir)
     (root / "packs").mkdir(parents=True)
-    wheel = tmp_path / "noted.whl"
+    wheel = tmp_path / "noted.tar.gz"
     monkeypatch.setitem(
         choice.ADAPTERS,
         ENGINE,
         StandIn(make_wheel(wheel), HostGate(True, NOTE)),  # type: ignore[arg-type]
     )
     assert engine_service.install(ENGINE.value, wheel).note == NOTE
-    code, body = _cli("install", ENGINE.value, "--wheel", str(wheel))
+    code, body = _cli("install", ENGINE.value, "--archive", str(wheel))
     assert (code, body["note"]) == (0, NOTE)
-    text = CliRunner().invoke(cli_app, ["engine", "install", ENGINE.value, "--wheel", str(wheel)])
+    text = CliRunner().invoke(cli_app, ["engine", "install", ENGINE.value, "--archive", str(wheel)])
     assert NOTE in text.output
-    (root / "packs" / f"{ENGINE}-{VERSION}-cpu.whl").write_bytes(wheel.read_bytes())
+    (root / "packs" / f"{ENGINE}-{VERSION}-cpu{PACK_SUFFIX}").write_bytes(wheel.read_bytes())
     assert _rest({"engine": ENGINE.value})[1]["note"] == NOTE
     assert mcp_server.engine_install_tool(ENGINE.value)["note"] == NOTE
     assert NOTE in run_engine_command(f"install {ENGINE.value}").text
@@ -1244,7 +1261,7 @@ def test_the_install_note_of_lemonade_on_a_host_with_no_xdna2_npu_says_it_runs_t
         system="Linux", machine="x86_64", cpu_info={}, nvidia=None, accel_devices=devices
     )
     gate = LEMONADE.host_gate(host)
-    wheel = tmp_path / "lemonade.whl"
+    wheel = tmp_path / "lemonade.tar.gz"
     monkeypatch.setitem(
         choice.ADAPTERS,
         ENGINE,
@@ -1265,7 +1282,7 @@ def _two_digest_pin(
 def test_a_pin_whose_top_digest_is_another_cells_installs_a_wheel_of_this_cell(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    wheel = tmp_path / "cell.whl"
+    wheel = tmp_path / "cell.tar.gz"
     cell_sha = make_wheel(wheel)
     _two_digest_pin(monkeypatch, "https://example.invalid/x.whl", cell_sha, "b" * 64)
     engine_service.install(ENGINE.value, wheel)
@@ -1277,10 +1294,12 @@ def test_a_pin_whose_top_digest_is_another_cells_installs_a_wheel_of_this_cell(
 def test_a_pin_whose_top_digest_is_another_cells_installs_the_download_of_this_cell(
     release: ReleaseServer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    wheel = tmp_path / "cell.whl"
+    wheel = tmp_path / "cell.tar.gz"
     cell_sha = make_wheel(wheel)
-    release.files["/fx.whl"] = wheel.read_bytes()
-    _two_digest_pin(monkeypatch, f"{release.url}/fx.whl", cell_sha, "b" * 64, wheel.stat().st_size)
+    release.files["/fx.tar.gz"] = wheel.read_bytes()
+    _two_digest_pin(
+        monkeypatch, f"{release.url}/fx.tar.gz", cell_sha, "b" * 64, wheel.stat().st_size
+    )
     engine_service.install(ENGINE.value)
     assert _builds() == [(ENGINE.value, VERSION, "cpu")]
 
@@ -1288,7 +1307,7 @@ def test_a_pin_whose_top_digest_is_another_cells_installs_the_download_of_this_c
 def test_a_wheel_of_the_top_digest_is_refused_when_the_cell_digest_differs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    wheel = tmp_path / "top.whl"
+    wheel = tmp_path / "top.tar.gz"
     top_sha = make_wheel(wheel)
     _two_digest_pin(monkeypatch, "https://example.invalid/x.whl", "b" * 64, top_sha)
     with pytest.raises(engine_service.EngineRefusedError) as exc:
@@ -1301,7 +1320,8 @@ def test_a_pack_url_outside_the_index_is_refused_and_no_request_is_sent(
     good: Path, release: ReleaseServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(engine_store, "PACKAGES_URL", "https://index.test/packs/")
-    with pytest.raises(engine_service.EngineRefusedError, match="not on the pack index") as exc:
+    refusal = "not under the pack release address"
+    with pytest.raises(engine_service.EngineRefusedError, match=refusal) as exc:
         engine_service.install(ENGINE.value)
     assert "https://index.test/packs/" in str(exc.value)
     assert (release.requests, _builds()) == ([], [])
@@ -1357,9 +1377,9 @@ ATTEMPTS = 3
 @pytest.fixture
 def stalling(good: Path, release: ReleaseServer, monkeypatch: pytest.MonkeyPatch) -> ReleaseServer:
     """A release whose file the engine's cell points at; the client gives up after 0.3 s."""
-    release.files["/fx.whl"] = good.read_bytes() * 50
+    release.files["/fx.tar.gz"] = good.read_bytes() * 50
     sha = hashlib.sha256(good.read_bytes()).hexdigest()
-    cells = _cell(f"{release.url}/fx.whl", sha, size=len(release.files["/fx.whl"]))
+    cells = _cell(f"{release.url}/fx.tar.gz", sha, size=len(release.files["/fx.tar.gz"]))
     monkeypatch.setitem(choice.ADAPTERS, ENGINE, StandIn(sha, cells=cells))  # type: ignore[arg-type]
     monkeypatch.setattr(hub_constants, "HF_HUB_DOWNLOAD_TIMEOUT", STALL_TIMEOUT)
     monkeypatch.setattr(hub_constants, "DOWNLOAD_CHUNK_SIZE", 1024)
@@ -1402,9 +1422,9 @@ def test_a_download_that_stops_mid_body_reports_the_bytes_that_arrived(
 def test_a_healthy_download_reports_no_retry_and_completes(
     good: Path, release: ReleaseServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    release.files["/fx.whl"] = good.read_bytes()
+    release.files["/fx.tar.gz"] = good.read_bytes()
     sha = hashlib.sha256(good.read_bytes()).hexdigest()
-    cells = _cell(f"{release.url}/fx.whl", sha, size=good.stat().st_size)
+    cells = _cell(f"{release.url}/fx.tar.gz", sha, size=good.stat().st_size)
     monkeypatch.setitem(choice.ADAPTERS, ENGINE, StandIn(sha, cells=cells))  # type: ignore[arg-type]
     retries: list[str] = []
     built = engine_service.install(ENGINE.value, on_retry=retries.append)
@@ -1485,7 +1505,7 @@ def test_a_router_that_cannot_install_names_the_engine_that_did(
 def test_a_refused_engine_install_never_reaches_the_router(
     good: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    other = tmp_path / "other.whl"
+    other = tmp_path / "other.tar.gz"
     make_wheel(other, package="lilbee_engine_other")
 
     def fail(_tool: EngineTool, **_signals: object) -> Path:
@@ -1538,7 +1558,7 @@ def test_the_llama_pack_install_gets_the_wheel_the_progress_the_retries_and_the_
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     heard: dict[str, Any] = {}
-    wheel = tmp_path / "pack.whl"
+    wheel = tmp_path / "pack.tar.gz"
 
     def install_pack(given: Path | None, **signals: Any) -> Any:
         heard["wheel"] = given
@@ -1664,9 +1684,9 @@ def test_the_cli_exits_1_and_prints_a_refusal_whole_to_stderr_in_the_error_style
     monkeypatch.setattr(cli_engine, "PlainConsole", Recorder)
     monkeypatch.setattr(cfg, "json_mode", False)
     missing = tmp_path / ("a-long-name-" * 12 + "missing.whl")
-    message = f"{missing} is not a file. Name a wheel file."
+    message = f"{missing} is not a file. Name a pack archive."
     result = CliRunner().invoke(
-        cli_app, ["engine", "install", ENGINE.value, "--wheel", str(missing)]
+        cli_app, ["engine", "install", ENGINE.value, "--archive", str(missing)]
     )
     assert result.exit_code == 1
     assert result.stdout == ""
@@ -1700,7 +1720,7 @@ SURVIVOR_TEXT = "a running launch reads this"
 def _damaged_build(good: Path, root: Path) -> Path:
     """Install the build, then drop its record so the store reads it as damaged."""
     (root / "packs").mkdir(parents=True)
-    (root / "packs" / f"{ENGINE}-{VERSION}-cpu.whl").write_bytes(good.read_bytes())
+    (root / "packs" / f"{ENGINE}-{VERSION}-cpu{PACK_SUFFIX}").write_bytes(good.read_bytes())
     engine_service.install(ENGINE.value)
     build = root / ENGINE.value / f"{VERSION}-cpu"
     (build / engine_store.RECORD_NAME).unlink()
@@ -1803,8 +1823,8 @@ def test_install_that_offline_mode_refuses_names_the_switch_and_both_ways_out(
     assert text == (
         f"Engine {ENGINE} {VERSION} (cpu) is not installed and cannot be downloaded, because "
         "offline mode is on (HF_HUB_OFFLINE is set). Unset HF_HUB_OFFLINE and run the install "
-        f"again. Or copy {ENGINE}-{VERSION}-cpu.whl into {root / 'packs'} and run the install "
-        "again."
+        f"again. Or copy {ENGINE}-{VERSION}-cpu{PACK_SUFFIX} into {root / 'packs'} "
+        "and run the install again."
     )
     assert release.requests == []
     assert _builds() == []
@@ -1836,5 +1856,25 @@ def test_the_offline_refusal_names_the_variable_that_is_set(
         monkeypatch.delenv(name, raising=False)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
-    text = missing_pack_text("The thing", tmp_path / "a.whl", download.OfflineDownloadError("off"))
+    text = missing_pack_text(
+        "The thing", tmp_path / "a.tar.gz", download.OfflineDownloadError("off")
+    )
     assert f"because offline mode is on {named} the install again." in text
+
+
+def test_a_pack_with_a_link_is_refused_by_the_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pack = tmp_path / f"linked{PACK_SUFFIX}"
+    make_pack(pack, extra=[Member("bin/link", kind=Kind.SYMLINK, link="server")])
+    _pinned(monkeypatch, pack)
+    with pytest.raises(engine_service.EngineRefusedError, match="not a regular file"):
+        engine_service.install(ENGINE.value, pack)
+
+
+def test_the_tool_of_an_installed_pack_is_found_in_its_bin_folder(tmp_path: Path) -> None:
+    pack = tmp_path / f"fx{PACK_SUFFIX}"
+    pin = StandIn(make_wheel(pack)).pin_record()
+    store = EngineStore(engines_root(cfg.models_dir))
+    build = store.install_from_archive(choice.host_lock(pin, _live_host()), pack)
+    assert choice.store_tool(pin, "server", _live_host()) == build / "bin" / "server"

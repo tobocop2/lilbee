@@ -178,7 +178,7 @@ class TestTheStream:
 
     def test_a_wheel_in_the_body_is_refused(self) -> None:
         code, _, _ = _post(
-            "/api/engines/install/stream", {"engine": "llama.cpp", "wheel": "/tmp/x.whl"}
+            "/api/engines/install/stream", {"engine": "llama.cpp", "archive": "/tmp/x.tar.gz"}
         )
 
         assert code == 400

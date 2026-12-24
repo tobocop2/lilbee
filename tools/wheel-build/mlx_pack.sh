@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
-# Build the mlx engine wheel on Apple Silicon: a relocatable CPython with mlx-lm and its packages,
-# in one wheel.
+# Build the pack root of the mlx engine on Apple Silicon: a relocatable CPython with mlx-lm and its
+# packages, the launchers, and the licences. pack_mlx.sh writes the archive from it.
 #
-# Usage: mlx_wheel.sh <outdir>
-#
-# BUILD_NUMBER, the build_number of the cell, is required. It goes into the Build line of the wheel.
+# Usage: mlx_pack.sh <outdir>
 #
 # The pins are in engines/mlx.env; the package files and the hashed requirements are in
 # packaging/engine-mlx/. The PATH holds uv and delocate-wheel at the versions of the pin, and
@@ -19,32 +17,29 @@
 #      licence texts and terms of the interpreter's libraries from the python-build-standalone full
 #      archive (pinned by sha256) into THIRD-PARTY/mlx/python. mpl_pypi_notice.py writes
 #      SOURCE-MPL-2.0 from the MPL-2.0 packages and the committed list of source archives.
-#   5. `wheel pack` writes the wheel: the launchers bin/mlx-lm-server (chat) and
-#      bin/mlx-embed-server (lilbee's embed and rerank server), python/, and the dist-info.
+#   5. `wheel pack` writes a throwaway wheel of the tree, which delocate-wheel reads.
 #   6. `delocate-wheel --require-target-macos-version` measures the floor of every Mach-O. Nothing
-#      may be grafted.
+#      may be grafted. The tree of the repaired wheel goes into <outdir>/pack-root: bin/mlx-lm-server
+#      (chat), bin/mlx-embed-server (lilbee's embed and rerank server) and python/.
 #
-# Output on stdout, last line: `WHEEL <path>`. <outdir> also receives terms.txt, the SPDX terms of
-# the tree, and mpl.txt, its MPL-2.0 packages. The scratch directory is made under TMPDIR and left for the caller. Nothing is written
+# Output on stdout, last line: `PACK_ROOT <path>`. <outdir> also receives license-expression.txt, the
+# SPDX expression of the pack, terms.txt, the SPDX terms of the tree, and mpl.txt, its MPL-2.0
+# packages. The scratch directory is made under TMPDIR and left for the caller. Nothing is written
 # outside the scratch directory and <outdir>.
 set -euo pipefail
 
 readonly OWN_TERMS="MIT"
 
 die() {
-  echo "mlx_wheel: $*" >&2
+  echo "mlx_pack: $*" >&2
   exit 1
 }
 
 test "$#" -eq 1 || {
-  echo "usage: mlx_wheel.sh <outdir>" >&2
+  echo "usage: mlx_pack.sh <outdir>" >&2
   exit 2
 }
 outdir="$1"
-[ -n "${BUILD_NUMBER:-}" ] || {
-  echo "mlx_wheel.sh: BUILD_NUMBER is not set" >&2
-  exit 2
-}
 here="$(cd "$(dirname "$0")" && pwd)"
 top="$(cd "${here}/../.." && pwd)"
 # shellcheck source=/dev/null
@@ -75,12 +70,14 @@ esac
 delocate-wheel --version 2>&1 | grep -qF "${MLX_DELOCATE_VERSION}" ||
   die "delocate ${MLX_DELOCATE_VERSION} is pinned in engines/mlx.env. The PATH has another version."
 
-scratch="$(mktemp -d "${TMPDIR:-/tmp}/mlx-wheel.XXXXXX")"
+scratch="$(mktemp -d "${TMPDIR:-/tmp}/mlx-pack.XXXXXX")"
 root="${scratch}/pack/lilbee_engine_mlx-${MLX_LM_VERSION}"
 pkg="${root}/lilbee_engine_mlx"
 dist="${root}/lilbee_engine_mlx-${MLX_LM_VERSION}.dist-info"
 site="${pkg}/python/lib/python${MLX_PYTHON}/site-packages"
-mkdir -p "${root}" "${dist}/licenses/THIRD-PARTY" "${outdir}"
+pack="${outdir}/pack-root"
+licenses="${pack}/licenses"
+mkdir -p "${root}" "${dist}" "${licenses}/THIRD-PARTY"
 cp -R "${project}/lilbee_engine_mlx" "${pkg}"
 chmod 755 "${pkg}/bin/mlx-lm-server" "${pkg}/bin/mlx-embed-server"
 
@@ -91,7 +88,7 @@ uv python install "${MLX_PYTHON}"
 interpreter="$(uv python find --managed-python "${MLX_PYTHON}")"
 cp -R "$(cd "$(dirname "${interpreter}")/.." && pwd -P)" "${pkg}/python"
 while IFS= read -r link; do
-  ! test -d "${link}" || die "the interpreter tree holds the directory link ${link#"${pkg}"/}, which a wheel cannot keep"
+  ! test -d "${link}" || die "the interpreter tree holds the directory link ${link#"${pkg}"/}, which a pack cannot keep"
 done < <(find "${pkg}/python" -type l)
 test -x "${pkg}/python/bin/python3" || die "the interpreter tree has no bin/python3, which the launcher runs"
 
@@ -108,7 +105,7 @@ uv pip install --python "${pkg}/python/bin/python${MLX_PYTHON}" --target "${site
 grep -q "^Tag: py3-none-${platform}\$" "${site}/mlx_metal-${MLX_VERSION}.dist-info/WHEEL" ||
   die "mlx-metal ${MLX_VERSION} was installed with another tag than ${platform}"
 
-# supplied-licences.txt replaces the numpy licence because this wheel bundles no library of its own.
+# supplied-licences.txt replaces the numpy licence because this pack bundles no library of its own.
 ! test -e "${site}/numpy/.dylibs" ||
   die "numpy bundles libraries in numpy/.dylibs, so its own LICENSE.txt must stay. Change packaging/engine-mlx/supplied-licences.txt."
 # A requirement that brings pip back would put its vendored licences out of the collector's sight.
@@ -123,7 +120,7 @@ for gpl_left in "${site}/mlx_embeddings" "${site}"/mlx_embeddings-*.dist-info; d
 done
 # The bundled interpreter runs the collector, so the Python on PATH may be older than 3.10.
 "${pkg}/python/bin/python3" -I "${here}/collect_python_licences.py" --mpl "${outdir}/mpl.txt" "${site}" \
-  "${dist}/licenses/THIRD-PARTY/mlx" "${outdir}/terms.txt" "${project}/supplied-licences.txt" ||
+  "${licenses}/THIRD-PARTY/mlx" "${outdir}/terms.txt" "${project}/supplied-licences.txt" ||
   die "the tree holds a copyleft licence, a licence that the script cannot read, or a package with no licence file"
 
 # The uv install holds no licence text of the libraries that the interpreter links in (Tcl/Tk, bzip2,
@@ -143,20 +140,20 @@ echo "${MLX_PBS_SHA256}  ${pbs}/full.tar.zst" | shasum -a 256 -c - >/dev/null ||
 zstd -dc "${pbs}/full.tar.zst" | tar -x -C "${pbs}" python/PYTHON.json python/licenses ||
   die "the python-build-standalone ${MLX_PBS_TAG} archive holds no PYTHON.json or licenses folder"
 "${pkg}/python/bin/python3" -I "${here}/collect_python_licences.py" --interpreter "${pbs}/python" "${pkg}/python" \
-  "${dist}/licenses/THIRD-PARTY/mlx/python" "${outdir}/terms.txt" ||
+  "${licenses}/THIRD-PARTY/mlx/python" "${outdir}/terms.txt" ||
   die "a library of the interpreter has no licence text, or the interpreter is not the one that PYTHON.json describes"
 
-cp "${site}/mlx_lm-${MLX_LM_VERSION}.dist-info/licenses/LICENSE" "${dist}/licenses/LICENSE-mlx-lm"
-cp "${site}/mlx-${MLX_VERSION}.dist-info/licenses/LICENSE" "${dist}/licenses/LICENSE-mlx"
-cp "${pkg}/python/lib/python${MLX_PYTHON}/LICENSE.txt" "${dist}/licenses/LICENSE-Python"
+cp "${site}/mlx_lm-${MLX_LM_VERSION}.dist-info/licenses/LICENSE" "${licenses}/LICENSE-mlx-lm"
+cp "${site}/mlx-${MLX_VERSION}.dist-info/licenses/LICENSE" "${licenses}/LICENSE-mlx"
+cp "${pkg}/python/lib/python${MLX_PYTHON}/LICENSE.txt" "${licenses}/LICENSE-Python"
 # The launchers and the embed server are lilbee's own code, under lilbee's licence.
-cp "${top}/LICENSE" "${dist}/licenses/LICENSE-lilbee"
+cp "${top}/LICENSE" "${licenses}/LICENSE-lilbee"
 # The engine store installs an MPL-2.0 tree only with this file: one PyPI source archive URL and its
 # sha256 for each MPL-2.0 package of the tree, as engine_crates.MPL_PYPI_CHECKSUMS lists them. The
 # build writes it from the packages that the collector found, and stops on a package that
 # packaging/engine-mlx/SOURCE-MPL-2.0 has no line for.
 "${pkg}/python/bin/python3" -I "${here}/mpl_pypi_notice.py" "${outdir}/mpl.txt" "${project}/SOURCE-MPL-2.0" \
-  "${dist}/licenses/SOURCE-MPL-2.0" ||
+  "${licenses}/SOURCE-MPL-2.0" ||
   die "an MPL-2.0 package of the tree has no source archive in packaging/engine-mlx/SOURCE-MPL-2.0"
 
 # The expression names the terms of mlx-lm and mlx, then every other term of the tree.
@@ -165,20 +162,10 @@ while IFS= read -r term; do
   [ "${term}" = "${OWN_TERMS}" ] || expression="${expression} AND ${term}"
 done <"${outdir}/terms.txt"
 
-{
-  echo "Metadata-Version: 2.4"
-  echo "Name: lilbee-engine-mlx"
-  echo "Version: ${MLX_LM_VERSION}"
-  echo "License-Expression: ${expression}"
-  (cd "${dist}/licenses" && find . -type f | sed 's|^\./||' | sort | sed 's|^|License-File: |')
-} >"${dist}/METADATA"
-{
-  echo "Wheel-Version: 1.0"
-  echo "Generator: lilbee"
-  echo "Root-Is-Purelib: false"
-  echo "Tag: py3-none-${platform}"
-  echo "Build: ${BUILD_NUMBER}.${MLX_BACKEND}"
-} >"${dist}/WHEEL"
+printf '%s\n' "${expression}" >"${outdir}/license-expression.txt"
+# delocate-wheel reads only wheels, so the tree goes into a throwaway one.
+printf 'Metadata-Version: 2.4\nName: lilbee-engine-mlx\nVersion: %s\n' "${MLX_LM_VERSION}" >"${dist}/METADATA"
+printf 'Wheel-Version: 1.0\nRoot-Is-Purelib: false\nTag: py3-none-%s\n' "${platform}" >"${dist}/WHEEL"
 
 mkdir -p "${scratch}/packed" "${scratch}/repaired"
 python3 -m wheel pack -d "${scratch}/packed" "${root}" >/dev/null
@@ -200,7 +187,9 @@ case "${final}" in
 esac
 python3 -m zipfile -l "${final}" | awk '{print $1}' >"${scratch}/final-listing.txt"
 if grep -q '\.dylibs/.' "${scratch}/final-listing.txt"; then
-  die "delocate-wheel grafted a library into the wheel. A library of the tree must come from the tree or the system."
+  die "delocate-wheel grafted a library into the tree. A library of the tree must come from the tree or the system."
 fi
-mv "${final}" "${outdir}/"
-echo "WHEEL ${outdir}/$(basename "${final}")"
+# wheel unpack restores the mode of each file.
+python3 -m wheel unpack -d "${scratch}/unpacked" "${final}" >/dev/null
+cp -Rp "${scratch}/unpacked/lilbee_engine_mlx-${MLX_LM_VERSION}/lilbee_engine_mlx/." "${pack}/"
+echo "PACK_ROOT ${pack}"

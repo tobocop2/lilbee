@@ -1,7 +1,7 @@
 name: Pages
 
 # Marketing site at https://lilbee.sh/ plus the per-backend
-# PEP 503 wheel indexes under /<backend>/, /compat/ and /packs/ (the engine packs). Decoupled from package distribution:
+# PEP 503 wheel indexes under /<backend>/ and /compat/. Decoupled from package distribution:
 # it redeploys when site/ (or this workflow) changes on main, and after a
 # release is verified and marked latest, so the wheel index subdirs follow the
 # latest release without making site updates wait for a release cycle.
@@ -93,14 +93,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           uv run --no-sync python tools/build_wheel_indexes.py compat wheel-indexes --repo tobocop2/lancedb
-
-      - name: Build engine pack index
-        # Serves lilbee.sh/packs/: the wheels of the public engine-packs-<date>
-        # releases of the tobocop2/lilbee-engine-packs repo. Independent of the wheel set above.
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          python3 tools/build_pack_index.py wheel-indexes --repo tobocop2/lilbee-engine-packs
 
       - name: Upload wheel-indexes artifact
         uses: actions/upload-artifact@v7

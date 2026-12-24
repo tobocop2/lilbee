@@ -5,26 +5,21 @@
 #
 # The engine-packs repository sets the variables from its cells file (scripts/pack.sh):
 #   UPSTREAM_REPO, UPSTREAM_TAG   the llama.cpp source; it must be the source pin of engine-versions.env
-#   WHEEL_VERSION, BUILD_NUMBER   the version and the build number of the wheel
-#   GO_LICENSES_VERSION           the go-licenses release
-#   BACKEND, PLATFORM             the backend and the platform tag of the wheel
+#   PACK_VERSION, BUILD_NUMBER    the version and the build number of the pack
+#   BACKEND, PLATFORM             the backend and the platform tag of the pack
 #   LICENSE_TERMS                 the licence terms of the cell, joined with " AND "
 #   MANYLINUX_IMAGE               the image that compiles the server of a Linux cell
-#   MACOSX_DEPLOYMENT_TARGET      the macOS floor of the Go tools
-#   OUT                           the folder that receives the wheel and its sha256 file
+#   MACOSX_DEPLOYMENT_TARGET      the macOS floor of the server
+#   OUT                           the folder that receives the archive and its sha256 file
 #
-# engine-versions.env holds the pins of llama-swap, gguf-parser and Go. The script leaves license-expression.txt,
-# cuda-libs.sha256 and vs-licence.docx in the checkout, and out/ beside them. check_llama_wheel.sh reads them, and
-# only a wheel that passes it reaches OUT.
+# The script leaves license-expression.txt, cuda-libs.sha256, vs-licence.docx and pack-root/ in the checkout, and out/
+# beside them. check_llama_pack.sh reads the first three, and only a pack that passes it reaches OUT.
 #
-# Every cell compiles the server from source. The script needs Python 3.12, Go, git and a gh login. A Linux cell needs
+# Every cell compiles the server from source. The script needs Python 3.12, git and a gh login. A Linux cell needs
 # docker; a macOS or Windows cell needs cmake and the toolkit of its backend. The build
 # writes into the wheel project, so the script refuses a checkout that an earlier build used.
 
 set -euo pipefail
-
-# The mode of each file goes into the wheel.
-umask 022
 
 # shellcheck source=tools/wheel-build/pack_common.sh
 . "$(dirname "${BASH_SOURCE[0]}")/pack_common.sh"
@@ -37,12 +32,12 @@ CUDA_DEPS=""
 require_inputs() {
   local os name names tools
   os="$(host_os)"
-  names=(UPSTREAM_REPO UPSTREAM_TAG WHEEL_VERSION BUILD_NUMBER GO_LICENSES_VERSION BACKEND PLATFORM LICENSE_TERMS
+  names=(UPSTREAM_REPO UPSTREAM_TAG PACK_VERSION BUILD_NUMBER BACKEND PLATFORM LICENSE_TERMS
     MACOSX_DEPLOYMENT_TARGET OUT)
-  tools=(go git gh)
+  tools=(git gh)
   if [ "${os}" = Linux ]; then
     names+=(MANYLINUX_IMAGE)
-    # check_llama_wheel.sh runs ldd and objdump on a Linux wheel.
+    # check_llama_pack.sh runs ldd and objdump on a Linux pack.
     tools+=(docker ldd objdump)
   else
     tools+=(cmake)
@@ -53,19 +48,10 @@ require_inputs() {
   for name in "${tools[@]}"; do
     command -v "${name}" > /dev/null || { echo "pack_llama: ${name} is not installed" >&2; return 2; }
   done
-  for name in deps-build cuda-libs.sha256 license-expression.txt vs-licence.docx repaired out pack-venv check-venv \
-    "${BIN}" "${WHEEL_TREE}/dist"; do
+  for name in deps-build cuda-libs.sha256 license-expression.txt vs-licence.docx out pack-venv pack-root check-pack \
+    "${BIN}"; do
     [ ! -e "${name}" ] || { echo "pack_llama: an earlier build used this checkout (${name} exists). Use a fresh one." >&2; return 2; }
   done
-}
-
-# The compiler goes into the Go tools, so it is the pinned one. GOTOOLCHAIN=local stops a download of another one.
-require_go() {
-  local version
-  export GOTOOLCHAIN=local
-  version="$(go env GOVERSION | tr -d '\r')"
-  [ "${version}" = "go${ENGINE_GO_VERSION}" ] \
-    || { echo "pack_llama: Go ${ENGINE_GO_VERSION} is required, this computer has ${version}" >&2; return 2; }
 }
 
 # The pack compiles the llama.cpp that lilbee pins, so GET /memory is in every cell.
@@ -119,19 +105,6 @@ build_gpu() {
   df -h / | tail -1
 }
 
-# Build llama-swap and gguf-parser, and copy their licence files.
-build_go_tools() {
-  local bin="${PWD}/${BIN}" suffix=""
-  if [ "$(host_os)" = Windows ]; then suffix=.exe; fi
-  git clone -q --depth 1 --branch "${ENGINE_LLAMA_SWAP_VERSION}" https://github.com/mostlygeek/llama-swap.git "${WORK}/llama-swap"
-  (cd "${WORK}/llama-swap" && go build -trimpath -o "${bin}/llama-swap${suffix}" .)
-  cp "${WORK}/llama-swap/LICENSE.md" "${WHEEL_TREE}/LICENSE-llama-swap"
-  git clone -q --depth 1 --branch "${ENGINE_GGUF_PARSER_REF}" "${ENGINE_GGUF_PARSER_REPO}" "${WORK}/gguf-parser-go"
-  # The parser reports the version in main.Version. Without the stamp it reports v0.0.0.
-  (cd "${WORK}/gguf-parser-go/cmd/gguf-parser" && go build -trimpath -ldflags "-X main.Version=${ENGINE_GGUF_PARSER_REF}" -o "${bin}/gguf-parser${suffix}" .)
-  cp "${WORK}/gguf-parser-go/LICENSE" "${WHEEL_TREE}/LICENSE-gguf-parser"
-}
-
 # Collect the licences of llama.cpp and the code it carries. No cell links fetched TLS code or the web UI.
 collect_llama_licences() {
   local deps=""
@@ -141,13 +114,12 @@ collect_llama_licences() {
     "${WORK}/llama.cpp" "${PWD}/${WHEEL_TREE}/THIRD-PARTY/llama.cpp" "${WORK}/vendored-terms.txt" "${deps}"
 }
 
-# Set LICENSE_EXPRESSION: the terms of the cell, then the Go module licences, the Go library licence and the vendored
-# llama.cpp licences.
+# Set LICENSE_EXPRESSION: the terms of the cell, then the vendored llama.cpp licences.
 name_licences() {
   local file newline=$'\n'
   LICENSE_EXPRESSION="$({
     printf '%s\n' "${LICENSE_TERMS// AND /${newline}}"
-    { cat "${WORK}/names.txt" "${WORK}/vendored-terms.txt"; echo BSD-3-Clause; } | tr -d '\r' | sort -u
+    tr -d '\r' < "${WORK}/vendored-terms.txt" | sort -u
   } | merge_terms)"
   echo "License-Expression: ${LICENSE_EXPRESSION}"
   printf '%s\n' "${LICENSE_EXPRESSION}" > license-expression.txt
@@ -157,15 +129,13 @@ name_licences() {
   find "${WHEEL_TREE}/THIRD-PARTY" -type f | wc -l
 }
 
-# Build the Go tools, collect every licence that they and llama.cpp carry, and set LICENSE_EXPRESSION.
-build_tools_and_licences() {
-  # The locale sets the order of the list of notices in the wheel. The macOS packs list them in the English order of
+# Collect every licence that llama.cpp carries, and set LICENSE_EXPRESSION.
+collect_licences() {
+  # The locale sets the order of the list of notices in the pack. The macOS packs list them in the English order of
   # the macOS runner, the other packs in the order of the bytes.
   local -x LC_ALL=C
   if [ "$(host_os)" = macOS ]; then LC_ALL=en_US.UTF-8; fi
   gh api -H "Accept: application/vnd.github.raw" "repos/${UPSTREAM_REPO}/contents/LICENSE?ref=${UPSTREAM_TAG}" > "${WHEEL_TREE}/LICENSE-llama.cpp"
-  build_go_tools
-  collect_go_licences "${PWD}/${WHEEL_TREE}" "${WORK}/llama-swap" "${WORK}/gguf-parser-go/cmd/gguf-parser"
   collect_llama_licences
   name_licences
 }
@@ -175,67 +145,31 @@ add_windows_runtime() {
   bash tools/wheel-build/bundle_windows_runtime.sh "${BIN}" "${WHEEL_TREE}/NOTICE-MICROSOFT-VC-RUNTIME" vs-licence.docx
 }
 
-# Delete each Visual C++ runtime DLL that no file of the Windows wheel imports. The build tools hold pefile by now.
+# Delete each Visual C++ runtime DLL that no file of the Windows pack imports. pefile reads the import tables.
 prune_windows_runtime() {
-  [ "$(host_os)" = Windows ] || return 0
+  install_build_tools python tools/wheel-build/windows-bundle-tools.constraints
   python tools/qa/assert_engine_bundle.py --prune-runtime "${BIN}"
   ls "${BIN}"
 }
 
-# Set the version, the licence expression and the licence files in the wheel project, and write the pin of the engine.
-stamp_project() {
-  (cd "${WHEEL_TREE}" && python - "${WHEEL_VERSION}" "${LICENSE_EXPRESSION}" \
-    "llama-cpp-${UPSTREAM_TAG}+swap-${ENGINE_LLAMA_SWAP_VERSION}+gguf-${ENGINE_GGUF_PARSER_REF}" <<'PY'
-import pathlib, re, sys
-version, expression, pin = sys.argv[1:]
-p = pathlib.Path("pyproject.toml")
-text = re.sub(r'(?m)^version = ".*"$', f'version = "{version}"', p.read_text(), count=1)
-# License-Expression in METADATA needs setuptools 77 or later; lilbee refuses a wheel without it.
-text = text.replace('requires = ["setuptools>=68"]', 'requires = ["setuptools>=77"]', 1)
-files = '["LICENSE-*", "NOTICE-*", "THIRD-PARTY/**"]'
-text = text.replace('requires-python', 'license = "%s"\nlicense-files = %s\nrequires-python' % (expression, files), 1)
-p.write_text(text)
-# The text of this file is in the wheel, so it keeps the words that the published packs have.
-pathlib.Path("lilbee_engine_llama_cpp/pins.py").write_text(
-    '"""Engine build identity; written by the build-packs workflow."""\n\nENGINE_PIN = "%s"\n' % pin)
-PY
-  )
-  grep -E '^(license|license-files|requires)' "${WHEEL_TREE}/pyproject.toml"
-  cat "${WHEEL_TREE}/lilbee_engine_llama_cpp/pins.py"
-}
-
-# Build the wheel into the dist folder, and on macOS its repaired copy into repaired. The subshell keeps the build
-# variables here.
-build_wheel() (
-  # The wheel build, the retag and delocate stamp every entry with the commit time of the llama.cpp tag.
-  epoch="$(bash tools/wheel-build/source_date_epoch.sh "${WORK}/llama.cpp")"
-  export "${epoch?}"
-  # A relative path: Windows Python does not read a Git Bash path.
-  files=(tools/wheel-build/build-tools.constraints)
-  if [ "$(host_os)" = macOS ]; then files+=(tools/wheel-build/llama-tools-macos.constraints); fi
-  if [ "$(host_os)" = Windows ]; then files+=(tools/wheel-build/windows-bundle-tools.constraints); fi
-  install_build_tools python "${files[@]}"
-  prune_windows_runtime
-  (
-    cd "${WHEEL_TREE}"
-    build_wheel_with_tools python -C--build-option="--build-number=${BUILD_NUMBER}.${BACKEND}"
-    python -m wheel tags --remove --platform-tag "${PLATFORM}" dist/*.whl
-    ls dist
-  )
-  if [ "$(host_os)" = macOS ]; then repair_macos; fi
-)
-
-repair_macos() {
-  local wheel
-  # Fails when any Mach-O needs a newer macOS than the tag (macosx_14_0) allows.
-  delocate-wheel --require-archs arm64 --require-target-macos-version 14.0 -w repaired "${WHEEL_TREE}"/dist/*.whl
-  ls repaired
-  for wheel in repaired/*.whl; do
-    case "${wheel}" in *-macosx_14_0_arm64.whl) ;; *) echo "pack_llama: wrong tag on ${wheel}" >&2; return 1 ;; esac
-    python -m zipfile -l "${wheel}" > wheel-listing.txt
-    if grep -q '\.dylibs/' wheel-listing.txt; then echo "pack_llama: delocate grafted a library into ${wheel}" >&2; return 1; fi
+# Lay out the pack in pack-root: the server folder, and the licence files and notices of the wheel project.
+stage_pack() {
+  local file
+  mkdir -p pack-root/bin pack-root/licenses
+  cp -R "${BIN}/." pack-root/bin/
+  for file in "${WHEEL_TREE}"/LICENSE-* "${WHEEL_TREE}"/NOTICE-* "${WHEEL_TREE}/THIRD-PARTY"; do
+    [ ! -e "${file}" ] || cp -R "${file}" pack-root/licenses/
   done
 }
+
+# Write the archive into out. Each member carries the commit time of the llama.cpp tag. The subshell keeps that
+# variable here.
+write_archive() (
+  epoch="$(bash tools/wheel-build/source_date_epoch.sh "${WORK}/llama.cpp")"
+  export "${epoch?}"
+  write_pack python pack-root out --engine llama.cpp --version "${PACK_VERSION}" --build "${BUILD_NUMBER}" \
+    --platform-tag "${PLATFORM}" --backend "${BACKEND}" --license "${LICENSE_EXPRESSION}"
+)
 
 # Write the list of gfx targets that the rocBLAS kernels in the pack cover.
 list_gfx_targets() {  # file
@@ -250,33 +184,33 @@ list_gfx_targets() {  # file
 }
 
 main() {
-  local wheels
+  local archives
   cd "$(dirname "${BASH_SOURCE[0]}")/../.."
   require_inputs
   # shellcheck source=/dev/null
   . ./engine-versions.env
   require_source_pin
-  require_go
   use_build_python
-  # A checkout that another umask made holds other modes.
-  if [ "$(host_os)" != Windows ]; then chmod -R u=rwX,go=rX "${WHEEL_TREE}"; fi
   WORK="$(mktemp -d)"
   mkdir -p "${BIN}"
   if [ "$(host_os)" != Linux ]; then build_native; elif [ "${BACKEND}" = cuda ]; then build_cuda; fi
-  build_tools_and_licences
+  collect_licences
   if [ "${BACKEND}" = cuda ]; then
     python tools/wheel-build/llama_cuda_notice.py "${WHEEL_TREE}/NOTICE-NVIDIA-CUDA"
     wc -c "${WHEEL_TREE}/NOTICE-NVIDIA-CUDA"
   fi
   if [ "$(host_os)" = Linux ] && [ "${BACKEND}" != cuda ]; then build_gpu; fi
-  if [ "$(host_os)" = Windows ]; then add_windows_runtime; fi
-  stamp_project
-  build_wheel
-  if [ "$(host_os)" = macOS ]; then collect_wheel repaired out; else collect_wheel "${WHEEL_TREE}/dist" out; fi
+  if [ "$(host_os)" = Windows ]; then
+    add_windows_runtime
+    prune_windows_runtime
+  fi
+  stage_pack
+  write_archive
   if [ "${BACKEND}" = rocm ]; then list_gfx_targets out/lilbee-linux-x86_64-rocm.gfx.txt; fi
-  wheels=(out/*.whl)
-  bash tools/wheel-build/check_llama_wheel.sh "${wheels[0]}"
-  # Only a wheel that passed its checks reaches the output folder.
+  # The archive sorts before its sha256 file.
+  archives=(out/llama.cpp-*)
+  bash tools/wheel-build/check_llama_pack.sh "${archives[0]}"
+  # Only a pack that passed its checks reaches the output folder.
   mkdir -p "${OUT}"
   cp out/* "${OUT}/"
 }

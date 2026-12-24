@@ -30,7 +30,7 @@ NEEDS: dict[str, tuple[str, ...]] = {
     "zstandard": (),
 }
 # The stand-in builds only with the tools that are installed, so an isolated build fails.
-BUILD = """import os, shutil, subprocess, sys
+BUILD = """import os, sys
 import packaging, pyproject_hooks, setuptools
 args = sys.argv[1:]
 if "--no-isolation" not in args:
@@ -41,13 +41,15 @@ if os.environ.get("STEP_LOG"):
     call = " ".join(args[: args.index("--outdir")])
     with open(os.environ["STEP_LOG"], "a") as log:
         log.write("build " + call + " | cwd=" + os.path.basename(os.getcwd()) + "\\n")
-if shutil.which("tei-wheel-pack"):
-    expression = os.path.join(out, "expression.txt")
-    subprocess.check_call(["tei-wheel-pack", out, expression, os.environ["PLATFORM"]])
 """
-WHEEL = """import sys
+WHEEL = """import pathlib, sys, zipfile
 import packaging
-assert sys.argv[1:4] == ["tags", "--remove", "--platform-tag"], sys.argv
+assert sys.argv[1] == "pack" and sys.argv[3] == "-d", sys.argv
+tree, out = pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[4])
+with zipfile.ZipFile(out / "lilbee_engine_tei-99-py3-none-any.whl", "w") as archive:
+    for path in sorted(tree.rglob("*")):
+        if path.is_file():
+            archive.write(path, path.relative_to(tree).as_posix())
 """
 SCRIPTS = {
     "cmake": {"cmake": "#!/bin/sh\necho stand-in cmake\n"},

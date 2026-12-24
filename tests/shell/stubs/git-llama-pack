@@ -4,7 +4,6 @@
 #
 # Reads:
 #   PACK_LOG     a file that receives one line per call (required)
-#   EMPTY_LICENSE  when set, the licence file of llama-swap is empty
 
 set -euo pipefail
 
@@ -28,12 +27,6 @@ source_file() {  # path line...
   printf '%s\n' "$@" > "${path}"
 }
 case "${dest##*/}" in
-  llama-swap)
-    source_file LICENSE.md "llama-swap licence"
-    [ -z "${EMPTY_LICENSE-}" ] || : > "${dest}/LICENSE.md" ;;
-  gguf-parser-go)
-    source_file LICENSE "gguf-parser licence"
-    mkdir -p "${dest}/cmd/gguf-parser" ;;
   cccl-src)
     source_file LICENSE "CCCL licence" ;;
   llama.cpp)

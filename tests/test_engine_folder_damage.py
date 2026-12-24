@@ -290,7 +290,7 @@ def test_the_folders_that_hold_no_engine_are_not_named(root: Path) -> None:
     for stray in ("Thumbs.db", ".DS_Store", "tei-1-py3-none-any.whl"):
         (root / ENGINE / stray).write_text("x", encoding="utf-8")
     (root / "packs").mkdir()
-    (root / "packs" / "tei-1-cpu.whl").write_text("pack", encoding="utf-8")
+    (root / "packs" / "tei-1-cpu.tar.gz").write_text("pack", encoding="utf-8")
     (root / "mlx").mkdir()
     code, body = _cli_json("list")
     assert (code, body["damaged"]) == (0, [])

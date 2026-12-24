@@ -14,12 +14,10 @@ import stat
 import sys
 import time
 import uuid
-import zipfile
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from email import message_from_string
 from functools import partial
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
@@ -33,6 +31,7 @@ from lilbee.catalog.download import (
 from lilbee.catalog.download_progress import ProgressCallback
 from lilbee.core.file_replace import replace_past_sharing_refusal
 from lilbee.core.security import FileLockUnavailableError, file_lock
+from lilbee.providers.fleet import engine_archive
 from lilbee.providers.fleet.build_use import (
     BuildInUseError,
     build_in_use,
@@ -43,7 +42,7 @@ from lilbee.providers.fleet.build_use import (
 )
 from lilbee.providers.fleet.engine_crates import MPL_CRATE_CHECKSUMS, MPL_PYPI_CHECKSUMS
 from lilbee.providers.fleet.engine_record import PACKAGES_URL
-from lilbee.providers.fleet.wheel_server import repeated_entries, server_entry, server_problems
+from lilbee.providers.fleet.wheel_server import holds_library, repeated_entries
 from lilbee.runtime.cancellation import CancelSignal
 
 log = logging.getLogger(__name__)
@@ -131,7 +130,7 @@ def _mpl_pointer(text: str) -> bool:
 
 
 # The pin of an engine carries no archive, so the pin check only screens the licence terms. The
-# wheel check and the staged-tree check hold every install, and each one needs the notice file
+# archive check holds every install, and each one needs the notice file
 # of a term in this table: a pin that names the term gets no build without it.
 NOTICE_RULES: Mapping[str, NoticeRule] = {
     "LicenseRef-NVIDIA-CUDA-EULA": NoticeRule("NOTICE-NVIDIA-CUDA", _holds(r"\S")),
@@ -167,7 +166,7 @@ NOTICE_RULES: Mapping[str, NoticeRule] = {
         ),
         carries_copyleft=True,
     ),
-    # The ittnotify code is BSD-3-Clause or GPL-2.0-only, at the choice of the user: the wheel
+    # The ittnotify code is BSD-3-Clause or GPL-2.0-only, at the choice of the user: the pack
     # takes the BSD-3-Clause terms and keeps the GPL-2.0 text that Intel ships beside them.
     "LicenseRef-ittnotify-GPL-2.0-option": NoticeRule(
         "NOTICE-ittnotify-GPL-2.0",
@@ -188,6 +187,7 @@ _COPYLEFT_LIBRARIES = re.compile(
 )
 _LIBRARY_SUFFIXES = (".so", ".dylib", ".dll")
 _STATIC_ARCHIVE_SUFFIX = ".a"
+_NOTICE_DIR = "licenses"
 LOCK_DIR = ".locks"
 _LOCK_TIMEOUT_S = 300.0
 _COPY_CHUNK_BYTES = 1024 * 1024
@@ -216,24 +216,28 @@ _STAYS = "lilbee cannot delete %s. Correct its permissions; the next start remov
 _READ_ONLY = "The folder %s is read-only, so %s stays. Make it writable; the next start removes it."
 _LICENCE_JOINER = re.compile(r"\s+(?:OR|AND)\s+")
 PACK_DIR = "packs"
+PACK_FILE = "pack.json"
+_PACK_SUFFIX = ".zip" if sys.platform == "win32" else ".tar.gz"
+_PROGRAM_MODE = 0o755
+_FILE_MODE = 0o644
 # One entry per build folder; a stage folder is a dot folder, so an install in progress adds none.
 BuildStamp = tuple[tuple[str, int, int], ...]
 
 
 class ChecksumError(Exception):
-    """The wheel does not match the sha256 in the pin."""
+    """The pack does not match the sha256 in the pin."""
 
 
 class LicenceRefusedError(Exception):
     """A licence of the engine is not on the permissive list."""
 
 
-class UnsafeWheelError(Exception):
-    """The wheel holds an entry outside its install directory, or no usable server."""
+class UnsafeArchiveError(Exception):
+    """The pack breaks a member rule, or has no usable server."""
 
 
 class EngineConflictError(Exception):
-    """A build of the same engine, version and backend exists with a different wheel."""
+    """A build of the same engine, version and backend exists with a different pack."""
 
 
 class MissingPackError(Exception):
@@ -259,15 +263,15 @@ def missing_pack_text(subject: str, pack: Path, cause: BaseException) -> str:
 
 
 class PackUrlError(Exception):
-    """The pin names a download url outside the pack index."""
+    """The pin names a download url outside the pack release address."""
 
 
 class UnsupportedPlatformError(Exception):
-    """The pin lists no wheel for this platform."""
+    """The pin lists no pack for this platform."""
 
 
 class EngineDiskError(Exception):
-    """The volume of the engines root has too little free space for the wheel."""
+    """The volume of the engines root has too little free space for the pack."""
 
 
 class EngineInUseError(Exception):
@@ -333,7 +337,7 @@ class StorePathError(Exception):
 
 @dataclass(frozen=True)
 class PlatformAsset:
-    """One downloadable wheel of a pin, for one platform."""
+    """One downloadable pack of a pin, for one platform."""
 
     url: str
     sha256: str
@@ -343,7 +347,7 @@ class PlatformAsset:
 
 @dataclass(frozen=True)
 class PinLock:
-    """The pin of one engine build: name, version, backend, licences and wheel digest."""
+    """The pin of one engine build: name, version, backend, licences and pack digest."""
 
     engine: str
     version: str
@@ -352,9 +356,9 @@ class PinLock:
     licences: tuple[str, ...]
     sha256: str
     tool: str
-    """The file name of the engine server in the wheel."""
+    """The file name of the engine server in the pack."""
     libraries: tuple[str, ...] = ()
-    """The shared libraries, by name without prefix or suffix, that the wheel must hold."""
+    """The shared libraries, by name without prefix or suffix, that the pack must hold."""
 
     def __post_init__(self) -> None:
         for part in (self.engine, self.version, self.backend):
@@ -411,7 +415,7 @@ def _check_licences(lock: PinLock) -> None:
     if not lock.licences:
         raise LicenceRefusedError(f"Engine {lock.engine} {lock.version} lists no licence.")
     for expression in lock.licences:
-        # A pin has no archive, so it cannot hold the notice; the wheel check requires it.
+        # A pin has no archive, so it cannot hold the notice; the archive check requires it.
         if not licence_permitted(expression, frozenset(r.file for r in NOTICE_RULES.values())):
             raise LicenceRefusedError(
                 f"Engine {lock.engine} {lock.version} uses the licence {expression!r}, "
@@ -464,67 +468,75 @@ def _require_pinned(lock: PinLock, digest: str, source: Path | None) -> None:
     )
 
 
-def check_wheel(lock: PinLock, wheel: Path) -> None:
-    """Refuse *wheel* as the install does; the pack release runs it before it ships a wheel."""
-    _check_wheel(lock, wheel)
+def _relative_path(name: str) -> bool:
+    """True for a plain path inside the pack root, in the one form that names its file."""
+    path = PurePosixPath(name)
+    return (
+        name == path.as_posix()
+        and name != "."
+        and "\\" not in name
+        and "\0" not in name
+        and not path.is_absolute()
+        and not PureWindowsPath(name).drive
+        and ".." not in path.parts
+    )
 
 
-def _check_wheel(lock: PinLock, wheel: Path) -> None:
-    with zipfile.ZipFile(wheel) as archive:
-        _refuse_escaping_entries(lock, archive)
-        _refuse_linked_binary(lock, archive)
-        text = _pack_metadata(lock, archive)
-        found = [(name, info) for info in archive.infolist() if (name := _notice_name(info))]
-        _refuse_repeated_notices(lock, [info.filename for _, info in found])
-        # The METADATA and notice refusals name their own ambiguity, so they run first.
-        _refuse_repeated_entries(lock, archive)
-        notices = _verified_notices((name, _read_entry(archive, info)) for name, info in found)
-        _refuse_copyleft_files(
-            lock,
-            (
-                (info.filename, partial(archive.read, info))
-                for info in archive.infolist()
-                if not info.is_dir()
-            ),
-            _declared_terms(text),
-        )
-        _check_declared_licence(lock, text, notices)
-        _refuse_unusable_server(lock, archive)
+def _refuse_member(lock: PinLock, member: engine_archive.ArchiveMember) -> None:
+    """Refuse a member that is not a regular file of mode 755 or 644 inside the pack root."""
+    name = member.name
+    if not member.regular:
+        fault = f"holds {name!r}, which is not a regular file"
+    elif not _relative_path(name):
+        fault = f"holds the entry {name!r}, which points outside the engine directory"
+    elif member.mode not in (_PROGRAM_MODE, _FILE_MODE):
+        fault = f"holds {name!r} with the mode {member.mode:o}, which is not 755 or 644"
+    else:
+        return
+    raise UnsafeArchiveError(f"The pack for engine {lock.engine} {lock.version} {fault}.")
 
 
-def _is_pack_metadata(name: str) -> bool:
-    """True for ``METADATA`` directly in a top-level ``*.dist-info`` folder."""
-    match name.split("/"):
-        case [folder, "METADATA"] if folder.endswith(".dist-info"):
-            return True
-        case _:
-            return False
+def check_archive(lock: PinLock, archive: Path) -> str:
+    """Refuse *archive* as the install does, and return the member that is the engine server.
+
+    The pack release runs the same check before it ships an archive.
+    """
+    modes: dict[str, int] = {}
+    names: list[str] = []
+    notices: list[tuple[str, str]] = []
+    copyleft: list[str] = []
+    document = b""
+    for member in engine_archive.members(archive):
+        _refuse_member(lock, member)
+        names.append(member.name)
+        modes[member.name] = member.mode
+        if member.name == PACK_FILE:
+            document = member.read()
+        if notice := _notice_name(member.name):
+            notices.append((notice, member.read().decode("utf-8", errors="replace")))
+        if _is_copyleft_file(member.name, member.read):
+            copyleft.append(member.name)
+    _refuse_repeated_entries(lock, names)
+    expression = _declared_licence(lock, document)
+    _refuse_copyleft_files(lock, copyleft, _licence_terms(expression))
+    _check_declared_licence(lock, expression, _verified_notices(notices))
+    return _server_of(lock, modes)
 
 
-def _pack_metadata(lock: PinLock, archive: zipfile.ZipFile) -> str | None:
-    """The METADATA text of the top-level ``*.dist-info``; nested ones belong to bundled code."""
-    infos = [info for info in archive.infolist() if _is_pack_metadata(info.filename)]
-    if len(infos) > 1:
+def _declared_licence(lock: PinLock, document: bytes) -> str:
+    """The licence expression of ``pack.json``; empty for a pack that states none."""
+    if not document:
+        return ""
+    try:
+        stated = json.loads(document)
+    except ValueError as exc:
         raise LicenceRefusedError(
-            f"The wheel for engine {lock.engine} {lock.version} holds two METADATA files, "
-            f"{infos[0].filename!r} and {infos[1].filename!r}, so lilbee cannot tell which "
-            "one declares its licence."
-        )
-    return archive.read(infos[0]).decode("utf-8") if infos else None
-
-
-def _read_entry(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> str:
-    return archive.read(info).decode("utf-8", errors="replace")
-
-
-def _refuse_repeated_notices(lock: PinLock, entries: list[str]) -> None:
-    """Refuse a wheel that holds one notice entry twice: the check and the unpack differ."""
-    repeated = sorted(name for name in set(entries) if entries.count(name) > 1)
-    if repeated:
-        raise LicenceRefusedError(
-            f"The wheel for engine {lock.engine} {lock.version} holds two entries named "
-            f"{repeated[0]!r}, so lilbee cannot tell which one is the notice."
-        )
+            f"The pack for engine {lock.engine} {lock.version} holds a {PACK_FILE} that is "
+            "not JSON, so lilbee cannot tell its licence."
+        ) from exc
+    # pack.json is untrusted JSON: any shape parses.
+    expression = stated.get("license") if isinstance(stated, dict) else None
+    return expression if isinstance(expression, str) else ""
 
 
 def _utf16_without_mark(data: bytes) -> str | None:
@@ -563,10 +575,7 @@ def _is_accepted_copyleft_notice(name: str, declared: frozenset[str]) -> bool:
     The declared-licence check reads the text of the notice with the same rule.
     """
     return any(
-        rule.carries_copyleft
-        and term in declared
-        and name.split("/")[1:] == ["licenses", rule.file]
-        and name.split("/")[0].endswith(".dist-info")
+        rule.carries_copyleft and term in declared and name == f"{_NOTICE_DIR}/{rule.file}"
         for term, rule in NOTICE_RULES.items()
     )
 
@@ -589,104 +598,73 @@ def _is_copyleft_file(name: str, read: Callable[[], bytes]) -> bool:
     )
 
 
-def _refuse_copyleft_files(
-    lock: PinLock,
-    files: Iterable[tuple[str, Callable[[], bytes]]],
-    declared: frozenset[str] = frozenset(),
-) -> None:
-    """Refuse a build that carries a GPL, AGPL or LGPL file, whatever its METADATA declares.
+def _refuse_copyleft_files(lock: PinLock, found: list[str], declared: frozenset[str]) -> None:
+    """Refuse a pack that carries a GPL, AGPL or LGPL file, whatever it declares.
 
     The one exception is a notice that a rule keeps, when the declared terms name it.
     """
-    for name, read in files:
-        if _is_accepted_copyleft_notice(name, declared):
-            continue
-        if _is_copyleft_file(name, read):
+    for name in found:
+        if not _is_accepted_copyleft_notice(name, declared):
             raise LicenceRefusedError(
                 f"The build of engine {lock.engine} {lock.version} carries a GPL, AGPL or "
                 f"LGPL file: {name!r}. That licence is not on the permissive list."
             )
 
 
-def _notice_name(info: zipfile.ZipInfo) -> str | None:
-    """The name of a notice file directly in a top-level ``*.dist-info/licenses``."""
-    match info.filename.split("/"):
-        case [folder, "licenses", name] if folder.endswith(".dist-info"):
-            return name if any(name == rule.file for rule in NOTICE_RULES.values()) else None
+def _notice_name(name: str) -> str | None:
+    """The file name of a notice directly in the ``licenses`` folder of the pack."""
+    match name.split("/"):
+        case [folder, file] if folder == _NOTICE_DIR:
+            return file if any(file == rule.file for rule in NOTICE_RULES.values()) else None
         case _:
             return None
 
 
-def _declared_terms(metadata_text: str | None) -> frozenset[str]:
-    """The terms of the ``License-Expression`` of a METADATA text."""
-    metadata = message_from_string(metadata_text) if metadata_text else None
-    expression = (metadata.get("License-Expression") if metadata else None) or ""
+def _licence_terms(expression: str) -> frozenset[str]:
+    """The terms of a licence expression."""
     return frozenset(term for term in _LICENCE_JOINER.split(expression.strip()) if term)
 
 
 def _check_declared_licence(
-    lock: PinLock, metadata_text: str | None, notices: frozenset[str] = frozenset()
+    lock: PinLock, expression: str, notices: frozenset[str] = frozenset()
 ) -> None:
-    """Refuse unless the METADATA text declares a permitted ``License-Expression``."""
-    metadata = message_from_string(metadata_text) if metadata_text else None
-    expression = (metadata.get("License-Expression") if metadata else None) or ""
+    """Refuse unless the pack declares a permitted licence expression."""
     if not licence_permitted(expression, notices):
         raise LicenceRefusedError(
-            f"The wheel for engine {lock.engine} {lock.version} declares the licence "
+            f"The pack for engine {lock.engine} {lock.version} declares the licence "
             f"{expression!r}, which is not on the permissive list."
         )
 
 
-def _leaves_directory(name: str) -> bool:
-    """True when the zip entry *name* is absolute, has a drive, or climbs out with ``..``."""
-    flat = name.replace("\\", "/")
-    return (
-        PurePosixPath(flat).is_absolute()
-        or bool(PureWindowsPath(flat).drive)
-        or ".." in PurePosixPath(flat).parts
-    )
-
-
-def _refuse_escaping_entries(lock: PinLock, archive: zipfile.ZipFile) -> None:
-    for name in archive.namelist():
-        if _leaves_directory(name):
-            raise UnsafeWheelError(
-                f"The wheel for engine {lock.engine} {lock.version} holds the entry {name!r}, "
-                f"which points outside the engine directory."
-            )
-
-
-def _refuse_linked_binary(lock: PinLock, archive: zipfile.ZipFile) -> None:
-    name = _binary_of(archive, lock.tool)
-    if name is not None and stat.S_ISLNK(archive.getinfo(name).external_attr >> 16):
-        raise UnsafeWheelError(
-            f"The wheel for engine {lock.engine} {lock.version} holds the tool {name!r} "
-            f"as a symbolic link."
-        )
-
-
-def _refuse_repeated_entries(lock: PinLock, archive: zipfile.ZipFile) -> None:
-    """Refuse a wheel that holds one entry name twice: readers disagree on which copy to take."""
-    repeated = repeated_entries(archive.namelist())
+def _refuse_repeated_entries(lock: PinLock, names: list[str]) -> None:
+    """Refuse a pack that holds one name twice: readers disagree on which copy to take."""
+    repeated = repeated_entries(names)
     if repeated:
-        names = ", ".join(f"{name!r} ({count} entries)" for name, count in repeated.items())
-        raise UnsafeWheelError(
-            f"The wheel for engine {lock.engine} {lock.version} repeats entry names: {names}. "
+        listed = ", ".join(f"{name!r} ({count} entries)" for name, count in repeated.items())
+        raise UnsafeArchiveError(
+            f"The pack for engine {lock.engine} {lock.version} repeats entry names: {listed}. "
             "lilbee cannot tell which copy to install."
         )
 
 
-def _refuse_unusable_server(lock: PinLock, archive: zipfile.ZipFile) -> None:
-    problems = server_problems(archive, lock.tool, lock.libraries)
-    if problems:
-        raise UnsafeWheelError(
-            f"The wheel for engine {lock.engine} {lock.version} {'; '.join(problems)}."
+def _server_of(lock: PinLock, modes: Mapping[str, int]) -> str:
+    """The server in ``bin/``; refuses a pack with no server that can run, or a missing library."""
+    server = next((n for n in (f"bin/{lock.tool}", f"bin/{lock.tool}.exe") if n in modes), None)
+    if server is None:
+        problems = [f"has no {lock.tool} in its bin directory"]
+    else:
+        problems = [
+            f"has no library file for {library!r}"
+            for library in lock.libraries
+            if not holds_library(modes, library)
+        ]
+        if not server.endswith(".exe") and not modes[server] & stat.S_IXUSR:
+            problems.insert(0, f"holds {server!r} without the execute bit")
+    if server is None or problems:
+        raise UnsafeArchiveError(
+            f"The pack for engine {lock.engine} {lock.version} {'; '.join(problems)}."
         )
-
-
-def _binary_of(archive: zipfile.ZipFile, tool: str) -> str | None:
-    """The ``<package>/bin/<tool>`` file of the wheel, as a POSIX path; None when it has none."""
-    return server_entry(archive.namelist(), tool)
+    return server
 
 
 def _binary_usable(binary: Path, directory: Path) -> bool:
@@ -709,16 +687,6 @@ def _binary_usable(binary: Path, directory: Path) -> bool:
 def scratch_name(prefix: str) -> str:
     """A folder name of *prefix* and a short random id."""
     return f"{prefix}{uuid.uuid4().hex[:_SCRATCH_ID_CHARS]}"
-
-
-def _unpack(wheel: Path, stage: Path) -> None:
-    with zipfile.ZipFile(wheel) as archive:
-        archive.extractall(stage)
-        for info in archive.infolist():
-            mode = info.external_attr >> 16
-            if stat.S_ISREG(mode) and mode & stat.S_IXUSR:
-                target = stage / info.filename
-                target.chmod(target.stat().st_mode | stat.S_IXUSR)
 
 
 def _any_in_use(
@@ -1045,8 +1013,9 @@ class EngineStore:
         return tuple(found)
 
     def pack_path(self, lock: PinLock) -> Path:
-        """Where a hand-copied wheel of *lock* is looked up."""
-        return self.root / PACK_DIR / f"{lock.engine}-{lock.version}-{lock.backend}.whl"
+        """Where a hand-copied pack of *lock* is looked up."""
+        name = f"{lock.engine}-{lock.version}-{lock.backend}{_PACK_SUFFIX}"
+        return self.root / PACK_DIR / name
 
     def complete_build(self, lock: PinLock) -> Path | None:
         """The directory of the complete build of *lock*, None when absent or damaged.
@@ -1061,12 +1030,12 @@ class EngineStore:
         if existing.sha256.lower() != lock.sha256.lower():
             raise EngineConflictError(
                 f"Engine {lock.engine} {lock.version} ({lock.backend}) is installed "
-                f"from a different wheel than its pin. Run lilbee engine install {lock.engine}."
+                f"from a different pack than its pin. Run lilbee engine install {lock.engine}."
             )
         return existing.path
 
     def _build_from_pin(self, lock: PinLock) -> Path | None:
-        """``complete_build``, but None for a build from another wheel: an install replaces it."""
+        """``complete_build``, but None for a build from another pack: an install replaces it."""
         try:
             return self.complete_build(lock)
         except EngineConflictError:
@@ -1080,13 +1049,13 @@ class EngineStore:
             return found
         pack = self.pack_path(lock)
         if pack.is_file():
-            return self.install_from_wheel(lock, pack)
+            return self.install_from_archive(lock, pack)
         with partial_folder(self.root, f"{lock.engine}-{lock.backend}", lock.sha256) as held:
             found = self._build_from_pin(lock)
             if found is not None:
                 return found
             try:
-                wheel = fetch(lock, held)
+                downloaded = fetch(lock, held)
             except (OSError, RuntimeError) as exc:
                 raise MissingPackError(
                     missing_pack_text(
@@ -1094,7 +1063,7 @@ class EngineStore:
                     )
                 ) from exc
             try:
-                return self._install_private(lock, wheel, file_digest(wheel), None)
+                return self._install_private(lock, downloaded, file_digest(downloaded), None)
             finally:
                 _clean_up(held)
 
@@ -1111,16 +1080,16 @@ class EngineStore:
             _clean_up(scratch)
             _unlink_lock_file(scratch_lock)
 
-    def install_from_wheel(self, lock: PinLock, wheel: Path) -> Path:
-        """Install a private copy of *wheel* as the build of *lock*; return the build directory.
+    def install_from_archive(self, lock: PinLock, archive: Path) -> Path:
+        """Install a private copy of *archive* as the build of *lock*; return the build directory.
 
-        A rewrite of *wheel* after the copy cannot reach the install.
+        A rewrite of *archive* after the copy cannot reach the install.
         """
         _check_licences(lock)
         with self._scratch() as scratch:
             scratch.mkdir()
-            copy = scratch / wheel.name
-            return self._install_private(lock, copy, copy_with_digest(wheel, copy), wheel)
+            copy = scratch / archive.name
+            return self._install_private(lock, copy, copy_with_digest(archive, copy), archive)
 
     def _refuse_held_replace(self, lock: PinLock) -> None:
         """Refuse to replace a damaged build while a launch uses it, as remove does."""
@@ -1132,14 +1101,14 @@ class EngineStore:
             )
 
     def _install_private(
-        self, lock: PinLock, wheel: Path, digest: str, source: Path | None
+        self, lock: PinLock, archive: Path, digest: str, source: Path | None
     ) -> Path:
-        """Install the private file *wheel* once *digest* and the wheel checks match the pin.
+        """Install the private file *archive* once *digest* and the archive check match the pin.
 
         *source* is the file the user copied, or None for a download.
         """
         _require_pinned(lock, digest, source)
-        _check_wheel(lock, wheel)
+        binary = check_archive(lock, archive)
         final = self.build_dir(lock)
         with file_lock(self.root / LOCK_DIR / lock.engine, _LOCK_TIMEOUT_S):
             if self._build_from_pin(lock) is not None:
@@ -1148,15 +1117,13 @@ class EngineStore:
             stage = final.parent / scratch_name(STAGE_PREFIX)
             final.parent.mkdir(parents=True, exist_ok=True)
             try:
-                _unpack(wheel, stage)
-                with zipfile.ZipFile(wheel) as archive:
-                    binary = _binary_of(archive, lock.tool)
+                engine_archive.unpack(archive, stage)
                 self._swap_in(lock, stage, binary)
             finally:
                 _clean_up(stage)
         return final
 
-    def _swap_in(self, lock: PinLock, stage: Path, binary: str | None) -> None:
+    def _swap_in(self, lock: PinLock, stage: Path, binary: str) -> None:
         """Write the record into *stage*, then rename it onto the final name.
 
         A build folder in that place is moved aside first and deleted last, so a failure
@@ -1478,7 +1445,7 @@ def fetch_frozen(
     on_retry: RetryCallback | None = None,
     cancel: CancelSignal | None = None,
 ) -> Path:
-    """Download the wheel of *lock* for the cell *platform* into *dest*, unchecked.
+    """Download the pack of *lock* for the cell *platform* into *dest*, unchecked.
 
     A pin with no cells ships as a pack only, so it has nothing to download.
     """
@@ -1492,12 +1459,12 @@ def fetch_frozen(
     if not PACKAGES_URL:
         raise PackUrlError(
             f"Engine {lock.engine} {lock.version} cannot download: this build of lilbee "
-            "lists no pack index."
+            "lists no pack release address."
         )
     if not asset.url.startswith(PACKAGES_URL):
         raise PackUrlError(
-            f"Engine {lock.engine} {lock.version} points at {asset.url}, which is not on "
-            f"the pack index {PACKAGES_URL}. lilbee downloads packs from the index only."
+            f"Engine {lock.engine} {lock.version} points at {asset.url}, which is not under "
+            f"the pack release address {PACKAGES_URL}. lilbee downloads packs from there only."
         )
     shortfall = pack_shortfall(dest, asset.url, asset.size)
     if shortfall is not None:
@@ -1524,8 +1491,9 @@ __all__ = [
     "PinLock",
     "PlatformAsset",
     "StorePathError",
-    "UnsafeWheelError",
+    "UnsafeArchiveError",
     "UnsupportedPlatformError",
+    "check_archive",
     "delete_tree",
     "discard_build",
     "engines_root",

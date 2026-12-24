@@ -23,7 +23,7 @@ from lilbee.providers.fleet.engine_store import (
     MissingPackError,
     PackUrlError,
     PinLock,
-    UnsafeWheelError,
+    UnsafeArchiveError,
     UnsupportedPlatformError,
     engines_root,
     fetch_frozen,
@@ -65,7 +65,7 @@ INSTALL_REFUSALS = (
     LicenceRefusedError,
     MissingPackError,
     PackUrlError,
-    UnsafeWheelError,
+    UnsafeArchiveError,
     UnsupportedOsError,
     UnsupportedPlatformError,
     OSError,
@@ -202,7 +202,7 @@ def _pack_advice(host: HostCaps) -> str:
 
 
 def install_pack(
-    wheel: Path | None = None,
+    archive: Path | None = None,
     *,
     on_progress: ProgressCallback | None = None,
     on_retry: RetryCallback | None = None,
@@ -210,7 +210,7 @@ def install_pack(
 ) -> PinLock:
     """Install the llama.cpp pack once; a second caller waits and finds it installed.
 
-    The download runs under one lock per engine, so two first uses fetch the wheel once.
+    The download runs under one lock per engine, so two first uses fetch the pack once.
     A pack copied into the packs folder by hand is used with no download. The warning for a
     GPU the CPU pack cannot use (NVIDIA below the CUDA pack, AMD or Intel) comes only with a
     download. *on_progress*
@@ -231,8 +231,8 @@ def install_pack(
         )
 
     with file_lock(store.root / ".locks" / f"first-use-{lock.engine}", _FIRST_USE_LOCK_S):
-        if wheel is not None:
-            store.install_from_wheel(lock, wheel)
+        if archive is not None:
+            store.install_from_archive(lock, archive)
         else:
             store.ensure(lock, download)
     _refusals.forget((str(store.root), lock.version, cell))

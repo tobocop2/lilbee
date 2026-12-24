@@ -14,11 +14,10 @@ import io
 import os
 import random
 import shutil
-import stat
 import tarfile
+import tempfile
 import threading
 import time
-import zipfile
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -38,6 +37,7 @@ from lilbee.providers.fleet.binary import EngineTool
 from lilbee.providers.fleet.engine_store import PACK_DIR, EngineStore, engines_root
 from lilbee.providers.fleet.engines import choice
 from lilbee.providers.fleet.engines.base import EngineName
+from tests._archives import Member, make_pack
 from tests._pack_server import PackServer, pack_server
 from tests.conftest import make_mock_services
 from tests.test_engine_install import ENGINE, StandIn
@@ -79,15 +79,11 @@ def _padded(seed: int) -> bytes:
 
 
 def _wheel_bytes(seed: int) -> bytes:
-    package = "lilbee_engine_fx"
-    out = io.BytesIO()
-    with zipfile.ZipFile(out, "w") as archive:
-        tool = zipfile.ZipInfo(f"{package}/bin/server")
-        tool.external_attr = (stat.S_IFREG | 0o755) << 16
-        archive.writestr(tool, "#!/bin/sh\n")
-        archive.writestr(f"{package}/pad.bin", _padded(seed))
-        archive.writestr(f"{package}-1.dist-info/METADATA", "License-Expression: MIT\n")
-    return out.getvalue()
+    """A pack archive of about ``PAD_BYTES``; its bytes follow *seed*."""
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "pack.tar.gz"
+        make_pack(path, extra=[Member("pad.bin", _padded(seed))])
+        return path.read_bytes()
 
 
 def _tar_bytes(seed: int) -> bytes:

@@ -139,9 +139,9 @@ _ROCM_GFX = frozenset(
     }
 )
 _PACK_LICENCES = ["MIT"]
-# The pack build names the wheel 1.<N>.<release build> for the upstream tag b<N>.
+# The pack build gives a pack the version 1.<N>.<release build> for the upstream tag b<N>.
 _UPSTREAM_TAG = LLAMA_PACK_TAG
-_WHEEL_VERSION = f"1.{_UPSTREAM_TAG.removeprefix('b')}.1"
+_PACK_VERSION = f"1.{_UPSTREAM_TAG.removeprefix('b')}.1"
 
 
 def has_usable_cuda(
@@ -249,10 +249,10 @@ class LlamaCppAdapter:
 
         host = session_host()
         backend = pack_backend(host)
-        platforms = pack_platforms(self.name.value, _WHEEL_VERSION, host, backend)
+        platforms = pack_platforms(self.name.value, _PACK_VERSION, host, backend)
         return {
             "engine": self.name.value,
-            "version": _WHEEL_VERSION,
+            "version": _PACK_VERSION,
             "upstream_ref": ENGINE_LLAMA_CPP_REF,
             "backend": None,
             "tool": EngineTool.LLAMA_SERVER.value,
@@ -260,7 +260,9 @@ class LlamaCppAdapter:
             "launch": _PIN_LAUNCH,
             "platforms": platforms,
             "memory": {"sizing": _PIN_SIZING, "rule": None},
-            "licenses": pack_licences(self.name.value, host, backend, _PACK_LICENCES),
+            "licenses": pack_licences(
+                self.name.value, _PACK_VERSION, host, backend, _PACK_LICENCES
+            ),
         }
 
     def pack_pin(self) -> Mapping[str, Any]:
@@ -273,7 +275,7 @@ class LlamaCppAdapter:
         pin = dict(self.pin_record())
         pin.update(
             backend=backend,
-            sha256=pack_digest(self.name.value, _WHEEL_VERSION, host, backend),
+            sha256=pack_digest(self.name.value, _PACK_VERSION, host, backend),
         )
         return pin
 

@@ -386,7 +386,7 @@ class LemonadeAdapter:
             "launch": [_TOOL, "--port", PORT_SLOT],
             "platforms": pack_platforms(self.name.value, _VERSION, host, _BACKEND),
             "memory": {"sizing": None, "rule": MemoryKind.FIXED_RESERVE.value},
-            "licenses": pack_licences(self.name.value, host, _BACKEND, _LICENCES),
+            "licenses": pack_licences(self.name.value, _VERSION, host, _BACKEND, _LICENCES),
             "libraries": self.pack_libraries(host.os),
         }
 

@@ -358,18 +358,15 @@ def test_a_section_without_a_required_phrase_writes_no_notice(tree, phrase: str)
     assert not (tree / "NOTICE-VC").exists()
 
 
-def _wheel_with_notice(
-    path: pathlib.Path, notice: bytes, name: str = "NOTICE-MICROSOFT-VC-RUNTIME"
-) -> str:
-    """A wheel that holds *notice* in its licence folder."""
-    with zipfile.ZipFile(path, "w") as archive:
-        archive.writestr(f"lilbee_engine_llama_cpp-1.12032.1.dist-info/licenses/{name}", notice)
+def _notice_file(path: pathlib.Path, notice: bytes) -> str:
+    """A file that holds *notice*, as the licence folder of a pack does."""
+    path.write_bytes(notice)
     return str(path)
 
 
-def _verify(docx: pathlib.Path, wheel: str) -> subprocess.CompletedProcess[str]:
+def _verify(docx: pathlib.Path, notice: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, "-I", str(_VERIFY), "--verify", str(docx), wheel],
+        [sys.executable, "-I", str(_VERIFY), "--verify", str(docx), notice],
         capture_output=True,
         encoding="utf-8",
         check=False,
@@ -387,47 +384,46 @@ def built(tree) -> pathlib.Path:
     return tree
 
 
-def test_the_notice_in_a_built_wheel_decodes_as_utf8_and_holds_the_terms_line_for_line(
+def test_the_built_notice_decodes_as_utf8_and_holds_the_terms_line_for_line(
     built,
 ) -> None:
-    wheel = _wheel_with_notice(built / "ok.whl", (built / "NOTICE-VC").read_bytes())
-    result = _verify(built / "kept.docx", wheel)
+    notice = _notice_file(built / "ok", (built / "NOTICE-VC").read_bytes())
+    result = _verify(built / "kept.docx", notice)
     assert result.returncode == 0, result.stderr
 
 
-def test_a_notice_in_windows_1252_fails_the_wheel_check(built) -> None:
+def test_a_notice_in_windows_1252_fails_the_pack_check(built) -> None:
     text = (built / "NOTICE-VC").read_text(encoding="utf-8")
-    wheel = _wheel_with_notice(built / "cp.whl", text.encode("cp1252"))
-    result = _verify(built / "kept.docx", wheel)
+    notice = _notice_file(built / "cp", text.encode("cp1252"))
+    result = _verify(built / "kept.docx", notice)
     assert result.returncode == 1
     assert "the notice is not valid UTF-8" in result.stderr
 
 
-def test_a_notice_that_changes_a_line_of_the_terms_fails_the_wheel_check(built) -> None:
+def test_a_notice_that_changes_a_line_of_the_terms_fails_the_pack_check(built) -> None:
     text = (built / "NOTICE-VC").read_text(encoding="utf-8")
     changed = text.replace(f"{_LDQ}significant", "significant")
     assert changed != text
-    wheel = _wheel_with_notice(built / "line.whl", changed.encode("utf-8"))
-    result = _verify(built / "kept.docx", wheel)
+    notice = _notice_file(built / "line", changed.encode("utf-8"))
+    result = _verify(built / "kept.docx", notice)
     assert result.returncode == 1
     assert "does not hold the licence terms line for line" in result.stderr
 
 
-def test_a_notice_without_the_distributable_code_sentence_fails_the_wheel_check(built) -> None:
+def test_a_notice_without_the_distributable_code_sentence_fails_the_pack_check(built) -> None:
     text = (built / "NOTICE-VC").read_text(encoding="utf-8")
     changed = text.replace(_SENTENCE, "They are code")
     assert changed != text
-    wheel = _wheel_with_notice(built / "sentence.whl", changed.encode("utf-8"))
-    result = _verify(built / "kept.docx", wheel)
+    notice = _notice_file(built / "sentence", changed.encode("utf-8"))
+    result = _verify(built / "kept.docx", notice)
     assert result.returncode == 1
     assert f"the notice lacks the sentence '{_SENTENCE}'" in result.stderr
 
 
-def test_a_wheel_without_the_notice_fails_the_wheel_check(built) -> None:
-    wheel = _wheel_with_notice(built / "none.whl", b"x", name="NOTICE-OTHER")
-    result = _verify(built / "kept.docx", wheel)
+def test_a_missing_notice_fails_the_pack_check(built) -> None:
+    result = _verify(built / "kept.docx", str(built / "none"))
     assert result.returncode == 1
-    assert "the wheel has 0 Visual C++ runtime notices, not one" in result.stderr
+    assert "No such file" in result.stderr
 
 
 def test_the_terms_tool_refuses_a_call_with_the_wrong_arguments() -> None:

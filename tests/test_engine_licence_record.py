@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
-from importlib import resources
 from typing import Any
 
 import pytest
 
 from lilbee.catalog import runnable
 from lilbee.providers.fleet import engine_manifest, host_caps
-from lilbee.providers.fleet.engine_record import RECORD_FILE, load_licences, wheel_cell
+from lilbee.providers.fleet.engine_record import build_licences, read_record
 from lilbee.providers.fleet.engine_store import NOTICE_RULES, licence_permitted
 from lilbee.providers.fleet.engines import ik_llama, lemonade, mistral, openvino, ovms
 from lilbee.providers.fleet.engines.base import EngineName
@@ -38,7 +36,8 @@ def test_each_pin_record_states_the_licence_of_its_published_wheel(
     engine = "llama.cpp" if name is EngineName.OPENVINO else name.value
     backend = pack_backend(_host()) if name is EngineName.LLAMA else pin["backend"]
     key = engine_manifest.cell_key(_host(), backend)
-    monkeypatch.setattr(engine_manifest, "LICENCES", {engine: {key: recorded}})
+    records = {engine: {pin["version"]: {key: recorded}}}
+    monkeypatch.setattr(engine_manifest, "LICENCES", records)
     assert ADAPTERS[name].pin_record()["licenses"] == [recorded]
 
 
@@ -46,8 +45,10 @@ def test_a_cell_without_a_published_wheel_keeps_the_terms_of_its_adapter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(engine_manifest, "LICENCES", {})
-    assert engine_manifest.pack_licences("tei", _host(), "cpu", ["Apache-2.0"]) == ["Apache-2.0"]
-    assert engine_manifest.pack_licences("tei", _host(), None, ["MIT"]) == ["MIT"]
+    assert engine_manifest.pack_licences("tei", "1", _host(), "cpu", ["Apache-2.0"]) == [
+        "Apache-2.0"
+    ]
+    assert engine_manifest.pack_licences("tei", "1", _host(), None, ["MIT"]) == ["MIT"]
 
 
 def _linux_cuda_host() -> host_caps.HostCaps:
@@ -87,10 +88,15 @@ def test_an_unrecorded_cell_keeps_the_licence_terms_of_its_adapter(
     assert ADAPTERS[name].pin_record()["licenses"] == expected
 
 
-def test_every_published_wheel_has_a_permitted_licence_in_the_record() -> None:
-    record = load_licences()
+def test_every_published_pack_has_a_permitted_licence_in_the_record() -> None:
     notices = frozenset(rule.file for rule in NOTICE_RULES.values())
-    compiled = resources.files("lilbee.providers.fleet").joinpath(RECORD_FILE)
-    for row in json.loads(compiled.read_text(encoding="utf-8")):
-        parts = wheel_cell(row["file"], row["file"])
-        assert licence_permitted(record[parts.engine][parts.key], notices), row["file"]
+    record = build_licences(read_record())
+    stated = [
+        (engine, version, cell, licence)
+        for engine, versions in record.items()
+        for version, cells in versions.items()
+        for cell, licence in cells.items()
+    ]
+    assert stated
+    for engine, version, cell, licence in stated:
+        assert licence_permitted(licence, notices), (engine, version, cell)

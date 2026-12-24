@@ -21,7 +21,7 @@ from lilbee.providers.fleet.engine_store import (
 from lilbee.providers.fleet.engines import choice
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.host_caps import HostOS, collect
-from tests._published import render_table, wheel_name
+from tests._published import pack_row, render_table
 
 BASE = "https://github.com/tobocop2/lilbee-engines/releases/download/llama.cpp-b12032-1/"
 SHA = "a" * 64
@@ -62,7 +62,7 @@ def select(
 def pinned(monkeypatch: pytest.MonkeyPatch) -> None:
     """The table the generator writes for one wheel per cell of CELLS."""
     wheels = [
-        (wheel_name(EngineName.LLAMA, "b12032", key, asset.min_os), SHA, 1000)
+        (pack_row(EngineName.LLAMA, "b12032", key, asset.min_os), SHA, 1000)
         for key, asset in CELLS.items()
     ]
     monkeypatch.setattr(engine_manifest, "MANIFESTS", render_table(wheels))
@@ -302,7 +302,7 @@ def test_pin_lock_refuses_a_cell_without_a_floor_field() -> None:
 
 def table_lock(floor: str | None, sha: str = SHA) -> PinLock:
     """The lock of a pin whose platforms come from a table the generator rendered."""
-    file = wheel_name(EngineName.LLAMA, "b12032", "linux-x86_64-vulkan", floor)
+    file = pack_row(EngineName.LLAMA, "b12032", "linux-x86_64-vulkan", floor)
     rows = render_table([(file, sha, 4)])["llama.cpp"]["b12032"]
     cells = {key: PlatformAsset(**row) for key, row in rows.items()}
     return lock_with(cells)
@@ -318,9 +318,9 @@ def test_a_floor_of_the_generated_table_refuses_an_old_system() -> None:
 
 
 def mistral_metal_lock() -> PinLock:
-    """The lock of a mistral.rs Metal wheel that names macOS 15 as its floor."""
-    file = "lilbee_engine_mistral_rs-0.9.5-2.metal-py3-none-macosx_15_0_arm64.whl"
-    rows = render_table([(file, SHA, 4)])["mistral.rs"]["0.9.5"]
+    """The lock of a mistral.rs Metal pack that names macOS 15 as its floor."""
+    row = pack_row(EngineName.MISTRAL, "0.9.5", "macos-arm64-metal", "15.0")
+    rows = render_table([(row, SHA, 4)])["mistral.rs"]["0.9.5"]
     cells = {key: PlatformAsset(**row) for key, row in rows.items()}
     return PinLock("mistral.rs", "0.9.5", "metal", cells, ("MIT",), SHA, "mistralrs")
 

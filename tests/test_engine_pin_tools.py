@@ -395,18 +395,18 @@ def test_an_unknown_group_is_refused(capsys: pytest.CaptureFixture[str]) -> None
     assert "invalid" in capsys.readouterr().err
 
 
-_PINNED_WHEELS = [
-    "lilbee_engine_llama_cpp-1.5.1-1.cpu-py3-none-win_amd64.whl",
-    "lilbee_engine_ik_llama_cpp-0+gitaaaaaaaaaaaa-1.cpu-py3-none-win_amd64.whl",
-    "lilbee_engine_mistral_rs-2.0.0-1.cpu-py3-none-win_amd64.whl",
-    "lilbee_engine_tei-3.0.0-1.cpu-py3-none-win_amd64.whl",
-    "lilbee_engine_mlx-4.0.0-1.metal-py3-none-macosx_14_0_arm64.whl",
-    "lilbee_engine_ovms-5.0.0-1.openvino-py3-none-win_amd64.whl",
+_PINNED_PACKS = [
+    "llama.cpp-1.5.1-1.cpu.tar.gz",
+    "ik_llama.cpp-0+gitaaaaaaaaaaaa-1.cpu.tar.gz",
+    "mistral.rs-2.0.0-1.cpu.tar.gz",
+    "tei-3.0.0-1.cpu.tar.gz",
+    "mlx-4.0.0-1.metal.tar.gz",
+    "ovms-5.0.0-1.openvino.tar.gz",
 ]
-# Published wheels of the engine whose pinned 6.0.0 is not published.
+# Published packs of the engine whose pinned 6.0.0 is not published.
 _OTHER_VERSIONS = [
-    "lilbee_engine_lemonade-5.9.0-1.npu-py3-none-win_amd64.whl",
-    "lilbee_engine_lemonade-6.0.0.1-1.npu-py3-none-win_amd64.whl",
+    "lemonade-5.9.0-1.npu.tar.gz",
+    "lemonade-6.0.0.1-1.npu.tar.gz",
 ]
 
 
@@ -425,13 +425,13 @@ def test_each_pinned_version_without_a_published_wheel_is_named(
     )
     first = f"{_API}/tobocop2/lilbee-engine-packs/releases?per_page=100"
     second = first + "&page=2"
-    pages = {first: _PINNED_WHEELS[:3], second: [*_PINNED_WHEELS[3:], *_OTHER_VERSIONS]}
+    pages = {first: _PINNED_PACKS[:3], second: [*_PINNED_PACKS[3:], *_OTHER_VERSIONS]}
     seen: list[dict[str, str]] = []
 
     def get(url: str, *, headers: dict[str, str], **_: object) -> httpx.Response:
         seen.append(headers)
         published = {"draft": False, "assets": [{"name": name} for name in pages[url]]}
-        draft = {"draft": True, "assets": [{"name": "lilbee_engine_lemonade-6.0.0-1.whl"}]}
+        draft = {"draft": True, "assets": [{"name": "lemonade-6.0.0-1-linux-x86_64-npu.tar.gz"}]}
         links = {"Link": f'<{second}>; rel="next"'} if url == first else {}
         request = httpx.Request("GET", url)
         return httpx.Response(200, json=[published, draft], headers=links, request=request)
@@ -442,5 +442,5 @@ def test_each_pinned_version_without_a_published_wheel_is_named(
     assert capsys.readouterr().out == "Lemonade: 6.0.0\n"
     assert "Authorization" not in seen[0]
     monkeypatch.setenv("GH_TOKEN", "secret")
-    assert unpublished.published_wheels() == {*_PINNED_WHEELS, *_OTHER_VERSIONS}
+    assert unpublished.published_assets() == {*_PINNED_PACKS, *_OTHER_VERSIONS}
     assert seen[-1]["Authorization"] == "Bearer secret"

@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import subprocess
 import sys
-import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from lilbee.providers.fleet.engine_record import PACKAGES_URL, wheel_cell
+from lilbee.providers.fleet.engine_record import PACKAGES_URL
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures" / "engine_pack_releases"
@@ -53,36 +53,34 @@ def releases_by_tag() -> dict[str, dict[str, Any]]:
     return {r["tag_name"]: r for r in read_json("releases.json")}
 
 
+_ARCHIVE = re.compile(
+    r"^(?P<engine>llama\.cpp|ik_llama\.cpp|mistral\.rs|tei|mlx|ovms|lemonade)-(?P<version>[^-]+)"
+    r"-(?P<build>\d+)-(?P<platform>linux-x86_64|windows-x86_64|macos-arm64)-(?P<backend>.+?)"
+    r"\.(?:tar\.gz|zip)$"
+)
+
+
 def manifest_of(release: dict[str, Any], licences: dict[str, str]) -> dict[str, Any]:
-    """The manifest that describes every wheel of *release*."""
+    """The manifest that describes every archive of *release*."""
     files = []
-    for name, asset in sorted(pack.wheel_assets(release).items()):
-        version, backend, platform = pack.wheel_parts(name)
+    for name, asset in sorted(pack.archive_assets(release).items()):
+        fields = _ARCHIVE.match(name)
+        assert fields is not None, name
         files.append(
             {
-                "engine": wheel_cell(name, name).engine,
-                "version": version,
-                "platform": platform,
-                "backend": backend,
-                "file": name,
+                "engine": fields["engine"],
+                "version": fields["version"],
+                "build": int(fields["build"]),
+                "platform": fields["platform"],
+                "min_os": asset["min_os"],
+                "backend": fields["backend"],
                 "url": f"{PACKAGES_URL}{release['tag_name']}/{name}",
                 "sha256": pack.digest(asset),
                 "size": asset["size"],
                 "license": licences[name],
             }
         )
-    return {"schema": 1, "files": files}
-
-
-def wheel_file(folder: Path, name: str, licence: str) -> None:
-    """A wheel of *name* that holds only its METADATA."""
-    distribution, version = name.split("-")[:2]
-    with zipfile.ZipFile(folder / name, "w") as archive:
-        archive.writestr(
-            f"{distribution}-{version}.dist-info/METADATA",
-            f"Metadata-Version: 2.4\nLicense-Expression: {licence}\n\nbody\n",
-        )
-        archive.writestr("lilbee_engine/vendor/x.dist-info/METADATA", "License-Expression: MIT\n")
+    return {"schema": 2, "files": files}
 
 
 @dataclass

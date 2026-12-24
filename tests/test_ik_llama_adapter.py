@@ -5,14 +5,14 @@ from __future__ import annotations
 import dataclasses
 import fnmatch
 import hashlib
+import io
 import json
 import os
 import re
 import shutil
-import stat
 import subprocess
 import sys
-import zipfile
+import tarfile
 from pathlib import Path
 from typing import Any, cast
 
@@ -34,7 +34,7 @@ from lilbee.providers.fleet.engine_store import (
     NOTICE_RULES,
     EngineStore,
     PinLock,
-    UnsafeWheelError,
+    UnsafeArchiveError,
     engines_root,
     licence_permitted,
 )
@@ -48,6 +48,7 @@ from lilbee.providers.fleet.engines.ovms import OvmsAdapter
 from lilbee.providers.fleet.host_caps import NO_NVIDIA_DRIVER, collect
 from lilbee.providers.fleet.memory_types import MemoryRequest
 from lilbee.providers.roles import RoleTarget, WorkerRole
+from tests._archives import PACK_SUFFIX, Member, make_pack
 from tests._pack_workflow import (
     Cell,
     cells_below_the_record,
@@ -73,15 +74,8 @@ def _host(system: str, machine: str, flags: list[str] | None) -> Any:
 
 
 def _make_wheel(path: Path, *, libraries: bool = True) -> str:
-    with zipfile.ZipFile(path, "w") as archive:
-        tool = zipfile.ZipInfo("lilbee_engine_ik/bin/llama-server")
-        tool.external_attr = (stat.S_IFREG | 0o755) << 16
-        archive.writestr(tool, "#!/bin/sh\n")
-        if libraries:
-            archive.writestr("lilbee_engine_ik/bin/libggml.so", "x")
-            archive.writestr("lilbee_engine_ik/bin/libllama.so", "x")
-        archive.writestr("lilbee_engine_ik-1.dist-info/METADATA", "License-Expression: MIT\n")
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    names = ("bin/libggml.so", "bin/libllama.so") if libraries else ()
+    return make_pack(path, tool="llama-server", extra=[Member(name, "x") for name in names])
 
 
 @pytest.fixture(autouse=True)
@@ -96,7 +90,7 @@ def _isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 @pytest.fixture
 def build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Install a fixture pack as the pinned build; the pin takes the digest of that pack."""
-    wheel = tmp_path / "ik.whl"
+    wheel = tmp_path / "ik.tar.gz"
     sha = _make_wheel(wheel)
     publish(monkeypatch, EngineName.IK_LLAMA, sha)
     lock = PinLock(
@@ -108,7 +102,7 @@ def build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         sha,
         "llama-server",
     )
-    return EngineStore(engines_root(cfg.models_dir)).install_from_wheel(lock, wheel)
+    return EngineStore(engines_root(cfg.models_dir)).install_from_archive(lock, wheel)
 
 
 def _pin_licences_are_permitted(pin: dict[str, Any]) -> bool:
@@ -136,20 +130,20 @@ def test_the_pin_expects_no_shared_library() -> None:
 
 
 def test_the_static_server_only_pack_installs_from_the_pin(tmp_path: Path) -> None:
-    wheel = tmp_path / "ik.whl"
+    wheel = tmp_path / "ik.tar.gz"
     sha = _make_wheel(wheel, libraries=False)
     lock = choice.pin_lock({**IK_LLAMA.pin_record(), "sha256": sha})
-    root = EngineStore(engines_root(cfg.models_dir)).install_from_wheel(lock, wheel)
+    root = EngineStore(engines_root(cfg.models_dir)).install_from_archive(lock, wheel)
     assert lock.libraries == ()
-    assert (root / "lilbee_engine_ik" / "bin" / "llama-server").is_file()
+    assert (root / "bin" / "llama-server").is_file()
 
 
 def test_the_llama_cpp_pin_refuses_the_one_ggml_library_layout(tmp_path: Path) -> None:
-    wheel = tmp_path / "ik.whl"
+    wheel = tmp_path / "ik.tar.gz"
     sha = _make_wheel(wheel)
     lock = choice.pin_lock({**LLAMA.pin_record(), "backend": "cpu", "sha256": sha})
-    with pytest.raises(UnsafeWheelError, match="no library file for 'ggml-base'"):
-        EngineStore(engines_root(cfg.models_dir)).install_from_wheel(lock, wheel)
+    with pytest.raises(UnsafeArchiveError, match="no library file for 'ggml-base'"):
+        EngineStore(engines_root(cfg.models_dir)).install_from_archive(lock, wheel)
 
 
 def test_the_engine_is_registered_and_does_not_ship_in_the_package() -> None:
@@ -174,11 +168,11 @@ def test_a_record_of_another_wheel_leaves_the_engine_not_installed(
     publish(monkeypatch, EngineName.IK_LLAMA, "1" * 64)
     with caplog.at_level("WARNING"):
         assert EngineName.IK_LLAMA not in installed_engines()
-    assert "different wheel" in caplog.text
+    assert "different pack" in caplog.text
 
 
 def test_binary_is_the_server_of_the_installed_build(build: Path) -> None:
-    assert IK_LLAMA.binary() == build / "lilbee_engine_ik" / "bin" / "llama-server"
+    assert IK_LLAMA.binary() == build / "bin" / "llama-server"
 
 
 def test_binary_without_a_build_names_the_install_command() -> None:
@@ -190,13 +184,13 @@ def test_binary_skips_a_build_of_another_version_and_one_with_no_server(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = EngineStore(engines_root(cfg.models_dir))
-    wheel = tmp_path / "ik.whl"
+    wheel = tmp_path / "ik.tar.gz"
     sha = _make_wheel(wheel)
     other = PinLock("ik_llama.cpp", "0+gitaaaaaaaaaaaa", "cpu", {}, ("MIT",), sha, "llama-server")
-    store.install_from_wheel(other, wheel)
+    store.install_from_archive(other, wheel)
     current = PinLock("ik_llama.cpp", ik_llama.VERSION, "cpu", {}, ("MIT",), sha, "llama-server")
-    for server in store.install_from_wheel(current, wheel).glob("*/bin/llama-server*"):
-        server.unlink()
+    (server,) = store.install_from_archive(current, wheel).glob("bin/llama-server*")
+    server.unlink()
     with pytest.raises(ProviderError, match="is not installed"):
         IK_LLAMA.binary()
 
@@ -208,10 +202,10 @@ def test_binary_skips_a_build_of_another_version_and_one_with_no_server(
 def test_binary_skips_a_build_of_another_version_or_backend_that_has_a_server(
     version: str, backend: str, tmp_path: Path
 ) -> None:
-    wheel = tmp_path / "ik.whl"
+    wheel = tmp_path / "ik.tar.gz"
     sha = _make_wheel(wheel)
     lock = PinLock("ik_llama.cpp", version, backend, {}, ("MIT",), sha, "llama-server")
-    EngineStore(engines_root(cfg.models_dir)).install_from_wheel(lock, wheel)
+    EngineStore(engines_root(cfg.models_dir)).install_from_archive(lock, wheel)
     with pytest.raises(ProviderError, match="is not installed"):
         IK_LLAMA.binary()
 
@@ -262,11 +256,11 @@ def test_install_with_no_published_pack_says_so_for_a_wheel_and_the_packs_folder
 ) -> None:
     monkeypatch.setattr(runnable, "detect", lambda: _host("Linux", "x86_64", ["avx2"]))
     monkeypatch.setattr(engine_manifest, "MANIFESTS", {})
-    wheel = tmp_path / "ik.whl"
+    wheel = tmp_path / "ik.tar.gz"
     _make_wheel(wheel)
     packs = engines_root(cfg.models_dir) / "packs"
     packs.mkdir(parents=True)
-    (packs / f"ik_llama.cpp-{ik_llama.VERSION}-cpu.whl").write_bytes(wheel.read_bytes())
+    (packs / f"ik_llama.cpp-{ik_llama.VERSION}-cpu{PACK_SUFFIX}").write_bytes(wheel.read_bytes())
     for given in (wheel, None):
         with pytest.raises(engine_service.EngineRefusedError) as exc:
             engine_service.install("ik_llama.cpp", given)
@@ -278,7 +272,7 @@ def test_install_from_a_pack_with_the_pinned_digest_lists_the_engine(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(runnable, "detect", lambda: _host("Linux", "x86_64", ["avx2"]))
-    wheel = tmp_path / "ik.whl"
+    wheel = tmp_path / "ik.tar.gz"
     publish(monkeypatch, EngineName.IK_LLAMA, _make_wheel(wheel))
     built = engine_service.install("ik_llama.cpp", wheel)
     assert (built.engine, built.version, built.backend) == (
@@ -293,7 +287,7 @@ def test_install_of_a_wheel_other_than_the_published_pack_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(runnable, "detect", lambda: _host("Linux", "x86_64", ["avx2"]))
-    wheel = tmp_path / "ik.whl"
+    wheel = tmp_path / "ik.tar.gz"
     _make_wheel(wheel)
     publish(monkeypatch, EngineName.IK_LLAMA, "0" * 64)
     with pytest.raises(engine_service.EngineRefusedError, match="does not match its pin"):
@@ -305,7 +299,7 @@ def test_install_on_a_system_below_the_published_floor_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(runnable, "detect", lambda: _host("Linux", "x86_64", ["avx2"]))
-    wheel = tmp_path / "ik.whl"
+    wheel = tmp_path / "ik.tar.gz"
     publish(monkeypatch, EngineName.IK_LLAMA, _make_wheel(wheel), min_os="2.40", host_os="2.31")
     with pytest.raises(engine_service.EngineRefusedError, match=r"needs glibc 2\.40 or later"):
         engine_service.install("ik_llama.cpp", wheel)
@@ -756,8 +750,8 @@ def test_binary_on_a_cuda_host_is_the_cuda_build_and_not_the_cpu_one(
     wheel = tmp_path / "ik-cuda.whl"
     sha = _make_wheel(wheel)
     lock = PinLock("ik_llama.cpp", ik_llama.VERSION, "cuda", {}, ("MIT",), sha, "llama-server")
-    cuda = EngineStore(engines_root(cfg.models_dir)).install_from_wheel(lock, wheel)
-    assert IK_LLAMA.binary() == cuda / "lilbee_engine_ik" / "bin" / "llama-server"
+    cuda = EngineStore(engines_root(cfg.models_dir)).install_from_archive(lock, wheel)
+    assert IK_LLAMA.binary() == cuda / "bin" / "llama-server"
 
 
 _BUILD_SCRIPT = Path(__file__).resolve().parents[1] / "tools/wheel-build/ik_llama_manylinux.sh"
@@ -855,10 +849,9 @@ def test_the_build_script_strips_exactly_the_first_party_files() -> None:
 # The ik cells of the packs repository build the wheels that the shipped table names.
 # tests/shell/pack_ik.bats tests the script that builds and checks one cell.
 
-_WHEEL_CHECK = _BUILD_SCRIPT.parent / "check_ik_wheel.py"
+_WHEEL_CHECK = _BUILD_SCRIPT.parent / "check_ik_pack.py"
 _THIRD = "licenses/THIRD-PARTY/ik_llama.cpp/"
 _GRANT = "Permission is hereby granted, free of charge, to any person obtaining a copy"
-_DIST = f"lilbee_engine_ik_llama_cpp-{ik_llama.VERSION}.dist-info/"
 
 
 def _workflow_job(name: str) -> dict[str, Any]:
@@ -870,11 +863,8 @@ def _ik_cells() -> dict[str, dict[str, Any]]:
     return {cell["cell"]: cell for cell in pack_cells("ik")}
 
 
-def test_the_ik_cells_build_the_commit_the_adapter_pins() -> None:
-    pins = pack_pins("ik")
-    assert pins["UPSTREAM_REPO"] == "ikawrakow/ik_llama.cpp"
-    assert pins["UPSTREAM_COMMIT"] == ik_llama.IK_LLAMA_COMMIT
-    assert f"0+git{pins['UPSTREAM_COMMIT'][:12]}" == ik_llama.VERSION
+def test_the_ik_cells_hold_no_copy_of_the_source_pin() -> None:
+    assert not {"UPSTREAM_REPO", "UPSTREAM_COMMIT", "PACK_VERSION"} & set(pack_pins("ik"))
 
 
 def test_the_pack_has_one_cell_for_each_build() -> None:
@@ -923,8 +913,9 @@ def test_the_platform_of_the_ik_cells_is_the_tag_of_the_shipped_names() -> None:
     platform = pack_pins("ik")["PLATFORM"]
     shipped = engine_manifest.MANIFESTS["ik_llama.cpp"][ik_llama.VERSION]
     assert shipped
+    floor = ".".join(platform.split("_")[1:3])
     for name, row in shipped.items():
-        assert row["url"].endswith(f"-py3-none-{platform}.whl"), name
+        assert name.startswith("linux-x86_64-") and row["min_os"] == floor, name
 
 
 def test_the_pack_script_checks_the_wheel_against_this_adapter() -> None:
@@ -933,7 +924,7 @@ def test_the_pack_script_checks_the_wheel_against_this_adapter() -> None:
     assert f"ADAPTER={adapter}" in script.splitlines()
 
 
-_PUBLISH_STEP = "Create the release and upload the wheels"
+_PUBLISH_STEP = "Create the release and upload the packs"
 # The fake answers the release list the way gh does: it serves one JSON file for each page, applies
 # the --jq filter that the step passes to each page with real jq, and serves page 1 only without
 # --paginate. API_FAIL makes the call fail at once (now) or after page 1 (after-first-page).
@@ -980,7 +971,7 @@ def _release(*names: str, draft: bool = False) -> dict[str, Any]:
 
 
 def _publish(
-    tmp_path: Path, wheels: list[str], pages: list[_Page], api_fail: str = ""
+    tmp_path: Path, built: list[str], pages: list[_Page], api_fail: str = ""
 ) -> subprocess.CompletedProcess[str]:
     """Run the script of the publish step with a gh that serves *pages* and records the create."""
     (run,) = (s["run"] for s in steps(pack_workflow(), "publish") if s.get("name") == _PUBLISH_STEP)
@@ -994,8 +985,8 @@ def _publish(
     for number, page in enumerate(pages, 1):
         (tmp_path / "pages" / f"{number}.json").write_text(json.dumps(page), encoding="utf-8")
     (tmp_path / "packs").mkdir()
-    for wheel in wheels:
-        (tmp_path / "packs" / wheel).write_bytes(b"")
+    for name in built:
+        (tmp_path / "packs" / name).write_bytes(b"")
     env = {
         "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}",
         "GITHUB_REPOSITORY": "owner/packs",
@@ -1016,9 +1007,9 @@ def _publish(
     )
 
 
-_WHEEL_3 = "lilbee_engine_ik_llama_cpp-0+gitabc-3.cpu-py3-none-manylinux_2_34_x86_64.whl"
-_WHEEL_4 = "lilbee_engine_ik_llama_cpp-0+gitabc-4.cpu-py3-none-manylinux_2_34_x86_64.whl"
-_OTHER = "lilbee_engine_llama_cpp-1-1.cpu-py3-none-win_amd64.whl"
+_PACK_3 = "ik_llama.cpp-0+gitabc-3-linux-x86_64-cpu.tar.gz"
+_PACK_4 = "ik_llama.cpp-0+gitabc-4-linux-x86_64-cpu.tar.gz"
+_OTHER = "llama.cpp-1-1-windows-x86_64-cpu.zip"
 _posix_only = pytest.mark.skipif(
     sys.platform == "win32" or (shutil.which("jq") is None and not os.environ.get("CI")),
     reason="the step is bash and the fake gh runs jq",
@@ -1026,35 +1017,33 @@ _posix_only = pytest.mark.skipif(
 
 
 @_posix_only
-def test_publish_refuses_a_wheel_whose_name_is_an_asset_of_any_release(tmp_path: Path) -> None:
-    done = _publish(tmp_path, [_WHEEL_3, _WHEEL_4], [[_release(_OTHER, _WHEEL_3)]])
+def test_publish_refuses_a_pack_whose_name_is_an_asset_of_any_release(tmp_path: Path) -> None:
+    done = _publish(tmp_path, [_PACK_3, _PACK_4], [[_release(_OTHER, _PACK_3)]])
     assert done.returncode == 1
-    assert f"The file {_WHEEL_3} is already an asset of a release" in done.stdout
-    assert _WHEEL_4 not in done.stdout
+    assert f"The file {_PACK_3} is already an asset of a release" in done.stdout
+    assert _PACK_4 not in done.stdout
     assert not (tmp_path / "created.txt").exists()
 
 
 @_posix_only
-@pytest.mark.parametrize("wheels", [[_WHEEL_3, _WHEEL_4], [_WHEEL_4, _WHEEL_3]])
-def test_publish_refuses_a_clashing_wheel_in_any_position(
-    tmp_path: Path, wheels: list[str]
-) -> None:
-    done = _publish(tmp_path, wheels, [[_release(_WHEEL_3), _release(_WHEEL_3)]])
+@pytest.mark.parametrize("built", [[_PACK_3, _PACK_4], [_PACK_4, _PACK_3]])
+def test_publish_refuses_a_clashing_pack_in_any_position(tmp_path: Path, built: list[str]) -> None:
+    done = _publish(tmp_path, built, [[_release(_PACK_3), _release(_PACK_3)]])
     assert done.returncode == 1
     assert done.stdout.count("is already an asset of a release") == 1
     assert not (tmp_path / "created.txt").exists()
 
 
 _HOLDERS = {
-    "the newest release": [[_release(_WHEEL_3), _release()], [_release()], [_release()]],
-    "a later release of the first page": [[_release(), _release(_WHEEL_3)], [_release()]],
+    "the newest release": [[_release(_PACK_3), _release()], [_release()], [_release()]],
+    "a later release of the first page": [[_release(), _release(_PACK_3)], [_release()]],
     "a release of a later page": [
         [_release()],
         [_release(), _release()],
-        [_release(), _release(_WHEEL_3)],
+        [_release(), _release(_PACK_3)],
     ],
-    "a draft release": [[_release()], [_release(), _release(_WHEEL_3, draft=True)]],
-    "the only release, a draft": [[_release(_WHEEL_3, draft=True)]],
+    "a draft release": [[_release()], [_release(), _release(_PACK_3, draft=True)]],
+    "the only release, a draft": [[_release(_PACK_3, draft=True)]],
 }
 
 
@@ -1063,9 +1052,9 @@ _HOLDERS = {
 def test_publish_refuses_a_name_that_any_release_on_any_page_holds(
     tmp_path: Path, pages: list[_Page]
 ) -> None:
-    done = _publish(tmp_path, [_WHEEL_4, _WHEEL_3], pages)
+    done = _publish(tmp_path, [_PACK_4, _PACK_3], pages)
     assert done.returncode == 1, done.stdout + done.stderr
-    assert f"The file {_WHEEL_3} is already an asset of a release" in done.stdout
+    assert f"The file {_PACK_3} is already an asset of a release" in done.stdout
     assert not (tmp_path / "created.txt").exists()
 
 
@@ -1074,7 +1063,7 @@ def test_publish_refuses_a_name_that_any_release_on_any_page_holds(
 def test_publish_stops_before_any_create_when_the_release_list_fails(
     tmp_path: Path, api_fail: str
 ) -> None:
-    done = _publish(tmp_path, [_WHEEL_4], [[_release(_OTHER)], [_release(_WHEEL_3)]], api_fail)
+    done = _publish(tmp_path, [_PACK_4], [[_release(_OTHER)], [_release(_PACK_3)]], api_fail)
     assert done.returncode != 0
     assert "HTTP 502" in done.stderr
     assert not (tmp_path / "created.txt").exists()
@@ -1082,24 +1071,24 @@ def test_publish_stops_before_any_create_when_the_release_list_fails(
 
 @_posix_only
 def test_publish_matches_the_whole_file_name_of_an_asset(tmp_path: Path) -> None:
-    longer = _release(f"old-{_WHEEL_4}", f"{_WHEEL_4}.sha256")
-    done = _publish(tmp_path, [_WHEEL_4], [[longer]])
+    longer = _release(f"old-{_PACK_4}", f"{_PACK_4}.sha256")
+    done = _publish(tmp_path, [_PACK_4], [[longer]])
     assert done.returncode == 0, done.stdout + done.stderr
     assert (tmp_path / "created.txt").exists()
 
 
 @_posix_only
 def test_publish_creates_the_release_for_names_that_no_release_holds(tmp_path: Path) -> None:
-    pages = [[_release(_WHEEL_3, "notes.txt")], [_release(_OTHER, draft=True)]]
-    done = _publish(tmp_path, [_WHEEL_4], pages)
+    pages = [[_release(_PACK_3, "notes.txt")], [_release(_OTHER, draft=True)]]
+    done = _publish(tmp_path, [_PACK_4], pages)
     assert done.returncode == 0, done.stdout + done.stderr
     created = (tmp_path / "created.txt").read_text(encoding="utf-8")
-    assert f"packs/{_WHEEL_4}" in created
+    assert f"packs/{_PACK_4}" in created
 
 
 @_posix_only
 def test_publish_reads_every_page_of_the_release_list(tmp_path: Path) -> None:
-    _publish(tmp_path, [_WHEEL_4], [[_release()]])
+    _publish(tmp_path, [_PACK_4], [[_release()]])
     args = (tmp_path / "api-args.txt").read_text(encoding="utf-8")
     assert "repos/owner/packs/releases" in args
     assert "--paginate" in args
@@ -1107,7 +1096,7 @@ def test_publish_reads_every_page_of_the_release_list(tmp_path: Path) -> None:
 
 @_posix_only
 def test_publish_with_no_release_yet_creates_the_release(tmp_path: Path) -> None:
-    done = _publish(tmp_path, [_WHEEL_4], [[]])
+    done = _publish(tmp_path, [_PACK_4], [[]])
     assert done.returncode == 0, done.stdout + done.stderr
     assert (tmp_path / "created.txt").exists()
 
@@ -1118,7 +1107,7 @@ _LIBGOMP_NOTICE = (
 
 
 def _notice_entries(backend: str) -> dict[str, str]:
-    """A wheel that holds every notice the check wants, each with the text it wants."""
+    """A pack that holds every notice the check wants, each with the text it wants."""
     apache = (_BUILD_SCRIPT.parent / "LICENSE-Apache-2.0").read_text(encoding="utf-8")
     entries = {
         "licenses/LICENSE-ik_llama.cpp": f"MIT License\n\n{_GRANT}",
@@ -1152,25 +1141,24 @@ def _run_wheel_check(
     metadata: str | None = None,
     pin_commit: str | None = None,
     adapter_without: str | None = None,
-    metadata_files: int = 1,
 ) -> subprocess.CompletedProcess[str]:
-    """Run the check on a fake wheel: *built* is the job's expression, *metadata* the wheel's.
+    """Run the check on a fake pack: *built* is the job's expression, *metadata* the pack's.
 
-    The wheel holds the entry *empty_first* two times: first empty, then with its text.
+    The pack holds the entry *empty_first* two times: first empty, then with its text.
     """
     pinned = (ik_llama._CUDA_LICENCES if backend == "cuda" else ik_llama._CPU_LICENCES)[0]
     entries = _notice_entries(backend)
     entries.update(text or {})
-    wheel = tmp_path / "ik.whl"
-    with zipfile.ZipFile(wheel, "w") as archive:
-        if empty_first is not None:
-            archive.writestr(_DIST + empty_first, "")
-        for name, body in entries.items():
-            if drop is None or not name.endswith(drop):
-                archive.writestr(_DIST + name, body)
-        for number in range(metadata_files):
-            folder = _DIST if number == 0 else f"other-{number}.dist-info/"
-            archive.writestr(folder + "METADATA", f"License-Expression: {metadata or pinned}\n")
+    members = [(empty_first, "")] if empty_first is not None else []
+    members += [(n, body) for n, body in entries.items() if drop is None or not n.endswith(drop)]
+    members.append(("pack.json", json.dumps({"license": metadata or pinned})))
+    pack = tmp_path / "ik.tar.gz"
+    with tarfile.open(pack, "w:gz") as archive:
+        for name, body in members:
+            data = body.encode()
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
     adapter = Path(ik_llama.__file__)
     if adapter_without is not None:
         source = adapter.read_text(encoding="utf-8")
@@ -1182,7 +1170,7 @@ def _run_wheel_check(
     commit = pin_commit or ik_llama.IK_LLAMA_COMMIT
     pin_file.write_text(f"IK_LLAMA_COMMIT={commit}\n", encoding="utf-8")
     argv = [
-        str(wheel),
+        str(pack),
         backend,
         built or pinned,
         ik_llama.IK_LLAMA_COMMIT,
@@ -1198,7 +1186,7 @@ def _run_wheel_check(
 
 
 @pytest.mark.parametrize("backend", ["cpu", "cuda"])
-def test_the_wheel_check_accepts_a_wheel_with_every_notice(tmp_path: Path, backend: str) -> None:
+def test_the_pack_check_accepts_a_wheel_with_every_notice(tmp_path: Path, backend: str) -> None:
     done = _run_wheel_check(tmp_path, backend)
     assert done.returncode == 0, done.stderr
     assert "ok" in done.stdout
@@ -1215,15 +1203,15 @@ _REQUIRED_NOTICES = [
 
 
 @pytest.mark.parametrize("notice", _REQUIRED_NOTICES)
-def test_the_wheel_check_refuses_a_wheel_without_a_notice(tmp_path: Path, notice: str) -> None:
+def test_the_pack_check_refuses_a_wheel_without_a_notice(tmp_path: Path, notice: str) -> None:
     done = _run_wheel_check(tmp_path, "cpu", drop=notice)
     assert done.returncode != 0
-    assert "the wheel holds 0 entries that end with " in done.stderr
+    assert "the pack holds 0 entries that end with " in done.stderr
     assert notice in done.stderr
 
 
 @pytest.mark.parametrize("notice", [n for n in _REQUIRED_NOTICES if n.endswith("NOTICE")])
-def test_the_wheel_check_refuses_a_notice_that_holds_no_licence_text(
+def test_the_pack_check_refuses_a_notice_that_holds_no_licence_text(
     tmp_path: Path, notice: str
 ) -> None:
     name = next(n for n in _notice_entries("cpu") if n.endswith(notice))
@@ -1259,41 +1247,32 @@ _NOTICE_PHRASES = [
 
 
 @pytest.mark.parametrize(("notice", "phrase"), _NOTICE_PHRASES)
-def test_the_wheel_check_refuses_a_notice_that_lacks_one_phrase(
+def test_the_pack_check_refuses_a_notice_that_lacks_one_phrase(
     tmp_path: Path, notice: str, phrase: str
 ) -> None:
     whole = _notice_entries("cuda")[notice]
     assert phrase in whole
     done = _run_wheel_check(tmp_path, "cuda", text={notice: whole.replace(phrase, "")})
     assert done.returncode == 1
-    assert done.stderr.splitlines() == [f"dist-info/{notice} lacks the text: {phrase}"]
+    assert done.stderr.splitlines() == [f"{notice} lacks the text: {phrase}"]
 
 
 @pytest.mark.parametrize("notice", _notice_entries("cuda"))
-def test_the_wheel_check_refuses_a_notice_that_the_wheel_holds_two_times(
+def test_the_pack_check_refuses_a_notice_that_the_wheel_holds_two_times(
     tmp_path: Path, notice: str
 ) -> None:
-    with pytest.warns(UserWarning, match="Duplicate name"):
-        done = _run_wheel_check(tmp_path, "cuda", empty_first=notice)
+    done = _run_wheel_check(tmp_path, "cuda", empty_first=notice)
     assert done.returncode == 1
-    refusal = f"the wheel holds 2 entries that end with dist-info/{notice}, not one"
+    refusal = f"the pack holds 2 entries that end with {notice}, not one"
     if notice.endswith("LICENSE-Apache-2.0"):
         refusal = "the Apache-2.0 text is in 2 licence files, not one"
     assert refusal in done.stderr
 
 
-def test_the_wheel_check_refuses_two_metadata_entries_with_one_name(tmp_path: Path) -> None:
-    with pytest.warns(UserWarning, match="Duplicate name"):
-        done = _run_wheel_check(tmp_path, "cpu", empty_first="METADATA")
-    assert done.returncode == 1
-    refusal = "the wheel holds 2 entries that end with .dist-info/METADATA, not one"
-    assert done.stderr.splitlines() == [refusal]
-
-
 @pytest.mark.parametrize(
     ("length", "problems"), [(19999, ["NOTICE-NVIDIA-CUDA is shorter than the EULA"]), (20000, [])]
 )
-def test_the_wheel_check_wants_a_cuda_notice_of_the_length_of_the_eula(
+def test_the_pack_check_wants_a_cuda_notice_of_the_length_of_the_eula(
     tmp_path: Path, length: int, problems: list[str]
 ) -> None:
     notice = "Attachment A: libcudart libcublas libcublasLt".ljust(length, ".")
@@ -1302,7 +1281,7 @@ def test_the_wheel_check_wants_a_cuda_notice_of_the_length_of_the_eula(
     assert done.returncode == len(problems)
 
 
-def test_the_wheel_check_refuses_a_cuda_notice_without_the_eula(tmp_path: Path) -> None:
+def test_the_pack_check_refuses_a_cuda_notice_without_the_eula(tmp_path: Path) -> None:
     done = _run_wheel_check(tmp_path, "cuda", text={"licenses/NOTICE-NVIDIA-CUDA": "NVIDIA\n"})
     assert done.returncode != 0
     assert "NOTICE-NVIDIA-CUDA lacks the text: Attachment A" in done.stderr
@@ -1310,16 +1289,14 @@ def test_the_wheel_check_refuses_a_cuda_notice_without_the_eula(tmp_path: Path) 
     assert _run_wheel_check(tmp_path, "cuda", drop="NOTICE-NVIDIA-CUDA").returncode != 0
 
 
-def test_the_wheel_check_wants_the_runtime_notice_in_a_cpu_wheel_only(tmp_path: Path) -> None:
+def test_the_pack_check_wants_the_runtime_notice_in_a_cpu_wheel_only(tmp_path: Path) -> None:
     missing = _run_wheel_check(tmp_path, "cpu", drop="NOTICE-libgomp")
     assert missing.returncode == 1
-    assert "the wheel holds 0 entries that end with dist-info/licenses/NOTICE-libgomp" in (
-        missing.stderr
-    )
+    assert "the pack holds 0 entries that end with licenses/NOTICE-libgomp" in (missing.stderr)
     bare = _run_wheel_check(tmp_path, "cpu", text={"licenses/NOTICE-libgomp": "libgomp\n"})
     assert bare.returncode == 1
     assert bare.stderr.splitlines() == [
-        "dist-info/licenses/NOTICE-libgomp lacks the text: GCC RUNTIME LIBRARY EXCEPTION"
+        "licenses/NOTICE-libgomp lacks the text: GCC RUNTIME LIBRARY EXCEPTION"
     ]
     assert "licenses/NOTICE-libgomp" not in _notice_entries("cuda")
     assert _run_wheel_check(tmp_path, "cuda").returncode == 0
@@ -1346,7 +1323,7 @@ def test_the_build_script_turns_openmp_off_for_cuda_only() -> None:
     )
 
 
-def test_the_wheel_check_wants_the_apache_text_once(tmp_path: Path) -> None:
+def test_the_pack_check_wants_the_apache_text_once(tmp_path: Path) -> None:
     missing = _run_wheel_check(tmp_path, "cpu", drop="LICENSE-Apache-2.0")
     assert missing.returncode != 0
     assert "the Apache-2.0 text is in 0 licence files" in missing.stderr
@@ -1356,55 +1333,49 @@ def test_the_wheel_check_wants_the_apache_text_once(tmp_path: Path) -> None:
     assert "the Apache-2.0 text is in 2 licence files" in twice.stderr
 
 
-def test_the_wheel_check_refuses_an_expression_that_the_pin_does_not_name(tmp_path: Path) -> None:
+def test_the_pack_check_refuses_an_expression_that_the_pin_does_not_name(tmp_path: Path) -> None:
     stated = "MIT AND Apache-2.0"
     done = _run_wheel_check(tmp_path, "cpu", built=stated, metadata=stated)
     assert done.returncode != 0
-    refusal = f"the lilbee pin names {ik_llama._CPU_LICENCES}, the wheel states {stated}"
+    refusal = f"the lilbee pin names {ik_llama._CPU_LICENCES}, the pack states {stated}"
     assert refusal in done.stderr
-    assert "METADATA lacks" not in done.stderr
+    assert "pack.json states" not in done.stderr
 
 
-def test_the_wheel_check_refuses_a_wheel_whose_metadata_differs_from_the_build(
+def test_the_pack_check_refuses_a_pack_whose_expression_differs_from_the_build(
     tmp_path: Path,
 ) -> None:
     done = _run_wheel_check(tmp_path, "cpu", metadata="MIT")
     assert done.returncode != 0
-    assert f"METADATA lacks License-Expression: {ik_llama._CPU_LICENCES[0]}" in done.stderr
+    refusal = f"pack.json states the licence 'MIT', not {ik_llama._CPU_LICENCES[0]!r}"
+    assert refusal in done.stderr
 
 
-def test_the_wheel_check_refuses_a_pin_for_another_commit(tmp_path: Path) -> None:
+def test_the_pack_check_refuses_a_pin_for_another_commit(tmp_path: Path) -> None:
     done = _run_wheel_check(tmp_path, "cpu", pin_commit="0" * 40)
     assert done.returncode != 0
     assert "another ik_llama.cpp commit" in done.stderr
 
 
 @pytest.mark.parametrize("name", ["_CPU_LICENCES", "_CUDA_LICENCES"])
-def test_the_wheel_check_refuses_an_adapter_without_a_pin(tmp_path: Path, name: str) -> None:
+def test_the_pack_check_refuses_an_adapter_without_a_pin(tmp_path: Path, name: str) -> None:
     done = _run_wheel_check(tmp_path, "cpu", adapter_without=name)
     assert done.returncode != 0
     assert f"the adapter at the lilbee tag has no {name}" in done.stderr
 
 
-@pytest.mark.parametrize("count", [0, 2])
-def test_the_wheel_check_wants_one_metadata_file(tmp_path: Path, count: int) -> None:
-    done = _run_wheel_check(tmp_path, "cpu", metadata_files=count)
-    assert done.returncode != 0
-    assert f"the wheel holds {count} entries that end with .dist-info/METADATA" in done.stderr
-
-
-def test_the_wheel_check_refuses_a_long_cuda_notice_that_names_no_library(tmp_path: Path) -> None:
+def test_the_pack_check_refuses_a_long_cuda_notice_that_names_no_library(tmp_path: Path) -> None:
     notice = {"licenses/NOTICE-NVIDIA-CUDA": "Attachment A\n" + "EULA text. " * 3000}
     done = _run_wheel_check(tmp_path, "cuda", text=notice)
     assert done.returncode != 0
     assert done.stderr.splitlines() == [
-        f"dist-info/{_NVIDIA} lacks the text: {library}"
+        f"{_NVIDIA} lacks the text: {library}"
         for library in ("libcublasLt", "libcudart", "libcublas")
     ]
 
 
-def test_the_wheel_check_without_its_arguments_prints_the_usage() -> None:
+def test_the_pack_check_without_its_arguments_prints_the_usage() -> None:
     argv = [sys.executable, "-I", str(_WHEEL_CHECK)]
     done = subprocess.run(argv, capture_output=True, encoding="utf-8", check=False)
     assert done.returncode == 1
-    assert "Usage: check_ik_wheel.py" in done.stderr
+    assert "Usage: check_ik_pack.py" in done.stderr

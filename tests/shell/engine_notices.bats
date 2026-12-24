@@ -67,9 +67,9 @@ write_notices() {
   ! grep -q '^collect_go_licences()' "${REPO_ROOT}/tools/wheel-build/pack_llama.sh"
 }
 
-@test "the engine pins the go-licenses release that the packs use" {
+@test "the engine pins the go-licenses release that the Go licence helpers run" {
   # shellcheck source=/dev/null
   . "${REPO_ROOT}/engine-versions.env"
   [ "${GO_LICENSES_VERSION}" = v2.0.1 ]
-  grep -q "go-licenses/v2@v2.0.1" "${REPO_ROOT}/tests/shell/pack_llama.bats"
+  grep -q 'go-licenses/v2@${GO_LICENSES_VERSION}' "${REPO_ROOT}/tools/wheel-build/pack_common.sh"
 }

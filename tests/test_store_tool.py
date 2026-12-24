@@ -20,9 +20,9 @@ class _Store:
 
 def _build(tmp_path: Path, *names: str) -> Path:
     build = tmp_path / "build"
-    (build / "pkg" / "bin").mkdir(parents=True)
+    (build / "bin").mkdir(parents=True)
     for name in names:
-        (build / "pkg" / "bin" / name).write_bytes(b"x")
+        (build / "bin" / name).write_bytes(b"x")
     return build
 
 
@@ -38,14 +38,14 @@ def test_a_build_with_the_tool_gives_its_path(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     build = _build(tmp_path, "ovms", "ovms_shared.so")
-    assert _find(monkeypatch, tmp_path, build) == build / "pkg" / "bin" / "ovms"
+    assert _find(monkeypatch, tmp_path, build) == build / "bin" / "ovms"
 
 
 def test_a_windows_build_gives_the_exe_and_not_a_library_that_starts_with_its_name(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     build = _build(tmp_path, "ovms_shared.dll", "ovms.exe", "ovms_x.dll")
-    assert _find(monkeypatch, tmp_path, build) == build / "pkg" / "bin" / "ovms.exe"
+    assert _find(monkeypatch, tmp_path, build) == build / "bin" / "ovms.exe"
 
 
 def test_a_build_with_only_a_longer_name_has_no_tool(

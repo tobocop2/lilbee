@@ -191,15 +191,6 @@ installed_tools() {
   [ "$(installed_tools)" -eq 1 ]
 }
 
-@test "build_wheel_with_tools builds without isolation, also where the shell holds a constraints file" {
-  real_venv
-  write_tools
-  strict install_build_tools "${VENV_PYTHON}" tools.txt
-  PIP_CONSTRAINT=tools.txt run strict build_wheel_with_tools "${VENV_PYTHON}" -C--build-option=--build-number=1.cpu
-  [ "$status" -eq 0 ]
-  [ "$(cat dist/x-1-py3-none-any.whl)" = "--wheel --no-isolation -C--build-option=--build-number=1.cpu" ]
-}
-
 @test "only a pip of 26.1 or newer installs named tools that a constraints file pins by digest" {
   real_venv
   write_tools
@@ -341,36 +332,26 @@ loose_requirements() {  # file
   [ "$status" -ne 0 ]
 }
 
-@test "collect_wheel copies the wheel and writes its sha256 file" {
-  mkdir dist
-  echo wheel > dist/x-1-py3-none-any.whl
-  run strict collect_wheel dist out
+@test "write_pack writes the archive of a folder and its sha256 file" {
+  mkdir -p root/bin root/licenses
+  echo server > root/bin/llama-server
+  echo licence > root/licenses/LICENSE-x
+  local here="${PWD}"
+  cd "${REPO_ROOT}"
+  run strict write_pack python3 "${here}/root" "${here}/out" \
+    --engine llama.cpp --version 1.0 --build 1 --platform-tag manylinux_2_34_x86_64 --backend cpu --license MIT
   [ "$status" -eq 0 ]
-  [ "$(cat out/x-1-py3-none-any.whl)" = wheel ]
-  (cd out && sha256sum -c x-1-py3-none-any.whl.sha256)
+  (cd "${here}/out" && sha256sum -c llama.cpp-1.0-1-linux-x86_64-cpu.tar.gz.sha256)
 }
 
-@test "collect_wheel fails on two wheels" {
-  mkdir dist
-  echo a > dist/a.whl
-  echo b > dist/b.whl
-  run strict collect_wheel dist out
+@test "write_pack fails and writes nothing when the folder makes no pack" {
+  mkdir -p root/bin
+  local here="${PWD}"
+  cd "${REPO_ROOT}"
+  run strict write_pack python3 "${here}/root" "${here}/out" \
+    --engine llama.cpp --version 1.0 --build 1 --platform-tag manylinux_2_34_x86_64 --backend cpu --license MIT
   [ "$status" -eq 1 ]
-  [[ "$output" == *"expected one wheel in out, found 2"* ]]
-}
-
-@test "collect_wheel fails on a wheel of an earlier build in the output folder" {
-  mkdir dist out
-  echo a > dist/a.whl
-  echo b > out/b.whl
-  run strict collect_wheel dist out
-  [ "$status" -eq 1 ]
-}
-
-@test "collect_wheel fails without a wheel" {
-  mkdir dist
-  run strict collect_wheel dist out
-  [ "$status" -ne 0 ]
+  [ ! -e "${here}/out" ]
 }
 
 @test "host_os reads the runner, then the system" {

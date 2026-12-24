@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
-import stat
-import zipfile
 from pathlib import Path
 
 import pytest
@@ -18,6 +15,7 @@ from lilbee.providers.fleet.build_use import BuildHolds
 from lilbee.providers.fleet.engine_manifest import cell_key
 from lilbee.providers.fleet.engine_store import EngineStore, PinLock, engines_root
 from lilbee.providers.fleet.engines import proof
+from tests._archives import make_pack
 
 runner = CliRunner()
 
@@ -44,14 +42,9 @@ def models_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def install(models_dir: Path, version: str = "1", backend: str = "cpu") -> None:
-    wheel = models_dir.parent / "fx.whl"
-    with zipfile.ZipFile(wheel, "w") as archive:
-        tool = zipfile.ZipInfo("lilbee_engine_fx/bin/server")
-        tool.external_attr = (stat.S_IFREG | 0o755) << 16
-        archive.writestr(tool, "#!/bin/sh\n")
-        archive.writestr("lilbee_engine_fx-1.dist-info/METADATA", "License-Expression: MIT\n")
-    sha = hashlib.sha256(wheel.read_bytes()).hexdigest()
-    EngineStore(engines_root(models_dir)).install_from_wheel(
+    wheel = models_dir.parent / "fx.tar.gz"
+    sha = make_pack(wheel)
+    EngineStore(engines_root(models_dir)).install_from_archive(
         PinLock("fx", version, backend, {}, ("MIT",), sha, "server"), wheel
     )
 

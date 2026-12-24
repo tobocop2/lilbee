@@ -16,8 +16,8 @@ from lilbee.providers.fleet.engine_record import PACKAGES_URL, public_version
 from lilbee.providers.fleet.engines import ik_llama, mistral, tei
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.choice import ADAPTERS, NoPublishedPackError, pin_lock
-from lilbee.providers.fleet.engines.llama import _WHEEL_VERSION, LLAMA, LlamaCppAdapter
-from tests._published import render_table, wheel_name
+from lilbee.providers.fleet.engines.llama import _PACK_VERSION, LLAMA, LlamaCppAdapter
+from tests._published import pack_row, render_table
 
 LINUX = "a" * 64
 WINDOWS = "b" * 64
@@ -36,7 +36,7 @@ def _host(system: str, machine: str) -> host_caps.HostCaps:
 def _table(name: EngineName, cells: dict[str, str], version: str | None = None) -> dict[str, Any]:
     """The table the generator writes for the wheels of *name* in *cells*."""
     pinned = version or ADAPTERS[name].pin_record()["version"]
-    return render_table([(wheel_name(name, pinned, key), sha, 1) for key, sha in cells.items()])
+    return render_table([(pack_row(name, pinned, key), sha, 1) for key, sha in cells.items()])
 
 
 def _pin(monkeypatch: pytest.MonkeyPatch, name: EngineName, system: str, machine: str) -> Any:
@@ -67,7 +67,7 @@ def test_every_shipped_row_lives_under_the_pack_index_and_matches_its_adapter(
     for engine, versions in engine_manifest.MANIFESTS.items():
         pin = _pin(monkeypatch, EngineName(engine), "Linux", "x86_64")
         assert pin["engine"] == engine
-        assert (_WHEEL_VERSION if engine == EngineName.LLAMA else pin["version"]) in versions
+        assert (_PACK_VERSION if engine == EngineName.LLAMA else pin["version"]) in versions
         assert len(versions) <= 2  # the pinned version and the one before it
         for cells in versions.values():
             for row in cells.values():
@@ -200,8 +200,8 @@ def test_each_pin_gets_the_digest_of_its_own_version(
     monkeypatch: pytest.MonkeyPatch, name: EngineName, other: str
 ) -> None:
     pinned = ADAPTERS[name].pin_record()["version"]
-    file = wheel_name(name, pinned, "linux-x86_64-cpu")
-    newer = wheel_name(name, other, "linux-x86_64-cpu")
+    file = pack_row(name, pinned, "linux-x86_64-cpu")
+    newer = pack_row(name, other, "linux-x86_64-cpu")
     table = render_table([(newer, MACOS, 2), (file, LINUX, 1)])
     monkeypatch.setattr(engine_manifest, "MANIFESTS", table)
     pin = _pin(monkeypatch, name, "Linux", "x86_64")
@@ -212,7 +212,7 @@ def test_each_pin_gets_the_digest_of_its_own_version(
 def test_a_pin_whose_version_is_not_in_the_table_has_no_pack(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    newer = wheel_name(EngineName.TEI, "1.9.5", "linux-x86_64-cpu")
+    newer = pack_row(EngineName.TEI, "1.9.5", "linux-x86_64-cpu")
     monkeypatch.setattr(engine_manifest, "MANIFESTS", render_table([(newer, MACOS, 2)]))
     pin = _pin(monkeypatch, EngineName.TEI, "Linux", "x86_64")
     with pytest.raises(NoPublishedPackError, match=r"No pack of tei is published yet\."):
@@ -222,12 +222,12 @@ def test_a_pin_whose_version_is_not_in_the_table_has_no_pack(
 def test_a_published_pack_reaches_the_pin_with_its_url_size_and_floor(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    file = wheel_name(EngineName.TEI, TEI_VERSION, "linux-x86_64-cpu", "2.34")
+    file = pack_row(EngineName.TEI, TEI_VERSION, "linux-x86_64-cpu", "2.34")
     monkeypatch.setattr(engine_manifest, "MANIFESTS", render_table([(file, LINUX, 777)]))
     lock = pin_lock(_pin(monkeypatch, EngineName.TEI, "Linux", "x86_64"))
     asset = lock.platforms["linux-x86_64-cpu"]
     assert (asset.sha256, asset.size, asset.min_os) == (LINUX, 777, "2.34")
-    assert asset.url.endswith(file)
+    assert asset.url == file["url"]
 
 
 def test_ik_llama_version_is_a_pep_440_version() -> None:
@@ -489,7 +489,7 @@ def test_the_shipped_pack_base_is_the_release_downloads_of_the_packs_repository(
 def test_the_shipped_pack_base_refuses_a_url_outside_the_packs_releases(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, url: str
 ) -> None:
-    with pytest.raises(engine_store.PackUrlError, match="not on the pack index"):
+    with pytest.raises(engine_store.PackUrlError, match="not under the pack release address"):
         _fetch(monkeypatch, url, tmp_path)
 
 

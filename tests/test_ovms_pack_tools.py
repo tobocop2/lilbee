@@ -1,13 +1,14 @@
-"""The scripts of the OpenVINO Model Server pack: the repack of the archive and the wheel check."""
+"""The scripts of the OpenVINO Model Server pack: the repack of the archive and the pack check."""
 
 from __future__ import annotations
 
 import importlib.util
 import io
+import json
 import os
 import stat
+import sys
 import tarfile
-import zipfile
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -21,11 +22,10 @@ TOOLS = Path(__file__).resolve().parents[1] / "tools" / "wheel-build"
 ADAPTER = Path(ovms.__file__)
 PIN = (Path(__file__).resolve().parents[1] / "engines" / "ovms.env").read_text(encoding="utf-8")
 VERSION = "2026.4.1"
-NAME = f"lilbee_engine_ovms-{VERSION}-1.openvino-py3-none-manylinux_2_35_x86_64.whl"
-DIST = f"lilbee_engine_ovms-{VERSION}.dist-info"
-_EXECUTABLE = (stat.S_IFREG | 0o755) << 16
-_PLAIN = (stat.S_IFREG | 0o644) << 16
-_LINK = (stat.S_IFLNK | 0o777) << 16
+NAME = f"ovms-{VERSION}-1-linux-x86_64-openvino.tar.gz"
+PLATFORM = "manylinux_2_35_x86_64"
+_EXECUTABLE = 0o755
+_PLAIN = 0o644
 _EPOCH = 1_700_000_000
 
 
@@ -38,7 +38,8 @@ def _load(name: str) -> ModuleType:
 
 
 repack = _load("repack_ovms")
-check = _load("check_ovms_wheel")
+check = _load("check_ovms_pack")
+pack_archive = check.pack_archive
 
 
 def _archive(path: Path, files: dict[str, bytes], links: dict[str, str] | None = None) -> Path:
@@ -101,22 +102,22 @@ def test_repack_places_the_server_the_libraries_and_the_notices(tmp_path: Path) 
     tree, epoch = _tree(tmp_path)
     assert epoch == _EPOCH
     assert _relative(tree) == {
-        "LICENSE-ovms",
-        "NOTICE-libgit2",
-        "NOTICE-ittnotify-GPL-2.0",
-        "NOTICE-INTEL-IPP",
-        "NOTICE-OpenSSL",
-        "THIRD-PARTY/ovms/zlib.LICENSE.txt",
-        "lilbee_engine_ovms/bin/ovms",
-        "lilbee_engine_ovms/lib/libopenvino.so.2641",
-        "lilbee_engine_ovms/lib/libopenvino.so.2026.4.1",
-        "lilbee_engine_ovms/lib/libovms_shared.so",
-        "lilbee_engine_ovms/lib/libopenvino_ir_frontend.so",
-        "lilbee_engine_ovms/lib/libopenvino_ir_frontend.so.2641",
-        "lilbee_engine_ovms/lib/libopenvino_ir_frontend.so.2026.4.1",
+        "licenses/LICENSE-ovms",
+        "licenses/NOTICE-libgit2",
+        "licenses/NOTICE-ittnotify-GPL-2.0",
+        "licenses/NOTICE-INTEL-IPP",
+        "licenses/NOTICE-OpenSSL",
+        "licenses/THIRD-PARTY/ovms/zlib.LICENSE.txt",
+        "bin/ovms",
+        "lib/libopenvino.so.2641",
+        "lib/libopenvino.so.2026.4.1",
+        "lib/libovms_shared.so",
+        "lib/libopenvino_ir_frontend.so",
+        "lib/libopenvino_ir_frontend.so.2641",
+        "lib/libopenvino_ir_frontend.so.2026.4.1",
     }
-    assert (tree / "NOTICE-libgit2").read_bytes() == b"git"
-    assert (tree / "lilbee_engine_ovms/lib/libopenvino.so.2026.4.1").read_bytes() == b"ov"
+    assert (tree / "licenses/NOTICE-libgit2").read_bytes() == b"git"
+    assert (tree / "lib/libopenvino.so.2026.4.1").read_bytes() == b"ov"
 
 
 def test_repack_copies_each_link_as_a_real_file(tmp_path: Path) -> None:
@@ -126,9 +127,9 @@ def test_repack_copies_each_link_as_a_real_file(tmp_path: Path) -> None:
 
 def test_the_server_is_executable_and_the_libraries_are_not(tmp_path: Path) -> None:
     tree, _ = _tree(tmp_path)
-    mode = (tree / "lilbee_engine_ovms/bin/ovms").stat().st_mode
+    mode = (tree / "bin/ovms").stat().st_mode
     assert mode & stat.S_IXUSR or os.name == "nt"
-    lib = (tree / "lilbee_engine_ovms/lib/libovms_shared.so").stat().st_mode
+    lib = (tree / "lib/libovms_shared.so").stat().st_mode
     assert not lib & stat.S_IXUSR
 
 
@@ -202,102 +203,102 @@ def test_main_prints_usage_for_a_wrong_call(capsys: pytest.CaptureFixture[str]) 
     assert "Usage: repack_ovms.py" in capsys.readouterr().err
 
 
-def _wheel(
+def _pack(
     tmp_path: Path,
-    name: str = NAME,
     skip: tuple[str, ...] = (),
     extra: dict[str, tuple[bytes, int]] | None = None,
     expression: str | None = None,
     server_mode: int = _EXECUTABLE,
+    links: tuple[str, ...] = (),
 ) -> Path:
     declared = expression if expression is not None else check.expression(ADAPTER)
     entries: dict[str, tuple[bytes, int]] = {
-        "lilbee_engine_ovms/bin/ovms": (b"\x7fELF", server_mode),
-        "lilbee_engine_ovms/lib/libopenvino.so.2641": (b"ov", _PLAIN),
-        "lilbee_engine_ovms/lib/libovms_shared.so": (b"sh", _PLAIN),
-        f"{DIST}/METADATA": (f"License-Expression: {declared}\n".encode(), _PLAIN),
-        f"{DIST}/licenses/THIRD-PARTY/ovms/zlib.LICENSE.txt": (b"zlib", _PLAIN),
+        "pack.json": (json.dumps({"schema": 1, "license": declared}).encode(), _PLAIN),
+        "bin/ovms": (b"\x7fELF", server_mode),
+        "lib/libopenvino.so.2641": (b"ov", _PLAIN),
+        "lib/libovms_shared.so": (b"sh", _PLAIN),
+        "licenses/THIRD-PARTY/ovms/zlib.LICENSE.txt": (b"zlib", _PLAIN),
     }
     for notice in check.NOTICES:
-        entries[f"{DIST}/licenses/{notice}"] = (b"text", _PLAIN)
+        entries[f"licenses/{notice}"] = (b"text", _PLAIN)
     entries.update(extra or {})
-    path = tmp_path / name
-    with zipfile.ZipFile(path, "w") as archive:
+    path = tmp_path / NAME
+    with tarfile.open(path, "w:gz") as tar:
         for entry, (data, mode) in entries.items():
             if entry in skip:
                 continue
-            info = zipfile.ZipInfo(entry)
-            info.external_attr = mode
-            archive.writestr(info, data)
+            info = tarfile.TarInfo(entry)
+            info.size, info.mode = len(data), mode
+            tar.addfile(info, io.BytesIO(data))
+        for entry in links:
+            info = tarfile.TarInfo(entry)
+            info.type, info.linkname = tarfile.SYMTYPE, "libovms_shared.so"
+            tar.addfile(info)
     return path
 
 
-def _problems(wheel: Path, version: str = VERSION) -> list[str]:
-    return check.problems(wheel, version, "1.openvino", "manylinux_2_35_x86_64", ADAPTER)
+def _problems(archive: Path) -> list[str]:
+    return check.problems(archive, PLATFORM, ADAPTER)
 
 
-def test_a_good_wheel_has_no_problem(tmp_path: Path) -> None:
-    assert _problems(_wheel(tmp_path)) == []
+def test_a_good_pack_has_no_problem(tmp_path: Path) -> None:
+    assert _problems(_pack(tmp_path)) == []
+
+
+def test_the_pack_written_from_the_repack_has_no_problem(tmp_path: Path) -> None:
+    tree, _ = _tree(tmp_path)
+    pack = pack_archive.Pack(
+        "ovms", VERSION, 1, "linux-x86_64", "2.35", "openvino", check.expression(ADAPTER)
+    )
+    archive = pack_archive.write(tree, tmp_path / "out", pack)
+    assert archive.name == NAME
+    if sys.platform != "win32":  # Windows has no exec bit
+        assert _problems(archive) == []
 
 
 def test_the_pinned_expression_is_the_one_of_the_adapter() -> None:
     assert check.expression(ADAPTER) == ovms._LICENCES[0]
 
 
-def test_the_pin_file_agrees_with_the_adapter_and_the_wheel_name() -> None:
+def test_the_pin_file_agrees_with_the_adapter_and_the_platform() -> None:
     assert f"OVMS_VERSION={ovms._VERSION}\n" in PIN
-    assert "OVMS_PLATFORM=manylinux_2_35_x86_64\n" in PIN
+    assert f"OVMS_PLATFORM={PLATFORM}\n" in PIN
     assert "OVMS_BACKEND=openvino\n" in PIN
 
 
 @pytest.mark.parametrize(
     ("kwargs", "text"),
     [
-        ({"name": "lilbee_engine_ovms-2026.4.1-1.cpu-py3-none-any.whl"}, "wrong name"),
-        ({"skip": ("lilbee_engine_ovms/bin/ovms",)}, "no lilbee_engine_ovms/bin/ovms"),
+        ({"skip": ("bin/ovms",)}, "no bin/ovms"),
         ({"server_mode": _PLAIN}, "not an executable"),
-        ({"skip": ("lilbee_engine_ovms/lib/libopenvino.so.2641",)}, "'openvino'"),
-        ({"skip": ("lilbee_engine_ovms/lib/libovms_shared.so",)}, "'ovms_shared'"),
-        ({"skip": (f"{DIST}/licenses/NOTICE-libgit2",)}, "NOTICE-libgit2"),
-        ({"skip": (f"{DIST}/licenses/LICENSE-ovms",)}, "LICENSE-ovms"),
-        ({"skip": (f"{DIST}/licenses/THIRD-PARTY/ovms/zlib.LICENSE.txt",)}, "THIRD-PARTY/ovms"),
+        ({"skip": ("lib/libopenvino.so.2641",)}, "'openvino'"),
+        ({"skip": ("lib/libovms_shared.so",)}, "'ovms_shared'"),
+        ({"skip": ("licenses/NOTICE-libgit2",)}, "NOTICE-libgit2"),
+        ({"skip": ("licenses/LICENSE-ovms",)}, "LICENSE-ovms"),
+        ({"skip": ("licenses/THIRD-PARTY/ovms/zlib.LICENSE.txt",)}, "THIRD-PARTY/ovms"),
         ({"expression": "MIT"}, "states the licence"),
-        ({"extra": {f"{DIST}/licenses/NOTICE-libgit2": (b"", _PLAIN)}}, "NOTICE-libgit2"),
+        ({"skip": ("pack.json",)}, "no pack.json"),
+        ({"extra": {"licenses/NOTICE-libgit2": (b"", _PLAIN)}}, "NOTICE-libgit2"),
+        ({"extra": {"lib/libespeak-ng.so.1": (b"x", _PLAIN)}}, "left out of the pack"),
         (
-            {"extra": {"lilbee_engine_ovms/lib/libespeak-ng.so.1": (b"x", _PLAIN)}},
+            {"extra": {"licenses/THIRD-PARTY/ovms/ngsolve.LICENSE.txt": (b"x", _PLAIN)}},
             "left out of the pack",
         ),
+        ({"links": ("lib/libx.so",)}, "is a link"),
         (
-            {"extra": {f"{DIST}/licenses/THIRD-PARTY/ovms/ngsolve.LICENSE.txt": (b"x", _PLAIN)}},
-            "left out of the pack",
-        ),
-        ({"extra": {"lilbee_engine_ovms/lib/libx.so": (b"libovms", _LINK)}}, "is a link"),
-        (
-            {"extra": {"lilbee_engine_ovms/lib/libavcodec.so.61": (b"x", _PLAIN)}},
+            {"extra": {"lib/libavcodec.so.61": (b"x", _PLAIN)}},
             "libavcodec.so.61 is left out of the pack",
         ),
         (
-            {"extra": {"lilbee_engine_ovms/lib/libswresample.so": (b"x", _PLAIN)}},
+            {"extra": {"lib/libswresample.so": (b"x", _PLAIN)}},
             "libswresample.so is left out of the pack",
         ),
     ],
 )
-def test_a_wheel_that_lacks_something_is_named_by_the_problem(
+def test_a_pack_that_lacks_something_is_named_by_the_problem(
     tmp_path: Path, kwargs: dict[str, object], text: str
 ) -> None:
-    assert any(text in line for line in _problems(_wheel(tmp_path, **kwargs)))  # type: ignore[arg-type]
-
-
-def test_a_wheel_of_another_version_is_a_problem(tmp_path: Path) -> None:
-    found = _problems(_wheel(tmp_path), "2026.5.0")
-    assert found == [f"wrong name {NAME}: expected {NAME.replace(VERSION, '2026.5.0')}"]
-
-
-def test_a_wheel_with_no_metadata_is_one_problem(tmp_path: Path) -> None:
-    path = tmp_path / NAME
-    with zipfile.ZipFile(path, "w") as archive:
-        archive.writestr("x", "x")
-    assert _problems(path) == ["expected one METADATA file, found 0"]
+    assert any(text in line for line in _problems(_pack(tmp_path, **kwargs)))  # type: ignore[arg-type]
 
 
 def test_an_adapter_without_the_pins_is_refused(tmp_path: Path) -> None:
@@ -308,13 +309,12 @@ def test_an_adapter_without_the_pins_is_refused(tmp_path: Path) -> None:
 
 
 def test_main_prints_ok_or_the_problems(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    good = _wheel(tmp_path)
-    args = ["x", "wheel", str(good), VERSION, "1.openvino", "manylinux_2_35_x86_64", str(ADAPTER)]
+    args = ["x", "pack", str(_pack(tmp_path)), PLATFORM, str(ADAPTER)]
     assert check.main(args) == 0
     assert capsys.readouterr().out == "OK\n"
-    bad = _wheel(tmp_path, "lilbee_engine_ovms-9-1.openvino-py3-none-any.whl")
-    assert check.main([*args[:2], str(bad), *args[3:]]) == 1
-    assert "wrong name" in capsys.readouterr().err
+    _pack(tmp_path, expression="MIT")
+    assert check.main(args) == 1
+    assert "states the licence" in capsys.readouterr().err
 
 
 def test_main_prints_the_expression_for_the_build(capsys: pytest.CaptureFixture[str]) -> None:
@@ -324,7 +324,7 @@ def test_main_prints_the_expression_for_the_build(capsys: pytest.CaptureFixture[
 
 def test_main_refuses_a_wrong_call() -> None:
     with pytest.raises(SystemExit, match="Usage"):
-        check.main(["x", "wheel"])
+        check.main(["x", "pack"])
 
 
 def _pin(key: str) -> str:
@@ -339,7 +339,8 @@ def _linux_cell() -> dict[str, Any]:
 
 def test_the_ovms_cell_builds_the_version_the_backend_and_the_platform_of_the_pin_file() -> None:
     cell = _linux_cell()
-    assert pack_pins("ovms")["WHEEL_VERSION"] == _pin("OVMS_VERSION") == VERSION
+    assert _pin("OVMS_VERSION") == VERSION
+    assert not {"WHEEL_VERSION", "PACK_VERSION"} & set(pack_pins("ovms"))
     assert (cell["backend"], cell["platform"]) == (_pin("OVMS_BACKEND"), _pin("OVMS_PLATFORM"))
 
 

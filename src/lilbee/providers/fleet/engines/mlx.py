@@ -266,7 +266,7 @@ class MlxAdapter:
             "launch": ["{binary}", "--model", "{model}", "--host", _HOST, "--port", PORT_SLOT],
             "platforms": pack_platforms(self.name.value, _VERSION, host, _METAL),
             "memory": {"sizing": None, "rule": MemoryKind.FIXED_RESERVE.value},
-            "licenses": pack_licences(self.name.value, host, _METAL, _LICENCES),
+            "licenses": pack_licences(self.name.value, _VERSION, host, _METAL, _LICENCES),
         }
 
     def role_spec(

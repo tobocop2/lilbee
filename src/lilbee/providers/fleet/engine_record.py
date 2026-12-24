@@ -1,150 +1,111 @@
-"""The pack record: one entry per published engine wheel, read from package data."""
+"""The pack record: one manifest row per published engine archive, read from package data."""
 
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Mapping
 from importlib import resources
-from typing import Any, NamedTuple
+from typing import Any, Literal
 
 from packaging.version import Version
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 PACKAGES_URL = "https://github.com/tobocop2/lilbee-engine-packs/releases/download/"
 RECORD_FILE = "engine_packs.json"
-LICENCE_FILE = "engine_licences.json"
-_FIELDS = ("file", "url", "sha256", "size")
-_ENGINES = {
-    "mistral_rs": "mistral.rs",
-    "tei": "tei",
-    "ik_llama_cpp": "ik_llama.cpp",
-    "llama_cpp": "llama.cpp",
-    "mlx": "mlx",
-    "ovms": "ovms",
-    "lemonade": "lemonade",
-}
-_PART = r"[A-Za-z0-9._+]+"
-_WHEEL = re.compile(
-    rf"lilbee_engine_(?P<slug>[a-z0-9_]+)-(?P<version>{_PART})-(?P<build>{_PART})"
-    rf"-{_PART}-{_PART}-(?P<platform>{_PART})\.whl"
-)
-_URL = re.compile(
-    r"https://[A-Za-z0-9.-]+(?::\d+)?/(?:[A-Za-z0-9][A-Za-z0-9._-]*/)+[A-Za-z0-9._+-]+"
-)
-_BUILD = re.compile(r"(?P<number>\d+)\.(?P<backend>[a-z0-9_]+)")
-_MANYLINUX = re.compile(r"manylinux_2_(?P<minor>\d+)_(?P<arch>x86_64|aarch64)")
-_MACOS = re.compile(r"macosx_(?P<major>\d+)_(?P<minor>\d+)_(?P<arch>arm64)")
-_DIGEST = re.compile(r"[0-9a-f]{64}")
+_URL = r"^https://[A-Za-z0-9.-]+(:\d+)?/([A-Za-z0-9][A-Za-z0-9._-]*/)+[A-Za-z0-9._+-]+$"
+_VERSION = r"^[A-Za-z0-9][A-Za-z0-9._+-]*$"
 
 Manifests = Mapping[str, Mapping[str, Mapping[str, Mapping[str, Any]]]]
+Licences = Mapping[str, Mapping[str, Mapping[str, str]]]
 
 
 class PackRecordError(ValueError):
     """A row of the pack record cannot be used."""
 
 
-def _host(label: str, platform: str) -> tuple[str, str, str | None]:
-    if platform == "win_amd64":
-        return "windows", "x86_64", None
-    if found := _MANYLINUX.fullmatch(platform):
-        return "linux", found["arch"], f"2.{found['minor']}"
-    if found := _MACOS.fullmatch(platform):
-        return "macos", found["arch"], f"{found['major']}.{found['minor']}"
-    raise PackRecordError(f"{label}: the platform tag {platform!r} is not one an engine ships for.")
+class PackRow(BaseModel):
+    """One row of a pack release manifest; every key is always present."""
 
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
-def _check_fields(label: str, entry: Mapping[str, Any]) -> None:
-    for field in _FIELDS:
-        if field not in entry:
-            raise PackRecordError(f"{label}: the field {field!r} is missing.")
-    for field in ("file", "url", "sha256"):
-        if not isinstance(entry[field], str):
-            raise PackRecordError(f"{label}: the field {field!r} is not a string.")
-    size = entry["size"]
-    if type(size) is not int or size <= 0:
-        raise PackRecordError(f"{label}: the size {size!r} is not a positive whole number.")
-    if _DIGEST.fullmatch(entry["sha256"]) is None:
-        raise PackRecordError(
-            f"{label}: the sha256 {entry['sha256']!r} is not 64 lowercase hex digits."
-        )
+    engine: Literal["llama.cpp", "ik_llama.cpp", "mistral.rs", "tei", "mlx", "ovms", "lemonade"]
+    version: str = Field(pattern=_VERSION)
+    build: int = Field(ge=1)
+    platform: Literal["linux-x86_64", "windows-x86_64", "macos-arm64"]
+    min_os: str | None = Field(pattern=r"^\d+\.\d+$")
+    backend: str = Field(pattern=r"^[a-z0-9-]+$")
+    url: str = Field(pattern=_URL)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    size: int = Field(gt=0)
+    license: str = Field(min_length=1)
 
+    @model_validator(mode="after")
+    def _floor_per_platform(self) -> PackRow:
+        if (self.min_os is None) != self.platform.startswith("windows-"):
+            raise ValueError("only a Windows row has no min_os")
+        return self
 
-class WheelCell(NamedTuple):
-    """What the file name of an engine wheel says about it."""
-
-    engine: str
-    version: str
-    key: str
-    build: int
-    min_os: str | None
-
-
-def wheel_cell(label: str, name: str) -> WheelCell:
-    """Read the engine, version, cell key, build number and OS floor from a wheel file name."""
-    wheel = _WHEEL.fullmatch(name)
-    if wheel is None:
-        raise PackRecordError(f"{label}: not the file name of an engine wheel.")
-    engine = _ENGINES.get(wheel["slug"])
-    if engine is None:
-        raise PackRecordError(f"{label}: {wheel['slug']!r} is not an engine project.")
-    build = _BUILD.fullmatch(wheel["build"])
-    if build is None:
-        raise PackRecordError(f"{label}: the build tag {wheel['build']!r} names no backend.")
-    os_name, arch, min_os = _host(label, wheel["platform"])
-    key = f"{os_name}-{arch}-{build['backend'].replace('_', '-')}"
-    return WheelCell(engine, wheel["version"], key, int(build["number"]), min_os)
+    @property
+    def key(self) -> str:
+        """The cell key, ``<platform>-<backend>``."""
+        return f"{self.platform}-{self.backend}"
 
 
 def public_version(version: str) -> Version:
-    """The public part of a wheel version: the text before a ``+`` local label."""
+    """The public part of a pack version: the text before a ``+`` local label."""
     return Version(version.split("+")[0])
 
 
-def _cell(label: str, entry: Mapping[str, Any]) -> tuple[str, str, str, dict[str, Any]]:
-    _check_fields(label, entry)
-    name, url = entry["file"], entry["url"]
-    cell = wheel_cell(label, name)
-    if _URL.fullmatch(url) is None or url.rsplit("/", 1)[-1] != name:
-        raise PackRecordError(
-            f"{label}: the url {url!r} is not an https url that ends with the file."
-        )
-    row = {"sha256": entry["sha256"], "url": url, "size": entry["size"], "min_os": cell.min_os}
-    return cell.engine, cell.version, cell.key, row
+def _row(index: int, entry: Any) -> PackRow:
+    try:
+        return PackRow.model_validate(entry)
+    except ValidationError as error:
+        fault = error.errors()[0]
+        where = ".".join(str(part) for part in fault["loc"]) or "the row"
+        raise PackRecordError(f"row {index}: {where}: {fault['msg']}.") from error
 
 
-def build_manifests(record: Any) -> Manifests:
-    """The table of the record: a row per engine, version and cell. Refuses a bad row by name."""
+def parse_rows(record: Any) -> list[PackRow]:
+    """The rows of *record*. Refuses a bad row by number, and two rows of one cell."""
     if not isinstance(record, list):
         raise PackRecordError("the pack record is not a list of rows.")
     if not record:
         raise PackRecordError("the pack record has no rows.")
+    rows = [_row(index, entry) for index, entry in enumerate(record, start=1)]
+    seen: set[tuple[str, str, str]] = set()
+    for index, row in enumerate(rows, start=1):
+        cell = (row.engine, row.version, row.key)
+        if cell in seen:
+            raise PackRecordError(
+                f"row {index}: {row.engine} {row.version} already has a pack for {row.key}."
+            )
+        seen.add(cell)
+    return rows
+
+
+def build_manifests(record: Any) -> Manifests:
+    """The download table of the record: a row per engine, version and cell."""
     table: dict[str, dict[str, dict[str, Any]]] = {}
-    for index, entry in enumerate(record, start=1):
-        if not isinstance(entry, dict):
-            raise PackRecordError(f"row {index}: not an object.")
-        label = f"row {index} ({entry.get('file', 'no file')})"
-        engine, version, key, row = _cell(label, entry)
-        cells = table.setdefault(engine, {}).setdefault(version, {})
-        if key in cells:
-            raise PackRecordError(f"{label}: {engine} {version} already has a wheel for {key}.")
-        cells[key] = row
+    for row in parse_rows(record):
+        asset = row.model_dump(include={"sha256", "url", "size", "min_os"})
+        table.setdefault(row.engine, {}).setdefault(row.version, {})[row.key] = asset
     return table
 
 
-def load_manifests() -> Manifests:
-    """Read the shipped record and build its table."""
+def build_licences(record: Any) -> Licences:
+    """The licence expression of each row, by engine, version and cell."""
+    table: dict[str, dict[str, dict[str, str]]] = {}
+    for row in parse_rows(record):
+        table.setdefault(row.engine, {}).setdefault(row.version, {})[row.key] = row.license
+    return table
+
+
+def read_record() -> Any:
+    """The shipped record as parsed JSON."""
     text = (
         resources.files("lilbee.providers.fleet").joinpath(RECORD_FILE).read_text(encoding="utf-8")
     )
     try:
-        record = json.loads(text)
+        return json.loads(text)
     except json.JSONDecodeError as error:
         raise PackRecordError(f"the pack record is not JSON: {error}.") from error
-    return build_manifests(record)
-
-
-def load_licences() -> Mapping[str, Mapping[str, str]]:
-    """The licence expression of each published wheel, by engine and cell."""
-    record = resources.files("lilbee.providers.fleet").joinpath(LICENCE_FILE)
-    licences: Mapping[str, Mapping[str, str]] = json.loads(record.read_text(encoding="utf-8"))
-    return licences

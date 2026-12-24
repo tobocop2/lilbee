@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Name each engine whose pinned version has no wheel in a release of the packs repository."""
+"""Name each engine whose pinned version has no pack in a release of the packs repository."""
 
 from __future__ import annotations
 
@@ -16,11 +16,11 @@ _PACKS_REPO = "tobocop2/lilbee-engine-packs"
 _TIMEOUT_S = 60.0
 Pins = Mapping[str, str]
 
-# Each engine pack: the distribution of its wheel and the version that the pins give it.
+# Each engine pack: its engine id and the version that the pins give it.
 PACKS: dict[str, tuple[str, Callable[[Pins], str]]] = {
-    "llama.cpp": ("llama_cpp", lambda p: f"1.{p['LLAMA_PACK_TAG'].removeprefix('b')}.1"),
-    "ik_llama.cpp": ("ik_llama_cpp", lambda p: f"0+git{p['IK_LLAMA_COMMIT'][:12]}"),
-    "mistral.rs": ("mistral_rs", lambda p: p["MISTRALRS_TAG"].removeprefix("v")),
+    "llama.cpp": ("llama.cpp", lambda p: f"1.{p['LLAMA_PACK_TAG'].removeprefix('b')}.1"),
+    "ik_llama.cpp": ("ik_llama.cpp", lambda p: f"0+git{p['IK_LLAMA_COMMIT'][:12]}"),
+    "mistral.rs": ("mistral.rs", lambda p: p["MISTRALRS_TAG"].removeprefix("v")),
     "TEI": ("tei", lambda p: p["TEI_TAG"].removeprefix("v")),
     "mlx-lm": ("mlx", lambda p: p["MLX_LM_VERSION"]),
     "OpenVINO Model Server": ("ovms", lambda p: p["OVMS_VERSION"]),
@@ -28,7 +28,7 @@ PACKS: dict[str, tuple[str, Callable[[Pins], str]]] = {
 }
 
 
-def published_wheels() -> set[str]:
+def published_assets() -> set[str]:
     """The name of every asset of every published release of the packs repository."""
     headers = {"User-Agent": "lilbee"}
     if token := os.environ.get("GH_TOKEN"):
@@ -48,10 +48,10 @@ def published_wheels() -> set[str]:
 def main() -> int:
     """Print ``<engine>: <version>`` for each pinned pack that is not published."""
     pins = read_pins(_ROOT)
-    names = published_wheels()
-    for engine, (distribution, version_of) in PACKS.items():
+    names = published_assets()
+    for engine, (engine_id, version_of) in PACKS.items():
         version = version_of(pins)
-        prefix = f"lilbee_engine_{distribution}-{version}-"
+        prefix = f"{engine_id}-{version}-"
         if not any(name.startswith(prefix) for name in names):
             print(f"{engine}: {version}")
     return 0

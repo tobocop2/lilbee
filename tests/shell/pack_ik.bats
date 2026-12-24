@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # tools/wheel-build/pack_ik.sh in a copy of the tree, with stubs for docker, ldd, objdump and the Python build tools.
-# The licence collector, the project stamp, the wheel check and the glibc check are the real ones, on a source tree
-# and a server that the docker stub writes. tests/test_ik_llama_adapter.py tests check_ik_wheel.py and
+# The licence collector, the archive tool, the pack check and the glibc check are the real ones, on a source tree
+# and a server that the docker stub writes. tests/test_ik_llama_adapter.py tests check_ik_pack.py and
 # ik_llama_manylinux.sh.
 
 setup() {
@@ -10,13 +10,11 @@ setup() {
   ROOT="${BATS_TEST_TMPDIR}/lil bee"
   BIN="${BATS_TEST_TMPDIR}/bin"
   ADAPTER=src/lilbee/providers/fleet/engines/ik_llama.py
-  mkdir -p "${ROOT}/packaging" "${ROOT}/tools" "${ROOT}/engines" "${ROOT}/${ADAPTER%/*}" "${BIN}"
+  mkdir -p "${ROOT}/tools" "${ROOT}/engines" "${ROOT}/${ADAPTER%/*}" "${BIN}"
   cp "${REPO_ROOT}/engines/ik.env" "${ROOT}/engines/"
   cp -R "${REPO_ROOT}/tools/wheel-build" "${ROOT}/tools/"
-  cp -R "${REPO_ROOT}/packaging/engine-wheel-ik-llama-cpp" "${ROOT}/packaging/"
   cp "${REPO_ROOT}/${ADAPTER}" "${ROOT}/${ADAPTER}"
   SCRIPT="${ROOT}/tools/wheel-build/pack_ik.sh"
-  TREE="${ROOT}/packaging/engine-wheel-ik-llama-cpp"
 
   REAL_PYTHON="$(command -v python3)"
   cp "${STUBS}/python-ik-pack" "${BIN}/python"
@@ -33,8 +31,7 @@ setup() {
   export BACKEND=cpu PLATFORM=manylinux_2_34_x86_64 BUILD_NUMBER=4 LICENSE_TERMS=MIT
   export MANYLINUX_IMAGE=quay.io/pypa/x@sha256:abc RUNNER_OS=Linux OUT="${BATS_TEST_TMPDIR}/packs-out"
   unset SOURCE_DATE_EPOCH PIP_CONSTRAINT LD_LIBRARY_PATH LICENSE_EXPRESSION LC_ALL
-  INFO=lilbee_engine_ik_llama_cpp-0+git${PIN}.dist-info
-  WHEEL=lilbee_engine_ik_llama_cpp-0+git${PIN}-4.cpu-py3-none-manylinux_2_34_x86_64.whl
+  ARCHIVE=ik_llama.cpp-0+git${PIN}-4-linux-x86_64-cpu.tar.gz
   cd "${BATS_TEST_TMPDIR}"
 }
 
@@ -48,12 +45,17 @@ tool() {  # name line...
 
 cuda() {
   export BACKEND=cuda BUILD_NUMBER=3 LICENSE_TERMS='MIT AND LicenseRef-NVIDIA-CUDA-EULA'
-  WHEEL=lilbee_engine_ik_llama_cpp-0+git${PIN}-3.cuda-py3-none-manylinux_2_34_x86_64.whl
+  ARCHIVE=ik_llama.cpp-0+git${PIN}-3-linux-x86_64-cuda.tar.gz
 }
 
-# Print one file of the wheel in the output folder.
-wheel_file() {  # path
-  "${REAL_PYTHON}" -c 'import sys, zipfile; sys.stdout.write(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]).decode())' "${OUT}/${WHEEL}" "$1"
+# Print one file of the archive in the output folder.
+pack_file() {  # path
+  "${REAL_PYTHON}" -c 'import sys, tarfile; sys.stdout.write(tarfile.open(sys.argv[1]).extractfile(sys.argv[2]).read().decode())' "${OUT}/${ARCHIVE}" "$1"
+}
+
+# Print the licence expression that pack.json states.
+pack_licence() {
+  pack_file pack.json | "${REAL_PYTHON}" -c 'import json, sys; print(json.load(sys.stdin)["license"])'
 }
 
 # Run the pack in a copy of the tree, with one variable set.
@@ -63,11 +65,11 @@ run_copy() {  # folder variable=value
   run env "$2" bash "${ROOT}-$1/tools/wheel-build/pack_ik.sh"
 }
 
-@test "the wheel and its sha256 file reach the output folder" {
+@test "the archive and its sha256 file reach the output folder" {
   run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
-  [ "$(ls "${OUT}")" = "$(printf '%s\n' "${WHEEL}" "${WHEEL}.sha256" | sort)" ]
-  (cd "${OUT}" && sha256sum -c "${WHEEL}.sha256")
+  [ "$(ls "${OUT}")" = "$(printf '%s\n' "${ARCHIVE}" "${ARCHIVE}.sha256" | sort)" ]
+  (cd "${OUT}" && sha256sum -c "${ARCHIVE}.sha256")
 }
 
 @test "every variable of the contract is required" {
@@ -105,8 +107,7 @@ run_copy() {  # folder variable=value
 
 @test "a checkout that an earlier build used is refused" {
   local name calls
-  for name in ik-src cuda-libs.sha256 cuda-stub vendored-terms.txt wheel pack-venv check-venv \
-    packaging/engine-wheel-ik-llama-cpp/lilbee_engine_ik_llama_cpp/bin packaging/engine-wheel-ik-llama-cpp/dist; do
+  for name in ik-src cuda-libs.sha256 cuda-stub vendored-terms.txt out pack-venv pack-root check-pack; do
     mkdir "${ROOT}/${name}"
     run bash "${SCRIPT}"
     rmdir "${ROOT}/${name}"
@@ -147,13 +148,13 @@ UPSTREAM_COMMIT
 -e
 BACKEND
 -e
-BIN_DIR=/work/packaging/engine-wheel-ik-llama-cpp/lilbee_engine_ik_llama_cpp/bin
+BIN_DIR=/work/pack-root/bin
 -e
 SRC_DIR=/work/ik-src
 -e
 SHA_FILE=/work/cuda-libs.sha256
 -e
-NOTICE_FILE=/work/packaging/engine-wheel-ik-llama-cpp/NOTICE-libgomp
+NOTICE_FILE=/work/pack-root/licenses/NOTICE-libgomp
 -e
 OWNER=$(id -u):$(id -g)
 ${MANYLINUX_IMAGE}
@@ -187,17 +188,17 @@ bash
   [ ! -e "${OUT}" ]
 }
 
-@test "the wheel carries the licence file of the source it builds" {
+@test "the archive carries the licence file of the source it builds" {
   run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
-  [ "$(wheel_file "${INFO}/licenses/LICENSE-ik_llama.cpp")" = "$(cat "${ROOT}/ik-src/LICENSE")" ]
+  [ "$(pack_file "licenses/LICENSE-ik_llama.cpp")" = "$(cat "${ROOT}/ik-src/LICENSE")" ]
   [[ "$(cat "${ROOT}/ik-src/LICENSE")" == *"The ggml authors"* ]]
 }
 
-@test "the wheel carries the notices of both pages, the sqlite headers and the vendored code, and no other" {
+@test "the archive carries the notices of both pages, the sqlite headers and the vendored code, and no other" {
   run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
-  [ "$(wheel_file "${INFO}/licenses/THIRD-PARTY/ik_llama.cpp/MANIFEST")" = "LICENSE-Apache-2.0
+  [ "$(pack_file "licenses/THIRD-PARTY/ik_llama.cpp/MANIFEST")" = "LICENSE-Apache-2.0
 examples/server/public/index.html.gz.NOTICE
 examples/server/public_llamacpp/index_llamacpp.html.gz.NOTICE
 examples/server/sqlite_modern_cpp/License.txt
@@ -228,21 +229,21 @@ vendor/stb/stb_image_resize2.h.NOTICE" ]
   run bash "${SCRIPT}"
   [ "$status" -eq 7 ]
   [ -s "${ROOT}/vendored-terms.txt" ]
-  [ ! -e "${TREE}/dist" ]
+  [ ! -e "${ROOT}/out" ]
   [ ! -e "${OUT}" ]
 }
 
-@test "the wheel states the terms of the cell, then the vendored terms, each one time" {
+@test "the archive states the terms of the cell, then the vendored terms, each one time" {
   run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
-  [[ "$(wheel_file "${INFO}/METADATA")" == *"License-Expression: MIT AND Apache-2.0 AND MIT-0 AND Unlicense AND LicenseRef-libgomp-exception"* ]]
+  [[ "$(pack_licence)" == *"MIT AND Apache-2.0 AND MIT-0 AND Unlicense AND LicenseRef-libgomp-exception"* ]]
 }
 
-@test "the CUDA wheel states the NVIDIA term of its cell" {
+@test "the CUDA archive states the NVIDIA term of its cell" {
   cuda
   run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
-  [[ "$(wheel_file "${INFO}/METADATA")" == *"License-Expression: MIT AND LicenseRef-NVIDIA-CUDA-EULA AND Apache-2.0 AND MIT-0 AND Unlicense"* ]]
+  [[ "$(pack_licence)" == *"MIT AND LicenseRef-NVIDIA-CUDA-EULA AND Apache-2.0 AND MIT-0 AND Unlicense"* ]]
 }
 
 @test "the terms and the notices do not depend on the locale or on a value of the shell" {
@@ -251,8 +252,8 @@ vendor/stb/stb_image_resize2.h.NOTICE" ]
   # LC_ALL stays unset here: bash exports a local of a name that the shell exports.
   LANG=en_US.UTF-8 LICENSE_EXPRESSION=other run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
-  [[ "$(wheel_file "${INFO}/METADATA")" == *"License-Expression: MIT AND Apache-2.0 AND MIT-0 AND Unlicense AND LicenseRef-libgomp-exception"* ]]
-  [ "$(wheel_file "${INFO}/licenses/THIRD-PARTY/ik_llama.cpp/MANIFEST" | head -n 1)" = LICENSE-Apache-2.0 ]
+  [[ "$(pack_licence)" == *"MIT AND Apache-2.0 AND MIT-0 AND Unlicense AND LicenseRef-libgomp-exception"* ]]
+  [ "$(pack_file "licenses/THIRD-PARTY/ik_llama.cpp/MANIFEST" | head -n 1)" = LICENSE-Apache-2.0 ]
 }
 
 @test "a licence expression that the lilbee pin does not name is refused" {
@@ -270,29 +271,10 @@ vendor/stb/stb_image_resize2.h.NOTICE" ]
   [ ! -e "${OUT}" ]
 }
 
-@test "the wheel build and the retag use the commit time of the source and the pinned tools" {
+@test "every member of the archive carries the commit time of the source" {
   SOURCE_DATE_EPOCH=1 run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
-  local tail='| epoch=1700000000 constraint=unset locale=unset cwd=engine-wheel-ik-llama-cpp'
-  [ "$(grep -F 'cwd=engine-wheel-ik-llama-cpp' "${PYTHON_CALLS}")" = "${ROOT}/pack-venv/bin/python -m pip install --require-hashes --force-reinstall -r ../../tools/wheel-build/build-tools.constraints ${tail}
-${ROOT}/pack-venv/bin/python -m build --wheel --no-isolation -C--build-option=--build-number=4.cpu ${tail}
-${ROOT}/pack-venv/bin/python -m wheel tags --remove --platform-tag manylinux_2_34_x86_64 dist/${WHEEL/manylinux_2_34_x86_64/any} ${tail}" ]
-}
-
-@test "an install of the build tools that fails stops the pack before the wheel build" {
-  PIP_STATUS=5 run bash "${SCRIPT}"
-  [ "$status" -eq 5 ]
-  [ ! -e "${TREE}/dist" ]
-  [ ! -e "${OUT}" ]
-}
-
-@test "a requirements file that pins no tool stops the pack before the wheel build" {
-  echo '# no tool' > "${ROOT}/tools/wheel-build/build-tools.constraints"
-  run bash "${SCRIPT}"
-  [ "$status" -eq 2 ]
-  [[ "$output" == *"build-tools.constraints pins no tool"* ]]
-  [ ! -e "${TREE}/dist" ]
-  [ ! -e "${OUT}" ]
+  "${REAL_PYTHON}" -c 'import sys, tarfile; assert {m.mtime for m in tarfile.open(sys.argv[1])} == {1700000000}' "${OUT}/${ARCHIVE}"
 }
 
 # Run ik_llama_manylinux.sh of the copy with IMAGE in place of the root of the container, up to its first cmake call.
@@ -367,40 +349,25 @@ cmake ${IMAGE}/tmp/build-venv/bin" ]
   [ "$(cat "${STEPS}")" = "dnf install -y --setopt=tsflags= gcc-toolset-13-gcc-c++" ]
 }
 
-@test "the install of the wheel reads no constraint" {
-  run bash "${SCRIPT}"
-  [ "$status" -eq 0 ]
-  grep -q '^check-venv/bin/python -m pip install -q wheel/.* | epoch=unset constraint=unset ' "${PYTHON_CALLS}"
-}
-
-@test "each Python call after the build venv runs an interpreter of a venv" {
+@test "each Python call after the build venv runs the interpreter of that venv" {
   run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
   local call
   sed '1,/ -m venv pack-venv /d' "${PYTHON_CALLS}" > calls.after
-  for call in tools/wheel-build/stamp_engine_wheel.py '-m build --wheel' '-c import pathlib' tools/wheel-build/check_ik_wheel.py '-m venv check-venv'; do
+  for call in 'tools/wheel-build/pack_archive.py write' '-I tools/wheel-build/pack_archive.py verify' tools/wheel-build/check_ik_pack.py '-I tools/wheel-build/pack_archive.py unpack'; do
     grep -qF -- "${ROOT}/pack-venv/bin/python ${call}" calls.after
   done
   grep -qF -- "${ROOT}/pack-venv/bin/python3 tools/wheel-build/embedded_ui_notices.py" calls.after
-  run grep -vF -e "${ROOT}/pack-venv/bin/python " -e "${ROOT}/pack-venv/bin/python3 " -e 'check-venv/bin/python ' calls.after
+  run grep -vF -e "${ROOT}/pack-venv/bin/python " -e "${ROOT}/pack-venv/bin/python3 " calls.after
   [ "$status" -eq 1 ]
 }
 
-@test "two wheels stop the pack" {
-  BUILD_WHEELS=2 run bash "${SCRIPT}"
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"expected one wheel"* ]]
-  [ ! -e "${OUT}" ]
-}
-
-@test "a wheel with a wrong name is refused" {
-  local good="${WHEEL}" name
-  tool rename-wheel 'cp "$1" "${1%/*}/${WRONG_NAME}"' 'mv "$1" "${0%/*}/moved"'
-  # collect_wheel is the last step before the check of the name.
-  printf '%s\n' 'eval "real_$(declare -f collect_wheel)"' \
-    'collect_wheel() { real_collect_wheel "$@"; rename-wheel "$2"/*.whl; }' >> "${ROOT}/tools/wheel-build/pack_common.sh"
-  for name in "${good/${PIN}/000000000000}" "${good/-4./-5.}" "${good/.cpu-/.cuda-}" "${good/py3-none/cp312-none}" \
-    "${good/manylinux_2_34_x86_64/linux_x86_64}" "${good/.whl/.manylinux_2_28_x86_64.whl}"; do
+@test "an archive with a wrong name is refused" {
+  local good="${ARCHIVE}" name
+  tool rename-archive 'cp "$1" "${1%/*}/${WRONG_NAME}"' 'mv "$1" "${0%/*}/moved"' 'mv "$1.sha256" "${0%/*}/moved.sha256"'
+  printf '%s\n' 'eval "real_$(declare -f write_pack)"' \
+    'write_pack() { real_write_pack "$@"; rename-archive "$3"/*.tar.gz; }' >> "${ROOT}/tools/wheel-build/pack_common.sh"
+  for name in "${good/${PIN}/000000000000}" "${good/-4-/-5-}" "${good/-cpu./-cuda.}" "${good/linux-x86_64/windows-x86_64}"; do
     [ "${name}" != "${good}" ]
     run_copy "${name}" "WRONG_NAME=${name}"
     [ "$status" -eq 1 ]
@@ -410,19 +377,14 @@ cmake ${IMAGE}/tmp/build-venv/bin" ]
   [ ! -e "${SERVER_LOG}" ]
 }
 
-@test "a wheel with a wrong tag in its WHEEL file is refused" {
-  WHEEL_TAG=py3-none-linux_x86_64 run bash "${SCRIPT}"
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"lacks the tag py3-none-manylinux_2_34_x86_64"* ]]
-  [ ! -e "${OUT}" ]
-}
-
-@test "a wheel that lacks a notice is refused" {
+@test "an archive that lacks a notice is refused" {
   cuda
   local name
+  printf '%s\n' 'eval "real_$(declare -f write_pack)"' \
+    'write_pack() { mkdir moved; find pack-root/licenses -type f -name "*${PACK_WITHOUT}" -exec mv {} moved/ \; ; real_write_pack "$@"; }' >> "${ROOT}/tools/wheel-build/pack_common.sh"
   for name in LICENSE-ik_llama.cpp LICENSE-Apache-2.0 index.html.gz.NOTICE index_llamacpp.html.gz.NOTICE json.hpp.NOTICE \
     httplib.h.NOTICE stb_image_resize2.h.NOTICE NOTICE-NVIDIA-CUDA; do
-    run_copy "${name}" "WHEEL_WITHOUT=${name}"
+    run_copy "${name}" "PACK_WITHOUT=${name}"
     [ "$status" -eq 1 ]
     [[ "$output" == *"entries that end with"*"${name}"* || "$output" == *"the Apache-2.0 text is in 0 licence files"* ]]
   done
@@ -430,7 +392,7 @@ cmake ${IMAGE}/tmp/build-venv/bin" ]
   [ ! -e "${SERVER_LOG}" ]
 }
 
-@test "a CPU server starts from the installed wheel in the minimal image, without a library path of the computer" {
+@test "a CPU server starts from the unpacked archive in the minimal image, without a library path of the computer" {
   LD_LIBRARY_PATH=/other run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
   [ "$(cat "${SERVER_LOG}")" = "ldd llama-server | libraries=unset
@@ -463,19 +425,19 @@ server --version | libraries=unset cwd=/" ]
   [ ! -e "${OUT}" ]
 }
 
-@test "the CPU wheel names the term of the runtime and carries its notice" {
+@test "the CPU archive names the term of the runtime and carries its notice" {
   run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
-  [[ "$(wheel_file "${INFO}/METADATA")" == *"License-Expression: MIT AND Apache-2.0 AND MIT-0 AND Unlicense AND LicenseRef-libgomp-exception"* ]]
-  [[ "$(wheel_file "${INFO}/licenses/NOTICE-libgomp")" == *"GCC RUNTIME LIBRARY EXCEPTION"* ]]
+  [[ "$(pack_licence)" == *"MIT AND Apache-2.0 AND MIT-0 AND Unlicense AND LicenseRef-libgomp-exception"* ]]
+  [[ "$(pack_file "licenses/NOTICE-libgomp")" == *"GCC RUNTIME LIBRARY EXCEPTION"* ]]
 }
 
-@test "the CUDA build gets the NVIDIA notice name and its wheel names no runtime term" {
+@test "the CUDA build gets the NVIDIA notice name and its archive names no runtime term" {
   cuda
   run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
-  [[ "$(docker_call 1)" == *"NOTICE_FILE=/work/packaging/engine-wheel-ik-llama-cpp/NOTICE-NVIDIA-CUDA"* ]]
-  [[ "$(wheel_file "${INFO}/METADATA")" != *"libgomp"* ]]
+  [[ "$(docker_call 1)" == *"NOTICE_FILE=/work/pack-root/licenses/NOTICE-NVIDIA-CUDA"* ]]
+  [[ "$(pack_licence)" != *"libgomp"* ]]
 }
 
 @test "a server that does not start is refused" {
@@ -566,19 +528,15 @@ cp -L ${folder}/targets/x86_64-linux/lib/stubs/libcuda.so /stub/libcuda.so.1" ]]
   [ ! -e "${SERVER_LOG}" ]
 }
 
-@test "the modes of the wheel project do not come from the checkout" {
-  chmod 600 "${TREE}/lilbee_engine_ik_llama_cpp/__init__.py"
-  chmod 700 "${TREE}/lilbee_engine_ik_llama_cpp"
+@test "the modes of the members do not come from the checkout" {
   umask 0077
   run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
-  [ "$(find "${TREE}/lilbee_engine_ik_llama_cpp/__init__.py" -perm 644 | wc -l)" -eq 1 ]
-  local other
-  # The assignment fails the test when find fails. A find inside the test command does not.
-  other="$(find "${TREE}" -type d ! -perm 755)"
-  [ -z "${other}" ]
-  other="$(find "${TREE}/LICENSE-ik_llama.cpp" "${TREE}/THIRD-PARTY" -type f ! -perm 644)"
-  [ -z "${other}" ]
+  "${REAL_PYTHON}" -c '
+import sys, tarfile
+modes = {m.name: m.mode for m in tarfile.open(sys.argv[1])}
+assert modes.pop("bin/llama-server") == 0o755, modes
+assert set(modes.values()) == {0o644}, modes' "${OUT}/${ARCHIVE}"
 }
 
 @test "the requirements file of the server build pins cmake and ninja, each one time, to one version and one digest" {

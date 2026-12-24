@@ -1,7 +1,7 @@
 .PHONY: setup mutation-pr coverage-gate lint license-check lint-shell test-shell format format-check typecheck test test-ci test-ci-split test-ci-serial test-integration test-presets imports-check fuzz-smoke engine-archs engine-pins docs-settings docs-formats check clean install demo demo-prep demo-publish build release promote release-promote docs docs-api docs-site site site-serve site-tar dns-setup qa-pod-volume qa-pod-up qa-pod-logs qa-pod-down
 
 lint: lint-shell
-	uv run ruff check src/ tests/ tools/qa/ scripts/qa/ tools/readme_media.py tools/gen_settings_reference.py tools/gen_formats_table.py tools/pack_manifest.py tools/write_pack_manifest.py tools/apply_pack_manifests.py tools/gen_engine_pins.py tools/bump_engine_pins.py tools/fetch_engine_tools.py tools/wheel-build/collect_npm_licences.py tools/unpublished_packs.py tools/build_wheel_indexes.py tools/check_pack_licences.py tools/wheel-build/metal_floor.py tools/wheel-build/llama_cuda_notice.py hatch_build.py scripts/mutation_pr.py
+	uv run ruff check src/ tests/ tools/qa/ scripts/qa/ tools/readme_media.py tools/gen_settings_reference.py tools/gen_formats_table.py tools/pack_manifest.py tools/write_pack_manifest.py tools/apply_pack_manifests.py tools/gen_engine_pins.py tools/bump_engine_pins.py tools/fetch_engine_tools.py tools/wheel-build/collect_npm_licences.py tools/unpublished_packs.py tools/build_wheel_indexes.py tools/check_pack_licences.py tools/wheel-build/metal_floor.py tools/wheel-build/llama_cuda_notice.py tools/wheel-build/pack_archive.py hatch_build.py scripts/mutation_pr.py
 	uv run python scripts/check_style_rules.py
 	# docs/settings.md is generated from the Config fields; a new setting must
 	# land in the reference with the code that adds it.
@@ -16,7 +16,7 @@ license-check:  ## fail on a GPL or AGPL package in uv.lock (needs the network a
 
 lint-shell:  ## shellcheck the release scripts and actionlint every workflow
 	@if command -v shellcheck >/dev/null; then \
-	  shellcheck -s bash scripts/*.sh tools/ci/*.sh tools/qa/artifact_smoke.sh tools/qa/default_models_dir.sh tools/qa/pip_install_smoke.sh tools/qa/assert_rocm_bundle_loads.sh tools/qa/assert_rocm_host_libs.sh tools/qa/cloud-rerun.sh tools/qa/cloud-setup.sh tools/qa/diagnose-opencode-404.sh tools/qa/find_engine_bin.sh tools/qa/lilbee_reels/run-hermes.sh tools/qa/lilbee_reels/run.sh tools/qa/opencode/pod_bootstrap.sh tools/qa/opencode/pod_watchdog.sh tools/qa/opencode/qa_corpus.sh tools/qa/opencode/reelrun.sh tools/qa/replay-opencode-request.sh tools/qa/shared-engine/harness.sh tools/qa/shared-engine/load/bench_setup.sh tools/qa/shared-engine/load/bench_sweep.sh tools/qa/shared-engine/load/soak_run.sh tools/qa/shared-engine/pod_run.sh tools/wheel-build/pack_*.sh tools/wheel-build/check_*_wheel.sh tools/wheel-build/check_ik_repro.sh tools/wheel-build/check_server_minimal.sh tools/wheel-build/write_engine_pin.sh tools/wheel-build/collect_tool_notices.sh tests/shell/*.bash tests/shell/stubs/* && \
+	shellcheck -s bash scripts/*.sh tools/ci/*.sh tools/qa/artifact_smoke.sh tools/qa/default_models_dir.sh tools/qa/pip_install_smoke.sh tools/qa/assert_rocm_bundle_loads.sh tools/qa/assert_rocm_host_libs.sh tools/qa/cloud-rerun.sh tools/qa/cloud-setup.sh tools/qa/diagnose-opencode-404.sh tools/qa/find_engine_bin.sh tools/qa/lilbee_reels/run-hermes.sh tools/qa/lilbee_reels/run.sh tools/qa/opencode/pod_bootstrap.sh tools/qa/opencode/pod_watchdog.sh tools/qa/opencode/qa_corpus.sh tools/qa/opencode/reelrun.sh tools/qa/replay-opencode-request.sh tools/qa/shared-engine/harness.sh tools/qa/shared-engine/load/bench_setup.sh tools/qa/shared-engine/load/bench_sweep.sh tools/qa/shared-engine/load/soak_run.sh tools/qa/shared-engine/pod_run.sh tools/wheel-build/pack_*.sh tools/wheel-build/check_ik_repro.sh tools/wheel-build/check_server_minimal.sh tools/wheel-build/write_engine_pin.sh tools/wheel-build/collect_tool_notices.sh tests/shell/*.bash tests/shell/stubs/* tools/wheel-build/check_*_pack.sh && \
 	  shellcheck -x -s sh src/lilbee/providers/fleet/death_pipe_watch.sh site/install.sh tests/installer/select_asset.sh tests/installer/probe_hardware.sh; \
 	else echo "lint-shell: shellcheck is not installed, skipping"; fi
 	# actionlint also shellchecks every inline `run:` block.
@@ -33,10 +33,10 @@ test-shell:  ## Run the bats and Pester tests for the release scripts
 	else echo "test-shell: pwsh is not installed, skipping Pester"; fi
 
 format:
-	uv run ruff format src/ tests/ tools/qa/ scripts/qa/ tools/readme_media.py tools/gen_settings_reference.py tools/gen_formats_table.py tools/pack_manifest.py tools/write_pack_manifest.py tools/apply_pack_manifests.py tools/gen_engine_pins.py tools/bump_engine_pins.py tools/fetch_engine_tools.py tools/wheel-build/collect_npm_licences.py tools/unpublished_packs.py tools/build_wheel_indexes.py tools/check_pack_licences.py tools/wheel-build/llama_cuda_notice.py hatch_build.py scripts/mutation_pr.py
+	uv run ruff format src/ tests/ tools/qa/ scripts/qa/ tools/readme_media.py tools/gen_settings_reference.py tools/gen_formats_table.py tools/pack_manifest.py tools/write_pack_manifest.py tools/apply_pack_manifests.py tools/gen_engine_pins.py tools/bump_engine_pins.py tools/fetch_engine_tools.py tools/wheel-build/collect_npm_licences.py tools/unpublished_packs.py tools/build_wheel_indexes.py tools/check_pack_licences.py tools/wheel-build/llama_cuda_notice.py tools/wheel-build/pack_archive.py hatch_build.py scripts/mutation_pr.py
 
 format-check:
-	uv run ruff format --check src/ tests/ tools/qa/ scripts/qa/ tools/readme_media.py tools/gen_settings_reference.py tools/gen_formats_table.py tools/pack_manifest.py tools/write_pack_manifest.py tools/apply_pack_manifests.py tools/gen_engine_pins.py tools/bump_engine_pins.py tools/fetch_engine_tools.py tools/wheel-build/collect_npm_licences.py tools/unpublished_packs.py tools/build_wheel_indexes.py tools/check_pack_licences.py tools/wheel-build/llama_cuda_notice.py hatch_build.py scripts/mutation_pr.py
+	uv run ruff format --check src/ tests/ tools/qa/ scripts/qa/ tools/readme_media.py tools/gen_settings_reference.py tools/gen_formats_table.py tools/pack_manifest.py tools/write_pack_manifest.py tools/apply_pack_manifests.py tools/gen_engine_pins.py tools/bump_engine_pins.py tools/fetch_engine_tools.py tools/wheel-build/collect_npm_licences.py tools/unpublished_packs.py tools/build_wheel_indexes.py tools/check_pack_licences.py tools/wheel-build/llama_cuda_notice.py tools/wheel-build/pack_archive.py hatch_build.py scripts/mutation_pr.py
 
 typecheck:
 	uv run mypy src/lilbee/
@@ -46,7 +46,7 @@ typecheck:
 	uv run mypy tools/qa/placement_matrix/ tools/qa/engine_demo/ tools/qa/multi_gpu_smoke.py
 	# hatch_build.py builds the PyPI long description, so a break here breaks
 	# the release rather than a test.
-	uv run mypy tools/readme_media.py tools/gen_formats_table.py tools/pack_manifest.py tools/write_pack_manifest.py tools/apply_pack_manifests.py tools/gen_engine_pins.py tools/bump_engine_pins.py tools/fetch_engine_tools.py tools/wheel-build/collect_npm_licences.py tools/unpublished_packs.py tools/build_wheel_indexes.py tools/check_pack_licences.py tools/wheel-build/llama_cuda_notice.py hatch_build.py scripts/mutation_pr.py
+	uv run mypy tools/readme_media.py tools/gen_formats_table.py tools/pack_manifest.py tools/write_pack_manifest.py tools/apply_pack_manifests.py tools/gen_engine_pins.py tools/bump_engine_pins.py tools/fetch_engine_tools.py tools/wheel-build/collect_npm_licences.py tools/unpublished_packs.py tools/build_wheel_indexes.py tools/check_pack_licences.py tools/wheel-build/llama_cuda_notice.py tools/wheel-build/pack_archive.py hatch_build.py scripts/mutation_pr.py
 
 # A replaced worker deadlocks --dist loadgroup (pytest-dev/pytest-xdist#1378),
 # so a worker that dies fails the run instead.
