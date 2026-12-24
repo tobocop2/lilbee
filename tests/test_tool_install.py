@@ -19,7 +19,7 @@ from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 
@@ -1310,9 +1310,14 @@ def _installed_by_another_process(program: Path) -> None:
 class TestAParserThatArrives:
     """A running process reads a model file again once the parser is there."""
 
-    _ENTRY = {"key": "general.architecture", "valueType": 8, "value": "bert"}
-    _ANSWER = json.dumps({"header": {"metadataKV": [_ENTRY]}})
-    _READ = {"architecture": "bert"}
+    _ANSWER = json.dumps(
+        {
+            "header": {
+                "metadataKV": [{"key": "general.architecture", "valueType": 8, "value": "bert"}]
+            }
+        }
+    )
+    _READ: ClassVar[dict[str, str]] = {"architecture": "bert"}
 
     @pytest.fixture(autouse=True)
     def _no_download(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

@@ -4390,9 +4390,7 @@ def test_supports_tools_true_for_tool_aware_template(monkeypatch, tmp_path):
     assert FleetProvider().supports_tools("org/repo/chat.gguf") is True
 
 
-def test_supports_tools_reads_a_rewrite_inside_one_modification_tick(
-    monkeypatch, tmp_path
-):
+def test_supports_tools_reads_a_rewrite_inside_one_modification_tick(monkeypatch, tmp_path):
     gguf = tmp_path / "chat.gguf"
     gguf.write_bytes(b"gguf")
     stamp = gguf.stat().st_mtime_ns
@@ -4487,9 +4485,7 @@ def test_supports_tools_tolerates_unstattable_path(monkeypatch):
     assert FleetProvider().supports_tools("org/repo/chat.gguf") is True
 
 
-def test_supports_tools_passes_a_model_folder_to_the_chat_engine(
-    monkeypatch, tmp_path
-):
+def test_supports_tools_passes_a_model_folder_to_the_chat_engine(monkeypatch, tmp_path):
     """A folder has no GGUF header to judge, so it passes after the chat engine resolves."""
     asked: list[WorkerRole] = []
     monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _m: tmp_path)
@@ -4498,9 +4494,7 @@ def test_supports_tools_passes_a_model_folder_to_the_chat_engine(
     assert asked == [WorkerRole.CHAT]
 
 
-def test_supports_tools_raises_for_a_model_folder_no_engine_loads(
-    monkeypatch, tmp_path
-):
+def test_supports_tools_raises_for_a_model_folder_no_engine_loads(monkeypatch, tmp_path):
     from lilbee.providers.fleet.engines.choice import NoEngineError
 
     def _none(_self, _role):
