@@ -353,21 +353,15 @@ def test_every_llama_pack_in_the_shipped_table_has_a_cell_in_the_pack_cells() ->
     assert shipped - built == set()
 
 
-def test_every_shipped_llama_url_names_the_wheel_of_its_cell_apart_from_the_build_number() -> None:
-    cells = {cell["cell"]: cell for cell in _pack_matrix()}
+def test_every_shipped_llama_url_names_the_pack_of_its_cell() -> None:
+    cells = {cell["cell"] for cell in _pack_matrix()}
     shipped = MANIFESTS["llama.cpp"][_PACK_VERSION]
     assert shipped
     for key, row in shipped.items():
-        cell = cells[key]
-        built = re.sub(
-            r"-\d+\.(\w+)-py3",
-            rf"-{cell['build_number']}.\1-py3",
-            row["url"].rsplit("/", 1)[1],
-        )
-        assert built == (
-            f"lilbee_engine_llama_cpp-{_PACK_VERSION}-{cell['build_number']}.{cell['backend']}"
-            f"-py3-none-{cell['platform']}.whl"
-        ), key
+        assert key in cells
+        name = row["url"].rsplit("/", 1)[1]
+        pattern = rf"llama\.cpp-{re.escape(_PACK_VERSION)}-\d+-{re.escape(key)}\.(tar\.gz|zip)"
+        assert re.fullmatch(pattern, name), key
 
 
 def _llama_builds() -> list[Cell]:

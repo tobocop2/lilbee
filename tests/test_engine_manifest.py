@@ -44,7 +44,7 @@ def _pin(monkeypatch: pytest.MonkeyPatch, name: EngineName, system: str, machine
     return ADAPTERS[name].pin_record()
 
 
-def test_every_row_of_the_shipped_table_states_a_wheel() -> None:
+def test_every_row_of_the_shipped_table_states_a_download() -> None:
     for versions in engine_manifest.MANIFESTS.values():
         for cells in versions.values():
             for row in cells.values():
@@ -121,8 +121,8 @@ def test_tei_digest_follows_the_host_cell(monkeypatch: pytest.MonkeyPatch) -> No
     assert _pin(monkeypatch, EngineName.TEI, "Windows", "AMD64")["sha256"] is None
 
 
-_TEI_CPU_METAL_RELEASE = (PACKAGES_URL + "engine-packs-20261118/", 1)
-_TEI_CUDA_RELEASE = (PACKAGES_URL + "engine-packs-20261208-tei/", 2)
+_TEI_CPU_METAL_RELEASE = (PACKAGES_URL + "engine-packs-20261224-tei/", 1)
+_TEI_CUDA_RELEASE = (PACKAGES_URL + "engine-packs-20261224-tei/", 2)
 _TEI_CELLS = {
     "cpu": "linux-x86_64-cpu",
     "metal": "macos-arm64-metal",
@@ -174,7 +174,7 @@ def test_each_host_resolves_its_own_tei_pack_from_the_shipped_table(
     url = pin["platforms"][cell]["url"]
     release, build_number = _TEI_CUDA_RELEASE if "cuda" in cell else _TEI_CPU_METAL_RELEASE
     assert url.startswith(release)
-    assert f"-{build_number}.{backend.replace('-', '_')}-py3-none-" in url
+    assert url.endswith(f"/tei-{pin['version']}-{build_number}-{cell}.tar.gz")
 
 
 def test_a_cell_with_no_digest_keeps_the_no_pack_refusal(
@@ -254,16 +254,16 @@ SHIPPED_IK = {
     "cpu": (
         None,
         "linux-x86_64-cpu",
-        "f54f8067f0f7d62a8c46aec0cc06f2d6e34f49fb74de6a9e012db57931548b3f",
-        f"lilbee_engine_ik_llama_cpp-{ik_llama.VERSION}-4.cpu-py3-none-manylinux_2_34_x86_64.whl",
-        "engine-packs-20261208-ik5",
+        "1f2ca1e91bc0cbf1ad8aee6f400940d9d43583d4420fd63ff15a99a88c3cd40e",
+        f"ik_llama.cpp-{ik_llama.VERSION}-4-linux-x86_64-cpu.tar.gz",
+        "engine-packs-20261224-ik",
     ),
     "cuda": (
         _IK_L4,
         "linux-x86_64-cuda",
-        "46eab66cd206a58ecd4b5164a31ce11972cac620de0fe19cfb014499f886dda2",
-        f"lilbee_engine_ik_llama_cpp-{ik_llama.VERSION}-3.cuda-py3-none-manylinux_2_34_x86_64.whl",
-        "engine-packs-20261208-ik5",
+        "eeafe509506041f2e9acfd0d9fc6956522f80f96fbb02fa22d062c54eeb083de",
+        f"ik_llama.cpp-{ik_llama.VERSION}-3-linux-x86_64-cuda.tar.gz",
+        "engine-packs-20261224-ik",
     ),
 }
 
@@ -311,20 +311,20 @@ def test_no_adapter_keeps_a_single_pack_digest() -> None:
 SHIPPED_LLAMA = {
     ("Darwin", "arm64"): (
         "macos-arm64-metal",
-        "b66da9403d1bbde0a0b62971d0c9cd2d9439cf233d8f58c7f0143e78f6321087",
-        "engine-packs-20261223-llama6",
+        "b4cb6cced92798465cf8d2e27b73b3b4ef31fca42a2f9a89db673fc64c3f9c1e",
+        "engine-packs-20261224-llama",
         4,
     ),
     ("Linux", "x86_64"): (
         "linux-x86_64-cpu",
-        "2ea67fd3a85838b53cee4d3197c0a26b6762ae83a8dfb3e4ac8e54267073191e",
-        "engine-packs-20261223-llama6",
+        "954314e0c722505c5d36e6eea4d0bd95308a75640cf797ca57a64ba225d6c1d8",
+        "engine-packs-20261224-llama",
         4,
     ),
     ("Windows", "AMD64"): (
         "windows-x86_64-cpu",
-        "5a5a651524f672a33412a9c3728104a3323a84f144b652d6da4255aeb5c960d3",
-        "engine-packs-20261223-llama6",
+        "eccd026faeddde3bca46234fcd3e61cfa922ef5cbf5f8b2f9367e8a023973e67",
+        "engine-packs-20261224-llama",
         5,
     ),
 }
@@ -342,19 +342,19 @@ def test_each_host_resolves_its_own_llama_pack_from_the_shipped_table(
     assert list(pin["platforms"]) == [cell]
     url = pin["platforms"][cell]["url"]
     assert f"/{release}/" in url
-    assert f"-{build}.{cell.rsplit('-', 1)[1]}-py3-none-" in url
+    assert url.endswith((f"-{build}-{cell}.tar.gz", f"-{build}-{cell}.zip"))
 
 
 SHIPPED_LLAMA_CUDA = {
     ("Linux", "x86_64"): (
         "linux-x86_64-cuda",
-        "2efcd79ebc8ba53cc0af61733e7b22403420f725657da2bf5c73e8b066a374bb",
-        "engine-packs-20261223-llama6",
+        "ab727149097fec6666a4d9b2a225b954c46ca04d518e884f90c847fce9988968",
+        "engine-packs-20261224-llama",
     ),
     ("Windows", "AMD64"): (
         "windows-x86_64-cuda",
-        "5377403aaa1fd2408d2c36e37261989184889d4f0dbd946aae8127f81bfa7c9b",
-        "engine-packs-20261223-llama6",
+        "aad42676f5d27c2011e3e15d934cc418fc7ec56fae82d4f3643bb3a0d47a5d2c",
+        "engine-packs-20261224-llama",
     ),
 }
 
@@ -376,20 +376,20 @@ def test_a_host_with_an_nvidia_driver_resolves_the_cuda_llama_pack_from_the_ship
     )
 
 
-_MISTRAL_RELEASE = "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261125-mistralrs/"
+_MISTRAL_RELEASE = "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261224-mistralrs/"
 
 SHIPPED_MISTRAL = {
     ("Darwin", "arm64"): (
         "macos-arm64-metal",
-        "f21ef879a4072e4ba3a98910eb87908ae7a219c8d8c0cfbe4a715de3e5f1019a",
+        "b1198a8b48506bf2b1b94732c53a9ec0acd3711cf18e57f4d62e6213a66cc6cd",
     ),
     ("Linux", "x86_64"): (
         "linux-x86_64-cpu",
-        "35c70ed067923c185a5275d57c8582c9efac087022fc2b7d5486f6385e9b7ee6",
+        "cdc2b40a81f6f8df11c2df4ddf8cafe2cb116f6446e590f3f30475083edac5ee",
     ),
     ("Windows", "AMD64"): (
         "windows-x86_64-cpu",
-        "f4c22d36171ff99d9e8ec9a11fd46cc0d2edb84fd31bc6194e981304ee377cd7",
+        "9c06c0fc29d349372fc3e7ac8022c585be6d3ebfe890e08e5a8ec725a45a2ccf",
     ),
 }
 
@@ -414,23 +414,23 @@ def test_an_apple_silicon_host_resolves_the_mlx_pack_from_the_shipped_table(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pin = _pin(monkeypatch, EngineName.MLX, "Darwin", "arm64")
-    assert pin["sha256"] == "5253af7196d3271211a97c0fa36b9d2eb47b949da3023c7b96c4fe19ffc76431"
+    assert pin["sha256"] == "a2c92edf280921d4709ddad66f05a6c39378bf0b32ece722f6833d45806c539c"
     assert list(pin["platforms"]) == ["macos-arm64-metal"]
     row = pin["platforms"]["macos-arm64-metal"]
     assert row["url"].startswith(
         "https://github.com/tobocop2/lilbee-engine-packs/releases/download/"
-        "engine-packs-20261223-mlx3/"
+        "engine-packs-20261224-mlx/"
     )
     assert row["min_os"] == "14.0"
 
 
 SHIPPED_MISTRAL_CUDA = {
-    80: "07976991691ce2188eaa4a43293ae7fbb85dac253e8f79bc3cc3fc2f3ee43eae",
-    86: "74f15bf25cb9112947175b513533a6438d87016a66c5edaa4dc9de19813b3e2f",
-    89: "fbd58aa532ba8f1a6491b4be9c90a247534e25f97d7474f0b0c2fc4d41c3629e",
-    90: "9547e8afe2ddcb8a94eea4ac20cc2ba76222adc324d2aa51491b90110173cb44",
-    100: "a027766de06b18e2ede8234c08f17d1d4236e5034e62a9eb4950aa7f20402f81",
-    120: "83bbfc1c7e20780707b5990fba0386df3a625abf6dd6ca60341efe0cbb42de01",
+    80: "cc6caafa12778763a64b787052b0deab133b0f25dea0905df48578a0585f9d5e",
+    86: "c6fb53619a2c06aba3c52d2f1079fb49e56af42d88fb982752ace87e496fa84c",
+    89: "8e761550d8f7a72ccc1c4c424ca4226ff2e56c037c4edc95dbb5792f2a3d698e",
+    90: "55036846bd9e56917f7c803ea49c9dd214d44e81c5c66be35a268d9003133041",
+    100: "2892f7238bac077ccb4ce9e361ea39aa6c751e5b15f0941a4bf64b044c69d870",
+    120: "d8720cf8a45426aeba2b0138be1bb43dd6e381a2f72728566f350a8b87acc356",
 }
 
 
@@ -446,9 +446,7 @@ def test_a_linux_host_with_a_cuda_12_8_driver_resolves_the_mistral_pack_of_its_c
     cell = f"linux-x86_64-cuda-sm{cc}"
     assert pin["sha256"] == SHIPPED_MISTRAL_CUDA[cc]
     assert list(pin["platforms"]) == [cell]
-    assert pin["platforms"][cell]["url"] == (
-        f"{_MISTRAL_RELEASE}lilbee_engine_mistral_rs-0.9.5-2.cuda_sm{cc}-py3-none-manylinux_2_35_x86_64.whl"
-    )
+    assert pin["platforms"][cell]["url"] == (f"{_MISTRAL_RELEASE}mistral.rs-0.9.5-2-{cell}.tar.gz")
 
 
 class _Reached(Exception):

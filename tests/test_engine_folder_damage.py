@@ -376,14 +376,20 @@ def test_the_list_prints_the_fix_of_a_denied_bin_at_the_pin_once(
     assert f"Engine tei counts as not installed: cannot read {build}" in caplog.messages
 
 
-@pytest.mark.parametrize(
-    ("engine", "ok"), [("mlx", True), ("lemonade", True), ("router", True), (ENGINE, False)]
-)
+@pytest.mark.parametrize(("engine", "ok"), [("mlx", True), ("router", True), (ENGINE, False)])
 def test_the_fix_names_no_install_that_lilbee_refuses(
     root: Path, monkeypatch: pytest.MonkeyPatch, engine: str, ok: bool
 ) -> None:
     monkeypatch.setattr(choice, "install_answer", lambda *_a: HostGate(ok))
     assert str(EngineFolderError(root / engine, engine)) == _error(root / engine, install="")
+
+
+def test_the_fix_names_the_install_of_an_engine_with_a_pack(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(choice, "install_answer", lambda *_a: HostGate(True))
+    expected = _error(root / "lemonade", install=" and run 'lilbee engine install lemonade'")
+    assert str(EngineFolderError(root / "lemonade", "lemonade")) == expected
 
 
 def test_the_rows_come_from_the_list_that_the_tab_read(root: Path) -> None:

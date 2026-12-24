@@ -25,8 +25,8 @@ from lilbee.providers.roles import WorkerRole
 
 ADAPTERS = [OPENVINO, LEMONADE]
 BINARY = Path("/engines/bin/tool")
-# The pack cell of the fixed Linux x86-64 test host that each adapter publishes; None means no pack.
-PUBLISHED_CELL = {"openvino": "linux-x86_64-openvino", "lemonade": None}
+# The pack cell of the fixed Linux x86-64 test host that each adapter publishes.
+PUBLISHED_CELL = {"openvino": "linux-x86_64-openvino", "lemonade": "linux-x86_64-npu"}
 
 
 def _unread() -> HostCaps:
@@ -49,11 +49,7 @@ def test_binary_comes_from_the_store_or_says_what_to_do_about_the_pack(
     assert adapter.binary() == BINARY
     monkeypatch.setattr(choice, "store_tool", lambda *_a: None)
     monkeypatch.setattr(shutil, "which", lambda _name: None)
-    if hasattr(adapter, "user_binary"):
-        expected = "lemonade-server.ai"
-    else:
-        expected = f"Run lilbee engine install {adapter.name.value}"
-    with pytest.raises(ProviderError, match=expected):
+    with pytest.raises(ProviderError, match=f"Run lilbee engine install {adapter.name.value}"):
         adapter.binary()
 
 
@@ -68,9 +64,6 @@ def test_the_pin_names_a_licence_and_a_pack_only_where_a_row_is_recorded(adapter
     pin = adapter.pin_record()
     assert pin["licenses"]
     cell = PUBLISHED_CELL[adapter.name.value]
-    if cell is None:
-        assert (pin["engine"], pin["sha256"], pin["platforms"]) == (adapter.name.value, None, {})
-        return
     assert pin["engine"] == adapter.name.value
     assert list(pin["platforms"]) == [cell]
     assert re.fullmatch(r"[0-9a-f]{64}", pin["sha256"])

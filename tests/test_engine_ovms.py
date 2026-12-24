@@ -286,10 +286,10 @@ def no_pack(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize(
-    ("system", "machine", "cells", "platform_tag", "min_os"),
+    ("system", "machine", "cells", "suffix", "min_os"),
     [
-        ("Linux", "x86_64", ["linux-x86_64-openvino"], "manylinux_2_35_x86_64", "2.35"),
-        ("Windows", "AMD64", ["windows-x86_64-openvino"], "win_amd64", None),
+        ("Linux", "x86_64", ["linux-x86_64-openvino"], "tar.gz", "2.35"),
+        ("Windows", "AMD64", ["windows-x86_64-openvino"], "zip", None),
         ("Linux", "aarch64", [], None, None),
         ("Darwin", "arm64", [], None, None),
         ("Windows", "ARM64", [], None, None),
@@ -300,7 +300,7 @@ def test_the_shipped_record_names_the_ovms_pack_for_linux_and_windows_x86_64_hos
     system: str,
     machine: str,
     cells: list[str],
-    platform_tag: str | None,
+    suffix: str | None,
     min_os: str | None,
 ) -> None:
     monkeypatch.setattr(runnable, "session_host", lambda: _host(system, machine))
@@ -310,9 +310,7 @@ def test_the_shipped_record_names_the_ovms_pack_for_linux_and_windows_x86_64_hos
         assert record["sha256"] is None
         return
     (row,) = record["platforms"].values()
-    assert row["url"].rsplit("/", 1)[1] == (
-        f"lilbee_engine_ovms-2026.4.1-1.openvino-py3-none-{platform_tag}.whl"
-    )
+    assert row["url"].rsplit("/", 1)[1] == f"ovms-2026.4.1-1-{cells[0]}.{suffix}"
     assert row["url"].startswith(PACKAGES_URL)
     assert record["sha256"] == row["sha256"]
     assert row["min_os"] == min_os

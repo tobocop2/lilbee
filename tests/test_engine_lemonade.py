@@ -588,8 +588,15 @@ def test_g3_the_lookup_asks_for_lemond(monkeypatch: pytest.MonkeyPatch) -> None:
     assert asked == ["lemond"]
 
 
+@pytest.fixture
+def _no_pack(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The record holds no Lemonade row for the host."""
+    monkeypatch.setattr(lemonade, "pack_digest", lambda *a: None)
+    monkeypatch.setattr(lemonade, "pack_platforms", lambda *a: {})
+
+
 def test_g3_a_missing_install_says_where_to_get_lemonade(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, _no_pack: None
 ) -> None:
     _no_store_build(monkeypatch)
     monkeypatch.setattr(lemonade.shutil, "which", lambda name: None)
@@ -670,8 +677,10 @@ def test_g3_a_lemond_on_path_counts_as_installed(monkeypatch: pytest.MonkeyPatch
     assert EngineName.LEMONADE not in choice.installed_engines()
 
 
-def test_g3_install_refuses_with_the_user_install_steps(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No Lemonade pack is published, so ``engine install`` points at the upstream install."""
+def test_g3_install_refuses_with_the_user_install_steps(
+    monkeypatch: pytest.MonkeyPatch, _no_pack: None
+) -> None:
+    """With no pack for the host, ``engine install`` points at the upstream install."""
     monkeypatch.setattr(engine_service, "refresh_session_host", lambda: _host("amd-xdna2-linux"))
     with pytest.raises(engine_service.EngineRefusedError) as exc:
         engine_service.install("lemonade")
