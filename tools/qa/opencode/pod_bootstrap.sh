@@ -17,7 +17,7 @@
 #   - The venv on the /workspace network FS hits "Stale file handle" + can't
 #     hardlink, so the venv goes on LOCAL disk with UV_LINK_MODE=copy.
 #   - System tools a fresh container lacks but the build/harness need:
-#     cmake ninja-build build-essential ccache go tmux `time` ffmpeg uv opencode.
+#     cmake ninja-build build-essential ccache tmux `time` ffmpeg uv opencode.
 #   - lilbee reads LILBEE_DATA / LILBEE_MODELS_DIR (not *_DIR for data); models go
 #     to a persistent dir so pulls survive a resume.
 set -euo pipefail
@@ -62,21 +62,11 @@ else
 fi
 cd "$REPO_DIR"
 
-# 4. Go toolchain for the engine helpers (llama-swap, gguf-parser), pinned in
-#    engine-versions.env. After the clone because that file carries the pin.
-if [ ! -x /usr/local/go/bin/go ] && ! command -v go >/dev/null; then
-  log "installing Go"
-  # shellcheck source=/dev/null
-  source engine-versions.env
-  curl -fsSL "https://go.dev/dl/go${ENGINE_GO_VERSION}.linux-amd64.tar.gz" | tar -C /usr/local -xz
-fi
-export PATH="/usr/local/go/bin:$PATH"
-
-# 5. Sync into a LOCAL-disk venv (network FS stale-handles + can't hardlink).
+# 4. Sync into a LOCAL-disk venv (network FS stale-handles + can't hardlink).
 log "uv sync -> $UV_PROJECT_ENVIRONMENT"
 uv sync
 
-# 6. Engine: build once, cache on /workspace, copy into the venv on every boot.
+# 5. Engine: build once, cache on /workspace, copy into the venv on every boot.
 VENV_ENGINE_BIN="$("$VENV_PY" -c 'import lilbee_engine_llama_cpp,os;print(os.path.dirname(lilbee_engine_llama_cpp.__file__))')/bin"
 # The CUDA toolkit provides BOTH nvcc (for the build) and the runtime libs
 # (libcudart/libcublas) that llama-server links at RUNTIME. A fresh container has
@@ -113,7 +103,7 @@ log "installing cached engine into venv"
 mkdir -p "$VENV_ENGINE_BIN"
 cp -a "$ENGINE_CACHE/." "$VENV_ENGINE_BIN/"
 
-# 7. opencode, pinned (the matrix drives it; standalone install needs no node).
+# 6. opencode, pinned (the matrix drives it; standalone install needs no node).
 #    A mid-matrix self-update changes the binary under test; the per-cell
 #    workspace config also sets autoupdate=false as the second lock.
 OPENCODE_PIN="${OPENCODE_PIN:-v1.17.1}"
@@ -124,7 +114,7 @@ fi
 log "pinning opencode to $OPENCODE_PIN"
 PATH="$HOME/.opencode/bin:$PATH" opencode upgrade "$OPENCODE_PIN"
 
-# 8. VHS recorder for the demo reels (the cell pane is recorded on the pod, not a Mac).
+# 7. VHS recorder for the demo reels (the cell pane is recorded on the pod, not a Mac).
 #    The "VHS captures 0 frames on the pod" block was two mundane causes, both handled
 #    here: apt's ttyd is 1.6.3 but VHS needs >=1.7.2 (install the 1.7.7 release binary),
 #    and an absolute `Output` path trips VHS's parser (the smoke tape uses a relative
@@ -156,7 +146,7 @@ log "VHS smoke-test"
   && log "VHS smoke-test PASS (frames rendered)" \
   || log "VHS smoke-test FAIL -- retry with: xvfb-run VHS_NO_SANDBOX=true vhs vhscheck.tape" )
 
-# 9. Verify the engine resolves from the bundled wheel (no LD_LIBRARY_PATH hacks).
+# 8. Verify the engine resolves from the bundled wheel (no LD_LIBRARY_PATH hacks).
 log "verifying engine resolution"
 "$VENV_PY" -c "
 from lilbee.providers.fleet.binary import resolve_llama_server, resolve_llama_swap, resolve_gguf_parser
@@ -164,7 +154,7 @@ for f in (resolve_llama_server, resolve_llama_swap, resolve_gguf_parser):
     print('  engine:', f())
 "
 
-# 10. Write a complete, sourceable env file. Printing partial exports left every
+# 9. Write a complete, sourceable env file. Printing partial exports left every
 #     shell to re-derive the environment and rediscover the non-obvious bits --
 #     UV_PROJECT_ENVIRONMENT/UV_NO_SYNC (without which the matrix's `uv run lilbee`
 #     re-syncs and the engine-wheel rebuild fails), the persistent models/HF dirs,
@@ -172,7 +162,7 @@ for f in (resolve_llama_server, resolve_llama_swap, resolve_gguf_parser):
 log "writing $WORKSPACE/qa_env.sh"
 cat > "$WORKSPACE/qa_env.sh" <<EOF
 source $UV_PROJECT_ENVIRONMENT/bin/activate
-export PATH=/usr/local/go/bin:\$HOME/.local/bin:\$HOME/.opencode/bin:\$PATH
+export PATH=\$HOME/.local/bin:\$HOME/.opencode/bin:\$PATH
 export UV_PROJECT_ENVIRONMENT=$UV_PROJECT_ENVIRONMENT
 export UV_CACHE_DIR=$UV_CACHE_DIR
 export UV_LINK_MODE=copy

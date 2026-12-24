@@ -37,7 +37,6 @@ from lilbee.providers.fleet.engines.llama import (
 )
 from lilbee.providers.fleet.gpu_select import PCIVendorID
 from lilbee.providers.fleet.host_caps import HostArch, HostCaps, HostOS
-from lilbee.providers.gguf_meta import forget_unanswered_reads
 from lilbee.runtime.cancellation import CancelSignal
 
 log = logging.getLogger(__name__)
@@ -236,7 +235,6 @@ def install_pack(
             store.install_from_wheel(lock, wheel)
         else:
             store.ensure(lock, download)
-    forget_unanswered_reads()
     _refusals.forget((str(store.root), lock.version, cell))
     return lock
 
@@ -274,4 +272,17 @@ def first_use_tool(tool: str) -> Path | None:
     except INSTALL_REFUSALS as exc:
         _refusals.remember(key, exc)
         raise
+    _install_helpers()
     return installed_tool(tool)
+
+
+def _install_helpers() -> None:
+    """Install llama-swap and gguf-parser beside the pack; a refusal waits for their lookup."""
+    # circular: tool_install -> first_use via RefusedInstalls
+    from lilbee.providers.fleet import tool_install
+
+    for tool in tool_install.TOOLS:
+        try:
+            tool_install.tool_on_first_use(tool)
+        except tool_install.TOOL_REFUSALS as exc:
+            log.warning("%s was not installed: %s", tool.value, exc)

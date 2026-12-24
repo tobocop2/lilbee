@@ -318,37 +318,19 @@ if [ -n "${server_only}" ]; then
   exit 0
 fi
 
-# Build the two Go engine helpers into the same wheel bin/. llama-swap is the
-# process supervisor + OpenAI proxy; gguf-parser is the UMA-aware VRAM estimator.
-# Both are single static binaries with no shared libs (unlike llama-server).
-command -v go >/dev/null || { echo "go toolchain required to build llama-swap/gguf-parser" >&2; exit 1; }
-# A go.mod bump past the installed toolchain must fail, not silently download
-# one: the shipped helpers' compiler is pinned by the builder, not the network.
-export GOTOOLCHAIN=local
-go_build_dir="${LLAMA_BUILD_DIR:-/tmp/llama-build}/go-engine"
-exe_suffix=""
-case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) exe_suffix=".exe" ;; esac
+# Put the two engine tools beside llama-server, from the release files that the pins name: llama-swap is the process
+# supervisor and OpenAI proxy, gguf-parser the estimator of the memory that a model needs.
+interpreter="$(command -v python || command -v python3)"
+TARGET_ARCH="${target_arch}" "${interpreter}" "${script_dir}/../fetch_engine_tools.py" "${pkg_bin_dir}"
 
-rm -rf "${go_build_dir}"
-mkdir -p "${go_build_dir}"
-clone_with_retry -q --depth 1 --branch "${ENGINE_LLAMA_SWAP_VERSION}" https://github.com/mostlygeek/llama-swap.git "${go_build_dir}/llama-swap"
-( cd "${go_build_dir}/llama-swap" && go build -trimpath -o "${pkg_bin_dir}/llama-swap${exe_suffix}" . )
-
-# gguf-parser's cmd has a nested go.mod, so build from inside cmd/gguf-parser.
-clone_with_retry -q --depth 1 --branch "${ENGINE_GGUF_PARSER_REF}" "${ENGINE_GGUF_PARSER_REPO}" "${go_build_dir}/gguf-parser-go"
-# The parser reports the version in main.Version. Without the stamp it reports v0.0.0.
-( cd "${go_build_dir}/gguf-parser-go/cmd/gguf-parser" && go build -trimpath -ldflags "-X main.Version=${ENGINE_GGUF_PARSER_REF}" -o "${pkg_bin_dir}/gguf-parser${exe_suffix}" . )
-
-# Notices of what the engine ships. The checks that the same collectors run for the engine packs apply: a Go module with a
-# copyleft or unknown licence, or a fetched source tree with no licence file, stops the build.
-WORK="${go_build_dir}"
-mkdir -p "${notices_dir}/THIRD-PARTY"
-: > "${WORK}/names.txt"
+# Notices of what the engine ships. The release files carry no third-party licence texts, so the texts of the two tools
+# are committed in tool-notices/ for the pinned versions (collect_tool_notices.sh writes them; make lint fails when they
+# belong to other versions). A fetched llama.cpp source tree with no licence file stops the build.
+WORK="${build_dir}/notices"
+mkdir -p "${WORK}" "${notices_dir}/THIRD-PARTY"
 : > "${WORK}/vendored-terms.txt"
+cp -R "${script_dir}/tool-notices/files/." "${notices_dir}/"
 cp "${llama_src}/LICENSE" "${notices_dir}/LICENSE-llama.cpp"
-cp "${go_build_dir}/llama-swap/LICENSE.md" "${notices_dir}/LICENSE-llama-swap"
-cp "${go_build_dir}/gguf-parser-go/LICENSE" "${notices_dir}/LICENSE-gguf-parser"
-collect_go_licences "${notices_dir}" "${go_build_dir}/llama-swap" "${go_build_dir}/gguf-parser-go/cmd/gguf-parser"
 deps=()
 if [ -d "${src}/server-build/_deps" ]; then deps=("${src}/server-build/_deps"); fi
 bash "${script_dir}/collect_vendored_licences.sh" "${llama_src}" "${notices_dir}/THIRD-PARTY/llama.cpp" \
@@ -366,12 +348,12 @@ if [ -n "${cuda_platform}" ]; then
   extra_terms+=(LicenseRef-NVIDIA-CUDA-EULA)
 fi
 if [ -f "${notices_dir}/NOTICE-MICROSOFT-VC-RUNTIME" ]; then extra_terms+=(LicenseRef-Microsoft-VC-Runtime); fi
-# The expression names the terms of llama.cpp, the Go modules, the Go library and the vendored llama.cpp code.
+# The expression names the terms of llama.cpp, of the two tools (their modules, the Go library and the packages of the
+# llama-swap web page) and of the vendored llama.cpp code.
 {
   echo MIT
   printf '%s\n' ${extra_terms[@]+"${extra_terms[@]}"}
-  cat "${WORK}/names.txt" "${WORK}/vendored-terms.txt"
-  echo BSD-3-Clause
+  cat "${script_dir}/tool-notices/licences.txt" "${WORK}/vendored-terms.txt"
 } | tr -d '\r' | grep -v '^$' | sort -u | merge_terms > "${notices_dir}/license-expression.txt"
 cat "${notices_dir}/license-expression.txt"
 find "${notices_dir}" -type f | wc -l

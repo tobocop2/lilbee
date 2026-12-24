@@ -737,7 +737,7 @@ def _raise_walk_error(exc: OSError) -> None:
 
 
 def _names_engine(name: str) -> bool:
-    """True for an engine; the root also holds the router, the files of a server and strays."""
+    """True for an engine; the root also holds the two tools, the files of a server and strays."""
     # circular: the engines import engine_store
     from lilbee.providers.fleet.engines.base import EngineName
 
@@ -1377,7 +1377,9 @@ class EngineStore:
 
 
 @contextmanager
-def partial_folder(root: Path, slot: str, sha256: str) -> Iterator[Path]:
+def partial_folder(
+    root: Path, slot: str, sha256: str, downloading: str | None = None
+) -> Iterator[Path]:
     """The folder that keeps the partial download of the pack *sha256*, locked while in use.
 
     A folder of another checksum in the same *slot* is an older pack and goes, unless
@@ -1389,7 +1391,7 @@ def partial_folder(root: Path, slot: str, sha256: str) -> Iterator[Path]:
             stack.enter_context(file_lock(_partial_lock(root, held), _LOCK_TIMEOUT_S))
         except FileLockUnavailableError as exc:
             raise FileLockUnavailableError(
-                f"Another lilbee process is downloading the {slot} pack. "
+                f"Another lilbee process is downloading {downloading or f'the {slot} pack'}. "
                 f"Wait for it to finish, or stop it, and run the install again."
             ) from exc
         if held.parent.is_dir():

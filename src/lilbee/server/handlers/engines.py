@@ -102,9 +102,9 @@ def _install_blocking(name: str, sse: SseStream) -> None:
     try:
         built = service.install(name, on_update=on_update, on_retry=on_retry, cancel=sse.cancel)
         sse.put_threadsafe(sse_done(installed_response(built).model_dump()))
-    except service.RouterCancelledError as exc:
+    except service.ToolCancelledError as exc:
         if sse.stopped_by_user:
-            note = "The engine is installed. The router that starts it is not. Install again."
+            note = "The engine is installed. A tool that it needs is not. Install again."
             built = replace(exc.built, note=note)
             sse.put_threadsafe(sse_done(installed_response(built).model_dump()))
         else:

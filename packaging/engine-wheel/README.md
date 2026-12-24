@@ -14,7 +14,7 @@ The standalone executables bundle this wheel. lilbee has no `engine` extra: a
 Do not install this wheel by hand: the `lilbee.sh` indexes do not carry it yet.
 It is not on PyPI, since the CUDA and ROCm wheels run several times PyPI's
 default 100 MiB per-file limit. CI fills `lilbee_engine_llama_cpp/bin/` with the three
-binaries and retags the wheel to the platform before publishing; a source
+binaries (llama-swap and gguf-parser from their pinned upstream release files) and retags the wheel to the platform before publishing; a source
 checkout has an empty `bin/` and resolves via `PATH` or
 `LILBEE_LLAMA_SERVER_PATH` instead.
 

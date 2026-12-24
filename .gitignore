@@ -23,6 +23,10 @@ htmlcov/
 !tools/qa/**/*.txt
 !tools/qa/**/*.pdf
 !tools/qa/**/*.html
+# Licence texts of the engine tools, which the engine build copies.
+!tools/wheel-build/npm-supplied/*.txt
+!tools/wheel-build/tool-notices/**/*.txt
+!tools/wheel-build/tool-notices/**/*.html
 # The end-to-end corpus (a PDF, an Office file and an image) must be tracked.
 !tests/e2e/fixtures/corpus/*.pdf
 # The mlx pack's pinned requirements and licence texts must be tracked.

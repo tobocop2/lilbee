@@ -189,25 +189,29 @@ pack file whose digest matches the pin of the engine:
 lilbee engine install <engine> --wheel /path/to/pack.whl
 ```
 
-### The router
+### The router and the estimator
 
-Every engine starts behind the llama-swap router. `lilbee engine install` also
-installs the router from its pinned release (MIT licence, digest checked) into the
-`router` folder of the engines folder, so an install without llama.cpp can start its
-engine. To install the router with no network, copy the release archive into the
-`packs` folder (for example `llama-swap_285_linux_amd64.tar.gz`). The router also
-installs on first use. A `llama-swap` on PATH, or one inside the llama.cpp pack, is
-used when no router is installed.
+Every engine starts behind the llama-swap router, and lilbee reads GGUF models with gguf-parser.
+`lilbee engine install` also installs both from their pinned upstream releases (MIT licence,
+digest checked), so an install without llama.cpp can start its engine. The router goes into the
+`router` folder of the engines folder and the estimator into the `gguf-parser` folder. Each one
+also installs on first use. To install one with no network, copy its release file into the
+`packs` folder (for example `llama-swap_285_linux_amd64.tar.gz` and `gguf-parser-linux-amd64`).
+
+lilbee looks for each tool in this order: the engine that ships inside lilbee, the installed
+release, then `PATH`. A tool from `PATH` is used in place of a download, and the lilbee log says
+so and names the pinned version. lilbee does not use the copy inside an installed llama.cpp pack,
+which can be older than the pin.
+
 A router older than v259 still starts the engine. It cannot copy the output of an engine
 that writes no log of its own (TEI, MLX, OVMS and others) into the router log. In that
 case lilbee writes one warning to the lilbee log and lists it in `warnings` (code
 `router_outdated`) in the `GET /api/health` answer. The warning names the version found.
 The terminal interface shows no notice for it. To clear it, replace the router file with
 a newer release. Download a release from the
-[llama-swap releases](https://github.com/mostlygeek/llama-swap/releases), or run
-`go install github.com/mostlygeek/llama-swap@latest` and copy the `llama-swap` file from
-your Go bin folder to the path the warning names. Then restart lilbee. The warning stays
-in the health answer until lilbee starts the engine again.
+[llama-swap releases](https://github.com/mostlygeek/llama-swap/releases), or remove the file
+so that lilbee downloads its pinned router. Then restart lilbee. The warning stays in the
+health answer until lilbee starts the engine again.
 
 ### Engines you install yourself
 
