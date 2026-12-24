@@ -347,7 +347,8 @@ def _cell(platform_key: str) -> dict[str, Any]:
 
 
 def test_the_cells_build_the_version_the_backend_and_the_platforms_of_the_pin_file() -> None:
-    assert pack_pins("lemonade")["WHEEL_VERSION"] == _pin("LEMONADE_VERSION") == VERSION
+    assert _pin("LEMONADE_VERSION") == VERSION
+    assert not {"WHEEL_VERSION", "PACK_VERSION"} & set(pack_pins("lemonade"))
     for key in ("LEMONADE_PLATFORM", "LEMONADE_WINDOWS_PLATFORM"):
         assert _cell(key)["backend"] == _pin("LEMONADE_BACKEND")
 
