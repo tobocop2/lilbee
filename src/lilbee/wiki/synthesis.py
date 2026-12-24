@@ -495,9 +495,7 @@ class DeclaredSubjects:
 
 def _row_keys(rows: list[dict[str, Any]]) -> set[tuple]:
     """Mention *rows* as comparable tuples."""
-    return {
-        (r["slug"], r["label"], r["mention_count"], tuple(r["chunk_indices"])) for r in rows
-    }
+    return {(r["slug"], r["label"], r["mention_count"], tuple(r["chunk_indices"])) for r in rows}
 
 
 class SubjectLedger:

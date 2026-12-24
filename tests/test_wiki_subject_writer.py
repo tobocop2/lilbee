@@ -16,7 +16,6 @@ from lilbee.runtime.progress import EventType
 from lilbee.wiki.entity_extractor import ChunkRef, EntityKind, ExtractedEntity
 from lilbee.wiki.generation import build_wiki
 from lilbee.wiki.shared import WikiSubdir
-
 from tests.test_wiki_llm_tagged import _chunk, _json_answer
 
 PERSON = "Ada Lovelace"

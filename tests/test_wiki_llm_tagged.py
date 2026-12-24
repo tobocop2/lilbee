@@ -229,7 +229,7 @@ HINDI_NAME = "राम"
     [
         ("Art", WORD_SENTENCE, True),
         ("Art", "A start in a party.", False),
-        ("Art", "Art, art's (art) \"art\" art-house art_house", True),
+        ("Art", 'Art, art\'s (art) "art" art-house art_house', True),
         ("Art", "Art2 is a model.", False),
         ("Ford", "Several Fords in a row.", False),
         ("U.S.", "In the U.S.A today.", True),
@@ -244,6 +244,7 @@ HINDI_NAME = "राम"
         (ARABIC_NAME, f"{ARABIC_NAME}ون", False),
         (JAPANESE_PLACE, JAPANESE_SENTENCE, True),
         ("Sony", "今日はSonyの日", True),
+        (".NET", "See file.netrc here.", False),
         ("กรุง", "ไปกรุงเทพ", True),
     ],
 )

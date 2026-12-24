@@ -238,9 +238,7 @@ def rewrite_links_across_wiki(
                 atomic_write_text(md_path, rewritten)
 
 
-def _build_turns(
-    all_sources: set[str], subjects: SubjectLedger
-) -> Iterator[tuple[str, bool, int]]:
+def _build_turns(all_sources: set[str], subjects: SubjectLedger) -> Iterator[tuple[str, bool, int]]:
     """Each source of a build, then each writer owed a subject after its turn.
 
     Yields the source, whether that turn is a late one, and the turns of the build.
