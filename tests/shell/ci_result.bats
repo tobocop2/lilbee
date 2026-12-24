@@ -97,6 +97,13 @@ job_needs() {
   [ "$output" = "2" ]
 }
 
+@test "a push starts the run on main alone, so the engine pin pull request runs it once" {
+  run yq -r '(.["on"] // .["true"]).push.branches | join(",")' "${CI}"
+  [ "$output" = "main" ]
+  run yq -r '(.["on"] // .["true"]).pull_request.branches | join(",")' "${CI}"
+  [ "$output" = "main" ]
+}
+
 @test "ci-result decides with this script and requires the path filter to succeed" {
   run yq -r '.jobs["ci-result"].steps[] | select(.run != null) | .run' "${CI}"
   [ "$output" = "bash scripts/ci_result.sh changes" ]

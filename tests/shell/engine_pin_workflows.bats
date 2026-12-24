@@ -133,3 +133,8 @@ step_env() {  # workflow job step-name variable
   [ "$status" -eq 0 ]
   [[ "$output" == *"tools/gen_engine_pins.py --check"* ]]
 }
+
+@test "only the bundled engine pull request asks for the push that starts CI" {
+  [ "$(step_env "${SYNC}" bump "Open or refresh the rolling PR" CI_PUSH_AFTER_OPEN)" = "true" ]
+  [ "$(step_env "${SYNC}" packs "Open or refresh the rolling PR" CI_PUSH_AFTER_OPEN)" = "null" ]
+}

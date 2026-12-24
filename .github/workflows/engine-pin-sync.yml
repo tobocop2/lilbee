@@ -7,7 +7,8 @@ name: engine-pin-sync
 # published. The packs job starts their builds; engine-pack-watch reports the unpublished ones.
 # tools/bump_engine_pins.py names each release it holds, and the pull request body lists it.
 # The branch push uses a deploy key (ENGINE_PIN_SYNC_KEY secret) so the pull request's CI runs;
-# events from the built-in GITHUB_TOKEN would not trigger it.
+# events from the built-in GITHUB_TOKEN would not trigger it. GitHub holds the run of a new
+# pull request that GITHUB_TOKEN opens, so the "bundled" job then pushes once more.
 on:
   schedule:
     - cron: "0 10 * * 1" # Mondays, two hours after the fork sync
@@ -79,6 +80,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.fork.outputs.tag }}
+          CI_PUSH_AFTER_OPEN: "true"
         run: |
           {
             echo "Weekly bump of the engines in the engine wheel. The llama.cpp pin is the fork tag \`${TAG}\`: the latest ggml-org/llama.cpp master with the GET /memory work rebased on top, compile-verified by the fork's sync-upstream workflow."

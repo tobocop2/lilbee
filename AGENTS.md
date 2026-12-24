@@ -612,10 +612,11 @@ closure. These rules exist because each one shipped a broken artifact once.
   not restorable by later runs, so the `engine` job of `ci.yml` builds the
   matrix when an engine path changes, and `warm-engine-cache.yml` rebuilds it
   weekly; release runs restore. The `engine` job sits under `ci-result`, so a
-  backend that does not compile blocks the merge. A pull request run never
-  uploads to the mirror, so an engine pull request compiles again on the main
-  push after it merges; the bot bump runs on a push and uploads directly. Bust
-  manually by touching a build script.
+  backend that does not compile blocks the merge. A pull request run does not
+  upload to the mirror, so an engine pull request compiles again on the main
+  push after it merges. The bot bump pull request from `chore/engine-pin-sync`
+  of this repository is the one exception and uploads directly. Bust manually by
+  touching a build script.
 - **The Nuitka object cache is keyed on the dependency set, not on `uv.lock` as
   it stands.** `scripts/release.sh` rewrites lilbee's own version inside the
   lock on every release commit, so hashing the file directly rotates the key

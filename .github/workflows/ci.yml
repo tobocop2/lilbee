@@ -4,11 +4,7 @@ name: CI
 # required check, ci-result, always reports there. The jobs run only when the paths they test changed.
 on:
   push:
-    # chore/engine-pin-sync is the rolling engine bump branch. The bot opens its
-    # pull request, so GitHub holds that pull_request run for approval, and the
-    # suite never ran on a bump. The push from the sync workflow's deploy key
-    # starts this run without approval, with the engine build that gates the bump.
-    branches: [main, chore/engine-pin-sync]
+    branches: [main]
   pull_request:
     branches: [main]
   workflow_call:
@@ -572,11 +568,12 @@ jobs:
   # that could not compile for sm_70. `required: true` makes a failed cell fail
   # this job. A backend whose engine the mirror already holds is not rebuilt.
   # A pull request run does not upload to the mirror, so the main push after
-  # a merged engine change compiles the changed backends again.
+  # a merged engine change compiles the changed backends again. The engine pin
+  # pull request of this repository is the one exception.
   engine:
     needs: [changes]
     if: needs.changes.outputs.engine == 'true'
-    # Write for the push run, which mirrors. A pull request run skips the
+    # Write for the runs that mirror. Other pull request runs skip the
     # upload, and on a fork or Dependabot pull request GitHub lowers this grant
     # to read; build-multigpu asks for nothing, so it starts either way.
     permissions:
