@@ -489,7 +489,7 @@ def test_the_shipped_pack_base_is_the_release_downloads_of_the_packs_repository(
 def test_the_shipped_pack_base_refuses_a_url_outside_the_packs_releases(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, url: str
 ) -> None:
-    with pytest.raises(engine_store.PackUrlError, match="not on the pack index"):
+    with pytest.raises(engine_store.PackUrlError, match="not under the pack release address"):
         _fetch(monkeypatch, url, tmp_path)
 
 

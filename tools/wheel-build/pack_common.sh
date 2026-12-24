@@ -42,12 +42,6 @@ use_build_python() {
   export PATH
 }
 
-# Print the header block of a METADATA text on stdin: the lines before the first blank line. The description follows that
-# line and is free text. sed reads to the end, so a writer upstream gets no SIGPIPE.
-metadata_header() {
-  sed '/^$/,$d'
-}
-
 # Refuse when ldd cannot read a binary, or when a library that the binary needs is not found. A failed ldd (wrong
 # architecture, no file, no execute right) prints no "not found" line, so its status is read before its text. The
 # optional pattern names a library that the host supplies and the container lacks, such as the NVIDIA driver.
@@ -103,16 +97,6 @@ write_runtime_notice() {  # notice-file gcc-binary-dir doc-dir
     cat "$3/COPYING.RUNTIME"
   } > "$1"
   grep -q 'GCC RUNTIME LIBRARY EXCEPTION' "$1"
-}
-
-# Print one file of the dist-info folder of a wheel with LF line ends: a Windows build writes CRLF. The folder of the
-# wheel is at the top of the archive; a bundled interpreter holds more dist-info folders below it.
-dist_info() {  # wheel file
-  python -c 'import pathlib, sys, zipfile
-z = zipfile.ZipFile(sys.argv[1])
-paths = [pathlib.PurePosixPath(n) for n in z.namelist()]
-(path,) = [p for p in paths if p.name == sys.argv[2] and p.parent.suffix == ".dist-info" and len(p.parts) == 2]
-sys.stdout.buffer.write(b"\n".join(z.read(str(path)).splitlines()) + b"\n")' "$1" "$2"
 }
 
 # Print the sha256 line of one file, "<digest>  <file name>", as sha256sum writes it in the folder of the file.
@@ -216,26 +200,4 @@ install_build_tools() {  # python requirements-file...
     files+=(-r "${file}")
   done
   "${python}" -m pip install --require-hashes --force-reinstall "${files[@]}"
-}
-
-# Build the wheel of the project in the current folder with the tools that install_build_tools installed.
-# The build makes no environment of its own, so it installs nothing: a tool that the project needs and the
-# Python lacks stops the build.
-build_wheel_with_tools() {  # python build-argument...
-  local python="$1"
-  shift
-  "${python}" -m build --wheel --no-isolation "$@"
-}
-
-# Copy the one wheel of a build folder into the output folder and write its sha256 file beside it.
-collect_wheel() {  # build-folder output-folder
-  local from="$1" out="$2" wheels name
-  mkdir -p "${out}"
-  cp "${from}"/*.whl "${out}/" || return 1
-  wheels=("${out}"/*.whl)
-  [ "${#wheels[@]}" -eq 1 ] || { echo "expected one wheel in ${out}, found ${#wheels[@]}" >&2; return 1; }
-  name="$(basename "${wheels[0]}")"
-  sha256_line "${wheels[0]}" > "${out}/${name}.sha256" || return 1
-  cat "${out}/${name}.sha256"
-  ls -l "${out}"
 }

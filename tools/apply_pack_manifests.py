@@ -1,4 +1,4 @@
-"""Write the pack list and the licence record from the manifests of the published releases.
+"""Write the pack list from the manifests of the published releases.
 
 Usage: apply_pack_manifests.py
 

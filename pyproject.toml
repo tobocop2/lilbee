@@ -355,7 +355,6 @@ extend-immutable-calls = ["litestar.params.Body"]
 # Invokes the trusted `gh` CLI with fixed args to read the engine pack releases.
 "tools/pack_manifest.py" = ["S603", "S607"]
 # Runs the trusted `otool` of the macOS toolchain on files of the unpacked archive.
-# Invokes the trusted `gh` CLI with fixed args to list the engine pack releases.
 # Invokes the trusted `lilbee` CLI with a fixed argv, one call for each query.
 "tools/msmarco_run.py" = ["S603", "S607"]
 "conftest.py" = ["S101"]

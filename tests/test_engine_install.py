@@ -1304,7 +1304,8 @@ def test_a_pack_url_outside_the_index_is_refused_and_no_request_is_sent(
     good: Path, release: ReleaseServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(engine_store, "PACKAGES_URL", "https://index.test/packs/")
-    with pytest.raises(engine_service.EngineRefusedError, match="not on the pack index") as exc:
+    refusal = "not under the pack release address"
+    with pytest.raises(engine_service.EngineRefusedError, match=refusal) as exc:
         engine_service.install(ENGINE.value)
     assert "https://index.test/packs/" in str(exc.value)
     assert (release.requests, _builds()) == ([], [])

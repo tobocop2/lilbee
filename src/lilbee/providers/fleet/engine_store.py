@@ -263,7 +263,7 @@ def missing_pack_text(subject: str, pack: Path, cause: BaseException) -> str:
 
 
 class PackUrlError(Exception):
-    """The pin names a download url outside the pack index."""
+    """The pin names a download url outside the pack release address."""
 
 
 class UnsupportedPlatformError(Exception):
@@ -1459,12 +1459,12 @@ def fetch_frozen(
     if not PACKAGES_URL:
         raise PackUrlError(
             f"Engine {lock.engine} {lock.version} cannot download: this build of lilbee "
-            "lists no pack index."
+            "lists no pack release address."
         )
     if not asset.url.startswith(PACKAGES_URL):
         raise PackUrlError(
-            f"Engine {lock.engine} {lock.version} points at {asset.url}, which is not on "
-            f"the pack index {PACKAGES_URL}. lilbee downloads packs from the index only."
+            f"Engine {lock.engine} {lock.version} points at {asset.url}, which is not under "
+            f"the pack release address {PACKAGES_URL}. lilbee downloads packs from there only."
         )
     shortfall = pack_shortfall(dest, asset.url, asset.size)
     if shortfall is not None:

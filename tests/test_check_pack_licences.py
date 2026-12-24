@@ -244,6 +244,11 @@ def test_a_folder_without_an_archive_is_refused(tmp_path: Path) -> None:
     assert cpl.refused_archives(tmp_path) == [f"{tmp_path}: no .tar.gz or .zip file to check."]
 
 
+def test_a_missing_folder_is_refused(tmp_path: Path) -> None:
+    folder = tmp_path / "gone"
+    assert cpl.refused_archives(folder) == [f"{folder}: no .tar.gz or .zip file to check."]
+
+
 def test_main_terms_exits_1_and_prints_an_error_line(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

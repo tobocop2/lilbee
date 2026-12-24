@@ -37,8 +37,9 @@ def _refused(tmp_path: Path, form: Form, extra: Member, match: str) -> None:
 
 
 @pytest.mark.parametrize("form", BOTH)
-def test_a_symbolic_link_member_is_refused(tmp_path: Path, form: Form) -> None:
-    link = Member("bin/link", kind=Kind.SYMLINK, link="server")
+@pytest.mark.parametrize("mode", [0o644, 0o755], ids=oct)
+def test_a_symbolic_link_member_is_refused(tmp_path: Path, form: Form, mode: int) -> None:
+    link = Member("bin/link", mode=mode, kind=Kind.SYMLINK, link="server")
     _refused(tmp_path, form, link, r"holds 'bin/link', which is not a regular file")
 
 

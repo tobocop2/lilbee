@@ -85,7 +85,7 @@ def archive_lock(archive: Path) -> PinLock:
 
 def refused_archives(folder: Path) -> list[str]:
     """One line for each pack in *folder* that the install refuses; one line when it has none."""
-    packs = sorted(p for p in folder.iterdir() if p.name.endswith(ARCHIVE_SUFFIXES))
+    packs = sorted(p for p in folder.glob("*") if p.name.endswith(ARCHIVE_SUFFIXES))
     if not packs:
         return [f"{folder}: no {' or '.join(ARCHIVE_SUFFIXES)} file to check."]
     refused = []

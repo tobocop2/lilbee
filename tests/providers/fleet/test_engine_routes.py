@@ -215,7 +215,7 @@ def test_fetch_frozen_refuses_every_url_when_the_table_names_no_index(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(engine_store, "PACKAGES_URL", "")
-    with pytest.raises(PackUrlError, match="no pack index"):
+    with pytest.raises(PackUrlError, match="no pack release address"):
         fetch_frozen(lock_of("a" * 64), CELL, dest=tmp_path)
 
 
