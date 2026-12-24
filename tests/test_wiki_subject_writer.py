@@ -227,7 +227,8 @@ class TestTheWriterOfADeclaredSubject:
         provider = _Provider({"a.txt": _answer([]), "b.txt": _answer([PERSON], [PERSON])})
         _build(provider, store, [owned])
         assert not (_wiki(WikiSubdir.ENTITIES) / f"{make_slug(INSTITUTE)}.md").exists()
-        marker = (_wiki(WikiSubdir.DRAFTS) / f"{make_slug(INSTITUTE)}.md").read_text("utf-8")
+        draft = _wiki(WikiSubdir.DRAFTS) / f"{make_slug(INSTITUTE)}.md"
+        marker = draft.read_text(encoding="utf-8")
         assert "joined the[^src1]" not in marker
 
     def test_the_old_page_keeps_its_citations_when_the_new_writer_drifts(self) -> None:
