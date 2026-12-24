@@ -13,7 +13,10 @@ _ROOT = Path(__file__).resolve().parents[1]
 _GENERATED = "src/lilbee/_generated/engine_pins.py"
 _BUILD_PIN = "packaging/engine-wheel/lilbee_engine_llama_cpp/pins.py"
 _INSTALL_DOC = "docs/engines/install.md"
-_NOTICE_PINS = "tools/wheel-build/tool-notices/pins.env"
+_NOTICES = "tools/wheel-build/tool-notices"
+_NOTICE_PINS = f"{_NOTICES}/pins.env"
+# The list of the licence texts, one path for each line.
+_NOTICE_LIST = "files.txt"
 _DOC_ARCHIVE = re.compile(r"llama-swap_\d+_linux_amd64\.tar\.gz")
 _DOC_FLM_TERMS = re.compile(r"(?<=/FastFlowLM/blob/)[^/]+(?=/TERMS\.md)")
 _DOC_OVMS = re.compile(r"\[\S+ release\]\(\S+/model_server/releases/tag/[^)]+\)")
@@ -179,10 +182,25 @@ def notices_fault(root: Path) -> str | None:
     path = root / _NOTICE_PINS
     held = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
     if held == wanted:
-        return None
+        return _missing_notices(root / _NOTICES)
     return (
         f"the licence texts of the engine tools belong to {', '.join(held) or 'no version'}, "
         f"the pins are {', '.join(wanted)}; run: tools/wheel-build/collect_tool_notices.sh"
+    )
+
+
+def _missing_notices(folder: Path) -> str | None:
+    """Why the licence texts are not the listed ones, or None."""
+    listing = folder / _NOTICE_LIST
+    listed = set(listing.read_text(encoding="utf-8").splitlines()) if listing.exists() else set()
+    held = {p.relative_to(folder).as_posix() for p in folder.glob("files/**/*") if p.is_file()}
+    held |= {"licences.txt"} if (folder / "licences.txt").is_file() else set()
+    if listed and held == listed:
+        return None
+    differ = sorted(listed ^ held) or [_NOTICE_LIST]
+    return (
+        f"the licence texts of the engine tools differ from {_NOTICE_LIST} at {len(differ)} "
+        f"paths, first {differ[0]}; run: tools/wheel-build/collect_tool_notices.sh"
     )
 
 

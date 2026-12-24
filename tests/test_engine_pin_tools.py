@@ -44,11 +44,13 @@ def tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     mlx_lock = gen.read_pins(_ROOT)["MLX_REQUIREMENTS"]
     for source in [
         *gen.pin_files(_ROOT),
-        *(_ROOT / name for name in (*_COPIES, _NOTICE_PINS, mlx_lock)),
+        *(_ROOT / name for name in (*_COPIES, mlx_lock)),
     ]:
         target = tmp_path / source.relative_to(_ROOT)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
+    notices = Path(_NOTICE_PINS).parent
+    shutil.copytree(_ROOT / notices, tmp_path / notices)
     monkeypatch.setattr(gen, "_ROOT", tmp_path)
     monkeypatch.setattr(bump, "_ROOT", tmp_path)
     monkeypatch.setattr(unpublished, "_ROOT", tmp_path)

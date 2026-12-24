@@ -6,16 +6,19 @@ import hashlib
 import importlib.util
 import io
 import json
+import shutil
 import subprocess
 import sys
 import tarfile
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 
 import pytest
 
 _ROOT = Path(__file__).resolve().parents[1]
+_NOTICES = "tools/wheel-build/tool-notices"
 
 
 def _load(name: str, folder: str = "tools") -> ModuleType:
@@ -187,8 +190,8 @@ def test_notices_of_other_versions_than_the_pins_are_a_fault(tmp_path: Path) -> 
     assert missing is not None
     assert "belong to no version" in missing
     pins = gen.read_pins(tmp_path)
-    notices = tmp_path / "tools" / "wheel-build" / "tool-notices" / "pins.env"
-    notices.parent.mkdir(parents=True)
+    notices = tmp_path / _NOTICES / "pins.env"
+    shutil.copytree(_ROOT / _NOTICES, notices.parent)
     notices.write_text(
         f"ENGINE_LLAMA_SWAP_VERSION=v1\nENGINE_GGUF_PARSER_REF={pins['ENGINE_GGUF_PARSER_REF']}\n",
         encoding="utf-8",
@@ -203,6 +206,37 @@ def test_notices_of_other_versions_than_the_pins_are_a_fault(tmp_path: Path) -> 
         encoding="utf-8",
     )
     assert gen.notices_fault(tmp_path) is None
+
+
+def _one_module_text(folder: Path) -> None:
+    next(p for p in (folder / "files" / "THIRD-PARTY").rglob("*") if p.is_file()).unlink()
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        _one_module_text,
+        lambda folder: shutil.rmtree(folder / "files" / "THIRD-PARTY"),
+        lambda folder: shutil.rmtree(folder / "files"),
+        lambda folder: (folder / "licences.txt").unlink(),
+        lambda folder: (folder / "files.txt").unlink(),
+        lambda folder: (folder / "files" / "LICENSE-new").write_text("x", encoding="utf-8"),
+    ],
+    ids=["one-module", "third-party", "files", "expression", "list", "unlisted"],
+)
+def test_a_licence_text_that_is_missing_or_unlisted_is_a_fault(
+    damage: Callable[[Path], object], tmp_path: Path
+) -> None:
+    for source in gen.pin_files(_ROOT):
+        target = tmp_path / source.relative_to(_ROOT)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(source.read_bytes())
+    shutil.copytree(_ROOT / _NOTICES, tmp_path / _NOTICES)
+    assert gen.notices_fault(tmp_path) is None
+    damage(tmp_path / _NOTICES)
+    fault = gen.notices_fault(tmp_path)
+    assert fault is not None
+    assert "differ from files.txt" in fault
 
 
 def test_the_notices_in_the_repository_belong_to_the_pins() -> None:

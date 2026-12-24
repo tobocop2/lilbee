@@ -5,6 +5,7 @@
 # files/         what the build copies into the notices of the engine
 # licences.txt   the SPDX names that the licence expression of the engine takes from these texts
 # pins.env       the versions that the texts belong to; make lint fails when they differ from the pins
+# files.txt      the list of the texts; make lint fails when one is missing or new
 #
 # The Go modules come from the sources at the pinned tags, for each system that lilbee runs on. The npm packages of the
 # llama-swap web page come from the source maps of a build of that page. Last, the module list that Go wrote into each
@@ -79,4 +80,5 @@ cp -R "${collected}" "${out}/files"
 { cat "${WORK}/names.txt"; echo BSD-3-Clause; } | tr -d '\r' | grep -v '^$' | LC_ALL=C sort -u > "${out}/licences.txt"
 printf 'ENGINE_LLAMA_SWAP_VERSION=%s\nENGINE_GGUF_PARSER_REF=%s\n' \
   "${ENGINE_LLAMA_SWAP_VERSION}" "${ENGINE_GGUF_PARSER_REF}" > "${out}/pins.env"
+( cd "${out}" && find files licences.txt -type f | LC_ALL=C sort > files.txt )
 find "${out}" -type f | wc -l
