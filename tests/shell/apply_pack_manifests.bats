@@ -8,7 +8,7 @@ setup() {
   mkdir -p "${BIN}"
   printf '%s\n' '#!/usr/bin/env bash' 'echo "$*" >> "${GH_LOG}"' 'case "$1 $2" in' \
     '  "issue list") cat "${ISSUES}" ;;' '  "issue view") cat "${VIEW}" ;;' \
-    '  "issue create") while [ "$1" != "--body-file" ]; do shift; done; cat "$2" >> "${GH_LOG}"; exit "${CREATE_STATUS:-0}" ;;' 'esac' > "${BIN}/gh"
+    '  "issue create") while [ $# -gt 1 ] && [ "$1" != "--body-file" ]; do shift; done; cat "$2" >> "${GH_LOG}"; exit "${CREATE_STATUS:-0}" ;;' 'esac' > "${BIN}/gh"
   printf '%s\n' '#!/usr/bin/env bash' '[ "$*" = "run python tools/apply_pack_manifests.py" ] || exit 9' \
     'printf "%s" "${TOOL_OUTPUT-}"' 'exit "${TOOL_STATUS:-0}"' > "${BIN}/uv"
   chmod +x "${BIN}/gh" "${BIN}/uv"

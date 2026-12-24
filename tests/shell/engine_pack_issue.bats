@@ -12,7 +12,7 @@ setup() {
     '  "issue list") cat "${ISSUES}" ;;' '  "issue view") [ -z "${VIEW_FAILS-}" ] || exit 1; cat "${VIEW}.$3" 2>/dev/null || cat "${VIEW}" ;;' \
     '  "workflow run") exit 1 ;;' \
     '  "issue create" | "issue comment")' \
-    '    while [ "$1" != "--body-file" ]; do [ "$1" != "--title" ] || echo "title: $2" >> "${GH_LOG}"; shift; done' \
+    '    while [ $# -gt 1 ] && [ "$1" != "--body-file" ]; do [ "$1" != "--title" ] || echo "title: $2" >> "${GH_LOG}"; shift; done' \
     '    cat "$2" > "${POSTED}" ;;' 'esac' > "${BIN}/gh"
   printf '%s\n' '#!/usr/bin/env bash' 'printf "%s" "${TOOL_OUTPUT-}"' 'exit "${TOOL_STATUS:-0}"' > "${BIN}/uv"
   chmod +x "${BIN}/gh" "${BIN}/uv"
