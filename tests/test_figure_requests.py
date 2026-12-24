@@ -1,11 +1,16 @@
-"""The vision requests one PDF costs when figures are captioned, through real xberg."""
+"""The vision requests one PDF costs when figures are captioned, and the words they index.
+
+The requests are those of a plain extraction with image OCR, minus the image OCR request of
+each picture that got a caption.
+"""
 
 from __future__ import annotations
 
 import io
 import zipfile
+from collections import Counter
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import pytest
 from PIL import Image
@@ -24,36 +29,42 @@ from lilbee.vision import FIGURE_CAPTION_PROMPT
 from tests.conftest import make_mock_services
 
 _PAGE = (595, 842)
+_LOW = (90, 250)
 # name -> (pixel size, box on the page); the pixel size tells which image a request carries
 _PICTURES = {
-    "pump": ((220, 160), (90, 250, 220, 160)),
-    "valve": ((230, 170), (90, 250, 230, 170)),
+    "pump": ((220, 160), (*_LOW, 220, 160)),
+    "valve": ((230, 170), (*_LOW, 220, 160)),
     "label": ((400, 30), (90, 450, 400, 30)),
+    "fails": ((240, 180), (*_LOW, 240, 180)),
+    "blank": ((250, 190), (*_LOW, 250, 190)),
     "badge": ((96, 64), (450, 40, 96, 64)),
-    "fails": ((240, 180), (90, 250, 240, 180)),
+    "seal": ((260, 200), (*_LOW, 220, 160)),
+    "wide": ((251, 191), (20, 20, 540, 778)),
+    "whole": ((253, 193), (15, 30, 560, 770)),
     "scan": ((600, 850), (0, 0, *_PAGE)),
 }
-_NAMES = {size: name for name, (size, _box) in _PICTURES.items() if name != "scan"}
+_NAMES = {size: name for name, (size, _box) in _PICTURES.items()}
+_NO_CAPTION = {"fails", "wide", "whole"}
 
 
 @dataclass
 class _Requests:
+    caption: list[str] = field(default_factory=list)
+    image_ocr: list[str] = field(default_factory=list)
     page_ocr: int = 0
-    image_ocr: int = 0
-    caption: int = 0
+    page_answer: str = "words read from the page"
 
     def answer(self, image_bytes: bytes, model: str, prompt: str, **_kwargs: object) -> str:
-        width, height = Image.open(io.BytesIO(image_bytes)).size
-        name = _NAMES.get((width, height))
+        name = _NAMES.get(Image.open(io.BytesIO(image_bytes)).size)
         if prompt == FIGURE_CAPTION_PROMPT:
-            self.caption += 1
-            if name == "fails":
+            self.caption.append(str(name))
+            if name in _NO_CAPTION:
                 raise ProviderError("caption refused")
-            return f"caption of {name}"
+            return "  " if name == "blank" else f"caption of {name}"
         if name is None:
             self.page_ocr += 1
-            return "words read from the page"
-        self.image_ocr += 1
+            return self.page_answer
+        self.image_ocr.append(name)
         return f"words read from {name}"
 
 
@@ -70,6 +81,8 @@ def requests(monkeypatch) -> Iterator[_Requests]:
     monkeypatch.setattr(cfg, "vision_model", "ollama/vision-model")
     monkeypatch.setattr(cfg, "figure_captions", True)
     monkeypatch.setattr(cfg, "ocr", OcrMode.AUTO)
+    monkeypatch.setattr(cfg, "force_ocr_pages", [])
+    monkeypatch.setattr(cfg, "batch_extraction", False)
     register_ocr_backend(
         VisionOcrBackend(
             ocr_fn=services.provider.vision_ocr,
@@ -84,104 +97,173 @@ def requests(monkeypatch) -> Iterator[_Requests]:
         set_services(None)
 
 
-def _pdf(pages: list[tuple[bool, list[str]]]) -> bytes:
-    """One page per ``(has text, picture names)`` pair; a name is the same picture everywhere."""
-    buffer = io.BytesIO()
-    page_canvas = canvas.Canvas(buffer, pagesize=_PAGE)
-    for number, (has_text, names) in enumerate(pages, 1):
-        if has_text:
-            for row in range(4):
-                page_canvas.drawString(
-                    60, 780 - 16 * row, f"Page {number} line {row} has a clean native text layer."
-                )
-        for name in names:
-            size, (x, y, width, height) = _PICTURES[name]
-            picture = Image.linear_gradient("L").resize(size)
-            page_canvas.drawImage(ImageReader(picture), x, y, width, height)
-        page_canvas.showPage()
-    page_canvas.save()
-    return buffer.getvalue()
+def _picture(name: str) -> ImageReader:
+    size = _PICTURES[name][0]
+    image = Image.new("RGB", size, "white")
+    for x in range(10, size[0] - 10):
+        image.putpixel((x, size[1] // 2), (0, 0, 0))
+    if name == "seal":
+        image.putalpha(Image.linear_gradient("L").resize(size))
+    out = io.BytesIO()
+    image.save(out, "PNG")
+    return ImageReader(io.BytesIO(out.getvalue()))
 
 
-_TEXT_WITH_FIGURES = [(True, ["pump"]), (True, ["valve"])]
-_SCAN_WITH_FIGURE = [(False, ["scan", "pump"])]
-_SCAN_WITH_SMALL_FIGURE = [(False, ["scan", "label"])]
-_SCAN_WITH_FAILING_FIGURE = [(False, ["scan", "fails"])]
-_SMALL_FIGURE = [(True, ["label"])]
-_REPEATED_FIGURE = [(True, ["badge"]), (True, ["badge"])]
-_FAILING_FIGURE = [(True, ["fails"])]
+# page kind -> (text lines, pictures under the pictures of the row)
+_TEXT = [f"Line {n} of the native text layer on a page that has text." for n in range(40)]
+_KINDS: dict[str, tuple[list[str], list[str]]] = {
+    "text": (_TEXT, []),
+    "scanned": ([], ["scan"]),
+    "sparse": (["Stamped copy"], []),
+    "stamped": (["Stamped copy"], ["scan"]),
+}
 
 
-async def _ingest(tmp_path, pages) -> str:
-    source = tmp_path / "doc.pdf"
-    source.write_bytes(_pdf(pages))
-    result = await ingest_document(source, "doc.pdf", "pdf")
-    return "\n".join(record["chunk"] for record in result.records)
+def _pdf(kind: str, pictures: list[str], copies: int) -> bytes:
+    """A text page, then *copies* pages of *kind* that carry *pictures*."""
+    out = io.BytesIO()
+    pdf = canvas.Canvas(out, pagesize=_PAGE)
+    lines, under = _KINDS[kind]
+    for page_lines, placed in [(_TEXT, [])] + [(lines, [*under, *pictures])] * copies:
+        for name in placed:
+            pdf.drawImage(_picture(name), *_PICTURES[name][1], mask="auto")
+        for row, line in enumerate(page_lines):
+            pdf.drawString(60, 780 - 16 * row, line)
+        pdf.showPage()
+    pdf.save()
+    return out.getvalue()
 
 
-@pytest.mark.parametrize("batched", [False, True], ids=["one-call", "batched"])
-@pytest.mark.parametrize(
-    ("pages", "mode", "captions", "page_ocr", "image_ocr", "caption"),
-    [
-        pytest.param(_TEXT_WITH_FIGURES, OcrMode.AUTO, True, 0, 0, 2, id="text-figures"),
-        pytest.param(_TEXT_WITH_FIGURES, OcrMode.ALL, True, 2, 0, 2, id="all-reads-each-page"),
-        pytest.param(_TEXT_WITH_FIGURES, OcrMode.OFF, True, 0, 0, 2, id="off"),
-        pytest.param(_TEXT_WITH_FIGURES, OcrMode.AUTO, False, 0, 2, 0, id="captions-off"),
-        pytest.param(_SCAN_WITH_FIGURE, OcrMode.AUTO, True, 1, 0, 1, id="scan-with-figure"),
-        pytest.param(_SCAN_WITH_SMALL_FIGURE, OcrMode.AUTO, True, 1, 0, 0, id="scan-small"),
-        pytest.param(
-            _SCAN_WITH_FAILING_FIGURE, OcrMode.AUTO, True, 1, 0, 1, id="scan-failed-caption"
-        ),
-        pytest.param(_SMALL_FIGURE, OcrMode.AUTO, True, 0, 1, 0, id="small-figure"),
-        pytest.param(_SMALL_FIGURE, OcrMode.ALL, True, 1, 0, 0, id="small-figure-all"),
-        pytest.param(_SMALL_FIGURE, OcrMode.OFF, True, 0, 0, 0, id="small-figure-off"),
-        pytest.param(_REPEATED_FIGURE, OcrMode.AUTO, True, 0, 0, 1, id="repeated-figure"),
-        pytest.param(_FAILING_FIGURE, OcrMode.AUTO, True, 0, 1, 1, id="failed-caption"),
-        pytest.param(_FAILING_FIGURE, OcrMode.OFF, True, 0, 0, 1, id="failed-caption-off"),
-    ],
-)
-async def test_vision_requests_per_pdf(
-    requests, monkeypatch, tmp_path, batched, pages, mode, captions, page_ocr, image_ocr, caption
-):
-    monkeypatch.setattr(cfg, "ocr", mode)
-    monkeypatch.setattr(cfg, "figure_captions", captions)
-    monkeypatch.setattr(cfg, "batch_extraction", batched)
+@dataclass(frozen=True)
+class _Row:
+    kind: str
+    pictures: tuple[str, ...]
+    caption: tuple[str, ...]
+    image_ocr: tuple[str, ...]
+    page_ocr: int
+    ocr: OcrMode = OcrMode.AUTO
+    forced: tuple[int, ...] = ()
+    captions: bool = True
+    batched: bool = False
+    copies: int = 1
+
+
+_P = ("pump",)
+_PL = ("pump", "label")
+_ALL = OcrMode.ALL
+_OFF = OcrMode.OFF
+_ROWS = {
+    "text-captioned-auto": _Row("text", _P, _P, (), 0),
+    "text-captioned-all": _Row("text", _P, _P, (), 2, ocr=_ALL),
+    "text-captioned-off": _Row("text", _P, _P, (), 0, ocr=_OFF),
+    "text-captioned-batched": _Row("text", _P, _P, (), 0, batched=True),
+    "text-captions-off": _Row("text", _P, (), _P, 0, captions=False),
+    "text-failed": _Row("text", ("fails",), ("fails",), ("fails",), 0),
+    "text-failed-all": _Row("text", ("fails",), ("fails",), ("fails",), 2, ocr=_ALL),
+    "text-failed-off": _Row("text", ("fails",), ("fails",), (), 0, ocr=_OFF),
+    "text-empty-caption": _Row("text", ("blank",), ("blank",), ("blank",), 0),
+    "text-tiny": _Row("text", _PL, _P, ("label",), 0),
+    "text-tiny-all": _Row("text", _PL, _P, ("label",), 2, ocr=_ALL),
+    "text-tiny-batched": _Row("text", _PL, _P, ("label",), 0, batched=True),
+    "text-tiny-forced-listed": _Row("text", _PL, _P, ("label",), 1, forced=(2,)),
+    "text-repeated": _Row("text", ("badge",), ("badge",), (), 0, copies=2),
+    "text-repeated-tiny": _Row("text", ("label",), (), ("label",), 0, copies=2),
+    "text-tiny-off": _Row("text", _PL, _P, (), 0, ocr=_OFF),
+    "text-failed-84-percent": _Row("text", ("wide",), ("wide",), ("wide",), 0),
+    "text-failed-86-percent": _Row("text", ("whole",), ("whole",), (), 0),
+    "scanned-auto": _Row("scanned", _PL, _P, ("label",), 1),
+    "scanned-forced-listed": _Row("scanned", _PL, _P, ("label",), 1, forced=(2,)),
+    "scanned-forced-unlisted": _Row("scanned", _PL, _P, ("label", "scan"), 1, forced=(1,)),
+    "scanned-forced-unlisted-batched": _Row(
+        "scanned", _PL, _P, ("label", "scan"), 1, forced=(1,), batched=True
+    ),
+    "scanned-off": _Row("scanned", _PL, _P, (), 0, ocr=_OFF),
+    "sparse-auto": _Row("sparse", _P, _P, (), 1),
+    "sparse-forced-unlisted": _Row("sparse", _P, _P, (), 1, forced=(1,)),
+    "stamped-auto": _Row("stamped", _P, _P, (), 1),
+    "stamped-forced-unlisted": _Row("stamped", _P, _P, (), 1, forced=(1,)),
+}
+
+
+async def _ingest(tmp_path, data: bytes, batched: bool) -> list:
+    path = tmp_path / "doc.pdf"
+    path.write_bytes(data)
+    if not batched:
+        return (await ingest_document(path, path.name, "pdf")).records
     async with extract_batching():
-        await _ingest(tmp_path, pages)
-    assert (requests.page_ocr, requests.image_ocr, requests.caption) == (
-        page_ocr,
-        image_ocr,
-        caption,
-    )
+        return (await ingest_document(path, path.name, "pdf")).records
+
+
+def _words(records: list) -> str:
+    return " ".join(record["chunk"] for record in records)
+
+
+@pytest.mark.parametrize("row", _ROWS.values(), ids=_ROWS.keys())
+async def test_requests_and_words(requests, monkeypatch, tmp_path, row: _Row) -> None:
+    monkeypatch.setattr(cfg, "ocr", row.ocr)
+    monkeypatch.setattr(cfg, "force_ocr_pages", list(row.forced))
+    monkeypatch.setattr(cfg, "figure_captions", row.captions)
+    monkeypatch.setattr(cfg, "batch_extraction", row.batched)
+
+    records = await _ingest(tmp_path, _pdf(row.kind, list(row.pictures), row.copies), row.batched)
+
+    assert Counter(requests.caption) == Counter(row.caption)
+    assert Counter(requests.image_ocr) == Counter(row.image_ocr)
+    assert requests.page_ocr == row.page_ocr
+    words = _words(records)
+    for name in row.caption:
+        assert (f"caption of {name}" in words) == (name not in _NO_CAPTION | {"blank"})
+    for name in row.image_ocr:
+        assert f"words read from {name}" in words
+    for name in set(row.pictures) - set(row.image_ocr):
+        assert f"words read from {name}" not in words
 
 
 @pytest.mark.parametrize(
-    ("pages", "expected"),
-    [
-        pytest.param(_SMALL_FIGURE, "words read from label", id="small-figure"),
-        pytest.param(_FAILING_FIGURE, "words read from fails", id="failed-caption"),
-    ],
+    "pictures",
+    [("pump", "valve"), ("pump", "seal")],
+    ids=["second-in-box", "see-through-on-top"],
 )
-async def test_a_figure_with_no_caption_keeps_its_text_in_the_index(
-    requests, tmp_path, pages, expected
-):
-    assert expected in await _ingest(tmp_path, pages)
+async def test_each_picture_of_one_box_is_read(requests, tmp_path, pictures) -> None:
+    records = await _ingest(tmp_path, _pdf("text", list(pictures), 1), False)
+
+    words = _words(records)
+    assert len(requests.caption) == 1
+    for name in pictures:
+        assert f"caption of {name}" in words or f"words read from {name}" in words
+    # the soft mask of the see-through picture is an image of its own
+    assert len(requests.image_ocr) == (1 if "valve" in pictures else 2)
 
 
-async def test_a_page_forced_to_ocr_keeps_the_text_of_its_small_figure(
-    requests, monkeypatch, tmp_path
-):
-    monkeypatch.setattr(cfg, "force_ocr_pages", [1])
-    text = await _ingest(tmp_path, _SMALL_FIGURE)
-    assert (requests.page_ocr, requests.image_ocr) == (1, 1)
-    assert "words read from label" in text
+async def test_a_repeated_tiny_picture_keeps_its_words_on_each_page(requests, tmp_path) -> None:
+    records = await _ingest(tmp_path, _pdf("text", ["label"], 2), False)
+
+    pages = {
+        page
+        for record in records
+        if "words read from label" in record["chunk"]
+        for page in range(record["page_start"], record["page_end"] + 1)
+    }
+    assert {2, 3} <= pages
+    assert requests.image_ocr == ["label"]
 
 
-async def test_a_pdf_in_an_archive_reads_a_small_figure_once(requests, tmp_path):
+async def test_a_scan_that_page_ocr_leaves_empty_keeps_its_words(requests, tmp_path) -> None:
+    requests.page_answer = ""
+
+    records = await _ingest(tmp_path, _pdf("scanned", ["pump"], 1), False)
+
+    assert "words read from scan" in _words(records)
+    assert "caption of pump" in _words(records)
+
+
+async def test_a_pdf_in_an_archive_reads_a_small_figure_once(requests, tmp_path) -> None:
     source = tmp_path / "bundle.zip"
     with zipfile.ZipFile(source, "w") as archive:
-        archive.writestr("doc.pdf", _pdf(_SMALL_FIGURE))
+        archive.writestr("doc.pdf", _pdf("text", ["label"], 1))
+
     members = await ingest_archive(source, "bundle.zip", "zip")
-    text = "\n".join(record["chunk"] for member in members for record in member.records)
-    assert requests.image_ocr == 1
-    assert text.count("words read from label") == 1
+
+    words = _words([record for member in members for record in member.records])
+    assert requests.image_ocr == ["label"]
+    assert words.count("words read from label") == 1

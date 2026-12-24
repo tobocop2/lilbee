@@ -27,6 +27,21 @@ WORKERS = 12
 JOIN_SECONDS = 10
 
 
+def _caption_only(images, provider, cancel=None):
+    """Caption *images* with no OCR pass."""
+    return read_figures(
+        images,
+        images,
+        provider,
+        "m",
+        ocr_prompt=None,
+        text_pages=set(),
+        page_sizes={},
+        timeout=0.0,
+        cancel=cancel,
+    )
+
+
 class _Peak:
     """Counts callers inside a section at once and keeps the highest count."""
 
@@ -491,8 +506,7 @@ class TestEveryVisionRequestIsGated:
         images = [mock.MagicMock(page_number=1, data=b"png")]
 
         def work(_index):
-            jobs = [(image, ["p"]) for image in images]
-            figures = read_figures(jobs, provider, "m", timeout=0.0, cancel=None)
+            figures = _caption_only(images, provider)
             assert [figure.text for figure in figures] == ["a chart"]
 
         _run_all(work)
@@ -506,8 +520,7 @@ class TestEveryVisionRequestIsGated:
             mock.MagicMock(page_number=None, data=b"loose"),
             mock.MagicMock(page_number=2, data=b"png"),
         ]
-        jobs = [(image, ["p"]) for image in images]
-        figures = read_figures(jobs, provider, "m", timeout=0.0, cancel=None)
+        figures = _caption_only(images, provider)
         assert [(figure.page, figure.text) for figure in figures] == [(2, "a chart")]
         assert provider.vision_ocr.call_count == 1
 
@@ -520,8 +533,7 @@ class TestEveryVisionRequestIsGated:
 
         def caption() -> None:
             try:
-                jobs = [(image, ["p"]) for image in images]
-                read_figures(jobs, provider, "m", timeout=0.0, cancel=cancel)
+                _caption_only(images, provider, cancel)
             except TaskCancelledError as exc:
                 refused.append(exc)
 

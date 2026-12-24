@@ -45,7 +45,7 @@ from lilbee.runtime.progress import (
     OcrStartEvent,
     noop_callback,
 )
-from lilbee.vision import FIGURE_CAPTION_PROMPT, resolve_ocr_prompt
+from lilbee.vision import resolve_ocr_prompt
 
 from .backends.vision_ocr import backend_options_for, ocr_request
 from .batch import active_extract_batcher
@@ -59,7 +59,7 @@ from .chunk import (
     fit_token_budget,
     token_budget,
 )
-from .figures import Figure, FigureImage, pick_figures, read_figures, small_figures
+from .figures import Figure, pick_figures, read_figures
 from .trace import ExtractionTrace, trace_extraction, trace_log
 from .xberg import failed_ocr_pages
 
@@ -398,7 +398,7 @@ def _image_options(is_pdf: bool) -> ImageExtractionConfig | None:
     from xberg import ImageExtractionConfig
 
     # A PDF figure is captioned, so OCR of the same image would be a second vision request.
-    # _figure_jobs gives OCR to the figures that get no caption.
+    # read_figures sends OCR for the pictures that get no caption.
     return ImageExtractionConfig(extract_images=True, run_ocr_on_images=not is_pdf)
 
 
@@ -635,28 +635,6 @@ def _document_tables(doc: ExtractedDocument) -> list[_ExtractedTable]:
     return [t for t in (doc.tables or []) if t.markdown and t.markdown.strip()]
 
 
-def _figure_jobs(
-    doc: ExtractedDocument, model: str, *, image_ocr_ran: bool
-) -> list[tuple[FigureImage, list[str]]]:
-    """Each figure to read, with the prompts to try in order.
-
-    A figure that gets no caption is read by OCR under ``ocr = auto``, unless the
-    extraction ran image OCR or its page is a scan that page OCR reads.
-    """
-    images = doc.images or []
-    scanned = _scanned_pages(doc)
-    picked = pick_figures(images, scanned, _page_sizes(doc))
-    read_pages = set(scanned)
-    reads = not image_ocr_ran and _effective_ocr_mode() is OcrMode.AUTO
-    ocr_prompts = [resolve_ocr_prompt(model)] if reads else []
-    jobs: list[tuple[FigureImage, list[str]]] = [
-        (image, [FIGURE_CAPTION_PROMPT, *([] if image.page_number in read_pages else ocr_prompts)])
-        for image in picked
-    ]
-    jobs += [(image, ocr_prompts) for image in small_figures(images, picked, read_pages)]
-    return jobs
-
-
 def _document_figures(
     doc: ExtractedDocument,
     content_type: str,
@@ -668,10 +646,17 @@ def _document_figures(
     if content_type != PDF_CONTENT_TYPE or not _captions_figures():
         return []
     model = str(active_config().vision_model)
+    images = doc.images or []
+    sizes = _page_sizes(doc)
+    reads = not image_ocr_ran and ocr_backend() is not OcrBackendUsed.NONE
     return read_figures(
-        _figure_jobs(doc, model, image_ocr_ran=image_ocr_ran),
+        pick_figures(images, _scanned_pages(doc), sizes),
+        images,
         get_services().provider,
         model,
+        ocr_prompt=resolve_ocr_prompt(model) if reads else None,
+        text_pages={page.page_number for page in doc.pages or [] if page.content.strip()},
+        page_sizes=sizes,
         timeout=_effective_ocr_timeout(),
         cancel=cancel,
     )
