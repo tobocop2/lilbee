@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from lilbee.providers.fleet.engine_record import PACKAGES_URL
+from tests._archives import Member, write_archive
 
 _TOOLS = Path(__file__).resolve().parents[1] / "tools"
 TAG = "engine-packs-20261223-test"
@@ -158,3 +159,50 @@ def test_a_release_asset_without_a_digest_fails(
     captured = capsys.readouterr()
     assert "sha256" in captured.err
     assert captured.out == ""
+
+
+_DOCUMENT = {
+    "schema": 1,
+    "engine": "llama.cpp",
+    "version": "1",
+    "build": 1,
+    "platform": "linux-x86_64",
+    "min_os": "2.34",
+    "backend": "cpu",
+    "license": "MIT",
+}
+
+
+def _stating(path: Path, document: dict[str, Any]) -> Path:
+    write_archive(path, [Member("pack.json", json.dumps(document))])
+    return path
+
+
+def test_a_good_pack_json_is_accepted(tmp_path: Path) -> None:
+    assert writer.pack_document(_stating(tmp_path / "fx.zip", _DOCUMENT)).build == 1
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"schema": 2},
+        {"build": 0},
+        {"build": "1"},
+        {"backend": "CPU"},
+        {"platform": "win_amd64"},
+        {"version": ""},
+        {"license": ""},
+        {"extra": "x"},
+    ],
+    ids=["schema", "build-zero", "build-text", "backend", "platform", "version", "licence", "key"],
+)
+def test_a_pack_json_with_a_bad_field_is_refused(tmp_path: Path, change: dict[str, Any]) -> None:
+    path = _stating(tmp_path / "fx.zip", {**_DOCUMENT, **change})
+    with pytest.raises(writer.WriteError, match=r"no usable pack\.json"):
+        writer.pack_document(path)
+
+
+def test_a_manifest_that_states_schema_1_is_refused() -> None:
+    assert pack.Manifest.model_validate({"schema": 2, "files": []}).files == []
+    with pytest.raises(ValueError, match="schema"):
+        pack.Manifest.model_validate({"schema": 1, "files": []})

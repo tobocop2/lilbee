@@ -64,9 +64,10 @@ def test_a_directory_member_is_refused(tmp_path: Path, form: Form) -> None:
 @pytest.mark.parametrize("form", BOTH)
 @pytest.mark.parametrize(
     "name",
-    ["/abs/file", "C:/file", "C:file", "../file", "lib/../../file", "lib\\file", "./file", "a//b"],
+    ["/abs/file", "C:/file", "C:file", "../file", "lib/../../file", "lib\\file", "./file", "a//b",
+     "."],
     ids=["absolute", "drive", "drive-relative", "dotdot", "inner-dotdot", "backslash", "dot",
-         "double-slash"],
+         "double-slash", "dot-only"],
 )  # fmt: skip
 def test_a_member_name_that_is_no_plain_relative_path_is_refused(
     tmp_path: Path, form: Form, name: str
@@ -81,7 +82,11 @@ def test_a_zip_member_name_with_a_nul_is_refused(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("form", BOTH)
 def test_a_repeated_member_name_is_refused(tmp_path: Path, form: Form) -> None:
-    _refused(tmp_path, form, program("bin/server"), r"repeats entry names: 'bin/server' \(2 entr")
+    text = (
+        r"repeats entry names: 'bin/server' \(2 entries\)\. "
+        r"lilbee cannot tell which copy to install\.$"
+    )
+    _refused(tmp_path, form, program("bin/server"), text)
 
 
 @pytest.mark.parametrize("form", BOTH)
@@ -154,3 +159,13 @@ def test_a_python_without_the_extraction_filter_still_unpacks(
     )
     engine_archive.unpack(path, tmp_path / "out")
     assert (tmp_path / "out" / "bin" / "server").is_file()
+
+
+def test_a_plain_tar_that_starts_with_the_gzip_bytes_is_unreadable(tmp_path: Path) -> None:
+    # The first header of a tar is the name of its first member.
+    path = tmp_path / "fx.tar.gz"
+    with tarfile.open(path, "w", format=tarfile.GNU_FORMAT) as tar:
+        tar.addfile(tarfile.TarInfo("\x1f\udc8b"))
+    assert path.read_bytes().startswith(b"\x1f\x8b")
+    with pytest.raises(engine_archive.UNREADABLE_ARCHIVE):
+        list(engine_archive.members(path))

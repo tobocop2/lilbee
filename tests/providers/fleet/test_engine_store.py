@@ -3277,3 +3277,37 @@ def test_a_notice_name_comes_only_from_the_licenses_folder_of_the_pack(
     entry: str, expected: str | None
 ) -> None:
     assert engine_store._notice_name(entry) == expected
+
+
+def test_a_windows_server_installs_without_the_execute_bit(
+    store: EngineStore, tmp_path: Path
+) -> None:
+    path = tmp_path / "w.tar.gz"
+    sha = write_archive(path, [program("bin/server.exe", mode=0o644), pack_json()])
+    assert engine_store.check_archive(pin(sha), path) == "bin/server.exe"
+    build = store.install_from_archive(pin(sha), path)
+    assert (build / "bin" / "server.exe").is_file()
+
+
+def test_a_server_with_two_faults_is_refused_with_both(store: EngineStore, tmp_path: Path) -> None:
+    path = tmp_path / "g.tar.gz"
+    sha = _ggml_pack(path, mode=0o644)
+    with pytest.raises(UnsafeArchiveError) as caught:
+        store.install_from_archive(pin(sha, libraries=("core",)), path)
+    assert str(caught.value) == (
+        "The pack for engine fx 1 holds 'bin/server' without the execute bit; "
+        "has no library file for 'core'."
+    )
+
+
+def test_ensure_with_a_complete_build_does_not_read_a_copied_pack(
+    store: EngineStore, wheel: tuple[Path, str]
+) -> None:
+    path, sha = wheel
+    lock = pin(sha)
+    build = store.install_from_archive(lock, path)
+    store.pack_path(lock).parent.mkdir(parents=True, exist_ok=True)
+    store.pack_path(lock).write_bytes(b"another pack")
+    fetch = mock.Mock()
+    assert store.ensure(lock, fetch) == build
+    fetch.assert_not_called()

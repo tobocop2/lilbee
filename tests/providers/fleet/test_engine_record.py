@@ -169,7 +169,7 @@ def test_a_row_that_is_not_an_object_is_refused() -> None:
 
 
 def test_a_record_that_is_not_a_list_is_refused() -> None:
-    with pytest.raises(PackRecordError, match="not a list of rows"):
+    with pytest.raises(PackRecordError, match=r"^the pack record is not a list of rows\.$"):
         build_manifests({"engine": "tei"})
 
 

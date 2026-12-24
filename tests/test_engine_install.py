@@ -54,7 +54,7 @@ from lilbee.providers.fleet.host_caps import Feature, HostArch, HostCaps, HostOS
 from lilbee.providers.fleet.tool_install import ToolDownloadError
 from lilbee.runtime.console import PlainConsole
 from lilbee.server.routes import engines as routes
-from tests._archives import PACK_SUFFIX, Kind, Member, make_pack
+from tests._archives import PACK_SUFFIX, Kind, Member, make_pack, write_archive
 from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import await_chat
 from tests._litestar_test_client import create_test_client
@@ -1053,12 +1053,28 @@ def _pinned(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
     monkeypatch.setitem(choice.ADAPTERS, ENGINE, StandIn(sha))  # type: ignore[arg-type]
 
 
+def _truncated_tar(path: Path) -> None:
+    """The first half of a tar.gz, cut inside the bytes of a member that do not compress."""
+    noise = b"".join(hashlib.sha256(i.to_bytes(2, "big")).digest() for i in range(4096))
+    write_archive(path, [Member("pack.json", '{"license": "MIT"}'), Member("lib/noise", noise)])
+    path.write_bytes(path.read_bytes()[: path.stat().st_size // 2])
+
+
 def _damaged_wheel(path: Path, kind: str) -> None:
-    """A wheel that is a zip file but fails when the store reads it."""
+    """An archive that opens but fails when the store reads it."""
+    if kind == "truncated":
+        _truncated_tar(path)
+        return
+    method = zipfile.ZIP_DEFLATED if kind == "deflate" else zipfile.ZIP_STORED
     with zipfile.ZipFile(path, "w") as archive:
         info = zipfile.ZipInfo("pack.json")
         info.external_attr = (stat.S_IFREG | 0o644) << 16
-        archive.writestr(info, '{"license": "MIT"}')
+        archive.writestr(info, '{"license": "MIT"}', compress_type=method)
+    if kind == "deflate":
+        raw = bytearray(path.read_bytes())
+        # The first byte after the local header and the name: a block type that does not exist.
+        raw[30 + len("pack.json")] = 0x07
+        path.write_bytes(bytes(raw))
     patches = {"encrypted": ((6, 1), (8, 1)), "compression": ((8, 99), (10, 99))}
     if kind in patches:
         raw = bytearray(path.read_bytes())
@@ -1069,7 +1085,7 @@ def _damaged_wheel(path: Path, kind: str) -> None:
         path.write_bytes(bytes(raw))
 
 
-DAMAGED = ["encrypted", "compression"]
+DAMAGED = ["encrypted", "compression", "truncated", "deflate"]
 
 
 @pytest.mark.parametrize("kind", DAMAGED)

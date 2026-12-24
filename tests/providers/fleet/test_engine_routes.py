@@ -215,8 +215,11 @@ def test_fetch_frozen_refuses_every_url_when_the_table_names_no_index(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(engine_store, "PACKAGES_URL", "")
-    with pytest.raises(PackUrlError, match="no pack release address"):
+    with pytest.raises(PackUrlError) as caught:
         fetch_frozen(lock_of("a" * 64), CELL, dest=tmp_path)
+    assert str(caught.value) == (
+        "Engine fx 9 cannot download: this build of lilbee lists no pack release address."
+    )
 
 
 def test_fetch_frozen_for_a_cell_without_a_build_is_refused_before_any_request(
@@ -405,3 +408,29 @@ def test_the_pack_of_the_second_cell_is_refused_under_the_top_digest(
     with pytest.raises(ChecksumError):
         store.ensure(lock, no_network)
     assert store.installed() == []
+
+
+@pytest.mark.parametrize(
+    ("lock", "cell", "error", "text"),
+    [
+        (
+            PinLock("fx", "9", "cpu", {}, ("MIT",), "a" * 64, "server"),
+            CELL,
+            FileNotFoundError,
+            "Engine fx 9 has no download.",
+        ),
+        (
+            lock_of("a" * 64),
+            "macos-arm64-metal",
+            UnsupportedPlatformError,
+            "Engine fx 9 has no build for macos-arm64-metal.",
+        ),
+    ],
+    ids=["no-cells", "no-cell"],
+)
+def test_fetch_frozen_states_why_there_is_nothing_to_download(
+    tmp_path: Path, lock: PinLock, cell: str, error: type[Exception], text: str
+) -> None:
+    with pytest.raises(error) as caught:
+        fetch_frozen(lock, cell, dest=tmp_path)
+    assert str(caught.value) == text
