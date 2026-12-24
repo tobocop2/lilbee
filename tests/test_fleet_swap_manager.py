@@ -134,7 +134,7 @@ class _FakeProbeClient:
     def __init__(self, responder) -> None:
         self._responder = responder
 
-    def get(self, url, timeout=None):
+    def get(self, url, headers=None, timeout=None):
         return self._responder(url)
 
 
@@ -2263,7 +2263,8 @@ class TestAtomicStateWrite:
             [_launch(WorkerRole.CHAT)], engines=engines_for_all_roles(LLAMA)
         )
         config_path = tmp_path / f"llama-swap-{_GROUP.value}.{os.getpid()}.json"
-        assert replaced == [str(config_path), str(_own_state_path(tmp_path))]
+        key_path = tmp_path / f"llama-swap-{_GROUP.value}.key.{os.getpid()}"
+        assert replaced == [str(key_path), str(config_path), str(_own_state_path(tmp_path))]
         assert json.loads(_own_state_path(tmp_path).read_text())["pid"] == 4321
         assert [path for path in tmp_path.iterdir() if path.name.endswith(".tmp")] == []
 
@@ -4098,11 +4099,11 @@ class TestLaunchGate:
     ids=["no-answer", "none", "one-of-each"],
 )
 def test_member_models_are_read_by_state(monkeypatch, listing, ready, starting) -> None:
-    asked: list[str] = []
-    monkeypatch.setattr(sm, "_running_listing", lambda url: asked.append(url) or listing)
-    state = sm.SwapState(pid=1, pgid=1, proxy_port=4321)
+    asked: list[tuple[str, str | None]] = []
+    monkeypatch.setattr(sm, "_running_listing", lambda *sent: asked.append(sent) or listing)
+    state = sm.SwapState(pid=1, pgid=1, proxy_port=4321, api_key="test-engine-key")
     assert sm.member_models(state) == (ready, starting)
-    assert asked == ["http://127.0.0.1:4321"]
+    assert asked == [("http://127.0.0.1:4321", "test-engine-key")]
 
 
 @_posix_only

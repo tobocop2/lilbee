@@ -12,12 +12,13 @@ from lilbee.catalog.types import ModelFormat
 from lilbee.core.config import cfg
 from lilbee.providers import engine_params
 from lilbee.providers.fleet import host_caps, planning
-from lilbee.providers.fleet.engines import choice
+from lilbee.providers.fleet.engines import choice, mlx
 from lilbee.providers.fleet.engines.base import EngineName, MemoryEstimate, MemoryKind
 from lilbee.providers.fleet.engines.mlx import MLX
 from lilbee.providers.fleet.model_memory import UNKNOWN_SIZE_RESERVE_BYTES
 from lilbee.providers.fleet.swap_config import build_swap_config
 from lilbee.providers.roles import WorkerRole
+from tests._engine_key import key_for
 from tests._fleet_engines import GIB, engine_pair, one_machine
 from tests._stated_sizes import state_size
 
@@ -122,13 +123,22 @@ def test_the_mlx_chat_and_the_llama_embed_share_one_swap_config(monkeypatch, tmp
     engines, llama = _host(monkeypatch, tmp_path, pool_gib=24, chat_gib=8, embed_gib=2)
     plan = planning.plan_all_launches(engines=engines)
     ports = {launch.model_id: 5900 + i for i, launch in enumerate(plan.launches)}
-    config = json.loads(build_swap_config(list(plan.launches), ports, swap=True, engine_logs={}))
+    config = json.loads(
+        build_swap_config(
+            list(plan.launches),
+            ports,
+            swap=True,
+            engine_logs={},
+            key=key_for(plan.launches),
+        )
+    )
     command_of = {launch.role: config["models"][launch.model_id]["cmd"] for launch in plan.launches}
     assert set(command_of) == {CHAT, EMBED}
     assert str(llama.binary()) in command_of[EMBED]
     assert str(llama.binary()) not in command_of[CHAT]
-    assert str(MLX.binary()) in command_of[CHAT]
-    assert str(MLX.binary()) not in command_of[EMBED]
+    pack_python = str(MLX.binary().parent.parent / mlx._PACK_PYTHON)
+    assert pack_python in command_of[CHAT]
+    assert pack_python not in command_of[EMBED]
 
 
 def test_the_engine_choice_refuses_an_mlx_chat_on_a_linux_host() -> None:

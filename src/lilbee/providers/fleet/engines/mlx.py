@@ -22,6 +22,7 @@ from lilbee.catalog.types import ArchKey, ArchSet, ModelFormat
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.adapters import NO_SPEC_VALUES, ROLE_SPECS, RoleServerSpec
 from lilbee.providers.fleet.devices import DeviceProbe, FleetDevice
+from lilbee.providers.fleet.engine_key import KeyOption
 from lilbee.providers.fleet.engine_manifest import (
     pack_digest,
     pack_licences,
@@ -37,6 +38,8 @@ from lilbee.providers.fleet.engines.base import (
     ServerProcess,
 )
 from lilbee.providers.fleet.engines.host_gate import PASS, PLATFORM_UNREAD, HostGate
+from lilbee.providers.fleet.guard import mlx_guard
+from lilbee.providers.fleet.guard.mlx_guard import CHAT, EMBED, KEY_ENV
 from lilbee.providers.fleet.host_caps import HostArch, HostCaps, HostOS
 from lilbee.providers.fleet.launch import InstanceLaunch
 from lilbee.providers.fleet.memory_types import (
@@ -55,8 +58,10 @@ _VERSION = MLX_LM_VERSION
 _TOOL = "mlx-lm-server"
 _CHAT_MODULE = "mlx_lm.server"
 """The module that the chat launcher runs; the process table shows it, not the launcher."""
-_EMBED_TOOL = "mlx-embed-server"
-"""The launcher of lilbee's embed and rerank server, beside the chat launcher in the pack."""
+_PACK_PYTHON = Path("python", "bin", "python3")
+"""The interpreter of the pack, from the pack's root."""
+_GUARD = Path(mlx_guard.__file__)
+"""The file that starts either server with the key check in front."""
 _EMBED_SCRIPT = "mlx_embed_server.py"
 """The script that the embed launcher runs; the process table shows it, not the launcher."""
 _TASKS = {WorkerRole.EMBED: "embed", WorkerRole.RERANK: "rerank"}
@@ -119,7 +124,7 @@ def _read_pack_device(pack: Path) -> str:
 
     The facts are fixed for the life of the process, and a failed read is not kept.
     """
-    interpreter = pack / "python" / "bin" / "python3"
+    interpreter = pack / _PACK_PYTHON
     try:
         output, returncode = run_bounded(
             [str(interpreter), "-I", str(pack / _EMBED_SCRIPT), _LIST_DEVICES],
@@ -197,6 +202,11 @@ def _sampling_args(model: Path) -> list[str]:
     return args
 
 
+def _guarded(binary: Path, server: str) -> list[str]:
+    """The command that starts *server* of the pack of *binary* with the key check."""
+    return [str(binary.parent.parent / _PACK_PYTHON), "-I", str(_GUARD), server]
+
+
 class MlxAdapter:
     """The mlx pack behind the engine contract, on Apple Silicon with macOS 14 or newer.
 
@@ -213,10 +223,12 @@ class MlxAdapter:
     spec_values = NO_SPEC_VALUES
     max_spec_slots: int | None = None
     concatenates_pooling = False
+    key_option = KeyOption(env=KEY_ENV)
+    port_choices: tuple[int, ...] = ()
     writes_own_log = False
     bundled = False
     server_process = ServerProcess(
-        name=_TOOL, interpreted=True, scripts=(_CHAT_MODULE, _EMBED_SCRIPT)
+        name=_TOOL, interpreted=True, scripts=(_GUARD.name, _CHAT_MODULE, _EMBED_SCRIPT)
     )
 
     def arch_set(self, fmt: ModelFormat, role: WorkerRole | None, host: HostCaps) -> ArchSet | None:
@@ -288,12 +300,12 @@ class MlxAdapter:
         names none unless the user sets one, so the answer budget is the window. The model
         folder's own sampling defaults replace the server's greedy default.
 
-        Embed and rerank run the embed launcher beside the chat launcher. Its window is the
-        planned context: it refuses a longer embed input and cuts a longer rerank document.
+        Embed and rerank run lilbee's own server of the pack. Its window is the planned
+        context: it refuses a longer embed input and cuts a longer rerank document.
         """
         if spec.role in _TASKS:
             return [
-                str(request.binary.with_name(_EMBED_TOOL)),
+                *_guarded(request.binary, EMBED),
                 "--model",
                 str(request.model_path),
                 "--host",
@@ -305,7 +317,7 @@ class MlxAdapter:
                 *spec.extra_args,
             ]
         return [
-            str(request.binary),
+            *_guarded(request.binary, CHAT),
             "--model",
             str(request.model_path),
             "--host",

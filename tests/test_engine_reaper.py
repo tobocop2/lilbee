@@ -29,6 +29,7 @@ from lilbee.runtime.engine_lock import (
 )
 
 _UNLOAD_PATH = "/api/models/unload"  # llama-swap's unload-all route
+_KEY = "test-engine-key"
 
 
 class _FakeReaper:
@@ -154,7 +155,7 @@ def unload_server(httpserver: HTTPServer, tmp_path: Path) -> HTTPServer:
     """A fake llama-swap proxy recorded as the engine at *tmp_path*; it answers the unload call."""
     httpserver.expect_request(_UNLOAD_PATH, method="POST").respond_with_json({"msg": "ok"})
     tmp_path.mkdir(parents=True, exist_ok=True)
-    state = {"pid": 1, "proxy_port": httpserver.port}
+    state = {"pid": 1, "proxy_port": httpserver.port, "api_key": _KEY}
     (tmp_path / "llama-swap.state.chat.1.json").write_text(json.dumps(state), encoding="utf-8")
     return httpserver
 
@@ -232,6 +233,8 @@ def test_a_keep_warm_engine_unloads_once_after_the_idle_time(
     )
 
     assert seen == [0, 0, 1]  # one unload at 300 s, and the watch ends with no poll after it
+    sent = [request.headers.get("Authorization") for request, _response in unload_server.log]
+    assert sent == [f"Bearer {_KEY}"]  # the engine's own key
     assert stops == []  # the engine process stays up
     assert not reaper_running(tmp_path)  # a bind starts a new reaper
     assert list(tmp_path.glob("llama-swap.state.*"))  # the engine stays recorded

@@ -21,6 +21,7 @@ from lilbee.catalog.types import ArchKey, ArchSet, ModelFormat
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.adapters import NO_SPEC_VALUES, ROLE_SPECS, RoleServerSpec
 from lilbee.providers.fleet.devices import DeviceProbe, FleetDevice, visible_nvidia_cards
+from lilbee.providers.fleet.engine_key import NO_KEY_OPTION
 from lilbee.providers.fleet.engine_manifest import (
     pack_digest,
     pack_licences,
@@ -94,6 +95,26 @@ _DAMAGED_MODEL = (
 _VERSION = MISTRALRS_VERSION
 _TOOL = "mistralrs"
 _HOST = "127.0.0.1"
+# The ports that lilbee gives this server.
+_PORT_CHOICES = (
+    1719,
+    1720,
+    1723,
+    2049,
+    3659,
+    4045,
+    5060,
+    5061,
+    6000,
+    6566,
+    6665,
+    6666,
+    6667,
+    6668,
+    6669,
+    6697,
+    10080,
+)
 _UNPUBLISHED_LICENCES = ["MIT"]
 _CPU = "cpu"
 # The one id the engine serves a model under; it answers 400 to any other.
@@ -303,6 +324,8 @@ class MistralAdapter:
     spec_values = NO_SPEC_VALUES
     max_spec_slots: int | None = None
     concatenates_pooling = True
+    key_option = NO_KEY_OPTION
+    port_choices: tuple[int, ...] = _PORT_CHOICES
     writes_own_log = False
     bundled = False
     server_process = ServerProcess(name=_TOOL)

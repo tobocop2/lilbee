@@ -35,7 +35,7 @@ class TestTheTailIsActuallyTheTail:
                 return False
 
         monkeypatch.setattr(client_mod.httpx, "stream", lambda *_a, **_k: _Stream())
-        tail = client_mod._fetch_log_tail("http://127.0.0.1:1/logs/x")
+        tail = client_mod._fetch_log_tail("http://127.0.0.1:1/logs/x", {})
         assert fatal in tail
         assert len(tail) <= _UPSTREAM_LOG_TAIL_CHARS
 

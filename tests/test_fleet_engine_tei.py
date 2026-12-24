@@ -707,7 +707,8 @@ def test_other_probes_of_the_adapter_answer_without_a_server(tmp_path: Path) -> 
     assert lists(TEI, declared, None, session_host())
     assert TEI.model_meta(tmp_path) is None
     assert TEI.assert_loadable("org/repo", "file", None) is None
-    assert TEI.runtime_env(Path("/b/server")) == {}
+    # The router prints its options, the key too, on a line of its own module at info.
+    assert "text_embeddings_router=warn" in TEI.runtime_env(Path("/b/server"))["LOG_LEVEL"]
     assert not TEI.check_readback(tmp_path)
     assert not TEI.supports_fit_target(tmp_path)
     assert not TEI.supports_shared_kv(tmp_path)

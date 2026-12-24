@@ -187,7 +187,9 @@ class TestWhichCallsAskForTheDefault:
 class TestTheClientBuiltForTheChatRole:
     def _adopted(self, role: WorkerRole) -> list:
         p = FleetProvider()
-        swap = SimpleNamespace(endpoint=lambda: "http://127.0.0.1:1", log_path=Path("swap.log"))
+        swap = SimpleNamespace(
+            endpoint=lambda: "http://127.0.0.1:1", log_path=Path("swap.log"), api_key=None
+        )
         with p._lock:
             p._adopt_group(SwapGroup(role.value), swap, [_launch(role)])  # type: ignore[arg-type]
         return p._clients[role]

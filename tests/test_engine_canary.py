@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import os
 import subprocess
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,7 @@ import pytest
 
 from lilbee.data.store.canary import CANARY_TEXTS
 from lilbee.providers.base import ProviderError
+from lilbee.providers.fleet.engine_key import KeyOption, auth_headers
 from lilbee.providers.fleet.engines import canary, canary_serve
 from lilbee.providers.fleet.engines.base import (
     GATED_ROLES,
@@ -33,6 +35,7 @@ from lilbee.providers.fleet.engines.canary_serve import CanaryUnansweredError
 from lilbee.providers.fleet.engines.llama import LLAMA
 from lilbee.providers.fleet.engines.openvino import OPENVINO, OpenvinoAdapter
 from lilbee.providers.roles import RerankMode, RoleTarget, WorkerRole
+from tests._engine_key import KEY
 from tests.conformance.fake_adapter import FAKE, FakeAdapter
 from tests.conformance.fake_engine import Behaviour, FakeEngine
 
@@ -552,6 +555,47 @@ class TestAsk:
         assert argv[-2:] == ["--port", served["engine"].url.rsplit(":", 1)[1]]
         assert served["proc"].events == ["terminate", "wait"]
 
+    def test_each_run_gives_its_server_a_new_key_and_sends_it(
+        self, served: dict[str, Any], model: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sent: list[str] = []
+        real = httpx.post
+
+        def _post(url: str, **kwargs: Any) -> httpx.Response:
+            sent.append(kwargs["headers"]["Authorization"])
+            return real(url, **kwargs)
+
+        monkeypatch.setattr(canary_serve.httpx, "post", _post)
+        monkeypatch.setattr(type(FAKE), "key_option", KeyOption(env="ENGINE_KEY"))
+        keys: list[str] = []
+        for _run in range(2):
+            canary_serve.ask(FAKE, WorkerRole.EMBED, model, RoleTarget.CPU)
+            keys.append(served["kwargs"]["env"]["ENGINE_KEY"])
+            assert not any(keys[-1] in word for word in served["argv"])
+        assert len(set(keys)) == 2
+        assert sent == [f"Bearer {key}" for key in keys for _text in CANARY_TEXTS]
+
+    def test_a_server_that_reads_the_key_from_a_file_gets_one_that_goes_with_the_run(
+        self, served: dict[str, Any], model: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        files: list[tuple[Path, str]] = []
+        spawn = canary_serve.spawn_bound_child
+
+        def _spawn(argv: list[str], **kwargs: Any) -> Any:
+            path = Path(argv[argv.index("--api-key-file") + 1])
+            files.append((path, path.read_text(encoding="utf-8")))
+            if sys.platform != "win32":
+                assert path.stat().st_mode & 0o777 == 0o600
+            return spawn(argv, **kwargs)
+
+        monkeypatch.setattr(canary_serve, "spawn_bound_child", _spawn)
+        monkeypatch.setattr(type(FAKE), "key_option", KeyOption(flag="--api-key-file"))
+        canary_serve.ask(FAKE, WorkerRole.EMBED, model, RoleTarget.CPU)
+        ((path, key),) = files
+        assert key
+        assert not any(key in word for word in served["argv"])
+        assert not path.parent.exists()
+
     def test_the_stopped_server_releases_its_death_pipe(
         self, served: dict[str, Any], model: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -760,10 +804,13 @@ class TestAsk:
             return httpx.Response(200, json={"ok": 1}, request=httpx.Request("POST", "http://x"))
 
         monkeypatch.setattr(canary_serve.httpx, "post", _post)
-        assert canary_serve._post("http://h:1", "/p", {"a": 1}) == {"ok": 1}
+        assert canary_serve._post(canary_serve._Server("http://h:1", KEY), "/p", {"a": 1}) == {
+            "ok": 1
+        }
         assert sent == {
             "url": "http://h:1/p",
             "json": {"a": 1},
+            "headers": auth_headers(KEY),
             "timeout": 600.0,
             "trust_env": False,
         }

@@ -1068,7 +1068,9 @@ class TestProvider:
             EngineBook, "read", lambda self: BookReading(engines_for_all_roles(spy), {})
         )
         provider = FleetProvider()
-        swap = SimpleNamespace(endpoint=lambda: "http://127.0.0.1:1", log_path=tmp_path / "log")
+        swap = SimpleNamespace(
+            endpoint=lambda: "http://127.0.0.1:1", api_key=None, log_path=tmp_path / "log"
+        )
         with provider._lock:
             provider._adopt_group("embed", swap, [launch])  # type: ignore[arg-type]
         client = provider._clients[WorkerRole.EMBED][0]
@@ -1082,7 +1084,9 @@ class TestProvider:
         embed = planning.build_single_role_launch(WorkerRole.EMBED, model_file, engine=spy)
         monkeypatch.setattr(EngineBook, "read", lambda self: BookReading(_mixed_book(spy), {}))
         provider = FleetProvider()
-        swap = SimpleNamespace(endpoint=lambda: "http://127.0.0.1:1", log_path=tmp_path / "log")
+        swap = SimpleNamespace(
+            endpoint=lambda: "http://127.0.0.1:1", api_key=None, log_path=tmp_path / "log"
+        )
         with provider._lock:
             provider._adopt_group("chat", swap, [chat])  # type: ignore[arg-type]
             provider._adopt_group("embed", swap, [embed])  # type: ignore[arg-type]
@@ -1099,7 +1103,9 @@ class TestProvider:
         embed = planning.build_single_role_launch(WorkerRole.EMBED, model_file, engine=spy)
         monkeypatch.setattr(EngineBook, "read", lambda self: BookReading(_mixed_book(spy), {}))
         provider = FleetProvider()
-        swap = SimpleNamespace(endpoint=lambda: "http://127.0.0.1:1", log_path=tmp_path / "log")
+        swap = SimpleNamespace(
+            endpoint=lambda: "http://127.0.0.1:1", api_key=None, log_path=tmp_path / "log"
+        )
         with provider._lock:
             provider._adopt_group("chat", swap, [chat])  # type: ignore[arg-type]
             provider._adopt_group("embed", swap, [embed])  # type: ignore[arg-type]
@@ -1114,7 +1120,9 @@ class TestProvider:
         monkeypatch.setattr(cfg, "embedding_model", "mlx-community/Qwen3-Embedding-0.6B-8bit#mlx")
         monkeypatch.setattr(EngineBook, "read", lambda self: BookReading({}, {}))
         provider = FleetProvider()
-        swap = SimpleNamespace(endpoint=lambda: "http://127.0.0.1:1", log_path=tmp_path / "log")
+        swap = SimpleNamespace(
+            endpoint=lambda: "http://127.0.0.1:1", api_key=None, log_path=tmp_path / "log"
+        )
         with provider._lock, pytest.raises(NoEngineError, match="For embed: "):
             provider._adopt_group("embed", swap, [launch])  # type: ignore[arg-type]
         assert WorkerRole.EMBED not in provider._clients
@@ -1132,6 +1140,7 @@ class TestProvider:
 
         class _Swap:
             bound = False
+            api_key: str | None = None
             log_path = tmp_path / "log"
 
             def __init__(self, work_dir: Path, group: object) -> None:
@@ -1285,7 +1294,10 @@ class TestProviderCallersAskTheRoleEngine:
         rerank = planning.build_single_role_launch(WorkerRole.RERANK, model_file, engine=spy)
         provider = FleetProvider()
         swap = SimpleNamespace(
-            endpoint=lambda: "http://127.0.0.1:1", log_path=tmp_path / "log", running=True
+            endpoint=lambda: "http://127.0.0.1:1",
+            api_key=None,
+            log_path=tmp_path / "log",
+            running=True,
         )
         with provider._lock:
             provider._adopt_group("chat", swap, [chat])  # type: ignore[arg-type]
@@ -1390,6 +1402,8 @@ class TestSelfCheck:
         from lilbee.cli.commands import setup as setup_cmd
 
         class _Swap:
+            api_key = "self-check-key"
+
             def __init__(self, work_dir: Path, group: object) -> None:
                 self.engines: Any = None
 
@@ -1407,6 +1421,7 @@ class TestSelfCheck:
             assert swap.engines[WorkerRole.CHAT] is spy
             assert client._profile.label == "fake-engine"
             assert client._profile.reasoning_field == "thoughts"
+            assert client._api_key == "self-check-key"
         finally:
             work_dir.rmdir()
 
@@ -1484,7 +1499,9 @@ class TestAdoptionUsesTheEngineOfTheLaunch:
         self, role: WorkerRole, launch: Any, tmp_path: Path, provider: FleetProvider | None = None
     ) -> FleetProvider:
         provider = provider or FleetProvider()
-        swap = SimpleNamespace(endpoint=lambda: "http://127.0.0.1:1", log_path=tmp_path / "log")
+        swap = SimpleNamespace(
+            endpoint=lambda: "http://127.0.0.1:1", api_key=None, log_path=tmp_path / "log"
+        )
         with provider._lock:
             provider._adopt_group(role.value, swap, [launch])  # type: ignore[arg-type]
         return provider
@@ -1612,6 +1629,8 @@ class TestAdoptionUsesTheEngineOfTheLaunch:
         )
 
         class _BoundSwap:
+            api_key: str | None = None
+
             def __init__(self, engine_dir: Path, group: str) -> None:
                 self.log_path = tmp_path / "log"
 

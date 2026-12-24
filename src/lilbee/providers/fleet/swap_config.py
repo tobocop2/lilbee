@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
     from pathlib import Path
 
+    from lilbee.providers.fleet.engine_key import EngineKey
     from lilbee.providers.fleet.launch import InstanceLaunch
 
 # Prefix of every group name. Without swap one group holds the process's members
@@ -105,13 +106,16 @@ CONCURRENCY_LIMIT = 1024
 # lock around taking its card locks, and a launch that pins no card reads the card list
 # when it starts. 8: a chat server is launched with the reasoning limit message. 9: every
 # launch runs under the gate with a stall window, and the health timeout is the start ceiling.
-SWAP_CONFIG_REVISION = 9
+# 10: the config holds the key of the start for the router and for each engine with a key
+# option, and mistral.rs listens on a port of its own list.
+SWAP_CONFIG_REVISION = 10
 # The launch gate module (see launch_gate); llama-swap runs it in place of the engine.
 GATE_MODULE = "lilbee.providers.fleet.launch_gate"
 _DEFAULT_CHECK_ENDPOINT = "/health"
 _KEY_CHECK_ENDPOINT = "checkEndpoint"
 
 # llama-swap config keys.
+_KEY_API_KEYS = "apiKeys"
 _KEY_HEALTH_TIMEOUT = "healthCheckTimeout"
 _KEY_LOG_LEVEL = "logLevel"
 _KEY_LOG_TO_STDOUT = "logToStdout"
@@ -135,6 +139,7 @@ def build_swap_config(
     swap: bool = False,
     ttl_seconds: int = 0,
     engine_logs: Mapping[str, Path],
+    key: EngineKey,
     router_reads_streams: bool = True,
     lock_dir: Path | None = None,
     peers: Sequence[InstanceLaunch] = (),
@@ -165,6 +170,9 @@ def build_swap_config(
     says the router is that release or later; when it is false, the config
     writes the proxy stream alone, which every release reads.
 
+    ``key`` is the key of this start: the router asks for it, and each member's server
+    gets it as its option in ``key.options`` says, in a file or in its environment.
+
     ``lock_dir`` is the folder of the card launch locks. Each launch command then runs
     under the launch gate, which holds the locks of the cards the launch allocates on
     until the engine answers health; without it the command is the bare engine argv.
@@ -179,8 +187,9 @@ def build_swap_config(
     for launch in launches:
         port = member_ports[launch.model_id]
         gate = _gate_argv(launch, port, lock_dir, plan_cards)
+        option = key.options[launch.model_id]
         entry: dict[str, object] = {
-            _KEY_CMD: _command_line(launch.argv, port, gate),
+            _KEY_CMD: _command_line([*launch.argv, *option.argv(key.file)], port, gate),
             _KEY_PROXY: _PROXY_URL_TEMPLATE.format(port=port),
             _KEY_TTL: ttl_seconds,
             _KEY_CONCURRENCY_LIMIT: CONCURRENCY_LIMIT,
@@ -189,11 +198,13 @@ def build_swap_config(
         log_path = engine_logs.get(launch.model_id)
         if log_path is not None:
             env.update(engine_log_env(log_path, load_report=MEMORY_FLAG not in launch.argv))
+        env.update(option.environ(key.value))
         if env:
-            entry[_KEY_ENV] = [f"{key}={value}" for key, value in env.items()]
+            entry[_KEY_ENV] = [f"{name}={value}" for name, value in env.items()]
         entry.update(launch.swap_extras)
         models[launch.model_id] = entry
     config: dict[str, object] = {
+        _KEY_API_KEYS: [key.value],
         _KEY_HEALTH_TIMEOUT: health_check_timeout_s(launches, peers),
         _KEY_LOG_LEVEL: _LOG_LEVEL,
         _KEY_LOG_TO_STDOUT: (

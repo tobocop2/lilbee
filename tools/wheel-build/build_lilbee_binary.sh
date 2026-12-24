@@ -211,8 +211,9 @@ ONEFILE_BUILD_KEY=${ONEFILE_BUILD_KEY%.exe}
 # lilbee reads its own data files (TUI styles, built-in profiles, the engine
 # pack record) at runtime. --include-package-data=lilbee ships every one of
 # them, as the wheel does, so a new data file needs no new flag here. A .py file
-# is compiled into the binary, so hermes_probe.py, which runs by path in hermes's
-# interpreter, rides its own --include-data-files flag.
+# is compiled into the binary, so a file that another interpreter runs by path rides its
+# own --include-data-files flag: hermes_probe.py in hermes's interpreter, and
+# mlx_guard.py in the interpreter of the mlx pack.
 uv run --no-sync python -m nuitka \
     --mode=onefile \
     --user-plugin=tools/wheel-build/playwright_node_verbatim.py \
@@ -261,6 +262,7 @@ uv run --no-sync python -m nuitka \
     --include-distribution-metadata=lancedb \
     --include-package-data=lilbee \
     --include-data-files=src/lilbee/cli/launchers/probes/hermes_probe.py=lilbee/cli/launchers/probes/hermes_probe.py \
+    --include-data-files=src/lilbee/providers/fleet/guard/mlx_guard.py=lilbee/providers/fleet/guard/mlx_guard.py \
     --include-data-dir=plugins/lilbee/skills/lilbee-mcp=lilbee/skills/lilbee_mcp \
     --include-data-dir=packages/lilbee/plugin=lilbee/agent_plugin \
     --include-data-dir="$NOTICE_OUT"=lilbee/third_party \

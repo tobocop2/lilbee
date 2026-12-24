@@ -97,6 +97,7 @@ class _ProcessSwap:
     start_failure: ClassVar[BaseException | None] = None
     start_gate: ClassVar[threading.Event | None] = None
     starting: ClassVar[threading.Event] = threading.Event()
+    api_key: str | None = None
 
     def __init__(self, data_dir: Path, group: Any) -> None:
         self.group = group

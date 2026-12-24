@@ -259,7 +259,9 @@ def _chat_client(monkeypatch, model: Path, engine_profile=MISTRAL):
     monkeypatch.setattr(prov_mod, "_output_log_of", lambda *_args: None)
     monkeypatch.setattr(prov_mod.planning, "warn_when_chat_downsized", lambda _launch: None)
     provider = FleetProvider()
-    swap = SimpleNamespace(endpoint=lambda: "http://127.0.0.1:1", log_path=Path("swap.log"))
+    swap = SimpleNamespace(
+        endpoint=lambda: "http://127.0.0.1:1", log_path=Path("swap.log"), api_key=None
+    )
     with provider._lock:
         provider._adopt_group(SwapGroup(WorkerRole.CHAT.value), swap, [launch])  # type: ignore[arg-type]
     (client,) = provider._clients[WorkerRole.CHAT]

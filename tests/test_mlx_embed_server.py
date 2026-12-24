@@ -511,7 +511,8 @@ def test_the_arguments_are_the_ones_of_the_adapter_argv(tmp_path: Path) -> None:
     )
     for role in (WorkerRole.EMBED, WorkerRole.RERANK):
         argv = MLX.launch_argv(MLX.role_spec(role, None, None), request)
-        args = srv.parse_args([a.replace("{port}", "5800") for a in argv[1:]])
+        # The words before are the interpreter, the guard file and the server name.
+        args = srv.parse_args([a.replace("{port}", "5800") for a in argv[4:]])
         assert (args.task, args.max_length, args.port) == (role.value, 2048, 5800)
         assert args.model == str(tmp_path / "model")
 

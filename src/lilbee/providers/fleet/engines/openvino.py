@@ -25,6 +25,7 @@ from lilbee.providers.fleet.adapters import (
     spec_type_value,
 )
 from lilbee.providers.fleet.devices import DeviceProbe, FleetDevice, require_clean_probe_exit
+from lilbee.providers.fleet.engine_key import KeyOption
 from lilbee.providers.fleet.engine_manifest import (
     pack_digest,
     pack_licences,
@@ -223,6 +224,8 @@ class OpenvinoAdapter:
     spec_values = LLAMA_SPEC_VALUES
     max_spec_slots: int | None = None
     concatenates_pooling = False
+    key_option = KeyOption(flag="--api-key-file")
+    port_choices: tuple[int, ...] = ()
     writes_own_log = False
     bundled = False
     server_process = ServerProcess(name=_TOOL)

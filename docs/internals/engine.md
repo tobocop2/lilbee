@@ -554,6 +554,20 @@ chooses one.
   owner's own file. A background monitor restarts a dead server with
   backoff, and the router serves only healthy clients. Teardown group-kills (SIGTERM
   then SIGKILL).
+- **Engine key** (`engine_key.py`): lilbee sends a key to the engines that it starts. Each
+  start of a llama-swap process makes a new random key and writes it to that group's
+  config and state file, both readable by the owner only from their creation. The router
+  answers 401 to a request without the key, except on `/health`, `/wol-health`, `/ui/`
+  and `/favicon.ico`. Each engine adapter names how its server reads the key: llama.cpp
+  and ik_llama.cpp from an owner-only file (`--api-key-file`), OVMS and TEI from an
+  environment variable, so the key is on no command line. Lemonade reads the key from an
+  environment variable for its own API. The servers of the MLX pack have no key option,
+  so lilbee starts them through `guard/mlx_guard.py`, which checks the key and answers
+  only for the loaded model. mistral.rs has no key option. It listens on a port of a
+  fixed list. A process that binds a running engine reads the key from the state file.
+  When the owner restarts a router, a peer gets a 401 or a refused connection, reads the
+  new state file and sends the request once more. A state file without a key is one of an
+  older lilbee; its engine is stopped at the next start when no process uses it.
 - **Routing** (`provider.py`): each role goes to its least-in-flight healthy server;
   rerank uses the client's `/v1/rerank` call and vision the chat call
   with image content. A connection-level failure marks the replica unhealthy and the
@@ -722,8 +736,7 @@ binding on a setting write and re-acquires, and may overflow to a private
 engine. No process rereads load settings, so a peer that holds the old value of a
 moved setting no longer matches the restarted engine and builds a full private
 fleet at its next acquisition. Peers rediscover the new ports with a one-shot retry, and an in-flight
-request surfaces a retry error. And the proxy still listens on an
-unauthenticated localhost port; the machine slot only makes discovery easier.
+request surfaces a retry error.
 
 A request that loses the connection to its server replaces the whole fleet of
 its process with one build. The build binds the servers that run now, or starts

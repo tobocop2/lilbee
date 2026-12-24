@@ -37,6 +37,7 @@ from lilbee.providers.fleet.memory_types import (
 )
 from lilbee.providers.fleet.swap_config import build_swap_config
 from lilbee.providers.roles import RoleTarget, WorkerRole
+from tests._engine_key import KEY, key_for
 
 FIXTURES = Path(__file__).parent / "fixtures" / "host_caps"
 LEMONADE_REPLIES = Path(__file__).parent / "fixtures" / "lemonade"
@@ -480,10 +481,18 @@ def test_r3_the_swap_entry_names_the_model_and_checks_live() -> None:
         extras = LEMONADE.swap_extras(launch)
         assert extras == {"checkEndpoint": "/live", "useModelName": f"user.lilbee-{role.value}"}
         launch = replace(launch, swap_extras=extras)
-        config = json.loads(build_swap_config([launch], {launch.model_id: 5800}, engine_logs={}))
+        config = json.loads(
+            build_swap_config(
+                [launch],
+                {launch.model_id: 5800},
+                engine_logs={},
+                key=key_for([launch], LEMONADE.key_option),
+            )
+        )
         entry = config["models"][launch.model_id]
         assert entry["useModelName"] == f"user.lilbee-{role.value}"
         assert entry["checkEndpoint"] == "/live"
+        assert f"LEMONADE_API_KEY={KEY}" in entry["env"]
 
 
 def test_r4_held_lemonade_ports_do_not_refuse_the_launch() -> None:

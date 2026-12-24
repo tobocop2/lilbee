@@ -17,6 +17,7 @@ from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.engine_params import INPUT_HEADROOM_TOKENS
 from lilbee.providers.fleet.adapters import NO_SPEC_VALUES, RoleServerSpec
 from lilbee.providers.fleet.devices import DeviceProbe, FleetDevice, visible_nvidia_cards
+from lilbee.providers.fleet.engine_key import KeyOption
 from lilbee.providers.fleet.engine_manifest import (
     pack_digest,
     pack_licences,
@@ -106,6 +107,9 @@ _PROFILE = RequestProfile(
     input_limit_path="/info",
 )
 _TOOL = "text-embeddings-router"
+# At its default level the router logs every start argument, the key among them. The
+# device line of the backend and the start line of the HTTP server stay.
+_LOG_LEVEL = "info,text_embeddings_router=warn,text_embeddings_router::http=info"
 _PIN_LAUNCH = ["{binary}", "--model-id", "{model}", "--hostname", "127.0.0.1", "--port", "{port}"]
 
 
@@ -202,6 +206,8 @@ class TeiAdapter:
     spec_values = NO_SPEC_VALUES
     max_spec_slots: int | None = None
     concatenates_pooling = False
+    key_option = KeyOption(env="API_KEY")
+    port_choices: tuple[int, ...] = ()
     writes_own_log = False
     bundled = False
     server_process = ServerProcess(name=_TOOL)
@@ -370,7 +376,7 @@ class TeiAdapter:
         return None
 
     def runtime_env(self, binary: Path) -> Mapping[str, str]:
-        return {}
+        return {"LOG_LEVEL": _LOG_LEVEL}
 
     def target_env(self, target: RoleTarget, cards: int) -> Mapping[str, str]:
         """A CPU role hides every card: the CUDA build of TEI has no CPU flag."""

@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, Protocol, assert_never, runtime_checkable
 from lilbee.catalog.hf_client import HfToken
 from lilbee.catalog.types import ArchSet, ModelFormat
 from lilbee.providers.base import ProviderError
+from lilbee.providers.fleet.engine_key import KeyOption
 from lilbee.providers.fleet.memory_types import (
     NO_DISK_TENSORS,
     DiskTensors,
@@ -296,6 +297,10 @@ class EngineAdapter(Protocol, Hashable):
     """The most parallel slots at which the server drafts; None when no count stops it."""
     server_process: ServerProcess
     """How the orphan sweep recognises this engine's server after its llama-swap is gone."""
+    key_option: KeyOption
+    """How the server reads the key that lilbee sends with each request."""
+    port_choices: tuple[int, ...]
+    """The only ports the server may listen on, in order; empty for any free port."""
     writes_own_log: bool
     """Whether the engine writes its output to the file the ``LLAMA_LOG_FILE`` variables name.
 

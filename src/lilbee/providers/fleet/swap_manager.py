@@ -30,6 +30,7 @@ import psutil
 
 from lilbee.core.file_replace import replace_past_sharing_refusal
 from lilbee.core.health_warnings import HealthWarning, WarningCode
+from lilbee.core.security import private_opener
 from lilbee.parent_monitor import boot_identity, linux_age_s, linux_start_stamp, macos_start_stamp
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.binary import (
@@ -40,6 +41,7 @@ from lilbee.providers.fleet.binary import (
 from lilbee.providers.fleet.build_use import BuildHolds, builds_run_by
 from lilbee.providers.fleet.child_guard import release_death_pipe, spawn_bound_child
 from lilbee.providers.fleet.device_use import DeviceReport, cpu_cause
+from lilbee.providers.fleet.engine_key import EngineKey, auth_headers, new_key, read_key
 from lilbee.providers.fleet.engine_store import engines_root
 from lilbee.providers.fleet.gpu_backends.process_memory import (
     HeldMemory,
@@ -129,6 +131,10 @@ _ROUTER_RELEASES_URL = "https://github.com/mostlygeek/llama-swap/releases"
 # one builder per engine dir, and reaping cleans dead writers' leftovers.
 _CONFIG_FILENAME_TEMPLATE = "llama-swap-{group}.{pid}.json"
 _CONFIG_FILE_GLOB = "llama-swap-*.json"
+# The file that gives the key to an engine which reads it from one. The pid comes last, as
+# in a state name, and the name never matches the config glob.
+_KEY_FILENAME_TEMPLATE = "llama-swap-{group}.key.{pid}"
+_KEY_FILE_GLOB = "llama-swap-*.key.*"
 # llama-swap's own stdout/stderr (its HTTP access log) is captured to a file in a
 # ``logs/`` dir inside the engine dir, which is the machine slot rather than any
 # one lilbee's data root, so the log sits beside the engine it belongs to instead
@@ -169,6 +175,7 @@ _STATE_KEY_STARTED_MONO = "started_mono"
 _STATE_KEY_STARTED_BOOT = "started_boot"
 _STATE_KEY_SWAP_BINARY = "swap_binary"
 _STATE_KEY_PEER_WAIT = "peer_wait_s"
+_STATE_KEY_API_KEY = "api_key"
 # Atomic state writes: the dot prefix keeps half-written tmp files out of the
 # reap scan's glob.
 _STATE_TMP_PREFIX = "."
@@ -259,7 +266,7 @@ _SIGKILL: int = _platform_const(signal, "SIGKILL", signal.SIGTERM)
 
 
 def _atomic_write(path: Path, text: str) -> None:
-    """Write *text* to *path* via a temp file in the same dir, then rename over it.
+    """Write *text* to *path* via an owner-only temp file in the same dir, then rename it.
 
     A plain write truncates the destination first, so a process dying mid-write
     (OOM kill, SIGKILL, disk full) leaves an empty or half-written file behind.
@@ -270,10 +277,16 @@ def _atomic_write(path: Path, text: str) -> None:
     The temp name carries the destination's name, and both config and state
     filenames embed the writing process's pid, so a crash leftover can be told
     from a live writer's file in flight -- see ``_clean_stale_tmp_files``.
+
+    These files hold the engine key, so the temp file is new and owner-only from its
+    creation. Windows has no mode bits: there the folder's own access list applies.
     """
     tmp_path = path.with_name(f"{_STATE_TMP_PREFIX}{path.name}{_STATE_TMP_SUFFIX}")
+    # A file left by an earlier process with this pid can have a wider mode.
+    tmp_path.unlink(missing_ok=True)
     try:
-        tmp_path.write_text(text, encoding="utf-8")
+        with open(tmp_path, "x", encoding="utf-8", opener=private_opener) as handle:
+            handle.write(text)
         replace_past_sharing_refusal(tmp_path, path)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
@@ -283,6 +296,11 @@ def _atomic_write(path: Path, text: str) -> None:
 def _state_filename(owner_pid: int, group: str) -> str:
     """The per-owner, per-group state filename for the lilbee process *owner_pid*."""
     return f"{_STATE_FILENAME_PREFIX}{group}.{owner_pid}{_STATE_FILENAME_SUFFIX}"
+
+
+def _key_filename(owner_pid: int, group: str) -> str:
+    """The key filename that goes with ``_state_filename`` of the same owner and group."""
+    return _KEY_FILENAME_TEMPLATE.format(group=group, pid=owner_pid)
 
 
 class EngineLifetime(StrEnum):
@@ -319,6 +337,8 @@ class SwapState:
     ready_at: float | None = None
     swap_binary: str = ""  # the llama-swap executable; empty in a record written before the field
     peer_wait_s: int = 0  # seconds a member may wait for a peer's launch; 0 before the field
+    # The key the engine asks for; None in a record written before the field.
+    api_key: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -386,6 +406,9 @@ class SwapManager:
         self._router_warning: HealthWarning | None = None
         self._warnings_lock = threading.Lock()
         self._state_path = data_dir / _state_filename(os.getpid(), group.value)
+        self._key_path = data_dir / _key_filename(os.getpid(), group.value)
+        # The key of the engine in use, new at each start; None when there is none.
+        self._api_key: str | None = None
         self._proc: subprocess.Popen[bytes] | None = None
         # The pid that has a watcher, until the one release of that watcher.
         self._watched: list[int] = []
@@ -434,6 +457,8 @@ class SwapManager:
         start logs each launch with the engine of its role from it. *peers* are the
         launches of the plan's other groups, whose loads this group's launches can wait for.
 
+        Each start makes a new key for the proxy and for each engine with a key option.
+
         The proxy and every member get a freshly allocated free port, which is
         why llama-swap's own startPort is not used: that assigns a fixed
         sequential range at config load, so it would collide with a previous
@@ -466,82 +491,95 @@ class SwapManager:
         # from a prior race/reload) before spawning, so they cannot accumulate
         # and double-book a GPU.
         _stop_own_fleet(self._config_path, tuple(self._member_ports))
-        ports = _pick_free_ports(1 + len(launches))
-        member_ports = dict(zip([launch.model_id for launch in launches], ports[1:], strict=True))
-        self._member_ports = sorted(member_ports.values())
-        self._member_port_by_model = dict(member_ports)
-        self._launches_payload = [launch.to_state() for launch in launches]
-        self._peer_wait_s = health_check_timeout_s(launches, peers) - health_check_timeout_s(
-            launches
-        )
-        self._launch_by_model = {launch.model_id: launch for launch in launches}
-        self._engines = dict(engines)
-        self._engine_logs = {}
-        for launch in launches:
-            log_path = engine_log_of(engines[launch.role], launch, self._log_path.parent)
-            if log_path is not None:
-                self._engine_logs[launch.model_id] = log_path
-        reads_streams = self._router_reads_streams(router, launches)
-        self._ready_at = None
-        self._clear_placement_warnings()
-        self._config_path.parent.mkdir(parents=True, exist_ok=True)
-        self._log_path.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_write(
-            self._config_path,
-            build_swap_config(
-                launches,
-                member_ports,
-                swap=self._group.swaps,
-                ttl_seconds=ttl_seconds,
-                engine_logs=self._engine_logs,
-                router_reads_streams=reads_streams,
-                lock_dir=machine_engine_dir() / _LAUNCH_LOCK_DIRNAME,
-                peers=peers,
-            ),
-        )
-        self._port = ports[0]
-        # Capture llama-swap's stdout/stderr to a file so its access log never
-        # reaches an inherited terminal (a TUI/CLI parent) and garbles the screen.
-        self._close_log()
-        self._log_path.parent.mkdir(parents=True, exist_ok=True)
-        self._log_file = self._log_path.open("ab")
-        self._log_offset = self._log_path.stat().st_size
-        if lifetime is EngineLifetime.USERS and not ensure_engine_reaper(self._data_dir):
-            log.warning("The engine at %s stops with this process.", self._data_dir)
-            lifetime = EngineLifetime.BUILDER
-        _raise_open_file_limit()
-        # The router outlives this process under a shared lifetime, and the servers it starts
-        # die with it, so the router holds the in-use file of every store build the fleet runs.
-        from lilbee.core.config import active_config
+        # Nothing is left to bind the ports of the fleet that was just stopped.
+        release_reserved_ports(self._member_ports)
+        with _fleet_ports(launches, engines) as (proxy_port, member_ports):
+            self._member_ports = sorted(member_ports.values())
+            self._member_port_by_model = dict(member_ports)
+            self._launches_payload = [launch.to_state() for launch in launches]
+            self._peer_wait_s = health_check_timeout_s(launches, peers) - health_check_timeout_s(
+                launches
+            )
+            self._launch_by_model = {launch.model_id: launch for launch in launches}
+            self._engines = dict(engines)
+            self._engine_logs = {}
+            for launch in launches:
+                log_path = engine_log_of(engines[launch.role], launch, self._log_path.parent)
+                if log_path is not None:
+                    self._engine_logs[launch.model_id] = log_path
+            reads_streams = self._router_reads_streams(router, launches)
+            self._ready_at = None
+            self._clear_placement_warnings()
+            self._config_path.parent.mkdir(parents=True, exist_ok=True)
+            self._log_path.parent.mkdir(parents=True, exist_ok=True)
+            key = self._new_key(launches, engines)
+            _atomic_write(
+                self._config_path,
+                build_swap_config(
+                    launches,
+                    member_ports,
+                    swap=self._group.swaps,
+                    ttl_seconds=ttl_seconds,
+                    engine_logs=self._engine_logs,
+                    key=key,
+                    router_reads_streams=reads_streams,
+                    lock_dir=machine_engine_dir() / _LAUNCH_LOCK_DIRNAME,
+                    peers=peers,
+                ),
+            )
+            self._port = proxy_port
+            # Capture llama-swap's stdout/stderr to a file so its access log never
+            # reaches an inherited terminal (a TUI/CLI parent) and garbles the screen.
+            self._close_log()
+            self._log_path.parent.mkdir(parents=True, exist_ok=True)
+            self._log_file = self._log_path.open("ab")
+            self._log_offset = self._log_path.stat().st_size
+            if lifetime is EngineLifetime.USERS and not ensure_engine_reaper(self._data_dir):
+                log.warning("The engine at %s stops with this process.", self._data_dir)
+                lifetime = EngineLifetime.BUILDER
+            _raise_open_file_limit()
+            # The router outlives this process under a shared lifetime, and the servers it starts
+            # die with it, so the router holds the in-use file of every store build the fleet runs.
+            from lilbee.core.config import active_config
 
-        holds = BuildHolds(
-            builds_run_by(
-                engines_root(active_config().models_dir),
-                [self._swap_binary, *(launch.server_binary for launch in launches)],
+            holds = BuildHolds(
+                builds_run_by(
+                    engines_root(active_config().models_dir),
+                    [self._swap_binary, *(launch.server_binary for launch in launches)],
+                )
             )
-        )
-        bind_lifetime = lifetime is EngineLifetime.BUILDER
-        try:
-            self._proc = spawn_bound_child(
-                [
-                    self._swap_binary,
-                    _CONFIG_FLAG,
-                    str(self._config_path),
-                    _LISTEN_FLAG,
-                    f"{_HOST}:{self._port}",
-                ],
-                bind_lifetime=bind_lifetime,
-                env=engine_environ(),
-                stdout=self._log_file,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-                creationflags=_CREATE_NEW_PROCESS_GROUP,
-                **holds.spawn_kwargs,
-            )
-        finally:
-            holds.close()
-        self._record_and_await(self._proc.pid, bind_lifetime=bind_lifetime)
+            bind_lifetime = lifetime is EngineLifetime.BUILDER
+            try:
+                self._proc = spawn_bound_child(
+                    [
+                        self._swap_binary,
+                        _CONFIG_FLAG,
+                        str(self._config_path),
+                        _LISTEN_FLAG,
+                        f"{_HOST}:{self._port}",
+                    ],
+                    bind_lifetime=bind_lifetime,
+                    env=engine_environ(),
+                    stdout=self._log_file,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                    creationflags=_CREATE_NEW_PROCESS_GROUP,
+                    **holds.spawn_kwargs,
+                )
+            finally:
+                holds.close()
+            self._record_and_await(self._proc.pid, bind_lifetime=bind_lifetime)
         log_role_launches(launches, engines=engines)
+
+    def _new_key(
+        self, launches: list[InstanceLaunch], engines: Mapping[WorkerRole, EngineAdapter]
+    ) -> EngineKey:
+        """Make the key of this start; write its file when an engine reads one."""
+        self._api_key = new_key()
+        options = {launch.model_id: engines[launch.role].key_option for launch in launches}
+        if any(option.flag is not None for option in options.values()):
+            _atomic_write(self._key_path, self._api_key)
+        return EngineKey(self._api_key, self._key_path, options)
 
     def _router_reads_streams(self, router: Path, launches: list[InstanceLaunch]) -> bool:
         """Whether *router* reads a list of streams; warns when a member's output is lost.
@@ -614,6 +652,7 @@ class SwapManager:
             _STATE_KEY_ENGINE_PIN: engine_pin(),
             _STATE_KEY_SWAP_BINARY: self._swap_binary,
             _STATE_KEY_PEER_WAIT: self._peer_wait_s,
+            _STATE_KEY_API_KEY: self._api_key,
         }
         state.update(_start_stamp_fields(swap_pid))
         if self._origin is not None:
@@ -646,6 +685,11 @@ class SwapManager:
     def log_path(self) -> Path:
         """The llama-swap log for this group, which records each member's exit."""
         return self._log_path
+
+    @property
+    def api_key(self) -> str | None:
+        """The key that each request to :meth:`endpoint` carries."""
+        return self._api_key
 
     def endpoint(self) -> str:
         """Base URL of the llama-swap OpenAI-compatible proxy."""
@@ -814,7 +858,11 @@ class SwapManager:
         if port is None:
             return None
         try:
-            resp = _probe_client().get(f"http://{_HOST}:{port}/memory", timeout=_PROBE_TIMEOUT_S)
+            resp = _probe_client().get(
+                f"http://{_HOST}:{port}/memory",
+                headers=auth_headers(self._api_key),
+                timeout=_PROBE_TIMEOUT_S,
+            )
             return resp.json() if resp.status_code == httpx.codes.OK else None
         except (httpx.HTTPError, ValueError):
             return None
@@ -952,7 +1000,9 @@ class SwapManager:
             return False
         self._port = state.proxy_port
         self._member_ports = list(state.member_ports)
+        self._api_key = state.api_key
         if not self._proxy_answers():
+            self._api_key = None
             self._port = None
             self._member_ports = []
             return False
@@ -968,7 +1018,7 @@ class SwapManager:
         bind and reap agree on what "answering" means by construction rather than by
         two hand-kept-identical copies.
         """
-        return _running_endpoint_answers(self.endpoint())
+        return _running_endpoint_answers(self.endpoint(), self._api_key)
 
     def _record_and_await(self, pid: int, *, bind_lifetime: bool) -> None:
         """Record the spawned router *pid* and wait for it to answer; stop it on any failure."""
@@ -998,6 +1048,7 @@ class SwapManager:
         if self._bound:
             # Not ours to stop: drop the binding and leave the engine serving.
             self._bound = False
+            self._api_key = None
             self._port = None
             self._member_ports = []
             self._launches_payload = []
@@ -1006,7 +1057,8 @@ class SwapManager:
         self._clear_placement_warnings()
         # Nothing is coming back to bind these, so the picker can offer them again.
         release_reserved_ports([*self._member_ports, *([self._port] if self._port else [])])
-        self._state_path.unlink(missing_ok=True)
+        _drop_record(self._state_path)
+        self._api_key = None
         # Free this engine's death pipe so its watcher exits now, not at our death.
         self._release_watcher()
         self._proc = None
@@ -1062,7 +1114,11 @@ class SwapManager:
         with contextlib.suppress(httpx.HTTPError, ValueError, KeyError, TypeError, ProviderError):
             payload = (
                 _probe_client()
-                .get(f"{self.endpoint()}{RUNNING_PATH}", timeout=_PROBE_TIMEOUT_S)
+                .get(
+                    f"{self.endpoint()}{RUNNING_PATH}",
+                    headers=auth_headers(self._api_key),
+                    timeout=_PROBE_TIMEOUT_S,
+                )
                 .json()
             )
             return ready_model_ids(payload)
@@ -1209,6 +1265,70 @@ def _bind_below_ephemeral(sock: socket.socket, ceiling: tuple[int, int] | None) 
                 _reserved_ports.add(port)
                 return
     sock.bind((_HOST, 0))
+
+
+@contextlib.contextmanager
+def _fleet_ports(
+    launches: Sequence[InstanceLaunch], engines: Mapping[WorkerRole, EngineAdapter]
+) -> Iterator[tuple[int, dict[str, int]]]:
+    """The router's port and the port of each launch, by model id; every one is reserved.
+
+    A port of an engine's own list is reserved inside the context only, because the list
+    is short. Write the state record before the exit: it keeps the port from then on.
+    """
+    listed: dict[str, int] = {}
+    try:
+        for launch in launches:
+            engine = engines[launch.role]
+            if engine.port_choices:
+                listed[launch.model_id] = _pick_listed_port(engine)
+        proxy_port, *free = _pick_free_ports(1 + len(launches) - len(listed))
+        unlisted = [launch.model_id for launch in launches if launch.model_id not in listed]
+        yield proxy_port, {**listed, **dict(zip(unlisted, free, strict=True))}
+    finally:
+        release_reserved_ports(listed.values())
+
+
+def _pick_listed_port(engine: EngineAdapter) -> int:
+    """Reserve the first port of *engine*'s own list that no program and no router holds."""
+    recorded = _live_member_ports()
+    with _reserved_lock:
+        for port in engine.port_choices:
+            if port not in _reserved_ports and port not in recorded and _is_free(port):
+                _reserved_ports.add(port)
+                return port
+    raise ProviderError(
+        f"{engine.name} did not start, because each port that lilbee gives it is in use: "
+        f"{', '.join(map(str, engine.port_choices))}. "
+        "Stop a program that uses one of these ports, then try again.",
+        kind=ProviderErrorKind.SERVER,
+    )
+
+
+def _is_free(port: int) -> bool:
+    """Whether a server can listen on the localhost *port* now."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        try:
+            sock.bind((_HOST, port))
+        except OSError:
+            return False
+    return True
+
+
+def _live_member_ports() -> set[int]:
+    """The member ports of every live llama-swap on this machine that has a record.
+
+    A server binds its port at its first request, so until then the port looks free.
+    """
+    configs = (_flag_value(cmdline, _CONFIG_FLAG) for _proc, cmdline in _swap_cmdlines())
+    folders = {Path(config).parent for config in configs if config is not None}
+    states = (_load_state(path) for root in folders for path in root.glob(_STATE_FILE_GLOB))
+    return {
+        port
+        for state in states
+        if state is not None and _is_live_llama_swap(state)
+        for port in state.member_ports
+    }
 
 
 def _live_children(pid: int) -> list[psutil.Process]:
@@ -1387,7 +1507,7 @@ def _models_in_state(listing: list[dict], wanted: str) -> set[str]:
     return {entry[_KEY_MODEL] for entry in listing if entry.get(_KEY_STATE) == wanted}
 
 
-def _running_listing(base_url: str) -> list[dict] | None:
+def _running_listing(base_url: str, api_key: str | None) -> list[dict] | None:
     """The ``running`` entries at *base_url*, or ``None`` when it is not llama-swap.
 
     Proxy ports are ephemeral: after an engine dies, any unrelated local service
@@ -1398,7 +1518,11 @@ def _running_listing(base_url: str) -> list[dict] | None:
     Total: any transport error or non-conforming body reads as "not our engine".
     """
     try:
-        resp = _probe_client().get(f"{base_url}{RUNNING_PATH}", timeout=_LIVENESS_TIMEOUT)
+        resp = _probe_client().get(
+            f"{base_url}{RUNNING_PATH}",
+            headers=auth_headers(api_key),
+            timeout=_LIVENESS_TIMEOUT,
+        )
     except (OSError, httpx.HTTPError):
         return None
     if resp.status_code >= httpx.codes.BAD_REQUEST:
@@ -1410,9 +1534,9 @@ def _running_listing(base_url: str) -> list[dict] | None:
     return listing if isinstance(listing, list) else None
 
 
-def _running_endpoint_answers(base_url: str) -> bool:
+def _running_endpoint_answers(base_url: str, api_key: str | None) -> bool:
     """Whether *base_url* serves llama-swap's ``/running`` endpoint (identity, not liveness)."""
-    return _running_listing(base_url) is not None
+    return _running_listing(base_url, api_key) is not None
 
 
 class MemberModels(NamedTuple):
@@ -1424,7 +1548,7 @@ class MemberModels(NamedTuple):
 
 def member_models(state: SwapState) -> MemberModels:
     """One read of the engine behind *state*; both sets are empty when it does not answer."""
-    listing = _running_listing(f"http://{_HOST}:{state.proxy_port}") or []
+    listing = _running_listing(f"http://{_HOST}:{state.proxy_port}", state.api_key) or []
     return MemberModels(
         ready=_models_in_state(listing, _STATE_READY),
         starting=_models_in_state(listing, _STATE_STARTING),
@@ -1435,7 +1559,7 @@ def state_is_healthy(state: SwapState) -> bool:
     """Whether the engine behind *state* answers on its recorded proxy port."""
     if state.proxy_port is None:
         return False
-    return _running_endpoint_answers(f"http://{_HOST}:{state.proxy_port}")
+    return _running_endpoint_answers(f"http://{_HOST}:{state.proxy_port}", state.api_key)
 
 
 def start_limit_s(state: SwapState) -> float:
@@ -1496,7 +1620,9 @@ def engine_readiness(state: SwapState, *, now: float) -> EngineReadiness | None:
     Linux boot id and start ticks.
     """
     listing = (
-        None if state.proxy_port is None else _running_listing(f"http://{_HOST}:{state.proxy_port}")
+        None
+        if state.proxy_port is None
+        else _running_listing(f"http://{_HOST}:{state.proxy_port}", state.api_key)
     )
     if listing is None:
         return None
@@ -1558,6 +1684,15 @@ def release_exited_watchers() -> None:
         swap._exited()
 
 
+def keyless_engine_recorded(data_dir: Path) -> bool:
+    """Whether a record at *data_dir* names an engine that asks for no key.
+
+    A lilbee from before the key started it.
+    """
+    states = (_load_state(path) for path in data_dir.glob(_STATE_FILE_GLOB))
+    return any(state is not None and state.api_key is None for state in states)
+
+
 def stop_engine(data_dir: Path) -> list[str]:
     """Stop every engine the dir's state files record, regardless of liveness.
 
@@ -1592,6 +1727,7 @@ def _stop_recorded_engines(data_dir: Path, stop: Callable[[SwapState], bool]) ->
     """Run *stop* on each recorded engine and drop its record; the groups *stop* found alive."""
     _reap_unrecorded_swaps(data_dir)
     _clean_stale_configs(data_dir)
+    _clean_stale_keys(data_dir)
     # The persistence opt-in describes the engine instance being stopped, so it
     # dies with it. Cleared here rather than at each call site so no stop path
     # can leave a mark that makes the next engine sticky-warm.
@@ -1605,7 +1741,7 @@ def _stop_recorded_engines(data_dir: Path, stop: Callable[[SwapState], bool]) ->
             group = _state_group(state_path.name)
             if group is not None:
                 stopped.append(group)
-        state_path.unlink(missing_ok=True)
+        _drop_record(state_path)
     release_exited_watchers()
     return stopped
 
@@ -1616,8 +1752,12 @@ def unload_engine_models(data_dir: Path) -> bool:
     The llama-swap processes stay up, so the next request reloads on demand.
     """
     states = (_load_state(path) for path in sorted(data_dir.glob(_STATE_FILE_GLOB)))
-    ports = [state.proxy_port for state in states if state and state.proxy_port is not None]
-    return all([_unload_models(port) for port in ports])
+    unloads = [
+        _unload_models(state.proxy_port, state.api_key)
+        for state in states
+        if state and state.proxy_port is not None
+    ]
+    return all(unloads)
 
 
 def engine_answers(data_dir: Path) -> bool:
@@ -1626,10 +1766,10 @@ def engine_answers(data_dir: Path) -> bool:
     return any(state_is_healthy(state) for state in states if state)
 
 
-def _unload_models(proxy_port: int) -> bool:
+def _unload_models(proxy_port: int, api_key: str | None) -> bool:
     url = f"http://{_HOST}:{proxy_port}{UNLOAD_PATH}"
     try:
-        resp = _probe_client().post(url, timeout=_HTTP_TIMEOUT_S)
+        resp = _probe_client().post(url, headers=auth_headers(api_key), timeout=_HTTP_TIMEOUT_S)
     except (OSError, httpx.HTTPError) as exc:
         log.warning("Could not unload the models at %s: %s", url, exc)
         return False
@@ -1718,6 +1858,7 @@ def reap_stale(data_dir: Path) -> bool:
     _clean_stale_tmp_files(data_dir)
     _reap_unrecorded_swaps(data_dir)
     _clean_stale_configs(data_dir)
+    _clean_stale_keys(data_dir)
     stopped = False
     for state_path in sorted(data_dir.glob(_STATE_FILE_GLOB)):
         state = _load_state(state_path)
@@ -1728,7 +1869,7 @@ def reap_stale(data_dir: Path) -> bool:
             # test); reaping must never disagree with binding.
             continue
         stopped = _stop_recorded_engine(state) or stopped
-        state_path.unlink(missing_ok=True)
+        _drop_record(state_path)
     release_exited_watchers()
     return stopped
 
@@ -1754,6 +1895,28 @@ def _clean_stale_configs(data_dir: Path) -> None:
         owner = _config_owner_pid(config_path.name)
         if owner is not None and not psutil.pid_exists(owner):
             config_path.unlink(missing_ok=True)
+
+
+def _drop_record(state_path: Path) -> None:
+    """Remove the state record at *state_path* and the key file of the same router."""
+    state_path.unlink(missing_ok=True)
+    owner, group = _state_owner_pid(state_path.name), _state_group(state_path.name)
+    if owner is not None and group is not None:
+        state_path.with_name(_key_filename(owner, group)).unlink(missing_ok=True)
+
+
+def _clean_stale_keys(data_dir: Path) -> None:
+    """Remove each key file whose owner lilbee is gone and whose router has no record.
+
+    A recorded router can outlive its owner, and it starts engines that read the file.
+    """
+    for key_path in data_dir.glob(_KEY_FILE_GLOB):
+        owner = _state_owner_pid(key_path.name)
+        if owner is None or psutil.pid_exists(owner):
+            continue
+        group = key_path.name.removeprefix("llama-swap-").removesuffix(f".key.{owner}")
+        if not key_path.with_name(_state_filename(owner, group)).exists():
+            key_path.unlink(missing_ok=True)
 
 
 def _stop_own_fleet(config_path: Path, member_ports: tuple[int, ...]) -> None:
@@ -1855,8 +2018,9 @@ def _load_state(path: Path) -> SwapState | None:
             ready_at=float(raw_ready) if raw_ready is not None else None,
             swap_binary=str(payload.get(_STATE_KEY_SWAP_BINARY) or ""),
             peer_wait_s=int(payload.get(_STATE_KEY_PEER_WAIT) or 0),
+            api_key=read_key(payload.get(_STATE_KEY_API_KEY)),
         )
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
 
 

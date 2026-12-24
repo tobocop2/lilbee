@@ -2541,7 +2541,7 @@ def test_raise_for_status_surfaces_upstream_tail_on_premature_exit(monkeypatch, 
                 yield "live chatter\n"
             raise AssertionError("must stop reading once the chunk cap is reached")
 
-    def _fake_stream(method: str, url: str, timeout: float, trust_env: bool) -> _FakeStream:
+    def _fake_stream(method: str, url: str, **_options: object) -> _FakeStream:
         seen["url"] = url
         return _FakeStream()
 
@@ -2567,7 +2567,7 @@ def test_the_log_warning_for_a_dead_engine_hides_credentials_in_its_output(
         "request header Authorization: Bearer abc123tokenvalue\n"
         "E srv start: couldn't bind HTTP server socket, port: 5801\n"
     )
-    monkeypatch.setattr(client_mod, "_fetch_log_tail", lambda _url: output)
+    monkeypatch.setattr(client_mod, "_fetch_log_tail", lambda _url, _headers: output)
     with caplog.at_level("WARNING"):
         tail = _upstream_failure_tail(_premature_exit_response())
     assert "hunter2pass" not in caplog.text
@@ -2677,9 +2677,7 @@ def test_raise_for_status_unsupported_architecture_says_so_and_the_log_keeps_the
         def iter_text(self):
             yield _LOAD_FAILURE_TAIL
 
-    monkeypatch.setattr(
-        client_mod.httpx, "stream", lambda method, url, timeout, trust_env: _Stream()
-    )
+    monkeypatch.setattr(client_mod.httpx, "stream", lambda method, url, **_options: _Stream())
     with caplog.at_level("WARNING"), pytest.raises(ProviderError) as excinfo:
         _raise_for_status(_premature_exit_response())
     assert str(excinfo.value) == (
@@ -2850,7 +2848,7 @@ def test_raise_for_status_premature_exit_survives_log_fetch_failure(monkeypatch)
     # A dead log stream must not mask the original ProviderError.
     import lilbee.providers.fleet.client as client_mod
 
-    def _refuse(method: str, url: str, timeout: float, trust_env: bool) -> object:
+    def _refuse(method: str, url: str, **_options: object) -> object:
         raise httpx.ConnectError("refused")
 
     monkeypatch.setattr(client_mod.httpx, "stream", _refuse)
@@ -3124,14 +3122,14 @@ def _failed_request(body: bytes) -> httpx.Response:
 def test_a_failure_tail_is_empty_when_the_request_names_no_model(monkeypatch, body: bytes) -> None:
     import lilbee.providers.fleet.client as client_mod
 
-    monkeypatch.setattr(client_mod, "_fetch_log_tail", lambda url: "never read")
+    monkeypatch.setattr(client_mod, "_fetch_log_tail", lambda url, _headers: "never read")
     assert client_mod._upstream_failure_tail(_failed_request(body)) == ""
 
 
 def test_a_failure_tail_is_empty_when_the_log_stream_fails(monkeypatch) -> None:
     import lilbee.providers.fleet.client as client_mod
 
-    def refuse(url: str) -> str:
+    def refuse(url: str, _headers: dict[str, str]) -> str:
         raise httpx.ConnectError("refused")
 
     monkeypatch.setattr(client_mod, "_fetch_log_tail", refuse)
@@ -3141,7 +3139,7 @@ def test_a_failure_tail_is_empty_when_the_log_stream_fails(monkeypatch) -> None:
 def test_a_failure_tail_is_empty_when_the_log_stream_is_empty(monkeypatch) -> None:
     import lilbee.providers.fleet.client as client_mod
 
-    monkeypatch.setattr(client_mod, "_fetch_log_tail", lambda url: "")
+    monkeypatch.setattr(client_mod, "_fetch_log_tail", lambda url, _headers: "")
     assert client_mod._upstream_failure_tail(_failed_request(b'{"model": "m"}')) == ""
 
 
@@ -3149,7 +3147,9 @@ def test_the_failure_tail_of_a_native_route_reads_the_model_from_the_path(monkey
     import lilbee.providers.fleet.client as client_mod
 
     asked: list[str] = []
-    monkeypatch.setattr(client_mod, "_fetch_log_tail", lambda url: asked.append(url) or "out")
+    monkeypatch.setattr(
+        client_mod, "_fetch_log_tail", lambda url, _headers: asked.append(url) or "out"
+    )
     resp = httpx.Response(
         500, request=httpx.Request("POST", "http://h:1/upstream/rerank-0/v1/rerank", json={"q": 1})
     )
@@ -3163,7 +3163,7 @@ def test_the_warning_for_a_dead_upstream_hides_credentials_and_the_tail_stays_ra
     import lilbee.providers.fleet.client as client_mod
 
     raw = "fetch https://user:hunter2pass@host/x failed"
-    monkeypatch.setattr(client_mod, "_fetch_log_tail", lambda url: raw)
+    monkeypatch.setattr(client_mod, "_fetch_log_tail", lambda url, _headers: raw)
     with caplog.at_level("WARNING", logger=client_mod.__name__):
         tail = client_mod._upstream_failure_tail(_failed_request(b'{"model": "m"}'))
     assert tail == raw
@@ -5986,9 +5986,7 @@ def _log_stream_returning(monkeypatch, chunks: list[str]) -> None:
         def iter_text(self):
             yield from chunks
 
-    monkeypatch.setattr(
-        client_mod.httpx, "stream", lambda method, url, timeout, trust_env: _FakeStream()
-    )
+    monkeypatch.setattr(client_mod.httpx, "stream", lambda method, url, **_options: _FakeStream())
 
 
 @pytest.mark.parametrize("library", ["libfoo.so.3", "libgomp.so.1"])

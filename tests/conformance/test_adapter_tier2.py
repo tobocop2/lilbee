@@ -20,6 +20,7 @@ from lilbee.providers.fleet.engines.choice import PinError, pin_lock
 from lilbee.providers.fleet.launch import InstanceLaunch
 from lilbee.providers.fleet.swap_config import build_swap_config
 from lilbee.providers.roles import WorkerRole
+from tests._engine_key import key_for
 from tests._published import pack_row, render_table
 from tests.conformance.fake_adapter import FAKE
 from tests.conformance.harness import Verdict, _check_pin, run_managed
@@ -72,6 +73,15 @@ def test_fake_argv_shares_no_flag_with_llama(tmp_path: Path) -> None:
     assert "2048" in fake
 
 
+def _entry(launch: InstanceLaunch) -> dict[str, Any]:
+    """The router's model entry of *launch*."""
+    rendered = build_swap_config(
+        [launch], {launch.model_id: 9}, engine_logs={}, key=key_for([launch])
+    )
+    entry: dict[str, Any] = json.loads(rendered)["models"][launch.model_id]
+    return entry
+
+
 def test_extras_of_the_second_engine_reach_its_swap_entry() -> None:
     plain = InstanceLaunch(role=WorkerRole.CHAT, argv=["/b"], env_overrides={}, model="m")
     launch = InstanceLaunch(
@@ -81,15 +91,11 @@ def test_extras_of_the_second_engine_reach_its_swap_entry() -> None:
         model="m",
         swap_extras=FAKE.swap_extras(plain),
     )
-    entry = json.loads(build_swap_config([launch], {launch.model_id: 9}, engine_logs={}))["models"][
-        launch.model_id
-    ]
+    entry = _entry(launch)
     assert entry["checkEndpoint"] == "/live"
     assert entry["useModelName"] == "default"
     assert entry["cmd"].split(" -- ")[1].startswith("/b ")
-    bare = json.loads(build_swap_config([plain], {plain.model_id: 9}, engine_logs={}))["models"][
-        plain.model_id
-    ]
+    bare = _entry(plain)
     assert "checkEndpoint" not in bare
 
 

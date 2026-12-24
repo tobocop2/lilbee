@@ -326,6 +326,8 @@ def test_a_vision_warm_sends_nothing() -> None:
 class _Swap:
     """llama-swap as the provider sees it: the chat role is ready while its upstream runs."""
 
+    api_key: str | None = None
+
     def __init__(self, health: Reply, *, unload_status: int = 200) -> None:
         self.running = True
         self.loaded: set[str] = set()

@@ -102,6 +102,7 @@ from lilbee.providers.fleet.swap_manager import (
     engine_readiness,
     engine_record_exists,
     ensure_engine_reaper,
+    keyless_engine_recorded,
     kill_engine,
     member_models,
     reap_stale,
@@ -1879,6 +1880,20 @@ def _clear_engine_dir(engine_dir: Path) -> None:
         planning.clear_read_device_cache()
 
 
+def _stop_unused_older_engine(engine_dir: Path, own: UserLockHold | None) -> None:
+    """Stop an engine that an older lilbee left in *engine_dir* when nobody uses it.
+
+    *own* is the caller's hold, which does not count as a use.
+    """
+    if not (keyless_engine_recorded(engine_dir) and kernel_arbitrates_locks(engine_dir)):
+        return
+    with build_lock(engine_dir):
+        # Read again under the lock: another start can have replaced the engine meanwhile.
+        if keyless_engine_recorded(engine_dir) and not live_users_exist(engine_dir, own=own):
+            log.info("Stopping the unused engine of an older lilbee at %s", engine_dir)
+            _clear_engine_dir(engine_dir)
+
+
 def _watch_bound_engine(engine_dir: Path) -> None:
     """Make sure a reaper watches the engine this process just bound in *engine_dir*.
 
@@ -2376,6 +2391,8 @@ class FleetProvider:
         # A build plans every role afresh, so no earlier failed start applies.
         self._failed_starts = {}
         self._engine_refusal = None
+        for engine_dir in (machine_engine_dir(), private_engine_dir(config_root)):
+            _stop_unused_older_engine(engine_dir, self._own_hold(engine_dir))
         # One bound for the start: a wait on the slot leaves the private dir only the rest.
         wait_until = time.monotonic() + _OWNER_CATCH_UP_WAIT_S
         return self._past_peer_loads(
@@ -3103,6 +3120,7 @@ class FleetProvider:
                 LlamaServerClient(
                     endpoint,
                     launch.model_id,
+                    api_key=swap.api_key,
                     token_cap=launch.token_cap,
                     chat_ctx=launch.ctx if role is WorkerRole.CHAT else None,
                     timeout=_request_timeout_s(launch),
