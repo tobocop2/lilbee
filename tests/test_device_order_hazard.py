@@ -231,8 +231,8 @@ def test_the_bus_order_is_set_with_no_warning(host, order_warnings, preset) -> N
 
 _CHAT, _EMBED = WorkerRole.CHAT, WorkerRole.EMBED
 _INPUTS = [
-    SimpleNamespace(role=_CHAT, est_vram_bytes=GIB),
-    SimpleNamespace(role=_EMBED, est_vram_bytes=GIB),
+    SimpleNamespace(role=_CHAT, est_vram_bytes=GIB, own_gpu=False),
+    SimpleNamespace(role=_EMBED, est_vram_bytes=GIB, own_gpu=False),
 ]
 
 

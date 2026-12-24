@@ -255,24 +255,38 @@ def test_a_cpu_role_counts_the_memory_of_a_role_off_the_cards(
     """The Intel GPU shares system memory, so its chat leaves less for a CPU embedder."""
     _host(tmp_path, monkeypatch, [IGPU, NVIDIA])
     monkeypatch.setattr(planning, "total_system_memory", lambda: 3 * GIB)
-    spec = PlacementSpec.from_json(
-        '{"chat": {"target": "auto"}, "embed": {"target": "cpu"}}'
-    )
+    spec = PlacementSpec.from_json('{"chat": {"target": "auto"}, "embed": {"target": "cpu"}}')
     engines = _engines(tmp_path, NVIDIA_CUDA)
     planning.capture_plan_probe(engines)
     with pytest.raises(TargetRefusedError, match="embed"):
         planning.resolve_placement_plan(spec, engines=engines)
 
 
-def test_a_role_off_the_cards_is_not_warned_as_spilled_from_them(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize(
+    ("chat_on_the_card", "warned"),
+    [(False, []), (True, ["The chat"])],
+    ids=["chat on the Intel GPU", "chat on the NVIDIA card"],
+)
+def test_only_a_role_on_a_card_is_warned_as_spilled_from_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    chat_on_the_card: bool,
+    warned: list[str],
 ) -> None:
     _host(tmp_path, monkeypatch, [IGPU, NVIDIA])
-    # Past the 4 GiB card and inside the computer's memory, so the role loads and spills.
-    monkeypatch.setattr(planning, "_resident_weights_bytes", lambda *_a, **_k: 8 * GIB)
-    _plan(_engines(tmp_path, NVIDIA_CUDA))
+    # Chat is past the 4 GiB card and inside the computer's memory, so it loads and spills.
+    monkeypatch.setattr(
+        planning,
+        "_resident_weights_bytes",
+        lambda role, *_a, **_k: 8 * GIB if role is WorkerRole.CHAT else GIB,
+    )
+    engines = _engines(tmp_path, NVIDIA_CUDA)
+    if chat_on_the_card:
+        engines[WorkerRole.CHAT] = engines[WorkerRole.EMBED]
+    _plan(engines)
     spilled = [r.getMessage() for r in caplog.records if "GPU memory" in r.getMessage()]
-    assert [m.split(" model ")[0] for m in spilled] == ["The embed"]
+    assert [m.split(" model ")[0] for m in spilled] == warned
 
 
 def _show_output(monkeypatch: pytest.MonkeyPatch, engines: dict) -> str:
