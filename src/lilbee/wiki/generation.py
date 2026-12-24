@@ -14,8 +14,9 @@ from :mod:`lilbee.wiki.synthesis` and :mod:`lilbee.wiki.page`.
 
 from __future__ import annotations
 
+import functools
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import suppress
 from pathlib import Path
 from typing import TypedDict
@@ -238,16 +239,24 @@ def rewrite_links_across_wiki(
                 atomic_write_text(md_path, rewritten)
 
 
-def _build_turns(all_sources: set[str], subjects: SubjectLedger) -> Iterator[tuple[str, bool, int]]:
+def _build_turns(
+    all_sources: set[str], subjects: SubjectLedger
+) -> Iterator[tuple[str, bool, Callable[[], int]]]:
     """Each source of a build, then each writer owed a subject after its turn.
 
-    Yields the source, whether that turn is a late one, and the turns of the build.
+    Yields the source, whether that turn is a late one, and a reader of the turn
+    total, which holds the late turns known when it is read.
     """
+    count = len(all_sources)
     for source in sorted(all_sources):
-        yield source, False, len(all_sources)
+        yield source, False, functools.partial(_turns_known, count, subjects, source)
     late = subjects.owed_sources()
     for source in late:
-        yield source, True, len(all_sources) + len(late)
+        yield source, True, functools.partial(int, count + len(late))
+
+
+def _turns_known(count: int, subjects: SubjectLedger, source: str) -> int:
+    return count + subjects.owed_through(source)
 
 
 def build_wiki(
@@ -298,50 +307,56 @@ def build_wiki(
     on_progress(
         EventType.WIKI_PHASE, WikiPhaseEvent(phase=WikiPhase.GENERATE, total=len(all_sources))
     )
-    for index, (source, late, total) in enumerate(_build_turns(all_sources, subjects), start=1):
-        if cancel is not None and cancel.is_set():
-            log.info("Wiki build cancelled after %d of %d sources", index - 1, total)
-            break
-        source_entities = [] if late else grouped.get(source, [])
-        source_entities = source_entities + subjects.take(source)
-        chunks = store.get_chunks_by_source(source, SourceType.DOCUMENT)
-        chunk_count = len(chunks)
-        source_extract = (
-            not late and extract_concepts and chunk_count >= config.wiki_batch_min_chunks
-        )
-        source_pages: list[Path] = []
-        if source_entities or source_extract:
-            source_pages = generate_source_batch(
-                source=source,
-                entities=source_entities,
-                chunks=chunks,
-                provider=provider,
-                store=store,
-                config=config,
-                extract_concepts=source_extract,
-                written_concept_slugs=written_concept_slugs,
-                subjects=subjects,
-                stats=stats,
+    try:
+        for index, (source, late, turn_total) in enumerate(
+            _build_turns(all_sources, subjects), start=1
+        ):
+            if cancel is not None and cancel.is_set():
+                log.info("Wiki build cancelled after %d of %d sources", index - 1, turn_total())
+                break
+            source_entities = [] if late else grouped.get(source, [])
+            source_entities = source_entities + subjects.take(source)
+            chunks = store.get_chunks_by_source(source, SourceType.DOCUMENT)
+            chunk_count = len(chunks)
+            source_extract = (
+                not late and extract_concepts and chunk_count >= config.wiki_batch_min_chunks
             )
-            pages.extend(source_pages)
-        else:
-            log.info(
-                "Skipping source %s: %d entities, %d chunks, min=%d, extract=%s",
-                source,
-                len(source_entities),
-                chunk_count,
-                config.wiki_batch_min_chunks,
-                source_extract,
+            source_pages: list[Path] = []
+            if source_entities or source_extract:
+                source_pages = generate_source_batch(
+                    source=source,
+                    entities=source_entities,
+                    chunks=chunks,
+                    provider=provider,
+                    store=store,
+                    config=config,
+                    extract_concepts=source_extract,
+                    written_concept_slugs=written_concept_slugs,
+                    subjects=subjects,
+                    stats=stats,
+                )
+                pages.extend(source_pages)
+            else:
+                log.info(
+                    "Skipping source %s: %d entities, %d chunks, min=%d, extract=%s",
+                    source,
+                    len(source_entities),
+                    chunk_count,
+                    config.wiki_batch_min_chunks,
+                    source_extract,
+                )
+            on_progress(
+                EventType.WIKI_PAGE,
+                WikiPageEvent(
+                    label=source,
+                    pages=len(source_pages),
+                    current=index,
+                    total=turn_total(),
+                ),
             )
-        on_progress(
-            EventType.WIKI_PAGE,
-            WikiPageEvent(
-                label=source,
-                pages=len(source_pages),
-                current=index,
-                total=total,
-            ),
-        )
+    finally:
+        # A cancelled or failed build keeps the subjects its calls declared.
+        subjects.record()
 
     rewrite_links_across_wiki(entities, config)
     log.info("Generated %d batched wiki pages", len(pages))

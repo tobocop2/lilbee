@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -29,6 +30,7 @@ class _Provider:
 
     def __init__(self, answers: dict[str, str]) -> None:
         self.calls: list[str] = []
+        self.prompts: list[str] = []
         self.failing: set[int] = set()
         self._answers = answers
 
@@ -39,6 +41,7 @@ class _Provider:
         prompt = "\n".join(m["content"] for m in messages)
         source = next(name for name in self._answers if name in prompt)
         self.calls.append(source)
+        self.prompts.append(prompt)
         if len(self.calls) in self.failing:
             raise RuntimeError("model offline")
         return ChatResult(
@@ -128,7 +131,52 @@ class TestTheWriterOfADeclaredSubject:
         _build(provider, store, on_progress=lambda kind, event: events.append((kind, event)))
         assert provider.calls == ["a.txt", "b.txt", "a.txt"]
         assert _cited_by(PERSON, store) == {"a.txt"}
-        assert _events(events) == [("a.txt", 1, 2), ("b.txt", 2, 2), ("a.txt", 3, 3)]
+        assert _events(events) == [("a.txt", 1, 2), ("b.txt", 2, 3), ("a.txt", 3, 3)]
+
+    def test_a_cancelled_build_keeps_the_rows_of_the_calls_it_made(self) -> None:
+        store = _store({"a.txt": [SENTENCE], "b.txt": [SENTENCE]})
+        provider = _Provider({"a.txt": _answer([PERSON]), "b.txt": _answer([])})
+        cancel = threading.Event()
+
+        def stop(kind: EventType, _data: Any) -> None:
+            if kind == EventType.WIKI_PAGE:
+                cancel.set()
+
+        _build(provider, store, cancel=cancel, on_progress=stop)
+        assert provider.calls == ["a.txt"]
+        ((args, _),) = store.replace_wiki_mentions_for_sources.call_args_list
+        assert set(args[0]) == {"a.txt", "b.txt"}
+
+    def test_a_build_that_raises_keeps_the_rows_of_the_calls_it_made(self) -> None:
+        store = _store({"a.txt": [SENTENCE]})
+        provider = _Provider({"a.txt": _answer([PERSON])})
+
+        def fail(kind: EventType, _data: Any) -> None:
+            if kind == EventType.WIKI_PAGE:
+                raise OSError("disk full")
+
+        with pytest.raises(OSError, match="disk full"):
+            _build(provider, store, on_progress=fail)
+        store.replace_wiki_mentions_for_sources.assert_called_once()
+
+    def test_a_late_call_asks_only_for_the_subject_it_is_owed(self) -> None:
+        sentence = f"{PERSON} joined the {INSTITUTE}."
+        store = _store({"a.txt": [sentence, sentence], "b.txt": [sentence]})
+        written = ExtractedEntity(
+            slug=make_slug(INSTITUTE),
+            kind=EntityKind.ENTITY,
+            label=INSTITUTE,
+            type_hint="SUBJECT",
+            chunk_refs=(ChunkRef("a.txt", 0),),
+        )
+        provider = _Provider(
+            {"a.txt": _answer([], [INSTITUTE, PERSON]), "b.txt": _answer([PERSON], [])}
+        )
+        _build(provider, store, [written])
+        assert provider.calls == ["a.txt", "b.txt", "a.txt"]
+        assert _cited_by(INSTITUTE, store) == {"a.txt"}
+        assert "identify 3-5 CONCEPTS" in provider.prompts[0]
+        assert "identify 3-5 CONCEPTS" not in provider.prompts[2]
 
     def test_a_writer_below_the_concept_floor_gets_a_late_call(self) -> None:
         cfg.wiki_batch_min_chunks = 2
@@ -179,6 +227,8 @@ class TestTheWriterOfADeclaredSubject:
         provider = _Provider({"a.txt": _answer([]), "b.txt": _answer([PERSON], [PERSON])})
         _build(provider, store, [owned])
         assert not (_wiki(WikiSubdir.ENTITIES) / f"{make_slug(INSTITUTE)}.md").exists()
+        marker = (_wiki(WikiSubdir.DRAFTS) / f"{make_slug(INSTITUTE)}.md").read_text("utf-8")
+        assert "joined the[^src1]" not in marker
 
     def test_the_old_page_keeps_its_citations_when_the_new_writer_drifts(self) -> None:
         old = f"---\ntitle: {PERSON}\n---\n\n# {PERSON}\n\nAn older page about somebody else.\n"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import unicodedata
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -247,6 +248,26 @@ HINDI_NAME = "राम"
         ("Sony", "今日はSonyの日", True),
         (".NET", "See file.netrc here.", False),
         ("กรุง", "ไปกรุงเทพ", True),
+        ("Google", "Google은 발표했다.", True),
+        ("iPhone", "새 iPhone을 샀다.", True),
+        ("NASA", "NASA의 계획.", True),
+        ("GPT4", "GPT4는 모델이다.", True),
+        ("Google", "وGoogle أيضا", True),
+        ("Google", "\u05d5Google \u05d2\u05dd", True),
+        ("Google", "و\u064eGoogle أيضا", True),
+        ("Google", "Googles은 많다.", False),
+        ("Google", "xGoogle은", False),
+        ("Google", "✔\ufe0fGoogle ships.", True),
+        ("Art", "x\u0301art", False),
+        ("Google", "ꦗꦺGoogleꦗ", True),
+        ("Google", "ᬓᭀGoogleᬓ", True),
+        ("ᬩᬮᬶ", "ᬓᬩᬮᬶᬓ", True),
+        ("ꦗꦮꦲ", "ꦲꦗꦮꦲꦲ", True),
+        ("Google", "\u1b51Google\u1b52", True),
+        ("a股", "xa股市", False),
+        ("ab市", "ab市x", True),
+        ("kim김", "kim김x", True),
+        ("Art", "cart art cart", True),
     ],
 )
 @pytest.mark.parametrize("index_from", [1, 1000], ids=["indexed", "scanned"])
@@ -255,6 +276,26 @@ def test_a_label_is_named_only_as_whole_words_where_words_are_spaced(
 ) -> None:
     monkeypatch.setattr(llm_tagged, "_INDEX_MIN_LABELS", index_from)
     assert bool(ground_subjects([label], [_chunk(text)])) is named
+
+
+@pytest.mark.parametrize("index_from", [1, 1000], ids=["indexed", "scanned"])
+def test_a_name_is_found_in_every_chunk_that_holds_it(
+    index_from: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(llm_tagged, "_INDEX_MIN_LABELS", index_from)
+    chunks = [_chunk("art here", 0), _chunk("art there", 1)]
+    (subject,) = ground_subjects(["Art"], chunks)
+    assert [ref.chunk_index for ref in subject.chunk_refs] == [0, 1]
+
+
+def test_the_spelling_that_names_a_subject_does_not_depend_on_row_order() -> None:
+    rows = [
+        {"label": ENGLISH_PERSON.upper(), "source": OTHER_SOURCE},
+        {"label": ENGLISH_PERSON, "source": SOURCE},
+    ]
+    extractor, _ = _extractor(rows)
+    (subject,) = extractor.extract([_chunk(ENGLISH_SENTENCE, source=SOURCE)])
+    assert subject.label == ENGLISH_PERSON
 
 
 def test_many_labels_at_once_find_what_each_finds_alone() -> None:
@@ -328,8 +369,10 @@ class TestSubjectLedger:
 
     def test_a_subject_below_the_floor_is_recorded_and_not_written(self) -> None:
         store = _corpus_store({SOURCE: [ENGLISH_SENTENCE]})
-        declared = _ledger(store, floor=2).declare(SOURCE, {ENGLISH_PERSON}, set())
+        ledger = _ledger(store, floor=2)
+        declared = ledger.declare(SOURCE, {ENGLISH_PERSON}, set())
         assert (declared.here, declared.elsewhere) == ([], set())
+        ledger.record()
         assert list(_written(store)) == [SOURCE]
 
     def test_the_source_that_names_a_subject_most_writes_it(self) -> None:
@@ -362,11 +405,12 @@ class TestSubjectLedger:
         ledger.declare(SOURCE, {ENGLISH_PERSON}, set())
         again = ledger.declare(OTHER_SOURCE, {ENGLISH_PERSON}, set())
         assert (again.here, again.elsewhere) == ([], {ENGLISH_PERSON})
+        assert ledger.owed_sources() == []
 
     def test_every_source_that_names_a_subject_gets_a_row(self) -> None:
         corpus = {SOURCE: [ENGLISH_SENTENCE], OTHER_SOURCE: [ENGLISH_SENTENCE], "c.txt": ["none"]}
         store = _corpus_store(corpus)
-        _ledger(store, floor=5).declare(SOURCE, {ENGLISH_PERSON}, set())
+        _declare_and_record(_ledger(store, floor=5), ENGLISH_PERSON)
         written = _written(store)
         assert set(written) == {SOURCE, OTHER_SOURCE}
         assert written[OTHER_SOURCE][0]["mention_count"] == 1
@@ -375,32 +419,34 @@ class TestSubjectLedger:
         corpus = {SOURCE: [ENGLISH_SENTENCE]}
         stored = [_stored_row(ENGLISH_ORG), _stored_row(GERMAN_PLACE)]
         store = _corpus_store(corpus, stored)
-        _ledger(store).declare(SOURCE, {ENGLISH_PERSON}, set())
+        _declare_and_record(_ledger(store), ENGLISH_PERSON)
         labels = {row["label"] for row in _written(store)[SOURCE]}
         assert labels == {ENGLISH_PERSON, ENGLISH_ORG}
 
     def test_rows_that_do_not_change_are_not_written_again(self) -> None:
         store = _corpus_store({SOURCE: [ENGLISH_SENTENCE]}, [_stored_row(ENGLISH_PERSON)])
-        _ledger(store).declare(SOURCE, {ENGLISH_PERSON}, set())
+        _declare_and_record(_ledger(store), ENGLISH_PERSON)
         assert _written(store) == {}
 
     def test_the_chunk_indices_of_a_row_are_capped_and_the_count_is_not(self) -> None:
         store = _corpus_store({SOURCE: [ENGLISH_SENTENCE] * 3})
         config = cfg.model_copy(update={"wiki_stub_max_chunk_refs": 2})
-        SubjectLedger(store, config, []).declare(SOURCE, {ENGLISH_PERSON}, set())
+        _declare_and_record(SubjectLedger(store, config, []), ENGLISH_PERSON)
         (row,) = _written(store)[SOURCE]
         assert (row["mention_count"], row["chunk_indices"]) == (3, [0, 1])
 
     def test_no_declaration_reads_no_source_and_writes_nothing(self) -> None:
         store = _corpus_store({SOURCE: [ENGLISH_SENTENCE]})
-        assert _ledger(store).declare(SOURCE, set(), set()).here == []
+        ledger = _ledger(store)
+        assert ledger.declare(SOURCE, set(), set()).here == []
+        ledger.record()
         store.get_sources.assert_not_called()
         store.replace_wiki_mentions_for_sources.assert_not_called()
 
     def test_the_chunks_it_keeps_for_the_build_hold_no_vector(self) -> None:
         ledger = _ledger(_corpus_store({SOURCE: [ENGLISH_SENTENCE]}))
         ledger.declare(SOURCE, {ENGLISH_PERSON}, set())
-        assert [c.vector for c in ledger._chunks()[SOURCE]] == [[]]
+        assert [c.vector for c in ledger._match()._chunks] == [[]]
 
     def test_the_sources_are_read_once_for_the_build(self) -> None:
         store = _corpus_store({SOURCE: [ENGLISH_SENTENCE]})
@@ -408,6 +454,58 @@ class TestSubjectLedger:
         ledger.declare(SOURCE, {ENGLISH_PERSON}, set())
         ledger.declare(SOURCE, {ENGLISH_ORG}, set())
         store.get_sources.assert_called_once()
+
+    def test_a_declared_subject_below_the_floor_does_not_drop_the_ones_after_it(self) -> None:
+        corpus = {SOURCE: [ENGLISH_ORG, ENGLISH_PERSON, ENGLISH_PERSON]}
+        ledger = _ledger(_corpus_store(corpus), floor=2)
+        declared = ledger.declare(SOURCE, {ENGLISH_PERSON, ENGLISH_ORG}, set())
+        assert [s.label for s in declared.here] == [ENGLISH_PERSON]
+
+    def test_an_own_subject_does_not_drop_the_ones_after_it(self) -> None:
+        corpus = {SOURCE: [f"Aaron Nobody met {ENGLISH_PERSON}."]}
+        ledger = _ledger(_corpus_store(corpus))
+        own = {make_slug("Aaron Nobody")}
+        declared = ledger.declare(SOURCE, {ENGLISH_PERSON, "Aaron Nobody"}, own)
+        assert [s.label for s in declared.here] == [ENGLISH_PERSON]
+
+    def test_a_declaring_source_that_is_not_ingested_gets_no_write(self) -> None:
+        store = _corpus_store({SOURCE: [ENGLISH_SENTENCE]}, [_stored_row(ENGLISH_ORG, "gone.txt")])
+        ledger = _ledger(store)
+        ledger.declare("gone.txt", {ENGLISH_PERSON}, set())
+        ledger.record()
+        assert list(_written(store)) == [SOURCE]
+
+    def test_a_declaring_source_that_names_nothing_loses_its_stale_rows(self) -> None:
+        corpus = {SOURCE: [ENGLISH_SENTENCE], OTHER_SOURCE: ["Nothing here."]}
+        store = _corpus_store(corpus, [_stored_row(GERMAN_PLACE, OTHER_SOURCE)])
+        ledger = _ledger(store)
+        ledger.declare(OTHER_SOURCE, {ENGLISH_PERSON}, set())
+        ledger.record()
+        assert _written(store)[OTHER_SOURCE] == []
+
+    def test_each_pair_of_chunk_and_subject_is_matched_one_time(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        matched: Counter[tuple[str, str]] = Counter()
+        real = llm_tagged._names
+
+        def counting(text: str, needle: str) -> bool:
+            matched[text, needle] += 1
+            return real(text, needle)
+
+        monkeypatch.setattr(llm_tagged, "_names", counting)
+        corpus = {f"{i}.txt": [f"{ENGLISH_PERSON} on day {i}."] for i in range(20)}
+        ledger = _ledger(_corpus_store(corpus))
+        for source in corpus:
+            ledger.declare(source, {ENGLISH_PERSON}, set())
+        ledger.record()
+        assert len(matched) == len(corpus)
+        assert set(matched.values()) == {1}
+
+
+def _declare_and_record(ledger: SubjectLedger, label: str) -> None:
+    ledger.declare(SOURCE, {label}, set())
+    ledger.record()
 
 
 def _stored_row(label: str, source: str = SOURCE) -> dict[str, Any]:
@@ -558,6 +656,7 @@ def _run(
     texts = [text] if isinstance(text, str) else text  # a str is one chunk, a list is several
     store = _corpus_store({SOURCE: texts})
     store.source_ids.return_value = {}
+    subjects = SubjectLedger(store, cfg, [e.slug for e in entities or []])
     pages = generate_source_batch(
         source=SOURCE,
         entities=entities or [],
@@ -567,9 +666,10 @@ def _run(
         config=cfg,
         extract_concepts=concepts,
         written_concept_slugs={},
-        subjects=SubjectLedger(store, cfg, [e.slug for e in entities or []]),
+        subjects=subjects,
         stats=BuildStats(),
     )
+    subjects.record()
     return pages, store
 
 

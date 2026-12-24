@@ -540,15 +540,18 @@ class WikiScreen(Screen[None]):
 
 def _build_progress(reporter: ProgressReporter) -> DetailedProgressCallback:
     """Map wiki build events onto task-bar progress updates, silent once cancelled."""
+    shown = 0
 
     def _on_progress(event_type: EventType, data: ProgressEvent) -> None:
+        nonlocal shown
         line = wiki_progress_line(event_type, data)
         if line is None or reporter.is_set():
             return
         percent = 0
         indeterminate = isinstance(data, WikiPhaseEvent) and data.total == 0
         if isinstance(data, WikiPageEvent) and data.total:
-            percent = int(data.current * 100 / data.total)
+            # A build can add turns, and the bar does not go back.
+            percent = shown = max(shown, int(data.current * 100 / data.total))
         reporter.update(percent, line, indeterminate=indeterminate)
 
     return _on_progress

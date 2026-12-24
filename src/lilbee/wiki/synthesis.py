@@ -46,7 +46,7 @@ from lilbee.wiki.citations import (
 from lilbee.wiki.entity_extractor import EntityKind, ExtractedEntity
 from lilbee.wiki.entity_extractor.base import mention_rows_by_source
 from lilbee.wiki.entity_extractor.factory import effective_entity_mode
-from lilbee.wiki.entity_extractor.llm_tagged import ground_subjects
+from lilbee.wiki.entity_extractor.llm_tagged import SubjectMatcher
 from lilbee.wiki.grammar import CITATION_BLOCK_COMMENT, CITATION_BLOCK_SEP
 from lilbee.wiki.page import (
     chunk_budget_tokens,
@@ -506,30 +506,38 @@ class SubjectLedger:
         self._config = config
         self._taken = set(taken)
         self._cleared = store.wiki_mentions_cleared_token()
-        self._corpus: dict[str, list[SearchChunk]] | None = None
+        self._sources: set[str] = set()
+        self._matcher: SubjectMatcher | None = None
         self._owed: dict[str, list[ExtractedEntity]] = {}
+        self._declarers: set[str] = set()
+        # Keyed by identity: the matcher gives one object for one set of spellings.
+        self._found: dict[int, ExtractedEntity] = {}
 
     def owed_sources(self) -> list[str]:
         """The sources that still have a subject to write, in name order."""
         return sorted(self._owed)
+
+    def owed_through(self, source: str) -> int:
+        """How many writers up to *source* in name order wait for a late turn."""
+        return sum(writer <= source for writer in self._owed)
 
     def take(self, source: str) -> list[ExtractedEntity]:
         """The subjects *source* still has to write; each is handed out once."""
         return self._owed.pop(source, [])
 
     def declare(self, source: str, labels: set[str], own: set[str]) -> DeclaredSubjects:
-        """Record the *labels* that *source* declared and give each new subject a writer.
+        """Note the *labels* that *source* declared and give each new subject a writer.
 
         *own* holds the slugs the call already writes. A subject needs the mention
         floor over all sources; its writer is the source that names it most.
         """
         if not labels:
             return DeclaredSubjects()
-        corpus = self._chunks()
-        found = ground_subjects(sorted(labels), [c for chunks in corpus.values() for c in chunks])
+        found = self._match().ground(sorted(labels))
         if not found:
             return DeclaredSubjects()
-        self._record(source, found, corpus)
+        self._declarers.add(source)
+        self._found.update((id(subject), subject) for subject in found)
         here: list[ExtractedEntity] = []
         elsewhere: set[str] = set()
         for subject in found:
@@ -546,40 +554,46 @@ class SubjectLedger:
             elsewhere.add(subject.label)
         return DeclaredSubjects(here, elsewhere)
 
-    def _chunks(self) -> dict[str, list[SearchChunk]]:
-        """The chunks of every source without their vectors, read once for the build."""
-        if self._corpus is None:
-            self._corpus = {
-                record["filename"]: [
+    def _match(self) -> SubjectMatcher:
+        """The matcher over the chunks of every source, read once for the build."""
+        if self._matcher is None:
+            chunks: list[SearchChunk] = []
+            for record in self._store.get_sources():
+                self._sources.add(record["filename"])
+                chunks.extend(
                     chunk.model_copy(update={"vector": []})
                     for chunk in self._store.get_chunks_by_source(
                         record["filename"], SourceType.DOCUMENT
                     )
-                ]
-                for record in self._store.get_sources()
-            }
-        return self._corpus
+                )
+            self._matcher = SubjectMatcher(chunks)
+        return self._matcher
 
-    def _record(
-        self,
-        source: str,
-        found: list[ExtractedEntity],
-        corpus: dict[str, list[SearchChunk]],
-    ) -> None:
-        """Keep a row for each source that names a *found* subject.
+    def record(self) -> None:
+        """Keep a row for each source that names a declared subject, in one write.
 
         A source keeps its stored subjects while its text names them.
         """
+        if not self._found:
+            return
+        matcher = self._match()
         stored: dict[str, list[dict[str, Any]]] = {}
         for row in self._store.wiki_mention_rows():
             stored.setdefault(row["source"], []).append(row)
-        naming = {ref.source for subject in found for ref in subject.chunk_refs} | {source}
+        naming = set(self._declarers)
+        named_here: dict[str, list[str]] = {}
+        for label in dict.fromkeys(subject.label for subject in self._found.values()):
+            for name in matcher.naming(label):
+                named_here.setdefault(name, []).append(label)
+        for subject in self._found.values():
+            naming.update(ref.source for ref in subject.chunk_refs)
         cap = self._config.wiki_stub_max_chunk_refs
         changed: dict[str, list[dict[str, Any]]] = {}
-        for name in sorted(naming & corpus.keys()):
+        for name in sorted(naming & self._sources):
             old = stored.get(name, [])
-            labels = [row["label"] for row in old] + [subject.label for subject in found]
-            rows = mention_rows_by_source(ground_subjects(labels, corpus[name]), cap).get(name, [])
+            labels = [row["label"] for row in old] + named_here.get(name, [])
+            entities = matcher.ground(labels, source=name)
+            rows = mention_rows_by_source(entities, cap).get(name, [])
             if _row_keys(rows) != _row_keys(old):
                 changed[name] = rows
         self._store.replace_wiki_mentions_for_sources(changed, since_cleared=self._cleared)

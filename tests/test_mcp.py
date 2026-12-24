@@ -2599,6 +2599,24 @@ class TestWikiProgressOverMcp:
             (3.0, 3.0),
         ]
 
+    async def test_the_total_holds_every_turn_left_when_turns_are_added(
+        self, mock_svc, monkeypatch
+    ):
+        from lilbee.runtime.progress import EventType, WikiPageEvent, WikiPhase, WikiPhaseEvent
+
+        cfg.wiki = True
+        events = [
+            (EventType.WIKI_PHASE, WikiPhaseEvent(phase=WikiPhase.GENERATE, total=2)),
+            (EventType.WIKI_PAGE, WikiPageEvent(label="a.md", pages=1, current=1, total=4)),
+        ]
+        monkeypatch.setattr("lilbee.wiki.run_full_build", self._emit(events))
+        ctx = self._ctx()
+
+        await wiki_build(ctx=ctx)
+
+        sent = await self._notifications(ctx, 2)
+        assert [k["total"] for k in sent] == [3.0, 5.0]
+
     async def test_a_synthesis_has_no_index_step_in_its_total(self, mock_svc, monkeypatch):
         from lilbee.runtime.progress import EventType, WikiPageEvent, WikiPhase, WikiPhaseEvent
 
