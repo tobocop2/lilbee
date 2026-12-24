@@ -1749,7 +1749,7 @@ class TestChatTurnFields:
 
         self.info = CompactionInfo(summary="notes", condensed=2, stranded=0)
 
-        def _managed(history, summary):
+        def _managed(history, summary, *, compact):
             return history, self.info
 
         monkeypatch.setattr(_rag_h, "_manage_history", _managed)

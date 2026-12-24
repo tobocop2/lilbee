@@ -761,6 +761,13 @@ The history share of a RAG prompt (`fit_history` in
 engine: it starts from the 4-characters-per-token fit and keeps the
 most pairs the engine's count fits, found by bisection.
 
+The chat compaction trigger and the TUI context chip size the carried
+history (the summary and the turns) with one engine count of the joined
+text. A history that the bytes bound puts under the threshold is not
+counted. An engine with no tokenize route gives the character estimate,
+and the chip marks it with `~`. The chip counts only on an engine that is
+already serving.
+
 A refusal raises a `CONTEXT_OVERFLOW` `ProviderError`, which the
 chat-completions route maps to a clean 400 `context_length_exceeded`
 rather than a 500 from the server.

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import pytest
+
+from lilbee.providers.base import ProviderError
 from lilbee.retrieval.query.compaction import (
     COMPACT_KEEP_RECENT,
     COMPACT_MAX_TOKENS,
@@ -176,6 +179,10 @@ def test_a_summary_that_cannot_fit_is_dropped_not_stacked() -> None:
     assert with_summary == without, "and the prompt is exactly what it would be without one"
 
 
+def _no_tokenizer(text: str) -> int:
+    raise ProviderError("no tokenizer")
+
+
 def _cjk_msgs(n: int) -> list[dict[str, str]]:
     return [
         {"role": "user" if i % 2 == 0 else "assistant", "content": f"{i}" + "東京" * 30}
@@ -196,11 +203,58 @@ def test_prompt_history_counts_the_fit_made_after_the_summary_is_dropped() -> No
     assert out == history
 
 
-def test_compaction_is_due_by_the_bytes_bound_before_a_cjk_history_fills_its_share() -> None:
+def test_with_no_count_compaction_is_due_by_the_bytes_bound_for_cjk() -> None:
     history = _cjk_msgs(10)
     characters = sum(len(m["content"]) for m in history) // 4
     assert characters < 1000 * COMPACT_TRIGGER_FRACTION
-    assert compaction_due(history, "", max_tokens=1000)
+    assert compaction_due(history, "", max_tokens=1000, count=None)
+
+
+def _dense_turns() -> list[dict[str, str]]:
+    return [
+        {"role": "user" if i % 2 == 0 else "assistant", "content": "0x3f9a1c;" * 40}
+        for i in range(8)
+    ]
+
+
+def test_compaction_is_due_by_the_engine_count_for_text_the_estimate_reads_low() -> None:
+    history = _dense_turns()
+    estimated = sum(estimate_message_tokens(m) for m in history)
+    trigger = int(1200 * COMPACT_TRIGGER_FRACTION)
+    assert estimated < trigger
+    assert not compaction_due(history, "", max_tokens=1200, count=None)
+    assert compaction_due(history, "", max_tokens=1200, count=lambda text: len(text) // 2)
+
+
+def test_compaction_waits_for_the_real_count_of_text_whose_bytes_are_high() -> None:
+    history = _cjk_msgs(10)
+    assert compaction_due(history, "", max_tokens=1000, count=None)
+    assert not compaction_due(history, "", max_tokens=1000, count=lambda text: len(text))
+
+
+def test_compaction_counts_the_summary_it_carries() -> None:
+    history = _dense_turns()
+    counted: list[str] = []
+
+    def count(text: str) -> int:
+        counted.append(text)
+        return 1
+
+    compaction_due(history, "earlier notes", max_tokens=1200, count=count)
+    assert counted and "earlier notes" in counted[0]
+
+
+def test_a_history_within_the_trigger_in_bytes_is_never_counted() -> None:
+    def count(text: str) -> int:
+        raise AssertionError("a history this small cannot reach the trigger")
+
+    assert not compaction_due(_msgs(4), "", max_tokens=10_000, count=count)
+
+
+@pytest.mark.parametrize("failing", [lambda text: None, _no_tokenizer])
+def test_a_count_that_cannot_answer_falls_back_to_the_estimate(failing) -> None:
+    history = _cjk_msgs(10)
+    assert compaction_due(history, "", max_tokens=1000, count=failing)
 
 
 def test_overflow_drops_only_the_turns_the_engine_count_does_not_fit() -> None:

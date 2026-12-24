@@ -765,3 +765,47 @@ class TestSessionCallsStayOffTheLoop:
         self._spy(store, threads)
         await session_handlers.delete_session(session_id)
         _assert_off_the_loop(threads, 1)
+
+
+class TestCompactionTriggerCount:
+    """The server counts a history for the trigger off the event loop, after warming."""
+
+    async def test_the_stream_counts_the_trigger_off_the_loop(self, services, monkeypatch):
+        threads: list[int] = []
+        monkeypatch.setattr(cfg, "chat_compaction", True)
+        monkeypatch.setattr(cfg, "chat_n_ctx_target", 2048)
+        services.provider.count_chat_text_tokens.side_effect = lambda text: (
+            threads.append(threading.get_ident()) or 1
+        )
+        # Within the history share in bytes, so only the trigger counts it.
+        history = [
+            {"role": "user" if i % 2 == 0 else "assistant", "content": "x" * 150} for i in range(6)
+        ]
+        [
+            f
+            async for f in rag_handlers._context_management_frames(
+                history, "", "s1", rag_handlers._TurnRecord()
+            )
+        ]
+        assert threads, "the trigger asked for no count"
+        assert threading.get_ident() not in threads
+
+    async def test_the_warming_notice_precedes_the_context_frames(self, services, monkeypatch):
+        services.provider.role_ready.return_value = False
+
+        async def _frames(*args):
+            yield "context-frame"
+            yield ([], None)
+
+        monkeypatch.setattr(rag_handlers, "_context_management_frames", _frames)
+        monkeypatch.setattr(
+            rag_handlers, "_resolve_chat_stream_context", lambda *args: (["resolved"], None)
+        )
+        frames = [
+            f
+            async for f in rag_handlers._stream_chat_response(
+                rag_handlers._TurnRecord(), "q", [], None, None, None
+            )
+        ]
+        assert frames[0].startswith("event: warming")
+        assert frames[1:] == ["context-frame", "resolved"]

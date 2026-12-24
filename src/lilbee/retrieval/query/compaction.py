@@ -14,9 +14,11 @@ from typing import TYPE_CHECKING
 
 from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN, cut_to_tokens
 from lilbee.retrieval.query.history_window import (
+    HistorySize,
     TextCount,
     estimate_message_tokens,
     fit_history,
+    history_size,
 )
 
 if TYPE_CHECKING:
@@ -181,17 +183,25 @@ def overflow(
     return history[:dropped] if dropped > 0 else []
 
 
-def compaction_due(history: list[ChatMessage], summary: str, *, max_tokens: int) -> bool:
-    """Whether the conversation has filled enough of its budget to compact, by the bound.
+def carried_size(
+    history: list[ChatMessage], summary: str, *, above: float, count: TextCount | None
+) -> HistorySize:
+    """The size of the summary and history a conversation carries; see :func:`history_size`."""
+    return history_size(summary_messages(summary) + history, above=above, count=count)
 
-    The trigger is the bytes-bound estimate on every engine, never the engine's count.
+
+def compaction_due(
+    history: list[ChatMessage], summary: str, *, max_tokens: int, count: TextCount | None
+) -> bool:
+    """Whether the conversation has filled enough of its budget to compact.
+
+    Measured by the chat engine's *count*, and by the estimate when it cannot count.
     Deliberately below the limit: waiting until the prompt no longer fits means
     compacting on every subsequent turn, because folding just the overflow leaves
     it full again. See COMPACT_TRIGGER_FRACTION.
     """
-    used = sum(estimate_message_tokens(m) for m in history)
-    used += sum(estimate_message_tokens(m) for m in summary_messages(summary))
-    return used > max_tokens * COMPACT_TRIGGER_FRACTION
+    trigger = max_tokens * COMPACT_TRIGGER_FRACTION
+    return carried_size(history, summary, above=trigger, count=count).tokens > trigger
 
 
 def foldable(history: list[ChatMessage]) -> list[ChatMessage]:

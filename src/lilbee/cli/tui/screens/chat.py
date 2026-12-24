@@ -39,6 +39,7 @@ from textual.widgets import Footer, Markdown, Select, Static
 from textual.worker import NoActiveWorker
 from textual.worker import get_current_worker as _get_worker
 
+from lilbee.app import placement
 from lilbee.app.analyze import hide_tip
 from lilbee.app.ingest import (
     LIBRARY_REFUSALS,
@@ -99,7 +100,7 @@ from lilbee.cli.tui.widgets.autocomplete import (
     split_ocr_options,
 )
 from lilbee.cli.tui.widgets.chat_input import ChatInput
-from lilbee.cli.tui.widgets.context_chip import ContextChip
+from lilbee.cli.tui.widgets.context_chip import QUIET_BELOW, ContextChip
 from lilbee.cli.tui.widgets.drawer import drawer_holding, first_direct_child
 from lilbee.cli.tui.widgets.fleet_body import FleetBody
 from lilbee.cli.tui.widgets.fleet_drawer import FleetDrawer
@@ -139,6 +140,7 @@ from lilbee.providers.warm_progress import WarmPhase, WarmProgress
 from lilbee.retrieval.embedder import is_model_available
 from lilbee.retrieval.query import ChatMessage
 from lilbee.retrieval.query.compaction import (
+    carried_size,
     compaction_due,
     foldable,
     history_budget,
@@ -147,7 +149,7 @@ from lilbee.retrieval.query.compaction import (
     summary_messages,
 )
 from lilbee.retrieval.query.formatting import AnswerSources, SourceRef, source_file_urls
-from lilbee.retrieval.query.history_window import estimate_message_tokens
+from lilbee.retrieval.query.history_window import TextCount, estimate_message_tokens
 from lilbee.retrieval.reasoning import RetrievalNotice
 from lilbee.runtime import asyncio_loop
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
@@ -228,6 +230,7 @@ class _TurnEnded(Message):
 # The stream worker's group. Only Textual's teardown cancels it: a turn stops
 # through its stop signal, so its body always runs and always ends the turn.
 _TURN_WORKER_GROUP = "chat_turn"
+_CONTEXT_USAGE_GROUP = "context_usage"
 _SYNC_FAILED_TOAST_SECONDS = 8.0
 # Names ``/delete`` lists when given no argument; the rest are counted.
 _DELETE_LISTED = 50
@@ -1220,6 +1223,8 @@ class ChatScreen(Screen[None]):
             self._summary = ""
             self._conversation_generation += 1
         self._session_id = None
+        # An empty conversation needs no measure.
+        self._show_context_usage(0.0, True, self._conversation_generation)
 
     def _cmd_crawl(self, args: str) -> None:
         if not crawler_available():
@@ -2647,7 +2652,8 @@ class ChatScreen(Screen[None]):
             call_from_thread(self, self._on_history_trimmed, len(dropped))
             return
         # Compaction on: fire early, clear deep (see COMPACT_TRIGGER_FRACTION).
-        if not compaction_due(history, summary, max_tokens=budget):
+        count = get_services().provider.count_chat_text_tokens
+        if not compaction_due(history, summary, max_tokens=budget, count=count):
             return
         dropped = foldable(history)
         if not dropped:
@@ -2699,19 +2705,41 @@ class ChatScreen(Screen[None]):
             self.query_one("#context-chip", ContextChip).compacting = compacting
 
     def _refresh_context_usage(self) -> None:
-        """Push current history pressure to the chip. Main thread only.
+        """Measure the history off the UI thread and push it to the chip. Main thread only."""
+        self._measure_context_usage()
 
-        Cheap: the same char/4 estimate the windower already uses, over messages
-        that are in memory anyway. Recomputed per turn rather than per keystroke.
+    @work(thread=True, exclusive=True, group=_CONTEXT_USAGE_GROUP, exit_on_error=False)
+    def _measure_context_usage(self) -> None:
+        """Count the history the next request carries, and show its share of the budget.
+
+        The count is asked only of a serving engine, so the chip never starts one.
         """
         with self._history_lock:
             history = list(self._history)
             summary = self._summary
+            generation = self._conversation_generation
         budget = self._history_budget()
-        used = sum(estimate_message_tokens(m) for m in history)
-        used += sum(estimate_message_tokens(m) for m in summary_messages(summary))
+        count: TextCount | None = None
+        if placement.chat_engine_ready():
+            count = get_services().provider.count_chat_text_tokens
+        size = carried_size(history, summary, above=budget * QUIET_BELOW, count=count)
+        if not _get_worker().is_cancelled:
+            call_from_thread(
+                self,
+                self._show_context_usage,
+                size.tokens / max(1, budget),
+                size.counted,
+                generation,
+            )
+
+    def _show_context_usage(self, usage: float, counted: bool, generation: int) -> None:
+        """Set the chip, unless the conversation that was measured is gone. Main thread only."""
+        if generation != self._conversation_generation:
+            return
         with contextlib.suppress(NoMatches):
-            self.query_one("#context-chip", ContextChip).usage = used / max(1, budget)
+            chip = self.query_one("#context-chip", ContextChip)
+            chip.estimated = not counted
+            chip.usage = usage
 
     def _mark_context_boundary(self, *titles: str) -> None:
         """Draw rules in the log where the model's view of the chat changed.
