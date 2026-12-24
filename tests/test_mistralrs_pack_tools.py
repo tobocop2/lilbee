@@ -402,7 +402,7 @@ def _check(
 ) -> subprocess.CompletedProcess[str]:
     """Run the pack check, or one stage of it, the way the pack script does.
 
-    A stage that reads an unpacked pack receives the folder of *pack*, which may be a folder already.
+    A stage that reads an unpacked pack receives the folder of *pack*, which can be one already.
     """
     if crates is None:
         crates = tmp_path / "crate-licences.txt"
