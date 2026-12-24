@@ -15,8 +15,7 @@ from lilbee.core.config import WikiEntityMode, cfg
 from lilbee.core.text import SLUG_MAX_BYTES, make_slug
 from lilbee.data.store import SearchChunk
 from lilbee.providers.base import ChatResult, FinishReason
-from lilbee.wiki.entity_extractor import ChunkRef, EntityKind, ExtractedEntity
-from lilbee.wiki.entity_extractor import llm_tagged
+from lilbee.wiki.entity_extractor import ChunkRef, EntityKind, ExtractedEntity, llm_tagged
 from lilbee.wiki.entity_extractor.llm_tagged import (
     LLM_SUBJECT_TYPE,
     LlmTaggedExtractor,

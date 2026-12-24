@@ -92,7 +92,9 @@ class _WordIndex:
     def holding_rarest(self, words: list[str]) -> list[int]:
         """The indices of the texts that hold the rarest of *words*."""
         rarest = min(words, key=self._occurrences)
-        return sorted({i for piece in self._pieces_of.get(rarest, []) for i in self._texts_of[piece]})
+        return sorted(
+            {i for piece in self._pieces_of.get(rarest, []) for i in self._texts_of[piece]}
+        )
 
     def _occurrences(self, word: str) -> int:
         return sum(len(self._texts_of[piece]) for piece in self._pieces_of.get(word, []))
