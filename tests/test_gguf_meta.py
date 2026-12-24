@@ -265,7 +265,8 @@ class TestParserAbsenceIsNotCached:
     def _new_process(gguf_meta) -> None:
         """Empty every in-memory record, as a fresh process starts with."""
         gguf_meta._METADATA_CACHE.clear()
-        gguf_meta._UNANSWERED.clear()
+        gguf_meta._DID_NOT_RUN.clear()
+        gguf_meta._parser_search._missed_at.clear()
 
     @staticmethod
     def _no_parser(monkeypatch) -> None:
@@ -301,40 +302,11 @@ class TestParserAbsenceIsNotCached:
             "embedding_length": "1024",
         }
 
-    def test_one_lookup_per_process_until_an_install_and_no_disk_entry(
-        self, monkeypatch, tmp_path
-    ) -> None:
+    def test_a_read_with_no_parser_writes_no_disk_entry(self, monkeypatch, tmp_path) -> None:
         gguf_meta, model = self._model(monkeypatch, tmp_path)
-        lookups: list[int] = []
-
-        def missing():
-            lookups.append(1)
-            raise FileNotFoundError("no gguf-parser")
-
-        monkeypatch.setattr("lilbee.providers.fleet.binary.resolve_gguf_parser", missing)
-        assert gguf_meta.read_gguf_metadata(model) is None
-        assert gguf_meta.read_gguf_metadata(model) is None
-        assert len(lookups) == 1
-        assert list((tmp_path / "cache").rglob("*.json")) == []
-
-    def test_forgetting_unanswered_reads_keeps_the_parser_answers(
-        self, monkeypatch, tmp_path
-    ) -> None:
-        gguf_meta, model = self._model(monkeypatch, tmp_path)
-        other = tmp_path / "other.gguf"
-        other.write_bytes(b"GGUF" + b"y" * 28)
-        spawns = self._parser(monkeypatch, lambda: ("", 1))
-        assert gguf_meta.read_gguf_metadata(model) is None  # the parser's own answer
         self._no_parser(monkeypatch)
-        assert gguf_meta.read_gguf_metadata(other) is None  # no parser to ask
-        gguf_meta.forget_unanswered_reads()
-        self._parser(monkeypatch, lambda: (self._PAYLOAD, 0))
-        assert gguf_meta.read_gguf_metadata(other) == {
-            "architecture": "bert",
-            "embedding_length": "1024",
-        }
-        assert gguf_meta.read_gguf_metadata(model) is None  # still the cached answer
-        assert len(spawns) == 1
+        assert gguf_meta.read_gguf_metadata(model) is None
+        assert list((tmp_path / "cache").rglob("*.json")) == []
 
     def test_parser_that_times_out_is_asked_again(self, monkeypatch, tmp_path) -> None:
         gguf_meta, model = self._model(monkeypatch, tmp_path)

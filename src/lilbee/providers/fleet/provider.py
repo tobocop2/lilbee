@@ -1244,16 +1244,11 @@ def _tell_listeners(listeners: tuple[Callable[[WorkerRole], None], ...], role: W
             log.warning("A spawn listener failed for the %s role", role.value, exc_info=True)
 
 
-@functools.lru_cache(maxsize=32)
-def _supports_tools_cached(path_str: str, _mtime_ns: int, _size: int) -> bool:
-    """Memoised tool-template probe keyed on the GGUF's path, mtime and size.
-
-    The mtime and size args participate in the cache key only; a re-quantised file at
-    the same path invalidates automatically because its mtime or size changes.
-    """
+def _template_supports_tools(path: Path) -> bool:
+    """Whether the chat template of the GGUF at *path* renders tools."""
     from lilbee.providers.gguf_meta import read_gguf_metadata
 
-    meta = read_gguf_metadata(Path(path_str))
+    meta = read_gguf_metadata(path)
     if not isinstance(meta, dict):
         return False
     template = meta.get("chat_template")
@@ -4244,12 +4239,7 @@ class FleetProvider:
         if path.is_dir():
             self._adopt_engine(WorkerRole.CHAT)
             return True
-        try:
-            stat = path.stat()
-            mtime_ns, size = stat.st_mtime_ns, stat.st_size
-        except OSError:
-            mtime_ns = size = 0
-        return _supports_tools_cached(str(path), mtime_ns, size)
+        return _template_supports_tools(path)
 
     def warm_up_pool(self) -> None:
         """Pre-load every configured role off the caller's thread (idempotent).

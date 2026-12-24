@@ -15,10 +15,12 @@ import math
 import os
 import subprocess
 import threading
+import time
 from pathlib import Path
 from typing import Any, NamedTuple, cast
 
 from lilbee.catalog.header_probe import GGUF_ARCH_KEY, GGUF_MAGIC
+from lilbee.core.config import active_config
 from lilbee.core.file_replace import replace_past_sharing_refusal
 from lilbee.providers.base import ProviderError
 from lilbee.providers.folder_embed_width import read_folder_config
@@ -130,9 +132,8 @@ def train_ctx_from_meta(
 
 _METADATA_CACHE: dict[tuple[str, int, int], dict[str, str] | None] = {}
 _METADATA_CACHE_LOCK = threading.Lock()
-# Files this process asked about while no parser could answer. Kept apart from
-# the answers so an engine install can drop them and leave the answers alone.
-_UNANSWERED: set[tuple[str, int, int]] = set()
+# Files the parser did not run on, each with the installed download of that moment.
+_DID_NOT_RUN: dict[tuple[str, int, int], str] = {}
 
 # Bump when the extracted field set changes, or when the reader does, so old
 # entries are ignored rather than served stale. Version 2 reads through
@@ -214,6 +215,9 @@ def read_gguf_metadata(model_path: Path) -> dict[str, str] | None:
     spawn, and planning reads the same model several times per fleet build.
     Keying on mtime and size means an edited or replaced file re-reads. Returns a
     copy so callers can't mutate the shared entry.
+
+    A read with no parser to ask is not remembered. A parser that did not run is
+    not asked again until the installed download changes or an install runs.
     """
     try:
         stat = model_path.stat()
@@ -225,20 +229,21 @@ def read_gguf_metadata(model_path: Path) -> dict[str, str] | None:
             if key in _METADATA_CACHE:
                 cached = _METADATA_CACHE[key]
                 return dict(cached) if cached is not None else None
-            if key in _UNANSWERED:
-                return None
+        failed_with = _DID_NOT_RUN.get(key)
+        if failed_with is not None and failed_with == _download_identity():
+            return None
         from_disk = _disk_cache_load(key)
         if from_disk is not _DISK_MISS:
             entry = cast("dict[str, str] | None", from_disk)
             with _METADATA_CACHE_LOCK:
                 _METADATA_CACHE[key] = entry
             return dict(entry) if entry is not None else None
+    identity = _download_identity()
     result = _read_gguf_metadata_uncached(model_path)
-    if isinstance(result, _Unasked):
-        # No parser answered: remember it for this process only, never on disk.
-        if key is not None:
-            with _METADATA_CACHE_LOCK:
-                _UNANSWERED.add(key)
+    if isinstance(result, _Unanswered):
+        # Remembered for this process only, never on disk.
+        if key is not None and result is _Unanswered.DID_NOT_RUN:
+            _DID_NOT_RUN[key] = identity
         return None
     if key is not None:
         with _METADATA_CACHE_LOCK:
@@ -267,12 +272,6 @@ def file_sampling_options(meta: dict[str, str] | None) -> dict[str, float | int]
     return options
 
 
-def forget_unanswered_reads() -> None:
-    """Drop the reads no parser answered, so the next read asks the parser again."""
-    with _METADATA_CACHE_LOCK:
-        _UNANSWERED.clear()
-
-
 # Array values report as ``{type, len, startOffset}`` rather than their contents,
 # so a 151k-token vocabulary costs nothing to skip. Only scalars are read here.
 _PARSER_ARRAY_VALUE_TYPE = 9
@@ -281,6 +280,8 @@ _GGUF_STRING_VALUE_TYPE = 8
 _PARSER_TIMEOUT_SECONDS = 60.0
 _PARSER_KILL_WAIT_SECONDS = 5.0
 _PARSER_LABEL = "gguf-parser"
+# How long a search that found no parser stands in for the next one.
+_SEARCH_PAUSE_S = 10.0
 
 
 class _Scalar(NamedTuple):
@@ -295,10 +296,64 @@ class _Scalar(NamedTuple):
     is_string: bool
 
 
-class _Unasked(enum.Enum):
-    """Marks a read where no parser ran, so there is nothing to cache."""
+class _Unanswered(enum.Enum):
+    """Why the parser gave no answer, so there is nothing to cache."""
 
-    NO_PARSER_ANSWER = enum.auto()
+    NO_PARSER = enum.auto()
+    DID_NOT_RUN = enum.auto()
+
+
+def _installed_parser() -> Path | None:
+    """The installed parser download, looked up in its one folder."""
+    from lilbee.providers.fleet.binary import EngineTool, installed_download
+
+    return installed_download(EngineTool.GGUF_PARSER)
+
+
+def _download_identity() -> str:
+    """The file identity of the installed parser download, or ``""`` with none."""
+    from lilbee.providers.fleet.binary import binary_signature
+
+    installed = _installed_parser()
+    return "" if installed is None else binary_signature(installed)
+
+
+def forget_failed_runs() -> None:
+    """Drop the remembered runs that failed, so each file is tried again."""
+    _DID_NOT_RUN.clear()
+
+
+class _ParserSearch:
+    """Finds the parser; a search that found none is not repeated for a short time.
+
+    An installed download ends that time at once.
+    """
+
+    def __init__(self) -> None:
+        self._missed_at: dict[Path, float] = {}
+
+    def find(self) -> Path | None:
+        from lilbee.providers.fleet.binary import resolve_gguf_parser
+
+        models_dir = active_config().models_dir
+        missed_at = self._missed_at.get(models_dir)
+        if (
+            missed_at is not None
+            and time.monotonic() - missed_at < _SEARCH_PAUSE_S
+            and _installed_parser() is None
+        ):
+            return None
+        try:
+            parser = resolve_gguf_parser()
+        except Exception as exc:
+            log.debug("No gguf-parser: %s", exc)
+            self._missed_at[models_dir] = time.monotonic()
+            return None
+        self._missed_at.pop(models_dir, None)
+        return parser
+
+
+_parser_search = _ParserSearch()
 
 
 def starts_with_gguf_magic(path: Path) -> bool:
@@ -310,11 +365,11 @@ def starts_with_gguf_magic(path: Path) -> bool:
         return False
 
 
-def _report_via_parser(model_path: Path) -> dict[str, Any] | None:
+def _report_via_parser(model_path: Path) -> dict[str, Any] | _Unanswered:
     """The engine parser's raw report for *model_path*: its header and tensor table.
 
-    Returns ``None`` when there is no parser to ask or the parser did not run, and
-    ``{}`` when it ran and rejected the file, or when the file does not open with
+    Returns ``_Unanswered`` when there is no parser to ask or the parser did not run,
+    and ``{}`` when it ran and rejected the file, or when the file does not open with
     the GGUF magic and the parser is not asked. The metadata reads in lilbee come
     through here, and the estimator's spawns in ``fleet/vram.py`` check the same
     magic, so a file that is not a GGUF (a saved login page, a truncated
@@ -325,17 +380,14 @@ def _report_via_parser(model_path: Path) -> dict[str, Any] | None:
     loads makes ``GGUFReader`` raise while it builds tensor descriptors nothing
     here reads, and every field in the file becomes unreadable with it.
     """
-    from lilbee.providers.fleet.binary import resolve_gguf_parser
     from lilbee.providers.fleet.proc import run_bounded
 
     if not starts_with_gguf_magic(model_path):
         log.warning("Not reading %s: it does not start with the GGUF magic bytes", model_path)
         return {}
-    try:
-        parser = resolve_gguf_parser()
-    except Exception as exc:
-        log.debug("No gguf-parser to read %s with: %s", model_path, exc)
-        return None
+    parser = _parser_search.find()
+    if parser is None:
+        return _Unanswered.NO_PARSER
     try:
         # merge_stderr stays off: the caller parses stdout as JSON.
         out, code = run_bounded(
@@ -346,7 +398,7 @@ def _report_via_parser(model_path: Path) -> dict[str, Any] | None:
         )
     except (OSError, subprocess.SubprocessError) as exc:
         log.debug("gguf-parser did not run against %s: %s", model_path, exc)
-        return None
+        return _Unanswered.DID_NOT_RUN
     if code != 0:
         # The engine's own reader rejected the file. Report "no readable
         # metadata" rather than asking gguf-py for a second opinion the engine
@@ -361,10 +413,10 @@ def _report_via_parser(model_path: Path) -> dict[str, Any] | None:
     return cast("dict[str, Any]", report)
 
 
-def _kv_via_parser(model_path: Path) -> dict[str, _Scalar] | None:
+def _kv_via_parser(model_path: Path) -> dict[str, _Scalar] | _Unanswered:
     """Every scalar metadata key in *model_path*, read by the engine's own parser."""
     report = _report_via_parser(model_path)
-    if not report:
+    if isinstance(report, _Unanswered) or not report:
         return report
     try:
         entries = report["header"]["metadataKV"]
@@ -411,7 +463,7 @@ def read_expert_tensor_names(model_path: Path, expert_count: int) -> tuple[str, 
             if key in _EXPERT_NAMES_CACHE:
                 return _EXPERT_NAMES_CACHE[key]
     report = _report_via_parser(model_path)
-    if not report:
+    if isinstance(report, _Unanswered) or not report:
         return ()
     try:
         names = tuple(
@@ -435,14 +487,15 @@ def _scalars(model_path: Path) -> dict[str, _Scalar]:
     llama-server to load a model with, so the fields here have nothing left to
     size. Callers already treat absent metadata as a fallback case.
     """
-    return _kv_via_parser(model_path) or {}
-
-
-def _read_gguf_metadata_uncached(model_path: Path) -> dict[str, str] | None | _Unasked:
-    """The fields read from *model_path*, or ``_Unasked`` when the parser gave no answer."""
     kv = _kv_via_parser(model_path)
-    if kv is None:
-        return _Unasked.NO_PARSER_ANSWER
+    return {} if isinstance(kv, _Unanswered) else kv
+
+
+def _read_gguf_metadata_uncached(model_path: Path) -> dict[str, str] | None | _Unanswered:
+    """The fields read from *model_path*, or why the parser gave no answer."""
+    kv = _kv_via_parser(model_path)
+    if isinstance(kv, _Unanswered):
+        return kv
     result: dict[str, str] = {}
 
     arch_field = kv.get(GGUF_ARCH_KEY)
