@@ -101,6 +101,7 @@ class IkLlamaAdapter:
     served_roles = frozenset({WorkerRole.CHAT, WorkerRole.EMBED})
     memory_kind = MemoryKind.SIZED
     takes_device_names = True
+    gpu_vendors = None
     spec_values = _SPEC_VALUES
     max_spec_slots: int | None = 1
     concatenates_pooling = False

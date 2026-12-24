@@ -221,6 +221,7 @@ class LlamaCppAdapter:
     served_roles = frozenset(role for role, spec in ROLE_SPECS.items() if spec.server_capable)
     memory_kind = MemoryKind.SIZED
     takes_device_names = True
+    gpu_vendors = None
     spec_values = LLAMA_SPEC_VALUES
     max_spec_slots: int | None = None
     concatenates_pooling = False

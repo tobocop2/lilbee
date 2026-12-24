@@ -1490,6 +1490,15 @@ def unseen_card_reason(
     )
 
 
+def no_gpu_reason(role: WorkerRole, engine: str) -> str:
+    """The sentence for *role* on the GPU of an *engine* that has none it can use."""
+    return (
+        f"{role.value} is set to the GPU, but the {engine} engine has no GPU that it can "
+        f"use on this computer. Set the {role.value} target to cpu, or choose another "
+        "engine for this role."
+    )
+
+
 def _required_entry(
     spec: PlacementSpec,
     role: WorkerRole,

@@ -298,6 +298,7 @@ class MistralAdapter:
     memory_kind = MemoryKind.FIXED_RESERVE
     equal_split_only = True
     takes_device_names = False
+    gpu_vendors = None
     spec_values = NO_SPEC_VALUES
     max_spec_slots: int | None = None
     concatenates_pooling = True

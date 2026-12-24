@@ -291,6 +291,7 @@ class LemonadeAdapter:
     architectures: frozenset[str] = frozenset()
     served_roles = frozenset(_ENDPOINTS)
     takes_device_names = False
+    gpu_vendors = None
     spec_values = NO_SPEC_VALUES
     max_spec_slots: int | None = None
     concatenates_pooling = False
