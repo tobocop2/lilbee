@@ -91,7 +91,7 @@ def test_repack_places_the_server_the_resources_and_the_notices(tmp_path: Path) 
     assert repack.repack(_tar(tmp_path / "a.tar.gz", _files()), tree) == _EPOCH
     assert _relative(tree) == {
         "licenses/LICENSE-lemonade",
-        f"bin/lemond",
+        "bin/lemond",
         *(f"bin/resources/{name}" for name in _RESOURCES),
         *_licence_files(),
     }
@@ -119,7 +119,7 @@ def test_repack_reads_the_windows_zip(tmp_path: Path) -> None:
     tree = tmp_path / "tree"
     files = _files("lemond.exe", "lemonade.exe")
     assert repack.repack(_zip(tmp_path / "a.zip", files), tree) > 0
-    assert f"bin/lemond.exe" in _relative(tree)
+    assert "bin/lemond.exe" in _relative(tree)
     assert not any(p.name == "lemonade.exe" for p in tree.rglob("*"))
 
 
