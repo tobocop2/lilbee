@@ -105,6 +105,8 @@ def _pdf(pages: list[tuple[bool, list[str]]]) -> bytes:
 
 _TEXT_WITH_FIGURES = [(True, ["pump"]), (True, ["valve"])]
 _SCAN_WITH_FIGURE = [(False, ["scan", "pump"])]
+_SCAN_WITH_SMALL_FIGURE = [(False, ["scan", "label"])]
+_SCAN_WITH_FAILING_FIGURE = [(False, ["scan", "fails"])]
 _SMALL_FIGURE = [(True, ["label"])]
 _REPEATED_FIGURE = [(True, ["badge"]), (True, ["badge"])]
 _FAILING_FIGURE = [(True, ["fails"])]
@@ -126,6 +128,10 @@ async def _ingest(tmp_path, pages) -> str:
         pytest.param(_TEXT_WITH_FIGURES, OcrMode.OFF, True, 0, 0, 2, id="off"),
         pytest.param(_TEXT_WITH_FIGURES, OcrMode.AUTO, False, 0, 2, 0, id="captions-off"),
         pytest.param(_SCAN_WITH_FIGURE, OcrMode.AUTO, True, 1, 0, 1, id="scan-with-figure"),
+        pytest.param(_SCAN_WITH_SMALL_FIGURE, OcrMode.AUTO, True, 1, 0, 0, id="scan-small"),
+        pytest.param(
+            _SCAN_WITH_FAILING_FIGURE, OcrMode.AUTO, True, 1, 0, 1, id="scan-failed-caption"
+        ),
         pytest.param(_SMALL_FIGURE, OcrMode.AUTO, True, 0, 1, 0, id="small-figure"),
         pytest.param(_SMALL_FIGURE, OcrMode.ALL, True, 1, 0, 0, id="small-figure-all"),
         pytest.param(_SMALL_FIGURE, OcrMode.OFF, True, 0, 0, 0, id="small-figure-off"),
