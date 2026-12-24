@@ -7287,3 +7287,54 @@ def test_a_latin_input_is_cut_to_three_characters_per_token_without_a_tokenize_r
         _stub_without_a_tokenize_route(), "word " * 1000, 100, estimate=True
     )
     assert (len(sent), count) == (300, 100)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"text": "<html>502</html>"},
+        {"json": {}},
+        {"json": [1, 2]},
+        {"json": {"tokens": 5}},
+        {"json": {"tokens": None}},
+        {"json": {"tokens": "abc"}},
+        {"json": {"tokens": ["a", "b"]}},
+    ],
+    ids=["html", "empty", "list", "number", "null", "string", "strings"],
+)
+def test_a_tokenize_reply_that_cannot_be_read_is_a_failed_count(reply) -> None:
+    client = _client(lambda request: httpx.Response(200, **reply))
+    with pytest.raises(ProviderError, match="cannot be read"):
+        client.count_text_tokens("hello")
+
+
+def test_a_count_with_a_limit_times_out_as_a_failed_count() -> None:
+    seen: list[object] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.extensions["timeout"]["read"])
+        raise httpx.ReadTimeout("slow", request=request)
+
+    with pytest.raises(ProviderError, match="within 5 seconds"):
+        _client(handler).count_text_tokens("hello", limit=5.0)
+    assert seen == [5.0]
+
+
+def test_a_count_with_a_limit_is_sent_once() -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        return httpx.Response(503, text="unavailable")
+
+    with pytest.raises(ProviderError):
+        _client(handler).count_text_tokens("hello", limit=5.0)
+    assert len(calls) == 1
+
+
+def test_a_count_with_no_limit_keeps_the_timeout_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow", request=request)
+
+    with pytest.raises(httpx.ReadTimeout):
+        _client(handler).count_text_tokens("hello")

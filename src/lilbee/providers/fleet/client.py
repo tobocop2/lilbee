@@ -2916,21 +2916,47 @@ class LlamaServerClient:
         *,
         parse_special: bool = _TOKENIZE_PARSE_SPECIAL,
         add_special: bool = _TOKENIZE_ADD_SPECIAL,
+        limit: float | None = None,
     ) -> list[int]:
-        """Token ids for *text*; a gateway error is retried like an embedding."""
+        """Token ids for *text*; a gateway error is retried like an embedding.
+
+        With a *limit*, the request is sent once and waits at most that many seconds.
+        """
 
         path = self._require_route(self._profile.tokenize_path, "tokenize")
+
+        extra: dict[str, Any] = {} if limit is None else {"timeout": limit}
 
         def _call() -> list[int]:
             with PROCESS_HOLD.held():
                 resp = self._http.post(
                     self._native_route(path),
                     json=_tokenize_body(text, parse_special=parse_special, add_special=add_special),
+                    **extra,
                 )
             self._raise_for_status(resp)
-            return list(resp.json()["tokens"])
+            return self._reply_tokens(resp)
 
-        return retry_on_gateway_error(_call)
+        if limit is None:
+            return retry_on_gateway_error(_call)
+        try:
+            return _call()
+        except httpx.TimeoutException as exc:
+            raise ProviderError(
+                f"{self._profile.label} did not count the tokens within {limit:g} seconds."
+            ) from exc
+
+    def _reply_tokens(self, resp: httpx.Response) -> list[int]:
+        """The token ids of a tokenize reply; ``ProviderError`` when it cannot be read."""
+        unreadable = f"{self._profile.label} sent a tokenize reply that cannot be read."
+        try:
+            tokens = resp.json()["tokens"]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ProviderError(unreadable) from exc
+        # isinstance: the reply is untyped JSON from the engine.
+        if not isinstance(tokens, list) or not all(isinstance(t, int) for t in tokens):
+            raise ProviderError(unreadable)
+        return tokens
 
     def count_tokens(self, text: str) -> int:
         """Tokens in *text* under the server's tokenizer; ``NotImplementedError`` with no route."""
@@ -2939,10 +2965,13 @@ class LlamaServerClient:
             raise NotImplementedError(_NO_COUNT_ROUTE_ERROR)
         return tokens
 
-    def count_text_tokens(self, text: str) -> int | None:
-        """Tokens in *text* under the server's tokenizer, or None when the engine has no route."""
+    def count_text_tokens(self, text: str, *, limit: float | None = None) -> int | None:
+        """Tokens in *text* under the server's tokenizer, or None when the engine has no route.
+
+        With a *limit*, the count is asked once and waits at most that many seconds.
+        """
         if self._profile.tokenize_path is not None:
-            return len(self._tokenize(text))
+            return len(self._tokenize(text, limit=limit))
         path = self._profile.input_count_path
         if path is None:
             return None

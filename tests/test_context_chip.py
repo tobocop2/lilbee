@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -284,3 +285,106 @@ async def test_a_measure_of_a_replaced_conversation_is_discarded() -> None:
         chip = screen.query_one("#context-chip", ContextChip)
         screen._show_context_usage(0.9, True, screen._conversation_generation - 1)
         assert chip.usage == pytest.approx(0.0)
+
+
+async def test_the_chip_counts_the_summary() -> None:
+    cfg.chat_n_ctx_target = 2048  # budget 1024
+    services = make_mock_services()
+    services.provider.role_ready.return_value = False
+    set_services(services)
+    app = LilbeeApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        screen = await await_chat(app, pilot)
+        chip = screen.query_one("#context-chip", ContextChip)
+        screen._history = [{"role": "user", "content": "x" * 400}]
+        screen._summary = "y" * 4000
+        screen._refresh_context_usage()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert chip.usage > 1.0
+
+
+async def test_the_screen_compaction_counts_the_summary() -> None:
+    services = make_mock_services()
+    services.provider.count_chat_text_tokens.side_effect = lambda text: (
+        2000 if "earlier-notes" in text else 10
+    )
+    services.searcher.summarize_history = MagicMock(
+        return_value=CompactionResult(summary="notes", condensed=4, stranded=0)
+    )
+    set_services(services)
+    cfg.chat_n_ctx_target = 2048  # budget 1024
+    cfg.chat_compaction = True
+    app = LilbeeApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        screen = await await_chat(app, pilot)
+        screen._history = [
+            {"role": "user" if i % 2 == 0 else "assistant", "content": "x" * 200} for i in range(8)
+        ]
+        screen._summary = "earlier-notes"
+        await asyncio.to_thread(screen._compact_history, None, screen._conversation_generation)
+        await pilot.pause()
+        services.searcher.summarize_history.assert_called_once()
+
+
+async def test_a_newer_measure_wins_over_a_slower_older_one() -> None:
+    cfg.chat_n_ctx_target = 2048  # budget 1024
+    entered, release = threading.Event(), threading.Event()
+
+    def count(text: str) -> int:
+        if entered.is_set():
+            return 600
+        entered.set()
+        release.wait(10)
+        return 900
+
+    services = make_mock_services()
+    services.provider.role_ready.return_value = True
+    set_services(services)
+    app = LilbeeApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        screen = await await_chat(app, pilot)
+        await app.workers.wait_for_complete()
+        chip = screen.query_one("#context-chip", ContextChip)
+        services.provider.count_chat_text_tokens.side_effect = count
+        screen._history = [{"role": "user", "content": "x" * 3000}]
+        screen._refresh_context_usage()
+        assert await asyncio.to_thread(entered.wait, 10)
+        screen._refresh_context_usage()
+        while chip.usage != pytest.approx(600 / 1024):
+            await pilot.pause()
+        release.set()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert chip.usage == pytest.approx(600 / 1024)
+
+
+async def test_a_chat_model_change_makes_the_chip_measure_again() -> None:
+    cfg.chat_n_ctx_target = 2048  # budget 1024
+    services = make_mock_services()
+    services.provider.role_ready.return_value = True
+    services.provider.count_chat_text_tokens.return_value = 700
+    set_services(services)
+    app = LilbeeApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        screen = await await_chat(app, pilot)
+        chip = screen.query_one("#context-chip", ContextChip)
+        screen._history = [{"role": "user", "content": "x" * 3000}]
+        screen._refresh_context_usage()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert not chip.estimated
+        # The engine has no count of the new model yet.
+        services.provider.count_chat_text_tokens.return_value = None
+        app.publish_settings(["chat_model"])
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert chip.estimated
+        assert chip.usage == pytest.approx(750 / 1024)
+        # The swap ends and the new model counts.
+        services.provider.count_chat_text_tokens.return_value = 650
+        screen._on_model_swapped()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert not chip.estimated
+        assert chip.usage == pytest.approx(650 / 1024)

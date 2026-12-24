@@ -710,6 +710,8 @@ class ChatScreen(Screen[None]):
         key, _value = payload
         if key in {"chat_mode", "embedding_model"}:
             self.refresh_model_bar()
+        elif key == "chat_model":
+            self._refresh_context_usage()
 
     def _on_chat_ready_changed(self, ready: bool) -> None:
         """Paint or clear the no-model empty state as readiness changes."""
@@ -3006,6 +3008,7 @@ class ChatScreen(Screen[None]):
         self.swapping_model = False
         # The swap waited for the engine to serve, so an earlier load failure is stale.
         self.engine_load = _EngineLoad.READY
+        self._refresh_context_usage()
         self.app.notify(msg.MODEL_SWAP_DONE.format(name=display_label_for_ref(cfg.chat_model)))
 
     def _on_model_swap_failed(self, error: str) -> None:
