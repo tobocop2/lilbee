@@ -4533,7 +4533,7 @@ def _auto_roles_past_named(
     """The reason for each auto role left out beside the *named* roles and the auto roles placed."""
     sizes = {model.role: model.est_vram_bytes for model in inputs}
     own_gpu = {model.role for model in inputs if model.own_gpu}
-    holders = {*named, *(inst.role for inst in placed.instances if inst.role not in own_gpu)}
+    holders = {*named, *(inst.role for inst in placed.instances)} - own_gpu
     beside = ", ".join(sorted(role.value for role in holders))
     return {
         role: f"{role.value}: needs {memory_size_text(sizes[role])}, which does not fit in the "

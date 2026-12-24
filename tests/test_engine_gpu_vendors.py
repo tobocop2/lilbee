@@ -636,12 +636,15 @@ def test_an_intel_adapter_that_is_not_a_gpu_is_not_a_card(
 
 
 @pytest.mark.parametrize(
-    ("runs_on", "co_tenants"),
-    [(RunsOn.SHARED_POOL, ()), (RunsOn.CARDS, (WorkerRole.CHAT,))],
+    ("runs_on", "swap_classes"),
+    [
+        (RunsOn.SHARED_POOL, ()),
+        (RunsOn.CARDS, (frozenset({WorkerRole.CHAT, WorkerRole.VISION}),)),
+    ],
     ids=["shared pool", "a role that shares a server"],
 )
 def test_the_placement_editor_leaves_a_row_with_no_cards_of_its_own_to_the_planner(
-    runs_on: RunsOn, co_tenants: tuple[WorkerRole, ...]
+    runs_on: RunsOn, swap_classes: tuple[frozenset[WorkerRole], ...]
 ) -> None:
     cards = () if runs_on is RunsOn.SHARED_POOL else (0,)
     rows = (
@@ -655,7 +658,17 @@ def test_the_placement_editor_leaves_a_row_with_no_cards_of_its_own_to_the_plann
         unplaceable=(),
         manual=False,
         spec_json=None,
-        co_tenants=co_tenants,
+        swap_classes=swap_classes,
     )
     spec = FleetBody._spec_from_editor(SimpleNamespace(_edits=_edits_from_view(view)))
     assert spec.roles[WorkerRole.CHAT] == RolePlacement(devices=(), target=RoleTarget.AUTO)
+
+
+@pytest.mark.parametrize("computer", BESIDE_ARC)
+def test_a_pin_of_an_intel_role_to_the_other_card_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, computer: str
+) -> None:
+    engines, _roles = _arc_engines(tmp_path, monkeypatch, *BESIDE_ARC[computer], 1, 0.3)
+    with pytest.raises(TargetRefusedError) as refused:
+        _resolve(engines, CHAT_ON_THE_ARC.replace("[0]", "[1]") % "auto")
+    assert list(refused.value.reasons) == [WorkerRole.CHAT]

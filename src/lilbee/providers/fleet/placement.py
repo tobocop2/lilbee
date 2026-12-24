@@ -687,7 +687,7 @@ def _place_tight(
     """
     refunds, group_yields = _refundable(model.role, charges, swap)
     freed = _free_room(remaining, refunds, swap, group_yields)
-    devices = _tight_device_group(model.est_vram_bytes, _open_cards(model, remaining))
+    devices = _tight_device_group(model.est_vram_bytes, remaining)
     if model.kind is MemoryKind.FIXED_RESERVE:
         devices = devices[:1]
     if model.engine_fits:
@@ -1069,7 +1069,7 @@ def _place_replicas(
         pick = max(pool, key=lambda idx: remaining[idx])
         remaining[pick] -= model.est_vram_bytes
         used.add(pick)
-        if len(used) == len(room) and not one_per_card:
+        if len(used) == len(remaining) and not one_per_card:
             used = set()
         plans.append(InstancePlan(role=model.role, devices=(pick,), replica=replica))
     return plans
