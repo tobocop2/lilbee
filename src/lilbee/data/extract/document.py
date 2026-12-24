@@ -7,7 +7,7 @@ import asyncio
 import contextvars
 import logging
 import time
-from collections.abc import AsyncGenerator, Callable, Generator, Sequence
+from collections.abc import AsyncGenerator, Callable, Generator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -45,6 +45,7 @@ from lilbee.runtime.progress import (
     OcrStartEvent,
     noop_callback,
 )
+from lilbee.vision import resolve_ocr_prompt
 
 from .backends.vision_ocr import backend_options_for, ocr_request
 from .batch import active_extract_batcher
@@ -58,7 +59,7 @@ from .chunk import (
     fit_token_budget,
     token_budget,
 )
-from .figures import Figure, caption_figures, pick_figures
+from .figures import Figure, pick_figures, read_figures, texts_by_page
 from .trace import ExtractionTrace, trace_extraction, trace_log
 from .xberg import failed_ocr_pages
 
@@ -390,13 +391,15 @@ def _captions_figures() -> bool:
     return config.figure_captions and bool(config.vision_model)
 
 
-def _image_options() -> ImageExtractionConfig | None:
+def _image_options(is_pdf: bool) -> ImageExtractionConfig | None:
     """Image extraction when figures are captioned, else None."""
     if not _captions_figures():
         return None
     from xberg import ImageExtractionConfig
 
-    return ImageExtractionConfig(extract_images=True)
+    # A PDF figure is captioned, so OCR of the same image would be a second vision request.
+    # read_figures sends OCR for the pictures that get no caption.
+    return ImageExtractionConfig(extract_images=True, run_ocr_on_images=not is_pdf)
 
 
 def warn_if_table_model_ignored() -> None:
@@ -423,7 +426,9 @@ def _layout_config() -> LayoutDetectionConfig | None:
     return LayoutDetectionConfig(strategy=LayoutStrategy.AUTO, table_model=config.table_model)
 
 
-def extraction_config(mode: ExtractMode, *, ocr_token: str | None = None) -> ExtractionConfig:
+def extraction_config(
+    mode: ExtractMode, is_pdf: bool = False, *, ocr_token: str | None = None
+) -> ExtractionConfig:
     """Build ExtractionConfig for the given extraction mode."""
     from xberg import ExtractionConfig, PageConfig
 
@@ -444,7 +449,7 @@ def extraction_config(mode: ExtractMode, *, ocr_token: str | None = None) -> Ext
             disable_ocr=disable_ocr,
             force_ocr=force_ocr,
             pdf_options=_pdf_options(),
-            images=_image_options(),
+            images=_image_options(is_pdf),
             extraction_timeout_secs=_extraction_timeout_secs(),
             ocr_strategy=_ocr_strategy(),
             force_ocr_pages=_force_ocr_pages(),
@@ -599,21 +604,25 @@ def _capture_result_page_texts(
     source_name: str,
     content_type: str,
     page_texts_out: list[PageTextRecord] | None,
+    picture_texts: Mapping[int, Sequence[str]],
 ) -> None:
     """Append an extraction's page texts to the export accumulator.
 
     Paginated documents yield one row per ``doc.pages`` entry; others have no
-    page split, so the full ``doc.content`` is recorded as page 0.
+    page split, so the full ``doc.content`` is recorded as page 0. The row of a
+    page also holds the *picture_texts* of that page.
     """
     if page_texts_out is None:
         return
-    if doc.pages:
-        page_texts_out.extend(
-            _page_text_record(source_name, page.page_number, page.content, content_type)
-            for page in doc.pages
-        )
-    elif doc.content.strip():
-        page_texts_out.append(_page_text_record(source_name, 0, doc.content, content_type))
+    pages = {page.page_number: page.content for page in doc.pages or []}
+    if not pages and doc.content.strip():
+        pages = {0: doc.content}
+    for number, texts in picture_texts.items():
+        parts = (pages.get(number, ""), *texts)
+        pages[number] = "\n\n".join(part for part in parts if part.strip())
+    page_texts_out.extend(
+        _page_text_record(source_name, number, text, content_type) for number, text in pages.items()
+    )
 
 
 def _document_tables(doc: ExtractedDocument) -> list[_ExtractedTable]:
@@ -631,16 +640,27 @@ def _document_tables(doc: ExtractedDocument) -> list[_ExtractedTable]:
 
 
 def _document_figures(
-    doc: ExtractedDocument, content_type: str, cancel: CancelSignal | None
+    doc: ExtractedDocument,
+    content_type: str,
+    cancel: CancelSignal | None,
+    *,
+    image_ocr_ran: bool,
 ) -> list[Figure]:
-    """The captioned figures of a PDF, when figure captions are on; none for any other file."""
+    """The figures of a PDF with their text, when figure captions are on; else none."""
     if content_type != PDF_CONTENT_TYPE or not _captions_figures():
         return []
-    picked = pick_figures(doc.images or [], _scanned_pages(doc), _page_sizes(doc))
-    return caption_figures(
-        picked,
+    model = str(active_config().vision_model)
+    images = doc.images or []
+    sizes = _page_sizes(doc)
+    reads = not image_ocr_ran and ocr_backend() is not OcrBackendUsed.NONE
+    return read_figures(
+        pick_figures(images, _scanned_pages(doc), sizes),
+        images,
         get_services().provider,
-        str(active_config().vision_model),
+        model,
+        ocr_prompt=resolve_ocr_prompt(model) if reads else None,
+        text_pages={page.page_number for page in doc.pages or [] if page.content.strip()},
+        page_sizes=sizes,
         timeout=_effective_ocr_timeout(),
         cancel=cancel,
     )
@@ -727,6 +747,7 @@ async def ingest_document(
         on_progress=on_progress,
         page_texts_out=page_texts_out,
         ocr_backend=ocr.backend,
+        image_ocr_ran=False,
         cancel=cancel,
     )
     return DocumentRecords(records, meta, ocr, failed_ocr_pages(doc, source_name))
@@ -785,6 +806,8 @@ async def _collect_members(
                 on_progress=on_progress,
                 page_texts_out=page_texts,
                 ocr_backend=ocr_backend,
+                # The archive is not a PDF, so its extraction OCRs the images of each member.
+                image_ocr_ran=True,
             )
         except ChunkLimitError as exc:
             raise ChunkLimitError(exc.count, exc.limit, member=name) from None
@@ -929,13 +952,16 @@ async def _extract_document(
 
     trace_log.debug("extract-start source=%r type=%s", source_name, content_type)
     started = time.perf_counter()
+    is_pdf = content_type == PDF_CONTENT_TYPE
     with ocr_request(timeout=_effective_ocr_timeout(), cancel=cancel) as request:
         try:
             batcher = active_extract_batcher()
             if batcher is not None:
-                doc = await batcher.submit(mode, data, path.name, request.token, on_page)
+                doc = await batcher.submit(
+                    mode, data, path.name, request.token, on_page, is_pdf=is_pdf
+                )
             else:
-                config = extraction_config(mode, ocr_token=request.token)
+                config = extraction_config(mode, is_pdf, ocr_token=request.token)
                 # xberg's extract is async; awaiting it keeps the OCR page loop off this thread.
                 doc = await aextract_document(
                     data, filename=path.name, config=config, on_progress=on_page
@@ -979,6 +1005,7 @@ async def _records_from_document(
     on_progress: DetailedProgressCallback,
     page_texts_out: list[PageTextRecord] | None,
     ocr_backend: OcrBackendUsed,
+    image_ocr_ran: bool,
     cancel: CancelSignal | None = None,
 ) -> tuple[list[ChunkRecord], SourceMeta]:
     """Chunk-cap, page-capture, and embed one extracted document into its records."""
@@ -986,8 +1013,10 @@ async def _records_from_document(
     meta = source_meta_from_extraction(doc.metadata, source_name)
 
     tables = _document_tables(doc)
-    # A figure caption is content, so a document of figures alone is not empty.
-    figures = await to_ingest_thread(_document_figures, doc, content_type, cancel)
+    # Figure text is content, so a document of figures alone is not empty.
+    figures = await to_ingest_thread(
+        _document_figures, doc, content_type, cancel, image_ocr_ran=image_ocr_ran
+    )
     if not doc.chunks and not tables and not figures:
         if content_type in (PDF_CONTENT_TYPE, IMAGE_CONTENT_TYPE):
             _warn_empty_ocr(source_name, "scanned documents", ocr_backend)
@@ -998,9 +1027,10 @@ async def _records_from_document(
     chunks = doc.chunks or []
     pieces = await to_ingest_thread(_chunk_pieces, [chunk.content for chunk in chunks])
     table_pieces = await to_ingest_thread(_table_pieces, [table.markdown for table in tables])
-    figure_pieces = await to_ingest_thread(_figure_pieces, [f.caption for f in figures])
+    figure_pieces = await to_ingest_thread(_figure_pieces, [f.text for f in figures])
     enforce_chunk_limit(len(pieces) + len(table_pieces) + len(figure_pieces))
-    _capture_result_page_texts(doc, source_name, content_type, page_texts_out)
+    picture_texts = texts_by_page(doc.images or [], figures)
+    _capture_result_page_texts(doc, source_name, content_type, page_texts_out, picture_texts)
 
     # One EXTRACT event per file so progress subscribers show "extracted N pages"
     # before embedding; result.pages, or the chunk count for non-paginated docs.

@@ -245,6 +245,7 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         group=SettingGroup.INGEST,
         help_text=(
             "Caption each PDF figure with the vision model and index it as its own chunk; "
+            "a picture with no caption still gets OCR, unless OCR is off; "
             "needs a vision model (changes invalidate the index)"
         ),
     ),

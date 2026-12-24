@@ -23,6 +23,7 @@ from lilbee.core.config.enums import OcrMode
 from lilbee.data.store import REMOVED_REASON, FailedPage, HeldOut, HeldRecord
 from lilbee.data.types import ExtractMode, OcrBackendName
 from lilbee.runtime.progress import OcrBackendUsed
+from lilbee.vision import FIGURE_CAPTION_PROMPT, OCR_PROMPT
 from tests._closing_run import closing_run
 from tests._held import (
     ENGINE_ERROR,
@@ -6759,14 +6760,16 @@ class TestFigureCaptions:
         assert kwargs["cancel"] is cancel
         assert kwargs["timeout"] == cfg.ocr_timeout
 
-    async def test_the_small_duplicate_in_one_box_is_not_captioned(self, captioned, isolated_env):
+    async def test_the_small_duplicate_in_one_box_is_read_by_ocr(self, captioned, isolated_env):
         images = [
             _make_image(2, (1, 2, 3, 4), b"s" * 5, index=0),
             _make_image(2, (1, 2, 3, 4), b"L" * 50, index=1),
         ]
-        records = await self._ingest(isolated_env, images)
-        assert captioned.call_count == 1
-        assert records[-1]["chunk"] == "caption of 50 bytes"
+        await self._ingest(isolated_env, images)
+        assert [(c.args[0], c.args[2]) for c in captioned.call_args_list] == [
+            (b"L" * 50, FIGURE_CAPTION_PROMPT),
+            (b"s" * 5, OCR_PROMPT),
+        ]
 
     async def test_setting_off_makes_no_vision_call_and_no_figure_chunk(
         self, captioned, isolated_env, monkeypatch
@@ -6812,15 +6815,17 @@ class TestFigureCaptions:
         records = await self._ingest(isolated_env, [_make_image(1, (0, 0, 9, 9), b"png")])
         assert len(records) == 1
 
-    async def test_an_image_on_a_scanned_page_is_not_captioned(self, captioned, isolated_env):
+    async def test_an_image_on_a_scanned_page_is_read_by_ocr(self, captioned, isolated_env):
         images = [_make_image(1, (0, 0, 9, 9), b"scan"), _make_image(2, (0, 0, 9, 9), b"fig")]
         with (
             mock.patch("lilbee.data.extract.document._scanned_pages", return_value=[1]),
             mock.patch("lilbee.data.extract.document._page_sizes", return_value={1: (10.0, 10.0)}),
         ):
-            records = await self._ingest(isolated_env, images)
-        assert [c.args[0] for c in captioned.call_args_list] == [b"fig"]
-        assert records[-1]["page_start"] == 2
+            await self._ingest(isolated_env, images)
+        assert [(c.args[0], c.args[2]) for c in captioned.call_args_list] == [
+            (b"fig", FIGURE_CAPTION_PROMPT),
+            (b"scan", OCR_PROMPT),
+        ]
 
     async def test_a_figure_smaller_than_its_scanned_page_is_captioned(
         self, captioned, isolated_env
@@ -6836,7 +6841,7 @@ class TestFigureCaptions:
         assert [c.args[0] for c in captioned.call_args_list] == [b"chart"]
         assert records[-1]["page_start"] == 1
 
-    async def test_a_scan_after_a_larger_first_page_is_not_captioned(self, captioned, isolated_env):
+    async def test_a_scan_after_a_larger_first_page_is_read_by_ocr(self, captioned, isolated_env):
         images = [
             _make_image(1, (100, 800, 500, 1100), b"chart"),
             _make_image(2, (5, 5, 295, 395), b"scan"),
@@ -6847,7 +6852,10 @@ class TestFigureCaptions:
             mock.patch("lilbee.data.extract.document._page_sizes", return_value=sizes),
         ):
             await self._ingest(isolated_env, images)
-        assert [c.args[0] for c in captioned.call_args_list] == [b"chart"]
+        assert [(c.args[0], c.args[2]) for c in captioned.call_args_list] == [
+            (b"chart", FIGURE_CAPTION_PROMPT),
+            (b"scan", OCR_PROMPT),
+        ]
 
     def test_page_sizes_reads_the_size_of_each_page(self):
         from xberg import PageDimensions, PageInfo, PageStructure, PageUnitType
@@ -6914,11 +6922,10 @@ class TestFigureCaptions:
         assert captioned.call_count == 1
         assert [(r["chunk"], r["page_start"]) for r in records[1:]] == [("caption of 4 bytes", 1)]
 
-    async def test_a_tiny_icon_is_not_captioned(self, captioned, isolated_env):
+    async def test_a_tiny_icon_is_read_by_ocr_and_not_captioned(self, captioned, isolated_env):
         icon = _make_image(1, (400, 700, 408, 708), b"icon", size=(8, 8))
-        records = await self._ingest(isolated_env, [icon])
-        assert captioned.call_count == 0
-        assert len(records) == 1
+        await self._ingest(isolated_env, [icon])
+        assert [c.args[2] for c in captioned.call_args_list] == [OCR_PROMPT]
 
     async def test_a_file_that_is_not_a_pdf_is_not_captioned(self, captioned, isolated_env):
         records = await self._ingest(
@@ -6957,6 +6964,8 @@ class TestFigureCaptions:
         assert extraction_config(ExtractMode.PAGINATED).images is None
         monkeypatch.setattr(cfg, "figure_captions", True)
         assert extraction_config(ExtractMode.PAGINATED).images.extract_images is True
+        assert extraction_config(ExtractMode.PAGINATED).images.run_ocr_on_images is True
+        assert extraction_config(ExtractMode.PAGINATED, True).images.run_ocr_on_images is False
         monkeypatch.setattr(cfg, "vision_model", "")
         assert extraction_config(ExtractMode.PAGINATED).images is None
 
@@ -7392,7 +7401,7 @@ class TestPageTextAccumulator:
 
         pages: list = []
         doc = ExtractedDocument(content="  \n\t ", mime_type="text/plain")
-        _capture_result_page_texts(doc, "blank.txt", "text", pages)
+        _capture_result_page_texts(doc, "blank.txt", "text", pages, {})
         assert pages == []
 
 

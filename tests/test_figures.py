@@ -1,4 +1,4 @@
-"""Picking and captioning the figures of an extracted PDF."""
+"""Picking and reading the figures of an extracted PDF."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from unittest import mock
 
 import pytest
 
-from lilbee.data.extract.figures import Figure, caption_figures, pick_figures
+from lilbee.data.extract.figures import Figure, pick_figures, read_figures, texts_by_page
 from lilbee.providers.base import ProviderError
 from lilbee.runtime.cancellation import TaskCancelledError
 
@@ -118,42 +118,153 @@ class TestPickFigures:
         assert pick_figures([unknown, half_known], [], PAGES) == [unknown, half_known]
 
 
-class TestCaptionFigures:
+def _read(
+    provider, picked, images=None, *, ocr="ocr", text_pages=(1, 2, 3), sizes=PAGES, timeout=0.0
+):
+    return read_figures(
+        picked,
+        picked if images is None else images,
+        provider,
+        "m",
+        ocr_prompt=ocr,
+        text_pages=set(text_pages),
+        page_sizes=sizes,
+        timeout=timeout,
+        cancel=None,
+    )
+
+
+def _requests(provider):
+    return [(c.args[0], c.args[2]) for c in provider.vision_ocr.call_args_list]
+
+
+def _answers(provider, captions):
+    """Answer each caption request from *captions* by picture, and each OCR request with words."""
+
+    def answer(data, model, prompt, **kwargs):
+        if prompt == "ocr":
+            return f"words of {data.decode()}"
+        result = captions[data]
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    provider.vision_ocr.side_effect = answer
+
+
+class TestTextsByPage:
+    def test_each_page_that_shows_a_picture_gets_its_text_once(self):
+        images = [_image(page, (0, 0, 9, 9), b"logo") for page in (1, 1, 2)]
+        images += [_image(2, (0, 0, 9, 9), b"unread"), _image(None, (0, 0, 9, 9), b"logo")]
+        figures = [Figure(1, "a logo", b"logo")]
+        assert texts_by_page(images, figures) == {1: ["a logo"], 2: ["a logo"]}
+
+
+class TestReadFigures:
+    def test_a_failed_ocr_request_of_any_kind_leaves_the_picture_out(self, caplog):
+        provider = _provider()
+        provider.vision_ocr.side_effect = [RuntimeError("broken reply"), "words"]
+        images = [_image(1, (0, 0, 1, 1), b"a"), _image(2, (0, 0, 2, 2), b"b")]
+        with caplog.at_level("WARNING"):
+            figures = _read(provider, [], images)
+        assert figures == [Figure(2, "words", b"b")]
+        assert "Could not read a picture on page 1" in caplog.text
+
+    def test_a_cancel_from_an_ocr_request_stops_the_run(self):
+        provider = _provider()
+        provider.vision_ocr.side_effect = TaskCancelledError
+        with pytest.raises(TaskCancelledError):
+            _read(provider, [], [_image(1, (0, 0, 1, 1), b"a")])
+
     def test_an_image_with_no_page_number_gets_no_vision_call(self):
         provider = _provider()
-        figures = caption_figures(
-            [_image(None, (0, 0, 1, 1), b"png")], provider, "m", timeout=7.0, cancel=None
-        )
-        assert figures == []
+        assert _read(provider, [_image(None, (0, 0, 1, 1), b"png")]) == []
         provider.vision_ocr.assert_not_called()
 
-    def test_captions_each_image_and_strips_the_text(self):
+    def test_reads_each_image_and_strips_the_text(self):
         provider = _provider()
         provider.vision_ocr.return_value = "  a bar chart \n"
-        figures = caption_figures(
-            [_image(3, (0, 0, 1, 1), b"png")], provider, "m", timeout=7.0, cancel=None
-        )
-        assert figures == [Figure(page=3, caption="a bar chart")]
+        figures = _read(provider, [_image(3, (0, 0, 1, 1), b"png")], timeout=7.0)
+        assert figures == [Figure(3, "a bar chart", b"png")]
+        assert provider.vision_ocr.call_count == 1
+        assert provider.vision_ocr.call_args.args[:2] == (b"png", "m")
         assert provider.vision_ocr.call_args.kwargs == {"timeout": 7.0, "cancel": None}
+
+    @pytest.mark.parametrize("failure", [ProviderError("server down"), "   "])
+    def test_a_picture_with_no_caption_is_read_by_ocr(self, failure):
+        provider = _provider()
+        _answers(provider, {b"a": failure})
+        figures = _read(provider, [_image(1, (0, 0, 1, 1), b"a")])
+        assert figures == [Figure(1, "words of a", b"a")]
 
     def test_a_provider_failure_skips_that_figure_and_goes_on(self, caplog):
         provider = _provider()
-        provider.vision_ocr.side_effect = [ProviderError("server down"), "a map"]
+        _answers(provider, {b"a": ProviderError("server down"), b"b": "a map"})
         images = [_image(1, (0, 0, 1, 1), b"a"), _image(2, (0, 0, 2, 2), b"b")]
         with caplog.at_level("WARNING"):
-            figures = caption_figures(images, provider, "m", timeout=0.0, cancel=None)
-        assert figures == [Figure(page=2, caption="a map")]
-        assert "Skipped a figure on page 1: server down" in caplog.text
+            figures = _read(provider, images, ocr=None)
+        assert figures == [Figure(2, "a map", b"b")]
+        assert "Vision request failed for a figure on page 1: server down" in caplog.text
 
-    def test_a_blank_caption_gives_no_figure(self):
+    def test_no_ocr_prompt_sends_no_ocr_request(self):
+        provider = _provider()
+        _answers(provider, {})
+        figures = _read(provider, [], [_image(1, (0, 0, 9, 9), b"a")], ocr=None)
+        assert figures == []
+        provider.vision_ocr.assert_not_called()
+
+    def test_every_other_picture_is_read_and_no_copy_of_a_captioned_one(self):
+        provider = _provider()
+        _answers(provider, {b"chart": "a chart"})
+        chart = _image(1, (0, 0, 9, 9), b"chart")
+        copy = _image(2, (0, 0, 9, 9), b"chart")
+        same_box = _image(1, (0, 0, 9, 9), b"under", index=1)
+        unplaced = _image(None, (0, 0, 9, 9), b"loose")
+        figures = _read(provider, [chart], [chart, copy, same_box, unplaced])
+        assert figures == [Figure(1, "a chart", b"chart"), Figure(1, "words of under", b"under")]
+        assert [data for data, _ in _requests(provider)] == [b"chart", b"under"]
+
+    def test_a_repeated_picture_is_read_once_and_placed_on_each_of_its_pages(self):
+        provider = _provider()
+        _answers(provider, {})
+        logos = [_image(page, (0, 0, 9, 9), b"logo") for page in (3, 1, 3)]
+        figures = _read(provider, [], logos)
+        assert figures == [
+            Figure(1, "words of logo", b"logo"),
+            Figure(3, "words of logo", b"logo"),
+        ]
+        assert provider.vision_ocr.call_count == 1
+
+    @pytest.mark.parametrize(
+        ("height", "text_pages", "read"),
+        [
+            pytest.param(85, (1,), False, id="page-sized-on-a-text-page"),
+            pytest.param(84, (1,), True, id="under-the-page-size"),
+            pytest.param(85, (), True, id="page-sized-on-a-page-with-no-text"),
+        ],
+    )
+    def test_a_page_sized_picture_on_a_text_page_is_not_read(self, height, text_pages, read):
+        provider = _provider()
+        _answers(provider, {})
+        image = _image(1, (0, 0, 100, height), b"a")
+        figures = _read(provider, [], [image], text_pages=text_pages, sizes={1: (100.0, 100.0)})
+        assert bool(figures) is read
+
+    def test_a_picture_with_no_box_or_page_size_is_read(self):
+        provider = _provider()
+        _answers(provider, {})
+        boxless = _image(1, None, b"a")
+        unsized = _image(9, (0, 0, 999, 999), b"b")
+        figures = _read(provider, [], [boxless, unsized], text_pages=(1, 9))
+        assert [figure.page for figure in figures] == [1, 9]
+
+    def test_blank_text_gives_no_figure(self):
         provider = _provider()
         provider.vision_ocr.return_value = "   "
-        assert (
-            caption_figures([_image(1, None, b"a")], provider, "m", timeout=0.0, cancel=None) == []
-        )
+        assert _read(provider, [_image(1, None, b"a")]) == []
 
     def test_a_cancel_stops_the_run(self):
         provider = _provider()
         provider.vision_ocr.side_effect = TaskCancelledError
         with pytest.raises(TaskCancelledError):
-            caption_figures([_image(1, None, b"a")], provider, "m", timeout=0.0, cancel=None)
+            _read(provider, [_image(1, None, b"a")])
