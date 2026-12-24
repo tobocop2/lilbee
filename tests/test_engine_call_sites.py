@@ -1939,7 +1939,7 @@ class TestWeightsOnlyChecksUseTheResidentSize:
         warns: bool,
     ) -> None:
         card = dataclasses.replace(SPY_DEVICE, total_bytes=card_bytes, unified=unified)
-        instance = SimpleNamespace(role=WorkerRole.CHAT, runs_on=runs_on)
+        instance = SimpleNamespace(role=WorkerRole.CHAT, runs_on=runs_on, devices=(0,))
         placed = SimpleNamespace(instances=(instance,))
         planning._warn_spilled_roles(
             placed,

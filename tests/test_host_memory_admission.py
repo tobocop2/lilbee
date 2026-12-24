@@ -323,7 +323,7 @@ class TestTheSpillWarningFollowsAdmission:
 
         card = FleetDevice(0, "CUDA", "card", total_vram, total_vram)
         placed = SimpleNamespace(
-            instances=(SimpleNamespace(role=WorkerRole.CHAT, runs_on=RunsOn.CARDS),)
+            instances=(SimpleNamespace(role=WorkerRole.CHAT, runs_on=RunsOn.CARDS, devices=(0,)),)
         )
         planning._warn_spilled_roles(
             placed, {WorkerRole.CHAT}, {WorkerRole.CHAT: _REF}, {WorkerRole.CHAT: LLAMA}, [card]

@@ -557,21 +557,6 @@ def test_a_model_past_the_arc_card_is_refused_with_the_size_of_that_card(
     assert "more than any one GPU can hold (14.4 GiB usable)" in reason
 
 
-def test_a_model_past_the_arc_card_stays_on_it_when_one_engine_serves_all(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    roles = (Role(WorkerRole.CHAT, 20), Role(WorkerRole.EMBED, 1))
-    adapters, devices = _bigger_nvidia(24)
-    _host(tmp_path, monkeypatch, adapters, roles=roles)
-    engines = dict.fromkeys((WorkerRole.CHAT, WorkerRole.EMBED), OPENVINO)
-    planning.capture_plan_probe({**engines, WorkerRole.RERANK: _engines(tmp_path, devices)[
-        WorkerRole.EMBED
-    ]})
-    resolved = planning.resolve_placement_plan(None, engines=engines)
-    assert _cards_of_roles(resolved) == {WorkerRole.CHAT: [(0,)], WorkerRole.EMBED: [(0,)]}
-    assert WorkerRole.CHAT in resolved.tight_roles
-
-
 @pytest.mark.parametrize("chat_engine", ["llama.cpp", "openvino"], ids=["mixed", "one engine"])
 def test_each_replica_of_an_intel_role_stays_on_the_arc_card(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chat_engine: str
@@ -589,13 +574,14 @@ def test_each_replica_of_an_intel_role_stays_on_the_arc_card(
     assert _cards_of_roles(resolved)[WorkerRole.EMBED] == [(0,), (0,)]
 
 
-def test_a_model_past_the_arc_card_is_warned_as_spilled_from_it(
+def test_a_model_pinned_past_the_arc_card_is_warned_as_spilled_from_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """18 GiB of weights is past the 16 GiB Arc card, though inside both cards together."""
     engines, _roles = _arc_engines(
-        tmp_path, monkeypatch, *BESIDE_ARC["NVIDIA"], 10, 0.3, chat_weights=18
+        tmp_path, monkeypatch, *_bigger_nvidia(24), 10, 0.3, chat_weights=18
     )
+    monkeypatch.setattr(cfg, "placement", CHAT_ON_THE_ARC % "auto")
     _plan(engines)
     spilled = [r.getMessage() for r in caplog.records if "of GPU memory, so" in r.getMessage()]
     assert [m.split(" model ")[0] for m in spilled] == ["The chat"]

@@ -249,7 +249,7 @@ class TestAutoPlansOnTheRemainingCards:
             unplaceable_roles=(WorkerRole.VISION,),
         )
         inputs = [
-            ModelPlacementInput(WorkerRole.CHAT, GIB, own_gpu=True),
+            ModelPlacementInput(WorkerRole.CHAT, GIB, cards=frozenset()),
             ModelPlacementInput(WorkerRole.VISION, 8 * GIB),
         ]
         reasons = planning._auto_roles_past_named(placed, inputs, (), frozenset({WorkerRole.EMBED}))

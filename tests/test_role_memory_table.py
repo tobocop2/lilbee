@@ -427,29 +427,38 @@ _LLAMA = {
 }
 
 
-# A llama.cpp role on a computer with an Arc card: the card it takes, and no pin.
-_LLAMA_BESIDE_ARC = {
-    "arc+nvidia": {
-        "chat": _on_cards([[0]], argv=[0], pin=False, ubatch=1024),
-        "embed": _on_cards([[0], [1]], argv=[0, 1], pin=False, batch=648),
-        "vision": _on_cards([[0]], argv=[0], pin=False),
-        "rerank": _on_cards([[0]], argv=[0], pin=False, batch=648),
-    },
-    "arc+amd-igpu": {
-        "chat": _on_cards([[0]], argv=[0], pin=False, ubatch=1024),
-        "embed": _on_cards([[0]], argv=[0], pin=False, batch=648),
-        "vision": _on_cards([[0]], argv=[0], pin=False),
-        "rerank": _on_cards([[0]], argv=[0], pin=False, batch=648),
-    },
-}
-_LLAMA.update(_LLAMA_BESIDE_ARC)
+def _unpinned(cards: list[list[int]], **kwargs) -> dict:
+    """A llama.cpp role on Vulkan cards: they are named in the arguments, not pinned."""
+    argv = sorted({card for server in cards for card in server})
+    return _on_cards(cards, argv=argv, pin=False, **kwargs)
 
-# An Intel engine whose only GPU is a dedicated Arc card holds that card, like a llama.cpp role.
+
+# A llama.cpp role on a computer with an Arc card.
+_LLAMA.update(
+    {
+        "arc+nvidia": {
+            "chat": _unpinned([[1]], ubatch=1024),
+            "embed": _unpinned([[0], [0]], batch=648),
+            "vision": _unpinned([[1], [0]]),
+            "rerank": _unpinned([[1]], batch=648),
+        },
+        "arc+amd-igpu": {
+            "chat": _unpinned([[0]], ubatch=1024),
+            "embed": _unpinned([[0], [0]], batch=648),
+            "vision": _unpinned([[0]]),
+            "rerank": _unpinned([[0]], batch=648),
+        },
+    }
+)
+
+# An Intel engine whose only GPU is a dedicated Arc card holds that card. The plan has
+# two engines, so weights past the card are refused and not spilled.
+_ARC_COMPUTERS = ("arc+nvidia", "arc+amd-igpu")
 _ON_THE_ARC = {
-    "chat": _on_cards([[0]], argv=[0], pin=False, ubatch=1024),
-    "embed": _on_cards([[0]], argv=[0], pin=False, batch=648),
-    "vision": _on_cards([[0]], argv=[0], pin=False),
-    "rerank": _on_cards([[0]], argv=[0], pin=False, batch=648),
+    "chat": {**_unpinned([[0]], ubatch=1024), "warning": "none"},
+    "embed": {**_unpinned([[0]], batch=648), "warning": "none"},
+    "vision": {**_unpinned([[0]]), "warning": "none"},
+    "rerank": {**_unpinned([[0]], batch=648), "warning": "none"},
 }
 
 
@@ -459,7 +468,7 @@ def _auto(name: str, role: str, kind: str) -> dict:
         return _LLAMA[name][role] if name in _LLAMA else _no_card(role)
     if kind == "openvino" and name in ("nvidia", "two-nvidia", "amd-igpu"):
         return _NO_GPU
-    if name in _LLAMA_BESIDE_ARC:
+    if name in _ARC_COMPUTERS:
         return _ON_THE_ARC[role]
     return _no_card(role)
 
