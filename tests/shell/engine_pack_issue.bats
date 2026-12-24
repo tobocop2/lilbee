@@ -153,6 +153,17 @@ skipped ${PACK}: the pins name another version
   [ "$(wc -c < "${POSTED}")" -lt 65536 ]
 }
 
+@test "a raw message of wide characters, above the argument limit in bytes, is compared" {
+  # 45000 characters are under the cap, and their 135000 bytes are above the limit of one argument.
+  printf '€%.0s' $(seq 45000) > "${BATS_TEST_TMPDIR}/raw"
+  echo '[{"number": 4, "title": "Engine pack failed: TEI"}]' > "${ISSUES}"
+  jq -n --rawfile body "${BATS_TEST_TMPDIR}/raw" '{body: $body, comments: []}' > "${VIEW}"
+  LC_ALL=C.UTF-8 run bash "${REPO_ROOT}/scripts/engine_pack_issue.sh" TEI what p c f - < "${BATS_TEST_TMPDIR}/raw"
+  [ "$status" -eq 0 ]
+  [ "$output" = "#4 already says this" ]
+  posted_nothing
+}
+
 @test "outside a workflow the text has no run link" {
   unset GITHUB_RUN_ID
   run bash "${REPO_ROOT}/scripts/engine_pack_issue.sh" TEI what p c f r

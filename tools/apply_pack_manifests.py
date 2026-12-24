@@ -18,7 +18,7 @@ import subprocess
 import sys
 import tempfile
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -256,7 +256,7 @@ def check_file(entry: PackFile, tag: str, asset: dict[str, Any]) -> None:
         raise BatchError(f"The url of {quoted(name)} is not that of its release asset.")
 
 
-def listing_fault(differences: dict[str, Iterable[str]]) -> str:
+def listing_fault(differences: Mapping[str, Iterable[str]]) -> str:
     """How the packs that a manifest lists differ from the packs of its release."""
     lines = [
         f"- {label}: {name_list([quoted(name) for name in sorted(names)])}."
