@@ -871,11 +871,8 @@ def _ik_cells() -> dict[str, dict[str, Any]]:
     return {cell["cell"]: cell for cell in pack_cells("ik")}
 
 
-def test_the_ik_cells_build_the_commit_the_adapter_pins() -> None:
-    pins = pack_pins("ik")
-    assert pins["UPSTREAM_REPO"] == "ikawrakow/ik_llama.cpp"
-    assert pins["UPSTREAM_COMMIT"] == ik_llama.IK_LLAMA_COMMIT
-    assert f"0+git{pins['UPSTREAM_COMMIT'][:12]}" == ik_llama.VERSION
+def test_the_ik_cells_hold_no_copy_of_the_source_pin() -> None:
+    assert not {"UPSTREAM_REPO", "UPSTREAM_COMMIT", "PACK_VERSION"} & set(pack_pins("ik"))
 
 
 def test_the_pack_has_one_cell_for_each_build() -> None:

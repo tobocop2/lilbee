@@ -294,6 +294,11 @@ def _pack_build_cuda_versions() -> set[tuple[int, int]]:
     return {(int(m[1]), int(m[2])) for text in texts for m in _PACK_CUDA_VERSION.finditer(text)}
 
 
+def _engine_versions() -> dict[str, str]:
+    lines = (_ROOT / "engine-versions.env").read_text(encoding="utf-8").splitlines()
+    return dict(line.split("=", 1) for line in lines if "=" in line and not line.startswith("#"))
+
+
 def _uncommented(text: str) -> str:
     return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
 
@@ -307,7 +312,7 @@ def test_the_compute_floor_is_the_default_architecture_list_of_the_pinned_fork()
     recipe = _uncommented(_PACK_RECIPE.read_text(encoding="utf-8"))
     workflow = _uncommented(pack_workflow().read_text(encoding="utf-8"))
     built = linux_build + recipe + workflow
-    assert pack_pins("llama")["UPSTREAM_TAG"] == _FORK_REF_OF_THE_COMPUTE_FLOOR
+    assert _engine_versions()["ENGINE_LLAMA_CPP_REF"] == _FORK_REF_OF_THE_COMPUTE_FLOOR
     assert "-DGGML_NATIVE=OFF" in linux_build
     assert [o for o in _CUDA_ARCHITECTURE_OVERRIDES if o in built] == []
     assert _CUDA_MIN_COMPUTE == (5, 0)
@@ -331,20 +336,14 @@ def test_the_pinned_wheel_version_is_derived_from_the_upstream_tag() -> None:
     assert f"1.{_UPSTREAM_TAG[1:]}.1" == _WHEEL_VERSION
 
 
-def test_the_llama_cells_build_the_source_pin() -> None:
-    env = dict(
-        line.split("=", 1)
-        for line in (_ROOT / "engine-versions.env").read_text(encoding="utf-8").splitlines()
-        if "=" in line and not line.startswith("#")
-    )
-    repo = env["ENGINE_LLAMA_CPP_REPO"].removeprefix("https://github.com/").removesuffix(".git")
-    assert pack_pins("llama")["UPSTREAM_REPO"] == repo
-    assert pack_pins("llama")["UPSTREAM_TAG"] == env["ENGINE_LLAMA_CPP_REF"]
+def test_the_pin_file_names_the_release_of_the_pinned_wheel_version() -> None:
+    lines = (_ROOT / "engines" / "llama.env").read_text(encoding="utf-8").splitlines()
+    assert f"LLAMA_PACK_TAG={_UPSTREAM_TAG}" in lines
+
+
+def test_the_llama_cells_hold_no_copy_of_the_source_pin() -> None:
+    assert not {"UPSTREAM_REPO", "UPSTREAM_TAG", "PACK_VERSION"} & set(pack_pins("llama"))
     assert [cell["cell"] for cell in _pack_matrix() if "asset" in cell] == []
-
-
-def test_the_pinned_wheel_version_is_the_version_the_llama_cells_build() -> None:
-    assert pack_pins("llama")["WHEEL_VERSION"] == _WHEEL_VERSION
 
 
 def test_every_llama_pack_in_the_shipped_table_has_a_cell_in_the_pack_cells() -> None:
