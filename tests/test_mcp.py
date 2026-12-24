@@ -2594,7 +2594,7 @@ class TestWikiProgressOverMcp:
         sent = await self._notifications(ctx, 4)
         assert [(k["progress"], k["total"]) for k in sent] == [
             (0.0, 2.0),
-            (1.0, 3.0),
+            (1.0, 2.0),
             (2.0, 3.0),
             (3.0, 3.0),
         ]

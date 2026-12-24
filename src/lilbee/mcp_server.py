@@ -143,8 +143,8 @@ from lilbee.runtime.progress import (
     EventType,
     ProgressEvent,
     SseErrorCode,
-    WikiPhase,
     WikiPageEvent,
+    WikiPhase,
     WikiPhaseEvent,
 )
 from lilbee.server import handlers
@@ -1295,7 +1295,7 @@ async def _run_wiki_job(
             elif isinstance(data, WikiPageEvent) and total is not None:
                 # A build can add turns after its generate phase named the count.
                 left = data.total - data.current
-                total = max(total, float(sent + 1 + left + trailing_steps))
+                total = max(total, float(sent + left + trailing_steps))
             future = asyncio.run_coroutine_threadsafe(
                 ctx.report_progress(progress=float(sent), total=total, message=line), loop
             )

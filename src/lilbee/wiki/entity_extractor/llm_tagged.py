@@ -18,10 +18,14 @@ if TYPE_CHECKING:
 LLM_SUBJECT_TYPE = "SUBJECT"
 
 # Characters of scripts that put no space between words.
-_UNSPACED_RE = regex.compile(
-    r"[\p{Han}\p{Hiragana}\p{Katakana}\p{Line_Break=SA}\p{Line_Break=ID}\p{Line_Break=CJ}]"
-)
-_WORD_RE = regex.compile(r"[\p{L}\p{M}\p{N}]")
+_UNSPACED = r"[\p{Han}\p{Hiragana}\p{Katakana}\p{Line_Break=SA}\p{Line_Break=ID}\p{Line_Break=CJ}]"
+_UNSPACED_RE = regex.compile(_UNSPACED)
+_WORD = r"[\p{L}\p{M}\p{N}]"
+_WORD_RE = regex.compile(_WORD)
+# A run of word characters of the scripts that put spaces between words.
+_TOKEN_RE = regex.compile(f"[{_WORD}--{_UNSPACED}]+", regex.V1)
+# From this many labels, one pass that indexes the words costs less than a scan for each label.
+_INDEX_MIN_LABELS = 32
 # A particle follows a Hangul name, and a clitic precedes an Arabic or Hebrew one.
 _JOINS_AFTER_RE = regex.compile(r"\p{Hangul}")
 _JOINS_BEFORE_RE = regex.compile(r"[\p{Arabic}\p{Hebrew}]")
@@ -37,11 +41,18 @@ def _spaced_word_char(char: str) -> bool:
     return bool(_WORD_RE.match(char)) and not _UNSPACED_RE.match(char)
 
 
+def _bounds(needle: str) -> tuple[bool, bool]:
+    """Whether a word boundary must precede and follow folded *needle*."""
+    first, last = needle[0], needle[-1]
+    return (
+        _spaced_word_char(first) and not _JOINS_BEFORE_RE.match(first),
+        _spaced_word_char(last) and not _JOINS_AFTER_RE.match(last),
+    )
+
+
 def _names(text: str, needle: str) -> bool:
     """Whether folded *text* holds folded *needle* as whole words, where words are spaced."""
-    first, last = needle[0], needle[-1]
-    bound_left = _spaced_word_char(first) and not _JOINS_BEFORE_RE.match(first)
-    bound_right = _spaced_word_char(last) and not _JOINS_AFTER_RE.match(last)
+    bound_left, bound_right = _bounds(needle)
     start = text.find(needle)
     while start != -1:
         end = start + len(needle)
@@ -53,10 +64,37 @@ def _names(text: str, needle: str) -> bool:
     return False
 
 
-def _chunks_naming(texts: list[str], needle: str) -> list[int]:
-    """The indices of the folded *texts* that name folded *needle*."""
-    # The substring test is far cheaper than the boundary test, so it goes first.
-    return [i for i, text in enumerate(texts) if needle in text and _names(text, needle)]
+def _whole_tokens(needle: str) -> list[str]:
+    """The words of folded *needle* that every text naming it holds as whole words."""
+    bound_left, bound_right = _bounds(needle)
+    return [
+        match.group()
+        for match in _TOKEN_RE.finditer(needle)
+        if (match.start() > 0 or bound_left) and (match.end() < len(needle) or bound_right)
+    ]
+
+
+class _FoldedTexts:
+    """Folded chunk texts, with their words indexed when many labels are looked up."""
+
+    def __init__(self, texts: list[str], label_count: int) -> None:
+        self._texts = texts
+        self._postings: dict[str, list[int]] | None = None
+        if label_count >= _INDEX_MIN_LABELS:
+            self._postings = {}
+            for index, text in enumerate(texts):
+                for token in set(_TOKEN_RE.findall(text)):
+                    self._postings.setdefault(token, []).append(index)
+
+    def naming(self, needle: str) -> list[int]:
+        """The indices of the texts that name folded *needle*."""
+        candidates: Iterable[int] = range(len(self._texts))
+        tokens = _whole_tokens(needle) if self._postings is not None else []
+        if self._postings is not None and tokens:
+            candidates = min((self._postings.get(token, []) for token in tokens), key=len)
+        texts = self._texts
+        # The substring test is far cheaper than the boundary test, so it goes first.
+        return [i for i in candidates if needle in texts[i] and _names(texts[i], needle)]
 
 
 def _labels_by_slug(labels: Iterable[str]) -> dict[str, list[str]]:
@@ -76,10 +114,11 @@ def ground_subjects(labels: Iterable[str], chunks: list[SearchChunk]) -> list[Ex
     A label the text does not name and one that fails the label sanity gate are
     dropped, so a declared subject is never a page the source cannot back.
     """
-    texts = [_fold(chunk.chunk) for chunk in chunks]
+    by_slug = _labels_by_slug(labels)
+    texts = _FoldedTexts([_fold(chunk.chunk) for chunk in chunks], len(by_slug))
     grounded: list[ExtractedEntity] = []
-    for slug, spellings in _labels_by_slug(labels).items():
-        hits = {label: _chunks_naming(texts, _fold(label)) for label in spellings}
+    for slug, spellings in by_slug.items():
+        hits = {label: texts.naming(_fold(label)) for label in spellings}
         found = sorted(set().union(*hits.values()))
         if found:
             grounded.append(

@@ -16,6 +16,7 @@ from lilbee.core.text import SLUG_MAX_BYTES, make_slug
 from lilbee.data.store import SearchChunk
 from lilbee.providers.base import ChatResult, FinishReason
 from lilbee.wiki.entity_extractor import ChunkRef, EntityKind, ExtractedEntity
+from lilbee.wiki.entity_extractor import llm_tagged
 from lilbee.wiki.entity_extractor.llm_tagged import (
     LLM_SUBJECT_TYPE,
     LlmTaggedExtractor,
@@ -248,10 +249,25 @@ HINDI_NAME = "राम"
         ("กรุง", "ไปกรุงเทพ", True),
     ],
 )
+@pytest.mark.parametrize("index_from", [1, 1000], ids=["indexed", "scanned"])
 def test_a_label_is_named_only_as_whole_words_where_words_are_spaced(
-    label: str, text: str, named: bool
+    label: str, text: str, named: bool, index_from: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(llm_tagged, "_INDEX_MIN_LABELS", index_from)
     assert bool(ground_subjects([label], [_chunk(text)])) is named
+
+
+def test_many_labels_at_once_find_what_each_finds_alone() -> None:
+    labels = [f"Ledger{i} Orchard" for i in range(40)] + ["Ledger1", JAPANESE_PLACE, "US law"]
+    chunks = [
+        _chunk("ledger1 orchard and LEDGER2 ORCHARD", 0),
+        _chunk(f"{JAPANESE_SENTENCE} The US law.", 1),
+        _chunk("Ledger10 Orchards", 2),
+    ]
+    together = {s.slug: s.chunk_refs for s in ground_subjects(labels, chunks)}
+    alone = {s.slug: s.chunk_refs for label in labels for s in ground_subjects([label], chunks)}
+    assert together == alone
+    assert len(together) == 5
 
 
 def test_the_spellings_of_one_slug_are_one_subject_that_counts_every_spelling() -> None:
