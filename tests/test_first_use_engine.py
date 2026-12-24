@@ -471,7 +471,10 @@ def test_a_cancel_during_the_tool_download_carries_the_installed_pack(
         _install_llama(updates, retries, cancel)
     built = cancelled.value.built
     assert built.engine == EngineName.LLAMA.value
-    assert built in EngineStore(engines_root(cfg.models_dir)).installed()
+    stored = EngineStore(engines_root(cfg.models_dir)).installed()
+    assert [(b.engine, b.version, b.backend) for b in stored] == [
+        (built.engine, built.version, built.backend)
+    ]
     assert updates == [50.0]
     assert retries == ["Transfer failed: reset. Attempt 1 of 3 failed; trying again."]
     assert cancels == [cancel]
