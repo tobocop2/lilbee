@@ -14,7 +14,7 @@ import pytest
 
 from lilbee.providers.fleet.devices import FleetDevice
 from lilbee.providers.fleet.engines import LLAMA
-from lilbee.providers.roles import RoleTarget, RunsOn, WorkerRole
+from lilbee.providers.roles import RunsOn, WorkerRole
 
 _GB = 1024**3
 _REF = "some-org/some-model"

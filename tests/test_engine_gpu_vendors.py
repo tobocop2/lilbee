@@ -285,7 +285,7 @@ def test_only_a_role_on_a_card_is_warned_as_spilled_from_it(
     if chat_on_the_card:
         engines[WorkerRole.CHAT] = engines[WorkerRole.EMBED]
     _plan(engines)
-    spilled = [r.getMessage() for r in caplog.records if "GPU memory" in r.getMessage()]
+    spilled = [r.getMessage() for r in caplog.records if "of GPU memory, so" in r.getMessage()]
     assert [m.split(" model ")[0] for m in spilled] == warned
 
 
@@ -315,3 +315,29 @@ def test_placement_show_places_chat_on_the_intel_gpu_with_no_complaint(
     assert "does not fit" not in out
     assert "no GPU that it can use" not in out
     assert "lists a different card" not in out
+
+
+def test_a_role_that_does_not_fit_is_not_refused_beside_a_role_off_the_cards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    roles = (Role(WorkerRole.CHAT, 1), Role(WorkerRole.EMBED, 2), Role(WorkerRole.RERANK, 2))
+    _host(tmp_path, monkeypatch, [IGPU, NVIDIA], roles=roles)
+    engines = _engines(tmp_path, NVIDIA_CUDA, roles)
+    engines[WorkerRole.RERANK] = engines[WorkerRole.EMBED]
+    planning.capture_plan_probe(engines)
+    reasons = planning.resolve_placement_plan(None, engines=engines).unplaceable_reasons
+    assert "beside the other models (embed)" in reasons[WorkerRole.RERANK]
+
+
+@pytest.mark.parametrize(
+    ("adapters", "off_cards"),
+    [([ARC], False), ([IGPU, NVIDIA], True)],
+    ids=["Intel card only", "NVIDIA card beside Intel"],
+)
+def test_a_loader_card_with_no_name_is_matched_to_its_vendor(
+    monkeypatch: pytest.MonkeyPatch, adapters: list[VulkanDevice], off_cards: bool
+) -> None:
+    monkeypatch.setattr(gpu_select, "_enumerate_vulkan_devices", lambda: list(adapters))
+    cards = planning._loader_devices(None)
+    assert [card.name for card in cards] == [""] * len(adapters)
+    assert planning._runs_off_cards(OPENVINO, cards) is off_cards

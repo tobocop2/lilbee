@@ -37,9 +37,7 @@ def _no_estimate(
     raise AssertionError(f"{role} was sized for a card")
 
 
-_CPU_EMBED_INSTANCE = InstancePlan(
-    WorkerRole.EMBED, (), (), 0, RoleTarget.CPU, runs_on=RunsOn.CPU
-)
+_CPU_EMBED_INSTANCE = InstancePlan(WorkerRole.EMBED, (), (), 0, RoleTarget.CPU, runs_on=RunsOn.CPU)
 
 
 def _role_draft(plan: InstancePlan, _ref, _by, **_k) -> SimpleNamespace:

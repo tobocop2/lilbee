@@ -3079,7 +3079,7 @@ def build_single_role_launch(
     binary = engine.binary()
     with _one_engine_per_pass(engine=engine):
         target = (
-            _runnable_target(engine, RoleTarget.GPU)
+            _runnable_target(engine)
             if entry is None or entry.target is RoleTarget.AUTO
             else entry.device_target
         )
@@ -3784,16 +3784,15 @@ def _engine_targets(engine: EngineAdapter) -> frozenset[RoleTarget]:
     return current.targets[engine.name]
 
 
-def _runnable_target(engine: EngineAdapter, planned: RoleTarget) -> RoleTarget:
-    """*planned* for a role with no named target, or the CPU when the build lists no GPU.
+def _runnable_target(engine: EngineAdapter) -> RoleTarget:
+    """The GPU for a role with no named target, or the CPU when the build lists no GPU.
 
-    The plan default is the GPU. A build that lists the CPU and no GPU, such as OVMS without
-    an Intel display, cannot run it. A build that lists neither (NPU only) keeps its plan.
+    A build that lists the CPU and no GPU, such as OVMS without an Intel display, cannot
+    run on the GPU. A build that lists neither (NPU only) keeps the GPU.
     """
-    if planned is not RoleTarget.GPU:
-        return planned
     listed = _engine_targets(engine)
-    return RoleTarget.CPU if RoleTarget.CPU in listed and RoleTarget.GPU not in listed else planned
+    cpu_only = RoleTarget.CPU in listed and RoleTarget.GPU not in listed
+    return RoleTarget.CPU if cpu_only else RoleTarget.GPU
 
 
 def _pass_engine_identity(engine: EngineAdapter) -> str:
@@ -4506,7 +4505,8 @@ def _auto_roles_past_named(
 ) -> dict[WorkerRole, str]:
     """The reason for each auto role left out beside the *named* roles and the auto roles placed."""
     sizes = {model.role: model.est_vram_bytes for model in inputs}
-    holders = {*named, *(inst.role for inst in placed.instances)}
+    own_gpu = {model.role for model in inputs if model.own_gpu}
+    holders = {*named, *(inst.role for inst in placed.instances)} - own_gpu
     beside = ", ".join(sorted(role.value for role in holders))
     return {
         role: f"{role.value}: needs {memory_size_text(sizes[role])}, which does not fit in the "
@@ -4601,7 +4601,7 @@ def _with_run_locations(
             instances.append(replace(inst, runs_on=runs_on))
         elif inst.devices:
             instances.append(replace(inst, runs_on=RunsOn.CARDS))
-        elif _runnable_target(engine, inst.target) is RoleTarget.CPU:
+        elif _runnable_target(engine) is RoleTarget.CPU:
             instances.append(replace(inst, target=RoleTarget.CPU, runs_on=RunsOn.CPU))
         elif _runs_off_cards(engine, devices) and RoleTarget.GPU not in _engine_targets(engine):
             refusals[inst.role] = no_gpu_reason(inst.role, engine.name)
@@ -4932,8 +4932,17 @@ def _roles_without_a_pin(
 
 def _runs_off_cards(engine: EngineAdapter, devices: Iterable[FleetDevice]) -> bool:
     """Whether *engine* picks its own GPU and cannot use every one of *devices*."""
+    from lilbee.providers.fleet.gpu_select import vulkan_adapters_of
+
     vendors = engine.gpu_vendors
-    return vendors is not None and any(HostCards.vendor_of(d) not in vendors for d in devices)
+    if vendors is None:
+        return False
+    # A loader card can have no name, so its loader index says whose it is.
+    loader = {adapter.index for adapter in vulkan_adapters_of(vendors)}
+    return any(
+        d.index not in loader if d.from_loader else HostCards.vendor_of(d) not in vendors
+        for d in devices
+    )
 
 
 def _pin_reaches(engine: EngineAdapter, devices: list[FleetDevice]) -> bool:
@@ -5403,7 +5412,12 @@ def _unplaceable_reasons(
                 "Use a smaller model."
             )
         else:
-            others = ", ".join(sorted({inst.role.value for inst in placement.instances}))
+            holders = {
+                inst.role.value
+                for inst in placement.instances
+                if inst.runs_on is not RunsOn.OWN_GPU
+            }
+            others = ", ".join(sorted(holders))
             reasons[role] = (
                 f"{role.value} model {model} needs {memory_size_text(charges[role])}, but the "
                 f"GPU with the most room has {memory_size_text(room)} left beside the other "
