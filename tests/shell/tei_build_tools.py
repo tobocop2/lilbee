@@ -46,7 +46,6 @@ WHEEL = """import pathlib, sys, zipfile
 import packaging
 assert sys.argv[1] == "pack" and sys.argv[3] == "-d", sys.argv
 tree, out = pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[4])
-out.mkdir(parents=True, exist_ok=True)
 with zipfile.ZipFile(out / "lilbee_engine_tei-99-py3-none-any.whl", "w") as archive:
     for path in sorted(tree.rglob("*")):
         if path.is_file():
