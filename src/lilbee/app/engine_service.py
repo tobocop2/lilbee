@@ -973,7 +973,9 @@ def _install_adapter(
             raise EngineRefusedError(
                 f"Engine {name} ships with lilbee. There is nothing to install."
             )
-        return _install_llama_pack(wheel, on_update, on_retry, cancel)
+        pack = _install_llama_pack(wheel, on_update, on_retry, cancel)
+        _install_tools(name, pack, on_update, on_retry, cancel)
+        return pack
     host = refresh_session_host()
     gate = choice.install_answer(adapter, host)
     if not gate.ok:

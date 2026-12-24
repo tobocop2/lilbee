@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import re
 import stat
 import sys
+import tarfile
 import threading
 import zipfile
+from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -23,12 +27,13 @@ from lilbee.cli import app as cli_app
 from lilbee.core.config import Config, cfg
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet import binary as binary_mod
-from lilbee.providers.fleet import engine_manifest, first_use
+from lilbee.providers.fleet import engine_manifest, first_use, tool_install
 from lilbee.providers.fleet.binary import (
     EngineTool,
     resolve_engine_tool,
     resolve_gguf_parser,
     resolve_llama_server,
+    resolve_llama_swap,
 )
 from lilbee.providers.fleet.engine_install import engine_install_hint
 from lilbee.providers.fleet.engine_store import EngineStore, engines_root
@@ -68,6 +73,7 @@ def _isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(binary_mod, "_bundled_tool", lambda _tool: None)
     monkeypatch.setattr(binary_mod.shutil, "which", lambda _name: None)
     monkeypatch.setattr(engine_manifest, "MANIFESTS", {})
+    monkeypatch.setattr(tool_install, "_refusals", first_use.RefusedInstalls())
     yield
     for name in Config.model_fields:
         setattr(cfg, name, getattr(snapshot, name))
@@ -96,6 +102,92 @@ def fetched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     monkeypatch.setattr(first_use, "fetch_frozen", fake)
     return calls
+
+
+@pytest.fixture
+def released(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Published linux files of both tools and a download that records each fetch."""
+    folder = tmp_path / "release"
+    folder.mkdir()
+    router = folder / "llama-swap_test_linux_amd64.tar.gz"
+    with tarfile.open(router, "w:gz") as archive:
+        for name, body in (("llama-swap", b"#!/bin/sh\n"), ("LICENSE.md", b"MIT License\n")):
+            info = tarfile.TarInfo(name)
+            info.size = len(body)
+            archive.addfile(info, io.BytesIO(body))
+    parser = folder / "gguf-parser-linux-amd64"
+    parser.write_bytes(b"#!/bin/sh\n")
+    files = {
+        EngineTool.LLAMA_SWAP: (router, tool_install.ArchiveKind.TAR_GZ),
+        EngineTool.GGUF_PARSER: (parser, tool_install.ArchiveKind.BARE),
+    }
+    for tool, (path, kind) in files.items():
+        data = path.read_bytes()
+        asset = tool_install.ToolAsset(
+            path.name, hashlib.sha256(data).hexdigest(), len(data), kind, tool.value
+        )
+        pinned = replace(tool_install.TOOLS[tool], assets={"linux-x86_64": asset})
+        monkeypatch.setitem(tool_install.TOOLS, tool, pinned)
+    calls: list[str] = []
+
+    def fake(url: str, dest: Path, size: int, **_signals: Any) -> Path:
+        calls.append(url.rsplit("/", 1)[-1])
+        dest.mkdir(parents=True, exist_ok=True)
+        copy = dest / calls[-1]
+        copy.write_bytes((folder / calls[-1]).read_bytes())
+        return copy
+
+    monkeypatch.setattr(tool_install, "download_url", fake)
+    return calls
+
+
+def _go_offline(monkeypatch: pytest.MonkeyPatch) -> None:
+    def offline(*_args: object, **_kwargs: object) -> Path:
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(tool_install, "download_url", offline)
+    monkeypatch.setattr(first_use, "fetch_frozen", offline)
+
+
+def _install_by_service() -> None:
+    engine_service.install(EngineName.LLAMA.value)
+
+
+def _install_by_cli() -> None:
+    result = CliRunner().invoke(cli_app, ["engine", "install", "llama.cpp"])
+    assert result.exit_code == 0, result.output
+
+
+@pytest.mark.parametrize(
+    "install", [_install_by_service, _install_by_cli, resolve_llama_server]
+)
+def test_installing_llama_cpp_leaves_both_tools_for_offline_use(
+    install: Callable[[], object], fetched, released, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An old copy on PATH loses to the installed download."""
+    monkeypatch.setattr(
+        binary_mod.shutil, "which", lambda name: None if name == "llama-server" else f"/old/{name}"
+    )
+    install()
+    assert sorted(released) == ["gguf-parser-linux-amd64", "llama-swap_test_linux_amd64.tar.gz"]
+    _go_offline(monkeypatch)
+    for tool, resolve in (
+        (EngineTool.LLAMA_SWAP, resolve_llama_swap),
+        (EngineTool.GGUF_PARSER, resolve_gguf_parser),
+    ):
+        assert resolve() == tool_install.tool_dir(tool) / tool.value
+
+
+def test_a_first_use_gives_the_server_when_a_tool_cannot_download(
+    fetched, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def offline(*_args: object, **_kwargs: object) -> Path:
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(tool_install, "download_url", offline)
+    assert resolve_llama_server().name == "llama-server"
+    for tool in ("llama-swap", "gguf-parser"):
+        assert f"{tool} was not installed" in caplog.text
 
 
 def test_a_missing_engine_installs_the_pack_once_and_the_launch_gets_the_server(fetched) -> None:
@@ -299,7 +391,7 @@ def test_the_served_by_version_is_the_version_the_engine_list_shows(
 
 
 def test_installing_the_pack_reports_bytes_and_retries_and_honours_cancel(
-    fetched, monkeypatch: pytest.MonkeyPatch
+    fetched, released, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     real = first_use.fetch_frozen
     seen: dict[str, Any] = {}

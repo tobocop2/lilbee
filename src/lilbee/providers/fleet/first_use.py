@@ -272,4 +272,17 @@ def first_use_tool(tool: str) -> Path | None:
     except INSTALL_REFUSALS as exc:
         _refusals.remember(key, exc)
         raise
+    _install_helpers()
     return installed_tool(tool)
+
+
+def _install_helpers() -> None:
+    """Install llama-swap and gguf-parser beside the pack; a refusal waits for their lookup."""
+    # circular: tool_install -> first_use via RefusedInstalls
+    from lilbee.providers.fleet import tool_install
+
+    for tool in tool_install.TOOLS:
+        try:
+            tool_install.tool_on_first_use(tool)
+        except tool_install.TOOL_REFUSALS as exc:
+            log.warning("%s was not installed: %s", tool.value, exc)
