@@ -120,7 +120,7 @@ class _XtermModel:
         opened = self.wait_for("Search for commands", start)
         shown = len(self.output())
         self.type(_ESCAPE)
-        # Ctrl+P is ignored while the palette is open, and the repaint of the tab bar ends that.
+        # The app ignores Ctrl+P while the palette is open. The tab bar repaints when it closes.
         if opened:
             assert self.wait_for(_TAB_BAR, shown), "the command palette did not close"
         return opened
