@@ -235,3 +235,13 @@ def test_the_verify_command_refuses_another_cell(
     target = _write(root, tmp_path / "out")
     assert _verify(target, **changed) == 1
     assert problem in capsys.readouterr().err
+
+
+@_POSIX_MODES
+@pytest.mark.parametrize("tag", [_LINUX, _WINDOWS], ids=["tar.gz", "zip"])
+def test_the_listing_states_the_mode_and_size_of_each_member(
+    root: Path, tmp_path: Path, tag: str
+) -> None:
+    members = archive.listing(_write(root, tmp_path / "out", tag))
+    assert members["bin/llama-server"] == archive.Member(0o755, len(b"server"), True)
+    assert members["bin/libggml.so"] == archive.Member(0o644, len(b"library"), True)

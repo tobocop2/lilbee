@@ -50,6 +50,15 @@ class PackError(Exception):
 
 
 @dataclass(frozen=True)
+class Member:
+    """One member of an archive: its permission bits, its size and whether it is a regular file."""
+
+    mode: int
+    size: int
+    regular: bool
+
+
+@dataclass(frozen=True)
 class Pack:
     """What ``pack.json`` states about one archive."""
 
@@ -166,6 +175,21 @@ def read_document(archive: Path) -> dict[str, object]:
         assert member is not None  # a pack.json that is not a file is not a pack
         document = json.loads(member.read())
         return document
+
+
+def _zip_member(info: zipfile.ZipInfo) -> Member:
+    mode = info.external_attr >> 16
+    regular = not info.is_dir() and stat.S_IFMT(mode) in (0, stat.S_IFREG)
+    return Member(stat.S_IMODE(mode), info.file_size, regular)
+
+
+def listing(archive: Path) -> dict[str, Member]:
+    """Each member of *archive* by its name."""
+    if archive.suffix == ".zip":
+        with zipfile.ZipFile(archive) as packed:
+            return {info.filename: _zip_member(info) for info in packed.infolist()}
+    with tarfile.open(archive) as tar:
+        return {m.name: Member(m.mode, m.size, m.isreg()) for m in tar.getmembers()}
 
 
 def verify(archive: Path, pack: Pack) -> None:

@@ -20,7 +20,7 @@ import pytest
 from tests._pack_workflow import pack_cells
 
 _TOOLS = Path(__file__).resolve().parents[1] / "tools/wheel-build"
-_PROJECT = Path(__file__).resolve().parents[1] / "packaging/engine-wheel-ovms/pyproject.toml"
+_PROJECT = Path(__file__).resolve().parents[1] / "packaging/engine-wheel/pyproject.toml"
 _CPU_NAME = "tei-1.9.4-1-linux-x86_64-cpu.tar.gz"
 _MAC_NAME = "tei-1.9.4-1-macos-arm64-metal.tar.gz"
 _EXECUTABLE = 0o755

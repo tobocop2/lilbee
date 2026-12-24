@@ -1,24 +1,26 @@
-"""Copy the server and the licences of one upstream OpenVINO Model Server archive into the engine wheel tree.
+"""Copy the server and the licences of one OpenVINO Model Server archive into the pack root.
 
-Usage: repack_ovms.py <archive> <wheel tree>
+Usage: repack_ovms.py <archive> <pack root>
 
-The archive is the Linux tar file or the Windows zip file of a release. The wheel tree is the folder of the wheel
-project. The Linux script writes:
+The archive is the Linux tar file or the Windows zip file of a release. The pack root is the folder
+that ``pack_archive.py`` writes the pack from. The Linux script writes:
 
-- ``lilbee_engine_ovms/bin/ovms`` and ``lilbee_engine_ovms/lib/``: the server and its libraries.
-- ``LICENSE-ovms``: the licence of the server.
-- ``NOTICE-*``: the licence texts that the install screen needs by name (see ``NOTICES``).
-- ``THIRD-PARTY/ovms/``: every other licence file of the archive.
+- ``bin/ovms`` and ``lib/``: the server and its libraries.
+- ``licenses/LICENSE-ovms``: the licence of the server.
+- ``licenses/NOTICE-*``: the licence texts that the install screen needs by name (see ``NOTICES``).
+- ``licenses/THIRD-PARTY/ovms/``: every other licence file of the archive.
 
-A wheel entry cannot be a link, so each link of ``lib/`` becomes a copy, except a development link (see
-``is_development_link``). The script drops what lilbee does not run (see ``DROPPED``). Any other entry stops the copy.
+A pack member cannot be a link, so each link of ``lib/`` becomes a copy, except a development link
+(see ``is_development_link``). The script drops what lilbee does not run (see ``DROPPED``). Any
+other entry stops the copy.
 
-The Windows script writes the server and every library of the archive to ``lilbee_engine_ovms/bin/``, and the licence
-files as above. It drops what ``WINDOWS_DROPPED`` names. It stops at an ffmpeg library (see ``FFMPEG_LIBRARY``): the
-pack ships no ffmpeg code.
+The Windows script writes the server and every library of the archive to ``bin/``, and the licence
+files as above. It drops what ``WINDOWS_DROPPED`` names. It stops at an ffmpeg library (see
+``FFMPEG_LIBRARY``): the pack ships no ffmpeg code.
 
-The script prints ``SOURCE_DATE_EPOCH=<seconds>``, the time of the server in the archive. The wheel build reads that
-variable and stamps every wheel entry with it, so one archive gives one wheel.
+The script prints ``SOURCE_DATE_EPOCH=<seconds>``, the time of the server in the archive. The pack
+writer reads that variable and stamps every pack member with it, so one upstream archive gives one
+pack.
 """
 
 from __future__ import annotations
@@ -32,14 +34,14 @@ import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath
 
-PACKAGE = "lilbee_engine_ovms"
+LICENCES = "licenses"
 ROOT = "ovms"
 TOOL = "ovms"
 TOOL_MODE = 0o755
 FILE_MODE = 0o644
 LICENCE_DIR = "thirdparty-licenses"
 
-# Licence files that the install screen reads by name, from the archive name to the wheel name.
+# Licence files that the install screen reads by name, from the archive name to the pack name.
 NOTICES = {
     "libgt2.LICENSE.txt": "NOTICE-libgit2",
     "ittnotify-GPL-2.0-only.txt": "NOTICE-ittnotify-GPL-2.0",
@@ -85,6 +87,12 @@ def is_development_link(name: str) -> bool:
     return name.endswith(".so") and _FRONTEND not in name
 
 
+def _licence_path(base: str) -> str:
+    """The pack path of the licence file *base* of the archive."""
+    name = NOTICES.get(base)
+    return f"{LICENCES}/{name}" if name else f"{LICENCES}/THIRD-PARTY/{ROOT}/{base}"
+
+
 def _is_dropped(rel: str) -> bool:
     return any(rule.fullmatch(rel) for rule in DROPPED)
 
@@ -101,14 +109,13 @@ def _place(scratch: Path, rel: str, tree: Path) -> None:
     path = PurePosixPath(rel)
     base = path.name
     if rel == "LICENSE":
-        _copy(source, tree / "LICENSE-ovms", FILE_MODE)
+        _copy(source, tree / LICENCES / "LICENSE-ovms", FILE_MODE)
     elif rel == f"bin/{TOOL}":
-        _copy(source, tree / PACKAGE / "bin" / TOOL, TOOL_MODE)
+        _copy(source, tree / "bin" / TOOL, TOOL_MODE)
     elif len(path.parts) == 2 and path.parts[0] == "lib":
-        _copy(source, tree / PACKAGE / "lib" / base, FILE_MODE)
+        _copy(source, tree / "lib" / base, FILE_MODE)
     elif len(path.parts) == 2 and path.parts[0] == LICENCE_DIR:
-        name = NOTICES.get(base)
-        _copy(source, tree / name if name else tree / "THIRD-PARTY" / ROOT / base, FILE_MODE)
+        _copy(source, tree / _licence_path(base), FILE_MODE)
     else:
         raise SystemExit(f"{rel} is not a file of the server, its libraries or its licences")
 
@@ -124,15 +131,14 @@ def _entries(scratch: Path) -> list[tuple[str, bool]]:
 
 
 def _windows_target(rel: str) -> tuple[str, int]:
-    """The wheel path of the Windows archive file *rel*, and its mode."""
+    """The pack path of the Windows archive file *rel*, and its mode."""
     path = PurePosixPath(rel)
     if rel == "LICENSE":
-        return "LICENSE-ovms", FILE_MODE
+        return f"{LICENCES}/LICENSE-ovms", FILE_MODE
     if len(path.parts) == 2 and path.parts[0] == LICENCE_DIR:
-        name = NOTICES.get(path.name)
-        return name or f"THIRD-PARTY/{ROOT}/{path.name}", FILE_MODE
+        return _licence_path(path.name), FILE_MODE
     if len(path.parts) == 1:
-        return f"{PACKAGE}/bin/{rel}", TOOL_MODE if rel == WINDOWS_TOOL else FILE_MODE
+        return f"bin/{rel}", TOOL_MODE if rel == WINDOWS_TOOL else FILE_MODE
     raise SystemExit(f"{rel} is not a file of the server, its libraries or its licences")
 
 

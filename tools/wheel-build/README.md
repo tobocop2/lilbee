@@ -38,14 +38,15 @@ the same behavior, so a developer can reproduce a CI build off-runner.
   Windows cell that `engines/ovms.env` pins. It repacks the Ubuntu 22 release archive or the
   Windows zip (`repack_ovms.py`: links become files, the headers and the speech library are left
   out, and a Windows archive with an ffmpeg library is refused), adds the Visual C++ runtime on
-  Windows, stamps the project and runs `check_ovms_wheel.py` and the server (`ovms --version`).
+  Windows, writes the archive with `bin/`, `lib/` (Linux), `licenses/` and `pack.json`, and runs
+  `check_ovms_pack.py` and the server of the unpacked archive (`ovms --version`).
   The engine-packs repository runs it through its `scripts/pack.sh`.
 - `pack_lemonade.sh`: builds and checks the Lemonade engine pack of the Linux or Windows
   cell that `engines/lemonade.env` pins. It repacks the Ubuntu release archive or the Windows
   zip (`repack_lemonade.py`: the `lemonade` client is dropped, the licence of each linked
   library is added, and any FastFlowLM file is refused), adds `libdrm_amdgpu.so.1` from the
-  Ubuntu package on Linux, stamps the project and runs `check_lemonade_wheel.py` and the
-  server (`lemond --version` and the `/v1/health` route). The engine-packs repository runs it
+  Ubuntu package on Linux, writes the archive and runs `check_lemonade_pack.py` and the
+  server of the unpacked archive (`lemond --version` and the `/v1/health` route). The engine-packs repository runs it
   through its `scripts/pack.sh`.
 - `check_mistralrs_pack.sh` — unpacks a built mistral.rs pack and checks its name and
   `pack.json`, the macOS floor of the Metal libraries (`metal_floor.py`), the licences, that
@@ -70,8 +71,10 @@ the same behavior, so a developer can reproduce a CI build off-runner.
   libraries for the backend and the host, and starts the server. It refuses a pack that
   holds llama-swap or gguf-parser. `pack_llama.sh` runs it before the pack leaves the build.
 - `pack_mlx.sh` — builds and checks the mlx engine pack of its one macOS cell, in the same
-  way. `mlx_wheel.sh` builds the wheel from the pins of `engines/mlx.env`. The script checks
-  the tag and the licence expression of the wheel, and starts its chat server.
+  way. `mlx_pack.sh` builds the pack root from the pins of `engines/mlx.env`: `bin/`, `python/`,
+  `mlx_embed_server.py` and `licenses/`. delocate reads a throwaway wheel of the tree, and the
+  pack holds no wheel. The script checks the licence expression and the archive, and starts the
+  chat server of the unpacked archive.
 - `pack_common.sh` — the functions that the pack scripts share.
 - `build-tools.constraints` — the pinned Python build tools of the packs.
   `tei-tools-linux.constraints` and `tei-tools-macos.constraints` add the ones that only one
@@ -80,8 +83,8 @@ the same behavior, so a developer can reproduce a CI build off-runner.
   `mlx-tools-macos.constraints` pins uv and delocate for the mlx pack.
   `tei-check-tools.constraints` pins the zstd and LZ4 decoders that the TEI pack check uses on CUDA packs.
   `llama-tools-linux.constraints` does the same for the llama.cpp pack.
-  `windows-bundle-tools.constraints` pins pefile, which the Windows packs of mistral.rs and
-  llama.cpp use to read import tables. It is not a build tool. A Windows pack prunes each
+  `windows-bundle-tools.constraints` pins pefile, which the Windows packs of mistral.rs,
+  llama.cpp, OpenVINO Model Server and Lemonade use to read import tables. It is not a build tool. A Windows pack prunes each
   bundled Visual C++ runtime DLL that no file of the pack imports
   (`tools/qa/assert_engine_bundle.py --prune-runtime`).
 - `check_glibc_floor.sh` — fails when a file in a pack imports glibc above 2.34
