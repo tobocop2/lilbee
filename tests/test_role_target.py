@@ -568,6 +568,7 @@ class TestNoFallbackToAuto:
             engines={WorkerRole.EMBED: LLAMA},
             unified_budget=None,
             host_cards=planning.HostCards([]),
+            unpinned=lambda: ([], {WorkerRole.EMBED: "ref"}),
         )
 
     def test_refused_cpu_target_raises(
@@ -669,6 +670,7 @@ class TestExplicitGpuOnABuildWithoutOne:
                 engines={WorkerRole.EMBED: TEI},
                 unified_budget=None,
                 host_cards=planning.HostCards([FleetDevice("CUDA", 0, "gpu0", 24 * GIB, 23 * GIB)]),
+                unpinned=lambda: ([], {WorkerRole.EMBED: "ref"}),
             )
         assert "automatic placement" not in caplog.text
 

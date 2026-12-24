@@ -1896,6 +1896,7 @@ def _saved_chat_placement(
         engines={WorkerRole.CHAT: MISTRAL},
         unified_budget=None,
         host_cards=planning.HostCards(_unequal_cards()),
+        unpinned=lambda: ([_planner_chat_input(2)], {WorkerRole.CHAT: "ref"}),
     )
 
 

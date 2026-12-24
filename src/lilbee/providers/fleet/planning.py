@@ -2389,6 +2389,10 @@ def _server_model_inputs(
     return ordered, model_refs, reservation, skipped_not_installed
 
 
+# The placement inputs, the model of each role, the chat reservation and the roles not installed.
+_Sizing = tuple[list[ModelPlacementInput], dict[WorkerRole, str], int, dict[WorkerRole, str]]
+
+
 def _model_inputs_for_devices(
     roles: tuple[WorkerRole, ...] | None,
     devices: Sequence[FleetDevice],
@@ -2396,7 +2400,7 @@ def _model_inputs_for_devices(
     engines: Mapping[WorkerRole, EngineAdapter],
     unified_budget: int | None,
     spec: PlacementSpec | None,
-) -> tuple[list[ModelPlacementInput], dict[WorkerRole, str], int, dict[WorkerRole, str]]:
+) -> _Sizing:
     """Placement inputs sized against *devices*, for both the launch and the placement view."""
     # Beside dedicated cards, an engine that cannot use every card takes only some, or none.
     role_cards = {
@@ -2415,25 +2419,57 @@ def _model_inputs_for_devices(
     )
 
 
+def _sized_without_pins(
+    roles: tuple[WorkerRole, ...] | None,
+    devices: Sequence[FleetDevice],
+    sized: _Sizing,
+    *,
+    engines: Mapping[WorkerRole, EngineAdapter],
+    unified_budget: int | None,
+) -> Callable[[], _Sizing]:
+    """The sizing with no placement, made on the first call only.
+
+    A fleet whose engines all take the cards of the plan keeps *sized*.
+    """
+    if all(engine.gpu_vendors is None for engine in engines.values()):
+        return lambda: sized
+    return functools.cache(
+        lambda: _model_inputs_for_devices(
+            roles, devices, engines=engines, unified_budget=unified_budget, spec=None
+        )
+    )
+
+
 def _cards_beside_others(
     role: WorkerRole,
     engine: EngineAdapter,
     devices: Sequence[FleetDevice],
     spec: PlacementSpec | None,
 ) -> tuple[FleetDevice, ...]:
-    """The cards of *devices* that *role* takes on an *engine* that cannot use them all.
+    """The cards *role* may take on an *engine* that cannot use every one of *devices*.
 
-    A pin names them. With no pin, the engine's only GPU is taken when it is a dedicated
-    card of *devices*. Otherwise the engine picks its own GPU and the answer is empty.
+    The cards a pin names, else the card it takes with no pin.
+    """
+    entry = spec.roles.get(role) if spec else None
+    if entry is not None and entry.device_target is RoleTarget.GPU:
+        usable = _usable_cards(engine, devices)
+        pinned = tuple(card for card in usable if card.index in entry.devices)
+        if pinned:
+            return pinned
+    return _card_taken_unpinned(engine, devices)
+
+
+def _card_taken_unpinned(
+    engine: EngineAdapter, devices: Sequence[FleetDevice]
+) -> tuple[FleetDevice, ...]:
+    """The card a role with no pin takes on an *engine* that cannot use every one of *devices*.
+
+    The engine's only GPU, when it is a dedicated card of *devices*. Otherwise the engine
+    picks its own GPU and the answer is empty.
     """
     from lilbee.providers.fleet.gpu_select import vulkan_adapters_of
 
     usable = _usable_cards(engine, devices)
-    entry = spec.roles.get(role) if spec else None
-    if entry is not None and entry.device_target is RoleTarget.GPU:
-        pinned = tuple(card for card in usable if card.index in entry.devices)
-        if pinned:
-            return pinned
     if len(usable) != 1 or usable[0].unified or RoleTarget.GPU not in _engine_targets(engine):
         return ()
     vendors = engine.gpu_vendors or frozenset()
@@ -4398,9 +4434,11 @@ def _resolve_placement(
         refused = _unusable_targets(placement, model_refs, engines)
         if refused:
             raise TargetRefusedError(refused)
+        off_card = _roles_pinned_off_their_card(placement, inputs, devices, engines)
+        unreached = (*unpinnable, *off_card)
         pinned = {
             role: f"{role.value}: {_PIN_REFUSED}"
-            for role in unpinnable
+            for role in unreached
             if _targets_gpu(placement, role)
         }
         if pinned:
@@ -4977,6 +5015,39 @@ def _runs_off_cards(engine: EngineAdapter, devices: Sequence[FleetDevice]) -> bo
     return len(_usable_cards(engine, devices)) != len(devices)
 
 
+def _roles_pinned_off_their_card(
+    spec: PlacementSpec,
+    inputs: Sequence[ModelPlacementInput],
+    devices: Sequence[FleetDevice],
+    engines: Mapping[WorkerRole, EngineAdapter],
+) -> list[WorkerRole]:
+    """Each role off the cards that *spec* pins to a card its engine may not start on."""
+    off: list[WorkerRole] = []
+    for model in inputs:
+        entry = spec.roles.get(model.role)
+        if model.cards is None or entry is None:
+            continue
+        engine = engines[model.role]
+        usable = {card.index for card in _usable_cards(engine, devices)}
+        started = {card.index for card in _start_cards(engine, devices)}
+        if usable.intersection(entry.devices) - started:
+            off.append(model.role)
+    return off
+
+
+def _start_cards(engine: EngineAdapter, devices: Sequence[FleetDevice]) -> list[FleetDevice]:
+    """The cards of *devices* that *engine* is known to start on.
+
+    Its only GPU. With more than one, the integrated one, which the engine numbers first.
+    """
+    from lilbee.providers.fleet.gpu_select import vulkan_adapters_of
+
+    usable = _usable_cards(engine, devices)
+    if len(usable) > 1 or len(vulkan_adapters_of(engine.gpu_vendors or frozenset())) > 1:
+        return [card for card in usable if card.unified]
+    return usable
+
+
 def _pin_reaches(engine: EngineAdapter, devices: list[FleetDevice]) -> bool:
     """Whether a pin to one of *devices* names the same card for a process of *engine*.
 
@@ -5004,6 +5075,7 @@ def _placement_or_auto(
     engines: Mapping[WorkerRole, EngineAdapter],
     unified_budget: int | None,
     host_cards: HostCards,
+    unpinned: Callable[[], tuple[list[ModelPlacementInput], dict[WorkerRole, str]]],
     charge_against_free: bool = False,
 ) -> tuple[Placement, bool, str]:
     """Resolve a saved spec, falling back to auto when it no longer fits the hardware.
@@ -5061,8 +5133,7 @@ def _placement_or_auto(
         reason = refusal.rstrip(".")
     auto = _resolve_placement(
         None,
-        inputs,
-        model_refs,
+        *unpinned(),
         devices,
         engines=engines,
         unified_budget=unified_budget,
@@ -5094,6 +5165,7 @@ def _placement_that_runs(
     engines: Mapping[WorkerRole, EngineAdapter],
     unified_budget: int | None,
     host_cards: HostCards,
+    unpinned: Callable[[], _Sizing],
     charge_against_free: bool = False,
 ) -> tuple[Placement, bool, dict[WorkerRole, str], str]:
     """The placement the fleet runs for *spec*, whether it applied, and the roles it drops.
@@ -5109,6 +5181,11 @@ def _placement_that_runs(
     refused = _roles_on_missing_cards(spec, model_refs, devices, host_cards)
     for refusal in refused.values():
         log.warning(refusal)
+
+    def unpinned_left() -> tuple[list[ModelPlacementInput], dict[WorkerRole, str]]:
+        bare_inputs, bare_refs, _reservation, _skipped = unpinned()
+        return _without_roles(bare_inputs, bare_refs, refused)
+
     while True:
         try:
             placed, applied, replaced = _placement_or_auto(
@@ -5118,6 +5195,7 @@ def _placement_that_runs(
                 engines=engines,
                 unified_budget=unified_budget,
                 host_cards=host_cards,
+                unpinned=unpinned_left,
                 charge_against_free=charge_against_free,
             )
         except TargetRefusedError as exc:
@@ -5239,6 +5317,13 @@ def _resolved_placement_plan(
     refused_roles: dict[WorkerRole, str] = {}
     spec_replaced_reason = ""
     host_cards = HostCards(devices)
+    unpinned = _sized_without_pins(
+        None,
+        devices,
+        (inputs, model_refs, reservation, skipped_not_installed),
+        engines=engines,
+        unified_budget=unified_budget,
+    )
     if fall_back_to_auto:
         resolved, spec_applied, refused_roles, spec_replaced_reason = _placement_that_runs(
             placement,
@@ -5248,7 +5333,13 @@ def _resolved_placement_plan(
             engines=engines,
             unified_budget=admission_budget,
             host_cards=host_cards,
+            unpinned=unpinned,
         )
+        if placement is not None and not spec_applied:
+            resized = unpinned()
+            if resized[0] is not inputs:
+                inputs, model_refs, reservation, skipped_not_installed = resized
+                cpu_roles = frozenset()
     else:
         resolved = _resolve_placement(
             placement,
@@ -5539,7 +5630,7 @@ def _warn_spilled_roles(
     engines: Mapping[WorkerRole, EngineAdapter],
     devices: Sequence[FleetDevice],
 ) -> None:
-    """Warn for each role launched on a card whose resident weights exceed all the cards."""
+    """Warn for each role on a card whose resident weights exceed the cards it spills over."""
     if all(device.unified for device in devices):
         return
     on_card: dict[WorkerRole, set[int]] = {}
@@ -5695,7 +5786,14 @@ def _planned_launches(
     admission_budget = _unified_admission_budget(devices, snapshot_engine)
     capacity = _auto_capacity(devices, clean_box, _named_cards(spec))
     host_cards = HostCards(devices)
-    placement, _spec_applied, refused_roles, _replaced = _placement_that_runs(
+    unpinned = _sized_without_pins(
+        roles,
+        devices,
+        (inputs, model_refs, reservation, skipped_not_installed),
+        engines=engines,
+        unified_budget=unified_budget,
+    )
+    placement, spec_applied, refused_roles, _replaced = _placement_that_runs(
         spec,
         inputs,
         model_refs,
@@ -5703,8 +5801,11 @@ def _planned_launches(
         engines=engines,
         unified_budget=admission_budget,
         host_cards=host_cards,
+        unpinned=unpinned,
         charge_against_free=clean_box,
     )
+    if spec is not None and not spec_applied:
+        inputs, model_refs, reservation, skipped_not_installed = unpinned()
     unplaceable = _log_refused_roles(
         placement,
         model_refs,

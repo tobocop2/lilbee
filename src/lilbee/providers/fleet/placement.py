@@ -334,7 +334,8 @@ def _place_refusing(
     The plan refuses the fewest roles. It tries to refuse no role, then each single
     role, then each pair, and stops at the first set whose removal lets every other
     role fit. Among sets of the same size it refuses the roles of lowest rank first.
-    With ``n`` roles it makes at most ``2 * 2**n`` packing passes, two orders per set.
+    With ``n`` roles it makes at most ``3 * 2**n`` packing passes, three orders per set
+    when a role may take only some cards and two otherwise.
     """
     on_cards = [m for m in models if m.est_vram_bytes > 0]
     singles = [_persistent_single(m) for m in on_cards]
@@ -1463,8 +1464,13 @@ def dropped_pins_sentence(
         if entry is None or entry.device_target is not RoleTarget.GPU:
             continue
         pinned = _device_phrase(entry.devices)
-        now = {idx for inst in placed.instances if inst.role is role for idx in inst.devices}
-        if not now:
+        instances = [inst for inst in placed.instances if inst.role is role]
+        now = {idx for inst in instances for idx in inst.devices}
+        if any(inst.runs_on is RunsOn.OWN_GPU for inst in instances):
+            parts.append(
+                f"{role.value} was pinned to {pinned} and now runs on the GPU that its engine picks"
+            )
+        elif not now:
             parts.append(f"{role.value} was pinned to {pinned} and does not run")
         elif now == set(entry.devices):
             parts.append(f"{role.value} was pinned to {pinned} and still runs on {pinned}")

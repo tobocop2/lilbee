@@ -185,6 +185,7 @@ def test_saved_spec_that_no_longer_fits_falls_back_to_auto(monkeypatch, caplog):
             devices,
             unified_budget=None,
             host_cards=planning.HostCards(devices),
+            unpinned=lambda: ([], {WorkerRole.EMBED: "ref"}),
             engines=engines_for_all_roles(LLAMA),
         )
 
@@ -210,6 +211,7 @@ def test_saved_spec_that_fits_is_applied(monkeypatch):
         devices,
         unified_budget=None,
         host_cards=planning.HostCards(devices),
+        unpinned=lambda: ([], {WorkerRole.CHAT: "ref"}),
         engines=engines_for_all_roles(LLAMA),
     )
 
@@ -231,6 +233,7 @@ def test_no_saved_spec_is_not_reported_as_applied(monkeypatch):
         devices,
         unified_budget=None,
         host_cards=planning.HostCards(devices),
+        unpinned=lambda: ([], {}),
         engines=engines_for_all_roles(LLAMA),
     )
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -469,9 +470,7 @@ TWO_INTEL = (
 )
 
 
-@pytest.mark.parametrize(
-    "computer", [*BESIDE_ARC.values(), TWO_INTEL], ids=[*BESIDE_ARC, "two Intel GPUs"]
-)
+@pytest.mark.parametrize("computer", BESIDE_ARC.values(), ids=BESIDE_ARC)
 def test_a_role_pinned_to_the_arc_card_is_sized_against_that_card(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, computer: tuple
 ) -> None:
@@ -484,13 +483,40 @@ def test_a_role_pinned_to_the_arc_card_is_sized_against_that_card(
     assert sorted(launch.role for launch in plan.launches) == [WorkerRole.CHAT, WorkerRole.EMBED]
 
 
-def test_a_refusal_beside_two_intel_gpus_names_the_pinned_role(
+ARC_580 = _adapter(
+    2, "Intel(R) Arc(TM) B580", PCIVendorID.INTEL, 12 * GIB, VkDeviceType.DISCRETE_GPU
+)
+TWO_ARCS = (
+    [ARC_16, NV_1, ARC_580],
+    [ARC_LINE, _vulkan(1, DGPU_NAME, 4), _vulkan(2, "Intel(R) Arc(TM) B580", 12)],
+)
+
+
+@pytest.mark.parametrize(
+    ("computer", "card"),
+    [
+        (TWO_INTEL, 0),
+        (TWO_ARCS, 0),
+        (TWO_ARCS, 2),
+        (([ARC_16, NV_1, IGPU_2], [ARC_LINE, _vulkan(1, DGPU_NAME, 4)]), 0),
+    ],
+    ids=["beside the integrated one", "first of two", "second of two", "integrated one unlisted"],
+)
+def test_a_pin_to_a_card_the_engine_may_not_start_on_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, computer: tuple, card: int
+) -> None:
+    engines, _roles = _arc_engines(tmp_path, monkeypatch, *computer, 1, 0.3)
+    with pytest.raises(TargetRefusedError) as refused:
+        _resolve(engines, CHAT_ON_THE_ARC.replace("[0]", f"[{card}]") % "auto")
+    assert refused.value.reasons == {WorkerRole.CHAT: f"chat: {planning._PIN_REFUSED}"}
+
+
+def test_a_pin_to_the_integrated_one_of_two_intel_gpus_holds_that_card(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    engines, _roles = _arc_engines(tmp_path, monkeypatch, *TWO_INTEL, 10, 10)
-    with pytest.raises(TargetRefusedError) as refused:
-        _resolve(engines, CHAT_ON_THE_ARC % "auto")
-    assert "memory left beside chat. Use" in refused.value.reasons[WorkerRole.EMBED]
+    engines, _roles = _arc_engines(tmp_path, monkeypatch, *TWO_INTEL, 1, 0.3)
+    spec = CHAT_ON_THE_ARC.replace("[0]", "[2]") % "auto"
+    assert _cards_of_roles(_resolve(engines, spec))[WorkerRole.CHAT] == [(2,)]
 
 
 @pytest.mark.parametrize(
@@ -669,6 +695,87 @@ def test_a_pin_of_an_intel_role_to_the_other_card_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, computer: str
 ) -> None:
     engines, _roles = _arc_engines(tmp_path, monkeypatch, *BESIDE_ARC[computer], 1, 0.3)
-    with pytest.raises(TargetRefusedError) as refused:
-        _resolve(engines, CHAT_ON_THE_ARC.replace("[0]", "[1]") % "auto")
-    assert list(refused.value.reasons) == [WorkerRole.CHAT]
+    monkeypatch.setattr(cfg, "placement", CHAT_ON_THE_ARC.replace("[0]", "[1]") % "auto")
+    plan = _plan(engines)
+    assert list(plan.refused_roles) == [WorkerRole.CHAT]
+    assert "lists only device 0" in plan.refused_roles[WorkerRole.CHAT]
+
+
+PINS_WITHOUT_A_TARGET = '{"chat": {"devices": [0]}, "embed": {"devices": [1]}}'
+
+
+def _replaced_pins(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ram: int) -> dict:
+    """Chat on OpenVINO with 12 GiB of weights, and an embed pin that no engine takes."""
+    adapters = [IGPU, NVIDIA]
+    devices = [_vulkan(0, IGPU_NAME, 8, unified=True), _vulkan(1, DGPU_NAME, 24)]
+    engines, _roles = _arc_engines(
+        tmp_path, monkeypatch, adapters, devices, 12, 1, ram=ram, chat_weights=12
+    )
+    engines[WorkerRole.EMBED].takes_device_names = False
+    monkeypatch.setattr(planning, "visible_env", lambda *_a, **_k: {})
+    return engines
+
+
+def _view_of(engines: dict, spec: str | None):
+    planning.capture_plan_probe(engines)
+    return planning.resolve_placement_plan(
+        None if spec is None else PlacementSpec.from_json(spec),
+        engines=engines,
+        fall_back_to_auto=True,
+    )
+
+
+@pytest.mark.parametrize("ram", [8, 64], ids=["weights past memory", "weights that fit"])
+def test_the_automatic_plan_that_replaces_saved_pins_is_the_plan_with_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, ram: int
+) -> None:
+    engines = _replaced_pins(tmp_path, monkeypatch, ram)
+    replaced = _view_of(engines, PINS_WITHOUT_A_TARGET)
+    plain = _view_of(engines, None)
+    assert not replaced.spec_applied
+    assert replace(replaced, spec_replaced_reason="", pins_dropped="") == plain
+    plans, warned = [], []
+    for placement in ("", PINS_WITHOUT_A_TARGET):
+        monkeypatch.setattr(cfg, "placement", placement)
+        caplog.clear()
+        plans.append(_plan(engines))
+        warned.append([m for m in caplog.messages if "cannot load" in m])
+    assert plans[0] == plans[1]
+    assert warned[0] == warned[1]
+    assert bool(warned[0]) is (ram == 8)
+
+
+def test_the_launch_is_built_from_the_sizing_of_the_plan_that_replaces_saved_pins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pin named the integrated card. The plan that replaces it sizes chat on no card."""
+    engines = _replaced_pins(tmp_path, monkeypatch, 64)
+    build = planning._launches_and_refusals
+    sized: list[dict[WorkerRole, frozenset[int] | None]] = []
+
+    def spy(placement, inputs, *args, **kwargs):
+        sized.append({model.role: model.cards for model in inputs})
+        return build(placement, inputs, *args, **kwargs)
+
+    monkeypatch.setattr(planning, "_launches_and_refusals", spy)
+    monkeypatch.setattr(cfg, "placement", PINS_WITHOUT_A_TARGET)
+    _plan(engines)
+    assert sized[0][WorkerRole.CHAT] == frozenset()
+
+
+def test_a_dropped_pin_of_a_role_on_the_engines_own_gpu_says_that_it_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engines = _replaced_pins(tmp_path, monkeypatch, 64)
+    assert _view_of(engines, PINS_WITHOUT_A_TARGET).pins_dropped == (
+        "The pins are dropped: embed was pinned to device 1 and does not run; chat was "
+        "pinned to device 0 and now runs on the GPU that its engine picks."
+    )
+
+
+def test_a_fleet_with_no_intel_engine_keeps_the_sizing_of_a_replaced_placement() -> None:
+    sized = ([], {}, 0, {})
+    unpinned = planning._sized_without_pins(
+        None, [], sized, engines={WorkerRole.CHAT: LLAMA}, unified_budget=None
+    )
+    assert unpinned() is sized
