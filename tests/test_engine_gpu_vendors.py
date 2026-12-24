@@ -250,7 +250,7 @@ def test_a_cpu_role_counts_the_memory_of_a_role_off_the_cards(
     _host(tmp_path, monkeypatch, [IGPU, NVIDIA])
     monkeypatch.setattr(planning, "total_system_memory", lambda: 3 * GIB)
     spec = PlacementSpec.from_json(
-        '{"chat": {"devices": [], "target": "auto"}, "embed": {"devices": [], "target": "cpu"}}'
+        '{"chat": {"target": "auto"}, "embed": {"target": "cpu"}}'
     )
     engines = _engines(tmp_path, NVIDIA_CUDA)
     planning.capture_plan_probe(engines)
@@ -264,6 +264,5 @@ def test_a_role_off_the_cards_is_not_warned_as_spilled_from_them(
     _host(tmp_path, monkeypatch, [IGPU, NVIDIA])
     monkeypatch.setattr(planning, "_resident_weights_bytes", lambda *_a, **_k: 64 * GIB)
     _plan(_engines(tmp_path, NVIDIA_CUDA))
-    spilled = [r.getMessage() for r in caplog.records if "64" in r.getMessage()]
-    assert any("embed" in message.lower() for message in spilled)
-    assert not any("chat" in message.lower() for message in spilled)
+    spilled = [r.getMessage() for r in caplog.records if "GPU memory" in r.getMessage()]
+    assert [m.split(" model ")[0] for m in spilled] == ["The embed"]

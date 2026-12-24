@@ -2782,6 +2782,7 @@ def _launch_cards(
     """
     if (
         plan.target is RoleTarget.GPU
+        and not plan.devices
         and _runs_off_cards(engine, by_index.values())
         and RoleTarget.GPU not in _engine_targets(engine)
     ):
@@ -4730,7 +4731,7 @@ def _cpu_roles_past_memory(
     by_role = {i.role: i for i in inputs}
     starts = {inst.role for inst in launching}
     # A role off the cards runs on a GPU that shares system memory.
-    off_cards = {inst.role for inst in launching if not inst.devices}
+    off_cards = {inst.role for inst in launching if not inst.devices and inst.role not in cpu}
 
     def commit(role: WorkerRole) -> int:
         model = by_role[role]
