@@ -95,13 +95,18 @@ def test_history_budget_is_the_tui_fraction() -> None:
     assert history_budget(2048) == int(2048 * HISTORY_TOKEN_BUDGET_FRACTION)
 
 
+def _manage(history, summary):
+    compact = _rag._compaction_pending(history, summary)
+    return _rag._manage_history(history, summary, compact=compact)
+
+
 class TestManageHistory:
     def test_windows_without_compacting_when_the_toggle_is_off(self, mock_svc, monkeypatch) -> None:
         monkeypatch.setattr(cfg, "chat_compaction", False)
         monkeypatch.setattr(cfg, "chat_n_ctx_target", 2048)
         history = _msgs(40)
 
-        managed, info = _rag._manage_history(history, "")
+        managed, info = _manage(history, "")
 
         assert info is None
         mock_svc.searcher.summarize_history.assert_not_called()
@@ -117,7 +122,7 @@ class TestManageHistory:
             summary="the notes", condensed=len(dropped), stranded=2
         )
 
-        managed, info = _rag._manage_history(history, "old notes")
+        managed, info = _manage(history, "old notes")
 
         mock_svc.searcher.summarize_history.assert_called_once_with(
             dropped, "old notes", on_batch=None
@@ -131,7 +136,7 @@ class TestManageHistory:
         monkeypatch.setattr(cfg, "chat_n_ctx_target", 8192)
         history = _msgs(4)
 
-        managed, info = _rag._manage_history(history, "")
+        managed, info = _manage(history, "")
 
         assert info is None
         mock_svc.searcher.summarize_history.assert_not_called()
@@ -142,7 +147,7 @@ class TestManageHistory:
         monkeypatch.setattr(cfg, "chat_n_ctx_target", 2048)
         history = _msgs(COMPACT_KEEP_RECENT, size=4000)
 
-        managed, info = _rag._manage_history(history, "")
+        managed, info = _manage(history, "")
 
         assert info is None
         mock_svc.searcher.summarize_history.assert_not_called()
@@ -158,10 +163,10 @@ class TestManageHistory:
             for i in range(12)
         ]
         mock_svc.provider.count_chat_text_tokens.return_value = None
-        by_bound, _ = _rag._manage_history(history, "")
+        by_bound, _ = _manage(history, "")
         mock_svc.provider.count_chat_text_tokens.return_value = 100
 
-        managed, info = _rag._manage_history(history, "")
+        managed, info = _manage(history, "")
 
         assert info is None
         assert len(by_bound) < len(managed)

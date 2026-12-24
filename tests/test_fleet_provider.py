@@ -50,6 +50,7 @@ from lilbee.providers.roles import RerankMode, WorkerRole
 from lilbee.providers.routing_provider import RoutingProvider
 from lilbee.providers.warm_progress import WarmLease
 from lilbee.providers.windowing import _CHARACTERS, _message_tokens, fit_chat_window
+from lilbee.retrieval.query.compaction import compaction_due
 from tests._async_wait import poll_until
 from tests._exit_probe import assert_probe_exits
 from tests._fleet_engines import engines_for_all_roles
@@ -749,7 +750,7 @@ def test_count_chat_text_tokens_routes_to_chat_server() -> None:
     chat.count_text_tokens.return_value = 13
     p = _provider_with_clients({WorkerRole.CHAT: [chat], WorkerRole.EMBED: [embed]})
     assert p.count_chat_text_tokens("hello") == 13
-    chat.count_text_tokens.assert_called_once_with("hello")
+    chat.count_text_tokens.assert_called_once_with("hello", limit=None)
     embed.count_text_tokens.assert_not_called()
 
 
@@ -4112,7 +4113,7 @@ def test_chat_token_counts_hold_the_reservation_for_the_call() -> None:
     client = _counting_client()
     seen: list[int] = []
 
-    def _text_tokens(_text: str) -> int:
+    def _text_tokens(_text: str, *, limit: float | None) -> int:
         seen.append(client.in_flight)
         return 3
 
@@ -11332,3 +11333,58 @@ def test_chat_without_an_answer_raises_only_for_the_users_own_call(internal) -> 
     else:
         with pytest.raises(NoAnswerError):
             provider.chat(messages)
+
+
+def _failing_count_provider() -> tuple[FleetProvider, MagicMock]:
+    client = _counting_client()
+    client.count_text_tokens.side_effect = ProviderError("boom", kind=ProviderErrorKind.SERVER)
+    return _provider_with_clients({WorkerRole.CHAT: [client]}), client
+
+
+def test_after_a_failed_chat_count_the_next_counts_are_not_sent() -> None:
+    p, client = _failing_count_provider()
+    with pytest.raises(ProviderError):
+        p.count_chat_text_tokens("hello")
+    assert p.count_chat_text_tokens("hello") is None
+    assert client.count_text_tokens.call_count == 1
+
+
+def test_a_chat_count_is_asked_again_after_the_pause(monkeypatch) -> None:
+    monkeypatch.setattr(prov_mod, "_CHAT_COUNT_RETRY_S", 0.0)
+    p, client = _failing_count_provider()
+    for _ in range(2):
+        with pytest.raises(ProviderError):
+            p.count_chat_text_tokens("hello")
+    assert client.count_text_tokens.call_count == 2
+
+
+@pytest.mark.parametrize(("ready", "limit"), [(True, 5.0), (False, None)])
+def test_a_chat_count_is_limited_only_on_a_serving_engine(monkeypatch, ready, limit) -> None:
+    client = _counting_client()
+    client.count_text_tokens.return_value = 3
+    p = _provider_with_clients({WorkerRole.CHAT: [client]})
+    monkeypatch.setattr(p, "role_ready", lambda role: ready)
+    assert p.count_chat_text_tokens("hello") == 3
+    client.count_text_tokens.assert_called_once_with("hello", limit=limit)
+
+
+def test_no_count_comes_from_a_model_that_is_not_the_configured_one(monkeypatch) -> None:
+    client = _counting_client()
+    client.count_text_tokens.return_value = 3
+    p = _provider_with_clients({WorkerRole.CHAT: [client]})
+    monkeypatch.setattr(p, "_chat_serves", lambda wanted: False)
+    assert p.count_chat_text_tokens("hello") is None
+    client.count_text_tokens.assert_not_called()
+
+
+def test_an_unreadable_tokenize_reply_leaves_compaction_to_the_estimate() -> None:
+    http = httpx.Client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, text="<html></html>")),
+        base_url="http://chat0",
+    )
+    client = LlamaServerClient(
+        "http://chat0", "m", http=http, profile=LLAMA.request_profile(WorkerRole.CHAT)
+    )
+    p = _provider_with_clients({WorkerRole.CHAT: [client]})
+    history: list = [{"role": "user", "content": "x" * 900}]
+    assert not compaction_due(history, "", max_tokens=1024, count=p.count_chat_text_tokens)

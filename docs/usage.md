@@ -390,7 +390,9 @@ CLI; `mcp_sessions_enabled` governs the agent half independently.
 By default, turns that no longer fit the model's context window stop being
 sent. They stay on screen; a `context` gauge by the prompt shows the window
 filling, and a rule in the transcript marks where the model's view now
-begins.
+begins. The gauge and the trigger below use the chat model's own token count.
+When no local engine can count (a remote model, or no engine running), they
+use an estimate, and the gauge shows it as `~62%`.
 
 To keep the old context instead, turn on `chat_compaction` in Settings. When
 the window fills, lilbee folds the oldest turns into short notes the model

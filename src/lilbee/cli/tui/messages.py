@@ -394,6 +394,7 @@ CONTEXT_CHIP_USAGE = "context {percent}%"
 # compaction on there is nothing to decide, so the plain percentage stands.
 CONTEXT_CHIP_USAGE_DROPPING = "context {percent}% · dropping soon"
 CONTEXT_CHIP_COMPACTING = "condensing…"
+CONTEXT_CHIP_ESTIMATE = "~{percent}"
 CONTEXT_CHIP_TOOLTIP = (
     "How much of this chat still fits in the model's context. Older turns drop out "
     "when it fills; they stay on screen but the model stops seeing them. Turn on "

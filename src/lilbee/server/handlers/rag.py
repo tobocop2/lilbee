@@ -529,19 +529,26 @@ def _compaction_pending(history: list[ChatMessage], summary: str) -> bool:
     budget = history_budget(cfg.chat_n_ctx_target)
     return bool(
         cfg.chat_compaction
-        and compaction_due(history, summary, max_tokens=budget)
         and foldable(history)
+        and compaction_due(
+            history,
+            summary,
+            max_tokens=budget,
+            count=get_services().provider.count_chat_text_tokens,
+        )
     )
 
 
 def _manage_history(
     history: list[ChatMessage],
     summary: str,
+    *,
+    compact: bool,
     on_batch: Callable[[int, int], None] | None = None,
 ) -> tuple[list[ChatMessage], CompactionInfo | None]:
     """Apply the TUI's pre-turn context discipline to an HTTP conversation."""
     info: CompactionInfo | None = None
-    if _compaction_pending(history, summary):
+    if compact:
         dropped = foldable(history)
         result = get_services().searcher.summarize_history(dropped, summary, on_batch=on_batch)
         history = history[len(dropped) :]
@@ -572,9 +579,9 @@ async def _context_management_frames(
     the way; the ``(history, info)`` tuple arrives exactly once, last. A failed
     save goes on *record*, so the error follows the answer instead of ending it.
     """
-    if not _compaction_pending(history, summary):
+    if not await asyncio.to_thread(_compaction_pending, history, summary):
         # Windowing only: no summary call to announce; the share may ask the engine's count.
-        yield await asyncio.to_thread(_manage_history, history, summary)
+        yield await asyncio.to_thread(_manage_history, history, summary, compact=False)
         return
 
     # Condensing blocks this turn on model calls; announce it like warming, then
@@ -588,7 +595,9 @@ async def _context_management_frames(
 
     async def _condense() -> tuple[list[ChatMessage], CompactionInfo | None]:
         try:
-            return await asyncio.to_thread(_manage_history, history, summary, _on_batch)
+            return await asyncio.to_thread(
+                _manage_history, history, summary, compact=True, on_batch=_on_batch
+            )
         finally:
             stream.put_threadsafe(None)
 
@@ -674,7 +683,8 @@ def _prepare_chat_turn(
         # No embedder, so search can't ground; an explicit top_k 0 needs none.
         early = AskResponse(answer=SEARCH_NEEDS_EMBEDDER, sources=[], cited_sources=[])
         return _ChatGrounding(early, [], [], None, [], [], None)
-    history, compaction = _manage_history(history, summary)
+    compact = _compaction_pending(history, summary)
+    history, compaction = _manage_history(history, summary, compact=compact)
     unsaved = _persist_summary(session_id, compaction)
     notes = [unsaved] if unsaved is not None else []
     if _retrieval_off(searcher, top_k):
@@ -864,13 +874,13 @@ async def _stream_chat_response(
     session_id: str | None = None,
 ) -> AsyncGenerator[str, None]:
     """Drive ``dispatch_chat_stream`` and emit reasoning/token/sources/done SSE events."""
+    for warming in await _warming_frames():
+        yield warming
     async for item in _context_management_frames(history, summary, session_id, record):
         if isinstance(item, str):
             yield item
             continue
         history, _compaction = item
-    for warming in await _warming_frames():
-        yield warming
     frames, ctx = await asyncio.to_thread(
         _resolve_chat_stream_context, get_services().searcher, question, history, top_k, chunk_type
     )

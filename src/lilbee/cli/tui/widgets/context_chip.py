@@ -20,7 +20,7 @@ from lilbee.retrieval.query.compaction import COMPACT_TRIGGER_FRACTION
 _CSS_FILE = Path(__file__).with_suffix(".tcss")
 
 # Below this the chip stays quiet: a half-empty window is not news.
-_QUIET_BELOW = 0.5
+QUIET_BELOW = 0.5
 # Linked, not duplicated: amber must mean exactly "where compaction fires",
 # or the gauge lies when the trigger moves.
 _PRESSURE_AT = COMPACT_TRIGGER_FRACTION
@@ -37,6 +37,9 @@ class ContextChip(Widget):
     usage: reactive[float] = reactive(0.0, layout=True)
     """Fraction of the history budget the conversation currently occupies."""
 
+    estimated: reactive[bool] = reactive(False, layout=True)
+    """True when the engine did not count the usage, so the figure is approximate."""
+
     compacting: reactive[bool] = reactive(False, layout=True)
     """True while a summarizing model call is in flight and blocking the turn."""
 
@@ -46,9 +49,11 @@ class ContextChip(Widget):
     def render(self) -> Content:
         if self.compacting:
             return Content.styled(msg.CONTEXT_CHIP_COMPACTING, "$warning")
-        if self.usage < _QUIET_BELOW:
+        if self.usage < QUIET_BELOW:
             return Content("")
-        percent = min(int(self.usage * 100), 100)
+        percent = str(min(int(self.usage * 100), 100))
+        if self.estimated:
+            percent = msg.CONTEXT_CHIP_ESTIMATE.format(percent=percent)
         if self.usage < _PRESSURE_AT:
             return Content.styled(msg.CONTEXT_CHIP_USAGE.format(percent=percent), "$text-muted")
         # Nearly full. With compaction on this resolves itself, so the number is

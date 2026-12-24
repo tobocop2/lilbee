@@ -224,6 +224,10 @@ _VISION_REPEAT_LINE_MIN_CHARS = 8
 # How often a waiter blocked on full replicas re-polls their health: an
 # unhealthy replica re-admits itself by cool-down expiry, which notifies nobody.
 _DISPATCH_HEALTH_RECHECK_S = 0.5
+# The longest a chat token count waits on a serving engine: it only helps a decision.
+_CHAT_COUNT_LIMIT_S = 5.0
+# After a failed chat token count, how long the estimate stands in for it.
+_CHAT_COUNT_RETRY_S = 30.0
 _T = TypeVar("_T")
 _Item = TypeVar("_Item")
 # The replicas that answered inside a lazy warm owner's scope; None outside one.
@@ -1790,6 +1794,9 @@ def _reaper_unloads_weights(engine_dir: Path) -> bool:
 
 class FleetProvider:
     """Routes every role to the managed llama-server fleet (a fleet-of-one on one box)."""
+
+    # The monotonic time before which a chat token count is not asked, after a failed one.
+    _chat_count_resumes_at: float = 0.0
 
     def __init__(
         self,
@@ -4005,19 +4012,31 @@ class FleetProvider:
         return _call_with_failover(pool, lambda client: client.count_tokens(text))
 
     def count_chat_text_tokens(self, text: str) -> int | None:
-        """Tokens in *text* under the chat server's tokenizer, or None with no tokenize route.
+        """Tokens in *text* under the configured chat model's tokenizer, or None.
 
         Runs against the chat role, not the embed role that :meth:`count_tokens` uses, so
-        retrieval budgets with the tokenizer of the model that reads the prompt.
+        retrieval budgets with the tokenizer of the model that reads the prompt. None with
+        no tokenize route, while another model is served, and shortly after a failed count.
         """
-        with self._lazy_warm_scope():
-            return self._with_rediscover(
-                lambda: _call_reserved(
-                    self._live_pool(WorkerRole.CHAT),
-                    lambda client: client.count_text_tokens(text),
-                ),
-                role=WorkerRole.CHAT,
-            )
+        if time.monotonic() < self._chat_count_resumes_at:
+            return None
+        with self._lock:
+            if not self._chat_serves(canonical_ref(str(active_config().chat_model))):
+                return None
+        # A cold engine loads inside this request, so only a serving one is held to the limit.
+        limit = _CHAT_COUNT_LIMIT_S if self.role_ready(WorkerRole.CHAT) else None
+        try:
+            with self._lazy_warm_scope():
+                return self._with_rediscover(
+                    lambda: _call_reserved(
+                        self._live_pool(WorkerRole.CHAT),
+                        lambda client: client.count_text_tokens(text, limit=limit),
+                    ),
+                    role=WorkerRole.CHAT,
+                )
+        except ProviderError:
+            self._chat_count_resumes_at = time.monotonic() + _CHAT_COUNT_RETRY_S
+            raise
 
     def count_chat_prompt_tokens(
         self,
