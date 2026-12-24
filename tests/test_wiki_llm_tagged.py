@@ -231,6 +231,7 @@ HINDI_NAME = "राम"
         ("Art", "A start in a party.", False),
         ("Art", 'Art, art\'s (art) "art" art-house art_house', True),
         ("Art", "Art2 is a model.", False),
+        ("Art", "A start, then art.", True),
         ("Ford", "Several Fords in a row.", False),
         ("U.S.", "In the U.S.A today.", True),
         ("Ada Lovelace", "Ada Lovelace's notes.", True),
