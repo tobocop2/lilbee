@@ -77,7 +77,8 @@ def ground_subjects(labels: Iterable[str], chunks: list[SearchChunk]) -> list[Ex
         refs: list[ChunkRef] = []
         named: set[str] = set()
         for chunk, text in folded:
-            hits = [label for label, needle in needles if _names(text, needle)]
+            # The substring test is far cheaper than the boundary test, so it goes first.
+            hits = [label for label, needle in needles if needle in text and _names(text, needle)]
             if hits:
                 named.update(hits)
                 refs.append(ChunkRef(chunk.source, chunk.chunk_index))
