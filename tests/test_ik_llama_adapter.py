@@ -1034,9 +1034,7 @@ def test_publish_refuses_a_pack_whose_name_is_an_asset_of_any_release(tmp_path: 
 
 @_posix_only
 @pytest.mark.parametrize("built", [[_PACK_3, _PACK_4], [_PACK_4, _PACK_3]])
-def test_publish_refuses_a_clashing_pack_in_any_position(
-    tmp_path: Path, built: list[str]
-) -> None:
+def test_publish_refuses_a_clashing_pack_in_any_position(tmp_path: Path, built: list[str]) -> None:
     done = _publish(tmp_path, built, [[_release(_PACK_3), _release(_PACK_3)]])
     assert done.returncode == 1
     assert done.stdout.count("is already an asset of a release") == 1
