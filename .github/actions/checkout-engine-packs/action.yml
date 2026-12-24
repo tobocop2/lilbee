@@ -11,8 +11,8 @@ runs:
     - uses: actions/checkout@v7
       with:
         repository: tobocop2/lilbee-engine-packs
-        # The pack recipes that build plain archives. Moves to a tag when both packs branches land.
-        ref: 02f09748d1cd15284b6919695c1a0ba0ca2d2a57
+        # The engine-packs commit that built the published packs.
+        ref: e7f7de3938f908ac8ad4ab68d6f29a4546bce460
         path: engine-packs
 
     - name: Name the workflow and the cells file for the tests

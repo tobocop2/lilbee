@@ -94,12 +94,12 @@ An engine that is not bundled needs a pack. These packs are published:
 | `tei` | Linux x86_64 (CPU, and CUDA for each card generation from compute capability 7.5), macOS 14 on Apple Silicon (Metal) |
 | `mlx` | macOS 14 on Apple Silicon (Metal) |
 | `ovms` | Linux x86_64 and Windows x86_64 (OpenVINO: CPU, Intel GPU, Intel NPU) |
+| `lemonade` | Linux x86_64 and Windows x86_64 (AMD XDNA2 NPU) |
 
 The `openvino` engine installs the OpenVINO pack of llama.cpp. Its Intel NPU target is experimental, not verified on NPU hardware.
 
-No pack of `lemonade` is published yet, so that engine
-refuses to install and prints the no-pack text. A computer with no pack for its
-platform gets the same text. Nothing is installed, and llama.cpp stays in use.
+A computer with no pack for its platform gets the no-pack text. Nothing is
+installed, and llama.cpp stays in use.
 
 If the install refuses an engine it knows, for example because no pack of the
 engine is published, the REST route answers 422 with the code
@@ -215,7 +215,9 @@ health answer until lilbee starts the engine again.
 
 ### Engines you install yourself
 
-Lemonade has no pack in a lilbee release yet, so you install it yourself. Unpack the `lemonade-embeddable`
+Lemonade has a pack for Linux x86_64 and Windows x86_64. Run `lilbee engine install lemonade`
+to install it. lilbee uses an installed pack before the `lemond` on `PATH`. You can also install
+Lemonade yourself. Unpack the `lemonade-embeddable`
 archive from the Lemonade releases, then put the folder with `lemond` on `PATH`. On
 Linux, the packages from the [Lemonade install
 guide](https://lemonade-server.ai/docs/guide/install/) also install `lemond`. On

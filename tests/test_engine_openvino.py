@@ -307,7 +307,7 @@ def test_proof_the_npu_and_arc_are_not_run_so_auto_never_picks_openvino() -> Non
 
 
 _OPENVINO_CELL = "linux-x86_64-openvino"
-PUBLISHED_DIGEST = "eba8489e6c8163795ab0a106387aca970a492f4ca1fe1ba7c881a11a6348d324"
+PUBLISHED_DIGEST = "cf0d45d0391653f910d2f6ab94a5282d5202d90b548f78ef20e706a419795a91"
 
 
 @pytest.mark.parametrize(
@@ -334,9 +334,7 @@ _INTEL_RUNTIME_TERM = "LicenseRef-Intel-OpenVINO-Distribution-License"
 # The terms of the files the pack ships: llama.cpp and its vendored files (MIT, ISC, MIT-0,
 # Unlicense, BSD-3-Clause, BSD-2-Clause), OpenVINO, oneTBB and oneDNN (Apache-2.0), hwloc
 # (BSD-3-Clause) and the OpenCL loader (BSD-2-Clause).
-_PACK_EXPRESSION = (
-    "MIT AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND ISC AND MIT-0 AND Unlicense"
-)
+_PACK_EXPRESSION = "MIT AND Apache-2.0 AND BSD-2-Clause AND MIT-0 AND Unlicense"
 
 
 def _publish_llama_cells(monkeypatch: pytest.MonkeyPatch, cells: dict[str, str]) -> None:

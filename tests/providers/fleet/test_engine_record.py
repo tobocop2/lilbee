@@ -64,6 +64,7 @@ def test_the_tables_are_built_from_the_shipped_record() -> None:
     assert {entry["engine"] for entry in rows} == {
         "llama.cpp",
         "ik_llama.cpp",
+        "lemonade",
         "mistral.rs",
         "mlx",
         "ovms",

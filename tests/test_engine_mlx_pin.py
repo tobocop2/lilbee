@@ -613,7 +613,7 @@ def test_the_docs_paragraph_of_mlx_states_the_floor_and_the_roles() -> None:
     packs = (ROOT / "src" / "lilbee" / "providers" / "fleet" / "engine_packs.json").read_text(
         encoding="utf-8"
     )
-    assert "lilbee_engine_mlx-" in packs
+    assert '"engine": "mlx"' in packs
     assert "No pack of mlx" not in paragraph
 
 

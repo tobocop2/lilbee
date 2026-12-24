@@ -431,28 +431,28 @@ def test_the_rocm_gfx_set_is_the_target_list_of_the_pack_build_less_gfx906() -> 
             "x86_64",
             ("gfx1100",),
             "linux-x86_64-rocm",
-            "e9518a67f5ffa070ced2cc7c660d1bd3fbf8211c88d5ee0e52f59a79f850414c",
-            622393996,
+            "8beaa29794debe44d97f2d4a16ba83bf1727e226d48ed709a01d999881dd46d9",
+            584479488,
         ),
         (
             "Linux",
             "x86_64",
             (),
             "linux-x86_64-vulkan",
-            "303213f02255eba511f1ce67a164868d75b2056495e7804896a1d1cfcd9ed6c7",
-            53439714,
+            "6b25c72e075c522fe7e7ada8bda408716db56deb96cc63f2be6038090c669f08",
+            21266523,
         ),
         (
             "Windows",
             "AMD64",
             (),
             "windows-x86_64-vulkan",
-            "c1169a182dd6894e97b9c558419570a6e5305b7ec2c159eb83bcd0129a57b340",
-            41278048,
+            "0179789d0526b181a9b8ed644b827333a77b82ebf8875cf66a10fecf5c155ea2",
+            12339921,
         ),
     ],
 )
-def test_the_shipped_table_pins_the_published_wheel_of_each_gpu_cell(
+def test_the_shipped_table_pins_the_published_pack_of_each_gpu_cell(
     system: str,
     machine: str,
     gfx: tuple[str, ...],
@@ -468,18 +468,17 @@ def test_the_shipped_table_pins_the_published_wheel_of_each_gpu_cell(
     assert list(pin["platforms"]) == [cell]
     lock, lock_cell = first_use.pack_lock()
     assert lock_cell == cell
-    # The downloader checks the byte count of the wheel against this size.
+    # The downloader checks the byte count of the pack against this size.
     assert lock.platforms[cell].size == size
     row = engine_manifest.MANIFESTS["llama.cpp"][VERSION][cell]
     assert row["url"].startswith(
         "https://github.com/tobocop2/lilbee-engine-packs/releases/download/"
-        "engine-packs-20261223-llama6/"
+        "engine-packs-20261224-llama/"
     )
     filename = row["url"].rsplit("/", 1)[1]
-    build = "5" if system == "Windows" else "4"
-    assert filename.startswith(
-        f"lilbee_engine_llama_cpp-{VERSION}-{build}.{cell.rsplit('-', 1)[1]}-"
-    )
+    build = "6" if system == "Windows" else "4"
+    suffix = "zip" if system == "Windows" else "tar.gz"
+    assert filename == f"llama.cpp-{VERSION}-{build}-{cell}.{suffix}"
     assert row["min_os"] == ("2.34" if system == "Linux" else None)
 
 
