@@ -23,7 +23,7 @@ ESCAPE_KEY = "Escape"
 SEPARATE_ESCAPE = LITERAL_PREFIX + (CSI + b"27u").decode("ascii")
 KEYS: dict[str, bytes] = {
     "Enter": b"\r",
-    "Escape": b"\x1b",
+    ESCAPE_KEY: b"\x1b",
     "Tab": b"\t",
     "BTab": CSI + b"Z",
     "BSpace": b"\x7f",

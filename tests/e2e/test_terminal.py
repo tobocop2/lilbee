@@ -305,7 +305,7 @@ def test_a_text_that_stays_on_the_screen_fails_the_wait_for_it_to_leave(
 ) -> None:
     terminal = PtyTerminal(Path("lilbee"), {}, "stays")
     monkeypatch.setattr(terminal, "screen", lambda: "a notice")
-    with pytest.raises(StepFailure, match="'notice' is still on the screen after 0.5 s"):
+    with pytest.raises(StepFailure, match=r"'notice' is still on the screen after 0\.5 s"):
         terminal.wait_gone("notice", 0.5)
 
 
