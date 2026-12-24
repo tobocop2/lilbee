@@ -73,7 +73,6 @@ def _isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(binary_mod, "_bundled_tool", lambda _tool: None)
     monkeypatch.setattr(binary_mod.shutil, "which", lambda _name: None)
     monkeypatch.setattr(engine_manifest, "MANIFESTS", {})
-    monkeypatch.setattr(tool_install, "_refusals", first_use.RefusedInstalls())
     yield
     for name in Config.model_fields:
         setattr(cfg, name, getattr(snapshot, name))
@@ -138,6 +137,7 @@ def released(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
         return copy
 
     monkeypatch.setattr(tool_install, "download_url", fake)
+    monkeypatch.setattr(engine_service, "install_tool", tool_install.install_tool)
     return calls
 
 
@@ -158,9 +158,7 @@ def _install_by_cli() -> None:
     assert result.exit_code == 0, result.output
 
 
-@pytest.mark.parametrize(
-    "install", [_install_by_service, _install_by_cli, resolve_llama_server]
-)
+@pytest.mark.parametrize("install", [_install_by_service, _install_by_cli, resolve_llama_server])
 def test_installing_llama_cpp_leaves_both_tools_for_offline_use(
     install: Callable[[], object], fetched, released, monkeypatch: pytest.MonkeyPatch
 ) -> None:

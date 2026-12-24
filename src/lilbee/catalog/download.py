@@ -163,8 +163,7 @@ def disk_shortfall(models_dir: Path, hf_repo: str, needed: int) -> str | None:
     if needed <= free:
         return None
     return (
-        f"Not enough disk space for {hf_repo}: needs "
-        f"{_size_text(needed)}, {_size_text(free)} free."
+        f"Not enough disk space for {hf_repo}: needs {_size_text(needed)}, {_size_text(free)} free."
     )
 
 
