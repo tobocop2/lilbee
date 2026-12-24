@@ -247,7 +247,7 @@ Every backend reports hardware differently, so lilbee checks each one on real si
 Each engine loads its own set of architectures, and the table below comes from the source of each engine at the version lilbee ships. A model is offered when an engine that runs on your computer lists its architecture. The OpenVINO backend of llama.cpp loads what llama.cpp loads. The list for OpenVINO Model Server is what OpenVINO documents as validated, not a limit.
 
 <details>
-<summary><b>All 277 supported model architectures. Click to expand.</b></summary>
+<summary><b>All 275 supported model architectures. Click to expand.</b></summary>
 
 | Architecture | Engines |
 |---|---|
@@ -380,8 +380,6 @@ Each engine loads its own set of architectures, and the table below comes from t
 | `inkling2` | llama.cpp |
 | `inkling2_loop` | llama.cpp, ik_llama.cpp |
 | `internlm2` | llama.cpp, ik_llama.cpp, MLX, OpenVINO Model Server |
-| `internlm3` | MLX |
-| `iquestcoder` | MLX |
 | `iquestloopcoder` | MLX |
 | `jais` | llama.cpp, ik_llama.cpp, OpenVINO Model Server |
 | `jais2` | llama.cpp |

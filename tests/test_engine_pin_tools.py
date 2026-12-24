@@ -297,6 +297,7 @@ def test_each_pack_moves_to_its_newest_release(
     locked: list[str] = []
 
     def compile_lock(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        assert {"--no-emit-package=kernels", "--no-emit-package=tomlkit"} <= set(command)
         locked.append(Path(command[-3]).read_text(encoding="utf-8"))
         Path(command[-1]).write_text("mlx-lm==0.99.1\n", encoding="utf-8")
         return subprocess.CompletedProcess(command, 0, "", "")
