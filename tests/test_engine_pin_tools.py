@@ -360,7 +360,8 @@ def test_an_engine_that_cannot_move_whole_is_held_by_name(
         served |= _pypi("mlx", **{"9.0.0": [_file("x", yanked=True)], "8.0.0": [_file("x")]})
     if answers == "lock":
         served |= _pypi("mlx-lm", **{"9.0.0": [_file("x")]})
-        failed = subprocess.CompletedProcess([], 1, "", "no solution\n  " + "because " * 60 + "end\n")
+        stderr = "no solution\n  " + "because " * 60 + "end\n"
+        failed = subprocess.CompletedProcess([], 1, "", stderr)
         monkeypatch.setattr(bump.subprocess, "run", lambda *_, **__: failed)
     _serve(monkeypatch, served)
     before = gen.read_pins(tree)

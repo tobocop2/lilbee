@@ -437,7 +437,12 @@ def test_the_whole_error_goes_to_the_log(
         ("version", 4, "the field version is not text", BATCH_FIX),
         ("version", "", "the field version is empty", BATCH_FIX),
         ("backend", "CPU", "the field backend does not have the form that lilbee reads", BATCH_FIX),
-        ("engine", "nothing", "the field engine has a value that lilbee does not know", UNKNOWN_FIX),
+        (
+            "engine",
+            "nothing",
+            "the field engine has a value that lilbee does not know",
+            UNKNOWN_FIX,
+        ),
         ("file", "x", "the field `file` is unknown to lilbee", UNKNOWN_FIX),
         (
             "min_os",
