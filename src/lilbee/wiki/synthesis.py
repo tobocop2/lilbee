@@ -547,12 +547,15 @@ class SubjectLedger:
         return DeclaredSubjects(here, elsewhere)
 
     def _chunks(self) -> dict[str, list[SearchChunk]]:
-        """The chunks of every source, read once for the build."""
+        """The chunks of every source without their vectors, read once for the build."""
         if self._corpus is None:
             self._corpus = {
-                record["filename"]: self._store.get_chunks_by_source(
-                    record["filename"], SourceType.DOCUMENT
-                )
+                record["filename"]: [
+                    chunk.model_copy(update={"vector": []})
+                    for chunk in self._store.get_chunks_by_source(
+                        record["filename"], SourceType.DOCUMENT
+                    )
+                ]
                 for record in self._store.get_sources()
             }
         return self._corpus

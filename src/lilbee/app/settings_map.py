@@ -778,8 +778,9 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         group=SettingGroup.WIKI,
         help_text=(
             "Entity extraction strategy. ner_entities tags named entities by type. llm_tagged "
-            "takes subjects in any language from the per-source wiki call and keeps "
-            "those found in the source; it falls back to ner_entities with no chat model"
+            "takes subjects in any language from the per-source wiki call, and the source "
+            "that names one most writes its page; it falls back to ner_entities with no "
+            "chat model"
         ),
         advanced=True,
     ),
