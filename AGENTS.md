@@ -596,7 +596,9 @@ closure. These rules exist because each one shipped a broken artifact once.
   job and `verify-release.yml` (against the downloadable assets) all run it.
   `smoke-pip-install` runs `tools/qa/pip_install_smoke.sh`: the lilbee wheel
   alone, so the first use downloads the engine pack. Every dispatch job needs it,
-  and `release_watch.sh` dispatches no leg after a failed `smoke-` cell. `--version`/`--help` passing is
+  and `release_watch.sh` dispatches no leg unless both smoke checks ran and passed
+  on the candidate. A watch started by hand names no candidate and reads no
+  check. `--version`/`--help` passing is
   the "test passes but covers nothing" smell applied to a binary — it does not
   count as verification, and nothing marks a tag latest without a green
   `verify-release` run. That workflow promotes the tag itself as its last job.
