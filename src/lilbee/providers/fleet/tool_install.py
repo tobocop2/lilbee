@@ -298,39 +298,56 @@ def install_tool(
     """Install the pinned *tool* once and return it; a second caller finds it installed.
 
     A copy of the release file in the packs folder is used with no download. The file is copied
-    into the stage folder, hashed as it is copied, and read only from that copy.
+    into the stage folder, hashed as it is copied, and read only from that copy. An installed
+    tool also drops the unanswered parser reads and the remembered refusal.
     """
     pinned = TOOLS[tool]
     cell, asset = tool_asset(tool, runnable.session_host())
     root = _root()
     with file_lock(root / LOCK_DIR / pinned.folder, _INSTALL_LOCK_S):
         found = installed_tool(tool)
-        if found is not None:
-            return found
-        final = tool_dir(tool)
-        stage = final.parent / scratch_name(STAGE_PREFIX)
-        stage.mkdir(parents=True)
-        try:
-            with partial_folder(root, f"{pinned.folder}-{cell}", asset.sha256) as held:
-                archive, digest, source = _fetch(
-                    pinned, asset, stage, held, on_progress, on_retry, cancel
-                )
-                try:
-                    require_pinned_digest(
-                        f"{pinned.label} {pinned.version}", digest, asset.sha256, source
-                    )
-                    _unpack(asset, archive, stage)
-                finally:
-                    _discard(held, "partial download")
-            archive.unlink(missing_ok=True)
-            make_in_use_file(stage)
-            if os.path.lexists(final):
-                discard_build(final, _INSTALL_AGAIN)
-            replace_past_sharing_refusal(stage, final)
-        finally:
-            _discard(stage, "stage")
+        if found is None:
+            found = _install_release(tool, cell, asset, on_progress, on_retry, cancel)
     forget_unanswered_reads()
     _refusals.forget(_refusal_key(tool))
+    return found
+
+
+def _install_release(
+    tool: EngineTool,
+    cell: str,
+    asset: ToolAsset,
+    on_progress: ProgressCallback | None,
+    on_retry: RetryCallback | None,
+    cancel: CancelSignal | None,
+) -> Path:
+    """Stage, check and place *asset*; the caller holds the lock of the tool."""
+    pinned = TOOLS[tool]
+    root = _root()
+    final = tool_dir(tool)
+    stage = final.parent / scratch_name(STAGE_PREFIX)
+    stage.mkdir(parents=True)
+    try:
+        with partial_folder(
+            root, f"{pinned.folder}-{cell}", asset.sha256, downloading=pinned.label
+        ) as held:
+            archive, digest, source = _fetch(
+                pinned, asset, stage, held, on_progress, on_retry, cancel
+            )
+            try:
+                require_pinned_digest(
+                    f"{pinned.label} {pinned.version}", digest, asset.sha256, source
+                )
+                _unpack(asset, archive, stage)
+            finally:
+                _discard(held, "partial download")
+        archive.unlink(missing_ok=True)
+        make_in_use_file(stage)
+        if os.path.lexists(final):
+            discard_build(final, _INSTALL_AGAIN)
+        replace_past_sharing_refusal(stage, final)
+    finally:
+        _discard(stage, "stage")
     return final / asset.binary
 
 

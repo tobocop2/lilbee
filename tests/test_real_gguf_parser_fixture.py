@@ -8,10 +8,13 @@ import pytest
 
 import tests.conftest as suite_conftest
 from lilbee._generated.engine_pins import GGUF_PARSER_VERSION
+from lilbee.catalog import runnable
 from lilbee.core.config import cfg
+from lilbee.providers.fleet import first_use
 from lilbee.providers.fleet.binary import EngineTool
-from lilbee.providers.fleet.engines import LLAMA
+from lilbee.providers.fleet.host_caps import collect
 from lilbee.providers.fleet.tool_install import TOOLS
+from tests.test_first_use_engine import make_pack, publish
 
 
 def _plant_parser(folder: Path) -> Path:
@@ -81,9 +84,13 @@ def test_the_fixture_does_not_take_the_parser_of_an_installed_pack(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
 ) -> None:
     real_models = tmp_path / "real" / "models"
-    pin = LLAMA.pack_pin()
-    build = f"{pin['version']}-{pin['backend']}"
-    _plant_parser(real_models.parent / "engines" / LLAMA.name.value / build / "bin")
+    host = collect(system="Linux", machine="x86_64", cpu_info={"flags": ["avx2"]}, nvidia=None)
+    monkeypatch.setattr(runnable, "session_host", lambda: host)
+    wheel = tmp_path / "llama.whl"
+    publish(monkeypatch, make_pack(wheel))
+    monkeypatch.setattr(cfg, "models_dir", real_models)
+    first_use.install_pack(wheel)
+    assert first_use.installed_tool(EngineTool.GGUF_PARSER.value) is not None
 
     ended = _outcome(request, real_models, monkeypatch, required=False)
 

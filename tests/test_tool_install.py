@@ -32,6 +32,7 @@ from lilbee.catalog import runnable
 from lilbee.catalog.download import OfflineDownloadError
 from lilbee.core import file_replace
 from lilbee.core.config import Config, cfg
+from lilbee.core.security import FileLockUnavailableError
 from lilbee.providers import gguf_meta
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet import binary as binary_mod
@@ -1243,6 +1244,46 @@ class TestParser:
         _packs_copy(TOOLS[EngineTool.GGUF_PARSER].assets["linux-x86_64"].filename, PARSER_BODY)
         install_tool(EngineTool.GGUF_PARSER)
         assert gguf_meta.read_gguf_metadata(model) == {"architecture": "bert"}
+
+    def test_an_install_of_a_tool_that_is_there_drops_the_failed_read_and_refusal(
+        self, parser_release: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Another process installed the parser after this one failed to."""
+        tries: list[str] = []
+
+        def offline(url: str, *_a: object, **_k: object) -> Path:
+            tries.append(url)
+            raise RuntimeError("offline")
+
+        monkeypatch.setattr(tool_install, "download_url", offline)
+        metadata = [{"key": "general.architecture", "valueType": 8, "value": "bert"}]
+        answer = json.dumps({"header": {"metadataKV": metadata}})
+        monkeypatch.setattr("lilbee.core.system.default_cache_dir", lambda: tmp_path / "cache")
+        monkeypatch.setattr("lilbee.providers.fleet.proc.run_bounded", lambda *a, **k: (answer, 0))
+        model = tmp_path / "m.gguf"
+        model.write_bytes(b"GGUF" + b"x" * 28)
+        assert gguf_meta.read_gguf_metadata(model) is None
+        program = _parser_dir() / "gguf-parser"
+        program.parent.mkdir(parents=True)
+        program.write_bytes(PARSER_BODY)
+        assert install_tool(EngineTool.GGUF_PARSER) == program
+        assert gguf_meta.read_gguf_metadata(model) == {"architecture": "bert"}
+        program.unlink()
+        with pytest.raises(ToolDownloadError):
+            tool_on_first_use(EngineTool.GGUF_PARSER)
+        assert len(tries) == 2
+
+    def test_a_download_that_another_process_holds_is_named_as_the_tool(
+        self, parser_release: list[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(engine_store, "_LOCK_TIMEOUT_S", 0.1)
+        sha256 = tool_install.TOOLS[EngineTool.GGUF_PARSER].assets["linux-x86_64"].sha256
+        root = engines_root(cfg.models_dir)
+        with (
+            engine_store.partial_folder(root, "gguf-parser-linux-x86_64", sha256),
+            pytest.raises(FileLockUnavailableError, match="downloading the gguf-parser estimator"),
+        ):
+            install_tool(EngineTool.GGUF_PARSER)
 
     def test_a_computer_with_no_parser_build_is_refused_in_plain_words(self) -> None:
         host = collect(system="Plan9", machine="x86_64", cpu_info={}, nvidia=None)
