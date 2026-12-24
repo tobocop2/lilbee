@@ -562,6 +562,10 @@ class TestWikiMentions:
         assert [r["source"] for r in store.wiki_mention_rows()] == ["b.md"]
         assert store.missing_sources(["a.md"]) == {"a.md"}
 
+    def test_emptying_a_source_that_never_had_a_row_writes_nothing(self, store):
+        store.replace_wiki_mentions_for_sources({"never.md": []})
+        assert store.wiki_mention_rows() == []
+
     def test_a_write_of_no_sources_does_nothing(self, store):
         store.replace_wiki_mentions_for_sources({})
         assert store.wiki_mention_rows() == []

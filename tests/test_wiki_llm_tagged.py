@@ -381,6 +381,11 @@ class TestSubjectLedger:
         store.get_sources.assert_not_called()
         store.replace_wiki_mentions_for_sources.assert_not_called()
 
+    def test_the_chunks_it_keeps_for_the_build_hold_no_vector(self) -> None:
+        ledger = _ledger(_corpus_store({SOURCE: [ENGLISH_SENTENCE]}))
+        ledger.declare(SOURCE, {ENGLISH_PERSON}, set())
+        assert [c.vector for c in ledger._chunks()[SOURCE]] == [[]]
+
     def test_the_sources_are_read_once_for_the_build(self) -> None:
         store = _corpus_store({SOURCE: [ENGLISH_SENTENCE]})
         ledger = _ledger(store)
