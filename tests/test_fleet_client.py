@@ -7315,9 +7315,10 @@ def test_a_count_with_a_limit_times_out_as_a_failed_count() -> None:
         seen.append(request.extensions["timeout"]["read"])
         raise httpx.ReadTimeout("slow", request=request)
 
-    with pytest.raises(ProviderError, match="within 5 seconds"):
-        _client(handler).count_text_tokens("hello", limit=5.0)
-    assert seen == [5.0]
+    # Not 5 seconds: that is also the HTTP library's default.
+    with pytest.raises(ProviderError, match="within 2 seconds"):
+        _client(handler).count_text_tokens("hello", limit=2.0)
+    assert seen == [2.0]
 
 
 def test_a_count_with_a_limit_is_sent_once() -> None:
