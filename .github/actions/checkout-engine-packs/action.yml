@@ -11,8 +11,8 @@ runs:
     - uses: actions/checkout@v7
       with:
         repository: tobocop2/lilbee-engine-packs
-        # The llama.cpp cells from the fork with the Lemonade cells. Moves to a tag when both packs branches land.
-        ref: cd78c3f9ce86ddd39b87bf2518b389634e43580b
+        # The pack recipes that build plain archives. Moves to a tag when both packs branches land.
+        ref: 02f09748d1cd15284b6919695c1a0ba0ca2d2a57
         path: engine-packs
 
     - name: Name the workflow and the cells file for the tests
