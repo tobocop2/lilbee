@@ -132,8 +132,8 @@ def train_ctx_from_meta(
 
 _METADATA_CACHE: dict[tuple[str, int, int], dict[str, str] | None] = {}
 _METADATA_CACHE_LOCK = threading.Lock()
-# Files the parser did not run on, each with the installed parser of that moment.
-_DID_NOT_RUN: dict[tuple[str, int, int], Path | None] = {}
+# Files the parser did not run on, each with the installed download of that moment.
+_DID_NOT_RUN: dict[tuple[str, int, int], str] = {}
 
 # Bump when the extracted field set changes, or when the reader does, so old
 # entries are ignored rather than served stale. Version 2 reads through
@@ -217,7 +217,7 @@ def read_gguf_metadata(model_path: Path) -> dict[str, str] | None:
     copy so callers can't mutate the shared entry.
 
     A read with no parser to ask is not remembered. A parser that did not run is
-    not asked again until the installed download changes.
+    not asked again until the installed download changes or an install runs.
     """
     try:
         stat = model_path.stat()
@@ -229,7 +229,8 @@ def read_gguf_metadata(model_path: Path) -> dict[str, str] | None:
             if key in _METADATA_CACHE:
                 cached = _METADATA_CACHE[key]
                 return dict(cached) if cached is not None else None
-        if key in _DID_NOT_RUN and _DID_NOT_RUN[key] == _installed_parser():
+        failed_with = _DID_NOT_RUN.get(key)
+        if failed_with is not None and failed_with == _download_identity():
             return None
         from_disk = _disk_cache_load(key)
         if from_disk is not _DISK_MISS:
@@ -237,12 +238,12 @@ def read_gguf_metadata(model_path: Path) -> dict[str, str] | None:
             with _METADATA_CACHE_LOCK:
                 _METADATA_CACHE[key] = entry
             return dict(entry) if entry is not None else None
-    installed = _installed_parser()
+    identity = _download_identity()
     result = _read_gguf_metadata_uncached(model_path)
     if isinstance(result, _Unanswered):
         # Remembered for this process only, never on disk.
         if key is not None and result is _Unanswered.DID_NOT_RUN:
-            _DID_NOT_RUN[key] = installed
+            _DID_NOT_RUN[key] = identity
         return None
     if key is not None:
         with _METADATA_CACHE_LOCK:
@@ -307,6 +308,19 @@ def _installed_parser() -> Path | None:
     from lilbee.providers.fleet.binary import EngineTool, installed_download
 
     return installed_download(EngineTool.GGUF_PARSER)
+
+
+def _download_identity() -> str:
+    """The file identity of the installed parser download, or ``""`` with none."""
+    from lilbee.providers.fleet.binary import binary_signature
+
+    installed = _installed_parser()
+    return "" if installed is None else binary_signature(installed)
+
+
+def forget_failed_runs() -> None:
+    """Drop the remembered runs that failed, so each file is tried again."""
+    _DID_NOT_RUN.clear()
 
 
 class _ParserSearch:

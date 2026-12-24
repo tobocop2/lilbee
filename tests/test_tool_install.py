@@ -15,6 +15,7 @@ import tarfile
 import threading
 import traceback
 import zipfile
+from collections.abc import Callable
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
@@ -1246,7 +1247,7 @@ class TestParser:
         install_tool(EngineTool.GGUF_PARSER)
         assert gguf_meta.read_gguf_metadata(model) == {"architecture": "bert"}
 
-    def test_an_install_of_a_tool_that_is_there_drops_the_failed_read_and_refusal(
+    def test_an_install_of_a_tool_that_is_there_drops_the_refusal(
         self, parser_release: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Another process installed the parser after this one failed to."""
@@ -1294,6 +1295,26 @@ class TestParser:
             r"computer\. Put a gguf-parser binary on PATH\.$",
         ):
             tool_asset(EngineTool.GGUF_PARSER, host)
+
+    def test_the_same_release_installed_again_is_asked_again(
+        self, parser_release: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("lilbee.core.system.default_cache_dir", lambda: tmp_path / "cache")
+        metadata = [{"key": "general.architecture", "valueType": 8, "value": "bert"}]
+        answer = json.dumps({"header": {"metadataKV": metadata}})
+        program = install_tool(EngineTool.GGUF_PARSER)
+
+        def broken(*_a: object, **_k: object) -> tuple[str, int]:
+            raise OSError("exec format error")
+
+        monkeypatch.setattr("lilbee.providers.fleet.proc.run_bounded", broken)
+        model = tmp_path / "m.gguf"
+        model.write_bytes(b"GGUF" + b"x" * 28)
+        assert gguf_meta.read_gguf_metadata(model) is None
+        program.unlink()
+        assert install_tool(EngineTool.GGUF_PARSER) == program
+        monkeypatch.setattr("lilbee.providers.fleet.proc.run_bounded", lambda *a, **k: (answer, 0))
+        assert gguf_meta.read_gguf_metadata(model) == {"architecture": "bert"}
 
 
 def _installed_by_another_process(program: Path) -> None:
@@ -1466,6 +1487,71 @@ class TestAParserThatArrives:
         _installed_by_another_process(_parser_dir() / "gguf-parser")
         both()
         assert answers == [None, None, self._READ, self._READ]
+
+    @staticmethod
+    def _runs(
+        monkeypatch: pytest.MonkeyPatch, *, failures: int, during: Callable[[], None] = lambda: None
+    ) -> list[str]:
+        """A parser that times out *failures* times and then answers; each run is listed."""
+        runs: list[str] = []
+
+        def run(argv: list[str], **_k: object) -> tuple[str, int]:
+            runs.append(argv[0])
+            if len(runs) <= failures:
+                during()
+                raise subprocess.TimeoutExpired(argv, 60)
+            return TestAParserThatArrives._ANSWER, 0
+
+        monkeypatch.setattr("lilbee.providers.fleet.proc.run_bounded", run)
+        return runs
+
+    def test_an_installed_parser_that_hangs_is_run_once_for_a_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _installed_by_another_process(_parser_dir() / "gguf-parser")
+        runs = self._runs(monkeypatch, failures=2)
+        model = self._model(tmp_path)
+        assert [gguf_meta.read_gguf_metadata(model) for _ in range(2)] == [None, None]
+        assert len(runs) == 1
+
+    def test_a_parser_replaced_while_it_ran_is_asked_again(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        program = _parser_dir() / "gguf-parser"
+        _installed_by_another_process(program)
+
+        def replace_it() -> None:
+            program.unlink()
+            program.write_bytes(b"newer parser")
+
+        self._runs(monkeypatch, failures=1, during=replace_it)
+        model = self._model(tmp_path)
+        assert gguf_meta.read_gguf_metadata(model) is None
+        assert gguf_meta.read_gguf_metadata(model) == self._READ
+
+    def test_the_same_release_put_back_by_another_process_is_asked_again(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        program = _parser_dir() / "gguf-parser"
+        _installed_by_another_process(program)
+        self._runs(monkeypatch, failures=1)
+        model = self._model(tmp_path)
+        assert gguf_meta.read_gguf_metadata(model) is None
+        program.unlink()
+        _installed_by_another_process(program)
+        assert gguf_meta.read_gguf_metadata(model) == self._READ
+
+    def test_an_install_of_a_parser_that_is_there_drops_the_failed_run(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        program = _parser_dir() / "gguf-parser"
+        _installed_by_another_process(program)
+        runs = self._runs(monkeypatch, failures=1)
+        model = self._model(tmp_path)
+        assert gguf_meta.read_gguf_metadata(model) is None
+        assert install_tool(EngineTool.GGUF_PARSER) == program
+        assert gguf_meta.read_gguf_metadata(model) == self._READ
+        assert len(runs) == 2
 
 
 class TestStore:
