@@ -71,7 +71,7 @@ async def _ingest(req: CanonicalChatRequest) -> None:
     """
     services = get_services()
     async with services.image_ingest_lock:
-        if services.background_stopped:
+        if services.background_stopped.is_set():
             return
         files: list[tuple[str, bytes]] = []
         try:

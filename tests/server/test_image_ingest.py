@@ -16,7 +16,7 @@ import pytest
 from litestar import Litestar
 from litestar.testing import AsyncTestClient
 
-from lilbee.app.services import get_services, reset_services, set_services
+from lilbee.app.services import get_services, reset_services, reset_store, set_services
 from lilbee.core.config import cfg
 from lilbee.data.ingest import SyncResult
 from lilbee.providers.base import ChatResult, FinishReason, byte_token_estimate
@@ -544,7 +544,11 @@ class TestStoppingSeveralIngests:
         assert hang.started == 1
         assert hang.cancelled == 1
 
-    async def test_no_save_starts_between_the_cancels_of_a_stop(self, provider, monkeypatch):
+    @pytest.mark.parametrize("store_rebuilt", [False, True])
+    async def test_no_save_starts_between_the_cancels_of_a_stop(
+        self, provider, monkeypatch, store_rebuilt
+    ):
+        monkeypatch.setattr("lilbee.app.services._new_store", lambda *args: MagicMock())
         hang = _Hang()
         monkeypatch.setattr(
             "lilbee.server.chat_dispatch.image_ingest.add_uploads_stream", hang.stream
@@ -574,6 +578,8 @@ class TestStoppingSeveralIngests:
                 return handle
 
             monkeypatch.setattr(loop, "call_soon_threadsafe", post_then_wait)
+            if store_rebuilt:
+                reset_store()
             reset_services()
             await _wait_for(lambda: not tasks)
         assert forced == [True]
