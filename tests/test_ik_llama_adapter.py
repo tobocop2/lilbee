@@ -931,7 +931,7 @@ def test_the_pack_script_checks_the_wheel_against_this_adapter() -> None:
     assert f"ADAPTER={adapter}" in script.splitlines()
 
 
-_PUBLISH_STEP = "Create the release and upload the wheels"
+_PUBLISH_STEP = "Create the release and upload the packs"
 # The fake answers the release list the way gh does: it serves one JSON file for each page, applies
 # the --jq filter that the step passes to each page with real jq, and serves page 1 only without
 # --paginate. API_FAIL makes the call fail at once (now) or after page 1 (after-first-page).
@@ -978,7 +978,7 @@ def _release(*names: str, draft: bool = False) -> dict[str, Any]:
 
 
 def _publish(
-    tmp_path: Path, wheels: list[str], pages: list[_Page], api_fail: str = ""
+    tmp_path: Path, built: list[str], pages: list[_Page], api_fail: str = ""
 ) -> subprocess.CompletedProcess[str]:
     """Run the script of the publish step with a gh that serves *pages* and records the create."""
     (run,) = (s["run"] for s in steps(pack_workflow(), "publish") if s.get("name") == _PUBLISH_STEP)
@@ -992,8 +992,8 @@ def _publish(
     for number, page in enumerate(pages, 1):
         (tmp_path / "pages" / f"{number}.json").write_text(json.dumps(page), encoding="utf-8")
     (tmp_path / "packs").mkdir()
-    for wheel in wheels:
-        (tmp_path / "packs" / wheel).write_bytes(b"")
+    for name in built:
+        (tmp_path / "packs" / name).write_bytes(b"")
     env = {
         "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}",
         "GITHUB_REPOSITORY": "owner/packs",
@@ -1014,9 +1014,9 @@ def _publish(
     )
 
 
-_WHEEL_3 = "lilbee_engine_ik_llama_cpp-0+gitabc-3.cpu-py3-none-manylinux_2_34_x86_64.whl"
-_WHEEL_4 = "lilbee_engine_ik_llama_cpp-0+gitabc-4.cpu-py3-none-manylinux_2_34_x86_64.whl"
-_OTHER = "lilbee_engine_llama_cpp-1-1.cpu-py3-none-win_amd64.whl"
+_PACK_3 = "ik_llama.cpp-0+gitabc-3-linux-x86_64-cpu.tar.gz"
+_PACK_4 = "ik_llama.cpp-0+gitabc-4-linux-x86_64-cpu.tar.gz"
+_OTHER = "llama.cpp-1-1-windows-x86_64-cpu.zip"
 _posix_only = pytest.mark.skipif(
     sys.platform == "win32" or (shutil.which("jq") is None and not os.environ.get("CI")),
     reason="the step is bash and the fake gh runs jq",
@@ -1024,35 +1024,35 @@ _posix_only = pytest.mark.skipif(
 
 
 @_posix_only
-def test_publish_refuses_a_wheel_whose_name_is_an_asset_of_any_release(tmp_path: Path) -> None:
-    done = _publish(tmp_path, [_WHEEL_3, _WHEEL_4], [[_release(_OTHER, _WHEEL_3)]])
+def test_publish_refuses_a_pack_whose_name_is_an_asset_of_any_release(tmp_path: Path) -> None:
+    done = _publish(tmp_path, [_PACK_3, _PACK_4], [[_release(_OTHER, _PACK_3)]])
     assert done.returncode == 1
-    assert f"The file {_WHEEL_3} is already an asset of a release" in done.stdout
-    assert _WHEEL_4 not in done.stdout
+    assert f"The file {_PACK_3} is already an asset of a release" in done.stdout
+    assert _PACK_4 not in done.stdout
     assert not (tmp_path / "created.txt").exists()
 
 
 @_posix_only
-@pytest.mark.parametrize("wheels", [[_WHEEL_3, _WHEEL_4], [_WHEEL_4, _WHEEL_3]])
-def test_publish_refuses_a_clashing_wheel_in_any_position(
-    tmp_path: Path, wheels: list[str]
+@pytest.mark.parametrize("built", [[_PACK_3, _PACK_4], [_PACK_4, _PACK_3]])
+def test_publish_refuses_a_clashing_pack_in_any_position(
+    tmp_path: Path, built: list[str]
 ) -> None:
-    done = _publish(tmp_path, wheels, [[_release(_WHEEL_3), _release(_WHEEL_3)]])
+    done = _publish(tmp_path, built, [[_release(_PACK_3), _release(_PACK_3)]])
     assert done.returncode == 1
     assert done.stdout.count("is already an asset of a release") == 1
     assert not (tmp_path / "created.txt").exists()
 
 
 _HOLDERS = {
-    "the newest release": [[_release(_WHEEL_3), _release()], [_release()], [_release()]],
-    "a later release of the first page": [[_release(), _release(_WHEEL_3)], [_release()]],
+    "the newest release": [[_release(_PACK_3), _release()], [_release()], [_release()]],
+    "a later release of the first page": [[_release(), _release(_PACK_3)], [_release()]],
     "a release of a later page": [
         [_release()],
         [_release(), _release()],
-        [_release(), _release(_WHEEL_3)],
+        [_release(), _release(_PACK_3)],
     ],
-    "a draft release": [[_release()], [_release(), _release(_WHEEL_3, draft=True)]],
-    "the only release, a draft": [[_release(_WHEEL_3, draft=True)]],
+    "a draft release": [[_release()], [_release(), _release(_PACK_3, draft=True)]],
+    "the only release, a draft": [[_release(_PACK_3, draft=True)]],
 }
 
 
@@ -1061,9 +1061,9 @@ _HOLDERS = {
 def test_publish_refuses_a_name_that_any_release_on_any_page_holds(
     tmp_path: Path, pages: list[_Page]
 ) -> None:
-    done = _publish(tmp_path, [_WHEEL_4, _WHEEL_3], pages)
+    done = _publish(tmp_path, [_PACK_4, _PACK_3], pages)
     assert done.returncode == 1, done.stdout + done.stderr
-    assert f"The file {_WHEEL_3} is already an asset of a release" in done.stdout
+    assert f"The file {_PACK_3} is already an asset of a release" in done.stdout
     assert not (tmp_path / "created.txt").exists()
 
 
@@ -1072,7 +1072,7 @@ def test_publish_refuses_a_name_that_any_release_on_any_page_holds(
 def test_publish_stops_before_any_create_when_the_release_list_fails(
     tmp_path: Path, api_fail: str
 ) -> None:
-    done = _publish(tmp_path, [_WHEEL_4], [[_release(_OTHER)], [_release(_WHEEL_3)]], api_fail)
+    done = _publish(tmp_path, [_PACK_4], [[_release(_OTHER)], [_release(_PACK_3)]], api_fail)
     assert done.returncode != 0
     assert "HTTP 502" in done.stderr
     assert not (tmp_path / "created.txt").exists()
@@ -1080,24 +1080,24 @@ def test_publish_stops_before_any_create_when_the_release_list_fails(
 
 @_posix_only
 def test_publish_matches_the_whole_file_name_of_an_asset(tmp_path: Path) -> None:
-    longer = _release(f"old-{_WHEEL_4}", f"{_WHEEL_4}.sha256")
-    done = _publish(tmp_path, [_WHEEL_4], [[longer]])
+    longer = _release(f"old-{_PACK_4}", f"{_PACK_4}.sha256")
+    done = _publish(tmp_path, [_PACK_4], [[longer]])
     assert done.returncode == 0, done.stdout + done.stderr
     assert (tmp_path / "created.txt").exists()
 
 
 @_posix_only
 def test_publish_creates_the_release_for_names_that_no_release_holds(tmp_path: Path) -> None:
-    pages = [[_release(_WHEEL_3, "notes.txt")], [_release(_OTHER, draft=True)]]
-    done = _publish(tmp_path, [_WHEEL_4], pages)
+    pages = [[_release(_PACK_3, "notes.txt")], [_release(_OTHER, draft=True)]]
+    done = _publish(tmp_path, [_PACK_4], pages)
     assert done.returncode == 0, done.stdout + done.stderr
     created = (tmp_path / "created.txt").read_text(encoding="utf-8")
-    assert f"packs/{_WHEEL_4}" in created
+    assert f"packs/{_PACK_4}" in created
 
 
 @_posix_only
 def test_publish_reads_every_page_of_the_release_list(tmp_path: Path) -> None:
-    _publish(tmp_path, [_WHEEL_4], [[_release()]])
+    _publish(tmp_path, [_PACK_4], [[_release()]])
     args = (tmp_path / "api-args.txt").read_text(encoding="utf-8")
     assert "repos/owner/packs/releases" in args
     assert "--paginate" in args
@@ -1105,7 +1105,7 @@ def test_publish_reads_every_page_of_the_release_list(tmp_path: Path) -> None:
 
 @_posix_only
 def test_publish_with_no_release_yet_creates_the_release(tmp_path: Path) -> None:
-    done = _publish(tmp_path, [_WHEEL_4], [[]])
+    done = _publish(tmp_path, [_PACK_4], [[]])
     assert done.returncode == 0, done.stdout + done.stderr
     assert (tmp_path / "created.txt").exists()
 

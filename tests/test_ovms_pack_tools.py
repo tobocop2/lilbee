@@ -339,7 +339,8 @@ def _linux_cell() -> dict[str, Any]:
 
 def test_the_ovms_cell_builds_the_version_the_backend_and_the_platform_of_the_pin_file() -> None:
     cell = _linux_cell()
-    assert pack_pins("ovms")["WHEEL_VERSION"] == _pin("OVMS_VERSION") == VERSION
+    assert _pin("OVMS_VERSION") == VERSION
+    assert not {"WHEEL_VERSION", "PACK_VERSION"} & set(pack_pins("ovms"))
     assert (cell["backend"], cell["platform"]) == (_pin("OVMS_BACKEND"), _pin("OVMS_PLATFORM"))
 
 

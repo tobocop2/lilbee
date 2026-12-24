@@ -107,5 +107,5 @@ def pack_cells(engine: str) -> list[dict[str, Any]]:
 
 
 def pack_pins(engine: str) -> dict[str, str]:
-    """The pins of one engine in ENGINE_PACKS_CELLS; fail in CI if unset, else skip."""
-    return cast(dict[str, str], _pack_engine(engine)["pins"])
+    """The pins of one engine in ENGINE_PACKS_CELLS, if any; fail in CI if unset, else skip."""
+    return cast(dict[str, str], _pack_engine(engine).get("pins", {}))
