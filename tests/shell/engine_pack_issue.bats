@@ -179,7 +179,7 @@ skipped ${PACK}: the pins name another version
   grep -qxF "title: Engine pack failed: OpenVINO Model Server, held at the old version" "${GH_LOG}"
   posted_is "The weekly sync did not move OpenVINO Model Server to its newest release, so no newer pack is built." \
     "The sync reports:"$'\n\n'"    v9 has no x.tar.gz" \
-    "Check the newest release of OpenVINO Model Server. If it is complete now, the next weekly sync takes it. If not, change the pack build or the pin rule of the engine for this release." \
+    "Check the newest release of OpenVINO Model Server. If it is complete now, the next weekly sync takes it. If not, change its pack build in tools/wheel-build, or its pin rule in tools/bump_engine_pins.py, both in tobocop2/lilbee." \
     "The weekly sync held this engine, so no newer pack is built: v9 has no x.tar.gz"
 }
 
@@ -200,10 +200,36 @@ skipped ${PACK}: the pins name another version
   [ "$status" -eq 0 ]
   grep -qxF "title: Engine pack failed: TEI, no published wheel" "${GH_LOG}"
   local runs=https://github.com/tobocop2/lilbee-engine-packs/actions/workflows/build-packs.yml
-  posted_is "The pinned version 3.0.0 of TEI has no published wheel in tobocop2/lilbee-engine-packs." \
+  posted_is "The pinned version 3.0.0 of TEI has no published archive in tobocop2/lilbee-engine-packs." \
     "The job cannot know why. A build of the pack failed, did not run, or did not publish." \
-    "Read the build runs: ${runs}. Then run the build again, or correct the failure that it reports." \
-    "Version 3.0.0 has no published wheel in tobocop2/lilbee-engine-packs. Read its build runs: ${runs}"
+    "Read the build runs: ${runs}. Correct the failure that they report. Then run the build workflow of tobocop2/lilbee-engine-packs again with the inputs engine \`tei\`, lilbee_ref set to the current commit of the main branch of tobocop2/lilbee, and tag_suffix \`tei-<suffix>\`, a suffix that no release has." \
+    "Version 3.0.0 has no published archive in tobocop2/lilbee-engine-packs. Read its build runs: ${runs}"
+}
+
+# The label list of the repository holds these names.
+labels() {
+  printf '%s\n' '#!/usr/bin/env bash' 'echo "$*" >> "${GH_LOG}"' 'case "$1 $2" in' \
+    '  "issue list") echo "[]" ;;' "  \"label list\") printf '%s' '$1'; exit ${2:-0} ;;" 'esac' > "${BIN}/gh"
+}
+
+@test "a new issue gets the priority label" {
+  labels '[{"name": "bug"}, {"name": "P2: medium"}]'
+  run bash "${REPO_ROOT}/scripts/engine_pack_issue.sh" TEI what p c f r
+  [ "$status" -eq 0 ]
+  grep -qE '^issue create --title Engine pack failed: TEI, what --body-file [^ ]+ --label P2: medium$' "${GH_LOG}"
+}
+
+@test "an issue is created when the label does not exist or cannot be listed" {
+  local list
+  for list in '[{"name": "P2: medium-low"}] 0' ' 1'; do
+    : > "${GH_LOG}"
+    labels "${list% *}" "${list##* }"
+    run bash "${REPO_ROOT}/scripts/engine_pack_issue.sh" TEI what p c f r
+    [ "$status" -eq 0 ]
+    grep -q '^issue create --title Engine pack failed: TEI, what --body-file ' "${GH_LOG}"
+    run grep -q -- '--label' "${GH_LOG}"
+    [ "$status" -eq 1 ]
+  done
 }
 
 @test "a held engine that does not resolve says what to change" {

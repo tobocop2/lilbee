@@ -55,7 +55,13 @@ done
 body=$(mktemp)
 if [ -z "${first}" ]; then
   printf '%s' "${message}" >"${body}"
-  gh issue create --title "Engine pack failed: ${engine}, ${what}" --body-file "${body}"
+  # A label that the repository lacks, or cannot list, must not stop the issue.
+  priority="P2: medium"
+  label=()
+  if gh label list --limit 1000 --json name | jq -e --arg name "${priority}" 'any(.[]; .name == $name)' >/dev/null; then
+    label=(--label "${priority}")
+  fi
+  gh issue create --title "Engine pack failed: ${engine}, ${what}" --body-file "${body}" ${label[@]+"${label[@]}"}
 else
   # The title names the first failure only.
   printf 'Failure: %s.\n\n%s' "${what}" "${message}" >"${body}"

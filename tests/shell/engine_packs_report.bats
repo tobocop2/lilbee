@@ -103,6 +103,14 @@ start() {
   [ "$status" -ne 0 ]
 }
 
+@test "every engine of the pack list has a pack name in the report" {
+  export MISSING
+  MISSING="$(sed -n '/^PACKS:/,/^}/s/^    "\([^"]*\)": .*/\1: 1.0/p' "${REPO_ROOT}/tools/unpublished_packs.py")"
+  run bash "${REPO_ROOT}/scripts/report_unpublished_packs.sh"
+  [ "$status" -eq 0 ]
+  [ "$(grep -c ' issue create ' "${GH_LOG}")" -eq 7 ]
+}
+
 @test "with every pack published, gh is not called" {
   run bash "${REPO_ROOT}/scripts/report_unpublished_packs.sh"
   [ "$status" -eq 0 ]

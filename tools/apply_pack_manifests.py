@@ -53,23 +53,29 @@ ROOT = Path(__file__).resolve().parents[1]
 FLEET = ROOT / "src" / "lilbee" / "providers" / "fleet"
 # The engine id of a manifest row, to the name the engine's pins and issues use.
 _ENGINE_NAMES = {engine: name for name, (engine, _) in PACKS.items()}
+_NEW_BATCH = (
+    "publish a new batch with the input lilbee_ref set to the current commit of the main branch "
+    "of tobocop2/lilbee"
+)
 _BATCH_FIX = (
-    f"In {REPOSITORY}, raise the build number of each affected cell in cells.yml and publish a "
-    "new batch. Then delete the bad release if the pack list holds none of its packs."
+    f"In {REPOSITORY}, raise the build number of each affected cell in cells.yml and "
+    f"{_NEW_BATCH}. Then delete the bad release if src/lilbee/providers/fleet/{RECORD_FILE} of "
+    "tobocop2/lilbee holds none of its packs."
 )
 # For a fault that can be of the release or of lilbee.
 _UNKNOWN_FIX = (
     "If the release is right, make lilbee read it in tools/pack_manifest.py. If it is wrong, "
-    f"raise the build number of each affected cell in cells.yml of {REPOSITORY} and publish a "
-    "new batch."
+    f"raise the build number of each affected cell in cells.yml of {REPOSITORY} and {_NEW_BATCH}."
 )
 _NEWER_FIX = (
     "Make lilbee read format {found} in tools/pack_manifest.py. The release needs no change."
 )
 _OLDER_FIX = (
     f"This release is older than lilbee, which reads format {SCHEMA} only. If lilbee needs its "
-    f"packs, raise their build numbers in cells.yml of {REPOSITORY} and publish a new batch. If "
-    "not, take no action, and keep the release, because an installed lilbee can use it."
+    f"packs, raise their build numbers in cells.yml of {REPOSITORY} and {_NEW_BATCH}. If not, "
+    "keep the release, because an installed lilbee can use it, and keep this issue open. Until "
+    "the release is deleted or lilbee reads format {found}, the daily job stays red, and it "
+    "opens the issue again after a close."
 )
 # Fault types that a newer pack build than this lilbee also gives.
 _UNKNOWN_TO_LILBEE = {"extra_forbidden", "literal_error"}
@@ -213,7 +219,7 @@ def format_fix(found: object) -> str:
     """What a person does about a manifest that states the format *found*."""
     if type(found) is not int:  # unchecked JSON of a release asset; a bool is not a format
         return _BATCH_FIX
-    return _NEWER_FIX.format(found=found) if found > SCHEMA else _OLDER_FIX
+    return (_NEWER_FIX if found > SCHEMA else _OLDER_FIX).format(found=found)
 
 
 def rejection(tag: str, text: str, error: ValidationError) -> BatchError:

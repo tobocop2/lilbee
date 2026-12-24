@@ -363,21 +363,27 @@ def test_of_two_git_versions_the_one_released_later_is_kept(lane: Lane) -> None:
     assert set(versions) == {"0+git000000000001", "0+git555555555555"}
 
 
+NEW_BATCH = (
+    "publish a new batch with the input lilbee_ref set to the current commit of the main branch "
+    "of tobocop2/lilbee"
+)
 BATCH_FIX = (
     "fix In tobocop2/lilbee-engine-packs, raise the build number of each affected cell in "
-    "cells.yml and publish a new batch. Then delete the bad release if the pack list holds none "
-    "of its packs."
+    f"cells.yml and {NEW_BATCH}. Then delete the bad release if "
+    "src/lilbee/providers/fleet/engine_packs.json of tobocop2/lilbee holds none of its packs."
 )
 UNKNOWN_FIX = (
     "fix If the release is right, make lilbee read it in tools/pack_manifest.py. If it is wrong, "
     "raise the build number of each affected cell in cells.yml of tobocop2/lilbee-engine-packs "
-    "and publish a new batch."
+    f"and {NEW_BATCH}."
 )
 NEWER_FIX = "fix Make lilbee read format 3 in tools/pack_manifest.py. The release needs no change."
 OLDER_FIX = (
     "fix This release is older than lilbee, which reads format 2 only. If lilbee needs its packs, "
-    "raise their build numbers in cells.yml of tobocop2/lilbee-engine-packs and publish a new "
-    "batch. If not, take no action, and keep the release, because an installed lilbee can use it."
+    f"raise their build numbers in cells.yml of tobocop2/lilbee-engine-packs and {NEW_BATCH}. "
+    "If not, keep the release, because an installed lilbee can use it, and keep this issue open. "
+    "Until the release is deleted or lilbee reads format 1, the daily job stays red, and it "
+    "opens the issue again after a close."
 )
 ROCM_HEAD = f"failed llama.cpp: {UNSHIPPED}: "
 TEI_HEAD = f"failed TEI: {TEI_RELEASE}: "
@@ -399,6 +405,7 @@ def report_of(lane: Lane, tag: str, change: Any) -> tuple[list[str], str]:
         (1, "is in format 1", OLDER_FIX),
         (3, "is in format 3", NEWER_FIX),
         ("2", 'is in format `"2"`', BATCH_FIX),
+        (True, "is in format `true`", BATCH_FIX),
         (None, "states no format number", BATCH_FIX),
     ],
 )

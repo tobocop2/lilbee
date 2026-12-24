@@ -13,23 +13,8 @@ packs_repo=tobocop2/lilbee-engine-packs
 report="$(dirname "$0")/engine_pack_issue.sh"
 # A report that fails stops no later report or build; the script then fails at its end.
 status=0
-
-# The name that the packs workflow gives each engine of the bump output.
-pack_of() {
-  case "$1" in
-    llama.cpp | OpenVINO) echo llama ;;
-    ik_llama.cpp) echo ik ;;
-    mistral.rs) echo mistralrs ;;
-    TEI) echo tei ;;
-    mlx-lm) echo mlx ;;
-    "OpenVINO Model Server") echo ovms ;;
-    Lemonade) echo lemonade ;;
-    *)
-      echo "start_pack_builds: no pack is named for the engine '$1'" >&2
-      return 1
-      ;;
-  esac
-}
+# shellcheck source=scripts/engine_pack_names.sh
+source "$(dirname "$0")/engine_pack_names.sh"
 
 while IFS= read -r line; do
   engine=$(sed -E 's/^held ([^:]+): .*/\1/' <<<"${line}")
@@ -39,7 +24,7 @@ while IFS= read -r line; do
       fix="Read the requirements of the newest ${engine} release. If a newer mlx or mlx-lm release corrects them, the next weekly sync takes it. If not, change the mlx rule in tools/bump_engine_pins.py so that it picks versions that resolve together."
       ;;
     *)
-      fix="Check the newest release of ${engine}. If it is complete now, the next weekly sync takes it. If not, change the pack build or the pin rule of the engine for this release."
+      fix="Check the newest release of ${engine}. If it is complete now, the next weekly sync takes it. If not, change its pack build in tools/wheel-build, or its pin rule in tools/bump_engine_pins.py, both in tobocop2/lilbee."
       ;;
   esac
   # An indented block: the reason holds text of other projects.

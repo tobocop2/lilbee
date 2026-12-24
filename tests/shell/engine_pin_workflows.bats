@@ -38,7 +38,7 @@ step_env() {  # workflow job step-name variable
   run_step "${WATCH}" watch "Report each pack that is not published" "${REPO_ROOT}"
   [ "$status" -eq 0 ]
   grep -qF -- "gh issue create --title Engine pack failed: Lemonade, no published wheel --body-file " "${CALLS}"
-  grep -qF -- "Version 6.0.0 has no published wheel" "${CALLS}"
+  grep -qF -- "Version 6.0.0 has no published archive" "${CALLS}"
   [ "$(yq -r '.jobs.watch.env.GH_TOKEN' "${WATCH}")" = '${{ github.token }}' ]
   [ "$(yq -r '.permissions.issues' "${WATCH}")" = "write" ]
 }
