@@ -18,7 +18,7 @@ from lilbee.data.extract.backends.vision_ocr import (
     backend_options_for,
     ocr_request,
 )
-from lilbee.data.extract.figures import caption_figures
+from lilbee.data.extract.figures import read_figures
 from lilbee.data.extract.vision_gate import VisionRequestGate, vision_slot_limit
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.runtime.cancellation import TaskCancelledError
@@ -491,8 +491,8 @@ class TestEveryVisionRequestIsGated:
         images = [mock.MagicMock(page_number=1, data=b"png")]
 
         def work(_index):
-            figures = caption_figures(images, provider, "m", timeout=0.0, cancel=None)
-            assert [figure.caption for figure in figures] == ["a chart"]
+            figures = read_figures([(i, ["p"]) for i in images], provider, "m", timeout=0.0, cancel=None)
+            assert [figure.text for figure in figures] == ["a chart"]
 
         _run_all(work)
         assert inside.peak == 2
@@ -505,8 +505,8 @@ class TestEveryVisionRequestIsGated:
             mock.MagicMock(page_number=None, data=b"loose"),
             mock.MagicMock(page_number=2, data=b"png"),
         ]
-        figures = caption_figures(images, provider, "m", timeout=0.0, cancel=None)
-        assert [(figure.page, figure.caption) for figure in figures] == [(2, "a chart")]
+        figures = read_figures([(i, ["p"]) for i in images], provider, "m", timeout=0.0, cancel=None)
+        assert [(figure.page, figure.text) for figure in figures] == [(2, "a chart")]
         assert provider.vision_ocr.call_count == 1
 
     def test_a_caption_waiting_for_a_slot_is_refused_when_the_run_is_cancelled(self):
@@ -518,7 +518,7 @@ class TestEveryVisionRequestIsGated:
 
         def caption() -> None:
             try:
-                caption_figures(images, provider, "m", timeout=0.0, cancel=cancel)
+                read_figures([(i, ["p"]) for i in images], provider, "m", timeout=0.0, cancel=cancel)
             except TaskCancelledError as exc:
                 refused.append(exc)
 

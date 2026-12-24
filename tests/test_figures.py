@@ -6,7 +6,7 @@ from unittest import mock
 
 import pytest
 
-from lilbee.data.extract.figures import Figure, caption_figures, pick_figures
+from lilbee.data.extract.figures import Figure, pick_figures, read_figures, small_figures
 from lilbee.providers.base import ProviderError
 from lilbee.runtime.cancellation import TaskCancelledError
 
@@ -118,22 +118,50 @@ class TestPickFigures:
         assert pick_figures([unknown, half_known], [], PAGES) == [unknown, half_known]
 
 
-class TestCaptionFigures:
+def _jobs(*images, prompts=("caption",)):
+    return [(image, list(prompts)) for image in images]
+
+
+def _read(jobs, provider, timeout=0.0):
+    return read_figures(jobs, provider, "m", timeout=timeout, cancel=None)
+
+
+class TestSmallFigures:
+    def test_returns_only_images_under_the_floor(self):
+        icon = _image(1, (0, 0, 9, 9), b"icon", size=(400, 30))
+        chart = _image(1, (0, 0, 99, 99), b"chart")
+        assert small_figures([icon, chart], [chart], set()) == [icon]
+
+    def test_an_image_in_the_box_of_a_picked_figure_is_its_duplicate(self):
+        chart = _image(1, (0, 0, 9, 9), b"chart", index=0)
+        thumb = _image(1, (0, 0, 9, 9), b"thumb", index=1, size=(20, 20))
+        elsewhere = _image(2, (0, 0, 9, 9), b"other", size=(20, 20))
+        assert small_figures([chart, thumb, elsewhere], [chart], set()) == [elsewhere]
+
+    def test_a_repeated_picture_comes_back_once(self):
+        first = _image(1, (0, 0, 9, 9), b"same", size=(20, 20))
+        second = _image(2, (0, 0, 9, 9), b"same", size=(20, 20))
+        assert small_figures([first, second], [], set()) == [first]
+
+    def test_an_image_with_no_page_or_on_a_read_page_is_left_out(self):
+        loose = _image(None, (0, 0, 9, 9), b"a", size=(20, 20))
+        read = _image(1, (0, 0, 9, 9), b"b", size=(20, 20))
+        kept = _image(2, (0, 0, 9, 9), b"c", size=(20, 20))
+        assert small_figures([loose, read, kept], [], {1}) == [kept]
+
+
+class TestReadFigures:
     def test_an_image_with_no_page_number_gets_no_vision_call(self):
         provider = _provider()
-        figures = caption_figures(
-            [_image(None, (0, 0, 1, 1), b"png")], provider, "m", timeout=7.0, cancel=None
-        )
-        assert figures == []
+        assert _read(_jobs(_image(None, (0, 0, 1, 1), b"png")), provider) == []
         provider.vision_ocr.assert_not_called()
 
-    def test_captions_each_image_and_strips_the_text(self):
+    def test_reads_each_image_and_strips_the_text(self):
         provider = _provider()
         provider.vision_ocr.return_value = "  a bar chart \n"
-        figures = caption_figures(
-            [_image(3, (0, 0, 1, 1), b"png")], provider, "m", timeout=7.0, cancel=None
-        )
-        assert figures == [Figure(page=3, caption="a bar chart")]
+        figures = _read(_jobs(_image(3, (0, 0, 1, 1), b"png")), provider, timeout=7.0)
+        assert figures == [Figure(page=3, text="a bar chart")]
+        assert provider.vision_ocr.call_args.args == (b"png", "m", "caption")
         assert provider.vision_ocr.call_args.kwargs == {"timeout": 7.0, "cancel": None}
 
     def test_a_provider_failure_skips_that_figure_and_goes_on(self, caplog):
@@ -141,19 +169,31 @@ class TestCaptionFigures:
         provider.vision_ocr.side_effect = [ProviderError("server down"), "a map"]
         images = [_image(1, (0, 0, 1, 1), b"a"), _image(2, (0, 0, 2, 2), b"b")]
         with caplog.at_level("WARNING"):
-            figures = caption_figures(images, provider, "m", timeout=0.0, cancel=None)
-        assert figures == [Figure(page=2, caption="a map")]
-        assert "Skipped a figure on page 1: server down" in caplog.text
+            figures = _read(_jobs(*images), provider)
+        assert figures == [Figure(page=2, text="a map")]
+        assert "Vision request failed for a figure on page 1: server down" in caplog.text
 
-    def test_a_blank_caption_gives_no_figure(self):
+    @pytest.mark.parametrize("first", [ProviderError("server down"), "   "])
+    def test_the_next_prompt_runs_when_the_first_yields_no_text(self, first):
+        provider = _provider()
+        provider.vision_ocr.side_effect = [first, "words in the figure"]
+        jobs = _jobs(_image(1, None, b"a"), prompts=("caption", "ocr"))
+        assert _read(jobs, provider) == [Figure(page=1, text="words in the figure")]
+        assert [c.args[2] for c in provider.vision_ocr.call_args_list] == ["caption", "ocr"]
+
+    def test_the_next_prompt_does_not_run_after_a_caption(self):
+        provider = _provider()
+        provider.vision_ocr.return_value = "a chart"
+        _read(_jobs(_image(1, None, b"a"), prompts=("caption", "ocr")), provider)
+        assert provider.vision_ocr.call_count == 1
+
+    def test_blank_text_gives_no_figure(self):
         provider = _provider()
         provider.vision_ocr.return_value = "   "
-        assert (
-            caption_figures([_image(1, None, b"a")], provider, "m", timeout=0.0, cancel=None) == []
-        )
+        assert _read(_jobs(_image(1, None, b"a")), provider) == []
 
     def test_a_cancel_stops_the_run(self):
         provider = _provider()
         provider.vision_ocr.side_effect = TaskCancelledError
         with pytest.raises(TaskCancelledError):
-            caption_figures([_image(1, None, b"a")], provider, "m", timeout=0.0, cancel=None)
+            _read(_jobs(_image(1, None, b"a")), provider)

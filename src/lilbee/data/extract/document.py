@@ -45,6 +45,7 @@ from lilbee.runtime.progress import (
     OcrStartEvent,
     noop_callback,
 )
+from lilbee.vision import FIGURE_CAPTION_PROMPT, resolve_ocr_prompt
 
 from .backends.vision_ocr import backend_options_for, ocr_request
 from .batch import active_extract_batcher
@@ -58,7 +59,7 @@ from .chunk import (
     fit_token_budget,
     token_budget,
 )
-from .figures import Figure, caption_figures, pick_figures
+from .figures import Figure, FigureImage, pick_figures, read_figures, small_figures
 from .trace import ExtractionTrace, trace_extraction, trace_log
 from .xberg import failed_ocr_pages
 
@@ -397,6 +398,7 @@ def _image_options(is_pdf: bool) -> ImageExtractionConfig | None:
     from xberg import ImageExtractionConfig
 
     # A PDF figure is captioned, so OCR of the same image would be a second vision request.
+    # _figure_jobs gives OCR to the figures that get no caption.
     return ImageExtractionConfig(extract_images=True, run_ocr_on_images=not is_pdf)
 
 
@@ -633,17 +635,36 @@ def _document_tables(doc: ExtractedDocument) -> list[_ExtractedTable]:
     return [t for t in (doc.tables or []) if t.markdown and t.markdown.strip()]
 
 
+def _figure_jobs(doc: ExtractedDocument, model: str) -> list[tuple[FigureImage, list[str]]]:
+    """Each figure to read, with the prompts to try in order.
+
+    A figure that gets no caption is read by OCR under ``ocr = auto``, unless OCR
+    reads its whole page.
+    """
+    images = doc.images or []
+    scanned = _scanned_pages(doc)
+    picked = pick_figures(images, scanned, _page_sizes(doc))
+    read_pages = {*scanned, *active_config().force_ocr_pages}
+    ocr_prompts = [resolve_ocr_prompt(model)] if _effective_ocr_mode() is OcrMode.AUTO else []
+    jobs: list[tuple[FigureImage, list[str]]] = [
+        (image, [FIGURE_CAPTION_PROMPT, *([] if image.page_number in read_pages else ocr_prompts)])
+        for image in picked
+    ]
+    jobs += [(image, ocr_prompts) for image in small_figures(images, picked, read_pages)]
+    return jobs
+
+
 def _document_figures(
     doc: ExtractedDocument, content_type: str, cancel: CancelSignal | None
 ) -> list[Figure]:
-    """The captioned figures of a PDF, when figure captions are on; none for any other file."""
+    """The figures of a PDF with their text, when figure captions are on; else none."""
     if content_type != PDF_CONTENT_TYPE or not _captions_figures():
         return []
-    picked = pick_figures(doc.images or [], _scanned_pages(doc), _page_sizes(doc))
-    return caption_figures(
-        picked,
+    model = str(active_config().vision_model)
+    return read_figures(
+        _figure_jobs(doc, model),
         get_services().provider,
-        str(active_config().vision_model),
+        model,
         timeout=_effective_ocr_timeout(),
         cancel=cancel,
     )
@@ -992,7 +1013,7 @@ async def _records_from_document(
     meta = source_meta_from_extraction(doc.metadata, source_name)
 
     tables = _document_tables(doc)
-    # A figure caption is content, so a document of figures alone is not empty.
+    # Figure text is content, so a document of figures alone is not empty.
     figures = await to_ingest_thread(_document_figures, doc, content_type, cancel)
     if not doc.chunks and not tables and not figures:
         if content_type in (PDF_CONTENT_TYPE, IMAGE_CONTENT_TYPE):
@@ -1004,7 +1025,7 @@ async def _records_from_document(
     chunks = doc.chunks or []
     pieces = await to_ingest_thread(_chunk_pieces, [chunk.content for chunk in chunks])
     table_pieces = await to_ingest_thread(_table_pieces, [table.markdown for table in tables])
-    figure_pieces = await to_ingest_thread(_figure_pieces, [f.caption for f in figures])
+    figure_pieces = await to_ingest_thread(_figure_pieces, [f.text for f in figures])
     enforce_chunk_limit(len(pieces) + len(table_pieces) + len(figure_pieces))
     _capture_result_page_texts(doc, source_name, content_type, page_texts_out)
 
