@@ -38,7 +38,7 @@ mark_interactive_session()
 run_tui()
 """
 _STEP_TIMEOUT_S = 40.0
-_ESCAPE_GAP_S = 0.5
+_TAB_BAR = "Catalog · Status"
 
 
 class _XtermModel:
@@ -114,12 +114,15 @@ class _XtermModel:
         return False
 
     def palette_opens(self) -> bool:
-        """Ctrl+P opens the command palette only while the input thread lives."""
+        """Ctrl+P opens the command palette only while the input thread lives; close it again."""
         start = len(self.output())
         self.type(_CTRL_P)
         opened = self.wait_for("Search for commands", start)
+        shown = len(self.output())
         self.type(_ESCAPE)
-        time.sleep(_ESCAPE_GAP_S)  # A key within the escape delay would join this Escape.
+        # Ctrl+P is ignored while the palette is open, and the repaint of the tab bar ends that.
+        if opened:
+            assert self.wait_for(_TAB_BAR, shown), "the command palette did not close"
         return opened
 
     def stop(self) -> None:
