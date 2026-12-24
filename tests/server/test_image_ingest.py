@@ -554,7 +554,7 @@ class TestStoppingSeveralIngests:
             "lilbee.server.chat_dispatch.image_ingest.add_uploads_stream", hang.stream
         )
         tasks = _AddOrderSet()
-        get_services().background_tasks = tasks
+        set_services(dataclasses.replace(get_services(), background_tasks=tasks))
         turn_over = threading.Event()
         forced: list[bool] = []
         async with AsyncTestClient(_app()) as client:
@@ -694,7 +694,8 @@ class TestTheFileFollowsTheIndex:
             await _wait_for(lambda: not services.background_tasks)
         assert _agent_files() == []
         assert sync.index == {}
-        set_services(services)
+        # The retry goes to a container the stop did not mark.
+        set_services(dataclasses.replace(services, background_stopped=threading.Event()))
         await _post(route, _route_body(route, PNG_BYTES))
         assert list(sync.index) == [_name(PNG_BYTES, "png")]
         assert _agent_files() == [_name(PNG_BYTES, "png").split("/")[1]]
