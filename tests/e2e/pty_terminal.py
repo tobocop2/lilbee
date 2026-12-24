@@ -8,7 +8,6 @@ from pathlib import Path
 from tools.qa.drivers.tui import ScreenModelFailure, TuiSession
 
 from tests.e2e.terminal import (
-    KEY_PAUSE,
     POLL_PAUSE,
     StepFailure,
     Terminal,
@@ -45,10 +44,8 @@ class PtyTerminal(Terminal):
             raise StepFailure("the TUI is not started")
         return self._session
 
-    def send(self, keys: tuple[str, ...]) -> None:
-        for key in keys:
-            self.session.send(key_bytes(key).decode("utf-8"))
-            time.sleep(KEY_PAUSE)
+    def _type(self, key: str) -> None:
+        self.session.send(key_bytes(key).decode("utf-8"))
 
     def screen(self) -> str:
         try:

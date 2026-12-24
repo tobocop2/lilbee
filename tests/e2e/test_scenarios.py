@@ -325,6 +325,18 @@ def test_a_terminal_step_reads_the_exit_status_and_the_open_issue_it_shows() -> 
     assert (plain.steps[0].exit_rc, plain.steps[0].known_gap) == (None, "#1")
 
 
+def test_a_step_that_waits_for_a_text_to_leave_needs_keys_and_the_text() -> None:
+    step = {"kind": "tui", "keys": ["Enter"], "wait_for": "x", "wait_gone": True}
+    cover = "tui-screen:S"
+    expect = {"expect": {"screen_contains": ["x"]}}
+    scenario = parse_scenario(_raw(covers=[cover], steps=[step | expect]), SOURCE)
+    assert scenario.steps[0].wait_gone is True
+    for missing in ("keys", "wait_for"):
+        partial = {key: value for key, value in step.items() if key != missing}
+        with pytest.raises(ScenarioError, match="wait_gone needs keys and wait_for"):
+            parse_scenario(_raw(covers=[cover], steps=[partial]), SOURCE)
+
+
 def test_a_screen_is_read_from_its_text_and_not_from_the_exit_of_the_terminal() -> None:
     keys = {"kind": "tui", "keys": ["Enter"]}
     cover = "tui-screen:S"

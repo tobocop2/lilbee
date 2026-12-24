@@ -99,6 +99,7 @@ screen_contains = ["Yes (y)"]
 kind = "tui"
 keys = ["y"]
 wait_for = "Knowledge base reset"
+wait_gone = true
 [scenario.steps.expect]
 screen_contains = ["Knowledge base reset"]
 screen_not_contains = ["Reset the knowledge base?"]

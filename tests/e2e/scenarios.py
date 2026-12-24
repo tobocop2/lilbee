@@ -50,7 +50,7 @@ CLI_STEP_KEYS = frozenset(
 )
 WATCH_KEYS = frozenset({"argv", "contains"})
 TUI_STEP_KEYS = frozenset(
-    {"kind", "argv", "keys", "wait_for", "timeout", "size", "expect", "known_gap"}
+    {"kind", "argv", "keys", "wait_for", "wait_gone", "timeout", "size", "expect", "known_gap"}
 )
 SERVE_STEP_KEYS = frozenset({"kind", "port", "timeout", "args", "expect"})
 SERVE_EXPECT_KEYS = frozenset({"log_contains"})
@@ -169,6 +169,8 @@ class Step:
     status: int = 200
     keys: tuple[str, ...] = ()
     wait_for: str = ""
+    # Send the keys only once `wait_for` is off the screen: an earlier notice holds the same text.
+    wait_gone: bool = False
     timeout: float = DEFAULT_TIMEOUT
     size: tuple[int, int] = DEFAULT_SIZE
     screen_contains: tuple[str, ...] = ()
@@ -348,11 +350,15 @@ def _tui_step(raw: dict[str, Any], where: str) -> Step:
     wait_for = str(raw.get("wait_for", ""))
     if not keys and not wait_for:
         raise ScenarioError(f"{where}: a tui step needs keys or wait_for")
+    wait_gone = bool(raw.get("wait_gone", False))
+    if wait_gone and not (keys and wait_for):
+        raise ScenarioError(f"{where}: wait_gone needs keys and wait_for")
     return Step(
         kind=StepKind.TUI,
         argv=_strings(raw.get("argv", []), f"{where}.argv"),
         keys=keys,
         wait_for=wait_for,
+        wait_gone=wait_gone,
         timeout=float(raw.get("timeout", DEFAULT_TIMEOUT)),
         size=_size(raw["size"], where) if "size" in raw else DEFAULT_SIZE,
         screen_contains=_strings(expect.get("screen_contains", []), f"{where}.expect"),

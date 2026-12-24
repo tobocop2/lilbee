@@ -348,6 +348,35 @@ def test_a_wait_text_that_was_already_on_the_screen_does_not_end_the_wait(tmp_pa
         run_scenario(_scenario(shown, again), install, tmp_path)
 
 
+NOTICE_PROGRAM = (
+    "import time\n"
+    "print('saved', flush=True)\n"
+    "time.sleep(3)\n"
+    "print('\\x1b[2J\\x1b[H', end='', flush=True)\n"
+    "input()\n"
+    "print('saved', flush=True)\n"
+    "input()\n"
+)
+
+
+@needs_tmux
+def test_a_step_waits_for_an_earlier_notice_to_leave_before_it_sends_its_keys(
+    tmp_path: Path,
+) -> None:
+    install = Install(Target.SOURCE, Path(sys.executable))
+    first = Step(
+        kind=StepKind.TUI, argv=("-c", NOTICE_PROGRAM), wait_for="saved", timeout=20
+    )
+    again = Step(kind=StepKind.TUI, keys=("Enter",), wait_for="saved", timeout=8)
+    with pytest.raises(StepFailure, match="'saved' is not on the screen after 8 s"):
+        run_scenario(_scenario(first, again), install, tmp_path / "counted")
+    run_scenario(_scenario(first, replace(again, wait_gone=True)), install, tmp_path / "gone")
+    stays = replace(again, wait_gone=True, wait_for="=", timeout=1)
+    program = Step(kind=StepKind.TUI, argv=("-c", "print('='); input()"), wait_for="=", timeout=20)
+    with pytest.raises(StepFailure, match="'=' is still on the screen after 1 s"):
+        run_scenario(_scenario(program, stays), install, tmp_path / "stays")
+
+
 TERMINAL_PROGRAM = (
     "import sys; print('terminal', sys.stdin.isatty() and sys.stdout.isatty(), 6 * 7); input()"
 )

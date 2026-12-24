@@ -8,11 +8,15 @@ import subprocess
 import sys
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from textual._xterm_parser import XTermParser
+from textual.events import Key
 from tools.qa.drivers import tui
 
+from tests.e2e import pty_terminal as pty_module
 from tests.e2e import terminal as terminal_module
 from tests.e2e.driver import StepFailure, terminal_env
 from tests.e2e.pty_terminal import PtyTerminal
@@ -247,6 +251,62 @@ def test_quit_ends_the_program_of_the_pty_backend() -> None:
     assert session.is_alive() is True
     terminal.quit()
     assert session.is_alive() is False
+
+
+@pytest.mark.parametrize(
+    ("following", "key_name"),
+    [("]", "right_square_bracket"), ("m", "m"), ("C-t", "ctrl+t"), ("literal:/", "slash")],
+)
+def test_an_escape_and_the_key_after_it_stay_two_keys_in_one_read(
+    monkeypatch: pytest.MonkeyPatch, following: str, key_name: str
+) -> None:
+    typed: list[str] = []
+    session = SimpleNamespace(send=typed.append)
+    monkeypatch.setattr(pty_module, "TuiSession", lambda *args, **kwargs: session)
+    terminal = PtyTerminal(Path("lilbee"), {}, "joined")
+    terminal.start((100, 30))
+    terminal.send(("Escape", following))
+    parser = XTermParser()
+    read = [*parser.feed("".join(typed)), *parser.feed("")]
+    assert [event.key for event in read if isinstance(event, Key)] == ["escape", key_name]
+
+
+def test_an_escape_that_ends_a_step_is_the_escape_byte(monkeypatch: pytest.MonkeyPatch) -> None:
+    typed: list[str] = []
+    session = SimpleNamespace(send=typed.append)
+    monkeypatch.setattr(pty_module, "TuiSession", lambda *args, **kwargs: session)
+    terminal = PtyTerminal(Path("lilbee"), {}, "alone")
+    terminal.start((100, 30))
+    terminal.send(("m", "Escape"))
+    assert typed == ["m", "\x1b"]
+
+
+def test_a_program_reads_an_escape_before_a_key_in_its_protocol_form(make_terminal: Any) -> None:
+    terminal = make_terminal()
+    _start(terminal)
+    terminal.send(("Escape", "a"))
+    screen = terminal.wait_for("key U+0061", 10)
+    read = [line.split()[1] for line in screen.split("\n") if line.startswith("key U+")]
+    assert read == ["U+001B", "U+005B", "U+0032", "U+0037", "U+0075", "U+0061"]
+
+
+def test_a_wait_for_a_text_to_leave_ends_once_it_is_off_the_screen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    screens = iter(["a notice", "a notice", ""])
+    terminal = PtyTerminal(Path("lilbee"), {}, "gone")
+    monkeypatch.setattr(terminal, "screen", lambda: next(screens))
+    terminal.wait_gone("notice", 10)
+    assert next(screens, None) is None
+
+
+def test_a_text_that_stays_on_the_screen_fails_the_wait_for_it_to_leave(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    terminal = PtyTerminal(Path("lilbee"), {}, "stays")
+    monkeypatch.setattr(terminal, "screen", lambda: "a notice")
+    with pytest.raises(StepFailure, match="'notice' is still on the screen after 0.5 s"):
+        terminal.wait_gone("notice", 0.5)
 
 
 def test_the_pty_backend_names_that_it_reads_no_exit_status() -> None:
