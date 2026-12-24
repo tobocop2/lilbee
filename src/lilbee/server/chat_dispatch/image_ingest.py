@@ -71,6 +71,8 @@ async def _ingest(req: CanonicalChatRequest) -> None:
     """
     services = get_services()
     async with services.image_ingest_lock:
+        if services.background_stopped:
+            return
         files: list[tuple[str, bytes]] = []
         try:
             files = await asyncio.to_thread(_new_files, req, services.store)

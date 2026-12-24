@@ -167,12 +167,15 @@ class Services:
     """The tasks a request starts and outlives; each holds its own reference until it ends."""
     image_ingest_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     """Held by one chat image ingest at a time, from its file check to its file cleanup."""
+    background_stopped: bool = False
+    """Set by the stop before its first cancel; a background task starts no new work after it."""
 
     def cancel_background_tasks(self) -> None:
         """Cancel each running background task on its own loop. Safe from any thread.
 
         A task whose loop is closed ended with it, so there is nothing to cancel.
         """
+        self.background_stopped = True
         for task in tuple(self.background_tasks):
             if not task.done():
                 with suppress(RuntimeError):
