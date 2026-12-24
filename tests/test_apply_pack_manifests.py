@@ -514,9 +514,7 @@ def test_a_manifest_that_is_not_a_json_object_is_said_so(
         ("url", f"{PACKAGES_URL}another-tag/{ROCM}", "the url is not the release asset's."),
     ],
 )
-def test_a_plain_sentence_stays_as_it_is(
-    lane: Lane, field: str, value: str, sentence: str
-) -> None:
+def test_a_plain_sentence_stays_as_it_is(lane: Lane, field: str, value: str, sentence: str) -> None:
     report, raw = report_of(
         lane, UNSHIPPED, lambda _, document: document["files"][0].update({field: value})
     )
