@@ -1800,6 +1800,9 @@ def _reaper_unloads_weights(engine_dir: Path) -> bool:
 class FleetProvider:
     """Routes every role to the managed llama-server fleet (a fleet-of-one on one box)."""
 
+    # The monotonic time before which a chat token count is not asked, after a failed one.
+    _chat_count_resumes_at: float = 0.0
+
     def __init__(
         self,
         *,
@@ -1905,7 +1908,6 @@ class FleetProvider:
         # Counts the chat model writes, so a switch sees one that lands before its trial.
         # Guarded by ``_lock``.
         self._chat_writes = 0
-        self._chat_count_resumes_at = 0.0
         # What a switch leaves for a chat model write that lands during it. Guarded
         # by ``_lock``.
         self._after_write = _SwitchOutcome()
