@@ -26,7 +26,7 @@ These pages explain the engines:
 | `mlx` | `mlx` | chat, embed, rerank | Apple Silicon, macOS 14 or newer | pack | yes, for `mlx` models on Apple Silicon | It is native on Apple Silicon. It is the default there for `mlx` models when installed, and GGUF models stay on llama.cpp. Recorded runs cover an Apple M3 Pro and macOS 15. |
 | `openvino` | `gguf` | chat | Linux x86_64 with an Intel GPU or an Intel NPU | pack | no, opt-in | It runs GGUF chat on an Intel GPU or an Intel NPU. Recorded runs are one chat request on the Intel CPU and one on the Intel integrated graphics; the CPU device runs only on a computer with an Intel GPU or an Intel NPU. When the engine is installed, its own device list decides: a list with no Intel GPU and no Intel NPU refuses the engine. The Intel Arc graphics and the Intel NPU are not recorded. |
 | `ovms` | `openvino` | chat, embed, rerank, vision | Linux x86_64 and Windows x86_64: CPU, Intel GPU, Intel NPU | pack | no, opt-in | It is the one engine that offers embed and rerank on the Intel NPU. The recorded run covers all four roles on the Intel CPU on Linux. The Intel integrated graphics, the Intel Arc graphics and the Intel NPU are not recorded. On Windows, the Intel CPU on Windows, the Intel integrated graphics on Windows, the Intel Arc graphics on Windows and the Intel NPU on Windows are not recorded. |
-| `lemonade` | `xdna`, `gguf` | chat, embed | AMD XDNA2 NPU on Linux or Windows x86_64; a GPU or the CPU on Linux x86_64 with no XDNA2 NPU | you install it | no, opt-in | It runs chat and embed on an AMD XDNA2 NPU, or GGUF models on a computer with no XDNA2 NPU. The AMD XDNA2 NPU is not recorded, because no machine has run it. |
+| `lemonade` | `xdna`, `gguf` | chat, embed | AMD XDNA2 NPU on Linux or Windows x86_64; a GPU or the CPU on Linux x86_64 with no XDNA2 NPU | pack | no, opt-in | It runs chat and embed on an AMD XDNA2 NPU, or GGUF models on a computer with no XDNA2 NPU. The AMD XDNA2 NPU is not recorded, because no machine has run it. |
 
 The recorded results check the output of an engine, not its speed. The table makes no
 claim about speed.
@@ -121,8 +121,9 @@ run of Lemonade on an NPU. On a Linux x86_64 computer with no XDNA2 NPU, it runs
 models that lilbee already downloaded, on the GPU or the CPU, through its `llamacpp` recipe.
 A chat model with a projector also reads images. Choose `lemonade` by name: `auto` never
 chooses it. lilbee cannot read the NPU list on Windows, so a Windows computer gets `xdna`
-models only. To install it, see [Install, list and remove engine
-builds](install.md#engines-you-install-yourself).
+models only. To install it, run `lilbee engine install lemonade`. See [Install an
+engine](install.md#install-an-engine). To use a Lemonade that you installed, see [Engines you
+install yourself](install.md#engines-you-install-yourself).
 
 The Lemonade pack of lilbee holds `lemond` and no FastFlowLM. The terms of FastFlowLM
 limit commercial use by company revenue, so lilbee does not redistribute it. On the first
