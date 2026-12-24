@@ -21,7 +21,7 @@ MODE = ExtractMode.MARKDOWN
 def _batcher(size, batch_fn, window=0.01):
     return ExtractBatcher(
         size=size,
-        config_fn=lambda m: f"cfg-{m.value}",
+        config_fn=lambda m, is_pdf: f"cfg-{m.value}{'-pdf' if is_pdf else ''}",
         ocr_fn=lambda t: f"ocr-{t}",
         batch_fn=batch_fn,
         window=window,
@@ -128,6 +128,23 @@ async def test_different_modes_flush_as_separate_batches():
 
 
 @pytest.mark.asyncio
+async def test_a_pdf_gets_its_own_batch_config():
+    """A PDF and an image share a mode, and only the PDF's batch is configured for a PDF."""
+    configs = {}
+
+    async def batch_fn(items, config):
+        configs[items[0].filename] = config
+        return [object() for _ in items]
+
+    b = _batcher(1, batch_fn)
+    mode = ExtractMode.PAGINATED
+    await asyncio.gather(
+        b.submit(mode, b"a", "a.pdf", "t0", is_pdf=True), b.submit(mode, b"b", "b.png", "t1")
+    )
+    assert configs == {"a.pdf": f"cfg-{mode.value}-pdf", "b.png": f"cfg-{mode.value}"}
+
+
+@pytest.mark.asyncio
 async def test_each_item_carries_its_own_submitters_progress_callback():
     """A file's progress callback rides on that file's batch item, or None when it has none."""
     calls = []
@@ -172,7 +189,7 @@ async def test_flush_of_a_drained_mode_is_a_noop():
         return [object() for _ in items]
 
     b = _batcher(8, batch_fn)
-    b._flush(MODE)
+    b._flush((MODE, False))
     assert calls == []
 
 

@@ -6957,6 +6957,8 @@ class TestFigureCaptions:
         assert extraction_config(ExtractMode.PAGINATED).images is None
         monkeypatch.setattr(cfg, "figure_captions", True)
         assert extraction_config(ExtractMode.PAGINATED).images.extract_images is True
+        assert extraction_config(ExtractMode.PAGINATED).images.run_ocr_on_images is True
+        assert extraction_config(ExtractMode.PAGINATED, True).images.run_ocr_on_images is False
         monkeypatch.setattr(cfg, "vision_model", "")
         assert extraction_config(ExtractMode.PAGINATED).images is None
 
