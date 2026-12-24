@@ -36,6 +36,8 @@ _RAW = "https://raw.githubusercontent.com"
 _SEMVER = r"v(\d+)\.(\d+)\.(\d+)"
 _PYPI_VERSION = r"(\d+)\.(\d+)\.(\d+)"
 _DIGEST_PREFIX = "sha256:"
+# transformers declares kernels, a torch GPU library, and only kernels needs tomlkit.
+_MLX_UNSHIPPED = ("kernels", "tomlkit")
 _TIMEOUT_S = 300.0
 Pins = Mapping[str, str]
 
@@ -253,6 +255,7 @@ def _lock(pins: Pins, lm: str, urls: list[str]) -> str:
         out.write_text(current, encoding="utf-8")
         command = ["uv", "pip", "compile", "--python-platform", "aarch64-apple-darwin"]
         command += ["--python-version", pins["MLX_PYTHON"], "--generate-hashes", "--no-header"]
+        command += [f"--no-emit-package={name}" for name in _MLX_UNSHIPPED]
         command += ["--no-annotate", "--quiet", str(source), "-o", str(out)]
         # The command is uv with pin values and PyPI file URLs, never a shell string.
         done = subprocess.run(command, capture_output=True, text=True, check=False)  # noqa: S603
