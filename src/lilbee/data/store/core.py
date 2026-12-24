@@ -4792,13 +4792,38 @@ class Store:
         wiki refresh replaces exactly that source's rows and leaves every other
         source's evidence in place for the corpus-wide aggregate.
         """
+        self.replace_wiki_mentions_for_sources({source: rows})
+
+    def replace_wiki_mentions_for_sources(
+        self, rows_by_source: Mapping[str, list[dict]], since_cleared: str | None = None
+    ) -> None:
+        """Swap the wiki mention rows of each source in *rows_by_source* in one locked write.
+
+        With *since_cleared*, the clear token a caller read before its pass, nothing
+        is written once the table was cleared, and a source that is gone keeps no rows.
+        """
         with self._write_lock():
+            if since_cleared is not None:
+                if self._wiki_mentions_cleared() != since_cleared:
+                    log.info("Wiki mention write stopped: the table was cleared during the pass")
+                    return
+                gone = self.missing_sources(rows_by_source)
+                rows_by_source = {s: r for s, r in rows_by_source.items() if s not in gone}
+            if not rows_by_source:
+                return
+            rows = [row for source_rows in rows_by_source.values() for row in source_rows]
             ids = self._ensure_ids_unlocked(_documents(row["source"] for row in rows))
             table = ensure_table(self.get_db(), WIKI_MENTIONS_TABLE, _wiki_mentions_schema())
-            for source_id in self.source_ids([source], SourceType.DOCUMENT).values():
-                table.delete(f"{_SOURCE_ID} = '{source_id}'")
+            old = self.source_ids(rows_by_source, SourceType.DOCUMENT).values()
+            if old:
+                table.delete(f"{_SOURCE_ID} IN ({_in_list(old)})")
             if rows:
                 table.add(_keyed(rows, "source", ids))
+
+    def wiki_mentions_cleared_token(self) -> str:
+        """The token of the last clear of the mention table, for a later guarded write."""
+        with self._write_lock():
+            return self._wiki_mentions_cleared()
 
     def wiki_mention_snapshot(self) -> MentionSnapshot:
         """The mention rows of each source and the clear token now, for a rebuild's swap.
@@ -4807,8 +4832,7 @@ class Store:
         its token to its last delete, so the snapshot sees a whole clear or none,
         and a clear after the read shows at the swap.
         """
-        with self._write_lock():
-            cleared = self._wiki_mentions_cleared()
+        cleared = self.wiki_mentions_cleared_token()
         return MentionSnapshot(_mentions_by_source(self.wiki_mention_rows()), cleared)
 
     def _wiki_mentions_cleared(self) -> str:

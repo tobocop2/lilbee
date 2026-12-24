@@ -33,6 +33,7 @@ from lilbee.wiki.shared import (
 from lilbee.wiki.stats import BuildStats, model_failures_message
 from lilbee.wiki.synthesis import (
     _MAX_REUSE_CONCEPT_LABELS,
+    SubjectLedger,
     _existing_concept_labels,
     _parse_declared_concepts,
     _prefix_heading,
@@ -382,6 +383,7 @@ class TestGenerateSourceBatchEdgeCases:
             config=cfg,
             extract_concepts=False,
             written_concept_slugs={},
+            subjects=SubjectLedger(MagicMock(), cfg, []),
         )
         assert pages == []
         provider.chat.assert_not_called()
@@ -401,6 +403,7 @@ class TestGenerateSourceBatchEdgeCases:
             config=cfg,
             extract_concepts=False,
             written_concept_slugs={},
+            subjects=SubjectLedger(MagicMock(), cfg, []),
         )
         assert pages == []
         assert any("Model call failed for s.txt" in r.message for r in caplog.records)
@@ -421,6 +424,7 @@ class TestGenerateSourceBatchEdgeCases:
             config=cfg,
             extract_concepts=False,
             written_concept_slugs={},
+            subjects=SubjectLedger(MagicMock(), cfg, []),
         )
         assert pages == []
         assert any("empty response" in r.message for r in caplog.records)
@@ -446,6 +450,7 @@ class TestGenerateSourceBatchEdgeCases:
             config=cfg,
             extract_concepts=False,
             written_concept_slugs={},
+            subjects=SubjectLedger(MagicMock(), cfg, []),
         )
         assert pages == []
         wiki_root = cfg.data_root / cfg.wiki_dir
@@ -469,6 +474,7 @@ class TestGenerateSourceBatchEdgeCases:
             config=cfg,
             extract_concepts=False,
             written_concept_slugs={},
+            subjects=SubjectLedger(MagicMock(), cfg, []),
         )
         assert pages == []
         marker = cfg.data_root / cfg.wiki_dir / WikiSubdir.DRAFTS / "henry-ford.md"
@@ -490,6 +496,7 @@ class TestGenerateSourceBatchEdgeCases:
             config=cfg,
             extract_concepts=False,
             written_concept_slugs={},
+            subjects=SubjectLedger(MagicMock(), cfg, []),
         )
         assert pages == []
         marker = cfg.data_root / cfg.wiki_dir / WikiSubdir.DRAFTS / "henry-ford.md"
@@ -535,6 +542,7 @@ class TestSectionFaithfulnessScope:
             config=cfg,
             extract_concepts=False,
             written_concept_slugs={},
+            subjects=SubjectLedger(MagicMock(), cfg, []),
         )
         assert scored == [[1]]
 
@@ -554,6 +562,7 @@ class TestSectionFaithfulnessScope:
             config=cfg,
             extract_concepts=True,
             written_concept_slugs={},
+            subjects=SubjectLedger(MagicMock(), cfg, []),
         )
         assert scored == [[0, 1, 2]]
 
@@ -587,6 +596,7 @@ class TestFinalizeSectionGuards:
             config=cfg,
             extract_concepts=True,
             written_concept_slugs={},
+            subjects=SubjectLedger(MagicMock(), cfg, []),
         )
         assert pages == []
         assert any("Empty slug" in r.message for r in caplog.records)
@@ -617,6 +627,7 @@ class TestFinalizeSectionGuards:
             config=cfg,
             extract_concepts=False,
             written_concept_slugs={},
+            subjects=SubjectLedger(MagicMock(), cfg, []),
         )
         # The page landed under drafts, not entities.
         assert len(pages) == 1
@@ -645,6 +656,7 @@ class TestBatchSectionCitationRendering:
             config=cfg,
             extract_concepts=False,
             written_concept_slugs={},
+            subjects=SubjectLedger(MagicMock(), cfg, []),
         )
         body = pages[0].read_text()
         assert "[^src1]" in body
@@ -675,6 +687,7 @@ class TestBuildStatsForABatch:
             config=cfg,
             extract_concepts=False,
             written_concept_slugs={},
+            subjects=SubjectLedger(MagicMock(), cfg, []),
             stats=stats,
         )
         assert len(pages) == 2
@@ -703,6 +716,7 @@ class TestBuildStatsForABatch:
             config=cfg,
             extract_concepts=False,
             written_concept_slugs={},
+            subjects=SubjectLedger(MagicMock(), cfg, []),
             stats=stats,
         )
         assert len(pages) == 1
@@ -734,6 +748,7 @@ class TestBuildStatsForABatch:
             config=cfg,
             extract_concepts=False,
             written_concept_slugs={},
+            subjects=SubjectLedger(MagicMock(), cfg, []),
             stats=stats,
         )
         last_page = next(page for page in pages if page.stem == "model-t")
@@ -762,6 +777,7 @@ class TestBuildStatsForABatch:
             config=cfg,
             extract_concepts=False,
             written_concept_slugs={},
+            subjects=SubjectLedger(MagicMock(), cfg, []),
             stats=stats,
         )
         assert stats.pages_generated == 1
@@ -783,6 +799,7 @@ class TestBuildStatsForABatch:
             config=cfg,
             extract_concepts=False,
             written_concept_slugs={},
+            subjects=SubjectLedger(MagicMock(), cfg, []),
             stats=stats,
         )
         assert pages == []
@@ -811,6 +828,7 @@ class TestBuildStatsForABatch:
             config=cfg,
             extract_concepts=True,
             written_concept_slugs={"brake-system": "first.txt"},
+            subjects=SubjectLedger(MagicMock(), cfg, []),
             stats=stats,
         )
         assert pages == []
@@ -842,6 +860,7 @@ class TestBuildStatsForABatch:
             config=cfg,
             extract_concepts=False,
             written_concept_slugs={},
+            subjects=SubjectLedger(MagicMock(), cfg, []),
             stats=stats,
         )
         assert pages == []
@@ -865,6 +884,7 @@ class TestBuildStatsForABatch:
             config=cfg,
             extract_concepts=False,
             written_concept_slugs={},
+            subjects=SubjectLedger(MagicMock(), cfg, []),
             stats=stats,
         )
         assert stats.pending_markers == 2
@@ -893,6 +913,7 @@ class TestBuildStatsForABatch:
                     config=cfg,
                     extract_concepts=True,
                     written_concept_slugs=written,
+                    subjects=SubjectLedger(MagicMock(), cfg, []),
                     stats=stats,
                 )
             )
@@ -915,6 +936,7 @@ class TestBuildStatsForABatch:
             config=cfg,
             extract_concepts=False,
             written_concept_slugs={},
+            subjects=SubjectLedger(MagicMock(), cfg, []),
         )
         assert len(pages) == 1
 
@@ -1040,6 +1062,7 @@ class TestBatchGeneration:
             config=cfg,
             extract_concepts=False,
             written_concept_slugs={},
+            subjects=SubjectLedger(MagicMock(), cfg, []),
         )
         assert len(pages) == 2
         assert provider.chat.call_count == 1
@@ -1065,6 +1088,7 @@ class TestBatchGeneration:
             config=cfg,
             extract_concepts=True,
             written_concept_slugs={},
+            subjects=SubjectLedger(MagicMock(), cfg, []),
         )
         prompt_arg = provider.chat.call_args[0][0][0]["content"]
         assert "identify 3-5 CONCEPTS" in prompt_arg
@@ -1086,6 +1110,7 @@ class TestBatchGeneration:
             config=cfg,
             extract_concepts=True,
             written_concept_slugs={},
+            subjects=SubjectLedger(MagicMock(), cfg, []),
         )
         prompt_arg = provider.chat.call_args[0][0][0]["content"]
         assert "Reuse these existing concept names verbatim" in prompt_arg
@@ -1124,6 +1149,7 @@ class TestBatchGeneration:
             config=cfg,
             extract_concepts=True,
             written_concept_slugs={},
+            subjects=SubjectLedger(MagicMock(), cfg, []),
         )
         prompt_arg = provider.chat.call_args[0][0][0]["content"]
         assert len(prompt_arg) // 4 + cfg.wiki_summary_max_tokens <= cfg.num_ctx
@@ -1140,6 +1166,7 @@ class TestBatchGeneration:
             config=cfg,
             extract_concepts=False,
             written_concept_slugs={},
+            subjects=SubjectLedger(MagicMock(), cfg, []),
         )
         assert provider.chat.call_args.kwargs["options"]["seed"] == WIKI_DEFAULT_SEED
 
@@ -1160,6 +1187,7 @@ class TestBatchGeneration:
             config=cfg,
             extract_concepts=False,
             written_concept_slugs={},
+            subjects=SubjectLedger(MagicMock(), cfg, []),
         )
         assert len(pages) == 1
 
@@ -1184,6 +1212,7 @@ class TestBatchGeneration:
             config=cfg,
             extract_concepts=False,
             written_concept_slugs={},
+            subjects=SubjectLedger(MagicMock(), cfg, []),
         )
         marker = cfg.data_root / cfg.wiki_dir / WikiSubdir.DRAFTS / "ford-motor.md"
         assert marker.exists()
@@ -1215,6 +1244,7 @@ class TestBatchGeneration:
             config=cfg,
             extract_concepts=True,
             written_concept_slugs=written,
+            subjects=SubjectLedger(MagicMock(), cfg, []),
         )
         provider2 = _mock_batch_provider(_batch_text("s2.txt"))
         store2 = MagicMock()
@@ -1228,6 +1258,7 @@ class TestBatchGeneration:
             config=cfg,
             extract_concepts=True,
             written_concept_slugs=written,
+            subjects=SubjectLedger(MagicMock(), cfg, []),
         )
         drafts_dir = cfg.data_root / cfg.wiki_dir / WikiSubdir.DRAFTS
         collision_files = list(drafts_dir.glob("brake-system-collision-*.md"))
@@ -1266,6 +1297,7 @@ class TestBatchGeneration:
                 config=cfg,
                 extract_concepts=True,
                 written_concept_slugs=written,
+                subjects=SubjectLedger(MagicMock(), cfg, []),
             )
         drafts_dir = cfg.data_root / cfg.wiki_dir / WikiSubdir.DRAFTS
         collision_files = list(drafts_dir.glob("brake-system-collision-*.md"))
@@ -1329,6 +1361,7 @@ class TestBatchGeneration:
             config=cfg,
             extract_concepts=False,
             written_concept_slugs={},
+            subjects=SubjectLedger(MagicMock(), cfg, []),
         )
         assert not marker.exists()
 
@@ -1402,6 +1435,7 @@ class TestModelCallOutcomes:
             config=cfg,
             extract_concepts=False,
             written_concept_slugs={},
+            subjects=SubjectLedger(MagicMock(), cfg, []),
             stats=stats,
         )
         assert (stats.model_calls, stats.model_calls_failed) == (1, 1)
@@ -1422,6 +1456,7 @@ class TestModelCallOutcomes:
             config=cfg,
             extract_concepts=False,
             written_concept_slugs={},
+            subjects=SubjectLedger(MagicMock(), cfg, []),
             stats=stats,
         )
         assert stats.last_model_failure == "TimeoutError"
@@ -1437,6 +1472,7 @@ class TestModelCallOutcomes:
             config=cfg,
             extract_concepts=False,
             written_concept_slugs={},
+            subjects=SubjectLedger(MagicMock(), cfg, []),
             stats=stats,
         )
         assert stats.every_model_call_failed
@@ -1453,6 +1489,7 @@ class TestModelCallOutcomes:
             config=cfg,
             extract_concepts=False,
             written_concept_slugs={},
+            subjects=SubjectLedger(MagicMock(), cfg, []),
             stats=stats,
         )
         # The batch call plus the retry of the entity its text lost: both returned text.
@@ -1534,6 +1571,7 @@ class TestFullBuildWhenTheModelFails:
             config=cfg,
             extract_concepts=False,
             written_concept_slugs={},
+            subjects=SubjectLedger(MagicMock(), cfg, []),
             stats=stats,
         )
         assert model_failures_message(stats.as_dict()) == (

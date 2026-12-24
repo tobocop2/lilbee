@@ -40,7 +40,7 @@ async def incremental_update(changed_sources: set[str], config: Config | None = 
     chunks: list[SearchChunk] = []
     for record in svc.store.get_sources():
         chunks.extend(svc.store.get_chunks_by_source(record["filename"], SourceType.DOCUMENT))
-    entities = await asyncio.to_thread(extractor.extract, chunks)
+    entities = await asyncio.to_thread(extractor.extract, chunks, changed=changed_sources)
 
     touched = [
         entity

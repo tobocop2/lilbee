@@ -15,6 +15,7 @@ from :mod:`lilbee.wiki.synthesis` and :mod:`lilbee.wiki.page`.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
 from contextlib import suppress
 from pathlib import Path
 from typing import TypedDict
@@ -49,6 +50,7 @@ from lilbee.wiki.shared import (
 )
 from lilbee.wiki.stats import BuildStats, BuildStatsDict
 from lilbee.wiki.synthesis import (
+    SubjectLedger,
     generate_source_batch,
     generate_synthesis_page,
     group_entities_by_primary_source,
@@ -236,6 +238,20 @@ def rewrite_links_across_wiki(
                 atomic_write_text(md_path, rewritten)
 
 
+def _build_turns(
+    all_sources: set[str], subjects: SubjectLedger
+) -> Iterator[tuple[str, bool, int]]:
+    """Each source of a build, then each writer owed a subject after its turn.
+
+    Yields the source, whether that turn is a late one, and the turns of the build.
+    """
+    for source in sorted(all_sources):
+        yield source, False, len(all_sources)
+    late = subjects.owed_sources()
+    for source in late:
+        yield source, True, len(all_sources) + len(late)
+
+
 def build_wiki(
     entities: list[ExtractedEntity],
     provider: LLMProvider,
@@ -278,19 +294,23 @@ def build_wiki(
     grouped = group_entities_by_primary_source(entities)
     all_sources = _all_sources_in_scope(grouped, store, config, extract_concepts)
     written_concept_slugs: dict[str, str] = {}
+    subjects = SubjectLedger(store, config, (entity.slug for entity in entities))
     pages: list[Path] = []
 
     on_progress(
         EventType.WIKI_PHASE, WikiPhaseEvent(phase=WikiPhase.GENERATE, total=len(all_sources))
     )
-    for index, source in enumerate(sorted(all_sources), start=1):
+    for index, (source, late, total) in enumerate(_build_turns(all_sources, subjects), start=1):
         if cancel is not None and cancel.is_set():
-            log.info("Wiki build cancelled after %d of %d sources", index - 1, len(all_sources))
+            log.info("Wiki build cancelled after %d of %d sources", index - 1, total)
             break
-        source_entities = grouped.get(source, [])
+        source_entities = [] if late else grouped.get(source, [])
+        source_entities = source_entities + subjects.take(source)
         chunks = store.get_chunks_by_source(source, SourceType.DOCUMENT)
         chunk_count = len(chunks)
-        source_extract = extract_concepts and chunk_count >= config.wiki_batch_min_chunks
+        source_extract = (
+            not late and extract_concepts and chunk_count >= config.wiki_batch_min_chunks
+        )
         source_pages: list[Path] = []
         if source_entities or source_extract:
             source_pages = generate_source_batch(
@@ -302,6 +322,7 @@ def build_wiki(
                 config=config,
                 extract_concepts=source_extract,
                 written_concept_slugs=written_concept_slugs,
+                subjects=subjects,
                 stats=stats,
             )
             pages.extend(source_pages)
@@ -320,7 +341,7 @@ def build_wiki(
                 label=source,
                 pages=len(source_pages),
                 current=index,
-                total=len(all_sources),
+                total=total,
             ),
         )
 

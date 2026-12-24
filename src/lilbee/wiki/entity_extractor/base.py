@@ -89,6 +89,11 @@ class EntityExtractor(Protocol):
         """
         ...
 
-    def extract(self, chunks: list[SearchChunk]) -> list[ExtractedEntity]:
-        """Return the deduplicated set of concepts and entities in *chunks*."""
+    def extract(
+        self, chunks: list[SearchChunk], *, changed: set[str] | None = None
+    ) -> list[ExtractedEntity]:
+        """Return the deduplicated set of concepts and entities in *chunks*.
+
+        With *changed*, a backend may leave out the entities no source in it names.
+        """
         ...

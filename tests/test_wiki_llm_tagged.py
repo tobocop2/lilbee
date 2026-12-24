@@ -29,10 +29,9 @@ from lilbee.wiki.stats import BuildStats
 from lilbee.wiki.synthesis import (
     _ENTITY_DECLARATION_RE,
     BatchFormat,
-    _grounded_subjects,
+    SubjectLedger,
     _parse_declaration,
     _recompose_structured,
-    _record_subjects,
     _split_batched_output,
     _subject_instruction,
     generate_source_batch,
@@ -174,9 +173,27 @@ class TestLlmTaggedExtract:
         extractor, _ = _extractor([_row(ENGLISH_PERSON)])
         assert extractor.extract([_chunk("The text changed.")]) == []
 
-    def test_a_subject_kept_for_another_source_is_not_read_into_this_one(self) -> None:
+    def test_a_subject_kept_for_another_source_is_counted_in_this_one_too(self) -> None:
         extractor, _ = _extractor([_row(ENGLISH_PERSON, OTHER_SOURCE)])
-        assert extractor.extract([_chunk(ENGLISH_SENTENCE, source=SOURCE)]) == []
+        (entity,) = extractor.extract([_chunk(ENGLISH_SENTENCE, source=SOURCE)])
+        assert entity.chunk_refs == (ChunkRef(SOURCE, 0),)
+
+    def test_with_changed_sources_only_the_subjects_they_name_are_matched(self) -> None:
+        extractor, _ = _extractor(
+            [_row(ENGLISH_PERSON, OTHER_SOURCE), _row(GERMAN_PLACE, OTHER_SOURCE)]
+        )
+        chunks = [
+            _chunk(f"{ENGLISH_PERSON} and {GERMAN_PLACE}", 0, OTHER_SOURCE),
+            _chunk(ENGLISH_SENTENCE, 0, SOURCE),
+        ]
+        (entity,) = extractor.extract(chunks, changed={SOURCE})
+        assert entity.label == ENGLISH_PERSON
+        assert entity.chunk_refs == (ChunkRef(OTHER_SOURCE, 0), ChunkRef(SOURCE, 0))
+
+    def test_a_subject_no_changed_source_names_is_left_out(self) -> None:
+        extractor, _ = _extractor([_row(GERMAN_PLACE, OTHER_SOURCE)])
+        chunks = [_chunk(GERMAN_SENTENCE, 0, OTHER_SOURCE), _chunk("Nothing.", 0, SOURCE)]
+        assert extractor.extract(chunks, changed={SOURCE}) == []
 
     def test_a_subject_named_in_two_sources_is_one_entity_with_both_sources_refs(self) -> None:
         rows = [_row(ENGLISH_PERSON, SOURCE), _row(ENGLISH_PERSON.upper(), OTHER_SOURCE)]
@@ -201,29 +218,183 @@ class TestLlmTaggedExtract:
         assert len(slugs) == 2
 
 
-class TestGroundedSubjectsOfAResponse:
+WORD_SENTENCE = "The art of starting a start-up."
+HANGUL_NAME = "삼성전자"
+ARABIC_NAME = "جمهورية"
+HINDI_NAME = "राम"
+
+
+@pytest.mark.parametrize(
+    ("label", "text", "named"),
+    [
+        ("Art", WORD_SENTENCE, True),
+        ("Art", "A start in a party.", False),
+        ("Art", "Art, art's (art) \"art\" art-house art_house", True),
+        ("Art", "Art2 is a model.", False),
+        ("Ford", "Several Fords in a row.", False),
+        ("U.S.", "In the U.S.A today.", True),
+        ("Ada Lovelace", "Ada Lovelace's notes.", True),
+        ("Ada Lovelace", "XAda Lovelace left.", False),
+        (HINDI_NAME, f"{HINDI_NAME}ायण पढ़ो", False),
+        (HINDI_NAME, f"वह {HINDI_NAME} है", True),
+        ("Москва", "Подмосквами дождь.", False),
+        (HANGUL_NAME, f"{HANGUL_NAME}는 발표했다.", True),
+        (HANGUL_NAME, f"구{HANGUL_NAME} 발표", False),
+        (ARABIC_NAME, f"و{ARABIC_NAME} كبيرة", True),
+        (ARABIC_NAME, f"{ARABIC_NAME}ون", False),
+        (JAPANESE_PLACE, JAPANESE_SENTENCE, True),
+        ("Sony", "今日はSonyの日", True),
+        ("กรุง", "ไปกรุงเทพ", True),
+    ],
+)
+def test_a_label_is_named_only_as_whole_words_where_words_are_spaced(
+    label: str, text: str, named: bool
+) -> None:
+    assert bool(ground_subjects([label], [_chunk(text)])) is named
+
+
+def test_the_spellings_of_one_slug_are_one_subject_that_counts_every_spelling() -> None:
+    chunks = [_chunk("The U.S. law.", 0), _chunk("The US law.", 1)]
+    (subject,) = ground_subjects(["U.S.", "US"], chunks)
+    assert subject.label == "U.S."
+    assert subject.chunk_refs == (ChunkRef(SOURCE, 0), ChunkRef(SOURCE, 1))
+
+
+def test_a_subject_is_named_by_the_first_spelling_the_text_holds() -> None:
+    (subject,) = ground_subjects(["U.S.", "US"], [_chunk("The US law.")])
+    assert subject.label == "US"
+
+
+def _corpus_store(corpus: dict[str, list[str]], rows: list[dict[str, Any]] | None = None) -> Any:
+    store = MagicMock()
+    store.get_sources.return_value = [{"filename": name} for name in corpus]
+    store.get_chunks_by_source.side_effect = lambda name, *_a: [
+        _chunk(text, index, name) for index, text in enumerate(corpus[name])
+    ]
+    store.wiki_mention_rows.return_value = rows or []
+    store.wiki_mentions_cleared_token.return_value = "token"
+    return store
+
+
+def _ledger(store: Any, floor: int = 1, taken: tuple[str, ...] = ()) -> SubjectLedger:
+    config = cfg.model_copy(update={"wiki_entity_min_mentions": floor})
+    return SubjectLedger(store, config, taken)
+
+
+def _written(store: Any) -> dict[str, list[dict[str, Any]]]:
+    ((args, kwargs),) = [
+        (c.args, c.kwargs) for c in store.replace_wiki_mentions_for_sources.mock_calls
+    ]
+    assert kwargs == {"since_cleared": "token"}
+    return args[0]
+
+
+class TestSubjectLedger:
     def test_only_declared_and_grounded_labels_survive(self) -> None:
-        text = f"ENTITIES: {ENGLISH_PERSON}; {MADE_UP_SUBJECT}\n\n## {ENGLISH_PERSON}\nbody"
-        config = cfg.model_copy(update={"wiki_entity_min_mentions": 1})
-        subjects = _grounded_subjects(text, [], [_chunk(ENGLISH_SENTENCE)], config)
-        assert [s.label for s in subjects] == [ENGLISH_PERSON]
+        store = _corpus_store({SOURCE: [ENGLISH_SENTENCE]})
+        declared = _ledger(store).declare(SOURCE, {ENGLISH_PERSON, MADE_UP_SUBJECT}, set())
+        assert [s.label for s in declared.here] == [ENGLISH_PERSON]
+        assert declared.elsewhere == set()
 
-    def test_a_subject_an_extracted_entity_already_covers_is_left_to_it(self) -> None:
-        text = f"ENTITIES: {ENGLISH_PERSON}"
-        chunks = [_chunk(ENGLISH_SENTENCE)]
-        covered = _subject(ENGLISH_PERSON, (ChunkRef(SOURCE, 0),))
-        config = cfg.model_copy(update={"wiki_entity_min_mentions": 1})
-        assert _grounded_subjects(text, [covered], chunks, config) == []
+    def test_a_subject_the_call_already_writes_is_left_to_it(self) -> None:
+        store = _corpus_store({SOURCE: [ENGLISH_SENTENCE]})
+        own = {make_slug(ENGLISH_PERSON)}
+        declared = _ledger(store).declare(SOURCE, {ENGLISH_PERSON}, own)
+        assert (declared.here, declared.elsewhere) == ([], set())
 
-    def test_a_subject_below_the_mention_floor_is_dropped(self) -> None:
-        text = f"ENTITIES: {ENGLISH_PERSON}"
-        chunks = [_chunk(ENGLISH_SENTENCE)]
-        config = cfg.model_copy(update={"wiki_entity_min_mentions": 2})
-        assert _grounded_subjects(text, [], chunks, config) == []
+    def test_the_floor_counts_the_mentions_of_every_source(self) -> None:
+        corpus = {SOURCE: [ENGLISH_SENTENCE] * 2, OTHER_SOURCE: [ENGLISH_SENTENCE]}
+        store = _corpus_store(corpus)
+        declared = _ledger(store, floor=3).declare(SOURCE, {ENGLISH_PERSON}, set())
+        assert [s.label for s in declared.here] == [ENGLISH_PERSON]
 
-    def test_a_response_with_no_declaration_names_no_subject(self) -> None:
-        config = cfg.model_copy(update={"wiki_entity_min_mentions": 1})
-        assert _grounded_subjects("## Heading\nbody", [], [_chunk(ENGLISH_SENTENCE)], config) == []
+    def test_a_subject_below_the_floor_is_recorded_and_not_written(self) -> None:
+        store = _corpus_store({SOURCE: [ENGLISH_SENTENCE]})
+        declared = _ledger(store, floor=2).declare(SOURCE, {ENGLISH_PERSON}, set())
+        assert (declared.here, declared.elsewhere) == ([], set())
+        assert list(_written(store)) == [SOURCE]
+
+    def test_the_source_that_names_a_subject_most_writes_it(self) -> None:
+        corpus = {SOURCE: [ENGLISH_SENTENCE], OTHER_SOURCE: [ENGLISH_SENTENCE] * 2}
+        ledger = _ledger(_corpus_store(corpus))
+        declared = ledger.declare(SOURCE, {ENGLISH_PERSON}, set())
+        assert declared.here == []
+        assert declared.elsewhere == {ENGLISH_PERSON}
+        assert ledger.owed_sources() == [OTHER_SOURCE]
+        assert [s.label for s in ledger.take(OTHER_SOURCE)] == [ENGLISH_PERSON]
+        assert ledger.take(OTHER_SOURCE) == []
+
+    def test_a_tie_goes_to_the_first_source_by_name(self) -> None:
+        corpus = {"b.txt": [ENGLISH_SENTENCE], "a.txt": [ENGLISH_SENTENCE]}
+        ledger = _ledger(_corpus_store(corpus))
+        declared = ledger.declare("b.txt", {ENGLISH_PERSON}, set())
+        assert declared.here == []
+        assert ledger.owed_sources() == ["a.txt"]
+
+    def test_a_subject_the_build_already_has_is_not_given_out_again(self) -> None:
+        store = _corpus_store({SOURCE: [ENGLISH_SENTENCE]})
+        ledger = _ledger(store, taken=(make_slug(ENGLISH_PERSON),))
+        declared = ledger.declare(SOURCE, {ENGLISH_PERSON}, set())
+        assert (declared.here, declared.elsewhere) == ([], {ENGLISH_PERSON})
+        assert ledger.owed_sources() == []
+
+    def test_a_second_declaration_of_a_subject_gives_it_to_nobody(self) -> None:
+        corpus = {SOURCE: [ENGLISH_SENTENCE] * 2, OTHER_SOURCE: [ENGLISH_SENTENCE]}
+        ledger = _ledger(_corpus_store(corpus))
+        ledger.declare(SOURCE, {ENGLISH_PERSON}, set())
+        again = ledger.declare(OTHER_SOURCE, {ENGLISH_PERSON}, set())
+        assert (again.here, again.elsewhere) == ([], {ENGLISH_PERSON})
+
+    def test_every_source_that_names_a_subject_gets_a_row(self) -> None:
+        corpus = {SOURCE: [ENGLISH_SENTENCE], OTHER_SOURCE: [ENGLISH_SENTENCE], "c.txt": ["none"]}
+        store = _corpus_store(corpus)
+        _ledger(store, floor=5).declare(SOURCE, {ENGLISH_PERSON}, set())
+        written = _written(store)
+        assert set(written) == {SOURCE, OTHER_SOURCE}
+        assert written[OTHER_SOURCE][0]["mention_count"] == 1
+
+    def test_a_stored_subject_stays_while_the_text_names_it_and_goes_when_not(self) -> None:
+        corpus = {SOURCE: [ENGLISH_SENTENCE]}
+        stored = [_stored_row(ENGLISH_ORG), _stored_row(GERMAN_PLACE)]
+        store = _corpus_store(corpus, stored)
+        _ledger(store).declare(SOURCE, {ENGLISH_PERSON}, set())
+        labels = {row["label"] for row in _written(store)[SOURCE]}
+        assert labels == {ENGLISH_PERSON, ENGLISH_ORG}
+
+    def test_rows_that_do_not_change_are_not_written_again(self) -> None:
+        store = _corpus_store({SOURCE: [ENGLISH_SENTENCE]}, [_stored_row(ENGLISH_PERSON)])
+        _ledger(store).declare(SOURCE, {ENGLISH_PERSON}, set())
+        assert _written(store) == {}
+
+    def test_the_chunk_indices_of_a_row_are_capped_and_the_count_is_not(self) -> None:
+        store = _corpus_store({SOURCE: [ENGLISH_SENTENCE] * 3})
+        config = cfg.model_copy(update={"wiki_stub_max_chunk_refs": 2})
+        SubjectLedger(store, config, []).declare(SOURCE, {ENGLISH_PERSON}, set())
+        (row,) = _written(store)[SOURCE]
+        assert (row["mention_count"], row["chunk_indices"]) == (3, [0, 1])
+
+    def test_no_declaration_reads_no_source_and_writes_nothing(self) -> None:
+        store = _corpus_store({SOURCE: [ENGLISH_SENTENCE]})
+        assert _ledger(store).declare(SOURCE, set(), set()).here == []
+        store.get_sources.assert_not_called()
+        store.replace_wiki_mentions_for_sources.assert_not_called()
+
+    def test_the_sources_are_read_once_for_the_build(self) -> None:
+        store = _corpus_store({SOURCE: [ENGLISH_SENTENCE]})
+        ledger = _ledger(store)
+        ledger.declare(SOURCE, {ENGLISH_PERSON}, set())
+        ledger.declare(SOURCE, {ENGLISH_ORG}, set())
+        store.get_sources.assert_called_once()
+
+
+def _stored_row(label: str, source: str = SOURCE) -> dict[str, Any]:
+    return {
+        "slug": make_slug(label),
+        "label": label,
+        "source": source,
+        "mention_count": 1,
+        "chunk_indices": [0],
+    }
 
 
 class TestEntitiesDeclaration:
@@ -361,9 +532,9 @@ def _run(
     concepts: bool = True,
     entities: list[ExtractedEntity] | None = None,
 ) -> tuple[list[Path], MagicMock]:
-    store = MagicMock()
-    store.source_ids.return_value = {}
     texts = [text] if isinstance(text, str) else text  # a str is one chunk, a list is several
+    store = _corpus_store({SOURCE: texts})
+    store.source_ids.return_value = {}
     pages = generate_source_batch(
         source=SOURCE,
         entities=entities or [],
@@ -373,6 +544,7 @@ def _run(
         config=cfg,
         extract_concepts=concepts,
         written_concept_slugs={},
+        subjects=SubjectLedger(store, cfg, [e.slug for e in entities or []]),
         stats=BuildStats(),
     )
     return pages, store
@@ -427,9 +599,8 @@ class TestLlmTaggedBuild:
         answer = _json_answer([JAPANESE_PERSON], declared, JAPANESE_EXCERPT)
         provider = _Provider(lambda _c: answer)
         _, store = _run(provider, JAPANESE_SENTENCE)
-        store.replace_wiki_mentions_for_source.assert_called_once_with(
-            SOURCE,
-            [
+        assert _written(store) == {
+            SOURCE: [
                 {
                     "slug": make_slug(JAPANESE_PERSON),
                     "label": JAPANESE_PERSON,
@@ -439,13 +610,13 @@ class TestLlmTaggedBuild:
                     "mention_count": 1,
                     "chunk_indices": [0],
                 }
-            ],
-        )
+            ]
+        }
 
     def test_a_response_with_no_grounded_subject_keeps_nothing(self) -> None:
         provider = _Provider(lambda _c: _json_answer([], [MADE_UP_SUBJECT], JAPANESE_EXCERPT))
         _, store = _run(provider, JAPANESE_SENTENCE)
-        store.replace_wiki_mentions_for_source.assert_not_called()
+        store.replace_wiki_mentions_for_sources.assert_not_called()
         assert _entity_pages() == set()
 
     def test_a_pass_that_curates_no_concepts_asks_for_no_subjects(self) -> None:
@@ -454,7 +625,7 @@ class TestLlmTaggedBuild:
         (call,) = provider.calls
         assert "SUBJECTS" not in call["prompt"]
         assert "entities" not in _schema_properties(call)
-        store.replace_wiki_mentions_for_source.assert_not_called()
+        store.replace_wiki_mentions_for_sources.assert_not_called()
 
     def test_ner_entities_mode_asks_for_no_subjects(self) -> None:
         cfg.wiki_entity_mode = WikiEntityMode.NER_ENTITIES
@@ -463,14 +634,14 @@ class TestLlmTaggedBuild:
         (call,) = provider.calls
         assert "SUBJECTS" not in call["prompt"]
         assert "entities" not in _schema_properties(call)
-        store.replace_wiki_mentions_for_source.assert_not_called()
+        store.replace_wiki_mentions_for_sources.assert_not_called()
 
     def test_with_no_chat_model_the_mode_asks_for_no_subjects(self) -> None:
         cfg.chat_model = ""
         provider = _Provider(lambda _c: _json_answer([], [], JAPANESE_EXCERPT))
         _, store = _run(provider, JAPANESE_SENTENCE)
         assert "SUBJECTS" not in provider.calls[0]["prompt"]
-        store.replace_wiki_mentions_for_source.assert_not_called()
+        store.replace_wiki_mentions_for_sources.assert_not_called()
 
 
 def _scoring_chunk_texts(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
@@ -551,31 +722,14 @@ class TestSubjectCallSites:
         asking = [call for call in provider.calls if "SUBJECTS" in call["prompt"]]
         assert len(provider.calls) > 1
         assert len(asking) == 1
-        ((_, rows),) = [call.args for call in store.replace_wiki_mentions_for_source.mock_calls]
-        assert {row["label"] for row in rows} == {ENGLISH_ORG, ENGLISH_PERSON}
+        assert {row["label"] for row in _written(store)[SOURCE]} == {ENGLISH_PERSON}
 
     def test_a_declaration_in_a_mode_that_did_not_ask_for_subjects_is_not_read(self) -> None:
         cfg.wiki_entity_mode = WikiEntityMode.NER_ENTITIES
         answer = _json_answer([JAPANESE_PERSON], [JAPANESE_PERSON], JAPANESE_EXCERPT)
         _, store = _run(_Provider(lambda _c: answer), JAPANESE_SENTENCE)
         assert _entity_pages() == set()
-        store.replace_wiki_mentions_for_source.assert_not_called()
-
-
-class TestRecordSubjects:
-    def test_the_chunk_indices_of_a_row_are_capped_and_the_count_is_not(self) -> None:
-        refs = tuple(ChunkRef(SOURCE, index) for index in range(3))
-        store = MagicMock()
-        config = cfg.model_copy(update={"wiki_stub_max_chunk_refs": 2})
-        _record_subjects(store, SOURCE, [_subject(ENGLISH_PERSON, refs)], config)
-        ((_, rows),) = [call.args for call in store.replace_wiki_mentions_for_source.mock_calls]
-        assert [(r["mention_count"], r["chunk_indices"]) for r in rows] == [(3, [0, 1])]
-
-    def test_a_source_none_of_the_named_subjects_mention_keeps_an_empty_list(self) -> None:
-        elsewhere = _subject(ENGLISH_PERSON, (ChunkRef(OTHER_SOURCE, 0),))
-        store = MagicMock()
-        _record_subjects(store, SOURCE, [elsewhere], cfg)
-        store.replace_wiki_mentions_for_source.assert_called_once_with(SOURCE, [])
+        store.replace_wiki_mentions_for_sources.assert_not_called()
 
 
 def _services_holding(rows: list[dict[str, Any]], text: str) -> MagicMock:

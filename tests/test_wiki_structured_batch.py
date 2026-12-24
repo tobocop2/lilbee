@@ -28,6 +28,7 @@ from lilbee.wiki.stats import BuildStats
 from lilbee.wiki.synthesis import (
     _MAX_ENTITY_RETRIES,
     BatchFormat,
+    SubjectLedger,
     _batch_response_format,
     _build_batch_prompt,
     _concept_instruction,
@@ -139,6 +140,7 @@ def _run(provider, labels, *, concepts=False, stats=None):
         config=cfg,
         extract_concepts=concepts,
         written_concept_slugs={},
+        subjects=SubjectLedger(MagicMock(), cfg, []),
         stats=stats,
     )
     return pages, stats

@@ -17,7 +17,7 @@ from lilbee.providers.base import ChatResult, FinishReason
 from lilbee.wiki.entity_extractor import ChunkRef, EntityKind, ExtractedEntity
 from lilbee.wiki.grammar import CITATION_BLOCK_COMMENT, CITATION_BLOCK_SEP
 from lilbee.wiki.shared import WikiSubdir
-from lilbee.wiki.synthesis import generate_source_batch
+from lilbee.wiki.synthesis import SubjectLedger, generate_source_batch
 
 NUM_CTX = 4096
 OUT_TOKENS = 512
@@ -166,6 +166,7 @@ def _run(labels: list[str], count: int, provider: ScriptedProvider, *, concepts:
         cfg,
         extract_concepts=concepts,
         written_concept_slugs={},
+        subjects=SubjectLedger(MagicMock(), cfg, []),
     )
 
 
@@ -244,6 +245,7 @@ class TestLongSource:
             cfg,
             extract_concepts=True,
             written_concept_slugs={},
+            subjects=SubjectLedger(MagicMock(), cfg, []),
         )
         assert len(provider.prompts) == 1
         assert len(CHUNK_MARKER.findall(provider.prompts[0])) < LONG_CHUNKS

@@ -14,7 +14,7 @@ from lilbee.wiki.entity_extractor import ChunkRef, EntityKind, ExtractedEntity
 from lilbee.wiki.persistence import persist_and_finalize, recorded_source_ids
 from lilbee.wiki.shared import PageTarget, WikiSubdir
 from lilbee.wiki.stubs import load_stub_index, refresh_stub_index
-from lilbee.wiki.synthesis import generate_source_batch
+from lilbee.wiki.synthesis import SubjectLedger, generate_source_batch
 from tests.conftest import make_citation
 from tests.test_source_writes import _SHARED, _batch, _ids, _replace
 from tests.test_wiki_batch_generation import (
@@ -97,6 +97,7 @@ class TestADraftRecordsTheDocumentItCites:
                 config=cfg,
                 extract_concepts=True,
                 written_concept_slugs=written,
+                subjects=SubjectLedger(MagicMock(), cfg, []),
             )
 
         drafts = cfg.data_root / cfg.wiki_dir / WikiSubdir.DRAFTS
