@@ -210,3 +210,52 @@ needs_of() {  # job
     echo "${reach}" | grep -q '^build-'
   done <<< "${jobs}"
 }
+
+@test "no smoke check can fail without failing its job" {
+  local job
+  for job in smoke-wheels smoke-pip-install; do
+    echo "${job}" >&2
+    [ "$(yq -r ".jobs.\"${job}\" | has(\"continue-on-error\")" "${CANDIDATE}")" = "false" ]
+    [ "$(yq -r "[.jobs.\"${job}\".steps[] | select(has(\"continue-on-error\"))] | length" "${CANDIDATE}")" = "0" ]
+  done
+}
+
+@test "each smoke check ends with its sweep, unconditionally and with its exit code kept" {
+  local last
+  last=$(yq -r '.jobs."smoke-pip-install".steps[-1].run' "${CANDIDATE}")
+  [ "${last}" = "tools/qa/pip_install_smoke.sh" ]
+  # The substitution drops the trailing blank lines of the block; the expansion keeps the last line.
+  last=$(yq -r '.jobs."smoke-wheels".steps[-1].run' "${CANDIDATE}")
+  [ "${last##*$'\n'}" = 'LILBEE_EXE="${bin}/lilbee" bash tools/qa/artifact_smoke.sh' ]
+  [ "$(yq -r '.jobs."smoke-pip-install".steps[-1] | has("if")' "${CANDIDATE}")" = "false" ]
+  [ "$(yq -r '.jobs."smoke-wheels".steps[-1] | has("if")' "${CANDIDATE}")" = "false" ]
+  # A shell with a wrapper can drop the exit code of the step.
+  [ "$(yq -r '.jobs."smoke-pip-install".steps[-1].shell' "${CANDIDATE}")" = "bash" ]
+  [ "$(yq -r '.jobs."smoke-wheels".steps[-1].shell' "${CANDIDATE}")" = "bash" ]
+}
+
+@test "the PyPI publish waits for both smoke checks" {
+  needs_of dispatch-publish | grep -qx 'smoke-wheels'
+  needs_of dispatch-publish | grep -qx 'smoke-pip-install'
+}
+
+@test "no dispatch job runs when a job it needs did not succeed" {
+  # GitHub matches function names without case. A status function replaces the implicit success() that keeps a dispatch behind its needs.
+  local jobs job condition
+  jobs=$(yq -r '.jobs | keys | .[] | select(test("^dispatch-"))' "${CANDIDATE}")
+  [[ "${jobs}" == *"dispatch-publish"* ]]
+  while IFS= read -r job; do
+    condition=$(yq -r ".jobs.\"${job}\".if" "${CANDIDATE}")
+    echo "${job}: ${condition}" >&2
+    run grep -Eiq '(always|cancelled|failure|success)[[:space:]]*\(' <<< "${condition}"
+    [ "$status" -eq 1 ]
+  done <<< "${jobs}"
+}
+
+@test "the release watcher reads every smoke check of the workflow" {
+  local jobs gates
+  jobs=$(yq -r '.jobs | keys | .[] | select(test("^smoke-"))' "${CANDIDATE}" | sort | paste -sd' ' -)
+  gates=$(sed -n 's/^SMOKE_GATES="\(.*\)"$/\1/p' "${REPO_ROOT}/scripts/release_watch.sh" | tr ' ' '\n' | sort | paste -sd' ' -)
+  [ "${jobs}" = "smoke-pip-install smoke-wheels" ]
+  [ "${gates}" = "${jobs}" ]
+}

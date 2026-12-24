@@ -49,7 +49,12 @@ def _silent_model(_body: dict[str, Any]) -> dict[str, str]:
     return {"content": ""}
 
 
-def _run_self_check(tmp_path: Path, engine: Any, reply: Reply) -> tuple[int, str, list[dict]]:
+def _run_self_check(
+    tmp_path: Path,
+    engine: Any,
+    reply: Reply,
+    default_options: dict[str, Any] | None = None,
+) -> tuple[int, str, list[dict]]:
     """Run ``self-check`` with the chat leg answered by *reply* for *engine*'s request profile."""
     requests: list[dict[str, Any]] = []
 
@@ -65,6 +70,7 @@ def _run_self_check(tmp_path: Path, engine: Any, reply: Reply) -> tuple[int, str
         http=httpx.Client(base_url="http://engine.invalid", transport=httpx.MockTransport(handler)),
         lift_reasoning=True,
         profile=engine.request_profile(WorkerRole.CHAT),
+        default_options=default_options,
     )
     work = tmp_path / "work"
     work.mkdir()
@@ -102,6 +108,16 @@ def test_an_engine_that_returns_no_text_fails_the_check(tmp_path: Path) -> None:
 
     assert code == 1, output
     assert "empty inference response" in output
+
+
+def test_the_check_sends_its_own_options_and_not_the_server_defaults(tmp_path: Path) -> None:
+    code, output, requests = _run_self_check(
+        tmp_path, LLAMA, _thinking_model, default_options={"temperature": 1.7}
+    )
+
+    assert code == 0, output
+    assert requests
+    assert all("temperature" not in body for body in requests)
 
 
 def test_an_engine_with_a_thinking_budget_gets_a_budget_of_zero(tmp_path: Path) -> None:

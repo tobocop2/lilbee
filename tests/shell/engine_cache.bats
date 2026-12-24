@@ -49,10 +49,10 @@ engine_paths() {
   [ "${found}" -eq 3 ]
 }
 
-@test "a pull request run never uploads an engine to the mirror" {
+@test "of all pull requests, only the engine pin branch of this repository uploads an engine" {
   run yq -r '.jobs["build-multigpu"].steps[] | select(.name == "Mirror the built engine") | .if' "${BUILD}"
   [ "$status" -eq 0 ]
-  [ "$output" = "inputs.mirror && steps.engine.outputs.needs-build == 'true' && github.ref_type != 'tag' && github.event_name != 'pull_request'" ]
+  [ "$output" = "inputs.mirror && steps.engine.outputs.needs-build == 'true' && github.ref_type != 'tag' && (github.event_name != 'pull_request' || (github.head_ref == 'chore/engine-pin-sync' && github.event.pull_request.head.repo.full_name == github.repository))" ]
 }
 
 # A dispatch of the build alone gets a read-only token, so its upload cannot

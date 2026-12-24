@@ -19,7 +19,7 @@ setup() {
   # The release candidate that dispatched the legs: green, nothing to heal.
   echo 1 > "${FIXTURE}/attempts/900"
   echo success > "${FIXTURE}/conclusions/900"
-  rc_jobs "build-binaries (ubuntu):success"
+  rc_jobs "build-binaries (ubuntu):success" "smoke-wheels (ubuntu-latest):success" "smoke-pip-install (ubuntu-latest):success"
   # The tag still points at the commit the candidate built.
   mkdir -p "${FIXTURE}/heads" "${FIXTURE}/commits"
   echo "${TAG} built" > "${FIXTURE}/heads/900"
@@ -79,7 +79,7 @@ stub_curl() {  # exit-code
 watch() {
   FIXTURE="${FIXTURE}" \
   GITHUB_STEP_SUMMARY="${FIXTURE}/summary.md" \
-  GH_TOKEN=stub REPO=tobocop2/lilbee TAG="${TAG}" RC_RUN_ID=900 \
+  GH_TOKEN=stub REPO=tobocop2/lilbee TAG="${TAG}" RC_RUN_ID="${RC_RUN_ID-900}" \
   DRY_RUN="${DRY_RUN:-false}" MAX_ATTEMPTS=2 POLL_SECONDS=60 \
   APPEAR_MINUTES="${APPEAR_MINUTES:-0}" WATCH_MINUTES="${WATCH_MINUTES:-5}" \
   PATH="${FIXTURE}/bin:${PATH}" \
@@ -138,24 +138,70 @@ summary() { cat "${FIXTURE}/summary.md"; }
   [ "$(grep -c 'dispatch publish-docker.yml' "${FIXTURE}/actions.log")" -eq 1 ]
 }
 
-@test "a publish leg that a failed smoke check gated is not dispatched in its place" {
+# The candidate used both attempts, so the watch reads the legs, and publish.yml never appeared.
+lost_publish_after() {  # candidate-conclusion  rc_jobs entries...
   echo 2 > "${FIXTURE}/attempts/900"
-  echo failure > "${FIXTURE}/conclusions/900"
-  rc_jobs "smoke-pip-install (ubuntu-latest):failure"
+  echo "$1" > "${FIXTURE}/conclusions/900"
+  shift
+  rc_jobs "$@"
   rm "${FIXTURE}/runs/publish.yml.json"
   run watch
+}
+
+assert_publish_not_dispatched() {
   [ "$status" -eq 1 ]
   [ ! -s "${FIXTURE}/actions.log" ]
-  run summary
-  [[ "$output" == *"a release smoke check failed"* ]]
+  [[ "$(summary)" == *"the release smoke checks did not all pass"* ]]
+}
+
+@test "a publish leg that a failed smoke check gated is not dispatched in its place" {
+  lost_publish_after failure "smoke-wheels (ubuntu-latest):success" "smoke-pip-install (ubuntu-latest):failure"
+  assert_publish_not_dispatched
+}
+
+@test "one failed cell of a smoke check keeps the publish from starting" {
+  lost_publish_after failure "smoke-wheels (ubuntu-latest):success" \
+    "smoke-pip-install (ubuntu-latest):success" "smoke-pip-install (windows-latest):failure"
+  assert_publish_not_dispatched
+}
+
+@test "a publish is not started when a build failure skipped the smoke checks" {
+  lost_publish_after failure "build-default-wheels:failure" "smoke-wheels:skipped" "smoke-pip-install:skipped"
+  assert_publish_not_dispatched
+}
+
+@test "a publish is not started when one of the two smoke checks was skipped" {
+  lost_publish_after failure "smoke-wheels:skipped" "smoke-pip-install (ubuntu-latest):success"
+  assert_publish_not_dispatched
+}
+
+@test "a publish is not started when a person cancelled a smoke check" {
+  lost_publish_after cancelled "smoke-wheels (ubuntu-latest):success" "smoke-pip-install (ubuntu-latest):cancelled:user"
+  assert_publish_not_dispatched
+}
+
+@test "a publish is not started when the candidate has no smoke check" {
+  lost_publish_after failure "build-cuda (ubuntu):failure"
+  assert_publish_not_dispatched
+}
+
+@test "a publish is not started when the candidate's jobs cannot be read" {
+  touch "${FIXTURE}/fail_api"
+  rm "${FIXTURE}/runs/publish.yml.json"
+  run watch
+  assert_publish_not_dispatched
+}
+
+@test "a watch started by hand has no checks to read and issues a lost dispatch" {
+  rm "${FIXTURE}/runs/publish.yml.json"
+  touch "${FIXTURE}/fail_api"  # no run id: a read of the checks cannot succeed
+  RC_RUN_ID="" run watch
+  [ "$(grep -c 'dispatch publish.yml' "${FIXTURE}/actions.log")" -eq 1 ]
 }
 
 @test "a lost dispatch is issued again when the failed cell is not a smoke check" {
-  echo 2 > "${FIXTURE}/attempts/900"
-  echo failure > "${FIXTURE}/conclusions/900"
-  rc_jobs "build-cuda (ubuntu):failure"
-  rm "${FIXTURE}/runs/publish.yml.json"
-  run watch
+  lost_publish_after failure "build-cuda (ubuntu):failure" \
+    "smoke-wheels (ubuntu-latest):success" "smoke-pip-install (ubuntu-latest):success"
   run dispatch_log
   [[ "$output" == *"dispatch publish.yml"* ]]
 }

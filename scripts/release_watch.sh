@@ -54,9 +54,11 @@ trap 'rm -rf "${state_dir}" || echo "release_watch: could not remove ${state_dir
 # Set when the candidate's dropped cells could not be established. The legs may
 # all be green while a build cell is missing, so the report cannot claim success.
 candidate_unread=0
-# Set when a release smoke cell of the candidate failed. A publish leg it
-# gated never appears, and must not be dispatched in its place.
+# Set unless every release smoke check of the candidate ran and passed. A publish
+# leg it gated never appears, and must not be dispatched in its place.
 smoke_failed=0
+# The release-candidate jobs that gate a publish.
+SMOKE_GATES="smoke-wheels smoke-pip-install"
 
 # A release candidate skips the packaging legs and stays a pre-release.
 candidate=0
@@ -95,7 +97,6 @@ defer_to_selfheal() {
     return 1
   }
   rc_failed=$(printf '%s' "${rc_cells}" | grep -c .)
-  if grep -q '^smoke-' <<< "${rc_cells}"; then smoke_failed=1; fi
 
   if [ "${rc_conclusion}" = "success" ] && [ "${rc_failed:-0}" -eq 0 ]; then
     return 1
@@ -132,6 +133,19 @@ defer_to_selfheal() {
   return 1
 }
 
+# True when each smoke check has a cell and every cell of it succeeded. A check that
+# was skipped, cancelled, is absent or cannot be read did not pass.
+smoke_checks_passed() {
+  local jobs gate
+  jobs=$(gh api "repos/${REPO}/actions/runs/${RC_RUN_ID}/jobs?per_page=100" \
+    --paginate -q '.jobs[] | [.name, .conclusion] | @tsv') || return 1
+  for gate in ${SMOKE_GATES}; do
+    awk -F'\t' -v gate="${gate}" \
+      'index($1, gate) == 1 { seen = 1; if ($2 != "success") bad = 1 } END { exit !(seen && !bad) }' \
+      <<< "${jobs}" || return 1
+  done
+}
+
 find_run() {  # workflow-file  run-title -> the newest matching run as JSON, or empty
   # An API error must not read as "this leg never ran": that path issues a real
   # dispatch and would publish a duplicate. --arg, so the title cannot alter the filter.
@@ -154,7 +168,7 @@ handle_missing_leg() {  # file  title  redispatchable
   [ "$(now)" -lt "$(cat "${deadline_file}")" ] && return 0
 
   if [ "${smoke_failed}" -eq 1 ] && [ "${redispatchable}" = "yes" ]; then
-    settle "${file}" red "never appeared; a release smoke check failed, so it is not dispatched"
+    settle "${file}" red "never appeared; the release smoke checks did not all pass, so it is not dispatched"
     return 0
   fi
   if [ "${redispatchable}" != "yes" ] || [ -f "${state_dir}/${file}.redispatched" ]; then
@@ -302,6 +316,8 @@ main() {
   if defer_to_selfheal; then
     return 0
   fi
+  # A run started by hand names no candidate, so there are no checks to read.
+  if [ -n "${RC_RUN_ID}" ] && ! smoke_checks_passed; then smoke_failed=1; fi
   watch_legs
   report
 }
