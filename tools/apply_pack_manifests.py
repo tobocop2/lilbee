@@ -45,6 +45,7 @@ from pack_manifest import (
     archive_assets,
     digest,
     gh,
+    head_commit,
     releases,
 )
 from unpublished_packs import PACKS, Pins
@@ -53,9 +54,11 @@ ROOT = Path(__file__).resolve().parents[1]
 FLEET = ROOT / "src" / "lilbee" / "providers" / "fleet"
 # The engine id of a manifest row, to the name the engine's pins and issues use.
 _ENGINE_NAMES = {engine: name for name, (engine, _) in PACKS.items()}
+# Stands in a fix text for the checked out commit, whose pins the job reads.
+_COMMIT_MARK = "<lilbee-commit>"
 _NEW_BATCH = (
-    "publish a new batch with the input lilbee_ref set to the current commit of the main branch "
-    "of tobocop2/lilbee"
+    f"publish a new batch with the input lilbee_ref set to `{_COMMIT_MARK}`, the commit whose "
+    "pins this job read"
 )
 _BATCH_FIX = (
     f"In {REPOSITORY}, raise the build number of each affected cell in cells.yml and "
@@ -357,6 +360,7 @@ def report_failure(release: dict[str, Any], error: Exception) -> None:
     """Print the failure of *release* for each of its engines, and the whole error to the log."""
     tag = release["tag_name"]
     fix = error.fix if isinstance(error, BatchError) else _UNKNOWN_FIX  # other errors carry none
+    fix = fix.replace(_COMMIT_MARK, head_commit(ROOT))
     cause = "\n  ".join(" ".join(line.split()) for line in str(error).splitlines())
     raw = str(error.__cause__ or error)
     print(f"{tag}: {raw}", file=sys.stderr)

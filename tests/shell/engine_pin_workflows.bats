@@ -10,6 +10,7 @@ setup() {
   export CALLS="${BATS_TEST_TMPDIR}/calls.log" RUNNER_TEMP="${BATS_TEST_TMPDIR}/runner"
   export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
   mkdir -p "${BIN}" "${WORK}/scripts" "${RUNNER_TEMP}"
+  export GITHUB_ENV="${RUNNER_TEMP}/github.env"
   PATH="${BIN}:${PATH}"
 }
 
@@ -66,6 +67,44 @@ step_env() {  # workflow job step-name variable
   [ "$status" -eq 0 ]
   [ "$(cat "${WORK}/engine-versions.env" "${WORK}/engines/tei.env")" = $'A=2\nA=2' ]
   [ "$(yq -r '.permissions["pull-requests"]' "${WATCH}")" = "read" ]
+}
+
+@test "the watch names the commit of the pins it read, on the pack branch or on main" {
+  local git=(git -C "${WORK}" -c user.name=t -c user.email=t@example.invalid)
+  git init -q -b main "${WORK}"
+  mkdir "${WORK}/engines"
+  cp "${REPO_ROOT}"/scripts/{report_unpublished_packs,engine_pack_issue,engine_pack_names}.sh "${WORK}/scripts/"
+  echo 'A=1' | tee "${WORK}/engine-versions.env" > "${WORK}/engines/tei.env"
+  "${git[@]}" add engine-versions.env engines scripts
+  "${git[@]}" commit -qm main
+  "${git[@]}" checkout -qb chore/engine-pack-sync
+  echo 'A=2' > "${WORK}/engines/tei.env"
+  "${git[@]}" commit -qam bump
+  "${git[@]}" checkout -q main
+  "${git[@]}" remote add origin "${WORK}"
+  stub uv $'TEI: 2.0.0\n'
+
+  local pr branch
+  for pr in 7: :main; do
+    branch="${pr#*:}"
+    branch="${branch:-chore/engine-pack-sync}"
+    : > "${CALLS}"
+    : > "${GITHUB_ENV}"
+    "${git[@]}" checkout -qf main
+    stub gh "${pr%:*}"
+    run_step "${WATCH}" watch "Take the pins of the pack pull request" "${WORK}"
+    [ "$status" -eq 0 ]
+    stub gh '[]'
+    echo 'for arg in "$@"; do [ ! -f "${arg}" ] || cat "${arg}" >> "${CALLS}"; done' >> "${BIN}/gh"
+    # GitHub gives the variables of GITHUB_ENV to each later step.
+    set -a
+    . "${GITHUB_ENV}"
+    set +a
+    run_step "${WATCH}" watch "Report each pack that is not published" "${WORK}"
+    unset PINS_COMMIT
+    [ "$status" -eq 0 ]
+    grep -qF "lilbee_ref set to \`$("${git[@]}" rev-parse "${branch}")\`" "${CALLS}"
+  done
 }
 
 @test "the sync starts the build of a moved pack at the pull request commit" {

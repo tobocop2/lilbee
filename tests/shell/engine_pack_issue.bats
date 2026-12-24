@@ -195,15 +195,26 @@ skipped ${PACK}: the pins name another version
 }
 
 @test "a version with no published wheel says where to read the builds" {
-  export TOOL_OUTPUT=$'TEI: 3.0.0\n'
+  export TOOL_OUTPUT=$'TEI: 3.0.0\n' PINS_COMMIT=0123456789abcdef
   run bash "${REPO_ROOT}/scripts/report_unpublished_packs.sh"
   [ "$status" -eq 0 ]
   grep -qxF "title: Engine pack failed: TEI, no published wheel" "${GH_LOG}"
   local runs=https://github.com/tobocop2/lilbee-engine-packs/actions/workflows/build-packs.yml
   posted_is "The pinned version 3.0.0 of TEI has no published archive in tobocop2/lilbee-engine-packs." \
     "The job cannot know why. A build of the pack failed, did not run, or did not publish." \
-    "Read the build runs: ${runs}. Correct the failure that they report. Then run the build workflow of tobocop2/lilbee-engine-packs again with the inputs engine \`tei\`, lilbee_ref set to the current commit of the main branch of tobocop2/lilbee, and tag_suffix \`tei-<suffix>\`, a suffix that no release has." \
+    "Read the build runs: ${runs}. Correct the failure that they report. Then run the build workflow of tobocop2/lilbee-engine-packs again with the inputs engine \`tei\`, lilbee_ref set to \`0123456789abcdef\` (the commit whose pins this job read), and tag_suffix \`tei-<suffix>\`, a suffix that no release has." \
     "Version 3.0.0 has no published archive in tobocop2/lilbee-engine-packs. Read its build runs: ${runs}"
+}
+
+@test "each unpublished engine is told its own pack name" {
+  local pair
+  for pair in llama.cpp=llama ik_llama.cpp=ik mistral.rs=mistralrs TEI=tei mlx-lm=mlx \
+    "OpenVINO Model Server=ovms" Lemonade=lemonade; do
+    TOOL_OUTPUT="${pair%=*}: 1.0" run bash "${REPO_ROOT}/scripts/report_unpublished_packs.sh"
+    [ "$status" -eq 0 ]
+    grep -qF "with the inputs engine \`${pair#*=}\`, " "${POSTED}"
+    grep -qF "tag_suffix \`${pair#*=}-<suffix>\`" "${POSTED}"
+  done
 }
 
 # The label list of the repository holds these names.

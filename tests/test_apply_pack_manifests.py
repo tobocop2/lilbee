@@ -6,6 +6,7 @@ import copy
 import hashlib
 import json
 import shutil
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -363,9 +364,15 @@ def test_of_two_git_versions_the_one_released_later_is_kept(lane: Lane) -> None:
     assert set(versions) == {"0+git000000000001", "0+git555555555555"}
 
 
+def git(folder: Path, *args: str) -> str:
+    command = ["git", "-C", str(folder), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    return subprocess.check_output([*command, *args], encoding="utf-8").strip()
+
+
+HEAD = git(apply_tool.ROOT, "rev-parse", "HEAD")
 NEW_BATCH = (
-    "publish a new batch with the input lilbee_ref set to the current commit of the main branch "
-    "of tobocop2/lilbee"
+    f"publish a new batch with the input lilbee_ref set to `{HEAD}`, the commit whose pins this "
+    "job read"
 )
 BATCH_FIX = (
     "fix In tobocop2/lilbee-engine-packs, raise the build number of each affected cell in "
@@ -645,3 +652,29 @@ def test_another_error_says_to_judge_the_release(
     monkeypatch.setattr(apply_tool, "check_manifest", fail)
     report, _ = report_of(lane, UNSHIPPED, lambda _, d: None)
     assert report == [f"{ROCM_HEAD}No pack of this kind.", UNKNOWN_FIX]
+
+
+@pytest.mark.parametrize(
+    ("change", "fix"),
+    [
+        pytest.param(lambda _, d: d["files"][0].update(build="4"), BATCH_FIX, id="batch"),
+        pytest.param(lambda _, d: d.update(note="x"), UNKNOWN_FIX, id="unknown"),
+        pytest.param(lambda _, d: d.update(schema=1), OLDER_FIX, id="older"),
+    ],
+)
+def test_the_fix_names_the_commit_of_the_pins_of_the_pack_branch(
+    lane: Lane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, change: Any, fix: str
+) -> None:
+    clone = tmp_path / "lilbee"
+    clone.mkdir()
+    git(clone, "init", "-q", "-b", "main")
+    git(clone, "commit", "-q", "--allow-empty", "-m", "main")
+    git(clone, "checkout", "-q", "-b", "chore/engine-pack-sync")
+    (clone / "engine-versions.env").write_text("TEI_TAG=v2\n", encoding="utf-8")
+    git(clone, "add", "engine-versions.env")
+    git(clone, "commit", "-q", "-m", "bump")
+    monkeypatch.setattr(apply_tool, "ROOT", clone)
+
+    report, _ = report_of(lane, UNSHIPPED, change)
+
+    assert report[-1] == fix.replace(HEAD, git(clone, "rev-parse", "HEAD"))

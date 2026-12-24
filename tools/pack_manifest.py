@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -56,6 +57,14 @@ class Manifest(BaseModel):
 def gh(*args: str) -> str:
     """The standard output of ``gh`` with *args*; raises ``CalledProcessError`` on a failure."""
     return subprocess.run(["gh", *args], capture_output=True, text=True, check=True).stdout
+
+
+def head_commit(root: Path) -> str:
+    """The commit that the checkout *root* holds."""
+    done = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, check=True
+    )
+    return done.stdout.strip()
 
 
 def releases() -> list[dict[str, Any]]:
