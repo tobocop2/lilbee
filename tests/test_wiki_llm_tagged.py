@@ -258,7 +258,7 @@ def test_a_label_is_named_only_as_whole_words_where_words_are_spaced(
 
 
 def test_many_labels_at_once_find_what_each_finds_alone() -> None:
-    labels = [f"Ledger{i} Orchard" for i in range(40)] + ["Ledger1", JAPANESE_PLACE, "US law"]
+    labels = [f"Ledger{i} Orchard" for i in range(240)] + ["Ledger1", JAPANESE_PLACE, "US law"]
     chunks = [
         _chunk("ledger1 orchard and LEDGER2 ORCHARD", 0),
         _chunk(f"{JAPANESE_SENTENCE} The US law.", 1),

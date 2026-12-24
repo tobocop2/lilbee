@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import unicodedata
+from collections import defaultdict
 from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
@@ -25,7 +26,7 @@ _WORD_RE = regex.compile(_WORD)
 # A run of word characters of the scripts that put spaces between words.
 _TOKEN_RE = regex.compile(f"[{_WORD}--{_UNSPACED}]+", regex.V1)
 # From this many labels, one pass that indexes the words costs less than a scan for each label.
-_INDEX_MIN_LABELS = 32
+_INDEX_MIN_LABELS = 200
 # A particle follows a Hangul name, and a clitic precedes an Arabic or Hebrew one.
 _JOINS_AFTER_RE = regex.compile(r"\p{Hangul}")
 _JOINS_BEFORE_RE = regex.compile(r"[\p{Arabic}\p{Hebrew}]")
@@ -74,24 +75,42 @@ def _whole_tokens(needle: str) -> list[str]:
     ]
 
 
+class _WordIndex:
+    """Which of the folded chunk texts hold each word."""
+
+    def __init__(self, texts: list[str]) -> None:
+        # No whitespace is part of a word, and most pieces repeat from chunk to chunk.
+        self._texts_of: defaultdict[str, list[int]] = defaultdict(list)
+        for index, text in enumerate(texts):
+            for piece in set(text.split()):
+                self._texts_of[piece].append(index)
+        self._pieces_of: defaultdict[str, list[str]] = defaultdict(list)
+        for piece in self._texts_of:
+            for word in set(_TOKEN_RE.findall(piece)):
+                self._pieces_of[word].append(piece)
+
+    def holding_rarest(self, words: list[str]) -> list[int]:
+        """The indices of the texts that hold the rarest of *words*."""
+        rarest = min(words, key=self._occurrences)
+        return sorted({i for piece in self._pieces_of.get(rarest, []) for i in self._texts_of[piece]})
+
+    def _occurrences(self, word: str) -> int:
+        return sum(len(self._texts_of[piece]) for piece in self._pieces_of.get(word, []))
+
+
 class _FoldedTexts:
     """Folded chunk texts, with their words indexed when many labels are looked up."""
 
     def __init__(self, texts: list[str], label_count: int) -> None:
         self._texts = texts
-        self._postings: dict[str, list[int]] | None = None
-        if label_count >= _INDEX_MIN_LABELS:
-            self._postings = {}
-            for index, text in enumerate(texts):
-                for token in set(_TOKEN_RE.findall(text)):
-                    self._postings.setdefault(token, []).append(index)
+        self._index = _WordIndex(texts) if label_count >= _INDEX_MIN_LABELS else None
 
     def naming(self, needle: str) -> list[int]:
         """The indices of the texts that name folded *needle*."""
         candidates: Iterable[int] = range(len(self._texts))
-        tokens = _whole_tokens(needle) if self._postings is not None else []
-        if self._postings is not None and tokens:
-            candidates = min((self._postings.get(token, []) for token in tokens), key=len)
+        words = _whole_tokens(needle) if self._index is not None else []
+        if self._index is not None and words:
+            candidates = self._index.holding_rarest(words)
         texts = self._texts
         # The substring test is far cheaper than the boundary test, so it goes first.
         return [i for i in candidates if needle in texts[i] and _names(texts[i], needle)]
