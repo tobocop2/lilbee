@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -45,10 +46,12 @@ from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
 from tests.test_fleet_client import _unprobed_client
 
-pytestmark = [
-    pytest.mark.real_engine_resolution,
-    pytest.mark.skipif(sys.platform == "win32", reason="the engine is a shell script"),
-]
+pytestmark = pytest.mark.real_engine_resolution
+
+# PATH lookup finds a program on Windows by its extension.
+_SERVER_NAME = "llama-server.exe" if sys.platform == "win32" else "llama-server"
+# The file beside a stand-in engine that holds its answer to ``--version``.
+_ANSWER_SUFFIX = ".answer"
 
 BASE = int(LLAMA_CPP_BASE_BUILD.removeprefix("b"))
 OLD_BUILD = BASE - 1
@@ -97,22 +100,43 @@ def _host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return installs
 
 
-def _executable(path: Path, text: str, exit_code: int = 0, *, stream: str = "") -> Path:
-    body = "".join(f"echo '{line}' {stream}\n" for line in text.splitlines())
+@pytest.fixture(autouse=True)
+def probed(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """Answer the probe of each stand-in engine, and list the files that were probed."""
+    started: list[Path] = []
+    real_run = subprocess.run
+
+    def run(argv: list[str], **kwargs: Any) -> Any:
+        answer = Path(f"{argv[0]}{_ANSWER_SUFFIX}")
+        if not answer.is_file():
+            return real_run(argv, **kwargs)
+        started.append(Path(argv[0]))
+        code, out, err = json.loads(answer.read_text(encoding="utf-8"))
+        return subprocess.CompletedProcess(argv, code, out, err)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    return started
+
+
+def _executable(path: Path, text: str, exit_code: int = 0, *, stderr: bool = False) -> Path:
+    """A stand-in engine file whose ``--version`` prints *text*, on a host of any system."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(f"#!/bin/sh\n{body}exit {exit_code}\n", encoding="utf-8")
+    path.write_text(text, encoding="utf-8")
     path.chmod(0o755)
+    out, err = ("", text) if stderr else (text, "")
+    answer = Path(f"{path}{_ANSWER_SUFFIX}")
+    answer.write_text(json.dumps([exit_code, out, err]), encoding="utf-8")
     return path
 
 
-def _override(tmp_path: Path, text: str, exit_code: int = 0, *, stream: str = "") -> Path:
-    server = _executable(tmp_path / "own" / "llama-server", text, exit_code, stream=stream)
+def _override(tmp_path: Path, text: str, exit_code: int = 0, *, stderr: bool = False) -> Path:
+    server = _executable(tmp_path / "own" / _SERVER_NAME, text, exit_code, stderr=stderr)
     cfg.llama_server_path = str(server)
     return server
 
 
 def _on_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str) -> Path:
-    server = _executable(tmp_path / "bin" / "llama-server", text)
+    server = _executable(tmp_path / "bin" / _SERVER_NAME, text)
     monkeypatch.setenv("PATH", f"{server.parent}{os.pathsep}/usr/bin{os.pathsep}/bin")
     return server
 
@@ -120,7 +144,7 @@ def _on_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str) -> Path
 def _wheel(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ref: str | None, pin: str | None = None
 ) -> Path:
-    server = _executable(tmp_path / "wheel" / "llama-server", _new(1))
+    server = _executable(tmp_path / "wheel" / _SERVER_NAME, _new(1))
     fake = types.ModuleType("lilbee_engine_llama_cpp")
     fake.get_llama_server_path = lambda: str(server)  # type: ignore[attr-defined]
     text = pin if pin is not None else f"llama-cpp-{ref}+swap-v285+cpu"
@@ -189,7 +213,22 @@ def test_an_older_path_engine_is_answered_with_the_pack_install(
 
 
 def test_the_version_printed_on_stderr_is_read(tmp_path: Path) -> None:
-    _override(tmp_path, _new(OLD_BUILD), stream=">&2")
+    _override(tmp_path, _new(OLD_BUILD), stderr=True)
+    found = server_build()
+    assert found is not None
+    assert found.build == f"b{OLD_BUILD}"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the engine is a shell script")
+@pytest.mark.parametrize("redirect", ["", ">&2"], ids=["stdout", "stderr"])
+def test_the_probe_starts_the_engine_file_and_reads_its_output(
+    redirect: str, tmp_path: Path
+) -> None:
+    server = tmp_path / "llama-server"
+    line = _new(OLD_BUILD).strip()
+    server.write_text(f"#!/bin/sh\necho '{line}' {redirect}\n", encoding="utf-8")
+    server.chmod(0o755)
+    cfg.llama_server_path = str(server)
     found = server_build()
     assert found is not None
     assert found.build == f"b{OLD_BUILD}"
@@ -202,29 +241,28 @@ def test_a_failing_probe_is_unknown(tmp_path: Path) -> None:
     assert found.state is BuildState.UNKNOWN
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="mode bits do not stop a run on Windows")
 def test_a_file_that_cannot_run_is_unknown(tmp_path: Path) -> None:
-    server = _override(tmp_path, _new(OLD_BUILD))
+    server = tmp_path / _SERVER_NAME
+    server.write_text(_new(OLD_BUILD), encoding="utf-8")
     server.chmod(0o644)
+    cfg.llama_server_path = str(server)
     found = server_build()
     assert found is not None
     assert found.state is BuildState.UNKNOWN
 
 
-def test_one_file_is_probed_once_until_it_changes(tmp_path: Path) -> None:
-    log = tmp_path / "probes"
-    server = _override(tmp_path, "")
-    server.write_text(
-        f"#!/bin/sh\necho probe >> '{log}'\necho '{_new(OLD_BUILD).strip()}'\n", encoding="utf-8"
-    )
+def test_one_file_is_probed_once_until_it_changes(tmp_path: Path, probed: list[Path]) -> None:
+    server = _override(tmp_path, _new(OLD_BUILD))
     server_build()
     server_build()
-    assert log.read_text(encoding="utf-8").splitlines() == ["probe"]
-    server.write_text(
-        f"#!/bin/sh\necho probe >> '{log}'\necho '{_new(BASE).strip()}'\n#\n", encoding="utf-8"
-    )
+    assert probed == [server]
+    # A longer file, so its signature changes within one timestamp step.
+    _override(tmp_path, _new(BASE) + "\n")
     found = server_build()
     assert found is not None
     assert found.state is BuildState.CURRENT
+    assert probed == [server, server]
 
 
 @pytest.mark.parametrize(

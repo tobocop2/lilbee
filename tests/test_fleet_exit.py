@@ -87,8 +87,6 @@ def _start_the_stuck_build():
     services.store.get_db()
     print(f"library open={services.store.is_open}", flush=True)
     services.provider._get_local()._ensure_fleet(list(WorkerRole), bounded=False)
-
-threading.Thread(target=_start_the_stuck_build, daemon=True).start()
 """
 
 _BUILD_WITH_THE_LIBRARY_HELD = """
@@ -102,8 +100,21 @@ def _start_the_stuck_build():
     from lilbee.app.services import get_services
     from lilbee.providers.roles import WorkerRole
     get_services().provider._get_local()._ensure_fleet(list(WorkerRole), bounded=False)
+"""
 
-threading.Thread(target=_start_the_stuck_build, daemon=True).start()
+# Building the app adds a key to the class dict of typing.Generic, and a model class that
+# another thread builds at that moment fails. The build thread starts once the app exists.
+_START_THE_BUILD_AFTER_THE_APP = """
+from lilbee import server as server_package
+
+_create_app = server_package.create_app
+
+def _create_app_then_build():
+    app = _create_app()
+    threading.Thread(target=_start_the_stuck_build, daemon=True).start()
+    return app
+
+server_package.create_app = _create_app_then_build
 """
 
 _PROBE_SERVE = """
@@ -126,9 +137,10 @@ from lilbee.providers.fleet import binary
 binary._bundled_tool = lambda tool: None
 """
 
-_PROBE = _PROBE_SETUP + _BUILD_WITH_THE_LIBRARY_OPEN + _PROBE_SERVE
-_PROBE_LIBRARY_HELD = _PROBE_SETUP + _BUILD_WITH_THE_LIBRARY_HELD + _PROBE_SERVE
-_PROBE_NO_ENGINE = _PROBE_SETUP + _NO_BUNDLED_ENGINE + _BUILD_WITH_THE_LIBRARY_OPEN + _PROBE_SERVE
+_RUN = _START_THE_BUILD_AFTER_THE_APP + _PROBE_SERVE
+_PROBE = _PROBE_SETUP + _BUILD_WITH_THE_LIBRARY_OPEN + _RUN
+_PROBE_LIBRARY_HELD = _PROBE_SETUP + _BUILD_WITH_THE_LIBRARY_HELD + _RUN
+_PROBE_NO_ENGINE = _PROBE_SETUP + _NO_BUNDLED_ENGINE + _BUILD_WITH_THE_LIBRARY_OPEN + _RUN
 
 # The placement route plans before it saves, and the plan reads the engine's devices.
 _FAKE_LLAMA_SERVER = "#!/bin/sh\necho 'Available devices:'\n"
