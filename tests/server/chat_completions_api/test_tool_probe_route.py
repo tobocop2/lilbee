@@ -45,10 +45,8 @@ def _route_state() -> Iterator[None]:
     _auth_mod.session_manager.token = "t" * 50
     _auth_mod.session_manager._initialized = True
     chat_gate.cache_clear()
-    fleet._supports_tools_cached.cache_clear()
     yield
     chat_gate.cache_clear()
-    fleet._supports_tools_cached.cache_clear()
     _auth_mod.session_manager.token, _auth_mod.session_manager._initialized = previous
     set_services(None)
 

@@ -4379,16 +4379,7 @@ _TOOL_AWARE_TEMPLATE = "{% if tools %}{{ tool_calls }}{% endif %}"
 _PLAIN_TEMPLATE = "{% for m in messages %}{{ m.content }}{% endfor %}"
 
 
-@pytest.fixture()
-def _clear_tools_cache():
-    """``_supports_tools_cached`` is module-level lru_cache; clear it per test so
-    a True/False from one case can't leak into the next via a shared path key."""
-    prov_mod._supports_tools_cached.cache_clear()
-    yield
-    prov_mod._supports_tools_cached.cache_clear()
-
-
-def test_supports_tools_true_for_tool_aware_template(monkeypatch, tmp_path, _clear_tools_cache):
+def test_supports_tools_true_for_tool_aware_template(monkeypatch, tmp_path):
     gguf = tmp_path / "chat.gguf"
     gguf.write_bytes(b"gguf")
     monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _m: gguf)
@@ -4400,7 +4391,7 @@ def test_supports_tools_true_for_tool_aware_template(monkeypatch, tmp_path, _cle
 
 
 def test_supports_tools_reads_a_rewrite_inside_one_modification_tick(
-    monkeypatch, tmp_path, _clear_tools_cache
+    monkeypatch, tmp_path
 ):
     gguf = tmp_path / "chat.gguf"
     gguf.write_bytes(b"gguf")
@@ -4418,7 +4409,7 @@ def test_supports_tools_reads_a_rewrite_inside_one_modification_tick(
 
 
 def test_supports_tools_reads_a_same_length_rewrite_with_a_new_modification_time(
-    monkeypatch, tmp_path, _clear_tools_cache
+    monkeypatch, tmp_path
 ):
     gguf = tmp_path / "chat.gguf"
     gguf.write_bytes(b"gguf")
@@ -4434,7 +4425,18 @@ def test_supports_tools_reads_a_same_length_rewrite_with_a_new_modification_time
     assert provider.supports_tools("org/repo/chat.gguf") is True
 
 
-def test_supports_tools_false_for_plain_template(monkeypatch, tmp_path, _clear_tools_cache):
+def test_supports_tools_reads_the_template_once_the_parser_is_there(monkeypatch, tmp_path):
+    gguf = tmp_path / "chat.gguf"
+    gguf.write_bytes(b"gguf")
+    answers: list[dict[str, str] | None] = [None, {"chat_template": _TOOL_AWARE_TEMPLATE}]
+    monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _m: gguf)
+    monkeypatch.setattr("lilbee.providers.gguf_meta.read_gguf_metadata", lambda _p: answers.pop(0))
+    provider = FleetProvider()
+    assert provider.supports_tools("org/repo/chat.gguf") is False
+    assert provider.supports_tools("org/repo/chat.gguf") is True
+
+
+def test_supports_tools_false_for_plain_template(monkeypatch, tmp_path):
     gguf = tmp_path / "chat.gguf"
     gguf.write_bytes(b"gguf")
     monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _m: gguf)
@@ -4445,7 +4447,7 @@ def test_supports_tools_false_for_plain_template(monkeypatch, tmp_path, _clear_t
     assert FleetProvider().supports_tools("org/repo/chat.gguf") is False
 
 
-def test_supports_tools_false_when_metadata_unreadable(monkeypatch, tmp_path, _clear_tools_cache):
+def test_supports_tools_false_when_metadata_unreadable(monkeypatch, tmp_path):
     gguf = tmp_path / "chat.gguf"
     gguf.write_bytes(b"gguf")
     monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _m: gguf)
@@ -4453,7 +4455,7 @@ def test_supports_tools_false_when_metadata_unreadable(monkeypatch, tmp_path, _c
     assert FleetProvider().supports_tools("org/repo/chat.gguf") is False
 
 
-def test_supports_tools_false_when_template_missing(monkeypatch, tmp_path, _clear_tools_cache):
+def test_supports_tools_false_when_template_missing(monkeypatch, tmp_path):
     gguf = tmp_path / "chat.gguf"
     gguf.write_bytes(b"gguf")
     monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _m: gguf)
@@ -4464,7 +4466,7 @@ def test_supports_tools_false_when_template_missing(monkeypatch, tmp_path, _clea
     assert FleetProvider().supports_tools("org/repo/chat.gguf") is False
 
 
-def test_supports_tools_false_when_model_unresolved(monkeypatch, _clear_tools_cache):
+def test_supports_tools_false_when_model_unresolved(monkeypatch):
     from lilbee.providers.base import ProviderError
 
     def _raise(_m: str) -> Path:
@@ -4474,7 +4476,7 @@ def test_supports_tools_false_when_model_unresolved(monkeypatch, _clear_tools_ca
     assert FleetProvider().supports_tools("org/repo/missing.gguf") is False
 
 
-def test_supports_tools_tolerates_unstattable_path(monkeypatch, _clear_tools_cache):
+def test_supports_tools_tolerates_unstattable_path(monkeypatch):
     """A resolved path whose ``stat()`` fails still probes (mtime falls back to 0)."""
     bogus = Path("/does/not/exist/chat.gguf")
     monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _m: bogus)
@@ -4486,7 +4488,7 @@ def test_supports_tools_tolerates_unstattable_path(monkeypatch, _clear_tools_cac
 
 
 def test_supports_tools_passes_a_model_folder_to_the_chat_engine(
-    monkeypatch, tmp_path, _clear_tools_cache
+    monkeypatch, tmp_path
 ):
     """A folder has no GGUF header to judge, so it passes after the chat engine resolves."""
     asked: list[WorkerRole] = []
@@ -4497,7 +4499,7 @@ def test_supports_tools_passes_a_model_folder_to_the_chat_engine(
 
 
 def test_supports_tools_raises_for_a_model_folder_no_engine_loads(
-    monkeypatch, tmp_path, _clear_tools_cache
+    monkeypatch, tmp_path
 ):
     from lilbee.providers.fleet.engines.choice import NoEngineError
 
@@ -4510,7 +4512,7 @@ def test_supports_tools_raises_for_a_model_folder_no_engine_loads(
         FleetProvider().supports_tools("org/repo#safetensors")
 
 
-def test_supports_tools_never_asks_the_engine_for_a_file(monkeypatch, tmp_path, _clear_tools_cache):
+def test_supports_tools_never_asks_the_engine_for_a_file(monkeypatch, tmp_path):
     """A file is judged by its own header on every engine, as before."""
     gguf = tmp_path / "chat.gguf"
     gguf.write_bytes(b"gguf")

@@ -222,7 +222,7 @@ def _resolve_helper(tool: EngineTool) -> Path:
     bundled = _bundled_tool(tool)
     if bundled is not None:
         return bundled
-    installed = _installed_download(tool)
+    installed = installed_download(tool)
     if installed is not None:
         return installed
     found = shutil.which(tool.value)
@@ -352,7 +352,7 @@ def _refused(tool: EngineTool, exc: Exception) -> ProviderError:
     return ProviderError(f"{tool.value} binary not found. {exc}{advice}", kind=kind)
 
 
-def _installed_download(tool: EngineTool) -> Path | None:
+def installed_download(tool: EngineTool) -> Path | None:
     """The installed download of *tool*, or ``None``; total, so a lookup never fails on it."""
     # circular: tool_install -> binary
     from lilbee.providers.fleet import tool_install

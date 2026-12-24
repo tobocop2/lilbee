@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import stat
+import subprocess
 import sys
 import tarfile
 import threading
@@ -1048,7 +1049,7 @@ class TestResolve:
             raise OSError("denied")
 
         monkeypatch.setattr(tool_install, "installed_tool", broken)
-        assert binary_mod._installed_download(EngineTool.LLAMA_SWAP) is None
+        assert binary_mod.installed_download(EngineTool.LLAMA_SWAP) is None
 
     def test_a_refused_install_raises_the_error_with_the_fix(
         self, release: list[str], monkeypatch: pytest.MonkeyPatch
@@ -1293,6 +1294,173 @@ class TestParser:
             r"computer\. Put a gguf-parser binary on PATH\.$",
         ):
             tool_asset(EngineTool.GGUF_PARSER, host)
+
+
+def _installed_by_another_process(program: Path) -> None:
+    """A second Python process puts the parser in its install folder."""
+    script = (
+        "import pathlib, sys\n"
+        "program = pathlib.Path(sys.argv[1])\n"
+        "program.parent.mkdir(parents=True, exist_ok=True)\n"
+        "program.write_bytes(b'parser')\n"
+    )
+    subprocess.run([sys.executable, "-c", script, str(program)], check=True, timeout=60)
+
+
+class TestAParserThatArrives:
+    """A running process reads a model file again once the parser is there."""
+
+    _ENTRY = {"key": "general.architecture", "valueType": 8, "value": "bert"}
+    _ANSWER = json.dumps({"header": {"metadataKV": [_ENTRY]}})
+    _READ = {"architecture": "bert"}
+
+    @pytest.fixture(autouse=True)
+    def _no_download(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        def offline(*_a: object, **_k: object) -> Path:
+            raise RuntimeError("offline")
+
+        monkeypatch.setattr(tool_install, "download_url", offline)
+        monkeypatch.setattr("lilbee.core.system.default_cache_dir", lambda: tmp_path / "cache")
+
+    @pytest.fixture
+    def spawns(self, monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+        calls: list[list[str]] = []
+
+        def run(argv: list[str], **_k: object) -> tuple[str, int]:
+            calls.append(argv)
+            return self._ANSWER, 0
+
+        monkeypatch.setattr("lilbee.providers.fleet.proc.run_bounded", run)
+        return calls
+
+    @pytest.fixture
+    def searches(self, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+        """Each PATH search for a tool."""
+        calls: list[str] = []
+        monkeypatch.setattr(binary_mod.shutil, "which", lambda name: calls.append(name))
+        return calls
+
+    def _model(self, tmp_path: Path, name: str = "m") -> Path:
+        model = tmp_path / f"{name}.gguf"
+        model.write_bytes(b"GGUF" + name.encode().ljust(28, b"x"))
+        return model
+
+    def test_another_process_installs_it(self, spawns: list, tmp_path: Path) -> None:
+        model = self._model(tmp_path)
+        assert gguf_meta.read_gguf_metadata(model) is None
+        _installed_by_another_process(_parser_dir() / "gguf-parser")
+        assert gguf_meta.read_gguf_metadata(model) == self._READ
+
+    def test_it_appears_on_path_and_is_found_after_the_pause(
+        self, spawns: list, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(gguf_meta, "_SEARCH_PAUSE_S", 0.0, raising=False)
+        model = self._model(tmp_path)
+        assert gguf_meta.read_gguf_metadata(model) is None
+        monkeypatch.setattr(binary_mod.shutil, "which", lambda name: f"/opt/{name}")
+        assert gguf_meta.read_gguf_metadata(model) == self._READ
+
+    def test_a_search_that_found_none_is_not_repeated_for_each_file(
+        self, spawns: list, searches: list[str], tmp_path: Path
+    ) -> None:
+        models = [self._model(tmp_path, f"m{n}") for n in range(100)]
+        for _ in range(2):
+            assert [gguf_meta.read_gguf_metadata(m) for m in models] == [None] * 100
+        assert searches == ["gguf-parser"]
+        assert spawns == []
+
+    def test_the_search_is_repeated_after_the_pause(
+        self, searches: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        now = [1000.0]
+        clock = SimpleNamespace(monotonic=lambda: now[0])
+        monkeypatch.setattr(gguf_meta, "time", clock, raising=False)
+        model = self._model(tmp_path)
+        for seconds in (0.0, 9.9, 10.0, 19.9):
+            now[0] = 1000.0 + seconds
+            assert gguf_meta.read_gguf_metadata(model) is None
+        assert searches == ["gguf-parser"] * 2
+
+    def test_another_models_folder_searches_for_itself(
+        self, searches: list[str], tmp_path: Path
+    ) -> None:
+        model = self._model(tmp_path)
+        assert gguf_meta.read_gguf_metadata(model) is None
+        cfg.models_dir = tmp_path / "other-models"
+        assert gguf_meta.read_gguf_metadata(model) is None
+        assert searches == ["gguf-parser"] * 2
+
+    def test_a_parser_that_did_not_run_is_not_asked_again_until_an_install(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(binary_mod.shutil, "which", lambda name: f"/opt/{name}")
+        runs: list[str] = []
+
+        def run(argv: list[str], **_k: object) -> tuple[str, int]:
+            runs.append(argv[0])
+            if len(runs) == 1:
+                raise OSError("exec format error")
+            return self._ANSWER, 0
+
+        monkeypatch.setattr("lilbee.providers.fleet.proc.run_bounded", run)
+        model = self._model(tmp_path)
+        assert gguf_meta.read_gguf_metadata(model) is None
+        assert gguf_meta.read_gguf_metadata(model) is None
+        assert len(runs) == 1
+        _installed_by_another_process(_parser_dir() / "gguf-parser")
+        assert gguf_meta.read_gguf_metadata(model) == self._READ
+        assert runs[1] == str(_parser_dir() / "gguf-parser")
+
+    def test_a_file_the_parser_rejected_stays_rejected_after_an_install(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(binary_mod.shutil, "which", lambda name: f"/opt/{name}")
+        runs: list[str] = []
+
+        def run(argv: list[str], **_k: object) -> tuple[str, int]:
+            runs.append(argv[0])
+            return "", 1
+
+        monkeypatch.setattr("lilbee.providers.fleet.proc.run_bounded", run)
+        model = self._model(tmp_path)
+        assert gguf_meta.read_gguf_metadata(model) is None
+        _installed_by_another_process(_parser_dir() / "gguf-parser")
+        assert gguf_meta.read_gguf_metadata(model) is None
+        assert len(runs) == 1
+
+    def test_removed_again_keeps_the_answers_and_finds_it_when_it_returns(
+        self, spawns: list, tmp_path: Path
+    ) -> None:
+        program = _parser_dir() / "gguf-parser"
+        first, second = self._model(tmp_path, "a"), self._model(tmp_path, "b")
+        _installed_by_another_process(program)
+        assert gguf_meta.read_gguf_metadata(first) == self._READ
+        program.unlink()
+        assert gguf_meta.read_gguf_metadata(first) == self._READ
+        assert gguf_meta.read_gguf_metadata(second) is None
+        _installed_by_another_process(program)
+        assert gguf_meta.read_gguf_metadata(second) == self._READ
+
+    def test_two_threads_reading_one_file_both_get_the_answer(
+        self, spawns: list, tmp_path: Path
+    ) -> None:
+        model = self._model(tmp_path)
+        answers: list[object] = []
+
+        def read() -> None:
+            answers.append(gguf_meta.read_gguf_metadata(model))
+
+        def both() -> None:
+            threads = [threading.Thread(target=read) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=30)
+
+        both()
+        _installed_by_another_process(_parser_dir() / "gguf-parser")
+        both()
+        assert answers == [None, None, self._READ, self._READ]
 
 
 class TestStore:
