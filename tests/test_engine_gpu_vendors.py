@@ -19,6 +19,7 @@ from lilbee.providers.fleet.engines.openvino import OPENVINO, OpenvinoAdapter, p
 from lilbee.providers.fleet.engines.ovms import OVMS
 from lilbee.providers.fleet.gpu_select import PCIVendorID, VkDeviceType, VulkanDevice
 from lilbee.providers.fleet.placement import RolePlacement
+from lilbee.providers.fleet.placement_spec import PlacementSpec, TargetRefusedError
 from lilbee.providers.roles import RoleTarget, WorkerRole
 from tests._fleet_engines import GIB, CardEngine, Role, prepare_host
 
@@ -230,3 +231,39 @@ def test_the_placement_editor_saves_a_gpu_row_that_holds_no_card() -> None:
     spec = FleetBody._spec_from_editor(SimpleNamespace(_edits=_edits_from_view(view)))
     assert spec.roles[WorkerRole.CHAT] == RolePlacement(devices=(), target=RoleTarget.AUTO)
     assert spec.roles[WorkerRole.EMBED].devices == (0,)
+
+
+def test_the_plan_keeps_the_nvidia_card_when_the_intel_list_has_less_free_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _host(tmp_path, monkeypatch, [IGPU, NVIDIA])
+    big = [FleetDevice("CUDA", 0, DGPU_NAME, 24 * GIB, 24 * GIB)]
+    plan = _plan(_engines(tmp_path, big))
+    _assert_chat_on_the_intel_gpu(plan)
+    assert _launch(plan, WorkerRole.EMBED).env_overrides["CUDA_VISIBLE_DEVICES"] == "0"
+
+
+def test_a_cpu_role_counts_the_memory_of_a_role_off_the_cards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Intel GPU shares system memory, so its chat leaves less for a CPU embedder."""
+    _host(tmp_path, monkeypatch, [IGPU, NVIDIA])
+    monkeypatch.setattr(planning, "total_system_memory", lambda: 3 * GIB)
+    spec = PlacementSpec.from_json(
+        '{"chat": {"devices": [], "target": "auto"}, "embed": {"devices": [], "target": "cpu"}}'
+    )
+    engines = _engines(tmp_path, NVIDIA_CUDA)
+    planning.capture_plan_probe(engines)
+    with pytest.raises(TargetRefusedError, match="embed"):
+        planning.resolve_placement_plan(spec, engines=engines)
+
+
+def test_a_role_off_the_cards_is_not_warned_as_spilled_from_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _host(tmp_path, monkeypatch, [IGPU, NVIDIA])
+    monkeypatch.setattr(planning, "_resident_weights_bytes", lambda *_a, **_k: 64 * GIB)
+    _plan(_engines(tmp_path, NVIDIA_CUDA))
+    spilled = [r.getMessage() for r in caplog.records if "64" in r.getMessage()]
+    assert any("embed" in message.lower() for message in spilled)
+    assert not any("chat" in message.lower() for message in spilled)
