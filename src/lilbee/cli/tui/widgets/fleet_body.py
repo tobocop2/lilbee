@@ -48,7 +48,13 @@ from lilbee.providers.fleet.placement_spec import (
     RolePlacement,
     normalize_placement,
 )
-from lilbee.providers.roles import REPLICATED_ROLES, ROLE_REGISTRY, RoleTarget, WorkerRole
+from lilbee.providers.roles import (
+    REPLICATED_ROLES,
+    ROLE_REGISTRY,
+    RoleTarget,
+    RunsOn,
+    WorkerRole,
+)
 
 if TYPE_CHECKING:
     from lilbee.app.placement import PlacementView, RolePlacementView
@@ -235,7 +241,7 @@ def _runs_a_server_per_card(row: RolePlacementView) -> bool:
 
 def _keeps_the_plan(row: RolePlacementView, view: PlacementView) -> bool:
     """Whether the saved spec leaves an unnamed role to the planner."""
-    holds_no_card = row.target is RoleTarget.GPU and not row.devices
+    holds_no_card = row.runs_on in (RunsOn.OWN_GPU, RunsOn.SHARED_POOL)
     return holds_no_card or row.role in view.co_tenants or _runs_a_server_per_card(row)
 
 

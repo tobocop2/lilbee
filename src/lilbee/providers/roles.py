@@ -67,6 +67,16 @@ class RoleTarget(StrEnum):
     NPU = "npu"
 
 
+class RunsOn(StrEnum):
+    """Where the placement runs one instance."""
+
+    CARDS = "cards"
+    OWN_GPU = "own_gpu"
+    SHARED_POOL = "shared_pool"
+    CPU = "cpu"
+    NPU = "npu"
+
+
 class RerankMode(StrEnum):
     """Resolved reranker serving mode for one RERANK server.
 

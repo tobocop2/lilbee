@@ -39,7 +39,7 @@ from lilbee.providers.fleet.placement_spec import (
     TargetRefusedError,
 )
 from lilbee.providers.fleet.readback import check_launch
-from lilbee.providers.roles import EngineBackend, RoleTarget, WorkerRole
+from lilbee.providers.roles import EngineBackend, RoleTarget, RunsOn, WorkerRole
 from lilbee.server import auth as auth_mod
 from lilbee.server.chat_completions_api.routes import completions_router
 from lilbee.server.routes.placement import placement_preview_route, placement_route
@@ -998,7 +998,7 @@ def _pool(
     count = counts or {}
     inputs = [ModelPlacementInput(role, int(gib * GIB)) for role, gib in roles]
     instances = tuple(
-        InstancePlan(role=role, devices=(), replica=replica)
+        InstancePlan(role=role, devices=(), replica=replica, runs_on=RunsOn.SHARED_POOL)
         for role, _ in roles
         for replica in range(count.get(role, 1))
     )

@@ -117,6 +117,7 @@ from lilbee.providers.roles import (
     EngineBackend,
     RerankMode,
     RoleTarget,
+    RunsOn,
     WorkerRole,
 )
 from lilbee.runtime.progress.types import OcrBackendUsed
@@ -2312,12 +2313,14 @@ def _server_model_inputs(
     device_count: int = 0,
     total_vram: int = 0,
     cpu_roles: frozenset[WorkerRole] = frozenset(),
+    own_gpu_roles: frozenset[WorkerRole] = frozenset(),
 ) -> tuple[list[ModelPlacementInput], dict[WorkerRole, str], int, dict[WorkerRole, str]]:
     """Build placement inputs for the configured server roles.
 
     Each role is sized by its own engine in *engines*; a role with no engine there
     is not planned. A role in *cpu_roles* is sized with no layers on a card and
-    charged wholly to system memory.
+    charged wholly to system memory. A role in *own_gpu_roles* runs on its engine's own
+    GPU, so no card bounds it and it counts one GPU.
 
     The search and vision roles are estimated first; chat is then sized against the
     budget minus the search footprint (the ``reservation``) so a large chat cannot
@@ -2355,14 +2358,16 @@ def _server_model_inputs(
                 engine=engines[role],
                 unified_budget=unified_budget,
                 chat_reservation=chat_reservation,
-                device_count=device_count,
-                total_vram=total_vram,
+                device_count=1 if role in own_gpu_roles else device_count,
+                total_vram=0 if role in own_gpu_roles else total_vram,
                 skipped_not_installed=skipped_not_installed,
                 host_committed=_host_committed(inputs),
             )
         )
         if estimate is None:
             return
+        if role in own_gpu_roles:
+            estimate = replace(estimate, own_gpu=True)
         if unified_budget is not None or role in cpu_roles:
             estimate = _without_shared_file(estimate, ref, charged_files, engine=engines[role])
         inputs[role] = estimate
@@ -2390,6 +2395,12 @@ def _model_inputs_for_devices(
     spec: PlacementSpec | None,
 ) -> tuple[list[ModelPlacementInput], dict[WorkerRole, str], int, dict[WorkerRole, str]]:
     """Placement inputs sized against *devices*, for both the launch and the placement view."""
+    # Beside dedicated cards, an engine that cannot use every card uses its own GPU.
+    own_gpu_roles = frozenset(
+        role
+        for role, engine in engines.items()
+        if unified_budget is None and _runs_off_cards(engine, devices)
+    )
     return _server_model_inputs(
         roles,
         engines=engines,
@@ -2397,6 +2408,7 @@ def _model_inputs_for_devices(
         device_count=len(devices),
         total_vram=sum(d.total_bytes for d in devices),
         cpu_roles=_cpu_roles(spec),
+        own_gpu_roles=own_gpu_roles,
     )
 
 
@@ -2772,25 +2784,6 @@ def _warn_network_mmap(model_ref: str, resident: int, on_network_fs: bool) -> No
         )
 
 
-def _launch_cards(
-    plan: InstancePlan, by_index: dict[int, FleetDevice], engine: EngineAdapter
-) -> tuple[tuple[FleetDevice, ...], tuple[FleetDevice, ...]]:
-    """The cards of *plan*, then the same cards as *engine* lists them.
-
-    Raises :class:`CardNotListedError` when the engine lists a planned card as another card,
-    or has no GPU for a role that holds no card of the plan.
-    """
-    if (
-        plan.target is RoleTarget.GPU
-        and not plan.devices
-        and _runs_off_cards(engine, by_index.values())
-        and RoleTarget.GPU not in _engine_targets(engine)
-    ):
-        raise CardNotListedError(no_gpu_reason(plan.role, engine.name))
-    planned = tuple(by_index[i] for i in plan.devices)
-    return planned, _in_engine_reading(planned, engine, plan.role)
-
-
 def _draft_launch(
     plan: InstancePlan,
     model_ref: str,
@@ -2806,10 +2799,10 @@ def _draft_launch(
 ) -> _LaunchDraft:
     """Build the launch draft (argv + device-pinning env) for one planned instance.
 
-    Raises :class:`CardNotListedError` when the engine lists a planned card as another card,
-    or has no GPU for a role that holds no card of the plan.
+    Raises :class:`CardNotListedError` when the engine lists a planned card as another card.
     """
-    planned, chosen = _launch_cards(plan, by_index, engine)
+    planned = tuple(by_index[i] for i in plan.devices)
+    chosen = _in_engine_reading(planned, engine, plan.role)
     binary = engine.binary()
     # The self-check holds a downloaded file rather than a configured reference,
     # so it hands the path over instead of asking for one to be resolved.
@@ -2912,7 +2905,11 @@ def _draft_launch(
     # Cross-encoder embed/rerank pools the whole input in one batch; an LLM reranker
     # is generative and uses the default batching plus flash attention.
     cross_encoder_pooled = plan.role in _EMBED_ROLES and not is_llm_rerank
-    one_pool = unified_budget is not None or plan.target is RoleTarget.CPU
+    one_pool = (
+        unified_budget is not None
+        or plan.target is RoleTarget.CPU
+        or plan.runs_on is RunsOn.OWN_GPU
+    )
     layers = 0 if plan.target is RoleTarget.CPU else _role_gpu_layers(plan.role)
     ubatch = _role_ubatch(
         plan.role, gpu_layers=layers, one_pool=one_pool or any(d.unified for d in chosen)
@@ -4022,7 +4019,7 @@ def _no_device_pin(engine: EngineAdapter) -> tuple[str, ...]:
 
 
 class CardNotListedError(ProviderError):
-    """A role was planned on a GPU that its engine lists as another card, or not at all."""
+    """A role was planned on a card that its engine lists as another card, or not at all."""
 
 
 def _in_engine_reading(
@@ -4410,16 +4407,20 @@ def _resolve_placement(
                     raise TargetRefusedError(past_named)
             return placed
 
-        placed = placement_from_spec(
-            placement,
-            tuple(model_refs),
-            capacity,
-            estimate_peak=estimate_peak,
-            plan_auto=plan_auto,
-            model_refs=model_refs,
-            lost_card=_lost_card_wording(devices, host_cards),
-            equal_split_roles=frozenset(m.role for m in inputs if m.equal_split_only),
-            outside=_held_outside(devices, capacity),
+        placed = _with_run_locations(
+            placement_from_spec(
+                placement,
+                tuple(model_refs),
+                capacity,
+                estimate_peak=estimate_peak,
+                plan_auto=plan_auto,
+                model_refs=model_refs,
+                lost_card=_lost_card_wording(devices, host_cards),
+                equal_split_roles=frozenset(m.role for m in inputs if m.equal_split_only),
+                outside=_held_outside(devices, capacity),
+            ),
+            inputs,
+            engines,
         )
         cpu_present = _cpu_roles(placement).intersection(model_refs)
         if cpu_present:
@@ -4434,32 +4435,33 @@ def _resolve_placement(
             if past_memory:
                 raise TargetRefusedError(past_memory)
             placed = replace(placed, low_free_memory=low_free)
-        return _on_runnable_targets(
-            _with_auto_cpu_findings(
-                placed, inputs, model_refs, devices, engines=engines, unified_budget=unified_budget
-            ),
-            engines,
-        )
-    return _on_runnable_targets(
-        _with_auto_cpu_findings(
-            _auto_placement(
-                inputs,
-                auto_cards,
-                devices,
-                model_refs,
-                engines=engines,
-                estimate_peak=estimate_peak,
-                unified_budget=unified_budget,
-                unpinnable=unpinnable,
-                refuse_oversize=_is_mixed(engines),
-            ),
+        return _with_auto_cpu_findings(
+            placed,
             inputs,
             model_refs,
             devices,
             engines=engines,
             unified_budget=unified_budget,
-        ),
-        engines,
+            named_cpu=cpu_present,
+        )
+    placed = _auto_placement(
+        inputs,
+        auto_cards,
+        devices,
+        model_refs,
+        engines=engines,
+        estimate_peak=estimate_peak,
+        unified_budget=unified_budget,
+        unpinnable=unpinnable,
+        refuse_oversize=_is_mixed(engines),
+    )
+    return _with_auto_cpu_findings(
+        _with_run_locations(placed, inputs, engines),
+        inputs,
+        model_refs,
+        devices,
+        engines=engines,
+        unified_budget=unified_budget,
     )
 
 
@@ -4527,13 +4529,9 @@ def _auto_placement(
 ) -> Placement:
     """Plan *inputs* on *cards* (index to total bytes) with the auto planner.
 
-    Beside dedicated cards, a role whose engine cannot use every card holds none of them.
+    A role on its engine's own GPU holds no card.
     """
-    off_cards = [
-        model
-        for model in inputs
-        if unified_budget is None and _runs_off_cards(engines[model.role], devices)
-    ]
+    own_gpu = [model for model in inputs if model.own_gpu]
     # The chat split's card count is decided against the room each card has left for chat,
     # the figure the launch sizes its context against, so placement and launch agree.
     # A split needs >=2 GPUs, so skip the chat model's gguf read entirely below that.
@@ -4543,7 +4541,7 @@ def _auto_placement(
         else (None, 0)
     )
     placed = plan_placement(
-        [model for model in inputs if model.role not in unpinnable and model not in off_cards],
+        [model for model in inputs if model.role not in unpinnable and not model.own_gpu],
         list(cards.items()),
         estimate_peak=estimate_peak,
         unified_budget=unified_budget,
@@ -4555,7 +4553,7 @@ def _auto_placement(
     held_back = tuple(model.role for model in inputs if model.role in unpinnable)
     instances = tuple(
         InstancePlan(role=model.role, devices=(), replica=replica)
-        for model in off_cards
+        for model in own_gpu
         for replica in range(model.replicas)
     )
     return replace(
@@ -4581,23 +4579,33 @@ def _low_free(held: int, need: int, free: int) -> LowFreeMemory | None:
     return None
 
 
-def _on_runnable_targets(
-    placed: Placement, engines: Mapping[WorkerRole, EngineAdapter]
+def _with_run_locations(
+    placed: Placement,
+    inputs: Sequence[ModelPlacementInput],
+    engines: Mapping[WorkerRole, EngineAdapter],
 ) -> Placement:
-    """*placed* with each auto instance on the target its engine build can run.
+    """*placed* with where each instance runs, and the roles no GPU or CPU can run.
 
-    An auto instance pins no device. A named GPU target pins one, and a named CPU or NPU
-    target is never the GPU, so only auto instances reach the rule in ``_runnable_target``.
+    An engine that picks its own GPU and lists neither a GPU nor the CPU gets no server.
     """
-    return replace(
-        placed,
-        instances=tuple(
-            inst
-            if inst.devices
-            else replace(inst, target=_runnable_target(engines[inst.role], inst.target))
-            for inst in placed.instances
-        ),
-    )
+    own_gpu = {model.role for model in inputs if model.own_gpu}
+    instances: list[InstancePlan] = []
+    refusals: dict[WorkerRole, str] = {}
+    for inst in placed.instances:
+        engine = engines[inst.role]
+        if inst.target is not RoleTarget.GPU:
+            runs_on = RunsOn.CPU if inst.target is RoleTarget.CPU else RunsOn.NPU
+            instances.append(replace(inst, runs_on=runs_on))
+        elif inst.devices:
+            instances.append(replace(inst, runs_on=RunsOn.CARDS))
+        elif _runnable_target(engine, inst.target) is RoleTarget.CPU:
+            instances.append(replace(inst, target=RoleTarget.CPU, runs_on=RunsOn.CPU))
+        elif engine.gpu_vendors is not None and RoleTarget.GPU not in _engine_targets(engine):
+            refusals[inst.role] = no_gpu_reason(inst.role, engine.name)
+        else:
+            runs_on = RunsOn.OWN_GPU if inst.role in own_gpu else RunsOn.SHARED_POOL
+            instances.append(replace(inst, runs_on=runs_on))
+    return replace(placed, instances=tuple(instances), role_refusals=refusals)
 
 
 def _with_auto_cpu_findings(
@@ -4608,25 +4616,28 @@ def _with_auto_cpu_findings(
     *,
     engines: Mapping[WorkerRole, EngineAdapter],
     unified_budget: int | None,
+    named_cpu: frozenset[WorkerRole] = frozenset(),
 ) -> Placement:
     """*placed* with the low free memory finding of each role the auto planner loads on the CPU.
 
     Only the shared memory pool puts a role in system memory without a spec: its weights
-    load into the CPU backend when the engine has no card or no layer goes to one. The
-    pool is admitted against total memory, so the free figure is read here, and only when
-    such a role launches. Every role in the pool, on the CPU or not, holds its footprint.
-    A role whose engine build can run only on the CPU counts too, as the plan moves it there.
+    load into the CPU backend when the placement runs it there, or when the engine has no
+    card or no layer goes to one. The pool is admitted against total memory, so the free
+    figure is read here, and only when such a role launches. Every role in the pool, on the
+    CPU or not, holds its footprint. A role in *named_cpu* has its own bound.
     """
     if unified_budget is None:
         return placed
     cpu = frozenset(
         inst.role
         for inst in placed.instances
-        if inst.target is RoleTarget.GPU
-        and not inst.devices
+        if inst.role not in named_cpu
         and (
-            _weights_on_cpu(engines[inst.role], _role_gpu_layers(inst.role))
-            or _runnable_target(engines[inst.role], inst.target) is RoleTarget.CPU
+            inst.runs_on is RunsOn.CPU
+            or (
+                inst.runs_on is RunsOn.SHARED_POOL
+                and _weights_on_cpu(engines[inst.role], _role_gpu_layers(inst.role))
+            )
         )
     )
     if not cpu:
@@ -4730,12 +4741,14 @@ def _cpu_roles_past_memory(
         }, {}
     by_role = {i.role: i for i in inputs}
     starts = {inst.role for inst in launching}
-    # A role off the cards runs on a GPU that shares system memory.
-    off_cards = {inst.role for inst in launching if not inst.devices and inst.role not in cpu}
+    # The engine's own GPU shares system memory, and a role moved to the CPU loads there.
+    in_system_memory = {
+        inst.role for inst in launching if inst.runs_on in (RunsOn.OWN_GPU, RunsOn.CPU)
+    }
 
     def commit(role: WorkerRole) -> int:
         model = by_role[role]
-        return model.est_vram_bytes if unified or role in off_cards else model.est_ram_bytes
+        return model.est_vram_bytes if unified or role in in_system_memory else model.est_ram_bytes
 
     card_roles = [inst.role for inst in launching if inst.role not in cpu]
     swapped = [sum(commit(role) for role in card_roles if role in c) for c in swap_classes]
@@ -4909,7 +4922,7 @@ def _roles_without_a_pin(
         model.role
         for model in inputs
         if model.est_vram_bytes > 0
-        and not _runs_off_cards(engines[model.role], devices)
+        and not model.own_gpu
         and not _pin_reaches(engines[model.role], devices)
     )
 
@@ -5220,6 +5233,7 @@ def _resolved_placement_plan(
         capacity=capacity,
         clean_box=False,
     )
+    unlaunched = {**resolved.role_refusals, **unlaunched}
     return ResolvedPlacement(
         pins_dropped=pins_dropped,
         spec_replaced_reason=spec_replaced_reason,
@@ -5474,9 +5488,7 @@ def _warn_spilled_roles(
     on_card = (
         inst.role
         for inst in placement.instances
-        if inst.role in launched
-        and inst.target is not RoleTarget.CPU
-        and not _runs_off_cards(engines[inst.role], devices)
+        if inst.role in launched and inst.runs_on not in (RunsOn.CPU, RunsOn.OWN_GPU)
     )
     for role in dict.fromkeys(on_card):
         weights = _resident_weights_bytes(role, model_refs[role], engine=engines[role])
@@ -5663,7 +5675,7 @@ def _planned_launches(
         capacity=capacity,
         clean_box=clean_box,
     )
-    unlaunched = {**canary_refused, **unlaunched}
+    unlaunched = {**placement.role_refusals, **canary_refused, **unlaunched}
     for reason in unlaunched.values():
         log.warning(reason)
     launched = {launch.role for launch in launches}

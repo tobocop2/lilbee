@@ -32,7 +32,7 @@ from lilbee.providers.fleet.placement_spec import (
     TargetRefusedError,
 )
 from lilbee.providers.fleet.vram import fit_target_mib, usable_vram_fraction
-from lilbee.providers.roles import ROLE_REGISTRY, RoleTarget, WorkerRole
+from lilbee.providers.roles import ROLE_REGISTRY, RoleTarget, RunsOn, WorkerRole
 
 log = logging.getLogger(__name__)
 
@@ -96,6 +96,8 @@ class ModelPlacementInput:
     """True when the engine launches a split only as an equal share on each card."""
     engine_fits: bool = False
     """True when the engine's own fit moves the layers that do not fit off the card at load."""
+    own_gpu: bool = False
+    """True when the engine picks its own GPU, so the role takes no card of the plan."""
 
 
 @dataclass(frozen=True)
@@ -106,6 +108,7 @@ class InstancePlan:
     per-device proportion (free VRAM in GiB) so an unequal pair splits by capacity
     rather than evenly. Empty for a single-device instance. ``replica`` is the
     instance's index within its role's data-parallel pool (0 for a single server).
+    ``runs_on`` is where the placement runs the instance.
     """
 
     role: WorkerRole
@@ -113,6 +116,7 @@ class InstancePlan:
     tensor_split: tuple[int, ...] = ()
     replica: int = 0
     target: RoleTarget = RoleTarget.GPU
+    runs_on: RunsOn = RunsOn.CARDS
 
 
 @dataclass(frozen=True)
@@ -170,6 +174,8 @@ class Placement:
     """Per role, the nearest split the planner tried, from the first pack that tried one."""
     room_left: dict[int, float] = field(default_factory=dict, compare=False)
     """Per card, the usable bytes the packer left after it charged every placed role."""
+    role_refusals: dict[WorkerRole, str] = field(default_factory=dict)
+    """Per role that no GPU or CPU can run, the sentence that says so."""
 
     @property
     def co_tenants(self) -> frozenset[WorkerRole]:

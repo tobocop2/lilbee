@@ -20,7 +20,7 @@ from lilbee.providers.fleet.engines.ovms import OVMS
 from lilbee.providers.fleet.gpu_select import PCIVendorID, VkDeviceType, VulkanDevice
 from lilbee.providers.fleet.placement import RolePlacement
 from lilbee.providers.fleet.placement_spec import PlacementSpec, TargetRefusedError
-from lilbee.providers.roles import RoleTarget, WorkerRole
+from lilbee.providers.roles import RoleTarget, RunsOn, WorkerRole
 from tests._fleet_engines import GIB, CardEngine, Role, prepare_host
 
 ROLES = (Role(WorkerRole.CHAT, 3.5), Role(WorkerRole.EMBED, 0.3))
@@ -224,7 +224,9 @@ def test_an_intel_engine_reads_only_the_intel_cards_of_the_vulkan_loader(
 
 def test_the_placement_editor_saves_a_gpu_row_that_holds_no_card() -> None:
     rows = (
-        RolePlacementView(WorkerRole.CHAT, "org/chat.gguf", (), None, 1, "openvino"),
+        RolePlacementView(
+            WorkerRole.CHAT, "org/chat.gguf", (), None, 1, "openvino", runs_on=RunsOn.OWN_GPU
+        ),
         RolePlacementView(WorkerRole.EMBED, "org/embed.gguf", (0,), None, 1, "llama.cpp"),
     )
     view = PlacementView(gpus=(), roles=rows, unplaceable=(), manual=False, spec_json=None)
@@ -262,7 +264,8 @@ def test_a_role_off_the_cards_is_not_warned_as_spilled_from_them(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     _host(tmp_path, monkeypatch, [IGPU, NVIDIA])
-    monkeypatch.setattr(planning, "_resident_weights_bytes", lambda *_a, **_k: 64 * GIB)
+    # Past the 4 GiB card and inside the computer's memory, so the role loads and spills.
+    monkeypatch.setattr(planning, "_resident_weights_bytes", lambda *_a, **_k: 8 * GIB)
     _plan(_engines(tmp_path, NVIDIA_CUDA))
     spilled = [r.getMessage() for r in caplog.records if "GPU memory" in r.getMessage()]
     assert [m.split(" model ")[0] for m in spilled] == ["The embed"]
