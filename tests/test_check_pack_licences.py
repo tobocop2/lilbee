@@ -320,4 +320,4 @@ def test_the_pack_workflow_calls_each_check_of_this_tool() -> None:
         for job, spec in workflow["jobs"].items()
     }
     assert calls["plan"] == [("terms", "plan.json")]
-    assert calls["publish"] == [("wheels", "packs")]
+    assert calls["publish"] == [("archives", "packs")]
