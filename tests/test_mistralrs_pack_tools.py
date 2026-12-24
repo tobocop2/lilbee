@@ -504,9 +504,7 @@ def test_only_a_windows_pack_needs_the_runtime_notice(
     assert ("pack lacks the Visual C++ runtime notice" in done.stderr) == bool(status)
 
 
-@pytest.mark.parametrize(
-    "broken", [{"backend": "cuda"}, {"platform": "win_amd64"}, {"build": 2}]
-)
+@pytest.mark.parametrize("broken", [{"backend": "cuda"}, {"platform": "win_amd64"}, {"build": 2}])
 def test_the_whole_check_fails_a_pack_with_a_wrong_name(
     tmp_path: Path, broken: dict[str, str]
 ) -> None:

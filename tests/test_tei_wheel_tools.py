@@ -461,9 +461,7 @@ def test_a_router_without_the_execute_bit_is_named(tmp_path: Path) -> None:
 
 def test_a_missing_router_is_named(tmp_path: Path) -> None:
     wheel = _pack(tmp_path, skip=("text-embeddings-router",))
-    assert _problems(wheel, "cpu", "Apache-2.0 AND MIT") == [
-        "no bin/text-embeddings-router"
-    ]
+    assert _problems(wheel, "cpu", "Apache-2.0 AND MIT") == ["no bin/text-embeddings-router"]
 
 
 def test_missing_licence_files_are_named(tmp_path: Path) -> None:

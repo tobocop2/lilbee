@@ -159,11 +159,13 @@ def read_document(archive: Path) -> dict[str, object]:
     """The ``pack.json`` of *archive*."""
     if archive.suffix == ".zip":
         with zipfile.ZipFile(archive) as packed:
-            return json.loads(packed.read(PACK_FILE))
+            document: dict[str, object] = json.loads(packed.read(PACK_FILE))
+            return document
     with tarfile.open(archive) as tar:
         member = tar.extractfile(PACK_FILE)
         assert member is not None  # a pack.json that is not a file is not a pack
-        return json.loads(member.read())
+        document = json.loads(member.read())
+        return document
 
 
 def verify(archive: Path, pack: Pack) -> None:

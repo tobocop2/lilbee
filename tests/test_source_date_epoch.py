@@ -40,6 +40,7 @@ else
 fi
 """
 
+
 def _git(repo: Path, *args: str) -> None:
     env = {
         **os.environ,
