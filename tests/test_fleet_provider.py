@@ -26,6 +26,7 @@ import pytest
 
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import OcrMode
+from lilbee.data.extract.backends import tokenizer as tokenizer_module
 from lilbee.providers.base import (
     VISION_PAGE_CUT_ERROR,
     VISION_PAGE_UNKNOWN_FINISH_ERROR,
@@ -11411,3 +11412,81 @@ def test_embed_count_key_is_none_with_no_embed_client() -> None:
 def test_embed_count_key_is_none_when_a_count_is_an_estimate() -> None:
     clients = [_numbered_client(4), _numbered_client(5, counts_tokens=False)]
     assert _provider_with_clients({WorkerRole.EMBED: clients}).embed_count_key() is None
+
+
+class _TokenizeEngine:
+    """A mock engine whose tokenize reply has ``tokens`` ids, or is unreadable or slow."""
+
+    def __init__(self, tokens: int) -> None:
+        self.tokens = tokens
+        self.broken = False
+        self.slow = False
+        self.timeouts: list[float] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.timeouts.append(request.extensions["timeout"]["read"])
+        if self.slow:
+            raise httpx.ReadTimeout("slow", request=request)
+        if self.broken:
+            return httpx.Response(200, text="<html></html>")
+        return httpx.Response(200, json={"tokens": [0] * self.tokens})
+
+
+def _engine_client(engine: _TokenizeEngine, role: WorkerRole) -> LlamaServerClient:
+    http = httpx.Client(transport=httpx.MockTransport(engine), base_url="http://engine")
+    return LlamaServerClient("http://engine", "m", http=http, profile=LLAMA.request_profile(role))
+
+
+@pytest.fixture
+def chunk_and_chat_counts(monkeypatch):
+    """A routing provider over a fleet with an embed and a chat engine, and its chunk counter."""
+    backends: list[Any] = []
+    monkeypatch.setattr(tokenizer_module, "_register", backends.append)
+    monkeypatch.setattr(prov_mod, "_CHAT_COUNT_LIMIT_S", 2.0)
+    cfg.embedding_model = "org/embed-GGUF/embed.gguf"
+    cfg.chat_model = "org/chat-GGUF/chat.gguf"
+    embed, chat = _TokenizeEngine(3), _TokenizeEngine(7)
+    fleet = _provider_with_clients(
+        {
+            WorkerRole.EMBED: [_engine_client(embed, WorkerRole.EMBED)],
+            WorkerRole.CHAT: [_engine_client(chat, WorkerRole.CHAT)],
+        }
+    )
+    monkeypatch.setattr(fleet, "role_ready", lambda role: True)
+    routing = RoutingProvider()
+    routing._local = fleet
+    tokenizer_module._ProviderTokenizers().name_for(routing)
+    embed.timeouts.clear()
+    return routing, backends[-1], embed, chat
+
+
+def test_a_chat_count_and_a_chunk_count_of_one_text_are_kept_apart(chunk_and_chat_counts) -> None:
+    routing, chunks, embed, chat = chunk_and_chat_counts
+    assert chunks.count_tokens("two words") == 3
+    assert routing.count_chat_text_tokens("two words") == 7
+    assert routing.count_chat_text_tokens("two words") == 7
+    assert chunks.count_tokens("two words") == 3
+    assert (len(embed.timeouts), len(chat.timeouts)) == (1, 2)
+
+
+def test_a_chat_count_cut_by_its_limit_stores_no_chunk_count(chunk_and_chat_counts) -> None:
+    routing, chunks, embed, chat = chunk_and_chat_counts
+    chat.slow = True
+    with pytest.raises(ProviderError, match="within 2 seconds"):
+        routing.count_chat_text_tokens("two words")
+    assert chunks.count_tokens("two words") == 3
+    assert len(embed.timeouts) == 1
+    assert embed.timeouts != [2.0]
+    assert routing.count_chat_text_tokens("two words") is None
+    assert len(chat.timeouts) == 1
+
+
+def test_an_unreadable_embed_reply_is_not_stored_as_a_chunk_count(chunk_and_chat_counts) -> None:
+    _, chunks, embed, _ = chunk_and_chat_counts
+    embed.broken = True
+    with pytest.raises(ProviderError, match="cannot be read"):
+        chunks.count_tokens("two words")
+    embed.broken = False
+    assert chunks.count_tokens("two words") == 3
+    assert chunks.count_tokens("two words") == 3
+    assert len(embed.timeouts) == 2
