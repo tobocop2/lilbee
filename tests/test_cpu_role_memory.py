@@ -1258,6 +1258,23 @@ class TestTheLaunchWarnsAboutAnAutoCpuRole:
         assert warned[0].startswith("Running the embed model org/repo/embed.gguf brings this plan")
         assert "only 1.5 GiB is free" in warned[0]
 
+    @pytest.mark.parametrize("spec", [None, AUTO_BOTH])
+    def test_the_launch_warns_for_a_role_that_the_plan_moves_to_the_cpu(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+        spec: str | None,
+    ) -> None:
+        engine = _cpu_only_host(monkeypatch, tmp_path, spec, 1.5)
+        monkeypatch.setattr(engine, "device_targets", lambda _binary: frozenset({RoleTarget.CPU}))
+        with caplog.at_level("WARNING"):
+            plan = planning.plan_all_launches(engines=engines_for_all_roles(engine))
+        assert set(_launched(plan)) == {WorkerRole.CHAT, WorkerRole.EMBED}
+        warned = [r.getMessage() for r in caplog.records if "is free" in r.getMessage()]
+        assert len(warned) == 1
+        assert warned[0].startswith("Running the embed model")
+
     def test_a_plan_that_fits_the_free_memory_does_not_warn(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
