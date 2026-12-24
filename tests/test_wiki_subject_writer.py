@@ -163,7 +163,7 @@ class TestTheWriterOfADeclaredSubject:
         assert pages == []
         ((rows,),) = [c.args for c in store.replace_wiki_mentions_for_sources.mock_calls]
         assert set(rows) == {"a.txt", "b.txt"}
-        marker = (_wiki(WikiSubdir.DRAFTS) / f"{make_slug(PERSON)}.md").read_text("utf-8")
+        marker = (_wiki(WikiSubdir.DRAFTS) / f"{make_slug(PERSON)}.md").read_text(encoding="utf-8")
         assert "pending_source: a.txt" in marker
 
     def test_a_subject_another_source_writes_does_not_take_a_longer_labels_section(self) -> None:
@@ -191,6 +191,6 @@ class TestTheWriterOfADeclaredSubject:
         _build(provider, store)
         assert _page(PERSON) == old
         store.replace_citations_for_wiki.assert_not_called()
-        draft = (_wiki(WikiSubdir.DRAFTS) / f"{make_slug(PERSON)}.md").read_text("utf-8")
+        draft = (_wiki(WikiSubdir.DRAFTS) / f"{make_slug(PERSON)}.md").read_text(encoding="utf-8")
         assert "b.txt" in draft
         assert "a.txt" not in draft

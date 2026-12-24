@@ -255,15 +255,16 @@ def test_a_label_is_named_only_as_whole_words_where_words_are_spaced(
 
 
 def test_the_spellings_of_one_slug_are_one_subject_that_counts_every_spelling() -> None:
-    chunks = [_chunk("The U.S. law.", 0), _chunk("The US law.", 1)]
-    (subject,) = ground_subjects(["U.S.", "US"], chunks)
-    assert subject.label == "U.S."
+    chunks = [_chunk("The Ada Lovelace law.", 0), _chunk("The Ada-Lovelace law.", 1)]
+    (subject,) = ground_subjects(["Ada Lovelace", "Ada-Lovelace"], chunks)
+    assert subject.label == "Ada Lovelace"
     assert subject.chunk_refs == (ChunkRef(SOURCE, 0), ChunkRef(SOURCE, 1))
 
 
 def test_a_subject_is_named_by_the_first_spelling_the_text_holds() -> None:
-    (subject,) = ground_subjects(["U.S.", "US"], [_chunk("The US law.")])
-    assert subject.label == "US"
+    chunks = [_chunk("The Ada-Lovelace law.")]
+    (subject,) = ground_subjects(["Ada Lovelace", "Ada-Lovelace"], chunks)
+    assert subject.label == "Ada-Lovelace"
 
 
 def _corpus_store(corpus: dict[str, list[str]], rows: list[dict[str, Any]] | None = None) -> Any:
