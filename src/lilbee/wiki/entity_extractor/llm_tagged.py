@@ -53,6 +53,12 @@ def _names(text: str, needle: str) -> bool:
     return False
 
 
+def _chunks_naming(texts: list[str], needle: str) -> list[int]:
+    """The indices of the folded *texts* that name folded *needle*."""
+    # The substring test is far cheaper than the boundary test, so it goes first.
+    return [i for i, text in enumerate(texts) if needle in text and _names(text, needle)]
+
+
 def _labels_by_slug(labels: Iterable[str]) -> dict[str, list[str]]:
     """The spellings of each slug among the *labels* that pass the label sanity gate."""
     spellings: dict[str, list[str]] = {}
@@ -70,26 +76,21 @@ def ground_subjects(labels: Iterable[str], chunks: list[SearchChunk]) -> list[Ex
     A label the text does not name and one that fails the label sanity gate are
     dropped, so a declared subject is never a page the source cannot back.
     """
-    folded = [(chunk, _fold(chunk.chunk)) for chunk in chunks]
+    texts = [_fold(chunk.chunk) for chunk in chunks]
     grounded: list[ExtractedEntity] = []
     for slug, spellings in _labels_by_slug(labels).items():
-        needles = [(label, _fold(label)) for label in spellings]
-        refs: list[ChunkRef] = []
-        named: set[str] = set()
-        for chunk, text in folded:
-            # The substring test is far cheaper than the boundary test, so it goes first.
-            hits = [label for label, needle in needles if needle in text and _names(text, needle)]
-            if hits:
-                named.update(hits)
-                refs.append(ChunkRef(chunk.source, chunk.chunk_index))
-        if refs:
+        hits = {label: _chunks_naming(texts, _fold(label)) for label in spellings}
+        found = sorted(set().union(*hits.values()))
+        if found:
             grounded.append(
                 ExtractedEntity(
                     slug=slug,
                     kind=EntityKind.ENTITY,
-                    label=next(label for label in spellings if label in named),
+                    label=next(label for label in spellings if hits[label]),
                     type_hint=LLM_SUBJECT_TYPE,
-                    chunk_refs=tuple(refs),
+                    chunk_refs=tuple(
+                        ChunkRef(chunks[i].source, chunks[i].chunk_index) for i in found
+                    ),
                 )
             )
     return grounded
