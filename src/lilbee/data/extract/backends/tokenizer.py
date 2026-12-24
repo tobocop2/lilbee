@@ -161,7 +161,7 @@ class _ProviderTokenizers:
     def _counter(self, provider: LLMProvider, name: str) -> Callable[[str], int]:
         """A count through *provider*, held weakly, that records each failure against *name*.
 
-        A text is counted once while the same servers count it.
+        While chunks are sized, the last 4096 distinct texts are not counted again.
         """
         ref = weakref.ref(provider)
 
