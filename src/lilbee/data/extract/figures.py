@@ -123,7 +123,7 @@ def small_figures(
     """The images under the figure floor that no picked figure stands for, one per picture.
 
     An image in the box of a picked figure is a duplicate of it. A page in
-    ``read_pages`` is read whole by OCR, so its images are left out.
+    ``read_pages`` is a scan that page OCR reads, so its images are left out.
     """
     taken = {(image.page_number, _place(image)) for image in picked}
     first_of_each: dict[bytes, _T] = {}

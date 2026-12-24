@@ -641,12 +641,12 @@ def _figure_jobs(
     """Each figure to read, with the prompts to try in order.
 
     A figure that gets no caption is read by OCR under ``ocr = auto``, unless the
-    extraction ran image OCR or OCR reads its whole page.
+    extraction ran image OCR or its page is a scan that page OCR reads.
     """
     images = doc.images or []
     scanned = _scanned_pages(doc)
     picked = pick_figures(images, scanned, _page_sizes(doc))
-    read_pages = {*scanned, *active_config().force_ocr_pages}
+    read_pages = set(scanned)
     reads = not image_ocr_ran and _effective_ocr_mode() is OcrMode.AUTO
     ocr_prompts = [resolve_ocr_prompt(model)] if reads else []
     jobs: list[tuple[FigureImage, list[str]]] = [

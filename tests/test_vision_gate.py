@@ -491,7 +491,8 @@ class TestEveryVisionRequestIsGated:
         images = [mock.MagicMock(page_number=1, data=b"png")]
 
         def work(_index):
-            figures = read_figures([(i, ["p"]) for i in images], provider, "m", timeout=0.0, cancel=None)
+            jobs = [(image, ["p"]) for image in images]
+            figures = read_figures(jobs, provider, "m", timeout=0.0, cancel=None)
             assert [figure.text for figure in figures] == ["a chart"]
 
         _run_all(work)
@@ -505,7 +506,8 @@ class TestEveryVisionRequestIsGated:
             mock.MagicMock(page_number=None, data=b"loose"),
             mock.MagicMock(page_number=2, data=b"png"),
         ]
-        figures = read_figures([(i, ["p"]) for i in images], provider, "m", timeout=0.0, cancel=None)
+        jobs = [(image, ["p"]) for image in images]
+        figures = read_figures(jobs, provider, "m", timeout=0.0, cancel=None)
         assert [(figure.page, figure.text) for figure in figures] == [(2, "a chart")]
         assert provider.vision_ocr.call_count == 1
 
@@ -518,7 +520,8 @@ class TestEveryVisionRequestIsGated:
 
         def caption() -> None:
             try:
-                read_figures([(i, ["p"]) for i in images], provider, "m", timeout=0.0, cancel=cancel)
+                jobs = [(image, ["p"]) for image in images]
+                read_figures(jobs, provider, "m", timeout=0.0, cancel=cancel)
             except TaskCancelledError as exc:
                 refused.append(exc)
 

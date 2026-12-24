@@ -16,8 +16,7 @@ from lilbee.app.services import set_services
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import OcrMode
 from lilbee.data.extract.backends.vision_ocr import VisionOcrBackend
-from lilbee.data.extract.document import extract_batching
-from lilbee.data.extract.document import ingest_archive
+from lilbee.data.extract.document import extract_batching, ingest_archive
 from lilbee.data.ingest import ingest_document
 from lilbee.data.types import OcrBackendName
 from lilbee.providers.base import ProviderError
@@ -163,10 +162,13 @@ async def test_a_figure_with_no_caption_keeps_its_text_in_the_index(
     assert expected in await _ingest(tmp_path, pages)
 
 
-async def test_a_page_forced_to_ocr_gets_no_figure_ocr(requests, monkeypatch, tmp_path):
+async def test_a_page_forced_to_ocr_keeps_the_text_of_its_small_figure(
+    requests, monkeypatch, tmp_path
+):
     monkeypatch.setattr(cfg, "force_ocr_pages", [1])
-    await _ingest(tmp_path, _SMALL_FIGURE)
-    assert (requests.page_ocr, requests.image_ocr) == (1, 0)
+    text = await _ingest(tmp_path, _SMALL_FIGURE)
+    assert (requests.page_ocr, requests.image_ocr) == (1, 1)
+    assert "words read from label" in text
 
 
 async def test_a_pdf_in_an_archive_reads_a_small_figure_once(requests, tmp_path):

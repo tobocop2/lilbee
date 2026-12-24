@@ -23,6 +23,7 @@ from lilbee.core.config.enums import OcrMode
 from lilbee.data.store import REMOVED_REASON, FailedPage, HeldOut, HeldRecord
 from lilbee.data.types import ExtractMode, OcrBackendName
 from lilbee.runtime.progress import OcrBackendUsed
+from lilbee.vision import OCR_PROMPT
 from tests._closing_run import closing_run
 from tests._held import (
     ENGINE_ERROR,
@@ -6914,11 +6915,10 @@ class TestFigureCaptions:
         assert captioned.call_count == 1
         assert [(r["chunk"], r["page_start"]) for r in records[1:]] == [("caption of 4 bytes", 1)]
 
-    async def test_a_tiny_icon_is_not_captioned(self, captioned, isolated_env):
+    async def test_a_tiny_icon_is_read_by_ocr_and_not_captioned(self, captioned, isolated_env):
         icon = _make_image(1, (400, 700, 408, 708), b"icon", size=(8, 8))
-        records = await self._ingest(isolated_env, [icon])
-        assert captioned.call_count == 0
-        assert len(records) == 1
+        await self._ingest(isolated_env, [icon])
+        assert [c.args[2] for c in captioned.call_args_list] == [OCR_PROMPT]
 
     async def test_a_file_that_is_not_a_pdf_is_not_captioned(self, captioned, isolated_env):
         records = await self._ingest(
