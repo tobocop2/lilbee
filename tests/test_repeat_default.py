@@ -23,6 +23,12 @@ def _launch(role: WorkerRole = WorkerRole.CHAT) -> InstanceLaunch:
     return InstanceLaunch(role=role, argv=[], env_overrides={}, model="m", engine="llama.cpp")
 
 
+def _defaults(role: WorkerRole = WorkerRole.CHAT) -> dict[str, float]:
+    """The defaults a client of *role* sends for the model of its launch."""
+    header = prov_mod._ModelFileHeader(prov_mod._chat_model_file(role, _launch(role)))
+    return prov_mod._default_options_of(header)
+
+
 def _model_file(tmp_path: Path, monkeypatch, meta: dict[str, str] | None) -> list[Path]:
     """Make 'm' resolve to a GGUF-looking file whose header reads as *meta*.
 
@@ -32,7 +38,7 @@ def _model_file(tmp_path: Path, monkeypatch, meta: dict[str, str] | None) -> lis
     path.write_bytes(b"GGUF" + b"\0" * 28)
     read_paths: list[Path] = []
 
-    def read(given: Path) -> dict[str, str] | None:
+    def read(given: Path, *, install: bool) -> dict[str, str] | None:
         read_paths.append(given)
         return meta
 
@@ -44,19 +50,19 @@ def _model_file(tmp_path: Path, monkeypatch, meta: dict[str, str] | None) -> lis
 @pytest.mark.parametrize("count", [500_000_000, 1_500_000_000, 3_200_000_000, 3_499_999_999])
 def test_a_chat_model_under_the_cut_gets_one_point_one(tmp_path, monkeypatch, count) -> None:
     _model_file(tmp_path, monkeypatch, {"parameter_count": str(count)})
-    assert prov_mod._default_options_of(WorkerRole.CHAT, _launch()) == {"repeat_penalty": 1.1}
+    assert _defaults() == {"repeat_penalty": 1.1}
 
 
 def test_the_header_read_is_of_the_resolved_model_file(tmp_path, monkeypatch) -> None:
     read_paths = _model_file(tmp_path, monkeypatch, {"parameter_count": "1500000000"})
-    prov_mod._default_options_of(WorkerRole.CHAT, _launch())
+    _defaults()
     assert read_paths == [tmp_path / "m.gguf"]
 
 
 @pytest.mark.parametrize("count", [3_500_000_000, 3_800_000_000, 7_200_000_000])
 def test_a_chat_model_at_or_over_the_cut_gets_none(tmp_path, monkeypatch, count) -> None:
     _model_file(tmp_path, monkeypatch, {"parameter_count": str(count)})
-    assert prov_mod._default_options_of(WorkerRole.CHAT, _launch()) == {}
+    assert _defaults() == {}
 
 
 @pytest.mark.parametrize(
@@ -64,19 +70,19 @@ def test_a_chat_model_at_or_over_the_cut_gets_none(tmp_path, monkeypatch, count)
 )
 def test_a_model_with_no_readable_count_gets_none(tmp_path, monkeypatch, meta) -> None:
     _model_file(tmp_path, monkeypatch, meta)
-    assert prov_mod._default_options_of(WorkerRole.CHAT, _launch()) == {}
+    assert _defaults() == {}
 
 
 def test_a_file_that_sets_its_own_penalty_gets_none(tmp_path, monkeypatch) -> None:
     meta = {"parameter_count": "1500000000", "sampling_repeat_penalty": "1.37"}
     _model_file(tmp_path, monkeypatch, meta)
-    assert prov_mod._default_options_of(WorkerRole.CHAT, _launch()) == {}
+    assert _defaults() == {}
 
 
 def test_a_file_penalty_that_is_not_a_number_still_gets_none(tmp_path, monkeypatch) -> None:
     meta = {"parameter_count": "1500000000", "sampling_repeat_penalty": "high"}
     _model_file(tmp_path, monkeypatch, meta)
-    assert prov_mod._default_options_of(WorkerRole.CHAT, _launch()) == {}
+    assert _defaults() == {}
 
 
 def test_a_file_that_is_not_a_gguf_is_never_read(tmp_path, monkeypatch) -> None:
@@ -85,7 +91,7 @@ def test_a_file_that_is_not_a_gguf_is_never_read(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _model: path)
     read = MagicMock(return_value={"parameter_count": "1500000000"})
     monkeypatch.setattr(gguf_meta, "read_gguf_metadata", read)
-    assert prov_mod._default_options_of(WorkerRole.CHAT, _launch()) == {}
+    assert _defaults() == {}
     read.assert_not_called()
 
 
@@ -94,13 +100,13 @@ def test_a_model_that_does_not_resolve_gets_none(monkeypatch) -> None:
         raise ProviderError("no such model")
 
     monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", unresolved)
-    assert prov_mod._default_options_of(WorkerRole.CHAT, _launch()) == {}
+    assert _defaults() == {}
 
 
 @pytest.mark.parametrize("role", [WorkerRole.EMBED, WorkerRole.RERANK, WorkerRole.VISION])
 def test_only_the_chat_role_gets_a_default(tmp_path, monkeypatch, role) -> None:
     _model_file(tmp_path, monkeypatch, {"parameter_count": "1500000000"})
-    assert prov_mod._default_options_of(role, _launch(role)) == {}
+    assert _defaults(role) == {}
 
 
 def _frames_of(*frames: str) -> Generator[str]:
@@ -189,12 +195,12 @@ class TestTheClientBuiltForTheChatRole:
     def test_a_small_chat_model_gets_a_client_with_the_default(self, tmp_path, monkeypatch) -> None:
         _model_file(tmp_path, monkeypatch, {"parameter_count": "1500000000"})
         (client,) = self._adopted(WorkerRole.CHAT)
-        assert client._default_options == {"repeat_penalty": 1.1}
+        assert client._default_options() == {"repeat_penalty": 1.1}
 
     def test_a_large_chat_model_gets_a_client_without_it(self, tmp_path, monkeypatch) -> None:
         _model_file(tmp_path, monkeypatch, {"parameter_count": "7200000000"})
         (client,) = self._adopted(WorkerRole.CHAT)
-        assert client._default_options == {}
+        assert client._default_options() == {}
 
 
 def test_wiki_page_generation_is_an_internal_call() -> None:

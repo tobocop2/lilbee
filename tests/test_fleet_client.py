@@ -4572,7 +4572,7 @@ def _options_client(handler, *, default_options=None) -> LlamaServerClient:
         async_transport=httpx.MockTransport(handler),
         profile=LLAMA.request_profile(WorkerRole.CHAT),
         lift_reasoning=True,
-        default_options=default_options,
+        default_options=lambda: default_options or {},
     )
     client._needs_alternation = False
     return client

@@ -85,7 +85,7 @@ class TestMetadataDiskCache:
         model.write_bytes(b"GGUF" + b"x" * 28)
         calls: list[str] = []
 
-        def fake_parse(path):
+        def fake_parse(path, *_):
             calls.append(str(path))
             return {"context_length": "4096"}
 
@@ -106,7 +106,7 @@ class TestMetadataDiskCache:
         monkeypatch.setattr(
             gguf_meta,
             "_read_gguf_metadata_uncached",
-            lambda p: (calls.append(str(p)), {"context_length": str(len(calls))})[1],
+            lambda p, *_: (calls.append(str(p)), {"context_length": str(len(calls))})[1],
         )
         gguf_meta.read_gguf_metadata(model)
         gguf_meta._METADATA_CACHE.clear()
@@ -128,7 +128,7 @@ class TestMetadataDiskCache:
         model.write_bytes(b"XXXX" + b"x" * 28)
         broken_mtime = model.stat().st_mtime_ns
 
-        def parse(path):
+        def parse(path, *_):
             ok = path.read_bytes().startswith(b"GGUF")
             return {"context_length": "4096"} if ok else None
 
@@ -149,7 +149,7 @@ class TestMetadataDiskCache:
         model.write_bytes(b"XXXX" + b"x" * 28)
         calls: list[str] = []
         monkeypatch.setattr(
-            gguf_meta, "_read_gguf_metadata_uncached", lambda p: calls.append(str(p))
+            gguf_meta, "_read_gguf_metadata_uncached", lambda p, *_: calls.append(str(p))
         )
         assert gguf_meta.read_gguf_metadata(model) is None
         assert gguf_meta.read_gguf_metadata(model) is None
@@ -163,7 +163,7 @@ class TestMetadataDiskCache:
         monkeypatch.setattr(
             gguf_meta,
             "_read_gguf_metadata_uncached",
-            lambda p: (calls.append(str(p)), {"context_length": "4096"})[1],
+            lambda p, *_: (calls.append(str(p)), {"context_length": "4096"})[1],
         )
         gguf_meta.read_gguf_metadata(model)
         gguf_meta._METADATA_CACHE.clear()
@@ -178,7 +178,7 @@ class TestMetadataDiskCache:
         model.write_bytes(b"GGUF" + b"x" * 28)
         calls: list[str] = []
         monkeypatch.setattr(
-            gguf_meta, "_read_gguf_metadata_uncached", lambda p: (calls.append(str(p)), None)[1]
+            gguf_meta, "_read_gguf_metadata_uncached", lambda p, *_: (calls.append(str(p)), None)[1]
         )
         assert gguf_meta.read_gguf_metadata(model) is None
         gguf_meta._METADATA_CACHE.clear()
@@ -194,7 +194,7 @@ class TestMetadataDiskCache:
         monkeypatch.setattr(
             gguf_meta,
             "_read_gguf_metadata_uncached",
-            lambda p: (calls.append(str(p)), {"context_length": "4096"})[1],
+            lambda p, *_: (calls.append(str(p)), {"context_length": "4096"})[1],
         )
         gguf_meta.read_gguf_metadata(model)
         gguf_meta._METADATA_CACHE.clear()
@@ -211,7 +211,7 @@ class TestMetadataDiskCache:
         monkeypatch.setattr(
             gguf_meta,
             "_read_gguf_metadata_uncached",
-            lambda p: (calls.append(str(p)), {"context_length": "4096"})[1],
+            lambda p, *_: (calls.append(str(p)), {"context_length": "4096"})[1],
         )
         gguf_meta.read_gguf_metadata(model)
         gguf_meta._METADATA_CACHE.clear()
@@ -230,7 +230,7 @@ class TestMetadataDiskCache:
         monkeypatch.setattr(
             gguf_meta,
             "_read_gguf_metadata_uncached",
-            lambda p: (calls.append(str(p)), {"context_length": "4096"})[1],
+            lambda p, *_: (calls.append(str(p)), {"context_length": "4096"})[1],
         )
         assert gguf_meta.read_gguf_metadata(model) == {"context_length": "4096"}
         gguf_meta._METADATA_CACHE.clear()
@@ -265,7 +265,7 @@ class TestParserAbsenceIsNotCached:
     def _new_process(gguf_meta) -> None:
         """Empty every in-memory record, as a fresh process starts with."""
         gguf_meta._METADATA_CACHE.clear()
-        gguf_meta._DID_NOT_RUN.clear()
+        gguf_meta._NO_ANSWER.clear()
         gguf_meta._parser_search._missed_at.clear()
 
     @staticmethod
@@ -324,7 +324,7 @@ class TestParserAbsenceIsNotCached:
         }
         assert len(spawns) == 1
 
-    def test_parser_exit_with_an_error_is_cached(self, monkeypatch, tmp_path) -> None:
+    def test_parser_exit_with_an_error_is_not_run_again(self, monkeypatch, tmp_path) -> None:
         gguf_meta, model = self._model(monkeypatch, tmp_path)
         spawns = self._parser(monkeypatch, lambda: ("", 1))
         assert gguf_meta.read_gguf_metadata(model) is None
@@ -332,7 +332,7 @@ class TestParserAbsenceIsNotCached:
         assert gguf_meta.read_gguf_metadata(model) is None
         assert len(spawns) == 1
 
-    def test_unreadable_parser_output_is_cached(self, monkeypatch, tmp_path) -> None:
+    def test_unreadable_parser_output_is_not_run_again(self, monkeypatch, tmp_path) -> None:
         gguf_meta, model = self._model(monkeypatch, tmp_path)
         spawns = self._parser(monkeypatch, lambda: ("not json", 0))
         assert gguf_meta.read_gguf_metadata(model) is None
@@ -684,7 +684,9 @@ class TestExpertTensorNames:
         assert gguf_meta.read_expert_tensor_names(model, 4) == ()
 
     def test_a_report_without_a_tensor_table_means_no_names(self, monkeypatch, tmp_path) -> None:
-        gguf_meta, model, _ = self._setup(monkeypatch, tmp_path, json.dumps({"header": {}}))
+        gguf_meta, model, _ = self._setup(
+            monkeypatch, tmp_path, json.dumps({"header": {"metadataKV": []}})
+        )
         assert gguf_meta.read_expert_tensor_names(model, 4) == ()
 
     def test_output_that_is_not_json_reads_as_no_names_and_no_metadata(
@@ -692,8 +694,8 @@ class TestExpertTensorNames:
     ) -> None:
         gguf_meta, model, _ = self._setup(monkeypatch, tmp_path, "not json")
         assert gguf_meta.read_expert_tensor_names(model, 4) == ()
-        assert gguf_meta._kv_via_parser(model) == {}
+        assert gguf_meta.read_gguf_metadata(model) is None
 
     def test_a_report_without_a_header_reads_as_no_metadata(self, monkeypatch, tmp_path) -> None:
         gguf_meta, model, _ = self._setup(monkeypatch, tmp_path, json.dumps({"tensorInfos": []}))
-        assert gguf_meta._kv_via_parser(model) == {}
+        assert gguf_meta.read_gguf_metadata(model) is None

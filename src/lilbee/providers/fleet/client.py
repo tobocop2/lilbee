@@ -978,14 +978,14 @@ class LlamaServerClient:
         engine_log: Path | None = None,
         model_ref: str | None = None,
         profile: RequestProfile,
-        file_sampling: Mapping[str, Any] | None = None,
-        default_options: Mapping[str, Any] | None = None,
+        file_sampling: Callable[[], Mapping[str, Any]] = dict,
+        default_options: Callable[[], Mapping[str, Any]] = dict,
         load: Callable[[LlamaServerClient], None] | None = None,
     ) -> None:
         # The sampling values of the model file, for an engine that does not apply them.
-        self._file_sampling = dict(file_sampling or {})
+        self._file_sampling = file_sampling
         # The options a user chat request gets when neither it nor the model file sets them.
-        self._default_options = dict(default_options or {})
+        self._default_options = default_options
         # The request fields and native paths of this server's engine.
         self._profile = profile
         self.serial = next(_CLIENT_SERIALS)
@@ -2083,8 +2083,8 @@ class LlamaServerClient:
         asks for nothing and goes through. Any other format is refused, because the server
         ignores it.
         """
-        defaults = self._default_options if with_defaults else {}
-        given = {**defaults, **self._file_sampling, **(options or {})}
+        defaults = self._default_options() if with_defaults else {}
+        given = {**defaults, **self._file_sampling(), **(options or {})}
         wire = {self._profile.option_names.get(k, k): v for k, v in given.items()}
         # The thinking budget goes to the server under its own name, see _engine_limit.
         wire.pop(REASONING_OPTION, None)

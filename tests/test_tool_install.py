@@ -1437,7 +1437,7 @@ class TestAParserThatArrives:
         assert gguf_meta.read_gguf_metadata(model) == self._READ
         assert runs[1] == str(_parser_dir() / "gguf-parser")
 
-    def test_a_file_the_parser_rejected_stays_rejected_after_an_install(
+    def test_a_file_a_parser_rejected_is_asked_about_with_the_newly_installed_one(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(binary_mod.shutil, "which", lambda name: f"/opt/{name}")
@@ -1450,9 +1450,11 @@ class TestAParserThatArrives:
         monkeypatch.setattr("lilbee.providers.fleet.proc.run_bounded", run)
         model = self._model(tmp_path)
         assert gguf_meta.read_gguf_metadata(model) is None
-        _installed_by_another_process(_parser_dir() / "gguf-parser")
+        installed = _parser_dir() / "gguf-parser"
+        _installed_by_another_process(installed)
         assert gguf_meta.read_gguf_metadata(model) is None
-        assert len(runs) == 1
+        assert gguf_meta.read_gguf_metadata(model) is None
+        assert runs == ["/opt/gguf-parser", str(installed)]
 
     def test_removed_again_keeps_the_answers_and_finds_it_when_it_returns(
         self, spawns: list, tmp_path: Path
