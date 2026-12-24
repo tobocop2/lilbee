@@ -425,9 +425,7 @@ def test_the_install_path_refuses_each_row_that_has_no_pack(
     monkeypatch: pytest.MonkeyPatch, no_lemonade_pack: None
 ) -> None:
     unpacked = without_lemonade_pack()
-    refused = [
-        r for r in COVERAGE_ROWS if route_of(r, unpacked, ADAPTERS) is Route.USER_INSTALLED
-    ]
+    refused = [r for r in COVERAGE_ROWS if route_of(r, unpacked, ADAPTERS) is Route.USER_INSTALLED]
     assert {r.engine for r in refused} == {"lemonade"}
     assert {install_refusal(r, monkeypatch) for r in refused} == {"NoPublishedPackError"}
 
