@@ -106,6 +106,13 @@ skipped ${PACK}: the pins name another version
   posted_nothing
 }
 
+@test "a longer line that holds the raw message is another failure" {
+  holds "Engine pack failed: llama.cpp, not in the pack list" "${FORMAT_RAW} and more"
+  format_failure
+  apply
+  grep -qxF "issue comment 4" "${GH_LOG}"
+}
+
 @test "an issue with hand-written text and the same raw message gets no comment" {
   holds "Engine pack failed: ${TAG}" $'## Problem\r\n\r\nWords of a person.\r\n\r\n<details>\r\n\r\n'"${FORMAT_RAW}"$'\r\n\r\n</details>'
   format_failure
