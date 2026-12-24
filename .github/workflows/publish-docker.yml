@@ -30,11 +30,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Refuse a release candidate
-        env:
-          TAG: ${{ inputs.tag }}
-        run: bash scripts/release_channels.sh require-final "${TAG}" "Docker"
-
       - name: Resolve version from tag
         id: info
         env:
@@ -46,6 +41,17 @@ jobs:
             *) echo "variant must be default, cuda, rocm or compat-cuda, not '${VARIANT}'" >&2; exit 1 ;;
           esac
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER}/lilbee"
+          for flavor in default::latest cuda:-cuda:cuda rocm:-rocm:rocm compat_cuda:-compat-cuda:compat-cuda; do
+            IFS=: read -r key suffix moving <<< "${flavor}"
+            names=$(bash scripts/release_channels.sh docker-tags "${TAG}" "${suffix}" "${moving}")
+            {
+              echo "${key}_tags<<END"
+              while read -r name; do echo "${image}:${name}"; done <<< "${names}"
+              echo END
+              echo "${key}_image_tag=$(sed -n 2p <<< "${names}")"
+            } >> "$GITHUB_OUTPUT"
+          done
 
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4
@@ -61,9 +67,8 @@ jobs:
           file: packaging/docker/Dockerfile
           build-args: |
             LILBEE_VERSION=${{ steps.info.outputs.version }}
-          tags: |
-            ghcr.io/${{ github.repository_owner }}/lilbee:${{ steps.info.outputs.version }}
-            ghcr.io/${{ github.repository_owner }}/lilbee:latest
+            IMAGE_TAG=${{ steps.info.outputs.default_image_tag }}
+          tags: ${{ steps.info.outputs.default_tags }}
           push: true
 
       - name: Build & push CUDA image
@@ -74,9 +79,8 @@ jobs:
           file: packaging/docker/Dockerfile.cuda
           build-args: |
             LILBEE_VERSION=${{ steps.info.outputs.version }}
-          tags: |
-            ghcr.io/${{ github.repository_owner }}/lilbee:${{ steps.info.outputs.version }}-cuda
-            ghcr.io/${{ github.repository_owner }}/lilbee:cuda
+            IMAGE_TAG=${{ steps.info.outputs.cuda_image_tag }}
+          tags: ${{ steps.info.outputs.cuda_tags }}
           push: true
 
       - name: Build & push ROCm image
@@ -87,9 +91,8 @@ jobs:
           file: packaging/docker/Dockerfile.rocm
           build-args: |
             LILBEE_VERSION=${{ steps.info.outputs.version }}
-          tags: |
-            ghcr.io/${{ github.repository_owner }}/lilbee:${{ steps.info.outputs.version }}-rocm
-            ghcr.io/${{ github.repository_owner }}/lilbee:rocm
+            IMAGE_TAG=${{ steps.info.outputs.rocm_image_tag }}
+          tags: ${{ steps.info.outputs.rocm_tags }}
           push: true
 
       # The compat CUDA binary is built against CUDA 12.4, so it runs on the 12.4
@@ -105,10 +108,8 @@ jobs:
           file: packaging/docker/Dockerfile.cuda
           build-args: |
             LILBEE_VERSION=${{ steps.info.outputs.version }}
+            IMAGE_TAG=${{ steps.info.outputs.compat_cuda_image_tag }}
             CUDA_BASE=nvidia/cuda:12.4.1-runtime-ubuntu22.04
             CUDA_ASSET=lilbee-compat-linux-x86_64-cu124
-            IMAGE_TAG=compat-cuda
-          tags: |
-            ghcr.io/${{ github.repository_owner }}/lilbee:${{ steps.info.outputs.version }}-compat-cuda
-            ghcr.io/${{ github.repository_owner }}/lilbee:compat-cuda
+          tags: ${{ steps.info.outputs.compat_cuda_tags }}
           push: true

@@ -33,7 +33,9 @@ _APP_IDS = [
 ]
 
 
-def _run(metainfo: pathlib.Path, key_file: pathlib.Path) -> subprocess.CompletedProcess[str]:
+def _run(
+    metainfo: pathlib.Path, key_file: pathlib.Path, branch: str = "master"
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
             sys.executable,
@@ -45,6 +47,8 @@ def _run(metainfo: pathlib.Path, key_file: pathlib.Path) -> subprocess.Completed
             str(key_file),
             "--remote-name",
             "lilbee",
+            "--branch",
+            branch,
         ],
         capture_output=True,
         text=True,
@@ -63,8 +67,48 @@ def _render(app_id: str, key_file: pathlib.Path) -> configparser.ConfigParser:
     result = _run(_FLATPAK / f"{app_id}.metainfo.xml", key_file)
     assert result.returncode == 0, result.stderr
     parsed = configparser.ConfigParser()
+    parsed.optionxform = str  # Flatpak matches the case of a key
     parsed.read_string(result.stdout)
     return parsed
+
+
+@pytest.mark.parametrize("app_id", _APP_IDS)
+def test_the_ref_carries_the_keys_flatpak_reads_in_their_case(app_id, key_file):
+    assert list(_render(app_id, key_file)[_GROUP]) == [
+        "Name",
+        "Branch",
+        "Url",
+        "Title",
+        "Comment",
+        "Homepage",
+        "IsRuntime",
+        "SuggestRemoteName",
+        "RuntimeRepo",
+        "GPGKey",
+    ]
+
+
+def test_a_ref_with_no_branch_is_refused(key_file):
+    """The publish step names the repository's branch; there is no default to fall back to."""
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(_RENDER),
+            str(_FLATPAK / f"{_APP_IDS[0]}.metainfo.xml"),
+            "--repo-url",
+            _REPO_URL,
+            "--gpg-key-file",
+            str(key_file),
+            "--remote-name",
+            "lilbee",
+        ],
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "--branch" in result.stderr
+    assert not result.stdout
 
 
 @pytest.mark.parametrize("app_id", _APP_IDS)
@@ -74,11 +118,16 @@ def test_the_ref_names_the_app_it_was_rendered_for(app_id, key_file):
 
 
 @pytest.mark.parametrize("app_id", _APP_IDS)
-def test_the_ref_points_at_the_repo_and_the_branch_it_publishes(app_id, key_file):
-    """build-update-repo writes the master branch; any other value is 'ref not found'."""
-    ref = _render(app_id, key_file)[_GROUP]
-    assert ref["Url"] == _REPO_URL
-    assert ref["Branch"] == "master"
+def test_the_ref_points_at_the_repo_it_was_given(app_id, key_file):
+    assert _render(app_id, key_file)[_GROUP]["Url"] == _REPO_URL
+
+
+@pytest.mark.parametrize("branch", ["master", "beta"])
+def test_the_ref_installs_the_branch_it_was_given(branch, key_file):
+    """A branch the repository does not hold is 'ref not found' on the user's machine."""
+    result = _run(_FLATPAK / f"{_APP_IDS[0]}.metainfo.xml", key_file, branch)
+    assert result.returncode == 0, result.stderr
+    assert f"\nBranch={branch}\n" in result.stdout
 
 
 @pytest.mark.parametrize("app_id", _APP_IDS)
@@ -121,7 +170,7 @@ def test_every_published_channel_is_covered_here():
 
 @pytest.mark.parametrize("app_id", _APP_IDS)
 def test_no_manifest_declares_a_branch_the_ref_would_not_know_about(app_id):
-    """The rendered Branch is a constant; a manifest opting out of master breaks it silently."""
+    """The publish step names the branch of each repository; a manifest must not override it."""
     manifest = (_FLATPAK / f"{app_id}.yml").read_text()
     assert "branch:" not in manifest
     assert "default-branch:" not in manifest

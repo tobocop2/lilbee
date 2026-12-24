@@ -46,8 +46,15 @@ runs:
           sleep 60
         done
 
+    - name: Read the scheme of the tag
+      id: scheme
+      shell: bash
+      env:
+        TAG: ${{ inputs.tag }}
+      run: bash scripts/release_channels.sh off-scheme "$TAG" >> "$GITHUB_OUTPUT"
+
     - name: Trigger Publish Docker Image
-      if: ${{ !contains(inputs.tag, 'rc') }}
+      if: steps.scheme.outputs.off_scheme != 'true'
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
@@ -69,7 +76,7 @@ runs:
     # rather than once per fan-out: the variants share the OSTree pages repo and
     # must write one at a time. It waits for the CUDA and compat binaries itself.
     - name: Trigger Publish Flatpak
-      if: ${{ !contains(inputs.tag, 'rc') }}
+      if: steps.scheme.outputs.off_scheme != 'true'
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}

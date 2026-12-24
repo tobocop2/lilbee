@@ -39,6 +39,20 @@ lilbee               # start the terminal app and pick your models
 | **Install script**    | `curl -fsSL https://lilbee.sh/install.sh \| sh`<br>`irm https://lilbee.sh/install.ps1 \| iex` | Detects your hardware (CUDA, ROCm, Metal or the AVX baseline) and refuses a download whose SHA-256 does not match the release's `SHA256SUMS`. Installs one file to `~/.local/bin` (Windows: `%LOCALAPPDATA%\Programs\lilbee`) and adds it to your PATH. `LILBEE_NO_MODIFY_PATH=1` skips the PATH change. `LILBEE_INSTALL_DIR`, `LILBEE_RELEASE` and `LILBEE_VARIANT` set the folder, the release and the build. Run it again to upgrade. To uninstall, delete the file. |
 | **Standalone binary** | [download for your platform](https://github.com/tobocop2/lilbee/releases/latest)        | One file with its own Python. Linux needs glibc 2.34+. The macOS and Windows builds are unsigned: if Gatekeeper blocks a browser download, run `xattr -d com.apple.quarantine ./lilbee-macos-arm64`. |
 
+## Test a release candidate
+
+A release candidate (`X.Y.ZrcN`) is for testers. `pip` and `uv` with the pre-release option, as on this page, take a candidate that is newer than the latest release.
+
+| How         | Command |
+| ----------- | ------- |
+| **Docker**  | `docker pull ghcr.io/tobocop2/lilbee:rc`. The vendor builds are `:rc-cuda`, `:rc-rocm` and `:rc-compat-cuda`. |
+| **Flatpak** | `flatpak install --from https://github.com/tobocop2/lilbee/releases/download/vX.Y.ZrcN/lilbee.flatpakref`. It adds the `lilbee-beta` remote. |
+| **Snap**    | `curl -LO https://github.com/tobocop2/lilbee/releases/download/vX.Y.ZrcN/lilbee-linux-x86_64.snap && sudo snap install ./lilbee-linux-x86_64.snap --dangerous --classic` |
+| **pip**     | `pip install --pre lilbee==X.Y.ZrcN` |
+| **npm**     | `npm install -g lilbee@rc` |
+
+Each release candidate page also has the Flatpak installers and snaps of the other builds. When the final version is out, `docker pull` and `flatpak update` bring it to the same tag and remote. A sideloaded snap does not update itself, so install the final snap with the command under [Every channel](#every-channel). A `pip` tester gets the final with `pip install -U lilbee`. An `npm` tester gets it with `npm install -g lilbee@latest`.
+
 ## NVIDIA (CUDA)
 
 The default Vulkan build works on NVIDIA cards. The CUDA build is faster, and it avoids the Vulkan loader crash on Windows machines with both an iGPU and a dGPU. The CUDA runtime is bundled, so you need only the NVIDIA driver.

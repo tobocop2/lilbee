@@ -107,8 +107,12 @@ case "${sub}" in
     ;;
 
   workflow)
-    # gh workflow run <file> --repo R -f tag=T
-    log "dispatch $2"
+    # gh workflow run <file> --repo R -f tag=T [-f variant=V]
+    variant=""
+    for arg in "$@"; do
+      case "${arg}" in variant=*) variant=" ${arg}" ;; esac
+    done
+    log "dispatch $2${variant}"
     [ -f "${FIXTURE}/appear_on_dispatch" ] && cp "${FIXTURE}/appear_on_dispatch" "${FIXTURE}/runs/$2.json"
     ;;
 
