@@ -45,13 +45,13 @@ start() {
 @test "a build that cannot start opens the issue of its engine" {
   DISPATCH_STATUS=1 start 'bumped TEI: {"TEI_TAG": "v2"}'
   [ "$status" -eq 0 ]
-  grep -q '^token=own issue create --title Engine pack failed: TEI --body The weekly sync could not start' "${GH_LOG}"
+  grep -q '^token=own issue create --title Engine pack failed: TEI, build did not start --body ## Problem' "${GH_LOG}"
 }
 
 @test "a held engine opens the issue of that engine with the reason" {
   start 'held OpenVINO Model Server: v9 has no x.tar.gz'
   [ "$status" -eq 0 ]
-  grep -qF -- "issue create --title Engine pack failed: OpenVINO Model Server --body The weekly sync held this engine, so no newer pack is built: v9 has no x.tar.gz" "${GH_LOG}"
+  grep -qF -- "issue create --title Engine pack failed: OpenVINO Model Server, held at the old version --body ## Problem" "${GH_LOG}"
 }
 
 @test "an engine without a pack name stops the script" {
@@ -63,9 +63,9 @@ start() {
 @test "an open issue of the same title gets a comment, not a second issue" {
   echo '[{"number": 3, "title": "Engine pack failed: TEI (old)"}, {"number": 4, "title": "Engine pack failed: TEI"}]' > "${ISSUES}"
   echo '{"body": "first", "comments": []}' > "${VIEW}"
-  run bash "${REPO_ROOT}/scripts/engine_pack_issue.sh" TEI second
+  run bash "${REPO_ROOT}/scripts/engine_pack_issue.sh" TEI what p c f second
   [ "$status" -eq 0 ]
-  grep -qF -- "issue comment 4 --body second" "${GH_LOG}"
+  grep -qF -- "issue comment 4 --body ## Problem" "${GH_LOG}"
   run grep -qF "issue create" "${GH_LOG}"
   [ "$status" -ne 0 ]
 }
@@ -75,7 +75,7 @@ start() {
   local view
   for view in '{"body": "same", "comments": []}' '{"body": "first", "comments": [{"body": "same"}]}'; do
     echo "${view}" > "${VIEW}"
-    run bash "${REPO_ROOT}/scripts/engine_pack_issue.sh" TEI same
+    run bash "${REPO_ROOT}/scripts/engine_pack_issue.sh" TEI what p c f same
     [ "$status" -eq 0 ]
     [[ "$output" == *"#4 already says this"* ]]
   done
@@ -88,8 +88,8 @@ start() {
   run bash "${REPO_ROOT}/scripts/report_unpublished_packs.sh"
   [ "$status" -eq 0 ]
   [ "$(grep -c "issue create" "${GH_LOG}")" -eq 2 ]
-  grep -qF -- "token=own issue create --title Engine pack failed: ik_llama.cpp --body Version 0+gitaaaaaaaaaaaa has no published wheel in tobocop2/lilbee-engine-packs." "${GH_LOG}"
-  grep -qF -- "issue create --title Engine pack failed: OpenVINO Model Server --body Version 5.0.0 has no published wheel" "${GH_LOG}"
+  grep -qF -- "token=own issue create --title Engine pack failed: ik_llama.cpp, no published wheel --body ## Problem" "${GH_LOG}"
+  grep -qF -- "issue create --title Engine pack failed: OpenVINO Model Server, no published wheel --body ## Problem" "${GH_LOG}"
 }
 
 @test "an unpublished pack with an open issue gets a comment on it" {
@@ -97,7 +97,7 @@ start() {
   echo '{"body": "first", "comments": []}' > "${VIEW}"
   MISSING='TEI: 3.0.0' run bash "${REPO_ROOT}/scripts/report_unpublished_packs.sh"
   [ "$status" -eq 0 ]
-  grep -qF -- "issue comment 4 --body Version 3.0.0 has no published wheel" "${GH_LOG}"
+  grep -qF -- "issue comment 4 --body" "${GH_LOG}"
   run grep -qF "issue create" "${GH_LOG}"
   [ "$status" -ne 0 ]
 }

@@ -14,10 +14,31 @@ status=0
 uv run python tools/apply_pack_manifests.py >"${output}" || status=$?
 cat "${output}"
 
+engine=""
+tag=""
+cause=""
+fix=""
+# A failure is a "failed" line, indented lines of its cause, a "fix" line and a "raw" line.
 while IFS= read -r line; do
-  line=${line#failed }
-  bash "${report}" "${line%%: *}" "A published engine pack batch did not reach the pack list. ${line#*: }" || status=1
-done < <(grep '^failed ' "${output}" || true)
+  case "${line}" in
+    "failed "*)
+      line=${line#failed }
+      engine=${line%%: *}
+      line=${line#*: }
+      tag=${line%%: *}
+      cause=${line#*: }
+      ;;
+    "  "*) cause+=$'\n'"${line#  }" ;;
+    "fix "*) fix=${line#fix } ;;
+    "raw "*)
+      bash "${report}" "${engine}" "not in the pack list" \
+        "The release \`${tag}\` is published, but its engine packs are not in the pack list of lilbee." \
+        "${cause}" "${fix} The daily job reads the release again on its next run." \
+        "A published engine pack batch did not reach the pack list. ${tag}: ${line#raw }" \
+        "${tag}" || status=1
+      ;;
+  esac
+done <"${output}"
 
 if [ -n "${body}" ]; then
   {

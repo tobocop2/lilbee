@@ -4,7 +4,8 @@ Usage: apply_pack_manifests.py
 
 Rewrites engine_packs.json, the manifest rows compiled into lilbee. A release that
 fails a check is skipped whole and printed as
-``failed <engine>: <tag>: <reason>``. A moved cell is printed as
+``failed <engine>: <tag>: <cause>``, more lines of the cause indented by two spaces,
+``fix <what to do>`` and ``raw <the whole error>``. A moved cell is printed as
 ``changed <engine> <cell>: <file>``. A new version of a cell stands beside
 the one before it. The exit code
 is 1 when a release failed or the releases cannot be read.
@@ -20,6 +21,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from pydantic import ValidationError
+
 from gen_engine_pins import read_pins
 from lilbee.providers.fleet.engine_record import (
     PACKAGES_URL,
@@ -34,6 +37,7 @@ from pack_manifest import (
     ARCHIVE_SUFFIXES,
     MANIFEST,
     REPOSITORY,
+    SCHEMA,
     Manifest,
     PackFile,
     archive_assets,
@@ -47,10 +51,36 @@ ROOT = Path(__file__).resolve().parents[1]
 FLEET = ROOT / "src" / "lilbee" / "providers" / "fleet"
 # The engine id of a manifest row, to the name the engine's pins and issues use.
 _ENGINE_NAMES = {engine: name for name, (engine, _) in PACKS.items()}
+_CHECK_FIX = (
+    "Check the release against the cause. Then publish a corrected release in "
+    f"{REPOSITORY}, or change lilbee so that it reads this one."
+)
+_MANIFEST_FIX = f"Publish the release again in {REPOSITORY} with its {MANIFEST}."
+# What is wrong with a field, by the type of the validation error.
+_PROBLEMS = {
+    "missing": "the field {field} is missing",
+    "extra_forbidden": "lilbee does not know the field {field}",
+    "literal_error": "the field {field} has a value that lilbee does not know",
+    "int_type": "the field {field} is not a whole number",
+    "string_type": "the field {field} is not text",
+    "list_type": "the field {field} is not a list",
+    "model_type": "an entry is not an object",
+    "greater_than_equal": "the field {field} must be at least {ge}",
+    "greater_than": "the field {field} must be more than {gt}",
+    "string_too_short": "the field {field} is empty",
+    "string_pattern_mismatch": "the field {field} does not have the form that lilbee reads",
+    "value_error": "{error}",
+}
+_OTHER_PROBLEM = "the field {field} has a value that lilbee does not accept"
+_NAMED_PACKS = 3
 
 
 class BatchError(Exception):
-    """A release that cannot be applied."""
+    """A release that cannot be applied: the cause, and what a person does next."""
+
+    def __init__(self, cause: str, fix: str = _CHECK_FIX) -> None:
+        super().__init__(cause)
+        self.fix = fix
 
 
 @dataclass
@@ -105,6 +135,74 @@ def download_manifest(tag: str) -> str:
         return target.read_text(encoding="utf-8")
 
 
+def pack_names(files: Any) -> list[str]:
+    """The pack file name of each entry of an unchecked manifest, else its position."""
+    if not isinstance(files, list):  # unchecked JSON of a release asset
+        return []
+    names = []
+    for position, entry in enumerate(files, start=1):
+        url = entry.get("url") if isinstance(entry, dict) else None  # unchecked JSON
+        name = file_name(url) if isinstance(url, str) else ""  # unchecked JSON
+        names.append(name or f"pack {position}")
+    return names
+
+
+def fault_line(problem: str, packs: list[str]) -> str:
+    """One list item: a kind of fault, and the packs that have it."""
+    if not packs:
+        return f"- {problem[0].upper()}{problem[1:]}."
+    if len(packs) == 1:
+        return f"- In {packs[0]}, {problem}."
+    named = ", ".join(packs[:_NAMED_PACKS])
+    if len(packs) > _NAMED_PACKS:
+        named += f" and {len(packs) - _NAMED_PACKS} more"
+    return f"- In {len(packs)} packs, {problem}: {named}."
+
+
+def faults(error: ValidationError, names: list[str], pack: str | None = None) -> str:
+    """The faults of *error* in plain words, one line for each kind."""
+    kinds: dict[str, list[str]] = {}
+    for fault in error.errors():
+        where, owner = fault["loc"], pack
+        if where[:1] == ("files",) and len(where) > 1:
+            owner, where = names[int(where[1])], where[2:]
+        values = {**fault.get("ctx", {}), "field": ".".join(str(part) for part in where)}
+        problem = _PROBLEMS.get(fault["type"], _OTHER_PROBLEM).format(**values)
+        packs = kinds.setdefault(problem, [])
+        if owner is not None:
+            packs.append(owner)
+    head = "The manifest has this fault:" if len(kinds) == 1 else "The manifest has these faults:"
+    return "\n".join([head, *(fault_line(problem, packs) for problem, packs in kinds.items())])
+
+
+def rejection(tag: str, text: str, error: ValidationError) -> BatchError:
+    """Why lilbee does not read the manifest *text*; the format number is judged first."""
+    try:
+        document = json.loads(text)
+    except json.JSONDecodeError as bad:
+        return BatchError(f"The manifest is not JSON (line {bad.lineno}, column {bad.colno}).")
+    if not isinstance(document, dict):  # unchecked JSON of a release asset
+        return BatchError("The manifest is not a JSON object.")
+    found = document.get("schema")
+    if found == SCHEMA:
+        return BatchError(faults(error, pack_names(document.get("files"))))
+    stated = "states no format number" if found is None else f"is in format {json.dumps(found)}"
+    return BatchError(
+        f"The manifest of {tag} {stated}, and lilbee reads format {SCHEMA}.",
+        "If the release is right, make lilbee read its format. If not, publish the release "
+        f"again in {REPOSITORY} in format {SCHEMA}.",
+    )
+
+
+def read_manifest(tag: str) -> Manifest:
+    """The checked manifest of the release *tag*."""
+    text = download_manifest(tag)
+    try:
+        return Manifest.model_validate_json(text)
+    except ValidationError as error:
+        raise rejection(tag, text, error) from error
+
+
 def check_file(entry: PackFile, tag: str, asset: dict[str, Any]) -> None:
     """Refuse an entry that disagrees with its release asset."""
     name = file_name(entry.url)
@@ -124,9 +222,12 @@ def check_manifest(manifest: Manifest, tag: str, assets: dict[str, dict[str, Any
 
 def merge_file(records: Records, entry: PackFile) -> None:
     """Put *entry* in *records* when it is a newer build of its cell."""
-    row = PackRow(**entry.model_dump())
+    name = file_name(entry.url)
+    try:
+        row = PackRow(**entry.model_dump())
+    except ValidationError as error:
+        raise BatchError(faults(error, [], name)) from error
     slot = (row.engine, row.version, row.key)
-    name = file_name(row.url)
     held = records.rows.get(slot)
     # A held row that names no archive cannot be installed, so any archive of its cell takes it.
     if held is not None and held.url.endswith(ARCHIVE_SUFFIXES):
@@ -156,8 +257,8 @@ def apply_release(records: Records, release: dict[str, Any], pins: Pins) -> Reco
     """*records* with the release applied; raises when the release fails a check."""
     tag = release["tag_name"]
     if all(a["name"] != MANIFEST for a in release["assets"]):
-        raise BatchError(f"the release has no {MANIFEST}.")
-    manifest = Manifest.model_validate_json(download_manifest(tag))
+        raise BatchError(f"the release has no {MANIFEST}.", _MANIFEST_FIX)
+    manifest = read_manifest(tag)
     check_manifest(manifest, tag, archive_assets(release))
     applied = Records(dict(records.rows))
     for entry in manifest.files:
@@ -185,6 +286,17 @@ def published_releases() -> list[dict[str, Any]]:
     return sorted(found, key=lambda r: r["published_at"])
 
 
+def report_failure(release: dict[str, Any], error: Exception) -> None:
+    """Print the failure of *release* for each of its engines, and the whole error to the log."""
+    tag = release["tag_name"]
+    fix = error.fix if isinstance(error, BatchError) else _CHECK_FIX  # other errors carry none
+    cause = "\n  ".join(" ".join(line.split()) for line in str(error).splitlines())
+    raw = str(error.__cause__ or error)
+    print(f"{tag}: {raw}", file=sys.stderr)
+    for engine in failed_engines(release):
+        print(f"failed {engine}: {tag}: {cause}\nfix {fix}\nraw {' '.join(raw.split())}")
+
+
 def apply(folder: Path, pins: Pins) -> int:
     """Apply every published release to the records of *folder*; 1 when one failed."""
     before = read_records(folder)
@@ -195,9 +307,7 @@ def apply(folder: Path, pins: Pins) -> int:
             records = apply_release(records, release, pins)
         except (BatchError, PackRecordError, ValueError) as error:
             failed = True
-            reason = " ".join(str(error).split())
-            for engine in failed_engines(release):
-                print(f"failed {engine}: {release['tag_name']}: {reason}")
+            report_failure(release, error)
     write_records(folder, records)
     for (engine, version, cell), row in sorted(records.rows.items()):
         if before.rows.get((engine, version, cell)) != row:

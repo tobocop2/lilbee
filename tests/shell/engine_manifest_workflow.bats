@@ -47,7 +47,7 @@ stub_uv() {
 #!/usr/bin/env bash
 echo '["moved"]' > src/lilbee/providers/fleet/engine_packs.json
 echo "changed llama.cpp linux-x86_64-rocm: new.whl"
-if [ "${TOOL_STATUS:-0}" != 0 ]; then echo "failed TEI: engine-packs-9: bad"; fi
+if [ "${TOOL_STATUS:-0}" != 0 ]; then printf "failed TEI: engine-packs-9: bad\nfix f\nraw bad\n"; fi
 exit "${TOOL_STATUS:-0}"
 EOF
   chmod +x "${BIN}/uv"

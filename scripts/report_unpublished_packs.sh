@@ -13,5 +13,10 @@ report="$(dirname "$0")/engine_pack_issue.sh"
 missing=$(uv run python tools/unpublished_packs.py)
 while IFS= read -r line; do
   [ -n "${line}" ] || continue
-  bash "${report}" "${line%%: *}" "Version ${line#*: } has no published wheel in ${packs_repo}. Read its build runs: https://github.com/${packs_repo}/actions/workflows/build-packs.yml"
+  runs="https://github.com/${packs_repo}/actions/workflows/build-packs.yml"
+  bash "${report}" "${line%%: *}" "no published wheel" \
+    "The pinned version ${line#*: } of ${line%%: *} has no published wheel in ${packs_repo}." \
+    "The job cannot know why. A build of the pack failed, did not run, or did not publish." \
+    "Read the build runs: ${runs}. Then run the build again, or correct the failure that it reports." \
+    "Version ${line#*: } has no published wheel in ${packs_repo}. Read its build runs: ${runs}"
 done <<<"${missing}"

@@ -21,18 +21,19 @@ apply() {
 }
 
 @test "a failed batch reports to its engine's issue and exits non-zero" {
-  export TOOL_STATUS=1 TOOL_OUTPUT=$'failed TEI: engine-packs-9: x.whl: the url is not the release asset\'s.\nfailed mlx-lm: engine-packs-9: bad\nchanged llama.cpp linux-x86_64-cpu: a.whl\n'
+  export TOOL_STATUS=1 TOOL_OUTPUT=$'failed TEI: engine-packs-9: x.whl: the url is not the release asset\'s.\nfix f\nraw x.whl: the url is not the release asset\'s.\nfailed mlx-lm: engine-packs-9: bad\nfix f\nraw bad\nchanged llama.cpp linux-x86_64-cpu: a.whl\n'
   apply
   [ "$status" -eq 1 ]
-  grep -qF -- "issue create --title Engine pack failed: TEI --body A published engine pack batch did not reach the pack list. engine-packs-9: x.whl: the url is not the release asset's." "${GH_LOG}"
-  grep -qF -- "issue create --title Engine pack failed: mlx-lm --body A published engine pack batch did not reach the pack list. engine-packs-9: bad" "${GH_LOG}"
+  grep -qF -- "issue create --title Engine pack failed: TEI, not in the pack list" "${GH_LOG}"
+  grep -qF -- "engine-packs-9: x.whl: the url is not the release asset's." "${GH_LOG}"
+  grep -qF -- "issue create --title Engine pack failed: mlx-lm, not in the pack list" "${GH_LOG}"
   [ "$(grep -c '^issue create' "${GH_LOG}")" -eq 2 ]
 }
 
 @test "the same failure adds no comment" {
   echo '[{"number": 4, "title": "Engine pack failed: TEI"}]' > "${ISSUES}"
   echo '{"body": "A published engine pack batch did not reach the pack list. engine-packs-9: bad", "comments": []}' > "${VIEW}"
-  export TOOL_STATUS=1 TOOL_OUTPUT=$'failed TEI: engine-packs-9: bad\n'
+  export TOOL_STATUS=1 TOOL_OUTPUT=$'failed TEI: engine-packs-9: bad\nfix f\nraw bad\n'
   apply
   [ "$status" -eq 1 ]
   run grep -E '^issue (create|comment)' "${GH_LOG}"
@@ -54,7 +55,7 @@ apply() {
 }
 
 @test "an issue that cannot be opened stops neither the next report nor the body file" {
-  export TOOL_STATUS=1 CREATE_STATUS=1 TOOL_OUTPUT=$'failed TEI: engine-packs-9: bad\nfailed mlx-lm: engine-packs-9: bad\nchanged llama.cpp linux-x86_64-cpu: a.whl\n'
+  export TOOL_STATUS=1 CREATE_STATUS=1 TOOL_OUTPUT=$'failed TEI: engine-packs-9: bad\nfix f\nraw bad\nfailed mlx-lm: engine-packs-9: bad\nfix f\nraw bad\nchanged llama.cpp linux-x86_64-cpu: a.whl\n'
   apply "${BATS_TEST_TMPDIR}/body.md"
   [ "$status" -eq 1 ]
   [ "$(grep -c '^issue create' "${GH_LOG}")" -eq 2 ]

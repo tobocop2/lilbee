@@ -30,7 +30,12 @@ pack_of() {
 }
 
 while IFS= read -r line; do
-  bash "${report}" "$(sed -E 's/^held ([^:]+): .*/\1/' <<<"${line}")" "The weekly sync held this engine, so no newer pack is built: ${line#*: }"
+  engine=$(sed -E 's/^held ([^:]+): .*/\1/' <<<"${line}")
+  bash "${report}" "${engine}" "held at the old version" \
+    "The weekly sync did not move ${engine} to its newest release, so no newer pack is built." \
+    "The sync reports: ${line#*: }." \
+    "Check the newest release of ${engine}. If it is complete now, the next weekly sync takes it. If not, change the pack build or the pin rule of the engine for this release." \
+    "The weekly sync held this engine, so no newer pack is built: ${line#*: }"
 done < <(grep '^held ' "${output}" || true)
 
 started=" "
@@ -41,6 +46,10 @@ while IFS= read -r line; do
   started+="${pack} "
   if ! GH_TOKEN="${PACKS_TOKEN:-}" gh workflow run build-packs.yml --repo "${packs_repo}" \
     -f "engine=${pack}" -f "lilbee_ref=${commit}" -f "tag_suffix=${pack}-${commit:0:12}"; then
-    bash "${report}" "${engine}" "The weekly sync could not start the pack build in ${packs_repo} for ${line#bumped } at lilbee commit ${commit}."
+    bash "${report}" "${engine}" "build did not start" \
+      "The weekly sync moved the pin of ${engine}, but the pack build did not start." \
+      "GitHub did not accept the start of the build workflow in ${packs_repo} at lilbee commit ${commit}. The log of the job holds the error." \
+      "Check that the token for ${packs_repo} is valid. Then start its build-packs workflow by hand with engine ${pack} and lilbee commit ${commit}." \
+      "The weekly sync could not start the pack build in ${packs_repo} for ${line#bumped } at lilbee commit ${commit}."
   fi
 done < <(grep '^bumped ' "${output}" || true)

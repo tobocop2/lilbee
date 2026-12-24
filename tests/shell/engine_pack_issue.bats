@@ -1,0 +1,178 @@
+#!/usr/bin/env bats
+# The issue text of each kind of pack failure, and when the job comments again.
+
+setup() {
+  REPO_ROOT="$(cd "${BATS_TEST_DIRNAME}/../.." && pwd)"
+  BIN="${BATS_TEST_TMPDIR}/bin"
+  export GH_LOG="${BATS_TEST_TMPDIR}/gh.log" ISSUES="${BATS_TEST_TMPDIR}/issues.json"
+  export VIEW="${BATS_TEST_TMPDIR}/view.json" POSTED="${BATS_TEST_TMPDIR}/posted"
+  mkdir -p "${BIN}"
+  # Records each call, and keeps the body of each posted issue or comment in a file.
+  printf '%s\n' '#!/usr/bin/env bash' 'echo "$1 $2 ${3-}" >> "${GH_LOG}"' 'case "$1 $2" in' \
+    '  "issue list") cat "${ISSUES}" ;;' '  "issue view") cat "${VIEW}" ;;' \
+    '  "workflow run") exit 1 ;;' \
+    '  "issue create" | "issue comment")' \
+    '    while [ "$1" != "--body" ]; do [ "$1" != "--title" ] || echo "title: $2" >> "${GH_LOG}"; shift; done' \
+    '    printf "%s" "$2" > "${POSTED}" ;;' 'esac' > "${BIN}/gh"
+  printf '%s\n' '#!/usr/bin/env bash' 'printf "%s" "${TOOL_OUTPUT-}"' 'exit "${TOOL_STATUS:-0}"' > "${BIN}/uv"
+  chmod +x "${BIN}/gh" "${BIN}/uv"
+  PATH="${BIN}:${PATH}"
+  export GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=tobocop2/lilbee GITHUB_RUN_ID=11
+  export GH_TOKEN=own PACKS_TOKEN=packs
+  RUN_LINK="Run of the job: https://github.com/tobocop2/lilbee/actions/runs/11"
+  TAG=engine-packs-20261224-llama
+  PACK=llama.cpp-1.12032.1-4-linux-x86_64-rocm.tar.gz
+  echo '[]' > "${ISSUES}"
+  touch "${GH_LOG}"
+}
+
+# posted_is <problem> <cause> <fix> <raw>: the posted body is exactly this.
+posted_is() {
+  local expected
+  expected="$(printf '## Problem\n\n%s\n\n## Cause\n\n%s\n\n## Fix\n\n%s\n\n%s\n\n<details>\n<summary>Raw message of the job</summary>\n\n%s\n\n</details>' \
+    "$1" "$2" "$3" "${RUN_LINK}" "$4")"
+  diff <(printf '%s' "${expected}") "${POSTED}"
+}
+
+# holds <title> <body>: one open issue of that title with that body.
+holds() {
+  jq -n --arg title "$1" '[{number: 4, title: $title}]' > "${ISSUES}"
+  jq -n --arg body "$2" '{body: $body, comments: []}' > "${VIEW}"
+}
+
+apply() {
+  run bash "${REPO_ROOT}/scripts/apply_pack_manifests.sh"
+}
+
+format_failure() {
+  export TOOL_STATUS=1
+  TOOL_OUTPUT="failed llama.cpp: ${TAG}: The manifest of ${TAG} is in format 3, and lilbee reads format 2.
+fix Make lilbee read it.
+raw 1 validation error for Manifest schema Input should be 2
+"
+  export TOOL_OUTPUT
+}
+
+FORMAT_RAW="A published engine pack batch did not reach the pack list. engine-packs-20261224-llama: 1 validation error for Manifest schema Input should be 2"
+
+posted_nothing() {
+  run grep -E '^issue (create|comment)' "${GH_LOG}"
+  [ "$status" -eq 1 ]
+}
+
+@test "a failed batch opens an issue with the problem, the cause, the fix and the raw message" {
+  format_failure
+  apply
+  [ "$status" -eq 1 ]
+  grep -qxF "title: Engine pack failed: llama.cpp, not in the pack list" "${GH_LOG}"
+  posted_is "The release \`${TAG}\` is published, but its engine packs are not in the pack list of lilbee." \
+    "The manifest of ${TAG} is in format 3, and lilbee reads format 2." \
+    "Make lilbee read it. The daily job reads the release again on its next run." "${FORMAT_RAW}"
+}
+
+@test "a cause of many lines keeps its lines" {
+  export TOOL_STATUS=1 TOOL_OUTPUT="failed llama.cpp: ${TAG}: The manifest has this fault:
+  - In ${PACK}, the field build is not a whole number.
+fix Check it.
+raw 1 validation error
+skipped ${PACK}: the pins name another version
+"
+  apply
+  posted_is "The release \`${TAG}\` is published, but its engine packs are not in the pack list of lilbee." \
+    "The manifest has this fault:"$'\n'"- In ${PACK}, the field build is not a whole number." \
+    "Check it. The daily job reads the release again on its next run." \
+    "A published engine pack batch did not reach the pack list. ${TAG}: 1 validation error"
+}
+
+@test "the same failure on the next day adds no comment" {
+  format_failure
+  apply
+  holds "Engine pack failed: llama.cpp, not in the pack list" "$(cat "${POSTED}")"
+  : > "${GH_LOG}"
+  GITHUB_RUN_ID=12 apply
+  [[ "$output" == *"#4 already says this"* ]]
+  posted_nothing
+}
+
+@test "a different failure adds one comment, and only one" {
+  holds "Engine pack failed: llama.cpp, not in the pack list" "another failure"
+  format_failure
+  apply
+  grep -qxF "issue comment 4" "${GH_LOG}"
+  [ "$(grep -c '^issue comment' "${GH_LOG}")" -eq 1 ]
+  holds "Engine pack failed: llama.cpp, not in the pack list" "$(cat "${POSTED}")"
+  : > "${GH_LOG}"
+  apply
+  posted_nothing
+}
+
+@test "an issue with hand-written text and the same raw message gets no comment" {
+  holds "Engine pack failed: ${TAG}" $'## Problem\r\n\r\nWords of a person.\r\n\r\n<details>\r\n\r\n'"${FORMAT_RAW}"$'\r\n\r\n</details>'
+  format_failure
+  apply
+  [[ "$output" == *"#4 already says this"* ]]
+  posted_nothing
+}
+
+@test "a new failure of a release with an issue named after its tag comments there" {
+  holds "Engine pack failed: ${TAG}" "another failure"
+  format_failure
+  apply
+  grep -qxF "issue comment 4" "${GH_LOG}"
+  [ "$(grep -c '^issue create' "${GH_LOG}")" -eq 0 ]
+}
+
+@test "an issue of a longer engine name is not taken for the shorter one" {
+  holds "Engine pack failed: OpenVINO Model Server, no published wheel" "x"
+  run bash "${REPO_ROOT}/scripts/engine_pack_issue.sh" OpenVINO "held at the old version" p c f r
+  [ "$status" -eq 0 ]
+  grep -qxF "title: Engine pack failed: OpenVINO, held at the old version" "${GH_LOG}"
+}
+
+@test "a very long raw message still fits in an issue" {
+  run bash "${REPO_ROOT}/scripts/engine_pack_issue.sh" TEI what p c f "$(printf 'x%.0s' $(seq 70000))"
+  [ "$status" -eq 0 ]
+  [ "$(wc -c < "${POSTED}")" -lt 65536 ]
+}
+
+@test "outside a workflow the text has no run link" {
+  unset GITHUB_RUN_ID
+  run bash "${REPO_ROOT}/scripts/engine_pack_issue.sh" TEI what p c f r
+  [ "$status" -eq 0 ]
+  run grep -q "Run of the job" "${POSTED}"
+  [ "$status" -eq 1 ]
+}
+
+@test "a held engine says the problem, the cause and what to check" {
+  printf '%s\n' 'held OpenVINO Model Server: v9 has no x.tar.gz' > "${BATS_TEST_TMPDIR}/bump.txt"
+  run bash "${REPO_ROOT}/scripts/start_pack_builds.sh" 0123456789abcdef "${BATS_TEST_TMPDIR}/bump.txt"
+  [ "$status" -eq 0 ]
+  grep -qxF "title: Engine pack failed: OpenVINO Model Server, held at the old version" "${GH_LOG}"
+  posted_is "The weekly sync did not move OpenVINO Model Server to its newest release, so no newer pack is built." \
+    "The sync reports: v9 has no x.tar.gz." \
+    "Check the newest release of OpenVINO Model Server. If it is complete now, the next weekly sync takes it. If not, change the pack build or the pin rule of the engine for this release." \
+    "The weekly sync held this engine, so no newer pack is built: v9 has no x.tar.gz"
+}
+
+@test "a build that did not start says how to start it" {
+  printf '%s\n' 'bumped TEI: {"TEI_TAG": "v2"}' > "${BATS_TEST_TMPDIR}/bump.txt"
+  run bash "${REPO_ROOT}/scripts/start_pack_builds.sh" 0123456789abcdef "${BATS_TEST_TMPDIR}/bump.txt"
+  [ "$status" -eq 0 ]
+  grep -qxF "title: Engine pack failed: TEI, build did not start" "${GH_LOG}"
+  posted_is "The weekly sync moved the pin of TEI, but the pack build did not start." \
+    "GitHub did not accept the start of the build workflow in tobocop2/lilbee-engine-packs at lilbee commit 0123456789abcdef. The log of the job holds the error." \
+    "Check that the token for tobocop2/lilbee-engine-packs is valid. Then start its build-packs workflow by hand with engine tei and lilbee commit 0123456789abcdef." \
+    'The weekly sync could not start the pack build in tobocop2/lilbee-engine-packs for TEI: {"TEI_TAG": "v2"} at lilbee commit 0123456789abcdef.'
+}
+
+@test "a version with no published wheel says where to read the builds" {
+  export TOOL_OUTPUT=$'TEI: 3.0.0\n'
+  run bash "${REPO_ROOT}/scripts/report_unpublished_packs.sh"
+  [ "$status" -eq 0 ]
+  grep -qxF "title: Engine pack failed: TEI, no published wheel" "${GH_LOG}"
+  local runs=https://github.com/tobocop2/lilbee-engine-packs/actions/workflows/build-packs.yml
+  posted_is "The pinned version 3.0.0 of TEI has no published wheel in tobocop2/lilbee-engine-packs." \
+    "The job cannot know why. A build of the pack failed, did not run, or did not publish." \
+    "Read the build runs: ${runs}. Then run the build again, or correct the failure that it reports." \
+    "Version 3.0.0 has no published wheel in tobocop2/lilbee-engine-packs. Read its build runs: ${runs}"
+}

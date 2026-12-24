@@ -360,3 +360,176 @@ def test_of_two_git_versions_the_one_released_later_is_kept(lane: Lane) -> None:
         assert done.code == 0
     versions = build_manifests(json.loads(done.rows))["ik_llama.cpp"]
     assert set(versions) == {"0+git000000000001", "0+git555555555555"}
+
+
+CHECK_FIX = (
+    "fix Check the release against the cause. Then publish a corrected release in "
+    "tobocop2/lilbee-engine-packs, or change lilbee so that it reads this one."
+)
+ROCM_HEAD = f"failed llama.cpp: {UNSHIPPED}: "
+TEI_HEAD = f"failed TEI: {TEI_RELEASE}: "
+
+
+def report_of(lane: Lane, tag: str, change: Any) -> tuple[list[str], str]:
+    """The report lines of a run on the changed release *tag*, without the raw line, and raw."""
+    lane.publish(tag, change)
+    done = lane.run()
+    assert (done.code, done.rows) == (1, committed())
+    report = [line for line in done.lines if line.startswith(("failed ", "  ", "fix ", "raw "))]
+    assert report[-1].startswith("raw ")
+    return report[:-1], report[-1]
+
+
+@pytest.mark.parametrize(
+    ("schema", "stated"),
+    [
+        (1, "is in format 1"),
+        (3, "is in format 3"),
+        ("2", 'is in format "2"'),
+        (None, "states no format number"),
+    ],
+)
+def test_another_format_is_one_sentence_and_no_field_errors(
+    lane: Lane, capsys: pytest.CaptureFixture, schema: object, stated: str
+) -> None:
+    def other_format(_: Any, document: dict[str, Any]) -> None:
+        document["files"][0].update(file="x", build="4")
+        if schema is None:
+            del document["schema"]
+        else:
+            document["schema"] = schema
+
+    report, raw = report_of(lane, UNSHIPPED, other_format)
+    assert report == [
+        f"{ROCM_HEAD}The manifest of {UNSHIPPED} {stated}, and lilbee reads format 2.",
+        "fix If the release is right, make lilbee read its format. If not, publish the release "
+        "again in tobocop2/lilbee-engine-packs in format 2.",
+    ]
+    assert "validation error" in raw and "files.0.build" in raw
+
+
+def test_the_whole_error_goes_to_the_log(
+    lane: Lane, capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lane.publish(UNSHIPPED, lambda _, document: document.update(schema=1))
+    assert apply_tool.apply(lane.folder, PINS) == 1
+    assert "https://errors.pydantic.dev/" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "sentence"),
+    [
+        ("build", "4", "the field build is not a whole number"),
+        ("build", 0, "the field build must be at least 1"),
+        ("size", 0, "the field size must be more than 0"),
+        ("version", 4, "the field version is not text"),
+        ("version", "", "the field version is empty"),
+        ("backend", "CPU", "the field backend does not have the form that lilbee reads"),
+        ("engine", "nothing", "the field engine has a value that lilbee does not know"),
+        ("file", "x", "lilbee does not know the field file"),
+        ("min_os", None, "only a Windows row has no min_os"),
+    ],
+)
+def test_one_wrong_field_names_the_pack_and_the_field(
+    lane: Lane, field: str, value: object, sentence: str
+) -> None:
+    report, _ = report_of(
+        lane, UNSHIPPED, lambda _, document: document["files"][0].update({field: value})
+    )
+    assert report == [
+        f"{ROCM_HEAD}The manifest has this fault:",
+        f"  - In {ROCM}, {sentence}.",
+        CHECK_FIX,
+    ]
+
+
+def test_a_missing_url_names_the_pack_by_position(lane: Lane) -> None:
+    report, _ = report_of(lane, UNSHIPPED, lambda _, document: document["files"][0].pop("url"))
+    assert report[1] == "  - In pack 1, the field url is missing."
+
+
+def tei_name(backend: str) -> str:
+    return f"tei-1.9.4-2-linux-x86_64-{backend}.tar.gz"
+
+
+def test_one_fault_in_many_packs_is_one_line_with_a_count(lane: Lane) -> None:
+    def break_all(_: Any, document: dict[str, Any]) -> None:
+        for entry in document["files"]:
+            del entry["license"]
+        document["files"][0]["build"] = "2"
+        document["files"][1]["build"] = "2"
+
+    report, _ = report_of(lane, TEI_RELEASE, break_all)
+    first, second = tei_name("cuda-sm100"), tei_name("cuda-sm120")
+    third = tei_name("cuda-sm75")
+    assert report == [
+        f"{TEI_HEAD}The manifest has these faults:",
+        f"  - In 2 packs, the field build is not a whole number: {first}, {second}.",
+        f"  - In 7 packs, the field license is missing: {first}, {second}, {third} and 4 more.",
+        CHECK_FIX,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("change", "lines"),
+    [
+        pytest.param(
+            lambda _, d: d.update(files=7),
+            ["The manifest has this fault:", "  - The field files is not a list."],
+            id="files-not-a-list",
+        ),
+        pytest.param(
+            lambda _, d: d.update(files=["x"]),
+            ["The manifest has this fault:", "  - In pack 1, an entry is not an object."],
+            id="entry-not-an-object",
+        ),
+    ],
+)
+def test_a_wrong_shape_is_a_plain_sentence(lane: Lane, change: Any, lines: list[str]) -> None:
+    report, _ = report_of(lane, UNSHIPPED, change)
+    assert report == [ROCM_HEAD + lines[0], *lines[1:], CHECK_FIX]
+
+
+@pytest.mark.parametrize(
+    ("manifest", "sentence"),
+    [
+        ("{not", "The manifest is not JSON (line 1, column 2)."),
+        ("[]", "The manifest is not a JSON object."),
+    ],
+)
+def test_a_manifest_that_is_not_a_json_object_is_said_so(
+    lane: Lane, manifest: str, sentence: str
+) -> None:
+    lane.publish(UNSHIPPED)
+    lane.repository.manifests[UNSHIPPED] = manifest
+    done = lane.run()
+    assert done.failed() == [ROCM_HEAD + sentence]
+    assert CHECK_FIX in done.lines
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "sentence"),
+    [
+        ("sha256", "0" * 64, "the sha256 or size is not the release asset's."),
+        ("url", f"{PACKAGES_URL}another-tag/{ROCM}", "the url is not the release asset's."),
+    ],
+)
+def test_a_plain_sentence_stays_as_it_is(
+    lane: Lane, field: str, value: str, sentence: str
+) -> None:
+    report, raw = report_of(
+        lane, UNSHIPPED, lambda _, document: document["files"][0].update({field: value})
+    )
+    assert report == [f"{ROCM_HEAD}{ROCM}: {sentence}", CHECK_FIX]
+    assert raw == f"raw {ROCM}: {sentence}"
+
+
+def test_a_missing_manifest_says_to_publish_it(lane: Lane) -> None:
+    lane.publish(UNSHIPPED, manifest=False)
+    done = lane.run()
+    assert done.lines[:3] == [
+        f"{ROCM_HEAD}the release has no engine-manifest.json.",
+        "fix Publish the release again in tobocop2/lilbee-engine-packs with its "
+        "engine-manifest.json.",
+        "raw the release has no engine-manifest.json.",
+    ]
