@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import BaseModel, ValidationError
 
 from lilbee.providers.fleet.engine_record import PACKAGES_URL, build_manifests
 from tests._pack_tools import (
@@ -170,7 +171,7 @@ def test_a_new_build_without_a_manifest_fails_the_batch(lane: Lane) -> None:
     done = lane.run()
     assert done.code == 1
     assert done.failed() == [
-        f"failed llama.cpp: {UNSHIPPED}: the release has no engine-manifest.json."
+        f"failed llama.cpp: {UNSHIPPED}: The release has no engine-manifest.json."
     ]
     assert done.rows == committed()
 
@@ -319,7 +320,7 @@ def test_a_new_pinned_version_without_a_manifest_fails_the_batch(lane: Lane) -> 
     done = lane.run(pins)
     assert done.code == 1
     assert done.failed() == [
-        "failed TEI: engine-packs-20270104-tei: the release has no engine-manifest.json."
+        "failed TEI: engine-packs-20270104-tei: The release has no engine-manifest.json."
     ]
     assert done.rows == committed()
 
@@ -362,9 +363,21 @@ def test_of_two_git_versions_the_one_released_later_is_kept(lane: Lane) -> None:
     assert set(versions) == {"0+git000000000001", "0+git555555555555"}
 
 
-CHECK_FIX = (
-    "fix Check the release against the cause. Then publish a corrected release in "
-    "tobocop2/lilbee-engine-packs, or change lilbee so that it reads this one."
+BATCH_FIX = (
+    "fix In tobocop2/lilbee-engine-packs, raise the build number of each affected cell in "
+    "cells.yml and publish a new batch. Then delete the bad release if the pack list holds none "
+    "of its packs."
+)
+UNKNOWN_FIX = (
+    "fix If the release is right, make lilbee read it in tools/pack_manifest.py. If it is wrong, "
+    "raise the build number of each affected cell in cells.yml of tobocop2/lilbee-engine-packs "
+    "and publish a new batch."
+)
+NEWER_FIX = "fix Make lilbee read format 3 in tools/pack_manifest.py. The release needs no change."
+OLDER_FIX = (
+    "fix This release is older than lilbee, which reads format 2 only. If lilbee needs its packs, "
+    "raise their build numbers in cells.yml of tobocop2/lilbee-engine-packs and publish a new "
+    "batch. If not, take no action, and keep the release, because an installed lilbee can use it."
 )
 ROCM_HEAD = f"failed llama.cpp: {UNSHIPPED}: "
 TEI_HEAD = f"failed TEI: {TEI_RELEASE}: "
@@ -381,16 +394,16 @@ def report_of(lane: Lane, tag: str, change: Any) -> tuple[list[str], str]:
 
 
 @pytest.mark.parametrize(
-    ("schema", "stated"),
+    ("schema", "stated", "fix"),
     [
-        (1, "is in format 1"),
-        (3, "is in format 3"),
-        ("2", 'is in format "2"'),
-        (None, "states no format number"),
+        (1, "is in format 1", OLDER_FIX),
+        (3, "is in format 3", NEWER_FIX),
+        ("2", 'is in format `"2"`', BATCH_FIX),
+        (None, "states no format number", BATCH_FIX),
     ],
 )
 def test_another_format_is_one_sentence_and_no_field_errors(
-    lane: Lane, capsys: pytest.CaptureFixture, schema: object, stated: str
+    lane: Lane, capsys: pytest.CaptureFixture, schema: object, stated: str, fix: str
 ) -> None:
     def other_format(_: Any, document: dict[str, Any]) -> None:
         document["files"][0].update(file="x", build="4")
@@ -401,9 +414,8 @@ def test_another_format_is_one_sentence_and_no_field_errors(
 
     report, raw = report_of(lane, UNSHIPPED, other_format)
     assert report == [
-        f"{ROCM_HEAD}The manifest of {UNSHIPPED} {stated}, and lilbee reads format 2.",
-        "fix If the release is right, make lilbee read its format. If not, publish the release "
-        "again in tobocop2/lilbee-engine-packs in format 2.",
+        f"{ROCM_HEAD}The manifest of `{UNSHIPPED}` {stated}, and lilbee reads format 2.",
+        fix,
     ]
     assert "validation error" in raw and "files.0.build" in raw
 
@@ -417,29 +429,34 @@ def test_the_whole_error_goes_to_the_log(
 
 
 @pytest.mark.parametrize(
-    ("field", "value", "sentence"),
+    ("field", "value", "sentence", "fix"),
     [
-        ("build", "4", "the field build is not a whole number"),
-        ("build", 0, "the field build must be at least 1"),
-        ("size", 0, "the field size must be more than 0"),
-        ("version", 4, "the field version is not text"),
-        ("version", "", "the field version is empty"),
-        ("backend", "CPU", "the field backend does not have the form that lilbee reads"),
-        ("engine", "nothing", "the field engine has a value that lilbee does not know"),
-        ("file", "x", "lilbee does not know the field file"),
-        ("min_os", None, "only a Windows row has no min_os"),
+        ("build", "4", "the field build is not a whole number", BATCH_FIX),
+        ("build", 0, "the field build must be at least 1", BATCH_FIX),
+        ("size", 0, "the field size must be more than 0", BATCH_FIX),
+        ("version", 4, "the field version is not text", BATCH_FIX),
+        ("version", "", "the field version is empty", BATCH_FIX),
+        ("backend", "CPU", "the field backend does not have the form that lilbee reads", BATCH_FIX),
+        ("engine", "nothing", "the field engine has a value that lilbee does not know", UNKNOWN_FIX),
+        ("file", "x", "the field `file` is unknown to lilbee", UNKNOWN_FIX),
+        (
+            "min_os",
+            None,
+            "the field min_os must be empty on Windows and set on every other platform",
+            BATCH_FIX,
+        ),
     ],
 )
 def test_one_wrong_field_names_the_pack_and_the_field(
-    lane: Lane, field: str, value: object, sentence: str
+    lane: Lane, field: str, value: object, sentence: str, fix: str
 ) -> None:
     report, _ = report_of(
         lane, UNSHIPPED, lambda _, document: document["files"][0].update({field: value})
     )
     assert report == [
         f"{ROCM_HEAD}The manifest has this fault:",
-        f"  - In {ROCM}, {sentence}.",
-        CHECK_FIX,
+        f"  - In `{ROCM}`, {sentence}.",
+        fix,
     ]
 
 
@@ -449,7 +466,7 @@ def test_a_missing_url_names_the_pack_by_position(lane: Lane) -> None:
 
 
 def tei_name(backend: str) -> str:
-    return f"tei-1.9.4-2-linux-x86_64-{backend}.tar.gz"
+    return f"`tei-1.9.4-2-linux-x86_64-{backend}.tar.gz`"
 
 
 def test_one_fault_in_many_packs_is_one_line_with_a_count(lane: Lane) -> None:
@@ -466,7 +483,7 @@ def test_one_fault_in_many_packs_is_one_line_with_a_count(lane: Lane) -> None:
         f"{TEI_HEAD}The manifest has these faults:",
         f"  - In 2 packs, the field build is not a whole number: {first}, {second}.",
         f"  - In 7 packs, the field license is missing: {first}, {second}, {third} and 4 more.",
-        CHECK_FIX,
+        BATCH_FIX,
     ]
 
 
@@ -487,7 +504,7 @@ def test_one_fault_in_many_packs_is_one_line_with_a_count(lane: Lane) -> None:
 )
 def test_a_wrong_shape_is_a_plain_sentence(lane: Lane, change: Any, lines: list[str]) -> None:
     report, _ = report_of(lane, UNSHIPPED, change)
-    assert report == [ROCM_HEAD + lines[0], *lines[1:], CHECK_FIX]
+    assert report == [ROCM_HEAD + lines[0], *lines[1:], BATCH_FIX]
 
 
 @pytest.mark.parametrize(
@@ -504,30 +521,115 @@ def test_a_manifest_that_is_not_a_json_object_is_said_so(
     lane.repository.manifests[UNSHIPPED] = manifest
     done = lane.run()
     assert done.failed() == [ROCM_HEAD + sentence]
-    assert CHECK_FIX in done.lines
+    assert BATCH_FIX in done.lines
 
 
 @pytest.mark.parametrize(
     ("field", "value", "sentence"),
     [
-        ("sha256", "0" * 64, "the sha256 or size is not the release asset's."),
-        ("url", f"{PACKAGES_URL}another-tag/{ROCM}", "the url is not the release asset's."),
+        ("sha256", "0" * 64, f"The sha256 or size of `{ROCM}` is not that of the release asset."),
+        (
+            "url",
+            f"{PACKAGES_URL}another-tag/{ROCM}",
+            f"The url of `{ROCM}` is not that of its release asset.",
+        ),
     ],
 )
 def test_a_plain_sentence_stays_as_it_is(lane: Lane, field: str, value: str, sentence: str) -> None:
     report, raw = report_of(
         lane, UNSHIPPED, lambda _, document: document["files"][0].update({field: value})
     )
-    assert report == [f"{ROCM_HEAD}{ROCM}: {sentence}", CHECK_FIX]
-    assert raw == f"raw {ROCM}: {sentence}"
+    assert report == [ROCM_HEAD + sentence, BATCH_FIX]
+    assert raw == f"raw {sentence}"
 
 
-def test_a_missing_manifest_says_to_publish_it(lane: Lane) -> None:
+def test_a_missing_manifest_says_to_publish_a_new_batch(lane: Lane) -> None:
     lane.publish(UNSHIPPED, manifest=False)
     done = lane.run()
     assert done.lines[:3] == [
-        f"{ROCM_HEAD}the release has no engine-manifest.json.",
-        "fix Publish the release again in tobocop2/lilbee-engine-packs with its "
-        "engine-manifest.json.",
-        "raw the release has no engine-manifest.json.",
+        f"{ROCM_HEAD}The release has no engine-manifest.json.",
+        BATCH_FIX,
+        "raw The release has no engine-manifest.json.",
     ]
+
+
+def _rename_the_first(_: Any, document: dict[str, Any]) -> None:
+    entry = document["files"][0]
+    entry["url"] = entry["url"].replace("-rocm.", "-vulkan.")
+
+
+@pytest.mark.parametrize(
+    ("change", "lines"),
+    [
+        pytest.param(
+            lambda _, d: d["files"].clear(),
+            [f"- Not in the manifest: `{ROCM}`."],
+            id="not-in-the-manifest",
+        ),
+        pytest.param(
+            _list_an_absent_pack,
+            [f"- Not in the release: `{ROCM.replace('-rocm.', '-vulkan.')}`."],
+            id="not-in-the-release",
+        ),
+        pytest.param(
+            lambda _, d: d["files"].append(d["files"][0]),
+            [f"- Listed more than once: `{ROCM}`."],
+            id="listed-twice",
+        ),
+        pytest.param(
+            _rename_the_first,
+            [
+                f"- Not in the manifest: `{ROCM}`.",
+                f"- Not in the release: `{ROCM.replace('-rocm.', '-vulkan.')}`.",
+            ],
+            id="renamed",
+        ),
+    ],
+)
+def test_a_manifest_that_lists_other_packs_names_them(
+    lane: Lane, change: Any, lines: list[str]
+) -> None:
+    report, _ = report_of(lane, UNSHIPPED, change)
+    assert report == [
+        f"{ROCM_HEAD}The manifest does not list exactly the packs of the release.",
+        *(f"  {line}" for line in lines),
+        BATCH_FIX,
+    ]
+
+
+def test_an_unknown_top_level_field_starts_a_sentence(lane: Lane) -> None:
+    report, _ = report_of(lane, UNSHIPPED, lambda _, d: d.update(note="x"))
+    assert report[1:] == ["  - The field `note` is unknown to lilbee.", UNKNOWN_FIX]
+
+
+def test_text_of_a_manifest_stays_inside_inline_code(lane: Lane) -> None:
+    def hostile(_: Any, document: dict[str, Any]) -> None:
+        entry = document["files"][0]
+        entry["url"] = entry["url"].rsplit("/", 1)[0] + "/@tobocop2`<x>.tar.gz"
+        entry["a`@b"] = 1
+
+    report, _ = report_of(lane, UNSHIPPED, hostile)
+    assert report[1] == "  - In `@tobocop2'<x>.tar.gz`, the field `a'@b` is unknown to lilbee."
+
+
+class _Flag(BaseModel):
+    on: bool
+
+
+def test_a_fault_of_another_type_is_still_a_sentence() -> None:
+    with pytest.raises(ValidationError) as caught:
+        _Flag(on="perhaps")
+    assert apply_tool.faults(caught.value, []).splitlines()[1] == (
+        "- The field on has a value that lilbee does not accept."
+    )
+
+
+def test_another_error_says_to_judge_the_release(
+    lane: Lane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(*_: Any) -> None:
+        raise ValueError("No pack of this kind.")
+
+    monkeypatch.setattr(apply_tool, "check_manifest", fail)
+    report, _ = report_of(lane, UNSHIPPED, lambda _, d: None)
+    assert report == [f"{ROCM_HEAD}No pack of this kind.", UNKNOWN_FIX]

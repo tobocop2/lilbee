@@ -155,7 +155,7 @@ def test_an_unknown_field_is_refused() -> None:
     ("platform", "floor"), [("linux-x86_64", None), ("windows-x86_64", "2.34")]
 )
 def test_only_a_windows_row_has_no_floor(platform: str, floor: str | None) -> None:
-    with pytest.raises(PackRecordError, match=r"^row 1: the row: .*only a Windows row"):
+    with pytest.raises(PackRecordError, match=r"^row 1: the row: .*must be empty on Windows and set on every other"):
         build_manifests([row(platform=platform, min_os=floor)])
 
 

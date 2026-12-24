@@ -7,7 +7,8 @@ setup() {
   export GH_LOG="${BATS_TEST_TMPDIR}/gh.log" ISSUES="${BATS_TEST_TMPDIR}/issues.json" VIEW="${BATS_TEST_TMPDIR}/view.json"
   mkdir -p "${BIN}"
   printf '%s\n' '#!/usr/bin/env bash' 'echo "$*" >> "${GH_LOG}"' 'case "$1 $2" in' \
-    '  "issue list") cat "${ISSUES}" ;;' '  "issue view") cat "${VIEW}" ;;' '  "issue create") exit "${CREATE_STATUS:-0}" ;;' 'esac' > "${BIN}/gh"
+    '  "issue list") cat "${ISSUES}" ;;' '  "issue view") cat "${VIEW}" ;;' \
+    '  "issue create") while [ "$1" != "--body-file" ]; do shift; done; cat "$2" >> "${GH_LOG}"; exit "${CREATE_STATUS:-0}" ;;' 'esac' > "${BIN}/gh"
   printf '%s\n' '#!/usr/bin/env bash' '[ "$*" = "run python tools/apply_pack_manifests.py" ] || exit 9' \
     'printf "%s" "${TOOL_OUTPUT-}"' 'exit "${TOOL_STATUS:-0}"' > "${BIN}/uv"
   chmod +x "${BIN}/gh" "${BIN}/uv"

@@ -9,6 +9,7 @@ setup() {
   mkdir -p "${BIN}"
   printf '%s\n' '#!/usr/bin/env bash' 'echo "token=${GH_TOKEN-} $*" >> "${GH_LOG}"' 'case "$1 $2" in' \
     '  "issue list") cat "${ISSUES}" ;;' '  "issue view") cat "${VIEW}" ;;' \
+    '  "issue create") exit "${CREATE_STATUS:-0}" ;;' \
     '  "workflow run") exit "${DISPATCH_STATUS:-0}" ;;' 'esac' > "${BIN}/gh"
   printf '%s\n' '#!/usr/bin/env bash' '[ "$*" = "run python tools/unpublished_packs.py" ] || exit 9' \
     'printf "%s" "${MISSING-}"' 'exit "${LIST_STATUS:-0}"' > "${BIN}/uv"
@@ -45,13 +46,13 @@ start() {
 @test "a build that cannot start opens the issue of its engine" {
   DISPATCH_STATUS=1 start 'bumped TEI: {"TEI_TAG": "v2"}'
   [ "$status" -eq 0 ]
-  grep -q '^token=own issue create --title Engine pack failed: TEI, build did not start --body ## Problem' "${GH_LOG}"
+  grep -q '^token=own issue create --title Engine pack failed: TEI, build did not start --body-file ' "${GH_LOG}"
 }
 
 @test "a held engine opens the issue of that engine with the reason" {
   start 'held OpenVINO Model Server: v9 has no x.tar.gz'
   [ "$status" -eq 0 ]
-  grep -qF -- "issue create --title Engine pack failed: OpenVINO Model Server, held at the old version --body ## Problem" "${GH_LOG}"
+  grep -qF -- "issue create --title Engine pack failed: OpenVINO Model Server, held at the old version --body-file " "${GH_LOG}"
 }
 
 @test "an engine without a pack name stops the script" {
@@ -65,7 +66,7 @@ start() {
   echo '{"body": "first", "comments": []}' > "${VIEW}"
   run bash "${REPO_ROOT}/scripts/engine_pack_issue.sh" TEI what p c f second
   [ "$status" -eq 0 ]
-  grep -qF -- "issue comment 4 --body ## Problem" "${GH_LOG}"
+  grep -qF -- "issue comment 4 --body-file " "${GH_LOG}"
   run grep -qF "issue create" "${GH_LOG}"
   [ "$status" -ne 0 ]
 }
@@ -88,8 +89,8 @@ start() {
   run bash "${REPO_ROOT}/scripts/report_unpublished_packs.sh"
   [ "$status" -eq 0 ]
   [ "$(grep -c "issue create" "${GH_LOG}")" -eq 2 ]
-  grep -qF -- "token=own issue create --title Engine pack failed: ik_llama.cpp, no published wheel --body ## Problem" "${GH_LOG}"
-  grep -qF -- "issue create --title Engine pack failed: OpenVINO Model Server, no published wheel --body ## Problem" "${GH_LOG}"
+  grep -qF -- "token=own issue create --title Engine pack failed: ik_llama.cpp, no published wheel --body-file " "${GH_LOG}"
+  grep -qF -- "issue create --title Engine pack failed: OpenVINO Model Server, no published wheel --body-file " "${GH_LOG}"
 }
 
 @test "an unpublished pack with an open issue gets a comment on it" {
@@ -97,7 +98,7 @@ start() {
   echo '{"body": "first", "comments": []}' > "${VIEW}"
   MISSING='TEI: 3.0.0' run bash "${REPO_ROOT}/scripts/report_unpublished_packs.sh"
   [ "$status" -eq 0 ]
-  grep -qF -- "issue comment 4 --body" "${GH_LOG}"
+  grep -qF -- "issue comment 4 --body-file " "${GH_LOG}"
   run grep -qF "issue create" "${GH_LOG}"
   [ "$status" -ne 0 ]
 }
@@ -112,4 +113,17 @@ start() {
   MISSING='TEI: 3.0.0' LIST_STATUS=1 run bash "${REPO_ROOT}/scripts/report_unpublished_packs.sh"
   [ "$status" -ne 0 ]
   [ ! -e "${GH_LOG}" ]
+}
+
+@test "a report that fails stops no later build, and the script fails" {
+  CREATE_STATUS=1 DISPATCH_STATUS=1 start 'held OpenVINO: a' 'held mlx-lm: b' 'bumped TEI: {}' 'bumped Lemonade: {}'
+  [ "$status" -eq 1 ]
+  [ "$(grep -c ' issue create ' "${GH_LOG}")" -eq 4 ]
+  [ "$(grep -c ' workflow run ' "${GH_LOG}")" -eq 2 ]
+}
+
+@test "a report that fails stops no later report of a missing pack" {
+  CREATE_STATUS=1 MISSING=$'TEI: 3.0.0\nLemonade: 6.0.0\n' run bash "${REPO_ROOT}/scripts/report_unpublished_packs.sh"
+  [ "$status" -eq 1 ]
+  [ "$(grep -c ' issue create ' "${GH_LOG}")" -eq 2 ]
 }

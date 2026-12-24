@@ -33,9 +33,11 @@ step_env() {  # workflow job step-name variable
 @test "the watch opens an issue for an unpublished pack" {
   stub uv $'Lemonade: 6.0.0\n'
   stub gh '[]'
+  # The body of the issue is in a file that the call names.
+  echo 'for arg in "$@"; do [ ! -f "${arg}" ] || cat "${arg}" >> "${CALLS}"; done' >> "${BIN}/gh"
   run_step "${WATCH}" watch "Report each pack that is not published" "${REPO_ROOT}"
   [ "$status" -eq 0 ]
-  grep -qF -- "gh issue create --title Engine pack failed: Lemonade, no published wheel --body ## Problem" "${CALLS}"
+  grep -qF -- "gh issue create --title Engine pack failed: Lemonade, no published wheel --body-file " "${CALLS}"
   grep -qF -- "Version 6.0.0 has no published wheel" "${CALLS}"
   [ "$(yq -r '.jobs.watch.env.GH_TOKEN' "${WATCH}")" = '${{ github.token }}' ]
   [ "$(yq -r '.permissions.issues' "${WATCH}")" = "write" ]

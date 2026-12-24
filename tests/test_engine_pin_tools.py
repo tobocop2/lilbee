@@ -329,7 +329,12 @@ def test_each_pack_moves_to_its_newest_release(
         ("openvino", "held OpenVINO: 2099.1.0 has no cp312 manylinux_2_28 wheel"),
         ("genai", "held OpenVINO Model Server: versions.mk of v2031.1.0 names no"),
         ("no-mlx", "held mlx-lm: no mlx release has files for"),
-        ("lock", "held mlx-lm: mlx-lm 9.0.0 does not resolve with these mlx files: no solution"),
+        (
+            "lock",
+            "held mlx-lm: mlx-lm 9.0.0 does not resolve with these mlx files: no solution "
+            + "because " * 60
+            + "end\n",
+        ),
     ],
 )
 def test_an_engine_that_cannot_move_whole_is_held_by_name(
@@ -355,7 +360,7 @@ def test_an_engine_that_cannot_move_whole_is_held_by_name(
         served |= _pypi("mlx", **{"9.0.0": [_file("x", yanked=True)], "8.0.0": [_file("x")]})
     if answers == "lock":
         served |= _pypi("mlx-lm", **{"9.0.0": [_file("x")]})
-        failed = subprocess.CompletedProcess([], 1, "", "no solution")
+        failed = subprocess.CompletedProcess([], 1, "", "no solution\n  " + "because " * 60 + "end\n")
         monkeypatch.setattr(bump.subprocess, "run", lambda *_, **__: failed)
     _serve(monkeypatch, served)
     before = gen.read_pins(tree)

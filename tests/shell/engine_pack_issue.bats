@@ -9,11 +9,11 @@ setup() {
   mkdir -p "${BIN}"
   # Records each call, and keeps the body of each posted issue or comment in a file.
   printf '%s\n' '#!/usr/bin/env bash' 'echo "$1 $2 ${3-}" >> "${GH_LOG}"' 'case "$1 $2" in' \
-    '  "issue list") cat "${ISSUES}" ;;' '  "issue view") cat "${VIEW}.$3" 2>/dev/null || cat "${VIEW}" ;;' \
+    '  "issue list") cat "${ISSUES}" ;;' '  "issue view") [ -z "${VIEW_FAILS-}" ] || exit 1; cat "${VIEW}.$3" 2>/dev/null || cat "${VIEW}" ;;' \
     '  "workflow run") exit 1 ;;' \
     '  "issue create" | "issue comment")' \
-    '    while [ "$1" != "--body" ]; do [ "$1" != "--title" ] || echo "title: $2" >> "${GH_LOG}"; shift; done' \
-    '    printf "%s" "$2" > "${POSTED}" ;;' 'esac' > "${BIN}/gh"
+    '    while [ "$1" != "--body-file" ]; do [ "$1" != "--title" ] || echo "title: $2" >> "${GH_LOG}"; shift; done' \
+    '    cat "$2" > "${POSTED}" ;;' 'esac' > "${BIN}/gh"
   printf '%s\n' '#!/usr/bin/env bash' 'printf "%s" "${TOOL_OUTPUT-}"' 'exit "${TOOL_STATUS:-0}"' > "${BIN}/uv"
   chmod +x "${BIN}/gh" "${BIN}/uv"
   PATH="${BIN}:${PATH}"
@@ -29,7 +29,7 @@ setup() {
 # posted_is <problem> <cause> <fix> <raw>: the posted body is exactly this.
 posted_is() {
   local expected
-  expected="$(printf '## Problem\n\n%s\n\n## Cause\n\n%s\n\n## Fix\n\n%s\n\n%s\n\n<details>\n<summary>Raw message of the job</summary>\n\n%s\n\n</details>' \
+  expected="$(printf '## Problem\n\n%s\n\n## Cause\n\n%s\n\n## Fix\n\n%s\n\n%s\n\n<details>\n<summary>Raw message of the job</summary>\n\n```\n%s\n```\n\n</details>' \
     "$1" "$2" "$3" "${RUN_LINK}" "$4")"
   diff <(printf '%s' "${expected}") "${POSTED}"
 }
@@ -167,7 +167,7 @@ skipped ${PACK}: the pins name another version
   [ "$status" -eq 0 ]
   grep -qxF "title: Engine pack failed: OpenVINO Model Server, held at the old version" "${GH_LOG}"
   posted_is "The weekly sync did not move OpenVINO Model Server to its newest release, so no newer pack is built." \
-    "The sync reports: v9 has no x.tar.gz." \
+    "The sync reports:"$'\n\n'"    v9 has no x.tar.gz" \
     "Check the newest release of OpenVINO Model Server. If it is complete now, the next weekly sync takes it. If not, change the pack build or the pin rule of the engine for this release." \
     "The weekly sync held this engine, so no newer pack is built: v9 has no x.tar.gz"
 }
@@ -179,7 +179,7 @@ skipped ${PACK}: the pins name another version
   grep -qxF "title: Engine pack failed: TEI, build did not start" "${GH_LOG}"
   posted_is "The weekly sync moved the pin of TEI, but the pack build did not start." \
     "GitHub did not accept the start of the build workflow in tobocop2/lilbee-engine-packs at lilbee commit 0123456789abcdef. The log of the job holds the error." \
-    "Check that the token for tobocop2/lilbee-engine-packs is valid. Then start its build-packs workflow by hand with engine tei and lilbee commit 0123456789abcdef." \
+    "Read the error in the log of the job and correct it. Then start one build by hand, as the README of tobocop2/lilbee-engine-packs says: run its build workflow with the inputs engine \`tei\`, lilbee_ref \`0123456789abcdef\` and tag_suffix \`tei-0123456789ab\`." \
     'The weekly sync could not start the pack build in tobocop2/lilbee-engine-packs for TEI: {"TEI_TAG": "v2"} at lilbee commit 0123456789abcdef.'
 }
 
@@ -193,4 +193,60 @@ skipped ${PACK}: the pins name another version
     "The job cannot know why. A build of the pack failed, did not run, or did not publish." \
     "Read the build runs: ${runs}. Then run the build again, or correct the failure that it reports." \
     "Version 3.0.0 has no published wheel in tobocop2/lilbee-engine-packs. Read its build runs: ${runs}"
+}
+
+@test "a held engine that does not resolve says what to change" {
+  printf '%s\n' 'held mlx-lm: mlx-lm 9 does not resolve with these mlx files: no solution' > "${BATS_TEST_TMPDIR}/bump.txt"
+  run bash "${REPO_ROOT}/scripts/start_pack_builds.sh" 0123456789abcdef "${BATS_TEST_TMPDIR}/bump.txt"
+  [ "$status" -eq 0 ]
+  posted_is "The weekly sync did not move mlx-lm to its newest release, so no newer pack is built." \
+    "The sync reports:"$'\n\n'"    mlx-lm 9 does not resolve with these mlx files: no solution" \
+    "Read the requirements of the newest mlx-lm release. If a newer mlx or mlx-lm release corrects them, the next weekly sync takes it. If not, change the mlx rule in tools/bump_engine_pins.py so that it picks versions that resolve together." \
+    "The weekly sync held this engine, so no newer pack is built: mlx-lm 9 does not resolve with these mlx files: no solution"
+}
+
+@test "a comment names the kind of the failure in its first line" {
+  holds "Engine pack failed: TEI, no published wheel" "another failure"
+  run bash "${REPO_ROOT}/scripts/engine_pack_issue.sh" TEI "build did not start" p c f r
+  [ "$status" -eq 0 ]
+  grep -qxF "issue comment 4" "${GH_LOG}"
+  [ "$(head -n 1 "${POSTED}")" = "Failure: build did not start." ]
+  [ "$(sed -n 3p "${POSTED}")" = "## Problem" ]
+}
+
+@test "a raw message with a code fence stays in one longer fence" {
+  run bash "${REPO_ROOT}/scripts/engine_pack_issue.sh" TEI what p c f 'see ``` here </details> @tobocop2'
+  [ "$status" -eq 0 ]
+  [ "$(grep -cxF '````' "${POSTED}")" -eq 2 ]
+  grep -qxF 'see ``` here </details> @tobocop2' "${POSTED}"
+}
+
+@test "an issue that cannot be read gets nothing, and the job fails" {
+  holds "Engine pack failed: llama.cpp, not in the pack list" "${FORMAT_RAW}"
+  format_failure
+  VIEW_FAILS=1 apply
+  [ "$status" -eq 1 ]
+  posted_nothing
+}
+
+@test "a view that fails ends the report with an error" {
+  holds "Engine pack failed: TEI" "x"
+  VIEW_FAILS=1 run bash "${REPO_ROOT}/scripts/engine_pack_issue.sh" TEI what p c f r
+  [ "$status" -ne 0 ]
+  posted_nothing
+}
+
+@test "a raw message above the argument limit of the system is still reported" {
+  export TOOL_STATUS=1
+  TOOL_OUTPUT="failed llama.cpp: ${TAG}: bad
+fix f
+raw $(head -c 200000 /dev/zero | tr '\0' x)
+"
+  printf '%s' "${TOOL_OUTPUT}" > "${BATS_TEST_TMPDIR}/output"
+  unset TOOL_OUTPUT
+  printf '%s\n' '#!/usr/bin/env bash' 'cat "${BATS_TEST_TMPDIR}/output"' 'exit 1' > "${BIN}/uv"
+  apply
+  [ "$status" -eq 1 ]
+  grep -qxF "title: Engine pack failed: llama.cpp, not in the pack list" "${GH_LOG}"
+  [ "$(wc -c < "${POSTED}")" -lt 65536 ]
 }
