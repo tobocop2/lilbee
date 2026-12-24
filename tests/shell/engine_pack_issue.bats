@@ -9,7 +9,7 @@ setup() {
   mkdir -p "${BIN}"
   # Records each call, and keeps the body of each posted issue or comment in a file.
   printf '%s\n' '#!/usr/bin/env bash' 'echo "$1 $2 ${3-}" >> "${GH_LOG}"' 'case "$1 $2" in' \
-    '  "issue list") cat "${ISSUES}" ;;' '  "issue view") cat "${VIEW}" ;;' \
+    '  "issue list") cat "${ISSUES}" ;;' '  "issue view") cat "${VIEW}.$3" 2>/dev/null || cat "${VIEW}" ;;' \
     '  "workflow run") exit 1 ;;' \
     '  "issue create" | "issue comment")' \
     '    while [ "$1" != "--body" ]; do [ "$1" != "--title" ] || echo "title: $2" >> "${GH_LOG}"; shift; done' \
@@ -127,6 +127,17 @@ skipped ${PACK}: the pins name another version
   apply
   grep -qxF "issue comment 4" "${GH_LOG}"
   [ "$(grep -c '^issue create' "${GH_LOG}")" -eq 0 ]
+}
+
+@test "the second of two matching issues can hold the raw message" {
+  jq -n --arg engine "Engine pack failed: llama.cpp, not in the pack list" --arg tag "Engine pack failed: ${TAG}" \
+    '[{number: 4, title: $engine}, {number: 5, title: $tag}]' > "${ISSUES}"
+  jq -n '{body: "another failure", comments: []}' > "${VIEW}.4"
+  jq -n --arg body "${FORMAT_RAW}" '{body: $body, comments: []}' > "${VIEW}.5"
+  format_failure
+  apply
+  [[ "$output" == *"#5 already says this"* ]]
+  posted_nothing
 }
 
 @test "an issue of a longer engine name is not taken for the shorter one" {
