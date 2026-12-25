@@ -14,7 +14,7 @@ _ROOT = pathlib.Path(__file__).resolve().parents[1]
 _COLLECT = _ROOT / "tools/wheel-build/collect_python_licences.py"
 _CHECK = _ROOT / "tools/qa/assert_executable_notices.py"
 _BUILD = _ROOT / "tools/wheel-build/build_lilbee_binary.sh"
-_RELEASE = _ROOT / ".github/workflows/release.yml"
+_WORKFLOWS = _ROOT / ".github/workflows"
 _LIST = _ROOT / "packaging/lilbee-executable/excluded-packages.txt"
 _LGPL = "GNU LESSER GENERAL PUBLIC LICENSE\nVersion 2.1, February 1999\n"
 # The idle licence of pywin32 names the GPL without holding its text.
@@ -182,10 +182,23 @@ def test_the_build_leaves_out_what_the_reader_skips() -> None:
     assert f"--report={_REPORT}" in script
 
 
-def test_the_release_checks_the_built_tree_against_the_same_list_and_report() -> None:
-    steps = yaml.safe_load(_RELEASE.read_text(encoding="utf-8"))["jobs"]["build"]["steps"]
-    (step,) = [s for s in steps if "assert_executable_notices.py" in s.get("run", "")]
+def test_each_workflow_checks_the_built_tree_against_the_same_list_and_report() -> None:
+    steps = [
+        (path.name, step)
+        for path in sorted(_WORKFLOWS.glob("*.y*ml"))
+        for job in yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"].values()
+        for step in job.get("steps", [])
+        if _CHECK.name in step.get("run", "")
+    ]
+    flags = f"--without {_LIST.relative_to(_ROOT).as_posix()} --report {_REPORT}"
 
-    assert f"--without {_LIST.relative_to(_ROOT).as_posix()} --report {_REPORT}" in step["run"]
-    assert "continue-on-error" not in step
-    assert "if" not in step
+    assert [name for name, _ in steps] == [
+        "build-gpu-executables.yml",
+        "build-oldmac-executables.yml",
+        "flatpak-validate.yml",
+        "release.yml",
+    ]
+    for name, step in steps:
+        assert flags in step["run"], name
+        assert "continue-on-error" not in step, name
+        assert "if" not in step, name

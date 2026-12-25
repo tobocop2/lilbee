@@ -727,15 +727,27 @@ def test_the_old_mac_cells_are_not_in_the_release_matrix() -> None:
     assert not names & {c["asset_name"] for c in _oldmac_cells()}
 
 
-def test_the_manylinux_cells_install_the_zstd_that_the_build_script_runs() -> None:
-    steps = _load(_WORKFLOWS / "release.yml")["jobs"]["build"]["steps"]
-    installs = [
-        line.split()
-        for step in steps
-        if step.get("if") == "matrix.container != ''"
-        for line in step["run"].splitlines()
-        if line.strip().startswith("dnf install ")
-    ]
+def _container_builds() -> dict[str, list[dict[str, Any]]]:
+    """The steps of each job that runs the build script inside a container, by workflow name."""
+    return {
+        path.name: job["steps"]
+        for path in _WORKFLOWS.glob("*.y*ml")
+        for job in _load(path)["jobs"].values()
+        if "container" in job
+        and any("build_lilbee_binary.sh" in step.get("run", "") for step in job["steps"])
+    }
+
+
+def test_each_container_build_installs_the_zstd_that_the_build_script_runs() -> None:
+    builds = _container_builds()
 
     assert "zstd -dc " in (_BUILD_DIR / "build_lilbee_binary.sh").read_text(encoding="utf-8")
-    assert any("zstd" in words for words in installs)
+    assert sorted(builds) == ["flatpak-validate.yml", "release.yml"]
+    for name, steps in builds.items():
+        installs = [
+            line.split()
+            for step in steps
+            for line in step.get("run", "").splitlines()
+            if line.strip().startswith("dnf install ")
+        ]
+        assert any("zstd" in words for words in installs), name
