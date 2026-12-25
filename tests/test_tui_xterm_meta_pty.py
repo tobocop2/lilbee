@@ -153,9 +153,13 @@ def _boot(tmp_path: Path) -> _XtermModel:
     terminal = _XtermModel(argv, env)
     # The first screen draws once the app runs; the palette answers once the input thread reads.
     deadline = time.monotonic() + _STEP_TIMEOUT_S * 2
-    while not terminal.palette_opens():
-        assert time.monotonic() < deadline, "the TUI never opened the command palette"
-        assert terminal.child.poll() is None, "the TUI exited while starting"
+    try:
+        while not terminal.palette_opens():
+            assert time.monotonic() < deadline, "the TUI never opened the command palette"
+            assert terminal.child.poll() is None, "the TUI exited while starting"
+    except BaseException:  # A failed start must not leave the app running.
+        terminal.stop()
+        raise
     return terminal
 
 
