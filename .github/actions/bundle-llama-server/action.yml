@@ -112,16 +112,19 @@ runs:
       run: bash tools/wheel-build/build_llama_server.sh
     # The build host has the compiler runtime, so only a bare container proves the bundle closes.
     # ROCm has its own check in the callers. A CUDA server needs a driver, so it is not started.
+    # The runner starts the container: a job that runs inside a container has no docker command.
     - name: The Linux engine resolves on a machine with no compiler runtime
       if: steps.engine.outputs.needs-build == 'true' && runner.os == 'Linux' && inputs.backend != 'rocm'
-      shell: bash
+      uses: docker://ubuntu:22.04
       env:
-        BACKEND: ${{ inputs.backend }}
-      run: |
-        set -euo pipefail
-        no_exec=()
-        case "${BACKEND}" in cu*) no_exec=(--no-exec) ;; esac
-        docker run --rm -v "${PWD}/packaging/engine-wheel/lilbee_engine_llama_cpp/bin:/pack:ro" -v "${PWD}/tools/wheel-build/check_server_minimal.sh:/check.sh:ro" ubuntu:22.04 bash /check.sh --bundle ${no_exec[@]+"${no_exec[@]}"} /pack/llama-server
+        # The runner hands the job's variables to the container; its loader path stays out.
+        LD_LIBRARY_PATH: ""
+      with:
+        entrypoint: bash
+        args: >-
+          /github/workspace/tools/wheel-build/check_server_minimal.sh --bundle
+          ${{ startsWith(inputs.backend, 'cu') && '--no-exec' || '' }}
+          /github/workspace/packaging/engine-wheel/lilbee_engine_llama_cpp/bin/llama-server
     # The mirror is the only place a built engine is stored. Writing it to the
     # Actions cache as well cost ~2.5 GiB of a 10 GiB cap to duplicate what the
     # mirror already holds durably, and that cap is what the Nuitka object

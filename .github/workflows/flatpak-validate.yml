@@ -67,7 +67,7 @@ jobs:
         shell: bash
         run: |
           set -euxo pipefail
-          dnf install -y libxkbcommon-devel libX11-devel libXrandr-devel libXcursor-devel libXi-devel libXinerama-devel mesa-libGL-devel
+          dnf install -y libxkbcommon-devel libX11-devel libXrandr-devel libXcursor-devel libXi-devel libXinerama-devel mesa-libGL-devel zstd
           # Pinned in engine-versions.env so the SDK cannot drift from the
           # one install_gpu_toolkit.sh uses.
           bash tools/wheel-build/fetch_vulkan_sdk.sh /tmp/vulkan-sdk.tar.xz
@@ -109,7 +109,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          uv run --no-sync python tools/qa/assert_executable_notices.py dist
+          uv run --no-sync python tools/qa/assert_executable_notices.py \
+            --without packaging/lilbee-executable/excluded-packages.txt --report build/nuitka-report.xml dist
 
       # The sandbox below runs this executable, so check that it carries the
       # vulkan engine it links before the upload.

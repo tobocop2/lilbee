@@ -2,7 +2,7 @@
 """Copy the licence texts of a frozen Python tree and name its terms.
 
 Usage: collect_python_licences.py [--mpl <mpl>] [--allow-gnu-text <names>] [--index <index>]
-                                  <site-packages> <out> <terms> [<supplied>]
+                                  [--without <list>] <site-packages> <out> <terms> [<supplied>]
        collect_python_licences.py --interpreter <metadata> <tree> <out> <terms>
 
 Each ``*.dist-info`` of <site-packages> is read. Its licence files (the ``licenses`` folder and the
@@ -11,7 +11,9 @@ package whose wheel ships no licence file takes the file that <supplied> names f
 package, ``<name>-<version> <path>``, with the path relative to the folder of <supplied>. A line
 ``<name>-<version> <path> replaces <file>`` writes the supplied text over <file> of the dist-info,
 in the tree as well as in the copy, for a wheel whose own file covers libraries it does not hold. The
-SPDX terms of every package are written to <terms>, one for each line. The script stops when a
+SPDX terms of every package are written to <terms>, one for each line. A package whose metadata
+declares no licence takes the terms from the titles of its licence files, when every file opens with
+a title that the script knows. The script stops when a
 package names a GPL-family licence, names no licence that it can read, ships no licence file, or
 holds a GNU licence heading. A licence file also stops it when its text anywhere holds the GNU
 licence title that the engine store refuses, so a tree the store would refuse never becomes a
@@ -24,9 +26,15 @@ With ``--mpl <mpl>`` the script also writes the ``<name>-<version>`` of each pac
 MPL-2.0 to <mpl>, one for each line, for mpl_pypi_notice.py. The file is empty when no package does.
 
 With ``--allow-gnu-text <names>`` a licence file of a package that <names> lists may hold a GNU
-licence text: the file of a wheel that bundles libraries under the GCC runtime exception. <names> holds
-one package name for each line, and ``#`` starts a comment. The option does not touch the copyleft
-test of the declared licence, so a package that names a GPL-family licence still stops the script.
+licence text: the file of a wheel that bundles libraries under a linking exception. A line of <names>
+holds one package name, or one file as ``<distribution> <path in the dist-info> <sha256>``, and ``#``
+starts a comment. A listed file stops the script when its sha256 changes. The hash is of the file with
+LF line ends. The option does not touch the copyleft test of the declared licence, so a package that
+names a GPL-family licence still stops the script.
+
+With ``--without <list>`` the script neither reads nor copies the licence texts under
+``licenses/<package>/`` of a distribution. <list> holds one ``<distribution> <package>`` for each
+line: the packages that the build leaves out of the executable.
 
 With ``--index <index>`` the script writes the ``<name>-<version>`` of each package that it collected
 to <index>, one for each line, under a heading line.
@@ -44,6 +52,7 @@ which must exist.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
@@ -70,6 +79,7 @@ NAMES = {
     "apache software license": "Apache-2.0",
     "apache 2.0 license": "Apache-2.0",
     "apache license 2.0": "Apache-2.0",
+    "apache license, version 2.0": "Apache-2.0",
     "3-clause bsd license": "BSD-3-Clause",
     "2-clause bsd license": "BSD-2-Clause",
     "isc license": "ISC",
@@ -77,6 +87,8 @@ NAMES = {
     "mozilla public license 2.0 (mpl 2.0)": "MPL-2.0",
 }
 BSD_CLASSIFIER = "bsd license"
+# The title that opens a licence text, read for a package whose metadata declares no licence.
+TITLES = {"Apache-2.0": re.compile(r"\s*Apache License\s+Version 2\.0\b")}
 
 
 def _fields(metadata: str) -> dict[str, list[str]]:
@@ -92,8 +104,14 @@ def _bsd_term(texts: list[str]) -> str:
     return "BSD-3-Clause" if any("neither the name" in t.lower() for t in texts) else "BSD-2-Clause"
 
 
+def _title_terms(texts: list[str]) -> list[str]:
+    """The SPDX terms of the licence titles; empty when a text opens with no known title."""
+    found = [next((term for term, title in TITLES.items() if title.match(t)), "") for t in texts]
+    return sorted(set(found)) if all(found) else []
+
+
 def _terms(fields: dict[str, list[str]], texts: list[str]) -> list[str]:
-    """The SPDX terms that a package declares; empty when none can be read."""
+    """The SPDX terms of a package; empty when none can be read. A declared licence wins."""
     if expression := next(iter(fields.get("License-Expression", [])), ""):
         return [t.strip("() ") for t in JOINER.split(expression) if t.strip("() ")]
     short = next(iter(fields.get("License", [])), "")
@@ -102,18 +120,24 @@ def _terms(fields: dict[str, list[str]], texts: list[str]) -> list[str]:
             return [NAMES[short.lower()]]
         if re.fullmatch(r"[A-Za-z0-9.+-]+( (AND|OR) [A-Za-z0-9.+-]+)*", short):
             return JOINER.split(short)
+    classifiers = [c for c in fields.get("Classifier", []) if c.startswith("License ::")]
+    if not short and not classifiers:
+        return _title_terms(texts)
     found = []
-    for classifier in fields.get("Classifier", []):
-        if not classifier.startswith("License ::"):
-            continue
+    for classifier in classifiers:
         name = classifier.rsplit("::", 1)[-1].strip().lower()
         found.append(_bsd_term(texts) if name == BSD_CLASSIFIER else NAMES.get(name, ""))
     return [t for t in found if t]
 
 
-def _licence_files(dist: Path) -> list[Path]:
+def _licence_files(dist: Path, left_out: frozenset[str]) -> list[Path]:
     top = [p for p in dist.iterdir() if p.is_file() and LICENCE_FILE.search(p.name)]
-    folder = [p for p in (dist / "licenses").rglob("*") if p.is_file()]
+    licences = dist / "licenses"
+    folder = [
+        p
+        for p in licences.rglob("*")
+        if p.is_file() and p.relative_to(licences).parts[0] not in left_out
+    ]
     return sorted(top + folder)
 
 
@@ -154,14 +178,57 @@ def _normal(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def _allowed(path: Path | None) -> frozenset[str]:
-    """The package names that <path> lists, in the form of PEP 503."""
+def _listed(path: Path | None) -> list[str]:
+    """The lines of <path> without comments and blank lines."""
     if path is None:
-        return frozenset()
+        return []
     lines = (
         line.split("#", 1)[0].strip() for line in path.read_text(encoding="utf-8").splitlines()
     )
-    return frozenset(_normal(line) for line in lines if line)
+    return [line for line in lines if line]
+
+
+def _allowed(path: Path | None) -> tuple[frozenset[str], dict[str, dict[str, str]]]:
+    """The package names that <path> lists, and the sha256 of each file it lists, by distribution."""
+    names: set[str] = set()
+    files: dict[str, dict[str, str]] = {}
+    for line in _listed(path):
+        match line.split():
+            case [package]:
+                names.add(_normal(package))
+            case [package, inner, digest]:
+                files.setdefault(_normal(package), {})[inner] = digest
+            case _:
+                raise SystemExit(f"collect_python_licences: cannot read the allowed line {line!r}")
+    return frozenset(names), files
+
+
+def _digest(path: Path) -> str:
+    """The sha256 of <path> with LF line ends."""
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
+def _gnu_problem(
+    dist: Path, path: Path, head: str, whole_package: bool, pins: dict[str, str]
+) -> str | None:
+    """Why the GNU text rule stops <path>; None when it does not."""
+    shown = path.relative_to(dist).as_posix() if path.is_relative_to(dist) else path.name
+    if shown in pins:
+        if _digest(path) == pins[shown]:
+            return None
+        return f"{shown} changed since it was read, read it before you change its sha256"
+    if whole_package or not (GNU_HEADING.search(head) or _store_refuses(path)):
+        return None
+    return f"{shown} holds a GNU licence text"
+
+
+def _left_out(path: Path | None) -> dict[str, frozenset[str]]:
+    """The packages that <path> lists for each distribution name."""
+    found: dict[str, set[str]] = {}
+    for line in _listed(path):
+        distribution, package = line.split()
+        found.setdefault(_normal(distribution), set()).add(package)
+    return {name: frozenset(packages) for name, packages in found.items()}
 
 
 def _problems(
@@ -172,6 +239,8 @@ def _problems(
     mpl: set[str],
     supplied: dict[str, tuple[Path, str | None]],
     allowed_gnu: frozenset[str],
+    left_out: dict[str, frozenset[str]],
+    pinned: dict[str, dict[str, str]],
 ) -> list[str]:
     name = dist.name.removesuffix(".dist-info")
     metadata = dist / "METADATA"
@@ -180,7 +249,8 @@ def _problems(
         if metadata.is_file()
         else {}
     )
-    files = _licence_files(dist)
+    package = _normal(name.rsplit("-", 1)[0])
+    files = _licence_files(dist, left_out.get(package, frozenset()))
     extra, replaced = supplied.pop(name, (None, None))
     copies = {path: _target(dist, out, name, path) for path in files}
     if extra is not None:
@@ -208,12 +278,12 @@ def _problems(
         problems.append(f"{name}: names no licence that this script reads")
     if not files:
         problems.append(f"{name}: ships no licence file")
-    if _normal(name.rsplit("-", 1)[0]) not in allowed_gnu:
-        problems += [
-            f"{name}: {path.name} holds a GNU licence text"
-            for path, text in zip(files, texts, strict=True)
-            if GNU_HEADING.search(text) or _store_refuses(path)
-        ]
+    whole_package, pins = package in allowed_gnu, pinned.get(package, {})
+    problems += [
+        f"{name}: {problem}"
+        for path, text in zip(files, texts, strict=True)
+        if (problem := _gnu_problem(dist, path, text, whole_package, pins))
+    ]
     if not problems:
         collected.append(name)
         terms.update(found)
@@ -245,6 +315,8 @@ def collect(
     out: Path,
     supplied: Path | None = None,
     allowed_gnu: frozenset[str] = frozenset(),
+    left_out: dict[str, frozenset[str]] | None = None,
+    pinned: dict[str, dict[str, str]] | None = None,
 ) -> tuple[set[str], set[str], list[str], list[str]]:
     """The terms, MPL-2.0 packages and collected packages of the tree, and the problems found.
 
@@ -258,7 +330,11 @@ def collect(
     collected: list[str] = []
     named = _supplied(supplied)
     problems = [
-        p for dist in dists for p in _problems(dist, out, collected, terms, mpl, named, allowed_gnu)
+        p
+        for dist in dists
+        for p in _problems(
+            dist, out, collected, terms, mpl, named, allowed_gnu, left_out or {}, pinned or {}
+        )
     ]
     problems += [
         f"{package}: a licence file is supplied for a package the tree does not hold"
@@ -335,7 +411,7 @@ def interpreter_licences(metadata: Path, tree: Path, out: Path) -> tuple[set[str
     return terms, problems
 
 
-OPTIONS = ("--mpl", "--allow-gnu-text", "--index")
+OPTIONS = ("--mpl", "--allow-gnu-text", "--index", "--without")
 
 
 def _take_options(argv: list[str]) -> tuple[dict[str, Path], list[str]]:
@@ -370,9 +446,14 @@ def main(argv: list[str]) -> None:
     if len(argv) not in (3, 4):
         raise SystemExit(__doc__)
     site = Path(argv[0])
-    allowed = _allowed(options.get("--allow-gnu-text"))
+    allowed, pinned = _allowed(options.get("--allow-gnu-text"))
     names, mpl, collected, found = collect(
-        site, Path(argv[1]), Path(argv[3]) if len(argv) == 4 else None, allowed
+        site,
+        Path(argv[1]),
+        Path(argv[3]) if len(argv) == 4 else None,
+        allowed,
+        _left_out(options.get("--without")),
+        pinned,
     )
     _stop(found)
     terms_text = "".join(f"{t}\n" for t in sorted(names))
