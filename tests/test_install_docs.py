@@ -56,6 +56,7 @@ _SITE_ROCM_NOTE = (
     "Linux only. lilbee downloads the ROCm engine pack for a supported AMD card. The pack "
     "needs the NUMA library (<code>libnuma1</code> or <code>numactl-libs</code>)."
 )
+_SITE_BUILD_NOTE = "Linux only. The default build uses Metal on macOS, Vulkan on Windows."
 _SITE_ROCM_NOTES = re.compile(
     r'<div class="variant rocm">(?:(?!<div class="variant ).)*?<p class="variant-note">(.*?)</p>',
     re.DOTALL,
@@ -268,4 +269,4 @@ def test_the_supported_cards_are_the_targets_of_the_rocm_pack() -> None:
 
 def test_the_site_rocm_notes_say_that_lilbee_downloads_the_pack() -> None:
     notes = _SITE_ROCM_NOTES.findall(_claims("site/index.html"))
-    assert notes == [_SITE_ROCM_NOTE] * 3
+    assert notes == [_SITE_BUILD_NOTE] * 3 + [_SITE_ROCM_NOTE] * 3
