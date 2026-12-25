@@ -54,7 +54,7 @@ With `--json`, the CLI, the MCP tool and the REST route return the same five fie
 Each build in `builds` has a `not_run_on` field with the devices of its own cell.
 It also has a `differs_from_pin` field. The field is `true` for a build that is not the build the pin names for this computer. A build that differs stays on disk and runs nothing. If the pin build of the engine is installed too, `engine list` ends the line of the other build with `, differs from the pin`. If the pin build is missing, see below. The Engines tab shows the same words, and keeps Remove on that row.
 
-A llama.cpp pack of the pin version with another checksum is the one exception. It keeps serving until you install the listed pack, and `engine list` prints the command `lilbee engine install llama.cpp`.
+A llama.cpp pack of the pin version and backend with another checksum is the one exception. If lilbee runs its `llama-server` from that pack, the pack keeps serving until you install the listed pack, and `engine list` prints the command `lilbee engine install llama.cpp`. If `LILBEE_LLAMA_SERVER_PATH` is set or lilbee has a bundled engine wheel, that pack does not serve and `engine list` does not mark it.
 
 If lilbee has no record of an engine on a device, the engine is experimental
 there and the line ends with `, experimental: not run on <device>`. The list then

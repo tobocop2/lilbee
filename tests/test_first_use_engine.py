@@ -47,6 +47,8 @@ from lilbee.server.routes import engines as engine_routes
 from tests._archives import PACK_SUFFIX, Kind, Member, program
 from tests._archives import make_pack as make_archive
 from tests._published import pack_row, render_table
+from tests.cli.test_engine_builds import install as install_fx
+from tests.cli.test_engine_builds import record_fx
 
 CELL = "linux-x86_64-cpu"
 NAMED = f"The llama.cpp pack {_PACK_VERSION} for linux-x86_64-cpu is not published yet."
@@ -1077,6 +1079,7 @@ def test_a_pack_of_the_same_version_with_another_checksum_is_named_on_each_surfa
     assert _llama_differs() == [True]
     assert LLAMA.name not in view.not_installed
     assert command in str(view.notice)
+    assert f"llama.cpp {_PACK_VERSION} (cpu) build" in str(view.notice)
 
     cli = CliRunner().invoke(cli_app, ["engine", "list"], env={"COLUMNS": "600"})
     assert cli.exit_code == 0, cli.output
@@ -1119,6 +1122,36 @@ def test_install_replaces_the_pack_that_differs(
     assert _llama_differs() == [False]
     assert engine_service.engine_list().notice is None
     assert fetched == [CELL, CELL]
+
+
+def test_a_set_server_path_that_cannot_be_read_leaves_the_builds_listed(
+    fetched, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first_use.install_pack()
+    _publish_new_pack(tmp_path, monkeypatch)
+    shut = tmp_path / "shut" / "llama-server"
+    monkeypatch.setattr(cfg, "llama_server_path", str(shut))
+    real_is_file = Path.is_file
+
+    def is_file(path: Path, **kwargs: Any) -> bool:
+        if path == shut:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_is_file(path, **kwargs)
+
+    monkeypatch.setattr(Path, "is_file", is_file)
+    assert _llama_differs() == [False]
+    assert engine_service.read_engines().backends[LLAMA.name] == "cpu"
+
+
+def test_a_second_engine_beside_a_stale_pack_reads_as_the_pin_build(
+    fetched, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first_use.install_pack()
+    _publish_new_pack(tmp_path, monkeypatch)
+    record_fx(monkeypatch)
+    install_fx(cfg.models_dir)
+    marks = {b.engine: b.differs_from_pin for b in engine_service.builds()}
+    assert marks == {LLAMA.name: True, "fx": False}
 
 
 @pytest.mark.parametrize("source", ["override", "wheel"])

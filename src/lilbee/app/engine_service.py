@@ -98,7 +98,9 @@ NO_BUILDS = "No engine builds are installed."
 DIFFERS_FROM_PIN_TEXT = "differs from the pin"
 """The words for a build on disk that is not the build the pin names; every surface shows them."""
 _RUNNING_PACK_DIFFERS = (
-    "The installed {name} build " + DIFFERS_FROM_PIN_TEXT + " and still runs. "
+    "The installed {name} {version} ({backend}) build "
+    + DIFFERS_FROM_PIN_TEXT
+    + " and still runs. "
     "Run lilbee engine install {name} to replace it."
 )
 FOLDER_LINE = (
@@ -338,7 +340,10 @@ def _pin_build(name: EngineName, adapter: EngineAdapter) -> tuple[str, str] | No
 
 def _runs_another_pack(store: EngineStore) -> bool:
     """True when the llama-server that runs is from another pack than the pin names."""
-    found = llama_server_source()
+    try:
+        found = llama_server_source()
+    except OSError:  # the set path cannot be read, so no pack runs
+        return False
     if found is None or found[0] is not EngineSource.PACK:
         return False
     return choice.differs_from_listed_pack(LLAMA.pack_pin(), store, runnable.session_host())
@@ -412,12 +417,17 @@ class EngineListView:
 def _upgrade_notice(
     builds: Sequence[BuildView], absent: Collection[str], store: EngineStore
 ) -> str | None:
-    """The install command of each listed engine whose installed build is not the pin build."""
+    """The install command of each engine with no pin build, and of a running pack that differs."""
     old = dict.fromkeys(b.engine for b in builds if b.engine in absent)
     host = runnable.session_host
     lines = [choice.outdated_advice(EngineName(name), host()) for name in old]
     if _runs_another_pack(store):
-        lines.append(_RUNNING_PACK_DIFFERS.format(name=EngineName.LLAMA))
+        lock = choice.host_lock(LLAMA.pack_pin(), host())
+        lines.append(
+            _RUNNING_PACK_DIFFERS.format(
+                name=EngineName.LLAMA, version=lock.version, backend=lock.backend
+            )
+        )
     return " ".join(lines) or None
 
 
