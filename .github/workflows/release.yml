@@ -163,7 +163,7 @@ jobs:
         shell: bash
         run: |
           set -euxo pipefail
-          dnf install -y libxkbcommon-devel libX11-devel libXrandr-devel libXcursor-devel libXi-devel libXinerama-devel mesa-libGL-devel
+          dnf install -y libxkbcommon-devel libX11-devel libXrandr-devel libXcursor-devel libXi-devel libXinerama-devel mesa-libGL-devel zstd
           # Pinned in engine-versions.env so the SDK cannot drift from the
           # one install_gpu_toolkit.sh uses.
           bash tools/wheel-build/fetch_vulkan_sdk.sh /tmp/vulkan-sdk.tar.xz
