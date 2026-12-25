@@ -81,14 +81,18 @@ The default Vulkan build works on AMD cards and stays the fallback when ROCm is 
 | **Nix**      | `nix run github:tobocop2/lilbee#lilbee-rocm` |
 | **Flatpak**  | `flatpak install lilbee io.github.tobocop2.lilbee.rocm` |
 | **Binary**   | [`lilbee-linux-x86_64-rocm`](https://github.com/tobocop2/lilbee/releases/latest) |
-| **pip**      | `pip install --pre lilbee`, then set `LILBEE_LLAMA_SERVER_PATH` to your own ROCm `llama-server` |
-| **uv**       | `uv tool install --prerelease=allow lilbee`, then set `LILBEE_LLAMA_SERVER_PATH` to your own ROCm `llama-server` |
+| **pip**      | `pip install --pre lilbee` |
+| **uv**       | `uv tool install --prerelease=allow lilbee` |
+
+A `pip` or `uv` install downloads the ROCm engine pack for a supported card on Linux. The pack needs the NUMA library: install `libnuma1` on Debian and Ubuntu, or `numactl-libs` on Fedora and RHEL. Without the library, or with a card that the pack has no code for, lilbee downloads the Vulkan pack. On Windows, an AMD card gets the Vulkan pack. The Vulkan pack needs the Vulkan loader.
 
 Supported cards: MI100, MI200, MI300, MI350, RDNA2, RDNA3, RDNA3.5 APUs and RDNA4. ROCm 7 has no GEMM kernels for the MI50, so the MI50 needs the Vulkan build. The ROCm userspace and the kernels for each card ship inside the build.
 
 ## Intel (OpenVINO)
 
-The default Vulkan build works on Intel graphics. The OpenVINO engine pack serves chat on an Intel GPU or an Intel NPU. It is opt-in: `auto` never chooses it. Linux x86_64 only.
+The default Vulkan build works on Intel graphics. A `pip` or `uv` install downloads the Vulkan engine pack for Intel graphics on Linux and Windows. The pack needs the Vulkan loader.
+
+The OpenVINO engine pack serves chat on an Intel GPU or an Intel NPU. It is opt-in: `auto` never chooses it. Linux x86_64 only.
 
 |             | Command |
 | ----------- | ------- |
@@ -96,7 +100,7 @@ The default Vulkan build works on Intel graphics. The OpenVINO engine pack serve
 | **Use**     | `lilbee engine prefer openvino`, or `lilbee engine use chat <model> openvino` for one model |
 | **Check**   | `lilbee engine list` |
 
-Any install channel can run these commands. The install checks that this computer has an Intel GPU or an Intel NPU. If it has neither, the command names what is missing and installs nothing. The pack is 94 MB. It carries the OpenVINO runtime, but not the Intel GPU compute runtime or the Intel NPU driver. Install those from your distribution or from Intel. See [the engine table](engines/README.md) for more on the engine.
+Any install channel can run these commands. The install checks that this computer has an Intel GPU or an Intel NPU. If it has neither, the command names what is missing and installs nothing. The download is 67 MB. It carries the OpenVINO runtime, but not the Intel GPU compute runtime or the Intel NPU driver. Install those from your distribution or from Intel. See [the engine table](engines/README.md) for more on the engine.
 
 ## Older CPUs (pre-AVX2)
 
@@ -112,9 +116,9 @@ Intel CPUs before 2013 and AMD CPUs before Zen lack [AVX2](https://en.wikipedia.
 | **Snap**     | `curl -LO https://github.com/tobocop2/lilbee/releases/latest/download/lilbee-compat-linux-x86_64.snap && sudo snap install ./lilbee-compat-linux-x86_64.snap --dangerous --classic` |
 | **Binary**   | [`lilbee-compat-linux-x86_64`](https://github.com/tobocop2/lilbee/releases/latest), [`lilbee-compat-windows-x86_64.exe`](https://github.com/tobocop2/lilbee/releases/latest), or [`lilbee-compat-macos-x86_64`](https://github.com/tobocop2/lilbee/releases/latest) (pre-AVX2 Intel Macs, for example the 2013 Mac Pro) |
 | **Binary + GPU** | [`lilbee-compat-linux-x86_64-cu124`](https://github.com/tobocop2/lilbee/releases/latest) (NVIDIA, driver 550+) or [`lilbee-compat-linux-x86_64-rocm`](https://github.com/tobocop2/lilbee/releases/latest) (AMD). These need a CPU with AVX (2011+). |
-| **pip**      | `pip install --pre lilbee 'lancedb==0.40.0+compat' --extra-index-url https://lilbee.sh/compat/`. lilbee downloads the CPU engine pack on first use. The pack runs on CPUs without AVX2. |
+| **pip**      | `pip install --pre lilbee 'lancedb==0.40.0+compat' --extra-index-url https://lilbee.sh/compat/`. lilbee downloads the engine pack for your hardware on first use. The `llama.cpp` packs run on CPUs without AVX2. |
 
-Use a bundled build if you can. The compat package index carries only the patched lancedb, so the `pip` row installs lilbee only. lilbee downloads the CPU engine pack the first time a model needs it. To use your own engine instead, set `LILBEE_LLAMA_SERVER_PATH` to a `llama-server` that runs on your CPU.
+Use a bundled build if you can. The compat package index carries only the patched lancedb, so the `pip` row installs lilbee only. lilbee downloads the engine pack for your hardware the first time a model needs it (see [The engine](#the-engine)). To use your own engine instead, set `LILBEE_LLAMA_SERVER_PATH` to a `llama-server` that runs on your CPU.
 
 For an older CPU with an NVIDIA GPU (AVX, 2011+), `lilbee-compat-cuda` is the compat build with CUDA 12.4. It needs NVIDIA driver 550+ on Linux and 551.61+ on Windows.
 
@@ -175,13 +179,13 @@ pip install --pre lilbee --only-binary xberg,crawlberg,liter-llm,lancedb \
   'lancedb==0.40.0+compat' --extra-index-url https://lilbee.sh/compat/
 ```
 
-lilbee downloads the engine pack the first time a model needs it, as on any other computer (see [The engine](#the-engine)). If no pack runs on your Mac, lilbee says so. Then set `LILBEE_LLAMA_SERVER_PATH` to your own `llama-server`.
+lilbee downloads the engine pack the first time a model needs it, as on any other computer (see [The engine](#the-engine)). No pack exists for Intel Macs, and the Metal pack needs macOS 14. If no pack runs on your Mac, lilbee says so. Then set `LILBEE_LLAMA_SERVER_PATH` to your own `llama-server`.
 
 A Mac on macOS 15 or newer never needs these pins.
 
 ## Linux runtime requirements
 
-The Linux executable bundles the Vulkan loader, so it starts on any distro. The Vulkan engine pack does not: the loader comes from the driver install on the host. GPU detection reads adapters through the system loader. Without `libvulkan1`, lilbee treats the machine as CPU-only. Most desktop distros (Ubuntu 22.04+, Pop!\_OS, Mint) ship it. On a bare image, install it once:
+The Linux executable bundles the Vulkan loader, so it starts on any distro. The Vulkan engine pack does not: the loader comes from the driver install on the host. GPU detection reads adapters through the system loader. Without `libvulkan1`, a computer with an AMD or Intel GPU gets the CPU pack, unless it can use the ROCm pack. Most desktop distros (Ubuntu 22.04+, Pop!\_OS, Mint) ship it. On a bare image, install it once:
 
 - Arch, Manjaro: `sudo pacman -S vulkan-icd-loader`
 - Fedora, RHEL: `sudo dnf install vulkan-loader`
@@ -211,15 +215,19 @@ The package holds no engine. A source checkout has no engine binaries either: ru
 
 A computer with no network needs the pack copied into the `packs` folder of the engine cache by hand. The error from a failed download names the file to copy.
 
-lilbee picks the pack for your hardware.
+lilbee picks the pack for your hardware. It takes the first row of this table that fits.
 
-| Hardware                         | Pack                       |
-| -------------------------------- | -------------------------- |
-| Apple silicon                    | Metal                      |
-| NVIDIA with a usable driver      | CUDA (Linux and Windows)   |
-| Other x86_64 Linux and Windows   | CPU                        |
+| Computer | Pack |
+| -------- | ---- |
+| Apple silicon | Metal |
+| Linux or Windows on x86_64, NVIDIA with a usable driver | CUDA |
+| Linux on x86_64, a supported AMD card and the NUMA library | ROCm |
+| Linux or Windows on x86_64, AMD or Intel graphics and the Vulkan loader | Vulkan |
+| Any other x86_64 Linux or Windows computer | CPU |
 
-No pack exists yet for AMD (ROCm), Vulkan, Linux on ARM, Windows on ARM, or Intel Macs. On a computer with an AMD or Intel GPU, lilbee installs the CPU pack and logs a warning that names the GPU vendor. For a GPU build, use a bundled build. A `pip` or `uv` install can run your own `llama-server` instead: set `LILBEE_LLAMA_SERVER_PATH` to a `llama-server` built for your hardware.
+A usable NVIDIA driver offers CUDA 12.4 or newer, and the card has compute capability 5.0 or newer. The [ROCm section](#amd-rocm) names the supported AMD cards. An NVIDIA card with an older driver gets no CUDA pack, and lilbee logs a warning that names the reason.
+
+No pack exists for Linux on ARM, Windows on ARM, or Intel Macs. On a computer with an AMD or Intel GPU that no pack can use, lilbee installs the CPU pack and logs a warning that names the GPU vendor. On those computers, use a bundled build, or set `LILBEE_LLAMA_SERVER_PATH` to a `llama-server` built for your hardware.
 
 ### Optional extras
 

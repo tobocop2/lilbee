@@ -14,7 +14,12 @@ from lilbee.cli import app
 from lilbee.providers.fleet import host_caps
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.choice import ADAPTERS
-from lilbee.providers.fleet.engines.proof import coverage, experimental_devices, is_proven
+from lilbee.providers.fleet.engines.proof import (
+    HAS_RECORD,
+    coverage,
+    experimental_devices,
+    is_proven,
+)
 
 REPO = Path(__file__).resolve().parents[1]
 ENGINE_DOCS = REPO / "docs" / "engines"
@@ -98,6 +103,21 @@ def test_a_reason_names_each_device_that_has_no_record() -> None:
         assert ("not recorded" in reason.lower()) is bool(devices), engine
         missing = [device for device in devices if device not in reason]
         assert not missing, f"{engine}: the reason does not name {missing}"
+
+
+def test_a_reason_says_not_recorded_of_no_device_that_has_a_record() -> None:
+    reasons = _column("Why choose it")
+    assert reasons
+    for engine, reason in reasons.items():
+        recorded = [
+            row["device_label"]
+            for row in coverage()
+            if row["engine"] == engine and row["status"] in HAS_RECORD
+        ]
+        for sentence in (s for s in reason.split(". ") if "not recorded" in s):
+            for device in recorded:
+                suffix = "" if device.endswith("Windows") else "(?! on Windows)"
+                assert not re.search(re.escape(device) + suffix, sentence), (engine, sentence)
 
 
 def test_the_formats_of_each_row_are_the_formats_the_adapter_loads(

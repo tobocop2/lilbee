@@ -1,0 +1,136 @@
+"""The install texts name the llama.cpp pack that the code installs on each computer."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from lilbee.providers.fleet.engine_manifest import MANIFESTS
+from lilbee.providers.fleet.engines.base import EngineName
+from lilbee.providers.fleet.engines.llama import pack_backend
+from lilbee.providers.fleet.gpu_select import PCIVendorID
+from lilbee.providers.fleet.host_caps import HostCaps, collect
+from lilbee.server.routes.documents import add_route, add_upload_route
+from lilbee.server.routes.models import models_pull_route
+
+_ROOT = Path(__file__).resolve().parents[1]
+_INSTALL = _ROOT / "docs/install.md"
+_ENGINE_INSTALL = _ROOT / "docs/engines/install.md"
+_CLAIM_PAGES = ("CHANGELOG.md", "docs/install.md", "docs/usage.md", "site/index.html")
+_PACK_DENIAL = re.compile(r"\bno\b[^.]*\bpack exists\b[^.]*", re.IGNORECASE)
+_SERVED_BACKENDS = ("AMD", "ROCm", "Vulkan")
+_NO_PACK_SENTENCE = "No pack exists for Linux on ARM, Windows on ARM, or Intel Macs."
+_STREAM_CODE = re.compile(r"add streams answer (\d+)")
+
+
+def _host(system: str, machine: str = "x86_64", **readings: Any) -> HostCaps:
+    facts: dict[str, Any] = {"cpu_info": {}, "nvidia": None, **readings}
+    return collect(system=system, machine=machine, **facts)
+
+
+def _nvidia(system: str, cuda: int = 12040) -> HostCaps:
+    facts = {"driver": "550", "cuda_driver": cuda, "gpus": [{"name": "card", "cc": [8, 6]}]}
+    return _host(system, nvidia=facts, display_vendors=[PCIVendorID.NVIDIA], vulkan_loader=True)
+
+
+_AMD = [PCIVendorID.AMD]
+_INTEL = [PCIVendorID.INTEL]
+_ROWS = [
+    ("Apple silicon", "Metal", [_host("Darwin", "arm64", mac_ver="15.1")]),
+    (
+        "Linux or Windows on x86_64, NVIDIA with a usable driver",
+        "CUDA",
+        [_nvidia("Linux"), _nvidia("Windows")],
+    ),
+    (
+        "Linux on x86_64, a supported AMD card and the NUMA library",
+        "ROCm",
+        [_host("Linux", amd_gfx=["gfx1100"], libnuma=True)],
+    ),
+    (
+        "Linux or Windows on x86_64, AMD or Intel graphics and the Vulkan loader",
+        "Vulkan",
+        [
+            _host("Linux", display_vendors=_AMD, vulkan_loader=True),
+            _host("Linux", display_vendors=_INTEL, vulkan_loader=True),
+            _host("Windows", display_vendors=_AMD, vulkan_loader=True),
+        ],
+    ),
+    (
+        "Any other x86_64 Linux or Windows computer",
+        "CPU",
+        [
+            _host("Linux"),
+            _host("Windows"),
+            _host("Linux", display_vendors=_AMD),
+            _nvidia("Linux", cuda=12030),
+        ],
+    ),
+]
+
+
+def _pack_table() -> list[tuple[str, str]]:
+    lines = _INSTALL.read_text(encoding="utf-8").splitlines()
+    start = next(n for n, line in enumerate(lines) if line.startswith("| Computer "))
+    rows = []
+    for line in lines[start + 2 :]:
+        if not line.startswith("|"):
+            break
+        computer, pack = (cell.strip() for cell in line.strip().strip("|").split("|"))
+        rows.append((computer, pack))
+    return rows
+
+
+def _claims(page: str) -> str:
+    text = (_ROOT / page).read_text(encoding="utf-8")
+    if page == "CHANGELOG.md":
+        return text.split("\n## ")[1]
+    return text
+
+
+def test_the_install_page_lists_the_pack_of_each_computer() -> None:
+    assert _pack_table() == [(computer, pack) for computer, pack, _ in _ROWS]
+
+
+@pytest.mark.parametrize(("computer", "pack", "hosts"), _ROWS, ids=[row[1] for row in _ROWS])
+def test_the_code_installs_the_pack_that_the_row_names(
+    computer: str, pack: str, hosts: list[HostCaps]
+) -> None:
+    assert hosts
+    assert [pack_backend(host) for host in hosts] == [pack.lower()] * len(hosts)
+
+
+def test_the_computers_with_no_pack_are_the_ones_the_page_names() -> None:
+    (version,) = MANIFESTS[EngineName.LLAMA.value].values()
+    assert {key.rsplit("-", 1)[0] for key in version} == {
+        "linux-x86_64",
+        "macos-arm64",
+        "windows-x86_64",
+    }
+    assert _NO_PACK_SENTENCE in _INSTALL.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("page", _CLAIM_PAGES)
+def test_no_page_says_that_a_published_pack_does_not_exist(page: str) -> None:
+    denials = _PACK_DENIAL.findall(_claims(page))
+    assert [d for d in denials if any(name in d for name in _SERVED_BACKENDS)] == []
+
+
+@pytest.mark.parametrize("page", ("docs/install.md", "site/index.html"))
+def test_no_page_says_that_every_install_downloads_the_cpu_pack(page: str) -> None:
+    assert "downloads the CPU engine pack" not in _claims(page)
+
+
+def test_the_site_names_every_pack_a_gpu_computer_gets() -> None:
+    notes = [line for line in _claims("site/index.html").splitlines() if "CPU otherwise" in line]
+    assert notes
+    assert all("ROCm or Vulkan" in line for line in notes)
+
+
+def test_the_engine_page_states_the_status_of_the_pull_and_add_streams() -> None:
+    (stated,) = _STREAM_CODE.findall(_ENGINE_INSTALL.read_text(encoding="utf-8"))
+    routes = (models_pull_route, add_route, add_upload_route)
+    assert {route.status_code for route in routes} == {int(stated)}
