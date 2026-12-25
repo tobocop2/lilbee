@@ -191,9 +191,8 @@ class _RoleEdit:
     replicas: int
     tensor_split: tuple[int, ...] | None = None
     target: RoleTarget | None = None
-    # True while the role shares a swap group the plan made and the user named no
-    # card for it: pinning it to its card would drop the group, so the saved spec
-    # leaves the role to the planner.
+    # True while the user and the saved spec leave the role to the planner: it holds
+    # no card to pin, or pinning its card would drop a group the plan made.
     planned: bool = False
     # The engine that runs the model of the role, for the Engine column; None when unknown.
     engine: str | None = None
@@ -241,7 +240,7 @@ def _runs_a_server_per_card(row: RolePlacementView) -> bool:
 
 def _keeps_the_plan(row: RolePlacementView, view: PlacementView) -> bool:
     """Whether the saved spec leaves an unnamed role to the planner."""
-    holds_no_card = row.runs_on in (RunsOn.OWN_GPU, RunsOn.SHARED_POOL)
+    holds_no_card = row.runs_on is not RunsOn.CARDS
     return holds_no_card or row.role in view.co_tenants or _runs_a_server_per_card(row)
 
 
@@ -679,6 +678,12 @@ class FleetBody(MountWhenAttached, Widget):
         normalize_placement(spec)
         return spec
 
+    def _spec_to_send(self) -> PlacementSpec | None:
+        """The editor's spec; None, the automatic plan, when every role is left to the planner."""
+        if all(edit.planned for edit in self._edits.values()):
+            return None
+        return self._spec_from_editor()
+
     def _choose_target(self, key: str) -> None:
         """Toggle the cpu or auto choice named by *key* (``role-target``) on its role."""
         role_value, target_value = key.rsplit("-", 1)
@@ -758,7 +763,7 @@ class FleetBody(MountWhenAttached, Widget):
     def action_preview(self) -> None:
         """Resolve the edited placement against the hardware without applying it."""
         try:
-            spec = self._spec_from_editor()
+            spec = self._spec_to_send()
         except PlacementError as exc:
             self.notify(str(exc), severity="error")
             return
@@ -777,7 +782,7 @@ class FleetBody(MountWhenAttached, Widget):
         if self.applying:
             return
         try:
-            spec = self._spec_from_editor()
+            spec = self._spec_to_send()
         except PlacementError as exc:
             self.notify(str(exc), severity="error")
             return

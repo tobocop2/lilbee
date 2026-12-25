@@ -2,7 +2,7 @@
 
 [[scenario]]
 id = "tui-fleet:placement-keys"
-title = "The Fleet tab probes the GPUs, shows the placement table, refuses to apply without a GPU and goes back"
+title = "With no GPU, the Fleet tab keeps the placement automatic on preview and apply, and goes back"
 frame = 3
 covers = [
   "tui-screen:FleetScreen",
@@ -42,25 +42,41 @@ screen_not_contains = ["Placement  manual"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["C-r"]
-wait_for = "embed needs at least one GPU"
 [scenario.steps.expect]
-screen_contains = ["embed needs at least one GPU", "no GPUs detected"]
+screen_contains = ["Placement  auto", "no GPUs detected"]
+screen_not_contains = ["Placement  manual", "needs at least one GPU"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["C-s"]
-wait_for = "embed needs at least one GPU"
-wait_gone = true
 [scenario.steps.expect]
-screen_contains = ["embed needs at least one GPU"]
+screen_contains = ["no GPUs detected"]
+screen_not_contains = ["needs at least one GPU"]
+
+# The screen ignores an apply while the fleet rebuilds.
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Placement  auto"
+[scenario.steps.expect]
+screen_contains = ["Placement  auto"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["F5"]
-wait_for = "embed needs at least one GPU"
-wait_gone = true
 [scenario.steps.expect]
-screen_contains = ["embed needs at least one GPU"]
+screen_contains = ["no GPUs detected"]
+screen_not_contains = ["needs at least one GPU"]
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Placement  auto"
+[scenario.steps.expect]
+screen_contains = ["Placement  auto"]
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["placement", "show"]
+expect = { stdout_contains = ["Placement (auto)"] }
 
 [[scenario.steps]]
 kind = "tui"

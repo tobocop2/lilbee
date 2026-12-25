@@ -2232,3 +2232,58 @@ async def test_a_refused_spec_offers_the_clear_hint_only_when_it_is_saved(monkey
         skipped = app.screen.query_one("#placement-skipped", Static)
         assert await wait_until(pilot, lambda: PREVIEW_PLACES_NO_ROLE in str(skipped.render()))
         assert (CLEAR_INSTRUCTION in str(skipped.render())) is (not previewed)
+
+
+def _cpu_host_view(engine: str, runs_on: str):  # type: ignore[no-untyped-def]
+    """The automatic plan of a computer with no GPU."""
+    from lilbee.app.placement import PlacementView, RolePlacementView
+    from lilbee.providers.roles import RunsOn, WorkerRole
+
+    rows = tuple(
+        RolePlacementView(role, model, (), None, 1, engine, runs_on=RunsOn(runs_on))
+        for role, model in (
+            (WorkerRole.CHAT, "org/chat.gguf"),
+            (WorkerRole.EMBED, "org/embed.gguf"),
+        )
+    )
+    return PlacementView(gpus=(), roles=rows, unplaceable=(), manual=False, spec_json=None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("runs_on", ["own_gpu", "shared_pool", "cpu", "npu"])
+@pytest.mark.parametrize(
+    ("key", "call"), [("ctrl+r", "preview_placement"), ("ctrl+s", "set_placement")]
+)
+async def test_a_plan_that_nobody_changed_sends_no_spec(monkeypatch, runs_on, key, call):
+    from lilbee.cli.tui.widgets import fleet_body as fbm
+
+    view = _cpu_host_view("llama.cpp", runs_on)
+    monkeypatch.setattr(fbm, "get_placement", lambda: view)
+    monkeypatch.setattr(fbm, "wait_chat_ready", lambda: None)
+    calls: list[object] = []
+    monkeypatch.setattr(fbm, call, lambda spec: calls.append(spec) or view)
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        await pilot.press(key)
+        await app.workers.wait_for_complete()
+
+    assert calls == [None]
+
+
+@pytest.mark.asyncio
+async def test_a_choice_on_one_cpu_row_leaves_the_other_to_the_planner(monkeypatch):
+    from lilbee.cli.tui.widgets import fleet_body as fbm
+    from lilbee.cli.tui.widgets.fleet_body import FleetBody
+
+    view = _cpu_host_view("ovms", "cpu")
+    monkeypatch.setattr(fbm, "get_placement", lambda: view)
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        body = app.screen.query_one(FleetBody)
+        await _press_until(
+            pilot, "#tgt-embed-cpu", lambda: body.query_one("#tgt-embed-cpu").has_class("on")
+        )
+        assert _generated(app) == '{"chat": {"target": "auto"}, "embed": {"target": "cpu"}}'
