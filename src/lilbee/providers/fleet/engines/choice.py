@@ -594,6 +594,17 @@ def _pin_build_complete(pin: Mapping[str, Any], store: EngineStore) -> bool:
     return store.complete_build(host_lock(pin, session_host())) is not None
 
 
+def differs_from_listed_pack(pin: Mapping[str, Any], store: EngineStore, host: HostCaps) -> bool:
+    """True when the store holds the build of *pin* from another pack than the pin names."""
+    try:
+        store.complete_build(host_lock(pin, host))
+    except EngineConflictError:
+        return True
+    except BUILD_UNREADABLE:
+        return False
+    return False
+
+
 def release_pins(
     builds: Sequence[tuple[str, str, str, Path]], store: EngineStore
 ) -> set[tuple[str, str, str]]:

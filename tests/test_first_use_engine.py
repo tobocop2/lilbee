@@ -17,11 +17,13 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
+from lilbee import mcp_server
 from lilbee._generated.engine_archs import ENGINE_LLAMA_CPP_REF
 from lilbee.app import engine_service
 from lilbee.catalog import runnable
 from lilbee.catalog.download import OfflineDownloadError
 from lilbee.cli import app as cli_app
+from lilbee.cli.tui import engine_commands
 from lilbee.core.config import Config, cfg
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet import binary as binary_mod
@@ -41,6 +43,7 @@ from lilbee.providers.fleet.engines.llama import _PACK_VERSION
 from lilbee.providers.fleet.host_caps import collect
 from lilbee.providers.roles import WorkerRole
 from lilbee.runtime.cancellation import TaskCancelledError
+from lilbee.server.routes import engines as engine_routes
 from tests._archives import PACK_SUFFIX, Kind, Member, program
 from tests._archives import make_pack as make_archive
 from tests._published import pack_row, render_table
@@ -1038,3 +1041,106 @@ def test_the_install_checks_the_wheel_against_the_digest_of_the_host_cell(
     installed = first_use.install_pack()
     assert installed.sha256 == cell_sha
     assert fetched_digests == [cell_sha]
+
+
+def _publish_new_pack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Publish a pack of the same version with other bytes; the fake download now serves it."""
+    wheel = tmp_path / "pack" / "llama.whl"
+    others = [program(f"bin/{tool}") for tool in ("llama-swap", "gguf-parser")]
+    sha = make_archive(
+        wheel, tool="llama-server", extra=[*others, Member("lib/libggml-base.so", "newer lib")]
+    )
+    publish(monkeypatch, sha)
+    return sha
+
+
+def _llama_differs() -> list[bool]:
+    return [b.differs_from_pin for b in engine_service.builds() if b.engine == LLAMA.name]
+
+
+def test_the_listed_pack_reads_as_the_pin_build(fetched) -> None:
+    first_use.install_pack()
+    assert _llama_differs() == [False]
+    assert engine_service.engine_list().notice is None
+
+
+def test_a_pack_of_the_same_version_with_another_checksum_is_named_on_each_surface(
+    fetched, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first_use.install_pack()
+    old = resolve_llama_server()
+    _publish_new_pack(tmp_path, monkeypatch)
+    command = "lilbee engine install llama.cpp"
+    term = engine_service.DIFFERS_FROM_PIN_TEXT
+
+    view = engine_service.engine_list()
+    assert _llama_differs() == [True]
+    assert LLAMA.name not in view.not_installed
+    assert command in str(view.notice)
+
+    cli = CliRunner().invoke(cli_app, ["engine", "list"], env={"COLUMNS": "600"})
+    assert cli.exit_code == 0, cli.output
+    assert term in cli.output
+    assert command in cli.output
+    as_json = CliRunner().invoke(cli_app, ["--json", "engine", "list"])
+    body = json.loads(as_json.output.strip().splitlines()[-1])
+    assert [b["differs_from_pin"] for b in body["builds"]] == [True]
+    assert command in body["notice"]
+
+    slash = engine_commands.run_engine_command("list").text
+    assert term in slash
+    assert command in slash
+    monkeypatch.setattr(cfg, "mcp_engines_enabled", True)
+    assert "engine_install" in mcp_server.engine_list_tool()["notice"]
+    states = [r.state for r in engine_service.engine_rows() if r.version]
+    assert states == [engine_service.EngineState.DIFFERS_FROM_PIN]
+
+    assert resolve_llama_server() == old
+    assert fetched == [CELL]
+
+
+async def test_the_rest_list_names_the_route_that_replaces_the_pack(
+    fetched, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first_use.install_pack()
+    _publish_new_pack(tmp_path, monkeypatch)
+    notice = str((await engine_routes.engine_builds_route.fn()).notice)
+    assert "POST /api/engines/install" in notice
+
+
+def test_install_replaces_the_pack_that_differs(
+    fetched, released, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first_use.install_pack()
+    sha = _publish_new_pack(tmp_path, monkeypatch)
+    engine_service.install(EngineName.LLAMA.value)
+    store = EngineStore(engines_root(cfg.models_dir))
+    assert [b.sha256 for b in store.installed() if b.engine == LLAMA.name] == [sha]
+    assert _llama_differs() == [False]
+    assert engine_service.engine_list().notice is None
+    assert fetched == [CELL, CELL]
+
+
+@pytest.mark.parametrize("source", ["override", "wheel"])
+def test_a_stale_pack_beside_another_server_is_not_named(
+    source: str, fetched, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first_use.install_pack()
+    _publish_new_pack(tmp_path, monkeypatch)
+    own = tmp_path / "own-llama-server"
+    own.write_bytes(b"#!/bin/sh\n")
+    if source == "override":
+        monkeypatch.setattr(cfg, "llama_server_path", str(own))
+    else:
+        monkeypatch.setattr(binary_mod, "_bundled_tool", lambda _tool: own)
+    assert _llama_differs() == [False]
+    assert engine_service.engine_list().notice is None
+
+
+def test_a_pack_with_no_published_digest_is_not_named(
+    fetched, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first_use.install_pack()
+    monkeypatch.setattr(engine_manifest, "MANIFESTS", {})
+    assert _llama_differs() == [False]
+    assert engine_service.engine_list().notice is None
