@@ -11,7 +11,9 @@ package whose wheel ships no licence file takes the file that <supplied> names f
 package, ``<name>-<version> <path>``, with the path relative to the folder of <supplied>. A line
 ``<name>-<version> <path> replaces <file>`` writes the supplied text over <file> of the dist-info,
 in the tree as well as in the copy, for a wheel whose own file covers libraries it does not hold. The
-SPDX terms of every package are written to <terms>, one for each line. The script stops when a
+SPDX terms of every package are written to <terms>, one for each line. A package whose metadata
+declares no licence takes the terms from the titles of its licence files, when every file opens with
+a title that the script knows. The script stops when a
 package names a GPL-family licence, names no licence that it can read, ships no licence file, or
 holds a GNU licence heading. A licence file also stops it when its text anywhere holds the GNU
 licence title that the engine store refuses, so a tree the store would refuse never becomes a
@@ -77,6 +79,8 @@ NAMES = {
     "mozilla public license 2.0 (mpl 2.0)": "MPL-2.0",
 }
 BSD_CLASSIFIER = "bsd license"
+# The title that opens a licence text, read for a package whose metadata declares no licence.
+TITLES = {"Apache-2.0": re.compile(r"\s*Apache License\s+Version 2\.0\b")}
 
 
 def _fields(metadata: str) -> dict[str, list[str]]:
@@ -92,8 +96,14 @@ def _bsd_term(texts: list[str]) -> str:
     return "BSD-3-Clause" if any("neither the name" in t.lower() for t in texts) else "BSD-2-Clause"
 
 
+def _title_terms(texts: list[str]) -> list[str]:
+    """The SPDX terms of the licence titles; empty when a text opens with no known title."""
+    found = [next((term for term, title in TITLES.items() if title.match(t)), "") for t in texts]
+    return sorted(set(found)) if all(found) else []
+
+
 def _terms(fields: dict[str, list[str]], texts: list[str]) -> list[str]:
-    """The SPDX terms that a package declares; empty when none can be read."""
+    """The SPDX terms of a package; empty when none can be read. A declared licence wins."""
     if expression := next(iter(fields.get("License-Expression", [])), ""):
         return [t.strip("() ") for t in JOINER.split(expression) if t.strip("() ")]
     short = next(iter(fields.get("License", [])), "")
@@ -102,10 +112,11 @@ def _terms(fields: dict[str, list[str]], texts: list[str]) -> list[str]:
             return [NAMES[short.lower()]]
         if re.fullmatch(r"[A-Za-z0-9.+-]+( (AND|OR) [A-Za-z0-9.+-]+)*", short):
             return JOINER.split(short)
+    classifiers = [c for c in fields.get("Classifier", []) if c.startswith("License ::")]
+    if not short and not classifiers:
+        return _title_terms(texts)
     found = []
-    for classifier in fields.get("Classifier", []):
-        if not classifier.startswith("License ::"):
-            continue
+    for classifier in classifiers:
         name = classifier.rsplit("::", 1)[-1].strip().lower()
         found.append(_bsd_term(texts) if name == BSD_CLASSIFIER else NAMES.get(name, ""))
     return [t for t in found if t]

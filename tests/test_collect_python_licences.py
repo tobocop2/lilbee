@@ -100,6 +100,53 @@ def test_copies_a_licence_file_from_the_top_of_the_dist_info(
     assert (tmp_path / "out" / "old-1.0" / "COPYING.txt").read_text(encoding="utf-8") == "old text"
 
 
+_APACHE = "\n                                 Apache License\n  Version 2.0, January 2004\n"
+
+
+def test_takes_the_term_of_an_undeclared_licence_from_the_text_of_the_wheel(
+    site: pathlib.Path, tmp_path: pathlib.Path
+) -> None:
+    _package(site, "agent_client_protocol", "Summary: no licence field", licence=_APACHE)
+    done = _run(site, tmp_path)
+    assert done.returncode == 0, done.stderr
+    assert (tmp_path / "terms").read_text(encoding="utf-8").split() == ["Apache-2.0", "PSF-2.0"]
+    copied = tmp_path / "out" / "agent_client_protocol-1.0" / "LICENSE"
+    assert copied.read_text(encoding="utf-8") == _APACHE
+
+
+@pytest.mark.parametrize(
+    ("metadata", "licence", "message"),
+    [
+        (["Name: nothing"], "All rights reserved.", "names no licence"),
+        (["Name: nothing"], "See the Apache License, Version 2.0.", "names no licence"),
+        (["Name: nothing"], "GNU GENERAL PUBLIC LICENSE\nVersion 3", "holds a GNU licence text"),
+        (["License: Proprietary terms"], _APACHE, "names no licence"),
+        (["Classifier: License :: Other/Proprietary License"], _APACHE, "names no licence"),
+    ],
+)
+def test_does_not_guess_a_term(
+    site: pathlib.Path,
+    tmp_path: pathlib.Path,
+    metadata: list[str],
+    licence: str,
+    message: str,
+) -> None:
+    _package(site, "old", *metadata, licence=licence)
+    done = _run(site, tmp_path)
+    assert done.returncode == 1
+    assert message in done.stderr
+
+
+def test_one_unknown_licence_file_beside_a_known_one_stops(
+    site: pathlib.Path, tmp_path: pathlib.Path
+) -> None:
+    dist = _package(site, "two", licence=_APACHE)
+    (dist / "licenses" / "COPYING").write_text("Other terms.", encoding="utf-8")
+    done = _run(site, tmp_path)
+    assert done.returncode == 1
+    assert "two-1.0: names no licence" in done.stderr
+
+
 @pytest.mark.parametrize(
     ("metadata", "licence", "message"),
     [
