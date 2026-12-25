@@ -16,6 +16,7 @@ from lilbee.catalog.types import ModelFormat
 from lilbee.core.config import active_config
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet import engines as engines_package
+from lilbee.providers.fleet.binary import packs_supply_server
 from lilbee.providers.fleet.engine_manifest import (
     UnsupportedOsError,
     host_cell,
@@ -34,6 +35,7 @@ from lilbee.providers.fleet.engines.base import (
     EngineAdapter,
     EngineName,
     RoleFormatChecked,
+    SeparatePack,
     UserInstalled,
     gates,
 )
@@ -135,6 +137,14 @@ def host_answer(name: str, host: HostSource) -> HostGate:
     return PASS if adapter is None or adapter.bundled else adapter.host_gate(host())
 
 
+def install_pin(adapter: EngineAdapter) -> Mapping[str, Any]:
+    """The pin that an install of *adapter* fetches on this host."""
+    # The engine in the package records no digest; its pack does.
+    if isinstance(adapter, SeparatePack):
+        return adapter.pack_pin()
+    return adapter.pin_record()
+
+
 def install_answer(adapter: EngineAdapter, host: HostCaps) -> HostGate:
     """What the host says about installing *adapter*.
 
@@ -144,7 +154,7 @@ def install_answer(adapter: EngineAdapter, host: HostCaps) -> HostGate:
     gate = adapter.host_gate(host)
     if not gate.ok or (host.os is not None and host.arch is not None):
         return gate
-    pin = adapter.pin_record()
+    pin = install_pin(adapter)
     if pin["platforms"] or pin["sha256"] is None:
         return HostGate(False, unread_host_refusal(adapter.name, host), False)
     return gate
@@ -158,7 +168,7 @@ def install_offer(adapter: EngineAdapter, host: HostCaps) -> HostGate:
     gate = install_answer(adapter, host)
     if not gate.ok or host.os is None or host.arch is None:
         return gate
-    floor = floor_gate(adapter.pin_record(), host)
+    floor = floor_gate(install_pin(adapter), host)
     return gate if floor.ok else floor
 
 
@@ -514,7 +524,7 @@ def pin_lock(pin: Mapping[str, Any]) -> PinLock:
 
 def install_advice(adapter: EngineAdapter, host: HostCaps) -> str:
     """The advice to get *adapter* on *host*: the install command, or the reason install refuses."""
-    pin = adapter.pin_record()
+    pin = install_pin(adapter)
     try:
         pin_lock(pin)
     except NoPublishedPackError:
@@ -539,18 +549,30 @@ def install_offered(name: str, host: HostCaps) -> bool:
     if adapter is None or not install_offer(adapter, host).ok:
         return False
     try:
-        pin_lock(adapter.pin_record())
+        pin_lock(install_pin(adapter))
     except PinError:
         return False
     return True
 
 
+def install_acts(name: str, host: HostCaps) -> bool:
+    """True when ``lilbee engine install`` of *name* gives this computer a build that runs."""
+    adapter = shipped_adapter(name)
+    if adapter is not None and adapter.bundled and not packs_supply_server():
+        return False
+    return install_offered(name, host)
+
+
 def install_any_advice(host: HostCaps) -> str:
-    """The install command of every shipped engine that serves *host* and has a pack to install.
+    """The install command of every engine outside the package with a pack for *host*.
 
     Falls back to the list command when no engine qualifies.
     """
-    commands = [f"lilbee engine install {name}" for name in ADAPTERS if install_offered(name, host)]
+    commands = [
+        f"lilbee engine install {name}"
+        for name, adapter in ADAPTERS.items()
+        if not adapter.bundled and install_offered(name, host)
+    ]
     return f"Run {' or '.join(commands)}." if commands else LIST_HINT
 
 

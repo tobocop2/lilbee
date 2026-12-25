@@ -1565,7 +1565,7 @@ def test_the_llama_pack_install_gets_the_wheel_the_progress_the_retries_and_the_
         heard.update(signals)
         return mock.Mock(engine=EngineName.LLAMA.value, version=VERSION, backend="cpu")
 
-    monkeypatch.setattr(engine_service, "_pack_installable", lambda: True)
+    monkeypatch.setattr(engine_service, "packs_supply_server", lambda: True)
     monkeypatch.setattr(engine_service, "refresh_session_host", lambda: None)
     monkeypatch.setattr(first_use, "install_pack", install_pack)
     monkeypatch.setattr(
@@ -1600,7 +1600,7 @@ def test_the_llama_pack_install_with_no_callbacks_hears_none(
         heard.update(signals)
         return mock.Mock(engine=EngineName.LLAMA.value, version=VERSION, backend="cpu")
 
-    monkeypatch.setattr(engine_service, "_pack_installable", lambda: True)
+    monkeypatch.setattr(engine_service, "packs_supply_server", lambda: True)
     monkeypatch.setattr(engine_service, "refresh_session_host", lambda: None)
     monkeypatch.setattr(first_use, "install_pack", install_pack)
     monkeypatch.setattr(

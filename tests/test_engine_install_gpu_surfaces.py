@@ -30,8 +30,12 @@ from tests.test_first_use_engine import make_pack
 AMD = 0x1002
 INTEL = 0x8086
 ENGINE = EngineName.LLAMA.value
-NUMA_ADVICE = "For the ROCm build, install the NUMA library (libnuma1 or numactl-libs). "
-LOADER_ADVICE = "For the Vulkan build, install the Vulkan loader (libvulkan1 or vulkan-loader). "
+NUMA_WARNING = (
+    "This computer has an AMD GPU that the llama.cpp ROCm build serves, but the NUMA library "
+    "(libnuma) is missing. lilbee installs the CPU build. Install it with 'sudo apt install "
+    "libnuma1' (or 'sudo dnf install numactl-libs'), then run lilbee engine install llama.cpp."
+)
+LOADER_ADVICE = "For the Vulkan build, install the Vulkan loader (libvulkan1 or vulkan-loader)."
 
 
 def _linux(**facts: Any) -> HostCaps:
@@ -150,8 +154,4 @@ def test_a_rocm_card_without_the_libraries_installs_the_cpu_pack_and_the_warning
     with caplog.at_level(logging.WARNING, logger=first_use.__name__):
         assert surface() == "cpu"
     assert fetched == ["linux-x86_64-cpu"]
-    assert caplog.messages == [
-        "This computer has an AMD GPU, and no llama.cpp pack can use it here. "
-        f"lilbee installs the CPU build. {NUMA_ADVICE}{LOADER_ADVICE}To use your own build, "
-        "set LILBEE_LLAMA_SERVER_PATH to your llama-server."
-    ]
+    assert caplog.messages == [f"{NUMA_WARNING} {LOADER_ADVICE}"]

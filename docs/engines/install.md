@@ -166,10 +166,14 @@ llama.cpp pack is built from the source that lilbee pins, a fork that has
 
 lilbee looks for `llama-server` in this order: the path in
 `LILBEE_LLAMA_SERVER_PATH`, the `lilbee-engine-llama-cpp` wheel, the llama.cpp
-pack, and then `PATH`. If there is no wheel, lilbee installs the pack on first use.
+pack, and then `PATH`. If there is no wheel and no path is set, lilbee installs the pack on
+first use.
 A `llama-server` on `PATH` runs only when the pack is absent and cannot install, and
 lilbee logs a warning that names the reason. To run your own build, set
-`LILBEE_LLAMA_SERVER_PATH`. To run the pack instead of the wheel, remove the wheel
+`LILBEE_LLAMA_SERVER_PATH`. If that path is not a file or lilbee cannot read it, a launch
+stops and names the reason, and `engine list` shows the same line.
+`lilbee engine install llama.cpp` then stops with the same reason. Correct or clear the
+path. To run the pack instead of the wheel, remove the wheel
 with `pip uninstall lilbee-engine-llama-cpp`, then run `lilbee engine install`.
 
 ### Install from a local pack
@@ -314,3 +318,11 @@ version, the backend, the size, the state, and the roles that use it. Move to a 
 and press Enter to install the engine, or to remove an installed build. Remove asks
 first, and names the roles when a role uses the engine. An install runs as a task in
 the task bar.
+
+If every llama.cpp pack on disk differs from the pin, the tab also shows a llama.cpp row
+that installs the listed pack. A pack of another version or backend stays until you remove
+it. The install replaces a pack of the same version and backend. The row does not show if
+lilbee has an engine wheel or if `LILBEE_LLAMA_SERVER_PATH` is set, because the pack would
+not run. The `bundled` row is the `llama-server` from outside the packs: the engine
+wheel, `LILBEE_LLAMA_SERVER_PATH` or `PATH`. It does not show when a pack serves, or when
+the set path does not work.
