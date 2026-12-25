@@ -14,10 +14,10 @@ A tree that holds ``<package>/driver``
 (a bundled browser driver) must also hold ``lilbee/third_party/<package>-driver`` with one
 non-empty file or more.
 
-With ``--without <list> --report <report>`` the script also fails when the executable holds a package
-that the build leaves out. <list> holds one ``<distribution> <package>`` for each line. <report> is
-the compilation report of Nuitka, which names each compiled module: a compiled module is in the
-binary and is not a file of the tree.
+With ``--without <list> --report <report>`` the script also fails when the executable holds a
+package that the build leaves out. <list> holds one ``<distribution> <package>`` for each line.
+<report> is the compilation report of Nuitka, which names each compiled module: a compiled module
+is in the binary and is not a file of the tree.
 """
 
 from __future__ import annotations
@@ -87,7 +87,8 @@ def left_out_problems(tree: Path, listed: Path, report: Path) -> list[str]:
     """The modules and files of a left-out package that the build holds."""
     lines = (line.split("#", 1)[0].split() for line in listed.read_text("utf-8").splitlines())
     packages = {words[1] for words in lines if words}
-    modules = [node.get("name", "") for node in ElementTree.parse(report).findall("module")]
+    root = ElementTree.parse(report).getroot()  # noqa: S314  the report of this build
+    modules = [node.get("name", "") for node in root.findall("module")]
     if not modules:
         return [f"{report} names no module"]
     return [

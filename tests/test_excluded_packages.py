@@ -48,7 +48,15 @@ def _collect(
     for name, texts in packages.items():
         _distribution(site, name, texts)
     return subprocess.run(
-        [sys.executable, "-I", str(_COLLECT), *options, str(site), str(tmp / "out"), str(tmp / "t")],
+        [
+            sys.executable,
+            "-I",
+            str(_COLLECT),
+            *options,
+            str(site),
+            str(tmp / "out"),
+            str(tmp / "t"),
+        ],
         capture_output=True,
         text=True,
         encoding="utf-8",
