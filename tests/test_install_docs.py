@@ -20,7 +20,8 @@ _ROOT = Path(__file__).resolve().parents[1]
 _INSTALL = _ROOT / "docs/install.md"
 _ENGINE_INSTALL = _ROOT / "docs/engines/install.md"
 _CLAIM_PAGES = ("CHANGELOG.md", "docs/install.md", "docs/usage.md", "site/index.html")
-_PACK_DENIAL = re.compile(r"\bno\b[^.]*\bpack exists\b[^.]*", re.IGNORECASE)
+_PACK_DENIAL = re.compile(r"\bno\b.*\bpack exists\b", re.IGNORECASE)
+_SENTENCE_END = re.compile(r"(?<=\.) ")
 _SERVED_BACKENDS = ("AMD", "ROCm", "Vulkan")
 _NO_PACK_SENTENCE = "No pack exists for Linux on ARM, Windows on ARM, or Intel Macs."
 _STREAM_CODE = re.compile(r"add streams answer (\d+)")
@@ -113,15 +114,41 @@ def test_the_computers_with_no_pack_are_the_ones_the_page_names() -> None:
     assert _NO_PACK_SENTENCE in _INSTALL.read_text(encoding="utf-8")
 
 
+def _unwrapped(text: str) -> str:
+    """*text* on one line, so a wrapped claim reads as one."""
+    return " ".join(text.split())
+
+
+def _false_denials(text: str) -> list[str]:
+    """The sentences of *text* that deny a pack for a GPU that has one."""
+    return [
+        sentence
+        for sentence in _SENTENCE_END.split(_unwrapped(text))
+        if _PACK_DENIAL.search(sentence) and any(name in sentence for name in _SERVED_BACKENDS)
+    ]
+
+
 @pytest.mark.parametrize("page", _CLAIM_PAGES)
 def test_no_page_says_that_a_published_pack_does_not_exist(page: str) -> None:
-    denials = _PACK_DENIAL.findall(_claims(page))
-    assert [d for d in denials if any(name in d for name in _SERVED_BACKENDS)] == []
+    assert _false_denials(_claims(page)) == []
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "No ROCm engine pack exists yet.",
+        "No llama.cpp pack exists for AMD.",
+        "No pack\nexists for Vulkan.",
+        "A pack exists for CUDA. No pack exists for AMD.",
+    ],
+)
+def test_a_false_denial_is_found(claim: str) -> None:
+    assert len(_false_denials(claim)) == 1
 
 
 @pytest.mark.parametrize("page", ("docs/install.md", "site/index.html"))
 def test_no_page_says_that_every_install_downloads_the_cpu_pack(page: str) -> None:
-    assert "downloads the CPU engine pack" not in _claims(page)
+    assert "downloads the CPU engine pack" not in _unwrapped(_claims(page))
 
 
 def test_the_site_names_every_pack_a_gpu_computer_gets() -> None:
