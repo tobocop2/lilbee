@@ -651,3 +651,27 @@ class TestCountCache:
         finally:
             tracemalloc.stop()
         assert retained < 1_000_000
+
+
+def test_a_shared_provider_counts_for_each_library_instance_with_its_config(monkeypatch):
+    from lilbee.core.config import active_config, cfg, config_scope
+
+    backends: list[LilbeeTokenizerBackend] = []
+    monkeypatch.setattr(tokenizer_module, "_register", backends.append)
+    monkeypatch.setattr(cfg, "embedding_model", "org/process")
+
+    class _ByModel(_Provider):
+        def count_tokens(self, text: str) -> int:
+            return len(active_config().embedding_model)
+
+    provider, tokenizers = _ByModel(), _ProviderTokenizers()
+    own = [cfg.model_copy(update={"embedding_model": ref}) for ref in ("org/a", "org/abc")]
+    names = []
+    for config in own:
+        with config_scope(config):
+            names.append(tokenizers.name_for(provider))
+            assert tokenizers.name_for(provider) == names[-1]
+    names.append(tokenizers.name_for(provider))
+
+    assert len(set(names)) == 3
+    assert [backend.count_tokens("text") for backend in backends] == [5, 7, 11]

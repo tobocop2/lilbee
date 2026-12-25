@@ -11,9 +11,10 @@ import threading
 import weakref
 from typing import TYPE_CHECKING
 
-from lilbee.core.config import cfg
+from lilbee.core.config import active_config
 from lilbee.data.types import EmbeddingBackendName
 
+from .caller import bind_caller, caller_key
 from .released import ReleasedNames, next_serial
 
 if TYPE_CHECKING:
@@ -56,7 +57,7 @@ class LilbeeEmbeddingBackend:
 
 
 class _ProviderEmbedders:
-    """One registered embedding backend per provider.
+    """One registered embedding backend per provider and library instance.
 
     A name stays registered while its provider lives, so a config built for one
     provider keeps its embedder while another provider registers its own. The name
@@ -66,12 +67,14 @@ class _ProviderEmbedders:
     """
 
     def __init__(self) -> None:
-        self._names: weakref.WeakKeyDictionary[LLMProvider, str] = weakref.WeakKeyDictionary()
+        self._names: weakref.WeakKeyDictionary[LLMProvider, dict[int | None, str]] = (
+            weakref.WeakKeyDictionary()
+        )
         self._released = ReleasedNames()
         self._lock = threading.Lock()
 
     def name_for(self, provider: LLMProvider) -> str:
-        """The registered embedding name for *provider*, registering it on first use.
+        """The embedding name for *provider* and the calling instance, registered on first use.
 
         The lock guards the name table only, so a slow registration never blocks the
         name of a provider that is already registered. Two first uses at once both
@@ -79,20 +82,21 @@ class _ProviderEmbedders:
         """
         for released in self._released.take():
             _unregister(released)
+        key = caller_key()
         with self._lock:
-            name = self._names.get(provider)
+            name = self._names.get(provider, {}).get(key)
             if name is not None:
                 return name
             name = f"{EmbeddingBackendName.LILBEE}-{next_serial()}"
         _register(
             LilbeeEmbeddingBackend(
                 name=name,
-                embed_fn=self._embedder(provider),
-                dim_fn=lambda: cfg.embedding_dim,
+                embed_fn=bind_caller(self._embedder(provider)),
+                dim_fn=bind_caller(lambda: active_config().embedding_dim),
             )
         )
         with self._lock:
-            stored = self._names.setdefault(provider, name)
+            stored = self._names.setdefault(provider, {}).setdefault(key, name)
         if stored != name:
             self._released.release(name)
         else:

@@ -20,6 +20,7 @@ from lilbee.core.tokens import sizing_tokens
 from lilbee.data.types import TokenizerBackendName
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 
+from .caller import bind_caller, caller_key
 from .released import ReleasedNames, next_serial
 
 if TYPE_CHECKING:
@@ -109,7 +110,7 @@ class TokenCountError(ProviderError):
 
 
 class _ProviderTokenizers:
-    """One registered tokenizer backend per provider, and the count failures of each name.
+    """One registered tokenizer backend per provider and library instance, with its failures.
 
     A name stays registered while its provider lives, so a config built for one
     provider keeps its tokenizer while another provider registers its own. Each
@@ -118,19 +119,22 @@ class _ProviderTokenizers:
     """
 
     def __init__(self) -> None:
-        self._names: weakref.WeakKeyDictionary[LLMProvider, str] = weakref.WeakKeyDictionary()
+        self._names: weakref.WeakKeyDictionary[LLMProvider, dict[int | None, str]] = (
+            weakref.WeakKeyDictionary()
+        )
         self._failures: dict[str, int] = {}
         self._released = ReleasedNames()
         self._lock = threading.Lock()
 
     def name_for(self, provider: LLMProvider) -> str:
-        """The registered tokenizer name for *provider*, registering it on first use.
+        """The tokenizer name for *provider* and the calling instance, registered on first use.
 
         Two first uses at once both register; the first name stored wins, the other is released.
         """
         self._unregister_released()
+        key = caller_key()
         with self._lock:
-            name = self._names.get(provider)
+            name = self._names.get(provider, {}).get(key)
             if name is not None:
                 return name
             name = f"{TokenizerBackendName.LILBEE}-{next_serial()}"
@@ -138,7 +142,7 @@ class _ProviderTokenizers:
         backend.probe()
         _register(backend)
         with self._lock:
-            stored = self._names.setdefault(provider, name)
+            stored = self._names.setdefault(provider, {}).setdefault(key, name)
             if stored != name:
                 self._released.release(name)
                 return stored
@@ -187,7 +191,7 @@ class _ProviderTokenizers:
                         self._failures[name] += 1
                 raise
 
-        return count
+        return bind_caller(count)
 
 
 def _register(backend: LilbeeTokenizerBackend) -> None:
