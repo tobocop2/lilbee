@@ -22,12 +22,11 @@ from lilbee.providers.fleet.engines.openvino import (
     NO_INTEL_DEVICE_LISTED,
     NPU_MISSING,
     OPENVINO,
-    ListedDevice,
     OpenvinoAdapter,
     Presence,
-    parse_devices,
 )
 from lilbee.providers.fleet.host_caps import HostCaps
+from lilbee.providers.fleet.openvino_listing import ListedDevice, parse_devices
 from lilbee.providers.roles import RoleTarget, WorkerRole
 from tests._published import pack_row, render_table
 

@@ -82,6 +82,7 @@ from lilbee.providers.fleet.model_memory import (
     tight_memory_text,
     unknown_size_text,
 )
+from lilbee.providers.fleet.openvino_listing import OPENVINO_BACKEND
 from lilbee.providers.fleet.placement import (
     InstancePlan,
     LostCardWording,
@@ -343,8 +344,10 @@ _NAME_PINNED_BACKENDS = frozenset({VULKAN_BACKEND, "SYCL"})
 # Backends whose flash-attention coverage in llama.cpp is complete enough to ask
 # for it outright. Vulkan and SYCL are behind CUDA's and have been incomplete on
 # Intel's mesa driver, so those are left to the engine's own auto, which enables
-# flash attention only where the backend really supports it.
-_TRUSTED_FLASH_BACKENDS = frozenset({"CUDA", "ROCm", "HIP", "MTL", "Metal"})
+# flash attention only where the backend really supports it. An OpenVINO build takes
+# flash attention outright.
+_TRUSTED_FLASH_BACKENDS = frozenset({"CUDA", "ROCm", "HIP", "MTL", "Metal", OPENVINO_BACKEND})
+_CPU_CHARGED_BACKENDS = frozenset({EngineBackend.CPU, EngineBackend.OPENVINO})
 # Roles to which flash attention applies; embed/rerank run without it.
 _FLASH_ROLES = tuple(role for role, info in ROLE_REGISTRY.items() if info.flash_attn)
 
@@ -1027,8 +1030,12 @@ def engine_backend(engine: EngineAdapter) -> EngineBackend:
 
 
 def _weights_on_cpu(engine: EngineAdapter, gpu_layers: int) -> bool:
-    """Whether the weights load into the CPU backend: no layer on a card, or no card at all."""
-    return gpu_layers == 0 or engine_backend(engine) is EngineBackend.CPU
+    """Whether shared-pool weights are charged as a CPU load.
+
+    True with no layer on a card, with no card, and on OpenVINO, whose shared-memory GPU
+    has no measured figure of its own.
+    """
+    return gpu_layers == 0 or engine_backend(engine) in _CPU_CHARGED_BACKENDS
 
 
 def _fleet_backend(engine: EngineAdapter) -> str | None:
@@ -4197,11 +4204,12 @@ def _device_sizing_budget(devices: Sequence[FleetDevice]) -> int:
 
     The smallest device, since this is asked before placement has picked one;
     :func:`_launch_for` re-sizes against the card the role actually landed on.
-    System memory only when the engine reports no device at all, where the fleet
-    runs on the CPU and system memory is the budget.
+    System memory when the engine reports no device at all, where the fleet runs on
+    the CPU, and for a shared-memory OpenVINO GPU, which is charged as a CPU load.
     """
-    if devices:
-        return int(min(d.total_bytes for d in devices) * active_config().gpu_memory_fraction)
+    sized = [d for d in devices if not (d.unified and d.backend == OPENVINO_BACKEND)]
+    if sized:
+        return int(min(d.total_bytes for d in sized) * active_config().gpu_memory_fraction)
     return int(model_cache.total_system_memory() * active_config().gpu_memory_fraction)
 
 

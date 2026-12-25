@@ -9,7 +9,8 @@ from typing import Any
 
 import pytest
 
-from lilbee.providers.fleet.engines.openvino import OPENVINO, parse_devices
+from lilbee.providers.fleet.engines.openvino import OPENVINO
+from lilbee.providers.fleet.openvino_listing import parse_devices
 from lilbee.providers.roles import WorkerRole
 from tests.conformance.preset_check import Exchange, replaying
 
