@@ -600,6 +600,7 @@ async def test_the_vision_plus_pill_keeps_the_servers_of_an_auto_plan(monkeypatc
         await pilot.pause()
         vision = app.screen.query_one(FleetBody)._spec_from_editor().roles[WorkerRole.VISION]
         assert vision.target is RoleTarget.AUTO
+        assert list(app._notifications) == []
 
 
 def _one_role_view(role, *, replicas: int, devices: tuple[int, ...]):  # type: ignore[no-untyped-def]
@@ -2765,3 +2766,121 @@ async def test_choosing_auto_drops_a_replica_count_from_the_cpu_choice(monkeypat
         await _press_keys(app, pilot, "ctrl+s")
 
     assert calls == ['{"chat": {"target": "auto"}, "embed": {"target": "auto"}}']
+
+
+async def _press_pill(app, pilot, selector: str) -> None:  # type: ignore[no-untyped-def]
+    app.screen.query_one(selector, FleetPill).press()
+    await pilot.pause()
+
+
+def _shown_count(app, role: str) -> str:  # type: ignore[no-untyped-def]
+    from textual.widgets import Label
+
+    return str(app.screen.query_one(f"#repn-{role}", Label).render())
+
+
+def _notices(app) -> list[tuple[str, str]]:  # type: ignore[no-untyped-def]
+    return [(n.message, n.severity) for n in app._notifications]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["ctrl+r", "ctrl+s"])
+async def test_plus_on_a_row_freed_from_a_saved_cpu_entry_is_refused_as_automatic(monkeypatch, key):
+    from dataclasses import replace
+
+    view = replace(
+        _cpu_host_view("llama.cpp", "cpu"), manual=True, spec_json='{"embed": {"target": "cpu"}}'
+    )
+    calls = _record_calls(monkeypatch, view)
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        await _press_pill(app, pilot, "#tgt-embed-cpu")
+        assert _shown_count(app, "embed") == "x1"
+        await _press_pill(app, pilot, "#rep-embed-inc")
+        assert _shown_count(app, "embed") == "x2"
+        await _press_keys(app, pilot, key)
+        assert _notices(app) == [(_AUTO_ROW_EMBED, "error")]
+
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_the_cpu_choice_that_the_refusal_names_takes_a_replica_count(monkeypatch):
+    calls = _record_calls(monkeypatch, _cpu_host_view("llama.cpp", "cpu"))
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        await _press_pill(app, pilot, "#tgt-embed-cpu")
+        await _press_pill(app, pilot, "#rep-embed-inc")
+        await _press_keys(app, pilot, "ctrl+s")
+        assert _notices(app) == []
+
+    assert calls == ['{"chat": {"target": "auto"}, "embed": {"replicas": 2, "target": "cpu"}}']
+
+
+@pytest.mark.asyncio
+async def test_a_row_taken_off_cpu_on_a_computer_with_cards_asks_for_a_card(monkeypatch):
+    calls = _record_calls(monkeypatch, _card_view(2))
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        await _press_pill(app, pilot, "#tgt-embed-cpu")
+        await _press_pill(app, pilot, "#tgt-embed-cpu")
+        await _press_pill(app, pilot, "#rep-embed-inc")
+        await _press_keys(app, pilot, "ctrl+s")
+        assert _notices(app) == [("embed needs at least one GPU", "error")]
+
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_row_with_a_picked_card_takes_a_replica_count(monkeypatch):
+    from dataclasses import replace
+
+    view = replace(_cpu_host_view("llama.cpp", "cpu"), gpus=_make_view().gpus)
+    calls = _record_calls(monkeypatch, view)
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        await _toggle_device(pilot, "#dev-embed-0")
+        await _press_pill(app, pilot, "#rep-embed-inc")
+        await _press_keys(app, pilot, "ctrl+s")
+        assert _notices(app) == []
+
+    assert calls == ['{"chat": {"target": "auto"}, "embed": {"devices": [0], "replicas": 2}}']
+
+
+@pytest.mark.asyncio
+async def test_choosing_auto_keeps_the_two_servers_of_the_plan(monkeypatch):
+    calls = _record_calls(monkeypatch, _two_server_cpu_view())
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        await _press_pill(app, pilot, "#tgt-embed-auto")
+        assert _shown_count(app, "embed") == "x2"
+        await _press_keys(app, pilot, "ctrl+s")
+
+    assert calls == ['{"chat": {"target": "auto"}, "embed": {"target": "auto"}}']
+
+
+@pytest.mark.asyncio
+async def test_a_saved_count_stays_off_the_planner_when_cpu_is_turned_off(monkeypatch):
+    from dataclasses import replace
+
+    view = _two_server_cpu_view('{"embed": {"target": "cpu", "replicas": 2}}')
+    calls = _record_calls(monkeypatch, replace(view, manual=True))
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        await _press_pill(app, pilot, "#tgt-embed-cpu")
+        await _press_keys(app, pilot, "ctrl+s")
+        assert [severity for _, severity in _notices(app)] == ["error"]
+
+    assert calls == []

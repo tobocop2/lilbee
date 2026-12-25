@@ -328,20 +328,30 @@ async def test_focus_stays_on_the_editor_control_after_a_preview(_patched, monke
 
 @pytest.mark.asyncio
 async def test_a_preview_leaves_the_focus_on_the_chat_prompt(_patched, monkeypatch):
-    from lilbee.cli.tui.widgets import fleet_body as fbm
-    from lilbee.cli.tui.widgets.fleet_body import FleetBody
+    """The drawer keys do not work from the prompt, so the focus moves while the preview runs."""
+    import threading
 
-    monkeypatch.setattr(fbm, "preview_placement", lambda spec: _make_view(manual=True))
+    from lilbee.cli.tui.widgets import fleet_body as fbm
+
+    gate = threading.Event()
+    calls: list[object] = []
+
+    def _preview(spec):  # type: ignore[no-untyped-def]
+        calls.append(spec)
+        gate.wait()
+        return _make_view(manual=True)
+
+    monkeypatch.setattr(fbm, "preview_placement", _preview)
     app = _DrawerApp()
     async with app.run_test(size=(140, 40)) as pilot:
         await pilot.pause()
         await _open_drawer_and_focus(app, pilot, "#dev-embed-0")
+        await pilot.press("ctrl+r")
         probe = app.query_one("#probe-input", Input)
         probe.focus()
         await pilot.pause()
-        app.screen.query_one(FleetBody).action_preview()
-        await app.workers.wait_for_complete()
-        await pilot.pause()
+        await _finish_apply(app, pilot, gate)
+        assert len(calls) == 1
         assert app.focused is probe
 
 
