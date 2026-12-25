@@ -511,7 +511,7 @@ def test_the_planner_charges_a_cpu_role_on_a_turing_host_as_a_cpu_launch(
     monkeypatch.setattr(
         type(TEI), "binary", lambda _self: Path("/engines/bin/text-embeddings-router")
     )
-    monkeypatch.setattr(planning, "_runnable_target", lambda _engine, _wanted: target)
+    monkeypatch.setattr(planning, "_runnable_target", lambda _engine: target)
     folder, size = _mixed_encoder_folder(tmp_path, {"F16": 3_000}, {})
     launch = planning.build_single_role_launch(WorkerRole.EMBED, folder, engine=TEI)
     expected = size + 3_000 + ENCODER_RUNTIME_BYTES if cuda_charge else _vocabulary_charge(size)

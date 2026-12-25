@@ -411,6 +411,15 @@ def enumerate_gpu_vram() -> list[tuple[int, int, int]] | None:
     ]
 
 
+def vulkan_adapters_of(vendors: frozenset[PCIVendorID]) -> list[VulkanDevice]:
+    """The usable adapters of *vendors* that the Vulkan loader reports."""
+    return [
+        d
+        for d in _enumerate_vulkan_devices() or []
+        if d.device_type in USABLE_VULKAN_TYPES and d.vendor_id in vendors
+    ]
+
+
 @lru_cache(maxsize=1)
 def integrated_vulkan_indices() -> frozenset[int]:
     """Loader indices of adapters whose memory is the host's.

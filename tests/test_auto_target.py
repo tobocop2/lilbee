@@ -243,6 +243,18 @@ class TestAutoPlansOnTheRemainingCards:
             )
         }
 
+    def test_the_refusal_leaves_out_a_role_on_its_engines_own_gpu(self) -> None:
+        placed = Placement(
+            instances=(InstancePlan(role=WorkerRole.CHAT, devices=()),),
+            unplaceable_roles=(WorkerRole.VISION,),
+        )
+        inputs = [
+            ModelPlacementInput(WorkerRole.CHAT, GIB, cards=frozenset()),
+            ModelPlacementInput(WorkerRole.VISION, 8 * GIB),
+        ]
+        reasons = planning._auto_roles_past_named(placed, inputs, (), frozenset({WorkerRole.EMBED}))
+        assert "left beside embed." in reasons[WorkerRole.VISION]
+
 
 def _peak(_role: WorkerRole, ratio: tuple[int, ...], _cards: tuple[int, ...]) -> tuple[int, ...]:
     return tuple(10 * GIB for _ in ratio)

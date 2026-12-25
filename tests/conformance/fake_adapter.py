@@ -60,6 +60,7 @@ class FakeAdapter:
     served_roles = frozenset({WorkerRole.CHAT, WorkerRole.EMBED})
     memory_kind = MemoryKind.FIXED_RESERVE
     takes_device_names = False
+    gpu_vendors = None
     spec_values = NO_SPEC_VALUES
     max_spec_slots: int | None = None
     concatenates_pooling = False

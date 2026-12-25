@@ -28,6 +28,7 @@ from lilbee.providers.fleet.engine_manifest import (
     pack_platforms,
 )
 from lilbee.providers.fleet.engines.base import (
+    PLAN_CARDS,
     PORT_SLOT,
     EngineName,
     LaunchRequest,
@@ -207,6 +208,7 @@ class MlxAdapter:
     served_roles = frozenset(_ENDPOINTS)
     memory_kind = MemoryKind.FIXED_RESERVE
     takes_device_names = False
+    gpu_vendors = PLAN_CARDS
     spec_values = NO_SPEC_VALUES
     max_spec_slots: int | None = None
     concatenates_pooling = False

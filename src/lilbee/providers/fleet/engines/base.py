@@ -25,12 +25,17 @@ if TYPE_CHECKING:
     from lilbee.providers.fleet.adapters import RoleServerSpec, SpecType
     from lilbee.providers.fleet.devices import DeviceProbe, FleetDevice
     from lilbee.providers.fleet.engines.host_gate import HostGate
+    from lilbee.providers.fleet.gpu_select import PCIVendorID
     from lilbee.providers.fleet.host_caps import HostCaps, HostOS
     from lilbee.providers.fleet.launch import InstanceLaunch
 
 
 # Stands for the port value in an argv whose port flag must sit before a subcommand.
 PORT_SLOT = "{port}"
+
+
+# The ``gpu_vendors`` of an engine that takes the cards of the plan.
+PLAN_CARDS: frozenset[PCIVendorID] | None = None
 
 
 class EngineName(StrEnum):
@@ -274,6 +279,8 @@ class EngineAdapter(Protocol, Hashable):
     """Whether the engine ships in the package, so it needs no build in the engine store."""
     takes_device_names: bool
     """Whether ``launch_argv`` puts ``LaunchRequest.device_names`` on the command line."""
+    gpu_vendors: frozenset[PCIVendorID] | None
+    """The GPU vendors of an engine that picks its own GPU; None when it takes the plan's."""
     spec_values: Mapping[SpecType, str]
     """The ``--spec-type`` value ``launch_argv`` sends for each ``LaunchRequest.speculation`` type.
 

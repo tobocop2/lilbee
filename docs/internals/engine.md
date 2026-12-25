@@ -122,6 +122,16 @@ flowchart LR
   GPU-driver I/O is killed (and abandoned if unkillable) and surfaces as a named
   error through the warm tracker, health, and the TUI, never as an empty device
   list or a silent never-ready fleet.
+- **Engines that pick their own GPU**: OpenVINO and OVMS run on Intel GPUs only. The
+  plan does not use their device listing, so the Vulkan fallback gives them only the
+  Intel cards. Beside a GPU of another vendor, dedicated or integrated, on a computer
+  with a dedicated card, a role on such an engine takes a card that a pin names only
+  when the engine is known to start on it: the only Intel GPU, or the integrated one. A
+  pin to another Intel card is refused. With no pin, it takes the one Intel GPU when
+  that GPU is a dedicated card of the plan. Otherwise it holds no card, and placement
+  charges it to computer memory. With two or more Intel GPUs and no pin, the engine
+  takes the first one and placement does not charge a card for it, so a dedicated Intel
+  card can be overfilled.
 - **Pinning**: per backend, never by a foreign index, and in two shapes depending on
   whether the backend's environment variable speaks the same space `--list-devices`
   numbers.

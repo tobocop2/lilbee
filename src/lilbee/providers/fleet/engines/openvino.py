@@ -40,6 +40,7 @@ from lilbee.providers.fleet.engines.base import (
 from lilbee.providers.fleet.engines.host_gate import PASS, PLATFORM_UNREAD, HostGate, npu_gate
 from lilbee.providers.fleet.engines.llama import _PACK_VERSION as _LLAMA_PACK_VERSION
 from lilbee.providers.fleet.engines.llama import LLAMA
+from lilbee.providers.fleet.gpu_select import PCIVendorID
 from lilbee.providers.fleet.host_caps import HostArch, HostCaps, HostOS, NpuVendor
 from lilbee.providers.fleet.launch import InstanceLaunch
 from lilbee.providers.fleet.memory_types import (
@@ -237,6 +238,7 @@ class OpenvinoAdapter:
     served_roles = frozenset({WorkerRole.CHAT})
     memory_kind = MemoryKind.SIZED
     takes_device_names = False
+    gpu_vendors: frozenset[PCIVendorID] | None = frozenset({PCIVendorID.INTEL})
     spec_values = LLAMA_SPEC_VALUES
     max_spec_slots: int | None = None
     concatenates_pooling = False
