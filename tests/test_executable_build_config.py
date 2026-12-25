@@ -760,3 +760,21 @@ def test_each_container_build_installs_the_zstd_that_the_build_script_runs() -> 
             if line.strip().startswith("dnf install ")
         ]
         assert any("zstd" in words for words in installs), name
+
+
+@pytest.mark.parametrize(
+    ("workflow", "cells_file"),
+    [
+        ("release.yml", "release-cells.yml"),
+        ("build-oldmac-executables.yml", "oldmac-cells.yml"),
+    ],
+)
+def test_an_intel_mac_cell_takes_the_prebuilt_ccache(workflow: str, cells_file: str) -> None:
+    cells = yaml.safe_load((_ROOT / ".github" / cells_file).read_text(encoding="utf-8"))
+    steps = _load(_WORKFLOWS / workflow)["jobs"]["build"]["steps"]
+    ccache = [s for s in steps if s.get("uses", "").startswith("hendrikmuhs/ccache-action@")]
+
+    assert any(cell["os"] == "macos-15-intel" for cell in cells)
+    assert [s["with"].get("install") for s in ccache] == [
+        "${{ matrix.os == 'macos-15-intel' && 'binary' || 'detect' }}"
+    ]
