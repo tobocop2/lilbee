@@ -32,6 +32,7 @@ from lilbee.core.config.enums import EngineSetting
 from lilbee.modelhub.registry import ModelRegistry
 from lilbee.providers.base import ProviderError
 from lilbee.providers.engine_params import resolve_model_path
+from lilbee.providers.fleet import first_use
 from lilbee.providers.fleet.binary import (
     EngineSource,
     configured_server_refusal,
@@ -432,9 +433,20 @@ def _upgrade_notice(
 def _list_notice(
     builds: Sequence[BuildView], absent: Collection[str], store: EngineStore
 ) -> str | None:
-    """What the list says below its builds: a set server that cannot serve, then old builds."""
-    lines = (configured_server_refusal(), _upgrade_notice(builds, absent, store))
+    """The notes below the builds: a set server, a missing library, then old builds."""
+    refusal = configured_server_refusal()
+    library = None if refusal else _missing_library_line()
+    lines = (refusal, library, _upgrade_notice(builds, absent, store))
     return " ".join(filter(None, lines)) or None
+
+
+def _missing_library_line() -> str | None:
+    """The missing-library warning, when the pack is what serves or would serve."""
+    found = llama_server_source()
+    if found is not None and found[0] is not EngineSource.PACK:
+        return None
+    warning = first_use.missing_library_warning()
+    return None if warning is None else warning.line
 
 
 def engine_list(config: Config = cfg) -> EngineListView:
@@ -1107,8 +1119,6 @@ def _install_llama_pack(
     cancel: CancelSignal | None,
 ) -> InstalledBuild:
     """Install the llama.cpp pack through the store, as a first use does."""
-    from lilbee.providers.fleet import first_use
-
     refresh_session_host()
     try:
         lock = first_use.install_pack(
