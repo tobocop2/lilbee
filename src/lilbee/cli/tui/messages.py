@@ -863,6 +863,7 @@ def intel_util_hint_text(hint: IntelUtilHint) -> str:
 FLEET_CMD_PREVIEW = "Preview"
 FLEET_CMD_APPLY = "Apply"
 FLEET_CMD_AUTO = "Auto"
+FLEET_AUTO_ROW_REPLICAS = "{role}: an automatic row takes no replica count. Choose cpu to set one."
 FLEET_ENGINE_HEADER = "Engine"
 FLEET_ENGINE_UNSET = "-"
 FLEET_TAG_SPLIT = "split"

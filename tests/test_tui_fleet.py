@@ -2516,11 +2516,16 @@ async def test_plus_on_a_row_with_no_card_does_not_send_the_automatic_plan(monke
         await app.workers.wait_for_complete()
 
         def refused() -> bool:
-            return any(n.message == "embed needs at least one GPU" for n in app._notifications)
+            return any(
+                (n.message, n.severity) == (_AUTO_ROW_EMBED, "error") for n in app._notifications
+            )
 
         assert await wait_until(pilot, lambda: bool(calls) or refused())
 
     assert calls == []
+
+
+_AUTO_ROW_EMBED = "embed: an automatic row takes no replica count. Choose cpu to set one."
 
 
 def _card_view(cards: int, spec_json: str | None = None):  # type: ignore[no-untyped-def]
@@ -2647,3 +2652,114 @@ async def test_a_spec_waiting_for_an_engine_is_applied_as_saved_and_not_cleared(
         await _press_keys(app, pilot, "ctrl+s")
 
     assert calls == [_no_engine_saved_view().rejected_spec_json]
+
+
+def _two_server_cpu_view(spec_json: str | None = None):  # type: ignore[no-untyped-def]
+    """The automatic plan of a computer with no GPU that runs two embed servers."""
+    from dataclasses import replace
+
+    view = _cpu_host_view("llama.cpp", "cpu")
+    chat, embed = view.roles
+    return replace(view, roles=(chat, replace(embed, replicas=2)), spec_json=spec_json)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("spec_json", [None, '{"embed": {"target": "auto"}}'], ids=["none", "auto"])
+async def test_minus_below_the_count_of_the_plan_says_why_and_keeps_the_count(
+    monkeypatch, spec_json
+):
+    from textual.widgets import Label, Static
+
+    calls = _record_calls(monkeypatch, _two_server_cpu_view(spec_json))
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#rep-embed-dec", FleetPill).press()
+        await pilot.pause()
+        assert str(app.screen.query_one("#repn-embed", Label).render()) == "x2"
+        assert "edited" not in str(app.screen.query_one("#placement-state", Static).render())
+        assert [(n.message, n.severity) for n in app._notifications] == [
+            (_AUTO_ROW_EMBED, "warning")
+        ]
+        await _press_keys(app, pilot, "ctrl+r")
+
+    expected = (
+        None
+        if spec_json is None
+        else '{"chat": {"target": "auto"}, ' + ('"embed": {"target": "auto"}}')
+    )
+    assert calls == [expected]
+
+
+@pytest.mark.asyncio
+async def test_plus_then_minus_on_a_two_server_plan_goes_back_to_the_planner(monkeypatch):
+    from textual.widgets import Label
+
+    calls = _record_calls(monkeypatch, _two_server_cpu_view())
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        for pill, count in (("#rep-embed-inc", "x3"), ("#rep-embed-dec", "x2")):
+            await _press_until(
+                pilot,
+                pill,
+                lambda count=count: (
+                    str(app.screen.query_one("#repn-embed", Label).render()) == count
+                ),
+            )
+        await _press_keys(app, pilot, "ctrl+s")
+
+    assert calls == [None]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["ctrl+r", "ctrl+s"])
+@pytest.mark.parametrize("spec_json", [None, '{"embed": {"target": "auto"}}'], ids=["none", "auto"])
+async def test_plus_on_a_planned_row_is_refused_with_no_call(monkeypatch, key, spec_json):
+    from tests._async_wait import wait_until
+
+    calls = _record_calls(monkeypatch, _two_server_cpu_view(spec_json))
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#rep-embed-inc", FleetPill).press()
+        await pilot.pause()
+        await _press_keys(app, pilot, key)
+        assert await wait_until(
+            pilot,
+            lambda: (
+                (_AUTO_ROW_EMBED, "error") in [(n.message, n.severity) for n in app._notifications]
+            ),
+        )
+
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_choosing_auto_drops_a_replica_count_from_the_cpu_choice(monkeypatch):
+    from textual.widgets import Label
+
+    calls = _record_calls(monkeypatch, _cpu_host_view("llama.cpp", "cpu"))
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+
+        def count() -> str:
+            return str(app.screen.query_one("#repn-embed", Label).render())
+
+        def chosen(target: str) -> bool:
+            return app.screen.query_one(f"#tgt-embed-{target}", FleetPill).has_class("on")
+
+        await _press_until(pilot, "#tgt-embed-cpu", lambda: chosen("cpu"))
+        await pilot.pause()
+        await _press_until(pilot, "#rep-embed-inc", lambda: count() == "x2")
+        await _press_until(pilot, "#tgt-embed-auto", lambda: chosen("auto"))
+        await pilot.pause()
+        assert count() == "x1"
+        await _press_keys(app, pilot, "ctrl+s")
+
+    assert calls == ['{"chat": {"target": "auto"}, "embed": {"target": "auto"}}']

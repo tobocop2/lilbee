@@ -198,6 +198,15 @@ class _RoleEdit:
     engine: str | None = None
     # True when the plan holds no card for the role.
     holds_no_card: bool = False
+    # The server count of the automatic plan; None when a saved entry set the count.
+    plan_replicas: int | None = None
+
+    @property
+    def refuses_replicas(self) -> bool:
+        """Whether the row is left to the planner on no card, so it takes no replica count."""
+        automatic = self.target in (None, RoleTarget.AUTO) and not self.devices
+        return self.holds_no_card and automatic and self.plan_replicas is not None
+
     @property
     def replica_ceiling(self) -> int | None:
         """The most replicas the row may hold; None when the role has no limit."""
@@ -210,12 +219,18 @@ class _RoleEdit:
         if ceiling is not None:
             self.replicas = min(self.replicas, ceiling)
 
-    def step_replicas(self, delta: int) -> None:
-        """Move the replica count by *delta*; a plan's own servers per card step down to one."""
+    def step_replicas(self, delta: int) -> bool:
+        """Move the replica count by *delta*; a plan's own servers per card step down to one.
+
+        False when the planner holds the row and the step goes below its count.
+        """
+        count = max(1, self.replicas + delta)
+        if delta < 0 and self.refuses_replicas and count < (self.plan_replicas or 1):
+            return False
         ceiling = self.replica_ceiling
         stacked = ceiling is not None and self.replicas > ceiling
         if stacked and delta > 0:
-            return
+            return True
         if stacked:
             self.devices = set(sorted(self.devices)[:1])
             self.tensor_split = None
@@ -223,11 +238,14 @@ class _RoleEdit:
         self.replicas = max(1, self.replicas + delta)
         self.clamp_replicas()
         self.release_if_unchosen()
+        return True
 
     def release_if_unchosen(self) -> None:
         """Leave a row with no card and no choice to the planner."""
-        unchosen = self.target is None and not self.devices and self.replicas == 1
+        planner_count = self.plan_replicas or 1
+        unchosen = self.target is None and not self.devices and self.replicas <= planner_count
         if self.holds_no_card and unchosen:
+            self.replicas = planner_count
             self.planned = True
 
 
@@ -282,6 +300,7 @@ def _edits_from_view(
                 planned=_keeps_the_plan(r, view),
                 engine=r.engine,
                 holds_no_card=_holds_no_card(r),
+                plan_replicas=r.replicas,
             )
         elif view.rejected_spec_json:
             edits[r.role] = _edit_from_entry(r.role, r.model, entry)
@@ -295,6 +314,7 @@ def _edits_from_view(
                 entry.target,
                 engine=r.engine,
                 holds_no_card=_holds_no_card(r),
+                plan_replicas=r.replicas if entry.target is RoleTarget.AUTO else None,
             )
     if view.rejected_spec_json and view.refusal_kind is not PlacementRefusal.WAITING_FOR_ENGINE:
         for role, entry in named.items():
@@ -689,6 +709,8 @@ class FleetBody(MountWhenAttached, Widget):
         if not self._edits and not roles:
             return None
         for edit in self._edits.values():
+            if edit.refuses_replicas and edit.replicas > (edit.plan_replicas or 1):
+                raise PlacementError(msg.FLEET_AUTO_ROW_REPLICAS.format(role=edit.role.value))
             if edit.planned:
                 roles[edit.role] = RolePlacement(devices=(), target=RoleTarget.AUTO)
                 continue
@@ -736,6 +758,8 @@ class FleetBody(MountWhenAttached, Widget):
         if edit.target is not None:
             edit.devices = set()
             edit.tensor_split = None
+        if edit.target is RoleTarget.AUTO and edit.refuses_replicas:
+            edit.replicas = edit.plan_replicas or 1
         edit.release_if_unchosen()
         self._build_editor()
 
@@ -795,7 +819,9 @@ class FleetBody(MountWhenAttached, Widget):
             role_value, op = bid.removeprefix("rep-").rsplit("-", 1)
             role = WorkerRole(role_value)
             edit = self._edits[role]
-            edit.step_replicas(1 if op == "inc" else -1)
+            if not edit.step_replicas(1 if op == "inc" else -1):
+                self.notify(msg.FLEET_AUTO_ROW_REPLICAS.format(role=role.value), severity="warning")
+                return
             self.query_one(f"#repn-{role.value}", Label).update(f"x{edit.replicas}")
         else:
             return
