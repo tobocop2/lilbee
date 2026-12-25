@@ -2,6 +2,8 @@ name: CI
 
 # Every pull request into main and every push to main starts the run, so the one
 # required check, ci-result, always reports there. The jobs run only when the paths they test changed.
+# A draft pull request from an integration/* branch runs no test job, and ci-result fails on it.
+# After it is marked ready for review, a reopen or a push starts the full run.
 on:
   push:
     branches: [main]
@@ -20,6 +22,9 @@ concurrency:
 
 jobs:
   changes:
+    # Every test job needs this one, so skipping it skips them all.
+    if: >-
+      !(github.event_name == 'pull_request' && github.event.pull_request.draft && startsWith(github.head_ref, 'integration/'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -679,4 +684,5 @@ jobs:
       - name: Every needed job passed or was rightly skipped
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
+          DRAFT_INTEGRATION: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && startsWith(github.head_ref, 'integration/') }}
         run: bash scripts/ci_result.sh changes ${{ needs.changes.outputs.code == 'true' && 'test-shard coverage' || '' }}

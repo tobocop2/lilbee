@@ -200,3 +200,20 @@ path_group() {
   run yq -r '.jobs["test-shard"].strategy.matrix.exclude[] | .os + ":" + (.shard | tostring)' "${CI}"
   [ "$output" = $'macos-latest:3\nmacos-latest:4' ]
 }
+
+@test "a draft integration pull request fails the gate and says why" {
+  DRAFT_INTEGRATION=true run gate "$(needs changes:skipped lint:skipped test:skipped)"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"the tests did not run because this pull request is a draft"* ]]
+}
+
+@test "a draft integration pull request fails the gate even if every job passed" {
+  DRAFT_INTEGRATION=true run gate "$(needs changes:success lint:success)"
+  [ "$status" -eq 1 ]
+}
+
+@test "a run that is not a draft integration pull request is judged by its jobs" {
+  DRAFT_INTEGRATION=false run gate "$(needs changes:success lint:success)"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"draft"* ]]
+}
