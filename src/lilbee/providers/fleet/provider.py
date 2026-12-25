@@ -1150,6 +1150,20 @@ def _raise_if_restarted(client: LlamaServerClient, exc: BaseException) -> None:
         raise _EngineRestartedError(message) from exc
 
 
+def _request_of(err: BaseException) -> httpx.Request | None:
+    """The request that *err*, or the HTTP error behind it, failed on; None if unnamed."""
+    cause: BaseException | None = err
+    # isinstance: a ProviderError keeps the HTTP error it reports as its cause.
+    while cause is not None and not isinstance(cause, httpx.HTTPError):
+        cause = cause.__cause__
+    if cause is None:
+        return None
+    try:
+        return cause.request
+    except RuntimeError:
+        return None
+
+
 def _final_attempt(call: Callable[[], _T]) -> _T:
     """Run *call* as the last attempt: a connection failure becomes the no-healthy-replica error."""
     try:
@@ -1977,10 +1991,10 @@ class FleetProvider:
         self._failed_starts: dict[WorkerRole, Exception] = {}
         # How the last fleet work ended.
         self._reload_failed = False
-        # Roles the running reload pass may still bring a server back for: every role
-        # from the start of a pass until its plan is known, then the planned
-        # restarts. Empty when no pass runs. A request for any other role does not
-        # wait for the pass.
+        # Roles the running fleet work may still bring a server for: every role during
+        # a build and from the start of a reload pass until its plan is known, then
+        # the planned restarts. Empty when no work runs. A request for any other role
+        # does not wait for the work.
         self._reload_owed: frozenset[WorkerRole] = frozenset()
         # Notified when a pass ends, when it publishes its plan and when it adopts
         # a group, so a request waiting for its role's server wakes at the change
@@ -2166,9 +2180,9 @@ class FleetProvider:
         changes what it wants and reads the field in one lock hold, so a request either
         reaches this loop or starts the next one. A failed pass with a later write runs
         again, since the fresh plan can succeed; any other failure ends the work. The
-        owed roles clear in the lock hold that finds no further forced pass. Each step
-        reads the published Config, or the Config of a library call,
-        with the chat model of a running trial in place of its own.
+        owed roles clear in the lock hold that ends the work. Each step reads the
+        published Config, or the Config of a library call, with the chat model of a
+        running trial in place of its own.
         """
         step: Callable[[], None] | None = None
         failure: BaseException | None = None
@@ -2181,12 +2195,10 @@ class FleetProvider:
                     if step != self._build_fleet:
                         log.error("The engine reload failed: %s", failure)
                     step = None
-                if step == self._forced_pass:
-                    self._reload_owed = frozenset(WorkerRole)
-                else:
-                    self._reload_owed = frozenset()
-                    self._reload_done.notify_all()
+                # Every step can bring a server for any role, a build as well as a reload pass.
+                self._reload_owed = frozenset() if step is None else frozenset(WorkerRole)
                 if step is None:
+                    self._reload_done.notify_all()
                     self._end_fleet_work(failure)
                     break
                 seen = self._writes_wanted
@@ -2977,38 +2989,42 @@ class FleetProvider:
         before raising so a transient llama-swap restart recovers transparently.
         The same rebuild runs for a role whose server a reload stopped and could
         not start again.
-        A request that lands while a reload restarts the role's group waits, up to
-        ``_RELOAD_GAP_WAIT_S``, until the role has clients or the reload will not
-        bring the role back. A teardown on another thread can empty the fleet after
-        the check below passes, so a fleet that was running and is now empty goes
-        through the check once more. A fleet that never started does not.
+        A request that lands while a reload or a build owes the role waits, up to
+        ``_RELOAD_GAP_WAIT_S``, until the role has clients or the work will not
+        bring the role. Another thread can lose the fleet after the check below
+        passes, so a fleet that was running and is now empty goes through the check
+        and the wait once more. A fleet that never started does not.
         """
         had_fleet = self._ensure_fleet((role,))
+        clients = self._owed_clients(role)
         with self._lock:
-            # The reload dropped this role's group and has not adopted the new one.
-            settled = self._reload_done.wait_for(
-                lambda: bool(self._clients.get(role)) or role not in self._reload_owed,
-                _RELOAD_GAP_WAIT_S,
-            )
-            clients = self._clients.get(role)
-            if not clients and not settled:
-                stuck = role in self._stuck_roles
-                message = _restart_message(role) if stuck else _reload_timeout_message(role)
-                raise ProviderError(message)
             swap = self._swap_for(role)
             fleet_is_empty = not self._swaps
             start_failed = role in self._failed_starts
         if not clients and fleet_is_empty and had_fleet:
             self._ensure_fleet((role,))
-            with self._lock:
-                clients = self._clients.get(role)
+            clients = self._owed_clients(role)
         if not clients and (start_failed or (swap is not None and not swap.is_live())):
             self._rebuild_role(role)
             with self._lock:
-                clients = self._clients.get(role)
+                clients = self._clients.get(role, [])
         if not clients:
             self._raise_no_clients(role)
         return list(clients)
+
+    def _owed_clients(self, role: WorkerRole) -> list[LlamaServerClient]:
+        """*role*'s clients, after a wait while the fleet work owes them; empty when none come."""
+        with self._lock:
+            settled = self._reload_done.wait_for(
+                lambda: bool(self._clients.get(role)) or role not in self._reload_owed,
+                _RELOAD_GAP_WAIT_S,
+            )
+            clients = self._clients.get(role, [])
+            if not clients and not settled:
+                stuck = role in self._stuck_roles
+                message = _restart_message(role) if stuck else _reload_timeout_message(role)
+                raise ProviderError(message)
+            return list(clients)
 
     def _raise_no_clients(self, role: WorkerRole) -> NoReturn:
         """Raise the user-facing error for *role* having no server."""
@@ -3033,12 +3049,12 @@ class FleetProvider:
     def _await_vision_clients(
         self, cancel: CancelSignal | None, page_deadline: float | None
     ) -> None:
-        """Wait while a reload owes vision clients; never builds.
+        """Wait while a reload or a build owes vision clients; never starts a build.
 
         The wait ends at *page_deadline* (a ``time.monotonic`` value), or, for a page
         with no limit, ``vision_load_budget_s`` after the wait starts (0: no wait).
-        Raises when *cancel* is set, when vision has no clients and no reload brings
-        any, or when the reload still owes them at the end of the wait.
+        Raises when *cancel* is set, when vision has no clients and no fleet work
+        brings any, or when the work still owes them at the end of the wait.
         """
         deadline: float | None = None
         with self._lock:
@@ -3068,9 +3084,9 @@ class FleetProvider:
         A vanished engine (it died, or its owner restarted its group) surfaces as
         ProviderErrorKind.CONNECTION, or as a raw httpx transport error when the
         proxy itself is gone (nothing listening to answer with a status). Membership
-        is still held, so dropping the swap refs and retrying sends the call through
-        _ensure_fleet, which rediscovers the new proxy ports or rebuilds. One retry
-        only; a second failure surfaces to the caller.
+        is still held, so one build replaces the fleet: it rediscovers the new proxy
+        ports or starts new servers. One retry only; a second failure surfaces to the
+        caller.
 
         A ProviderErrorKind.CAPACITY failure is the engine dying on load because
         the estimate was too optimistic. Retrying it unchanged respawns the same
@@ -3079,6 +3095,8 @@ class FleetProvider:
         to take (a user-pinned context, or already at the floor) the failure
         surfaces instead: a retry that asks for the same thing is a crash loop.
         """
+        with self._lock:
+            asked = [] if role is None else list(self._clients.get(role, []))
         try:
             return call()
         except (ProviderError, httpx.TransportError) as err:
@@ -3099,15 +3117,15 @@ class FleetProvider:
             # count this process's own hold as a live user. The retry uses every dir
             # held now, so a dir it did not bind again is released when it ends.
             with self._dirs_held():
-                self._drop_swap_refs()
                 # An owner that restarted its fleet for new settings wrote them first.
-                # With no group held, the replan the take starts returns at once, and
-                # the retry plans on the new settings, so it binds the restarted fleet.
-                # When the retry reaches the slot before the owner rebuilds, the ladder
-                # waits for that rebuild (see _acquire_in_dir) instead of overflowing.
+                # The take comes before the drop, so the build that the drop starts plans
+                # on the new settings and binds the restarted fleet. When it reaches the
+                # slot before the owner rebuilds, the ladder waits for that rebuild (see
+                # _acquire_in_dir) instead of overflowing.
                 if self._config_refresh is not None:
                     self._config_refresh()
-                return _final_attempt(call)
+                retry = functools.partial(self._call_replaced, call, err, role, asked)
+                return _final_attempt(retry)
 
     def _left_working(self, err: BaseException, role: WorkerRole) -> bool:
         """Whether *err* timed out on a server that keeps working on the request it left.
@@ -3446,6 +3464,61 @@ class FleetProvider:
                     _watch_bound_engine(engine_dir)
                     log.info("Engine left warm at %s (last user out)", engine_dir)
 
+    def _call_replaced(
+        self,
+        call: Callable[[], _T],
+        err: BaseException,
+        role: WorkerRole | None,
+        asked: list[LlamaServerClient],
+    ) -> _T:
+        """Replace the fleet that *err* lost, unless it is replaced already, and run *call*.
+
+        A build that finds no server ends the request, so one loss costs one build.
+        """
+        work = self._replace_lost_fleet(err, role, asked)
+        if work is not None:
+            self._join_fleet_work(work)
+            with self._lock:
+                absent = not self._swaps and self._fleet_work is None
+            if absent and role is not None:
+                self._raise_no_clients(role)
+        return call()
+
+    def _replace_lost_fleet(
+        self, err: BaseException, role: WorkerRole | None, asked: list[LlamaServerClient]
+    ) -> DaemonCall[None] | None:
+        """Drop the fleet and start the build that replaces it, in one lock hold.
+
+        So a request never finds an empty fleet that no work fills. The drop waits for
+        the running fleet work, which owns the map; a wait that ends on a server stop or
+        at the limit raises and keeps the map. None when *role* has another server than
+        the one that failed: the retry reaches it. An error that names no request failed
+        on one of *asked*, the clients of *role* before the call.
+        """
+        request = _request_of(err)
+
+        def replaced() -> bool:
+            now = [] if role is None else self._clients.get(role, [])
+            if not now:
+                return role in self._reload_owed
+            if request is not None:
+                return not any(client.sent(request) for client in now)
+            return bool(asked) and not any(client in asked for client in now)
+
+        with self._lock:
+            self._reload_done.wait_for(
+                lambda: self._fleet_work is None or self._stop_waiting or replaced(),
+                _FLEET_WAIT_S,
+            )
+            if replaced() or not self._swaps or self._shut_down:
+                return None
+            if self._fleet_work is not None:
+                raise _fleet_wait_error(stopping=self._stop_waiting)
+            self._drop_swap_refs()
+            self._reload_owed = frozenset(WorkerRole)
+            self._build_wanted = True
+            return self._start_fleet_work()
+
     def _drop_swap_refs(self, *, close_all: bool = False) -> None:
         """Clear every group's swap/clients and the chat capacity so the next call rebuilds.
 
@@ -3457,20 +3530,12 @@ class FleetProvider:
         busy ones stay retired for a later pass.
 
         *close_all* is the terminal-shutdown path, where nothing will read again and
-        whatever remains must actually be closed. Any other drop waits, in the same
-        hold, until no fleet work runs: a reload or a build owns the map while it runs,
-        and a drop inside its drain would orphan the groups it keeps. A drop whose
-        wait ends on a server stop or at the fleet-work limit raises the error that a
-        fleet-work join gives then, and the map stays as it is.
+        whatever remains must actually be closed. Any other drop runs in a hold of
+        ``_lock`` that found no fleet work: a reload or a build owns the map while it
+        runs, and a drop inside its drain would orphan the groups it keeps.
         """
         doomed: list[LlamaServerClient] = []
         with self._lock:
-            if not close_all:
-                self._reload_done.wait_for(
-                    lambda: self._fleet_work is None or self._stop_waiting, _FLEET_WAIT_S
-                )
-                if self._fleet_work is not None:
-                    raise _fleet_wait_error(stopping=self._stop_waiting)
             live = [client for pool in self._clients.values() for client in pool]
             pools = [(self._role_dir(role), pool) for role, pool in self._clients.items()]
             self._swaps = {}

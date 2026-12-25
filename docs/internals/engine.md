@@ -686,6 +686,16 @@ fleet at its next acquisition. Peers rediscover the new ports with a one-shot re
 request surfaces a retry error. And the proxy still listens on an
 unauthenticated localhost port; the machine slot only makes discovery easier.
 
+A request that loses the connection to its server replaces the whole fleet of
+its process with one build. The build binds the servers that run now, or starts
+new ones. The provider drops the lost fleet, marks every role as owed and starts
+the build in one hold of its lock, so no request finds an empty fleet that no
+build fills. Each request that arrives before the build ends waits for it, for
+any role. If the build brings no server, the requests that waited for it get the
+error. A request that had passed its fleet check, or that was in flight on the
+lost server, can start one more build of its own. A failure on a server that is
+no longer in the fleet starts no build: the request only tries again.
+
 When two hosts share one home folder, the host name in the slot path gives
 each host its own folder, so no host reads, stops or deletes the records of
 another. The folder name is the host name with every character outside
