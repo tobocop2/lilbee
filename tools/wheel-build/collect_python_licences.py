@@ -2,7 +2,7 @@
 """Copy the licence texts of a frozen Python tree and name its terms.
 
 Usage: collect_python_licences.py [--mpl <mpl>] [--allow-gnu-text <names>] [--index <index>]
-                                  <site-packages> <out> <terms> [<supplied>]
+                                  [--without <list>] <site-packages> <out> <terms> [<supplied>]
        collect_python_licences.py --interpreter <metadata> <tree> <out> <terms>
 
 Each ``*.dist-info`` of <site-packages> is read. Its licence files (the ``licenses`` folder and the
@@ -29,6 +29,10 @@ With ``--allow-gnu-text <names>`` a licence file of a package that <names> lists
 licence text: the file of a wheel that bundles libraries under the GCC runtime exception. <names> holds
 one package name for each line, and ``#`` starts a comment. The option does not touch the copyleft
 test of the declared licence, so a package that names a GPL-family licence still stops the script.
+
+With ``--without <list>`` the script neither reads nor copies the licence texts under
+``licenses/<package>/`` of a distribution. <list> holds one ``<distribution> <package>`` for each
+line: the packages that the build leaves out of the executable.
 
 With ``--index <index>`` the script writes the ``<name>-<version>`` of each package that it collected
 to <index>, one for each line, under a heading line.
@@ -123,9 +127,14 @@ def _terms(fields: dict[str, list[str]], texts: list[str]) -> list[str]:
     return [t for t in found if t]
 
 
-def _licence_files(dist: Path) -> list[Path]:
+def _licence_files(dist: Path, left_out: frozenset[str]) -> list[Path]:
     top = [p for p in dist.iterdir() if p.is_file() and LICENCE_FILE.search(p.name)]
-    folder = [p for p in (dist / "licenses").rglob("*") if p.is_file()]
+    licences = dist / "licenses"
+    folder = [
+        p
+        for p in licences.rglob("*")
+        if p.is_file() and p.relative_to(licences).parts[0] not in left_out
+    ]
     return sorted(top + folder)
 
 
@@ -166,14 +175,28 @@ def _normal(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def _allowed(path: Path | None) -> frozenset[str]:
-    """The package names that <path> lists, in the form of PEP 503."""
+def _listed(path: Path | None) -> list[str]:
+    """The lines of <path> without comments and blank lines."""
     if path is None:
-        return frozenset()
+        return []
     lines = (
         line.split("#", 1)[0].strip() for line in path.read_text(encoding="utf-8").splitlines()
     )
-    return frozenset(_normal(line) for line in lines if line)
+    return [line for line in lines if line]
+
+
+def _allowed(path: Path | None) -> frozenset[str]:
+    """The package names that <path> lists, in the form of PEP 503."""
+    return frozenset(_normal(line) for line in _listed(path))
+
+
+def _left_out(path: Path | None) -> dict[str, frozenset[str]]:
+    """The packages that <path> lists for each distribution name."""
+    found: dict[str, set[str]] = {}
+    for line in _listed(path):
+        distribution, package = line.split()
+        found.setdefault(_normal(distribution), set()).add(package)
+    return {name: frozenset(packages) for name, packages in found.items()}
 
 
 def _problems(
@@ -184,6 +207,7 @@ def _problems(
     mpl: set[str],
     supplied: dict[str, tuple[Path, str | None]],
     allowed_gnu: frozenset[str],
+    left_out: dict[str, frozenset[str]],
 ) -> list[str]:
     name = dist.name.removesuffix(".dist-info")
     metadata = dist / "METADATA"
@@ -192,7 +216,8 @@ def _problems(
         if metadata.is_file()
         else {}
     )
-    files = _licence_files(dist)
+    package = _normal(name.rsplit("-", 1)[0])
+    files = _licence_files(dist, left_out.get(package, frozenset()))
     extra, replaced = supplied.pop(name, (None, None))
     copies = {path: _target(dist, out, name, path) for path in files}
     if extra is not None:
@@ -220,7 +245,7 @@ def _problems(
         problems.append(f"{name}: names no licence that this script reads")
     if not files:
         problems.append(f"{name}: ships no licence file")
-    if _normal(name.rsplit("-", 1)[0]) not in allowed_gnu:
+    if package not in allowed_gnu:
         problems += [
             f"{name}: {path.name} holds a GNU licence text"
             for path, text in zip(files, texts, strict=True)
@@ -257,6 +282,7 @@ def collect(
     out: Path,
     supplied: Path | None = None,
     allowed_gnu: frozenset[str] = frozenset(),
+    left_out: dict[str, frozenset[str]] | None = None,
 ) -> tuple[set[str], set[str], list[str], list[str]]:
     """The terms, MPL-2.0 packages and collected packages of the tree, and the problems found.
 
@@ -270,7 +296,9 @@ def collect(
     collected: list[str] = []
     named = _supplied(supplied)
     problems = [
-        p for dist in dists for p in _problems(dist, out, collected, terms, mpl, named, allowed_gnu)
+        p
+        for dist in dists
+        for p in _problems(dist, out, collected, terms, mpl, named, allowed_gnu, left_out or {})
     ]
     problems += [
         f"{package}: a licence file is supplied for a package the tree does not hold"
@@ -347,7 +375,7 @@ def interpreter_licences(metadata: Path, tree: Path, out: Path) -> tuple[set[str
     return terms, problems
 
 
-OPTIONS = ("--mpl", "--allow-gnu-text", "--index")
+OPTIONS = ("--mpl", "--allow-gnu-text", "--index", "--without")
 
 
 def _take_options(argv: list[str]) -> tuple[dict[str, Path], list[str]]:
@@ -384,7 +412,11 @@ def main(argv: list[str]) -> None:
     site = Path(argv[0])
     allowed = _allowed(options.get("--allow-gnu-text"))
     names, mpl, collected, found = collect(
-        site, Path(argv[1]), Path(argv[3]) if len(argv) == 4 else None, allowed
+        site,
+        Path(argv[1]),
+        Path(argv[3]) if len(argv) == 4 else None,
+        allowed,
+        _left_out(options.get("--without")),
     )
     _stop(found)
     terms_text = "".join(f"{t}\n" for t in sorted(names))

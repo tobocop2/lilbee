@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Fail when a bundled distribution of the built executable has no third-party notice.
 
-Usage: assert_executable_notices.py <build output dir or .dist tree> [<site-packages>]
+Usage: assert_executable_notices.py [--without <list> --report <report>]
+           <build output dir or .dist tree> [<site-packages>]
 
 The tree is the standalone folder that Nuitka leaves beside the onefile executable. Given a build
 output folder, the script reads its one ``*.dist`` child. <site-packages> defaults to the one of the
@@ -12,12 +13,18 @@ distribution as ``<name>-<version>``, and a folder of that name with one non-emp
 A tree that holds ``<package>/driver``
 (a bundled browser driver) must also hold ``lilbee/third_party/<package>-driver`` with one
 non-empty file or more.
+
+With ``--without <list> --report <report>`` the script also fails when the executable holds a package
+that the build leaves out. <list> holds one ``<distribution> <package>`` for each line. <report> is
+the compilation report of Nuitka, which names each compiled module: a compiled module is in the
+binary and is not a file of the tree.
 """
 
 from __future__ import annotations
 
 import sys
 import sysconfig
+import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
 NOTICE_DIR = Path("lilbee") / "third_party"
@@ -76,6 +83,24 @@ def problems(tree: Path, site: Path) -> list[str]:
     return found
 
 
+def left_out_problems(tree: Path, listed: Path, report: Path) -> list[str]:
+    """The modules and files of a left-out package that the build holds."""
+    lines = (line.split("#", 1)[0].split() for line in listed.read_text("utf-8").splitlines())
+    packages = {words[1] for words in lines if words}
+    modules = [node.get("name", "") for node in ElementTree.parse(report).findall("module")]
+    if not modules:
+        return [f"{report} names no module"]
+    return [
+        f"{module}: the executable compiles a module of a left-out package"
+        for module in modules
+        if module.split(".", 1)[0] in packages
+    ] + [
+        f"{path.name}: the built tree holds a left-out package"
+        for path in sorted(tree.iterdir())
+        if path.name.split(".", 1)[0] in packages
+    ]
+
+
 def find_tree(path: Path) -> Path:
     """*path* itself when it is a ``*.dist`` tree, else the one ``*.dist`` folder under it."""
     if path.name.endswith(".dist"):
@@ -89,13 +114,18 @@ def find_tree(path: Path) -> Path:
 
 
 def main(argv: list[str]) -> None:
-    if len(argv) not in (1, 2):
+    options: dict[str, Path] = {}
+    while len(argv) >= 2 and argv[0] in ("--without", "--report"):
+        options[argv[0]], argv = Path(argv[1]), argv[2:]
+    if len(argv) not in (1, 2) or len(options) == 1:
         raise SystemExit(__doc__)
     tree = find_tree(Path(argv[0]))
     site = Path(argv[1] if len(argv) == 2 else sysconfig.get_path("purelib"))
     if not any(site.glob("*.dist-info")):
         raise SystemExit(f"assert_executable_notices: {site} holds no dist-info")
     found = problems(tree, site)
+    if options:
+        found += left_out_problems(tree, options["--without"], options["--report"])
     for problem in found:
         print(f"assert_executable_notices: {problem}", file=sys.stderr)
     if found:

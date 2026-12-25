@@ -1,0 +1,5 @@
+# Packages that the executable leaves out, one "<distribution> <package>" for each line.
+# The compiler does not follow the package, its licence texts are not copied, and the built tree is
+# checked for it.
+# adodbapi is under the LGPL. Nothing that lilbee runs imports it.
+pywin32 adodbapi

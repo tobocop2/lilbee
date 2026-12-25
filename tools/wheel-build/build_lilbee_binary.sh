@@ -118,6 +118,13 @@ CHILD_MODULE_FLAGS=(
 # file. tools/qa/assert_executable_notices.py checks the built tree against these texts after the
 # build.
 NOTICE_PROJECT=packaging/lilbee-executable
+# Packages that the executable leaves out. The compiler does not follow them, the collector skips
+# their licence texts, and assert_executable_notices.py checks the built tree for them.
+EXCLUDED_LIST=packaging/lilbee-executable/excluded-packages.txt
+EXCLUDED_FLAGS=()
+while read -r _ package; do
+    EXCLUDED_FLAGS+=("--nofollow-import-to=$package")
+done < <(sed -e 's/#.*//' -e '/^[[:space:]]*$/d' "$EXCLUDED_LIST" | tr -d '\r')
 NOTICE_STAGE=build/notices
 NOTICE_OUT="${NOTICE_STAGE}/third_party"
 mkdir -p build
@@ -129,6 +136,7 @@ uv run --no-sync python -I tools/wheel-build/collect_python_licences.py \
     --mpl "$NOTICE_STAGE/mpl.txt" \
     --allow-gnu-text "$NOTICE_PROJECT/gnu-text-allowed.txt" \
     --index "$NOTICE_OUT/NOTICES.txt" \
+    --without "$EXCLUDED_LIST" \
     "$NOTICE_STAGE/lib/site-packages" "$NOTICE_OUT" "$NOTICE_STAGE/terms.txt" \
     "$NOTICE_PROJECT/supplied-licences.txt"
 uv run --no-sync python -I tools/wheel-build/mpl_pypi_notice.py \
@@ -218,6 +226,7 @@ uv run --no-sync python -m nuitka \
     --product-version="$PRODUCT_VERSION" \
     --output-filename="$ASSET_NAME" \
     --output-dir=dist \
+    --report=build/nuitka-report.xml \
     --assume-yes-for-downloads \
     --nofollow-import-to=*.tests.* \
     --nofollow-import-to=tkinter --nofollow-import-to=_tkinter \
@@ -256,6 +265,7 @@ uv run --no-sync python -m nuitka \
     --include-data-dir=packages/lilbee/plugin=lilbee/agent_plugin \
     --include-data-dir="$NOTICE_OUT"=lilbee/third_party \
     "${CHILD_MODULE_FLAGS[@]}" \
+    "${EXCLUDED_FLAGS[@]}" \
     "${MYPYC_FLAGS[@]}" \
     "${LLAMA_SERVER_FLAGS[@]}" \
     src/lilbee/__main__.py

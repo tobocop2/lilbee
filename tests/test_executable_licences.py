@@ -86,6 +86,8 @@ def test_every_installed_dependency_passes_the_licence_collector(tmp_path: pathl
             str(_SCRIPT),
             "--allow-gnu-text",
             str(_NOTICES / "gnu-text-allowed.txt"),
+            "--without",
+            str(_NOTICES / "excluded-packages.txt"),
             str(site),
             str(tmp_path / "out"),
             str(tmp_path / "terms"),
