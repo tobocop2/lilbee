@@ -510,6 +510,7 @@ class SubjectLedger:
         self._matcher: SubjectMatcher | None = None
         self._owed: dict[str, list[ExtractedEntity]] = {}
         self._declarers: set[str] = set()
+        self._spellings: dict[str, None] = {}  # every declared label, in declaration order
         # Keyed by identity: the matcher gives one object for one set of spellings.
         self._found: dict[int, ExtractedEntity] = {}
 
@@ -537,6 +538,7 @@ class SubjectLedger:
         if not found:
             return DeclaredSubjects()
         self._declarers.add(source)
+        self._spellings.update(dict.fromkeys(sorted(labels)))
         self._found.update((id(subject), subject) for subject in found)
         here: list[ExtractedEntity] = []
         elsewhere: set[str] = set()
@@ -582,7 +584,9 @@ class SubjectLedger:
             stored.setdefault(row["source"], []).append(row)
         naming = set(self._declarers)
         named_here: dict[str, list[str]] = {}
-        for label in dict.fromkeys(subject.label for subject in self._found.values()):
+        # The label of each subject goes first. A source can hold only another spelling.
+        first = (subject.label for subject in self._found.values())
+        for label in dict.fromkeys([*first, *self._spellings]):
             for name in matcher.naming(label):
                 named_here.setdefault(name, []).append(label)
         for subject in self._found.values():

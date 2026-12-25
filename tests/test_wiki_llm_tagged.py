@@ -456,10 +456,25 @@ class TestSubjectLedger:
         store.get_sources.assert_called_once()
 
     def test_a_declared_subject_below_the_floor_does_not_drop_the_ones_after_it(self) -> None:
-        corpus = {SOURCE: [ENGLISH_ORG, ENGLISH_PERSON, ENGLISH_PERSON]}
+        # The subject below the floor sorts first.
+        corpus = {SOURCE: [ENGLISH_PERSON, ENGLISH_ORG, ENGLISH_ORG]}
         ledger = _ledger(_corpus_store(corpus), floor=2)
         declared = ledger.declare(SOURCE, {ENGLISH_PERSON, ENGLISH_ORG}, set())
-        assert [s.label for s in declared.here] == [ENGLISH_PERSON]
+        assert [s.label for s in declared.here] == [ENGLISH_ORG]
+
+    def test_the_subjects_of_every_declaring_source_are_recorded(self) -> None:
+        corpus = {SOURCE: [ENGLISH_PERSON], OTHER_SOURCE: [ENGLISH_ORG], "c.txt": [ENGLISH_ORG]}
+        store = _corpus_store(corpus)
+        ledger = _ledger(store)
+        ledger.declare(SOURCE, {ENGLISH_PERSON}, set())
+        ledger.declare(OTHER_SOURCE, {ENGLISH_ORG}, set())
+        ledger.record()
+        written = {name: [row["label"] for row in rows] for name, rows in _written(store).items()}
+        assert written == {
+            SOURCE: [ENGLISH_PERSON],
+            OTHER_SOURCE: [ENGLISH_ORG],
+            "c.txt": [ENGLISH_ORG],
+        }
 
     def test_an_own_subject_does_not_drop_the_ones_after_it(self) -> None:
         corpus = {SOURCE: [f"Aaron Nobody met {ENGLISH_PERSON}."]}

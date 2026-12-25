@@ -15,6 +15,7 @@ from lilbee.data.store import SearchChunk
 from lilbee.providers.base import ChatResult, FinishReason
 from lilbee.runtime.progress import EventType
 from lilbee.wiki.entity_extractor import ChunkRef, EntityKind, ExtractedEntity
+from lilbee.wiki.entity_extractor.llm_tagged import LlmTaggedExtractor
 from lilbee.wiki.generation import build_wiki
 from lilbee.wiki.shared import WikiSubdir
 from tests.test_wiki_llm_tagged import _chunk, _json_answer
@@ -59,6 +60,15 @@ def _store(corpus: dict[str, list[str]]) -> MagicMock:
     store.wiki_mentions_cleared_token.return_value = "token"
     store.source_ids.return_value = {}
     return store
+
+
+def _keep_rows(store: MagicMock) -> None:
+    """Make *store* return the mention rows that were written to it."""
+    rows: dict[str, list[dict[str, Any]]] = {}
+    store.wiki_mention_rows.side_effect = lambda: [row for kept in rows.values() for row in kept]
+    store.replace_wiki_mentions_for_sources.side_effect = lambda changed, **_kw: rows.update(
+        changed
+    )
 
 
 def _chunks(name: str, texts: list[str]) -> list[SearchChunk]:
@@ -122,6 +132,26 @@ class TestTheWriterOfADeclaredSubject:
         assert provider.calls == ["a.txt", "b.txt"]
         assert [p.stem for p in pages] == [make_slug(PERSON)]
         assert _cited_by(PERSON, store) == {"b.txt"}
+        assert not list(_wiki(WikiSubdir.DRAFTS).glob("*.md"))
+
+    def test_two_spellings_of_a_subject_keep_one_writer_over_two_builds(self) -> None:
+        spaced, hyphened = "Buckfast Queen", "Buckfast-Queen"
+        corpus = {
+            "a.txt": [f"{spaced} joined the hive.", f"{hyphened} joined the hive."],
+            "b.txt": [f"{hyphened} joined the hive."] * 6,
+        }
+        store = _store(corpus)
+        _keep_rows(store)
+        provider = _Provider(
+            {"a.txt": _answer([spaced, hyphened], []), "b.txt": _answer([], [spaced])}
+        )
+        _build(provider, store)
+        assert _cited_by(spaced, store) == {"b.txt"}
+        assert {row["source"] for row in store.wiki_mention_rows()} == {"a.txt", "b.txt"}
+        store.replace_citations_for_wiki.reset_mock()
+        chunks = [chunk for name, texts in corpus.items() for chunk in _chunks(name, texts)]
+        _build(provider, store, LlmTaggedExtractor(cfg, store).extract(chunks))
+        assert _cited_by(spaced, store) == {"b.txt"}
         assert not list(_wiki(WikiSubdir.DRAFTS).glob("*.md"))
 
     def test_a_writer_that_already_ran_gets_one_late_call(self) -> None:
