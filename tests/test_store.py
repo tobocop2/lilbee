@@ -526,6 +526,50 @@ class TestWikiMentions:
         total = sum(r["mention_count"] for r in store.wiki_mention_rows(slugs=["boeing"]))
         assert total == 4
 
+    def _two_sources(self, store):
+        for name in ("a.md", "b.md"):
+            store.upsert_source(name, "hash", 1)
+
+    def test_a_guarded_write_replaces_each_named_source_at_once(self, store):
+        self._two_sources(store)
+        store.replace_wiki_mentions_for_source("a.md", [_mention("boeing", "a.md", 2, [0])])
+        token = store.wiki_mentions_cleared_token()
+        store.replace_wiki_mentions_for_sources(
+            {"a.md": [], "b.md": [_mention("airbus", "b.md", 1, [0])]}, since_cleared=token
+        )
+        assert [(r["slug"], r["source"]) for r in store.wiki_mention_rows()] == [("airbus", "b.md")]
+
+    def test_a_guarded_write_after_a_clear_writes_nothing(self, store):
+        self._two_sources(store)
+        token = store.wiki_mentions_cleared_token()
+        assert store.clear_wiki_mentions() is True
+        store.replace_wiki_mentions_for_sources(
+            {"a.md": [_mention("boeing", "a.md", 1, [0])]}, since_cleared=token
+        )
+        assert store.wiki_mention_rows() == []
+
+    def test_a_guarded_write_gives_a_deleted_source_no_rows(self, store):
+        self._two_sources(store)
+        token = store.wiki_mentions_cleared_token()
+        store.remove_documents(["a.md"])
+        store.replace_wiki_mentions_for_sources(
+            {
+                "a.md": [_mention("boeing", "a.md", 1, [0])],
+                "b.md": [_mention("boeing", "b.md", 1, [0])],
+            },
+            since_cleared=token,
+        )
+        assert [r["source"] for r in store.wiki_mention_rows()] == ["b.md"]
+        assert store.missing_sources(["a.md"]) == {"a.md"}
+
+    def test_emptying_a_source_that_never_had_a_row_writes_nothing(self, store):
+        store.replace_wiki_mentions_for_sources({"never.md": []})
+        assert store.wiki_mention_rows() == []
+
+    def test_a_write_of_no_sources_does_nothing(self, store):
+        store.replace_wiki_mentions_for_sources({})
+        assert store.wiki_mention_rows() == []
+
     def test_rows_filter_by_slug(self, store):
         store.replace_wiki_mentions_for_source(
             "a.md",

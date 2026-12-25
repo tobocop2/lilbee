@@ -713,7 +713,10 @@ slug generator lives at `core/text.py:make_slug`.
 (archives pre-Phase-D noun-chunk concept pages and unwraps stale
 `[[concept-slug]]` links), extracts NER entities from the chunk store
 via `cfg.wiki_entity_mode` (default `ner_entities`: spaCy NER only;
-`llm_tagged` takes the subjects the concept call declared, in any language),
+`llm_tagged` takes the subjects the concept call declared, in any language,
+matched over every source (as whole words where the script puts spaces between
+words); the source that names a subject most
+writes its page, with one late call for a writer that already had its turn),
 and then per source issues one batched LLM call that both identifies
 3–5 concepts worth a wiki page AND writes a section for each identified
 concept plus each extracted entity. Sections are split, citation-verified
