@@ -129,7 +129,7 @@ with server-sent events. It needs `allow_http_engines`. The events are:
 A refusal arrives as an `error` event, because the install runs after the stream opens. The
 route answers 409 while an install of the same engine runs. Other engines install in parallel.
 A client that closes the stream stops the download. The engine stays reserved until the
-download ends. The engine routes answer 200. The pull and add streams answer 201.
+download ends. The engine routes answer 200. The pull and add streams answer 200.
 
 `POST /api/engines/install/cancel` takes `{"engine": "ENGINE"}`, stops the install of that
 engine and answers `{"engine": "ENGINE", "cancelling": true}`. The stream then ends with
@@ -142,10 +142,9 @@ and a note: the build stays, and the router that starts it is missing. The route
 After a launch, lilbee compares the memory that the engine used with its own
 estimate. An engine that serves `GET /memory` answers this directly. Upstream
 llama.cpp has no `GET /memory` (upstream pull request 26130 is open). Every
-llama.cpp pack is built from an upstream release, so today all 9 pack cells
-read the memory from the startup log of the engine. No pack serves
-`GET /memory`. A `llama-server` that you build from the lilbee source pin
-serves `GET /memory`.
+llama.cpp pack is built from the source that lilbee pins, a fork that has
+`GET /memory`, so every pack serves it. A `llama-server` that does not serve
+`GET /memory`, such as an upstream build, is read from its startup log.
 
 <!-- readback-cells:start -->
 | Pack cell | Memory readback |
