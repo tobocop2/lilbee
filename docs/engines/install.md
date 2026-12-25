@@ -169,7 +169,8 @@ lilbee looks for `llama-server` in this order: the path in
 pack, and then `PATH`. If there is no wheel, lilbee installs the pack on first use.
 A `llama-server` on `PATH` runs only when the pack is absent and cannot install, and
 lilbee logs a warning that names the reason. To run your own build, set
-`LILBEE_LLAMA_SERVER_PATH`. To run the pack instead of the wheel, remove the wheel
+`LILBEE_LLAMA_SERVER_PATH`. If that path is not a file, or lilbee cannot read it, a launch
+stops and names the reason, and `engine list` shows the same line. To run the pack instead of the wheel, remove the wheel
 with `pip uninstall lilbee-engine-llama-cpp`, then run `lilbee engine install`.
 
 ### Install from a local pack

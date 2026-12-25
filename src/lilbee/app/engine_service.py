@@ -34,6 +34,7 @@ from lilbee.providers.base import ProviderError
 from lilbee.providers.engine_params import resolve_model_path
 from lilbee.providers.fleet.binary import (
     EngineSource,
+    configured_server_refusal,
     llama_server_ready,
     llama_server_source,
 )
@@ -340,10 +341,7 @@ def _pin_build(name: EngineName, adapter: EngineAdapter) -> tuple[str, str] | No
 
 def _runs_another_pack(store: EngineStore) -> bool:
     """True when the llama-server that runs is from another pack than the pin names."""
-    try:
-        found = llama_server_source()
-    except OSError:  # the set path cannot be read, so no pack runs
-        return False
+    found = llama_server_source()
     if found is None or found[0] is not EngineSource.PACK:
         return False
     return choice.differs_from_listed_pack(LLAMA.pack_pin(), store, runnable.session_host())
@@ -431,6 +429,14 @@ def _upgrade_notice(
     return " ".join(lines) or None
 
 
+def _list_notice(
+    builds: Sequence[BuildView], absent: Collection[str], store: EngineStore
+) -> str | None:
+    """What the list says below its builds: a set server that cannot serve, then old builds."""
+    lines = (configured_server_refusal(), _upgrade_notice(builds, absent, store))
+    return " ".join(filter(None, lines)) or None
+
+
 def engine_list(config: Config = cfg) -> EngineListView:
     """The installed builds, the damaged folders and the engines with no installed build.
 
@@ -446,7 +452,7 @@ def engine_list(config: Config = cfg) -> EngineListView:
         damaged_folders(config),
         absent,
         engines_folder(config),
-        notice=_upgrade_notice(listed, absent, EngineStore(engines_folder(config))),
+        notice=_list_notice(listed, absent, EngineStore(engines_folder(config))),
         server_build=server_build(),
     )
 
