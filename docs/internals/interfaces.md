@@ -126,6 +126,7 @@ bee.sync()
 results = bee.search("authentication")
 page = bee.documents(limit=50, offset=0)  # one page of indexed documents
 report = bee.search_report("authentication")  # report.rows, report.degraded
+bee.close()  # releases the engine and store that this instance holds
 ```
 `bee.search()` returns the rows. `bee.search_report()` returns the same rows and `degraded`, the warnings for each search step that failed (for example `rerank_failed`). REST, MCP and the CLI show the same warnings.
 `bee.status()` returns the real `document_count` and the newest 10 source names. `bee.documents()` pages the listing that `GET /api/documents` pages, with the same default and bounds (limit 1 to 1000, default 50).

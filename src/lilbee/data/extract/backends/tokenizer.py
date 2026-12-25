@@ -20,8 +20,8 @@ from lilbee.core.tokens import sizing_tokens
 from lilbee.data.types import TokenizerBackendName
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 
-from .caller import bind_caller, caller_key
-from .released import ReleasedNames, next_serial
+from .caller import CallerKey, bind_caller, caller_key, caller_services
+from .released import ReleasedNames, drop_names, is_name, next_serial
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Hashable
@@ -112,14 +112,15 @@ class TokenCountError(ProviderError):
 class _ProviderTokenizers:
     """One registered tokenizer backend per provider and library instance, with its failures.
 
-    A name stays registered while its provider lives, so a config built for one
-    provider keeps its tokenizer while another provider registers its own. Each
-    backend holds its provider weakly. The name of a provider that is gone is
-    unregistered by the next registration, and its configs fail their counts.
+    A name stays registered while its provider and library instance live, so a config
+    built for one keeps its tokenizer while another registers its own. Each backend
+    holds its provider weakly. A closed instance unregisters its names at once. The
+    name of a collected provider or instance is unregistered by the next
+    registration, and its configs fail their counts.
     """
 
     def __init__(self) -> None:
-        self._names: weakref.WeakKeyDictionary[LLMProvider, dict[int | None, str]] = (
+        self._names: weakref.WeakKeyDictionary[LLMProvider, dict[CallerKey | None, str]] = (
             weakref.WeakKeyDictionary()
         )
         self._failures: dict[str, int] = {}
@@ -148,17 +149,31 @@ class _ProviderTokenizers:
                 return stored
             self._failures[name] = 0
         self._released.release_when_collected(provider, name)
+        services = caller_services()
+        if services is not None:
+            self._released.release_when_collected(services, name)
         return name
 
+    def release_instance(self, serial: int) -> None:
+        """Unregister each backend of the library instance whose Services hold *serial*."""
+        with self._lock:
+            names = drop_names(
+                self._names.values(), lambda key, _: key is not None and key.services == serial
+            )
+        for name in names:
+            self._released.release(name)
+        self._unregister_released()
+
     def failures(self, name: str) -> int | None:
-        """How many counts of *name* have failed, or None when its provider is gone."""
+        """How many counts of *name* have failed, or None when the name is unregistered."""
         with self._lock:
             return self._failures.get(name)
 
     def _unregister_released(self) -> None:
-        """Unregister the name of each released provider and drop its count."""
+        """Unregister each released name and drop its count."""
         for name in self._released.take():
             with self._lock:
+                drop_names(self._names.values(), is_name(name))
                 self._failures.pop(name, None)
             _unregister(name)
 

@@ -2,7 +2,7 @@
 
 import contextlib
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 from unittest import mock
 
 import numpy as np
@@ -793,3 +793,49 @@ class TestInstanceChunkSizing:
         assert narrow == self._chunks(tmp_path / "narrow-alone", self.NARROW, self.NARROW)
         assert wide == self._chunks(tmp_path / "wide-alone", self.WIDE, self.WIDE)
         assert len(wide) > 2 * len(narrow)
+
+    def _synced_on(self, root: Path, provider) -> tuple[Any, set[str]]:
+        """A synced instance on *provider*, with the tokenizer names its sync added."""
+        import xberg
+
+        from lilbee import Lilbee
+
+        before = set(xberg.list_tokenizer_backends())
+        cfg.embedding_model = self.NARROW
+        bee = Lilbee(config=_library_config(root, embedding_model=self.NARROW), provider=provider)
+        _write_doc(bee.config.documents_dir, "notes.txt", "word " * 100)
+        assert bee.sync().added == ["notes.txt"]
+        added = set(xberg.list_tokenizer_backends()) - before
+        assert added
+        return bee, added
+
+    def test_close_unregisters_the_instance_backends_on_a_shared_provider(self, tmp_path):
+        import xberg
+
+        from lilbee.providers.factory import create_provider
+
+        provider = create_provider(cfg)
+        first, first_names = self._synced_on(tmp_path / "first", provider)
+        second, second_names = self._synced_on(tmp_path / "second", provider)
+
+        first.close()
+
+        registered = set(xberg.list_tokenizer_backends())
+        assert not first_names & registered
+        assert second_names <= registered
+        second.close()
+        assert not second_names & set(xberg.list_tokenizer_backends())
+
+    def test_a_close_whose_shutdown_raises_unregisters_the_backends(self, tmp_path):
+        import xberg
+
+        from lilbee.providers.factory import create_provider
+
+        provider = create_provider(cfg)
+        bee, names = self._synced_on(tmp_path / "bee", provider)
+        provider.shutdown.side_effect = RuntimeError("the engine did not stop")
+
+        with pytest.raises(RuntimeError, match="did not stop"):
+            bee.close()
+
+        assert not names & set(xberg.list_tokenizer_backends())

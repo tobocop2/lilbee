@@ -65,6 +65,21 @@ def test_a_bound_call_keeps_no_services_alive(instance_config):
     assert _on_a_bare_thread(bound) == ("org/own-GGUF/own.gguf", None)
 
 
+def test_a_bound_call_passes_its_arguments_on(instance_config):
+    with config_scope(instance_config):
+        bound = bind_caller(lambda a, b=0: (a, b))
+    assert bound(1, b=2) == (1, 2)
+
+
+def test_each_library_services_has_its_own_key(instance_config):
+    with config_scope(instance_config):
+        with svc_mod.services_scope(make_mock_services()):
+            first = caller_key()
+        with svc_mod.services_scope(make_mock_services()):
+            second = caller_key()
+    assert first != second
+
+
 def test_each_library_config_has_its_own_key(instance_config):
     other = instance_config.model_copy()
     with config_scope(instance_config):
