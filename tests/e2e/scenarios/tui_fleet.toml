@@ -50,6 +50,7 @@ screen_contains = ["embed needs at least one GPU", "no GPUs detected"]
 kind = "tui"
 keys = ["C-s"]
 wait_for = "embed needs at least one GPU"
+wait_gone = true
 [scenario.steps.expect]
 screen_contains = ["embed needs at least one GPU"]
 
@@ -57,6 +58,7 @@ screen_contains = ["embed needs at least one GPU"]
 kind = "tui"
 keys = ["F5"]
 wait_for = "embed needs at least one GPU"
+wait_gone = true
 [scenario.steps.expect]
 screen_contains = ["embed needs at least one GPU"]
 

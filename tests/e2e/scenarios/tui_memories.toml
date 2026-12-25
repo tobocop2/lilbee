@@ -41,6 +41,7 @@ screen_not_contains = ["Filter memories..."]
 kind = "tui"
 keys = ["Escape"]
 wait_for = "No memories stored"
+wait_gone = true
 [scenario.steps.expect]
 screen_contains = ["Filter memories...", "Memories are notes lilbee keeps"]
 screen_not_contains = ["zzz"]

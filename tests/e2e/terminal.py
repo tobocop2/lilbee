@@ -18,9 +18,12 @@ WINDOWS_PLATFORM = "win32"
 SOCKET_NAME_CHARS = 24
 
 CSI = b"\x1b["
+ESCAPE_KEY = "Escape"
+# The keyboard-protocol form of Escape: it stays Escape when the next key is read with it.
+SEPARATE_ESCAPE = LITERAL_PREFIX + (CSI + b"27u").decode("ascii")
 KEYS: dict[str, bytes] = {
     "Enter": b"\r",
-    "Escape": b"\x1b",
+    ESCAPE_KEY: b"\x1b",
     "Tab": b"\t",
     "BTab": CSI + b"Z",
     "BSpace": b"\x7f",
@@ -91,9 +94,17 @@ class Terminal(ABC):
     def start(self, size: tuple[int, int], argv: tuple[str, ...] = ()) -> None:
         """Run the executable with `argv` in a new terminal of (columns, rows)."""
 
-    @abstractmethod
     def send(self, keys: tuple[str, ...]) -> None:
         """Type each key of the key table, or a `literal:` text, with a pause after each."""
+        for position, key in enumerate(keys, 1):
+            # A bare Escape byte joins the bytes of a key that follows it into another key.
+            followed = key == ESCAPE_KEY and position < len(keys)
+            self._type(SEPARATE_ESCAPE if followed else key)
+            time.sleep(KEY_PAUSE)
+
+    @abstractmethod
+    def _type(self, key: str) -> None:
+        """Write one key of the key table, or a `literal:` text, to the program."""
 
     @abstractmethod
     def screen(self) -> str:
@@ -122,6 +133,16 @@ class Terminal(ABC):
                 return current
             last = current
         raise StepFailure(f"the screen did not settle within {timeout:g} s:\n{last}")
+
+    def wait_gone(self, text: str, timeout: float) -> None:
+        """Return once `text` is off the screen, as a notice is after its time."""
+        deadline = time.monotonic() + timeout
+        screen = self.screen()
+        while text in screen:
+            if time.monotonic() >= deadline:
+                raise StepFailure(f"{text!r} is still on the screen after {timeout:g} s:\n{screen}")
+            time.sleep(POLL_PAUSE)
+            screen = self.screen()
 
     def wait_for(self, text: str, timeout: float, seen: int = 0) -> str:
         """The settled screen once `text` shows more than `seen` times."""

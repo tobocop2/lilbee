@@ -348,6 +348,42 @@ def test_a_wait_text_that_was_already_on_the_screen_does_not_end_the_wait(tmp_pa
         run_scenario(_scenario(shown, again), install, tmp_path)
 
 
+NOTICE_PROGRAM = (
+    "import time\n"
+    "print('saved', flush=True)\n"
+    "{until_cleared}\n"
+    "print('\\x1b[2J\\x1b[H', end='', flush=True)\n"
+    "{until_shown_again}\n"
+    "print('saved', flush=True)\n"
+    "input()\n"
+)
+
+
+@needs_tmux
+def test_a_step_waits_for_an_earlier_notice_to_leave_before_it_sends_its_keys(
+    tmp_path: Path,
+) -> None:
+    install = Install(Target.SOURCE, Path(sys.executable))
+    again = Step(kind=StepKind.TUI, keys=("Enter",), wait_for="saved", timeout=8)
+
+    def first(until_cleared: str, until_shown_again: str) -> Step:
+        program = NOTICE_PROGRAM.format(
+            until_cleared=until_cleared, until_shown_again=until_shown_again
+        )
+        return Step(kind=StepKind.TUI, argv=("-c", program), wait_for="saved", timeout=20)
+
+    # The key replaces the first notice with the second, so the count never grows.
+    with pytest.raises(StepFailure, match="'saved' is not on the screen after 8 s"):
+        run_scenario(_scenario(first("input()", "pass"), again), install, tmp_path / "counted")
+    # The first notice leaves by itself, and the key shows the second.
+    gone = _scenario(first("time.sleep(3)", "input()"), replace(again, wait_gone=True))
+    run_scenario(gone, install, tmp_path / "gone")
+    stays = replace(again, wait_gone=True, wait_for="=", timeout=1)
+    program = Step(kind=StepKind.TUI, argv=("-c", "print('='); input()"), wait_for="=", timeout=20)
+    with pytest.raises(StepFailure, match="'=' is still on the screen after 1 s"):
+        run_scenario(_scenario(program, stays), install, tmp_path / "stays")
+
+
 TERMINAL_PROGRAM = (
     "import sys; print('terminal', sys.stdin.isatty() and sys.stdout.isatty(), 6 * 7); input()"
 )
