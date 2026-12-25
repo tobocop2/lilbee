@@ -851,9 +851,20 @@ class FleetBody(MountWhenAttached, Widget):
     def _preview_worker(self, spec: PlacementSpec | None) -> None:
         try:
             view = preview_placement(spec)
-            call_from_thread(self, self._render_view, view)
+            call_from_thread(self, self._render_preview, view)
         except Exception as exc:
             call_from_thread(self, self.notify, str(exc), severity="error")
+
+    def _render_preview(self, view: PlacementView) -> None:
+        """Render a preview; the editor control that had the focus gets it back."""
+        focused = self.app.focused
+        editor = self.query_one(_EDITOR_ID, Vertical)
+        kept = focused.id if focused is not None and editor in focused.ancestors else None
+        if kept is not None:
+            self.screen.set_focus(None)
+        self._render_view(view)
+        if kept is not None:
+            self.call_after_refresh(self._restore_focus, kept)
 
     def action_apply(self) -> None:
         """Apply the edited placement (persists and reloads the fleet)."""

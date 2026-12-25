@@ -309,6 +309,43 @@ async def test_focus_returns_to_the_editor_control_after_apply(_patched, monkeyp
 
 
 @pytest.mark.asyncio
+async def test_focus_stays_on_the_editor_control_after_a_preview(_patched, monkeypatch):
+    from lilbee.cli.tui.widgets import fleet_body as fbm
+
+    monkeypatch.setattr(fbm, "preview_placement", lambda spec: _make_view(manual=True))
+    app = _DrawerApp()
+    async with app.run_test(size=(140, 40)) as pilot:
+        await pilot.pause()
+        await _open_drawer_and_focus(app, pilot, "#dev-embed-0")
+        before = app.focused
+        await pilot.press("ctrl+r")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert app.focused is not before
+        assert app.focused is not None
+        assert app.focused.id == "dev-embed-0"
+
+
+@pytest.mark.asyncio
+async def test_a_preview_leaves_the_focus_on_the_chat_prompt(_patched, monkeypatch):
+    from lilbee.cli.tui.widgets import fleet_body as fbm
+    from lilbee.cli.tui.widgets.fleet_body import FleetBody
+
+    monkeypatch.setattr(fbm, "preview_placement", lambda spec: _make_view(manual=True))
+    app = _DrawerApp()
+    async with app.run_test(size=(140, 40)) as pilot:
+        await pilot.pause()
+        await _open_drawer_and_focus(app, pilot, "#dev-embed-0")
+        probe = app.query_one("#probe-input", Input)
+        probe.focus()
+        await pilot.pause()
+        app.screen.query_one(FleetBody).action_preview()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert app.focused is probe
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("gpus", [0, 1, 2, 8])
 async def test_the_drawer_shows_the_whole_replica_stepper_at_140_by_40(monkeypatch, gpus):
     from dataclasses import replace

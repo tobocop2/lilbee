@@ -56,8 +56,7 @@ screen_contains = ["your local AI stack"]
 screen_not_contains = ["Placement"]
 
 # The minus of the embed row, at one replica, marks the drawer edited and chooses nothing,
-# so the state line shows when the preview result arrives. The preview redraws the rows and
-# takes the focus from the drawer, so the drawer is closed by its toggle key.
+# so the state line shows when the preview result arrives.
 [[scenario.steps]]
 kind = "tui"
 keys = ["C-g"]
