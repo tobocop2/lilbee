@@ -91,7 +91,7 @@ def test_the_install_page_lists_the_readback_mode_of_every_cell() -> None:
 
 
 def test_the_text_does_not_say_that_a_pack_reads_the_log_when_no_cell_does() -> None:
-    assert set(_expected().values()) == {_ENDPOINT}
+    assert _mode_of_repo(_fork_repo()) == _ENDPOINT
     sentences = _PAGE.read_text(encoding="utf-8").replace("\n", " ").split(". ")
     assert [s for s in sentences if "pack" in s.lower() and _LOG in s] == []
     assert not any("No pack serves" in s for s in sentences)
