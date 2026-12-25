@@ -84,7 +84,7 @@ def test_the_reader_stops_on_the_same_text_when_the_package_is_not_left_out(
     done = _collect(tmp_path, {"pywin32": _PYWIN32})
 
     assert done.returncode == 1
-    assert "pywin32-1.0: license.txt holds a GNU licence text" in done.stderr
+    assert "pywin32-1.0: licenses/adodbapi/license.txt holds a GNU licence text" in done.stderr
 
 
 @pytest.mark.parametrize(
@@ -101,7 +101,7 @@ def test_any_other_gnu_text_still_stops_the_reader(
     done = _collect(tmp_path, packages, "--without", str(_LIST))
 
     assert done.returncode == 1
-    assert f"{distribution}-1.0: {path.rsplit('/', 1)[-1]} holds a GNU" in done.stderr
+    assert f"{distribution}-1.0: licenses/{path} holds a GNU" in done.stderr
 
 
 def _built(tmp: pathlib.Path, *modules: str, files: tuple[str, ...] = ()) -> list[str]:

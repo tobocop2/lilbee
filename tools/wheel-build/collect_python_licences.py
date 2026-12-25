@@ -26,9 +26,11 @@ With ``--mpl <mpl>`` the script also writes the ``<name>-<version>`` of each pac
 MPL-2.0 to <mpl>, one for each line, for mpl_pypi_notice.py. The file is empty when no package does.
 
 With ``--allow-gnu-text <names>`` a licence file of a package that <names> lists may hold a GNU
-licence text: the file of a wheel that bundles libraries under the GCC runtime exception. <names> holds
-one package name for each line, and ``#`` starts a comment. The option does not touch the copyleft
-test of the declared licence, so a package that names a GPL-family licence still stops the script.
+licence text: the file of a wheel that bundles libraries under a linking exception. A line of <names>
+holds one package name, or one file as ``<distribution> <path in the dist-info> <sha256>``, and ``#``
+starts a comment. A listed file stops the script when its sha256 changes. The hash is of the file with
+LF line ends. The option does not touch the copyleft test of the declared licence, so a package that
+names a GPL-family licence still stops the script.
 
 With ``--without <list>`` the script neither reads nor copies the licence texts under
 ``licenses/<package>/`` of a distribution. <list> holds one ``<distribution> <package>`` for each
@@ -50,6 +52,7 @@ which must exist.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
@@ -185,9 +188,38 @@ def _listed(path: Path | None) -> list[str]:
     return [line for line in lines if line]
 
 
-def _allowed(path: Path | None) -> frozenset[str]:
-    """The package names that <path> lists, in the form of PEP 503."""
-    return frozenset(_normal(line) for line in _listed(path))
+def _allowed(path: Path | None) -> tuple[frozenset[str], dict[str, dict[str, str]]]:
+    """The package names that <path> lists, and the sha256 of each file it lists, by distribution."""
+    names: set[str] = set()
+    files: dict[str, dict[str, str]] = {}
+    for line in _listed(path):
+        match line.split():
+            case [package]:
+                names.add(_normal(package))
+            case [package, inner, digest]:
+                files.setdefault(_normal(package), {})[inner] = digest
+            case _:
+                raise SystemExit(f"collect_python_licences: cannot read the allowed line {line!r}")
+    return frozenset(names), files
+
+
+def _digest(path: Path) -> str:
+    """The sha256 of <path> with LF line ends."""
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
+def _gnu_problem(
+    dist: Path, path: Path, head: str, whole_package: bool, pins: dict[str, str]
+) -> str | None:
+    """Why the GNU text rule stops <path>; None when it does not."""
+    shown = path.relative_to(dist).as_posix() if path.is_relative_to(dist) else path.name
+    if shown in pins:
+        if _digest(path) == pins[shown]:
+            return None
+        return f"{shown} changed since it was read, read it before you change its sha256"
+    if whole_package or not (GNU_HEADING.search(head) or _store_refuses(path)):
+        return None
+    return f"{shown} holds a GNU licence text"
 
 
 def _left_out(path: Path | None) -> dict[str, frozenset[str]]:
@@ -208,6 +240,7 @@ def _problems(
     supplied: dict[str, tuple[Path, str | None]],
     allowed_gnu: frozenset[str],
     left_out: dict[str, frozenset[str]],
+    pinned: dict[str, dict[str, str]],
 ) -> list[str]:
     name = dist.name.removesuffix(".dist-info")
     metadata = dist / "METADATA"
@@ -245,12 +278,12 @@ def _problems(
         problems.append(f"{name}: names no licence that this script reads")
     if not files:
         problems.append(f"{name}: ships no licence file")
-    if package not in allowed_gnu:
-        problems += [
-            f"{name}: {path.name} holds a GNU licence text"
-            for path, text in zip(files, texts, strict=True)
-            if GNU_HEADING.search(text) or _store_refuses(path)
-        ]
+    whole_package, pins = package in allowed_gnu, pinned.get(package, {})
+    problems += [
+        f"{name}: {problem}"
+        for path, text in zip(files, texts, strict=True)
+        if (problem := _gnu_problem(dist, path, text, whole_package, pins))
+    ]
     if not problems:
         collected.append(name)
         terms.update(found)
@@ -283,6 +316,7 @@ def collect(
     supplied: Path | None = None,
     allowed_gnu: frozenset[str] = frozenset(),
     left_out: dict[str, frozenset[str]] | None = None,
+    pinned: dict[str, dict[str, str]] | None = None,
 ) -> tuple[set[str], set[str], list[str], list[str]]:
     """The terms, MPL-2.0 packages and collected packages of the tree, and the problems found.
 
@@ -298,7 +332,9 @@ def collect(
     problems = [
         p
         for dist in dists
-        for p in _problems(dist, out, collected, terms, mpl, named, allowed_gnu, left_out or {})
+        for p in _problems(
+            dist, out, collected, terms, mpl, named, allowed_gnu, left_out or {}, pinned or {}
+        )
     ]
     problems += [
         f"{package}: a licence file is supplied for a package the tree does not hold"
@@ -410,13 +446,14 @@ def main(argv: list[str]) -> None:
     if len(argv) not in (3, 4):
         raise SystemExit(__doc__)
     site = Path(argv[0])
-    allowed = _allowed(options.get("--allow-gnu-text"))
+    allowed, pinned = _allowed(options.get("--allow-gnu-text"))
     names, mpl, collected, found = collect(
         site,
         Path(argv[1]),
         Path(argv[3]) if len(argv) == 4 else None,
         allowed,
         _left_out(options.get("--without")),
+        pinned,
     )
     _stop(found)
     terms_text = "".join(f"{t}\n" for t in sorted(names))

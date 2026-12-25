@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import pathlib
@@ -255,7 +256,7 @@ def test_refuses_a_licence_file_with_a_gnu_title_past_its_head(
     )
     done = _run(site, tmp_path)
     assert done.returncode == 1
-    assert "numpy-1.0: LICENSE holds a GNU licence text" in done.stderr
+    assert "numpy-1.0: licenses/LICENSE holds a GNU licence text" in done.stderr
 
 
 def test_a_replacing_file_is_written_over_the_tree_and_into_the_copy(
@@ -388,7 +389,7 @@ def test_a_listed_package_does_not_excuse_another_package_with_gnu_text(
     _package(site, "other", "License-Expression: MIT", licence="MIT" + _GCC_SECTION)
     done = _run(site, tmp_path, allow=_allow(tmp_path, "numpy"))
     assert done.returncode == 1
-    assert "other-1.0: LICENSE holds a GNU licence text" in done.stderr
+    assert "other-1.0: licenses/LICENSE holds a GNU licence text" in done.stderr
     assert "numpy-1.0" not in done.stderr
 
 
@@ -407,7 +408,7 @@ def test_the_allow_list_matches_the_normalised_name_not_a_prefix(
     _package(site, "numpy_extra", "License-Expression: MIT", licence="MIT" + _GCC_SECTION)
     done = _run(site, tmp_path, allow=_allow(tmp_path, "numpy"))
     assert done.returncode == 1
-    assert "numpy_extra-1.0: LICENSE holds a GNU licence text" in done.stderr
+    assert "numpy_extra-1.0: licenses/LICENSE holds a GNU licence text" in done.stderr
 
 
 def test_writes_an_index_of_the_collected_packages(
@@ -785,3 +786,62 @@ def test_prints_usage_with_the_wrong_interpreter_argument_count() -> None:
     )
     assert done.returncode != 0
     assert "--interpreter <metadata> <tree> <out> <terms>" in done.stderr
+
+
+_ENGINE = "lilbee_engine_llama_cpp"
+_INNER = "licenses/_deps/glslang-src/LICENSE.txt"
+_BISON = "GNU GENERAL PUBLIC LICENSE\nVersion 3\n\nBison Exception\nAs a special exception.\n"
+
+
+def _engine(site: pathlib.Path, inner: str, data: bytes) -> None:
+    dist = _package(site, _ENGINE, "License-Expression: MIT")
+    path = dist / inner
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
+def _pin(tmp: pathlib.Path) -> pathlib.Path:
+    digest = hashlib.sha256(_BISON.encode()).hexdigest()
+    return _allow(tmp, f"lilbee-engine-llama-cpp {_INNER} {digest}")
+
+
+@pytest.mark.parametrize("data", [_BISON.encode(), _BISON.replace("\n", "\r\n").encode()])
+def test_ships_a_pinned_file_with_gnu_text(
+    site: pathlib.Path, tmp_path: pathlib.Path, data: bytes
+) -> None:
+    _engine(site, _INNER, data)
+    done = _run(site, tmp_path, allow=_pin(tmp_path))
+    assert done.returncode == 0, done.stderr
+    copied = tmp_path / "out" / f"{_ENGINE}-1.0" / "_deps/glslang-src/LICENSE.txt"
+    assert copied.read_bytes() == data
+
+
+@pytest.mark.parametrize(
+    ("inner", "data", "reason"),
+    [
+        (_INNER, _BISON.replace("special", "Special"), f"{_INNER} changed since it was read"),
+        (_INNER, "MIT", f"{_INNER} changed since it was read"),
+        ("licenses/other/LICENSE.txt", _BISON, "other/LICENSE.txt holds a GNU licence text"),
+        (
+            "licenses/COPYING",
+            "GNU GENERAL PUBLIC LICENSE\nVersion 3",
+            "licenses/COPYING holds a GNU licence text",
+        ),
+    ],
+)
+def test_a_pin_allows_only_its_own_file_and_text(
+    site: pathlib.Path, tmp_path: pathlib.Path, inner: str, data: str, reason: str
+) -> None:
+    _engine(site, inner, data.encode())
+    done = _run(site, tmp_path, allow=_pin(tmp_path))
+    assert done.returncode == 1
+    assert reason in done.stderr
+
+
+def test_stops_on_an_allowed_line_it_cannot_read(
+    site: pathlib.Path, tmp_path: pathlib.Path
+) -> None:
+    _package(site, "numpy", "License-Expression: MIT")
+    done = _run(site, tmp_path, allow=_allow(tmp_path, "numpy LICENSE"))
+    assert done.returncode == 1
+    assert "cannot read the allowed line" in done.stderr
