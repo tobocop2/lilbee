@@ -198,7 +198,7 @@ class _RoleEdit:
     engine: str | None = None
     # True when the plan holds no card for the role.
     holds_no_card: bool = False
-    # The server count of the automatic plan; None when a saved entry set the count.
+    # The server count of the planner; None while a saved entry holds the count.
     plan_replicas: int | None = None
 
     @property
@@ -245,7 +245,7 @@ class _RoleEdit:
         planner_count = self.plan_replicas or 1
         unchosen = self.target is None and not self.devices and self.replicas <= planner_count
         if self.holds_no_card and unchosen:
-            self.replicas = planner_count
+            self.replicas = self.plan_replicas = planner_count
             self.planned = True
 
 
