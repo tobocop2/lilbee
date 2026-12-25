@@ -550,6 +550,11 @@ def services_scope(services: Services) -> Iterator[None]:
         _state.override.reset(token)
 
 
+def scoped_services() -> Services | None:
+    """The container :func:`services_scope` bound for this task, or None."""
+    return _state.override.get()
+
+
 def mark_interactive_session() -> None:
     """Record that this process is an interactive session before services build.
 
