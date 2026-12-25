@@ -70,7 +70,7 @@ def _supplied(staged: set[str], out: pathlib.Path) -> pathlib.Path:
     return out
 
 
-def test_every_shipped_package_passes_the_licence_collector(tmp_path: pathlib.Path) -> None:
+def test_every_installed_dependency_passes_the_licence_collector(tmp_path: pathlib.Path) -> None:
     site = tmp_path / "python" / "site-packages"
     site.mkdir(parents=True)
     (site.parent / "LICENSE.txt").write_text(
