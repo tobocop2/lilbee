@@ -106,7 +106,7 @@ job_needs() {
 
 @test "ci-result decides with this script and requires the path filter to succeed" {
   run yq -r '.jobs["ci-result"].steps[] | select(.run != null) | .run' "${CI}"
-  [ "$output" = "bash scripts/ci_result.sh changes" ]
+  [ "$output" = "bash scripts/ci_result.sh changes \${{ needs.changes.outputs.code == 'true' && 'test-shard coverage' || '' }}" ]
   run yq -r '.jobs["ci-result"].steps[] | select(.run != null) | .env.NEEDS_JSON' "${CI}"
   [ "$output" = '${{ toJSON(needs) }}' ]
 }
@@ -135,7 +135,7 @@ path_group() {
   run path_group code
   [ "$status" -eq 0 ]
   for p in 'src/**' 'tests/**' pyproject.toml uv.lock Makefile engine-versions.env 'engines/**' 'packaging/engine-mlx/**' \
-    scripts/check_style_rules.py 'scripts/*.sh' 'scripts/qa/**' 'tools/qa/**' 'packages/lilbee/**' \
+    scripts/check_style_rules.py scripts/check_shards.py 'scripts/*.sh' 'scripts/qa/**' 'tools/qa/**' 'packages/lilbee/**' \
     'tools/wheel-build/**' 'packaging/tools/**' '.github/workflows/**' '.github/actions/**' 'plugins/**' '.claude-plugin/**' \
     server.json; do
     printf '%s\n' "$output" | grep -qxF -e "${p}" || { echo "code group lost ${p}" >&2; return 1; }
@@ -160,6 +160,8 @@ path_group() {
     "claude-plugin=needs.changes.outputs.code == 'true'" \
     "fuzz-smoke=needs.changes.outputs.code == 'true'" \
     "test=needs.changes.outputs.code == 'true'" \
+    "test-shard=needs.changes.outputs.code == 'true'" \
+    "coverage=\${{ !cancelled() && needs.changes.outputs.code == 'true' }}" \
     "integration=needs.changes.outputs.code == 'true'" \
     "flake=needs.changes.outputs.flake == 'true'" \
     "engine=needs.changes.outputs.engine == 'true'")
@@ -174,4 +176,27 @@ path_group() {
   [ "$output" = "${group}" ]
   run yq -r '.concurrency."cancel-in-progress"' "${CI}"
   [ "$output" = "${cancel}" ]
+}
+
+@test "a skipped shard job or coverage job fails the gate" {
+  local job
+  for job in test-shard coverage; do
+    NEEDS_JSON="$(needs changes:success test-shard:success coverage:success "${job}:skipped")" \
+      run bash "${SCRIPT}" changes test-shard coverage
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"${job}"* ]]
+  done
+}
+
+# The shard count of a cell: the upload job, the gate job and the matrix must agree.
+@test "the shard matrix, the runs and the gate use one shard count per OS" {
+  run yq -r '.jobs["test-shard"].steps[] | select(.env.SHARD_COUNT != null) | .env.SHARD_COUNT' "${CI}"
+  local in_shard="$output"
+  run yq -r '.jobs.coverage.steps[] | select(.env.SHARD_COUNT != null) | .env.SHARD_COUNT' "${CI}"
+  [ "$output" = "${in_shard}" ]
+  [ "$in_shard" = "\${{ matrix.os == 'windows-latest' && 4 || 2 }}" ]
+  run yq -r '.jobs["test-shard"].strategy.matrix.shard | join(",")' "${CI}"
+  [ "$output" = "1,2,3,4" ]
+  run yq -r '.jobs["test-shard"].strategy.matrix.exclude[] | .os + ":" + (.shard | tostring)' "${CI}"
+  [ "$output" = $'macos-latest:3\nmacos-latest:4' ]
 }

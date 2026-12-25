@@ -21,7 +21,7 @@ from textual.widgets import DataTable, Footer
 from lilbee.app.services import get_services
 from lilbee.cli.tui.widgets.chat_input import ChatInput
 from lilbee.core.config import cfg
-from tests._async_wait import wait_until
+from tests._async_wait import wait_for_widget, wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
 
 pytestmark = pytest.mark.slow
@@ -431,8 +431,10 @@ class TestWikiScreen:
 
         app = _WikiApp()
         async with app.run_test(size=(120, 40)) as pilot:
-            await pilot.pause()
-            tree = app.screen.query_one("#wiki-page-list", Tree)
+            tree = await wait_for_widget(pilot, app, "#wiki-page-list", Tree)
+            await wait_until(
+                pilot, lambda: _first_leaf_with_slug(tree.root) is not None, timeout=10.0
+            )
             labels = list(_walk_tree_labels(tree.root))
             assert any("Test Doc" in label for label in labels), (
                 f"Test doc not in sidebar: {labels}"
@@ -447,12 +449,14 @@ class TestWikiScreen:
 
         app = _WikiApp()
         async with app.run_test(size=(120, 40)) as pilot:
-            await pilot.pause()
-            tree = app.screen.query_one("#wiki-page-list", Tree)
+            tree = await wait_for_widget(pilot, app, "#wiki-page-list", Tree)
+            await wait_until(
+                pilot, lambda: _first_leaf_with_slug(tree.root) is not None, timeout=10.0
+            )
             leaf = _first_leaf_with_slug(tree.root)
             assert leaf is not None, "No selectable wiki leaf found"
             tree.post_message(Tree.NodeSelected(leaf))
-            await pilot.pause()
             content = app.screen.query_one("#wiki-content", Markdown)
+            await wait_until(pilot, lambda: bool(str(content._markdown)), timeout=10.0)
             rendered = str(content._markdown)
             assert len(rendered) > 0, "Wiki content area is empty after selecting a page"

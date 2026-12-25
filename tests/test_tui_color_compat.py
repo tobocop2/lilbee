@@ -625,28 +625,25 @@ class TestNoEmoji:
                 assert [icon.icon for icon in icons] == [msg.COMMAND_PALETTE_ICON]
 
 
-@pytest.mark.xdist_group("block_bar_leak")
 class TestBlockBarAnswerDoesNotLeak:
-    """The block bar answer is cached for the process; a fake terminal must not outlive its test.
+    """The block bar answer is cached for the process; a fake terminal must not outlive its test."""
 
-    The two tests run in this order in one worker: the first caches the answer
-    of a fake terminal, the second reads it back. The group mark keeps both in
-    one xdist worker.
-    """
-
-    def test_first_test_fakes_a_terminal(self):
+    def test_the_per_test_reset_drops_a_fake_terminal_answer(self, request):
         from lilbee.cli.tui import color_compat
+        from tests import conftest
 
+        assert "_fresh_block_bar_answer" in request.fixturenames
         real = color_compat.draws_block_bars.__wrapped__()
         fake_system = "standard" if real else "truecolor"
+        # pytest refuses a direct fixture call; the wrapped function is the fixture body.
+        reset = conftest._fresh_block_bar_answer.__wrapped__()
+        next(reset)
         with (
             mock.patch("rich.console.Console") as console,
             mock.patch.object(color_compat, "resolve_term_program", return_value=None),
         ):
             console.return_value.color_system = fake_system
             assert color_compat.draws_block_bars() is (not real)
+        next(reset, None)
 
-    def test_second_test_sees_the_real_terminal(self):
-        from lilbee.cli.tui import color_compat
-
-        assert color_compat.draws_block_bars() is color_compat.draws_block_bars.__wrapped__()
+        assert color_compat.draws_block_bars() is real

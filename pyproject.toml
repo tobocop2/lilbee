@@ -199,6 +199,9 @@ dev = [
     "types-pyyaml>=6.0.12.20250915",
     "pytest-xdist>=3.8.0",
     "pytest-timeout>=2.3",
+    # CI splits the Windows and macOS unit tests into shards and checks that each test ran once.
+    "pytest-split>=0.11.0",
+    "pytest-reportlog>=1.0.0",
     # tools/qa/assert_engine_bundle.py reads the import tables of a Windows bundle.
     # Its tests and the `uv run --no-sync` bundle checks in CI run in this group.
     "pefile>=2024.8.26",
@@ -256,11 +259,16 @@ markers = [
 
 [tool.coverage.run]
 source = ["lilbee"]
+# The shards of a test run combine data from other machines; see [tool.coverage.paths].
+relative_files = true
 concurrency = ["thread"]
 # Generated modules are machine output, not code anyone wrote or can meaningfully
 # test; measuring them says nothing about the suite. Excluded so the number stays
 # a statement about hand-written code, and so regenerating cannot move it.
 omit = ["src/lilbee/_generated/*"]
+
+[tool.coverage.paths]
+lilbee = ['src/lilbee/', 'src\lilbee\', '*\src\lilbee\']
 
 [tool.coverage.report]
 show_missing = true
