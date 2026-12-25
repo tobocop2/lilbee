@@ -1358,7 +1358,7 @@ wheels = [
 
 [[package]]
 name = "lilbee"
-version = "0.6.90b693"
+version = "0.6.900rc1"
 source = { editable = "." }
 dependencies = [
     { name = "agent-client-protocol" },
