@@ -32,6 +32,7 @@ on:
       - '.github/actions/nuitka-object-cache/**'
       - '.github/actions/restore-ci-models/**'
       - 'scripts/assert_launcher_boots.sh'
+      - 'scripts/restore_nuitka_cache.sh'
       - 'tools/qa/artifact_smoke.sh'
 
 concurrency:
@@ -71,6 +72,8 @@ jobs:
               - '.github/workflows/executable-check.yml'
               - 'tools/qa/artifact_smoke.sh'
               - 'scripts/assert_launcher_boots.sh'
+              - 'scripts/restore_nuitka_cache.sh'
+              - '.github/actions/nuitka-object-cache/**'
               - '.github/actions/bundle-llama-server/**'
               - '.github/actions/restore-ci-models/**'
 

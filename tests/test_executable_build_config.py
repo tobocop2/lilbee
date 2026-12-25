@@ -273,6 +273,15 @@ def test_a_smoke_script_change_runs_the_windows_cell() -> None:
     assert _windows_cell_runs(["tools/qa/artifact_smoke.sh"])
 
 
+@pytest.mark.parametrize(
+    "changed",
+    [".github/actions/nuitka-object-cache/action.yml", "scripts/restore_nuitka_cache.sh"],
+)
+def test_a_cache_restore_change_runs_the_windows_cell(changed: str) -> None:
+    # Only the Windows cells restore the Nuitka cache.
+    assert _windows_cell_runs([changed])
+
+
 def test_a_wheel_build_change_runs_the_windows_cell() -> None:
     # Positive control for the planted-input pins: the filter's `dir/**` form,
     # the only glob form the filter uses.
