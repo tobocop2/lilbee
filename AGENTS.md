@@ -526,7 +526,9 @@ closure. These rules exist because each one shipped a broken artifact once.
   `needs` for ordering, and calls `scripts/assert_required_binaries.sh`, which
   derives the required assets from the cells in `.github/release-cells.yml`
   that carry no `soft: true`. A new required cell needs nothing added: drop `soft` and the
-  gate picks it up. `release.yml` reads the same file for its build matrix, and
+  gate picks it up. A step limit ends a step as a failure, which soft covers, so the long
+  steps of the Intel cell carry limits that add up to less than the job limit.
+  `release.yml` reads the same file for its build matrix, and
   `executable-check.yml` narrows it to one cell with `only_asset` so a pull request that
   changes dependencies builds an executable.
 - **A failed publish leg is retried once too.** `release-watch.yml` runs

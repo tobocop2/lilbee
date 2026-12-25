@@ -118,9 +118,11 @@ jobs:
       && needs.lint.result != 'failure' && needs.lint.result != 'cancelled'
       && (needs.gate.outputs.ci_passed == 'true' || needs.test.result == 'success' || inputs.skip_tests || inputs.only_asset != '')
     # Windows Nuitka has no ccache and was hitting 180m; 300m gives it room.
+    # A cell cut here is cancelled, which soft does not cover. The long Intel steps
+    # carry limits of their own, so that a slow Intel build fails first.
     timeout-minutes: 300
-    # Only soft cells (the pre-Haswell compat builds) may fail without failing the
-    # release; every default binary stays hard-required. `soft` is the one
+    # Only soft cells (the compat builds and the Intel Mac build) may fail without
+    # failing the release; every other binary stays hard-required. `soft` is the one
     # definition of that, set in .github/release-cells.yml and read by
     # scripts/release_required_assets.sh, so a cell cannot be droppable for one
     # gate and required by another.
@@ -290,6 +292,7 @@ jobs:
       # build with a local label, such as a +compat fork wheel, because PEP 440
       # ignores the label. === matches the PyPI build only.
       - name: Install dependencies (Intel Mac)
+        timeout-minutes: 35
         if: matrix.os == 'macos-15-intel'
         shell: bash
         env:
@@ -327,6 +330,7 @@ jobs:
       # baked rpath) and install lilbee_engine_llama_cpp so Nuitka bundles the whole
       # engine into this executable.
       - name: Bundle llama-server
+        timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 40 || 360 }}
         uses: ./.github/actions/bundle-llama-server
         with:
           backend: ${{ matrix.backend }}
@@ -353,6 +357,7 @@ jobs:
         run: bash tools/wheel-build/check_macos_floor.sh
 
       - name: Build executable
+        timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 195 || 360 }}
         shell: bash
         env:
           ASSET_NAME: ${{ matrix.asset_name }}
@@ -464,6 +469,7 @@ jobs:
             mesa-libgbm alsa-lib pango cairo
 
       - name: Smoke test
+        timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 10 || 360 }}
         id: smoke
         # End-to-end: --version, --help, server boot, /api/health version match,
         # then the core-functionality sweep (engine inference, ingest, search,
