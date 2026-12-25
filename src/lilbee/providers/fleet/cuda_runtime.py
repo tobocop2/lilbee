@@ -23,7 +23,12 @@ from typing import TYPE_CHECKING
 
 from lilbee.providers import model_cache
 from lilbee.providers.base import ProviderError
-from lilbee.providers.fleet.engine_diagnostics import device_probe_diagnostic, ldd_output
+from lilbee.providers.fleet.engine_diagnostics import (
+    device_probe_diagnostic,
+    dir_entries,
+    ldd_output,
+    ships_file,
+)
 
 if TYPE_CHECKING:
     from lilbee.providers.fleet.devices import FleetDevice
@@ -73,15 +78,7 @@ def _ships_its_own_cuda_runtime(binary: Path) -> bool:
     on the search path can only shadow them with a different build.
     """
     parent = binary.parent
-    return any(_CUDA_SONAME_RE.search(entry.name) for entry in _dir_entries(parent))
-
-
-def _dir_entries(directory: Path) -> list[Path]:
-    """Entries of *directory*, empty when it cannot be read."""
-    try:
-        return list(directory.iterdir())
-    except OSError:
-        return []
+    return any(_CUDA_SONAME_RE.search(entry.name) for entry in dir_entries(parent))
 
 
 def cuda_runtime_env(binary: Path) -> dict[str, str]:
@@ -132,12 +129,17 @@ def _links_cuda_runtime(binary: Path, env: dict[str, str]) -> bool:
 
 def _ships_cuda_module(binary: Path) -> bool:
     """True when the CUDA backend module sits beside *binary*, loaded at run time."""
-    return any(_CUDA_MODULE_RE.fullmatch(entry.name) for entry in _dir_entries(binary.parent))
+    return ships_file(binary.parent, _CUDA_MODULE_RE)
 
 
 def _is_cuda_build(binary: Path, env: dict[str, str]) -> bool:
     """True when *binary* ships a CUDA backend module or links a CUDA runtime."""
     return _ships_cuda_module(binary) or _links_cuda_runtime(binary, env)
+
+
+def is_cuda_build(binary: Path) -> bool:
+    """True when *binary* is a CUDA build, read on the library path it runs with."""
+    return _is_cuda_build(binary, {**os.environ, **cuda_runtime_env(binary)})
 
 
 def assert_cuda_devices_usable(binary: Path, devices: list[FleetDevice], probe_output: str) -> None:
@@ -153,8 +155,7 @@ def assert_cuda_devices_usable(binary: Path, devices: list[FleetDevice], probe_o
         return
     if devices:
         return
-    env = {**os.environ, **cuda_runtime_env(binary)}
-    if not _is_cuda_build(binary, env):
+    if not is_cuda_build(binary):
         return
     if not model_cache.has_nvidia_gpu():
         return

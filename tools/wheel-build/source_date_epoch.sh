@@ -3,8 +3,8 @@
 #
 # Usage: source_date_epoch.sh <git-dir>
 #
-# The wheel build stamps every entry with this time instead of the time of the file on disk, so
-# one source commit gives one wheel layout. The caller exports the line or appends it to GITHUB_ENV.
+# The build stamps every entry with this time instead of the time of the file on disk, so
+# one source commit gives one archive layout. The caller exports the line or appends it to GITHUB_ENV.
 # repack_mistralrs.py prints the same line from the time of the tool in an upstream archive.
 set -euo pipefail
 

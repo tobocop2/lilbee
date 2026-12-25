@@ -183,6 +183,22 @@ def test_run_list_devices_returns_the_child_output(monkeypatch: pytest.MonkeyPat
     assert dev_mod._run_list_devices(Path("/bin/llama-server"), 1.0) == (_CUDA_LISTING, 0)
 
 
+def test_run_list_devices_binds_the_probe_to_this_process(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A probe holds a GPU context and has no state record, so no later run can stop it."""
+    asked: dict[str, object] = {}
+
+    def _record(_argv: list[str], **kwargs: object) -> tuple[str, int]:
+        asked.update(kwargs)
+        return "", 0
+
+    monkeypatch.setattr(dev_mod, "_probe_env", lambda _binary: {})
+    monkeypatch.setattr(dev_mod, "run_bounded", _record)
+    dev_mod._run_list_devices(Path("/bin/llama-server"), 1.0)
+    assert asked["bind_lifetime"] is True
+
+
 def test_run_list_devices_timeout_raises_provider_error(monkeypatch: pytest.MonkeyPatch) -> None:
     def _timeout(*_a: object, **_k: object) -> tuple[str, int]:
         raise subprocess.TimeoutExpired(cmd="llama-server --list-devices", timeout=1.0)

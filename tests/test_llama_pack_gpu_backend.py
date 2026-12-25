@@ -13,12 +13,12 @@ from lilbee.providers.fleet import engine_manifest, first_use, gpu_hardware, hos
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.llama import _ROCM_GFX, LlamaCppAdapter, pack_backend
 from lilbee.providers.fleet.host_caps import HostCaps, collect, gfx_target
-from tests._published import render_table, wheel_name
+from tests._published import pack_row, render_table
 
 AMD = 0x1002
 INTEL = 0x8086
 NVIDIA = 0x10DE
-VERSION = "1.12032.1"
+VERSION = "1.13614.1"
 SHA = "cd" * 32
 _ROOT = Path(__file__).resolve().parents[1]
 
@@ -98,7 +98,9 @@ def _sysfs_host(
         machine="x86_64",
         cpu_info={},
         nvidia=None,
-        display_vendors=gpu_hardware.installed_gpu_vendor_ids(),
+        display_vendors=(
+            gpu_hardware.installed_gpu_vendor_ids() - gpu_hardware.compute_only_vendor_ids()
+        ),
         amd_gfx=gfx,
         vulkan_loader=True,
         libnuma=numa,
@@ -190,7 +192,7 @@ def test_the_pack_pin_names_the_cell_of_the_gpu_pack(
     monkeypatch.setattr(
         engine_manifest,
         "MANIFESTS",
-        render_table([(wheel_name(EngineName.LLAMA, VERSION, cell), SHA, 1)]),
+        render_table([(pack_row(EngineName.LLAMA, VERSION, cell), SHA, 1)]),
     )
     pin = LlamaCppAdapter().pack_pin()
     assert pin["backend"] == cell.rsplit("-", 1)[1]
@@ -429,28 +431,28 @@ def test_the_rocm_gfx_set_is_the_target_list_of_the_pack_build_less_gfx906() -> 
             "x86_64",
             ("gfx1100",),
             "linux-x86_64-rocm",
-            "db9cffd80df56eb2d3f6c245844e99271c0103881d092d687aae3ed071106e03",
-            507364803,
+            "8beaa29794debe44d97f2d4a16ba83bf1727e226d48ed709a01d999881dd46d9",
+            584479488,
         ),
         (
             "Linux",
             "x86_64",
             (),
             "linux-x86_64-vulkan",
-            "4291bf88c0bf58918c4e66ac7eae0f5b2b79497a44076f04bbe87da1198a6f8f",
-            56254453,
+            "6b25c72e075c522fe7e7ada8bda408716db56deb96cc63f2be6038090c669f08",
+            21266523,
         ),
         (
             "Windows",
             "AMD64",
             (),
             "windows-x86_64-vulkan",
-            "6285fad074767caebc53dd5ed42ca522d28ddabbef3240f3d53968927b74a987",
-            64952399,
+            "0179789d0526b181a9b8ed644b827333a77b82ebf8875cf66a10fecf5c155ea2",
+            12339921,
         ),
     ],
 )
-def test_the_shipped_table_pins_the_published_wheel_of_each_gpu_cell(
+def test_the_shipped_table_pins_the_published_pack_of_each_gpu_cell(
     system: str,
     machine: str,
     gfx: tuple[str, ...],
@@ -466,16 +468,26 @@ def test_the_shipped_table_pins_the_published_wheel_of_each_gpu_cell(
     assert list(pin["platforms"]) == [cell]
     lock, lock_cell = first_use.pack_lock()
     assert lock_cell == cell
-    # The downloader checks the byte count of the wheel against this size.
+    # The downloader checks the byte count of the pack against this size.
     assert lock.platforms[cell].size == size
     row = engine_manifest.MANIFESTS["llama.cpp"][VERSION][cell]
     assert row["url"].startswith(
         "https://github.com/tobocop2/lilbee-engine-packs/releases/download/"
-        "engine-packs-20261121-llama/"
+        "engine-packs-20261224-llama/"
     )
     filename = row["url"].rsplit("/", 1)[1]
-    build = "4" if system == "Windows" else "3"
-    assert filename.startswith(
-        f"lilbee_engine_llama_cpp-{VERSION}-{build}.{cell.rsplit('-', 1)[1]}-"
-    )
+    build = "6" if system == "Windows" else "4"
+    suffix = "zip" if system == "Windows" else "tar.gz"
+    assert filename == f"llama.cpp-{VERSION}-{build}-{cell}.{suffix}"
     assert row["min_os"] == ("2.34" if system == "Linux" else None)
+
+
+@pytest.mark.parametrize(
+    ("compute_only", "vendors"), [(frozenset(), {AMD}), (frozenset({AMD}), set())]
+)
+def test_a_compute_only_card_offers_no_vulkan_pack(
+    monkeypatch: pytest.MonkeyPatch, compute_only: frozenset[int], vendors: set[int]
+) -> None:
+    monkeypatch.setattr(host_caps, "installed_gpu_vendor_ids", lambda: frozenset({AMD}))
+    monkeypatch.setattr(host_caps, "compute_only_vendor_ids", lambda: compute_only)
+    assert host_caps.detect().display_vendors == vendors

@@ -10,6 +10,7 @@ import pytest
 from lilbee.app import engine_service
 from lilbee.catalog import runnable
 from lilbee.providers.fleet.host_caps import HostCaps, collect
+from tests._archives import make_pack
 
 
 def _use_host(monkeypatch: pytest.MonkeyPatch, system: str, machine: str) -> HostCaps:
@@ -53,18 +54,18 @@ def _install_mlx_build(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from lilbee.providers.fleet.engines.mlx import MLX
     from tests._published import publish
     from tests.providers.fleet.test_mlx_adapter import host as mac_host
-    from tests.providers.fleet.test_mlx_adapter import make_pack
+    from tests.providers.fleet.test_mlx_adapter import make_pack as make_pack_mlx
 
     monkeypatch.setattr(cfg, "models_dir", tmp_path / "models")
     mac = mac_host("Darwin", "arm64", "15.2")
     monkeypatch.setattr(runnable, "session_host", lambda: mac)
-    sha = make_pack(tmp_path / "pack.whl")
+    sha = make_pack_mlx(tmp_path / "pack.tar.gz")
     publish(monkeypatch, EngineName.MLX, sha)
     pin = MLX.pin_record()
     lock = PinLock(
         pin["engine"], pin["version"], pin["backend"], {}, ("MIT",), sha, "mlx-lm-server"
     )
-    EngineStore(engines_root(cfg.models_dir)).install_from_wheel(lock, tmp_path / "pack.whl")
+    EngineStore(engines_root(cfg.models_dir)).install_from_archive(lock, tmp_path / "pack.tar.gz")
 
 
 def _picker_names(model: str) -> list[str]:
@@ -96,9 +97,6 @@ def test_an_installed_build_the_gate_passes_stays_listed(
 def test_tei_installed_on_a_windows_host_is_not_listed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    import hashlib
-    import stat
-    import zipfile
 
     from lilbee.core.config import cfg
     from lilbee.providers.fleet.engine_store import EngineStore, PinLock, engines_root
@@ -106,13 +104,8 @@ def test_tei_installed_on_a_windows_host_is_not_listed(
     from lilbee.providers.fleet.engines.tei import TEI
 
     monkeypatch.setattr(cfg, "models_dir", tmp_path / "models")
-    wheel = tmp_path / "tei.whl"
-    with zipfile.ZipFile(wheel, "w") as archive:
-        tool = zipfile.ZipInfo("pkg/bin/text-embeddings-router")
-        tool.external_attr = (stat.S_IFREG | 0o755) << 16
-        archive.writestr(tool, "#!/bin/sh\n")
-        archive.writestr("pkg-1.dist-info/METADATA", "License-Expression: Apache-2.0\n")
-    sha = hashlib.sha256(wheel.read_bytes()).hexdigest()
+    wheel = tmp_path / "tei.tar.gz"
+    sha = make_pack(wheel, tool="text-embeddings-router", licence="Apache-2.0")
     from lilbee.providers.fleet.engines.base import EngineName
     from tests._published import publish
 
@@ -122,7 +115,7 @@ def test_tei_installed_on_a_windows_host_is_not_listed(
     lock = PinLock(
         pin["engine"], pin["version"], pin["backend"], {}, ("Apache-2.0",), sha, pin["tool"]
     )
-    EngineStore(engines_root(cfg.models_dir)).install_from_wheel(lock, wheel)
+    EngineStore(engines_root(cfg.models_dir)).install_from_archive(lock, wheel)
     assert "tei" in installed_engines()
     assert "tei" in [b.engine for b in engine_service.engine_list().builds]
     _use_host(monkeypatch, "Windows", "AMD64")

@@ -6,7 +6,7 @@
 # Reads:
 #   DOCKER_LOG   a file that receives the arguments, one per line (required)
 #   DOCKER_FAIL  when set, the call fails
-# and what tei-wheel-pack reads. The wheel stub must be on PATH.
+# and what tei-pack-root reads. That stub must be on PATH.
 
 set -euo pipefail
 
@@ -32,7 +32,7 @@ case "$(printf '%s\n' "${inside[@]}" | grep '^CUDA_CC=')" in
   CUDA_CC=) required="$(grep -v '^ ' <<< "${required}")" ;;
 esac
 env -i PATH="${PATH}" "${inside[@]}" bash -euc "${required}"
-tei-wheel-pack "${mount}/out/repaired" "${mount}/out/license-expression.txt" manylinux_2_34_x86_64
+tei-pack-root "${mount}/out"
 if [ -n "${CUDA_CC-}" ]; then
   mkdir -p "${mount}/out/stubs"
   : > "${mount}/out/stubs/libcuda.so.1"

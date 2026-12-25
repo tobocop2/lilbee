@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import shlex
-import stat
 import subprocess
 import sys
-import zipfile
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,6 +29,7 @@ from lilbee.providers.fleet.gpu_backends.nvidia import NvidiaCard
 from lilbee.providers.fleet.host_caps import HostCaps
 from lilbee.providers.fleet.provider import FleetProvider
 from lilbee.providers.roles import EngineBackend, WorkerRole
+from tests._archives import make_pack
 from tests._fleet_engines import ROLE_FIELDS, Role, cards_of, prepare_host
 from tests._published import publish
 from tests.providers.fleet.test_mistral_adapter import caps
@@ -104,17 +102,12 @@ def _ref(role: WorkerRole, engine: EngineName) -> str:
 def _install_pack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: EngineName) -> Path:
     """Install a pack of *name* through the real store and return its tool's path."""
     tool = _STORE_TOOLS[name]
-    wheel = tmp_path / f"{name.value}.whl"
-    with zipfile.ZipFile(wheel, "w") as archive:
-        info = zipfile.ZipInfo(f"pkg/bin/{tool}")
-        info.external_attr = (stat.S_IFREG | 0o755) << 16
-        archive.writestr(info, "#!/bin/sh\n")
-        archive.writestr("pkg-1.dist-info/METADATA", "License-Expression: MIT\n")
-    sha = hashlib.sha256(wheel.read_bytes()).hexdigest()
+    wheel = tmp_path / f"{name.value}.tar.gz"
+    sha = make_pack(wheel, tool=tool)
     publish(monkeypatch, name, sha)
     pin = ADAPTERS[name].pin_record()
     lock = PinLock(pin["engine"], pin["version"], pin["backend"], {}, ("MIT",), sha, tool)
-    EngineStore(engines_root(cfg.models_dir)).install_from_wheel(lock, wheel)
+    EngineStore(engines_root(cfg.models_dir)).install_from_archive(lock, wheel)
     return ADAPTERS[name].binary()
 
 

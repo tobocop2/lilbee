@@ -40,21 +40,6 @@ else
 fi
 """
 
-_PYTHON = """#!/bin/sh
-# Stand-in for python: the wheel build runs through uv, and the retag is skipped.
-if [ "$1" = "-m" ] && [ "$2" = "build" ]; then
-  while [ "$#" -gt 0 ]; do
-    [ "$1" = "--outdir" ] && out="$2"
-    shift
-  done
-  exec "$UV" build --wheel --out-dir "$out"
-fi
-if [ "$1" = "-m" ] && [ "$2" = "wheel" ]; then
-  exit 0
-fi
-exec "$REAL_PYTHON" "$@"
-"""
-
 
 def _git(repo: Path, *args: str) -> None:
     env = {
@@ -92,9 +77,9 @@ def _set_times(tree: Path, when: int) -> None:
         os.utime(path, (when, when))
 
 
-def _sha256(wheels: Path) -> str:
-    (wheel,) = wheels.glob("*.whl")
-    return hashlib.sha256(wheel.read_bytes()).hexdigest()
+def _sha256(folder: Path, pattern: str = "*.whl") -> str:
+    (built,) = folder.glob(pattern)
+    return hashlib.sha256(built.read_bytes()).hexdigest()
 
 
 def test_the_script_prints_the_commit_time_of_the_source(tmp_path: Path) -> None:
@@ -109,7 +94,7 @@ def test_the_script_refuses_a_folder_that_is_not_a_git_tree(tmp_path: Path) -> N
 
 
 def test_building_the_llama_cpp_project_twice_gives_one_wheel(tmp_path: Path) -> None:
-    """pack_llama.sh needs Go, a gh login and an engine, so this builds the project itself."""
+    """The project of the bundled engine, built twice from one source time."""
     assert UV is not None
     env = dict([_epoch(_source(tmp_path)).stdout.strip().split("=", 1)])
     digests = []
@@ -133,19 +118,14 @@ def test_building_the_llama_cpp_project_twice_gives_one_wheel(tmp_path: Path) ->
 
 
 def _wrap_tei(tmp_path: Path, run: str, checkout_time: int) -> str:
-    """Run tei_wheel.sh on a copy of the tools and the project, and hash the wheel."""
-    assert BASH is not None and UV is not None
+    """Run tei_pack.sh and write the archive from a copy of the tools; hash the archive."""
+    assert BASH is not None
     tree = tmp_path / run / "tree"
     shutil.copytree(ROOT / "tools" / "wheel-build", tree / "tools" / "wheel-build")
-    shutil.copytree(
-        ROOT / "packaging" / "engine-wheel-tei",
-        tree / "packaging" / "engine-wheel-tei",
-        ignore=shutil.ignore_patterns("__pycache__", "*.egg-info"),
-    )
     _set_times(tree, checkout_time)
     shims = tmp_path / run / "shims"
     shims.mkdir()
-    for name, body in (("cargo", _CARGO), ("python", _PYTHON)):
+    for name, body in (("cargo", _CARGO),):
         (shims / name).write_text(body, encoding="utf-8")
         (shims / name).chmod(0o755)
     router = tmp_path / "router"
@@ -155,34 +135,44 @@ def _wrap_tei(tmp_path: Path, run: str, checkout_time: int) -> str:
         **os.environ,
         "PATH": f"{shims}{os.pathsep}{os.environ['PATH']}",
         "CARGO_HOME": str(tmp_path / "cargo-home"),
-        "PYTHON": str(shims / "python"),
-        "REAL_PYTHON": sys.executable,
-        "UV": UV,
-        "WHEEL_VERSION": "1.0.0",
-        "BUILD_NUMBER": "1",
+        "PYTHON": sys.executable,
     }
     subprocess.run(
         [
             BASH,
-            str(tree / "tools" / "wheel-build" / "tei_wheel.sh"),
+            str(tree / "tools" / "wheel-build" / "tei_pack.sh"),
             str(tmp_path / "source"),
             str(router),
             "candle,http",
             "x86_64-unknown-linux-gnu",
-            "cpu",
-            "linux_x86_64",
             str(tmp_path / run / "out"),
         ],
         env=env,
         check=True,
         capture_output=True,
     )
-    return _sha256(tmp_path / run / "out" / "dist")
+    out = tmp_path / run / "out"
+    name, value = (out / "source-date-epoch").read_text(encoding="utf-8").strip().split("=", 1)
+    _set_times(out / "pack-root", checkout_time)
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(tree / "tools" / "wheel-build" / "pack_archive.py"),
+            *("write", str(out / "pack-root"), str(out / "archive")),
+            *("--engine", "tei", "--version", "1.0.0", "--build", "1"),
+            *("--platform-tag", "manylinux_2_34_x86_64", "--backend", "cpu", "--license", "MIT"),
+        ],
+        env={**os.environ, name: value},
+        check=True,
+        capture_output=True,
+    )
+    return _sha256(out / "archive", "*.tar.gz")
 
 
 @pytest.mark.skipif(shutil.which("jq") is None, reason="jq is not installed")
-@pytest.mark.skipif(sys.platform == "win32", reason="tei_wheel.sh runs only on Linux and macOS")
-def test_wrapping_one_tei_source_twice_gives_one_wheel(tmp_path: Path) -> None:
+@pytest.mark.skipif(sys.platform == "win32", reason="tei_pack.sh runs only on Linux and macOS")
+def test_wrapping_one_tei_source_twice_gives_one_pack(tmp_path: Path) -> None:
     _source(tmp_path)
     first = _wrap_tei(tmp_path, "first", 1_750_000_000)
     second = _wrap_tei(tmp_path, "second", 1_760_000_000)

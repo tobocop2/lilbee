@@ -3,6 +3,9 @@
 
 A bundle is a wheel, or the ``lilbee_engine_llama_cpp/bin`` directory of an executable's
 standalone tree. Both go through the same checks; only the wheel has a size limit.
+Each one must hold llama-swap and gguf-parser beside the server, and no program may be an
+empty file. An engine pack holds neither tool, and uses ``--imports-only`` or
+``--prune-runtime``.
 
 Both checks read the payload, because neither failure shows in a build log or on a
 driverless runner. A flavor missing its ggml backend library is a build whose flag
@@ -62,6 +65,10 @@ wheel_server = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(wheel_server)
 
 BIN_DIR = "lilbee_engine_llama_cpp/bin/"
+
+ENGINE_SERVER = "llama-server"
+# The tools that the engine build puts beside llama-server (tools/fetch_engine_tools.py).
+ENGINE_TOOLS = ("llama-swap", "gguf-parser")
 
 # GitHub caps a single artifact at 2 GiB, and every wheel travels as one. A bundled
 # ROCm engine is the only flavor near it: its runtime and per-gfx kernels are most of
@@ -527,6 +534,34 @@ def _linux_import_problems(
     ]
 
 
+def _file_size(bundle: Path, entry: str) -> int:
+    """The size of the bin file *entry* of a wheel or a bin directory."""
+    if bundle.is_dir():
+        return (bundle / entry).stat().st_size
+    with zipfile.ZipFile(bundle) as zf:
+        return zf.getinfo(BIN_DIR + entry).file_size
+
+
+def _program_problems(
+    bundle: Path, name: str, platform: str, entries: list[str], kind: str
+) -> list[str]:
+    """One problem line for each engine program that *bundle* lacks or holds as an empty file."""
+    suffixes = {"win_amd64": (".exe",), "other": ("", ".exe")}.get(platform, ("",))
+    problems = []
+    for program in (ENGINE_SERVER, *ENGINE_TOOLS):
+        found = [f"{program}{s}" for s in suffixes if f"{program}{s}" in entries]
+        if found:
+            if not any(_file_size(bundle, file) for file in found):
+                problems.append(f"{name}: {kind} has an empty {found[0]} in {BIN_DIR}")
+        # The server check of a wheel reports its own absent server.
+        elif program != ENGINE_SERVER or bundle.is_dir():
+            problems.append(
+                f"{name}: {kind} is missing {program}{suffixes[0]} from {BIN_DIR} "
+                "(lilbee downloads it on first use, which fails on an offline machine)"
+            )
+    return problems
+
+
 def _rocm_runtime_problems(name: str, entries: list[str], kind: str) -> list[str]:
     """The ROCm runtime libraries a rocm bundle lacks, once its HIP backend is there."""
     return [
@@ -562,11 +597,14 @@ def _import_problems(
 def _server_problems(
     bundle: Path, name: str, tool: str | None, libraries: tuple[str, ...]
 ) -> list[str]:
-    """The store's server check on a wheel; a directory or no *tool* has none."""
+    """The store's server check on a wheel and its tools; a directory or no *tool* has none."""
     if not tool or bundle.is_dir():
         return []
     with zipfile.ZipFile(bundle) as archive:
         found = wheel_server.server_problems(archive, tool, libraries)
+        for helper in ENGINE_TOOLS:
+            if wheel_server.server_entry(archive.namelist(), helper):
+                found += wheel_server.server_problems(archive, helper)
     return [f"{name}: {p}" for p in found]
 
 
@@ -604,6 +642,7 @@ def check(
         return [*problems, f"{name}: no {BIN_DIR} payload at all"]
 
     problems.extend(_server_problems(bundle, name, tool, libraries))
+    problems.extend(_program_problems(bundle, name, platform, entries, kind))
     backend = backend or _backend_of(name)
     platform = _judged_platform(bundle, name, backend, platform, entries)
     missing = _missing_backend_library(name, backend, platform, entries, kind) if backend else None

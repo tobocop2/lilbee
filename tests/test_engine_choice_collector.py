@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import hashlib
 import stat
 import sys
-import zipfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -32,6 +30,7 @@ from lilbee.providers.fleet.engines.choice import (
 from lilbee.providers.fleet.engines.host_gate import PASS, HostGate
 from lilbee.providers.fleet.host_caps import HostCaps, collect
 from lilbee.providers.roles import ROLE_REGISTRY, WorkerRole
+from tests._archives import make_pack
 from tests.conformance.fake_adapter import BundledFakeAdapter, FakeAdapter
 
 
@@ -178,15 +177,10 @@ class _StoreEngine(FakeAdapter):
 
 
 def _install_build(models_dir: Path, version: str = "1.2.3") -> str:
-    wheel = models_dir.parent / "fixture.whl"
-    with zipfile.ZipFile(wheel, "w") as archive:
-        tool = zipfile.ZipInfo("pkg/bin/server")
-        tool.external_attr = (stat.S_IFREG | 0o755) << 16
-        archive.writestr(tool, "#!/bin/sh\n")
-        archive.writestr("pkg-1.dist-info/METADATA", "License-Expression: MIT\n")
-    sha = hashlib.sha256(wheel.read_bytes()).hexdigest()
+    wheel = models_dir.parent / "fixture.tar.gz"
+    sha = make_pack(wheel)
     lock = PinLock("mistral.rs", version, "cpu", {}, ("MIT",), sha, "server")
-    EngineStore(engines_root(models_dir)).install_from_wheel(lock, wheel)
+    EngineStore(engines_root(models_dir)).install_from_archive(lock, wheel)
     return sha
 
 
@@ -253,7 +247,7 @@ def test_a_record_of_another_wheel_is_not_installed_and_the_log_names_the_engine
     assert EngineName.MISTRAL not in installed
     assert EngineName.LLAMA in installed
     assert "mistral.rs" in caplog.text
-    assert "different wheel" in caplog.text
+    assert "different pack" in caplog.text
 
 
 def test_an_unreadable_engines_folder_leaves_llama_chosen(

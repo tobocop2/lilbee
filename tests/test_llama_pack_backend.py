@@ -19,8 +19,8 @@ from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.llama import (
     _CUDA_DRIVER_FLOOR,
     _CUDA_MIN_COMPUTE,
+    _PACK_VERSION,
     _UPSTREAM_TAG,
-    _WHEEL_VERSION,
     LlamaCppAdapter,
     cuda_pack_gap,
     pack_backend,
@@ -33,9 +33,9 @@ from tests._pack_workflow import (
     pack_pins,
     pack_workflow,
 )
-from tests._published import render_table, wheel_name
+from tests._published import pack_row, render_table
 
-VERSION = _WHEEL_VERSION
+VERSION = _PACK_VERSION
 SHA = "ab" * 32
 
 MAC = collect(system="Darwin", machine="arm64", cpu_info={}, nvidia=None, mac_ver="15.1")
@@ -59,7 +59,7 @@ def _config(tmp_path: Path):
 
 def _host(monkeypatch: pytest.MonkeyPatch, host: HostCaps, cell: str) -> None:
     monkeypatch.setattr(runnable, "session_host", lambda: host)
-    file = wheel_name(EngineName.LLAMA, VERSION, cell)
+    file = pack_row(EngineName.LLAMA, VERSION, cell)
     monkeypatch.setattr(engine_manifest, "MANIFESTS", render_table([(file, SHA, 1)]))
 
 
@@ -271,10 +271,10 @@ def test_the_mixed_host_with_an_old_nvidia_card_and_an_amd_gpu_warns_once(
 _ROOT = Path(__file__).resolve().parents[1]
 _PACK_LINUX_CUDA_BUILD = _ROOT / "tools/wheel-build/llama_cuda_manylinux.sh"
 _PACK_RECIPE = _ROOT / "tools/wheel-build/pack_llama.sh"
-_PACK_CHECK = _ROOT / "tools/wheel-build/check_llama_wheel.sh"
-_PACK_CUDA_VERSION = re.compile(r"cuda(?:-|_dash=)(\d+)[.-](\d+)")
-# At this tag, ggml-cuda's CMakeLists.txt defaults CUDA 12 without GGML_NATIVE to 50-virtual up.
-_UPSTREAM_TAG_OF_THE_COMPUTE_FLOOR = "b12032"
+_PACK_CHECK = _ROOT / "tools/wheel-build/check_llama_pack.sh"
+_PACK_CUDA_VERSION = re.compile(r"""cuda(?:-|_dash=|: ')(\d+)[.-](\d+)""")
+# At this fork tag, ggml-cuda defaults CUDA 12 without GGML_NATIVE to 50-virtual and up.
+_FORK_REF_OF_THE_COMPUTE_FLOOR = "memory-20261222-111419"
 _CUDA_ARCHITECTURE_OVERRIDES = ("CUDA_ARCHITECTURES", "CUDAARCHS", "GGML_NATIVE=ON")
 
 
@@ -290,7 +290,13 @@ def _pack_build_cuda_versions() -> set[tuple[int, int]]:
     matrix = _pack_matrix()
     texts = [str(value) for cell in matrix if cell["backend"] == "cuda" for value in cell.values()]
     texts.append(_PACK_LINUX_CUDA_BUILD.read_text(encoding="utf-8"))
+    texts.append(pack_workflow().read_text(encoding="utf-8"))
     return {(int(m[1]), int(m[2])) for text in texts for m in _PACK_CUDA_VERSION.finditer(text)}
+
+
+def _engine_versions() -> dict[str, str]:
+    lines = (_ROOT / "engine-versions.env").read_text(encoding="utf-8").splitlines()
+    return dict(line.split("=", 1) for line in lines if "=" in line and not line.startswith("#"))
 
 
 def _uncommented(text: str) -> str:
@@ -301,55 +307,61 @@ def test_the_driver_floor_is_the_cuda_version_the_pack_is_built_with() -> None:
     assert _pack_build_cuda_versions() == {_CUDA_DRIVER_FLOOR}
 
 
-def test_the_compute_floor_is_the_upstream_default_architecture_list_at_b12032() -> None:
-    assets = [cell["asset"] for cell in _pack_matrix() if "asset" in cell]
+def test_the_compute_floor_is_the_default_architecture_list_of_the_pinned_fork() -> None:
     linux_build = _uncommented(_PACK_LINUX_CUDA_BUILD.read_text(encoding="utf-8"))
     recipe = _uncommented(_PACK_RECIPE.read_text(encoding="utf-8"))
     workflow = _uncommented(pack_workflow().read_text(encoding="utf-8"))
     built = linux_build + recipe + workflow
-    assert pack_pins("llama")["UPSTREAM_TAG"] == _UPSTREAM_TAG_OF_THE_COMPUTE_FLOOR
-    assert assets
-    assert all(f"llama-{_UPSTREAM_TAG_OF_THE_COMPUTE_FLOOR}-" in asset for asset in assets)
+    assert _engine_versions()["ENGINE_LLAMA_CPP_REF"] == _FORK_REF_OF_THE_COMPUTE_FLOOR
     assert "-DGGML_NATIVE=OFF" in linux_build
     assert [o for o in _CUDA_ARCHITECTURE_OVERRIDES if o in built] == []
     assert _CUDA_MIN_COMPUTE == (5, 0)
 
 
+def test_the_linux_cuda_build_installs_the_nvml_header() -> None:
+    build = _uncommented(_PACK_LINUX_CUDA_BUILD.read_text(encoding="utf-8"))
+    assert '"cuda-nvml-devel-${cuda_dash}"' in build
+
+
+@pytest.mark.parametrize("workflow", ["build-gpu-executables.yml", "build-multigpu.yml"])
+def test_each_windows_cuda_toolkit_installs_the_nvml_header(workflow: str) -> None:
+    text = (_ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8")
+    toolkits = [line for line in _uncommented(text).splitlines() if '"cublas_dev"' in line]
+    assert toolkits
+    assert all('"nvml_dev"' in line for line in toolkits)
+
+
 def test_the_pinned_wheel_version_is_derived_from_the_upstream_tag() -> None:
     assert re.fullmatch(r"b\d+", _UPSTREAM_TAG)
-    assert f"1.{_UPSTREAM_TAG[1:]}.1" == _WHEEL_VERSION
+    assert f"1.{_UPSTREAM_TAG[1:]}.1" == _PACK_VERSION
 
 
-def test_the_pinned_upstream_tag_is_the_tag_the_llama_cells_build() -> None:
-    assert pack_pins("llama")["UPSTREAM_TAG"] == _UPSTREAM_TAG
+def test_the_pin_file_names_the_release_of_the_pinned_wheel_version() -> None:
+    lines = (_ROOT / "engines" / "llama.env").read_text(encoding="utf-8").splitlines()
+    assert f"LLAMA_PACK_TAG={_UPSTREAM_TAG}" in lines
 
 
-def test_the_pinned_wheel_version_is_the_version_the_llama_cells_build() -> None:
-    assert pack_pins("llama")["WHEEL_VERSION"] == _WHEEL_VERSION
+def test_the_llama_cells_hold_no_copy_of_the_source_pin() -> None:
+    assert not {"UPSTREAM_REPO", "UPSTREAM_TAG", "PACK_VERSION"} & set(pack_pins("llama"))
+    assert [cell["cell"] for cell in _pack_matrix() if "asset" in cell] == []
 
 
 def test_every_llama_pack_in_the_shipped_table_has_a_cell_in_the_pack_cells() -> None:
-    shipped = set(MANIFESTS["llama.cpp"][_WHEEL_VERSION])
+    shipped = set(MANIFESTS["llama.cpp"][_PACK_VERSION])
     built = {cell["cell"] for cell in _pack_matrix()}
     assert shipped
     assert shipped - built == set()
 
 
-def test_every_shipped_llama_url_names_the_wheel_of_its_cell_apart_from_the_build_number() -> None:
-    cells = {cell["cell"]: cell for cell in _pack_matrix()}
-    shipped = MANIFESTS["llama.cpp"][_WHEEL_VERSION]
+def test_every_shipped_llama_url_names_the_pack_of_its_cell() -> None:
+    cells = {cell["cell"] for cell in _pack_matrix()}
+    shipped = MANIFESTS["llama.cpp"][_PACK_VERSION]
     assert shipped
     for key, row in shipped.items():
-        cell = cells[key]
-        built = re.sub(
-            r"-\d+\.(\w+)-py3",
-            rf"-{cell['build_number']}.\1-py3",
-            row["url"].rsplit("/", 1)[1],
-        )
-        assert built == (
-            f"lilbee_engine_llama_cpp-{_WHEEL_VERSION}-{cell['build_number']}.{cell['backend']}"
-            f"-py3-none-{cell['platform']}.whl"
-        ), key
+        assert key in cells
+        name = row["url"].rsplit("/", 1)[1]
+        pattern = rf"llama\.cpp-{re.escape(_PACK_VERSION)}-\d+-{re.escape(key)}\.(tar\.gz|zip)"
+        assert re.fullmatch(pattern, name), key
 
 
 def _llama_builds() -> list[Cell]:
@@ -360,18 +372,18 @@ def _llama_builds() -> list[Cell]:
 
 def test_no_llama_cell_builds_a_number_below_a_published_wheel_of_its_name() -> None:
     """The publish step refuses an existing file name, and that keeps one name to one wheel."""
-    assert cells_below_the_record("lilbee_engine_llama_cpp", _WHEEL_VERSION, _llama_builds()) == []
+    assert cells_below_the_record("lilbee_engine_llama_cpp", _PACK_VERSION, _llama_builds()) == []
 
 
-def test_the_windows_cells_write_the_runtime_notice_that_the_wheel_check_reads() -> None:
+def test_the_windows_cells_write_the_runtime_notice_that_the_pack_check_reads() -> None:
     job = _pack_workflow_yaml()["jobs"]["cell"]
     recipe = _uncommented(_PACK_RECIPE.read_text(encoding="utf-8"))
     bundle = [line for line in recipe.splitlines() if "bundle_windows_runtime.sh" in line]
     assert len(bundle) == 1
     assert f'"${{WHEEL_TREE}}/{_NOTICE_NAME}" vs-licence.docx' in bundle[0]
-    # tests/shell/check_llama_wheel.bats runs the check of the notice on a Windows wheel.
+    # tests/shell/check_llama_pack.bats runs the check of the notice on a Windows pack.
     check = _uncommented(_PACK_CHECK.read_text(encoding="utf-8"))
-    assert check.count(f'dist-info/licenses/{_NOTICE_NAME}$"') == 1
+    assert check.count(f"licenses/{_NOTICE_NAME}") == 1
     assert "vs-licence.docx" in check
     assert not [step["name"] for step in job["steps"] if _NOTICE_NAME in step.get("run", "")]
     windows_cells = [c for c in _pack_matrix() if c["cell"].startswith("windows-")]
@@ -389,10 +401,10 @@ def _assert_step_stops_on_failure(step: dict[str, Any]) -> None:
     assert not _NON_FATAL_SHELL.search(_uncommented(step["run"]))
 
 
-def test_a_failed_wheel_check_fails_the_pack_step_and_the_job() -> None:
+def test_a_failed_pack_check_fails_the_pack_step_and_the_job() -> None:
     job = _pack_workflow_yaml()["jobs"]["cell"]
     assert not job.get("continue-on-error")
-    # tests/shell/pack_llama.bats runs the pack with a failing check: no wheel reaches the output.
+    # tests/shell/pack_llama.bats runs the pack with a failing check: no archive reaches the output.
     (build,) = (s for s in job["steps"] if "pack.sh" in s.get("run", ""))
     assert build["name"] == "Build and check the pack"
     assert build["run"] == 'bash scripts/pack.sh "${CELL}"'

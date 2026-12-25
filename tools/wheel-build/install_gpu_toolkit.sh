@@ -30,10 +30,7 @@ linux_install_vulkan() {
   local cache_dir="${VULKAN_SDK_CACHE_DIR:-${HOME}/.cache/lilbee}"
   local tarball="${cache_dir}/vulkansdk-linux-x86_64-${version}.tar.xz"
   mkdir -p "${cache_dir}"
-  if [ ! -s "${tarball}" ]; then
-    curl -fL -o "${tarball}" \
-      "https://sdk.lunarg.com/sdk/download/${version}/linux/vulkansdk-linux-x86_64-${version}.tar.xz"
-  fi
+  bash "$(dirname "${BASH_SOURCE[0]}")/fetch_vulkan_sdk.sh" "${tarball}"
   sudo mkdir -p /opt/vulkan
   sudo tar -xf "${tarball}" -C /opt/vulkan --strip-components=1
   # Fail here rather than at the cmake step, where a missing glslc reads as a
@@ -118,7 +115,7 @@ linux_add_rocm_repo() {
 linux_install_rocm() {
   # Version comes from engine-versions.env; see its note on why it is pinned.
   local version="${ENGINE_ROCM_VERSION:?ENGINE_ROCM_VERSION is required}"
-  local series="${version%.*}"
+  local series="${version%.0}"
   local root="/opt/rocm-${version}"
   local codename
   codename=$(. /etc/os-release && echo "${VERSION_CODENAME}")

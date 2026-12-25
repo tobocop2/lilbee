@@ -20,6 +20,7 @@ _COPIES = (
     "packaging/engine-wheel/lilbee_engine_llama_cpp/pins.py",
     "docs/engines/install.md",
 )
+_NOTICE_PINS = "tools/wheel-build/tool-notices/pins.env"
 _API = "https://api.github.com/repos"
 
 
@@ -41,10 +42,15 @@ unpublished = _load("unpublished_packs")
 def tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A copy of the pin files and of every file that copies a pin."""
     mlx_lock = gen.read_pins(_ROOT)["MLX_REQUIREMENTS"]
-    for source in [*gen.pin_files(_ROOT), *(_ROOT / name for name in (*_COPIES, mlx_lock))]:
+    for source in [
+        *gen.pin_files(_ROOT),
+        *(_ROOT / name for name in (*_COPIES, mlx_lock)),
+    ]:
         target = tmp_path / source.relative_to(_ROOT)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
+    notices = Path(_NOTICE_PINS).parent
+    shutil.copytree(_ROOT / notices, tmp_path / notices)
     monkeypatch.setattr(gen, "_ROOT", tmp_path)
     monkeypatch.setattr(bump, "_ROOT", tmp_path)
     monkeypatch.setattr(unpublished, "_ROOT", tmp_path)
@@ -119,6 +125,8 @@ def test_every_copy_takes_the_values_of_the_pin_files(
         ENGINE_LLAMA_SWAP_VERSION="v999",
         LLAMA_SWAP_LINUX_X86_64_SIZE="5",
         LEMONADE_FLM_TAG="v8.8.8",
+        ENGINE_GGUF_PARSER_REF="v7.7.7",
+        GGUF_PARSER_WINDOWS_X86_64_SIZE="6",
         OVMS_VERSION="2031.1.0",
         OVMS_TAG="v2031.1.0",
     )
@@ -129,12 +137,21 @@ def test_every_copy_takes_the_values_of_the_pin_files(
     assert 'TEI_VERSION = "7.8.9"' in module
     assert '"llama-swap_999_linux_amd64.tar.gz",' in module
     assert "        5,\n" in module
+    assert 'GGUF_PARSER_VERSION = "v7.7.7"' in module
+    assert '"gguf-parser-windows-amd64.exe",' in module
+    assert "        6,\n" in module
     assert "+swap-v999+" in (tree / _COPIES[1]).read_text(encoding="utf-8")
     guide = (tree / _COPIES[2]).read_text(encoding="utf-8")
     assert "`llama-swap_999_linux_amd64.tar.gz`" in guide
     assert "(https://github.com/ROCm/FastFlowLM/blob/v8.8.8/TERMS.md)" in guide
     release = "https://github.com/openvinotoolkit/model_server/releases/tag/v2031.1.0"
     assert f"[2031.1.0 release]({release})" in guide
+    capsys.readouterr()
+    assert gen.main(["--check"]) == 1
+    assert "collect_tool_notices.sh" in capsys.readouterr().err
+    (tree / _NOTICE_PINS).write_text(
+        "ENGINE_LLAMA_SWAP_VERSION=v999\nENGINE_GGUF_PARSER_REF=v7.7.7\n", encoding="utf-8"
+    )
     assert gen.main(["--check"]) == 0
 
 
@@ -147,19 +164,23 @@ def test_a_key_in_two_pin_files_is_refused(tree: Path) -> None:
 def test_the_router_moves_with_the_digest_or_the_hash_of_its_bytes(
     tree: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    names = [gen.router_file("v999", cell) for cell in gen.ROUTER_CELLS]
+    names = [gen.LLAMA_SWAP.file("v999", cell) for cell in gen.LLAMA_SWAP.suffixes]
+    parsers = [gen.GGUF_PARSER.file("v9.0.0", cell) for cell in gen.GGUF_PARSER.suffixes]
     release = _release("v999", *names)
     release["assets"][0]["digest"] = None
     answers = {
         **_releases("mostlygeek/llama-swap", release, _release("v1000", draft=True)),
         names[0]: b"router bytes",
-        **_releases("gpustack/gguf-parser-go", _release("v9.0.0")),
+        **_releases("gpustack/gguf-parser-go", _release("v9.0.0", *parsers)),
     }
     _serve(monkeypatch, answers)
     assert bump.main(["bundled"]) == 0
     pins = gen.read_pins(tree)
     assert pins["ENGINE_LLAMA_SWAP_VERSION"] == "v999"
     assert pins["ENGINE_GGUF_PARSER_REF"] == "v9.0.0"
+    for cell in gen.GGUF_PARSER.suffixes:
+        key = gen.GGUF_PARSER.key(cell)
+        assert (pins[f"{key}_SHA256"], pins[f"{key}_SIZE"]) == ("a" * 64, "7")
     assert pins["LLAMA_SWAP_LINUX_X86_64_SHA256"] == hashlib.sha256(b"router bytes").hexdigest()
     assert pins["LLAMA_SWAP_LINUX_ARM64_SHA256"] == "a" * 64
     assert pins["LLAMA_SWAP_WINDOWS_X86_64_SIZE"] == "7"
@@ -176,8 +197,22 @@ def test_a_release_without_a_router_file_is_held_by_name(
     }
     _serve(monkeypatch, answers)
     assert bump.main(["bundled"]) == 0
-    missing = gen.router_file("v999", "linux-x86_64")
+    missing = gen.LLAMA_SWAP.file("v999", "linux-x86_64")
     assert f"held llama-swap: v999 has no {missing}" in capsys.readouterr().out
+    assert gen.read_pins(tree) == before
+
+
+def test_a_release_without_a_parser_file_is_held_by_name(
+    tree: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    before = gen.read_pins(tree)
+    answers = {
+        **_releases("mostlygeek/llama-swap"),
+        **_releases("gpustack/gguf-parser-go", _release("v9.0.0")),
+    }
+    _serve(monkeypatch, answers)
+    assert bump.main(["bundled"]) == 0
+    assert "held gguf-parser: v9.0.0 has no gguf-parser-linux-amd64" in capsys.readouterr().out
     assert gen.read_pins(tree) == before
 
 
@@ -360,18 +395,18 @@ def test_an_unknown_group_is_refused(capsys: pytest.CaptureFixture[str]) -> None
     assert "invalid" in capsys.readouterr().err
 
 
-_PINNED_WHEELS = [
-    "lilbee_engine_llama_cpp-1.5.1-1.cpu-py3-none-win_amd64.whl",
-    "lilbee_engine_ik_llama_cpp-0+gitaaaaaaaaaaaa-1.cpu-py3-none-win_amd64.whl",
-    "lilbee_engine_mistral_rs-2.0.0-1.cpu-py3-none-win_amd64.whl",
-    "lilbee_engine_tei-3.0.0-1.cpu-py3-none-win_amd64.whl",
-    "lilbee_engine_mlx-4.0.0-1.metal-py3-none-macosx_14_0_arm64.whl",
-    "lilbee_engine_ovms-5.0.0-1.openvino-py3-none-win_amd64.whl",
+_PINNED_PACKS = [
+    "llama.cpp-1.5.1-1.cpu.tar.gz",
+    "ik_llama.cpp-0+gitaaaaaaaaaaaa-1.cpu.tar.gz",
+    "mistral.rs-2.0.0-1.cpu.tar.gz",
+    "tei-3.0.0-1.cpu.tar.gz",
+    "mlx-4.0.0-1.metal.tar.gz",
+    "ovms-5.0.0-1.openvino.tar.gz",
 ]
-# Published wheels of the engine whose pinned 6.0.0 is not published.
+# Published packs of the engine whose pinned 6.0.0 is not published.
 _OTHER_VERSIONS = [
-    "lilbee_engine_lemonade-5.9.0-1.npu-py3-none-win_amd64.whl",
-    "lilbee_engine_lemonade-6.0.0.1-1.npu-py3-none-win_amd64.whl",
+    "lemonade-5.9.0-1.npu.tar.gz",
+    "lemonade-6.0.0.1-1.npu.tar.gz",
 ]
 
 
@@ -390,13 +425,13 @@ def test_each_pinned_version_without_a_published_wheel_is_named(
     )
     first = f"{_API}/tobocop2/lilbee-engine-packs/releases?per_page=100"
     second = first + "&page=2"
-    pages = {first: _PINNED_WHEELS[:3], second: [*_PINNED_WHEELS[3:], *_OTHER_VERSIONS]}
+    pages = {first: _PINNED_PACKS[:3], second: [*_PINNED_PACKS[3:], *_OTHER_VERSIONS]}
     seen: list[dict[str, str]] = []
 
     def get(url: str, *, headers: dict[str, str], **_: object) -> httpx.Response:
         seen.append(headers)
         published = {"draft": False, "assets": [{"name": name} for name in pages[url]]}
-        draft = {"draft": True, "assets": [{"name": "lilbee_engine_lemonade-6.0.0-1.whl"}]}
+        draft = {"draft": True, "assets": [{"name": "lemonade-6.0.0-1-linux-x86_64-npu.tar.gz"}]}
         links = {"Link": f'<{second}>; rel="next"'} if url == first else {}
         request = httpx.Request("GET", url)
         return httpx.Response(200, json=[published, draft], headers=links, request=request)
@@ -407,5 +442,5 @@ def test_each_pinned_version_without_a_published_wheel_is_named(
     assert capsys.readouterr().out == "Lemonade: 6.0.0\n"
     assert "Authorization" not in seen[0]
     monkeypatch.setenv("GH_TOKEN", "secret")
-    assert unpublished.published_wheels() == {*_PINNED_WHEELS, *_OTHER_VERSIONS}
+    assert unpublished.published_assets() == {*_PINNED_PACKS, *_OTHER_VERSIONS}
     assert seen[-1]["Authorization"] == "Bearer secret"

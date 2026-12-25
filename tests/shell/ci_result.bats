@@ -97,6 +97,13 @@ job_needs() {
   [ "$output" = "2" ]
 }
 
+@test "a push starts the run on main alone, so the engine pin pull request runs it once" {
+  run yq -r '(.["on"] // .["true"]).push.branches | join(",")' "${CI}"
+  [ "$output" = "main" ]
+  run yq -r '(.["on"] // .["true"]).pull_request.branches | join(",")' "${CI}"
+  [ "$output" = "main" ]
+}
+
 @test "ci-result decides with this script and requires the path filter to succeed" {
   run yq -r '.jobs["ci-result"].steps[] | select(.run != null) | .run' "${CI}"
   [ "$output" = "bash scripts/ci_result.sh changes" ]
@@ -157,4 +164,14 @@ path_group() {
     "flake=needs.changes.outputs.flake == 'true'" \
     "engine=needs.changes.outputs.engine == 'true'")
   [ "$output" = "${expected}" ]
+}
+
+@test "a run on any integration branch never cancels another" {
+  local group cancel
+  group="\${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integration/')) && format('ci-{0}-{1}', github.ref, github.run_id) || format('ci-{0}', github.ref) }}"
+  cancel="\${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/integration/') }}"
+  run yq -r '.concurrency.group' "${CI}"
+  [ "$output" = "${group}" ]
+  run yq -r '.concurrency."cancel-in-progress"' "${CI}"
+  [ "$output" = "${cancel}" ]
 }

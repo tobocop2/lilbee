@@ -16,7 +16,7 @@ from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet import engine_manifest, engine_store, host_caps
 from lilbee.providers.fleet.engines import choice, openvino, proof
 from lilbee.providers.fleet.engines.base import EngineName, LaunchRequest
-from lilbee.providers.fleet.engines.llama import _WHEEL_VERSION
+from lilbee.providers.fleet.engines.llama import _PACK_VERSION
 from lilbee.providers.fleet.engines.openvino import (
     GPU_MISSING,
     NO_INTEL_DEVICE_LISTED,
@@ -29,7 +29,7 @@ from lilbee.providers.fleet.engines.openvino import (
 )
 from lilbee.providers.fleet.host_caps import HostCaps
 from lilbee.providers.roles import RoleTarget, WorkerRole
-from tests._published import render_table, wheel_name
+from tests._published import pack_row, render_table
 
 FIXTURES = Path(__file__).parent / "fixtures" / "host_caps"
 BINARY = Path("/engines/bin/llama-server")
@@ -307,7 +307,7 @@ def test_proof_the_npu_and_arc_are_not_run_so_auto_never_picks_openvino() -> Non
 
 
 _OPENVINO_CELL = "linux-x86_64-openvino"
-PUBLISHED_DIGEST = "99a8d74b44b8ed48b1b4f9eb409d46c7acd54cbe56bc354a41891c75cc37ba2c"
+PUBLISHED_DIGEST = "cf0d45d0391653f910d2f6ab94a5282d5202d90b548f78ef20e706a419795a91"
 
 
 @pytest.mark.parametrize(
@@ -334,15 +334,13 @@ _INTEL_RUNTIME_TERM = "LicenseRef-Intel-OpenVINO-Distribution-License"
 # The terms of the files the pack ships: llama.cpp and its vendored files (MIT, ISC, MIT-0,
 # Unlicense, BSD-3-Clause, BSD-2-Clause), OpenVINO, oneTBB and oneDNN (Apache-2.0), hwloc
 # (BSD-3-Clause) and the OpenCL loader (BSD-2-Clause).
-_PACK_EXPRESSION = (
-    "MIT AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND ISC AND MIT-0 AND Unlicense"
-)
+_PACK_EXPRESSION = "MIT AND Apache-2.0 AND BSD-2-Clause AND MIT-0 AND Unlicense"
 
 
 def _publish_llama_cells(monkeypatch: pytest.MonkeyPatch, cells: dict[str, str]) -> None:
     """Publish a llama.cpp wheel per cell at the version of the llama.cpp packs, on Linux x86_64."""
     rows = [
-        (wheel_name(EngineName.LLAMA, _WHEEL_VERSION, key, "2.34"), sha, 1)
+        (pack_row(EngineName.LLAMA, _PACK_VERSION, key, "2.34"), sha, 1)
         for key, sha in cells.items()
     ]
     monkeypatch.setattr(engine_manifest, "MANIFESTS", render_table(rows))
@@ -360,7 +358,7 @@ def test_pack_the_openvino_cell_of_the_llama_cpp_pack_is_the_engine_pack(
 
 
 def test_pack_the_version_is_the_version_of_the_llama_cpp_packs() -> None:
-    assert OPENVINO.pin_record()["version"] == _WHEEL_VERSION
+    assert OPENVINO.pin_record()["version"] == _PACK_VERSION
 
 
 def test_pack_a_vulkan_or_cpu_llama_cpp_pack_is_not_the_openvino_pack(

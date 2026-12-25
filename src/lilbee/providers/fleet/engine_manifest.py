@@ -2,19 +2,20 @@
 
 from __future__ import annotations
 
-import os
 import platform
 from collections.abc import Mapping
 from typing import Any, TypeVar
 
-from lilbee.core.config import active_config
-from lilbee.providers.fleet.engine_index import PUBLISHED, public_version
-from lilbee.providers.fleet.engine_record import Manifests, load_licences, load_manifests
+from lilbee.providers.fleet.engine_record import (
+    Manifests,
+    build_licences,
+    build_manifests,
+    read_record,
+)
 from lilbee.providers.fleet.engine_store import (
     PinLock,
     PlatformAsset,
     UnsupportedPlatformError,
-    engines_root,
 )
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.host_caps import HostCaps, HostOS, version_numbers
@@ -28,8 +29,9 @@ _OWN_ENGINE_HINT = ", or set LILBEE_LLAMA_SERVER_PATH to an engine you built"
 
 _T = TypeVar("_T")
 
-MANIFESTS: Manifests = load_manifests()
-LICENCES = load_licences()
+_RECORD = read_record()
+MANIFESTS: Manifests = build_manifests(_RECORD)
+LICENCES = build_licences(_RECORD)
 
 
 class UnsupportedOsError(Exception):
@@ -48,53 +50,12 @@ def cell_key(host: HostCaps, backend: str | None) -> str | None:
 
 
 def pack_licences(
-    engine: str, host: HostCaps, backend: str | None, unpublished: list[str]
+    engine: str, version: str, host: HostCaps, backend: str | None, unpublished: list[str]
 ) -> list[str]:
-    """The licence terms of the published wheel of *host*'s cell, else *unpublished*."""
+    """The licence terms of the published pack of *host*'s cell, else *unpublished*."""
     key = cell_key(host, backend)
-    expression = LICENCES.get(engine, {}).get(key) if key else None
+    expression = LICENCES.get(engine, {}).get(version, {}).get(key) if key else None
     return unpublished if expression is None else [expression]
-
-
-def effective_manifests() -> Manifests:
-    """The compiled table plus the cached published rows; never waits for the network."""
-    config = active_config()
-    folder = engines_root(config.models_dir)
-    PUBLISHED.refresh_in_background(config.engine_index_url, folder)
-    published = PUBLISHED.manifests(folder)
-    if not published:
-        return MANIFESTS
-    merged = {engine: dict(versions) for engine, versions in MANIFESTS.items()}
-    for engine, versions in published.items():
-        table = merged.setdefault(engine, {})
-        for version, cells in versions.items():
-            table[version] = {**table.get(version, {}), **cells}
-    return merged
-
-
-def pinned_version(engine: str, version: str, host: HostCaps, backend: str | None) -> str:
-    """The version of *engine* that runs on *host*: *version*, else the newest installed build.
-
-    An installed build counts while the compiled record or the published list holds its wheel.
-    """
-    key = cell_key(host, backend)
-    if key is None:
-        return version
-    folder = engines_root(active_config().models_dir) / engine
-    cells = effective_manifests().get(engine, {})
-    suffix = f"-{backend}"
-    try:
-        names = [entry.name for entry in os.scandir(folder)]
-    except OSError:
-        return version
-    installed = [
-        name.removesuffix(suffix)
-        for name in names
-        if name.endswith(suffix) and key in cells.get(name.removesuffix(suffix), {})
-    ]
-    if version in installed or not installed:
-        return version
-    return max(installed, key=public_version)
 
 
 def pack_platforms(
@@ -104,12 +65,12 @@ def pack_platforms(
     key = cell_key(host, backend)
     if key is None:
         return {}
-    row = effective_manifests().get(engine, {}).get(version, {}).get(key)
+    row = MANIFESTS.get(engine, {}).get(version, {}).get(key)
     return {} if row is None else {key: row}
 
 
 def pack_digest(engine: str, version: str, host: HostCaps, backend: str | None) -> str | None:
-    """The sha256 of the wheel of *engine* at exactly *version* for *host*, or ``None``."""
+    """The sha256 of the pack of *engine* at exactly *version* for *host*, or ``None``."""
     rows = pack_platforms(engine, version, host, backend)
     return next((row["sha256"] for row in rows.values()), None)
 

@@ -55,8 +55,12 @@ def _clones_outside_the_pin(script: str) -> list[str]:
 
 
 def _expected() -> dict[str, str]:
-    mode = _mode_of_repo(pack_pins("llama")["UPSTREAM_REPO"])
-    return {cell["cell"]: mode for cell in pack_cells("llama")}
+    cells = pack_cells("llama")
+    # The packs repository takes the source from engine-versions.env; a cell must not override it.
+    assert "UPSTREAM_REPO" not in pack_pins("llama")
+    assert all("upstream_repo" not in cell for cell in cells)
+    mode = _mode_of_repo(_fork_repo())
+    return {cell["cell"]: mode for cell in cells}
 
 
 def _noted() -> dict[str, str]:

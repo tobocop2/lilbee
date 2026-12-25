@@ -303,16 +303,21 @@ assert_bundle_is_complete() {
 # of that package. libamd_comgr embeds the LLVM compiler, so the licence of rocm-llvm ships too.
 # The image is an rpm system (the wheel build) or a dpkg system (the Ubuntu runner, whose package
 # names end in the ROCm version). The notice file names the package without that suffix.
+# The Ubuntu runner also carries rpm, so the presence of dpkg decides.
+dpkg_system() {
+  command -v dpkg >/dev/null
+}
+
 package_of() {
-  if command -v rpm >/dev/null; then
-    rpm -qf --qf '%{NAME}' "$1"
-  else
+  if dpkg_system; then
     dpkg -S "$1" | head -1 | cut -d: -f1
+  else
+    rpm -qf --qf '%{NAME}' "$1"
   fi
 }
 
 package_files() {
-  if command -v rpm >/dev/null; then rpm -ql "$1"; else dpkg -L "$1"; fi
+  if dpkg_system; then dpkg -L "$1"; else rpm -ql "$1"; fi
 }
 
 write_rocm_notices() {
@@ -327,7 +332,7 @@ write_rocm_notices() {
   done | sort -u)"
   packages="$(printf '%s\n' "${owners}" | cut -d' ' -f1 | sort -u)"
   [ -n "${packages}" ] || { echo "no ROCm package owns a shipped library" >&2; exit 1; }
-  if ! command -v rpm >/dev/null; then
+  if dpkg_system; then
     pkg="$(printf '%s\n' "${packages}" | head -1)"
     suffix="${pkg##*[!0-9.]}"
   fi

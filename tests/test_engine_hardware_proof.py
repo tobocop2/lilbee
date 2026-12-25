@@ -152,12 +152,12 @@ def test_l1_the_settings_row_carries_the_same_sentence(unproven: None) -> None:
 def test_l1_install_prints_the_same_sentence_on_the_cli_and_the_slash_command(
     unproven: None, wheel: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    result = _cli("install", ENGINE.value, "--wheel", str(wheel))
+    result = _cli("install", ENGINE.value, "--archive", str(wheel))
     assert f"Installed engine {BUILD_LINE}." in result.output
     monkeypatch.setattr(
         engine_service,
         "install",
-        lambda name, wheel=None, **_: engine_service.InstalledBuild(ENGINE.value, VERSION, "cpu"),
+        lambda name, archive=None, **_: engine_service.InstalledBuild(ENGINE.value, VERSION, "cpu"),
     )
     assert BUILD_LINE in run_engine_command(f"install {ENGINE.value}").text
 
@@ -173,7 +173,6 @@ def test_l2_every_json_row_has_not_run_on(unproven: None, wheel: Path) -> None:
             "backend": "cpu",
             "not_run_on": [DEVICE],
             "differs_from_pin": False,
-            "update": None,
         }
     ]
     assert listed["experimental"] == {ENGINE.value: [DEVICE]}
@@ -213,7 +212,7 @@ def test_l2_a_proven_build_lists_an_empty_not_run_on(plant: Any, wheel: Path) ->
 
 
 def test_l2_cli_install_json_carries_not_run_on(unproven: None, wheel: Path) -> None:
-    out = _cli_json("install", ENGINE.value, "--wheel", str(wheel))
+    out = _cli_json("install", ENGINE.value, "--archive", str(wheel))
     assert out["not_run_on"] == [DEVICE]
     assert out["installed"] == PLAIN_LINE
 
@@ -250,7 +249,7 @@ def test_l2_cli_install_json_keeps_the_label_plain_on_the_shipped_table(
     not_run = _unrecorded_devices(engine, backend)
     built = engine_service.InstalledBuild(engine.value, VERSION, backend)
     monkeypatch.setattr(runnable, "session_host", lambda: LINUX)
-    monkeypatch.setattr(engine_service, "install", lambda name, wheel=None, **_: built)
+    monkeypatch.setattr(engine_service, "install", lambda name, archive=None, **_: built)
     out = _cli_json("install", engine.value)
     assert out["installed"] == f"{engine.value} {VERSION} ({backend})"
     assert out["not_run_on"] == not_run
@@ -271,7 +270,7 @@ def test_l2_the_install_response_carries_not_run_on(
     unproven: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     built = engine_service.InstalledBuild(ENGINE.value, VERSION, "cpu")
-    monkeypatch.setattr(engine_service, "install", lambda name, wheel=None: built)
+    monkeypatch.setattr(engine_service, "install", lambda name, archive=None: built)
     with create_test_client(ROUTES, debug=False) as client:
         rest = client.post("/api/engines/install", json={"engine": ENGINE.value}).json()
     assert rest["not_run_on"] == [DEVICE]

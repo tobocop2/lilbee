@@ -2,7 +2,19 @@
 
 ## Unreleased
 
-A reasoning model now stops thinking in time to answer. The limit is the room left in the context, and on a streamed turn also 900 seconds, under a ceiling of 64,000 tokens. llama.cpp ends the thinking and answers in the same generation. The setting `max_reasoning_chars` is gone. In its place are `max_reasoning_tokens` (blank by default) and `max_reasoning_seconds` (900 by default). An old `max_reasoning_chars` value in `config.toml` or the environment has no effect. A `thinking.budget_tokens` value on `/v1/messages` is now the limit for that call. With thinking off, lilbee now passes no reasoning on: llama.cpp gets a budget of 0, and a model that reasons anyway elsewhere is stopped and asked again.
+`lilbee engine install lemonade` now installs Lemonade from a lilbee pack, on Linux x86_64 and Windows x86_64.
+
+lilbee now downloads llama-swap and gguf-parser from their upstream releases, at pinned versions with a checked digest, and no longer builds them from source. `lilbee engine install` gets both, and each one also downloads on first use. With only your own `llama-server` installed, you no longer need `go install` for either tool. A `llama-swap` or `gguf-parser` on `PATH` is still used, and the log now names the pinned version that it replaces. lilbee no longer runs the copies inside an installed llama.cpp pack. To install the two tools with no network, copy their release files into the `packs` folder.
+
+The ROCm build now uses ROCm 7.2.4.
+
+On Linux, `lilbee add` and `lilbee sync` no longer print a `RuntimeWarning` about fork support. lilbee now starts the engine programs without running its own code in a copy of itself first, which also removes a small chance of a hang. On Linux, an engine program that stops with lilbee is now watched by a small `/bin/sh` process, as on macOS.
+
+An engine now changes version only when you update lilbee. After an update, lilbee keeps your installed engine until you run `lilbee engine install ENGINE`, and the engine list, the Engines tab and an engine start name that command.
+
+The llama.cpp engine pack is now built from lilbee's llama.cpp fork, based on b13614, on every platform. The engine reports its memory use, so lilbee no longer reads it from the server log. It also knows the tokenizer of Inkling 2 models such as Muse-Glimmer, which the older pack refused with `unknown pre-tokenizer inkling2`. The ROCm build now uses ROCm 7.2.4. On Windows, the engine pack has fewer processor variants: a Cooper Lake, Ivy Bridge, Piledriver, Sapphire Rapids or Zen 4 processor now uses a more general one. On macOS, the engine pack no longer uses Apple's Accelerate library for work on the processor, and its download is larger, about 50 MB.
+
+A reasoning model now stops thinking in time to answer. The limit is the room left in the context, and on a streamed turn also 900 seconds, under a ceiling of 64,000 tokens. llama.cpp ends the thinking and answers in the same generation. The setting `max_reasoning_chars` is gone. In its place are `max_reasoning_tokens` (blank by default) and `max_reasoning_seconds` (900 by default). An old `max_reasoning_chars` value in `config.toml` or the environment has no effect. A `thinking.budget_tokens` value on `/v1/messages` is now the limit for that call. With thinking off, lilbee now passes no reasoning on: llama.cpp gets a budget of 0, and a model that reasons anyway elsewhere is stopped and asked again. The second request has a limit too, and lilbee does not ask a third time. If that request is not streamed and gives no answer, or if it is streamed and passes its limit before it answers, the turn ends with an error that tells you to use another model. If the token ceiling or `max_reasoning_tokens` stopped the first request, the error also names `max_reasoning_tokens`. lilbee's own internal calls treat a missing answer as an empty reply.
 
 The model catalog no longer lists a Hugging Face model twice when a search and a page of results load at the same time.
 
@@ -18,15 +30,7 @@ An installed model now stays in the model catalog when the Hugging Face Hub refu
 
 lilbee now ignores letter case in the repo id of a Hugging Face model, as the Hub does. If you installed `Qwen/Qwen3-0.6B-GGUF`, then `qwen/qwen3-0.6b-gguf` names the same model when you select, show, pull or remove it. The file name and the format must still match exactly. In `GET /api/models` and `GET /api/models/catalog`, `installed` is now true for a model that you installed under another letter case of its repo id.
 
-`lilbee engine update [ENGINE]` is new. It gets a newer engine pack without a new lilbee release. It downloads the pack, checks the digest and the licence, starts the new build once, and then removes the old build. If a step fails, the old build stays. `/engine update` in chat, the Engines tab in Settings, `POST /api/engines/update` and the `engine_update` MCP tool do the same.
-
 In the model catalog, a tab switch with a number key now puts the cursor on the first model of the new tab, so the delete and download keys work at once. In the list view, the cursor keys step over section headings, and a background refresh keeps the cursor.
-
-Over REST, `POST /api/engines/update/stream` updates with progress events, and `POST /api/engines/update/cancel` stops that update and keeps the old build.
-
-`lilbee engine list`, `/engine list` and the Engines tab now show `update available` with the new version on a build that has a newer pack. Each build in the `builds` field of `GET /api/engines` and the `engine_list` MCP tool has a new field, `update`. The response also has a new field, `notice`. It says that lilbee could not read the list of published packs, and it is `null` when lilbee read it or the check is off.
-
-The new setting `engine_index_url` (environment `LILBEE_ENGINE_INDEX_URL`) holds the address of that list. lilbee reads it once for each process and keeps a copy for 24 hours. An empty value turns the check off.
 
 One `lilbee serve` now answers chat requests for any installed chat model. When `POST /v1/chat/completions` or `POST /v1/messages` names an installed chat model that is not the one in use, the server unloads the current model and loads the named one. A request for that model waits for the switch. A stream that runs on the old model ends whole before the switch starts. The switch does not change `config.toml`, so a restart serves the configured model again. A request that names no model gets the model in use, and `/v1/models` lists that model first. If the named model does not fit in memory or does not load, the server keeps the previous model and answers with an error that names the model and the reason. A request that names an installed model that is not a chat model, such as an embedding model, gets a 400 that says so. `POST /v1/messages/count_tokens` does not switch the model: a count that names another installed chat model gets a 400, as before.
 

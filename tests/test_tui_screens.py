@@ -4297,12 +4297,13 @@ async def test_catalog_install_already_installed(tmp_path):
             dest.write_text("fake")
             with (
                 patch("lilbee.catalog.download.resolve_filename", return_value="resolved.gguf"),
-                patch.object(screen, "notify") as mock_notify,
+                patch("lilbee.cli.tui.screens.catalog.apply_model_pick") as mock_pick,
             ):
                 screen._install_model(m)
                 await wait_for_pull_check(screen.app)
-                mock_notify.assert_called_once()
-                assert "already installed" in mock_notify.call_args[0][0]
+                mock_pick.assert_called_once()
+                assert mock_pick.call_args.kwargs["key"] == "chat_model"
+                assert mock_pick.call_args.kwargs["ref"] == m.pull_ref
 
 
 async def test_catalog_install_new_model():
@@ -7353,6 +7354,7 @@ async def test_chat_slash_remove_success():
         with (
             patch("lilbee.cli.tui.screens.chat.get_services") as mock_mgr,
             patch.object(app.screen, "notify") as mock_notify,
+            patch.object(app.models_changed_signal, "publish") as publish,
         ):
             mock_mgr.return_value.model_manager.remove.return_value = True
             app.screen._handle_slash("/remove some-model:latest")
@@ -7360,6 +7362,7 @@ async def test_chat_slash_remove_success():
                 await _pilot.pause()
             await _pilot.pause()
             mock_mgr.return_value.model_manager.remove.assert_called_once_with("some-model:latest")
+            publish.assert_called_once_with(None)
     assert mock_notify.call_args.args[0] == msg.CMD_REMOVE_SUCCESS.format(name="some-model:latest")
 
 
@@ -11966,12 +11969,13 @@ async def test_catalog_install_model_already_exists(tmp_path):
             dest.write_text("fake")
             with (
                 patch("lilbee.catalog.download.resolve_filename", return_value="test.gguf"),
-                patch.object(screen, "notify") as mock_notify,
+                patch("lilbee.cli.tui.screens.catalog.apply_model_pick") as mock_pick,
             ):
                 screen._install_model(m)
                 await wait_for_pull_check(screen.app)
-                mock_notify.assert_called_once()
-                assert "already installed" in mock_notify.call_args[0][0]
+                mock_pick.assert_called_once()
+                assert mock_pick.call_args.kwargs["key"] == "chat_model"
+                assert mock_pick.call_args.kwargs["ref"] == m.pull_ref
 
 
 async def test_catalog_get_highlighted_variant_name():
@@ -15400,11 +15404,12 @@ async def test_catalog_get_highlighted_model_name_model_grid_out_of_range():
             await _pilot.pause()
             grid = ModelGrid(rows, id="vg-oob-test")
             await screen._grid_container.mount(grid)
-            grid.highlighted = 99
             grid.focus()
             assert await wait_until(_pilot, lambda: screen.focused is grid), (
                 "the widget never got focus"
             )
+            # Set after the last await: a late tab activation moves the cursor to the first card.
+            grid.highlighted = 99
             assert screen._get_highlighted_model_name() is None
 
 

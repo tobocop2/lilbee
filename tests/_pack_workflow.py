@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from importlib import resources
 from pathlib import Path
 from typing import Any, cast
@@ -15,10 +14,6 @@ import yaml
 WORKFLOW_ENV = "ENGINE_PACKS_WORKFLOW"
 CELLS_ENV = "ENGINE_PACKS_CELLS"
 Cell = tuple[str, str, str, int]  # name, backend, platform, build number
-_WHEEL = re.compile(
-    r"^(?P<dist>[^-]+)-(?P<version>[^-]+)-(?P<build>\d+)\.(?P<backend>\w+)"
-    r"-py3-none-(?P<platform>.+)\.whl$"
-)
 
 
 def shipped_rows() -> list[dict[str, Any]]:
@@ -27,10 +22,40 @@ def shipped_rows() -> list[dict[str, Any]]:
     return cast(list[dict[str, Any]], json.loads(record.read_text(encoding="utf-8")))
 
 
-def _wheel_key(file: str) -> tuple[str, str, str, str] | None:
-    """The distribution, version, backend and platform of a wheel file name, or None."""
-    m = _WHEEL.match(file)
-    return (m["dist"], m["version"], m["backend"], m["platform"]) if m else None
+_ENGINES = {
+    "lilbee_engine_llama_cpp": "llama.cpp",
+    "lilbee_engine_ik_llama_cpp": "ik_llama.cpp",
+    "lilbee_engine_mistral_rs": "mistral.rs",
+}
+
+
+def _engine(dist: str) -> str:
+    """The engine id of a manifest row, for the distribution name a pack recipe builds."""
+    return _ENGINES.get(dist, dist.removeprefix("lilbee_engine_"))
+
+
+def _tag_fields(tag: str) -> tuple[str, str | None]:
+    """The platform and floor of a manifest row, for the platform tag a pack recipe builds."""
+    if tag == "win_amd64":
+        return "windows-x86_64", None
+    system, major, minor, _ = tag.split("_", 3)
+    platform = "macos-arm64" if system == "macosx" else "linux-x86_64"
+    return platform, f"{major}.{minor}"
+
+
+def _cell_fields(dist: str, version: str, backend: str, tag: str) -> dict[str, Any]:
+    platform, min_os = _tag_fields(tag)
+    return {
+        "engine": _engine(dist),
+        "version": version,
+        "platform": platform,
+        "min_os": min_os,
+        "backend": backend.replace("_", "-"),
+    }
+
+
+def _names_cell(row: dict[str, Any], cell: dict[str, Any]) -> bool:
+    return all(row[field] == value for field, value in cell.items())
 
 
 def published_builds(
@@ -40,19 +65,22 @@ def published_builds(
     platform: str,
     rows: list[dict[str, Any]] | None = None,
 ) -> list[int]:
-    """The build numbers that the rows (the shipped record if None) hold for wheels of this name."""
-    key = (dist, version, backend, platform)
+    """The build numbers that the rows (the shipped record if None) hold for this cell."""
+    try:
+        cell = _cell_fields(dist, version, backend, platform)
+    except ValueError:
+        return []
     return [
-        int(cast(re.Match[str], _WHEEL.match(row["file"]))["build"])
+        int(row["build"])
         for row in (shipped_rows() if rows is None else rows)
-        if _wheel_key(row["file"]) == key
+        if _names_cell(row, cell)
     ]
 
 
 def cells_below_the_record(
     dist: str, version: str, cells: list[Cell], rows: list[dict[str, Any]] | None = None
 ) -> list[str]:
-    """The names of the cells that build a number under a row of the same wheel name.
+    """The names of the cells that build a number under a row of the same cell.
 
     A cell that equals its row is allowed: the publish step refuses an existing file name, so one
     name never holds two wheels, and the rows are rewritten to the cell numbers after a publish.
@@ -69,12 +97,12 @@ def cells_below_the_record(
 def record_after_publish(
     dist: str, version: str, cells: list[Cell], rows: list[dict[str, Any]] | None = None
 ) -> list[dict[str, Any]]:
-    """A copy of the rows in which the wheel of each cell replaces the row of that cell."""
+    """A copy of the rows in which the pack of each cell replaces the row of that cell."""
     after = list(shipped_rows() if rows is None else rows)
     for _name, backend, platform, build in cells:
-        key = (dist, version, backend, platform)
-        after = [row for row in after if _wheel_key(row["file"]) != key]
-        after.append({"file": f"{dist}-{version}-{build}.{backend}-py3-none-{platform}.whl"})
+        cell = _cell_fields(dist, version, backend, platform)
+        after = [row for row in after if not _names_cell(row, cell)]
+        after.append({**cell, "build": build})
     return after
 
 
@@ -107,5 +135,5 @@ def pack_cells(engine: str) -> list[dict[str, Any]]:
 
 
 def pack_pins(engine: str) -> dict[str, str]:
-    """The pins of one engine in ENGINE_PACKS_CELLS; fail in CI if unset, else skip."""
-    return cast(dict[str, str], _pack_engine(engine)["pins"])
+    """The pins of one engine in ENGINE_PACKS_CELLS, if any; fail in CI if unset, else skip."""
+    return cast(dict[str, str], _pack_engine(engine).get("pins", {}))

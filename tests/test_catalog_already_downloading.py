@@ -249,7 +249,7 @@ async def test_a_plan_the_download_would_refuse_is_shown_and_not_enqueued(
         assert notices == [("acme/already-GGUF requires HuggingFace authentication.", "error")]
 
 
-async def test_a_plan_the_disk_already_holds_reports_installed(
+async def test_a_plan_the_disk_already_holds_uses_the_model(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     from lilbee.catalog import download
@@ -265,15 +265,18 @@ async def test_a_plan_the_disk_already_holds_reports_installed(
         plan = download.PullPlan("acme/already-GGUF", (held,))
         monkeypatch.setattr("lilbee.cli.tui.screens.catalog.plan_pull", lambda *_a: plan)
         enqueued: list[str] = []
-        notices: list[str] = []
+        picks: list[tuple[str, str]] = []
         monkeypatch.setattr(screen, "_enqueue_download", lambda m: enqueued.append(m.hf_repo))
-        monkeypatch.setattr(screen, "notify", lambda message, **_kw: notices.append(message))
+        monkeypatch.setattr(
+            "lilbee.cli.tui.screens.catalog.apply_model_pick",
+            lambda _host, *, key, ref, **_kw: picks.append((key, ref)),
+        )
 
         screen._install_model(_model())
         await wait_for_pull_check(screen.app)
 
         assert enqueued == []
-        assert len(notices) == 1 and "already installed" in notices[0].lower()
+        assert picks == [("chat_model", _model().pull_ref)]
 
 
 async def test_enqueue_download_notifies_a_bracketed_name_literally() -> None:

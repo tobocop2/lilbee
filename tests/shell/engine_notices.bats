@@ -46,15 +46,30 @@ write_notices() {
   [ "${reset}" -lt "${write}" ]
 }
 
+@test "the engine build takes llama-swap and gguf-parser from their release files and builds neither" {
+  local script="${REPO_ROOT}/tools/wheel-build/build_llama_server.sh"
+  grep -qxF 'TARGET_ARCH="${target_arch}" "${interpreter}" "${script_dir}/../fetch_engine_tools.py" "${pkg_bin_dir}"' "${script}"
+  ! grep -qE '\bgo (build|install)\b|gguf-parser-go\.git|mostlygeek/llama-swap\.git' "${script}"
+}
+
+@test "the engine build copies the committed licence texts of the two tools" {
+  local script="${REPO_ROOT}/tools/wheel-build/build_llama_server.sh"
+  local texts="${REPO_ROOT}/tools/wheel-build/tool-notices"
+  grep -qxF 'cp -R "${script_dir}/tool-notices/files/." "${notices_dir}/"' "${script}"
+  [ -s "${texts}/files/LICENSE-llama-swap" ]
+  [ -s "${texts}/files/LICENSE-gguf-parser" ]
+  [ -s "${texts}/licences.txt" ]
+}
+
 @test "the Go licence helpers live in pack_common.sh and take the output folder" {
   grep -q '^collect_go_licences() {  # out ' "${REPO_ROOT}/tools/wheel-build/pack_common.sh"
   grep -q '^collect_modules() {  # out ' "${REPO_ROOT}/tools/wheel-build/pack_common.sh"
   ! grep -q '^collect_go_licences()' "${REPO_ROOT}/tools/wheel-build/pack_llama.sh"
 }
 
-@test "the engine pins the go-licenses release that the packs use" {
+@test "the engine pins the go-licenses release that the Go licence helpers run" {
   # shellcheck source=/dev/null
   . "${REPO_ROOT}/engine-versions.env"
   [ "${GO_LICENSES_VERSION}" = v2.0.1 ]
-  grep -q "go-licenses/v2@v2.0.1" "${REPO_ROOT}/tests/shell/pack_llama.bats"
+  grep -q 'go-licenses/v2@${GO_LICENSES_VERSION}' "${REPO_ROOT}/tools/wheel-build/pack_common.sh"
 }

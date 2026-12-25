@@ -286,12 +286,45 @@ jobs:
           "${bin}/pip" install "${lilbee_whl}[crawler,providers,graph]"
           LILBEE_EXE="${bin}/lilbee" bash tools/qa/artifact_smoke.sh
 
+  # The lilbee wheel alone, installed the way the install page says: no engine
+  # wheel and no llama-server, so the first use downloads the engine pack.
+  # Every publish dispatch needs it.
+  smoke-pip-install:
+    needs: [resolve, build-default-wheels]
+    if: ${{ !cancelled() && needs.build-default-wheels.result == 'success' }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.resolve.outputs.ref }}
+      - name: Download the default wheel
+        uses: actions/download-artifact@v8
+        with:
+          name: wheel-default
+          path: wheels/
+      - name: Restore CI models (inference smoke)
+        uses: ./.github/actions/restore-ci-models
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install the wheel alone and run the sweep
+        shell: bash
+        env:
+          WHEEL_DIR: wheels
+        run: tools/qa/pip_install_smoke.sh
+
   # Auto-dispatch publish.yml once every core artifact is attached to the
   # release AND the pip-install story is verified end to end. Dispatching
   # earlier (on wheels alone) raced the executable cells and made publish.yml's
   # guard refuse a half-attached release.
   dispatch-publish:
-    needs: [resolve, attach-prerelease, smoke-wheels]
+    needs: [resolve, attach-prerelease, smoke-wheels, smoke-pip-install]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -313,7 +346,7 @@ jobs:
   # success, and `gh run rerun --failed` never re-runs a job that succeeded. A
   # skipped dispatch is re-issued on the rerun that heals the cell.
   dispatch-fanout:
-    needs: [resolve, attach-prerelease, build-binaries]
+    needs: [resolve, attach-prerelease, build-binaries, smoke-pip-install]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -327,7 +360,7 @@ jobs:
 
   # Auto-dispatch the CUDA packaging fan-out once cu125 is on the release.
   dispatch-cuda:
-    needs: [resolve, attach-prerelease, build-cuda]
+    needs: [resolve, attach-prerelease, build-cuda, smoke-pip-install]
     if: >-
       github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
       && !contains(github.ref_name, 'rc')
@@ -345,7 +378,7 @@ jobs:
   # release. Without this the snap it produces never exists, and verify-release
   # waits its full 180 minutes for it before refusing to promote the tag.
   dispatch-rocm:
-    needs: [resolve, attach-prerelease, build-cuda]
+    needs: [resolve, attach-prerelease, build-cuda, smoke-pip-install]
     if: >-
       github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
       && !contains(github.ref_name, 'rc')
@@ -362,7 +395,7 @@ jobs:
   # Auto-dispatch the compat packaging fan-out once the compat executables are
   # on the release. Fire-and-forget: a compat failure never blocks the release.
   dispatch-compat:
-    needs: [resolve, attach-prerelease, build-binaries]
+    needs: [resolve, attach-prerelease, build-binaries, smoke-pip-install]
     if: >-
       github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
       && !contains(github.ref_name, 'rc')
@@ -382,7 +415,7 @@ jobs:
   # image has its own dispatch because the shared fan-out starts before the CUDA
   # build attaches the Linux binary.
   dispatch-compat-cuda:
-    needs: [resolve, attach-prerelease, build-cuda]
+    needs: [resolve, attach-prerelease, build-cuda, smoke-pip-install]
     if: >-
       github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
       && !contains(github.ref_name, 'rc')

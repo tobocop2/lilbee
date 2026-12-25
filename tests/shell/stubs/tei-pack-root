@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Stage a complete text-embeddings-inference pack folder, which check_tei_pack.py accepts, as tei_pack.sh leaves it:
+#
+#   tei-pack-root <out-folder>
+#
+# Reads:
+#   REAL_PYTHON     the interpreter that writes the files (required)
+#   BACKEND         the backend of the pack (required)
+#   PACK_WITHOUT    the end of the one file name to leave out
+#   PTX_ISA         the PTX ISA of a CUDA router (default: the ISA that the nvcc of CUDA_VERSION writes)
+
+set -euo pipefail
+
+"${REAL_PYTHON:?}" - "$1" "${BACKEND:?}" "${PACK_WITHOUT-}" <<'PY'
+import os
+import pathlib
+import sys
+
+out, backend, without = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+router = '#!/bin/sh\necho "router $*" >> "$ROUTER_LOG"\n[ -z "$ROUTER_FAIL" ] || exit 1\n[ "$1" = --version ] || exec sleep 30\n'
+expression = "Apache-2.0 AND MIT"
+files = {
+    "bin/text-embeddings-router": router,
+    "licenses/LICENSE-tei": "tei",
+    "licenses/LICENSE-openssl": "openssl",
+    "licenses/THIRD-PARTY/tei/LICENSES.txt": "crates",
+}
+if backend.startswith("cuda"):
+    expression += " AND LicenseRef-NVIDIA-CUDA-EULA"
+    isa = os.environ.get("PTX_ISA") or {"12.8": "8.7", "12.9": "8.8"}[".".join(os.environ["CUDA_VERSION"].split(".")[:2])]
+    # The lines after "exit 0" are data that the shell never runs, as the PTX of the real router is not code of its shell.
+    files["bin/text-embeddings-router"] += f"exit 0\n# PTX\n.version {isa}\n.target sm_80\n"
+    files["licenses/NOTICE-NVIDIA-CUDA"] = "notice"
+    files["licenses/THIRD-PARTY/tei-notices/candle/cutlass/LICENSE.txt"] = "cutlass"
+for name, text in files.items():
+    if without and name.endswith(without):
+        continue
+    path = out / "pack-root" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    path.chmod(0o755 if name.startswith("bin/") else 0o644)
+(out / "license-expression.txt").write_text(expression + "\n")
+(out / "source-date-epoch").write_text("SOURCE_DATE_EPOCH=1700000000\n")
+PY

@@ -211,7 +211,12 @@ def _engine_tag(row: LocalCatalogRow) -> list[Content]:
         return []
     label = Content.styled(f"    {msg.MODEL_PICKER_ENGINE_LABEL} ", "$text-muted")
     if not row.engine:
-        return [label, Content.styled(msg.MODEL_PICKER_ENGINE_NONE, "$text-muted")]
+        reason = (
+            msg.MODEL_PICKER_ENGINE_UNCHOSEN
+            if row.engine_choosable
+            else msg.MODEL_PICKER_ENGINE_NONE
+        )
+        return [label, Content.styled(reason, "$text-muted")]
     parts = [label, engine_pill(row.engine)]
     if row.engine_auto:
         parts.append(Content.styled(f" {msg.MODEL_PICKER_ENGINE_AUTO}", "$text-muted"))

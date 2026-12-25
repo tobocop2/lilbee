@@ -1,22 +1,18 @@
 """The plumbing that binds a spawned llama-swap to this process.
 
-The kernel-level behaviour (PR_SET_PDEATHSIG firing on Linux, a job object killing
-its members on Windows) can only be verified on those platforms and is covered in
-CI, not here. What is verified here is platform dispatch, the process-lifetime
-spawner thread, and that every failure path falls back to a plain spawn so a
-binding problem never fails a launch.
+A POSIX host binds through a death pipe and a ``sh`` watcher. Windows binds through
+a job object, which only CI on Windows verifies. Verified here: platform dispatch,
+the watcher against real processes, that no spawn runs Python in a fork, and that a
+binding failure never fails a spawn.
 """
 
 from __future__ import annotations
 
 import os
-import queue
 import signal
 import subprocess
 import sys
-import threading
 import time
-import traceback
 from unittest import mock
 
 import psutil
@@ -25,163 +21,75 @@ import pytest
 from lilbee.providers.fleet import child_guard
 
 
-@pytest.fixture(autouse=True)
-def _pin_libc(monkeypatch):
-    """Pin the death-signal libc to absent by default.
-
-    ``_libc`` is resolved from the real host at import (a live handle on Linux
-    CI, None on macOS/Windows), so a dispatch test that does not set it would
-    branch differently per platform. Default it to None; the Linux tests opt in.
-    """
-    monkeypatch.setattr(child_guard, "_libc", None)
-
-
-@pytest.fixture(autouse=True)
-def _close_module_spawner():
-    """Stop any thread the module singleton lazily started, so no worker lingers."""
-    yield
-    child_guard._spawner.close()
+def _stub_popen(monkeypatch, result=None):
+    popen = mock.MagicMock(return_value=result or mock.MagicMock(pid=4321))
+    monkeypatch.setattr(child_guard.subprocess, "Popen", popen)
+    return popen
 
 
 class TestPlatformDispatch:
-    def test_linux_spawns_through_the_lifetime_thread_with_the_death_signal(self, monkeypatch):
-        # The Linux path is gated on libc having resolved at import, not on the
-        # platform string, so a fork never dlopen's; stand libc up for the test.
-        monkeypatch.setattr(child_guard, "_libc", mock.MagicMock())
-        captured: dict[str, object] = {}
-
-        def _spawn(*args, **kwargs):
-            captured["args"] = args
-            captured["kwargs"] = kwargs
-            return "proc"
-
-        monkeypatch.setattr(type(child_guard._spawner), "spawn", staticmethod(_spawn))
-
-        result = child_guard.spawn_bound_child(["/x/llama-swap"], stdout=7)
-
-        assert result == "proc"
-        assert callable(captured["kwargs"]["preexec_fn"])  # the death-signal preexec
-        assert captured["kwargs"]["stdout"] == 7
-
-    def test_keep_warm_spawns_plainly_so_the_engine_outlives_the_process(self, monkeypatch):
-        # bind_lifetime=False is the keep_engine_warm path: no death binding on any
-        # platform, so a clean exit leaves the warm engine running.
-        monkeypatch.setattr(child_guard, "_libc", mock.MagicMock())
-        monkeypatch.setattr(child_guard.sys, "platform", "win32")
-        assigned: list[int] = []
-        monkeypatch.setattr(child_guard, "_assign_to_kill_on_close_job", assigned.append)
-        captured: dict[str, object] = {}
-
-        def _spawn(*args, **kwargs):
-            captured["kwargs"] = kwargs
-            return mock.MagicMock(pid=99)
-
-        monkeypatch.setattr(type(child_guard._spawner), "spawn", staticmethod(_spawn))
-
-        child_guard.spawn_bound_child(["/x/llama-swap"], bind_lifetime=False)
-
-        assert "preexec_fn" not in captured["kwargs"]
-        assert assigned == []  # no job object either
-
-    def test_macos_binds_through_a_death_pipe(self, monkeypatch):
-        # No prctl and no job object here, so the portable pipe-EOF watcher is
-        # what makes a SIGKILLed lilbee take its engine with it.
-        monkeypatch.setattr(child_guard.sys, "platform", "darwin")
+    @pytest.mark.parametrize("platform", ["linux", "darwin"])
+    def test_a_posix_host_binds_through_a_death_pipe(self, monkeypatch, platform):
+        monkeypatch.setattr(child_guard.sys, "platform", platform)
         proc = mock.MagicMock(pid=4321)
         watched: list[int] = []
         monkeypatch.setattr(child_guard, "_watch_via_death_pipe", watched.append)
-        with mock.patch.object(child_guard.subprocess, "Popen", return_value=proc) as popen:
-            result = child_guard.spawn_bound_child(["/x/llama-swap"], stdout=7)
+        popen = _stub_popen(monkeypatch, proc)
+
+        result = child_guard.spawn_bound_child(["/x/llama-swap"], stdout=7)
 
         assert result is proc
         assert watched == [4321]
-        assert "preexec_fn" not in popen.call_args.kwargs
+        assert popen.call_args.kwargs == {"stdout": 7}
 
-    def test_keep_warm_on_macos_gets_no_death_pipe(self, monkeypatch):
-        # The whole point of keep_engine_warm is outliving this process, so the
-        # portable binding must be skipped exactly like the kernel ones.
-        monkeypatch.setattr(child_guard.sys, "platform", "darwin")
+    @pytest.mark.parametrize("platform", ["linux", "darwin", "win32"])
+    def test_an_unbound_spawn_gets_no_binding(self, monkeypatch, platform):
+        monkeypatch.setattr(child_guard.sys, "platform", platform)
         watched: list[int] = []
+        assigned: list[int] = []
         monkeypatch.setattr(child_guard, "_watch_via_death_pipe", watched.append)
-        with mock.patch.object(child_guard.subprocess, "Popen", return_value=mock.MagicMock()):
-            child_guard.spawn_bound_child(["/x/llama-swap"], bind_lifetime=False)
+        monkeypatch.setattr(child_guard, "_assign_to_kill_on_close_job", assigned.append)
+        _stub_popen(monkeypatch)
+
+        child_guard.spawn_bound_child(["/x/llama-swap"], bind_lifetime=False)
 
         assert watched == []
-
-    def test_a_failed_death_signal_spawn_falls_back_to_the_death_pipe(self, monkeypatch):
-        # Losing prctl must not drop the binding entirely where a pipe still works.
-        monkeypatch.setattr(child_guard, "_libc", mock.MagicMock())
-        monkeypatch.setattr(child_guard.sys, "platform", "linux")
-        proc = mock.MagicMock(pid=77)
-        watched: list[int] = []
-        monkeypatch.setattr(child_guard, "_watch_via_death_pipe", watched.append)
-        calls: list[dict] = []
-
-        def _spawn(*args, **kwargs):
-            calls.append(kwargs)
-            if "preexec_fn" in kwargs:
-                raise OSError("preexec unavailable")
-            return proc
-
-        monkeypatch.setattr(type(child_guard._spawner), "spawn", staticmethod(_spawn))
-
-        assert child_guard.spawn_bound_child(["/x/llama-swap"]) is proc
-        assert watched == [77]
+        assert assigned == []
 
     def test_windows_assigns_the_child_to_a_kill_on_close_job(self, monkeypatch):
         monkeypatch.setattr(child_guard.sys, "platform", "win32")
         proc = mock.MagicMock(pid=4321)
         assigned: list[int] = []
         monkeypatch.setattr(child_guard, "_assign_to_kill_on_close_job", assigned.append)
-        with mock.patch.object(child_guard.subprocess, "Popen", return_value=proc):
-            result = child_guard.spawn_bound_child(["/x/llama-swap"])
+        _stub_popen(monkeypatch, proc)
+
+        result = child_guard.spawn_bound_child(["/x/llama-swap"])
 
         assert result is proc
         assert assigned == [4321]
 
 
-class _Exited(Exception):
-    """Stand-in for os._exit, which never returns, so a test can observe the exit."""
+# Prints from the parent-side at-fork hook, which runs for a fork that runs Python
+# in the child and for no spawn that execs at once.
+_SPAWNS_UNDER_A_FORK_HOOK = """
+import os, sys
+from lilbee.providers.fleet import child_guard, proc
+
+os.register_at_fork(before=lambda: print("at-fork hooks ran", flush=True))
+argv = [sys.executable, "-c", "pass"]
+child = child_guard.spawn_bound_child(argv)
+print("spawn", child.wait())
+print("keep-warm", child_guard.spawn_bound_child(argv, bind_lifetime=False).wait())
+print("probe", proc.run_bounded(argv, timeout_s=30, kill_wait_s=5, bind_lifetime=True)[1])
+"""
 
 
-def _raise_exit(code: int) -> None:
-    raise _Exited(code)
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+def test_no_spawn_runs_the_at_fork_hooks_of_the_loaded_libraries():
+    """A hook that runs means Python ran in a fork of a process with a live library."""
+    out = _run_in_fresh_interpreter(_SPAWNS_UNDER_A_FORK_HOOK)
 
-
-class TestTheDeathSignalPreexec:
-    """The post-fork preexec: bind to the parent's death, but not to a live pid-1 parent."""
-
-    def _arm(self, monkeypatch, *, getppid: int) -> None:
-        monkeypatch.setattr(child_guard, "_libc", mock.MagicMock())
-        monkeypatch.setattr(child_guard.os, "getppid", lambda: getppid)
-        monkeypatch.setattr(child_guard.os, "_exit", _raise_exit)
-
-    def test_absent_libc_yields_no_preexec(self, monkeypatch):
-        monkeypatch.setattr(child_guard, "_libc", None)
-
-        assert child_guard._make_pdeathsig_preexec(1234) is None
-
-    def test_a_reparented_child_exits(self, monkeypatch):
-        self._arm(monkeypatch, getppid=1)
-
-        preexec = child_guard._make_pdeathsig_preexec(parent_pid=1234)
-        with pytest.raises(_Exited) as exc:
-            preexec()
-
-        assert exc.value.args[0] == 1
-        child_guard._libc.prctl.assert_called_once()
-
-    def test_a_child_whose_parent_is_alive_stays(self, monkeypatch):
-        self._arm(monkeypatch, getppid=1234)
-
-        child_guard._make_pdeathsig_preexec(parent_pid=1234)()  # parent alive: must not exit
-
-    def test_a_legitimate_pid_1_parent_is_not_mistaken_for_a_dead_one(self, monkeypatch):
-        # lilbee running as pid 1 (a container with no init shim): the child's parent
-        # is 1 and alive, so the old getppid()==1 check would wrongly kill the engine.
-        self._arm(monkeypatch, getppid=1)
-
-        child_guard._make_pdeathsig_preexec(parent_pid=1)()  # must not exit
+    assert out.splitlines() == ["spawn 0", "keep-warm 0", "probe 0"]
 
 
 class TestFailureNeverFailsASpawn:
@@ -193,226 +101,9 @@ class TestFailureNeverFailsASpawn:
             raise OSError("no job object here")
 
         monkeypatch.setattr(child_guard, "_assign_to_kill_on_close_job", _boom)
-        with mock.patch.object(child_guard.subprocess, "Popen", return_value=proc):
-            result = child_guard.spawn_bound_child(["/x/llama-swap"])
-
-        assert result is proc  # spawned anyway; the next launch reaps it
-
-    def test_a_linux_spawn_error_still_returns_the_child(self, monkeypatch):
-        monkeypatch.setattr(child_guard, "_libc", mock.MagicMock())
-        proc = mock.MagicMock(pid=55)
-        monkeypatch.setattr(child_guard, "_watch_via_death_pipe", lambda _pid: None)
-
-        def _spawn(_argv, **kwargs):
-            # The binding attempt carries the death-signal preexec; the retry does not.
-            if "preexec_fn" in kwargs:
-                raise OSError("preexec rejected")
-            return proc
-
-        monkeypatch.setattr(type(child_guard._spawner), "spawn", staticmethod(_spawn))
+        _stub_popen(monkeypatch, proc)
 
         assert child_guard.spawn_bound_child(["/x/llama-swap"]) is proc
-
-
-@pytest.fixture
-def spawner():
-    """A spawner whose worker thread is stopped after the test so it does not linger."""
-    s = child_guard._LifetimeSpawner()
-    yield s
-    s.close()
-
-
-class TestTheLifetimeSpawner:
-    def test_it_returns_the_spawned_process(self, spawner):
-        with mock.patch.object(child_guard.subprocess, "Popen", return_value="proc") as popen:
-            result = spawner.spawn(["/x/llama-swap"], stdout=9)
-
-        assert result == "proc"
-        assert popen.call_args.args == (["/x/llama-swap"],)
-        assert popen.call_args.kwargs == {"stdout": 9}
-
-    def test_a_spawn_error_reaches_the_caller(self, spawner):
-        with (
-            mock.patch.object(child_guard.subprocess, "Popen", side_effect=OSError("nope")),
-            pytest.raises(OSError, match="nope"),
-        ):
-            spawner.spawn(["/x/llama-swap"])
-
-    @staticmethod
-    def _spawning_threads(spawner, count):
-        """Spawn *count* times and return the thread each Popen call ran on."""
-        seen: list[threading.Thread] = []
-
-        def _popen(*_args, **_kwargs):
-            seen.append(threading.current_thread())
-            return "proc"
-
-        with mock.patch.object(child_guard.subprocess, "Popen", side_effect=_popen):
-            for _ in range(count):
-                spawner.spawn(["/x"])
-        return seen
-
-    def test_every_spawn_runs_on_one_thread_that_is_not_the_caller(self, spawner):
-        first, second = self._spawning_threads(spawner, 2)
-
-        assert first is second
-        assert first is not threading.current_thread()
-
-    def test_the_worker_is_a_named_daemon_thread(self, spawner):
-        (worker,) = self._spawning_threads(spawner, 1)
-
-        assert worker.daemon is True
-        assert worker.name == "fleet-spawner"
-
-    def test_close_stops_the_worker_and_is_safe_when_never_started(self, spawner):
-        spawner.close()  # never started: no-op
-        (first,) = self._spawning_threads(spawner, 1)
-        spawner.close()
-        (second,) = self._spawning_threads(spawner, 1)
-
-        assert not first.is_alive()
-        assert second is not first
-
-    def test_a_spawn_during_interpreter_teardown_raises_without_starting_a_worker(self, spawner):
-        workers_before = {t for t in threading.enumerate() if t.name == "fleet-spawner"}
-        with (
-            mock.patch.object(child_guard.sys, "is_finalizing", return_value=True),
-            mock.patch.object(child_guard.subprocess, "Popen") as popen,
-            pytest.raises(RuntimeError, match="interpreter shutdown"),
-        ):
-            spawner.spawn(["/x"])
-
-        popen.assert_not_called()
-        assert {t for t in threading.enumerate() if t.name == "fleet-spawner"} == workers_before
-
-    def test_the_fork_reset_starts_a_fresh_worker_on_the_next_spawn(self, spawner):
-        (before,) = self._spawning_threads(spawner, 1)
-        parents_requests = spawner._requests
-        spawner._reset_in_forked_child()
-        (after,) = self._spawning_threads(spawner, 1)
-
-        assert after is not before
-        assert after.name == "fleet-spawner"
-        # The reset drops the parent's worker without stopping it; stop it here.
-        parents_requests.put(None)
-        before.join(timeout=5)
-        assert not before.is_alive()
-
-    def test_the_fork_reset_frees_a_lock_another_thread_held_at_the_fork(self, spawner):
-        held = spawner._lock
-        held.acquire()  # a thread that is not in the child held it at the fork
-        spawner._reset_in_forked_child()
-        results: list[threading.Thread] = []
-
-        def _spawn() -> None:
-            results.extend(self._spawning_threads(spawner, 1))
-
-        caller = threading.Thread(target=_spawn, daemon=True)
-        caller.start()
-        caller.join(timeout=5)
-        stuck = caller.is_alive()
-        held.release()
-        caller.join(timeout=5)
-
-        assert not stuck
-        assert len(results) == 1
-
-    @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
-    def test_a_forked_child_can_spawn_a_process(self):
-        """The module spawner's thread is not in a forked child; the child starts its own."""
-        child_guard._spawner.spawn([sys.executable, "-c", "pass"]).wait()
-        pid = os.fork()
-        if pid == 0:  # pragma: no cover - runs in the forked child
-            code = 1
-            try:
-                signal.signal(signal.SIGALRM, signal.SIG_DFL)
-                signal.alarm(20)
-                code = child_guard._spawner.spawn([sys.executable, "-c", "pass"]).wait()
-            except BaseException:
-                traceback.print_exc()
-            finally:
-                os._exit(code)
-        deadline = time.monotonic() + 30
-        status = None
-        while time.monotonic() < deadline:
-            done, status = os.waitpid(pid, os.WNOHANG)
-            if done:
-                break
-            time.sleep(0.05)
-        else:
-            os.kill(pid, signal.SIGKILL)
-            os.waitpid(pid, 0)
-            pytest.fail("the forked child never got its spawn back")
-
-        assert os.waitstatus_to_exitcode(status) == 0
-
-    def test_close_does_not_strand_a_spawn_in_progress(self, spawner):
-        results: list[object] = []
-        closers: list[threading.Thread] = []
-
-        class _CloseBeginsAsTheRequestIsQueued(queue.SimpleQueue):
-            def put(self, item, *args, **kwargs):
-                if not closers and item is not None:
-                    closers.append(threading.Thread(target=spawner.close))
-                    closers[0].start()
-                    closers[0].join(timeout=0.3)
-                super().put(item, *args, **kwargs)
-
-        spawner._requests = _CloseBeginsAsTheRequestIsQueued()
-        with mock.patch.object(child_guard.subprocess, "Popen", return_value="proc"):
-            caller = threading.Thread(
-                target=lambda: results.append(spawner.spawn(["/x"])), daemon=True
-            )
-            caller.start()
-            caller.join(timeout=5)
-            closers[0].join(timeout=5)
-
-        assert not caller.is_alive() and not closers[0].is_alive()
-        assert results == ["proc"]
-
-
-_SPAWNS_AT_EXIT = """
-import atexit, subprocess, sys
-from lilbee.providers.fleet import child_guard
-
-child_guard._spawner.spawn([sys.executable, "-c", "pass"]).wait()
-
-def _late():
-    argv = [sys.executable, "-c", "print('spoke')"]
-    proc = child_guard._spawner.spawn(argv, stdout=subprocess.PIPE)
-    print("atexit", proc.communicate()[0].decode().strip())
-
-atexit.register(_late)
-"""
-
-_SPAWNS_DURING_TEARDOWN = """
-import sys
-from lilbee.providers.fleet import child_guard
-
-class _Late:
-    def __del__(self):
-        try:
-            child_guard._spawner.spawn([sys.executable, "-c", "pass"])
-        except RuntimeError as exc:
-            print("refused", exc)
-
-child_guard._spawner.spawn([sys.executable, "-c", "pass"]).wait()
-_late = _Late()
-"""
-
-_LIVE_PROBE_AT_RETURN = """
-import subprocess, sys, threading
-from lilbee.providers.fleet import child_guard
-
-def _probe():
-    proc = child_guard.spawn_bound_child(
-        [sys.executable, "-c", "import time; time.sleep(1.5); print('spoke')"],
-        stdout=subprocess.PIPE,
-    )
-    print("probe", proc.communicate()[0].decode().strip(), proc.returncode)
-
-threading.Thread(target=_probe).start()
-"""
 
 
 def _run_in_fresh_interpreter(code: str, timeout: int = 60) -> str:
@@ -427,20 +118,6 @@ def _run_in_fresh_interpreter(code: str, timeout: int = 60) -> str:
     return out.stdout
 
 
-class TestTheSpawnerAcrossInterpreterShutdown:
-    def test_an_atexit_handler_can_still_spawn(self):
-        assert "atexit spoke" in _run_in_fresh_interpreter(_SPAWNS_AT_EXIT)
-
-    def test_a_spawn_during_teardown_is_refused_and_the_process_exits(self):
-        assert "refused" in _run_in_fresh_interpreter(_SPAWNS_DURING_TEARDOWN, timeout=15)
-
-    @pytest.mark.skipif(
-        not sys.platform.startswith("linux"), reason="PR_SET_PDEATHSIG is Linux-only"
-    )
-    def test_a_probe_a_non_daemon_thread_awaits_is_not_signalled_at_return(self):
-        assert "probe spoke 0" in _run_in_fresh_interpreter(_LIVE_PROBE_AT_RETURN)
-
-
 _POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="spawns a real /bin/sh watcher")
 
 # Guards a sleeper through the death pipe, forks a child that outlives the parent,
@@ -448,7 +125,6 @@ _POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="spawns a real 
 _GUARDS_THEN_FORKS = (
     "import os, signal, subprocess, sys, time\n"
     "from lilbee.providers.fleet import child_guard\n"
-    "child_guard._libc = None\n"
     "victim = child_guard.spawn_bound_child(\n"
     "    [sys.executable, '-c', 'import time; time.sleep(600)'],\n"
     "    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,\n"
@@ -499,8 +175,9 @@ class TestTheDeathPipe:
             os.close(read_fd)
 
     @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
-    def test_a_forked_child_holds_no_death_pipe_write_end(self):
+    def test_a_forked_child_holds_no_death_pipe_write_end(self, monkeypatch):
         """A real fork drops every inherited write end; the parent keeps its own."""
+        monkeypatch.setattr(child_guard, "_death_pipe_write_fds", {})
         victim = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
         try:
             child_guard._watch_via_death_pipe(victim.pid)
@@ -551,13 +228,66 @@ class TestTheDeathPipe:
                 if psutil.pid_exists(pid):
                     os.kill(pid, signal.SIGKILL)
 
+    @_POSIX_ONLY
+    def test_a_release_does_not_signal_the_pid(self, monkeypatch):
+        """A released pid can name a new process, so the watcher exits without a signal."""
+        monkeypatch.setattr(child_guard, "_death_pipe_write_fds", {})
+        real_popen = subprocess.Popen
+        watchers: list[subprocess.Popen[bytes]] = []
+
+        def _recording(argv, **kw):
+            watchers.append(real_popen(argv, **kw))
+            return watchers[-1]
+
+        bystander = real_popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        monkeypatch.setattr(child_guard.subprocess, "Popen", _recording)
+        try:
+            child_guard._watch_via_death_pipe(bystander.pid)
+
+            child_guard.release_death_pipe(bystander.pid)
+
+            watchers[0].wait(timeout=15)
+            with pytest.raises(subprocess.TimeoutExpired):
+                bystander.wait(timeout=1)
+        finally:
+            bystander.kill()
+            bystander.wait(timeout=10)
+
+    @_POSIX_ONLY
+    def test_a_release_after_the_watcher_died_closes_the_write_end(self, monkeypatch):
+        read_fd, write_fd = os.pipe()
+        os.close(read_fd)
+        held = {1234: write_fd}
+        monkeypatch.setattr(child_guard, "_death_pipe_write_fds", held)
+
+        child_guard.release_death_pipe(1234)
+
+        assert held == {}
+        with pytest.raises(OSError):
+            os.fstat(write_fd)
+
+    def test_an_absent_watcher_script_is_logged_and_starts_nothing(
+        self, monkeypatch, tmp_path, caplog
+    ):
+        held: dict[int, int] = {}
+        monkeypatch.setattr(child_guard, "_death_pipe_write_fds", held)
+        monkeypatch.setattr(child_guard, "_DEATH_PIPE_WATCHER", tmp_path / "absent.sh")
+        popen = _stub_popen(monkeypatch)
+
+        with caplog.at_level("INFO", logger=child_guard.__name__):
+            child_guard._watch_via_death_pipe(1234)
+
+        assert held == {}
+        popen.assert_not_called()
+        assert [r.getMessage() for r in caplog.records] == [
+            "Could not bind the engine to this process; the next launch reaps it."
+        ]
+
     def test_release_death_pipe_closes_the_write_end_for_a_stopped_child(self, monkeypatch):
         """Release closes the write end and drops the entry, idempotently."""
         held: dict[int, int] = {}
         monkeypatch.setattr(child_guard, "_death_pipe_write_fds", held)
-        monkeypatch.setattr(
-            type(child_guard._spawner), "spawn", staticmethod(lambda *a, **k: mock.MagicMock())
-        )
+        _stub_popen(monkeypatch)
 
         child_guard._watch_via_death_pipe(1234)
         write_fd = held[1234]
@@ -573,9 +303,7 @@ class TestTheDeathPipe:
         """A dropped reference would close the pipe early and kill a healthy engine."""
         held: dict[int, int] = {}
         monkeypatch.setattr(child_guard, "_death_pipe_write_fds", held)
-        monkeypatch.setattr(
-            type(child_guard._spawner), "spawn", staticmethod(lambda *a, **k: mock.MagicMock())
-        )
+        _stub_popen(monkeypatch)
 
         child_guard._watch_via_death_pipe(1234)
 
@@ -585,7 +313,7 @@ class TestTheDeathPipe:
         assert 1234 not in held
 
     def test_release_is_a_noop_for_an_unbound_pid(self, monkeypatch):
-        """Kernel-bound platforms record no pipe; release must not raise for them."""
+        """Windows records no pipe; release must not raise for it."""
         held: dict[int, int] = {}
         monkeypatch.setattr(child_guard, "_death_pipe_write_fds", held)
         child_guard.release_death_pipe(999999)  # must not raise
@@ -594,9 +322,7 @@ class TestTheDeathPipe:
         """Re-binding a pid whose stale entry was never released closes the old fd."""
         held: dict[int, int] = {}
         monkeypatch.setattr(child_guard, "_death_pipe_write_fds", held)
-        monkeypatch.setattr(
-            type(child_guard._spawner), "spawn", staticmethod(lambda *a, **k: mock.MagicMock())
-        )
+        _stub_popen(monkeypatch)
 
         child_guard._watch_via_death_pipe(1234)
         stale_fd = held[1234]
@@ -617,7 +343,7 @@ class TestTheDeathPipe:
             recorded["argv"], recorded["kw"] = argv, kw
             return mock.MagicMock()
 
-        monkeypatch.setattr(type(child_guard._spawner), "spawn", staticmethod(_capture))
+        monkeypatch.setattr(child_guard.subprocess, "Popen", _capture)
         child_guard._watch_via_death_pipe(4242)
 
         assert "<&" not in recorded["argv"][2]  # no fd-number redirect
@@ -647,7 +373,7 @@ class TestTheDeathPipe:
             recorded["argv"], recorded["kw"] = argv, kw
             return mock.MagicMock()
 
-        monkeypatch.setattr(type(child_guard._spawner), "spawn", staticmethod(_capture))
+        monkeypatch.setattr(child_guard.subprocess, "Popen", _capture)
         child_guard._watch_via_death_pipe(4242)
 
         (read_fd, write_fd), kw = ends[0], recorded["kw"]
@@ -666,9 +392,7 @@ class TestTheDeathPipe:
         held: dict[int, int] = {}
         monkeypatch.setattr(child_guard, "_death_pipe_write_fds", held)
         monkeypatch.setattr(
-            type(child_guard._spawner),
-            "spawn",
-            staticmethod(mock.MagicMock(side_effect=OSError("no sh"))),
+            child_guard.subprocess, "Popen", mock.MagicMock(side_effect=OSError("no sh"))
         )
         before = len(os.listdir("/dev/fd")) if sys.platform != "win32" else None
 

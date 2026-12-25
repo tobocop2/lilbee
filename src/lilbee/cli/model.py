@@ -27,6 +27,7 @@ from lilbee.app.models import (
     pull_model_data,
     remove_model_data,
     show_model_data,
+    with_role_adopted,
 )
 from lilbee.app.settings import config_write_failure_message, role_command, task_command
 from lilbee.catalog.types import ModelSource
@@ -223,12 +224,14 @@ def _run_pull(
     from lilbee.providers.fleet.engines.choice import NoEngineError
 
     try:
-        return pull_model_data(
-            ref,
-            src,
-            on_update=on_update,
-            on_retry=on_retry,
-            allow_unsupported=allow_unsupported,
+        return with_role_adopted(
+            pull_model_data(
+                ref,
+                src,
+                on_update=on_update,
+                on_retry=on_retry,
+                allow_unsupported=allow_unsupported,
+            )
         )
     except UnsupportedArchError as exc:
         msg = (
@@ -309,6 +312,9 @@ def _pull_interactive_progress(ref: str, src: ModelSource, *, allow_unsupported:
         console.print(Text(f"{ref} is already installed."), soft_wrap=True)
     else:
         console.print(Text.assemble("Pulled ", (ref, theme.ACCENT), "."), soft_wrap=True)
+    if final.role_set is not None:
+        role = final.role_set.removesuffix("_model")
+        console.print(Text(f"Set as the {role} model."), soft_wrap=True)
     if final.warning is not None:
         print_prefixed(console, "Warning: ", final.warning, style=theme.WARNING)
 

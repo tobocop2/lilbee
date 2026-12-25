@@ -361,7 +361,7 @@ async def test_cut_short_hint_keeps_the_hidden_note(monkeypatch: pytest.MonkeyPa
         assert shown, _screen_text(screen)
 
 
-async def test_install_of_a_file_already_on_disk_says_so_and_pulls_nothing(
+async def test_install_of_a_file_already_on_disk_uses_it_and_pulls_nothing(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     from lilbee.core.config import cfg
@@ -374,14 +374,18 @@ async def test_install_of_a_file_already_on_disk_says_so_and_pulls_nothing(
         await pilot.app.push_screen(screen)
         await pilot.pause()
         started = _record_downloads(pilot.app)
-        notices: list[str] = []
-        monkeypatch.setattr(screen, "notify", lambda message, **_kw: notices.append(str(message)))
+        picks: list[str] = []
+        monkeypatch.setattr(
+            "lilbee.cli.tui.screens.catalog.apply_model_pick",
+            lambda _host, *, ref, **_kw: picks.append(ref),
+        )
+        row = _row("acme/one", frozenset({ModelFormat.GGUF}))
 
-        screen._install_model(_row("acme/one", frozenset({ModelFormat.GGUF})))
+        screen._install_model(row)
         await wait_for_pull_check(screen.app)
 
         assert started == []
-        assert any("already installed" in n for n in notices)
+        assert picks == [row.pull_ref]
 
 
 def test_the_download_task_pulls_by_the_format_reference(monkeypatch: pytest.MonkeyPatch) -> None:

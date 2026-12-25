@@ -62,6 +62,7 @@ from tests._crafted_titles import (
     CRAFTED_SOURCE,
     CRAFTED_TITLES,
     PLAIN_NAMES,
+    TERMINAL_CONTROL_RE,
     crafted_label,
     linked_label,
     shown_inline,
@@ -341,7 +342,12 @@ class TestSourceRefLine:
         assert linked_label("memory:m1") == "memory:m1"
 
     def test_a_link_label_stays_on_one_line(self):
-        assert linked_label("a\nb\r\nc.md").startswith("[a b c.md](file://")
+        from lilbee.retrieval.query.formatting import source_label, source_ref_link
+
+        source = "a\nb\r\nc.md"
+        ref = SourceRef(source, source_label(source), None)
+        url = "file:///docs/abc.md"
+        assert source_ref_link(ref, {source: url}) == f"[a b c.md]({url})"
 
     def test_a_crawled_page_is_labelled_with_its_stored_title(self):
         source = "_web/forum.example/how-to-grow-tomatoes~0123456789abcdef.md"
@@ -424,7 +430,7 @@ class TestMarkdownSourceLine:
         ref = SourceRef("my_notes.md", "my_notes.md", 1, "page 2")
         linked = markdown_source_line(ref, {"my_notes.md": "file:///elsewhere/notes.md"})
         assert linked == "[my\\_notes.md](file:///elsewhere/notes.md), page 2"
-        assert markdown_source_line(ref, {"my_notes.md": None}) == "my\\_notes.md, page 2"
+        assert markdown_source_line(ref, {"my_notes.md": None}) == "my\\_notes\\.md, page 2"
 
     @pytest.mark.parametrize(
         "source",
@@ -450,15 +456,21 @@ class TestMarkdownSourceLine:
         assert "file:///etc/passwd" not in hrefs
         assert shown.endswith(", page 1")
 
+    @pytest.mark.parametrize(
+        "urls", [None, {CRAFTED_SOURCE: None}], ids=["linked", "source-with-no-file"]
+    )
     @pytest.mark.parametrize("title", CONTROL_TITLES)
-    def test_a_rendered_label_drops_the_control_characters_of_a_title(self, title):
+    def test_a_rendered_label_drops_the_control_characters_of_a_title(self, title, urls):
         from lilbee.cli.tui.widgets.message import _answer_markdown_parser
         from lilbee.retrieval.query.formatting import markdown_source_line
 
         result = _make_result(source=CRAFTED_SOURCE, content_type="text")
         ref = source_refs([result], {CRAFTED_SOURCE: title})[0]
-        _, shown = shown_inline(_answer_markdown_parser(), markdown_source_line(ref))
-        assert not any(ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in shown), repr(shown)
+        line = markdown_source_line(ref, urls)
+        hrefs, shown = shown_inline(_answer_markdown_parser(), line)
+        assert bool(hrefs) == (urls is None)
+        assert not TERMINAL_CONTROL_RE.search(line), repr(line)
+        assert not TERMINAL_CONTROL_RE.search(shown), repr(shown)
 
     def test_an_unlinked_line_shows_its_label_and_locator_as_written(self):
         from lilbee.retrieval.query.formatting import markdown_source_line
@@ -466,8 +478,27 @@ class TestMarkdownSourceLine:
         source = "memory:**m** [c](https://e.example)"
         ref = SourceRef(source, source, 1, "page 3 _p_")
         assert markdown_source_line(ref) == (
-            "memory:\\*\\*m\\*\\* \\[c\\](https://e.example), page 3 \\_p\\_"
+            "memory\\:\\*\\*m\\*\\* \\[c\\]\\(https\\:\\/\\/e\\.example\\), page 3 \\_p\\_"
         )
+
+    @pytest.mark.parametrize(
+        "label",
+        [
+            "notes.md",
+            "run.py",
+            "a.sh",
+            "my_field*notes*.md",
+            "example.com · Sourdough starters",
+            "forum.example · http://localhost:8000 setup",
+            "mail owner@example.org",
+        ],
+    )
+    def test_a_name_with_no_file_shows_as_plain_text(self, label):
+        from lilbee.cli.tui.widgets.message import _answer_markdown_parser
+        from lilbee.retrieval.query.formatting import markdown_source_line
+
+        line = markdown_source_line(SourceRef(label, label, 1), {label: None})
+        assert shown_inline(_answer_markdown_parser(), line) == ([], label)
 
     def test_the_list_follows_a_text_that_keeps_a_sources_heading(self):
         """The widget's list is built from the refs whatever the text says; only an
@@ -490,7 +521,7 @@ class TestMarkdownSourceLine:
         block = append_sources_block("x [1] [3]", refs, markdown_source_line)
         assert block.endswith(
             f"1\\. [a.md]({_file_url('a.md')}), page 3\\\n"
-            "3\\. memory:m1\\\\\\\n"
+            "3\\. memory\\:m1\\\\\\\n"
             f"4\\. [b\\_c.md]({_file_url('b_c.md')}), page 4"
         )
         tokens = _answer_markdown_parser().parse(block)

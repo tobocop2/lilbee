@@ -12,7 +12,6 @@ import shutil
 import subprocess
 import sys
 import tarfile
-import zipfile
 from pathlib import Path
 from types import ModuleType
 
@@ -21,12 +20,11 @@ import pytest
 from tests._pack_workflow import pack_cells
 
 _TOOLS = Path(__file__).resolve().parents[1] / "tools/wheel-build"
-_PROJECT = Path(__file__).resolve().parents[1] / "packaging/engine-wheel-tei/pyproject.toml"
-_DIST = "lilbee_engine_tei-1.9.4.dist-info"
-_CPU_NAME = "lilbee_engine_tei-1.9.4-1.cpu-py3-none-manylinux_2_34_x86_64.whl"
-_MAC_NAME = "lilbee_engine_tei-1.9.4-1.metal-py3-none-macosx_14_0_arm64.whl"
-_EXECUTABLE = 0o100755 << 16
-_PLAIN = 0o100644 << 16
+_PROJECT = Path(__file__).resolve().parents[1] / "packaging/engine-wheel/pyproject.toml"
+_CPU_NAME = "tei-1.9.4-1-linux-x86_64-cpu.tar.gz"
+_MAC_NAME = "tei-1.9.4-1-macos-arm64-metal.tar.gz"
+_EXECUTABLE = 0o755
+_PLAIN = 0o644
 _CUTLASS = "THIRD-PARTY/tei-notices/git-candle-1/candle-flash-attn/cutlass/LICENSE.txt"
 # The TEI pack job runs these shell scripts on its Linux and macOS cells only.
 _VENDORED_SCAN = pytest.mark.skipif(
@@ -35,8 +33,8 @@ _VENDORED_SCAN = pytest.mark.skipif(
 _RUST_LICENCES = pytest.mark.skipif(
     sys.platform == "win32", reason="rust_licences.sh runs only on Linux and macOS"
 )
-_WHEEL_SCRIPT = pytest.mark.skipif(
-    sys.platform == "win32", reason="tei_wheel.sh runs only on Linux and macOS"
+_PACK_SCRIPT = pytest.mark.skipif(
+    sys.platform == "win32", reason="tei_pack.sh runs only on Linux and macOS"
 )
 _MANYLINUX = pytest.mark.skipif(
     sys.platform == "win32", reason="tei_manylinux.sh runs only on Linux"
@@ -55,7 +53,7 @@ def _load(name: str) -> ModuleType:
 
 
 stamp_tool = _load("stamp_engine_wheel")
-check_tool = _load("check_tei_wheel")
+check_tool = _load("check_tei_pack")
 
 
 _CUDA = "12.8.1"
@@ -63,7 +61,17 @@ _PTX = b"\x7fELF// Cuda compilation tools, release 12.8, V12.8.93\n\n.version 8.
 _CUBIN = b"Cuda compilation tools, release 12.9, V12.9.19\x00Build cuda_12.9.r12.9\x00-arch sm_100"
 
 
-def _wheel(
+def _write_archive(path: Path, entries: dict[str, tuple[bytes, int]]) -> Path:
+    with tarfile.open(path, "w:gz") as archive:
+        for entry, (data, mode) in entries.items():
+            info = tarfile.TarInfo(entry)
+            info.size = len(data)
+            info.mode = mode
+            archive.addfile(info, io.BytesIO(data))
+    return path
+
+
+def _pack(
     tmp_path: Path,
     name: str = _CPU_NAME,
     expression: str = "Apache-2.0 AND MIT",
@@ -71,31 +79,24 @@ def _wheel(
     extra: tuple[str, ...] = (),
     router_mode: int = _EXECUTABLE,
     router: bytes = b"\x7fELF",
-    line_end: str = "\n",
 ) -> Path:
-    metadata = f"Metadata-Version: 2.4{line_end}License-Expression: {expression}{line_end}"
+    platform = "macos-arm64" if name == _MAC_NAME else "linux-x86_64"
+    document = json.dumps({"platform": platform, "license": expression})
     entries = {
-        "lilbee_engine_tei/bin/text-embeddings-router": (router, router_mode),
-        f"{_DIST}/METADATA": (metadata.encode(), _PLAIN),
-        f"{_DIST}/licenses/LICENSE-tei": (b"Apache licence", _PLAIN),
-        f"{_DIST}/licenses/LICENSE-openssl": (b"OpenSSL licence", _PLAIN),
-        f"{_DIST}/licenses/THIRD-PARTY/tei/LICENSES.txt": (b"crate licences", _PLAIN),
+        "pack.json": (document.encode(), _PLAIN),
+        "bin/text-embeddings-router": (router, router_mode),
+        "licenses/LICENSE-tei": (b"Apache licence", _PLAIN),
+        "licenses/LICENSE-openssl": (b"OpenSSL licence", _PLAIN),
+        "licenses/THIRD-PARTY/tei/LICENSES.txt": (b"crate licences", _PLAIN),
     }
-    for name_in_zip in extra:
-        entries[f"{_DIST}/licenses/{name_in_zip}"] = (b"NVIDIA EULA text", _PLAIN)
-    path = tmp_path / name
-    with zipfile.ZipFile(path, "w") as archive:
-        for entry, (data, mode) in entries.items():
-            if entry.rsplit("/", 1)[-1] in skip:
-                continue
-            info = zipfile.ZipInfo(entry)
-            info.external_attr = mode
-            archive.writestr(info, data)
-    return path
+    for extra_name in extra:
+        entries[f"licenses/{extra_name}"] = (b"NVIDIA EULA text", _PLAIN)
+    kept = {k: v for k, v in entries.items() if k.rsplit("/", 1)[-1] not in skip}
+    return _write_archive(tmp_path / name, kept)
 
 
-def _problems(wheel: Path, backend: str, expression: str, cuda_version: str = _CUDA) -> list[str]:
-    return check_tool.problems(wheel, backend, expression, cuda_version)
+def _problems(pack: Path, backend: str, expression: str, cuda_version: str = _CUDA) -> list[str]:
+    return check_tool.problems(pack, backend, expression, cuda_version)
 
 
 def test_stamp_sets_version_expression_and_files_before_requires_python() -> None:
@@ -130,17 +131,12 @@ def test_stamp_main_needs_three_arguments() -> None:
 
 
 def test_a_complete_cpu_wheel_passes(tmp_path: Path) -> None:
-    assert _problems(_wheel(tmp_path), "cpu", "Apache-2.0 AND MIT") == []
-
-
-def test_a_metadata_file_with_crlf_line_ends_passes(tmp_path: Path) -> None:
-    wheel = _wheel(tmp_path, line_end="\r\n")
-    assert _problems(wheel, "cpu", "Apache-2.0 AND MIT") == []
+    assert _problems(_pack(tmp_path), "cpu", "Apache-2.0 AND MIT") == []
 
 
 def test_a_complete_cuda_wheel_passes(tmp_path: Path) -> None:
     expression = "Apache-2.0 AND MIT AND LicenseRef-NVIDIA-CUDA-EULA"
-    wheel = _wheel(
+    wheel = _pack(
         tmp_path, expression=expression, extra=("NOTICE-NVIDIA-CUDA", _CUTLASS), router=_PTX
     )
     assert _problems(wheel, "cuda-sm89", expression) == []
@@ -148,7 +144,7 @@ def test_a_complete_cuda_wheel_passes(tmp_path: Path) -> None:
 
 def test_a_cuda_wheel_without_the_cutlass_licence_is_named(tmp_path: Path) -> None:
     expression = "Apache-2.0 AND LicenseRef-NVIDIA-CUDA-EULA"
-    wheel = _wheel(tmp_path, expression=expression, extra=("NOTICE-NVIDIA-CUDA",), router=_PTX)
+    wheel = _pack(tmp_path, expression=expression, extra=("NOTICE-NVIDIA-CUDA",), router=_PTX)
     assert _problems(wheel, "cuda-sm89", expression) == [
         "no cutlass licence file under licenses/THIRD-PARTY/tei-notices/"
     ]
@@ -156,15 +152,20 @@ def test_a_cuda_wheel_without_the_cutlass_licence_is_named(tmp_path: Path) -> No
 
 def test_a_cuda_wheel_with_an_empty_cutlass_licence_is_named(tmp_path: Path) -> None:
     expression = "Apache-2.0 AND LicenseRef-NVIDIA-CUDA-EULA"
-    wheel = _wheel(
+    wheel = _pack(
         tmp_path, expression=expression, extra=("NOTICE-NVIDIA-CUDA", _CUTLASS), router=_PTX
     )
     rewritten = tmp_path / "empty" / wheel.name
     rewritten.parent.mkdir()
-    with zipfile.ZipFile(wheel) as source, zipfile.ZipFile(rewritten, "w") as target:
-        for info in source.infolist():
-            data = b"" if info.filename.endswith("cutlass/LICENSE.txt") else source.read(info)
-            target.writestr(info, data)
+    with tarfile.open(wheel) as source:
+        entries = {
+            member.name: (source.extractfile(member).read(), member.mode)
+            for member in source.getmembers()
+        }
+    for name, (_, mode) in list(entries.items()):
+        if name.endswith("cutlass/LICENSE.txt"):
+            entries[name] = (b"", mode)
+    _write_archive(rewritten, entries)
     assert _problems(rewritten, "cuda-sm89", expression) == [
         "no cutlass licence file under licenses/THIRD-PARTY/tei-notices/"
     ]
@@ -175,25 +176,25 @@ _CUDA_EXTRA = ("NOTICE-NVIDIA-CUDA", _CUTLASS)
 
 
 def test_a_cuda_router_with_ptx_of_the_pinned_release_passes(tmp_path: Path) -> None:
-    wheel = _wheel(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=_PTX)
+    wheel = _pack(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=_PTX)
     assert _problems(wheel, "cuda-sm120", _CUDA_EXPRESSION, "12.8.1") == []
 
 
 def test_a_cuda_router_with_newer_ptx_is_named(tmp_path: Path) -> None:
     router = _PTX + b".version 8.8\n.target sm_120\n"
-    wheel = _wheel(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=router)
+    wheel = _pack(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=router)
     assert _problems(wheel, "cuda-sm120", _CUDA_EXPRESSION, "12.8.1") == [
         "the router holds PTX of ISA 8.8, above ISA 8.7 of CUDA 12.8"
     ]
 
 
 def test_ptx_of_an_older_isa_than_the_toolkit_writes_passes(tmp_path: Path) -> None:
-    wheel = _wheel(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=_PTX)
+    wheel = _pack(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=_PTX)
     assert _problems(wheel, "cuda-sm120", _CUDA_EXPRESSION, "12.9.1") == []
 
 
 def test_a_newer_ptxas_string_in_a_cubin_is_not_ptx(tmp_path: Path) -> None:
-    wheel = _wheel(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=_PTX + _CUBIN)
+    wheel = _pack(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=_PTX + _CUBIN)
     assert _problems(wheel, "cuda-sm120", _CUDA_EXPRESSION, "12.8.1") == []
 
 
@@ -239,7 +240,7 @@ def test_ptx_in_a_compressed_fatbin_entry_is_read(
 ) -> None:
     monkeypatch.setitem(sys.modules, "zstandard", _Decoder(len(_NEW_PTX)))
     router = _PTX + b"\0" + _fatbin(_entry(1, _PTX), _zstd_entry(_NEW_PTX))
-    wheel = _wheel(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=router)
+    wheel = _pack(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=router)
     assert _problems(wheel, "cuda-sm120", _CUDA_EXPRESSION, "12.8.1") == [
         "the router holds PTX of ISA 8.8, above ISA 8.7 of CUDA 12.8"
     ]
@@ -249,7 +250,7 @@ def test_compressed_ptx_of_the_pinned_release_passes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setitem(sys.modules, "zstandard", _Decoder(len(_PTX)))
-    wheel = _wheel(
+    wheel = _pack(
         tmp_path,
         expression=_CUDA_EXPRESSION,
         extra=_CUDA_EXTRA,
@@ -417,56 +418,54 @@ def test_a_real_zstd_frame_of_ptx_is_decoded() -> None:
 
 
 def test_a_toolkit_with_no_known_ptx_isa_is_named(tmp_path: Path) -> None:
-    wheel = _wheel(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=_PTX)
+    wheel = _pack(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=_PTX)
     assert _problems(wheel, "cuda-sm120", _CUDA_EXPRESSION, "13.0.1") == [
         "no PTX ISA is known for CUDA 13.0; add it to TOOLKIT_PTX_ISA"
     ]
 
 
 def test_a_cuda_router_with_no_ptx_is_named(tmp_path: Path) -> None:
-    wheel = _wheel(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=_CUBIN)
+    wheel = _pack(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=_CUBIN)
     assert _problems(wheel, "cuda-sm120", _CUDA_EXPRESSION, "12.8.1") == [
         "the router holds no PTX module"
     ]
 
 
 def test_a_cuda_wheel_checked_without_a_cuda_version_is_named(tmp_path: Path) -> None:
-    wheel = _wheel(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=_PTX)
+    wheel = _pack(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=_PTX)
     assert _problems(wheel, "cuda-sm120", _CUDA_EXPRESSION, "") == [
         "no CUDA version to check the PTX of the router against"
     ]
 
 
 def test_a_cuda_wheel_without_a_router_is_named_once(tmp_path: Path) -> None:
-    wheel = _wheel(
+    wheel = _pack(
         tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, skip=("text-embeddings-router",)
     )
     assert _problems(wheel, "cuda-sm120", _CUDA_EXPRESSION, "12.8.1") == [
-        "no lilbee_engine_tei/bin/text-embeddings-router"
+        "no bin/text-embeddings-router"
     ]
 
 
 def test_a_cpu_router_with_ptx_of_any_release_passes(tmp_path: Path) -> None:
-    wheel = _wheel(tmp_path, router=_PTX)
+    wheel = _pack(tmp_path, router=_PTX)
     assert _problems(wheel, "cpu", "Apache-2.0 AND MIT", "") == []
 
 
 def test_a_router_without_the_execute_bit_is_named(tmp_path: Path) -> None:
-    wheel = _wheel(tmp_path, router_mode=_PLAIN)
+    wheel = _pack(tmp_path, router_mode=_PLAIN)
     assert _problems(wheel, "cpu", "Apache-2.0 AND MIT") == [
-        "lilbee_engine_tei/bin/text-embeddings-router is not an executable file"
+        "bin/text-embeddings-router is not an executable file"
     ]
 
 
 def test_a_missing_router_is_named(tmp_path: Path) -> None:
-    wheel = _wheel(tmp_path, skip=("text-embeddings-router",))
-    assert _problems(wheel, "cpu", "Apache-2.0 AND MIT") == [
-        "no lilbee_engine_tei/bin/text-embeddings-router"
-    ]
+    wheel = _pack(tmp_path, skip=("text-embeddings-router",))
+    assert _problems(wheel, "cpu", "Apache-2.0 AND MIT") == ["no bin/text-embeddings-router"]
 
 
 def test_missing_licence_files_are_named(tmp_path: Path) -> None:
-    wheel = _wheel(tmp_path, skip=("LICENSE-tei", "LICENSE-openssl", "LICENSES.txt"))
+    wheel = _pack(tmp_path, skip=("LICENSE-tei", "LICENSE-openssl", "LICENSES.txt"))
     assert _problems(wheel, "cpu", "Apache-2.0 AND MIT") == [
         "no non-empty licenses/LICENSE-tei",
         "no non-empty licenses/LICENSE-openssl",
@@ -475,47 +474,45 @@ def test_missing_licence_files_are_named(tmp_path: Path) -> None:
 
 
 def test_a_macos_wheel_needs_no_openssl_licence(tmp_path: Path) -> None:
-    wheel = _wheel(tmp_path, name=_MAC_NAME, skip=("LICENSE-openssl",))
+    wheel = _pack(tmp_path, name=_MAC_NAME, skip=("LICENSE-openssl",))
     assert _problems(wheel, "metal", "Apache-2.0 AND MIT") == []
 
 
 def test_a_cuda_wheel_without_the_notice_is_named(tmp_path: Path) -> None:
     expression = "Apache-2.0 AND LicenseRef-NVIDIA-CUDA-EULA"
-    wheel = _wheel(tmp_path, expression=expression, extra=(_CUTLASS,), router=_PTX)
+    wheel = _pack(tmp_path, expression=expression, extra=(_CUTLASS,), router=_PTX)
     assert _problems(wheel, "cuda-sm80", expression) == ["no non-empty licenses/NOTICE-NVIDIA-CUDA"]
 
 
 def test_a_cpu_wheel_with_the_notice_is_named(tmp_path: Path) -> None:
-    wheel = _wheel(tmp_path, extra=("NOTICE-NVIDIA-CUDA",))
+    wheel = _pack(tmp_path, extra=("NOTICE-NVIDIA-CUDA",))
     assert _problems(wheel, "cpu", "Apache-2.0 AND MIT") == [
         "licenses/NOTICE-NVIDIA-CUDA in a build with no NVIDIA files"
     ]
 
 
 def test_an_expression_that_differs_from_the_build_is_named(tmp_path: Path) -> None:
-    wheel = _wheel(tmp_path, expression="Apache-2.0")
+    wheel = _pack(tmp_path, expression="Apache-2.0")
     assert _problems(wheel, "cpu", "Apache-2.0 AND MIT") == [
         "License-Expression is 'Apache-2.0', the build wrote 'Apache-2.0 AND MIT'"
     ]
 
 
 def test_an_expression_without_apache_is_named(tmp_path: Path) -> None:
-    wheel = _wheel(tmp_path, expression="MIT")
+    wheel = _pack(tmp_path, expression="MIT")
     assert _problems(wheel, "cpu", "MIT") == ["License-Expression lacks Apache-2.0"]
 
 
 def test_a_cuda_backend_without_the_nvidia_term_is_named(tmp_path: Path) -> None:
-    wheel = _wheel(tmp_path, extra=("NOTICE-NVIDIA-CUDA", _CUTLASS), router=_PTX)
+    wheel = _pack(tmp_path, extra=("NOTICE-NVIDIA-CUDA", _CUTLASS), router=_PTX)
     assert _problems(wheel, "cuda-sm90", "Apache-2.0 AND MIT") == [
         "License-Expression and backend cuda-sm90 disagree on LicenseRef-NVIDIA-CUDA-EULA"
     ]
 
 
-def test_a_wheel_without_metadata_is_named(tmp_path: Path) -> None:
-    path = tmp_path / _CPU_NAME
-    with zipfile.ZipFile(path, "w") as archive:
-        archive.writestr("lilbee_engine_tei/__init__.py", "")
-    assert _problems(path, "cpu", "MIT") == [f"{_CPU_NAME}: expected one METADATA file, found 0"]
+def test_an_archive_without_pack_json_is_named(tmp_path: Path) -> None:
+    path = _write_archive(tmp_path / _CPU_NAME, {"licenses/LICENSE-tei": (b"text", _PLAIN)})
+    assert _problems(path, "cpu", "MIT") == [f"{_CPU_NAME}: no pack.json"]
 
 
 def test_main_prints_ok_for_a_good_wheel(
@@ -523,7 +520,7 @@ def test_main_prints_ok_for_a_good_wheel(
 ) -> None:
     expression = tmp_path / "expression.txt"
     expression.write_text("Apache-2.0 AND MIT\n", encoding="utf-8")
-    code = check_tool.main(["check", str(_wheel(tmp_path)), "cpu", str(expression)])
+    code = check_tool.main(["check", str(_pack(tmp_path)), "cpu", str(expression)])
     assert (code, capsys.readouterr().out) == (0, "OK\n")
 
 
@@ -533,7 +530,7 @@ def test_main_passes_the_cuda_version_to_the_check(
     expression = tmp_path / "expression.txt"
     expression.write_text(_CUDA_EXPRESSION + "\n", encoding="utf-8")
     router = _PTX + b".version 8.8\n.target sm_120\n"
-    wheel = _wheel(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=router)
+    wheel = _pack(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=router)
     argv = ["check", str(wheel), "cuda-sm120", str(expression)]
     assert check_tool.main([*argv, "12.9.1"]) == 0
     capsys.readouterr()
@@ -546,7 +543,7 @@ def test_main_prints_each_problem_and_fails(
 ) -> None:
     expression = tmp_path / "expression.txt"
     expression.write_text("Apache-2.0 AND MIT\n", encoding="utf-8")
-    wheel = _wheel(tmp_path, skip=("LICENSE-tei",))
+    wheel = _pack(tmp_path, skip=("LICENSE-tei",))
     code = check_tool.main(["check", str(wheel), "cpu", str(expression)])
     assert (code, capsys.readouterr().out) == (1, "no non-empty licenses/LICENSE-tei\n")
 
@@ -554,7 +551,7 @@ def test_main_prints_each_problem_and_fails(
 def test_main_needs_three_arguments(capsys: pytest.CaptureFixture[str]) -> None:
     assert check_tool.main(["check"]) == 2
     assert check_tool.main(["check", "a", "b", "c", "d", "e"]) == 2
-    assert "Usage: check_tei_wheel.py" in capsys.readouterr().out
+    assert "Usage: check_tei_pack.py" in capsys.readouterr().out
 
 
 notice_tool = _load("write_cuda_notice")
@@ -1021,45 +1018,22 @@ def test_mpl_main_needs_three_arguments() -> None:
 
 
 def test_a_router_with_onnx_runtime_is_named(tmp_path: Path) -> None:
-    wheel = _wheel(tmp_path, router=b"\x7fELF onnxruntime session")
+    wheel = _pack(tmp_path, router=b"\x7fELF onnxruntime session")
     assert _problems(wheel, "cpu", "Apache-2.0 AND MIT") == [
-        "the router holds ONNX Runtime, whose notices this wheel does not carry"
+        "the router holds ONNX Runtime, whose notices this pack does not carry"
     ]
 
 
 def test_an_mpl_expression_without_its_notice_is_named(tmp_path: Path) -> None:
-    wheel = _wheel(tmp_path, expression="Apache-2.0 AND MPL-2.0")
+    wheel = _pack(tmp_path, expression="Apache-2.0 AND MPL-2.0")
     assert _problems(wheel, "cpu", "Apache-2.0 AND MPL-2.0") == [
         "no non-empty licenses/SOURCE-MPL-2.0 for the MPL-2.0 crates"
     ]
 
 
 def test_an_mpl_expression_with_its_notice_passes(tmp_path: Path) -> None:
-    wheel = _wheel(tmp_path, expression="Apache-2.0 AND MPL-2.0", extra=("SOURCE-MPL-2.0",))
+    wheel = _pack(tmp_path, expression="Apache-2.0 AND MPL-2.0", extra=("SOURCE-MPL-2.0",))
     assert _problems(wheel, "cpu", "Apache-2.0 AND MPL-2.0") == []
-
-
-_PYTHON_STUB = """#!/bin/sh
-# Runs the .py tools; records where the wheel build starts and its --outdir.
-case "$1" in
-  *.py) exec {python} "$@" ;;
-esac
-if [ "$1 $2" = "-m build" ]; then
-  pwd > "{record}/build-cwd"
-  echo "$*" > "{record}/build-args"
-  echo "$SOURCE_DATE_EPOCH" > "{record}/build-epoch"
-  while [ "$#" -gt 0 ]; do
-    if [ "$1" = "--outdir" ]; then
-      echo "$2" > "{record}/build-outdir"
-      mkdir -p "$2"
-    fi
-    shift
-  done
-fi
-if [ "$1 $2" = "-m wheel" ]; then
-  echo "$SOURCE_DATE_EPOCH $*" > "{record}/retag"
-fi
-"""
 
 
 _MPL_CARGO_STUB = _CARGO_STUB.replace(
@@ -1092,15 +1066,10 @@ def _commit(source: Path) -> None:
         )
 
 
-def _run_wheel_script(
-    tmp_path: Path, build_number: str = "2"
-) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
-    """Run tei_wheel.sh against stub tools; return the result, the wheel project and the record."""
+def _run_pack_script(tmp_path: Path) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """Run tei_pack.sh against stub tools; return the result and the out folder."""
     tools = tmp_path / "tools/wheel-build"
     shutil.copytree(_TOOLS, tools)
-    project = tmp_path / "packaging/engine-wheel-tei"
-    project.mkdir(parents=True)
-    shutil.copy(_PROJECT, project / "pyproject.toml")
     source = tmp_path / "tei"
     source.mkdir()
     (source / "LICENSE").write_text("Apache licence", encoding="utf-8")
@@ -1114,20 +1083,15 @@ def _run_wheel_script(
     crate = tmp_path / "cargo/registry/src/index-1/kernels-0.1.0"
     crate.mkdir(parents=True)
     (crate / "NOTICE").write_text("kernels notice", encoding="utf-8")
-    record = tmp_path / "record"
-    record.mkdir()
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     cargo = bin_dir / "cargo"
     cargo.write_text(_MPL_CARGO_STUB, encoding="utf-8")
-    python = bin_dir / "python-stub"
-    python.write_text(_PYTHON_STUB.format(python=sys.executable, record=record), encoding="utf-8")
     cargo.chmod(0o755)
-    python.chmod(0o755)
     result = subprocess.run(
         [
-            *("bash", str(tools / "tei_wheel.sh"), str(source), str(router), "candle", "triple"),
-            *("cpu", "linux_x86_64", "out"),
+            *("bash", str(tools / "tei_pack.sh"), str(source), str(router)),
+            *("candle", "triple", "out"),
         ],
         capture_output=True,
         text=True,
@@ -1137,71 +1101,44 @@ def _run_wheel_script(
             **os.environ,
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
             "CARGO_HOME": str(tmp_path / "cargo"),
-            "PYTHON": str(python),
-            "WHEEL_VERSION": "1.9.4",
-            "BUILD_NUMBER": build_number,
+            "PYTHON": sys.executable,
         },
     )
-    return result, project, record
+    return result, tmp_path / "out"
 
 
-@_WHEEL_SCRIPT
-def test_the_wheel_script_builds_into_an_absolute_output_directory(tmp_path: Path) -> None:
-    result, _, record = _run_wheel_script(tmp_path)
+@_PACK_SCRIPT
+def test_the_pack_script_stages_an_executable_router(tmp_path: Path) -> None:
+    result, out = _run_pack_script(tmp_path)
     assert result.returncode == 0, result.stdout + result.stderr
-    outdir = Path((record / "build-outdir").read_text(encoding="utf-8").strip())
-    assert outdir.is_absolute()
-    assert outdir.resolve() == (tmp_path / "out/dist").resolve()
+    router = out / "pack-root/bin/text-embeddings-router"
+    assert router.read_bytes() == b"\x7fELF"
+    assert os.access(router, os.X_OK)
 
 
-@_WHEEL_SCRIPT
-def test_the_wheel_build_makes_no_environment_of_its_own(tmp_path: Path) -> None:
-    result, _, record = _run_wheel_script(tmp_path)
+@_PACK_SCRIPT
+def test_the_pack_script_writes_the_commit_time_of_the_source(tmp_path: Path) -> None:
+    result, out = _run_pack_script(tmp_path)
     assert result.returncode == 0, result.stdout + result.stderr
-    args = (record / "build-args").read_text(encoding="utf-8")
-    option = "-C--build-option=--build-number=2.cpu"
-    assert args.startswith(f"-m build --wheel --no-isolation {option} --outdir ")
+    written = (out / "source-date-epoch").read_text(encoding="utf-8").strip()
+    assert written == f"SOURCE_DATE_EPOCH={_COMMIT_TIME}"
 
 
-@_WHEEL_SCRIPT
-def test_the_wheel_script_requires_the_build_number_of_the_cell(tmp_path: Path) -> None:
-    result, _, record = _run_wheel_script(tmp_path, build_number="")
-    assert result.returncode != 0
-    assert "BUILD_NUMBER" in result.stderr
-    assert not (record / "build-args").exists()
-
-
-@_WHEEL_SCRIPT
-def test_the_wheel_build_runs_with_the_commit_time_of_the_source(tmp_path: Path) -> None:
-    result, _, record = _run_wheel_script(tmp_path)
+@_PACK_SCRIPT
+def test_the_pack_script_writes_the_mpl_source_file(tmp_path: Path) -> None:
+    result, out = _run_pack_script(tmp_path)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert (record / "build-epoch").read_text(encoding="utf-8").strip() == str(_COMMIT_TIME)
-
-
-@_WHEEL_SCRIPT
-def test_the_wheel_retag_runs_with_the_commit_time_of_the_source(tmp_path: Path) -> None:
-    result, _, record = _run_wheel_script(tmp_path)
-    assert result.returncode == 0, result.stdout + result.stderr
-    retag = (record / "retag").read_text(encoding="utf-8").strip()
-    wheels = tmp_path / "out/dist/*.whl"
-    assert retag == f"{_COMMIT_TIME} -m wheel tags --remove --platform-tag linux_x86_64 {wheels}"
-
-
-@_WHEEL_SCRIPT
-def test_the_wheel_script_writes_the_mpl_source_file_into_the_project(tmp_path: Path) -> None:
-    result, project, _ = _run_wheel_script(tmp_path)
-    assert result.returncode == 0, result.stdout + result.stderr
-    lines = (project / "SOURCE-MPL-2.0").read_text(encoding="utf-8").splitlines()
-    assert lines == [
+    notice = out / "pack-root/licenses/SOURCE-MPL-2.0"
+    assert notice.read_text(encoding="utf-8").splitlines() == [
         f"https://static.crates.io/crates/option-ext/option-ext-0.2.0.crate  {_CHECKSUM}"
     ]
 
 
-@_WHEEL_SCRIPT
-def test_the_wheel_script_copies_the_vendored_notices_into_the_project(tmp_path: Path) -> None:
-    result, project, _ = _run_wheel_script(tmp_path)
+@_PACK_SCRIPT
+def test_the_pack_script_copies_the_vendored_notices(tmp_path: Path) -> None:
+    result, out = _run_pack_script(tmp_path)
     assert result.returncode == 0, result.stdout + result.stderr
-    copied = project / "THIRD-PARTY/tei-notices/kernels-0.1.0/NOTICE"
+    copied = out / "pack-root/licenses/THIRD-PARTY/tei-notices/kernels-0.1.0/NOTICE"
     assert copied.read_text(encoding="utf-8") == "kernels notice"
 
 
@@ -1218,7 +1155,12 @@ case "${name}" in
     case "$1" in */cargo-about-*) cat "{release}" > "${out}" ;; esac
     ;;
   git) shift "$(($# - 1))"; mkdir -p "$1" ;;
-  auditwheel) echo "${SOURCE_DATE_EPOCH-unset}" > "{record}/auditwheel-epoch" ;;
+  auditwheel)
+    echo "${SOURCE_DATE_EPOCH-unset}" > "{record}/auditwheel-epoch"
+    while [ "$#" -gt 1 ]; do [ "$1" = "-w" ] && repaired="$2"; shift; done
+    mkdir -p "${repaired}" && cp "$1" "${repaired}/"
+    ;;
+  patchelf) echo "$*" > "{record}/patchelf" ;;
   nvprune) while [ "$#" -gt 0 ]; do [ "$1" = "-o" ] && : > "$2"; shift; done ;;
   cargo)
     mkdir -p target/release
@@ -1232,7 +1174,7 @@ esac
 exit 0
 """
 _IMAGE_TOOLS = ("dnf", "curl", "sh", "nproc", "rustc", "git", "nvcc", "nvprune", "cargo")
-_IMAGE_TOOLS += ("auditwheel", "chown", "uname")
+_IMAGE_TOOLS += ("auditwheel", "chown", "uname", "patchelf")
 _LINUX_TOOL_FILES = ("build-tools.constraints", "tei-tools-linux.constraints")
 _WRITE_TOOLS = Path(__file__).resolve().parent / "shell/tei_build_tools.py"
 _IMAGE_ROOTS = re.compile(r"/(?:etc|usr/local|tmp|opt)(?=/)")
@@ -1268,8 +1210,8 @@ def _run_build(
         assert count == 1
         file.write_text(text, encoding="utf-8")
     (work / "tools/wheel-build/write_cuda_notice.py").write_text("", encoding="utf-8")
-    (work / "tools/wheel-build/tei_wheel.sh").write_text(
-        '"${PYTHON}" -m build --no-isolation --outdir "$7/dist"\n'
+    (work / "tools/wheel-build/tei_pack.sh").write_text(
+        'mkdir -p "$5/pack-root/bin"\ncp "$2" "$5/pack-root/bin/"\n'
         f'echo "${{PYTHON}}" > "{tmp_path}/record/python"\n',
         encoding="utf-8",
     )
@@ -1312,8 +1254,6 @@ def _run_build(
         "TEI_TAG": "tag",
         "RUSTC_VERSION": "1.0.0",
         "WHEEL_VERSION": "1.9.4",
-        "BUILD_NUMBER": "2",
-        "BACKEND": "cuda",
         "WORK": str(work),
         "OUT": str(tmp_path / "out"),
         "OWNER": "1:1",

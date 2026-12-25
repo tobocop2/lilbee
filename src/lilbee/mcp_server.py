@@ -337,7 +337,6 @@ _ENGINE_TOOL_NAMES: frozenset[str] = frozenset(
         "engine_use",
         "engine_prefer",
         "engine_install",
-        "engine_update",
     }
 )
 
@@ -1907,12 +1906,12 @@ async def model_pull(
     allow_unsupported: bool = False,
     ctx: Context | None = None,
 ) -> dict[str, Any]:
-    """Download a model and stream progress.
+    """Download a model; native pulls fill an empty role.
 
-    ``source`` is ``native`` (GGUF) or ``remote`` (SDK).
-    ``allow_unsupported`` overrides the architecture refusal.
+    ``source``: ``native`` (GGUF) or ``remote`` (SDK).
+    ``allow_unsupported``: skip the arch check.
     """
-    from lilbee.app.models import pull_model_data
+    from lilbee.app.models import pull_model_data, with_role_adopted
     from lilbee.catalog import DownloadProgress
     from lilbee.catalog.compat import UnsupportedArchError
     from lilbee.modelhub.model_manager import ReadOnlySourceError
@@ -1963,6 +1962,7 @@ async def model_pull(
             }
         except (RuntimeError, PermissionError, NoEngineError, ReadOnlySourceError) as exc:
             return _error(str(exc))
+        result = await asyncio.to_thread(with_role_adopted, result)
     return result.model_dump()
 
 
@@ -2640,26 +2640,6 @@ def engine_install_tool(engine: str) -> dict[str, Any]:
     return _engine_result(install)
 
 
-@_tool_named("engine_update")
-def engine_update_tool(
-    engine: str | None = None, confirm_embed_change: bool = False
-) -> dict[str, Any]:
-    """Update installed engine builds to the newest pack; no engine updates every engine."""
-    from lilbee.server.models import EngineUpdatedResponse
-
-    if (refused := _engine_write_refused()) is not None:
-        return refused
-    return _engine_result(
-        lambda: EngineUpdatedResponse(
-            updated=[
-                change.label
-                for change in engine_service.update(engine, confirmed=confirm_embed_change)
-            ],
-            engines_folder=str(engine_service.engines_folder()),
-        )
-    )
-
-
 def build_mcp_server() -> LilbeeMCP:
     """Build an MCP server carrying every tool registered in this module.
 
@@ -2674,15 +2654,15 @@ def build_mcp_server() -> LilbeeMCP:
 
 def _build_tool(fn: Callable[..., Any], name: str | None) -> Tool:
     """Build the tool for *fn*, with the argument model its wire name needs."""
-    from lilbee.server.models import hiding_input, refusing_wheel
+    from lilbee.server.models import hiding_input, refusing_archive
 
     tool = Tool.from_function(fn, name=name)
     if tool.name in _PRESET_TOOL_NAMES:
         # A key sent as the wrong type must not come back in the validation error.
         tool.fn_metadata.arg_model = hiding_input(tool.fn_metadata.arg_model)
     if tool.name == "engine_install":
-        # The wheel option is CLI only: a call that sets it is refused, not dropped.
-        tool.fn_metadata.arg_model = refusing_wheel(tool.fn_metadata.arg_model)
+        # The archive option is CLI only: a call that sets it is refused, not dropped.
+        tool.fn_metadata.arg_model = refusing_archive(tool.fn_metadata.arg_model)
     return tool
 
 

@@ -124,16 +124,26 @@ class TestLinuxSysfs:
 
         assert gpu_hardware.installed_gpu_vendor_ids() == frozenset({AMD})
 
-    @pytest.mark.parametrize("vendor", ["0x1002", "0x8086", "0x10de", "0x1a03"])
+    @pytest.mark.parametrize(
+        ("vendor", "driven", "idle"),
+        [
+            ("0x1002", {AMD}, {AMD}),
+            ("0x10de", {NVIDIA}, {NVIDIA}),
+            ("0x8086", set(), set()),
+            ("0x1a03", set(), set()),
+        ],
+    )
     @pytest.mark.parametrize("driver_bound", [True, False])
-    def test_accelerator_class_cards_are_not_gpus(
-        self, vendor: str, driver_bound: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    def test_an_amd_or_nvidia_accelerator_is_a_compute_only_gpu(
+        self,
+        vendor: str,
+        driven: set[int],
+        idle: set[int],
+        driver_bound: bool,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """No class 0x12 device counts, driven or not.
-
-        An AMD Instinct card is class 0x12 and RADV does not support it (the Vulkan pack crashes
-        with a lost device on an MI350), and an Intel NPU is class 0x12 with no Vulkan driver.
-        """
+        """A class 0x12 card of AMD or NVIDIA is a GPU; an Intel NPU is not."""
         _write_pci_device(
             tmp_path,
             "0000-00-0b.0",
@@ -144,10 +154,12 @@ class TestLinuxSysfs:
         monkeypatch.setattr(gpu_hardware.sys, "platform", "linux")
         monkeypatch.setattr(gpu_hardware, "_SYSFS_PCI_DEVICE_DIR", tmp_path)
 
-        assert gpu_hardware.installed_gpu_vendor_ids() == frozenset()
-        assert gpu_hardware.undriven_gpu_vendor_ids() == frozenset()
+        bound = driven if driver_bound else set()
+        assert gpu_hardware.installed_gpu_vendor_ids() == bound
+        assert gpu_hardware.compute_only_vendor_ids() == bound
+        assert gpu_hardware.undriven_gpu_vendor_ids() == (set() if driver_bound else idle)
 
-    def test_a_bmc_vga_chip_beside_an_instinct_card_reports_only_the_chip(
+    def test_a_compute_card_is_counted_beside_a_bmc_vga_chip(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _write_pci_device(
@@ -157,7 +169,25 @@ class TestLinuxSysfs:
         monkeypatch.setattr(gpu_hardware.sys, "platform", "linux")
         monkeypatch.setattr(gpu_hardware, "_SYSFS_PCI_DEVICE_DIR", tmp_path)
 
-        assert gpu_hardware.installed_gpu_vendor_ids() == frozenset({BMC})
+        assert gpu_hardware.installed_gpu_vendor_ids() == frozenset({BMC, AMD})
+        assert gpu_hardware.compute_only_vendor_ids() == frozenset({AMD})
+
+    def test_a_vendor_with_a_display_card_is_not_compute_only(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _write_pci_device(
+            tmp_path, "0000-02-00.0", class_code=VGA_CONTROLLER_CLASS, vendor="0x1002"
+        )
+        _write_pci_device(tmp_path, "0000-41-00.0", class_code=ACCELERATOR_CLASS, vendor="0x1002")
+        monkeypatch.setattr(gpu_hardware.sys, "platform", "linux")
+        monkeypatch.setattr(gpu_hardware, "_SYSFS_PCI_DEVICE_DIR", tmp_path)
+
+        assert gpu_hardware.compute_only_vendor_ids() == frozenset()
+
+    def test_no_card_is_compute_only_off_linux(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(gpu_hardware.sys, "platform", "win32")
+
+        assert gpu_hardware.compute_only_vendor_ids() == frozenset()
 
     def test_unreadable_attributes_are_skipped(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

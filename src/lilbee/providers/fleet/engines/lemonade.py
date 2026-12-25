@@ -29,7 +29,6 @@ from lilbee.providers.fleet.engine_manifest import (
     pack_digest,
     pack_licences,
     pack_platforms,
-    pinned_version,
 )
 from lilbee.providers.fleet.engine_store import engines_root
 from lilbee.providers.fleet.engines.base import (
@@ -378,17 +377,16 @@ class LemonadeAdapter:
         from lilbee.catalog.runnable import session_host
 
         host = session_host()
-        version = pinned_version(self.name.value, _VERSION, host, _BACKEND)
         return {
             "engine": self.name.value,
-            "version": version,
+            "version": _VERSION,
             "backend": _BACKEND,
-            "sha256": pack_digest(self.name.value, version, host, _BACKEND),
+            "sha256": pack_digest(self.name.value, _VERSION, host, _BACKEND),
             "tool": _TOOL,
             "launch": [_TOOL, "--port", PORT_SLOT],
-            "platforms": pack_platforms(self.name.value, version, host, _BACKEND),
+            "platforms": pack_platforms(self.name.value, _VERSION, host, _BACKEND),
             "memory": {"sizing": None, "rule": MemoryKind.FIXED_RESERVE.value},
-            "licenses": pack_licences(self.name.value, host, _BACKEND, _LICENCES),
+            "licenses": pack_licences(self.name.value, _VERSION, host, _BACKEND, _LICENCES),
             "libraries": self.pack_libraries(host.os),
         }
 

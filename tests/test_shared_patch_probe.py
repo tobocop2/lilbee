@@ -14,7 +14,7 @@ from lilbee.app import services
 from lilbee.cli.app import console
 from lilbee.cli.commands import serve_logging
 from lilbee.data.extract.backends import tokenizer
-from lilbee.providers.fleet import child_guard, engine_index, planning
+from lilbee.providers.fleet import planning
 from lilbee.runtime import exit_removals
 from lilbee.server import auth
 from tests._shared_patch_probe import left_patches, shared_objects
@@ -23,9 +23,7 @@ _SHARED = [
     pytest.param(services._lifecycle, id="engine-lifecycle"),
     pytest.param(planning._read_device_cache, id="device-cache"),
     pytest.param(planning._plan_probe_store, id="probe-store"),
-    pytest.param(child_guard._spawner, id="lifetime-spawner"),
     pytest.param(auth.session_manager, id="session-manager"),
-    pytest.param(engine_index.PUBLISHED, id="published-engine-index"),
     pytest.param(console, id="plain-console"),
     pytest.param(exit_removals.exit_removals, id="exit-removals"),
     pytest.param(serve_logging._fault_log, id="serve-fault-log"),

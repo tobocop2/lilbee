@@ -193,7 +193,7 @@ expect = { stdout_contains = ["Rebuilt: 2 documents ingested"] }
 kind = "cli"
 argv = ["self-check", "--skip-embedding", "--max-tokens", "1"]
 timeout = 600
-expect = { stdout_contains = ["Chat response: '<think>'", "SELF-CHECK PASSED"], stdout_not_contains = ["Embedding dims"] }
+expect = { stdout_contains = ["Chat response:", "SELF-CHECK PASSED"], stdout_not_contains = ["<think>", "Embedding dims"] }
 
 [[scenario.steps]]
 kind = "cli"
@@ -642,7 +642,7 @@ expect = { stdout_contains = ["Registered 1 source(s)", "Added: 1"] }
 
 [[scenario.steps]]
 kind = "cli"
-argv = ["engine", "remove", "llama.cpp", "1.12032.1", "cpu", "--yes"]
+argv = ["engine", "remove", "llama.cpp", "1.13614.1", "cpu", "--yes"]
 timeout = 300
 expect = { stdout_contains = ["Removed engine llama.cpp"] }
 

@@ -163,8 +163,10 @@ def test_the_trigger_names_a_non_default_embed_engine_only(
     default = canary_probe.embedder_trigger(cfg, library.registry)
     cfg_other = cfg.model_copy(update={"engine_choices": json.dumps({MODEL: "openvino"})})
     other = canary_probe.embedder_trigger(cfg_other, library.registry)
+    assert default is not None and default.startswith("build|")
     assert "engine=" not in default
-    assert other == default + "|engine=openvino"
+    assert other is not None and other.endswith("|engine=openvino")
+    assert not other.startswith("build|")
     assert choice.ADAPTERS[EngineName.LLAMA] is GGUF_ENGINE
     assert choice.ADAPTERS[EngineName.OPENVINO] is OPENVINO_ENGINE
 

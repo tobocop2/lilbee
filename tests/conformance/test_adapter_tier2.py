@@ -20,7 +20,7 @@ from lilbee.providers.fleet.engines.choice import PinError, pin_lock
 from lilbee.providers.fleet.launch import InstanceLaunch
 from lilbee.providers.fleet.swap_config import build_swap_config
 from lilbee.providers.roles import WorkerRole
-from tests._published import render_table, wheel_name
+from tests._published import pack_row, render_table
 from tests.conformance.fake_adapter import FAKE
 from tests.conformance.harness import Verdict, _check_pin, run_managed
 
@@ -146,11 +146,11 @@ def _llama_table(*keys: str, version: str | None = None) -> dict[str, Any]:
     """The table the generator writes for llama.cpp wheels in cells *keys*.
 
     The engines repo names the wheel 1.<upstream build number>.<release build>, so the default
-    is the real name of the b12032 wheel, whatever the lilbee version is.
+    is the real name of the b13614 wheel, whatever the lilbee version is.
     """
-    wheel_version = version or "1.12032.1"
+    wheel_version = version or "1.13614.1"
     wheels = [
-        (wheel_name(EngineName.LLAMA, wheel_version, key), f"{n}" * 64, n)
+        (pack_row(EngineName.LLAMA, wheel_version, key), f"{n}" * 64, n)
         for n, key in enumerate(keys, 1)
     ]
     return render_table(wheels)

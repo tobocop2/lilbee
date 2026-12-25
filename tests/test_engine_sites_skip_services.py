@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -92,8 +93,10 @@ def test_self_check_server_plans_with_the_selected_engine(
 
     seen: list[Any] = []
 
+    @dataclass(frozen=True)
     class _Launch:
-        model_id = "m"
+        model_id: str = "m"
+        env_overrides: dict[str, str] = field(default_factory=dict)
 
     def _plan(role: object, path: object, *, engine: Any) -> _Launch:
         seen.append(engine)

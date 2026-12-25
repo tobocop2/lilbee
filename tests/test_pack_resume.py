@@ -14,27 +14,30 @@ import io
 import os
 import random
 import shutil
-import stat
 import tarfile
+import tempfile
 import threading
 import time
-import zipfile
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from huggingface_hub import constants as hub_constants
 
+from lilbee._generated.engine_pins import ROUTER_VERSION
 from lilbee.app import engine_service
 from lilbee.app.services import set_services
 from lilbee.catalog import download, runnable
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import EngineSetting
 from lilbee.providers.fleet import binary as binary_mod
-from lilbee.providers.fleet import engine_store, first_use, host_caps, router_install
+from lilbee.providers.fleet import engine_store, first_use, host_caps, tool_install
+from lilbee.providers.fleet.binary import EngineTool
 from lilbee.providers.fleet.engine_store import PACK_DIR, EngineStore, engines_root
 from lilbee.providers.fleet.engines import choice
 from lilbee.providers.fleet.engines.base import EngineName
+from tests._archives import Member, make_pack
 from tests._pack_server import PackServer, pack_server
 from tests.conftest import make_mock_services
 from tests.test_engine_install import ENGINE, StandIn
@@ -76,15 +79,11 @@ def _padded(seed: int) -> bytes:
 
 
 def _wheel_bytes(seed: int) -> bytes:
-    package = "lilbee_engine_fx"
-    out = io.BytesIO()
-    with zipfile.ZipFile(out, "w") as archive:
-        tool = zipfile.ZipInfo(f"{package}/bin/server")
-        tool.external_attr = (stat.S_IFREG | 0o755) << 16
-        archive.writestr(tool, "#!/bin/sh\n")
-        archive.writestr(f"{package}/pad.bin", _padded(seed))
-        archive.writestr(f"{package}-1.dist-info/METADATA", "License-Expression: MIT\n")
-    return out.getvalue()
+    """A pack archive of about ``PAD_BYTES``; its bytes follow *seed*."""
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "pack.tar.gz"
+        make_pack(path, extra=[Member("pad.bin", _padded(seed))])
+        return path.read_bytes()
 
 
 def _tar_bytes(seed: int) -> bytes:
@@ -198,7 +197,7 @@ class EngineArena(Arena):
             nvidia=None,
         )
         monkeypatch.setattr(runnable, "detect", lambda: host)
-        monkeypatch.setattr(engine_service, "install_router", lambda **_kw: None)
+        monkeypatch.setattr(engine_service, "install_tool", lambda _tool, **_kw: None)
         set_services(make_mock_services())
 
     def publish(self, seed: int) -> None:
@@ -232,7 +231,7 @@ class RouterArena(Arena):
 
     def __init__(self, server: PackServer, monkeypatch: pytest.MonkeyPatch, data: Path) -> None:
         super().__init__(server, monkeypatch, data)
-        self._router = router_install
+        self._tools = tool_install
         monkeypatch.setattr(hub_constants, "HF_HUB_OFFLINE", False)
         monkeypatch.setattr(cfg, "data_root", data)
         monkeypatch.setattr(cfg, "models_dir", data / "models")
@@ -243,31 +242,37 @@ class RouterArena(Arena):
         monkeypatch.setattr(runnable, "session_host", lambda: host)
         monkeypatch.setattr(binary_mod, "_bundled_tool", lambda _tool: None)
         monkeypatch.setattr(binary_mod.shutil, "which", lambda _name: None)
-        monkeypatch.setattr(router_install, "_refusals", first_use.RefusedInstalls())
-        monkeypatch.setattr(router_install, "_RELEASE_URL", f"{server.url}/releases/download/")
+        monkeypatch.setattr(tool_install, "_refusals", first_use.RefusedInstalls())
+        # The real download against the local server; the suite stubs it for other tests.
+        monkeypatch.setattr(tool_install, "download_url", download.download_url)
 
     @property
     def server_path(self) -> str:  # type: ignore[override]
-        return f"/releases/download/{self._router.ROUTER_VERSION}/{ROUTER_FILE}"
+        return f"/releases/download/{ROUTER_VERSION}/{ROUTER_FILE}"
 
     def publish(self, seed: int) -> None:
         self.body = _tar_bytes(seed)
         self.sha = hashlib.sha256(self.body).hexdigest()
         self.server.files[self.server_path] = self.body
-        asset = self._router.RouterAsset(
+        asset = self._tools.ToolAsset(
             filename=ROUTER_FILE,
             sha256=self.sha,
             size=self.size,
-            archive=self._router.ArchiveKind.TAR_GZ,
+            archive=self._tools.ArchiveKind.TAR_GZ,
             binary="llama-swap",
         )
-        self.monkeypatch.setattr(self._router, "ROUTER_ASSETS", {"linux-x86_64": asset})
+        pinned = replace(
+            self._tools.TOOLS[EngineTool.LLAMA_SWAP],
+            repository=self.server.url,
+            assets={"linux-x86_64": asset},
+        )
+        self.monkeypatch.setitem(self._tools.TOOLS, EngineTool.LLAMA_SWAP, pinned)
 
     def _install(self) -> None:
-        self._router.install_router()
+        self._tools.install_tool(EngineTool.LLAMA_SWAP)
 
     def installed(self) -> bool:
-        return self._router.installed_router() is not None
+        return self._tools.installed_tool(EngineTool.LLAMA_SWAP) is not None
 
 
 ARENAS: dict[str, Callable[..., Arena]] = {"engine": EngineArena, "router": RouterArena}

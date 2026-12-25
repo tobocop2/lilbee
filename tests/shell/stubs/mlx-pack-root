@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Stand-in for tools/wheel-build/mlx_pack.sh. It writes a small pack root and the licence expression into <outdir>, as
+# the real script does. The chat server of the pack is a shell script that logs its arguments and writes its working
+# folder to MLX_SERVER_CWD when that is set.
+#
+# Reads:
+#   MLX_BUILD_LOG    a file that receives the arguments and the uv and delocate-wheel on PATH (required)
+#   MLX_EXPRESSION   the licence expression of the pack (default: MIT AND Apache-2.0)
+#   MLX_BUILD_FAIL   when set, the build fails before it writes a pack root
+
+set -euo pipefail
+
+{
+  echo "args=$*"
+  echo "uv=$(command -v uv || echo none) delocate=$(command -v delocate-wheel || echo none)"
+} >> "${MLX_BUILD_LOG:?}"
+[ -z "${MLX_BUILD_FAIL-}" ] || { echo "mlx_pack: the build failed" >&2; exit 1; }
+pack="$1/pack-root"
+mkdir -p "${pack}/bin" "${pack}/licenses" "${pack}/python/bin"
+cat > "${pack}/bin/mlx-lm-server" <<'SH'
+#!/bin/sh
+echo "$@" >> "${MLX_SERVER_LOG:?}"
+[ -z "${MLX_SERVER_CWD-}" ] || pwd > "${MLX_SERVER_CWD}"
+[ -z "${MLX_SERVER_FAIL-}" ]
+SH
+printf '%s\n' '#!/bin/sh' 'exit 0' > "${pack}/bin/mlx-embed-server"
+printf 'embed\n' > "${pack}/mlx_embed_server.py"
+printf 'interpreter\n' > "${pack}/python/bin/python3.12"
+printf 'text\n' > "${pack}/licenses/LICENSE-lilbee"
+chmod 755 "${pack}/bin/mlx-lm-server" "${pack}/bin/mlx-embed-server" "${pack}/python/bin/python3.12"
+printf '%s\n' "${MLX_EXPRESSION:-MIT AND Apache-2.0}" > "$1/license-expression.txt"

@@ -88,7 +88,6 @@ All settings except `linked_roots` override via environment variables:
 - `LILBEE_SSE_HEARTBEAT_INTERVAL` — seconds between SSE heartbeat events when the producer queue is idle (default: `30`). Set to `0` to disable.
 - `LILBEE_LLM_PROVIDER` — provider: `auto` (default; runs models locally on the managed `llama-server` fleet) or `remote` (external OpenAI-compatible endpoint; requires `pip install lilbee[providers]`).
 - `LILBEE_LLAMA_SERVER_PATH`: path to a `llama-server` binary; when set it always wins, even over the bundled wheel (default: the bundled wheel's binary, else the llama.cpp pack, installed on first use, else PATH when the pack cannot install)
-- `LILBEE_ENGINE_INDEX_URL`: URL of the published list of engine packs that `lilbee engine update` reads (default: the `engine-index` release of lilbee-engine-packs; empty turns the check off)
 - `LILBEE_RELEASE_CHECK_URL`: URL that lilbee reads once a day to name a newer release and its upgrade command (default: the latest GitHub release of lilbee; empty turns the check off)
 - `LILBEE_OLLAMA_BASE_URL` — Ollama server URL (blank uses `http://localhost:11434`)
 - `LILBEE_LM_STUDIO_BASE_URL` — LM Studio server URL (blank uses `http://localhost:1234/v1`)
@@ -473,6 +472,10 @@ closure. These rules exist because each one shipped a broken artifact once.
   every cell, not just CUDA: cmake caches an unknown `-D` instead of failing, which is
   how the published rocm wheel shipped as a CPU build. A new flavor needs its library
   name added there or the gate asserts nothing for it.
+- **The engine wheel and the executable carry llama-swap and gguf-parser.**
+  `assert_engine_bundle.py` fails a bundle that lacks one or holds an empty one, and an
+  executable folder without llama-server, because lilbee downloads a missing one on first
+  use and no smoke test sees it. An engine pack carries neither helper.
 - **A release holds every engine wheel.** `scripts/assert_engine_wheels.sh` in
   `verify-release` requires one wheel for each cell of the `build-multigpu.yml` matrix at
   the tag. A new cell needs nothing added.
@@ -589,8 +592,13 @@ closure. These rules exist because each one shipped a broken artifact once.
   both crawl legs with a `::warning::`. If it cannot resolve the HuggingFace host
   after a retried probe, the smoke skips the download leg with a `::warning::`.
   A leg that fails once its name resolves still fails the gate.
-  Executable cells, the `smoke-wheels` PyPI-channel job, and `verify-release.yml`
-  (against the downloadable assets) all run it. `--version`/`--help` passing is
+  Executable cells, the `smoke-wheels` PyPI-channel job, the `smoke-pip-install`
+  job and `verify-release.yml` (against the downloadable assets) all run it.
+  `smoke-pip-install` runs `tools/qa/pip_install_smoke.sh`: the lilbee wheel
+  alone, so the first use downloads the engine pack. Every dispatch job needs it,
+  and `release_watch.sh` dispatches no leg unless both smoke checks ran and passed
+  on the candidate. A watch started by hand names no candidate and reads no
+  check. `--version`/`--help` passing is
   the "test passes but covers nothing" smell applied to a binary — it does not
   count as verification, and nothing marks a tag latest without a green
   `verify-release` run. That workflow promotes the tag itself as its last job.
@@ -604,10 +612,11 @@ closure. These rules exist because each one shipped a broken artifact once.
   not restorable by later runs, so the `engine` job of `ci.yml` builds the
   matrix when an engine path changes, and `warm-engine-cache.yml` rebuilds it
   weekly; release runs restore. The `engine` job sits under `ci-result`, so a
-  backend that does not compile blocks the merge. A pull request run never
-  uploads to the mirror, so an engine pull request compiles again on the main
-  push after it merges; the bot bump runs on a push and uploads directly. Bust
-  manually by touching a build script.
+  backend that does not compile blocks the merge. A pull request run does not
+  upload to the mirror, so an engine pull request compiles again on the main
+  push after it merges. The bot bump pull request from `chore/engine-pin-sync`
+  of this repository is the one exception and uploads directly. Bust manually by
+  touching a build script.
 - **The Nuitka object cache is keyed on the dependency set, not on `uv.lock` as
   it stands.** `scripts/release.sh` rewrites lilbee's own version inside the
   lock on every release commit, so hashing the file directly rotates the key

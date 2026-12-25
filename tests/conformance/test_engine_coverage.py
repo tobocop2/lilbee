@@ -361,13 +361,26 @@ def install_refusal(row: CoverageRow, monkeypatch: pytest.MonkeyPatch) -> str:
     return ""
 
 
+def without_lemonade_pack() -> Manifests:
+    """The pack table of a release that holds no Lemonade pack."""
+    return {engine: cells for engine, cells in MANIFESTS.items() if engine != "lemonade"}
+
+
+@pytest.fixture
+def no_lemonade_pack(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("lilbee.providers.fleet.engines.lemonade.pack_digest", lambda *a: None)
+    monkeypatch.setattr("lilbee.providers.fleet.engines.lemonade.pack_platforms", lambda *a: {})
+
+
 def test_each_route_agrees_with_the_code() -> None:
     assert COVERAGE_ROWS
     assert route_faults(COVERAGE_ROWS) == []
 
 
 def test_every_route_value_is_used() -> None:
-    assert {r.route for r in COVERAGE_ROWS} == set(Route)
+    row = _row(engine="lemonade", cell="linux-x86_64-npu")
+    unpacked = route_of(row, without_lemonade_pack(), ADAPTERS)
+    assert {r.route for r in COVERAGE_ROWS} | {unpacked} == set(Route)
 
 
 def test_every_pack_cell_has_a_pack_row() -> None:
@@ -394,7 +407,8 @@ def test_the_wheel_engine_of_each_mapped_engine_holds_the_cell_its_pin_names(
 
 def test_a_pack_route_on_a_cell_outside_the_pack_table_is_named() -> None:
     rows = [_row(engine="lemonade", cell="linux-x86_64-npu", route=Route.PACK)]
-    assert route_faults(rows) == [("lemonade", "linux-x86_64-npu", Route.PACK)]
+    faults = route_faults(rows, without_lemonade_pack())
+    assert faults == [("lemonade", "linux-x86_64-npu", Route.PACK)]
 
 
 def test_an_engine_with_a_pack_is_not_a_user_installed_one() -> None:
@@ -408,9 +422,10 @@ def test_the_preset_route_is_only_for_preset_rows() -> None:
 
 
 def test_the_install_path_refuses_each_row_that_has_no_pack(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, no_lemonade_pack: None
 ) -> None:
-    refused = [r for r in COVERAGE_ROWS if r.route is Route.USER_INSTALLED]
+    unpacked = without_lemonade_pack()
+    refused = [r for r in COVERAGE_ROWS if route_of(r, unpacked, ADAPTERS) is Route.USER_INSTALLED]
     assert {r.engine for r in refused} == {"lemonade"}
     assert {install_refusal(r, monkeypatch) for r in refused} == {"NoPublishedPackError"}
 
@@ -440,7 +455,7 @@ def test_the_install_path_accepts_each_ovms_pack_row(
 
 
 def test_a_row_that_claims_a_pack_for_an_engine_with_none_is_refused_by_the_install_path(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, no_lemonade_pack: None
 ) -> None:
     row = _row(engine="lemonade", cell="linux-x86_64-npu", route=Route.PACK)
     assert install_refusal(row, monkeypatch) == "NoPublishedPackError"
@@ -479,7 +494,7 @@ def test_a_row_without_a_device_label_is_a_fault() -> None:
 
 @pytest.mark.no_mutation_copy
 def test_a_recorded_row_needs_a_recording_under_the_engines_folder() -> None:
-    compare = "tests/conformance/fixtures/compare/llama.cpp-linux-x86_64-cpu/1.12032.1.json"
+    compare = "tests/conformance/fixtures/compare/llama.cpp-linux-x86_64-cpu/1.13614.1.json"
     assert row_faults(_row(status=Coverage.RECORDED, record="")) == ["no record"]
     assert row_faults(_row(status=Coverage.RECORDED, record=compare)) == [
         f"record is outside {RECORDING_DIR}"

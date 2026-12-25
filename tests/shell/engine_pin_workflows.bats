@@ -99,6 +99,23 @@ step_env() {  # workflow job step-name variable
   [ "$(cat "${RUNNER_TEMP}/bump.txt")" = "held TEI: v9 has no file" ]
 }
 
+@test "the bundled job collects the licence texts of the tools only when they are stale" {
+  stub python3
+  printf 'echo collect >> "${CALLS}"\n' > "${WORK}/collect.sh"
+  mkdir -p "${WORK}/tools/wheel-build"
+  cp "${WORK}/collect.sh" "${WORK}/tools/wheel-build/collect_tool_notices.sh"
+
+  run_step "${SYNC}" bump "Collect the licence texts of the engine tools" "${WORK}"
+  [ "$status" -eq 0 ]
+  [ "$(cat "${CALLS}")" = "python3 tools/gen_engine_pins.py --check" ]
+
+  : > "${CALLS}"
+  printf '#!/bin/sh\nexit 1\n' > "${BIN}/python3"
+  run_step "${SYNC}" bump "Collect the licence texts of the engine tools" "${WORK}"
+  [ "$status" -eq 0 ]
+  [ "$(cat "${CALLS}")" = collect ]
+}
+
 @test "each sync job lists the held engines in its own rolling pull request" {
   printf 'echo "$1" >> "${CALLS}"\ncat "$3"\n' > "${WORK}/scripts/open_pin_pr.sh"
   echo 'held TEI: v9 has no file' > "${RUNNER_TEMP}/bump.txt"
@@ -115,4 +132,9 @@ step_env() {  # workflow job step-name variable
   run make -n -C "${REPO_ROOT}" lint
   [ "$status" -eq 0 ]
   [[ "$output" == *"tools/gen_engine_pins.py --check"* ]]
+}
+
+@test "only the bundled engine pull request asks for the push that starts CI" {
+  [ "$(step_env "${SYNC}" bump "Open or refresh the rolling PR" CI_PUSH_AFTER_OPEN)" = "true" ]
+  [ "$(step_env "${SYNC}" packs "Open or refresh the rolling PR" CI_PUSH_AFTER_OPEN)" = "null" ]
 }

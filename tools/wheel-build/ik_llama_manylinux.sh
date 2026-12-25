@@ -7,13 +7,13 @@
 # Reads:
 #   UPSTREAM_REPO, UPSTREAM_COMMIT  the source to build; the commit is a full hash, never a branch
 #   BACKEND                         cpu or cuda
-#   BIN_DIR                         the wheel bin/ directory (bind mounted)
+#   BIN_DIR                         the bin/ directory of the pack (bind mounted)
 #   OWNER                           uid:gid that owns the files left behind
 #   SHA_FILE                        cuda only: where to write the sha256 of the three toolkit libraries
-#   NOTICE_FILE                     where to write the notice of the build (beside the wheel project): NOTICE-NVIDIA-CUDA
+#   NOTICE_FILE                     where to write the notice of the build (in licenses/ of the pack): NOTICE-NVIDIA-CUDA
 #                                   for cuda, NOTICE-libgomp for cpu
 #   SRC_DIR                         where to leave the source checkout for the licence collector
-# Writes BIN_DIR/*, SHA_FILE (the byte check compares the wheel against it), NOTICE_FILE and SRC_DIR.
+# Writes BIN_DIR/*, SHA_FILE (the byte check compares the pack against it), NOTICE_FILE and SRC_DIR.
 #
 # The NVIDIA files are copied as they are: no strip, no patchelf, no auditwheel graft (EULA 2.3).
 # The CPU server links the OpenMP runtime of GCC (libgomp) statically, so the pack needs no OpenMP library on the host.
@@ -75,10 +75,10 @@ fi
 # rule and tests/shell/check_ik_repro.bats tests it. The rule that holds: llama-server,
 # libllama.so, libmtmd.so and the NVIDIA libraries are byte-equal; libggml.so has equal host code (.text, .rodata,
 # .dynsym, .dynstr); only its GPU code (.nv_fatbin) and the sections that hold addresses after it (.nvFatBinSegment,
-# .eh_frame, .eh_frame_hdr, .rela.dyn) may differ. Wheel digests come from the release asset, never from a rebuild.
+# .eh_frame, .eh_frame_hdr, .rela.dyn) may differ. Pack digests come from the release asset, never from a rebuild.
 
 # One CPU baseline for every host: AVX2, FMA and F16C, no -march=native. NCCL is off: the engine
-# links it when the image has it, and the wheel must not need it. OpenMP threads the CPU server only.
+# links it when the image has it, and the pack must not need it. OpenMP threads the CPU server only.
 openmp=ON
 if [ "${BACKEND}" = cuda ]; then openmp=OFF; fi
 args=(-G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -146,7 +146,7 @@ for f in "${first_party[@]}"; do
   echo "${f##*/}"
   readelf -d "${f}" | grep -E 'NEEDED|RUNPATH|RPATH'
 done
-# A wheel carries the backend it claims: the CUDA build names the CUDA libraries and the CPU build does not.
+# A pack carries the backend it claims: the CUDA build names the CUDA libraries and the CPU build does not.
 needed="$(readelf -d "${first_party[@]}" | grep NEEDED)"
 if [ "${BACKEND}" = cuda ]; then
   grep -q 'libcudart\.so\.12' <<< "${needed}"

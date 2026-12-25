@@ -7,7 +7,8 @@ setup() {
   export GH_LOG="${BATS_TEST_TMPDIR}/gh.log" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
   mkdir -p "${BIN}"
   printf '%s\n' '#!/usr/bin/env bash' 'echo "$*" >> "${GH_LOG}"' \
-    'if [ "$2" = list ]; then echo "${OPEN_PR:-}"; fi' > "${BIN}/gh"
+    'if [ "$2" = list ]; then echo "${OPEN_PR:-}"; fi' \
+    'if [ "$2" = create ]; then git rev-parse refs/remotes/origin/chore/pins > "${GH_LOG}.head"; fi' > "${BIN}/gh"
   chmod +x "${BIN}/gh"
   PATH="${BIN}:${PATH}"
 
@@ -50,6 +51,63 @@ pushed() {
   grep -qF -- "pr comment 7 --body @tobocop2 refreshed: Bump." "${GH_LOG}"
   run grep -qF "pr create" "${GH_LOG}"
   [ "$status" -ne 0 ]
+}
+
+@test "a new licence text of an engine tool goes into the pin commit, and no other new file does" {
+  mkdir -p tools/wheel-build/tool-notices
+  echo old > tools/wheel-build/tool-notices/pins.env
+  git add tools/wheel-build/tool-notices/pins.env
+  git -c user.name=t -c user.email=t@example.invalid commit -qm notices
+  echo new > tools/wheel-build/tool-notices/pins.env
+  echo text > tools/wheel-build/tool-notices/LICENSE
+  echo stray > stray.txt
+  run bash "${SCRIPT}" chore/pins "Bump" "${BATS_TEST_TMPDIR}/body.md"
+  [ "$status" -eq 0 ]
+  [ "$(git -C "${BATS_TEST_TMPDIR}/remote.git" show chore/pins:tools/wheel-build/tool-notices/LICENSE)" = text ]
+  run git -C "${BATS_TEST_TMPDIR}/remote.git" show chore/pins:stray.txt
+  [ "$status" -ne 0 ]
+}
+
+commits_past_main() {
+  git -C "${BATS_TEST_TMPDIR}/remote.git" rev-list --count chore/pins "^$(git rev-parse main)"
+}
+
+@test "a new pull request gets one more push, so CI runs on it without approval" {
+  echo 'TEI_TAG=v2' > tei.env
+  CI_PUSH_AFTER_OPEN=true run bash "${SCRIPT}" chore/pins "Bump" "${BATS_TEST_TMPDIR}/body.md"
+  [ "$status" -eq 0 ]
+  [ "$(commits_past_main)" = 2 ]
+  [ "$(pushed chore/pins)" = "TEI_TAG=v2" ]
+  # The extra commit is pushed after the pull request exists.
+  [ "$(cat "${GH_LOG}.head")" != "$(git -C "${BATS_TEST_TMPDIR}/remote.git" rev-parse chore/pins)" ]
+}
+
+@test "the push that starts CI is tried again when it fails" {
+  printf '%s\n' '#!/usr/bin/env bash' "count='${BATS_TEST_TMPDIR}/pushes'" \
+    'n=$(($(cat "${count}" 2>/dev/null || echo 0) + 1))' 'echo "$n" > "${count}"' \
+    '[ "$n" -ne 2 ]' > "${BATS_TEST_TMPDIR}/remote.git/hooks/pre-receive"
+  chmod +x "${BATS_TEST_TMPDIR}/remote.git/hooks/pre-receive"
+  printf '%s\n' '#!/usr/bin/env bash' 'exit 0' > "${BIN}/sleep"
+  chmod +x "${BIN}/sleep"
+  echo 'TEI_TAG=v2' > tei.env
+  CI_PUSH_AFTER_OPEN=true run bash "${SCRIPT}" chore/pins "Bump" "${BATS_TEST_TMPDIR}/body.md"
+  [ "$status" -eq 0 ]
+  [ "$(cat "${BATS_TEST_TMPDIR}/pushes")" = 3 ]
+  [ "$(commits_past_main)" = 2 ]
+}
+
+@test "a refreshed pull request gets one push alone" {
+  echo 'TEI_TAG=v3' > tei.env
+  OPEN_PR=7 CI_PUSH_AFTER_OPEN=true run bash "${SCRIPT}" chore/pins "Bump" "${BATS_TEST_TMPDIR}/body.md"
+  [ "$status" -eq 0 ]
+  [ "$(commits_past_main)" = 1 ]
+}
+
+@test "without the request a new pull request gets one push alone" {
+  echo 'TEI_TAG=v2' > tei.env
+  run bash "${SCRIPT}" chore/pins "Bump" "${BATS_TEST_TMPDIR}/body.md"
+  [ "$status" -eq 0 ]
+  [ "$(commits_past_main)" = 1 ]
 }
 
 @test "a missing argument is refused" {

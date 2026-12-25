@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING
 
 from rich.text import Text
 from textual import on, work
 from textual.app import ComposeResult
-from textual.binding import Binding, BindingType
 from textual.containers import VerticalScroll
 from textual.content import Content
 from textual.widgets import Checkbox, DataTable, Select, Static
@@ -21,7 +20,7 @@ from lilbee.cli.tui.engine_commands import (
     announce,
     publish_engines_changed,
 )
-from lilbee.cli.tui.engine_install_flow import confirm_and_install, update_then
+from lilbee.cli.tui.engine_install_flow import confirm_and_install
 from lilbee.cli.tui.engine_mark import engine_mark, format_size
 from lilbee.cli.tui.mount_guard import GuardedSelect, MountWhenAttached
 from lilbee.cli.tui.thread_safe import call_from_thread
@@ -37,8 +36,6 @@ TABLE_ID = "engines-table"
 PREFERRED_ID = "engines-preferred"
 CHOOSE_ID = "engines-choose-on-pick"
 CHOOSE_KEY = "choose_engine_on_pick"
-
-BuildId = tuple[str, str, str]
 
 _COLUMNS = (
     msg.ENGINES_COL_ENGINE,
@@ -99,23 +96,14 @@ def _build_label(row: EngineRow) -> str:
     return engine_service.BuildView(row.engine, row.version, row.backend).label
 
 
-def _build_id(row: EngineRow) -> BuildId:
-    return (row.engine, row.version, row.backend)
-
-
 class EnginesPane(MountWhenAttached, VerticalScroll):
-    """The preferred engine, and a table of the engines with Install, Update and Remove actions."""
-
-    BINDINGS: ClassVar[list[BindingType]] = [
-        Binding("u", "update_build", msg.ENGINES_ACTION_UPDATE, show=True),
-    ]
+    """The preferred engine, and a table of the engines with an Install or Remove action."""
 
     app: LilbeeApp  # type: ignore[assignment]
 
     def __init__(self, *, id: str | None = None) -> None:
         super().__init__(id=id)
         self._rows: dict[str, EngineRow] = {}
-        self._updates: dict[BuildId, str] = {}
 
     def compose(self) -> ComposeResult:
         yield Static(msg.ENGINES_PREFERRED_LABEL, id="engines-preferred-label", markup=False)
@@ -162,18 +150,10 @@ class EnginesPane(MountWhenAttached, VerticalScroll):
                 severity="error",
             )
             return
-        updates = {(b.engine, b.version, b.backend): b.update for b in listed.builds if b.update}
-        call_from_thread(self, self._show, rows, offered, notes, updates)
+        call_from_thread(self, self._show, rows, offered, notes)
 
-    def _show(
-        self,
-        rows: list[EngineRow],
-        offered: list[str],
-        notes: list[str],
-        updates: dict[BuildId, str],
-    ) -> None:
+    def _show(self, rows: list[EngineRow], offered: list[str], notes: list[str]) -> None:
         self.query_one("#engines-hint", Static).update("\n".join([*notes, msg.ENGINES_HINT]))
-        self._updates = updates
         self._rows = {_row_key(row): row for row in rows}
         table = self.query_one(f"#{TABLE_ID}", DataTable)
         table.clear()
@@ -189,22 +169,10 @@ class EnginesPane(MountWhenAttached, VerticalScroll):
             Text(row.version or msg.ENGINES_NO_VALUE),
             Text(_backend_text(row)),
             Text(_size_text(row)),
-            Text(self._state_text(row)),
+            Text(_STATE_TEXT[row.state]),
             Text(used),
-            Text(self._action_cell(row)),
+            Text(_action_text(row)),
         ]
-
-    def _state_text(self, row: EngineRow) -> str:
-        """The state of a row; a build with a newer pack in range adds the version."""
-        state = _STATE_TEXT[row.state]
-        newer = self._updates.get(_build_id(row))
-        return msg.ENGINES_STATE_UPDATE.format(state=state, version=newer) if newer else state
-
-    def _action_cell(self, row: EngineRow) -> str:
-        """The action of a row; a build with a newer pack in range offers Update too."""
-        if _build_id(row) in self._updates:
-            return msg.ENGINES_ACTION_UPDATE_REMOVE
-        return _action_text(row)
 
     def _styled(self, content: Content) -> Text:
         """A table cell cannot resolve a theme variable, so resolve the mark color here."""
@@ -293,17 +261,6 @@ class EnginesPane(MountWhenAttached, VerticalScroll):
             confirm_and_install(self.app, option, self.reload, use_for_model=False)
         elif row.state in _ON_DISK:
             self._ask_remove(row)
-
-    def action_update_build(self) -> None:
-        """Update the engine of the row under the cursor, as a task, then reload the table."""
-        table = self.query_one(f"#{TABLE_ID}", DataTable)
-        if not table.row_count:
-            return
-        row = self._rows[str(table.coordinate_to_cell_key(table.cursor_coordinate).row_key.value)]
-        if _build_id(row) not in self._updates:
-            self.app.notify(msg.ENGINES_NO_UPDATE.format(build=_build_label(row)))
-            return
-        update_then(self.app, row.engine, self.reload)
 
     def _ask_remove(self, row: EngineRow) -> None:
         """Ask before the removal; when a role uses the engine, name the roles."""

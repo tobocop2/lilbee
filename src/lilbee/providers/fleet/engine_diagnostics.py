@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -44,6 +45,19 @@ def links_any(binary: Path, env: dict[str, str], sonames: tuple[str, ...]) -> bo
     if out is None:
         return False
     return any(soname in out for soname in sonames)
+
+
+def dir_entries(directory: Path) -> list[Path]:
+    """Entries of *directory*, empty when it cannot be read."""
+    try:
+        return list(directory.iterdir())
+    except OSError:
+        return []
+
+
+def ships_file(directory: Path, pattern: re.Pattern[str]) -> bool:
+    """True when a file name in *directory* matches *pattern* whole."""
+    return any(pattern.fullmatch(entry.name) for entry in dir_entries(directory))
 
 
 def device_probe_diagnostic(probe_output: str) -> str:

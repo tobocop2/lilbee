@@ -103,7 +103,7 @@ def test_each_listed_mpl_package_is_a_requirement_at_its_version() -> None:
 def _tree(tmp_path: Path, **changes: str) -> Path:
     """A copy of the script, the pin and the requirements; *changes* replace pin values."""
     top = tmp_path / "tree"
-    parts = ("tools/wheel-build/mlx_wheel.sh", "engines/mlx.env", _pin()["MLX_REQUIREMENTS"])
+    parts = ("tools/wheel-build/mlx_pack.sh", "engines/mlx.env", _pin()["MLX_REQUIREMENTS"])
     for part in (*parts, "LICENSE"):
         (top / part).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / part, top / part)
@@ -128,7 +128,7 @@ def _build(top: Path, tmp_path: Path, host: tuple[str, str]) -> subprocess.Compl
     _stub(stubs, "uname", f'[ "$1" = -s ] && echo {host[0]} || echo {host[1]}')
     _stub(stubs, "uv", f'echo "$@" >> {tmp_path / "uv-calls"}; echo "uv 0.0.0"')
     return subprocess.run(
-        ["bash", str(top / "tools" / "wheel-build" / "mlx_wheel.sh"), str(tmp_path / "out")],
+        ["bash", str(top / "tools" / "wheel-build" / "mlx_pack.sh"), str(tmp_path / "out")],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -137,7 +137,6 @@ def _build(top: Path, tmp_path: Path, host: tuple[str, str]) -> subprocess.Compl
         env={
             **os.environ,
             "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
-            "BUILD_NUMBER": "1",
         },
     )
 
@@ -203,7 +202,7 @@ def test_the_python_install_writes_nothing_outside_the_scratch_directory(tmp_pat
     scratch = tmp_path / "scratch"
     scratch.mkdir()
     done = subprocess.run(
-        ["bash", str(top / "tools" / "wheel-build" / "mlx_wheel.sh"), str(tmp_path / "out")],
+        ["bash", str(top / "tools" / "wheel-build" / "mlx_pack.sh"), str(tmp_path / "out")],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -212,7 +211,6 @@ def test_the_python_install_writes_nothing_outside_the_scratch_directory(tmp_pat
         env={
             **os.environ,
             "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
-            "BUILD_NUMBER": "1",
             "TMPDIR": str(scratch),
         },
     )
@@ -254,7 +252,7 @@ def test_the_script_stops_when_numpy_bundles_libraries_again(tmp_path: Path) -> 
     scratch = tmp_path / "scratch"
     scratch.mkdir()
     done = subprocess.run(
-        ["bash", str(top / "tools" / "wheel-build" / "mlx_wheel.sh"), str(tmp_path / "out")],
+        ["bash", str(top / "tools" / "wheel-build" / "mlx_pack.sh"), str(tmp_path / "out")],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -263,7 +261,6 @@ def test_the_script_stops_when_numpy_bundles_libraries_again(tmp_path: Path) -> 
         env={
             **os.environ,
             "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
-            "BUILD_NUMBER": "1",
             "TMPDIR": str(scratch),
         },
     )
@@ -392,7 +389,6 @@ def _pack_tree(
     env = {
         **os.environ,
         "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
-        "BUILD_NUMBER": "1",
         "TMPDIR": str(scratch),
     }
     return top, env
@@ -400,7 +396,7 @@ def _pack_tree(
 
 def _run_pack(top: Path, env: dict[str, str], tmp_path: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["bash", str(top / "tools" / "wheel-build" / "mlx_wheel.sh"), str(tmp_path / "out")],
+        ["bash", str(top / "tools" / "wheel-build" / "mlx_pack.sh"), str(tmp_path / "out")],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -410,9 +406,8 @@ def _run_pack(top: Path, env: dict[str, str], tmp_path: Path) -> subprocess.Comp
     )
 
 
-def _dist(tmp_path: Path) -> Path:
-    (root,) = (tmp_path / "scratch").glob("mlx-wheel.*/pack/lilbee_engine_mlx-*")
-    return next(root.glob("*.dist-info"))
+def _pack_root(tmp_path: Path) -> Path:
+    return tmp_path / "out" / "pack-root"
 
 
 needs_shasum = pytest.mark.skipif(shutil.which("shasum") is None, reason="the script needs shasum")
@@ -420,19 +415,17 @@ needs_shasum = pytest.mark.skipif(shutil.which("shasum") is None, reason="the sc
 
 @needs_bash
 @needs_shasum
-def test_the_wheel_carries_the_licences_and_terms_of_the_interpreter_libraries(
+def test_the_pack_carries_the_licences_and_terms_of_the_interpreter_libraries(
     tmp_path: Path,
 ) -> None:
     top, env = _pack_tree(tmp_path, sources=[_TQDM_LINE])
     done = _run_pack(top, env, tmp_path)
     assert done.returncode == 1, done.stderr
-    dist = _dist(tmp_path)
-    licences = dist / "licenses" / "THIRD-PARTY" / "mlx" / "python"
+    licences = _pack_root(tmp_path) / "licenses" / "THIRD-PARTY" / "mlx" / "python"
     assert (licences / "LICENSE.bzip2.txt").read_text(encoding="utf-8") == "bzip2 licence"
     assert (licences / "LICENSE.cpython.txt").read_text(encoding="utf-8") == "cpython licence"
-    metadata = (dist / "METADATA").read_text(encoding="utf-8")
-    assert "License-Expression: MIT AND MPL-2.0 AND PSF-2.0 AND bzip2-1.0.6\n" in metadata
-    assert "License-File: THIRD-PARTY/mlx/python/LICENSE.bzip2.txt\n" in metadata
+    expression = (tmp_path / "out" / "license-expression.txt").read_text(encoding="utf-8")
+    assert expression == "MIT AND MPL-2.0 AND PSF-2.0 AND bzip2-1.0.6\n"
     url = (tmp_path / "curl-calls").read_text(encoding="utf-8")
     pin = _pin()
     assert (
@@ -442,7 +435,7 @@ def test_the_wheel_carries_the_licences_and_terms_of_the_interpreter_libraries(
 
 
 def _interpreter_tree(tmp_path: Path) -> Path:
-    (root,) = (tmp_path / "scratch").glob("mlx-wheel.*/pack/lilbee_engine_mlx-*")
+    (root,) = (tmp_path / "scratch").glob("mlx-pack.*/pack/lilbee_engine_mlx-*")
     return root / "lilbee_engine_mlx" / "python" / "lib" / "python3.12"
 
 
@@ -496,16 +489,13 @@ def test_the_pack_holds_both_launchers_the_embed_server_and_the_lilbee_licence(
         launcher.chmod(0o644)
     done = _run_pack(top, env, tmp_path)
     assert done.returncode == 1, done.stderr
-    (root,) = (tmp_path / "scratch").glob("mlx-wheel.*/pack/lilbee_engine_mlx-*")
+    (root,) = (tmp_path / "scratch").glob("mlx-pack.*/pack/lilbee_engine_mlx-*")
     package = root / "lilbee_engine_mlx"
     for name in ("mlx-lm-server", "mlx-embed-server"):
         assert os.access(package / "bin" / name, os.X_OK), name
     assert (package / "mlx_embed_server.py").is_file()
-    licence = _dist(tmp_path) / "licenses" / "LICENSE-lilbee"
+    licence = _pack_root(tmp_path) / "licenses" / "LICENSE-lilbee"
     assert licence.read_text(encoding="utf-8") == (ROOT / "LICENSE").read_text(encoding="utf-8")
-    assert "License-File: LICENSE-lilbee\n" in (_dist(tmp_path) / "METADATA").read_text(
-        encoding="utf-8"
-    )
 
 
 def test_the_requirements_hold_no_mlx_embeddings() -> None:
@@ -533,7 +523,7 @@ def test_the_script_stops_when_the_archive_is_not_the_pinned_one(tmp_path: Path)
     done = _run_pack(top, env, tmp_path)
     assert done.returncode == 1
     assert "does not match MLX_PBS_SHA256" in done.stderr
-    assert not list((tmp_path / "scratch").glob("mlx-wheel.*/pack/*/*.dist-info/METADATA"))
+    assert not (tmp_path / "out" / "license-expression.txt").exists()
 
 
 @needs_bash
@@ -552,7 +542,7 @@ def test_the_notice_names_only_the_mpl_packages_of_the_tree(tmp_path: Path) -> N
     extra = _TQDM_LINE.replace("tqdm", "gone").replace("4.70.1", "1.0")
     top, env = _pack_tree(tmp_path, sources=[extra, _TQDM_LINE])
     assert _run_pack(top, env, tmp_path).returncode == 1
-    notice = _dist(tmp_path) / "licenses" / "SOURCE-MPL-2.0"
+    notice = _pack_root(tmp_path) / "licenses" / "SOURCE-MPL-2.0"
     assert notice.read_text(encoding="utf-8") == _TQDM_LINE + "\n"
 
 
@@ -565,7 +555,7 @@ def test_the_script_stops_on_an_mpl_package_with_no_source_archive(tmp_path: Pat
     assert done.returncode == 1
     assert "the list of source archives has no line for tqdm-4.70.1" in done.stderr
     assert "an MPL-2.0 package of the tree has no source archive" in done.stderr
-    assert not (_dist(tmp_path) / "licenses" / "SOURCE-MPL-2.0").exists()
+    assert not (_pack_root(tmp_path) / "licenses" / "SOURCE-MPL-2.0").exists()
 
 
 @needs_bash
@@ -623,7 +613,7 @@ def test_the_docs_paragraph_of_mlx_states_the_floor_and_the_roles() -> None:
     packs = (ROOT / "src" / "lilbee" / "providers" / "fleet" / "engine_packs.json").read_text(
         encoding="utf-8"
     )
-    assert "lilbee_engine_mlx-" in packs
+    assert '"engine": "mlx"' in packs
     assert "No pack of mlx" not in paragraph
 
 
@@ -661,34 +651,3 @@ def test_the_embed_launcher_runs_the_server_script_on_the_bundled_interpreter(
     assert args[0] == "-I"
     assert Path(args[1]).resolve() == (package / SERVER.name).resolve()
     assert args[2:] == ["--task", "embed", "--port", "5"]
-
-
-@needs_bash
-@needs_shasum
-def test_the_wheel_takes_its_build_number_from_the_cell(tmp_path: Path) -> None:
-    top, env = _pack_tree(tmp_path, sources=[_TQDM_LINE])
-    assert _run_pack(top, {**env, "BUILD_NUMBER": "7"}, tmp_path).returncode == 1
-    wheel = (_dist(tmp_path) / "WHEEL").read_text(encoding="utf-8")
-    assert f"Build: 7.{_pin()['MLX_BACKEND']}\n" in wheel
-
-
-@needs_bash
-@pytest.mark.parametrize("value", [None, ""])
-def test_the_script_stops_when_the_cell_gives_no_build_number(
-    tmp_path: Path, value: str | None
-) -> None:
-    top = _tree(tmp_path)
-    env = {key: item for key, item in os.environ.items() if key != "BUILD_NUMBER"}
-    if value is not None:
-        env["BUILD_NUMBER"] = value
-    done = subprocess.run(
-        ["bash", str(top / "tools" / "wheel-build" / "mlx_wheel.sh"), str(tmp_path / "out")],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=60,
-        check=False,
-        env=env,
-    )
-    assert done.returncode == 2
-    assert "mlx_wheel.sh: BUILD_NUMBER is not set" in done.stderr

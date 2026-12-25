@@ -56,7 +56,7 @@ UNREAD_NPU = host_caps.collect(
     system="Windows", machine="AMD64", cpu_info={}, nvidia=None, accel_devices=None
 )
 HEADING = "NPU models (Lemonade)"
-INSTALL_MARK = "lemonade-embeddable"
+INSTALL_MARK = "lilbee engine install lemonade"
 HUB_ROWS = 30
 WORD = CHAT_REFS[0].split(":")[0]
 

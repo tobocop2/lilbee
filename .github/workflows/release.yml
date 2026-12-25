@@ -157,7 +157,7 @@ jobs:
           echo "LILBEE_VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "LILBEE_NUITKA_VERSION=$NUITKA_VERSION" >> "$GITHUB_ENV"
 
-      # manylinux_2_34 (AlmaLinux 9) is dnf-based; install Vulkan SDK from LunarG.
+      # manylinux_2_34 (AlmaLinux 9) is dnf-based; install the mirrored Vulkan SDK.
       - name: Install Vulkan SDK (manylinux container)
         if: matrix.container != ''
         shell: bash
@@ -166,10 +166,7 @@ jobs:
           dnf install -y libxkbcommon-devel libX11-devel libXrandr-devel libXcursor-devel libXi-devel libXinerama-devel mesa-libGL-devel
           # Pinned in engine-versions.env so the SDK cannot drift from the
           # one install_gpu_toolkit.sh uses.
-          source engine-versions.env
-          VULKAN_VERSION="${ENGINE_VULKAN_SDK_VERSION:?}"
-          curl -L -o /tmp/vulkan-sdk.tar.xz \
-            "https://sdk.lunarg.com/sdk/download/${VULKAN_VERSION}/linux/vulkansdk-linux-x86_64-${VULKAN_VERSION}.tar.xz"
+          bash tools/wheel-build/fetch_vulkan_sdk.sh /tmp/vulkan-sdk.tar.xz
           mkdir -p /opt/vulkan
           tar -xf /tmp/vulkan-sdk.tar.xz -C /opt/vulkan --strip-components=1
           {
@@ -178,7 +175,7 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "/opt/vulkan/x86_64/bin" >> "$GITHUB_PATH"
 
-      # GPU build SDK on macOS/Windows; Linux uses the LunarG step above.
+      # GPU build SDK on macOS/Windows; Linux uses the SDK step above.
       - name: Install GPU build toolkit
         if: matrix.container == '' && matrix.backend != 'metal'
         shell: bash

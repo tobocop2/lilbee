@@ -68,6 +68,7 @@ from lilbee.providers.reasoning_limit import (
     refuse_reasoning,
     refused_message,
     refused_result,
+    require_tool_answer,
     strip_reasoning,
 )
 from lilbee.providers.roles import RerankMode
@@ -1611,6 +1612,7 @@ class LlamaServerClient:
         if only_reasoned and self._refuses_by_resend(options):
             log.warning("%s", refused_message(self._spoken_model))
             result, _ = ask(_with_prompt(messages, STOP_THINKING_PROMPT))
+            require_tool_answer(result, self._spoken_model)
         return result
 
     def _tools_once(
@@ -1790,37 +1792,35 @@ class LlamaServerClient:
         """
         prepared = self._prepare_chat_messages(messages)
         stream = self._open_chat_stream(prepared, tools, tool_choice, options, with_defaults)
+
+        def asked(prompt: str) -> Sequence[Mapping[str, Any]]:
+            return self._prepare_chat_messages(_with_prompt(messages, prompt))
+
+        def again(prompt: str, resent: dict[str, Any] | None) -> Iterator[ChatStreamItem]:
+            return self._open_chat_stream(asked(prompt), tools, tool_choice, resent, with_defaults)
+
+        def limit_of(
+            sent: Sequence[Mapping[str, Any]], wanted: dict[str, Any] | None
+        ) -> ReasoningLimit:
+            body = self._wire_options(wanted, with_defaults=with_defaults)
+            return self._limit_for(sent, tools, tool_choice, wanted, body)
+
         if self._refuses_by_resend(options):
             stream = refuse_reasoning(
                 stream,
-                resend=lambda prompt: self._open_chat_stream(
-                    self._prepare_chat_messages(_with_prompt(messages, prompt)),
-                    tools,
-                    tool_choice,
-                    options,
-                    with_defaults,
-                ),
+                resend=lambda prompt: again(prompt, options),
+                resend_limit=lambda prompt: limit_of(asked(prompt), options),
                 model=self._spoken_model,
             )
         elif self._thinking_off(options):
             stream = strip_reasoning(stream)
         elif self._cuts_reasoning(options):
+            resent = _without_thinking(options)
             stream = cut_reasoning(
                 stream,
-                limit=lambda: self._limit_for(
-                    prepared,
-                    tools,
-                    tool_choice,
-                    options,
-                    self._wire_options(options, with_defaults=with_defaults),
-                ),
-                resend=lambda prompt: self._open_chat_stream(
-                    self._prepare_chat_messages(_with_prompt(messages, prompt)),
-                    tools,
-                    tool_choice,
-                    _without_thinking(options),
-                    with_defaults,
-                ),
+                limit=lambda: limit_of(prepared, options),
+                resend=lambda prompt: again(prompt, resent),
+                resend_limit=lambda prompt: limit_of(asked(prompt), resent),
                 model=self._spoken_model,
             )
         return _recover_bare_json_stream(stream) if tools else stream

@@ -1682,6 +1682,7 @@ class ChatScreen(Screen[None]):
             # "installed?" a second way and disagree with `lilbee model rm`.
             if mgr.remove(name):
                 call_from_thread(self, self.notify, msg.CMD_REMOVE_SUCCESS.format(name=name))
+                call_from_thread(self, self.app.models_changed_signal.publish, None)
             else:
                 call_from_thread(
                     self, self.notify, msg.CMD_REMOVE_NOT_FOUND.format(name=name), severity="error"
@@ -1747,17 +1748,10 @@ class ChatScreen(Screen[None]):
         )
 
     def _cmd_engine(self, args: str) -> None:
-        from lilbee.cli.tui.engine_commands import install_name, update_names
+        from lilbee.cli.tui.engine_commands import install_name
         from lilbee.cli.tui.task_queue import TaskType
 
         name = install_name(args)
-        task_name = msg.ENGINE_TASK_NAME.format(engine=name)
-        updated = update_names(args)
-        if updated is not None:
-            name = updated[0] if updated else msg.ENGINE_UPDATE_ALL
-            task_name = msg.ENGINE_UPDATE_TASK_ALL
-            if updated:
-                task_name = msg.ENGINE_UPDATE_TASK_NAME.format(engine=name)
         if name is None:
             self._run_engine_command(args)
             return
@@ -1770,7 +1764,7 @@ class ChatScreen(Screen[None]):
             if not result.ok:
                 raise RuntimeError(result.text)
 
-        self._task_bar.start_task(task_name, TaskType.ENGINE, target)
+        self._task_bar.start_task(msg.ENGINE_TASK_NAME.format(engine=name), TaskType.ENGINE, target)
 
     @work(thread=True)
     def _run_engine_command(self, args: str) -> None:

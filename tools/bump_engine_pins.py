@@ -22,12 +22,17 @@ from typing import Any
 
 import httpx
 
-from gen_engine_pins import ROUTER_CELLS, pin_files, read_pins, router_file, router_key
+from gen_engine_pins import (
+    GGUF_PARSER,
+    LLAMA_SWAP,
+    ToolRelease,
+    pin_files,
+    read_pins,
+)
 
 _ROOT = Path(__file__).resolve().parents[1]
 _API = "https://api.github.com"
 _RAW = "https://raw.githubusercontent.com"
-_ROUTER_REPO = "mostlygeek/llama-swap"
 _SEMVER = r"v(\d+)\.(\d+)\.(\d+)"
 _PYPI_VERSION = r"(\d+)\.(\d+)\.(\d+)"
 _DIGEST_PREFIX = "sha256:"
@@ -115,16 +120,25 @@ def _tag_rule(repo_key: str, tag_key: str, shape: str, *, prereleases: bool = Fa
     return propose
 
 
-def _router(pins: Pins) -> Proposal:
-    release = _newest(_ROUTER_REPO, r"v(\d+)", pins["ENGINE_LLAMA_SWAP_VERSION"])
-    if release is None:
-        return Proposal()
+def _download_pins(tool: ToolRelease, release: dict[str, Any]) -> dict[str, str]:
+    """The version and the sha256 and size of each download of *tool* in *release*."""
     tag = release["tag_name"]
-    values = {"ENGINE_LLAMA_SWAP_VERSION": tag}
-    for cell in ROUTER_CELLS:
-        sha256, size = _asset(release, router_file(tag, cell))
-        values |= {f"{router_key(cell)}_SHA256": sha256, f"{router_key(cell)}_SIZE": size}
-    return Proposal(values)
+    values = {tool.version_key: tag}
+    for cell in tool.suffixes:
+        sha256, size = _asset(release, tool.file(tag, cell))
+        values |= {f"{tool.key(cell)}_SHA256": sha256, f"{tool.key(cell)}_SIZE": size}
+    return values
+
+
+def _tool_rule(tool: ToolRelease, shape: str) -> Rule:
+    """The rule of a tool that is downloaded from its release."""
+
+    def propose(pins: Pins) -> Proposal:
+        repo = tool.repository(dict(pins)).removeprefix("https://github.com/")
+        release = _newest(repo, shape, pins[tool.version_key])
+        return Proposal(_download_pins(tool, release) if release else {})
+
+    return propose
 
 
 def _ik(pins: Pins) -> Proposal:
@@ -250,8 +264,8 @@ def _lock(pins: Pins, lm: str, urls: list[str]) -> str:
 
 GROUPS: dict[Group, dict[str, Rule]] = {
     Group.BUNDLED: {
-        "llama-swap": _router,
-        "gguf-parser": _tag_rule("ENGINE_GGUF_PARSER_REPO", "ENGINE_GGUF_PARSER_REF", _SEMVER),
+        "llama-swap": _tool_rule(LLAMA_SWAP, r"v(\d+)"),
+        "gguf-parser": _tool_rule(GGUF_PARSER, _SEMVER),
     },
     Group.PACKS: {
         # llama.cpp marks every b build as a prerelease.

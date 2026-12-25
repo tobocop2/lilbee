@@ -11,12 +11,10 @@ EXPECTED = {
     ("GET", "/api/engines/rows"),
     ("POST", "/api/engines/install/stream"),
     ("POST", "/api/engines/install/cancel"),
-    ("POST", "/api/engines/update/stream"),
-    ("POST", "/api/engines/update/cancel"),
 }
 
 
-def test_the_app_serves_the_engine_model_and_stream_routes() -> None:
+def test_the_app_serves_the_engine_model_and_install_stream_routes() -> None:
     served = {
         (method, route.path)
         for route in create_app().routes

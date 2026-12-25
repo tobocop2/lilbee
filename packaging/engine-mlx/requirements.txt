@@ -1,4 +1,4 @@
-# The whole tree of the mlx pack, pinned with hashes. Read by tools/wheel-build/mlx_wheel.sh.
+# The whole tree of the mlx pack, pinned with hashes. Read by tools/wheel-build/mlx_pack.sh.
 # mlx and mlx-metal are the macosx_14_0 files, so the file name, the metallib and the OS floor agree.
 # Made with: uv pip compile --python-platform aarch64-apple-darwin --python-version 3.12 --generate-hashes
 # from mlx-lm and the two URLs below. A bump of mlx-lm is a re-test.

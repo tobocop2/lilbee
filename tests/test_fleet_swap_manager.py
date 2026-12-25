@@ -22,10 +22,12 @@ import psutil
 import pytest
 
 from lilbee import parent_monitor
+from lilbee.core.config import cfg
 from lilbee.core.health_warnings import HealthWarning, WarningCode
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet import swap_manager as sm
 from lilbee.providers.fleet.build_use import IN_USE_NAME, build_in_use, removing
+from lilbee.providers.fleet.device_use import CpuCause
 from lilbee.providers.fleet.engines import LLAMA
 from lilbee.providers.fleet.engines.llama import LlamaCppAdapter
 from lilbee.providers.fleet.groups import SwapGroup
@@ -241,6 +243,16 @@ class TestOpenFileLimit:
 
 
 class TestStart:
+    def test_the_device_report_uses_the_engine_that_start_received(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(cfg, "n_gpu_layers", 0)
+        _patch_spawn(monkeypatch, _FakeProc(poll_result=None))
+        _patch_http(monkeypatch, lambda _url: _fake_response(status=200))
+        mgr = SwapManager(tmp_path, _GROUP)
+        mgr.start([_launch(WorkerRole.CHAT)], engines=engines_for_all_roles(LLAMA))
+        assert mgr.device_report(WorkerRole.CHAT).cpu_cause is CpuCause.GPU_LAYERS_ZERO
+
     def test_log_path_is_the_file_the_proxy_writes(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -341,9 +353,8 @@ class TestStart:
         )
         remedy = (
             f"Replace the file at {ROUTER} with llama-swap v259 or later. "
-            "Download it from https://github.com/mostlygeek/llama-swap/releases, or run "
-            "'go install github.com/mostlygeek/llama-swap@latest' and copy the llama-swap "
-            f"file from your Go bin folder to {ROUTER}. Then restart lilbee."
+            "Download it from https://github.com/mostlygeek/llama-swap/releases, or remove "
+            "the file so that lilbee downloads its pinned router. Then restart lilbee."
         )
         assert [record.getMessage() for record in caplog.records] == [f"{text} {remedy}"]
         (warning,) = mgr.health_warnings()

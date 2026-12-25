@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import re
-import stat
 import sys
+import tarfile
 import threading
-import zipfile
+from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -23,37 +25,36 @@ from lilbee.cli import app as cli_app
 from lilbee.core.config import Config, cfg
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet import binary as binary_mod
-from lilbee.providers.fleet import engine_manifest, first_use
+from lilbee.providers.fleet import engine_manifest, first_use, tool_install
 from lilbee.providers.fleet.binary import (
     EngineTool,
     resolve_engine_tool,
     resolve_gguf_parser,
     resolve_llama_server,
+    resolve_llama_swap,
 )
 from lilbee.providers.fleet.engine_install import engine_install_hint
 from lilbee.providers.fleet.engine_store import EngineStore, engines_root
 from lilbee.providers.fleet.engines import LLAMA, proof
 from lilbee.providers.fleet.engines.base import EngineName
-from lilbee.providers.fleet.engines.llama import _WHEEL_VERSION
+from lilbee.providers.fleet.engines.llama import _PACK_VERSION
 from lilbee.providers.fleet.host_caps import collect
 from lilbee.providers.roles import WorkerRole
-from tests._published import render_table, wheel_name
+from lilbee.runtime.cancellation import TaskCancelledError
+from tests._archives import PACK_SUFFIX, Kind, Member, program
+from tests._archives import make_pack as make_archive
+from tests._published import pack_row, render_table
 
-PACKAGE = "lilbee_engine_llama_cpp"
 CELL = "linux-x86_64-cpu"
-NAMED = f"The llama.cpp pack {_WHEEL_VERSION} for linux-x86_64-cpu is not published yet."
+NAMED = f"The llama.cpp pack {_PACK_VERSION} for linux-x86_64-cpu is not published yet."
 
 
 def make_pack(path: Path) -> str:
-    """A llama.cpp wheel with the three tools and the base library; returns its sha256."""
-    with zipfile.ZipFile(path, "w") as archive:
-        for tool in ("llama-server", "llama-swap", "gguf-parser"):
-            info = zipfile.ZipInfo(f"{PACKAGE}/bin/{tool}")
-            info.external_attr = (stat.S_IFREG | 0o755) << 16
-            archive.writestr(info, "#!/bin/sh\n")
-        archive.writestr(f"{PACKAGE}/libggml-base.so", "lib")
-        archive.writestr(f"{PACKAGE}-1.dist-info/METADATA", "License-Expression: MIT\n")
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    """A llama.cpp pack with the three tools and the base library; returns its sha256."""
+    others = [program(f"bin/{tool}") for tool in ("llama-swap", "gguf-parser")]
+    return make_archive(
+        path, tool="llama-server", extra=[*others, Member("lib/libggml-base.so", "lib")]
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -74,7 +75,7 @@ def _isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 
 def publish(monkeypatch: pytest.MonkeyPatch, sha: str) -> None:
-    file = wheel_name(EngineName.LLAMA, _WHEEL_VERSION, CELL)
+    file = pack_row(EngineName.LLAMA, _PACK_VERSION, CELL)
     table = render_table([(file, sha, 1)])
     monkeypatch.setattr(engine_manifest, "MANIFESTS", table)
 
@@ -98,6 +99,91 @@ def fetched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return calls
 
 
+@pytest.fixture
+def released(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Published linux files of both tools and a download that records each fetch."""
+    folder = tmp_path / "release"
+    folder.mkdir()
+    router = folder / "llama-swap_test_linux_amd64.tar.gz"
+    with tarfile.open(router, "w:gz") as archive:
+        for name, body in (("llama-swap", b"#!/bin/sh\n"), ("LICENSE.md", b"MIT License\n")):
+            info = tarfile.TarInfo(name)
+            info.size = len(body)
+            archive.addfile(info, io.BytesIO(body))
+    parser = folder / "gguf-parser-linux-amd64"
+    parser.write_bytes(b"#!/bin/sh\n")
+    files = {
+        EngineTool.LLAMA_SWAP: (router, tool_install.ArchiveKind.TAR_GZ),
+        EngineTool.GGUF_PARSER: (parser, tool_install.ArchiveKind.BARE),
+    }
+    for tool, (path, kind) in files.items():
+        data = path.read_bytes()
+        asset = tool_install.ToolAsset(
+            path.name, hashlib.sha256(data).hexdigest(), len(data), kind, tool.value
+        )
+        pinned = replace(tool_install.TOOLS[tool], assets={"linux-x86_64": asset})
+        monkeypatch.setitem(tool_install.TOOLS, tool, pinned)
+    calls: list[str] = []
+
+    def fake(url: str, dest: Path, size: int, **_signals: Any) -> Path:
+        calls.append(url.rsplit("/", 1)[-1])
+        dest.mkdir(parents=True, exist_ok=True)
+        copy = dest / calls[-1]
+        copy.write_bytes((folder / calls[-1]).read_bytes())
+        return copy
+
+    monkeypatch.setattr(tool_install, "download_url", fake)
+    monkeypatch.setattr(engine_service, "install_tool", tool_install.install_tool)
+    return calls
+
+
+def _go_offline(monkeypatch: pytest.MonkeyPatch) -> None:
+    def offline(*_args: object, **_kwargs: object) -> Path:
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(tool_install, "download_url", offline)
+    monkeypatch.setattr(first_use, "fetch_frozen", offline)
+
+
+def _install_by_service() -> None:
+    engine_service.install(EngineName.LLAMA.value)
+
+
+def _install_by_cli() -> None:
+    result = CliRunner().invoke(cli_app, ["engine", "install", "llama.cpp"])
+    assert result.exit_code == 0, result.output
+
+
+@pytest.mark.parametrize("install", [_install_by_service, _install_by_cli, resolve_llama_server])
+def test_installing_llama_cpp_leaves_both_tools_for_offline_use(
+    install: Callable[[], object], fetched, released, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An old copy on PATH loses to the installed download."""
+    monkeypatch.setattr(
+        binary_mod.shutil, "which", lambda name: None if name == "llama-server" else f"/old/{name}"
+    )
+    install()
+    assert sorted(released) == ["gguf-parser-linux-amd64", "llama-swap_test_linux_amd64.tar.gz"]
+    _go_offline(monkeypatch)
+    for tool, resolve in (
+        (EngineTool.LLAMA_SWAP, resolve_llama_swap),
+        (EngineTool.GGUF_PARSER, resolve_gguf_parser),
+    ):
+        assert resolve() == tool_install.tool_dir(tool) / tool.value
+
+
+def test_a_first_use_gives_the_server_when_a_tool_cannot_download(
+    fetched, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def offline(*_args: object, **_kwargs: object) -> Path:
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(tool_install, "download_url", offline)
+    assert resolve_llama_server().name == "llama-server"
+    for tool in ("llama-swap", "gguf-parser"):
+        assert f"{tool} was not installed" in caplog.text
+
+
 def test_a_missing_engine_installs_the_pack_once_and_the_launch_gets_the_server(fetched) -> None:
     first = resolve_llama_server()
     second = resolve_llama_server()
@@ -107,9 +193,12 @@ def test_a_missing_engine_installs_the_pack_once_and_the_launch_gets_the_server(
     assert fetched == [CELL]
 
 
-def test_the_sibling_tools_come_from_the_installed_pack(fetched) -> None:
-    resolve_llama_server()
-    assert resolve_gguf_parser().parent == resolve_llama_server().parent
+def test_an_installed_pack_does_not_stand_in_for_a_refused_helper_download(fetched) -> None:
+    """The pack can hold an older tool than the pin."""
+    server = resolve_llama_server()
+    assert (server.parent / "gguf-parser").is_file()
+    with pytest.raises(ProviderError, match=r"^gguf-parser binary not found"):
+        resolve_gguf_parser()
     assert fetched == [CELL]
 
 
@@ -122,10 +211,11 @@ def test_an_unpublished_pack_gives_the_named_error_and_says_there_is_nothing_to_
     assert excinfo.value.kind is ProviderErrorKind.NOT_FOUND
 
 
-def test_an_unpublished_pack_leaves_aux_tools_unknown_not_not_found() -> None:
-    with pytest.raises(ProviderError) as excinfo:
+def test_a_refused_helper_is_unknown_not_not_found_and_installs_no_pack(fetched) -> None:
+    with pytest.raises(ProviderError, match=r"^gguf-parser binary not found") as excinfo:
         resolve_engine_tool(EngineTool.GGUF_PARSER)
     assert excinfo.value.kind is ProviderErrorKind.UNKNOWN
+    assert fetched == []
 
 
 def test_a_pack_copied_into_the_cache_by_hand_is_used_without_a_download(
@@ -180,7 +270,7 @@ def test_a_failed_download_names_the_pack_to_copy(
 
     monkeypatch.setattr(first_use, "fetch_frozen", offline)
     with pytest.raises(
-        ProviderError, match=re.escape(f"Copy llama.cpp-{_WHEEL_VERSION}-cpu.whl")
+        ProviderError, match=re.escape(f"Copy llama.cpp-{_PACK_VERSION}-cpu{PACK_SUFFIX}")
     ) as caught:
         resolve_llama_server()
     assert str(caught.value).endswith(engine_install_hint())
@@ -201,46 +291,20 @@ def test_a_lazy_install_that_offline_mode_refuses_names_it_and_drops_the_install
         resolve_llama_server()
     text = str(caught.value)
     assert "because offline mode is on (HF_HUB_OFFLINE is set). Unset HF_HUB_OFFLINE" in text
-    assert f"Or copy llama.cpp-{_WHEEL_VERSION}-cpu.whl into " in text
+    assert f"Or copy llama.cpp-{_PACK_VERSION}-cpu{PACK_SUFFIX} into " in text
     assert text.endswith("and run the install again.")
     assert "lilbee engine install" not in text
-
-
-@pytest.mark.parametrize(
-    ("tool", "source"),
-    [
-        (EngineTool.LLAMA_SERVER, ""),
-        (EngineTool.GGUF_PARSER, " gguf-parser comes from the llama.cpp pack."),
-    ],
-    ids=["llama-server", "gguf-parser"],
-)
-def test_a_helper_refusal_says_the_tool_comes_from_the_llama_cpp_pack(
-    tool: EngineTool, source: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    publish(monkeypatch, make_pack(tmp_path / "w.whl"))
-
-    def offline(*_args: object, **_kwargs: object) -> Path:
-        raise OSError("no network")
-
-    monkeypatch.setattr(first_use, "fetch_frozen", offline)
-    with pytest.raises(ProviderError) as excinfo:
-        resolve_engine_tool(tool)
-    assert str(excinfo.value).startswith(f"{tool.value} binary not found.{source} ")
 
 
 def test_a_refused_router_install_names_the_router_not_the_llama_cpp_pack(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from lilbee.providers.fleet import router_install
+    from lilbee.providers.fleet import tool_install
 
-    def refused() -> Path:
-        raise router_install.RouterDownloadError("the router download failed")
+    def refused(_tool: EngineTool) -> Path:
+        raise tool_install.ToolDownloadError("the router download failed")
 
-    monkeypatch.setattr(router_install, "router_on_first_use", refused)
-    monkeypatch.setattr(binary_mod, "_bundled_tool", lambda _tool: None)
-    monkeypatch.setattr(binary_mod, "_installed_helper", lambda _tool: None)
-    monkeypatch.setattr(binary_mod, "_has_server", lambda: False)
-    monkeypatch.setattr(binary_mod.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(tool_install, "tool_on_first_use", refused)
     with pytest.raises(ProviderError) as excinfo:
         resolve_engine_tool(EngineTool.LLAMA_SWAP)
     assert str(excinfo.value).startswith("llama-swap binary not found. the router download failed")
@@ -311,7 +375,7 @@ def test_the_served_by_version_is_the_version_the_engine_list_shows(
 
     resolve_llama_server()
     listed = [b.version for b in engine_service.engine_list().builds if b.engine == "llama.cpp"]
-    assert listed == [_WHEEL_VERSION]
+    assert listed == [_PACK_VERSION]
     provider = RoutingProvider()
     served = served_by("org/chat-GGUF/chat.gguf", LLAMA, native=True)
     with caplog.at_level("INFO", logger="lilbee.providers.routing_provider"):
@@ -321,7 +385,7 @@ def test_the_served_by_version_is_the_version_the_engine_list_shows(
 
 
 def test_installing_the_pack_reports_bytes_and_retries_and_honours_cancel(
-    fetched, monkeypatch: pytest.MonkeyPatch
+    fetched, released, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     real = first_use.fetch_frozen
     seen: dict[str, Any] = {}
@@ -349,6 +413,68 @@ def test_installing_the_pack_reports_bytes_and_retries_and_honours_cancel(
     assert fetched == [CELL]
 
 
+def _tool_download_ends_in(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> tuple[list[float], list[str], list[object]]:
+    """A tool download that reports progress and one retry, then raises *error*."""
+    updates: list[float] = []
+    retries: list[str] = []
+    cancels: list[object] = []
+
+    def download(_tool: EngineTool, **signals: Any) -> Path:
+        cancels.append(signals["cancel"])
+        signals["on_progress"](1, 2)
+        signals["on_retry"](1, 3, "Transfer failed: reset")
+        raise error
+
+    monkeypatch.setattr(engine_service, "install_tool", download)
+    return updates, retries, cancels
+
+
+def _install_llama(updates: list[float], retries: list[str], cancel: threading.Event) -> None:
+    engine_service.install(
+        EngineName.LLAMA.value,
+        on_update=lambda p: updates.append(p.percent),
+        on_retry=retries.append,
+        cancel=cancel,
+    )
+
+
+def test_a_refused_tool_download_names_llama_cpp_and_was_heard(
+    fetched, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    updates, retries, cancels = _tool_download_ends_in(
+        monkeypatch, tool_install.ToolDownloadError("No network.")
+    )
+    cancel = threading.Event()
+    with pytest.raises(engine_service.EngineRefusedError) as refused:
+        _install_llama(updates, retries, cancel)
+    assert str(refused.value) == (
+        "Engine llama.cpp is installed, but the llama-swap router is not. No network."
+    )
+    assert updates == [50.0]
+    assert retries == ["Transfer failed: reset. Attempt 1 of 3 failed; trying again."]
+    assert cancels == [cancel]
+
+
+def test_a_cancel_during_the_tool_download_carries_the_installed_pack(
+    fetched, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    updates, retries, cancels = _tool_download_ends_in(monkeypatch, TaskCancelledError())
+    cancel = threading.Event()
+    with pytest.raises(engine_service.ToolCancelledError) as cancelled:
+        _install_llama(updates, retries, cancel)
+    built = cancelled.value.built
+    assert built.engine == EngineName.LLAMA.value
+    stored = EngineStore(engines_root(cfg.models_dir)).installed()
+    assert [(b.engine, b.version, b.backend) for b in stored] == [
+        (built.engine, built.version, built.backend)
+    ]
+    assert updates == [50.0]
+    assert retries == ["Transfer failed: reset. Attempt 1 of 3 failed; trying again."]
+    assert cancels == [cancel]
+
+
 def test_the_install_command_names_the_missing_pack_when_none_is_published() -> None:
     with pytest.raises(engine_service.EngineRefusedError, match="is not published yet"):
         engine_service.install(EngineName.LLAMA.value)
@@ -357,7 +483,7 @@ def test_the_install_command_names_the_missing_pack_when_none_is_published() -> 
 def test_a_host_older_than_the_floor_of_the_pack_gets_the_floor_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    file = wheel_name(EngineName.LLAMA, _WHEEL_VERSION, CELL, "2.28")
+    file = pack_row(EngineName.LLAMA, _PACK_VERSION, CELL, "2.28")
     monkeypatch.setattr(
         engine_manifest, "MANIFESTS", render_table([(file, make_pack(tmp_path / "w.whl"), 1)])
     )
@@ -382,9 +508,9 @@ def test_the_install_command_reports_a_lock_held_too_long(
 @pytest.mark.parametrize(
     ("engine", "version", "backend"),
     [
-        ("fx", _WHEEL_VERSION, "cpu"),
+        ("fx", _PACK_VERSION, "cpu"),
         ("llama.cpp", "0.0.1", "cpu"),
-        ("llama.cpp", _WHEEL_VERSION, "cuda"),
+        ("llama.cpp", _PACK_VERSION, "cuda"),
     ],
     ids=["other-engine", "old-version", "other-backend"],
 )
@@ -574,6 +700,16 @@ def test_a_wheel_that_is_not_a_zip_is_refused_by_name(
         engine_service.install(EngineName.LLAMA.value, broken)
 
 
+def test_a_llama_pack_with_a_link_is_refused_by_the_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pack = tmp_path / f"linked{PACK_SUFFIX}"
+    link = Member("bin/link", kind=Kind.SYMLINK, link="llama-server")
+    publish(monkeypatch, make_archive(pack, tool="llama-server", extra=[link]))
+    with pytest.raises(engine_service.EngineRefusedError, match="not a regular file"):
+        engine_service.install(EngineName.LLAMA.value, pack)
+
+
 def _own_server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, on_path: bool) -> Path:
     server = tmp_path / "my" / "llama-server"
     server.parent.mkdir()
@@ -589,73 +725,53 @@ def _own_server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, on_path: boo
 
 
 @pytest.mark.parametrize("on_path", [False, True], ids=["configured-path", "on-path"])
-@pytest.mark.parametrize(
-    ("tool", "command"),
-    [
-        (
-            EngineTool.GGUF_PARSER,
-            "go install github.com/gpustack/gguf-parser-go/cmd/gguf-parser@latest",
-        ),
-        (EngineTool.LLAMA_SWAP, "go install github.com/mostlygeek/llama-swap@latest"),
-    ],
-    ids=["gguf-parser", "llama-swap"],
-)
-def test_your_own_server_never_installs_a_pack_for_a_missing_helper(
+@pytest.mark.parametrize("tool", [EngineTool.GGUF_PARSER, EngineTool.LLAMA_SWAP])
+def test_your_own_server_gets_the_pinned_helper_and_no_pack(
     tool: EngineTool,
-    command: str,
     on_path: bool,
     fetched,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    pinned = tmp_path / "pinned" / tool.value
+    monkeypatch.setattr(binary_mod, "_download_on_first_use", lambda _tool: pinned)
     _own_server(monkeypatch, tmp_path, on_path=on_path)
-    with pytest.raises(ProviderError) as excinfo:
-        resolve_engine_tool(tool)
+    assert resolve_engine_tool(tool) == pinned
     assert fetched == []
-    assert excinfo.value.kind is ProviderErrorKind.UNKNOWN
-    assert f"Install {tool.value} with '{command}'" in str(excinfo.value)
-    assert "engine install" not in str(excinfo.value)
 
 
 @pytest.mark.parametrize("on_path", [False, True], ids=["configured-path", "on-path"])
 @pytest.mark.parametrize("tool", [EngineTool.GGUF_PARSER, EngineTool.LLAMA_SWAP])
-def test_an_installed_pack_gives_the_helper_even_with_your_own_server(
+def test_an_installed_pack_gives_no_helper_to_your_own_server(
     tool: EngineTool, on_path: bool, fetched, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pack_server = resolve_llama_server()
-    assert fetched == [CELL]
+    assert (pack_server.parent / tool.value).is_file()
     _own_server(monkeypatch, tmp_path, on_path=on_path)
-    assert resolve_engine_tool(tool) == pack_server.parent / tool.value
+    with pytest.raises(ProviderError, match=f"^{tool.value} binary not found"):
+        resolve_engine_tool(tool)
     assert fetched == [CELL]
 
 
-@pytest.mark.parametrize(
-    ("tool", "kind"),
-    [
-        (EngineTool.LLAMA_SERVER, ProviderErrorKind.NOT_FOUND),
-        (EngineTool.GGUF_PARSER, ProviderErrorKind.UNKNOWN),
-    ],
-    ids=["llama-server", "gguf-parser"],
-)
-def test_a_tool_the_install_does_not_supply_is_named_as_missing(
-    tool: EngineTool, kind: ProviderErrorKind, fetched, monkeypatch: pytest.MonkeyPatch
+def test_a_server_the_install_does_not_supply_is_named_as_missing(
+    fetched, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(binary_mod, "_first_use_tool", lambda _tool: None)
-    with pytest.raises(ProviderError, match=f"^{tool.value} binary not found") as excinfo:
-        resolve_engine_tool(tool)
-    assert excinfo.value.kind is kind
+    monkeypatch.setattr(binary_mod, "_first_use_server", lambda _tool: None)
+    with pytest.raises(ProviderError, match=r"^llama-server binary not found") as excinfo:
+        resolve_llama_server()
+    assert excinfo.value.kind is ProviderErrorKind.NOT_FOUND
     assert fetched == []
 
 
-def test_a_helper_on_path_loses_to_the_installed_pack(
+def test_a_helper_on_path_wins_over_the_installed_pack(
     fetched, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    pack_server = resolve_llama_server()
+    resolve_llama_server()
     on_path = tmp_path / "bin" / "gguf-parser"
     on_path.parent.mkdir()
     on_path.write_text("#!/bin/sh\n", encoding="utf-8")
     monkeypatch.setattr(binary_mod.shutil, "which", lambda name: str(on_path))
-    assert resolve_gguf_parser() == pack_server.parent / "gguf-parser"
+    assert resolve_gguf_parser() == on_path
 
 
 def test_the_installed_pack_beats_a_llama_server_on_the_path(
@@ -732,59 +848,6 @@ def test_the_install_command_fetches_the_pack_over_a_server_on_the_path(
     assert result.exit_code == 0, result.output
     assert fetched == [CELL]
     assert resolve_llama_server() != own_server
-
-
-def test_a_pack_install_makes_the_next_read_in_the_process_ask_the_new_parser(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import json
-
-    from lilbee.providers import gguf_meta
-
-    payload = {
-        "header": {
-            "metadataKV": [
-                {"key": "general.architecture", "valueType": 8, "value": "bert"},
-                {"key": "bert.embedding_length", "valueType": 4, "value": 1024},
-            ]
-        }
-    }
-    monkeypatch.setattr("lilbee.core.system.default_cache_dir", lambda: tmp_path / "cache")
-    monkeypatch.setattr(
-        "lilbee.providers.fleet.proc.run_bounded", lambda *a, **k: (json.dumps(payload), 0)
-    )
-    gguf_meta._METADATA_CACHE.clear()
-    gguf_meta._UNANSWERED.clear()
-    model = tmp_path / "m.gguf"
-    model.write_bytes(b"GGUF" + b"x" * 28)
-    # Nothing is published, so the first read finds no pack to install.
-    assert gguf_meta.read_gguf_metadata(model) is None
-    wheel = tmp_path / "given.whl"
-    publish(monkeypatch, make_pack(wheel))
-    first_use.install_pack(wheel)
-    assert gguf_meta.read_gguf_metadata(model) == {
-        "architecture": "bert",
-        "embedding_length": "1024",
-    }
-
-
-def test_a_bundled_server_never_installs_a_pack_for_a_missing_helper(
-    fetched, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    server = tmp_path / "wheel" / "llama-server"
-    server.parent.mkdir()
-    server.write_text("#!/bin/sh\n", encoding="utf-8")
-    monkeypatch.setattr(
-        binary_mod,
-        "_bundled_tool",
-        lambda tool: server if tool is EngineTool.LLAMA_SERVER else None,
-    )
-    monkeypatch.setattr(binary_mod.shutil, "which", lambda _name: None)
-    with pytest.raises(ProviderError) as excinfo:
-        resolve_engine_tool(EngineTool.GGUF_PARSER)
-    assert fetched == []
-    assert "go install github.com/gpustack/gguf-parser-go" in str(excinfo.value)
-    assert "engine install" not in str(excinfo.value)
 
 
 def test_a_failed_first_use_install_is_not_retried_in_the_same_process(
@@ -917,14 +980,6 @@ def test_a_server_that_can_launch_keeps_llama_cpp_out_of_the_missing_list(
     assert "llama.cpp" not in _list_json()["not_installed"]
 
 
-def test_a_helper_with_no_server_and_no_pack_installs_the_pack_on_first_use(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    parser = tmp_path / "gguf-parser"
-    monkeypatch.setattr(binary_mod, "_first_use_tool", lambda _tool: parser)
-    assert resolve_engine_tool(EngineTool.GGUF_PARSER) == parser
-
-
 def test_the_list_and_the_launch_agree_on_the_wheel(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -952,7 +1007,7 @@ def test_an_unreadable_computer_is_named_this_computer_in_the_unpublished_error(
     monkeypatch.setattr(runnable, "session_host", lambda: unreadable)
     with pytest.raises(ProviderError) as excinfo:
         resolve_llama_server()
-    assert f"The llama.cpp pack {_WHEEL_VERSION} for this computer is not published yet." in str(
+    assert f"The llama.cpp pack {_PACK_VERSION} for this computer is not published yet." in str(
         excinfo.value
     )
 

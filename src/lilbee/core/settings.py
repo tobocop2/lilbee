@@ -214,10 +214,20 @@ class WriteReceipt:
         )
 
 
-def update_values(data_root: Path, updates: dict[str, Any]) -> WriteReceipt:
-    """Batch update multiple keys in config.toml (single write); the receipt names what it set."""
+def update_values(
+    data_root: Path,
+    updates: dict[str, Any],
+    *,
+    check: Callable[[Mapping[str, Any]], None] | None = None,
+) -> WriteReceipt:
+    """Batch update multiple keys in config.toml (single write); the receipt names what it set.
+
+    ``check`` receives the file's values inside the write lock and raises to refuse the write.
+    """
     with _config_write_lock(data_root):
         current = load(data_root)
+        if check is not None:
+            check(current)
         receipt = WriteReceipt(
             frozenset(updates),
             {key: current[key] for key in updates if key in current},

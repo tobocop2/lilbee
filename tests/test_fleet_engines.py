@@ -17,7 +17,7 @@ from lilbee.catalog.types import DeclaredArch, ModelFormat
 from lilbee.core.config.enums import KvCacheType
 from lilbee.providers.fleet import adapters, cuda_runtime
 from lilbee.providers.fleet.engines import LLAMA, EngineName, LaunchRequest
-from lilbee.providers.fleet.engines.llama import _WHEEL_VERSION
+from lilbee.providers.fleet.engines.llama import _PACK_VERSION
 from lilbee.providers.fleet.launch import InstanceLaunch
 from lilbee.providers.fleet.memory_types import MemoryEstimate, MemoryKind, MemoryRequest
 from lilbee.providers.fleet.vram import GgufVramEstimate
@@ -59,7 +59,7 @@ def test_llama_identity_digests_the_binary(tmp_path: Path) -> None:
 
 def test_llama_pin_record_version_is_the_version_of_the_pack() -> None:
     record = LLAMA.pin_record()
-    assert record["version"] == LLAMA.pack_pin()["version"] == _WHEEL_VERSION
+    assert record["version"] == LLAMA.pack_pin()["version"] == _PACK_VERSION
     assert record["upstream_ref"] == LLAMA.pack_pin()["upstream_ref"] == ENGINE_LLAMA_CPP_REF
     assert record["upstream_ref"] != record["version"]
     assert set(record) == {

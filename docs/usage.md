@@ -89,8 +89,11 @@ contrast and layering are the same either way.
 A fresh install opens on the model catalog. Each card carries a fit chip that
 says whether the model runs on this machine. Pick a chat model and pull it; the
 first model you install becomes the active one, and a toast tells you chat is
-ready. Models pulled earlier from the CLI are adopted automatically, and that
-launch lands straight in chat.
+ready. A model that you pull from the command line, the HTTP API or MCP is also
+set when its role has no model, and the command says so. A pull never replaces a
+model that is already set. A pull with `--source remote` sets no model, because
+the external server owns that model. Models pulled earlier from the CLI are
+adopted automatically, and that launch lands straight in chat.
 
 An embedding model works the same way, but nothing asks for one up front. The
 first feature that needs one (Search mode, `/remember`, indexing) sends you to
@@ -775,7 +778,18 @@ lilbee --json wiki wipe --yes                  # delete every generated page and
   streams send a `search_degraded` event before the first token, and the MCP
   `search` tool returns `warnings` in its structured result. The first search
   after the engine pack installs on a computer with a GPU the pack cannot use
-  carries one more warning, with the code `gpu_not_served`, once.
+  carries one more warning, with the code `gpu_not_served`, once. The same code
+  appears in the engine health warnings when a model runs on the CPU although its
+  engine build and this computer have a GPU for it.
+- **Self-check names the device.** `lilbee self-check` prints where each model
+  runs: on the GPU with its layer count, partly on the GPU, on the CPU, or not
+  known. It says GPU only when the engine reports it. The check fails when the
+  engine build and the computer have a GPU and the model runs on the CPU. It
+  passes when the CPU is asked for (`n_gpu_layers = 0`, or a CPU placement), the
+  build is for the CPU, or the computer has no GPU that the build can use.
+  `--json` carries a `devices` object
+  with one entry for each model: `device` (`gpu`, `partial`, `cpu` or
+  `unknown`), `labels`, `layers` and `cpu_cause`.
 - **A failed notes save keeps the answer.** When a chat turn folds older turns
   into notes and the session cannot save them (for example, on a full disk),
   the client still gets the answer. `/api/chat` adds a warning with the code
@@ -816,7 +830,8 @@ lilbee --json wiki wipe --yes                  # delete every generated page and
 // for a pull from a remote server, progress events omit both and the done line sets both to null
 {"event": "progress", "model": "...", "bytes": 12345678, "total": 999999999, "format": "gguf", "engine": "llama.cpp"}
 {"event": "done", "model": "...", "installed": true, "format": "gguf", "engine": "llama.cpp"}
-// "warning" is optional: it is a string only when the pull could not confirm a vision projector
+// "role_set" is a string only when the pull filled a model setting, such as "embedding_model"
+// "warning" is a string only when the pull has something to tell you
 {"event": "done", "model": "...", "installed": true, "warning": "... is named as a vision model, but its repo lists no projector file."}
 ```
 
@@ -991,7 +1006,7 @@ Every TUI action is also a CLI command. Indexing and search need an embedding
 model installed first (the default Nomic v1.5 GGUF is fine):
 
 ```bash
-lilbee model pull nomic-ai/nomic-embed-text-v1.5-GGUF   # required before `lilbee add`
+lilbee model pull nomic-ai/nomic-embed-text-v1.5-GGUF   # sets the embedding model when none is set
 lilbee model browse                                     # pick a chat model interactively
 ```
 

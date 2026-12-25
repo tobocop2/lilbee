@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import shlex
-import stat
-import zipfile
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -40,6 +37,7 @@ from lilbee.providers.fleet.engines.mlx import MLX
 from lilbee.providers.fleet.memory_types import MemoryKind, MemoryRequest
 from lilbee.providers.fleet.model_memory import CHAT_RUNTIME_BYTES
 from lilbee.providers.roles import RoleTarget, WorkerRole
+from tests._archives import make_pack as make_archive
 from tests._published import publish
 from tests._safetensors import safetensors_bytes
 
@@ -525,13 +523,8 @@ def test_the_engine_list_names_mlx_only_on_apple_silicon_with_macos_14(
 
 
 def make_pack(path: Path) -> str:
-    """A wheel with one executable under pkg/bin and an MIT licence; returns its sha256."""
-    with zipfile.ZipFile(path, "w") as archive:
-        tool = zipfile.ZipInfo("pkg/bin/mlx-lm-server")
-        tool.external_attr = (stat.S_IFREG | 0o755) << 16
-        archive.writestr(tool, "#!/bin/sh\n")
-        archive.writestr("pkg-1.dist-info/METADATA", "License-Expression: MIT\n")
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    """A pack with one executable in bin and an MIT licence; returns its sha256."""
+    return make_archive(path, tool="mlx-lm-server")
 
 
 def test_a_published_pack_states_the_gate_floor_and_installs_its_tool(
@@ -540,16 +533,16 @@ def test_a_published_pack_states_the_gate_floor_and_installs_its_tool(
     monkeypatch.setattr(cfg, "models_dir", tmp_path / "models")
     monkeypatch.setattr(runnable, "session_host", lambda: host("Darwin", "arm64", "15.2"))
     assert EngineName.MLX not in installed_engines()
-    sha = make_pack(tmp_path / "pack.whl")
+    sha = make_pack(tmp_path / "pack.tar.gz")
     publish(monkeypatch, EngineName.MLX, sha)
     pin = MLX.pin_record()
     assert {row["min_os"] for row in pin["platforms"].values()} == {"14.0"}
     lock = PinLock(
         pin["engine"], pin["version"], pin["backend"], {}, ("MIT",), sha, "mlx-lm-server"
     )
-    EngineStore(engines_root(cfg.models_dir)).install_from_wheel(lock, tmp_path / "pack.whl")
+    EngineStore(engines_root(cfg.models_dir)).install_from_archive(lock, tmp_path / "pack.tar.gz")
     assert EngineName.MLX in installed_engines()
-    assert MLX.binary().parts[-3:] == ("pkg", "bin", "mlx-lm-server")
+    assert MLX.binary().parts[-2:] == ("bin", "mlx-lm-server")
     assert "mlx 0.32.2" in MLX.identity(MLX.binary())
 
 
@@ -567,7 +560,7 @@ def test_binary_reports_two_builds_of_one_pin_as_a_provider_error(
 
     monkeypatch.setattr(cfg, "models_dir", tmp_path / "models")
     monkeypatch.setattr(runnable, "session_host", lambda: host("Darwin", "arm64", "15.2"))
-    sha = make_pack(tmp_path / "pack.whl")
+    sha = make_pack(tmp_path / "pack.tar.gz")
     publish(monkeypatch, EngineName.MLX, sha)
     monkeypatch.setattr(EngineStore, "complete_build", conflict)
     with pytest.raises(ProviderError, match="two builds of mlx"):

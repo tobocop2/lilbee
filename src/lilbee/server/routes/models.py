@@ -145,7 +145,8 @@ async def models_pull_route(data: PullRequest) -> Stream:
     """Pull a model with streaming SSE progress events.
 
     Progress and done events of a native pull carry ``format``, the weight format, and
-    ``engine``, the engine that runs it (null when none does).
+    ``engine``, the engine that runs it (null when none does). A native pull sets
+    the model of an empty role, and the done event names it in ``role_set``.
     """
     # Validate before opening the stream so an unsupported arch is a real 409, not
     # an in-stream abort after the 200 SSE headers have flushed. An unknown source

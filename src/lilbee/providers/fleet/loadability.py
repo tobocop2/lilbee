@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import subprocess
 
@@ -17,9 +18,9 @@ log = logging.getLogger(__name__)
 
 _FLAG_HF_REPO = "--hf-repo"
 _FLAG_HF_FILE = "--hf-file"
-# Named for what it carries: a constant spelled with "token" trips the
-# hardcoded-credential lint.
-_FLAG_AUTH = "--token"
+# The parser reads the HuggingFace token from this variable. An argument would put the
+# token in the process list.
+_AUTH_ENV = "HF_TOKEN"
 _FLAG_JSON = "--json"
 _FLAG_SKIP_ESTIMATE = "--skip-estimate"
 
@@ -47,7 +48,7 @@ _PROBE_TIMEOUT_S = 120
 _PROBE_KILL_WAIT_S = 5.0
 
 
-def _run_parser(argv: list[str]) -> tuple[str, int] | None:
+def _run_parser(argv: list[str], env: dict[str, str] | None) -> tuple[str, int] | None:
     """(merged output, exit code) from one parser run, or None if it would not run."""
     try:
         return run_bounded(
@@ -56,6 +57,7 @@ def _run_parser(argv: list[str]) -> tuple[str, int] | None:
             kill_wait_s=_PROBE_KILL_WAIT_S,
             merge_stderr=True,
             label=_PARSER_LABEL,
+            env=env,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         log.debug("Loadability probe did not run: %s", exc)
@@ -73,10 +75,8 @@ def _named_quant(detail: str) -> str:
 def assert_engine_can_load(hf_repo: str, filename: str, token: HfToken = None) -> None:
     """Raise :class:`UnsupportedQuantError` when the engine cannot decode *filename*.
 
-    gguf-parser is the engine's own reader, built from the same pin as
-    llama-server, so the types it accepts are the binary's rather than a table
-    lilbee would have to keep in step. It range-reads the header and downloads
-    none of the weights.
+    gguf-parser is a pinned release, so lilbee keeps no table of tensor types of
+    its own. It range-reads the header and downloads none of the weights.
 
     Anything that is not a tensor failure (a 404, DNS, an expired token) is not a
     verdict: the probe stays quiet and lets the download report the real problem,
@@ -97,9 +97,8 @@ def assert_engine_can_load(hf_repo: str, filename: str, token: HfToken = None) -
         _FLAG_JSON,
         _FLAG_SKIP_ESTIMATE,
     ]
-    if token:
-        argv += [_FLAG_AUTH, token]
-    first = _run_parser(argv)
+    env = {**os.environ, _AUTH_ENV: token} if token else None
+    first = _run_parser(argv, env)
     if first is None:
         return
     output, returncode = first
@@ -114,7 +113,7 @@ def assert_engine_can_load(hf_repo: str, filename: str, token: HfToken = None) -
     # A header runs to megabytes and a read cut short partway through reports as
     # a parse failure, indistinguishable by its wording from a real refusal. A
     # verdict is a property of the file and repeats; a truncated read does not.
-    second = _run_parser(argv)
+    second = _run_parser(argv, env)
     if second is None or second[1] == 0:
         log.debug(
             "Loadability probe failed once for %s/%s: %s", hf_repo, filename, redact_output(detail)

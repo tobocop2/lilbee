@@ -9,6 +9,7 @@ from textual.widgets import Static
 from lilbee.app.models import PullResult, PullStatus
 from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.types import ModelTask
+from lilbee.core.config import cfg
 from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
 
@@ -44,6 +45,8 @@ async def test_download_shows_the_pull_warning_as_a_warning_toast(
         model="acme/vl-GGUF", source="native", status=PullStatus.OK, warning=warning
     )
     monkeypatch.setattr("lilbee.app.models.pull_model_data", lambda *a, **kw: result)
+    # A set chat model, so the finished download adds no toast of its own.
+    monkeypatch.setattr(cfg, "chat_model", "acme/set-GGUF/set.gguf")
     async with _App().run_test(size=(120, 40)) as pilot:
         toasts: list[tuple[str, str]] = []
         monkeypatch.setattr(

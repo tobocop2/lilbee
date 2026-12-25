@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from dataclasses import replace
 from unittest.mock import patch
 
@@ -38,33 +37,12 @@ def _chat_model(repo: str = "acme/llama-GGUF") -> CatalogModel:
     )
 
 
-async def _enqueue_and_capture(pilot, screen, model):
-    """Run _enqueue_download against a recording task bar; return its on_success."""
-    captured: dict[str, object] = {}
-
-    def _record(m, *, allow_unsupported=False, on_success=None, **_kw):
-        captured["on_success"] = on_success
-        return "task-id"
-
-    pilot.app.task_bar.start_download = _record  # type: ignore[method-assign]
-    screen._enqueue_download(model)
-    await pilot.pause()
-    return captured["on_success"]
-
-
 async def test_first_chat_download_becomes_active_and_toasts() -> None:
-    from lilbee.cli.tui.screens.catalog import CatalogScreen
-
     original = cfg.chat_model
     cfg.chat_model = ""
     try:
         async with _App().run_test(size=(120, 40)) as pilot:
-            screen = CatalogScreen()
-            await pilot.app.push_screen(screen)
-            await pilot.pause()
             model = _chat_model()
-            on_success = await _enqueue_and_capture(pilot, screen, model)
-            assert on_success is not None
 
             with (
                 patch.object(
@@ -74,8 +52,7 @@ async def test_first_chat_download_becomes_active_and_toasts() -> None:
                 ) as set_active,
                 patch.object(pilot.app, "notify") as notify,
             ):
-                # on_success runs on the download worker thread, as in production.
-                await asyncio.to_thread(on_success)
+                pilot.app.task_bar._adopt_download(model)
                 await pilot.pause()
             set_active.assert_called_once_with("chat_model", model.ref)
             assert any(
@@ -86,21 +63,14 @@ async def test_first_chat_download_becomes_active_and_toasts() -> None:
 
 
 async def test_first_download_of_another_format_adopts_the_pull_reference() -> None:
-    from lilbee.cli.tui.screens.catalog import CatalogScreen
-
     original = cfg.chat_model
     cfg.chat_model = ""
     try:
         async with _App().run_test(size=(120, 40)) as pilot:
-            screen = CatalogScreen()
-            await pilot.app.push_screen(screen)
-            await pilot.pause()
             model = replace(_chat_model(), format=ModelFormat.SAFETENSORS)
-            on_success = await _enqueue_and_capture(pilot, screen, model)
-            assert on_success is not None
 
             with patch.object(LilbeeApp, "set_active_model") as set_active:
-                await asyncio.to_thread(on_success)
+                pilot.app.task_bar._adopt_download(model)
                 await pilot.pause()
             # The bare repo would resolve to the GGUF file the user did not download.
             assert model.ref == "acme/llama-GGUF"
@@ -110,19 +80,14 @@ async def test_first_download_of_another_format_adopts_the_pull_reference() -> N
 
 
 async def test_a_later_download_does_not_steal_the_role() -> None:
-    from lilbee.cli.tui.screens.catalog import CatalogScreen
-
     original = cfg.chat_model
     cfg.chat_model = "owner/existing-GGUF/existing.Q4_K_M.gguf"
     try:
         async with _App().run_test(size=(120, 40)) as pilot:
-            screen = CatalogScreen()
-            await pilot.app.push_screen(screen)
-            await pilot.pause()
-            on_success = await _enqueue_and_capture(pilot, screen, _chat_model())
+            model = _chat_model()
 
             with patch.object(LilbeeApp, "set_active_model") as set_active:
-                await asyncio.to_thread(on_success)
+                pilot.app.task_bar._adopt_download(model)
                 await pilot.pause()
             set_active.assert_not_called()
     finally:

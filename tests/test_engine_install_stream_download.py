@@ -8,12 +8,10 @@ arrives while bytes flow.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
-import stat
+import random
 import threading
 import time
-import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +29,7 @@ from lilbee.server.handlers.engines import (
     cancel_engine_install,
     engine_install_stream,
 )
+from tests._archives import Member, make_pack
 from tests._release_server import ReleaseServer
 from tests.conftest import make_mock_services
 from tests.server.conftest import parse_sse_events
@@ -51,16 +50,9 @@ PIECE_SECONDS = 0.05
 WAIT = 10.0
 
 
-def _padded_wheel(path: Path, size: int) -> str:
-    """A wheel with one executable, an MIT licence and *size* bytes of padding; its sha256."""
-    package = "lilbee_engine_fx"
-    with zipfile.ZipFile(path, "w") as archive:
-        tool = zipfile.ZipInfo(f"{package}/bin/server")
-        tool.external_attr = (stat.S_IFREG | 0o755) << 16
-        archive.writestr(tool, "#!/bin/sh\n")
-        archive.writestr(f"{package}/pad.bin", bytes(size))
-        archive.writestr(f"{package}-1.dist-info/METADATA", "License-Expression: MIT\n")
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+def _padded_pack(path: Path, size: int) -> str:
+    """A pack with one executable and *size* bytes that do not compress; its sha256."""
+    return make_pack(path, extra=[Member("pad.bin", random.Random(0).randbytes(size))])
 
 
 @pytest.fixture(autouse=True)
@@ -78,11 +70,11 @@ def slow_pack(
 ):
     """The pack of the engine on a server that sends one piece per tick; the whole takes seconds."""
     monkeypatch.setattr(hub_constants, "DOWNLOAD_CHUNK_SIZE", PIECE)
-    wheel = tmp_path / "slow.whl"
-    sha = _padded_wheel(wheel, PACK_BYTES)
-    release.files["/fx.whl"] = wheel.read_bytes()
+    pack = tmp_path / "slow.tar.gz"
+    sha = _padded_pack(pack, PACK_BYTES)
+    release.files["/fx.tar.gz"] = pack.read_bytes()
     release.pace = PIECE_SECONDS
-    cells = _cell(f"{release.url}/fx.whl", sha, size=wheel.stat().st_size)
+    cells = _cell(f"{release.url}/fx.tar.gz", sha, size=pack.stat().st_size)
     monkeypatch.setitem(choice.ADAPTERS, ENGINE, StandIn(sha, cells=cells))  # type: ignore[arg-type]
     return release
 
@@ -207,13 +199,13 @@ class TestACancelAfterTheBuildIsInstalled:
         """A router install that waits for the test, then reports one chunk of progress."""
         arrived, go = threading.Event(), threading.Event()
 
-        def router(**signals: Any) -> Path:
+        def router(_tool: str, **signals: Any) -> Path:
             arrived.set()
             assert go.wait(WAIT)
             signals["on_progress"](1, 2)
             raise AssertionError("the router saw no cancel")
 
-        monkeypatch.setattr(engine_service, "install_router", router)
+        monkeypatch.setattr(engine_service, "install_tool", router)
         return arrived, go
 
     def test_the_service_keeps_the_build_and_says_so(
@@ -221,14 +213,14 @@ class TestACancelAfterTheBuildIsInstalled:
         good: Path,  # noqa: F811
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        def router(**_signals: Any) -> Path:
+        def router(_tool: str, **_signals: Any) -> Path:
             raise TaskCancelledError
 
-        monkeypatch.setattr(engine_service, "install_router", router)
+        monkeypatch.setattr(engine_service, "install_tool", router)
         with pytest.raises(TaskCancelledError) as caught:
             engine_service.install(ENGINE.value, good)
 
-        assert isinstance(caught.value, engine_service.RouterCancelledError)
+        assert isinstance(caught.value, engine_service.ToolCancelledError)
         built = caught.value.built
         assert (built.engine, built.version, built.backend) == (ENGINE.value, VERSION, "cpu")
         assert _builds() == [(ENGINE.value, VERSION, "cpu")]
@@ -251,7 +243,7 @@ class TestACancelAfterTheBuildIsInstalled:
         assert name == "done" and "cancelled" not in body
         assert (body["engine"], body["version"], body["backend"]) == (ENGINE.value, VERSION, "cpu")
         assert body["note"] == (
-            "The engine is installed. The router that starts it is not. Install again."
+            "The engine is installed. A tool that it needs is not. Install again."
         )
         assert _builds() == [(ENGINE.value, VERSION, "cpu")]
         assert await _freed()

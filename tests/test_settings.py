@@ -465,7 +465,7 @@ class TestApplySettingsRollback:
         a_mutated = threading.Event()
         b_finished = threading.Event()
 
-        def fake_update_values(data_root, updates):
+        def fake_update_values(data_root, updates, *, check=None):
             if updates.get("top_k") == value_a:
                 a_mutated.set()
                 # Give a concurrent writer a bounded window to run to completion
@@ -2711,9 +2711,9 @@ class TestResolverIsTheOnlyWriter:
         writes: list[dict] = []
         undone: list[dict] = []
 
-        def _update(data_root, updates):
+        def _update(data_root, updates, *, check=None):
             writes.append(dict(updates))
-            return real_update(data_root, updates)
+            return real_update(data_root, updates, check=check)
 
         def _revert(data_root, receipt):
             undone.append(dict(receipt.before))
@@ -2766,7 +2766,7 @@ class TestResolverIsTheOnlyWriter:
         settings.overlay_persisted_settings(root)
         before_text = (root / "config.toml").read_text(encoding="utf-8")
 
-        def _file_changed(_data_root, _updates):
+        def _file_changed(_data_root, _updates, *, check=None):
             raise settings.ConfigChangedWhileReadError("config.toml changed while it was read")
 
         monkeypatch.setattr(appset.persistent_settings, "update_values", _file_changed)
@@ -3344,6 +3344,7 @@ class TestHeaderSecretWrite:
         written.assert_called_once_with(
             appset.cfg.data_root,
             {key: "sk-FakeKey-0123_abc"},  # pragma: allowlist secret
+            check=None,
         )
 
     def test_a_bad_secret_in_a_batch_refuses_the_whole_batch(self, monkeypatch) -> None:

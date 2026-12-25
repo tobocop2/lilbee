@@ -491,6 +491,7 @@ class _Proc:
         self.exits = exits
         self.stubborn = stubborn
         self.events: list[str] = []
+        self.pid = 4321
 
     def poll(self) -> int | None:
         return 1 if self.exits else None
@@ -550,6 +551,18 @@ class TestAsk:
         assert str(model) in argv
         assert argv[-2:] == ["--port", served["engine"].url.rsplit(":", 1)[1]]
         assert served["proc"].events == ["terminate", "wait"]
+
+    def test_the_stopped_server_releases_its_death_pipe(
+        self, served: dict[str, Any], model: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        released: list[tuple[int, list[str]]] = []
+        monkeypatch.setattr(
+            canary_serve,
+            "release_death_pipe",
+            lambda pid: released.append((pid, list(served["proc"].events))),
+        )
+        canary_serve.ask(FAKE, WorkerRole.EMBED, model, RoleTarget.CPU)
+        assert released == [(4321, ["terminate", "wait"])]
 
     def test_a_gpu_target_offers_every_layer_and_the_cpu_none(
         self, served: dict[str, Any], model: Path, monkeypatch: pytest.MonkeyPatch

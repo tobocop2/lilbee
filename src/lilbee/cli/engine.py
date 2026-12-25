@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import Annotated, TypeVar
+from typing import Annotated
 
 import typer
 from rich.progress import BarColumn, TextColumn
@@ -34,7 +34,6 @@ engine_app = typer.Typer(
     no_args_is_help=True,
 )
 
-_Result = TypeVar("_Result")
 _STOPPED = "Stopped the engine and freed its memory."
 _NOTHING_RUNNING = "No engine is running."
 
@@ -99,11 +98,11 @@ def list_builds() -> None:
             console.print(f"{name} not installed{clause}", soft_wrap=True)
     for error in view.damaged:
         console.print(str(error), soft_wrap=True)
+    if view.notice:
+        console.print(view.notice, soft_wrap=True, markup=False)
     _print_server_build(view.server_build)
     if view.experimental():
         console.print(EXPERIMENTAL_NOTE, soft_wrap=True)
-    if view.notice:
-        console.print(view.notice, soft_wrap=True)
     _print_engines_folder()
 
 
@@ -112,16 +111,18 @@ def install(
     name: str = typer.Argument(
         EngineName.LLAMA.value, help="Engine name, as 'lilbee engine roles' shows it."
     ),
-    wheel: Annotated[
+    archive: Annotated[
         Path | None,
-        typer.Option("--wheel", help="Install from this wheel file instead of the packs folder."),
+        typer.Option(
+            "--archive", help="Install from this pack archive instead of the packs folder."
+        ),
     ] = None,
 ) -> None:
-    """Install an engine build from its wheel or from a pack in the packs folder."""
-    if wheel is not None and not wheel.is_file():
+    """Install an engine build from a pack archive, the packs folder or its release."""
+    if archive is not None and not archive.is_file():
         raise _refuse(
             "engine install",
-            engine_service.EngineRefusedError(f"{wheel} is not a file. Name a wheel file."),
+            engine_service.EngineRefusedError(f"{archive} is not a file. Name a pack archive."),
         )
     err = PlainConsole(stderr=True)
     try:
@@ -139,7 +140,7 @@ def install(
                 progress.update(task_id, completed=p.percent, detail=p.detail)
 
             built = engine_service.install(
-                name, wheel, on_update=on_update, on_retry=lambda text: err.print(text)
+                name, archive, on_update=on_update, on_retry=lambda text: err.print(text)
             )
     except engine_service.EngineRefusedError as exc:
         raise _refuse("engine install", exc) from exc
@@ -160,44 +161,6 @@ def install(
         console.print(built.note)
 
 
-_YES_OPTION = typer.Option(
-    False, "--yes", help="Confirm a change that can make the index vectors unusable."
-)
-
-
-@engine_app.command("update")
-def update(
-    name: str | None = typer.Argument(
-        None, help="Engine name, as 'lilbee engine list' shows it. Omit to update every engine."
-    ),
-    yes: bool = _YES_OPTION,
-) -> None:
-    """Update installed engine builds to the newest pack that fits this lilbee."""
-    err = PlainConsole(stderr=True)
-    try:
-        changed = _confirming(
-            lambda confirmed: engine_service.update(
-                name, on_retry=lambda text: err.print(text), confirmed=confirmed
-            ),
-            yes,
-        )
-    except engine_service.EngineRefusedError as exc:
-        raise _refuse("engine update", exc) from exc
-    if cfg.json_mode:
-        json_out(
-            {
-                "command": "engine update",
-                "updated": [change.label for change in changed],
-                "engines_folder": str(engine_service.engines_folder()),
-            }
-        )
-        return
-    for change in changed:
-        console.print(engine_service.UPDATE_DONE.format(change=change.label), soft_wrap=True)
-    if not changed:
-        console.print(engine_service.NO_UPDATES)
-
-
 def _refuse(command: str, exc: Exception) -> typer.Exit:
     """Show a refusal from the engine service on the surface and return the exit."""
     if cfg.json_mode:
@@ -212,7 +175,12 @@ def _refuse(command: str, exc: Exception) -> typer.Exit:
     return typer.Exit(1)
 
 
-def _confirming(action: Callable[[bool], _Result], yes: bool) -> _Result:
+_YES_OPTION = typer.Option(
+    False, "--yes", help="Confirm a change that can make the index vectors unusable."
+)
+
+
+def _confirming(action: Callable[[bool], str], yes: bool) -> str:
     """Run *action*; ask once to confirm, or refuse and name ``--yes`` when none can answer."""
     try:
         return action(yes)

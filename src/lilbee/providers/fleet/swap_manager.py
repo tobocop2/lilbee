@@ -33,13 +33,13 @@ from lilbee.core.health_warnings import HealthWarning, WarningCode
 from lilbee.parent_monitor import boot_identity, linux_age_s, linux_start_stamp, macos_start_stamp
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.binary import (
-    ROUTER_GO_INSTALL,
     engine_pin,
     resolve_llama_swap,
     router_release,
 )
 from lilbee.providers.fleet.build_use import BuildHolds, builds_run_by
 from lilbee.providers.fleet.child_guard import release_death_pipe, spawn_bound_child
+from lilbee.providers.fleet.device_use import DeviceReport, cpu_cause
 from lilbee.providers.fleet.engine_store import engines_root
 from lilbee.providers.fleet.gpu_backends.process_memory import (
     HeldMemory,
@@ -52,9 +52,15 @@ from lilbee.providers.fleet.launch import InstanceLaunch, role_model_prefix
 from lilbee.providers.fleet.planning import clear_ctx_downshift, log_role_launches
 from lilbee.providers.fleet.readback import (
     MEMORY_FLAG,
+    DeviceEvidence,
+    DeviceUse,
     check_launch,
     check_memory_report,
+    cpu_run_warning,
     engine_log_of,
+    log_evidence,
+    memory_evidence,
+    merge_evidence,
     report_missing_log,
 )
 from lilbee.providers.fleet.redact import redact_output
@@ -113,7 +119,7 @@ def _raise_open_file_limit() -> None:
 
 
 _HOST = "127.0.0.1"
-# Where a router older than ROUTER_FLOOR is replaced from, beside ROUTER_GO_INSTALL.
+# Where a router older than ROUTER_FLOOR is replaced from.
 _ROUTER_RELEASES_URL = "https://github.com/mostlygeek/llama-swap/releases"
 # One llama-swap per swap group: the group name lands in the config filename so
 # each group's processes are identified (and stopped) by their own config path,
@@ -364,6 +370,8 @@ class SwapManager:
         # The file each member's engine writes its own log to; a member with none has
         # its output in this group's llama-swap log.
         self._engine_logs: dict[str, Path] = {}
+        # The engine of each role of the last start, which says what its build can use.
+        self._engines: Mapping[WorkerRole, EngineAdapter] = {}
         # Placement divergences by model id, surfaced on health. Guarded because
         # role_ready probes off the provider lock while health reads anytime.
         self._placement_warnings: dict[str, HealthWarning] = {}
@@ -458,6 +466,7 @@ class SwapManager:
             launches
         )
         self._launch_by_model = {launch.model_id: launch for launch in launches}
+        self._engines = dict(engines)
         self._engine_logs = {}
         for launch in launches:
             log_path = engine_log_of(engines[launch.role], launch, self._log_path.parent)
@@ -550,9 +559,8 @@ class SwapManager:
                 ),
                 remedy=(
                     f"Replace the file at {router} with llama-swap v{ROUTER_FLOOR} or later. "
-                    f"Download it from {_ROUTER_RELEASES_URL}, or run '{ROUTER_GO_INSTALL}' "
-                    f"and copy the llama-swap file from your Go bin folder to {router}. "
-                    "Then restart lilbee."
+                    f"Download it from {_ROUTER_RELEASES_URL}, or remove the file so that "
+                    "lilbee downloads its pinned router. Then restart lilbee."
                 ),
             )
             log.warning("%s", warning.line)
@@ -725,13 +733,20 @@ class SwapManager:
         if MEMORY_FLAG in launch.argv:
             self._check_memory_estimate(model_id, launch, generation)
             return
-        # An engine that writes no log of its own has no file to read back.
+        # An engine that writes no log of its own has no estimate to read back.
         if model_id not in self._engine_logs:
+            self._note_cpu_run(model_id, launch, generation, self._logged_evidence(model_id))
             return
         # The engine is ready, so a missing log is not "too early" any more.
         if report_missing_log(self._log_path.parent, model_id, launch.role):
             return
+        evidence = self._logged_evidence(model_id)
+        # A CPU run that was asked for has no GPU estimate to compare.
+        if evidence.use is DeviceUse.CPU and self._expects_cpu(launch):
+            return
+        # A plan made with no device expects no GPU bytes, so there is nothing to compare.
         if launch.est_vram_bytes <= 0:
+            self._note_cpu_run(model_id, launch, generation, evidence)
             return
         spills: list[HealthWarning] = []
         warning = check_launch(
@@ -758,14 +773,9 @@ class SwapManager:
         not answer after the engine took the flag is reported, not swallowed --
         it is this mode's analog of a ready engine that wrote no log.
         """
-        port = self._member_port_by_model.get(model_id)
-        if port is None:  # bound to another process's engine; nothing was planned here
-            return
-        try:
-            resp = _probe_client().get(f"http://{_HOST}:{port}/memory", timeout=_PROBE_TIMEOUT_S)
-            payload = resp.json() if resp.status_code == httpx.codes.OK else None
-        except (httpx.HTTPError, ValueError):
-            payload = None
+        if model_id not in self._member_port_by_model:
+            return  # bound to another process's engine; nothing was planned here
+        payload = self._memory_payload(model_id)
         if payload is None:
             log.warning(
                 "The %s engine was launched with %s but its /memory endpoint did not "
@@ -774,8 +784,10 @@ class SwapManager:
                 launch.role.value,
                 MEMORY_FLAG,
             )
+        evidence = merge_evidence(self._logged_evidence(model_id), memory_evidence(payload))
+        if self._note_cpu_run(model_id, launch, generation, evidence):
             return
-        if launch.est_vram_bytes <= 0:
+        if payload is None or launch.est_vram_bytes <= 0:
             return
         spills: list[HealthWarning] = []
         warning = check_memory_report(
@@ -788,6 +800,62 @@ class SwapManager:
             spills,
         )
         self._record_findings(model_id, generation, warning, spills)
+
+    def _memory_payload(self, model_id: str) -> object:
+        """The ``GET /memory`` answer of *model_id*'s server, or None when there is none."""
+        port = self._member_port_by_model.get(model_id)
+        if port is None:
+            return None
+        try:
+            resp = _probe_client().get(f"http://{_HOST}:{port}/memory", timeout=_PROBE_TIMEOUT_S)
+            return resp.json() if resp.status_code == httpx.codes.OK else None
+        except (httpx.HTTPError, ValueError):
+            return None
+
+    def _logged_evidence(self, model_id: str) -> DeviceEvidence:
+        """The device evidence in *model_id*'s output.
+
+        An engine with no log of its own writes to the router's log, which names no
+        member, so it is read only when this group has one member.
+        """
+        path, offset = self._engine_logs.get(model_id), 0
+        if path is None:
+            if len(self._launch_by_model) != 1:
+                return log_evidence("")
+            path, offset = self._log_path, self._log_offset
+        try:
+            with path.open("rb") as handle:
+                handle.seek(offset)
+                return log_evidence(handle.read().decode("utf-8", errors="replace"))
+        except OSError:
+            return log_evidence("")
+
+    def _expects_cpu(self, launch: InstanceLaunch) -> bool:
+        """True when *launch* is meant to run on the CPU."""
+        return cpu_cause(self._engines[launch.role], launch) is not None
+
+    def _note_cpu_run(
+        self, model_id: str, launch: InstanceLaunch, generation: int, evidence: DeviceEvidence
+    ) -> bool:
+        """True for a CPU run; records the warning when a GPU run was expected."""
+        if evidence.use is not DeviceUse.CPU:
+            return False
+        if not self._expects_cpu(launch):
+            warning = cpu_run_warning(launch.role, launch.model)
+            self._record_findings(model_id, generation, warning, [])
+        return True
+
+    def device_report(self, role: WorkerRole) -> DeviceReport:
+        """What the running engine of *role* did; call it before the engine stops."""
+        model_id, launch = next(
+            (model_id, launch)
+            for model_id, launch in self._launch_by_model.items()
+            if launch.role is role
+        )
+        evidence = self._logged_evidence(model_id)
+        if MEMORY_FLAG in launch.argv:
+            evidence = merge_evidence(evidence, memory_evidence(self._memory_payload(model_id)))
+        return DeviceReport(evidence, cpu_cause(self._engines[role], launch))
 
     def _record_findings(
         self,

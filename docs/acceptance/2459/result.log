@@ -1,0 +1,81 @@
+db9cffd80df56eb2d3f6c245844e99271c0103881d092d687aae3ed071106e03  <work>/wheels/lilbee_engine_llama_cpp-1.12032.1-3.rocm-py3-none-manylinux_2_34_x86_64.whl
+9d2f7a2b91e9f0700f3965477a1356183e36b5441c2c8ba0606349f5d700bda8  <work>/wheels/lilbee_engine_llama_cpp-1.13614.1-3.rocm-py3-none-manylinux_2_34_x86_64.whl
+4c5dfa351e8baa59e99df0b08cf0ec097f97a5c9cdfdf80ebcb5665cfb90770b  <work>/wheels/lilbee_engine_llama_cpp-1.12032.1-3.cpu-py3-none-manylinux_2_34_x86_64.whl
+== why the check is blind: what llama-server links
+rocm-1.12032.1: ldd llama-server HIP sonames: 0
+rocm-1.12032.1: ldd libggml-hip.so HIP sonames: 4
+rocm-1.13614.1: ldd llama-server HIP sonames: 0
+rocm-1.13614.1: ldd libggml-hip.so HIP sonames: 4
+   E-output [ROCm 1.12032.1 pack, AMD card] SELF-CHECK PASSED
+   E-output [ROCm 1.12032.1 pack, AMD card] WARNING lilbee.providers.fleet.planning: This host has a AMD GPU but the engine's device probe (<work>/packs/rocm-1.12032.1/lilbee_engine_llama_cpp/bin/llama-server --list-devices) reported none; placement is falling back to 
+   E-output [ROCm 1.12032.1 pack, AMD card] WARNING lilbee.providers.fleet.planning: This host has a AMD GPU but the engine's device probe (<work>/packs/rocm-1.12032.1/lilbee_engine_llama_cpp/bin/llama-server --list-devices) reported none; placement is falling back to 
+   E-output [ROCm 1.12032.1 pack, no GPU on the host] SELF-CHECK PASSED
+   E-output [ROCm 1.12032.1 pack, AMD card, GPU layers 0] SELF-CHECK PASSED
+   E-output [ROCm 1.12032.1 pack, AMD card, GPU layers 0] WARNING lilbee.providers.fleet.planning: This host has a AMD GPU but the engine's device probe (<work>/packs/rocm-1.12032.1/lilbee_engine_llama_cpp/bin/llama-server --list-devices) reported none; placement is falling back to 
+   E-output [ROCm 1.12032.1 pack, AMD card, GPU layers 0] WARNING lilbee.providers.fleet.planning: This host has a AMD GPU but the engine's device probe (<work>/packs/rocm-1.12032.1/lilbee_engine_llama_cpp/bin/llama-server --list-devices) reported none; placement is falling back to 
+   E-output [CPU pack, AMD card] SELF-CHECK PASSED
+   E-output [CPU pack, AMD card] WARNING lilbee.providers.fleet.planning: This host has a AMD GPU but the engine's device probe (<work>/packs/cpu-1.12032.1/lilbee_engine_llama_cpp/bin/llama-server --list-devices) reported none; placement is falling back to s
+   E-output [CPU pack, AMD card] WARNING lilbee.providers.fleet.planning: This host has a AMD GPU but the engine's device probe (<work>/packs/cpu-1.12032.1/lilbee_engine_llama_cpp/bin/llama-server --list-devices) reported none; placement is falling back to s
+   E-output [#389 check widened only, card proven discrete] SELF-CHECK FAILED: ProviderError("The engine links the ROCm/HIP runtime and this computer has an AMD GPU, but it enumerated no device, so GPU work would silently fall back to CPU.\nThe engine reported: Available devices:\n  (none)\nLikely c
+   E-output [#389 check widened only, discrete not proven] SELF-CHECK PASSED
+   E-output [#389 check widened only, discrete not proven] WARNING lilbee.providers.fleet.rocm_runtime: The engine links the ROCm/HIP runtime and this host has an AMD GPU, but it enumerated no device, so GPU work will fall back to CPU. No discrete AMD card was found, so this is most likely an APU w
+   E-output [#389 check widened only, discrete not proven] WARNING lilbee.providers.fleet.planning: This host has a AMD GPU but the engine's device probe (<work>/packs/rocm-1.12032.1/lilbee_engine_llama_cpp/bin/llama-server --list-devices) reported none; placement is falling back to 
+   E-output [#389 check widened only, discrete not proven] WARNING lilbee.providers.fleet.rocm_runtime: The engine links the ROCm/HIP runtime and this host has an AMD GPU, but it enumerated no device, so GPU work will fall back to CPU. No discrete AMD card was found, so this is most likely an APU w
+   E-output [#389 check widened only, discrete not proven] WARNING lilbee.providers.fleet.planning: This host has a AMD GPU but the engine's device probe (<work>/packs/rocm-1.12032.1/lilbee_engine_llama_cpp/bin/llama-server --list-devices) reported none; placement is falling back to 
+GREEN A-oracle  rocm-1.12032.1: the pack ships a HIP backend module | expected=True observed=True
+RED   A         rocm-1.12032.1: the check knows it is a HIP build | expected=True observed=False
+RED   A         rocm-1.12032.1: no device, discrete AMD card | expected=refuses observed=silent
+RED   A         rocm-1.12032.1: no device, discrete card not proven | expected=warns observed=silent
+GREEN A-oracle  rocm-1.13614.1: the pack ships a HIP backend module | expected=True observed=True
+RED   A         rocm-1.13614.1: the check knows it is a HIP build | expected=True observed=False
+RED   A         rocm-1.13614.1: no device, discrete AMD card | expected=refuses observed=silent
+RED   A         rocm-1.13614.1: no device, discrete card not proven | expected=warns observed=silent
+GREEN A-oracle  cpu-1.12032.1: the pack ships a HIP backend module | expected=False observed=False
+GREEN A         cpu-1.12032.1: the check knows it is a HIP build | expected=False observed=False
+GREEN A         cpu-1.12032.1: no device, discrete AMD card | expected=silent observed=silent
+GREEN A         cpu-1.12032.1: no device, discrete card not proven | expected=silent observed=silent
+GREEN A-control CUDA module beside the binary is a CUDA build | expected=True observed=True
+GREEN B         AMD display class 0x030000 | expected=True observed=True
+GREEN B         AMD 3D class 0x030200 | expected=True observed=True
+RED   B         AMD processing accelerator class 0x120000 | expected=True observed=False
+GREEN B         AMD network class 0x020000 | expected=False observed=False
+GREEN B         Intel processing accelerator class 0x120000 (an NPU, not a GPU) | expected=False observed=False
+RED   C         MI300X pinned pack (ran on CPU): the product names a CPU run (evidence=cpu) | expected=cpu observed=nothing
+GREEN C         MI300X 1.13614.1 pack (ran on GPU): the product names a CPU run (evidence=gpu) | expected=nothing observed=nothing
+GREEN C         Intel iGPU, OpenVINO, 29/29 layers: the product names a CPU run (evidence=gpu) | expected=nothing observed=nothing
+GREEN D         llama.cpp-cuda (NVIDIA GeForce RTX 3090) [the engine's line is saved] | expected=proven observed=proven
+GREEN D         tei-cuda (NVIDIA GeForce RTX 3090) [the engine's line is saved] | expected=proven observed=proven
+GREEN D         openvino-gpu (Intel i7-10750H) [the engine's line is saved] | expected=proven observed=proven
+RED   D         openvino-gpu-no-runtime (Intel i7-10750H) [no engine line saved] | expected=proven observed=not a run
+RED   D         openvino-two-gpu (AMD Ryzen 5 8645HS) [no engine line saved] | expected=proven observed=not a run
+RED   D         ik-llama-cuda (NVIDIA L4) [no engine line saved] | expected=proven observed=device holds memory, weights not named
+RED   D         mlx-embed-rerank-metal (Apple M3 Pro) [no engine line saved] | expected=proven observed=device opened, no layer placement saved
+GREEN D         mlx-metal (Apple M3 Pro) [no engine line saved] | expected=proven observed=proven
+GREEN D         mlx-metal-macos15 (Apple Paravirtual device) [no engine line saved] | expected=proven observed=proven
+RED   D         llama-metal (Apple M3 Pro) [no engine line saved] | expected=proven observed=device opened, no layer placement saved
+RED   D         llama-vulkan-linux (NVIDIA GeForce RTX 3090) [no engine line saved] | expected=proven observed=device opened, no layer placement saved
+GREEN D         mistralrs-cuda-sm89 (NVIDIA L4) [no engine line saved] | expected=proven observed=proven
+GREEN D         tei-cuda-sm75 (Tesla T4) [no engine line saved] | expected=proven observed=proven
+GREEN D         tei-cuda-sm89 (NVIDIA L4) [no engine line saved] | expected=proven observed=proven
+GREEN D         mistralrs-cuda-sm86 (NVIDIA GeForce RTX 3090) [no engine line saved] | expected=proven observed=proven
+GREEN D         tei-cuda-sm80 (NVIDIA A100-SXM4-80GB) [no engine line saved] | expected=proven observed=proven
+GREEN D         mistralrs-cuda-sm80 (NVIDIA A100-SXM4-80GB) [no engine line saved] | expected=proven observed=proven
+GREEN D         mistralrs-cuda-sm120 (NVIDIA GeForce RTX 5090) [no engine line saved] | expected=proven observed=proven
+GREEN D         tei-cuda-sm90 (NVIDIA H100 80GB HBM3) [no engine line saved] | expected=proven observed=proven
+GREEN D         mistralrs-cuda-sm90 (NVIDIA H100 80GB HBM3) [no engine line saved] | expected=proven observed=proven
+GREEN D         tei-cuda-sm100 (NVIDIA B200) [no engine line saved] | expected=proven observed=proven
+GREEN D         mistralrs-cuda-sm100 (NVIDIA B200) [no engine line saved] | expected=proven observed=proven
+RED   D         llama-windows-cuda (Tesla T4) [no engine line saved] | expected=proven observed=device opened, no layer placement saved
+RED   D         llama-windows-vulkan (Tesla T4) [no engine line saved] | expected=proven observed=device opened, no layer placement saved
+GREEN D         tei-cuda-sm120 (NVIDIA GeForce RTX 5090) [no engine line saved] | expected=proven observed=proven
+GREEN D         tei-cuda-sm120-r570 (NVIDIA RTX PRO 6000 Blackwell Server Edition) [no engine line saved] | expected=proven observed=proven
+GREEN D         tei-metal-macos15 (Apple Paravirtual device) [no engine line saved] | expected=proven observed=proven
+GREEN D         mistralrs-metal (Apple M3 Pro) [no engine line saved] | expected=proven observed=proven
+RED   E         ROCm 1.12032.1 pack, AMD card (rc=0) | expected=fails observed=passes, names no device
+RED   E         ROCm 1.12032.1 pack, no GPU on the host (rc=0) | expected=passes, says CPU observed=passes, names no device
+RED   E         ROCm 1.12032.1 pack, AMD card, GPU layers 0 (rc=0) | expected=passes, says CPU observed=passes, names no device
+RED   E         CPU pack, AMD card (rc=0) | expected=passes, says CPU observed=passes, names no device
+GREEN E         #389 check widened only, card proven discrete (rc=1) | expected=fails observed=fails
+RED   E         #389 check widened only, discrete not proven (rc=0) | expected=fails observed=passes, says CPU
+{"rows": 55, "red": 21}
+DONE rc=0

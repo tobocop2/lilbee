@@ -7,7 +7,8 @@ name: engine-pin-sync
 # published. The packs job starts their builds; engine-pack-watch reports the unpublished ones.
 # tools/bump_engine_pins.py names each release it holds, and the pull request body lists it.
 # The branch push uses a deploy key (ENGINE_PIN_SYNC_KEY secret) so the pull request's CI runs;
-# events from the built-in GITHUB_TOKEN would not trigger it.
+# events from the built-in GITHUB_TOKEN would not trigger it. GitHub holds the run of a new
+# pull request that GITHUB_TOKEN opens, so the "bundled" job then pushes once more.
 on:
   schedule:
     - cron: "0 10 * * 1" # Mondays, two hours after the fork sync
@@ -44,6 +45,21 @@ jobs:
         with:
           version: "latest"
 
+      - name: Read the pinned Go toolchain
+        run: |
+          source engine-versions.env
+          echo "ENGINE_GO_VERSION=${ENGINE_GO_VERSION}" >> "${GITHUB_ENV}"
+
+      # Go and Node collect the licence texts of the tools when their pins move.
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.ENGINE_GO_VERSION }}
+          cache: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
       - name: Move the bundled pins and regenerate their copies
         env:
           TAG: ${{ steps.fork.outputs.tag }}
@@ -54,10 +70,17 @@ jobs:
           cat "$RUNNER_TEMP/bump.txt"
           make engine-pins engine-archs
 
+      - name: Collect the licence texts of the engine tools
+        run: |
+          if ! python3 tools/gen_engine_pins.py --check; then
+            bash tools/wheel-build/collect_tool_notices.sh
+          fi
+
       - name: Open or refresh the rolling PR
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.fork.outputs.tag }}
+          CI_PUSH_AFTER_OPEN: "true"
         run: |
           {
             echo "Weekly bump of the engines in the engine wheel. The llama.cpp pin is the fork tag \`${TAG}\`: the latest ggml-org/llama.cpp master with the GET /memory work rebased on top, compile-verified by the fork's sync-upstream workflow."
@@ -108,7 +131,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           {
-            echo "Weekly bump of the engine packs. CI stays red until tobocop2/lilbee-engine-packs publishes the packs of these versions, and the pack list, the licence records and the conformance records name them."
+            echo "Weekly bump of the engine packs. CI stays red until tobocop2/lilbee-engine-packs publishes the packs of these versions, and the pack list and the conformance records name them."
             echo
             echo '```'
             cat "$RUNNER_TEMP/bump.txt"

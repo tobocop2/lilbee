@@ -4,23 +4,19 @@ name: CI
 # required check, ci-result, always reports there. The jobs run only when the paths they test changed.
 on:
   push:
-    # chore/engine-pin-sync is the rolling engine bump branch. The bot opens its
-    # pull request, so GitHub holds that pull_request run for approval, and the
-    # suite never ran on a bump. The push from the sync workflow's deploy key
-    # starts this run without approval, with the engine build that gates the bump.
-    branches: [main, chore/engine-pin-sync]
+    branches: [main]
   pull_request:
     branches: [main]
   workflow_call:
   workflow_dispatch:
 
 # A newer run on the same branch or pull request cancels the older one. Runs on
-# main and on the integration branch never cancel and are never cancelled: their
+# main and on integration branches never cancel and are never cancelled: their
 # group holds the run id, so each run has its own group. A shared group would
 # also drop a pending run when a newer one queues.
 concurrency:
-  group: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/landing-2026-12b') && format('ci-{0}-{1}', github.ref, github.run_id) || format('ci-{0}', github.ref) }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/integration/landing-2026-12b' }}
+  group: ${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integration/')) && format('ci-{0}-{1}', github.ref, github.run_id) || format('ci-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/integration/') }}
 
 jobs:
   changes:
@@ -84,9 +80,15 @@ jobs:
               - 'tools/wheel-build/bundle_windows_runtime.sh'
               - 'tools/wheel-build/cmake_args.sh'
               - 'tools/wheel-build/install_gpu_toolkit.sh'
+              - 'tools/wheel-build/fetch_vulkan_sdk.sh'
               - 'tools/wheel-build/pack_common.sh'
               - 'tools/wheel-build/collect_vendored_licences.sh'
               - 'tools/wheel-build/write_cuda_notice.py'
+              - 'engines/llama-swap.env'
+              - 'engines/gguf-parser.env'
+              - 'tools/fetch_engine_tools.py'
+              - 'tools/gen_engine_pins.py'
+              - 'tools/wheel-build/tool-notices/**'
               - '.github/workflows/build-multigpu.yml'
 
   lint:
@@ -409,53 +411,6 @@ jobs:
           bash scripts/ci_retry.sh 3 choco install tesseract -y
           echo 'C:\Program Files\Tesseract-OCR' >> "${GITHUB_PATH}"
 
-      # The engine also needs llama-swap (process supervisor / OpenAI proxy) and
-      # gguf-parser (footprint estimator), introduced with the llama-swap engine.
-      # The lilbee-engine-llama-cpp wheel ships these only in the release build, so build the
-      # pinned versions from source here; resolve_llama_swap()/resolve_gguf_parser()
-      # then find them on PATH. Same Go toolchain the release wheel uses.
-      - name: Read the pinned Go toolchain
-        shell: bash
-        run: |
-          source engine-versions.env
-          echo "ENGINE_GO_VERSION=${ENGINE_GO_VERSION}" >> "${GITHUB_ENV}"
-
-      - name: Set up Go (engine helpers)
-        uses: actions/setup-go@v7
-        with:
-          go-version: ${{ env.ENGINE_GO_VERSION }}
-          # Key the module cache on the pins: this repo has no go.sum, and the
-          # helper module graph only changes when engine-versions.env does.
-          cache-dependency-path: engine-versions.env
-
-      - name: Install llama-swap + gguf-parser (engine helpers)
-        shell: bash
-        env:
-          # A go.mod bump past the installed toolchain must fail here, not
-          # silently download one.
-          GOTOOLCHAIN: local
-        run: |
-          set -euxo pipefail
-          # Shared pins with tools/wheel-build/build_llama_server.sh.
-          source engine-versions.env
-          helperdir="${HOME}/engine-helpers"
-          mkdir -p "${helperdir}"
-          exe=""
-          if [ "${{ runner.os }}" = "Windows" ]; then exe=".exe"; fi
-          work="$(mktemp -d)"
-          git clone -q --depth 1 --branch "${ENGINE_LLAMA_SWAP_VERSION}" \
-            https://github.com/mostlygeek/llama-swap.git "${work}/llama-swap"
-          ( cd "${work}/llama-swap" && go build -trimpath -o "${helperdir}/llama-swap${exe}" . )
-          # gguf-parser's CLI lives under a nested go.mod in cmd/gguf-parser.
-          git clone -q --depth 1 --branch "${ENGINE_GGUF_PARSER_REF}" \
-            "${ENGINE_GGUF_PARSER_REPO}" "${work}/gguf-parser-go"
-          ( cd "${work}/gguf-parser-go/cmd/gguf-parser" && go build -trimpath -o "${helperdir}/gguf-parser${exe}" . )
-          if command -v cygpath >/dev/null 2>&1; then
-            cygpath -w "${helperdir}" >> "${GITHUB_PATH}"
-          else
-            echo "${helperdir}" >> "${GITHUB_PATH}"
-          fi
-
       - name: Install dependencies
         run: uv sync --locked --all-extras
 
@@ -566,8 +521,8 @@ jobs:
           # path lets the upload step below find them on every OS.
           LILBEE_ENGINE_DIR: ${{ runner.temp }}/lilbee-engine
           LILBEE_LLM_PROVIDER: auto
-          # The estimator and metadata tests run the gguf-parser built at the pin
-          # above: a missing parser fails this job instead of skipping them.
+          # The estimator and metadata tests run the gguf-parser of the engine wheel
+          # installed above: a missing parser fails this job instead of skipping them.
           LILBEE_REQUIRE_GGUF_PARSER: "1"
           PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.playwright-browsers
           LILBEE_TEST_FULL_CRAWL: ${{ matrix.full-crawl && '1' || '' }}
@@ -613,11 +568,12 @@ jobs:
   # that could not compile for sm_70. `required: true` makes a failed cell fail
   # this job. A backend whose engine the mirror already holds is not rebuilt.
   # A pull request run does not upload to the mirror, so the main push after
-  # a merged engine change compiles the changed backends again.
+  # a merged engine change compiles the changed backends again. The engine pin
+  # pull request of this repository is the one exception.
   engine:
     needs: [changes]
     if: needs.changes.outputs.engine == 'true'
-    # Write for the push run, which mirrors. A pull request run skips the
+    # Write for the runs that mirror. Other pull request runs skip the
     # upload, and on a fork or Dependabot pull request GitHub lowers this grant
     # to read; build-multigpu asks for nothing, so it starts either way.
     permissions:

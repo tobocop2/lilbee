@@ -64,9 +64,8 @@ for CLI options. These tools also exist, and each description says what it does:
   `lilbee_preset_remove` store OpenAI-compatible servers. They appear only when
   `mcp_presets_enabled` is on. Open the settings reference before you use them.
 - **Engines.** `lilbee_engine_list`, `lilbee_engine_remove`, `lilbee_engine_roles`,
-  `lilbee_engine_use`, `lilbee_engine_prefer`, `lilbee_engine_install` and
-  `lilbee_engine_update` read and set the engine of each role, install an engine that is
-  not bundled, and update an installed engine to a newer pack.
+  `lilbee_engine_use`, `lilbee_engine_prefer` and `lilbee_engine_install` read and set
+  the engine of each role, and install an engine that is not bundled.
   They appear only when `mcp_engines_enabled` is on. Open the settings reference before
   you use them.
 

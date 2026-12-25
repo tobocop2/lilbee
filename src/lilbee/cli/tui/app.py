@@ -313,6 +313,8 @@ class LilbeeApp(App[None]):
         # Subsequent visits switch by name to reuse the same instance,
         # so Footer / signal / worker wiring runs once per session.
         self._installed_screen_names: set[str] = set()
+        # A download or a delete changed the installed models.
+        self.models_changed_signal: Signal[None] = Signal(self, "models_changed")
         self.settings_changed_signal: Signal[tuple[str, object]] = Signal(self, "settings_changed")
         # The TUI runs until the user closes it and takes every key, a provider switch too.
         self._config_follower = follow_config_long_running(frozenset(), keeper="the TUI")

@@ -6,6 +6,7 @@ import contextlib
 import logging
 import time
 from dataclasses import dataclass, replace
+from enum import StrEnum
 from functools import partial
 from typing import ClassVar, NamedTuple
 
@@ -147,7 +148,13 @@ def _model_field_for_task(task: ModelTask | str) -> str:
     return _TASK_TO_MODEL_FIELD.get(ModelTask(task), "chat_model")
 
 
-def _pull_refusal(model: CatalogModel) -> tuple[str, SeverityLevel] | None:
+class _PullState(StrEnum):
+    """What a pull check found, other than a refusal."""
+
+    INSTALLED = "installed"
+
+
+def _pull_refusal(model: CatalogModel) -> tuple[str, SeverityLevel] | _PullState | None:
     """Why the pull of *model* should not be enqueued, or None when it should.
 
     Charges the pull plan the download itself runs. It asks the Hub, so it
@@ -159,7 +166,7 @@ def _pull_refusal(model: CatalogModel) -> tuple[str, SeverityLevel] | None:
             engine = get_services().engines.for_ref(model.pull_ref)
         plan = plan_pull(model, cfg.models_dir, engine, hf_token())
         if plan.files and not plan.missing:
-            return msg.CATALOG_ALREADY_INSTALLED.format(name=model.display_name), "information"
+            return _PullState.INSTALLED
         shortfall = preflight(plan, cfg.models_dir)
     except (ListingOfflineError, ListingFailedError):
         # No listing, no file set: the row's own approximation is the only figure.
@@ -171,6 +178,16 @@ def _pull_refusal(model: CatalogModel) -> tuple[str, SeverityLevel] | None:
         # The download would fail the same way, so say why and enqueue nothing.
         return str(exc), "error"
     return None if shortfall is None else (shortfall, "warning")
+
+
+def _use_installed(app: LilbeeApp, model: CatalogModel) -> None:
+    """Make the installed *model* the model of its role."""
+    apply_model_pick(
+        app,
+        key=_model_field_for_task(model.task),
+        ref=model.pull_ref,
+        on_done=lambda: app.notify(msg.CATALOG_USING_INSTALLED.format(name=model.display_name)),
+    )
 
 
 _WORKER_FETCH_HF = "fetch_hf_models"
@@ -311,7 +328,7 @@ class CatalogScreen(Screen[None]):
         "- < / >: step to the previous / next tab.\n"
         "- Tab / Shift+Tab: cycle focus.\n\n"
         "## Actions\n"
-        "- Enter: install the highlighted model (or activate, if cloud).\n"
+        "- Enter: install the highlighted model, or use it if installed or cloud.\n"
         "- Space: toggle select.\n"
         "- d / Backspace / x: delete an installed model (two presses to confirm).\n"
         "- i: open the info modal for the highlighted card.\n"
@@ -626,6 +643,7 @@ class CatalogScreen(Screen[None]):
 
     def on_mount(self) -> None:
         self.watch(self.app, "chat_is_ready", self._on_chat_ready_changed, init=True)
+        self.app.models_changed_signal.subscribe(self, self._on_models_changed)
         self._fetch_installed_names()
         self._fetch_families()
         # Force Chat as the initial active tab. Deliberately not
@@ -2394,6 +2412,9 @@ class CatalogScreen(Screen[None]):
         if refusal is None:
             call_from_thread(app, self._enqueue_unless_pending, model)
             return
+        if refusal is _PullState.INSTALLED:
+            call_from_thread(app, _use_installed, app, model)
+            return
         text, severity = refusal
         call_from_thread(app, self.notify, text, severity=severity)
 
@@ -2412,17 +2433,12 @@ class CatalogScreen(Screen[None]):
         proceed with ``allow_unsupported=True`` or False to cancel.
         """
 
-        def _adopt() -> None:
-            # Runs on the download worker thread; the safe wrapper drops the
-            # hop on a detached screen instead of crashing the worker.
-            call_from_thread(self, self._adopt_first_download, model)
-
         if model.compat is ModelCompat.UNSUPPORTED:
 
             def _after_confirm(verdict: bool | None) -> None:
                 if not verdict:
                     return
-                self.app.task_bar.start_download(model, allow_unsupported=True, on_success=_adopt)
+                self.app.task_bar.start_download(model, allow_unsupported=True)
                 self.notify(msg.CATALOG_QUEUED_DOWNLOAD.format(name=download_label(model)))
 
             self.app.push_screen(
@@ -2434,27 +2450,8 @@ class CatalogScreen(Screen[None]):
             )
             return
 
-        self.app.task_bar.start_download(model, on_success=_adopt)
+        self.app.task_bar.start_download(model)
         self.notify(msg.CATALOG_QUEUED_DOWNLOAD.format(name=download_label(model)))
-
-    def _adopt_first_download(self, model: CatalogModel) -> None:
-        """Make the first model of an unconfigured role the active one.
-
-        A role that already has a model keeps it: a later download never
-        steals the assignment. Chat announces itself, since the user's next
-        step (start chatting) is on another screen.
-        """
-        field = _model_field_for_task(model.task)
-        if getattr(cfg, field):
-            return
-
-        def _announce() -> None:
-            if field == "chat_model":
-                self.app.notify(msg.CHAT_READY_TOAST)
-
-        apply_model_pick(
-            self, key=field, ref=model.pull_ref, on_done=_announce, reload_worker=False
-        )
 
     def action_go_back(self) -> None:
         # An open filter collapses to hidden (restoring grid/list focus);
@@ -2569,12 +2566,15 @@ class CatalogScreen(Screen[None]):
     @work(thread=True)
     def _run_delete(self, model_name: str) -> None:
         """Remove a model in a background thread."""
+        app = self.app
         delete_ref = self._resolve_delete_ref(model_name)
         try:
             removed = get_services().model_manager.remove(delete_ref)
             if removed:
                 call_from_thread(self, self.notify, msg.CATALOG_DELETED.format(name=model_name))
-                call_from_thread(self, self._refresh_after_delete)
+                # On the app: the user can leave the catalog while the delete runs.
+                call_from_thread(app, app.models_changed_signal.publish, None)
+                call_from_thread(self, self._fetch_remote_models)
             else:
                 call_from_thread(
                     self,
@@ -2591,11 +2591,9 @@ class CatalogScreen(Screen[None]):
                 severity="error",
             )
 
-    def _refresh_after_delete(self) -> None:
-        """Re-fetch remote models and refresh after deletion."""
+    def _on_models_changed(self, _payload: None) -> None:
         self._fetch_installed_names()
         self._refresh_view()
-        self._fetch_remote_models()
 
     def _focused_grid(self) -> ModelGrid | None:
         """Return the focused grid widget (grid view), else None."""

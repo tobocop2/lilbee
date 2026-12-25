@@ -84,7 +84,7 @@ async def _pick_frontier(app: LilbeeAppHost, pilot: Pilot, ref: str) -> None:
 
 async def _pick_first_download(app: LilbeeAppHost, pilot: Pilot, ref: str) -> None:
     model = SimpleNamespace(task=ModelTask.EMBEDDING, ref=ref, pull_ref=ref)
-    (await _catalog(app, pilot))._adopt_first_download(model)  # type: ignore[arg-type]
+    app.task_bar._adopt_download(model)  # type: ignore[arg-type]
 
 
 @dataclass(frozen=True)
@@ -108,7 +108,7 @@ _SITES = {
         reloads_role=True,
         catalog_toast=msg.CATALOG_USING_FRONTIER.split("{")[0],
     ),
-    "catalog_first_download": _Site(_pick_first_download, "", reloads_role=False),
+    "first_download": _Site(_pick_first_download, "", reloads_role=False),
 }
 _every_site = pytest.mark.parametrize("site", _SITES.values(), ids=_SITES.keys())
 
@@ -314,7 +314,7 @@ async def test_a_failed_reload_restores_the_old_model_and_starts_no_rebuild(
         assert published == [("embedding_model", _NEW), ("embedding_model", _OLD)]
 
 
-_REFUSING_SITES = {name: site for name, site in _SITES.items() if name != "catalog_first_download"}
+_REFUSING_SITES = {name: site for name, site in _SITES.items() if name != "first_download"}
 
 
 @pytest.mark.parametrize("site", _REFUSING_SITES.values(), ids=_REFUSING_SITES.keys())

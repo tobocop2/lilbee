@@ -109,7 +109,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          echo "key=engine-${{ matrix.os }}-${{ matrix.backend }}-tk${{ matrix.cuda }}-llcp${{ inputs.llama_cpp_ref }}-${{ hashFiles('engine-versions.env', 'tools/wheel-build/build_llama_server.sh', 'tools/wheel-build/check_lazy_sources.sh', 'tools/wheel-build/bundle_rocm_runtime.sh', 'tools/wheel-build/build_hipblas_without_solver.sh','tools/wheel-build/bundle_windows_runtime.sh', 'tools/wheel-build/cmake_args.sh', 'tools/wheel-build/install_gpu_toolkit.sh', 'tools/wheel-build/pack_common.sh', 'tools/wheel-build/collect_vendored_licences.sh', 'tools/wheel-build/write_cuda_notice.py') }}" >> "$GITHUB_OUTPUT"
+          echo "key=engine-${{ matrix.os }}-${{ matrix.backend }}-tk${{ matrix.cuda }}-llcp${{ inputs.llama_cpp_ref }}-${{ hashFiles('engine-versions.env', 'tools/wheel-build/build_llama_server.sh', 'tools/wheel-build/check_lazy_sources.sh', 'tools/wheel-build/bundle_rocm_runtime.sh', 'tools/wheel-build/build_hipblas_without_solver.sh','tools/wheel-build/bundle_windows_runtime.sh', 'tools/wheel-build/cmake_args.sh', 'tools/wheel-build/install_gpu_toolkit.sh', 'tools/wheel-build/fetch_vulkan_sdk.sh','tools/wheel-build/pack_common.sh', 'tools/wheel-build/collect_vendored_licences.sh', 'tools/wheel-build/write_cuda_notice.py', 'engines/llama-swap.env', 'engines/gguf-parser.env', 'tools/fetch_engine_tools.py', 'tools/gen_engine_pins.py', 'tools/wheel-build/tool-notices/**') }}" >> "$GITHUB_OUTPUT"
 
       # The mirror first, same as the executable builds. This job publishes to it
       # but used to never read it, so every warm run rebuilt engines the mirror
@@ -167,7 +167,7 @@ jobs:
         with:
           cuda: ${{ matrix.cuda }}
           method: network
-          sub-packages: '["nvcc","cudart","cublas","cublas_dev","thrust","visual_studio_integration"]'
+          sub-packages: '["nvcc","cudart","cublas","cublas_dev","nvml_dev","thrust","visual_studio_integration"]'
 
       # The SDK tarball is the slow part of the Linux vulkan toolchain; the
       # unpack into /opt is cheap. Keyed on engine-versions.env, which pins it.
@@ -196,20 +196,6 @@ jobs:
         shell: bash
         run: bash tools/wheel-build/install_gpu_toolkit.sh
 
-      - name: Read the pinned Go toolchain
-        if: steps.engine.outputs.needs-build == 'true'
-        shell: bash
-        run: |
-          source engine-versions.env
-          echo "ENGINE_GO_VERSION=${ENGINE_GO_VERSION}" >> "${GITHUB_ENV}"
-
-      - name: Set up Go (for llama-swap + gguf-parser)
-        if: steps.engine.outputs.needs-build == 'true'
-        uses: actions/setup-go@v7
-        with:
-          go-version: ${{ env.ENGINE_GO_VERSION }}
-          cache-dependency-path: engine-versions.env
-
       - name: Build the engine binaries from source
         if: steps.engine.outputs.needs-build == 'true'
         shell: bash
@@ -235,17 +221,19 @@ jobs:
       # mirror already holds durably, and that cap is what the Nuitka object
       # caches need: those cannot live on a release, engines can.
       #
-      # Never from a pull request. The mirror keeps the first upload under a
-      # key, and main and the release fetch it without compiling, so an
-      # unreviewed tree must not write one. A merged engine change compiles
-      # again on the main push and uploads from there.
+      # Not from a pull request, except the engine pin branch of this repository.
+      # The mirror keeps the first upload under a key, and main and the release
+      # fetch it without compiling, so an unreviewed tree must not write one. A
+      # merged engine change compiles again on the main push and uploads from there.
+      # The pin branch is safe: the key hashes the pins and build scripts, so main
+      # reads its upload only after the merge.
       #
       # Only when the caller asks for it and grants the write token. A run
       # without that token would fail the upload, so the step is skipped
       # instead of red. A failed upload turns the step red, and
       # continue-on-error keeps the build going.
       - name: Mirror the built engine
-        if: inputs.mirror && steps.engine.outputs.needs-build == 'true' && github.ref_type != 'tag' && github.event_name != 'pull_request'
+        if: inputs.mirror && steps.engine.outputs.needs-build == 'true' && github.ref_type != 'tag' && (github.event_name != 'pull_request' || (github.head_ref == 'chore/engine-pin-sync' && github.event.pull_request.head.repo.full_name == github.repository))
         continue-on-error: true
         uses: ./.github/actions/publish-engine-asset
         with:
