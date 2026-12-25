@@ -39,6 +39,7 @@ from lilbee.providers.fleet.binary import (
     llama_server_ready,
     llama_server_source,
     packs_supply_server,
+    wheel_supplies_server,
 )
 from lilbee.providers.fleet.engine_archive import UNREADABLE_ARCHIVE
 from lilbee.providers.fleet.engine_manifest import UnsupportedOsError, cell_key, host_cell
@@ -1123,10 +1124,14 @@ def _install_tools(
 
 def _no_pack_reason(name: str) -> str:
     """Why an install of the engine in the package does nothing here."""
+    ships = f"Engine {name} ships with lilbee. There is nothing to install."
     refusal = configured_server_refusal()
     if refusal is None:
-        return f"Engine {name} ships with lilbee. There is nothing to install."
-    return f"{refusal.rstrip('.')}. Correct or clear it, then install {name} again."
+        return ships
+    remedy = f"{refusal.rstrip('.')}. Correct or clear it"
+    if wheel_supplies_server():
+        return f"{remedy}. {ships}"
+    return f"{remedy}, then install {name} again."
 
 
 def _install_llama_pack(

@@ -38,6 +38,7 @@ from lilbee.server.routes import engines as engine_routes
 from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
 from tests.conftest import install_fake_model
+from tests.test_engine_server_build import _unreadable_path
 
 _OLD_VERSION = "0.0.1"
 _NAME = EngineName.MISTRAL
@@ -414,6 +415,78 @@ def test_a_broken_set_path_leaves_the_pinned_pack_alone(tmp_path: Path) -> None:
     assert listed.notice == refusal
     assert [b.differs_from_pin for b in listed.builds] == [False]
     assert _llama_states() == [engine_service.EngineState.INSTALLED]
+
+
+def _wheel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    server = tmp_path / "wheel-llama-server"
+    server.write_text("#!/bin/sh\n", encoding="utf-8")
+    server.chmod(0o755)
+    monkeypatch.setattr(binary, "_bundled_tool", lambda _tool: server)
+
+
+def _break_set_path(kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Set a llama-server path that cannot serve; return the reason every surface gives."""
+    if kind == "unreadable":
+        server = _unreadable_path(tmp_path, monkeypatch)
+        return f"LILBEE_LLAMA_SERVER_PATH cannot be read: {server} (Permission denied)."
+    refusal = _set_path_that_is_no_file(tmp_path)
+    # The command reads the config again, so the path goes in the environment too.
+    monkeypatch.setenv("LILBEE_LLAMA_SERVER_PATH", cfg.llama_server_path)
+    if kind == "folder":
+        Path(cfg.llama_server_path).mkdir()
+    return refusal
+
+
+def _cli_llama_lines() -> tuple[list[str], str]:
+    """The llama.cpp lines of ``engine list``, and its whole output."""
+    result = CliRunner().invoke(cli_app, ["engine", "list"], env={"COLUMNS": "900"})
+    assert result.exit_code == 0, result.output
+    lines = [line for line in result.output.splitlines() if line.startswith(EngineName.LLAMA)]
+    return lines, result.output
+
+
+@pytest.mark.parametrize("wheel", [False, True], ids=["no wheel", "wheel"])
+@pytest.mark.parametrize("kind", ["missing", "folder", "unreadable"])
+def test_the_list_command_shows_the_pinned_pack_and_why_the_set_path_fails(
+    kind: str, wheel: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _pinned_llama_pack()
+    if wheel:
+        _wheel(tmp_path, monkeypatch)
+    refusal = _break_set_path(kind, tmp_path, monkeypatch)
+    pin = choice.host_lock(LLAMA.pack_pin(), runnable.session_host())
+    lines, output = _cli_llama_lines()
+    assert lines == [f"llama.cpp {pin.version} ({pin.backend})"]
+    assert refusal in output
+    assert engine_service.DIFFERS_FROM_PIN_TEXT not in output
+
+
+def test_the_list_command_marks_only_the_old_pack_under_a_broken_set_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _old_llama_pack()
+    _pinned_llama_pack()
+    refusal = _break_set_path("missing", tmp_path, monkeypatch)
+    pin = choice.host_lock(LLAMA.pack_pin(), runnable.session_host())
+    lines, output = _cli_llama_lines()
+    assert refusal in output
+    assert lines == [
+        f"llama.cpp {_OLD_VERSION} (cpu), differs from the pin",
+        f"llama.cpp {pin.version} ({pin.backend})",
+    ]
+
+
+def test_an_install_under_a_broken_set_path_and_a_wheel_asks_for_no_second_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _wheel(tmp_path, monkeypatch)
+    refusal = _set_path_that_is_no_file(tmp_path)
+    with pytest.raises(engine_service.EngineInstallRefusedError) as refused:
+        engine_service.install(EngineName.LLAMA.value)
+    assert str(refused.value) == (
+        f"{refusal}. Correct or clear it. "
+        "Engine llama.cpp ships with lilbee. There is nothing to install."
+    )
 
 
 def test_a_broken_set_path_offers_no_install_for_an_old_pack(tmp_path: Path) -> None:

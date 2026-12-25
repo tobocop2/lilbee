@@ -81,11 +81,13 @@ def list_builds() -> None:
         return
     if not builds:
         console.print(engine_service.NO_BUILDS)
-    stale = {build.engine: build for build in reversed(builds) if build.engine in absent}
+    # A broken set path leaves llama.cpp absent while its build still matches the pin.
+    summed = [n for n in absent if all(b.differs_from_pin for b in builds if b.engine == n)]
+    stale = {build.engine: build for build in reversed(builds) if build.engine in summed}
     for build in builds:
-        if build.engine not in absent:
+        if build.engine not in summed:
             console.print(build.label, soft_wrap=True)
-    for name in absent:
+    for name in summed:
         clause = experimental_clause(experimental_devices(name))
         if name in stale:
             old = stale[name]
