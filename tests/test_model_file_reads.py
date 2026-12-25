@@ -73,6 +73,7 @@ class _Tool:
     def __init__(self, monkeypatch, tmp_path: Path) -> None:
         self.path = tmp_path / "gguf-parser"
         self.starts = 0
+        self.limits: dict[str, object] = {}
         self.answer: object = (_GOOD, 0)
         self.install(b"first")
         monkeypatch.setattr("lilbee.providers.fleet.binary.resolve_gguf_parser", lambda: self.path)
@@ -84,6 +85,7 @@ class _Tool:
 
     def _run(self, *args, **kwargs):
         self.starts += 1
+        self.limits = kwargs
         if isinstance(self.answer, Exception):
             raise self.answer
         return self.answer
@@ -135,6 +137,11 @@ def test_the_same_tool_is_not_started_again_on_a_file_it_failed_on(model, tool, 
     assert tool.starts == 1
 
 
+def test_a_run_of_the_tool_has_a_time_limit(model, tool) -> None:
+    gguf_meta.read_gguf_metadata(model)
+    assert (tool.limits["timeout_s"], tool.limits["kill_wait_s"]) == (60.0, 5.0)
+
+
 def test_an_unchanged_file_starts_the_tool_once(model, tool) -> None:
     for _ in range(3):
         assert gguf_meta.read_gguf_metadata(model) == _READ
@@ -167,6 +174,17 @@ def test_an_empty_answer_saved_by_the_previous_format_is_not_used(monkeypatch, m
         previous.setattr(gguf_meta, "_DISK_CACHE_VERSION", 8)
         gguf_meta._disk_cache_store(key, None)
     assert gguf_meta.read_gguf_metadata(model) == _READ
+
+
+def test_a_saved_read_without_the_projector_type_is_not_used(monkeypatch, model, tool) -> None:
+    stat = model.stat()
+    key = (str(model), stat.st_mtime_ns, stat.st_size)
+    with monkeypatch.context() as previous:
+        previous.setattr(gguf_meta, "_DISK_CACHE_VERSION", 9)
+        gguf_meta._disk_cache_store(key, {"architecture": "llama"})
+    projector = {"key": "clip.projector_type", "valueType": 8, "value": "ldp"}
+    tool.answer = (_report_with_keys([projector]), 0)
+    assert gguf_meta.read_mmproj_projector_type(model) == "ldp"
 
 
 def test_a_file_that_is_not_a_gguf_is_warned_about_once(tmp_path, tool, caplog) -> None:
@@ -355,3 +373,198 @@ def test_requests_do_not_start_the_tool_again(monkeypatch, model, tool) -> None:
     for _ in range(3):
         assert client._wire_options(None, with_defaults=True)["temperature"] == 0.05
     assert tool.starts == 1
+
+
+_EXPERTS = json.dumps(
+    {
+        "header": {"metadataKV": []},
+        "tensorInfos": [{"name": "blk.0.ffn_up_exps.weight", "dimensions": [8, 6, 4]}],
+    }
+)
+
+
+@pytest.mark.parametrize("failure", _FAILURES)
+def test_reads_of_the_expert_tensors_start_a_failing_tool_once(model, tool, failure) -> None:
+    tool.answer = failure
+    for _ in range(5):
+        assert gguf_meta.read_expert_tensor_names(model, 4) == ()
+    assert tool.starts == 1
+
+
+@pytest.mark.parametrize("metadata_first", [True, False], ids=["metadata", "experts"])
+def test_a_failed_read_serves_the_other_read_of_the_file(model, tool, metadata_first) -> None:
+    tool.answer = ("", 1)
+    reads = [
+        lambda: gguf_meta.read_gguf_metadata(model),
+        lambda: gguf_meta.read_expert_tensor_names(model, 4),
+    ]
+    for read in reads if metadata_first else reversed(reads):
+        assert not read()
+    assert tool.starts == 1
+
+
+def _replace_the_file(model: Path, tool: _Tool) -> None:
+    model.write_bytes(b"GGUF" + b"y" * 40)
+
+
+def _repair_the_tool(model: Path, tool: _Tool) -> None:
+    tool.install(b"a repaired program")
+
+
+def _run_an_install(model: Path, tool: _Tool) -> None:
+    gguf_meta.forget_failed_runs()
+
+
+@pytest.mark.parametrize("repair", [_replace_the_file, _repair_the_tool, _run_an_install])
+def test_the_expert_tensors_are_read_again_after_a_repair(model, tool, repair) -> None:
+    tool.answer = ("", 1)
+    assert gguf_meta.read_expert_tensor_names(model, 4) == ()
+    repair(model, tool)
+    tool.answer = (_EXPERTS, 0)
+    assert gguf_meta.read_expert_tensor_names(model, 4) == ("blk.0.ffn_up_exps.weight",)
+
+
+_EXPERT_NAME = "blk.0.ffn_up_exps.weight"
+
+
+def _report_with_keys(keys: object) -> str:
+    report = {"header": {"metadataKV": keys}, "modelParameters": 1_500_000_000}
+    return json.dumps(report | {"tensorInfos": json.loads(_EXPERTS)["tensorInfos"]})
+
+
+_ENTRY = {"key": "general.architecture", "valueType": 8, "value": "llama"}
+_TEMPERATURE = {"key": "general.sampling.temp", "valueType": 6, "value": 0.05}
+
+
+@pytest.mark.parametrize(
+    "keys",
+    [
+        pytest.param(None, id="null"),
+        pytest.param(5, id="a-number"),
+        pytest.param(True, id="a-boolean"),
+        pytest.param("", id="an-empty-string"),
+        pytest.param("keys", id="a-string"),
+        pytest.param({}, id="an-empty-object"),
+        pytest.param({"a": 1}, id="an-object"),
+        pytest.param([None], id="only-a-null-entry"),
+        pytest.param([{}, {"key": 5}], id="only-odd-entries"),
+    ],
+)
+def test_a_report_with_a_broken_key_list_still_names_the_experts(model, tool, caplog, keys) -> None:
+    tool.answer = (_report_with_keys(keys), 0)
+    with caplog.at_level("WARNING", logger=gguf_meta.__name__):
+        for _ in range(3):
+            assert gguf_meta.read_gguf_metadata(model) is None
+            assert gguf_meta.read_mmproj_projector_type(model) is None
+            assert gguf_meta.read_expert_tensor_names(model, 4) == (_EXPERT_NAME,)
+    assert [record.getMessage().split(" for ")[0] for record in caplog.records] == [
+        "gguf-parser returned unreadable output"
+    ]
+    assert tool.starts == 2
+    tool.install(b"a repaired program")
+    tool.answer = (_GOOD, 0)
+    assert gguf_meta.read_gguf_metadata(model) == _READ
+
+
+@pytest.mark.parametrize(
+    "odd",
+    [
+        pytest.param(None, id="null"),
+        pytest.param(5, id="a-number"),
+        pytest.param("key", id="a-string"),
+        pytest.param([], id="a-list"),
+        pytest.param({}, id="empty"),
+        pytest.param({"valueType": 8, "value": "llama"}, id="without-a-key"),
+        pytest.param({"key": None, "value": "llama"}, id="key-is-null"),
+        pytest.param({"key": [], "value": "llama"}, id="key-is-a-list"),
+        pytest.param({"key": 5, "value": "llama"}, id="key-is-a-number"),
+    ],
+)
+def test_an_odd_entry_is_left_out_of_the_read(model, tool, odd) -> None:
+    tool.answer = (_report_with_keys([_ENTRY, odd, _TEMPERATURE]), 0)
+    assert gguf_meta.read_gguf_metadata(model) == _READ
+
+
+def test_a_report_with_an_empty_key_list_is_read(model, tool, caplog) -> None:
+    tool.answer = (_report_with_keys([]), 0)
+    with caplog.at_level("WARNING", logger=gguf_meta.__name__):
+        assert gguf_meta.read_gguf_metadata(model) is not None
+    assert caplog.records == []
+
+
+def _report_with_tensors(tensors: object) -> str:
+    return json.dumps(json.loads(_GOOD) | {"tensorInfos": tensors})
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        pytest.param(_report_with_tensors(None), id="null"),
+        pytest.param(_GOOD, id="missing"),
+        pytest.param(_report_with_tensors(["a"]), id="strings"),
+        pytest.param(_report_with_tensors([{"dimensions": [8, 6, 4]}]), id="no-names"),
+        pytest.param(
+            _report_with_tensors([{"name": "a", "dimensions": 4}]), id="a-number-as-dimensions"
+        ),
+    ],
+)
+def test_an_unreadable_tensor_table_is_read_once(model, tool, caplog, report) -> None:
+    tool.answer = (report, 0)
+    with caplog.at_level("WARNING", logger=gguf_meta.__name__):
+        for _ in range(5):
+            assert gguf_meta.read_expert_tensor_names(model, 4) == ()
+    assert len(caplog.records) == 1
+    assert tool.starts == 1
+    assert gguf_meta.read_gguf_metadata(model) == _READ
+    assert tool.starts == 2
+
+
+@pytest.mark.parametrize("repair", [_replace_the_file, _repair_the_tool, _run_an_install])
+def test_an_unreadable_tensor_table_is_read_again_after_a_repair(model, tool, repair) -> None:
+    tool.answer = (_report_with_tensors(None), 0)
+    assert gguf_meta.read_expert_tensor_names(model, 4) == ()
+    repair(model, tool)
+    tool.answer = (_EXPERTS, 0)
+    assert gguf_meta.read_expert_tensor_names(model, 4) == (_EXPERT_NAME,)
+
+
+def test_the_projector_type_of_a_file_is_read_once(model, tool) -> None:
+    projector = {"key": "clip.projector_type", "valueType": 8, "value": "ldp"}
+    tool.answer = (_report_with_keys([projector]), 0)
+    for _ in range(5):
+        assert gguf_meta.read_mmproj_projector_type(model) == "ldp"
+    gguf_meta._METADATA_CACHE.clear()
+    assert gguf_meta.read_mmproj_projector_type(model) == "ldp"
+    assert tool.starts == 1
+
+
+def test_a_projector_type_that_is_not_text_is_left_out(model, tool) -> None:
+    projector = {"key": "clip.projector_type", "valueType": 4, "value": 42}
+    tool.answer = (_report_with_keys([projector]), 0)
+    assert gguf_meta.read_mmproj_projector_type(model) is None
+
+
+def test_a_file_that_cannot_be_statted_is_tried_on_each_read(monkeypatch, model, tool) -> None:
+    real_stat = Path.stat
+
+    def refused(self, *args, **kwargs):
+        if self == model:
+            raise OSError("stat refused")
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", refused)
+    tool.answer = ("", 1)
+    for _ in range(3):
+        assert gguf_meta.read_gguf_metadata(model) is None
+    assert tool.starts == 3
+
+
+def test_a_read_from_the_disk_cache_is_kept_in_memory(model, tool, tmp_path) -> None:
+    assert gguf_meta.read_gguf_metadata(model) == _READ
+    gguf_meta._METADATA_CACHE.clear()
+    assert gguf_meta.read_gguf_metadata(model) == _READ
+    entries = list((tmp_path / "cache").rglob("*.json"))
+    assert entries
+    for entry in entries:
+        entry.write_text(json.dumps({"metadata": None}), encoding="utf-8")
+    assert gguf_meta.read_gguf_metadata(model) == _READ
