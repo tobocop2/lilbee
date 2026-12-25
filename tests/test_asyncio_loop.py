@@ -6,6 +6,7 @@ import asyncio
 import concurrent.futures
 import contextlib
 import contextvars
+import ctypes
 import gc
 import inspect
 import os
@@ -1447,3 +1448,130 @@ def test_shutdown_drain_swallows_exceptions(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr("lilbee.runtime.asyncio_loop.asyncio.run_coroutine_threadsafe", boom)
     asyncio_loop.shutdown()
     assert loop.is_closed()
+
+
+def test_a_signalable_run_returns_the_result_and_keeps_the_context() -> None:
+    marker: contextvars.ContextVar[str] = contextvars.ContextVar("marker")
+    marker.set("main")
+
+    def read() -> tuple[str, bool]:
+        return marker.get(), threading.current_thread() is threading.main_thread()
+
+    assert asyncio_loop.run_waking_on_signals(read) == ("main", False)
+
+
+def test_a_signalable_run_raises_what_the_function_raises() -> None:
+    def fail() -> None:
+        raise LookupError("no model")
+
+    with pytest.raises(LookupError, match="no model"):
+        asyncio_loop.run_waking_on_signals(fail)
+
+
+@pytest.mark.parametrize(
+    "error", [SystemExit(3), KeyboardInterrupt()], ids=["system-exit", "keyboard-interrupt"]
+)
+def test_a_signalable_run_passes_on_an_exit_of_the_function(monkeypatch, error) -> None:
+    def bounded_wait(done: concurrent.futures.Future[None], cancel: SignalFlag) -> None:
+        done.exception(timeout=5)  # a run that loses the error fails here and does not hang
+
+    def fail() -> None:
+        raise error
+
+    monkeypatch.setattr(asyncio_loop, "_wait_for", bounded_wait)
+    with pytest.raises(type(error)):
+        asyncio_loop.run_waking_on_signals(fail)
+
+
+def test_a_signalable_run_uses_a_thread_that_the_exit_waits_for() -> None:
+    assert asyncio_loop.run_waking_on_signals(lambda: threading.current_thread().daemon) is False
+
+
+def test_a_signalable_run_off_the_main_thread_runs_on_that_thread() -> None:
+    def run() -> tuple[threading.Thread, threading.Thread]:
+        ran_on = asyncio_loop.run_waking_on_signals(threading.current_thread)
+        return ran_on, threading.current_thread()
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        ran_on, caller = pool.submit(run).result()
+    assert ran_on is caller
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no pthread_kill")
+def test_a_signalable_run_runs_a_handler_while_the_function_still_blocks() -> None:
+    """A signal that another thread took runs its handler before the function returns."""
+    release = threading.Event()
+    returned = []
+
+    def handler(signum: int, frame: object) -> None:
+        raise _Woken
+
+    def blocks() -> None:
+        time.sleep(0.2)  # the main thread is in its wait by now
+        signal.pthread_kill(threading.get_ident(), signal.SIGUSR1)
+        returned.append(release.wait(10))
+
+    before = _wakeup_fd()
+    previous = signal.signal(signal.SIGUSR1, handler)
+    try:
+        with pytest.raises(_Woken):
+            asyncio_loop.run_waking_on_signals(blocks)
+        assert not returned
+    finally:
+        release.set()
+        signal.signal(signal.SIGUSR1, previous)
+    assert _wakeup_fd() == before
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no pthread_kill")
+def test_a_signal_that_left_no_wakeup_byte_still_runs_its_handler(monkeypatch) -> None:
+    """A signal that another thread took before the wakeup was set left no byte."""
+    # A PyDLL call keeps the GIL and a CDLL call releases it.
+    holds_gil, frees_gil = ctypes.PyDLL(None), ctypes.CDLL(None)
+    holds_gil.pthread_kill.argtypes = [ctypes.c_ulong, ctypes.c_int]
+    mutex = ctypes.create_string_buffer(128)  # larger than a pthread_mutex_t
+    holds_gil.pthread_mutex_init(mutex, None)
+    holds_gil.pthread_mutex_lock(mutex)
+
+    def take() -> None:
+        # The lock wait goes on in C after a signal, so this thread never asks for the GIL.
+        frees_gil.pthread_mutex_lock(mutex)
+        frees_gil.pthread_mutex_unlock(mutex)
+
+    readers: list[socket.socket] = []
+    socketpair, wakeup_set = socket.socketpair, asyncio_loop._wakeup_set
+
+    def recorded_socketpair() -> tuple[socket.socket, socket.socket]:
+        reader, writer = socketpair()
+        readers.append(reader)
+        return reader, writer
+
+    @contextmanager
+    def signal_with_no_byte(writer: socket.socket) -> Iterator[None]:
+        with wakeup_set(writer):
+            time.sleep(0.2)  # the worker and the taker reach their blocking calls
+            holds_gil.pthread_kill(taker.ident, signal.SIGUSR1)
+            holds_gil.usleep(100_000)
+            byte = ctypes.create_string_buffer(1)
+            assert holds_gil.read(readers[-1].fileno(), byte, 1) == 1
+            yield
+
+    def handler(signum: int, frame: object) -> None:
+        raise _Woken
+
+    release = threading.Event()
+    returned = []
+    taker = threading.Thread(target=take)
+    taker.start()
+    monkeypatch.setattr(socket, "socketpair", recorded_socketpair)
+    monkeypatch.setattr(asyncio_loop, "_wakeup_set", signal_with_no_byte)
+    previous = signal.signal(signal.SIGUSR1, handler)
+    try:
+        with pytest.raises(_Woken):
+            asyncio_loop.run_waking_on_signals(lambda: returned.append(release.wait(10)))
+        assert not returned
+    finally:
+        release.set()
+        holds_gil.pthread_mutex_unlock(mutex)
+        taker.join()
+        signal.signal(signal.SIGUSR1, previous)

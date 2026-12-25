@@ -29,7 +29,7 @@ from lilbee.core.config.context import request_config_scope
 from lilbee.core.config.keys import PROVIDER_SWITCHING_KEYS
 from lilbee.data.ingest.discovery import resolve_source_path_checked
 from lilbee.retrieval.query import ChatMessage
-from lilbee.runtime.asyncio_loop import run_main
+from lilbee.runtime.asyncio_loop import run_main, run_waking_on_signals
 from lilbee.runtime.progress import SseEvent
 from lilbee.server import handlers
 from lilbee.server.chat_dispatch import concurrency
@@ -367,6 +367,13 @@ async def _serve(follower: ConfigFileFollower) -> None:
         await acp.run_agent(cast("acp.Agent", LilbeeAgent(follower)), writer, reader)
 
 
+def _build_services() -> None:
+    """Fill an empty chat model, then build the services."""
+    for notice in fill_empty_chat_model():
+        log.info("%s", notice)
+    get_services()
+
+
 def main() -> None:
     """Entry point for the stdio agent.
 
@@ -375,7 +382,5 @@ def main() -> None:
     """
     follower = follow_config_long_running(PROVIDER_SWITCHING_KEYS, keeper="the server")
     with logged_services_build(log):
-        for notice in fill_empty_chat_model():
-            log.info("%s", notice)
-        get_services()
+        run_waking_on_signals(_build_services)
     run_main(_serve(follower))

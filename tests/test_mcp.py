@@ -1655,28 +1655,36 @@ class TestLoggedServicesBuildSignal:
 
 
 _BUILD_DRIVER = """
-import sys, time
-MODE = sys.argv[1]
-from lilbee import mcp_server
+import ctypes, functools, importlib, operator, sys, time
+MODE, COMMAND = sys.argv[1], sys.argv[2]
+server = importlib.import_module(f"lilbee.{COMMAND}_server")
 def build():
     sys.stderr.write("BUILD-STARTED\\n")
     sys.stderr.flush()
     if MODE == "fail":
         raise RuntimeError("no model installed")
+    if MODE != "sleep":
+        # The signal lands just before a blocking call of the load. The C raise does not
+        # run Python's handler (os.kill does), and no bytecode runs before the sleep.
+        send = functools.partial(ctypes.CDLL(None)["raise"], int(MODE))
+        list(map(operator.call, [send, functools.partial(time.sleep, 120)]))
     time.sleep(120)
-mcp_server.get_services = build
-mcp_server.fill_empty_chat_model = lambda: []
-sys.argv = ["lilbee", "mcp"]
+server.get_services = build
+server.fill_empty_chat_model = lambda: []
+sys.argv = ["lilbee", COMMAND]
 from lilbee.runtime.launcher import main
 main()
 """
 
+# Below the runner's limit for one test, so a server that misses the stop fails only its test.
+_BUILD_STOP_TIMEOUT_S = 30.0
+
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows delivers no SIGTERM to a handler")
 class TestMcpProcessBuild:
-    """A real ``lilbee mcp`` whose services build fails or is stopped mid-build."""
+    """A real stdio server whose services build fails or is stopped mid-build."""
 
-    def _start(self, tmp_path, mode):
+    def _start(self, tmp_path, mode, command="mcp"):
         env = {
             **clean_env(tmp_path),
             "LILBEE_CONFIG_DIR": str(tmp_path / "config"),
@@ -1686,7 +1694,7 @@ class TestMcpProcessBuild:
             "PYTHONIOENCODING": "utf-8",
         }
         return subprocess.Popen(
-            [sys.executable, "-c", _BUILD_DRIVER, mode],
+            [sys.executable, "-c", _BUILD_DRIVER, mode, command],
             env=env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -1712,7 +1720,22 @@ class TestMcpProcessBuild:
                 if b"BUILD-STARTED" in line:
                     break
             server.send_signal(sig)
-            _, err = server.communicate(timeout=_STOP_TIMEOUT_S)
+            _, err = server.communicate(timeout=_BUILD_STOP_TIMEOUT_S)
+        finally:
+            if server.poll() is None:
+                server.kill()
+                server.wait()
+        assert server.returncode == 128 + sig
+        assert err.decode().count("A stop arrived during the services build") == 1
+
+    @pytest.mark.parametrize("command", ["mcp", "acp"])
+    @pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM], ids=["sigint", "sigterm"])
+    def test_a_stop_just_before_a_blocking_call_of_the_build_ends_the_server(
+        self, tmp_path, sig, command
+    ):
+        server = self._start(tmp_path, str(int(sig)), command)
+        try:
+            _, err = server.communicate(timeout=_BUILD_STOP_TIMEOUT_S)
         finally:
             if server.poll() is None:
                 server.kill()
