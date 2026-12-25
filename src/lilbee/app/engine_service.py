@@ -678,11 +678,10 @@ def _auto_now(model: str, reads: EngineReads) -> str | None:
 def _missing_option(name: EngineName, adapter: EngineAdapter) -> EngineOption:
     """The row of an engine with no installed build: how to get it, its backend, its pack size.
 
-    llama.cpp reads the pin of its pack, as its install does: its own record names no backend.
     An engine that the user installs by hand takes that route when no pack is published.
     """
     host = runnable.session_host()
-    pin = LLAMA.pack_pin() if name is EngineName.LLAMA else adapter.pin_record()
+    pin = choice.install_pin(adapter)
     try:
         lock = choice.pin_lock(pin)
     except choice.NoPublishedPackError:

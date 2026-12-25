@@ -80,6 +80,10 @@ def _place(version: str, backend: str, digest: str = "0" * 64, name: EngineName 
     return folder
 
 
+def _old_llama_pack() -> Path:
+    return _place(_OLD_VERSION, "cpu", name=EngineName.LLAMA)
+
+
 def _old_build() -> Path:
     return _place(_OLD_VERSION, _pin_parts()[1])
 
@@ -252,3 +256,27 @@ def test_a_pull_with_no_engine_names_the_install_command(monkeypatch: pytest.Mon
 
     with pytest.raises(RuntimeError, match=_COMMAND):
         models.ensure_chat_model(hf_client=get_services().hf_client, describe=repr)
+
+
+@pytest.mark.parametrize("name", list(choice.ADAPTERS))
+def test_the_install_advice_of_each_engine_is_no_internal_error(name: EngineName) -> None:
+    advice = choice.install_advice(choice.ADAPTERS[name], runnable.session_host())
+    assert "pin record is not usable" not in advice
+
+
+def test_an_old_llama_pack_leads_to_the_install_command() -> None:
+    _old_llama_pack()
+    assert engine_service.engine_list().notice == (
+        "The installed llama.cpp build is not the one this lilbee uses. "
+        "Run lilbee engine install llama.cpp."
+    )
+
+
+def test_the_advice_for_no_assigned_engine_leaves_out_the_engine_in_the_package() -> None:
+    advice = choice.install_any_advice(runnable.session_host())
+    assert "lilbee engine install llama.cpp" not in advice
+
+
+def test_a_host_with_an_unread_platform_is_offered_no_llama_pack() -> None:
+    unread = collect(system="Plan9", machine="x86_64", cpu_info={}, nvidia=None)
+    assert not choice.install_offered(EngineName.LLAMA, unread)
