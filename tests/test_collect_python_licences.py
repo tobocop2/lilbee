@@ -120,6 +120,8 @@ def test_takes_the_term_of_an_undeclared_licence_from_the_text_of_the_wheel(
     [
         (["Name: nothing"], "All rights reserved.", "names no licence"),
         (["Name: nothing"], "See the Apache License, Version 2.0.", "names no licence"),
+        (["Name: nothing"], "Not under the\nApache License Version 2.0.", "names no licence"),
+        (["Name: nothing"], "Apache License\nVersion 1.1\n", "names no licence"),
         (["Name: nothing"], "GNU GENERAL PUBLIC LICENSE\nVersion 3", "holds a GNU licence text"),
         (["License: Proprietary terms"], _APACHE, "names no licence"),
         (["Classifier: License :: Other/Proprietary License"], _APACHE, "names no licence"),
