@@ -2075,18 +2075,63 @@ def test_the_count_and_the_flush_of_the_exit_limit_take_30_seconds(monkeypatch):
     """docs/usage.md promises the 30 seconds, so this test holds the real values."""
     ends: list[int] = []
     limit = services_mod._ExitLimit()
-    limit._requests = MagicMock()
-    limit._requests.get.side_effect = [128 + signal.SIGTERM, queue.Empty]
+    limit.count_down(128 + signal.SIGTERM)
+    limit._ended = MagicMock()
+    limit._ended.wait.return_value = False
     flush = MagicMock()
     monkeypatch.setattr(services_mod.threading, "Thread", MagicMock(return_value=flush))
     monkeypatch.setattr(services_mod.os, "_exit", ends.append)
 
     limit._run()
 
-    count_s = limit._requests.get.call_args.kwargs["timeout"]
+    (count_s,) = limit._ended.wait.call_args.args
     (flush_s,) = flush.join.call_args.args
     assert count_s + flush_s == 30.0
     assert ends == [128 + signal.SIGTERM]
+
+
+def test_a_second_count_does_not_end_the_exit_limit(monkeypatch):
+    ends = _record_exits(monkeypatch)
+    limit = services_mod._ExitLimit()
+    limit.start()
+
+    limit.count_down(128 + signal.SIGTERM)
+    limit.count_down(128 + signal.SIGINT)
+
+    assert _until(lambda: len(ends) == 2)
+    assert ends == [("flush", 128 + signal.SIGTERM), ("end", 128 + signal.SIGTERM)]
+
+
+@pytest.mark.parametrize("loop_factory", _LOOPS)
+def test_a_second_signal_inside_the_handler_of_the_first_ends_the_process(
+    monkeypatch, loop_factory
+):
+    """The second one ends the process at once, and the limit of the first one still counts."""
+    _install_stub_services()
+    ends = _record_exits(monkeypatch)
+    install_engine_lifecycle_hooks()
+    ask_server = services_mod.request_server_exit
+    second = [signal.SIGTERM]
+
+    def interrupted(status: int) -> bool:
+        if second:
+            signal.raise_signal(second.pop())
+        return ask_server(status)
+
+    monkeypatch.setattr(services_mod, "request_server_exit", interrupted)
+
+    async def serve() -> None:
+        with loop_takes_signals(asyncio.get_running_loop()):
+            signal.raise_signal(signal.SIGTERM)
+            await asyncio.sleep(10)
+
+    with pytest.raises(SystemExit), asyncio.Runner(loop_factory=loop_factory) as runner:
+        runner.run(serve())
+    _join_teardown()
+
+    status = 128 + signal.SIGTERM
+    assert _until(lambda: len(ends) == 3)
+    assert ends == [("end", status), ("flush", status), ("end", status)]
 
 
 _TERMINATED_LOOP_CHILD = """

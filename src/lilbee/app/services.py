@@ -813,6 +813,7 @@ class _ExitLimit:
     def __init__(self) -> None:
         self.counting = False
         self._requests: queue.SimpleQueue[int | None] = queue.SimpleQueue()
+        self._ended = threading.Event()
         self._thread = threading.Thread(target=self._run, name="exit-limit", daemon=True)
 
     def start(self) -> None:
@@ -825,17 +826,15 @@ class _ExitLimit:
         self._requests.put(status)
 
     def end(self) -> None:
-        """End the thread, and a count that runs."""
+        """End the thread, and a count that runs. Not for a signal handler: it takes locks."""
+        self._ended.set()
         self._requests.put(None)
         self._thread.join()
 
     def _run(self) -> None:
         status = self._requests.get()
-        if status is None:
-            return
-        # One count is all there is: a second signal ends the process in its handler.
-        with suppress(queue.Empty):
-            self._requests.get(timeout=_EXIT_LIMIT_S - _EXIT_FLUSH_S)
+        # Only end() ends the count: a second count stays in the queue, unread.
+        if status is None or self._ended.wait(_EXIT_LIMIT_S - _EXIT_FLUSH_S):
             return
         # The flush can wait for a log lock that the blocked thread holds, so it gets a bound.
         flush = threading.Thread(
@@ -1071,11 +1070,12 @@ class _EngineLifecycle:
         if self._signalled:
             _force_quit_from_handler(status)
             return
+        # Set before any call: a signal inside the rest of this handler is a second one.
+        self._signalled = True
         server_took = request_server_exit(status)
         joining = server_took or server_is_stopping() or self.stop_requested
         if joining and not server_took:
             self.owed_status = status
-        self._signalled = True
         self.request_stop(signum)
         if not joining:
             self._due_exit = SystemExit(status)
