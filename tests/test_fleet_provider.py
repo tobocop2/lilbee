@@ -9403,11 +9403,15 @@ def test_plan_and_spawn_missing_binary_keeps_demand_skips(monkeypatch, tmp_path:
 
 
 def _rediscover_over_a_held_dir(monkeypatch, order: list[str]) -> tuple[FleetProvider, MagicMock]:
-    """A provider whose chat group uses one held dir; *order* records the drop and the release."""
+    """A provider whose chat group uses one held dir; its next build finds no server.
+
+    *order* records the drop, the build and the release.
+    """
     p = FleetProvider()
     hold = MagicMock()
     hold.release_and_check_last.side_effect = lambda: order.append("release")
     p._engine_holds = {Path("/e1"): hold}
+    p._swaps = {SwapGroup.CHAT: _FakeSwap()}
     with p._lock:
         p._set_group_dir(SwapGroup.CHAT, Path("/e1"))
     real_drop = p._drop_swap_refs
@@ -9416,7 +9420,12 @@ def _rediscover_over_a_held_dir(monkeypatch, order: list[str]) -> tuple[FleetPro
         order.append("drop")
         real_drop(**kwargs)
 
+    def _find_nothing(_root: Path) -> bool:
+        order.append("build")
+        return False
+
     monkeypatch.setattr(p, "_drop_swap_refs", _drop)
+    monkeypatch.setattr(p, "_acquire_engine", _find_nothing)
     return p, hold
 
 
@@ -9435,7 +9444,7 @@ def test_rediscover_releases_unused_holds_after_the_retry(monkeypatch) -> None:
         return "ok"
 
     assert p._with_rediscover(_call) == "ok"
-    assert order == ["drop", "retry", "release"]
+    assert order == ["drop", "build", "retry", "release"]
 
 
 def test_rediscover_releases_unused_holds_when_the_retry_fails(monkeypatch) -> None:
@@ -9447,7 +9456,7 @@ def test_rediscover_releases_unused_holds_when_the_retry_fails(monkeypatch) -> N
 
     with pytest.raises(type(_connection_error())):
         p._with_rediscover(_call)
-    assert order == ["drop", "release"]
+    assert order == ["drop", "build", "release"]
     assert p._engine_holds == {}
 
 
@@ -9592,15 +9601,15 @@ def test_a_fleet_wait_error_from_the_rediscover_drop_ends_the_retry_uses(monkeyp
 
     with pytest.raises(ProviderError):
         p._with_rediscover(_call)
-    assert order == ["drop"]
+    assert order == []  # the stop ends the wait before the drop
     assert p._dir_users == {Path("/e1"): 1}  # the group's own use; the retry's ended
     hold.release_and_check_last.assert_not_called()
 
 
-def test_rediscover_takes_the_config_file_after_the_drops_and_before_the_retry(
+def test_rediscover_takes_the_config_file_before_the_drop_and_the_build(
     monkeypatch,
 ) -> None:
-    # The take replans; with groups still held the replan would run against them.
+    # The drop starts the build, which plans on the settings that the take brought.
     order: list[str] = []
     p, _hold = _rediscover_over_a_held_dir(monkeypatch, order)
     p._config_refresh = lambda: order.append("refresh")
@@ -9614,7 +9623,7 @@ def test_rediscover_takes_the_config_file_after_the_drops_and_before_the_retry(
         return "ok"
 
     assert p._with_rediscover(_call) == "ok"
-    assert order == ["drop", "refresh", "retry", "release"]
+    assert order == ["refresh", "drop", "build", "retry", "release"]
 
 
 def test_a_call_that_succeeds_never_takes_the_config_file() -> None:

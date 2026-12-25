@@ -531,11 +531,14 @@ def test_a_second_thread_in_the_rediscover_gap_rebuilds_the_slot_and_keeps_the_h
     def _drop_then_second_thread(**kwargs: bool) -> None:
         drop(**kwargs)
         if second.ident is None:  # the rediscover drop; shutdown drops again later
+            # The drop and the start of the build are one lock hold, so the second
+            # thread goes on after it and joins that build.
             second.start()
-            second.join()
 
     monkeypatch.setattr(process, "_drop_swap_refs", _drop_then_second_thread)
     assert _blip_then(process, WorkerRole.EMBED)
+    second.join(10)
+    assert not second.is_alive()
     assert box.stopped == [_SLOT]
     assert set(process._group_dirs.values()) == {box.slot}
     assert box.records[_PRIVATE] == {}
