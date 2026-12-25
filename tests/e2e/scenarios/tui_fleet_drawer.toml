@@ -36,13 +36,6 @@ screen_contains = ["Engine backend"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["C-r"]
-wait_for = "needs at least"
-[scenario.steps.expect]
-screen_contains = ["needs at least"]
-
-[[scenario.steps]]
-kind = "tui"
 keys = ["e"]
 wait_for = "Engine for the"
 [scenario.steps.expect]
@@ -60,6 +53,37 @@ kind = "tui"
 keys = ["Escape"]
 [scenario.steps.expect]
 screen_contains = ["your local AI stack"]
+screen_not_contains = ["Placement"]
+
+# The minus of the embed row, at one replica, marks the drawer edited and chooses nothing,
+# so the state line shows when the preview result arrives. The preview redraws the rows and
+# takes the focus from the drawer, so the drawer is closed by its toggle key.
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-g"]
+wait_for = "Engine backend"
+[scenario.steps.expect]
+screen_contains = ["Placement  auto"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Tab", "Tab", "Tab", "Enter"]
+wait_for = "Placement  edited"
+[scenario.steps.expect]
+screen_contains = ["Placement  edited"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-r"]
+wait_for = "Placement  auto"
+[scenario.steps.expect]
+screen_contains = ["Placement  auto"]
+screen_not_contains = ["needs at least"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-g"]
+[scenario.steps.expect]
 screen_not_contains = ["Placement"]
 
 [[scenario]]

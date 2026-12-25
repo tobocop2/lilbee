@@ -2287,3 +2287,173 @@ async def test_a_choice_on_one_cpu_row_leaves_the_other_to_the_planner(monkeypat
             pilot, "#tgt-embed-cpu", lambda: body.query_one("#tgt-embed-cpu").has_class("on")
         )
         assert _generated(app) == '{"chat": {"target": "auto"}, "embed": {"target": "cpu"}}'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("key", "call", "saved"),
+    [
+        ("ctrl+r", "preview_placement", None),
+        ("ctrl+s", "set_placement", '{"chat": {"target": "auto"}, "embed": {"target": "cpu"}}'),
+    ],
+    ids=["preview", "apply"],
+)
+async def test_the_cpu_choice_on_a_host_with_no_gpu_is_sent(monkeypatch, key, call, saved):
+    from lilbee.app import placement as app_placement
+    from lilbee.cli.tui.widgets import fleet_body as fbm
+    from lilbee.cli.tui.widgets.fleet_body import FleetBody
+    from lilbee.core import settings
+    from lilbee.core.config import cfg
+    from lilbee.providers.fleet.planning import ResolvedPlacement
+
+    view = _cpu_host_view("llama.cpp", "cpu")
+    nothing = ResolvedPlacement(devices=(), instances=(), unplaceable_roles=(), model_refs={})
+    monkeypatch.setattr(app_placement, "resolve_placement_plan", lambda *_a, **_kw: nothing)
+    monkeypatch.setattr(app_placement, "peek_services", lambda: None)
+    monkeypatch.setattr(app_placement, "clear_read_device_cache", lambda: None)
+    monkeypatch.setattr(fbm, "get_placement", lambda: view)
+    monkeypatch.setattr(fbm, "wait_chat_ready", lambda: None)
+    sent: list[str] = []
+    real = {
+        "preview_placement": app_placement.preview_placement,
+        "set_placement": app_placement.set_placement,
+    }[call]
+    monkeypatch.setattr(fbm, call, lambda spec: sent.append(spec.to_json()) or real(spec))
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        body = app.screen.query_one(FleetBody)
+        await _press_until(
+            pilot, "#tgt-embed-cpu", lambda: body.query_one("#tgt-embed-cpu").has_class("on")
+        )
+        await pilot.press(key)
+        await app.workers.wait_for_complete()
+
+    assert sent == ['{"chat": {"target": "auto"}, "embed": {"target": "cpu"}}']
+    assert settings.load(cfg.data_root).get("placement") == saved
+
+
+async def _turn_cpu_on_and_off(pilot, body) -> None:  # type: ignore[no-untyped-def]
+    await _press_until(
+        pilot, "#tgt-embed-cpu", lambda: body.query_one("#tgt-embed-cpu").has_class("on")
+    )
+    await _press_until(
+        pilot, "#tgt-embed-cpu", lambda: not body.query_one("#tgt-embed-cpu").has_class("on")
+    )
+
+
+async def _step_down_at_one(pilot, body) -> None:  # type: ignore[no-untyped-def]
+    from textual.widgets import Static
+
+    state = pilot.app.screen.query_one("#placement-state", Static)
+    await _press_until(pilot, "#rep-embed-dec", lambda: "edited" in str(state.render()))
+
+
+async def _step_up_and_down(pilot, body) -> None:  # type: ignore[no-untyped-def]
+    for pill, count in (("#rep-embed-inc", "x2"), ("#rep-embed-dec", "x1")):
+        await _press_until(
+            pilot,
+            pill,
+            lambda count=count: str(body.query_one("#repn-embed").render()) == count,
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "undo",
+    [_turn_cpu_on_and_off, _step_down_at_one, _step_up_and_down],
+    ids=["cpu on then off", "minus at one", "plus then minus"],
+)
+@pytest.mark.parametrize("runs_on", ["own_gpu", "shared_pool", "cpu", "npu"])
+@pytest.mark.parametrize(
+    ("key", "call"), [("ctrl+r", "preview_placement"), ("ctrl+s", "set_placement")]
+)
+async def test_an_undone_choice_on_a_row_with_no_card_goes_back_to_the_planner(
+    monkeypatch, undo, runs_on, key, call
+):
+    from lilbee.cli.tui.widgets import fleet_body as fbm
+    from lilbee.cli.tui.widgets.fleet_body import FleetBody
+
+    view = _cpu_host_view("llama.cpp", runs_on)
+    monkeypatch.setattr(fbm, "get_placement", lambda: view)
+    monkeypatch.setattr(fbm, "wait_chat_ready", lambda: None)
+    calls: list[object] = []
+    monkeypatch.setattr(fbm, call, lambda spec: calls.append(spec) or view)
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        await undo(pilot, app.screen.query_one(FleetBody))
+        await pilot.press(key)
+        await app.workers.wait_for_complete()
+
+    assert calls == [None]
+
+
+@pytest.mark.asyncio
+async def test_replicas_left_over_from_the_cpu_choice_step_down_on_a_row_with_no_card(monkeypatch):
+    from dataclasses import replace
+
+    from lilbee.app.placement import RolePlacementView
+    from lilbee.cli.tui.widgets import fleet_body as fbm
+    from lilbee.cli.tui.widgets.fleet_body import FleetBody
+    from lilbee.providers.roles import RunsOn, WorkerRole
+
+    vision = RolePlacementView(
+        WorkerRole.VISION, "org/vision.gguf", (), None, 1, "llama.cpp", runs_on=RunsOn.CPU
+    )
+    view = replace(_cpu_host_view("llama.cpp", "cpu"), roles=(vision,))
+    monkeypatch.setattr(fbm, "get_placement", lambda: view)
+    monkeypatch.setattr(fbm, "wait_chat_ready", lambda: None)
+    calls: list[object] = []
+    monkeypatch.setattr(fbm, "set_placement", lambda spec: calls.append(spec) or view)
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        body = app.screen.query_one(FleetBody)
+
+        def count() -> str:
+            return str(body.query_one("#repn-vision").render())
+
+        def cpu_on() -> bool:
+            return body.query_one("#tgt-vision-cpu").has_class("on")
+
+        await _press_until(pilot, "#tgt-vision-cpu", cpu_on)
+        await _press_until(pilot, "#rep-vision-inc", lambda: count() == "x2")
+        await _press_until(pilot, "#tgt-vision-cpu", lambda: not cpu_on())
+        await _press_until(pilot, "#rep-vision-dec", lambda: count() == "x1")
+        await pilot.press("ctrl+s")
+        await app.workers.wait_for_complete()
+
+    assert calls == [None]
+
+
+@pytest.mark.asyncio
+async def test_a_saved_cpu_choice_turned_off_goes_back_to_the_planner(monkeypatch):
+    from dataclasses import replace
+
+    from lilbee.cli.tui.widgets import fleet_body as fbm
+    from lilbee.cli.tui.widgets.fleet_body import FleetBody
+
+    view = replace(
+        _cpu_host_view("llama.cpp", "cpu"), manual=True, spec_json='{"embed": {"target": "cpu"}}'
+    )
+    monkeypatch.setattr(fbm, "get_placement", lambda: view)
+    monkeypatch.setattr(fbm, "wait_chat_ready", lambda: None)
+    calls: list[object] = []
+    monkeypatch.setattr(fbm, "set_placement", lambda spec: calls.append(spec) or view)
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        body = app.screen.query_one(FleetBody)
+        assert body.query_one("#tgt-embed-cpu").has_class("on")
+        await _press_until(
+            pilot, "#tgt-embed-cpu", lambda: not body.query_one("#tgt-embed-cpu").has_class("on")
+        )
+        await pilot.press("ctrl+s")
+        await app.workers.wait_for_complete()
+
+    assert calls == [None]
