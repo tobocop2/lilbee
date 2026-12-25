@@ -617,8 +617,8 @@ def _one_role_view(role, *, replicas: int, devices: tuple[int, ...]):  # type: i
 
 
 @pytest.mark.asyncio
-async def test_an_auto_plan_of_one_vision_server_saves_pinned(monkeypatch):
-    """One vision server is a plain row: it saves pinned to its card, not as the automatic plan."""
+async def test_an_auto_plan_of_one_vision_server_keeps_its_card_in_an_edited_spec(monkeypatch):
+    """One vision server is a plain row: an edited spec pins it to its card, not as automatic."""
     from lilbee.cli.tui.widgets import fleet_body as fbm
     from lilbee.cli.tui.widgets.fleet_body import FleetBody
     from lilbee.providers.roles import RoleTarget, WorkerRole
@@ -634,8 +634,8 @@ async def test_an_auto_plan_of_one_vision_server_saves_pinned(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_an_auto_plan_of_two_chat_replicas_saves_pinned(monkeypatch):
-    """A role that is not one-server-per-card keeps its replicas pinned, never the auto plan."""
+async def test_an_auto_plan_of_two_chat_replicas_keeps_both_in_an_edited_spec(monkeypatch):
+    """A role that is not one-server-per-card keeps its replicas in an edited spec."""
     from lilbee.cli.tui.widgets import fleet_body as fbm
     from lilbee.cli.tui.widgets.fleet_body import FleetBody
     from lilbee.providers.roles import RoleTarget, WorkerRole
@@ -1100,6 +1100,7 @@ async def test_preview_raises_placement_error_from_spec(monkeypatch):
         await pilot.pause()
         body = app.screen.query_one("FleetBody")
         monkeypatch.setattr(body, "notify", lambda msg, **k: notes.append(msg))
+        await _toggle_device(pilot, "#dev-embed-2")
         next(iter(body._edits.values())).devices.clear()
         await pilot.press("ctrl+r")
         await pilot.pause()
@@ -1120,6 +1121,7 @@ async def test_apply_raises_placement_error_from_spec(monkeypatch):
         await pilot.pause()
         body = app.screen.query_one("FleetBody")
         monkeypatch.setattr(body, "notify", lambda msg, **k: notes.append(msg))
+        await _toggle_device(pilot, "#dev-embed-2")
         next(iter(body._edits.values())).devices.clear()
         await pilot.press("ctrl+s")
         await pilot.pause()
@@ -1146,6 +1148,7 @@ async def test_preview_placement_error_notifies_the_bracketed_message(monkeypatc
             raise PlacementError("device [0] has [bold]red[/bold] free")
 
         monkeypatch.setattr(body, "_spec_from_editor", _boom)
+        await _toggle_device(pilot, "#dev-embed-2")
         await pilot.press("ctrl+r")
         await pilot.pause()
 
@@ -1171,6 +1174,7 @@ async def test_apply_placement_error_notifies_the_bracketed_message(monkeypatch)
             raise PlacementError("spec for [role] is invalid")
 
         monkeypatch.setattr(body, "_spec_from_editor", _boom)
+        await _toggle_device(pilot, "#dev-embed-2")
         await pilot.press("ctrl+s")
         await pilot.pause()
 
@@ -2517,3 +2521,129 @@ async def test_plus_on_a_row_with_no_card_does_not_send_the_automatic_plan(monke
         assert await wait_until(pilot, lambda: bool(calls) or refused())
 
     assert calls == []
+
+
+def _card_view(cards: int, spec_json: str | None = None):  # type: ignore[no-untyped-def]
+    """An automatic or saved plan of the embed role on one or more cards."""
+    from dataclasses import replace
+
+    view = _make_view(manual=spec_json is not None, spec_json=spec_json)
+    return replace(view, gpus=view.gpus[:cards], roles=(view.roles[0],))
+
+
+def _record_calls(monkeypatch, view):  # type: ignore[no-untyped-def]
+    """Stand in for preview and apply; each records the spec it got and returns *view*."""
+    from lilbee.cli.tui.widgets import fleet_body as fbm
+
+    calls: list[str | None] = []
+
+    def _call(spec):  # type: ignore[no-untyped-def]
+        calls.append(spec.to_json() if spec else None)
+        return view
+
+    monkeypatch.setattr(fbm, "get_placement", lambda: view)
+    monkeypatch.setattr(fbm, "preview_placement", _call)
+    monkeypatch.setattr(fbm, "set_placement", _call)
+    monkeypatch.setattr(fbm, "wait_chat_ready", lambda: None)
+    return calls
+
+
+async def _press_keys(app, pilot, *keys: str) -> None:  # type: ignore[no-untyped-def]
+    for key in keys:
+        await pilot.press(key)
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cards", [1, 2])
+@pytest.mark.parametrize("keys", [("ctrl+s",), ("ctrl+r", "ctrl+s")], ids=["apply", "preview"])
+async def test_an_unchanged_automatic_placement_on_cards_stays_automatic(monkeypatch, cards, keys):
+    calls = _record_calls(monkeypatch, _card_view(cards))
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        await _press_keys(app, pilot, *keys)
+
+    assert calls == [None] * len(keys)
+
+
+@pytest.mark.asyncio
+async def test_a_press_stays_a_choice_after_a_preview(monkeypatch):
+    calls = _record_calls(monkeypatch, _card_view(2))
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        await _toggle_device(pilot, "#dev-embed-1")
+        await pilot.pause()
+        await _toggle_device(pilot, "#dev-embed-1", expect_on=False)
+        await _press_keys(app, pilot, "ctrl+r", "ctrl+s")
+
+    assert calls == ['{"embed": {"devices": [0]}}'] * 2
+
+
+@pytest.mark.asyncio
+async def test_auto_forgets_the_presses_before_it(monkeypatch):
+    calls = _record_calls(monkeypatch, _card_view(2))
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        await _toggle_device(pilot, "#dev-embed-1")
+        await _press_keys(app, pilot, "ctrl+x", "ctrl+s")
+
+    assert calls == [None, None]
+
+
+_VISION_PIN = '{"vision": {"devices": [0]}}'
+_VISION_CPU = '{"vision": {"target": "cpu"}}'
+_RERANK_PIN = '{"rerank": {"devices": [0]}}'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("saved", [_VISION_PIN, _VISION_CPU, _RERANK_PIN])
+@pytest.mark.parametrize("keys", [("ctrl+s",), ("ctrl+r", "ctrl+s")], ids=["apply", "preview"])
+async def test_a_saved_entry_with_no_row_stays_in_each_sent_spec(monkeypatch, saved, keys):
+    import json
+
+    calls = _record_calls(monkeypatch, _card_view(2, spec_json=saved))
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        await _press_keys(app, pilot, *keys)
+
+    assert len(calls) == len(keys)
+    [(role, entry)] = json.loads(saved).items()
+    assert all(json.loads(spec)[role] == entry for spec in calls)
+
+
+@pytest.mark.asyncio
+async def test_a_saved_entry_with_no_row_stays_when_every_row_is_planned(monkeypatch):
+    view = _cpu_host_view("llama.cpp", "cpu")
+    from dataclasses import replace
+
+    calls = _record_calls(monkeypatch, replace(view, manual=True, spec_json=_VISION_CPU))
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        await _press_keys(app, pilot, "ctrl+s")
+
+    assert calls == [
+        '{"chat": {"target": "auto"}, "embed": {"target": "auto"}, "vision": {"target": "cpu"}}'
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_spec_waiting_for_an_engine_is_applied_as_saved_and_not_cleared(monkeypatch):
+    calls = _record_calls(monkeypatch, _no_engine_saved_view())
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        await _press_keys(app, pilot, "ctrl+s")
+
+    assert calls == [_no_engine_saved_view().rejected_spec_json]

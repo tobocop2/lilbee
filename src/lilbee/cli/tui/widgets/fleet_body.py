@@ -9,7 +9,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
@@ -198,7 +198,6 @@ class _RoleEdit:
     engine: str | None = None
     # True when the plan holds no card for the role.
     holds_no_card: bool = False
-
     @property
     def replica_ceiling(self) -> int | None:
         """The most replicas the row may hold; None when the role has no limit."""
@@ -256,14 +255,20 @@ def _keeps_the_plan(row: RolePlacementView, view: PlacementView) -> bool:
     return _holds_no_card(row) or row.role in view.co_tenants or _runs_a_server_per_card(row)
 
 
-def _edits_from_view(view: PlacementView) -> dict[WorkerRole, _RoleEdit]:
-    """One editor row per role: what the saved spec names, else what the plan runs.
+def _named_entries(view: PlacementView) -> Mapping[WorkerRole, RolePlacement]:
+    """The entries of the spec that *view* holds: saved, previewed or refused."""
+    spec_json = view.spec_json or view.rejected_spec_json
+    return PlacementSpec.from_json(spec_json).roles if spec_json else {}
+
+
+def _edits_from_view(
+    view: PlacementView, named: Mapping[WorkerRole, RolePlacement]
+) -> dict[WorkerRole, _RoleEdit]:
+    """One editor row per role: what the *named* spec entries say, else what the plan runs.
 
     A refused spec holds the user's choices, so its roles keep their rows and
     targets even when the plan runs something else for them.
     """
-    spec_json = view.spec_json or view.rejected_spec_json
-    named = PlacementSpec.from_json(spec_json).roles if spec_json else {}
     edits: dict[WorkerRole, _RoleEdit] = {}
     for r in view.roles:
         entry = named.get(r.role)
@@ -334,6 +339,9 @@ class FleetBody(MountWhenAttached, Widget):
         self._edits: dict[WorkerRole, _RoleEdit] = {}
         self._device_indices: tuple[int, ...] = ()
         self._view_manual = False
+        self._named: Mapping[WorkerRole, RolePlacement] = {}
+        # True once the user presses a choice; a preview keeps it, a saved view clears it.
+        self._chose = False
         self._page = 0
         self._refocus_id: str | None = None
         self._command_actions: dict[str, Callable[[], None]] = {
@@ -488,7 +496,7 @@ class FleetBody(MountWhenAttached, Widget):
             log.debug("Failed to load placement", exc_info=True)
             call_from_thread(self, self._render_load_failure, str(exc))
             return
-        call_from_thread(self, self._render_view, view)
+        call_from_thread(self, self._render_saved, view)
 
     def _render_load_failure(self, reason: str) -> None:
         """Name the placement-load failure in the panel instead of probing forever."""
@@ -497,11 +505,17 @@ class FleetBody(MountWhenAttached, Widget):
 
     # -- rendering -------------------------------------------------------
 
+    def _render_saved(self, view: PlacementView) -> None:
+        """Render the saved placement; no press applies to it."""
+        self._chose = False
+        self._render_view(view)
+
     def _render_view(self, view: PlacementView) -> None:
         """Reset the widget (title, live table, editor) from a resolved placement view."""
         self._view_manual = view.manual
         self._device_indices = tuple(g.index for g in view.gpus)
-        edits = _edits_from_view(view)
+        self._named = _named_entries(view)
+        edits = _edits_from_view(view, self._named)
         # Rows render in _EDITOR_ROLE_ORDER; any role beyond it keeps plan order.
         self._edits = {role: edits.pop(role) for role in _EDITOR_ROLE_ORDER if role in edits}
         self._edits.update(edits)
@@ -662,11 +676,18 @@ class FleetBody(MountWhenAttached, Widget):
 
     # -- editor state ----------------------------------------------------
 
+    def _entries_with_no_row(self) -> dict[WorkerRole, RolePlacement]:
+        """The named entries of roles that the editor shows no row for."""
+        return {role: entry for role, entry in self._named.items() if role not in self._edits}
+
     def _spec_from_editor(self) -> PlacementSpec | None:
-        """Build a PlacementSpec from the editor; None when nothing is configured."""
-        if not self._edits:
+        """Build a PlacementSpec from the editor; None when nothing is configured.
+
+        An entry with no row goes into the spec unchanged.
+        """
+        roles = self._entries_with_no_row()
+        if not self._edits and not roles:
             return None
-        roles: dict[WorkerRole, RolePlacement] = {}
         for edit in self._edits.values():
             if edit.planned:
                 roles[edit.role] = RolePlacement(devices=(), target=RoleTarget.AUTO)
@@ -693,8 +714,15 @@ class FleetBody(MountWhenAttached, Widget):
         return spec
 
     def _spec_to_send(self) -> PlacementSpec | None:
-        """The editor's spec; None, the automatic plan, when every role is left to the planner."""
-        if all(edit.planned for edit in self._edits.values()):
+        """The editor's spec, or None for the automatic plan.
+
+        A card that the plan shows is not a choice: with no named entry and no press,
+        the plan stays automatic.
+        """
+        if not self._named and not self._chose:
+            return None
+        planned = all(edit.planned for edit in self._edits.values())
+        if planned and not self._entries_with_no_row():
             return None
         return self._spec_from_editor()
 
@@ -771,6 +799,7 @@ class FleetBody(MountWhenAttached, Widget):
             self.query_one(f"#repn-{role.value}", Label).update(f"x{edit.replicas}")
         else:
             return
+        self._chose = True
         self._refresh_title(dirty=True)
 
     # -- actions ---------------------------------------------------------
@@ -842,7 +871,7 @@ class FleetBody(MountWhenAttached, Widget):
         try:
             if view is None:
                 view = get_placement()
-            call_from_thread(self, self._render_view, view)
+            call_from_thread(self, self._render_saved, view)
         except Exception as exc:
             error = error or str(exc)
         if error is not None:
