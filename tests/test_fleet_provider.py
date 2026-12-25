@@ -36,9 +36,11 @@ from lilbee.providers.base import (
     ProviderError,
     ProviderErrorKind,
 )
+from lilbee.providers.fleet import count_gate as count_gate_mod
 from lilbee.providers.fleet import planning as planning_mod
 from lilbee.providers.fleet import provider as prov_mod
 from lilbee.providers.fleet.client import LlamaServerClient
+from lilbee.providers.fleet.count_gate import ChatCountGate
 from lilbee.providers.fleet.engines import LLAMA
 from lilbee.providers.fleet.engines.llama import LlamaCppAdapter
 from lilbee.providers.fleet.engines.tei import TEI
@@ -748,16 +750,16 @@ def test_count_tokens_routes_to_embed_server() -> None:
 def test_count_chat_text_tokens_routes_to_chat_server() -> None:
     """Retrieval budgets with the chat model's tokenizer, not the embedder's."""
     chat, embed = _fake_client(), _fake_client()
-    chat.count_text_tokens.return_value = 13
+    chat.count_chat_text_tokens.return_value = 13
     p = _provider_with_clients({WorkerRole.CHAT: [chat], WorkerRole.EMBED: [embed]})
     assert p.count_chat_text_tokens("hello") == 13
-    chat.count_text_tokens.assert_called_once_with("hello", limit=None)
-    embed.count_text_tokens.assert_not_called()
+    chat.count_chat_text_tokens.assert_called_once_with("hello")
+    embed.count_chat_text_tokens.assert_not_called()
 
 
 def test_count_chat_text_tokens_is_none_when_the_chat_engine_has_no_route() -> None:
     chat = _fake_client()
-    chat.count_text_tokens.return_value = None
+    chat.count_chat_text_tokens.return_value = None
     p = _provider_with_clients({WorkerRole.CHAT: [chat]})
     assert p.count_chat_text_tokens("hello") is None
 
@@ -3419,7 +3421,7 @@ def test_chat_fits_the_context_to_the_configured_model(monkeypatch, invoke) -> N
         ("chat_result", lambda p: p.chat(_CHAT_MESSAGES)),
         ("chat_stream_items", lambda p: p.chat(_CHAT_MESSAGES, stream=True)),
         ("chat_tools", lambda p: p.chat_with_tools(_CHAT_MESSAGES, tools=_CHAT_TOOLS)),
-        ("count_text_tokens", lambda p: p.count_chat_text_tokens("hi")),
+        ("count_chat_text_tokens", lambda p: p.count_chat_text_tokens("hi")),
         ("count_chat_prompt_tokens", lambda p: p.count_chat_prompt_tokens(_CHAT_MESSAGES)),
     ],
 )
@@ -4114,7 +4116,7 @@ def test_chat_token_counts_hold_the_reservation_for_the_call() -> None:
     client = _counting_client()
     seen: list[int] = []
 
-    def _text_tokens(_text: str, *, limit: float | None) -> int:
+    def _text_tokens(_text: str) -> int:
         seen.append(client.in_flight)
         return 3
 
@@ -4122,7 +4124,7 @@ def test_chat_token_counts_hold_the_reservation_for_the_call() -> None:
         seen.append(client.in_flight)
         return 7
 
-    client.count_text_tokens.side_effect = _text_tokens
+    client.count_chat_text_tokens.side_effect = _text_tokens
     client.count_chat_prompt_tokens.side_effect = _prompt_tokens
     p = _provider_with_clients({WorkerRole.CHAT: [client]})
     assert p.count_chat_text_tokens("hi") == 3
@@ -4531,8 +4533,20 @@ def test_supports_tools_never_asks_the_engine_for_a_file(monkeypatch, tmp_path):
 def test_ensure_fleet_starts_once_and_builds_clients(monkeypatch, tmp_path: Path) -> None:
     launches = [_fake_launch(WorkerRole.CHAT, slots=4, ctx=32768), _fake_launch(WorkerRole.EMBED)]
     swap = _install_engine(monkeypatch, tmp_path, launches=launches)
+    gates: list[ChatCountGate] = []
+
+    def _client(_endpoint, _model, **kwargs):
+        gates.append(kwargs["count_gate"])
+        return _fake_client()
+
+    monkeypatch.setattr(prov_mod, "LlamaServerClient", _client)
     p = FleetProvider()
+    asked: list[WorkerRole] = []
+    monkeypatch.setattr(p, "role_ready", lambda role: asked.append(role) or True)
     assert p._ensure_fleet(list(WorkerRole)) is True
+    assert len({id(gate) for gate in gates}) == 2  # a gate for each client
+    assert [gate.run(lambda limit: limit) for gate in gates] == [4.0, 4.0]
+    assert asked == [WorkerRole.CHAT, WorkerRole.EMBED]  # its own role's readiness
     assert len(swap.started) == 2  # one start per placed role group
     assert set(p._clients) == {WorkerRole.CHAT, WorkerRole.EMBED}  # one client per placed role
     assert p._chat_slots == 4  # chat capacity / ctx taken from the chat launch
@@ -11336,46 +11350,13 @@ def test_chat_without_an_answer_raises_only_for_the_users_own_call(internal) -> 
             provider.chat(messages)
 
 
-def _failing_count_provider() -> tuple[FleetProvider, MagicMock]:
-    client = _counting_client()
-    client.count_text_tokens.side_effect = ProviderError("boom", kind=ProviderErrorKind.SERVER)
-    return _provider_with_clients({WorkerRole.CHAT: [client]}), client
-
-
-def test_after_a_failed_chat_count_the_next_counts_are_not_sent() -> None:
-    p, client = _failing_count_provider()
-    with pytest.raises(ProviderError):
-        p.count_chat_text_tokens("hello")
-    assert p.count_chat_text_tokens("hello") is None
-    assert client.count_text_tokens.call_count == 1
-
-
-def test_a_chat_count_is_asked_again_after_the_pause(monkeypatch) -> None:
-    monkeypatch.setattr(prov_mod, "_CHAT_COUNT_RETRY_S", 0.0)
-    p, client = _failing_count_provider()
-    for _ in range(2):
-        with pytest.raises(ProviderError):
-            p.count_chat_text_tokens("hello")
-    assert client.count_text_tokens.call_count == 2
-
-
-@pytest.mark.parametrize(("ready", "limit"), [(True, 5.0), (False, None)])
-def test_a_chat_count_is_limited_only_on_a_serving_engine(monkeypatch, ready, limit) -> None:
-    client = _counting_client()
-    client.count_text_tokens.return_value = 3
-    p = _provider_with_clients({WorkerRole.CHAT: [client]})
-    monkeypatch.setattr(p, "role_ready", lambda role: ready)
-    assert p.count_chat_text_tokens("hello") == 3
-    client.count_text_tokens.assert_called_once_with("hello", limit=limit)
-
-
 def test_no_count_comes_from_a_model_that_is_not_the_configured_one(monkeypatch) -> None:
     client = _counting_client()
-    client.count_text_tokens.return_value = 3
+    client.count_chat_text_tokens.return_value = 3
     p = _provider_with_clients({WorkerRole.CHAT: [client]})
     monkeypatch.setattr(p, "_chat_serves", lambda wanted: False)
     assert p.count_chat_text_tokens("hello") is None
-    client.count_text_tokens.assert_not_called()
+    client.count_chat_text_tokens.assert_not_called()
 
 
 def test_an_unreadable_tokenize_reply_leaves_compaction_to_the_estimate() -> None:
@@ -11434,7 +11415,13 @@ class _TokenizeEngine:
 
 def _engine_client(engine: _TokenizeEngine, role: WorkerRole) -> LlamaServerClient:
     http = httpx.Client(transport=httpx.MockTransport(engine), base_url="http://engine")
-    return LlamaServerClient("http://engine", "m", http=http, profile=LLAMA.request_profile(role))
+    return LlamaServerClient(
+        "http://engine",
+        "m",
+        http=http,
+        profile=LLAMA.request_profile(role),
+        count_gate=ChatCountGate(lambda: True),
+    )
 
 
 @pytest.fixture
@@ -11442,7 +11429,7 @@ def chunk_and_chat_counts(monkeypatch):
     """A routing provider over a fleet with an embed and a chat engine, and its chunk counter."""
     backends: list[Any] = []
     monkeypatch.setattr(tokenizer_module, "_register", backends.append)
-    monkeypatch.setattr(prov_mod, "_CHAT_COUNT_LIMIT_S", 2.0)
+    monkeypatch.setattr(count_gate_mod, "_CHAT_COUNT_LIMIT_S", 2.0)
     cfg.embedding_model = "org/embed-GGUF/embed.gguf"
     cfg.chat_model = "org/chat-GGUF/chat.gguf"
     embed, chat = _TokenizeEngine(3), _TokenizeEngine(7)
@@ -11452,7 +11439,6 @@ def chunk_and_chat_counts(monkeypatch):
             WorkerRole.CHAT: [_engine_client(chat, WorkerRole.CHAT)],
         }
     )
-    monkeypatch.setattr(fleet, "role_ready", lambda role: True)
     routing = RoutingProvider()
     routing._local = fleet
     tokenizer_module._ProviderTokenizers().name_for(routing)
@@ -11472,12 +11458,13 @@ def test_a_chat_count_and_a_chunk_count_of_one_text_are_kept_apart(chunk_and_cha
 def test_a_chat_count_cut_by_its_limit_stores_no_chunk_count(chunk_and_chat_counts) -> None:
     routing, chunks, embed, chat = chunk_and_chat_counts
     chat.slow = True
-    with pytest.raises(ProviderError, match="within 2 seconds"):
+    with pytest.raises(ProviderError, match="gave no token count"):
         routing.count_chat_text_tokens("two words")
     assert chunks.count_tokens("two words") == 3
     assert len(embed.timeouts) == 1
     assert embed.timeouts != [2.0]
-    assert routing.count_chat_text_tokens("two words") is None
+    with pytest.raises(ProviderError, match="a moment ago"):
+        routing.count_chat_text_tokens("two words")
     assert len(chat.timeouts) == 1
 
 

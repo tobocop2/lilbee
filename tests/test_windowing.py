@@ -19,7 +19,9 @@ from lilbee.providers.windowing import (
     _message_tokens,
     _tools_tokens,
     _Window,
+    estimated_count,
     fit_chat_window,
+    shorter_window,
 )
 
 _SYS = {"role": "system", "content": "you are a helpful assistant"}
@@ -865,3 +867,60 @@ def test_a_tool_chat_finds_the_longest_fit_across_runs_of_tool_results(results: 
 
         assert _kept_turns(msgs, result) == _turns_that_fit(msgs, budget, count), budget
         assert result.messages[1]["role"] != "tool"
+
+
+def _equal_turns(count: int) -> list[dict]:
+    """A system message, *count* turns of one size and the final question."""
+    roles = ("user", "assistant")
+    past = [{"role": roles[i % 2], "content": f"{i:03d}" + "x" * 300} for i in range(count)]
+    return [_SYS, *past, _USER]
+
+
+def test_the_estimated_count_is_the_character_estimate_with_the_tools() -> None:
+    msgs = _equal_turns(4)
+    plain = estimated_count(None)(msgs)
+    assert plain == sum(_message_tokens(m) for m in msgs)
+    assert estimated_count(_TOOL)(msgs) == plain + _tools_tokens(_TOOL)
+
+
+@pytest.mark.parametrize(
+    ("tokens_per_estimate", "divisor"), [(3, 6), (None, 2)], ids=["counted", "no-count"]
+)
+def test_a_refused_prompt_is_cut_in_proportion(
+    tokens_per_estimate: int | None, divisor: int
+) -> None:
+    msgs = _equal_turns(20)
+    size = estimated_count(None)(msgs)
+    refused = size * tokens_per_estimate if tokens_per_estimate else None
+    target = size // divisor
+
+    kept = shorter_window(msgs, None, size // 2, refused)
+
+    assert kept is not None
+    assert (kept[0], kept[-1]) == (_SYS, _USER)
+    turn = _message_tokens(msgs[1])
+    assert target - turn < estimated_count(None)(kept) <= target
+
+
+@pytest.mark.parametrize("refused", [1_000_001, 1_000_000, 500_000])
+def test_a_cut_drops_at_least_one_turn(refused: int) -> None:
+    msgs = _equal_turns(6)
+    assert shorter_window(msgs, None, 1_000_000, refused) == [_SYS, *msgs[2:]]
+
+
+@pytest.mark.parametrize("refused", [None, 5000])
+def test_no_budget_leaves_the_system_message_and_the_newest_turn(refused: int | None) -> None:
+    assert shorter_window(_equal_turns(6), None, 0, refused) == [_SYS, _USER]
+
+
+def test_a_cut_never_starts_with_a_tool_result() -> None:
+    msgs = [_SYS, *[m for i in range(6) for m in _pair(i)], _USER]
+    size = estimated_count(_TOOL)(msgs)
+    kept = shorter_window(msgs, _TOOL, size // 2, size)
+    assert kept is not None
+    assert 2 < len(kept) < len(msgs)
+    assert kept[1]["role"] == "assistant"
+
+
+def test_the_smallest_prompt_has_nothing_to_drop() -> None:
+    assert shorter_window([_SYS, _USER], None, 0, 5000) is None

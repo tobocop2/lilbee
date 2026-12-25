@@ -765,6 +765,18 @@ The order is fixed:
    while the count still fits them, because the character estimate does
    not see the template's tool preamble.
 3. An engine with no tokenize route keeps turns by the bytes bound.
+4. An engine that gives no count leaves the character estimate. The
+   estimate that stands in for a failed count refuses nothing: the
+   prompt is sent, and the engine decides. The floor of step 1 is still
+   refused.
+5. When the engine refuses the sent prompt as too long, older turns go
+   and the rest is sent again. The refusal names the engine's own count
+   of the prompt, which scales the cut; with no such count, the cut is by
+   half. After three cuts, the smallest prompt is sent (system messages
+   and the newest turn). When that is refused too, the caller gets the
+   refusal. The refusal comes before the first word, so no turn is sent
+   again after a word reached the caller, and none for another error.
+   mlx-lm sends no such refusal, so its turns are sent once.
 
 The history share of a RAG prompt (`fit_history` in
 `retrieval/query/history_window.py`) follows the same rule on a counting
@@ -778,11 +790,46 @@ counted. An engine with no tokenize route gives the character estimate,
 and the chip marks it with `~`. The chip counts only on an engine that is
 already serving.
 
-A chat text count on a serving engine is sent once and waits 5 seconds. After
-a failed count, a timeout or a reply that cannot be read included, the
-estimate stands in for 30 seconds. While the engine serves another model than
-the configured one, there is no count. The count covers the message text, not
-the tokens the chat template adds to each message.
+Every chat token count follows one rule (`providers/fleet/count_gate.py`):
+the history counts, the prompt count that fits the turns into the window,
+the prompt count that sets the thinking budget, and
+`/v1/messages/count_tokens`. The slow counts of a serving engine take 4
+seconds in total. The template probes, the render and the tokenize request
+of a count are all inside that time, however slowly a reply arrives. A
+count that takes less than 1 second is free. When the 4 seconds are spent,
+no chat count asks that engine and the estimate stands in. The whole time
+is there again 30 seconds after the last slow count. The limit is below
+the 5 seconds after which `llama-server` closes an idle connection.
+Counts that run at the same time each wait at most the time that is left,
+so no caller waits for the sum of them.
+
+A cold engine loads inside the count, so that count has no limit, also
+when the 4 seconds are spent. The time belongs to the client of one launch
+and its model, so a model switch or a restart by lilbee starts with the
+whole time.
+
+Each count is sent once. After a gateway error, a connection that fails or
+a reply that cannot be read, the estimate stands in for that count, and
+the next count asks the engine again. The estimate can keep fewer old
+messages than a count. `/v1/messages/count_tokens` then answers 200 with
+the estimate and marks it `estimated`. Any other refusal reports its own
+error. A count for an embedding is outside this rule and is sent again
+after a gateway error.
+
+The chat request itself is sent again after a gateway error, with the
+backoff of every other request: six sends over 15.5 seconds. So a turn
+that arrives in the moment after an engine crash, before llama-swap has
+seen it, is answered once llama-swap has started the engine again. A
+gateway error comes before the first frame, so no word is sent twice, and
+a gateway error that stays ends the turn with that error. A stop by the
+user or a shutdown ends the wait for the next send at once, and nothing
+more is sent.
+
+While the engine serves another model than the configured one, there is no
+history count. A history count covers the message text, not the tokens the
+chat template adds to each message. The window check of an engine that
+accepts a prompt past its window (OpenVINO Model Server) is not part of
+this rule: it refuses a prompt that it cannot count.
 
 A refusal raises a `CONTEXT_OVERFLOW` `ProviderError`, which the
 chat-completions route maps to a clean 400 `context_length_exceeded`
