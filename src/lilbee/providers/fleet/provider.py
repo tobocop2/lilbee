@@ -997,40 +997,57 @@ def _retry_on_other_replica(
         retry.release()
 
 
-def _file_sampling_of(
-    profile: RequestProfile, role: WorkerRole, launch: InstanceLaunch
-) -> dict[str, float | int]:
-    """The model file's sampling values, for a chat engine that does not apply them itself.
-
-    Read once when the client is built, so a request never reads the header.
-    """
-    if role is not WorkerRole.CHAT or profile.applies_file_sampling:
-        return {}
+def _chat_model_file(role: WorkerRole, launch: InstanceLaunch) -> Path | None:
+    """The model file of a chat *launch*, or None for another role or an unresolved model."""
+    if role is not WorkerRole.CHAT:
+        return None
     from lilbee.providers.engine_params import resolve_model_path
-    from lilbee.providers.gguf_meta import file_sampling_options, read_gguf_metadata
 
     try:
-        return file_sampling_options(read_gguf_metadata(resolve_model_path(launch.model)))
+        return resolve_model_path(launch.model)
     except ProviderError:
+        return None
+
+
+class _ModelFileHeader:
+    """The header values of a chat model file, kept from the first read that has them.
+
+    The first read may install the metadata reader. A later one, made for a request,
+    uses only what is here.
+    """
+
+    def __init__(self, model_file: Path | None) -> None:
+        self._model_file = model_file
+        self._values = self._read(install=True)
+
+    def __call__(self) -> dict[str, str] | None:
+        if self._values is None:
+            self._values = self._read(install=False)
+        return self._values
+
+    def _read(self, *, install: bool) -> dict[str, str] | None:
+        from lilbee.providers.gguf_meta import read_gguf_metadata, starts_with_gguf_magic
+
+        if self._model_file is None or not starts_with_gguf_magic(self._model_file):
+            return None
+        return read_gguf_metadata(self._model_file, install=install)
+
+
+def _file_sampling_of(profile: RequestProfile, header: _ModelFileHeader) -> dict[str, float | int]:
+    """The model file's sampling values, for a chat engine that does not apply them itself."""
+    if profile.applies_file_sampling:
         return {}
+    from lilbee.providers.gguf_meta import file_sampling_options
+
+    return file_sampling_options(header())
 
 
-def _default_options_of(role: WorkerRole, launch: InstanceLaunch) -> dict[str, float]:
+def _default_options_of(header: _ModelFileHeader) -> dict[str, float]:
     """The options a user chat request gets from a small model file that sets no penalty itself.
 
-    Read once when the client is built. A file that is not a GGUF, or that has no
-    readable parameter count, gets none.
+    A file that is not a GGUF, or that has no readable parameter count, gets none.
     """
-    if role is not WorkerRole.CHAT:
-        return {}
-    from lilbee.providers.engine_params import resolve_model_path
-    from lilbee.providers.gguf_meta import read_gguf_metadata, starts_with_gguf_magic
-
-    try:
-        path = resolve_model_path(launch.model)
-    except ProviderError:
-        return {}
-    meta = read_gguf_metadata(path) if starts_with_gguf_magic(path) else None
+    meta = header()
     if meta is None or "sampling_repeat_penalty" in meta:
         return {}
     count = meta.get("parameter_count")
@@ -2826,6 +2843,7 @@ class FleetProvider:
             self._asked_roles.add(role)
             engine = self._engine_of(role_launches[0])
             profile = engine.request_profile(role)
+            header = _ModelFileHeader(_chat_model_file(role, role_launches[0]))
             # token_cap truncates oversize embed/rerank inputs to the per-slot context
             # (the in-process backstop); the longer timeout covers a cold upstream load.
             self._clients[role] = [
@@ -2842,8 +2860,8 @@ class FleetProvider:
                     engine_log=_output_log_of(engine, launch, swap.log_path),
                     model_ref=launch.model,
                     profile=profile,
-                    file_sampling=_file_sampling_of(profile, role, launch),
-                    default_options=_default_options_of(role, launch),
+                    file_sampling=functools.partial(_file_sampling_of, profile, header),
+                    default_options=functools.partial(_default_options_of, header),
                     load=functools.partial(load_role, role),
                 )
                 for launch in role_launches

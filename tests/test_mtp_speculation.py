@@ -125,7 +125,7 @@ class TestTheReader:
         }
         if count is not None:
             kv[f"{arch}.{KEY}"] = gguf_meta._Scalar(count, False)
-        monkeypatch.setattr(gguf_meta, "_kv_via_parser", lambda _p: kv)
+        monkeypatch.setattr(gguf_meta, "_kv_via_parser", lambda *_: kv)
         meta = gguf_meta._read_gguf_metadata_uncached(Path("m.gguf"))
         assert isinstance(meta, dict)
         assert meta.get(KEY) == count

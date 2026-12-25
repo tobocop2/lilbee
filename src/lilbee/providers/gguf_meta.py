@@ -7,7 +7,7 @@ metadata is available to any provider without loading a model into the engine.
 from __future__ import annotations
 
 import contextlib
-import enum
+import functools
 import hashlib
 import json
 import logging
@@ -132,8 +132,8 @@ def train_ctx_from_meta(
 
 _METADATA_CACHE: dict[tuple[str, int, int], dict[str, str] | None] = {}
 _METADATA_CACHE_LOCK = threading.Lock()
-# Files the parser did not run on, each with the installed download of that moment.
-_DID_NOT_RUN: dict[tuple[str, int, int], str] = {}
+# Files a parser gave no answer for, each with the identity of the program that ran.
+_NO_ANSWER: dict[tuple[str, int, int], str] = {}
 
 # Bump when the extracted field set changes, or when the reader does, so old
 # entries are ignored rather than served stale. Version 2 reads through
@@ -147,7 +147,8 @@ _DID_NOT_RUN: dict[tuple[str, int, int], str] = {}
 # Version 6: the parameter count.
 # Version 7: the count of multi-token-prediction layers.
 # Version 8: the rerank template.
-_DISK_CACHE_VERSION = 8
+# Version 9: rejected files and files that could not be opened were cached as "no metadata".
+_DISK_CACHE_VERSION = 9
 _DISK_CACHE_DIRNAME = "gguf-meta"
 # Distinguishes "no entry on disk" from a cached "this file has no metadata".
 _DISK_MISS = object()
@@ -206,7 +207,7 @@ def _disk_cache_store(key: tuple[str, int, int], result: dict[str, str] | None) 
             raise
 
 
-def read_gguf_metadata(model_path: Path) -> dict[str, str] | None:
+def read_gguf_metadata(model_path: Path, *, install: bool = True) -> dict[str, str] | None:
     """Read header metadata from a GGUF file with the engine's own parser.
 
     Cached by ``(path, mtime, size)`` in memory and on disk. The read itself is
@@ -216,8 +217,9 @@ def read_gguf_metadata(model_path: Path) -> dict[str, str] | None:
     Keying on mtime and size means an edited or replaced file re-reads. Returns a
     copy so callers can't mutate the shared entry.
 
-    A read with no parser to ask is not remembered. A parser that did not run is
-    not asked again until the installed download changes or an install runs.
+    Only an answer from the parser is saved. A parser that gave none is not run
+    on that file again in this process until the program changes or an install runs.
+    With *install* False a missing parser is neither downloaded nor waited for.
     """
     try:
         stat = model_path.stat()
@@ -229,8 +231,8 @@ def read_gguf_metadata(model_path: Path) -> dict[str, str] | None:
             if key in _METADATA_CACHE:
                 cached = _METADATA_CACHE[key]
                 return dict(cached) if cached is not None else None
-        failed_with = _DID_NOT_RUN.get(key)
-        if failed_with is not None and failed_with == _download_identity():
+        failed_with = _NO_ANSWER.get(key)
+        if failed_with is not None and failed_with == _current_parser(install):
             return None
         from_disk = _disk_cache_load(key)
         if from_disk is not _DISK_MISS:
@@ -238,12 +240,10 @@ def read_gguf_metadata(model_path: Path) -> dict[str, str] | None:
             with _METADATA_CACHE_LOCK:
                 _METADATA_CACHE[key] = entry
             return dict(entry) if entry is not None else None
-    identity = _download_identity()
-    result = _read_gguf_metadata_uncached(model_path)
+    result = _read_gguf_metadata_uncached(model_path, install)
     if isinstance(result, _Unanswered):
-        # Remembered for this process only, never on disk.
-        if key is not None and result is _Unanswered.DID_NOT_RUN:
-            _DID_NOT_RUN[key] = identity
+        if key is not None and result.program is not None:
+            _NO_ANSWER[key] = result.program
         return None
     if key is not None:
         with _METADATA_CACHE_LOCK:
@@ -296,11 +296,10 @@ class _Scalar(NamedTuple):
     is_string: bool
 
 
-class _Unanswered(enum.Enum):
-    """Why the parser gave no answer, so there is nothing to cache."""
+class _Unanswered(NamedTuple):
+    """No answer to cache; *program* identifies the parser that ran, or None when none did."""
 
-    NO_PARSER = enum.auto()
-    DID_NOT_RUN = enum.auto()
+    program: str | None
 
 
 def _installed_parser() -> Path | None:
@@ -310,17 +309,31 @@ def _installed_parser() -> Path | None:
     return installed_download(EngineTool.GGUF_PARSER)
 
 
-def _download_identity() -> str:
-    """The file identity of the installed parser download, or ``""`` with none."""
+def _program_identity(parser: Path) -> str:
+    """The location and file identity of the parser program."""
     from lilbee.providers.fleet.binary import binary_signature
 
-    installed = _installed_parser()
-    return "" if installed is None else binary_signature(installed)
+    return f"{parser}@{binary_signature(parser)}"
+
+
+def _find_parser(install: bool) -> Path | None:
+    """The parser a read runs; with *install* False only one that is already here."""
+    if install:
+        return _parser_search.find()
+    from lilbee.providers.fleet.binary import EngineTool, present_helper
+
+    return present_helper(EngineTool.GGUF_PARSER)
+
+
+def _current_parser(install: bool) -> str | None:
+    """The identity of the parser a read would run now, or None with no parser."""
+    parser = _find_parser(install)
+    return None if parser is None else _program_identity(parser)
 
 
 def forget_failed_runs() -> None:
     """Drop the remembered runs that failed, so each file is tried again."""
-    _DID_NOT_RUN.clear()
+    _NO_ANSWER.clear()
 
 
 class _ParserSearch:
@@ -365,12 +378,18 @@ def starts_with_gguf_magic(path: Path) -> bool:
         return False
 
 
-def _report_via_parser(model_path: Path) -> dict[str, Any] | _Unanswered:
+@functools.lru_cache(maxsize=256)
+def _warn_not_gguf(model_path: Path) -> None:
+    """Warn once that *model_path* is left unread for want of the GGUF magic."""
+    log.warning("Not reading %s: it does not start with the GGUF magic bytes", model_path)
+
+
+def _report_via_parser(model_path: Path, install: bool = True) -> dict[str, Any] | _Unanswered:
     """The engine parser's raw report for *model_path*: its header and tensor table.
 
-    Returns ``_Unanswered`` when there is no parser to ask or the parser did not run,
-    and ``{}`` when it ran and rejected the file, or when the file does not open with
-    the GGUF magic and the parser is not asked. The metadata reads in lilbee come
+    Returns ``_Unanswered`` when there is no parser to ask, when the parser did not
+    run or printed no header report, or when the file does not open with the GGUF
+    magic and the parser is not asked. The metadata reads in lilbee come
     through here, and the estimator's spawns in ``fleet/vram.py`` check the same
     magic, so a file that is not a GGUF (a saved login page, a truncated
     download) never reaches a parser.
@@ -383,11 +402,12 @@ def _report_via_parser(model_path: Path) -> dict[str, Any] | _Unanswered:
     from lilbee.providers.fleet.proc import run_bounded
 
     if not starts_with_gguf_magic(model_path):
-        log.warning("Not reading %s: it does not start with the GGUF magic bytes", model_path)
-        return {}
-    parser = _parser_search.find()
+        _warn_not_gguf(model_path)
+        return _Unanswered(None)
+    parser = _find_parser(install)
     if parser is None:
-        return _Unanswered.NO_PARSER
+        return _Unanswered(None)
+    unanswered = _Unanswered(_program_identity(parser))
     try:
         # merge_stderr stays off: the caller parses stdout as JSON.
         out, code = run_bounded(
@@ -398,34 +418,27 @@ def _report_via_parser(model_path: Path) -> dict[str, Any] | _Unanswered:
         )
     except (OSError, subprocess.SubprocessError) as exc:
         log.debug("gguf-parser did not run against %s: %s", model_path, exc)
-        return _Unanswered.DID_NOT_RUN
+        return unanswered
     if code != 0:
-        # The engine's own reader rejected the file. Report "no readable
-        # metadata" rather than asking gguf-py for a second opinion the engine
-        # would not honour anyway.
         log.warning("Could not parse GGUF metadata from %s: gguf-parser exit %d", model_path, code)
-        return {}
+        return unanswered
     try:
         report = json.loads(out)
-    except ValueError as exc:
+        report["header"]["metadataKV"]
+    except (ValueError, KeyError, TypeError) as exc:
         log.warning("gguf-parser returned unreadable output for %s: %s", model_path, exc)
-        return {}
+        return unanswered
     return cast("dict[str, Any]", report)
 
 
-def _kv_via_parser(model_path: Path) -> dict[str, _Scalar] | _Unanswered:
+def _kv_via_parser(model_path: Path, install: bool = True) -> dict[str, _Scalar] | _Unanswered:
     """Every scalar metadata key in *model_path*, read by the engine's own parser."""
-    report = _report_via_parser(model_path)
-    if isinstance(report, _Unanswered) or not report:
+    report = _report_via_parser(model_path, install)
+    if isinstance(report, _Unanswered):
         return report
-    try:
-        entries = report["header"]["metadataKV"]
-    except (KeyError, TypeError) as exc:
-        log.warning("gguf-parser returned unreadable output for %s: %s", model_path, exc)
-        return {}
     scalars = {
         e["key"]: _Scalar(str(e["value"]), e.get("valueType") == _GGUF_STRING_VALUE_TYPE)
-        for e in entries
+        for e in report["header"]["metadataKV"]
         if e.get("valueType") != _PARSER_ARRAY_VALUE_TYPE and e.get("value") is not None
     }
     parameters = report.get("modelParameters")
@@ -463,7 +476,7 @@ def read_expert_tensor_names(model_path: Path, expert_count: int) -> tuple[str, 
             if key in _EXPERT_NAMES_CACHE:
                 return _EXPERT_NAMES_CACHE[key]
     report = _report_via_parser(model_path)
-    if isinstance(report, _Unanswered) or not report:
+    if isinstance(report, _Unanswered):
         return ()
     try:
         names = tuple(
@@ -491,9 +504,11 @@ def _scalars(model_path: Path) -> dict[str, _Scalar]:
     return {} if isinstance(kv, _Unanswered) else kv
 
 
-def _read_gguf_metadata_uncached(model_path: Path) -> dict[str, str] | None | _Unanswered:
+def _read_gguf_metadata_uncached(
+    model_path: Path, install: bool = True
+) -> dict[str, str] | None | _Unanswered:
     """The fields read from *model_path*, or why the parser gave no answer."""
-    kv = _kv_via_parser(model_path)
+    kv = _kv_via_parser(model_path, install)
     if isinstance(kv, _Unanswered):
         return kv
     result: dict[str, str] = {}

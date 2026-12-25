@@ -26,7 +26,7 @@ def spawns(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[object]:
     """A stub parser that answers every file; the list records each spawn."""
     monkeypatch.setattr("lilbee.core.system.default_cache_dir", lambda: tmp_path / "cache")
     gguf_meta._METADATA_CACHE.clear()
-    gguf_meta._DID_NOT_RUN.clear()
+    gguf_meta._NO_ANSWER.clear()
     recorded: list[object] = []
 
     def run(*args: object, **kwargs: object) -> tuple[str, int]:
@@ -49,14 +49,15 @@ def test_a_file_without_the_magic_is_not_given_to_the_parser(
     assert spawns == []
 
 
-def test_a_file_without_the_magic_is_an_answer_not_a_missing_parser(
+def test_a_file_without_the_magic_starts_no_parser_and_is_not_remembered(
     spawns: list[object], tmp_path: Path
 ) -> None:
-    """A missing parser is asked again later; a file that is no GGUF is settled."""
     model = tmp_path / "html.gguf"
     model.write_bytes(b"<html>login</html>")
     assert gguf_meta.read_gguf_metadata(model) is None
-    assert not gguf_meta._DID_NOT_RUN
+    assert spawns == []
+    assert not gguf_meta._NO_ANSWER
+    assert not gguf_meta._METADATA_CACHE
 
 
 def test_a_projector_without_the_magic_is_not_given_to_the_parser(
@@ -100,5 +101,5 @@ def test_an_unreadable_stat_and_no_parser_is_asked_again_next_time(
     monkeypatch.setattr("lilbee.providers.fleet.binary.resolve_gguf_parser", missing)
 
     assert gguf_meta.read_gguf_metadata(model) is None
-    assert not gguf_meta._DID_NOT_RUN
+    assert not gguf_meta._NO_ANSWER
     assert spawns == []

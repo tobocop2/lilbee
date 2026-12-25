@@ -219,6 +219,12 @@ def _resolve_helper(tool: EngineTool) -> Path:
     A missing helper takes the kind ``UNKNOWN``, so the sizing fallback does not report it
     as a model that is not installed.
     """
+    present = present_helper(tool)
+    return present if present is not None else _download_on_first_use(tool)
+
+
+def present_helper(tool: EngineTool) -> Path | None:
+    """llama-swap or gguf-parser as this computer has it now, or None; never installs."""
     bundled = _bundled_tool(tool)
     if bundled is not None:
         return bundled
@@ -226,10 +232,10 @@ def _resolve_helper(tool: EngineTool) -> Path:
     if installed is not None:
         return installed
     found = shutil.which(tool.value)
-    if found is not None:
-        _warn_path_tool(tool, found)
-        return Path(found)
-    return _download_on_first_use(tool)
+    if found is None:
+        return None
+    _warn_path_tool(tool, found)
+    return Path(found)
 
 
 @functools.cache

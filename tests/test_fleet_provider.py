@@ -1613,20 +1613,20 @@ def test_adopt_group_gives_a_chat_client_the_model_files_sampling(monkeypatch) -
         lambda *, engines, roles=None: planning_mod.FleetPlan((launch,)),
     )
     monkeypatch.setattr(
-        prov_mod, "_file_sampling_of", lambda _profile, _role, _launch: {"temperature": 0.05}
+        prov_mod, "_file_sampling_of", lambda _profile, _file: {"temperature": 0.05}
     )
     FleetProvider()._ensure_fleet(list(WorkerRole))
-    assert captured["file_sampling"] == {"temperature": 0.05}
+    assert captured["file_sampling"]() == {"temperature": 0.05}
 
 
-def test_adopt_group_passes_the_launch_role_to_the_file_sampling_read(monkeypatch) -> None:
+def test_adopt_group_passes_the_launch_role_to_the_model_file_lookup(monkeypatch) -> None:
     launch = _fake_launch(WorkerRole.CHAT)
     seen: list[WorkerRole | None] = []
-    real = prov_mod._file_sampling_of
+    real = prov_mod._chat_model_file
 
-    def _spy(profile, role, the_launch):
+    def _spy(role, the_launch):
         seen.append(role)
-        return real(profile, role, the_launch)
+        return real(role, the_launch)
 
     monkeypatch.setattr(prov_mod, "SwapManager", lambda _data_dir, _group: _FakeSwap())
     monkeypatch.setattr(
@@ -1643,7 +1643,7 @@ def test_adopt_group_passes_the_launch_role_to_the_file_sampling_read(monkeypatc
         "plan_all_launches",
         lambda *, engines, roles=None: planning_mod.FleetPlan((launch,)),
     )
-    monkeypatch.setattr(prov_mod, "_file_sampling_of", _spy)
+    monkeypatch.setattr(prov_mod, "_chat_model_file", _spy)
     FleetProvider()._ensure_fleet(list(WorkerRole))
     assert seen == [WorkerRole.CHAT]
 
