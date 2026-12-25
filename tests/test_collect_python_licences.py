@@ -73,6 +73,7 @@ def test_names_each_term_and_copies_the_texts(site: pathlib.Path, tmp_path: path
     _package(site, "numpy", "License-Expression: BSD-3-Clause AND (0BSD OR Zlib)")
     _package(site, "tqdm", "License: MPL-2.0 AND MIT")
     _package(site, "hub", "License: Apache 2.0 License")
+    _package(site, "overrides", "License: Apache License, Version 2.0")
     done = _run(site, tmp_path)
     assert done.returncode == 0, done.stderr
     terms = (tmp_path / "terms").read_text(encoding="utf-8").split()

@@ -72,6 +72,7 @@ NAMES = {
     "apache software license": "Apache-2.0",
     "apache 2.0 license": "Apache-2.0",
     "apache license 2.0": "Apache-2.0",
+    "apache license, version 2.0": "Apache-2.0",
     "3-clause bsd license": "BSD-3-Clause",
     "2-clause bsd license": "BSD-2-Clause",
     "isc license": "ISC",
