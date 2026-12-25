@@ -13,7 +13,7 @@ from typing import Any
 import httpx
 import pytest
 
-from lilbee.providers.base import ProviderError, ProviderErrorKind
+from lilbee.providers.base import PromptTooLongError, ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.client import LlamaServerClient, _message_text
 from lilbee.providers.fleet.engines import LLAMA
 from lilbee.providers.fleet.engines.ovms import OVMS
@@ -96,9 +96,10 @@ def test_a_prompt_the_server_counts_above_the_window_is_refused_before_it_is_sen
     call: str,
 ) -> None:
     server = _Server(tokens=WINDOW + 1)
-    with pytest.raises(ProviderError) as refused:
+    with pytest.raises(PromptTooLongError) as refused:
         _CALLS[call](_client(server), OVER_ESTIMATE)
     assert refused.value.kind is ProviderErrorKind.CONTEXT_OVERFLOW
+    assert refused.value.prompt_tokens == WINDOW + 1
     assert "context window" in str(refused.value)
     assert server.chats == []
     assert server.tokenized[0]["model"] == "default_model"

@@ -13,6 +13,8 @@ from lilbee.providers.base import CHAT_MESSAGE_OVERHEAD_TOKENS, IMAGE_TOKEN_ESTI
 
 _SYSTEM_ROLE = "system"
 _TOOL_ROLE = "tool"
+# A refused prompt whose size the engine does not name is taken as this many budgets.
+_UNCOUNTED_REFUSAL_FACTOR = 2
 
 ChatCount = Callable[[list[dict[str, Any]]], int]
 """The chat engine's token count of a message list, template and tools applied."""
@@ -149,6 +151,33 @@ class _Window:
 
     def result(self, start: int, tokens: int, budget: int) -> WindowResult:
         return WindowResult(self.kept(start), tokens <= budget, tokens, start)
+
+
+def estimated_count(tools: list[dict[str, Any]] | None) -> ChatCount:
+    """A count by the character estimate, for a turn that the engine did not count."""
+    return lambda kept: _Window(kept, tools).cost(0, _CHARACTERS)
+
+
+def shorter_window(
+    sent: list[dict[str, Any]],
+    tools: list[dict[str, Any]] | None,
+    budget: int,
+    refused_tokens: int | None,
+) -> list[dict[str, Any]] | None:
+    """The newest turns of the refused prompt *sent* that fit *budget*, or None with none to drop.
+
+    *refused_tokens* is the engine's count of *sent*: it scales the character estimate to
+    the text. With no count, *sent* is taken as twice the budget. At least one turn goes,
+    and the last whole turn stays, whatever its size.
+    """
+    window = _Window(sent, tools)
+    later = [start for start in window.whole_starts() if start > 0]
+    if not later:
+        return None
+    real = refused_tokens or _UNCOUNTED_REFUSAL_FACTOR * budget
+    share = budget / real if real else 0
+    start = window.newest_fit(int(window.cost(0, _CHARACTERS) * share), _CHARACTERS)
+    return window.kept(max(start, later[0]))
 
 
 def _fit_by_count(

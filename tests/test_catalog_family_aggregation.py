@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from textual.app import ComposeResult
-
 from lilbee.catalog import ModelFamily, ModelVariant
 from lilbee.catalog.types import ModelCompat
 from tests._lilbee_app_test_host import LilbeeAppHost
@@ -47,13 +45,13 @@ async def _build_screen_with_family(family: ModelFamily):
     from lilbee.cli.tui.screens.catalog import CatalogScreen
 
     class _App(LilbeeAppHost):
-        def compose(self) -> ComposeResult:
-            yield CatalogScreen()
+        def on_mount(self) -> None:
+            self.push_screen(CatalogScreen())
 
     app = _App()
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._families = [family]
         screen._family_rows_cache = None
         screen._data_version += 1

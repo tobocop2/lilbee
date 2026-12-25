@@ -46,6 +46,8 @@ from lilbee.providers.base import (
     GENERATION_RESERVE_TOKENS,
     SERVER_STOPPING_MESSAGE,
     VISION_CAPABILITY,
+    CountUnavailableError,
+    PromptTooLongError,
     ProviderError,
     ProviderErrorKind,
     byte_token_estimate,
@@ -76,6 +78,7 @@ from lilbee.providers.fleet.contract import (
     decoded_launches,
     vision_slots_cover,
 )
+from lilbee.providers.fleet.count_gate import ChatCountGate
 from lilbee.providers.fleet.engines.base import EngineAdapter, RequestProfile, serves
 from lilbee.providers.fleet.engines.choice import shipped_adapter
 from lilbee.providers.fleet.gpu_backends.process_memory import HeldMemory
@@ -116,7 +119,12 @@ from lilbee.providers.warm_progress import (
     WarmProgressTracker,
     is_active_warm,
 )
-from lilbee.providers.windowing import ChatCount, fit_chat_window
+from lilbee.providers.windowing import (
+    ChatCount,
+    estimated_count,
+    fit_chat_window,
+    shorter_window,
+)
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 from lilbee.runtime.daemon_call import DaemonCall
 from lilbee.runtime.engine_lock import (
@@ -224,10 +232,9 @@ _VISION_REPEAT_LINE_MIN_CHARS = 8
 # How often a waiter blocked on full replicas re-polls their health: an
 # unhealthy replica re-admits itself by cool-down expiry, which notifies nobody.
 _DISPATCH_HEALTH_RECHECK_S = 0.5
-# The longest a chat token count waits on a serving engine: it only helps a decision.
-_CHAT_COUNT_LIMIT_S = 5.0
-# After a failed chat token count, how long the estimate stands in for it.
-_CHAT_COUNT_RETRY_S = 30.0
+# How often a prompt that the engine refuses as too long is cut by its size; the next
+# cut leaves the smallest prompt.
+_LENGTH_CUTS = 3
 _T = TypeVar("_T")
 _Item = TypeVar("_Item")
 # The replicas that answered inside a lazy warm owner's scope; None outside one.
@@ -1809,11 +1816,20 @@ def _reaper_unloads_weights(engine_dir: Path) -> bool:
     return kept_warm and kernel_arbitrates_locks(engine_dir)
 
 
+def _prompt_budget(ctx: int, options: Mapping[str, Any] | None) -> int:
+    """The tokens a prompt may take of the *ctx* window, for a request with *options*.
+
+    A ``num_predict`` past the default is a ceiling on the answer, not a claim on prompt
+    space: the server stops at the context edge. So it is capped to the default room;
+    an agent that reserves most of the window would otherwise lose its whole history.
+    """
+    requested = (options or {}).get("num_predict")
+    reserve = min(requested, GENERATION_RESERVE_TOKENS) if requested else None
+    return prompt_token_budget(ctx, reserve)
+
+
 class FleetProvider:
     """Routes every role to the managed llama-server fleet (a fleet-of-one on one box)."""
-
-    # The monotonic time before which a chat token count is not asked, after a failed one.
-    _chat_count_resumes_at: float = 0.0
 
     def __init__(
         self,
@@ -2863,6 +2879,8 @@ class FleetProvider:
                     file_sampling=functools.partial(_file_sampling_of, profile, header),
                     default_options=functools.partial(_default_options_of, header),
                     load=functools.partial(load_role, role),
+                    # One gate for each client, so a new launch or model has the whole limit.
+                    count_gate=ChatCountGate(functools.partial(self.role_ready, role)),
                 )
                 for launch in role_launches
             ]
@@ -3846,38 +3864,34 @@ class FleetProvider:
 
         with self._chat_model_held(model) as hold, self._lazy_warm_scope():
             self._require_clients(WorkerRole.CHAT)
-            messages = self._fit_chat_context(
-                messages, tools, options, model or str(active_config().chat_model), tool_choice
-            )
             # Translate options exactly as the in-process path did (validate via
             # LLMOptions, num_predict -> max_tokens, drop num_ctx) so the server
             # honors the same generation settings; a raw passthrough would drop
             # num_predict and leak the load-only num_ctx.
             server_options = chat_options_to_kwargs(options) or None
-            if stream:
+
+            def _stream(kept: list[ChatMessage]) -> ClosableIterator[ChatStreamItem]:
                 # The first frame is pulled eagerly so a dead proxy fails inside
                 # _with_rediscover; a failure past the first frame surfaces to the
                 # caller as a retry error, and rediscovery covers the next call.
-                return self._with_rediscover(
-                    lambda: _stream_reserved(
-                        self._chat_pool(hold),
-                        lambda client: client.chat_stream_items(
-                            messages,
-                            tools=tools,
-                            tool_choice=tool_choice,
-                            options=server_options,
-                            with_defaults=not internal,
-                        ),
+                return _stream_reserved(
+                    self._chat_pool(hold),
+                    lambda client: client.chat_stream_items(
+                        kept,
+                        tools=tools,
+                        tool_choice=tool_choice,
+                        options=server_options,
+                        with_defaults=not internal,
                     ),
-                    role=WorkerRole.CHAT,
                 )
-            return self._with_rediscover(
-                lambda: _call_reserved(
+
+            def _answer(kept: list[ChatMessage]) -> ChatResult:
+                return _call_reserved(
                     self._chat_pool(hold),
                     lambda client: reply_of(
                         functools.partial(
                             client.chat_result,
-                            messages,
+                            kept,
                             tools=tools,
                             tool_choice=tool_choice,
                             options=server_options,
@@ -3885,9 +3899,12 @@ class FleetProvider:
                         ),
                         internal=internal,
                     ),
-                ),
-                role=WorkerRole.CHAT,
-            )
+                )
+
+            served = model or str(active_config().chat_model)
+            if stream:
+                return self._send_fitted(_stream, messages, tools, options, served, tool_choice)
+            return self._send_fitted(_answer, messages, tools, options, served, tool_choice)
 
     def chat_with_tools(
         self,
@@ -3904,23 +3921,66 @@ class FleetProvider:
 
         with self._chat_model_held(model) as hold, self._lazy_warm_scope():
             self._require_clients(WorkerRole.CHAT)
-            messages = self._fit_chat_context(
-                messages, tools, options, model or str(active_config().chat_model), tool_choice
-            )
             server_options = chat_options_to_kwargs(options) or None
-            return self._with_rediscover(
-                lambda: _call_reserved(
+
+            def _answer(kept: list[ChatMessage]) -> ChatToolResult:
+                return _call_reserved(
                     self._chat_pool(hold),
                     lambda client: client.chat_tools(
-                        messages,
+                        kept,
                         tools=tools,
                         tool_choice=tool_choice,
                         options=server_options,
                         with_defaults=not internal,
                     ),
-                ),
-                role=WorkerRole.CHAT,
-            )
+                )
+
+            served = model or str(active_config().chat_model)
+            return self._send_fitted(_answer, messages, tools, options, served, tool_choice)
+
+    def _send_fitted(
+        self,
+        send: Callable[[list[ChatMessage]], _T],
+        messages: list[ChatMessage],
+        tools: list[dict[str, Any]] | None,
+        options: dict[str, Any] | None,
+        model: str,
+        tool_choice: str | dict[str, Any] | None,
+    ) -> _T:
+        """*send* the turns that fit the window, fewer again when the engine finds them too long.
+
+        *send* raises a refusal before it returns a reply or a stream, so no word has
+        reached the caller. The refusal surfaces once the smallest prompt has it.
+        """
+        kept = self._fit_chat_context(messages, tools, options, model, tool_choice)
+        cuts = 0
+        while True:
+            try:
+                return self._with_rediscover(functools.partial(send, kept), role=WorkerRole.CHAT)
+            except PromptTooLongError as refusal:
+                shorter = self._cut_refused(
+                    kept, tools, options, refusal, smallest=cuts >= _LENGTH_CUTS
+                )
+                if shorter is None:
+                    raise
+                log.info("The engine refused the prompt as too long; sending fewer turns")
+                kept = shorter
+                cuts += 1
+
+    def _cut_refused(
+        self,
+        sent: list[ChatMessage],
+        tools: list[dict[str, Any]] | None,
+        options: dict[str, Any] | None,
+        refusal: PromptTooLongError,
+        *,
+        smallest: bool,
+    ) -> list[ChatMessage] | None:
+        """Fewer turns of the refused prompt *sent*, or None when none can go."""
+        if not self._chat_ctx:
+            return None
+        budget = 0 if smallest else _prompt_budget(self._chat_ctx, options)
+        return shorter_window(sent, tools, budget, refusal.prompt_tokens)
 
     def _fit_chat_context(
         self,
@@ -3948,22 +4008,16 @@ class FleetProvider:
         # a real per-slot context is always positive, so skip windowing.
         if not self._chat_ctx:
             return messages
-        # An output reservation only ever buys the prompt MORE room, never less:
-        # a num_predict past the default is a ceiling on what the model may
-        # generate, not a claim on prompt space, and llama-server stops at the
-        # context edge regardless. Capping it here rather than retrying after a
-        # failed fit is the difference between a policy and a rescue -- an agent
-        # reserving most of the window leaves a budget of a few dozen tokens, in
-        # which the final turn still "fits" while the whole conversation is
-        # silently evicted.
-        requested = (options or {}).get("num_predict")
-        reserve = min(requested, GENERATION_RESERVE_TOKENS) if requested else None
-        budget = prompt_token_budget(self._chat_ctx, reserve)
+        budget = _prompt_budget(self._chat_ctx, options)
         count = self._chat_count(tools, tool_choice, options)
         try:
             result = fit_chat_window(messages, tools, budget, count)
         except NotImplementedError:
             result = fit_chat_window(messages, tools, budget, None)
+        except CountUnavailableError as exc:
+            log.debug("Fitting the turns by an estimate: %s", exc)
+            # Only the engine refuses a prompt that an estimate finds too long.
+            return fit_chat_window(messages, tools, budget, estimated_count(tools)).messages
         if not result.fits:
             raise ProviderError(
                 f"Prompt of about {result.prompt_tokens} tokens exceeds the "
@@ -4042,27 +4096,20 @@ class FleetProvider:
 
         Runs against the chat role, not the embed role that :meth:`count_tokens` uses, so
         retrieval budgets with the tokenizer of the model that reads the prompt. None with
-        no tokenize route, while another model is served, and shortly after a failed count.
+        no tokenize route and while another model is served. ``CountUnavailableError``
+        when the engine gives no count.
         """
-        if time.monotonic() < self._chat_count_resumes_at:
-            return None
         with self._lock:
             if not self._chat_serves(canonical_ref(str(active_config().chat_model))):
                 return None
-        # A cold engine loads inside this request, so only a serving one is held to the limit.
-        limit = _CHAT_COUNT_LIMIT_S if self.role_ready(WorkerRole.CHAT) else None
-        try:
-            with self._lazy_warm_scope():
-                return self._with_rediscover(
-                    lambda: _call_reserved(
-                        self._live_pool(WorkerRole.CHAT),
-                        lambda client: client.count_text_tokens(text, limit=limit),
-                    ),
-                    role=WorkerRole.CHAT,
-                )
-        except ProviderError:
-            self._chat_count_resumes_at = time.monotonic() + _CHAT_COUNT_RETRY_S
-            raise
+        with self._lazy_warm_scope():
+            return self._with_rediscover(
+                lambda: _call_reserved(
+                    self._live_pool(WorkerRole.CHAT),
+                    lambda client: client.count_chat_text_tokens(text),
+                ),
+                role=WorkerRole.CHAT,
+            )
 
     def count_chat_prompt_tokens(
         self,

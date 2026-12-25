@@ -672,14 +672,16 @@ def test_an_intel_adapter_that_is_not_a_gpu_is_not_a_card(
     ("runs_on", "swap_classes"),
     [
         (RunsOn.SHARED_POOL, ()),
+        (RunsOn.CPU, ()),
+        (RunsOn.NPU, ()),
         (RunsOn.CARDS, (frozenset({WorkerRole.CHAT, WorkerRole.VISION}),)),
     ],
-    ids=["shared pool", "a role that shares a server"],
+    ids=["shared pool", "cpu", "npu", "a role that shares a server"],
 )
 def test_the_placement_editor_leaves_a_row_with_no_cards_of_its_own_to_the_planner(
     runs_on: RunsOn, swap_classes: tuple[frozenset[WorkerRole], ...]
 ) -> None:
-    cards = () if runs_on is RunsOn.SHARED_POOL else (0,)
+    cards = (0,) if runs_on is RunsOn.CARDS else ()
     rows = (
         RolePlacementView(
             WorkerRole.CHAT, "org/chat.gguf", cards, None, 1, "llama.cpp", runs_on=runs_on

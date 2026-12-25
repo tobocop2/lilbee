@@ -48,7 +48,6 @@ _VULKAN_LOADER_ADVICE = {
     HostOS.LINUX: "install the Vulkan loader (libvulkan1 or vulkan-loader)",
     HostOS.WINDOWS: "install or update the GPU driver, which provides the Vulkan loader",
 }
-_ROCM_LIBRARY_ADVICE = "install the NUMA library (libnuma1 or numactl-libs)"
 
 
 class PackNotPublishedError(Exception):
@@ -155,6 +154,28 @@ def installed_tool(tool: str) -> Path | None:
     return None
 
 
+def missing_library_warning() -> HealthWarning | None:
+    """The warning for an AMD GPU that gets the CPU pack for lack of the NUMA library."""
+    host = runnable.session_host()
+    if pack_backend(host) != "cpu" or not rocm_needs_libnuma(host):
+        return None
+    remedy = (
+        "Install it with 'sudo apt install libnuma1' (or 'sudo dnf install numactl-libs'), "
+        f"then run lilbee engine install {LLAMA.name}."
+    )
+    # A display card can also use the Vulkan pack, and it has no loader here.
+    if PCIVendorID.AMD in host.display_vendors:
+        remedy = f"{remedy} {_pack_advice(host).rstrip()}"
+    return HealthWarning(
+        code=WarningCode.GPU_NOT_SERVED,
+        message=(
+            "This computer has an AMD GPU that the llama.cpp ROCm build serves, but the NUMA "
+            "library (libnuma) is missing. lilbee installs the CPU build."
+        ),
+        remedy=remedy,
+    )
+
+
 def _unserved_gpu_warning() -> HealthWarning | None:
     """The warning for a GPU the CPU pack cannot use, or ``None`` when there is none."""
     host = runnable.session_host()
@@ -162,6 +183,9 @@ def _unserved_gpu_warning() -> HealthWarning | None:
         return None
     if gap := cuda_pack_gap(host):
         return HealthWarning(code=WarningCode.GPU_NOT_SERVED, message=gap)
+    # A compute card has no display controller, so this check reads no vendor.
+    if missing := missing_library_warning():
+        return missing
     for vendor, name in _UNSERVED_GPU_VENDORS.items():
         if vendor in host.display_vendors:
             return HealthWarning(
@@ -192,13 +216,10 @@ def warn_if_gpu_unserved() -> None:
 
 
 def _pack_advice(host: HostCaps) -> str:
-    """The sentences that tell *host* how to get a GPU pack; empty when none exists."""
-    advice = ""
-    if rocm_needs_libnuma(host):
-        advice = f"For the ROCm build, {_ROCM_LIBRARY_ADVICE}. "
+    """The sentence that tells *host* how to get the Vulkan pack; empty when none exists."""
     if host.arch == HostArch.X86_64 and host.os in _VULKAN_LOADER_ADVICE:
-        advice += f"For the Vulkan build, {_VULKAN_LOADER_ADVICE[host.os]}. "
-    return advice
+        return f"For the Vulkan build, {_VULKAN_LOADER_ADVICE[host.os]}. "
+    return ""
 
 
 def install_pack(

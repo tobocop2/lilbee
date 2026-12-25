@@ -192,7 +192,7 @@ def test_the_template_render_holds_while_the_request_is_in_flight(power: LivePow
         seen.append(power.live)
         return httpx.Response(200, json={"prompt": "rendered"})
 
-    assert _client(handler)._render_chat_prompt(_MESSAGES, None, None, None) == "rendered"
+    assert _client(handler)._render_chat_prompt({"messages": _MESSAGES}, None) == "rendered"
     assert seen == [2]
     assert power.live == 0
 

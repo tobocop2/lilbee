@@ -191,12 +191,13 @@ class _RoleEdit:
     replicas: int
     tensor_split: tuple[int, ...] | None = None
     target: RoleTarget | None = None
-    # True while the role shares a swap group the plan made and the user named no
-    # card for it: pinning it to its card would drop the group, so the saved spec
-    # leaves the role to the planner.
+    # True while the user and the saved spec leave the role to the planner: it holds
+    # no card to pin, or pinning its card would drop a group the plan made.
     planned: bool = False
     # The engine that runs the model of the role, for the Engine column; None when unknown.
     engine: str | None = None
+    # True when the plan holds no card for the role.
+    holds_no_card: bool = False
 
     @property
     def replica_ceiling(self) -> int | None:
@@ -217,11 +218,18 @@ class _RoleEdit:
         if stacked and delta > 0:
             return
         if stacked:
-            self.devices = {min(self.devices)}
+            self.devices = set(sorted(self.devices)[:1])
             self.tensor_split = None
         self.planned = False
         self.replicas = max(1, self.replicas + delta)
         self.clamp_replicas()
+        self.release_if_unchosen()
+
+    def release_if_unchosen(self) -> None:
+        """Leave a row with no card and no choice to the planner."""
+        unchosen = self.target is None and not self.devices and self.replicas == 1
+        if self.holds_no_card and unchosen:
+            self.planned = True
 
 
 def _engine_cell(edit: _RoleEdit) -> Content:
@@ -239,10 +247,13 @@ def _runs_a_server_per_card(row: RolePlacementView) -> bool:
     return one_per_card and row.replicas > 1 and row.target is not RoleTarget.CPU
 
 
+def _holds_no_card(row: RolePlacementView) -> bool:
+    return row.runs_on is not RunsOn.CARDS
+
+
 def _keeps_the_plan(row: RolePlacementView, view: PlacementView) -> bool:
     """Whether the saved spec leaves an unnamed role to the planner."""
-    holds_no_card = row.runs_on in (RunsOn.OWN_GPU, RunsOn.SHARED_POOL)
-    return holds_no_card or row.role in view.co_tenants or _runs_a_server_per_card(row)
+    return _holds_no_card(row) or row.role in view.co_tenants or _runs_a_server_per_card(row)
 
 
 def _edits_from_view(view: PlacementView) -> dict[WorkerRole, _RoleEdit]:
@@ -265,6 +276,7 @@ def _edits_from_view(view: PlacementView) -> dict[WorkerRole, _RoleEdit]:
                 r.tensor_split,
                 planned=_keeps_the_plan(r, view),
                 engine=r.engine,
+                holds_no_card=_holds_no_card(r),
             )
         elif view.rejected_spec_json:
             edits[r.role] = _edit_from_entry(r.role, r.model, entry)
@@ -277,6 +289,7 @@ def _edits_from_view(view: PlacementView) -> dict[WorkerRole, _RoleEdit]:
                 r.tensor_split,
                 entry.target,
                 engine=r.engine,
+                holds_no_card=_holds_no_card(r),
             )
     if view.rejected_spec_json and view.refusal_kind is not PlacementRefusal.WAITING_FOR_ENGINE:
         for role, entry in named.items():
@@ -679,6 +692,12 @@ class FleetBody(MountWhenAttached, Widget):
         normalize_placement(spec)
         return spec
 
+    def _spec_to_send(self) -> PlacementSpec | None:
+        """The editor's spec; None, the automatic plan, when every role is left to the planner."""
+        if all(edit.planned for edit in self._edits.values()):
+            return None
+        return self._spec_from_editor()
+
     def _choose_target(self, key: str) -> None:
         """Toggle the cpu or auto choice named by *key* (``role-target``) on its role."""
         role_value, target_value = key.rsplit("-", 1)
@@ -689,6 +708,7 @@ class FleetBody(MountWhenAttached, Widget):
         if edit.target is not None:
             edit.devices = set()
             edit.tensor_split = None
+        edit.release_if_unchosen()
         self._build_editor()
 
     def _toggle_card(self, pill: FleetPill, key: str) -> None:
@@ -758,7 +778,7 @@ class FleetBody(MountWhenAttached, Widget):
     def action_preview(self) -> None:
         """Resolve the edited placement against the hardware without applying it."""
         try:
-            spec = self._spec_from_editor()
+            spec = self._spec_to_send()
         except PlacementError as exc:
             self.notify(str(exc), severity="error")
             return
@@ -777,7 +797,7 @@ class FleetBody(MountWhenAttached, Widget):
         if self.applying:
             return
         try:
-            spec = self._spec_from_editor()
+            spec = self._spec_to_send()
         except PlacementError as exc:
             self.notify(str(exc), severity="error")
             return

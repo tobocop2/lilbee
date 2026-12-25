@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
+from lilbee.app import engine_service
 from lilbee.catalog import runnable
-from lilbee.providers.fleet import engine_manifest, first_use, gpu_hardware, host_caps
+from lilbee.core.config import cfg
+from lilbee.providers.fleet import binary, engine_manifest, first_use, gpu_hardware, host_caps
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.llama import _ROCM_GFX, LlamaCppAdapter, pack_backend
 from lilbee.providers.fleet.host_caps import HostCaps, collect, gfx_target
@@ -374,18 +377,18 @@ def test_the_warning_reads_the_vendors_of_the_session_host_not_a_second_reading(
     assert "AMD" not in caplog.text
 
 
-_NUMA_ADVICE = "For the ROCm build, install the NUMA library (libnuma1 or numactl-libs). "
+_NUMA_WARNING = (
+    "This computer has an AMD GPU that the llama.cpp ROCm build serves, but the NUMA library "
+    "(libnuma) is missing. lilbee installs the CPU build. Install it with 'sudo apt install "
+    "libnuma1' (or 'sudo dnf install numactl-libs'), then run lilbee engine install llama.cpp."
+)
 _LOADER_ADVICE = "For the Vulkan build, install the Vulkan loader (libvulkan1 or vulkan-loader). "
+_LOADER_TAIL = f" {_LOADER_ADVICE.rstrip()}"
 
 
 @pytest.mark.parametrize(
     ("host", "advice"),
     [
-        pytest.param(
-            _host(vendors=(AMD,), gfx=("gfx1100",)),
-            _NUMA_ADVICE + _LOADER_ADVICE,
-            id="rocm-card-without-libnuma-or-loader",
-        ),
         pytest.param(_host(vendors=(AMD,), gfx=("gfx1010",)), _LOADER_ADVICE, id="gfx-not-served"),
         pytest.param(_host(vendors=(AMD,)), _LOADER_ADVICE, id="gfx-unread"),
         pytest.param(
@@ -491,3 +494,78 @@ def test_a_compute_only_card_offers_no_vulkan_pack(
     monkeypatch.setattr(host_caps, "installed_gpu_vendor_ids", lambda: frozenset({AMD}))
     monkeypatch.setattr(host_caps, "compute_only_vendor_ids", lambda: compute_only)
     assert host_caps.detect().display_vendors == vendors
+
+
+@pytest.mark.parametrize(
+    ("devices", "tail"),
+    [
+        pytest.param([_BMC, _INSTINCT], "", id="instinct-beside-bmc"),
+        pytest.param([_INSTINCT], "", id="instinct-alone"),
+        pytest.param([("0x030000", "0x1002")], _LOADER_TAIL, id="radeon-without-loader"),
+    ],
+)
+def test_a_missing_numa_library_warns_once_with_the_install_command(
+    devices: list[tuple[str, str]],
+    tail: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    host = _sysfs_host(tmp_path, monkeypatch, devices, gfx=("gfx950",))
+    host = replace(host, vulkan_loader=False)
+    monkeypatch.setattr(runnable, "session_host", lambda: host)
+    with caplog.at_level("WARNING", logger=first_use.__name__):
+        first_use.warn_if_gpu_unserved()
+    assert caplog.messages == [_NUMA_WARNING + tail]
+
+
+def test_the_engine_list_names_the_missing_numa_library(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = _sysfs_host(tmp_path, monkeypatch, [_BMC, _INSTINCT], gfx=("gfx950",))
+    host = replace(host, vulkan_loader=False)
+    monkeypatch.setattr(runnable, "session_host", lambda: host)
+    assert _NUMA_WARNING in str(engine_service.engine_list().notice)
+
+
+def test_the_engine_list_says_nothing_of_numa_when_a_set_server_serves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = _sysfs_host(tmp_path, monkeypatch, [_INSTINCT], gfx=("gfx950",))
+    monkeypatch.setattr(runnable, "session_host", lambda: host)
+    server = tmp_path / "llama-server"
+    server.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setattr(cfg, "llama_server_path", str(server))
+    assert "libnuma" not in str(engine_service.engine_list().notice)
+
+
+def test_the_engine_list_says_nothing_of_numa_under_a_set_path_that_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = _sysfs_host(tmp_path, monkeypatch, [_INSTINCT], gfx=("gfx950",))
+    monkeypatch.setattr(runnable, "session_host", lambda: host)
+    monkeypatch.setattr(cfg, "llama_server_path", str(tmp_path / "absent"))
+    notice = str(engine_service.engine_list().notice)
+    assert "is not a file" in notice
+    assert "libnuma" not in notice
+
+
+def test_the_engine_list_says_nothing_of_numa_when_the_vulkan_pack_serves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    host = _host(vendors=(AMD,), gfx=("gfx1100",), loader=True, numa=False)
+    monkeypatch.setattr(runnable, "session_host", lambda: host)
+    assert "libnuma" not in str(engine_service.engine_list().notice)
+
+
+def test_the_engine_list_names_numa_while_a_cpu_pack_serves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = _sysfs_host(tmp_path, monkeypatch, [_INSTINCT], gfx=("gfx950",))
+    monkeypatch.setattr(runnable, "session_host", lambda: host)
+    server = tmp_path / "llama-server"
+    server.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setattr(
+        engine_service, "llama_server_source", lambda: (binary.EngineSource.PACK, server)
+    )
+    assert _NUMA_WARNING in str(engine_service.engine_list().notice)

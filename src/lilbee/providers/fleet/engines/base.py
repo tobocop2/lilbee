@@ -475,6 +475,15 @@ class RoleFormatChecked(Protocol):
 
 
 @runtime_checkable
+class SeparatePack(Protocol):
+    """An engine whose pack has a pin of its own, apart from its pin record."""
+
+    def pack_pin(self) -> Mapping[str, Any]:
+        """The pin of the pack that an install fetches on this host."""
+        ...
+
+
+@runtime_checkable
 class UserInstalled(Protocol):
     """An engine that lilbee has no pack for: the user installs it and lilbee finds it."""
 

@@ -10,6 +10,7 @@ import pytest
 
 from lilbee.app import engine_service
 from lilbee.app.engine_service import EngineRefusedError
+from lilbee.catalog import runnable
 from lilbee.catalog.types import ModelFormat
 from lilbee.core.config import cfg
 from lilbee.providers.base import ProviderError
@@ -211,5 +212,6 @@ class TestChoice:
 
     @pytest.mark.parametrize("role", [WorkerRole.EMBED, WorkerRole.RERANK])
     def test_auto_never_picks_openvino_for_a_gated_role(self, role: WorkerRole) -> None:
-        assert self._ask(role, installed={OV: {GGUF}}).name is None
+        got = self._ask(role, installed={OV: {GGUF}}, host=runnable.session_host)
+        assert got.name is None
         assert self._ask(role).name is L

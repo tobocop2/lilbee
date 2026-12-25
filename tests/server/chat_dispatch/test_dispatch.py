@@ -1632,6 +1632,17 @@ class TestCountRequestTokens:
         assert count.tokens > 0
         assert count.accuracy is TokenCountAccuracy.ESTIMATED
 
+    def test_a_failed_count_is_estimated(self, services_with_model) -> None:
+        from lilbee.providers.base import CountUnavailableError
+
+        services_with_model.provider.count_chat_prompt_tokens.side_effect = CountUnavailableError(
+            "did not count"
+        )
+        count = count_request_tokens(_req(), canonical_model="vendor/model::Q4")
+
+        assert count.tokens > 0
+        assert count.accuracy is TokenCountAccuracy.ESTIMATED
+
     @pytest.mark.parametrize(("extra", "measured"), _MEASURED_PROMPT_TOKENS)
     def test_the_estimate_never_falls_below_the_engines_own_count(
         self, services_with_model, extra: dict[str, Any], measured: int
