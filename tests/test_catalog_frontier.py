@@ -158,18 +158,17 @@ class TestFrontierTabBehavior:
         assert screen._active_tab_id() == "chat"
 
     async def test_apply_search_filter_in_frontier_tab_repopulates_list(self, monkeypatch) -> None:
-        from textual.app import ComposeResult
         from textual.widgets import TabbedContent
 
         from lilbee.cli.tui.screens.catalog import CatalogScreen
 
         class _App(LilbeeAppHost):
-            def compose(self) -> ComposeResult:
-                yield CatalogScreen()
+            def on_mount(self) -> None:
+                self.push_screen(CatalogScreen())
 
         async with _App().run_test(size=(120, 40)) as pilot:
             await pilot.pause()
-            screen = pilot.app.query_one(CatalogScreen)
+            screen = pilot.app.screen
             screen._frontier_rows = [_frontier("gemini-2.0-flash")]
             screen._populate_library_list()
             await pilot.pause()
@@ -182,18 +181,17 @@ class TestFrontierTabBehavior:
                 populate.assert_called_once()
 
     async def test_action_toggle_view_is_noop_on_frontier_tab(self) -> None:
-        from textual.app import ComposeResult
         from textual.widgets import TabbedContent
 
         from lilbee.cli.tui.screens.catalog import CatalogScreen
 
         class _App(LilbeeAppHost):
-            def compose(self) -> ComposeResult:
-                yield CatalogScreen()
+            def on_mount(self) -> None:
+                self.push_screen(CatalogScreen())
 
         async with _App().run_test(size=(120, 40)) as pilot:
             await pilot.pause()
-            screen = pilot.app.query_one(CatalogScreen)
+            screen = pilot.app.screen
             screen._frontier_rows = [_frontier("x")]
             screen._populate_library_list()
             await pilot.pause()
@@ -204,18 +202,17 @@ class TestFrontierTabBehavior:
             assert screen._grid_view is grid_before
 
     async def test_action_cycle_sort_is_noop_on_frontier_tab(self) -> None:
-        from textual.app import ComposeResult
         from textual.widgets import TabbedContent
 
         from lilbee.cli.tui.screens.catalog import CatalogScreen
 
         class _App(LilbeeAppHost):
-            def compose(self) -> ComposeResult:
-                yield CatalogScreen()
+            def on_mount(self) -> None:
+                self.push_screen(CatalogScreen())
 
         async with _App().run_test(size=(120, 40)) as pilot:
             await pilot.pause()
-            screen = pilot.app.query_one(CatalogScreen)
+            screen = pilot.app.screen
             screen._frontier_rows = [_frontier("x")]
             screen._populate_library_list()
             await pilot.pause()
@@ -226,18 +223,17 @@ class TestFrontierTabBehavior:
             assert screen._sort_column == sort_before
 
     async def test_frontier_summary_label_uses_provider_count(self) -> None:
-        from textual.app import ComposeResult
         from textual.widgets import Static, TabbedContent
 
         from lilbee.cli.tui.screens.catalog import CatalogScreen
 
         class _App(LilbeeAppHost):
-            def compose(self) -> ComposeResult:
-                yield CatalogScreen()
+            def on_mount(self) -> None:
+                self.push_screen(CatalogScreen())
 
         async with _App().run_test(size=(120, 40)) as pilot:
             await pilot.pause()
-            screen = pilot.app.query_one(CatalogScreen)
+            screen = pilot.app.screen
             fixture = [
                 _frontier("gemini-x", provider="Gemini"),
                 _frontier("gpt-x", provider="OpenAI"),
@@ -262,18 +258,17 @@ class TestFrontierTabBehavior:
             assert "providers" in text
 
     async def test_action_load_more_is_noop_on_frontier_tab(self) -> None:
-        from textual.app import ComposeResult
         from textual.widgets import TabbedContent
 
         from lilbee.cli.tui.screens.catalog import CatalogScreen
 
         class _App(LilbeeAppHost):
-            def compose(self) -> ComposeResult:
-                yield CatalogScreen()
+            def on_mount(self) -> None:
+                self.push_screen(CatalogScreen())
 
         async with _App().run_test(size=(120, 40)) as pilot:
             await pilot.pause()
-            screen = pilot.app.query_one(CatalogScreen)
+            screen = pilot.app.screen
             screen._frontier_rows = [_frontier("x")]
             screen._populate_library_list()
             await pilot.pause()
@@ -286,17 +281,16 @@ class TestFrontierTabBehavior:
                 mock_load.assert_not_called()
 
     async def test_populate_library_list_repopulates_when_tab_already_present(self) -> None:
-        from textual.app import ComposeResult
 
         from lilbee.cli.tui.screens.catalog import CatalogScreen
 
         class _App(LilbeeAppHost):
-            def compose(self) -> ComposeResult:
-                yield CatalogScreen()
+            def on_mount(self) -> None:
+                self.push_screen(CatalogScreen())
 
         async with _App().run_test(size=(120, 40)) as pilot:
             await pilot.pause()
-            screen = pilot.app.query_one(CatalogScreen)
+            screen = pilot.app.screen
             screen._frontier_rows = [_frontier("x")]
             screen._populate_library_list()
             # Two pauses: TabbedContent.add_pane returns AwaitComplete and
@@ -402,17 +396,15 @@ class TestFrontierSelection:
     async def test_frontier_list_selected_dispatches_to_select_row(self) -> None:
         from unittest import mock
 
-        from textual.app import ComposeResult
-
         from lilbee.cli.tui.screens.catalog import CatalogScreen
 
         class _App(LilbeeAppHost):
-            def compose(self) -> ComposeResult:
-                yield CatalogScreen()
+            def on_mount(self) -> None:
+                self.push_screen(CatalogScreen())
 
         async with _App().run_test(size=(120, 40)) as pilot:
             await pilot.pause()
-            screen = pilot.app.query_one(CatalogScreen)
+            screen = pilot.app.screen
             row = _frontier("gpt-x", provider="OpenAI")
             evt = mock.MagicMock()
             evt.row = row
@@ -457,18 +449,17 @@ class TestLibraryTab:
     """Library is statically mounted; _populate_library_list renders frontier rows."""
 
     async def test_library_tab_always_present(self) -> None:
-        from textual.app import ComposeResult
         from textual.widgets import TabbedContent
 
         from lilbee.cli.tui.screens.catalog import CatalogScreen
 
         class _App(LilbeeAppHost):
-            def compose(self) -> ComposeResult:
-                yield CatalogScreen()
+            def on_mount(self) -> None:
+                self.push_screen(CatalogScreen())
 
         async with _App().run_test(size=(120, 40)) as pilot:
             await pilot.pause()
-            screen = pilot.app.query_one(CatalogScreen)
+            screen = pilot.app.screen
             tabs = screen.query_one("#catalog-tabs", TabbedContent)
             # Library is in compose() so it exists from first paint, before
             # any frontier_rows arrive. The dynamic add_pane choreography
@@ -477,18 +468,17 @@ class TestLibraryTab:
             assert tabs.query("#list-library")
 
     async def test_populate_library_renders_frontier_rows_into_list_widget(self) -> None:
-        from textual.app import ComposeResult
 
         from lilbee.cli.tui.screens.catalog import CatalogScreen
         from lilbee.cli.tui.widgets.model_list import ModelList
 
         class _App(LilbeeAppHost):
-            def compose(self) -> ComposeResult:
-                yield CatalogScreen()
+            def on_mount(self) -> None:
+                self.push_screen(CatalogScreen())
 
         async with _App().run_test(size=(120, 40)) as pilot:
             await pilot.pause()
-            screen = pilot.app.query_one(CatalogScreen)
+            screen = pilot.app.screen
             fixture = [_frontier("gemini-2.0-flash", provider="Gemini")]
             screen._frontier_rows = fixture
             ml = screen.query_one("#list-library", ModelList)
@@ -506,7 +496,6 @@ class TestLibraryTab:
 
     async def test_second_populate_updates_mounted_library_grid_in_place(self, monkeypatch) -> None:
         """A second populate with the same section count reuses the mounted grid."""
-        from textual.app import ComposeResult
         from textual.widgets import Static
 
         from lilbee.cli.tui.screens.catalog import CatalogScreen
@@ -518,12 +507,12 @@ class TestLibraryTab:
             monkeypatch.setattr(CatalogScreen, source, lambda self: [])
 
         class _App(LilbeeAppHost):
-            def compose(self) -> ComposeResult:
-                yield CatalogScreen()
+            def on_mount(self) -> None:
+                self.push_screen(CatalogScreen())
 
         async with _App().run_test(size=(120, 40)) as pilot:
             await pilot.pause()
-            screen = pilot.app.query_one(CatalogScreen)
+            screen = pilot.app.screen
             container = screen._grid_for_tab("library")
             screen._frontier_rows = [_frontier("first-model")]
             screen._populate_library_list()
@@ -555,18 +544,17 @@ class TestLibraryTab:
         their provider section. We assert the frontier provider name no
         longer appears in any option label.
         """
-        from textual.app import ComposeResult
 
         from lilbee.cli.tui.screens.catalog import CatalogScreen
         from lilbee.cli.tui.widgets.model_list import ModelList
 
         class _App(LilbeeAppHost):
-            def compose(self) -> ComposeResult:
-                yield CatalogScreen()
+            def on_mount(self) -> None:
+                self.push_screen(CatalogScreen())
 
         async with _App().run_test(size=(120, 40)) as pilot:
             await pilot.pause()
-            screen = pilot.app.query_one(CatalogScreen)
+            screen = pilot.app.screen
             screen._frontier_rows = [_frontier("gemini-2.0-flash", provider="Gemini")]
             screen._populate_library_list()
             await pilot.pause()

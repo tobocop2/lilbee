@@ -34,13 +34,13 @@ def _hermetic_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class _CatalogHost(LilbeeAppHost):
-    def compose(self) -> ComposeResult:
-        yield CatalogScreen()
+    def on_mount(self) -> None:
+        self.push_screen(CatalogScreen())
 
 
 async def _open_chat(pilot) -> CatalogScreen:
     """Wait until the catalog has settled on Chat with its first card focused."""
-    screen = pilot.app.query_one(CatalogScreen)
+    screen = pilot.app.screen
     await wait_until(pilot, lambda: screen._activation_settled)
     await wait_until(pilot, lambda: isinstance(screen.focused, ModelGrid))
     # The open-time focus callback must run before a key clears focus.

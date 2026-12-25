@@ -9,7 +9,6 @@ from contextlib import AbstractContextManager
 from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
-from textual.app import ComposeResult
 from textual.css.query import NoMatches
 from textual.widgets import Input, TabbedContent
 
@@ -83,8 +82,8 @@ def _query_misses(screen: CatalogScreen, selector: str) -> AbstractContextManage
 
 
 class _CatalogTestApp(LilbeeAppHost):
-    def compose(self) -> ComposeResult:
-        yield CatalogScreen()
+    def on_mount(self) -> None:
+        self.push_screen(CatalogScreen())
 
 
 def _unmounted_tab_strip_active(*args: object) -> str:
@@ -120,7 +119,7 @@ async def test_action_select_tab_switches_active_tab() -> None:
 
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         screen.action_select_tab(2)  # Embed
         tabs = screen.query_one("#catalog-tabs", TabbedContent)
@@ -136,7 +135,7 @@ async def test_action_select_tab_no_op_when_focused_input() -> None:
 
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         inp = screen.query_one("#catalog-search", Input)
         before = screen.query_one("#catalog-tabs", TabbedContent).active
@@ -151,7 +150,7 @@ async def test_action_select_tab_no_op_when_focused_input() -> None:
 async def test_action_select_tab_out_of_range_is_noop() -> None:
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         before = screen.query_one("#catalog-tabs", TabbedContent).active
         screen.action_select_tab(99)
@@ -163,7 +162,7 @@ async def test_action_select_tab_out_of_range_is_noop() -> None:
 async def test_action_cycle_source_rotates_per_tab() -> None:
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         screen._active_tab_id_cache = "chat"
         before = screen._source_modes["chat"]
@@ -174,7 +173,7 @@ async def test_action_cycle_source_rotates_per_tab() -> None:
 async def test_action_cycle_source_noop_outside_task_tabs() -> None:
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         screen._active_tab_id_cache = "discover"
         before = dict(screen._source_modes)
@@ -189,7 +188,7 @@ async def test_action_cycle_source_noop_when_focused_input() -> None:
 
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         screen._active_tab_id_cache = "chat"
         inp = screen.query_one("#catalog-search", Input)
@@ -202,7 +201,7 @@ async def test_action_cycle_source_noop_when_focused_input() -> None:
 async def test_action_toggle_drawer_flips_collapsed_class() -> None:
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         drawer = screen.query_one("#catalog-detail-drawer")
         assert drawer.has_class("-collapsed")
         screen.action_toggle_drawer()
@@ -215,7 +214,7 @@ async def test_escape_closes_revealed_bar_when_unfocused() -> None:
     """Esc closes an open filter even when focus has raced off the Input."""
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         inp = screen.query_one("#catalog-search", Input)
 
@@ -237,7 +236,7 @@ async def test_go_back_closes_revealed_bar_when_unfocused() -> None:
     """`q` collapses an open filter (even unfocused) instead of leaving the screen."""
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         inp = screen.query_one("#catalog-search", Input)
 
@@ -251,7 +250,7 @@ async def test_go_back_closes_revealed_bar_when_unfocused() -> None:
         await pilot.press("q")
         await pilot.pause()
         assert inp.has_class("-hidden")
-        assert pilot.app.query_one(CatalogScreen) is screen
+        assert pilot.app.screen is screen
 
 
 class _InstalledCatalogApp(LilbeeAppHost):
@@ -284,7 +283,7 @@ async def test_escape_with_open_filter_stays_on_catalog() -> None:
 
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         await pilot.press("slash")
         await pilot.pause()
@@ -319,7 +318,7 @@ async def test_handle_worker_more_hf_in_list_view_appends_to_list() -> None:
 
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         screen._active_tab_id_cache = "chat"
         screen._grid_view = False
@@ -355,7 +354,7 @@ async def test_search_submit_does_not_refire_the_hub_search() -> None:
 
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         screen._active_tab_id_cache = "chat"
         screen._grid_view = True
@@ -380,7 +379,7 @@ async def test_search_submit_on_an_empty_list_leaves_focus_alone() -> None:
 
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         screen._active_tab_id_cache = "chat"
         screen._grid_view = False
@@ -465,7 +464,7 @@ async def test_discover_rail_fills_when_the_probe_failed() -> None:
     )
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._fit_budget = None
         screen._families = [family]
         screen._family_rows_cache = None
@@ -497,7 +496,7 @@ async def test_switching_to_discover_after_activation_settles_fills_the_rails() 
         slug="llama", name="Llama", task=ModelTask.CHAT, description="x", variants=(variant,)
     )
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         settled = await wait_until(pilot, lambda: screen._activation_settled, timeout=30.0)
         assert settled, "activation never settled"
         screen._fit_budget = None
@@ -517,7 +516,7 @@ async def test_discover_fresh_rail_drops_cards_for_you_already_took() -> None:
 
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._fit_budget = FitBudget(fleet_bytes=16 * 1024**3, card_bytes=16 * 1024**3)
         screen._families = []
         screen._hf_models = [
@@ -553,7 +552,7 @@ async def test_action_select_tab_idempotent_when_already_active() -> None:
 
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         tabs = screen.query_one("#catalog-tabs", TabbedContent)
         tabs.active = "rerank"
@@ -567,7 +566,7 @@ async def test_escape_on_open_filter_clears_input_value() -> None:
     """Esc on an open filter clears its value and hides the box."""
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         inp = screen.query_one("#catalog-search", Input)
         await pilot.press("slash")
@@ -583,7 +582,7 @@ async def test_action_toggle_drawer_swallows_missing_widget() -> None:
     """If the drawer was unmounted, action_toggle_drawer no-ops."""
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         with _query_misses(screen, "#catalog-detail-drawer") as query:
             screen.action_toggle_drawer()
         query.assert_called_once_with("#catalog-detail-drawer", CatalogDetailDrawer)
@@ -593,7 +592,7 @@ async def test_focus_list_or_grid_focuses_list_in_list_view() -> None:
     """When _grid_view is False, _focus_list_or_grid focuses the list widget."""
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         screen._active_tab_id_cache = "chat"
         screen._grid_view = False
@@ -605,7 +604,7 @@ async def test_populate_discover_rails_swallows_missing_widget() -> None:
     """When the rails widget is gone, _populate_discover_rails no-ops cleanly."""
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         with _query_misses(screen, "#discover-rails") as query:
             screen._populate_discover_rails()
@@ -615,7 +614,7 @@ async def test_populate_discover_rails_swallows_missing_widget() -> None:
 async def test_capture_focused_section_returns_none_when_no_focused_grid() -> None:
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._focused_grid = lambda: None
         assert screen._capture_focused_section() is None
 
@@ -623,7 +622,7 @@ async def test_capture_focused_section_returns_none_when_no_focused_grid() -> No
 async def test_reveal_scroll_hint_no_op_without_focused_grid() -> None:
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen.set_focus(None)
         await pilot.pause()
         # Should not raise; covers the early-return branch.
@@ -634,7 +633,7 @@ async def test_maybe_prefetch_on_grid_nav_no_op_when_focused_not_modelgrid() -> 
     """When grids exist but the focused widget isn't a ModelGrid, prefetch no-ops."""
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         screen._active_tab_id_cache = "chat"
         screen._grid_view = True
@@ -659,7 +658,7 @@ async def test_maybe_prefetch_on_grid_nav_no_op_when_focused_not_modelgrid() -> 
 async def test_maybe_prefetch_on_grid_nav_no_op_without_focused_grid() -> None:
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._grid_view = True
         screen._hf_has_more_by_task[ModelTask.CHAT] = True
         screen.set_focus(None)
@@ -670,7 +669,7 @@ async def test_maybe_prefetch_on_grid_nav_no_op_without_focused_grid() -> None:
 async def test_on_grid_scrolled_swallows_below_threshold() -> None:
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         screen._active_tab_id_cache = "chat"
         screen._grid_view = True
@@ -688,7 +687,7 @@ async def test_activate_initial_tab_swallows_missing_tabs(monkeypatch) -> None:
     if the TabbedContent has been torn down before the deferred callback fires."""
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = False
         # Force the query inside _activate_initial_tab to raise.
         original_query = screen.query_one
@@ -716,7 +715,7 @@ async def test_activate_initial_tab_retries_while_tab_strip_mounts(monkeypatch) 
 
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = False
         screen._active_tab_id_cache = "chat"
         fake_tabs = mock.MagicMock()
@@ -739,7 +738,7 @@ async def test_activate_initial_tab_retry_budget_exhausts(monkeypatch) -> None:
 
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = False
         screen._active_tab_id_cache = "chat"
         screen._activation_retries = 0
@@ -763,7 +762,7 @@ async def test_activate_initial_tab_retry_budget_exhausts(monkeypatch) -> None:
 async def test_action_select_tab_swallows_missing_tabs(monkeypatch) -> None:
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         original_query = screen.query_one
 
@@ -787,7 +786,7 @@ async def test_populate_library_list_with_only_frontier_rows() -> None:
     """No installed rows + frontier rows: only Cloud section appears."""
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         screen._all_family_rows = lambda: []
         screen._all_hf_rows = lambda: []
@@ -822,7 +821,7 @@ async def test_refresh_grid_on_the_library_tab_with_no_rows() -> None:
     """_refresh_grid on an empty Library tab renders without rows."""
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         screen._active_tab_id_cache = "library"
         screen._families = []
@@ -836,7 +835,7 @@ async def test_refresh_list_on_the_library_tab_with_no_rows() -> None:
     """_refresh_list on an empty Library tab renders without rows."""
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         screen._active_tab_id_cache = "library"
         screen._families = []
@@ -851,7 +850,7 @@ async def test_capture_focused_section_returns_tuple_for_named_grid() -> None:
     """A focused named grid gives its heading and the index and identity of its card."""
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         from lilbee.cli.tui.widgets.model_grid import ModelGrid
 
@@ -868,7 +867,7 @@ async def test_maybe_prefetch_on_grid_nav_no_op_when_grid_empty() -> None:
     """When the active tab's grid has no rows (total <= 0), prefetch nav no-ops."""
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         screen._active_tab_id_cache = "chat"
         screen._grid_view = True
@@ -889,7 +888,7 @@ async def test_activate_initial_tab_skips_when_already_chat(monkeypatch) -> None
     """If TabbedContent is already on Chat, _activate_initial_tab doesn't reassign."""
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = False
         tabs = screen.query_one("#catalog-tabs", TabbedContent)
         tabs.active = "chat"
@@ -903,7 +902,7 @@ async def test_populate_library_list_with_search_filter() -> None:
     """The Library list filter applies across installed local + frontier."""
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         # Force a search string + both row sources.
         screen._get_search_text = lambda: "llama"
@@ -927,7 +926,7 @@ async def test_refresh_grid_on_the_library_tab_with_one_row() -> None:
     """_refresh_grid on the Library tab renders an installed row."""
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         screen._active_tab_id_cache = "library"
         screen._all_family_rows = lambda: [_row("Llama", installed=True)]
@@ -940,7 +939,7 @@ async def test_maybe_prefetch_on_grid_nav_skips_when_grids_empty(monkeypatch) ->
     """When grids exist but all have zero rows, total <= 0 short-circuits."""
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         screen._active_tab_id_cache = "chat"
         screen._grid_view = True
@@ -967,7 +966,7 @@ async def test_update_drawer_for_grid_swallows_missing_drawer() -> None:
     """_on_grid_highlighted's drawer push no-ops when the drawer is gone."""
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         from lilbee.cli.tui.widgets.model_grid import ModelGrid
 
@@ -981,7 +980,7 @@ async def test_update_drawer_for_grid_swallows_missing_drawer() -> None:
 async def test_the_drawer_gets_the_installed_file_name_of_an_installed_row() -> None:
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._installed_names = {"acme/foo", "acme/foo/foo-q4_k_m.gguf"}
         installed = _row("acme/foo", installed=True)
         assert screen._installed_ref_of(installed) == "acme/foo/foo-q4_k_m.gguf"
@@ -997,7 +996,7 @@ async def test_maybe_prefetch_on_grid_nav_skips_with_only_empty_grids() -> None:
 
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         screen._active_tab_id_cache = "chat"
         screen._grid_view = True
@@ -1031,7 +1030,7 @@ async def test_activate_initial_tab_assigns_chat_when_other_tab_active() -> None
     """When TabbedContent is on Discover, _activate_initial_tab flips it to Chat."""
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = False
         tabs = screen.query_one("#catalog-tabs", TabbedContent)
         # Force off Chat so _activate_initial_tab takes the assignment branch.
@@ -1046,7 +1045,7 @@ async def test_refresh_grid_on_the_library_tab_after_a_cache_reset() -> None:
     """_refresh_grid on the Library tab ignores the per-tab grid cache."""
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         screen._active_tab_id_cache = "library"
         installed_row = _row("Llama", installed=True)
@@ -1066,7 +1065,7 @@ async def test_refresh_grid_appends_cloud_section_when_source_mode_includes_clou
 
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         screen._active_tab_id_cache = "chat"
         screen._source_modes["chat"] = SourceMode.BOTH
@@ -1101,7 +1100,7 @@ async def test_maybe_prefetch_on_grid_nav_skips_empty_total() -> None:
 
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         screen._active_tab_id_cache = "chat"
         screen._grid_view = True
@@ -1126,7 +1125,7 @@ async def test_populate_library_list_renders_combined_rows() -> None:
     """Library section heads with Installed when locals exist + a Cloud section."""
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         # Seed an installed local row and a frontier row; populate.
         screen._frontier_rows = [
@@ -1160,7 +1159,7 @@ async def test_library_grid_renders_installed_rows() -> None:
 
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         installed = _row("Llama 3 8B", installed=True)
         screen._all_family_rows = lambda: [installed]
@@ -1181,7 +1180,7 @@ async def test_action_select_tab_does_not_revert_after_focus_loss() -> None:
 
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         screen.action_select_tab(5)
         tabs = screen.query_one("#catalog-tabs", TabbedContent)
@@ -1199,7 +1198,7 @@ async def test_action_cursor_down_stays_on_active_tab() -> None:
 
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         screen.action_select_tab(1)
         for _ in range(5):
@@ -1217,7 +1216,7 @@ async def test_apply_search_filter_no_op_on_discover() -> None:
     """Search filter on the Discover tab is a no-op (rails are curated)."""
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         screen._active_tab_id_cache = "discover"
         screen._apply_search_filter()
@@ -1228,7 +1227,7 @@ async def test_apply_worker_result_repaints_discover_rails() -> None:
 
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         screen._active_tab_id_cache = "discover"
         called = {"n": 0}
@@ -1268,7 +1267,7 @@ async def test_all_family_rows_skips_families_with_no_variants() -> None:
 
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._families = [
             ModelFamily(slug="empty", name="Empty", task="chat", description="x", variants=())
         ]
@@ -1281,7 +1280,7 @@ async def test_activate_initial_tab_skips_when_already_settled() -> None:
     """A second _activate_initial_tab call after the flag flipped is a no-op."""
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         screen._active_tab_id_cache = "library"
         screen._activate_initial_tab()
@@ -1304,7 +1303,7 @@ async def test_activate_initial_tab_switches_to_chat() -> None:
     """The first _activate_initial_tab call after mount activates Chat."""
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         tabs = screen.query_one("#catalog-tabs", TabbedContent)
         screen._activation_settled = False
         tabs.active = "discover"
@@ -1739,7 +1738,7 @@ async def test_spinner_tick_updates_the_loading_more_hint() -> None:
 
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         screen._active_tab_id_cache = "chat"
         screen._grid_view = True
@@ -1764,7 +1763,7 @@ async def test_grid_remount_does_not_steal_the_filter_focus() -> None:
 
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._grid_view = True
         screen.action_focus_search()
         await pilot.pause()
@@ -1790,7 +1789,7 @@ async def test_focus_search_wins_against_an_already_queued_focus() -> None:
 
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._grid_view = False
         await pilot.pause()
 
@@ -1822,7 +1821,7 @@ async def test_grid_search_cta_shows_a_bracketed_query_as_written() -> None:
     """The query is user-typed; ``[/x]`` must not parse as a closing tag."""
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._activation_settled = True
         screen._get_search_text = lambda: "qwen[/x]"
         screen._mount_grid_ctas(hf_count=0)

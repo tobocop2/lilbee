@@ -352,8 +352,8 @@ class _MlxEngine(BundledFakeAdapter):
 
 
 class _Catalog(LilbeeAppHost):
-    def compose(self) -> ComposeResult:
-        yield CatalogScreen()
+    def on_mount(self) -> None:
+        self.push_screen(CatalogScreen())
 
 
 async def test_the_catalog_panel_shows_the_choice_stored_for_the_installed_file(
@@ -366,7 +366,7 @@ async def test_the_catalog_panel_shows_the_choice_stored_for_the_installed_file(
         await pilot.pause()
         grid = ModelGrid()
         grid._rows = [replace(_row(), installed=True)]
-        screen = pilot.app.query_one(CatalogScreen)
+        screen = pilot.app.screen
         screen._installed_names = {"acme/foo", _FILE_REF}
         screen._update_drawer_for_grid(grid, 0)
         engine = screen.query_one("#catalog-detail-engine", Static)

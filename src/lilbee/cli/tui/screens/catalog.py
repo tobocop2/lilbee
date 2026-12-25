@@ -59,6 +59,7 @@ from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.app import LilbeeApp
 from lilbee.cli.tui.engine_install_flow import install_then
 from lilbee.cli.tui.format_rows import FormatRow, format_rows
+from lilbee.cli.tui.mount_guard import CallWhileOpen
 from lilbee.cli.tui.screens.catalog_grouping import (
     GridSection,
     flatten_sections,
@@ -310,7 +311,7 @@ class _CatalogPane(TabPane):
         event.prevent_default()
 
 
-class CatalogScreen(Screen[None]):
+class CatalogScreen(CallWhileOpen, Screen[None]):
     """Model catalog with grid (default) and list views."""
 
     app: LilbeeApp  # type: ignore[assignment]
