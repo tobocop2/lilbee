@@ -11,6 +11,7 @@ the engine.
 from __future__ import annotations
 
 import pathlib
+import re
 import shlex
 import shutil
 import stat
@@ -27,8 +28,10 @@ pytestmark = pytest.mark.skipif(
 
 _ROOT = pathlib.Path(__file__).resolve().parents[1]
 _SCRIPT = _ROOT / "tools/wheel-build/check_server_minimal.sh"
+_ACTION = ".github/actions/bundle-llama-server/action.yml"
+_ENGINE_BIN = "packaging/engine-wheel/lilbee_engine_llama_cpp/bin"
 _ENGINE_BUILDS = {
-    ".github/actions/bundle-llama-server/action.yml": "inputs.backend",
+    _ACTION: "inputs.backend",
     ".github/workflows/build-multigpu.yml": "matrix.backend",
 }
 
@@ -271,8 +274,21 @@ def _engine_build_steps(workflow: str) -> list[dict[str, Any]]:
         step
         for steps in step_lists
         for step in steps
-        if "check_server_minimal.sh" in step.get("run", "")
+        if _SCRIPT.name in step.get("run", "") + step.get("with", {}).get("args", "")
     ]
+
+
+def _container_command(step: dict[str, Any]) -> list[str]:
+    """Return the image of the check container and the command that it runs."""
+    if "uses" in step:
+        image = step["uses"].removeprefix("docker://")
+        args = re.sub(r"\$\{\{.*?\}\}", "", step["with"]["args"])
+        return [image, step["with"]["entrypoint"], *shlex.split(args)]
+    words = shlex.split(step["run"], comments=True)
+    assert words[:3] == ["set", "-euo", "pipefail"]
+    assert "true" not in words
+    assert words[words.index("docker") + 1] == "run"
+    return words[words.index("ubuntu:22.04") :]
 
 
 @pytest.mark.parametrize(("workflow", "backend"), sorted(_ENGINE_BUILDS.items()))
@@ -285,11 +301,45 @@ def test_every_engine_build_runs_the_bare_container_check(workflow, backend):
     allowed = {"steps.engine.outputs.needs-build == 'true'", "runner.os == 'Linux'"}
     assert set(conditions) <= allowed | {f"{backend} != 'rocm'"}
     assert "continue-on-error" not in step
-    words = shlex.split(step["run"], comments=True)
-    assert words[:3] == ["set", "-euo", "pipefail"]
-    assert "true" not in words
-    assert words[words.index("docker") + 1] == "run"
-    assert "ubuntu:22.04" in words
-    assert words[words.index("/check.sh") - 1] == "bash"
-    assert "--bundle" in words
-    assert words[-1] == "/pack/llama-server"
+    image, shell, script, *arguments = _container_command(step)
+    assert (image, shell) == ("ubuntu:22.04", "bash")
+    assert script.endswith(("/check.sh", f"/{_SCRIPT.name}"))
+    assert "--bundle" in arguments
+    assert arguments[-1].endswith("/llama-server")
+
+
+def test_the_action_names_the_check_and_the_bundle_by_their_workspace_paths():
+    """The runner mounts the workspace at /github/workspace in the container that it starts."""
+    (step,) = _engine_build_steps(_ACTION)
+    _, _, script, *arguments = _container_command(step)
+    workspace = "/github/workspace/"
+    assert script == workspace + _SCRIPT.relative_to(_ROOT).as_posix()
+    assert arguments[-1] == f"{workspace}{_ENGINE_BIN}/llama-server"
+    no_exec = "${{ startsWith(inputs.backend, 'cu') && '--no-exec' || '' }}"
+    assert no_exec in step["with"]["args"]
+    assert step["env"] == {"LD_LIBRARY_PATH": ""}
+
+
+def _actions_of_container_jobs() -> set[str]:
+    """Return the composite actions of this repository that a job inside a container uses."""
+    used: set[str] = set()
+    for workflow in (_ROOT / ".github/workflows").glob("*.yml"):
+        for job in yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"].values():
+            if "container" in job:
+                used.update(step.get("uses", "") for step in job["steps"])
+    return {uses.removeprefix("./") for uses in used if uses.startswith("./.github/actions/")}
+
+
+def test_no_action_of_a_container_job_needs_a_docker_client():
+    """The image of a job container holds no docker command."""
+    actions = _actions_of_container_jobs()
+    assert ".github/actions/bundle-llama-server" in actions
+    commands = {
+        f"{action}: {step['name']}"
+        for action in actions
+        for step in yaml.safe_load((_ROOT / action / "action.yml").read_text(encoding="utf-8"))[
+            "runs"
+        ]["steps"]
+        if re.search(r"^\s*(sudo\s+)?docker\s", step.get("run", ""), re.MULTILINE)
+    }
+    assert not commands

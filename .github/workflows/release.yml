@@ -163,7 +163,7 @@ jobs:
         shell: bash
         run: |
           set -euxo pipefail
-          dnf install -y libxkbcommon-devel libX11-devel libXrandr-devel libXcursor-devel libXi-devel libXinerama-devel mesa-libGL-devel
+          dnf install -y libxkbcommon-devel libX11-devel libXrandr-devel libXcursor-devel libXi-devel libXinerama-devel mesa-libGL-devel zstd
           # Pinned in engine-versions.env so the SDK cannot drift from the
           # one install_gpu_toolkit.sh uses.
           bash tools/wheel-build/fetch_vulkan_sdk.sh /tmp/vulkan-sdk.tar.xz
@@ -369,13 +369,15 @@ jobs:
           CXXFLAGS: ${{ matrix.march && format('-march={0}', matrix.march) || '' }}
         run: bash tools/wheel-build/build_lilbee_binary.sh
 
-      # The executable ships the licence text of each distribution that it bundles. Read the
-      # standalone tree under dist/ before a later step deletes it.
+      # The executable ships the licence text of each distribution that it bundles, and none of the
+      # packages that it leaves out. Read the standalone tree under dist/ before a later step
+      # deletes it.
       - name: The executable carries a notice for each bundled distribution
         shell: bash
         run: |
           set -euo pipefail
-          uv run --no-sync python tools/qa/assert_executable_notices.py dist
+          uv run --no-sync python tools/qa/assert_executable_notices.py \
+            --without packaging/lilbee-executable/excluded-packages.txt --report build/nuitka-report.xml dist
 
       # Save even when the build's smoke test later fails -- the objects are
       # still valid and make the retry fast. Non-tag only, like ccache.

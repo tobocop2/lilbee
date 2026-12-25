@@ -32,7 +32,8 @@ def main(argv: list[str]) -> None:
         raise SystemExit(__doc__)
     path = Path(argv[1])
     text = stamp(path.read_text(encoding="utf-8"), argv[2], argv[3])
-    path.write_text(text, encoding="utf-8", newline="\n")
+    # Bytes keep "\n" on Windows, and the Python 3.9 of the manylinux image runs this.
+    path.write_bytes(text.encode("utf-8"))
 
 
 if __name__ == "__main__":

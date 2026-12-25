@@ -78,7 +78,8 @@ def main(argv: list[str]) -> None:
     if MIT_NAMED.search(text):
         text += f"\nThe MIT License, the permission text of the notices above:\n\n{MIT_TEXT}"
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(text, encoding="utf-8", newline="\n")
+    # Bytes keep "\n" on Windows, and the Python 3.9 of the manylinux image runs this.
+    output.write_bytes(text.encode("utf-8"))
 
 
 if __name__ == "__main__":

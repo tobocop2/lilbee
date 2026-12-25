@@ -205,6 +205,6 @@ NOTICE_WORKFLOWS="release.yml build-gpu-executables.yml build-oldmac-executables
     cd "${WORK}"
     run env PATH="${WORK}/stub:${PATH}" bash ./step.sh </dev/null
     [ "$status" -eq 0 ]
-    [ "$(cat "${WORK}/uv.args")" = "run --no-sync python tools/qa/assert_executable_notices.py dist" ]
+    [ "$(cat "${WORK}/uv.args")" = "run --no-sync python tools/qa/assert_executable_notices.py --without packaging/lilbee-executable/excluded-packages.txt --report build/nuitka-report.xml dist" ]
   done
 }

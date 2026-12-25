@@ -240,7 +240,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          uv run --no-sync python tools/qa/assert_executable_notices.py dist
+          uv run --no-sync python tools/qa/assert_executable_notices.py \
+            --without packaging/lilbee-executable/excluded-packages.txt --report build/nuitka-report.xml dist
 
       # Save even when the smoke test later fails: the objects are still valid
       # and make the retry fast. Non-tag only, like ccache.

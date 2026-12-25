@@ -8,3 +8,8 @@ numpy
 scipy
 pillow
 xberg
+#
+# A single file is allowed by its path and sha256, not its package. Each file below is GPL text with the
+# Bison special exception, which permits the parser that the Vulkan engine links.
+lilbee-engine-llama-cpp licenses/THIRD-PARTY/llama.cpp/server-build/vk-shaderc/_deps/glslang-src/LICENSE.txt 17e70c676e1521ff3e4686f04a2053d93a7e28a33be8de7ec37ab0ff72feb677
+lilbee-engine-llama-cpp licenses/THIRD-PARTY/llama.cpp/server-build/vk-shaderc/_deps/shaderc-src/third_party/LICENSE.glslang b5a00e94f058edc87e05978329b55730d8689abe61205d9018443d03de4f07da
