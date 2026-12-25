@@ -273,6 +273,16 @@ def _keeps_the_plan(row: RolePlacementView, view: PlacementView) -> bool:
     return _holds_no_card(row) or row.role in view.co_tenants or _runs_a_server_per_card(row)
 
 
+def _stepper(role: WorkerRole, replicas: int) -> Horizontal:
+    """The replica count of a row between its minus and plus pills."""
+    return Horizontal(
+        FleetPill(" - ", id=f"rep-{role.value}-dec", classes="rep-pill"),
+        Label(f"x{replicas}", id=f"repn-{role.value}", classes="rep-count"),
+        FleetPill(" + ", id=f"rep-{role.value}-inc", classes="rep-pill"),
+        classes="rep-stepper",
+    )
+
+
 def _named_entries(view: PlacementView) -> Mapping[WorkerRole, RolePlacement]:
     """The entries of the spec that *view* holds: saved, previewed or refused."""
     spec_json = view.spec_json or view.rejected_spec_json
@@ -627,17 +637,15 @@ class FleetBody(MountWhenAttached, Widget):
                         classes=f"dev-toggle {kind}{on}",
                     )
                 )
+            stepper: list[Horizontal] = []
             if role in _REPLICA_ROLES:
-                children.append(FleetPill(" - ", id=f"rep-{role.value}-dec", classes="rep-pill"))
-                children.append(
-                    Label(f"x{edit.replicas}", id=f"repn-{role.value}", classes="rep-count")
-                )
-                children.append(FleetPill(" + ", id=f"rep-{role.value}-inc", classes="rep-pill"))
+                stepper.append(_stepper(role, edit.replicas))
             elif role in _SINGLE_ROLES:
                 children.append(Label(msg.FLEET_TAG_SINGLE, classes="role-tag"))
             elif len(edit.devices) > 1:
                 children.append(Label(msg.FLEET_TAG_SPLIT, classes="role-tag"))
-            widgets.append(Horizontal(*children, classes="role-row"))
+            choices = Horizontal(*children, classes="role-choices")
+            widgets.append(Horizontal(choices, *stepper, classes="role-row"))
         container.mount(*widgets)
         if self._page_count() > 1:
             container.mount(self._pager_row())

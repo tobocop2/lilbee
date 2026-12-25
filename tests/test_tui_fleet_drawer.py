@@ -309,6 +309,35 @@ async def test_focus_returns_to_the_editor_control_after_apply(_patched, monkeyp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("gpus", [0, 1, 2, 8])
+async def test_the_drawer_shows_the_whole_replica_stepper_at_140_by_40(monkeypatch, gpus):
+    from dataclasses import replace
+
+    from lilbee.cli.tui.widgets import fleet_body as fbm
+    from lilbee.cli.tui.widgets import gpu_fleet_panel as gfp
+    from lilbee.cli.tui.widgets.fleet_drawer import FleetDrawer
+
+    view = _make_view(gpus=max(gpus, 1))
+    if not gpus:
+        view = replace(view, gpus=())
+    monkeypatch.setattr(fbm, "get_placement", lambda: view)
+    monkeypatch.setattr(gfp, "probe_gpu_stats", lambda devices: {})
+
+    app = _DrawerApp()
+    async with app.run_test(size=(140, 40)) as pilot:
+        await pilot.pause()
+        await pilot.press("ctrl+g")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        drawer = app.screen.query_one(FleetDrawer)
+        for selector in ("#rep-embed-dec", "#repn-embed", "#rep-embed-inc"):
+            widget = drawer.query_one(selector)
+            assert widget.region.width == 5
+            assert drawer.content_region.contains_region(widget.region)
+            assert app.screen.get_widget_at(widget.region.x, widget.region.y)[0] is widget
+
+
+@pytest.mark.asyncio
 async def test_focus_goes_to_apply_when_the_control_is_gone(_patched, monkeypatch):
     """A control the new placement no longer shows hands the focus to the Apply pill."""
     gate, _ = _gate_apply(monkeypatch, _make_view(manual=True, gpus=1))

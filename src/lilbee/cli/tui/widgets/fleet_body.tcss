@@ -73,6 +73,12 @@ FleetBody {
         height: 1;
     }
 
+    .role-choices,
+    .rep-stepper {
+        width: auto;
+        height: 1;
+    }
+
     .role-name {
         width: 9;
         content-align: left middle;
