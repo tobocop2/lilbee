@@ -23,7 +23,7 @@ from lilbee.cli.tui.screens.settings_engines import ENGINES_PANE_ID
 from lilbee.cli.tui.widgets.confirm_dialog import ConfirmDialog
 from lilbee.core.config import cfg
 from lilbee.modelhub import models
-from lilbee.providers.fleet import binary
+from lilbee.providers.fleet import binary, engine_manifest
 from lilbee.providers.fleet.engine_store import (
     RECORD_NAME,
     EngineStore,
@@ -347,6 +347,53 @@ def test_the_tab_shows_no_bundled_row_beside_the_pack_that_runs() -> None:
     lock = choice.host_lock(LLAMA.pack_pin(), runnable.session_host())
     _record(folder, sha256=lock.sha256)
     assert _llama_states() == [engine_service.EngineState.INSTALLED]
+
+
+def _server_on_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    server = str(tmp_path / "llama-server")
+    monkeypatch.setattr(
+        binary.shutil, "which", lambda name: server if name == "llama-server" else None
+    )
+
+
+def _old_glibc(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(engine_manifest, "host_os_version", lambda _os: "2.17")
+
+
+def test_an_unread_session_host_refuses_the_llama_pack(monkeypatch: pytest.MonkeyPatch) -> None:
+    unread = collect(system="Plan9", machine="x86_64", cpu_info={}, nvidia=None)
+    monkeypatch.setattr(runnable, "session_host", lambda: unread)
+    assert not choice.install_answer(LLAMA, unread).ok
+
+
+def test_an_old_glibc_is_offered_no_llama_pack(monkeypatch: pytest.MonkeyPatch) -> None:
+    _old_glibc(monkeypatch)
+    assert not choice.install_offer(LLAMA, runnable.session_host()).ok
+
+
+def test_the_install_row_of_a_missing_llama_names_the_pack() -> None:
+    (row,) = [r for r in engine_service.engine_rows() if r.engine == EngineName.LLAMA]
+    assert row.backend == "cpu"
+    assert row.download_bytes
+
+
+def test_the_tab_offers_no_pack_when_no_llama_build_is_installed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _server_on_path(tmp_path, monkeypatch)
+    assert _llama_states() == [engine_service.EngineState.BUNDLED]
+
+
+def test_the_tab_offers_no_pack_that_an_old_glibc_cannot_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _old_llama_pack()
+    _server_on_path(tmp_path, monkeypatch)
+    _old_glibc(monkeypatch)
+    assert _llama_states() == [
+        engine_service.EngineState.DIFFERS_FROM_PIN,
+        engine_service.EngineState.BUNDLED,
+    ]
 
 
 async def test_the_install_row_of_the_llama_pack_asks_to_download_it() -> None:

@@ -537,3 +537,22 @@ def test_the_engine_list_says_nothing_of_numa_when_a_set_server_serves(
     server.write_text("#!/bin/sh\n", encoding="utf-8")
     monkeypatch.setattr(cfg, "llama_server_path", str(server))
     assert "libnuma" not in str(engine_service.engine_list().notice)
+
+
+def test_the_engine_list_says_nothing_of_numa_under_a_set_path_that_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = _sysfs_host(tmp_path, monkeypatch, [_INSTINCT], gfx=("gfx950",))
+    monkeypatch.setattr(runnable, "session_host", lambda: host)
+    monkeypatch.setattr(cfg, "llama_server_path", str(tmp_path / "absent"))
+    notice = str(engine_service.engine_list().notice)
+    assert "is not a file" in notice
+    assert "libnuma" not in notice
+
+
+def test_the_engine_list_says_nothing_of_numa_when_the_vulkan_pack_serves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    host = _host(vendors=(AMD,), gfx=("gfx1100",), loader=True, numa=False)
+    monkeypatch.setattr(runnable, "session_host", lambda: host)
+    assert "libnuma" not in str(engine_service.engine_list().notice)
