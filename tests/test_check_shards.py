@@ -17,6 +17,7 @@ import yaml
 from coverage import CoverageData
 
 from tests._shard_record import COLLECTED_ENV
+from tests.conftest import RUN_CACHE_DIRNAME
 
 ROOT = Path(__file__).resolve().parent.parent
 TESTS = [f"tests/test_x.py::test_{index}" for index in range(6)]
@@ -142,6 +143,8 @@ def test_a_split_run_records_every_test_before_the_split(tmp_path):
             "-q",
             "-p",
             "no:cacheprovider",
+            # Without its own folder the child makes its run cache in the shared temp root.
+            f"--basetemp={tmp_path / 'basetemp'}",
             "--splits",
             "2",
             "--group",
@@ -154,6 +157,7 @@ def test_a_split_run_records_every_test_before_the_split(tmp_path):
         timeout=50,
     )
     assert run.returncode == 0, run.stdout + run.stderr
+    assert list(tmp_path.rglob(RUN_CACHE_DIRNAME))
 
     recorded = record.read_text(encoding="utf-8").splitlines()
     selected = [line for line in run.stdout.splitlines() if "::" in line]
