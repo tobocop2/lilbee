@@ -7567,3 +7567,78 @@ class TestChatProjector:
         monkeypatch.setattr(planning_mod, "vision_mmproj", lambda _r: Path("/m/v.gguf"))
         monkeypatch.setattr(planning_mod, "chat_mmproj", lambda _r: Path("/m/c.gguf"))
         assert planning_mod._role_mmproj(WorkerRole.VISION, "ref") == Path("/m/v.gguf")
+
+
+class TestRoomShortfall:
+    """The check of a plan beside the engine of another instance."""
+
+    _CARD = "CUDA0"
+
+    @staticmethod
+    def _launch(size: int, cards: dict[str, int] | None = None, swap_class: str = ""):
+        return SimpleNamespace(
+            est_vram_bytes=size, est_vram_by_device=cards or {}, swap_class=swap_class
+        )
+
+    @staticmethod
+    def _probe(monkeypatch, *devices: FleetDevice, free_system: int = 0) -> None:
+        _pin_snapshot(monkeypatch, devices)
+        probes = planning_mod._plan_probe_store._probes
+        probes[LLAMA.name] = replace(probes[LLAMA.name], free_system=free_system)
+
+    def _short(self, launches, unloaded=()):
+        return planning_mod.room_shortfall(launches, unloaded, {WorkerRole.EMBED: LLAMA})
+
+    def test_a_card_holds_what_exactly_fits_and_no_more(self, monkeypatch):
+        self._probe(monkeypatch, FleetDevice("CUDA", 0, "gpu", 1000, 500), free_system=1)
+        assert self._short([self._launch(500, {self._CARD: 500})]) is None
+        short = self._short([self._launch(501, {self._CARD: 501})])
+        assert short == planning_mod.RoomShortfall(needed=501, free=500)
+
+    def test_the_models_that_the_other_engine_still_loads_take_their_room(self, monkeypatch):
+        self._probe(monkeypatch, FleetDevice("CUDA", 0, "gpu", 1000, 500))
+        other = [self._launch(200, {self._CARD: 200})]
+        assert self._short([self._launch(300, {self._CARD: 300})], other) is None
+        short = self._short([self._launch(301, {self._CARD: 301})], other)
+        assert short == planning_mod.RoomShortfall(needed=301, free=300)
+        full = [self._launch(900, {self._CARD: 900})]
+        crowded = self._short([self._launch(1, {self._CARD: 1})], full)
+        assert crowded == planning_mod.RoomShortfall(needed=1, free=0)
+
+    @pytest.mark.parametrize("cards", [{}, {"Metal0": 700}], ids=["host", "shared-memory-card"])
+    def test_a_launch_without_a_card_of_its_own_needs_system_memory(self, monkeypatch, cards):
+        shared = FleetDevice("Metal", 0, "gpu", 1000, 5000, unified=True)
+        self._probe(monkeypatch, shared, free_system=600)
+        short = self._short([self._launch(700, cards)])
+        assert short == planning_mod.RoomShortfall(needed=700, free=600)
+
+    def test_classes_that_evict_each_other_need_only_the_largest(self, monkeypatch):
+        self._probe(monkeypatch, free_system=600)
+        launches = [
+            self._launch(100),
+            self._launch(300, swap_class="0"),
+            self._launch(200, swap_class="0"),
+            self._launch(400, swap_class="1"),
+        ]
+        assert self._short(launches) is None
+        self._probe(monkeypatch, free_system=599)
+        assert self._short(launches) == planning_mod.RoomShortfall(needed=600, free=599)
+
+    def test_a_full_card_holds_nothing_more(self, monkeypatch):
+        self._probe(monkeypatch, FleetDevice("CUDA", 0, "gpu", 1000, 0), free_system=5000)
+        short = self._short([self._launch(700, {self._CARD: 700})])
+        assert short == planning_mod.RoomShortfall(needed=700, free=0)
+
+    def test_full_system_memory_holds_nothing_more(self, monkeypatch):
+        self._probe(monkeypatch, free_system=0)
+        assert self._short([self._launch(9)]) == planning_mod.RoomShortfall(needed=9, free=0)
+
+    def test_a_card_that_the_snapshot_does_not_hold_is_not_checked(self, monkeypatch):
+        self._probe(monkeypatch, FleetDevice("CUDA", 0, "gpu", 1000, 500), free_system=500)
+        absent = {"CUDA1": 900}
+        assert self._short([self._launch(900, absent)], [self._launch(900, absent)]) is None
+
+    def test_with_no_snapshot_nothing_is_checked(self, monkeypatch):
+        self._probe(monkeypatch, FleetDevice("CUDA", 0, "gpu", 1000, 0), free_system=0)
+        planning_mod.clear_plan_probe()
+        assert self._short([self._launch(700, {self._CARD: 700}), self._launch(9)]) is None

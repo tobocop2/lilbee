@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextvars
 import functools
 import logging
+import operator
 import re
 import threading
 import time
@@ -14,7 +15,7 @@ from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING, TypeAlias
+from typing import TYPE_CHECKING, NamedTuple, TypeAlias
 
 from lilbee.catalog.header_probe import SPLIT_GGUF_NAME
 from lilbee.core.config import active_config
@@ -107,6 +108,7 @@ from lilbee.providers.fleet.placement_spec import (
     TargetRefusedError,
 )
 from lilbee.providers.fleet.read_rate import measured_read_rate
+from lilbee.providers.fleet.readback import device_label
 from lilbee.providers.fleet.replicas import resolve_replica_count
 from lilbee.providers.fleet.rerank_pair import RerankPair, rerank_pair_from_meta
 from lilbee.providers.fleet.vram import fit_target_mib, usable_vram_fraction
@@ -137,6 +139,8 @@ _CHAT_SLOTS = 4
 _LOADED_BEFORE_CHAT = frozenset({WorkerRole.EMBED, WorkerRole.RERANK})
 # Stand-in in the launch log for a host whose devices could not be read.
 _NO_DEVICES = "none"
+# The memory pool of the host, beside the pools of the dedicated cards.
+_SYSTEM_POOL = "system"
 
 
 def log_engine_launch(
@@ -2567,8 +2571,6 @@ def _charge_by_device(
     proportions it launches with, which is what the planner decided and therefore
     what the engine's own report should be compared against.
     """
-    from lilbee.providers.fleet.readback import device_label
-
     if total <= 0 or not chosen:
         return {}
     if len(chosen) == 1:
@@ -4300,6 +4302,61 @@ def _unified_memory_budget(devices: list[FleetDevice], engine: EngineAdapter) ->
 def _free_system_budget(engine: EngineAdapter) -> int:
     """Free system memory less the OS floor: what a load into system memory may use."""
     return max(0, _plan_free_system_memory(engine) - model_cache.system_memory_floor())
+
+
+class RoomShortfall(NamedTuple):
+    """What launches need of one memory pool, and the smaller amount that is free there."""
+
+    needed: int
+    free: int
+
+
+def room_shortfall(
+    launches: Iterable[InstanceLaunch],
+    unloaded: Iterable[InstanceLaunch],
+    engines: Mapping[WorkerRole, EngineAdapter],
+) -> RoomShortfall | None:
+    """The first memory pool that cannot hold *launches* once *unloaded* load too, or None.
+
+    A pool is one dedicated card or the system memory, with the free memory of the plan
+    snapshot. A pool that the snapshot does not hold has no reading and is not checked; one
+    that reads 0 bytes free is full. *unloaded* are launches of a running engine that hold
+    no memory yet.
+    """
+    read = [_current_plan_probe(engine) for engine in distinct_engines(engines)]
+    probes = [probe for probe in read if probe is not None]
+    devices = [device for probe in probes for device in probe.devices]
+    room = {device_label(device): device.free_bytes for device in devices if not device.unified}
+    if probes:
+        room[_SYSTEM_POOL] = min(probe.free_system for probe in probes)
+    shared = {device_label(device) for device in devices if device.unified}
+    held = _need_by_pool(unloaded, shared)
+    for pool, needed in _need_by_pool(launches, shared).items():
+        free = room.get(pool)
+        if free is not None and needed > free - held[pool]:
+            return RoomShortfall(needed, max(0, free - held[pool]))
+    return None
+
+
+def _need_by_pool(launches: Iterable[InstanceLaunch], shared: Collection[str]) -> Counter[str]:
+    """The most bytes *launches* hold in each pool at one time.
+
+    The launches of two residency classes evict each other, so only the largest class counts.
+    """
+    classes: dict[str, Counter[str]] = {}
+    for launch in launches:
+        classes.setdefault(launch.swap_class, Counter()).update(_charge_by_pool(launch, shared))
+    resident = classes.pop("", Counter())
+    return resident + functools.reduce(operator.or_, classes.values(), Counter())
+
+
+def _charge_by_pool(launch: InstanceLaunch, shared: Collection[str]) -> dict[str, int]:
+    """*launch*'s charge on each dedicated card, else on the system memory.
+
+    *shared* names the devices whose memory is the system's.
+    """
+    cards = {name: size for name, size in launch.est_vram_by_device.items() if name not in shared}
+    return cards or {_SYSTEM_POOL: launch.est_vram_bytes}
 
 
 def _unified_admission_budget(devices: list[FleetDevice], engine: EngineAdapter) -> int | None:

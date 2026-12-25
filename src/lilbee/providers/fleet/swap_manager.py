@@ -1362,6 +1362,12 @@ def _running_endpoint_answers(base_url: str) -> bool:
     return _running_listing(base_url) is not None
 
 
+def loaded_model_ids(state: SwapState) -> set[str]:
+    """The model ids that the engine behind *state* has loaded; empty when it does not answer."""
+    listing = _running_listing(f"http://{_HOST}:{state.proxy_port}")
+    return ready_model_ids({_KEY_RUNNING: listing or []})
+
+
 def state_is_healthy(state: SwapState) -> bool:
     """Whether the engine behind *state* answers on its recorded proxy port."""
     if state.proxy_port is None:

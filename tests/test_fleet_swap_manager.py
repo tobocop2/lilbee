@@ -3863,3 +3863,20 @@ class TestLaunchGate:
         state = sm._load_state(path)
         assert state is not None
         assert state.peer_wait_s == 0
+
+
+@pytest.mark.parametrize(
+    ("listing", "loaded"),
+    [
+        (None, set()),
+        ([], set()),
+        ([{"model": "a", "state": "ready"}, {"model": "b", "state": "starting"}], {"a"}),
+    ],
+    ids=["no-answer", "none", "one-of-two"],
+)
+def test_loaded_model_ids_are_the_ready_ones(monkeypatch, listing, loaded) -> None:
+    asked: list[str] = []
+    monkeypatch.setattr(sm, "_running_listing", lambda url: asked.append(url) or listing)
+    state = sm.SwapState(pid=1, pgid=1, proxy_port=4321)
+    assert sm.loaded_model_ids(state) == loaded
+    assert asked == ["http://127.0.0.1:4321"]

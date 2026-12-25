@@ -43,7 +43,7 @@ check() { # check <name> <0-for-pass>
 engine_llama_servers() { pgrep -fc "lilbee_engine_llama_cpp/bin/llama-server"; }
 engine_swaps() { pgrep -fc "lilbee_engine_llama_cpp/bin/llama-swap"; }
 vram_used_mb() { nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | head -1; }
-# shellcheck disable=SC2012  # engine-user lock names are <pid>.lock; consumed as a count only
+# shellcheck disable=SC2012  # engine-user lock names are <pid>-<token>.lock; consumed as a count only
 user_locks() { ls "$LILBEE_ENGINE_DIR/engine-users/" 2>/dev/null | wc -l; }
 
 # ── Phase 0: fixtures ───────────────────────────────────────────────
