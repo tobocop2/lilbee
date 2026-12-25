@@ -352,7 +352,7 @@ extend-immutable-calls = ["litestar.params.Body"]
 # Invokes the trusted `gh` CLI with controlled args to build the compat index.
 "tools/build_wheel_indexes.py" = ["S603", "S607"]
 # Invokes the trusted `gh` CLI with fixed args to read the release assets.
-# Invokes the trusted `gh` and `git` CLIs with fixed args, for the engine pack releases.
+# Invokes the trusted `gh` CLI with fixed args to read the engine pack releases.
 "tools/pack_manifest.py" = ["S603", "S607"]
 # Invokes the trusted `lilbee` CLI with a fixed argv, one call for each query.
 "tools/msmarco_run.py" = ["S603", "S607"]

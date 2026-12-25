@@ -34,6 +34,11 @@ posted_is() {
   diff <(printf '%s' "${expected}") "${POSTED}"
 }
 
+# The build steps of a text that asks for a build.
+steps() {  # pack commit tag-suffix
+  echo "Build steps: put each change of tobocop2/lilbee-engine-packs that the correction needs, such as a new build number in cells.yml, on its main branch first. Then run its build workflow (build-packs.yml) with the inputs engine \`$1\`, lilbee_ref \`$2\` (the commit whose pins this job read) and tag_suffix \`$3\`, a suffix that no release has. If the correction is a change in tobocop2/lilbee, give the commit that holds the correction and these pins instead."
+}
+
 # holds <title> <body>: one open issue of that title with that body.
 holds() {
   jq -n --arg title "$1" '[{number: 4, title: $title}]' > "${ISSUES}"
@@ -190,7 +195,7 @@ skipped ${PACK}: the pins name another version
   grep -qxF "title: Engine pack failed: TEI, build did not start" "${GH_LOG}"
   posted_is "The weekly sync moved the pin of TEI, but the pack build did not start." \
     "GitHub did not accept the start of the build workflow in tobocop2/lilbee-engine-packs at lilbee commit 0123456789abcdef. The log of the job holds the error." \
-    "Read the error in the log of the job and correct it. Then start one build by hand, as the README of tobocop2/lilbee-engine-packs says: run its build workflow with the inputs engine \`tei\`, lilbee_ref \`0123456789abcdef\` and tag_suffix \`tei-0123456789ab\`." \
+    "Read the error in the log of the job and correct it. Then start one build by hand with the build steps below, as the README of tobocop2/lilbee-engine-packs says."$'\n\n'"$(steps tei 0123456789abcdef tei-0123456789ab)" \
     'The weekly sync could not start the pack build in tobocop2/lilbee-engine-packs for TEI: {"TEI_TAG": "v2"} at lilbee commit 0123456789abcdef.'
 }
 
@@ -202,7 +207,7 @@ skipped ${PACK}: the pins name another version
   local runs=https://github.com/tobocop2/lilbee-engine-packs/actions/workflows/build-packs.yml
   posted_is "The pinned version 3.0.0 of TEI has no published archive in tobocop2/lilbee-engine-packs." \
     "The job cannot know why. A build of the pack failed, did not run, or did not publish." \
-    "Read the build runs: ${runs}. Correct the failure that they report. Then run the build workflow of tobocop2/lilbee-engine-packs again with the inputs engine \`tei\`, lilbee_ref set to \`0123456789abcdef\` (the commit whose pins this job read), and tag_suffix \`tei-<suffix>\`, a suffix that no release has." \
+    "Read the build runs: ${runs}. Correct the failure that they report. Then build the pack again with the build steps below."$'\n\n'"$(steps tei 0123456789abcdef "tei-<suffix>")" \
     "Version 3.0.0 has no published archive in tobocop2/lilbee-engine-packs. Read its build runs: ${runs}"
 }
 
@@ -213,8 +218,30 @@ skipped ${PACK}: the pins name another version
     TOOL_OUTPUT="${pair%=*}: 1.0" run bash "${REPO_ROOT}/scripts/report_unpublished_packs.sh"
     [ "$status" -eq 0 ]
     grep -qF "with the inputs engine \`${pair#*=}\`, " "${POSTED}"
+    [ "$(grep -c '^Build steps: ' "${POSTED}")" -eq 1 ]
     grep -qF "tag_suffix \`${pair#*=}-<suffix>\`" "${POSTED}"
   done
+}
+
+@test "every text that asks for a new batch or a build holds the build steps" {
+  export PINS_COMMIT=0123456789abcdef
+  local engine
+  printf '%s\n' 'bumped TEI: {}' > "${BATS_TEST_TMPDIR}/bump.txt"
+
+  # The batch texts, for a known engine and for a release of no known engine.
+  for engine in TEI=tei engine-packs-9=all; do
+    TOOL_OUTPUT="failed ${engine%=*}: ${TAG}: c"$'\n'"fix f"$'\n'"build"$'\n'"raw r"$'\n' apply
+    grep -qxF "$(steps "${engine#*=}" "${PINS_COMMIT}" "${engine#*=}-<suffix>")" "${POSTED}"
+  done
+  TOOL_OUTPUT=$'TEI: 3.0.0\n' run bash "${REPO_ROOT}/scripts/report_unpublished_packs.sh"
+  grep -qxF "$(steps tei "${PINS_COMMIT}" "tei-<suffix>")" "${POSTED}"
+  run bash "${REPO_ROOT}/scripts/start_pack_builds.sh" "${PINS_COMMIT}" "${BATS_TEST_TMPDIR}/bump.txt"
+  grep -qxF "$(steps tei "${PINS_COMMIT}" tei-0123456789ab)" "${POSTED}"
+
+  # A text that asks for no build has none, also after one that does.
+  TOOL_OUTPUT="failed TEI: ${TAG}: c"$'\n'"fix f"$'\n'"build"$'\n'"raw r"$'\n'"failed Lemonade: ${TAG}: c"$'\n'"fix f"$'\n'"raw r2"$'\n' apply
+  run grep -q '^Build steps: ' "${POSTED}"
+  [ "$status" -eq 1 ]
 }
 
 # The label list of the repository holds these names.

@@ -103,7 +103,7 @@ step_env() {  # workflow job step-name variable
     run_step "${WATCH}" watch "Report each pack that is not published" "${WORK}"
     unset PINS_COMMIT
     [ "$status" -eq 0 ]
-    grep -qF "lilbee_ref set to \`$("${git[@]}" rev-parse "${branch}")\`" "${CALLS}"
+    grep -qF "lilbee_ref \`$("${git[@]}" rev-parse "${branch}")\`" "${CALLS}"
   done
 }
 

@@ -15,7 +15,6 @@ from typing import Any
 from lilbee.providers.fleet.engine_record import PACKAGES_URL
 
 ROOT = Path(__file__).resolve().parents[1]
-_RUN = subprocess.run
 FIXTURES = ROOT / "tests" / "fixtures" / "engine_pack_releases"
 UNSHIPPED = "engine-packs-20261215-llama-rocm"
 """The fixture release whose build the committed list of the fixtures does not hold."""
@@ -100,9 +99,7 @@ class PacksRepository:
             self.manifests[release["tag_name"]] = json.dumps(manifest)
         self.releases.append(release)
 
-    def run(self, command: list[str], **options: Any) -> subprocess.CompletedProcess[str]:
-        if command[0] == "git":
-            return _RUN(command, **options)
+    def run(self, command: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
         if self.broken:
             raise subprocess.CalledProcessError(1, command, stderr="HTTP 503")
         if command[1] == "api":

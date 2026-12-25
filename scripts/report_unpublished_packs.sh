@@ -24,7 +24,7 @@ while IFS= read -r line; do
   bash "${report}" "${line%%: *}" "no published wheel" \
     "The pinned version ${line#*: } of ${line%%: *} has no published archive in ${packs_repo}." \
     "The job cannot know why. A build of the pack failed, did not run, or did not publish." \
-    "Read the build runs: ${runs}. Correct the failure that they report. Then run the build workflow of ${packs_repo} again with the inputs engine \`${pack}\`, lilbee_ref set to \`${commit}\` (the commit whose pins this job read), and tag_suffix \`${pack}-<suffix>\`, a suffix that no release has." \
+    "Read the build runs: ${runs}. Correct the failure that they report. Then build the pack again with the build steps below."$'\n\n'"$(build_steps "${pack}" "${commit}" "${pack}-<suffix>")" \
     "Version ${line#*: } has no published archive in ${packs_repo}. Read its build runs: ${runs}" || status=1
 done <<<"${missing}"
 exit "${status}"

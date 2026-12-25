@@ -46,7 +46,7 @@ while IFS= read -r line; do
     bash "${report}" "${engine}" "build did not start" \
       "The weekly sync moved the pin of ${engine}, but the pack build did not start." \
       "GitHub did not accept the start of the build workflow in ${packs_repo} at lilbee commit ${commit}. The log of the job holds the error." \
-      "Read the error in the log of the job and correct it. Then start one build by hand, as the README of ${packs_repo} says: run its build workflow with the inputs engine \`${pack}\`, lilbee_ref \`${commit}\` and tag_suffix \`${pack}-${commit:0:12}\`." \
+      "Read the error in the log of the job and correct it. Then start one build by hand with the build steps below, as the README of ${packs_repo} says."$'\n\n'"$(build_steps "${pack}" "${commit}" "${pack}-${commit:0:12}")" \
       "The weekly sync could not start the pack build in ${packs_repo} for ${line#bumped } at lilbee commit ${commit}." || status=1
   fi
 done < <(grep '^bumped ' "${output}" || true)

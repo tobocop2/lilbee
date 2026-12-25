@@ -6,7 +6,6 @@ import copy
 import hashlib
 import json
 import shutil
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -364,16 +363,7 @@ def test_of_two_git_versions_the_one_released_later_is_kept(lane: Lane) -> None:
     assert set(versions) == {"0+git000000000001", "0+git555555555555"}
 
 
-def git(folder: Path, *args: str) -> str:
-    command = ["git", "-C", str(folder), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
-    return subprocess.check_output([*command, *args], encoding="utf-8").strip()
-
-
-HEAD = git(apply_tool.ROOT, "rev-parse", "HEAD")
-NEW_BATCH = (
-    f"publish a new batch with the input lilbee_ref set to `{HEAD}`, the commit whose pins this "
-    "job read"
-)
+NEW_BATCH = "publish a new batch as the build steps below say"
 BATCH_FIX = (
     "fix In tobocop2/lilbee-engine-packs, raise the build number of each affected cell in "
     f"cells.yml and {NEW_BATCH}. Then delete the bad release if "
@@ -565,9 +555,10 @@ def test_a_plain_sentence_stays_as_it_is(lane: Lane, field: str, value: str, sen
 def test_a_missing_manifest_says_to_publish_a_new_batch(lane: Lane) -> None:
     lane.publish(UNSHIPPED, manifest=False)
     done = lane.run()
-    assert done.lines[:3] == [
+    assert done.lines[:4] == [
         f"{ROCM_HEAD}The release has no engine-manifest.json.",
         BATCH_FIX,
+        "build",
         "raw The release has no engine-manifest.json.",
     ]
 
@@ -655,26 +646,21 @@ def test_another_error_says_to_judge_the_release(
 
 
 @pytest.mark.parametrize(
-    ("change", "fix"),
+    ("change", "asks"),
     [
-        pytest.param(lambda _, d: d["files"][0].update(build="4"), BATCH_FIX, id="batch"),
-        pytest.param(lambda _, d: d.update(note="x"), UNKNOWN_FIX, id="unknown"),
-        pytest.param(lambda _, d: d.update(schema=1), OLDER_FIX, id="older"),
+        pytest.param(lambda _, d: d["files"][0].update(build="4"), True, id="batch"),
+        pytest.param(lambda _, d: d.update(note="x"), True, id="unknown"),
+        pytest.param(lambda _, d: d.update(schema=1), True, id="older"),
+        pytest.param(lambda _, d: d.update(schema=3), False, id="newer"),
     ],
 )
-def test_the_fix_names_the_commit_of_the_pins_of_the_pack_branch(
-    lane: Lane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, change: Any, fix: str
+def test_each_fix_that_asks_for_a_new_batch_asks_for_the_build_steps(
+    lane: Lane, change: Any, asks: bool
 ) -> None:
-    clone = tmp_path / "lilbee"
-    clone.mkdir()
-    git(clone, "init", "-q", "-b", "main")
-    git(clone, "commit", "-q", "--allow-empty", "-m", "main")
-    git(clone, "checkout", "-q", "-b", "chore/engine-pack-sync")
-    (clone / "engine-versions.env").write_text("TEI_TAG=v2\n", encoding="utf-8")
-    git(clone, "add", "engine-versions.env")
-    git(clone, "commit", "-q", "-m", "bump")
-    monkeypatch.setattr(apply_tool, "ROOT", clone)
+    lane.publish(UNSHIPPED, change)
 
-    report, _ = report_of(lane, UNSHIPPED, change)
+    lines = lane.run().lines
 
-    assert report[-1] == fix.replace(HEAD, git(clone, "rev-parse", "HEAD"))
+    fixes = [line for line in lines if line.startswith("fix ")]
+    assert [NEW_BATCH in fix for fix in fixes] == [asks]
+    assert ("build" in lines) is asks

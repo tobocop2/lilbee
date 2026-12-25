@@ -5,7 +5,8 @@ Usage: apply_pack_manifests.py
 Rewrites engine_packs.json, the manifest rows compiled into lilbee. A release that
 fails a check is skipped whole and printed as
 ``failed <engine>: <tag>: <cause>``, more lines of the cause indented by two spaces,
-``fix <what to do>`` and ``raw <the whole error>``. A moved cell is printed as
+``fix <what to do>``, ``build`` when the fix asks for a new batch, and
+``raw <the whole error>``. A moved cell is printed as
 ``changed <engine> <cell>: <file>``. A new version of a cell stands beside
 the one before it. The exit code
 is 1 when a release failed or the releases cannot be read.
@@ -45,7 +46,6 @@ from pack_manifest import (
     archive_assets,
     digest,
     gh,
-    head_commit,
     releases,
 )
 from unpublished_packs import PACKS, Pins
@@ -54,12 +54,8 @@ ROOT = Path(__file__).resolve().parents[1]
 FLEET = ROOT / "src" / "lilbee" / "providers" / "fleet"
 # The engine id of a manifest row, to the name the engine's pins and issues use.
 _ENGINE_NAMES = {engine: name for name, (engine, _) in PACKS.items()}
-# Stands in a fix text for the checked out commit, whose pins the job reads.
-_COMMIT_MARK = "<lilbee-commit>"
-_NEW_BATCH = (
-    f"publish a new batch with the input lilbee_ref set to `{_COMMIT_MARK}`, the commit whose "
-    "pins this job read"
-)
+# A fix that holds these words gets the build steps of scripts/engine_pack_names.sh.
+_NEW_BATCH = "publish a new batch as the build steps below say"
 _BATCH_FIX = (
     f"In {REPOSITORY}, raise the build number of each affected cell in cells.yml and "
     f"{_NEW_BATCH}. Then delete the bad release if src/lilbee/providers/fleet/{RECORD_FILE} of "
@@ -360,12 +356,12 @@ def report_failure(release: dict[str, Any], error: Exception) -> None:
     """Print the failure of *release* for each of its engines, and the whole error to the log."""
     tag = release["tag_name"]
     fix = error.fix if isinstance(error, BatchError) else _UNKNOWN_FIX  # other errors carry none
-    fix = fix.replace(_COMMIT_MARK, head_commit(ROOT))
+    build = "\nbuild" if _NEW_BATCH in fix else ""
     cause = "\n  ".join(" ".join(line.split()) for line in str(error).splitlines())
     raw = str(error.__cause__ or error)
     print(f"{tag}: {raw}", file=sys.stderr)
     for engine in failed_engines(release):
-        print(f"failed {engine}: {tag}: {cause}\nfix {fix}\nraw {' '.join(raw.split())}")
+        print(f"failed {engine}: {tag}: {cause}\nfix {fix}{build}\nraw {' '.join(raw.split())}")
 
 
 def apply(folder: Path, pins: Pins) -> int:
