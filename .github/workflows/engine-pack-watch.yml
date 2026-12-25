@@ -30,6 +30,8 @@ jobs:
           if [ -n "$(gh pr list --head chore/engine-pack-sync --state open --json number --jq '.[].number')" ]; then
             git fetch origin chore/engine-pack-sync
             git checkout FETCH_HEAD -- engine-versions.env engines
+            commit=$(git rev-parse FETCH_HEAD)
+            echo "PINS_COMMIT=${commit}" >> "${GITHUB_ENV}"
           fi
 
       - name: Install uv

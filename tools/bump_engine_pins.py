@@ -260,7 +260,7 @@ def _lock(pins: Pins, lm: str, urls: list[str]) -> str:
         # The command is uv with pin values and PyPI file URLs, never a shell string.
         done = subprocess.run(command, capture_output=True, text=True, check=False)  # noqa: S603
         if done.returncode:
-            reason = done.stderr.strip()[-300:]
+            reason = " ".join(done.stderr.split())  # the report reads one line for each held engine
             raise HeldError(f"mlx-lm {lm} does not resolve with these mlx files: {reason}")
         return header + out.read_text(encoding="utf-8")
 
