@@ -270,6 +270,14 @@ def _configured_server() -> Path | None:
     return configured
 
 
+def packs_supply_server() -> bool:
+    """True when no set path and no engine wheel supplies llama-server, so a pack can."""
+    from lilbee.core.config import active_config
+
+    set_path = active_config().llama_server_path
+    return not set_path and _bundled_tool(EngineTool.LLAMA_SERVER) is None
+
+
 def configured_server_refusal() -> str | None:
     """Why the set llama-server cannot serve; None when it can or none is set."""
     try:

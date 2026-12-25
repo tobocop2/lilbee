@@ -16,6 +16,7 @@ from lilbee.catalog.types import ModelFormat
 from lilbee.core.config import active_config
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet import engines as engines_package
+from lilbee.providers.fleet.binary import packs_supply_server
 from lilbee.providers.fleet.engine_manifest import (
     UnsupportedOsError,
     host_cell,
@@ -552,6 +553,14 @@ def install_offered(name: str, host: HostCaps) -> bool:
     except PinError:
         return False
     return True
+
+
+def install_acts(name: str, host: HostCaps) -> bool:
+    """True when ``lilbee engine install`` of *name* gives this computer a build that runs."""
+    adapter = shipped_adapter(name)
+    if adapter is not None and adapter.bundled and not packs_supply_server():
+        return False
+    return install_offered(name, host)
 
 
 def install_any_advice(host: HostCaps) -> str:

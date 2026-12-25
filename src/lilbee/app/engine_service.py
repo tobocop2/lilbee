@@ -38,6 +38,7 @@ from lilbee.providers.fleet.binary import (
     configured_server_refusal,
     llama_server_ready,
     llama_server_source,
+    packs_supply_server,
 )
 from lilbee.providers.fleet.engine_archive import UNREADABLE_ARCHIVE
 from lilbee.providers.fleet.engine_manifest import UnsupportedOsError, cell_key, host_cell
@@ -449,6 +450,12 @@ def _missing_library_line() -> str | None:
     return None if warning is None else warning.line
 
 
+def _missing_to_install(absent: Collection[str]) -> set[str]:
+    """The engines of *absent* that an install can supply; a refused set path leaves llama out."""
+    packs = packs_supply_server()
+    return {name for name in absent if packs or name != EngineName.LLAMA}
+
+
 def engine_list(config: Config = cfg) -> EngineListView:
     """The installed builds, the damaged folders and the engines with no installed build.
 
@@ -456,15 +463,16 @@ def engine_list(config: Config = cfg) -> EngineListView:
     pin build is the one that is missing.
     """
     absent = not_installed()
+    missing = _missing_to_install(absent)
     listed = [
-        replace(b, differs_from_pin=True) if b.engine in absent else b for b in builds(config)
+        replace(b, differs_from_pin=True) if b.engine in missing else b for b in builds(config)
     ]
     return EngineListView(
         listed,
         damaged_folders(config),
         absent,
         engines_folder(config),
-        notice=_list_notice(listed, absent, EngineStore(engines_folder(config))),
+        notice=_list_notice(listed, missing, EngineStore(engines_folder(config))),
         server_build=server_build(),
     )
 
@@ -891,8 +899,7 @@ def _offers_pack(name: EngineName, builds: Sequence[BuildView]) -> bool:
     return (
         bool(builds)
         and all(b.differs_from_pin for b in builds)
-        and _pack_installable()
-        and choice.install_offered(name, runnable.session_host())
+        and choice.install_acts(name, runnable.session_host())
     )
 
 
@@ -921,6 +928,7 @@ def engine_rows(config: Config = cfg, listed: EngineListView | None = None) -> l
             used.setdefault(view.engine, []).append(view.role.value)
     listed = listed or engine_list(config)
     missing = set(listed.not_installed)
+    refused = missing - _missing_to_install(missing)
     present = offered_engines()
     store = EngineStore(listed.folder)
     rows: list[EngineRow] = []
@@ -928,9 +936,18 @@ def engine_rows(config: Config = cfg, listed: EngineListView | None = None) -> l
         key = str(name)
         mine = [b for b in listed.builds if b.engine == key]
         if key in missing or name not in present:
-            if key in missing:
+            if key in missing - refused:
                 rows.append(_not_installed_row(name, adapter))
-            rows.extend(_build_row(store, b, EngineState.DIFFERS_FROM_PIN) for b in mine)
+            rows.extend(
+                _build_row(
+                    store,
+                    b,
+                    EngineState.INSTALLED
+                    if key in refused and not b.differs_from_pin
+                    else EngineState.DIFFERS_FROM_PIN,
+                )
+                for b in mine
+            )
             continue
         users = tuple(used.get(key, ()))
         if adapter.bundled and _offers_pack(name, mine):
@@ -1029,10 +1046,8 @@ def _install_adapter(
 ) -> InstalledBuild:
     """Install the build of *adapter*; every refusal is an ``EngineRefusedError``."""
     if adapter.bundled:
-        if not _pack_installable():
-            raise EngineRefusedError(
-                f"Engine {name} ships with lilbee. There is nothing to install."
-            )
+        if not packs_supply_server():
+            raise EngineRefusedError(_no_pack_reason(name))
         pack = _install_llama_pack(archive, on_update, on_retry, cancel)
         _install_tools(name, pack, on_update, on_retry, cancel)
         return pack
@@ -1106,10 +1121,12 @@ def _install_tools(
             raise ToolCancelledError(built) from exc
 
 
-def _pack_installable() -> bool:
-    """True on a computer where no wheel or configured path supplies llama.cpp."""
-    found = llama_server_source()
-    return found is None or found[0] not in (EngineSource.OVERRIDE, EngineSource.WHEEL)
+def _no_pack_reason(name: str) -> str:
+    """Why an install of the engine in the package does nothing here."""
+    refusal = configured_server_refusal()
+    if refusal is None:
+        return f"Engine {name} ships with lilbee. There is nothing to install."
+    return f"{refusal.rstrip('.')}. Correct or clear it, then install {name} again."
 
 
 def _install_llama_pack(

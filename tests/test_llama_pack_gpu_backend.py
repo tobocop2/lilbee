@@ -12,7 +12,7 @@ import pytest
 from lilbee.app import engine_service
 from lilbee.catalog import runnable
 from lilbee.core.config import cfg
-from lilbee.providers.fleet import engine_manifest, first_use, gpu_hardware, host_caps
+from lilbee.providers.fleet import binary, engine_manifest, first_use, gpu_hardware, host_caps
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.llama import _ROCM_GFX, LlamaCppAdapter, pack_backend
 from lilbee.providers.fleet.host_caps import HostCaps, collect, gfx_target
@@ -556,3 +556,16 @@ def test_the_engine_list_says_nothing_of_numa_when_the_vulkan_pack_serves(
     host = _host(vendors=(AMD,), gfx=("gfx1100",), loader=True, numa=False)
     monkeypatch.setattr(runnable, "session_host", lambda: host)
     assert "libnuma" not in str(engine_service.engine_list().notice)
+
+
+def test_the_engine_list_names_numa_while_a_cpu_pack_serves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = _sysfs_host(tmp_path, monkeypatch, [_INSTINCT], gfx=("gfx950",))
+    monkeypatch.setattr(runnable, "session_host", lambda: host)
+    server = tmp_path / "llama-server"
+    server.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setattr(
+        engine_service, "llama_server_source", lambda: (binary.EngineSource.PACK, server)
+    )
+    assert _NUMA_WARNING in str(engine_service.engine_list().notice)
