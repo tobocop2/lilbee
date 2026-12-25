@@ -97,6 +97,12 @@ STORE_REFUSALS = (
 NO_BUILDS = "No engine builds are installed."
 DIFFERS_FROM_PIN_TEXT = "differs from the pin"
 """The words for a build on disk that is not the build the pin names; every surface shows them."""
+_RUNNING_PACK_DIFFERS = (
+    "The installed {name} {version} ({backend}) build "
+    + DIFFERS_FROM_PIN_TEXT
+    + " and still runs. "
+    "Run lilbee engine install {name} to replace it."
+)
 FOLDER_LINE = (
     "Engines folder: {folder} (shared by every data directory; LILBEE_MODELS_DIR moves it)"
 )
@@ -284,7 +290,8 @@ class BuildView:
     """What a surface shows of one installed engine build.
 
     ``differs_from_pin`` is True for a build that is not the build the pin names for this
-    host: lilbee runs the pin build only, so this build stays on disk and runs nothing.
+    host. Such a build runs nothing, except a llama.cpp pack of the pin version and backend:
+    it serves until the listed pack is installed.
     """
 
     engine: str
@@ -331,16 +338,29 @@ def _pin_build(name: EngineName, adapter: EngineAdapter) -> tuple[str, str] | No
     return lock.version, lock.backend
 
 
+def _runs_another_pack(store: EngineStore) -> bool:
+    """True when the llama-server that runs is from another pack than the pin names."""
+    try:
+        found = llama_server_source()
+    except OSError:  # the set path cannot be read, so no pack runs
+        return False
+    if found is None or found[0] is not EngineSource.PACK:
+        return False
+    return choice.differs_from_listed_pack(LLAMA.pack_pin(), store, runnable.session_host())
+
+
 def builds(config: Config = cfg) -> list[BuildView]:
     """Every engine build installed beside the models that the host gate lets this host run."""
     store = EngineStore(engines_root(config.models_dir))
     pins = {str(name): _pin_build(name, adapter) for name, adapter in choice.ADAPTERS.items()}
+    another_pack = _runs_another_pack(store)
     return [
         BuildView(
             b.engine,
             b.version,
             b.backend,
-            differs_from_pin=b.engine in pins and pins[b.engine] != (b.version, b.backend),
+            differs_from_pin=(b.engine == EngineName.LLAMA and another_pack)
+            or (b.engine in pins and pins[b.engine] != (b.version, b.backend)),
         )
         for b in store.installed()
         if choice.host_answer(b.engine, runnable.session_host).ok
@@ -394,11 +414,20 @@ class EngineListView:
         }
 
 
-def _upgrade_notice(builds: Sequence[BuildView], absent: Collection[str]) -> str | None:
-    """The install command of each listed engine whose pin build is missing beside an old one."""
+def _upgrade_notice(
+    builds: Sequence[BuildView], absent: Collection[str], store: EngineStore
+) -> str | None:
+    """The install command of each engine with no pin build, and of a running pack that differs."""
     old = dict.fromkeys(b.engine for b in builds if b.engine in absent)
     host = runnable.session_host
     lines = [choice.outdated_advice(EngineName(name), host()) for name in old]
+    if _runs_another_pack(store):
+        lock = choice.host_lock(LLAMA.pack_pin(), host())
+        lines.append(
+            _RUNNING_PACK_DIFFERS.format(
+                name=EngineName.LLAMA, version=lock.version, backend=lock.backend
+            )
+        )
     return " ".join(lines) or None
 
 
@@ -417,7 +446,7 @@ def engine_list(config: Config = cfg) -> EngineListView:
         damaged_folders(config),
         absent,
         engines_folder(config),
-        notice=_upgrade_notice(listed, absent),
+        notice=_upgrade_notice(listed, absent, EngineStore(engines_folder(config))),
         server_build=server_build(),
     )
 
@@ -786,8 +815,8 @@ class EngineState(StrEnum):
     """Whether an engine row is a build on disk, the bundled engine, a user install, or a download.
 
     ``USER_INSTALLED`` is an engine the user installed outside lilbee, such as a binary on PATH.
-    ``DIFFERS_FROM_PIN`` is a build on disk of an engine that is not installed: another
-    version, another backend, or another pack than the pin names.
+    ``DIFFERS_FROM_PIN`` is a build on disk that is not the pin build: another version,
+    another backend, or another pack than the pin names.
     """
 
     INSTALLED = "installed"
