@@ -84,9 +84,9 @@ The default Vulkan build works on AMD cards and stays the fallback when ROCm is 
 | **pip**      | `pip install --pre lilbee` |
 | **uv**       | `uv tool install --prerelease=allow lilbee` |
 
-A `pip` or `uv` install downloads the ROCm engine pack for a supported card on Linux. The pack needs the NUMA library: install `libnuma1` on Debian and Ubuntu, or `numactl-libs` on Fedora and RHEL. Without the library, or with a card that the pack has no code for, lilbee downloads the Vulkan pack. On Windows, an AMD card gets the Vulkan pack. The Vulkan pack needs the Vulkan loader.
+A `pip` or `uv` install downloads the ROCm engine pack for a supported card on Linux. The pack needs the NUMA library: install `libnuma1` on Debian and Ubuntu, or `numactl-libs` on Fedora and RHEL. Without the library, an Instinct card (MI200, MI300 or MI350) gets the CPU pack, and a Radeon card gets the Vulkan pack. A Radeon card that the ROCm pack has no code for also gets the Vulkan pack. On Windows, a Radeon card gets the Vulkan pack. The Vulkan pack needs the Vulkan loader. The ROCm engine needs read and write access to `/dev/kfd`, which you usually get from the `render` and `video` groups. The ROCm pack is experimental: it was not run on an AMD GPU.
 
-Supported cards: MI100, MI200, MI300, MI350, RDNA2, RDNA3, RDNA3.5 APUs and RDNA4. ROCm 7 has no GEMM kernels for the MI50, so the MI50 needs the Vulkan build. The ROCm userspace and the kernels for each card ship inside the build.
+Supported cards: MI100 (gfx908), MI200 (gfx90a), MI300 (gfx942), MI350 (gfx950), RDNA2 (gfx1030), RDNA3 (gfx1100, gfx1101 and gfx1102), RDNA3.5 APUs (gfx1150 and gfx1151) and RDNA4 (gfx1200 and gfx1201). ROCm 7 has no GEMM kernels for the MI50, so the MI50 needs the Vulkan build. The ROCm userspace and the kernels for each card ship inside the build.
 
 ## Intel (OpenVINO)
 
@@ -225,9 +225,9 @@ lilbee picks the pack for your hardware. It takes the first row of this table th
 | Linux or Windows on x86_64, AMD or Intel graphics and the Vulkan loader | Vulkan |
 | Any other x86_64 Linux or Windows computer | CPU |
 
-A usable NVIDIA driver offers CUDA 12.4 or newer, and the card has compute capability 5.0 or newer. The [ROCm section](#amd-rocm) names the supported AMD cards. An NVIDIA card with an older driver gets no CUDA pack, and lilbee logs a warning that names the reason.
+A usable NVIDIA driver offers CUDA 12.4 or newer, and the card has compute capability 5.0 or newer. The [ROCm section](#amd-rocm) names the supported AMD cards. An NVIDIA card with an older driver gets no CUDA pack. If no other GPU pack fits, lilbee installs the CPU pack and logs a warning that names the reason.
 
-No pack exists for Linux on ARM, Windows on ARM, or Intel Macs. On a computer with an AMD or Intel GPU that no pack can use, lilbee installs the CPU pack and logs a warning that names the GPU vendor. On those computers, use a bundled build, or set `LILBEE_LLAMA_SERVER_PATH` to a `llama-server` built for your hardware.
+No pack exists for Linux on ARM, Windows on ARM, or Intel Macs. On a computer with AMD or Intel graphics that no pack can use, lilbee installs the CPU pack and logs a warning that names the GPU vendor. On those computers, use a bundled build, or set `LILBEE_LLAMA_SERVER_PATH` to a `llama-server` built for your hardware.
 
 ### Optional extras
 

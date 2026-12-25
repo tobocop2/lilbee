@@ -54,7 +54,7 @@ If you installed the old extra, the `lilbee-engine-llama-cpp` wheel stays in you
 
 The llama.cpp packs cover Linux on x86_64 (CPU, CUDA, ROCm, Vulkan and OpenVINO), Windows on x86_64 (CPU, CUDA and Vulkan) and Apple silicon (Metal). lilbee picks CUDA for a usable NVIDIA driver, ROCm for a supported AMD card on Linux, Vulkan for other AMD and Intel graphics, and CPU for the rest. No pack exists for Linux on ARM, Windows on ARM, or Intel Macs. On those computers, use a bundled build. Or set `LILBEE_LLAMA_SERVER_PATH` to your own `llama-server`.
 
-On a computer with an AMD or Intel GPU that no pack can use, for example with no Vulkan loader, lilbee installs the CPU pack and logs a warning that names the GPU vendor.
+On a computer with AMD or Intel graphics that no pack can use, for example with no Vulkan loader, lilbee installs the CPU pack and logs a warning that names the GPU vendor.
 
 When every file fails to ingest because the model engine failed, `lilbee ask` now says that nothing is indexed and names the engine error, not "Your library is empty". The library records each such file with a new held state, `retry`, and the next sync tries the file again. An older lilbee cannot read a library that holds a `retry` record. To go back to an older lilbee, run `lilbee sync` with a working engine first, or run `lilbee reset`.
 
