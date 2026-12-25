@@ -81,6 +81,46 @@ at_day() {  # day-number command...
   MIRROR_NOW=$((day * 86400)) bash "${SCRIPT}" "$@"
 }
 
+# Run the action's restore step the way GitHub runs a `shell: bash` step, then
+# print what it wrote to GITHUB_OUTPUT.
+restore_step() {  # day-number
+  local step="${BATS_TEST_TMPDIR}/step.sh"
+  : > "${BATS_TEST_TMPDIR}/output"
+  yq -r '.runs.steps[] | select(.id == "restore") | .run' "${ACTION}" \
+    | sed -e "s|\${{ inputs.key }}|k|g" -e "s|\${{ inputs.cache-dir }}|${DEST}|g" > "${step}"
+  (cd "${REPO_ROOT}" && MIRROR_NOW=$(($1 * 86400)) GITHUB_OUTPUT="${BATS_TEST_TMPDIR}/output" \
+    bash --noprofile --norc -e -o pipefail "${step}") || return
+  cat "${BATS_TEST_TMPDIR}/output"
+}
+
+@test "the restore step reports a current blob as restored and current" {
+  at_day 65 publish k "${SRC}"
+  run restore_step 70
+  [ "$status" -eq 0 ]
+  [[ "$output" == *$'restored=true\ncurrent=true'* ]]
+  [ -f "${DEST}/obj" ]
+}
+
+@test "the restore step restores the previous bucket as not current" {
+  at_day 65 publish k "${SRC}"
+  run restore_step 95
+  [ "$status" -eq 0 ]
+  [[ "$output" == *$'restored=true\ncurrent=false'* ]]
+  [ -f "${DEST}/obj" ]
+}
+
+@test "the restore step goes on after a miss" {
+  run restore_step 65
+  [ "$status" -eq 0 ]
+  [[ "$output" == *$'restored=false\ncurrent=false'* ]]
+}
+
+@test "the restore step reads any other fetch status as a miss" {
+  MIRROR_REFRESH_DAYS=never run restore_step 65
+  [ "$status" -eq 0 ]
+  [[ "$output" == *$'restored=false\ncurrent=false'* ]]
+}
+
 @test "a publish names the asset after the age bucket" {
   run at_day 65 publish k "${SRC}"
   [ "$status" -eq 0 ]
