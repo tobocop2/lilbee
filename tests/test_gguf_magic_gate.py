@@ -77,7 +77,8 @@ def test_a_missing_file_is_not_given_to_the_parser(spawns: list[object], tmp_pat
 def test_a_file_with_the_magic_is_given_to_the_parser(spawns: list[object], tmp_path: Path) -> None:
     model = tmp_path / "ok.gguf"
     model.write_bytes(b"GGUF" + b"\x00" * 28)
-    assert gguf_meta.read_gguf_metadata(model) == {"architecture": "bert"}
+    meta = gguf_meta.read_gguf_metadata(model)
+    assert meta == {"architecture": "bert", "projector_type": "ldp"}
     assert len(spawns) == 1
 
 
