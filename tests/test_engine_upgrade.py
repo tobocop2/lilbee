@@ -20,15 +20,17 @@ from lilbee.cli.app import app as cli_app
 from lilbee.cli.tui import engine_commands
 from lilbee.cli.tui.screens.settings import SettingsScreen
 from lilbee.cli.tui.screens.settings_engines import ENGINES_PANE_ID
+from lilbee.cli.tui.widgets.confirm_dialog import ConfirmDialog
 from lilbee.core.config import cfg
 from lilbee.modelhub import models
+from lilbee.providers.fleet import binary
 from lilbee.providers.fleet.engine_store import (
     RECORD_NAME,
     EngineStore,
     engines_root,
     prune_engines,
 )
-from lilbee.providers.fleet.engines import choice
+from lilbee.providers.fleet.engines import LLAMA, choice
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.host_caps import collect
 from lilbee.providers.roles import WorkerRole
@@ -82,6 +84,27 @@ def _place(version: str, backend: str, digest: str = "0" * 64, name: EngineName 
 
 def _old_llama_pack() -> Path:
     return _place(_OLD_VERSION, "cpu", name=EngineName.LLAMA)
+
+
+def _llama_pack_that_runs() -> Path:
+    """A pack of the pin version and backend from another download, with its server."""
+    lock = choice.host_lock(LLAMA.pack_pin(), runnable.session_host())
+    folder = _place(lock.version, lock.backend, name=EngineName.LLAMA)
+    _record(folder, binary="bin/llama-server")
+    (folder / "bin").mkdir()
+    server = folder / "bin" / "llama-server"
+    server.write_text("#!/bin/sh\n", encoding="utf-8")
+    server.chmod(0o755)
+    return folder
+
+
+def _record(folder: Path, **changes: str) -> None:
+    record = json.loads((folder / RECORD_NAME).read_text(encoding="utf-8"))
+    (folder / RECORD_NAME).write_text(json.dumps(record | changes), encoding="utf-8")
+
+
+def _llama_states() -> list[engine_service.EngineState]:
+    return [r.state for r in engine_service.engine_rows() if r.engine == EngineName.LLAMA]
 
 
 def _old_build() -> Path:
@@ -280,3 +303,66 @@ def test_the_advice_for_no_assigned_engine_leaves_out_the_engine_in_the_package(
 def test_a_host_with_an_unread_platform_is_offered_no_llama_pack() -> None:
     unread = collect(system="Plan9", machine="x86_64", cpu_info={}, nvidia=None)
     assert not choice.install_offered(EngineName.LLAMA, unread)
+
+
+def test_the_tab_offers_an_install_for_a_llama_pack_that_runs_and_differs() -> None:
+    old = _llama_pack_that_runs()
+    assert _llama_states() == [
+        engine_service.EngineState.NOT_INSTALLED,
+        engine_service.EngineState.DIFFERS_FROM_PIN,
+    ]
+    assert old.is_dir()
+
+
+def test_the_tab_offers_an_install_for_an_old_llama_pack_beside_a_server_on_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _old_llama_pack()
+    server = str(tmp_path / "llama-server")
+    monkeypatch.setattr(
+        binary.shutil, "which", lambda name: server if name == "llama-server" else None
+    )
+    assert _llama_states() == [
+        engine_service.EngineState.NOT_INSTALLED,
+        engine_service.EngineState.DIFFERS_FROM_PIN,
+        engine_service.EngineState.BUNDLED,
+    ]
+
+
+def test_the_tab_keeps_the_bundled_row_for_a_set_server_and_offers_no_pack(
+    tmp_path: Path,
+) -> None:
+    _old_llama_pack()
+    server = tmp_path / "llama-server"
+    server.write_text("#!/bin/sh\n", encoding="utf-8")
+    cfg.llama_server_path = str(server)
+    assert _llama_states() == [
+        engine_service.EngineState.DIFFERS_FROM_PIN,
+        engine_service.EngineState.BUNDLED,
+    ]
+
+
+def test_the_tab_shows_no_bundled_row_beside_the_pack_that_runs() -> None:
+    folder = _llama_pack_that_runs()
+    lock = choice.host_lock(LLAMA.pack_pin(), runnable.session_host())
+    _record(folder, sha256=lock.sha256)
+    assert _llama_states() == [engine_service.EngineState.INSTALLED]
+
+
+async def test_the_install_row_of_the_llama_pack_asks_to_download_it() -> None:
+    _llama_pack_that_runs()
+    app = _SettingsApp()
+    async with app.run_test(size=(200, 60)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#settings-tabs", TabbedContent).active = ENGINES_PANE_ID
+        table = app.screen.query_one("#engines-table", DataTable)
+        assert await wait_until(pilot, lambda: table.row_count > 0, timeout=20)
+        keys = [str(k.value) for k in table.rows]
+        row = next(
+            i for i, k in enumerate(keys) if k.startswith("llama.cpp|") and "not_installed" in k
+        )
+        assert str(table.get_row_at(row)[6]) == "Install"
+        table.focus()
+        table.move_cursor(row=row)
+        await pilot.press("enter")
+        assert await wait_until(pilot, lambda: isinstance(app.screen, ConfirmDialog), timeout=10)

@@ -863,6 +863,39 @@ def _build_row(
     )
 
 
+def _not_installed_row(name: EngineName, adapter: EngineAdapter) -> EngineRow:
+    """The row that installs the engine *name*."""
+    option = _missing_option(name, adapter)
+    return EngineRow(
+        str(name),
+        EngineState.NOT_INSTALLED,
+        backend=option.backend,
+        download_bytes=option.download_bytes,
+    )
+
+
+def _offers_pack(name: EngineName, builds: Sequence[BuildView]) -> bool:
+    """True when each pack on disk differs from the pin and an install here can replace it."""
+    return (
+        bool(builds)
+        and all(b.differs_from_pin for b in builds)
+        and _pack_installable()
+        and choice.install_offered(name, runnable.session_host())
+    )
+
+
+def _in_package_rows(name: EngineName, users: tuple[str, ...]) -> list[EngineRow]:
+    """The row of a llama-server from outside the packs: the wheel, a set file or PATH.
+
+    None when a pack serves, because the row of its build stands for it.
+    """
+    found = llama_server_source()
+    if found is not None and found[0] is EngineSource.PACK:
+        return []
+    backend = _bundled_backend(name)
+    return [EngineRow(str(name), EngineState.BUNDLED, backend=backend, roles=users)]
+
+
 def engine_rows(config: Config = cfg, listed: EngineListView | None = None) -> list[EngineRow]:
     """The engine list as table rows: one row per build, then each missing engine.
 
@@ -884,18 +917,12 @@ def engine_rows(config: Config = cfg, listed: EngineListView | None = None) -> l
         mine = [b for b in listed.builds if b.engine == key]
         if key in missing or name not in present:
             if key in missing:
-                option = _missing_option(name, adapter)
-                rows.append(
-                    EngineRow(
-                        key,
-                        EngineState.NOT_INSTALLED,
-                        backend=option.backend,
-                        download_bytes=option.download_bytes,
-                    )
-                )
+                rows.append(_not_installed_row(name, adapter))
             rows.extend(_build_row(store, b, EngineState.DIFFERS_FROM_PIN) for b in mine)
             continue
         users = tuple(used.get(key, ()))
+        if adapter.bundled and _offers_pack(name, mine):
+            rows.append(_not_installed_row(name, adapter))
         rows.extend(
             _build_row(
                 store,
@@ -906,9 +933,7 @@ def engine_rows(config: Config = cfg, listed: EngineListView | None = None) -> l
             for b in mine
         )
         if adapter.bundled:
-            rows.append(
-                EngineRow(key, EngineState.BUNDLED, backend=_bundled_backend(name), roles=users)
-            )
+            rows.extend(_in_package_rows(name, users))
         elif not mine:
             rows.append(EngineRow(key, EngineState.USER_INSTALLED, roles=users))
     return rows

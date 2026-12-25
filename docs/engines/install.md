@@ -315,3 +315,8 @@ version, the backend, the size, the state, and the roles that use it. Move to a 
 and press Enter to install the engine, or to remove an installed build. Remove asks
 first, and names the roles when a role uses the engine. An install runs as a task in
 the task bar.
+
+If every llama.cpp pack on disk differs from the pin, the tab also shows a llama.cpp row
+that installs the listed pack. The old pack stays until you remove it or the install
+replaces it. The `bundled` row is the `llama-server` from outside the packs: the engine
+wheel, `LILBEE_LLAMA_SERVER_PATH` or `PATH`. It does not show when a pack serves.
