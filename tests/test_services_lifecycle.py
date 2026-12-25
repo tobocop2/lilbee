@@ -2071,6 +2071,60 @@ def test_the_exit_limit_ends_a_process_whose_log_flush_hangs(monkeypatch):
     assert ends == [("end", 128 + signal.SIGTERM)]
 
 
+def test_the_count_and_the_flush_of_the_exit_limit_take_30_seconds(monkeypatch):
+    """docs/usage.md promises the 30 seconds, so this test holds the real values."""
+    ends: list[int] = []
+    limit = services_mod._ExitLimit()
+    limit._requests = MagicMock()
+    limit._requests.get.side_effect = [128 + signal.SIGTERM, queue.Empty]
+    flush = MagicMock()
+    monkeypatch.setattr(services_mod.threading, "Thread", MagicMock(return_value=flush))
+    monkeypatch.setattr(services_mod.os, "_exit", ends.append)
+
+    limit._run()
+
+    count_s = limit._requests.get.call_args.kwargs["timeout"]
+    (flush_s,) = flush.join.call_args.args
+    assert count_s + flush_s == 30.0
+    assert ends == [128 + signal.SIGTERM]
+
+
+_TERMINATED_LOOP_CHILD = """
+import asyncio
+import signal
+
+from lilbee.app.services import install_engine_lifecycle_hooks, loop_takes_signals
+
+
+async def _main() -> None:
+    with loop_takes_signals(asyncio.get_running_loop()):
+        signal.raise_signal(signal.SIGTERM)
+        await asyncio.sleep(60)
+
+
+install_engine_lifecycle_hooks()
+asyncio.run(_main())
+"""
+
+
+def test_a_healthy_process_does_not_wait_for_the_exit_limit(tmp_path):
+    """The interpreter joins no limit thread: the exit ends first, so no limit note appears."""
+    script = tmp_path / "terminated_loop.py"
+    script.write_text(_TERMINATED_LOOP_CHILD, encoding="utf-8")
+
+    ended = subprocess.run(
+        [sys.executable, str(script)],
+        env=clean_env(tmp_path),
+        capture_output=True,
+        encoding="utf-8",
+        timeout=90,
+    )
+
+    assert ended.returncode == 128 + signal.SIGTERM, ended.stderr
+    assert services_mod._LIMIT_NOTE not in ended.stderr
+    assert services_mod._STRAGGLER_NOTE not in ended.stderr
+
+
 @pytest.mark.parametrize("loop_factory", _LOOPS)
 def test_the_exit_limit_still_counts_after_the_loop_ended(monkeypatch, loop_factory):
     """The rest of the exit can wait for ever too, so the end of the loop does not end the count."""
