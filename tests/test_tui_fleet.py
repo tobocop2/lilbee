@@ -2457,3 +2457,63 @@ async def test_a_saved_cpu_choice_turned_off_goes_back_to_the_planner(monkeypatc
         await app.workers.wait_for_complete()
 
     assert calls == [None]
+
+
+@pytest.mark.asyncio
+async def test_a_card_picked_on_a_row_with_no_card_stays_after_minus_at_one(monkeypatch):
+    from dataclasses import replace
+
+    from lilbee.cli.tui.widgets import fleet_body as fbm
+    from lilbee.cli.tui.widgets.fleet_body import FleetBody
+
+    view = replace(_cpu_host_view("llama.cpp", "cpu"), gpus=_make_view().gpus)
+    monkeypatch.setattr(fbm, "get_placement", lambda: view)
+    monkeypatch.setattr(fbm, "wait_chat_ready", lambda: None)
+    calls: list[object] = []
+    monkeypatch.setattr(fbm, "set_placement", lambda spec: calls.append(spec) or view)
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        body = app.screen.query_one(FleetBody)
+        await _press_until(
+            pilot, "#dev-embed-2", lambda: body.query_one("#dev-embed-2").has_class("on")
+        )
+        app.screen.query_one("#rep-embed-dec", FleetPill).press()
+        await pilot.pause()
+        await pilot.press("ctrl+s")
+        await app.workers.wait_for_complete()
+
+    assert [str(spec) for spec in calls] == [
+        '{"chat": {"target": "auto"}, "embed": {"devices": [2]}}'
+    ]
+
+
+@pytest.mark.asyncio
+async def test_plus_on_a_row_with_no_card_does_not_send_the_automatic_plan(monkeypatch):
+    from lilbee.cli.tui.widgets import fleet_body as fbm
+    from lilbee.cli.tui.widgets.fleet_body import FleetBody
+    from tests._async_wait import wait_until
+
+    view = _cpu_host_view("llama.cpp", "cpu")
+    monkeypatch.setattr(fbm, "get_placement", lambda: view)
+    monkeypatch.setattr(fbm, "wait_chat_ready", lambda: None)
+    calls: list[object] = []
+    monkeypatch.setattr(fbm, "set_placement", lambda spec: calls.append(spec) or view)
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        body = app.screen.query_one(FleetBody)
+        await _press_until(
+            pilot, "#rep-embed-inc", lambda: str(body.query_one("#repn-embed").render()) == "x2"
+        )
+        await pilot.press("ctrl+s")
+        await app.workers.wait_for_complete()
+
+        def refused() -> bool:
+            return any(n.message == "embed needs at least one GPU" for n in app._notifications)
+
+        assert await wait_until(pilot, lambda: bool(calls) or refused())
+
+    assert calls == []
