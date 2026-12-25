@@ -8,10 +8,13 @@ lilbee's embedder is a GGUF model whose vocab isn't published that way. This let
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import threading
 import weakref
 from typing import TYPE_CHECKING
+
+from cachetools import LRUCache, cached
 
 from lilbee.core.tokens import sizing_tokens
 from lilbee.data.types import TokenizerBackendName
@@ -20,7 +23,7 @@ from lilbee.providers.base import ProviderError, ProviderErrorKind
 from .released import ReleasedNames, next_serial
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Hashable
 
     from lilbee.providers.base import LLMProvider
 
@@ -29,8 +32,16 @@ log = logging.getLogger(__name__)
 # The ChunkSizing type that routes chunk sizing to a registered tokenizer backend.
 TOKENIZER_SIZING_TYPE = "tokenizer"
 
+# Exact counts kept for each provider; one file repeats its counts many times.
+_CACHED_COUNTS = 4096
+
 # The text xberg's registration probe counts. Its bridge reports an exception as a zero count.
 _XBERG_PROBE_TEXT = "a"
+
+
+def _count_key(_provider: LLMProvider, served: Hashable, text: str) -> tuple[Hashable, bytes]:
+    """The cache key of a count: what counts it, and a digest so the cache holds no text."""
+    return served, hashlib.sha256(text.encode("utf-8", "surrogatepass")).digest()
 
 
 class LilbeeTokenizerBackend:
@@ -148,15 +159,25 @@ class _ProviderTokenizers:
             _unregister(name)
 
     def _counter(self, provider: LLMProvider, name: str) -> Callable[[str], int]:
-        """A count through *provider*, held weakly, that records each failure against *name*."""
+        """A count through *provider*, held weakly, that records each failure against *name*.
+
+        While chunks are sized, the last 4096 distinct texts are not counted again.
+        """
         ref = weakref.ref(provider)
+
+        @cached(LRUCache(maxsize=_CACHED_COUNTS), key=_count_key, lock=threading.Lock())
+        def counted(live: LLMProvider, served: Hashable, text: str) -> int:
+            return live.count_tokens(text)
 
         def count(text: str) -> int:
             live = ref()
             try:
                 if live is None:
                     raise ReferenceError("the provider of this tokenizer no longer exists")
-                return live.count_tokens(text)
+                served = live.embed_count_key()
+                if served is None:
+                    return live.count_tokens(text)
+                return counted(live, served, text)
             except NotImplementedError:
                 raise
             except Exception:

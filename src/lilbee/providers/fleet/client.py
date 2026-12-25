@@ -7,6 +7,7 @@ import base64
 import contextlib
 import dataclasses
 import functools
+import itertools
 import json
 import logging
 import math
@@ -952,6 +953,10 @@ def retry_on_gateway_error(
             delay = min(delay * 2, _GATEWAY_BACKOFF_MAX_S)
 
 
+# Numbers each client, so no two clients ever share a serial.
+_CLIENT_SERIALS = itertools.count(1)
+
+
 class LlamaServerClient:
     """Calls one llama-server's OpenAI surface. Tracks in-flight requests so the
     fleet router can pick the least-busy replica."""
@@ -983,6 +988,7 @@ class LlamaServerClient:
         self._default_options = dict(default_options or {})
         # The request fields and native paths of this server's engine.
         self._profile = profile
+        self.serial = next(_CLIENT_SERIALS)
         self._base = base_url.rstrip("/")
         # The file this server's own engine writes its output to; None when the
         # launch writes none or no swap manager fronts the client (the self-check).
@@ -2964,6 +2970,12 @@ class LlamaServerClient:
         if tokens is None:
             raise NotImplementedError(_NO_COUNT_ROUTE_ERROR)
         return tokens
+
+    @property
+    def counts_tokens(self) -> bool:
+        """Whether this server's engine has a route that counts tokens."""
+        profile = self._profile
+        return profile.tokenize_path is not None or profile.input_count_path is not None
 
     def count_text_tokens(self, text: str, *, limit: float | None = None) -> int | None:
         """Tokens in *text* under the server's tokenizer, or None when the engine has no route.

@@ -7339,3 +7339,13 @@ def test_a_count_with_no_limit_keeps_the_timeout_error() -> None:
 
     with pytest.raises(httpx.ReadTimeout):
         _client(handler).count_text_tokens("hello")
+
+
+def test_each_client_has_its_own_serial() -> None:
+    assert _client().serial != _client().serial
+
+
+def test_a_client_counts_tokens_when_its_engine_has_a_count_route() -> None:
+    assert _client().counts_tokens
+    assert _tei_client(_handler).counts_tokens
+    assert not _no_route_client(_handler).counts_tokens
