@@ -7,12 +7,16 @@ import threading
 import pytest
 from textual import events
 from textual.app import ComposeResult
-from textual.widgets import Input, TabbedContent
+from textual.widgets import Footer, Input, TabbedContent, Tabs
 
 from lilbee.catalog.models import CatalogResult
 from lilbee.cli.tui.screens.catalog import CatalogScreen
 from lilbee.cli.tui.screens.catalog_grouping import GridSection
-from lilbee.cli.tui.screens.catalog_utils import LocalCatalogRow, row_delete_id
+from lilbee.cli.tui.screens.catalog_utils import (
+    ALL_TAB_IDS,
+    LocalCatalogRow,
+    row_delete_id,
+)
 from lilbee.cli.tui.widgets.model_grid import ModelGrid
 from lilbee.cli.tui.widgets.model_list import ModelList, ModelListSection
 from tests._async_wait import wait_until
@@ -348,3 +352,51 @@ async def test_the_cursor_skips_a_section_that_is_being_removed() -> None:
         screen.set_focus(None)
         screen._focus_first_result()
         assert screen.focused in container.displayed_children
+
+
+class _PushedCatalogHost(LilbeeAppHost):
+    def compose(self) -> ComposeResult:
+        yield Footer()
+
+
+async def _push_catalog(pilot) -> CatalogScreen:
+    """Push the catalog as the app does, and wait for its first focused card."""
+    screen = CatalogScreen()
+    await pilot.app.push_screen(screen)
+    assert await wait_until(pilot, lambda: screen._activation_settled)
+    assert await wait_until(pilot, lambda: isinstance(screen.focused, ModelGrid))
+    await pilot.pause()
+    return screen
+
+
+@pytest.mark.parametrize("focus_on", ["cards", "tab-strip", "list"])
+async def test_each_number_key_selects_its_tab(focus_on: str) -> None:
+    async with _PushedCatalogHost().run_test(size=(120, 40)) as pilot:
+        screen = await _push_catalog(pilot)
+        if focus_on == "list":
+            await pilot.press("v")
+            await pilot.pause()
+        tabs = screen.query_one("#catalog-tabs", TabbedContent)
+        for key, tab_id in zip("123456", ALL_TAB_IDS, strict=True):
+            if focus_on == "tab-strip":
+                screen.query_one(Tabs).focus()
+                await pilot.pause()
+                assert isinstance(screen.focused, Tabs)
+            await _switch_to(pilot, screen, key, tab_id)
+            await pilot.pause()
+        for key in "789":
+            await pilot.press(key)
+            await pilot.pause()
+            assert tabs.active == ALL_TAB_IDS[-1]
+
+
+async def test_number_keys_type_into_the_focused_search_field() -> None:
+    async with _PushedCatalogHost().run_test(size=(120, 40)) as pilot:
+        screen = await _push_catalog(pilot)
+        await pilot.press("slash")
+        assert await wait_until(pilot, lambda: isinstance(screen.focused, Input))
+        search = screen.query_one("#catalog-search", Input)
+        await pilot.press(*"123456789")
+        await pilot.pause()
+        assert search.value == "123456789"
+        assert screen.query_one("#catalog-tabs", TabbedContent).active == "chat"

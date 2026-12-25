@@ -1,5 +1,5 @@
 """Coverage for new catalog actions: select_tab, cycle_source, toggle_drawer,
-on_key digit intercept, Esc back-navigation, discover-rail population edges."""
+Esc back-navigation, discover-rail population edges."""
 
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ from unittest.mock import MagicMock, PropertyMock, patch
 import pytest
 from textual.app import ComposeResult
 from textual.css.query import NoMatches
-from textual.events import Key
 from textual.widgets import Input, TabbedContent
 
 from conftest import make_test_catalog_model
@@ -159,71 +158,6 @@ async def test_action_select_tab_out_of_range_is_noop() -> None:
         screen.action_select_tab(-1)
         after = screen.query_one("#catalog-tabs", TabbedContent).active
         assert before == after
-
-
-async def test_on_key_digit_calls_select_tab() -> None:
-    """The screen-level on_key handler intercepts digit keys outside Input focus.
-
-    Windows 3.12 needs a few extra event-loop ticks for the digit-key
-    activation to propagate through TabbedContent's TabActivated signal
-    chain; the polling loop tolerates that without slowing other platforms.
-    """
-    from tests._async_wait import wait_until
-
-    async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
-        await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
-        screen._activation_settled = True
-        event = Key(key="3", character="3")
-        screen.on_key(event)
-        tabs = screen.query_one("#catalog-tabs", TabbedContent)
-        await wait_until(pilot, lambda: tabs.active == "embed")
-        assert tabs.active == "embed"
-
-
-async def test_on_key_non_digit_is_passthrough() -> None:
-    async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
-        await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
-        screen._activation_settled = True
-        event = Key(key="a", character="a")
-        # Should not raise, should not crash event flow.
-        screen.on_key(event)
-
-
-async def test_on_key_out_of_range_digit_is_passthrough() -> None:
-    """A digit past the tab count is ignored, not clamped, and does not switch tabs."""
-    from tests._async_wait import wait_until
-
-    async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
-        await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
-        tabs = screen.query_one("#catalog-tabs", TabbedContent)
-        # Wait for the deferred initial activation to reach Chat before probing.
-        # On Windows it can otherwise land during the post-keypress pause and be
-        # misread as the digit switching tabs.
-        await wait_until(pilot, lambda: tabs.active == "chat")
-        screen._activation_settled = True
-        before = tabs.active
-        event = Key(key="9", character="9")
-        screen.on_key(event)
-        await pilot.pause()
-        assert tabs.active == before
-
-
-async def test_on_key_digit_swallowed_when_input_focused() -> None:
-    async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
-        await pilot.pause()
-        screen = pilot.app.query_one(CatalogScreen)
-        screen._activation_settled = True
-        inp = screen.query_one("#catalog-search", Input)
-        inp.focus()
-        await pilot.pause()
-        before = screen.query_one("#catalog-tabs", TabbedContent).active
-        event = Key(key="2", character="2")
-        screen.on_key(event)
-        after = screen.query_one("#catalog-tabs", TabbedContent).active
-        assert before == after  # tab didn't change
 
 
 async def test_action_cycle_source_rotates_per_tab() -> None:

@@ -15,7 +15,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Container, Horizontal, VerticalScroll
 from textual.css.query import NoMatches
-from textual.events import Click, DescendantFocus, Key, MouseScrollDown
+from textual.events import Click, DescendantFocus, MouseScrollDown
 from textual.notifications import SeverityLevel
 from textual.screen import Screen
 from textual.timer import Timer
@@ -1830,31 +1830,6 @@ class CatalogScreen(Screen[None]):
             return None
         ref = self._resolve_delete_ref(row.ref)
         return _installed_name(ref, self._installed_names)
-
-    def on_key(self, event: Key) -> None:
-        """Intercept 1-6 to jump tabs even when a focused widget owns digits.
-
-        Bindings with priority=True should win against focused-widget
-        bindings, but Textual's TabbedContent's inner ContentTabs swallows
-        numeric keypresses before they reach screen-level bindings. An
-        explicit on_key handler intercepts the digit at the bubbling stage,
-        triggers ``action_select_tab``, and stops further dispatch so the
-        digit doesn't bleed into the search Input or another widget.
-        """
-        if self._search_focused:
-            return
-        # 1-based digit -> 0-based tab index; bounded by the tab count so the
-        # 1..6 contract derives from ALL_TAB_IDS rather than a parallel map.
-        from lilbee.cli.tui.screens.catalog_utils import ALL_TAB_IDS
-
-        if not event.key.isdigit():
-            return
-        index = int(event.key) - 1
-        if not 0 <= index < len(ALL_TAB_IDS):
-            return
-        event.stop()
-        event.prevent_default()
-        self.action_select_tab(index)
 
     def action_select_tab(self, index: int) -> None:
         """Activate the tab at *index* in ALL_TAB_IDS (0..5)."""
