@@ -17,6 +17,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, TypeVar
 
 from textual.widget import Widget
+from textual.widgets import Input
 
 if TYPE_CHECKING:
     from textual.app import App
@@ -152,6 +153,33 @@ async def wait_for_widget(
         f"{selector} never mounted"
     )
     return app.screen.query_one(selector, widget_type)
+
+
+async def open_filter(pilot: Pilot) -> None:
+    """Press ``/`` and wait until an input has focus.
+
+    A key goes to the widget that has focus when the app dispatches it, and ``/``
+    moves focus only when it has bubbled back to the app. ``pilot.press`` can
+    return before that, so the next key would reach the widget that had focus.
+    """
+    assert not isinstance(pilot.app.focused, Input), (
+        f"an input has focus before /; focus is on {pilot.app.focused}"
+    )
+    await pilot.press("slash")
+    assert await wait_until(pilot, lambda: isinstance(pilot.app.focused, Input), timeout=10.0), (
+        f"/ never focused the filter; focus is on {pilot.app.focused}"
+    )
+
+
+async def close_filter(pilot: Pilot) -> None:
+    """Press ``escape`` and wait until no input has focus."""
+    assert isinstance(pilot.app.focused, Input), (
+        f"no input has focus before escape; focus is on {pilot.app.focused}"
+    )
+    await pilot.press("escape")
+    assert await wait_until(
+        pilot, lambda: not isinstance(pilot.app.focused, Input), timeout=10.0
+    ), f"escape never left the filter; focus is on {pilot.app.focused}"
 
 
 async def press_widget(

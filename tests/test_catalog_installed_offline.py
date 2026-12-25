@@ -32,7 +32,7 @@ from lilbee.modelhub.model_manager import ModelManager
 from lilbee.modelhub.registry import ModelManifest, ModelRegistry
 from lilbee.providers.fleet.engines import LLAMA
 from lilbee.server.handlers.models import models_catalog
-from tests._async_wait import wait_until
+from tests._async_wait import close_filter, open_filter, wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
 from tests.conftest import (
     SAMPLE_PICKS,
@@ -549,9 +549,11 @@ async def test_search_and_discover_show_installed_models(hub_down, manager) -> N
     async with _App().run_test(size=(120, 40)) as pilot:
         screen = await _open_chat(pilot)
         assert _OTHER_CHAT_REPO in _grid_refs(screen, TAB_CHAT)
-        await pilot.press("slash", *"aurora")
+        await open_filter(pilot)
+        await pilot.press(*"aurora")
         assert await wait_until(pilot, lambda: _grid_refs(screen, TAB_CHAT) == [_CHAT_REPO])
-        await pilot.press("escape", "1")
+        await close_filter(pilot)
+        await pilot.press("1")
         rails = screen.query_one(DiscoverRails)
         tabs = screen.query_one("#catalog-tabs", TabbedContent)
         assert await wait_until(pilot, lambda: tabs.active == TAB_DISCOVER)
