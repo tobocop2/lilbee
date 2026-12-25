@@ -756,17 +756,18 @@ async def test_preview_error_notifies(monkeypatch):
 
     monkeypatch.setattr(fbm, "preview_placement", _boom)
 
-    notes: list[str] = []
+    notes: list[tuple[str, object]] = []
     app = FleetTestApp()
     async with app.run_test(size=(140, 44)) as pilot:
         await pilot.pause()
         body = app.screen.query_one("FleetBody")
-        monkeypatch.setattr(body, "notify", lambda msg, **k: notes.append(msg))
+        monkeypatch.setattr(body, "notify", lambda msg, **k: notes.append((msg, k.get("severity"))))
+        await _toggle_device(pilot, "#dev-embed-2")
         await pilot.press("ctrl+r")
-        await pilot.pause()
+        await app.workers.wait_for_complete()
         await pilot.pause()
 
-    assert any("40 GiB free" in n for n in notes)
+    assert ("chat needs 70 GiB but device 0 has 40 GiB free", "error") in notes
 
 
 @pytest.mark.asyncio
@@ -781,18 +782,19 @@ async def test_apply_error_notifies(monkeypatch):
         raise PlacementError("oom")
 
     monkeypatch.setattr(fbm, "set_placement", _oom)
+    monkeypatch.setattr(fbm, "wait_chat_ready", lambda: None)
 
-    notes: list[str] = []
+    notes: list[tuple[str, object]] = []
     app = FleetTestApp()
     async with app.run_test(size=(140, 44)) as pilot:
         await pilot.pause()
         body = app.screen.query_one("FleetBody")
-        monkeypatch.setattr(body, "notify", lambda msg, **k: notes.append(msg))
+        monkeypatch.setattr(body, "notify", lambda msg, **k: notes.append((msg, k.get("severity"))))
         await pilot.press("ctrl+s")
-        await pilot.pause()
+        await app.workers.wait_for_complete()
         await pilot.pause()
 
-    assert any("oom" in n for n in notes)
+    assert ("oom", "error") in notes
 
 
 @pytest.mark.asyncio
