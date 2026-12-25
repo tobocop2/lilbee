@@ -215,14 +215,17 @@ def send_key_burst(app, *keys: str) -> None:
 
 
 async def app_reads_queue(app, pilot) -> bool:
-    """Wait until *app* has read every message posted to it before this call.
+    """Wait until *app* has read and finished every message posted to it before this call.
 
     A key that no widget takes goes back up to the app, so a test that ends with
     one still on its way closes the screens under it.
     """
     read: list[bool] = []
     app.call_later(read.append, True)
-    return await wait_until(pilot, lambda: bool(read), timeout=10)
+    order = app._key_order if isinstance(app, LilbeeApp) else None
+    return await wait_until(
+        pilot, lambda: bool(read) and (order is None or order.settled), timeout=10
+    )
 
 
 def shown_footer_keys(app) -> set[str]:

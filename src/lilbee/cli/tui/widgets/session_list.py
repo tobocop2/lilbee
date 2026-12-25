@@ -8,12 +8,11 @@ decides how to leave.
 
 from __future__ import annotations
 
-import asyncio
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
 
-from textual import events, on
+from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Horizontal, Vertical
@@ -79,33 +78,6 @@ class SessionRow(ListItem):
         yield _RowText(Content.styled(meta_line, "$text-muted"), classes="session-row-meta")
 
 
-class _FilterInput(Input):
-    """The filter box. Its editing keys run in its own queue, in order with the text typed.
-
-    Textual runs a focused Input's bindings (Backspace, ctrl+w, the arrows) only
-    once the key has bubbled back to the app, which is after any row key the app
-    is running. Running them here makes the box's queue hold every key typed into it.
-    """
-
-    async def _on_key(self, event: events.Key) -> None:
-        """Run the box's own binding for the key; a key the box declines goes on up as before."""
-        for binding in self._bindings.key_to_bindings.get(event.key, ()):
-            if await self.app.run_action(binding.action, self):
-                event.stop()
-                return
-
-
-async def _caught_up(widget: Input) -> None:
-    """Return once *widget* has handled every message already queued for it.
-
-    Also returns when the widget's queue stops, so a handler that failed on one of
-    those messages lets the app exit instead of leaving this wait unanswered.
-    """
-    done: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-    if widget.call_later(done.set_result, None):
-        await asyncio.wait((done, widget.task), return_when=asyncio.FIRST_COMPLETED)
-
-
 class SessionListPanel(MountWhenAttached, Vertical):
     """Filterable session list with resume / rename / delete / new actions."""
 
@@ -114,8 +86,7 @@ class SessionListPanel(MountWhenAttached, Vertical):
     DEFAULT_CSS: ClassVar[str] = _ROW_CSS
 
     # Every key that moves the cursor or acts on a row is a priority binding, so
-    # it runs as the app reads it, before later keys are routed. Each first waits
-    # for the filter box to handle the keys typed into it ahead of the row key.
+    # it reaches the rows while the filter box has focus.
     # A focused filter still types j / k / g / G: Textual drops a binding whose
     # key the focused Input consumes.
     BINDINGS: ClassVar[list[BindingType]] = [
@@ -154,7 +125,7 @@ class SessionListPanel(MountWhenAttached, Vertical):
 
     def compose(self) -> ComposeResult:
         yield Static(id="sessions-title")
-        yield _FilterInput(placeholder=msg.SESSIONS_FILTER_PLACEHOLDER, id="sessions-filter")
+        yield Input(placeholder=msg.SESSIONS_FILTER_PLACEHOLDER, id="sessions-filter")
         yield ListView(id="sessions-list")
         yield Static(id="sessions-empty")
         yield Static(Content.styled(msg.SESSIONS_HINT, "$text-muted"), id="sessions-hint")
@@ -224,15 +195,6 @@ class SessionListPanel(MountWhenAttached, Vertical):
             self._query = value
             self._render_rows()
 
-    async def _filter_caught_up(self) -> None:
-        """Wait for the filter box to apply the keys typed ahead, then render for them.
-
-        The panel's bindings are priority bindings, so they run before the filter
-        box has handled the keys queued for it.
-        """
-        await _caught_up(self.query_one("#sessions-filter", Input))
-        self._apply_filter()
-
     @on(ListView.Selected, "#sessions-list")
     def _on_row_selected(self, event: ListView.Selected) -> None:
         """Resume a clicked row; enter never gets here, the panel's own binding takes it."""
@@ -251,28 +213,28 @@ class SessionListPanel(MountWhenAttached, Vertical):
             return
         self.post_message(self.ChatOpened())
 
-    async def action_select(self) -> None:
+    def action_select(self) -> None:
         """Enter: finish a rename, else resume the highlighted session."""
-        await self._filter_caught_up()
+        self._apply_filter()
         if self._renaming_id is not None:
             self._commit_rename()
             return
         self._resume(self._selected())
 
-    async def action_cursor_down(self) -> None:
-        await self._filter_caught_up()
+    def action_cursor_down(self) -> None:
+        self._apply_filter()
         self.query_one("#sessions-list", ListView).action_cursor_down()
 
-    async def action_cursor_up(self) -> None:
-        await self._filter_caught_up()
+    def action_cursor_up(self) -> None:
+        self._apply_filter()
         self.query_one("#sessions-list", ListView).action_cursor_up()
 
-    async def action_jump_top(self) -> None:
-        await self._filter_caught_up()
+    def action_jump_top(self) -> None:
+        self._apply_filter()
         self.jump_to(0)
 
-    async def action_jump_bottom(self) -> None:
-        await self._filter_caught_up()
+    def action_jump_bottom(self) -> None:
+        self._apply_filter()
         self.jump_to(-1)
 
     def jump_to(self, index: int) -> None:
@@ -293,8 +255,8 @@ class SessionListPanel(MountWhenAttached, Vertical):
             return
         self.post_message(self.CloseRequested())
 
-    async def action_rename(self) -> None:
-        await self._filter_caught_up()
+    def action_rename(self) -> None:
+        self._apply_filter()
         selected = self._selected()
         if selected is None:
             return
@@ -325,8 +287,8 @@ class SessionListPanel(MountWhenAttached, Vertical):
         self._query = ""
         self.refresh_list()
 
-    async def action_delete(self) -> None:
-        await self._filter_caught_up()
+    def action_delete(self) -> None:
+        self._apply_filter()
         selected = self._selected()
         if selected is None:
             return

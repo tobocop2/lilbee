@@ -10,11 +10,12 @@ from textual.widgets import Input, ListView
 from lilbee.app.services import get_services, set_services
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.app import LilbeeApp
+from lilbee.cli.tui.key_order import caught_up
 from lilbee.cli.tui.screens.sessions import SessionsScreen
 from lilbee.cli.tui.widgets.confirm_dialog import ConfirmDialog
 from lilbee.cli.tui.widgets.drawer import Drawer
 from lilbee.cli.tui.widgets.fleet_drawer import FleetDrawer
-from lilbee.cli.tui.widgets.session_list import SessionListPanel, SessionRow, _caught_up
+from lilbee.cli.tui.widgets.session_list import SessionListPanel, SessionRow
 from lilbee.cli.tui.widgets.sessions_drawer import SessionsDrawer
 from lilbee.sessions import MessageRole, SessionMessage, SessionNotFoundError, TitleSource
 from tests._async_wait import laid_out, wait_until
@@ -454,7 +455,7 @@ async def test_a_filter_change_that_arrives_after_a_cursor_key_keeps_the_cursor(
         rows = drawer.query_one("#sessions-list", ListView)
         assert await wait_until(pilot, lambda: rows.index == 1 and len(rows.children) == 2)
         field.post_message(Input.Changed(field, stale))
-        await _caught_up(field)
+        await caught_up(field)
         assert rows.index == 1
         await pilot.press("enter")
         assert await wait_until(pilot, lambda: chat.session_id == wanted)
@@ -1348,7 +1349,7 @@ async def test_the_delete_prompt_shows_a_title_without_control_characters(sessio
             patch.object(ConfirmDialog, "__init__", return_value=None) as dialog,
             patch.object(app, "push_screen"),
         ):
-            await panel.action_delete()
+            panel.action_delete()
         shown = dialog.call_args.args[1]
         assert TERMINAL_CONTROL_RE.search(shown) is None
 

@@ -48,17 +48,17 @@ class SessionsScreen(Screen[None]):
     def action_go_back(self) -> None:
         self.app.go_back()
 
-    async def action_cursor_down(self) -> None:
-        await self.query_one(SessionListPanel).action_cursor_down()
+    def action_cursor_down(self) -> None:
+        self.query_one(SessionListPanel).action_cursor_down()
 
-    async def action_cursor_up(self) -> None:
-        await self.query_one(SessionListPanel).action_cursor_up()
+    def action_cursor_up(self) -> None:
+        self.query_one(SessionListPanel).action_cursor_up()
 
-    async def action_jump_top(self) -> None:
-        await self.query_one(SessionListPanel).action_jump_top()
+    def action_jump_top(self) -> None:
+        self.query_one(SessionListPanel).action_jump_top()
 
-    async def action_jump_bottom(self) -> None:
-        await self.query_one(SessionListPanel).action_jump_bottom()
+    def action_jump_bottom(self) -> None:
+        self.query_one(SessionListPanel).action_jump_bottom()
 
     @on(SessionListPanel.CloseRequested)
     def _on_close(self, _event: SessionListPanel.CloseRequested) -> None:
