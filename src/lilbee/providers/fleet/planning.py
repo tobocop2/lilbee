@@ -65,7 +65,7 @@ from lilbee.providers.fleet.gpu_env import (
     ONEAPI_SELECTOR_VAR,
     ROCR_VISIBLE_VAR,
 )
-from lilbee.providers.fleet.gpu_select import PCIVendorID
+from lilbee.providers.fleet.gpu_select import PCIVendorID, vulkan_adapters_of
 from lilbee.providers.fleet.groups import class_label, class_roles, swap_summary
 from lilbee.providers.fleet.launch import CtxLimit, CtxStep, InstanceLaunch, ctx_steps_text
 from lilbee.providers.fleet.memory_types import (
@@ -2467,8 +2467,6 @@ def _card_taken_unpinned(
     The engine's only GPU, when it is a dedicated card of *devices*. Otherwise the engine
     picks its own GPU and the answer is empty.
     """
-    from lilbee.providers.fleet.gpu_select import vulkan_adapters_of
-
     usable = _usable_cards(engine, devices)
     if len(usable) != 1 or usable[0].unified or RoleTarget.GPU not in _engine_targets(engine):
         return ()
@@ -3250,7 +3248,6 @@ def _loader_devices(vendors: frozenset[PCIVendorID] | None) -> list[FleetDevice]
     from lilbee.providers.fleet.gpu_select import (
         enumerate_gpu_vram,
         integrated_vulkan_indices,
-        vulkan_adapters_of,
     )
 
     integrated = integrated_vulkan_indices()
@@ -4994,8 +4991,6 @@ def _roles_without_a_pin(
 
 def _usable_cards(engine: EngineAdapter, devices: Sequence[FleetDevice]) -> list[FleetDevice]:
     """The cards of *devices* that *engine* can use."""
-    from lilbee.providers.fleet.gpu_select import vulkan_adapters_of
-
     vendors = engine.gpu_vendors
     if vendors is None:
         return list(devices)
@@ -5040,8 +5035,6 @@ def _start_cards(engine: EngineAdapter, devices: Sequence[FleetDevice]) -> list[
 
     Its only GPU. With more than one, the integrated one, which the engine numbers first.
     """
-    from lilbee.providers.fleet.gpu_select import vulkan_adapters_of
-
     usable = _usable_cards(engine, devices)
     if len(usable) > 1 or len(vulkan_adapters_of(engine.gpu_vendors or frozenset())) > 1:
         return [card for card in usable if card.unified]
@@ -5339,7 +5332,6 @@ def _resolved_placement_plan(
             resized = unpinned()
             if resized[0] is not inputs:
                 inputs, model_refs, reservation, skipped_not_installed = resized
-                cpu_roles = frozenset()
     else:
         resolved = _resolve_placement(
             placement,

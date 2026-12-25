@@ -499,8 +499,15 @@ TWO_ARCS = (
         (TWO_ARCS, 0),
         (TWO_ARCS, 2),
         (([ARC_16, NV_1, IGPU_2], [ARC_LINE, _vulkan(1, DGPU_NAME, 4)]), 0),
+        (([ARC_16, NV_1], TWO_INTEL[1]), 0),
     ],
-    ids=["beside the integrated one", "first of two", "second of two", "integrated one unlisted"],
+    ids=[
+        "beside the integrated one",
+        "first of two",
+        "second of two",
+        "integrated one unlisted",
+        "integrated one not in the loader",
+    ],
 )
 def test_a_pin_to_a_card_the_engine_may_not_start_on_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, computer: tuple, card: int
@@ -779,3 +786,79 @@ def test_a_fleet_with_no_intel_engine_keeps_the_sizing_of_a_replaced_placement()
         None, [], sized, engines={WorkerRole.CHAT: LLAMA}, unified_budget=None
     )
     assert unpinned() is sized
+
+
+def test_a_pin_off_the_start_card_is_refused_behind_a_role_that_takes_any_card(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engines, _roles = _arc_engines(tmp_path, monkeypatch, *TWO_INTEL, 1, 1)
+    swapped = {WorkerRole.CHAT: engines[WorkerRole.EMBED], WorkerRole.EMBED: OPENVINO}
+    spec = '{"chat": {"target": "auto"}, "embed": {"devices": [0], "target": "gpu"}}'
+    with pytest.raises(TargetRefusedError) as refused:
+        _resolve(swapped, spec)
+    assert refused.value.reasons == {WorkerRole.EMBED: f"embed: {planning._PIN_REFUSED}"}
+
+
+@pytest.mark.parametrize("computer", BESIDE_ARC.values(), ids=BESIDE_ARC)
+def test_the_view_charges_an_applied_pin_as_the_spec_sizes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, computer: tuple
+) -> None:
+    """A CPU role is charged its system memory, which only the sizing of the spec reads."""
+    engines, _roles = _arc_engines(tmp_path, monkeypatch, *computer, 1, 2)
+    planning.capture_plan_probe(engines)
+    resolved = planning.resolve_placement_plan(
+        PlacementSpec.from_json(CHAT_ON_THE_ARC % "cpu"),
+        engines=engines,
+        fall_back_to_auto=True,
+    )
+    assert resolved.spec_applied
+    assert resolved.charged_bytes[WorkerRole.EMBED] >= 2 * GIB
+
+
+def test_a_replaced_placement_keeps_the_roles_that_the_plan_was_asked_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engines, _roles = _arc_engines(tmp_path, monkeypatch, *BESIDE_ARC["NVIDIA"], 1, 1)
+    monkeypatch.setattr(cfg, "placement", '{"chat": {"devices": [9]}}')
+    planning.capture_plan_probe(engines)
+    plan = planning.plan_all_launches(engines=engines, roles=(WorkerRole.CHAT,))
+    assert [launch.role for launch in plan.launches] == [WorkerRole.CHAT]
+
+
+def test_a_replaced_placement_on_one_memory_pool_is_sized_against_the_pool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    devices = [_vulkan(0, IGPU_NAME, 8, unified=True), _vulkan(1, AMD_NAME, 7, unified=True)]
+    engines, _roles = _arc_engines(tmp_path, monkeypatch, [IGPU, AMD_1], devices, 1, 1)
+    build = planning._launches_and_refusals
+    sized: list[tuple] = []
+
+    def spy(placement, inputs, *args, **kwargs):
+        sized.append((inputs, kwargs["chat_reservation"], kwargs["unified_budget"]))
+        return build(placement, inputs, *args, **kwargs)
+
+    monkeypatch.setattr(planning, "_launches_and_refusals", spy)
+    missing = '{"chat": {"devices": [9]}, "embed": {"devices": [9]}}'
+    assert not _view_of(engines, missing).spec_applied
+    _view_of(engines, None)
+    for placement in (missing, ""):
+        monkeypatch.setattr(cfg, "placement", placement)
+        _plan(engines)
+    view_replaced, view_plain, launch_replaced, launch_plain = sized
+    assert view_replaced == view_plain
+    assert launch_replaced == launch_plain
+    assert launch_plain[1] > 0
+
+
+def test_the_plan_that_replaces_saved_pins_leaves_out_a_role_refused_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Chat names a missing card, and the embed model is past the card that embed names."""
+    engines, _roles = _arc_engines(tmp_path, monkeypatch, *BESIDE_ARC["NVIDIA"], 1, 10)
+    spec = '{"chat": {"devices": [9], "target": "gpu"}, "embed": {"devices": [1], "target": "gpu"}}'
+    resolved = _view_of(engines, spec)
+    assert not resolved.spec_applied
+    assert list(resolved.refused_roles) == [WorkerRole.CHAT]
+    assert list(_cards_of_roles(resolved)) == [WorkerRole.EMBED]
+    monkeypatch.setattr(cfg, "placement", spec)
+    assert [launch.role for launch in _plan(engines).launches] == [WorkerRole.EMBED]
