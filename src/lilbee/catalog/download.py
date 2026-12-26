@@ -21,6 +21,7 @@ from pydantic import BaseModel
 
 from lilbee.catalog import runnable
 from lilbee.catalog.compat import UnsupportedQuantError, classify, file_header
+from lilbee.catalog.content import is_drafter_arch
 from lilbee.catalog.download_progress import ProgressCallback, _ProgressTracker
 from lilbee.catalog.formats import (
     SAFETENSORS_INDEX,
@@ -1031,6 +1032,25 @@ def engine_load_check(engine: EngineAdapter, token: HfToken) -> LoadCheck:
     return _can_load
 
 
+def _load_refusal(
+    repo_id: str, filename: str, can_load: LoadCheck | None
+) -> UnsupportedQuantError | None:
+    """The engine's refusal of one file, or None when it loads or nothing checks it."""
+    if can_load is None:
+        return None
+    try:
+        can_load(repo_id, filename)
+    except UnsupportedQuantError as exc:
+        return exc
+    return None
+
+
+def _is_full_model(hf_repo: str, filename: str) -> bool:
+    """Whether the header of *filename* is that of a model that answers on its own."""
+    header = file_header(hf_repo, filename)
+    return header.is_model and not is_drafter_arch(header.architecture)
+
+
 def resolve_filename(
     entry: CatalogModel, engine: EngineAdapter, *, can_load: LoadCheck | None = None
 ) -> str:
@@ -1038,7 +1058,8 @@ def resolve_filename(
 
     Quant labels only order the candidates. A file whose header calls it a
     projector or an adapter is never the model, so a repo that labels its
-    projector ``Q8_0`` cannot install it as one.
+    projector ``Q8_0`` cannot install it as one. A file whose header calls it a
+    drafter is fetched only when the repo holds no other model.
 
     *can_load* is the engine's verdict on one file, supplied by the layer that
     owns the engine. It runs last because it is the expensive question, and it
@@ -1057,10 +1078,11 @@ def resolve_filename(
         RuntimeError: the repo listing failed, or it holds no model weights.
     """
     named = entry.gguf_filename
-    if WILDCARD not in named and file_header(entry.hf_repo, named).is_model:
+    if WILDCARD not in named and _is_full_model(entry.hf_repo, named):
         return named
     unsupported: str | None = None
     refused: UnsupportedQuantError | None = None
+    drafter: str | None = None
     siblings = _repo_sibling_files(entry.hf_repo)
     host = runnable.session_host()
     engines = runnable.verdict_engines(host, engine)
@@ -1069,21 +1091,23 @@ def resolve_filename(
         header = file_header(entry.hf_repo, candidate)
         if not header.is_model:
             continue
+        if is_drafter_arch(header.architecture):
+            drafter = drafter or candidate
+            continue
         declared = DeclaredArch(gguf=header.architecture)
         if classify(declared, role, engines, host) is ModelCompat.UNSUPPORTED:
             unsupported = unsupported or candidate
             continue
-        if can_load is not None:
-            try:
-                can_load(entry.hf_repo, candidate)
-            except UnsupportedQuantError as exc:
-                refused = refused or exc
-                continue
-        return candidate
+        refusal = _load_refusal(entry.hf_repo, candidate, can_load)
+        if refusal is None:
+            return candidate
+        refused = refused or refusal
     if unsupported is not None:
         return unsupported
     if refused is not None:
         raise refused
+    if drafter is not None:
+        return drafter
     raise RuntimeError(_no_gguf_message(entry.hf_repo, siblings))
 
 

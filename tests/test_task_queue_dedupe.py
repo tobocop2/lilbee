@@ -14,12 +14,19 @@ from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.types import ModelTask
 from lilbee.cli.tui.task_queue import TERMINAL_STATUSES, TaskQueue, TaskStatus
 from lilbee.cli.tui.widgets.task_bar_controller import TaskBarController
+from lilbee.providers.fleet.provider import FleetProvider
 from tests._lilbee_app_test_host import LilbeeAppHost
 
 
 class _Host(LilbeeAppHost):
     def compose(self) -> ComposeResult:
         yield Footer()
+
+
+@pytest.fixture(autouse=True)
+def _no_engine_warm(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A finished chat download starts its model; no test here has an engine to start."""
+    monkeypatch.setattr(FleetProvider, "warm_up_pool", lambda _self: None)
 
 
 def _noop() -> None:

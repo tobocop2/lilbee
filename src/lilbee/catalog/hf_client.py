@@ -21,7 +21,8 @@ from cachetools import TTLCache
 from huggingface_hub import HfApi, hf_hub_url
 from huggingface_hub.utils import build_hf_headers, get_session, hf_raise_for_status
 
-from lilbee.catalog.content import is_safety_stripped
+from lilbee.catalog.compat import file_header
+from lilbee.catalog.content import is_helper_model, is_safety_stripped
 from lilbee.catalog.formats import formats_from_tags, hf_listing_params, select_files
 from lilbee.catalog.header_probe import ExpertLayout
 from lilbee.catalog.models import (
@@ -32,7 +33,7 @@ from lilbee.catalog.models import (
     estimate_min_ram_gb,
     estimate_size_gb,
 )
-from lilbee.catalog.refs import GGUF_GLOB, rank_gguf_candidates
+from lilbee.catalog.refs import GGUF_GLOB, gguf_files_by_size, rank_gguf_candidates
 from lilbee.catalog.types import ModelFormat
 from lilbee.providers.base import is_header_safe
 
@@ -423,6 +424,7 @@ class HfClient:
         self._cache: dict[str, tuple[float, HfPage]] = {}
         self._cache_lock = threading.Lock()
         self._arch_cache: dict[str, str] = {}
+        self._weights_arch_cache: dict[str, str] = {}
         self._layout_cache: TTLCache[tuple[str, str], ExpertLayout] = TTLCache(
             maxsize=_LAYOUT_CACHE_SIZE, ttl=_LAYOUT_TTL_S
         )
@@ -556,6 +558,26 @@ class HfClient:
             self._log_fetch_failure(exc)
             return None
 
+    def _weights_arch(self, repo: str) -> str:
+        """The header architecture of the largest model file of *repo*; empty when unreadable."""
+        cached = self._weights_arch_cache.get(repo)
+        if cached:
+            return cached
+        try:
+            info = HfApi(token=hf_token()).model_info(
+                repo, files_metadata=True, timeout=DEFAULT_TIMEOUT
+            )
+        except HUB_READ_ERRORS as exc:
+            self._log_fetch_failure(exc)
+            return ""
+        sizes = [(s.rfilename, s.size or 0) for s in info.siblings or []]
+        for name in gguf_files_by_size(sizes):
+            header = file_header(repo, name)
+            if header.is_model:
+                self._weights_arch_cache[repo] = header.architecture
+                return header.architecture
+        return ""
+
     def fetch_engine_models(self, engine: ListsModels) -> list[CatalogModel]:
         """The rows of the model list that *engine* publishes, cached for ``CACHE_TTL``.
 
@@ -589,7 +611,8 @@ class HfClient:
         if not raw.get("id"):
             return None
         tensor_counts = _safetensors_counts(raw)
-        filename = _resolve_sibling_file(fmt, [s["rfilename"] for s in raw.get("siblings") or []])
+        names = [s["rfilename"] for s in raw.get("siblings") or []]
+        filename = _resolve_sibling_file(fmt, names)
         if not filename:
             return None
         card = raw.get("cardData")
@@ -602,6 +625,7 @@ class HfClient:
         )
         self.cache_arch(raw["id"], gguf_meta.architecture)
         model_type, classes = config_identifiers(raw.get("config"))
+        tags = raw.get("tags") or []
         return CatalogModel(
             hf_repo=raw["id"],
             gguf_filename=filename,
@@ -614,9 +638,16 @@ class HfClient:
             task=pipeline_to_task(raw.get("pipeline_tag") or ""),
             architecture=gguf_meta.architecture,
             params=gguf_meta.total,
-            safety_stripped=is_safety_stripped(raw.get("tags") or []),
+            safety_stripped=is_safety_stripped(tags),
+            helper=is_helper_model(
+                raw["id"],
+                arch=gguf_meta.architecture,
+                model_type=model_type,
+                classes=classes,
+                weights_arch=lambda: self._weights_arch(raw["id"]),
+            ),
             format=fmt,
-            formats=formats_from_tags(raw.get("tags") or []) | {fmt},
+            formats=formats_from_tags(tags) | {fmt},
             model_type=model_type,
             classes=classes,
         )

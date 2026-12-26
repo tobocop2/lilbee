@@ -522,6 +522,7 @@ CATALOG_ALREADY_DOWNLOADING = "{name} is already downloading, press t to watch i
 CATALOG_QUEUED_DOWNLOAD = "Queued download: {name}"
 CATALOG_WELCOME = "Pick a model to start chatting. The fit chip shows what runs on this machine."
 CHAT_READY_TOAST = "Chat is ready. Press c."
+CHAT_START_FAILED = "{name} did not start, so chat is not ready. {error}"
 CATALOG_SELECT_FOR_INFO = "Select a model to view info"
 CATALOG_FRONTIER_NO_INFO = "Info modal is for downloadable models only"
 MODEL_INFO_HINT = "e to change the engine  ·  Esc / i / q to close"

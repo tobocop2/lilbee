@@ -44,6 +44,7 @@ class HiddenReason(StrEnum):
     NO_ENGINE = "no_engine"
     HOST_UNSUPPORTED = "host_unsupported"
     UNSUPPORTED_ARCH = "unsupported_arch"
+    HELPER_MODEL = "helper_model"
 
 
 @dataclass(frozen=True)
@@ -174,6 +175,13 @@ def judged(model: CatalogModel, engines: Sequence[EngineAdapter], host: HostCaps
 def unsupported_arch() -> Hidden:
     """Why a row whose architecture no engine here lists is hidden."""
     return Hidden(HiddenReason.UNSUPPORTED_ARCH, "No engine here supports the architecture.")
+
+
+def helper_model() -> Hidden:
+    """Why a speculative-decoding helper is hidden."""
+    return Hidden(
+        HiddenReason.HELPER_MODEL, "It only speeds up another model and cannot answer alone."
+    )
 
 
 def hidden_summary(texts: Collection[str]) -> str:
