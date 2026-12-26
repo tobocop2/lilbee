@@ -21,7 +21,11 @@ from pydantic import BaseModel
 
 from lilbee.catalog import runnable
 from lilbee.catalog.compat import UnsupportedQuantError, classify, file_header
-from lilbee.catalog.download_progress import ProgressCallback, _ProgressTracker
+from lilbee.catalog.download_progress import (
+    ProgressCallback,
+    TransferWatch,
+    _ProgressTracker,
+)
 from lilbee.catalog.formats import (
     SAFETENSORS_INDEX,
     formats_from_tags,
@@ -45,6 +49,7 @@ from lilbee.catalog.refs import (
     rank_gguf_candidates,
     split_shard_filenames,
 )
+from lilbee.catalog.transfers import note_transfer
 from lilbee.catalog.types import DeclaredArch, ModelCompat, ModelFormat
 from lilbee.catalog.xdna import write_ticket
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
@@ -498,13 +503,20 @@ def _download_with_retry(
 
 
 def _hf_download_or_translate(entry: CatalogModel, config: DownloadConfig) -> Path:
-    """Run the HF download and translate every error class into a clean exception."""
+    """Run the HF download, record a file it transferred, and translate every error."""
     from huggingface_hub import hf_hub_download
     from huggingface_hub.utils import EntryNotFoundError, GatedRepoError, RepositoryNotFoundError
+    from huggingface_hub.utils import tqdm as hub_bar
 
     hub_call_started()
+    watch = TransferWatch()
+    bar_class = watch.bar_class(config.tqdm_class or hub_bar)
+    watched = config.model_copy(update={"tqdm_class": bar_class})
     try:
-        return Path(hf_hub_download(**config.model_dump(exclude_none=True)))
+        path = Path(hf_hub_download(**watched.model_dump(exclude_none=True)))
+        if watch.received and config.cache_dir is not None:
+            note_transfer(Path(config.cache_dir), path)
+        return path
     except TaskCancelledError:
         raise
     except GatedRepoError:

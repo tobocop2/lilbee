@@ -32,6 +32,7 @@ from lilbee.cli.tui.widgets.model_grid import ModelGrid
 from lilbee.cli.tui.widgets.model_list import ModelList
 from lilbee.modelhub.model_manager import RemoteModel
 from lilbee.modelhub.model_manager.types import ApiModelGroup
+from lilbee.modelhub.registry import RemovedModel
 from tests._async_wait import close_filter, open_filter, wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
 from tests.conftest import make_mock_services, make_test_catalog_model
@@ -81,9 +82,9 @@ def manager(monkeypatch: pytest.MonkeyPatch) -> Iterator[MagicMock]:
     mm.list_native_identities.side_effect = lambda: list(identities)
     mm.is_installed.side_effect = lambda name, source: source is not ModelSource.REMOTE
 
-    def _remove(ref: str) -> bool:
+    def _remove(ref: str) -> RemovedModel:
         identities.remove(ref)
-        return True
+        return RemovedModel(0)
 
     mm.remove.side_effect = _remove
     listing = CatalogResult(total=len(models), limit=len(models), offset=0, models=models)

@@ -5,11 +5,13 @@ import posixpath
 import re
 from collections.abc import Iterable
 
-from lilbee.catalog.refs import rank_gguf_candidates, split_shard_filenames
+from lilbee.catalog.refs import GGUF_SUFFIX, rank_gguf_candidates, split_shard_filenames
 from lilbee.catalog.types import ModelFormat
 
 _GGUF_SEARCH_TERM = "GGUF"
 _SAFETENSORS_SUFFIX = ".safetensors"
+# The files that hold the weights of any format; OpenVINO keeps them in .bin.
+WEIGHT_SUFFIXES = frozenset({".bin", GGUF_SUFFIX, _SAFETENSORS_SUFFIX})
 SAFETENSORS_INDEX = "model.safetensors.index.json"
 _SHARD_RE = re.compile(r"-\d+-of-\d+\.safetensors$")
 _SHARD_PARTS_RE = re.compile(r"(.*)-(\d+)-of-(\d+)\.safetensors")
@@ -109,6 +111,25 @@ def _require_whole_shard_sets(names: list[str], shards: list[str]) -> None:
             expected = f"{stem}-{number:0{len(index)}d}-of-{total}{_SAFETENSORS_SUFFIX}"
             if expected not in names:
                 raise ValueError(f"Incomplete model: {expected} is missing from the file list")
+
+
+def with_whole_sets(names: Iterable[str]) -> set[str]:
+    """*names* and every file that completes a shard set or an IR pair among them.
+
+    ``select_files`` refuses an incomplete set. A model that lost a file still
+    has to say which of the files that remain are its own.
+    """
+    whole = set(names)
+    for name in list(whole):
+        if name.startswith("openvino_") and name.endswith(".xml"):
+            whole.add(ir_weights_file(name))
+        if match := _SHARD_PARTS_RE.fullmatch(name):
+            stem, index, total = match.groups()
+            whole.update(
+                f"{stem}-{number:0{len(index)}d}-of-{total}{_SAFETENSORS_SUFFIX}"
+                for number in range(1, int(total) + 1)
+            )
+    return whole
 
 
 def require_declared_shards(index_text: str, selected: list[str]) -> None:

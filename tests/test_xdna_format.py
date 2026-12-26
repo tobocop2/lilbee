@@ -21,7 +21,7 @@ from lilbee.core.config import cfg
 from lilbee.core.config.enums import KvCacheType
 from lilbee.modelhub.model_manager import ModelNotFoundError
 from lilbee.modelhub.model_manager.validation import _best_installed_local_ref
-from lilbee.modelhub.registry import ModelRegistry
+from lilbee.modelhub.registry import ModelRegistry, RemovedModel
 from lilbee.modelhub.role_validator import validate_model_task_assignment
 from lilbee.providers.fleet import model_memory as mm
 from lilbee.providers.fleet import planning
@@ -165,10 +165,10 @@ class TestPullAndResolve:
     def test_removing_a_tag_deletes_its_ticket_once(self, tmp_path: Path) -> None:
         registry = ModelRegistry(tmp_path)
         ticket = xdna.write_ticket(tmp_path, "qwen3:0.6b", ModelTask.CHAT)
-        assert registry.remove("qwen3:0.6b#xdna") is True
+        assert registry.remove("qwen3:0.6b#xdna") == RemovedModel(0)
         assert not ticket.exists()
         assert not registry.is_installed("qwen3:0.6b#xdna")
-        assert registry.remove("qwen3:0.6b#xdna") is False
+        assert registry.remove("qwen3:0.6b#xdna") is None
 
 
 class TestInstalledList:
@@ -317,7 +317,7 @@ class TestInstalledList:
         registry = ModelRegistry(tmp_path)
         xdna.write_ticket(tmp_path, "qwen3:0.6b", ModelTask.CHAT)
         assert len(registry.list_installed()) == 1
-        assert registry.remove(self.REF) is True
+        assert registry.remove(self.REF) == RemovedModel(0)
         assert registry.list_installed() == []
 
 
