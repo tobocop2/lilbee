@@ -3,7 +3,8 @@ name: Attach release artifacts
 # Attach a release-candidate run's executables and wheels to the GH release at
 # a tag, downloading the artifacts inside GitHub (no local round trip). Use this
 # when a flaky build job stranded attach-prerelease but the assets that did
-# build should still ship. Re-runnable: existing assets are overwritten.
+# build should still ship. Re-runnable: a file of the same name is overwritten.
+# Files that the pre-release records for another commit are removed first.
 
 on:
   workflow_dispatch:
@@ -31,6 +32,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+
+      - name: Refuse a tag that is not a release tag
+        env:
+          TAG: ${{ inputs.tag }}
+        run: bash scripts/release_channels.sh stable "$TAG"
 
       - name: Download binaries from the run
         uses: actions/download-artifact@v8
@@ -96,7 +102,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
           VERSION: ${{ inputs.version }}
-        run: bash scripts/create_prerelease.sh "$TAG" "$VERSION" "$GITHUB_REPOSITORY"
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          # The files come from that run, so the release takes its commit.
+          commit=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}" --jq .head_sha)
+          bash scripts/create_prerelease.sh "$TAG" "$VERSION" "$GITHUB_REPOSITORY" "$commit"
 
       - name: Attach to the GH release
         uses: softprops/action-gh-release@v3

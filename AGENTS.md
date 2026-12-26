@@ -561,11 +561,12 @@ closure. These rules exist because each one shipped a broken artifact once.
 - **A skipped job on a tag build means stranded, never "skipped by design".**
   Every dispatch job in `release-candidate.yml` shares one `if` (push +
   `refs/tags/v`), which is what makes `--failed` safe to point at the run. A new
-  job with a narrower `if` breaks that, and self-heal would fire it. The two
-  exceptions come from `scripts/release_channels.sh`, and a rerun skips them
+  job with a narrower `if` breaks that, and self-heal would fire it. The one
+  exception comes from `scripts/release_channels.sh`, and a rerun skips it
   again. A release candidate goes to the GitHub pre-release only, so
-  `dispatch-publish` skips it and each publisher refuses it. A tag that holds
-  `rc` and is not a candidate is skipped by the four vendor dispatch jobs.
+  `dispatch-publish` skips it. The PyPI, Docker, Flatpak and npm publishers
+  refuse a candidate that a person names. The package workflows take it and
+  run their snap job only.
   `attach-prerelease` adds `!cancelled()`, a green `resolve` and a
   not-`failure` result for each build workflow to that shared condition, so on a
   tag build it skips when a person cancelled the run, which self-heal leaves

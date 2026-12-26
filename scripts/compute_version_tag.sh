@@ -19,6 +19,8 @@ fi
 if [ "${event}" = "push" ]; then
   tag="${ref_name}"
   ref="${github_ref}"
+  # A tag of any other form stops the run here, before a build or a publish.
+  bash "$(dirname "$0")/release_channels.sh" stable "${tag}" > /dev/null
   # Sanity: tag should match pyproject.toml version (allow with-or-without 'v').
   if [ "${tag}" != "v${version}" ] && [ "${tag}" != "${version}" ]; then
     echo "tag ${tag} does not match ${pyproject} version ${version}" >&2
