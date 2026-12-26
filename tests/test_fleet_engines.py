@@ -425,8 +425,8 @@ def test_llama_request_profile_holds_the_client_constants() -> None:
     )
     assert profile.label == "llama-server"
     assert profile.reasoning_field == "reasoning_content"
-    assert profile.context_overflow.search("The request exceeds the available context size")
     assert profile.context_overflow.search('{"type": "exceed_context_size_error"}')
+    assert not profile.context_overflow.search("The request exceeds the available context size")
     assert not profile.context_overflow.search("bad request")
     assert profile.batch_overflow.search("input (4096 tokens) is too large to process")
     assert not profile.batch_overflow.search("out of memory")

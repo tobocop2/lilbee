@@ -31,6 +31,7 @@ from lilbee.providers.fleet.engine_manifest import (
     pack_platforms,
 )
 from lilbee.providers.fleet.engines.base import (
+    TYPED_CONTEXT_OVERFLOW,
     EngineName,
     LaunchRequest,
     RequestProfile,
@@ -108,7 +109,7 @@ _PROFILE = RequestProfile(
     detokenize_path="/detokenize",
     apply_template_path="/apply-template",
     label="llama-server (OpenVINO)",
-    context_overflow=re.compile("exceed_context_size|context size", re.IGNORECASE),
+    context_overflow=TYPED_CONTEXT_OVERFLOW,
     batch_overflow=re.compile("too large to process"),
     unreadable_embedding_hint="OpenVINO serves embed only after its canary passes.",
     reasoning_field="reasoning_content",

@@ -182,11 +182,12 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(500, {"error": {"message": "boom"}})
         elif mode == "400-code":
             self._send(400, {"error": {**_CODE_OVERFLOW, "type": "invalid_request_error"}})
+        elif mode == "400-ctx":
+            text = "request (300000 tokens) exceeds the available context size (40960 tokens)"
+            self._send(400, {"error": {"message": text, "type": "exceed_context_size_error"}})
         else:
             text = (
-                "request (300000 tokens) exceeds the available context size (40960 tokens)"
-                if mode == "400-ctx"
-                else "Prompt sequence length is greater than 40960, "
+                "Prompt sequence length is greater than 40960, "
                 "perhaps consider using truncate_sequence?"
             )
             self._send(400, {"error": {"message": text, "type": "invalid_request_error"}})
