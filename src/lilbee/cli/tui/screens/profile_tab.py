@@ -253,8 +253,7 @@ class ProfileTab(Vertical):
     @on(Select.Changed, f"#{PROFILE_SELECT_ID}")
     def _on_pick(self, event: Select.Changed) -> None:
         event.stop()
-        if event.value != _NOT_LOADED:
-            start_profile_switch(self.app, self, str(event.value), self._stale)
+        start_profile_switch(self.app, self, str(event.value), self._stale)
 
     @on(ConfirmPill.Picked)
     def _on_action(self, event: ConfirmPill.Picked) -> None:

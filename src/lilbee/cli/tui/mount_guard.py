@@ -52,4 +52,12 @@ class MountWhenAttached(MessagePump):
 
 
 class GuardedSelect(MountWhenAttached, Select[_T]):
-    """A Select whose mount handler looks up its overlay only while the app runs."""
+    """A Select that mounts only in a running app and reports no change for its first value."""
+
+    async def on_event(self, event: events.Event) -> None:
+        # Select posts Changed when its mount handler applies the first value: nobody chose it.
+        if isinstance(event, events.Mount):
+            with self.prevent(Select.Changed):
+                await super().on_event(event)
+            return
+        await super().on_event(event)

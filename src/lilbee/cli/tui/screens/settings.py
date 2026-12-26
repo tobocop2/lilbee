@@ -583,7 +583,8 @@ class SettingsScreen(MountWhenAttached, Screen[None]):
         if defn is None:
             return
         raw = event.value.strip()
-        if self._mount_display.get(name) == raw:
+        # The untrimmed text too: a stored value with outer spaces is not an edit.
+        if self._mount_display.get(name) in (event.value, raw):
             return
         if self._persist_value(name, defn, raw):
             self._mount_display[name] = raw
