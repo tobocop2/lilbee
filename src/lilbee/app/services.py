@@ -34,12 +34,14 @@ from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import StrEnum
+from functools import partial
 from typing import TYPE_CHECKING, Any, NoReturn, TypeVar
 
 from lilbee.runtime.add_registry import AddRegistry
-from lilbee.runtime.asyncio_loop import hold_exit, restore_wakeup_fd, saved_wakeup_fd
+from lilbee.runtime.asyncio_loop import hold_exit
 from lilbee.runtime.cancellation import INTERRUPTED_EXIT_STATUS
 from lilbee.runtime.exit_removals import exit_removals
+from lilbee.runtime.stop_watch import StopActions, StopWatch
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
@@ -803,48 +805,6 @@ def request_server_exit(status: int = 0) -> bool:
     return _server_exit.request(status)
 
 
-class _ExitLimit:
-    """A thread that ends the process ``_EXIT_LIMIT_S`` after a signal, whatever the others do.
-
-    A signal handler may call :meth:`count_down`: a put on a SimpleQueue takes no lock
-    that the interrupted code can hold.
-    """
-
-    def __init__(self) -> None:
-        self.counting = False
-        self._requests: queue.SimpleQueue[int | None] = queue.SimpleQueue()
-        self._ended = threading.Event()
-        self._thread = threading.Thread(target=self._run, name="exit-limit", daemon=True)
-
-    def start(self) -> None:
-        """Start the thread, in ordinary context; a count asked for before it is not lost."""
-        self._thread.start()
-
-    def count_down(self, status: int) -> None:
-        """Start the count; at its end the process ends with *status*."""
-        self.counting = True
-        self._requests.put(status)
-
-    def end(self) -> None:
-        """End the thread, and a count that runs. Not for a signal handler: it takes locks."""
-        self._ended.set()
-        self._requests.put(None)
-        self._thread.join()
-
-    def _run(self) -> None:
-        status = self._requests.get()
-        # Only end() ends the count: a second count stays in the queue, unread.
-        if status is None or self._ended.wait(_EXIT_LIMIT_S - _EXIT_FLUSH_S):
-            return
-        # The flush can wait for a log lock that the blocked thread holds, so it gets a bound.
-        flush = threading.Thread(
-            target=_exit_now, args=(status, _LIMIT_NOTE), name="exit-flush", daemon=True
-        )
-        flush.start()
-        flush.join(_EXIT_FLUSH_S)
-        os._exit(status)
-
-
 class _StopStep(StrEnum):
     """The teardown step the stop runs."""
 
@@ -866,7 +826,7 @@ class _EngineLifecycle:
         self._requests: queue.SimpleQueue[int] = queue.SimpleQueue()
         self._stopped = threading.Event()
         self._thread: threading.Thread | None = None
-        self._exit_limit: _ExitLimit | None = None
+        self._watch: StopWatch | None = None
         self._forget_stop()
 
     def _forget_stop(self) -> None:
@@ -875,8 +835,9 @@ class _EngineLifecycle:
         self.stop_requested = False
         self.boot_started = False
         self._signalled = False
-        self._callbacks_due = 0
+        self._hung_up = False
         self._due_exit: SystemExit | None = None
+        self._limit_status = 0
         self.owed_status: int | None = None
         self.stop_step = _StopStep.STARTING
 
@@ -900,8 +861,10 @@ class _EngineLifecycle:
             self._stopped.set()
 
     def _stop(self, signum: int) -> None:
-        """Log the signal (0: an exit asked), answer the provider's waiters, stop the services."""
-        if signum:
+        """Log the cause (0: an exit asked), answer the provider's waiters, stop the services."""
+        if signum == _TERMINAL_LOST:  # pragma: posix only - Windows watches no terminal
+            log.info("The terminal is gone; stopping the engine fleet before exit")
+        elif signum:
             log.info(
                 "Received signal %s; stopping the engine fleet before exit",
                 signal.Signals(signum).name,
@@ -992,39 +955,27 @@ class _EngineLifecycle:
             if signal.getsignal(sig) == self._on_hard_exit
         )
 
-    def make_exit_limit(self) -> _ExitLimit:
-        """Return a new limit that a routed signal counts down, also before its thread starts."""
-        self._exit_limit = _ExitLimit()
-        return self._exit_limit
+    def make_watch(self, loop: asyncio.AbstractEventLoop, terminal: int | None) -> StopWatch:
+        """Return a new watch of the routed signals, and of *terminal* if a hangup is one."""
+        routed = self.routed_in_loop()
+        self._watch = StopWatch(
+            loop,
+            routed,
+            StopActions(
+                record=self._record,
+                lose_terminal=self._lose_terminal,
+                raise_exit=self.raise_due_exit,
+                end_process=self._end_at_the_limit,
+            ),
+            _EXIT_LIMIT_S - _EXIT_FLUSH_S,
+            terminal if _HANGUP in routed else None,
+        )
+        return self._watch
 
-    def give_back_signals(self) -> None:
-        """End a limit that no signal started, and raise the exit that no callback raised."""
-        if self._exit_limit is not None and not self._exit_limit.counting:
-            self._exit_limit.end()
-        self._raise_due_exit()
-
-    def on_signal_in_loop(self, signum: int, frame: object) -> None:
-        """Record *signum* at once, also while the loop's thread waits; its callback raises."""
-        del frame
-        self._callbacks_due += 1
-        self._record_in_loop(signum)
-
-    def on_loop_signal(self, signum: int) -> None:
-        """Raise the exit of *signum* as a loop callback, with no interrupted frame.
-
-        Python can run one handler for two signals, or none before the handler is set,
-        and the loop still runs a callback for each: one that no handler ran for counts.
-        """
-        if self._callbacks_due:
-            self._callbacks_due -= 1
-        else:
-            self._record_in_loop(signum)
-        self._raise_due_exit()
-
-    def _record_in_loop(self, signum: int) -> None:
-        self._record(signum)
-        if self._exit_limit is not None:
-            self._exit_limit.count_down(_SIGNAL_EXIT_BASE + signum)
+    def _end_at_the_limit(self) -> None:
+        """End the process with the status of the event that began the stop."""
+        # The flush can wait for a log lock that the blocked thread holds.
+        _end_within_bound(self._limit_status, partial(_exit_now, self._limit_status, _LIMIT_NOTE))
 
     def stop_for_parent_death(self) -> None:
         """Run the SIGTERM handler on the main thread, unless a signal already started the stop.
@@ -1038,17 +989,17 @@ class _EngineLifecycle:
         """Forget that handlers were installed and every stop request."""
         self._installed = False
         self._forget_stop()
-        if self._exit_limit is not None and self._exit_limit.counting:
-            self._exit_limit.end()
-        self._exit_limit = None
+        if self._watch is not None:
+            self._watch.cancel()
+        self._watch = None
 
     def _on_hard_exit(self, signum: int, frame: object) -> None:
         """Queue the stop and exit with the signal status."""
         del frame
         self._record(signum)
-        self._raise_due_exit()
+        self.raise_due_exit()
 
-    def _raise_due_exit(self) -> None:
+    def raise_due_exit(self) -> None:
         """Raise the exit of a recorded signal once; no-op with none due.
 
         After the main task of a ``run_main`` finished, the exit waits for the
@@ -1059,27 +1010,48 @@ class _EngineLifecycle:
             raise stop
 
     def _record(self, signum: int) -> None:
-        """Queue the stop and keep the exit that it owes; a handler may run it.
+        """Queue the stop and keep the exit that it owes; a handler or the watch may run it.
 
-        It starts no thread, takes no lock and logs nothing: a signal can land
+        It takes no lock of another thread and logs nothing: a signal can land
         while the main thread holds one of threading's own locks. A second
         routed signal ends the process at once: the exit after the first one
         joins the executor threads, and a stuck worker never ends that join.
+        Under a watch, a second hangup joins the first: one lost terminal can send two.
         """
+        if signum == _HANGUP:  # pragma: posix only - Windows has no hangup
+            joins = self._hung_up and self._watch is not None
+            self._hung_up = True
+            if joins:
+                return
         status = _SIGNAL_EXIT_BASE + signum
         if self._signalled:
             _force_quit_from_handler(status)
             return
         # Set before any call: a signal inside the rest of this handler is a second one.
         self._signalled = True
+        self._owe_exit(signum, status)
+
+    def _lose_terminal(self) -> None:  # pragma: posix only - Windows watches no terminal
+        """Start the stop for a lost terminal; it is no signal, so the first signal joins it."""
+        self._owe_exit(_TERMINAL_LOST, _SIGNAL_EXIT_BASE + _HANGUP)
+
+    def _owe_exit(self, cause: int, status: int) -> None:
+        """Queue the stop for *cause* and keep the exit with *status*."""
+        self._limit_status = self._limit_status or status
         server_took = request_server_exit(status)
         joining = server_took or server_is_stopping() or self.stop_requested
         if joining and not server_took:
             self.owed_status = status
-        self.request_stop(signum)
+        self.request_stop(cause)
         if not joining:
             self._due_exit = SystemExit(status)
 
+
+_HANGUP = 1
+"""The number of SIGHUP, a name that Windows does not have."""
+
+_TERMINAL_LOST = -1
+"""The cause of a stop for a lost terminal, where other causes are signal numbers."""
 
 _STOPPING_NOTE = "lilbee: stopping the engine. Press Ctrl-C again to force quit.\n"
 
@@ -1104,7 +1076,7 @@ _EXIT_LIMIT_S = 30.0
 """Seconds from a signal that a loop took to the end of the process, whatever it waits for."""
 
 _EXIT_FLUSH_S = 2.0
-"""Seconds of the limit kept for the note and the log flush."""
+"""Seconds that the note and the log flush of an end may take; the limit keeps them back."""
 
 _LIMIT_NOTE = "lilbee: the stop took too long; exiting now.\n"
 
@@ -1153,13 +1125,39 @@ def _kill_worker_processes() -> None:
             worker.kill()
 
 
-def _force_quit_from_handler(status: int) -> None:
-    """End the process with *status* from a signal handler: a bare write of the note to fd 2."""
-    _kill_worker_processes()
-    exit_removals.remove_all()
+def _end_within_bound(status: int, last_words: Callable[[], None]) -> None:
+    """End the process with *status* after *last_words*, or after the bound if they hang.
+
+    A signal handler may run it: ``threading.Thread`` takes a lock that the interrupted
+    thread can hold, and a bare thread takes none.
+    """
+    done = _thread.allocate_lock()
+    done.acquire()
+
+    def speak() -> None:
+        try:
+            last_words()
+        finally:
+            done.release()
+
+    # No thread starts while the interpreter shuts down.
+    with suppress(RuntimeError):
+        _thread.start_new_thread(speak, ())
+        done.acquire(timeout=_EXIT_FLUSH_S)
+    os._exit(status)
+
+
+def _write_force_quit_note() -> None:
+    """Write the note to fd 2 with no lock; stderr may already be gone."""
     with suppress(OSError):
         os.write(2, _FORCE_QUIT_NOTE_BYTES)
-    os._exit(status)
+
+
+def _force_quit_from_handler(status: int) -> None:
+    """End the process with *status* from a signal handler; a full stderr does not hold it."""
+    _kill_worker_processes()
+    exit_removals.remove_all()
+    _end_within_bound(status, _write_force_quit_note)
 
 
 def force_quit_from_handler() -> None:
@@ -1374,79 +1372,32 @@ def install_engine_lifecycle_hooks() -> None:
 
 
 @contextmanager
-def loop_takes_signals(loop: asyncio.AbstractEventLoop) -> Iterator[None]:
-    """Deliver the routed signals as callbacks of *loop* while it runs.
+def loop_takes_signals(
+    loop: asyncio.AbstractEventLoop, terminal: int | None = None
+) -> Iterator[None]:
+    """Raise the exit of a routed signal, and of the loss of *terminal*, from *loop* while it runs.
 
     A plain handler raises at whatever bytecode the main thread is running. That can
     be inside the loop's own bookkeeping or a library's ``except BaseException``, and
     then the exit is lost and the loop idles. A loop callback runs between steps, so
-    the SystemExit it raises always leaves ``run_forever``. The handlers that were
-    installed before return when the loop ends, so a late signal still reaches the stop.
-    The loop's last remove clears the signal wakeup descriptor, so the one set before
-    (the writer that ``run_without_join`` sets) returns too.
+    the SystemExit it raises always leaves ``run_forever``. The handlers and the wakeup
+    descriptor that were set before return when the loop ends, so a late signal still
+    reaches the stop.
 
-    A step that waits for ever keeps the loop from its callbacks. So a plain handler
-    records the signal at once, which starts the stop and the exit limit, and the callback
-    raises the exit. The limit outlives the block only when a signal started it.
-
-    A Windows loop has no signal handlers. There the plain handler also queues the same
-    callback with ``call_soon_threadsafe``, as the Ctrl-C handler of ``asyncio.Runner``
-    reaches its loop, and the proactor's wakeup descriptor wakes the loop to run it.
+    A step that waits for ever keeps the loop from its callbacks. So a watch on its own
+    thread starts the stop and the exit limit at once. The limit outlives the block only
+    when a stop began. *terminal* is a descriptor; a launch that ignores the hangup
+    ignores the loss of the terminal too. Off the main thread nothing changes.
     """
-    routed = _lifecycle.routed_in_loop()
-    previous = {sig: signal.getsignal(sig) for sig in routed}
-    added: list[signal.Signals] = []
-    queued: list[signal.Signals] = []
-    woken_by = -1
-    exit_limit: _ExitLimit | None = None
-    try:
-        if routed:
-            exit_limit = _lifecycle.make_exit_limit()
-            woken_by = saved_wakeup_fd()
-        for sig in routed:
-            (added if _give_to_loop(loop, sig) else queued).append(sig)
-    except (RuntimeError, ValueError):  # pragma: no cover - a closed loop, off the main thread
-        pass
-    taken = (*added, *queued)
-    if taken and exit_limit is not None:
-        exit_limit.start()
-    try:
+    on_main_thread = threading.current_thread() is threading.main_thread()
+    if not on_main_thread or loop.is_closed() or not _lifecycle.routed_in_loop():
         yield
-    finally:
-        for sig in added:  # pragma: posix only - empty on Windows
-            loop.remove_signal_handler(sig)
-        for sig in taken:
-            signal.signal(sig, previous[sig])
-        if added:  # pragma: posix only - empty on Windows
-            restore_wakeup_fd(woken_by)
-        if taken:
-            _lifecycle.give_back_signals()
-
-
-def _give_to_loop(loop: asyncio.AbstractEventLoop, sig: signal.Signals) -> bool:
-    """Record *sig* at once and raise its exit from *loop*; False when *loop* has no handlers."""
+        return
     try:
-        loop.add_signal_handler(sig, _lifecycle.on_loop_signal, sig)
-    except NotImplementedError:
-        signal.signal(sig, _queue_for(loop))
-        return False
-    # signal.signal also turns off the restart of system calls that the loop turned on:
-    # a lock wait that restarts never lets Python run the handler.
-    signal.signal(sig, _lifecycle.on_signal_in_loop)  # pragma: posix only - Windows loops raise
-    return True  # pragma: posix only - Windows loops raise
-
-
-def _queue_for(loop: asyncio.AbstractEventLoop) -> Callable[[int, object], None]:
-    """Return a signal handler that records the signal and queues its callback on *loop*.
-
-    It raises nothing, so the exit never lands inside a step, as a loop's own handler.
-    """
-
-    def queue_stop(signum: int, frame: object) -> None:
-        _lifecycle.on_signal_in_loop(signum, frame)
-        loop.call_soon_threadsafe(_lifecycle.on_loop_signal, signum)
-
-    return queue_stop
+        with _lifecycle.make_watch(loop, terminal).running():
+            yield
+    finally:
+        _lifecycle.raise_due_exit()
 
 
 def exit_status_after_stop(status: int) -> int:
