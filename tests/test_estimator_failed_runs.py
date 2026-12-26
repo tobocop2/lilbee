@@ -175,6 +175,12 @@ def test_a_repaired_projector_is_estimated_again(tool: _Tool, model: Path) -> No
     _repaired(tool, model, projector, mmproj_path=projector)
 
 
+def test_a_model_that_is_not_split_is_sized_beside_split_files(tool: _Tool, model: Path) -> None:
+    model.with_name("other-00001-of-00002.gguf").write_bytes(b"GGUF")
+    tool.answer = (_ESTIMATE, 0)
+    assert _estimate(model).unified_bytes == 100
+
+
 def test_a_failed_tensor_read_is_not_repeated(tool: _Tool, model: Path) -> None:
     for _ in range(3):
         with pytest.raises(ProviderError, match="memory estimator failed to run"):
