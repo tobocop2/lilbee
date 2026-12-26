@@ -5,6 +5,8 @@ from __future__ import annotations
 import http.server
 import json
 import logging
+import subprocess
+import sys
 import tempfile
 import threading
 import urllib.request
@@ -16,7 +18,7 @@ import httpx
 import pytest
 from huggingface_hub import constants
 
-from conftest import make_hf_client
+from conftest import clean_env, make_hf_client
 from lilbee.catalog import header_probe, hf_client
 from lilbee.catalog.header_probe import BAD_HUB_ADDRESS
 from lilbee.cli.commands import setup
@@ -230,6 +232,43 @@ def test_a_failed_download_keeps_a_secret_out_of_the_library_error(
     assert "Downloading http://127.0.0.1:9/?[redacted]&at=" in out
     assert _SECRET not in out
     assert _SECRET not in str(raised.value)
+    assert "cannot open http://127.0.0.1:9/?[redacted]" in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("address", "failure"),
+    [
+        pytest.param("mirror.example.com", BAD_HUB_ADDRESS, id="bad-address"),
+        pytest.param(
+            f"http://user:{_SECRET}@127.0.0.1:9",
+            "The self-check cannot use an HF_ENDPOINT that holds a user name or a password. "
+            "Remove that part, or unset HF_ENDPOINT.",
+            id="login",
+        ),
+    ],
+)
+def test_the_self_check_command_names_the_setting(
+    tmp_path: Path, address: str, failure: str
+) -> None:
+    env = {
+        **clean_env(tmp_path),
+        "LILBEE_MODELS_DIR": str(tmp_path / "models"),
+        "HF_ENDPOINT": address,
+        "PYTHONIOENCODING": "utf-8",
+    }
+
+    done = subprocess.run(
+        [sys.executable, "-m", "lilbee", "self-check"],
+        env=env,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=120,
+        check=False,
+    )
+
+    assert done.returncode == 1, done.stderr
+    assert f"SELF-CHECK FAILED: RuntimeError('{failure}')" in done.stdout.splitlines()
+    assert _SECRET not in done.stdout + done.stderr
 
 
 def test_a_self_check_from_an_address_the_client_refuses_is_named(
