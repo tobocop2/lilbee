@@ -16,7 +16,7 @@ from lilbee.app.models import (
     list_models_data,
 )
 from lilbee.catalog.types import ModelSource, ModelTask
-from lilbee.cli.commands.setup import _installed_model_path
+from lilbee.cli.commands.setup import _installed_model, _LegModel
 from lilbee.cli.tui.widgets.model_bar import _collect_native_models
 from lilbee.core.config import cfg
 from lilbee.modelhub.model_manager.core import ModelManager
@@ -180,8 +180,15 @@ def test_the_openai_model_list_leaves_the_drafter_out(installed, monkeypatch) ->
     assert routes._build_models_list_payload().data == []
 
 
-def test_the_self_check_does_not_load_the_drafter(installed) -> None:
-    assert _installed_model_path(ModelTask.CHAT, _REF) is None
+def test_the_self_check_does_not_pick_the_drafter(installed) -> None:
+    assert _installed_model(ModelTask.CHAT, "") == _LegModel()
+
+
+def test_the_self_check_of_a_configured_drafter_says_why(installed, monkeypatch) -> None:
+    monkeypatch.setattr(cfg, "chat_model", _REF)
+
+    with pytest.raises(ProviderError, match="only speeds up another model"):
+        _installed_model(ModelTask.CHAT, _REF)
 
 
 def test_the_chat_picker_leaves_the_drafter_out(installed) -> None:

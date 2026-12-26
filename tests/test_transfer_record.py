@@ -10,6 +10,7 @@ import pytest
 from lilbee.catalog.download_progress import TransferWatch
 from lilbee.catalog.transfers import note_transfer, transferred_files
 from lilbee.core.config import cfg
+from lilbee.modelhub.registry import ModelRegistry
 from tests.test_model_file_owner import (  # noqa: F401
     CONTENT,
     MAIN,
@@ -20,6 +21,7 @@ from tests.test_model_file_owner import (  # noqa: F401
     pull,
     remove,
 )
+from tests.test_providers import write_test_gguf
 
 
 def record() -> Path:
@@ -31,6 +33,19 @@ def test_the_record_goes_with_the_last_model():
     assert record().is_file()
     remove()
     assert not record().parent.exists()
+
+
+def test_a_downloaded_drafter_is_recorded_and_its_removal_frees_the_files(tmp_path, monkeypatch):
+    drafter = write_test_gguf(tmp_path / MODEL, arch="dflash", fields={})
+    monkeypatch.setitem(CONTENT, MODEL, drafter.read_bytes())
+    pull()
+    (manifest,) = ModelRegistry(cfg.models_dir).list_installed()
+    assert manifest.task is None
+    assert record().is_file()
+    removed = remove()
+    assert removed.kept_files == ()
+    assert removed.freed_bytes == sum(map(len, CONTENT.values()))
+    assert bytes_left() == set()
 
 
 def test_a_record_that_cannot_be_read_or_written_keeps_every_file():

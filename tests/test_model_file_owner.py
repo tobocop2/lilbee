@@ -89,7 +89,7 @@ def pull(on_retry=None) -> None:
     with (
         mock.patch.object(download, "plan_pull", return_value=plan),
         mock.patch("lilbee.catalog.resolve_pull_target", return_value=ENTRY),
-        mock.patch.object(ModelManager, "_pull_repo", return_value=REPO),
+        mock.patch.object(ModelManager, "_hub_entry", return_value=ENTRY),
         mock.patch.object(ModelManager, "_resolved_entry", return_value=ENTRY),
     ):
         manager.pull(f"{REPO}/{MODEL}", ModelSource.NATIVE, on_retry=on_retry)
