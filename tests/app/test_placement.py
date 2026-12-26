@@ -249,6 +249,9 @@ class _FakeProviderServices:
         def held_by_role(self) -> dict:
             return {}
 
+        def low_memory(self) -> dict:
+            return {}
+
     def __init__(self) -> None:
         self.provider = self._Provider()
 

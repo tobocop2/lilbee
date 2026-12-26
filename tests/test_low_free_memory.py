@@ -153,6 +153,26 @@ def test_only_a_role_that_starts_is_reported(
     }
 
 
+@pytest.mark.parametrize(
+    ("warnable", "new"),
+    [
+        pytest.param(set(WorkerRole), {WorkerRole.EMBED}, id="the-other-role-already-runs"),
+        pytest.param({WorkerRole.EMBED}, set(WorkerRole), id="the-other-role-cannot-warn"),
+    ],
+)
+def test_a_role_that_is_not_new_or_cannot_warn_is_not_listed(
+    monkeypatch: pytest.MonkeyPatch, warnable: set[WorkerRole], new: set[WorkerRole]
+) -> None:
+    monkeypatch.setattr(planning.model_cache, "free_system_memory", lambda: GIB)
+    roles = (WorkerRole.CHAT, WorkerRole.EMBED)
+    plan = planning.FleetPlan(
+        tuple(mock.MagicMock(role=role, model=CHAT_REF) for role in roles),
+        shared_bytes=dict.fromkeys(roles, 4 * GIB),
+        warnable=frozenset(warnable),
+    )
+    assert set(planning.warn_low_free_memory(plan, plan.launches, new)) == {WorkerRole.EMBED}
+
+
 @pytest.fixture
 def started_short(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> mock.MagicMock:
     """A Mac whose running 24 GiB chat model started with 18 GiB free."""
