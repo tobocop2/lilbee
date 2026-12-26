@@ -69,6 +69,7 @@ from lilbee.providers.fleet.swap_config import (
     PORT_FLAG,
     ROUTER_FLOOR,
     build_swap_config,
+    cold_load_wait_s,
     health_check_timeout_s,
 )
 from lilbee.providers.roles import WorkerRole
@@ -1430,11 +1431,15 @@ def start_limit_s(state: SwapState) -> float:
     The slowest member's cold-load ceiling (llama-swap's own health-check timeout)
     plus the window the builder gets to bring the proxy up before it warms.
     """
+    return health_check_timeout_s(_recorded(state)) + state.peer_wait_s + _BOOT_TIMEOUT_S
+
+
+def _recorded(state: SwapState) -> list[InstanceLaunch]:
+    """The launches that *state* records; none when one has a foreign shape."""
     try:
-        launches = [InstanceLaunch.from_state(item) for item in state.launches]
+        return [InstanceLaunch.from_state(item) for item in state.launches]
     except (KeyError, TypeError, ValueError):
-        launches = []
-    return health_check_timeout_s(launches) + state.peer_wait_s + _BOOT_TIMEOUT_S
+        return []
 
 
 def _engine_age_s(state: SwapState, now: float) -> float | None:
@@ -1465,7 +1470,8 @@ def _unloaded_readiness(state: SwapState, now: float) -> EngineReadiness:
     if state.ready_at is not None:
         return EngineReadiness.IDLE
     age = _engine_age_s(state, now)
-    if age is None or age < start_limit_s(state):
+    # A load in progress or in wait for a card reads as starting, so no start ceiling applies.
+    if age is None or age < cold_load_wait_s(_recorded(state)) + _BOOT_TIMEOUT_S:
         return EngineReadiness.IDLE
     return EngineReadiness.FAILED
 

@@ -654,7 +654,7 @@ class TestSync:
         from lilbee.data.ingest import sync
         from lilbee.runtime.progress import EventType
 
-        monkeypatch.setattr("lilbee.data.ingest.pipeline._ENGINE_LOAD_NOTICE_S", 0.01)
+        monkeypatch.setattr("lilbee.data.ingest.pipeline.ENGINE_LOAD_NOTICE_S", 0.01)
         monkeypatch.setattr("lilbee.data.ingest.pipeline.plan_fanout", list)
         monkeypatch.setattr(
             "lilbee.data.ingest.pipeline._require_embedding_model", lambda: time.sleep(0.3)

@@ -2,14 +2,25 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
+import threading
 import time
 from collections.abc import Callable
+from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
+from typer.testing import CliRunner
 
+from lilbee.app.services import set_services
+from lilbee.cli import app as cli_app
+from lilbee.cli import helpers
+from lilbee.cli.commands import search_chat
+from lilbee.core.config import cfg
+from lilbee.data.ingest import pipeline
 from lilbee.providers.base import EngineStalledError, WarmTimeoutError
 from lilbee.providers.fleet import client as client_mod
 from lilbee.providers.fleet import launch_gate
@@ -17,7 +28,10 @@ from lilbee.providers.fleet.client import LlamaServerClient
 from lilbee.providers.fleet.engines.tei import TEI
 from lilbee.providers.fleet.launch_gate import STALL_MARKER
 from lilbee.providers.roles import WorkerRole
+from lilbee.runtime.cancellation import stop_waits_on, wait_abandoned
 from lilbee.runtime.progress import EngineLoadEvent, EventType, SyncDoneEvent
+from lilbee.server.handlers.ingest import sync_stream
+from tests._starting_engine import StartingEngine
 
 _MODEL = "m"
 
@@ -98,6 +112,24 @@ class TestAFirstRequestWaitsWhileTheEngineStarts:
 
         assert len(sent) == 1
 
+    def test_an_abandoned_wait_stops_the_resend(self) -> None:
+        sent: list[str] = []
+        abandoned = threading.Event()
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/running":
+                return _running("starting")
+            sent.append(request.url.path)
+            abandoned.set()
+            raise httpx.ReadTimeout("timed out", request=request)
+
+        client = _client(handler)
+
+        with stop_waits_on(abandoned), pytest.raises(WarmTimeoutError):
+            client.count_tokens("hi")
+
+        assert len(sent) == 1
+
     def test_a_first_rerank_waits_while_the_engine_starts(self) -> None:
         sent: list[str] = []
 
@@ -149,6 +181,13 @@ class TestAStalledEngine:
             "The engine for the model stopped making progress while it loaded, so lilbee "
             "stopped it. Try again. If it happens again, check the engine log."
         )
+
+    def test_the_stall_message_names_the_model(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        client = _premature_exit(monkeypatch, f"{STALL_MARKER}: none for 120 s.")
+        client.model_ref = "org/embedder"
+
+        with pytest.raises(EngineStalledError, match=r"^The engine for org/embedder stopped"):
+            client.count_tokens("hi")
 
     def test_a_marker_of_an_earlier_start_does_not_name_this_exit(
         self, monkeypatch: pytest.MonkeyPatch
@@ -244,24 +283,215 @@ class TestTheNoticeOfASlowCheck:
     async def test_a_check_that_takes_long_reports_the_load(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from lilbee.data.ingest import pipeline
-
         events: list[tuple[EventType, object]] = []
-        monkeypatch.setattr(pipeline, "_ENGINE_LOAD_NOTICE_S", 0.01)
+        monkeypatch.setattr(pipeline, "ENGINE_LOAD_NOTICE_S", 0.01)
         monkeypatch.setattr(pipeline, "_require_embedding_model", lambda: time.sleep(0.3))
 
-        await pipeline._await_embedding_model(lambda kind, data: events.append((kind, data)))
+        await pipeline._await_embedding_model(lambda kind, data: events.append((kind, data)), None)
 
         assert events == [(EventType.ENGINE_LOAD, _EVENT)]
 
     async def test_a_check_that_answers_at_once_reports_nothing(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from lilbee.data.ingest import pipeline
-
         events: list[object] = []
         monkeypatch.setattr(pipeline, "_require_embedding_model", lambda: None)
 
-        await pipeline._await_embedding_model(lambda _kind, data: events.append(data))
+        await pipeline._await_embedding_model(lambda _kind, data: events.append(data), None)
 
         assert events == []
+
+
+class TestACancelDuringTheLoad:
+    @staticmethod
+    def _slow_check(monkeypatch: pytest.MonkeyPatch) -> tuple[threading.Event, threading.Event]:
+        """A model check that waits as the client does; returns (started, gave_up)."""
+        started, gave_up = threading.Event(), threading.Event()
+
+        def check() -> None:
+            started.set()
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                if wait_abandoned():
+                    gave_up.set()
+                    raise WarmTimeoutError("abandoned", wait_s=None)
+                time.sleep(0.01)
+
+        monkeypatch.setattr(pipeline, "_require_embedding_model", check)
+        return started, gave_up
+
+    async def test_a_set_cancel_flag_ends_the_sync_and_the_wait_of_its_thread(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        started, gave_up = self._slow_check(monkeypatch)
+        cancel = threading.Event()
+        waiting = asyncio.ensure_future(
+            pipeline._await_embedding_model(lambda _type, _data: None, cancel)
+        )
+        assert await asyncio.to_thread(started.wait, 5)
+
+        cancel.set()
+
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(waiting, 5)
+        assert await asyncio.to_thread(gave_up.wait, 5)
+
+    async def test_a_cancel_ends_the_sync_while_a_request_is_still_in_flight(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        started, answered = threading.Event(), threading.Event()
+
+        def check() -> None:
+            started.set()
+            answered.wait(30)
+
+        monkeypatch.setattr(pipeline, "_require_embedding_model", check)
+        cancel = threading.Event()
+        waiting = asyncio.ensure_future(
+            pipeline._await_embedding_model(lambda _type, _data: None, cancel)
+        )
+        assert await asyncio.to_thread(started.wait, 5)
+
+        cancel.set()
+
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(asyncio.shield(waiting), 5)
+            assert waiting.done()
+        finally:
+            answered.set()
+
+    async def test_a_cancelled_task_ends_the_wait_of_its_thread(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        started, gave_up = self._slow_check(monkeypatch)
+        waiting = asyncio.ensure_future(
+            pipeline._await_embedding_model(lambda _type, _data: None, None)
+        )
+        assert await asyncio.to_thread(started.wait, 5)
+
+        waiting.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        assert await asyncio.to_thread(gave_up.wait, 5)
+
+
+class TestAClosedSyncStreamDuringTheLoad:
+    async def test_the_real_sync_ends_and_sends_no_more_requests(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        engine = StartingEngine()
+        (tmp_path / "a.txt").write_text("Bees store nectar in wax cells.", encoding="utf-8")
+        monkeypatch.setattr(cfg, "documents_dir", tmp_path)
+        monkeypatch.setattr(pipeline, "_require_embedding_model", engine.check)
+        monkeypatch.setattr(pipeline, "plan_fanout", list)
+        monkeypatch.setattr(pipeline, "ENGINE_LOAD_NOTICE_S", 0.05)
+        stream = sync_stream()
+
+        async def until_the_load_is_announced() -> None:
+            async for frame in stream:
+                if frame.startswith(f"event: {EventType.ENGINE_LOAD}"):
+                    return
+            raise AssertionError("the stream ended without the notice")
+
+        await asyncio.wait_for(until_the_load_is_announced(), 30)
+        assert await asyncio.to_thread(engine.resent.wait, 5)
+
+        await asyncio.wait_for(stream.aclose(), 10)
+
+        assert await asyncio.to_thread(engine.sends_no_more)
+
+
+class TestTheNoticeOfAQuery:
+    @staticmethod
+    def _cold_engine(monkeypatch: pytest.MonkeyPatch, count: Callable[[str], int]) -> None:
+        provider = SimpleNamespace(role_ready=lambda _role: False)
+        services = SimpleNamespace(provider=provider)
+        set_services(services)
+        monkeypatch.setattr("lilbee.data.extract.chunk.count_embed_tokens", count)
+
+    def test_a_slow_load_is_said_on_stderr(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        said = threading.Event()
+
+        def count(_text: str) -> int:
+            said.wait(0.5)
+            return 1
+
+        monkeypatch.setattr(helpers, "ENGINE_LOAD_NOTICE_S", 0.01)
+        self._cold_engine(monkeypatch, count)
+
+        helpers.wait_for_embed_engine()
+
+        shown = capsys.readouterr()
+        assert " ".join(shown.err.split()) == _MESSAGE
+        assert shown.out == ""
+
+    def test_a_quick_load_says_nothing(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        counted: list[str] = []
+        self._cold_engine(monkeypatch, lambda text: counted.append(text) or 1)
+
+        helpers.wait_for_embed_engine()
+
+        assert counted == ["\n"]
+        assert capsys.readouterr().err == ""
+
+    def test_a_failed_load_is_left_to_the_query(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def count(_text: str) -> int:
+            raise WarmTimeoutError("slow", wait_s=1.0)
+
+        self._cold_engine(monkeypatch, count)
+
+        helpers.wait_for_embed_engine()
+
+    def test_a_ready_engine_gets_no_request(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        services = SimpleNamespace(provider=SimpleNamespace(role_ready=lambda _role: True))
+        set_services(services)
+        monkeypatch.setattr(
+            "lilbee.data.extract.chunk.count_embed_tokens",
+            lambda _text: pytest.fail("counted"),
+        )
+
+        helpers.wait_for_embed_engine()
+
+
+_ANSWER = SimpleNamespace(
+    answer="In wax cells.",
+    sources=[],
+    cited_sources=[],
+    retrieval_query=None,
+    dropped_sources=[],
+    degraded=[],
+)
+
+
+class TestAQueryCommandSaysTheModelLoads:
+    @pytest.mark.parametrize("command", ["search", "ask"])
+    def test_the_notice_is_on_stderr_and_the_json_stays_whole(
+        self, monkeypatch: pytest.MonkeyPatch, command: str
+    ) -> None:
+        said = threading.Event()
+        searcher = SimpleNamespace(
+            search_report=lambda *_args, **_kwargs: SimpleNamespace(rows=[], degraded=[]),
+            ask_raw=lambda *_args, **_kwargs: _ANSWER,
+        )
+        services = SimpleNamespace(
+            searcher=searcher, provider=SimpleNamespace(role_ready=lambda _role: False)
+        )
+        set_services(services)
+        monkeypatch.setattr(search_chat, "_prepare_ask", lambda **_kwargs: None)
+        monkeypatch.setattr(helpers, "ENGINE_LOAD_NOTICE_S", 0.01)
+        monkeypatch.setattr(
+            "lilbee.data.extract.chunk.count_embed_tokens", lambda _text: said.wait(0.5)
+        )
+        monkeypatch.setattr(cfg, "json_mode", False)
+
+        result = CliRunner().invoke(cli_app, ["--json", command, "Where is nectar?"])
+
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout)["command"] == command
+        assert " ".join(result.stderr.split()) == _MESSAGE

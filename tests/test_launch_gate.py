@@ -112,33 +112,74 @@ def _process_runs(pid: int) -> bool:
 
 
 class TestProgressWatch:
-    """A load makes progress when its tree uses CPU time or grows in memory."""
+    """A load makes progress when a process of its tree uses CPU time, grows or reads."""
 
     @staticmethod
     def _stalled_after(
-        monkeypatch: pytest.MonkeyPatch, usages: list[tuple[float, int]]
+        monkeypatch: pytest.MonkeyPatch,
+        usages: list[dict[tuple[int, float], launch_gate._Usage]],
+        times: list[int] | None = None,
     ) -> list[bool]:
-        """The verdict at each sample, one sample every 10 s, with a 25 s window."""
-        clock = iter(range(0, 10 * (len(usages) + 1), 10))
+        """The verdict at each sample with a 25 s window, one sample every 10 s by default."""
+        clock = iter([0, *(times or range(10, 10 * (len(usages) + 1), 10))])
         samples = iter(usages)
         monkeypatch.setattr(launch_gate, "time", SimpleNamespace(monotonic=lambda: next(clock)))
         monkeypatch.setattr(launch_gate, "_tree_usage", lambda _pid: next(samples))
         watch = launch_gate._ProgressWatch(1, 25.0)
         return [watch.stalled() for _ in usages]
 
+    @staticmethod
+    def _one(
+        cpu_s: float | None = 0.0, resident: int | None = 0, read: int | None = 0
+    ) -> dict[tuple[int, float], launch_gate._Usage]:
+        return {(1, 0.0): launch_gate._Usage(cpu_s, resident, read)}
+
     def test_cpu_time_is_progress(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        usages = [(float(second), 0) for second in (2, 4, 6, 8, 10)]
+        usages = [self._one(cpu_s=second) for second in (2, 4, 6, 8, 10)]
         assert self._stalled_after(monkeypatch, usages) == [False] * 5
 
     def test_memory_growth_is_progress(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        usages = [(0.0, steps * launch_gate._PROGRESS_BYTES) for steps in (1, 2, 3, 4, 5)]
+        usages = [self._one(resident=n * launch_gate._PROGRESS_BYTES) for n in range(1, 6)]
+        assert self._stalled_after(monkeypatch, usages) == [False] * 5
+
+    def test_reading_is_progress(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        usages = [self._one(read=n * launch_gate._PROGRESS_BYTES) for n in range(1, 6)]
         assert self._stalled_after(monkeypatch, usages) == [False] * 5
 
     def test_a_tree_that_only_idles_stalls_after_the_window(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        usages = [(5.0, 0), (5.1, 4096), (5.2, 8192), (5.3, 8192)]
+        usages = [self._one(cpu) for cpu in (5.0, 5.1, 5.2, 5.3)]
         assert self._stalled_after(monkeypatch, usages) == [False, False, False, True]
+
+    def test_the_exit_of_a_busy_helper_does_not_hide_the_work_of_the_engine(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        big = 100 * launch_gate._PROGRESS_BYTES
+        helper = {2: launch_gate._Usage(100.0, big, big)}
+        usages = [{**self._one(), **helper}]
+        usages += [self._one(cpu_s=second) for second in (2, 4, 6, 8, 10)]
+        assert self._stalled_after(monkeypatch, usages) == [False] * 6
+
+    def test_a_pause_between_two_samples_is_not_a_stall(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        usages = [self._one(5.0)] * 5
+        times = [10, 20, 9000, 9010, 9020]
+        assert self._stalled_after(monkeypatch, usages, times) == [False] * 5
+
+    def test_counts_that_cannot_be_read_never_stall_a_load(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        usages = [self._one(None, None, None)] * 5
+        assert self._stalled_after(monkeypatch, usages) == [False] * 5
+
+    def test_a_new_process_under_an_old_number_counts_from_zero(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        usages = [{(1, 0.0): launch_gate._Usage(100.0, 0, 0)}]
+        usages += [{(1, 9.0): launch_gate._Usage(cpu_s, 0, 0)} for cpu_s in (2, 4, 6, 8)]
+        assert self._stalled_after(monkeypatch, usages) == [False] * 5
 
     def test_no_sample_is_read_before_the_sample_interval(
         self, monkeypatch: pytest.MonkeyPatch
@@ -149,7 +190,139 @@ class TestProgressWatch:
     def test_a_process_that_is_gone_uses_nothing(self) -> None:
         done = subprocess.Popen([sys.executable, "-c", ""])
         done.wait()
-        assert launch_gate._tree_usage(done.pid) == (0.0, 0)
+        assert launch_gate._tree_usage(done.pid) == {}
+
+    def test_a_process_whose_reads_are_refused_still_reports_its_cpu_time(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def refuse(_process: psutil.Process) -> int:
+            raise psutil.AccessDenied()
+
+        monkeypatch.setattr(launch_gate, "_read_bytes", refuse)
+        [usage] = [
+            one
+            for (pid, _), one in launch_gate._tree_usage(os.getpid()).items()
+            if pid == os.getpid()
+        ]
+        assert usage.cpu_s > 0 and usage.read is None
+
+
+class _FakeProcess:
+    """A psutil process of a tree: its usage, its children and whether it is already gone."""
+
+    def __init__(
+        self,
+        pid: int,
+        *,
+        user: float = 0.0,
+        system: float = 0.0,
+        rss: int = 0,
+        gone: bool = False,
+        hidden: bool = False,
+        below: tuple[_FakeProcess, ...] = (),
+    ) -> None:
+        self.pid = pid
+        self._times = SimpleNamespace(user=user, system=system)
+        self._rss = rss
+        self._gone = gone
+        self._hidden = hidden
+        self._below = below
+        self.killed = False
+
+    def children(self, recursive: bool = False) -> list[_FakeProcess]:
+        found = list(self._below)
+        if recursive:
+            found += [deep for child in self._below for deep in child.children(recursive=True)]
+        return found
+
+    def _alive(self) -> None:
+        if self._gone:
+            raise psutil.NoSuchProcess(self.pid)
+
+    def create_time(self) -> float:
+        self._alive()
+        return 100.0 + self.pid
+
+    def _readable(self) -> None:
+        self._alive()
+        if self._hidden:
+            raise psutil.AccessDenied(self.pid)
+
+    def cpu_times(self) -> SimpleNamespace:
+        self._readable()
+        return self._times
+
+    def memory_info(self) -> SimpleNamespace:
+        self._readable()
+        return SimpleNamespace(rss=self._rss)
+
+    def kill(self) -> None:
+        self._alive()
+        self.killed = True
+
+
+class TestTheTreeOfTheEngine:
+    """The gate reads and kills every process below the engine, also one that just ended."""
+
+    def test_every_process_of_the_tree_reports_its_own_usage(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        grandchild = _FakeProcess(3, user=7.0, system=1.0, rss=30)
+        child = _FakeProcess(2, user=3.0, system=2.0, rss=20, below=(grandchild,))
+        ended = _FakeProcess(4, gone=True)
+        root = _FakeProcess(1, user=1.0, system=0.5, rss=10, below=(ended, child))
+        monkeypatch.setattr(launch_gate.psutil, "Process", lambda _pid: root)
+        monkeypatch.setattr(launch_gate, "_read_bytes", lambda process: process.pid * 100)
+
+        assert launch_gate._tree_usage(1) == {
+            (1, 101.0): launch_gate._Usage(1.5, 10, 100),
+            (2, 102.0): launch_gate._Usage(5.0, 20, 200),
+            (3, 103.0): launch_gate._Usage(8.0, 30, 300),
+        }
+
+    def test_a_count_that_cannot_be_read_is_unknown(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        root = _FakeProcess(1, hidden=True)
+        monkeypatch.setattr(launch_gate.psutil, "Process", lambda _pid: root)
+        monkeypatch.setattr(launch_gate, "_read_bytes", lambda _process: None)
+
+        assert launch_gate._tree_usage(1) == {(1, 101.0): launch_gate._Usage(None, None, None)}
+
+    def test_the_kill_reaches_a_grandchild_past_a_process_that_ended(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        grandchild = _FakeProcess(3)
+        ended = _FakeProcess(2, gone=True, below=(grandchild,))
+        monkeypatch.setattr(
+            launch_gate.psutil, "Process", lambda _pid: _FakeProcess(1, below=(ended,))
+        )
+        engine = _FakeProcess(1)
+
+        launch_gate._kill_tree(engine)
+
+        assert grandchild.killed and engine.killed
+
+    def test_an_engine_that_is_gone_from_the_process_list_is_still_killed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def gone(pid: int) -> _FakeProcess:
+            raise psutil.NoSuchProcess(pid)
+
+        monkeypatch.setattr(launch_gate.psutil, "Process", gone)
+        engine = _FakeProcess(1)
+
+        launch_gate._kill_tree(engine)
+
+        assert engine.killed
+
+    def test_the_command_line_hands_the_stall_window_to_the_run_as_a_number(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen: dict[str, object] = {}
+        monkeypatch.setattr(launch_gate, "run", lambda _argv, **kwargs: seen.update(kwargs) or 0)
+
+        launch_gate.main(["--port", "1", "--stall-s", "2.5", "--", "engine"])
+
+        assert seen["stall_s"] == 2.5
 
 
 def _lock_is_held(path: Path) -> bool:

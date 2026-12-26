@@ -282,6 +282,11 @@ def health_check_timeout_s(
     )
 
 
+def cold_load_wait_s(launches: list[InstanceLaunch]) -> int:
+    """The longest time one of *launches* may load without progress."""
+    return max(map(_stall_window_s, launches), default=max(_COLD_LOAD_FLOOR_S.values()))
+
+
 def _start_ceiling_s(launch: InstanceLaunch) -> int:
     """Longest one launch may take to start while it makes progress."""
     return max(_START_CEILING_S, _stall_window_s(launch))

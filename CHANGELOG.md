@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-lilbee no longer gives up on an engine that only loads slowly. Before, an embedding model that needed more than two minutes to load, for example on a slow processor, failed the sync and told you to set a smaller `chunk_size`. Now lilbee waits while the engine uses the processor or grows in memory, for up to one hour, and `lilbee sync` and the terminal app say that the model is still loading. An engine that stops making progress is still stopped after the same wait as before, and the error says so.
+lilbee no longer gives up on an engine that only loads slowly. Before, an embedding model that needed more than two minutes to load, for example on a slow processor, failed the sync and told you to set a smaller `chunk_size`. Now lilbee waits while the engine uses the processor, reads its files or grows in memory, for up to one hour, and `lilbee sync`, `lilbee ask`, `lilbee search` and the terminal app say that the model is still loading. An engine that stops making progress is still stopped after the same wait as before, and the error says so.
 
 lilbee now uses gguf-parser [v0.32.1](https://github.com/gpustack/gguf-parser-go/releases/tag/v0.32.1).
 

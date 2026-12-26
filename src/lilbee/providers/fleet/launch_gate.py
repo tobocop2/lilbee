@@ -5,8 +5,9 @@ card the engine allocates on, starts the engine, and releases the locks when the
 answers its health endpoint or exits. Two engines that load on one card therefore read
 the free memory of that card one after the other, never both before either has allocated.
 
-While the engine loads, its process tree has to use CPU time or grow in memory. An engine
-that does neither for the stall window is killed, and one line on stderr says why.
+While the engine loads, a process of its tree has to use CPU time, grow in memory or read.
+An engine that does none of these for the stall window is killed, and one line on stderr
+says why.
 
 Every launch takes the host-wide lock first, then tries its card locks without waiting,
 and releases the host-wide lock; if a card is busy it frees what it took and retries. A
@@ -38,7 +39,7 @@ from collections.abc import Sequence
 from contextlib import ExitStack
 from pathlib import Path
 from types import FrameType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import psutil
 from filelock import FileLock, Timeout
@@ -58,10 +59,12 @@ HEALTH_PATH_FLAG = "--health-path"
 STALL_FLAG = "--stall-s"
 # The start of the stderr line that names a killed stalled load; the client reads it.
 STALL_MARKER = "lilbee: the engine stopped making progress while it loaded"
-# The least growth of CPU time or of resident memory that counts as progress.
+# The least CPU time, and the least memory growth or reading, that counts as progress.
 _PROGRESS_CPU_S = 1.0
 _PROGRESS_BYTES = 16 * 1024 * 1024
 _SAMPLE_S = 1.0
+# A longer gap between two samples is a paused host, and the stall window starts again.
+_PAUSE_S = 10.0
 _HEALTH_HOST = "127.0.0.1"
 _POLL_S = 0.1
 _RETRY_S = 0.05
@@ -168,44 +171,115 @@ def read_nvidia_cards() -> list[NvidiaCard]:
     return cards()
 
 
-def _tree_usage(pid: int) -> tuple[float, int]:
-    """CPU seconds and resident bytes of *pid* and every descendant; zeros when it is gone."""
-    cpu_s, resident = 0.0, 0
+class _Usage(NamedTuple):
+    """What one process has used; None is a count that the system does not give."""
+
+    cpu_s: float | None
+    resident: int | None
+    read: int | None
+
+
+class _Counts(NamedTuple):
+    """CPU seconds, resident bytes and bytes read, as sums."""
+
+    cpu_s: float
+    resident: int
+    read: int
+
+
+_NOTHING = _Counts(0.0, 0, 0)
+# A process by its number and its start time, so a reused number is a new process.
+_ProcessKey = tuple[int, float]
+
+
+def _read_bytes(process: psutil.Process) -> int | None:
+    """Bytes *process* has read; None where the system does not count them."""
+    if sys.platform == "darwin":  # pragma: no cover - macOS counts no reads per process
+        return None
+    counters = process.io_counters()
+    if sys.platform == "linux":
+        # Also counts reads that the page cache or a network file system served.
+        return int(counters.read_chars)
+    return int(counters.read_bytes)  # pragma: no cover - Windows counts every read here
+
+
+def _usage_of(process: psutil.Process) -> _Usage:
+    """Each count of *process* that can be read."""
+    cpu_s = resident = read = None
+    with contextlib.suppress(psutil.Error):
+        times = process.cpu_times()
+        cpu_s = times.user + times.system
+    with contextlib.suppress(psutil.Error):
+        resident = process.memory_info().rss
+    with contextlib.suppress(psutil.Error):
+        read = _read_bytes(process)
+    return _Usage(cpu_s, resident, read)
+
+
+def _tree_usage(pid: int) -> dict[_ProcessKey, _Usage]:
+    """The usage of *pid* and of every descendant; empty when it is gone."""
+    usage: dict[_ProcessKey, _Usage] = {}
     try:
         root = psutil.Process(pid)
         processes = [root, *root.children(recursive=True)]
     except psutil.Error:
-        return cpu_s, resident
+        return usage
     for process in processes:
         with contextlib.suppress(psutil.Error):
-            times = process.cpu_times()
-            cpu_s += times.user + times.system
-            resident += process.memory_info().rss
-    return cpu_s, resident
+            usage[(process.pid, process.create_time())] = _usage_of(process)
+    return usage
 
 
 class _ProgressWatch:
-    """When the process tree of one load last used CPU time or grew in memory."""
+    """How long the process tree of one load has gone without progress.
+
+    Progress is what each process used since it was last seen, added up: a new
+    process counts from zero, and an ended one takes nothing away.
+    """
 
     def __init__(self, pid: int, stall_s: float) -> None:
         self._pid = pid
         self._stall_s = stall_s
-        self._cpu_s = 0.0
-        self._resident = 0
-        self._since = self._sampled = time.monotonic()
+        self._peaks: dict[_ProcessKey, _Counts] = {}
+        self._gain = _NOTHING
+        self._idle_s = 0.0
+        self._sampled = time.monotonic()
 
     def stalled(self) -> bool:
         """Whether the tree made no progress for the whole stall window."""
         now = time.monotonic()
-        if now - self._sampled < _SAMPLE_S:
+        step = now - self._sampled
+        if step < _SAMPLE_S:
             return False
         self._sampled = now
-        cpu_s, resident = _tree_usage(self._pid)
-        if cpu_s >= self._cpu_s + _PROGRESS_CPU_S or resident >= self._resident + _PROGRESS_BYTES:
-            self._cpu_s = max(cpu_s, self._cpu_s)
-            self._resident = max(resident, self._resident)
-            self._since = now
-        return now - self._since >= self._stall_s
+        usage = _tree_usage(self._pid)
+        self._add(usage)
+        gain = self._gain
+        progressed = gain.cpu_s >= _PROGRESS_CPU_S or (
+            max(gain.resident, gain.read) >= _PROGRESS_BYTES
+        )
+        if progressed or step > _PAUSE_S:
+            self._gain = _NOTHING
+            self._idle_s = 0.0
+        elif any(count is not None for one in usage.values() for count in one):
+            self._idle_s += step
+        return self._idle_s >= self._stall_s
+
+    def _add(self, usage: dict[_ProcessKey, _Usage]) -> None:
+        """Add what each process used above its own peak to the gain since the last progress."""
+        for key, now in usage.items():
+            peak = self._peaks.get(key, _NOTHING)
+            high = _Counts(
+                max(now.cpu_s or 0.0, peak.cpu_s),
+                max(now.resident or 0, peak.resident),
+                max(now.read or 0, peak.read),
+            )
+            self._gain = _Counts(
+                self._gain.cpu_s + high.cpu_s - peak.cpu_s,
+                self._gain.resident + high.resident - peak.resident,
+                self._gain.read + high.read - peak.read,
+            )
+            self._peaks[key] = high
 
 
 def _kill_tree(child: subprocess.Popen[bytes]) -> None:

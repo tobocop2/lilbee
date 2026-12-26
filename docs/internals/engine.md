@@ -509,8 +509,11 @@ chooses one.
   server runs in its own process group and claims
   its port at spawn (no racy batch allocation). Readiness is `/health` (200 only once
   the model loads). Each launch runs under the launch gate, which watches the engine's
-  process tree while it loads. An engine that uses no CPU time and does not grow in memory
-  for its stall window is killed, and the error says that it stopped making progress. The
+  process tree while it loads. An engine that uses no CPU time, reads nothing and does not grow in memory
+  for its stall window is killed, and the error says that it stopped making progress. A pause
+  of the gate itself, such as a frozen container, starts the window again. macOS counts no
+  reads per process, so only CPU time and memory count there. Work in a process outside the
+  engine's tree is not seen. The
   stall window scales with the model's weights at a conservative disk rate (ten minutes at
   the least, two minutes for the embedder, whose small weights load in seconds). The plan
   times a short read of each model file (at most 64 MiB or one second). When half the

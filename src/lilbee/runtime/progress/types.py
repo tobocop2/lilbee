@@ -252,6 +252,13 @@ class SyncWaitEvent(BaseModel):
     pid: int | None = None
 
 
+# A wait for the embedding engine that lasts longer than this is announced.
+ENGINE_LOAD_NOTICE_S = 5.0
+ENGINE_LOAD_MESSAGE = (
+    "Loading the embedding model. This can take several minutes on a slow computer."
+)
+
+
 class EngineLoadEvent(BaseModel):
     """Emitted when a sync starts to wait for the embedding engine to load."""
 

@@ -42,6 +42,7 @@ from lilbee.cli.helpers import (
     is_interactive_terminal,
     json_output,
     print_prefixed,
+    wait_for_embed_engine,
 )
 from lilbee.cli.log_routing import route_diagnostics_to_log_file
 from lilbee.core.config import cfg
@@ -239,6 +240,7 @@ def search(
 
     err = announce_cold_start(WorkerRole.EMBED, str(cfg.embedding_model))
     try:
+        wait_for_embed_engine()
         report = get_services().searcher.search_report(
             query,
             top_k=min(top_k or cfg.top_k, _MAX_TOP_K),
@@ -356,6 +358,7 @@ def ask(
     try:
         _prepare_ask(no_sync=no_sync)
         chunk_type = scope_to_chunk_type(scope)
+        wait_for_embed_engine()
 
         if cfg.json_mode:
             result = get_services().searcher.ask_raw(question, chunk_type=chunk_type)

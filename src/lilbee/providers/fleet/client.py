@@ -85,7 +85,7 @@ from lilbee.providers.reasoning_limit import (
 from lilbee.providers.roles import RerankMode
 from lilbee.providers.truncation import note_cut_to_limit, note_truncated
 from lilbee.runtime.asyncio_loop import run_main
-from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
+from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError, wait_abandoned
 from lilbee.runtime.daemon_call import DaemonCall
 from lilbee.runtime.sleep_hold import PROCESS_HOLD
 from lilbee.runtime.vc_runtime import VC_REDIST_URL, dll_not_found_status
@@ -1323,7 +1323,7 @@ class LlamaServerClient:
             try:
                 result = call()
             except httpx.TimeoutException as exc:
-                if self._closing.is_set() or not self._engine_starting():
+                if self._closing.is_set() or wait_abandoned() or not self._engine_starting():
                     raise self._warm_timeout_error(self._timeout) from exc
                 log.info("The engine for %s is still loading.", _model_subject(self.model_ref))
                 continue

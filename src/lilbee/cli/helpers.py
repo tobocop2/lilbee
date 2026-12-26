@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import sys
+import threading
 from collections.abc import Callable, Generator, Iterable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -31,6 +33,7 @@ from lilbee.providers.fleet.redact import redact_output
 from lilbee.runtime.asyncio_loop import run_main
 from lilbee.runtime.console import PlainConsole, styled
 from lilbee.runtime.lock import LibraryUnlockableError
+from lilbee.runtime.progress import ENGINE_LOAD_MESSAGE, ENGINE_LOAD_NOTICE_S
 
 if TYPE_CHECKING:
     from lilbee.cli.sync import SyncStatus
@@ -115,6 +118,32 @@ def _follow_low_memory(err: PlainConsole) -> None:
     for running in low_memory_roles():
         say(running.notice)
     get_services().provider.add_low_memory_listener(on_short)
+
+
+def wait_for_embed_engine() -> None:
+    """Start a cold embedding engine before a query, and say on stderr when it takes long."""
+    from lilbee.app.services import get_services
+    from lilbee.data.extract.chunk import count_embed_tokens
+    from lilbee.providers.base import ProviderError
+    from lilbee.providers.roles import WorkerRole
+
+    if get_services().provider.role_ready(WorkerRole.EMBED):
+        return
+    notice = threading.Timer(
+        ENGINE_LOAD_NOTICE_S,
+        PlainConsole(stderr=True).print,
+        args=(ENGINE_LOAD_MESSAGE,),
+        kwargs={"style": theme.MUTED, "soft_wrap": True},
+    )
+    notice.daemon = True
+    notice.start()
+    try:
+        # The query that follows meets the same failure and reports it or falls back.
+        with contextlib.suppress(ProviderError):
+            count_embed_tokens("\n")
+    finally:
+        notice.cancel()
+        notice.join()
 
 
 def announce_ready(err: PlainConsole | None, role: object) -> None:

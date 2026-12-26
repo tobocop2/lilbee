@@ -872,7 +872,7 @@ def _readiness_state(
 
 
 class TestEngineReadiness:
-    _deadline = sm.health_check_timeout_s([_launch(WorkerRole.CHAT)]) + sm._BOOT_TIMEOUT_S
+    _deadline = sm.cold_load_wait_s([_launch(WorkerRole.CHAT)]) + sm._BOOT_TIMEOUT_S
 
     def _listing(self, monkeypatch: pytest.MonkeyPatch, *states: str) -> None:
         running = {"running": [{"model": f"m{i}", "state": s} for i, s in enumerate(states)]}
@@ -987,15 +987,15 @@ class TestEngineReadiness:
         state = sm.SwapState(
             pid=1, pgid=None, created_at=0.0, proxy_port=4100, launches=(heavy.to_state(),)
         )
-        slow = sm.health_check_timeout_s([heavy]) + sm._BOOT_TIMEOUT_S
+        slow = sm.cold_load_wait_s([heavy]) + sm._BOOT_TIMEOUT_S
         assert slow > self._deadline
         assert sm.engine_readiness(state, now=slow - 1) is sm.EngineReadiness.IDLE
         assert sm.engine_readiness(state, now=slow) is sm.EngineReadiness.FAILED
 
-    def test_the_deadline_of_a_recorded_launch_is_the_start_ceiling(
+    def test_the_deadline_follows_the_recorded_read_rate(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # A record is not called failed while a load that makes progress may still run.
+        # A record from a slow volume is not called failed before its own load wait.
         self._listing(monkeypatch)
         slow_volume = InstanceLaunch(
             role=WorkerRole.CHAT,
@@ -1008,7 +1008,7 @@ class TestEngineReadiness:
         state = sm.SwapState(
             pid=1, pgid=None, created_at=0.0, proxy_port=4100, launches=(slow_volume.to_state(),)
         )
-        deadline = 3600 + sm._BOOT_TIMEOUT_S
+        deadline = 1638 + sm._BOOT_TIMEOUT_S
         assert sm.engine_readiness(state, now=deadline - 1) is sm.EngineReadiness.IDLE
         assert sm.engine_readiness(state, now=deadline) is sm.EngineReadiness.FAILED
 
@@ -1039,7 +1039,7 @@ class TestEngineReadiness:
         state = sm.SwapState(
             pid=1, pgid=None, created_at=0.0, proxy_port=4100, launches=({"role": "chat"},)
         )
-        ceiling = sm.health_check_timeout_s([]) + sm._BOOT_TIMEOUT_S
+        ceiling = sm.cold_load_wait_s([]) + sm._BOOT_TIMEOUT_S
         assert sm.engine_readiness(state, now=ceiling - 1) is sm.EngineReadiness.IDLE
         assert sm.engine_readiness(state, now=ceiling) is sm.EngineReadiness.FAILED
 
