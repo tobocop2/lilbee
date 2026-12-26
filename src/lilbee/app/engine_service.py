@@ -733,18 +733,26 @@ def _bundled_backend(name: EngineName) -> str:
     return pack_backend(runnable.session_host()) if name is EngineName.LLAMA else ""
 
 
-def engine_options(model: str, reads: EngineReads | None = None) -> list[EngineOption]:
+def engine_options(
+    model: str, reads: EngineReads | None = None, role: WorkerRole | None = None
+) -> list[EngineOption]:
     """The rows a surface shows to choose the engine of *model*: ``auto``, then each engine.
 
     An engine row appears for an engine that loads the format of *model* and that the host
-    gate lets this host run, whether or not a build of it is installed. A caller that asks
-    for many models passes one ``read_engines()`` result, so the store is read once.
+    gate lets this host run, whether or not a build of it is installed. With *role*, only an
+    engine that can serve the role appears. A caller that asks for many models passes one
+    ``read_engines()`` result, so the store is read once.
     """
     fmt = model_format(model)
     reads = reads or read_engines()
-    rows = [EngineOption(AUTO, auto_now=_auto_now(model, reads))]
+    auto_now = _auto_now(model, reads)
+    if role is not None and auto_now is not None and not choice.offers_role(auto_now, role, fmt):
+        auto_now = None
+    rows = [EngineOption(AUTO, auto_now=auto_now)]
     for name, adapter in choice.ADAPTERS.items():
         if fmt not in adapter.formats:
+            continue
+        if role is not None and not choice.offers_role(name, role, fmt):
             continue
         if name in reads.offered:
             backend = reads.backends.get(str(name)) or _bundled_backend(name)

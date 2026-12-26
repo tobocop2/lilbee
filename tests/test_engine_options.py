@@ -15,6 +15,7 @@ from lilbee.providers.fleet.engines import choice
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.host_gate import PASS, HostGate
 from lilbee.providers.fleet.host_caps import collect
+from lilbee.providers.roles import WorkerRole
 from tests.conformance.fake_adapter import BundledFakeAdapter
 
 GGUF = "org/repo/file.gguf"
@@ -40,6 +41,20 @@ def _linux_cpu_host(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _rows(model: str) -> dict[str, engine_service.EngineOption]:
     return {option.name: option for option in engine_service.engine_options(model)}
+
+
+def test_an_engine_that_does_not_serve_the_role_is_not_offered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _ChatOnly(_Gguf):
+        served_roles = frozenset({WorkerRole.CHAT})
+
+    monkeypatch.setitem(choice.ADAPTERS, EngineName.LLAMA, _ChatOnly())  # type: ignore[arg-type]
+    chat = engine_service.engine_options(GGUF, role=WorkerRole.CHAT)
+    embed = engine_service.engine_options(GGUF, role=WorkerRole.EMBED)
+    assert "llama.cpp" in [option.name for option in chat]
+    assert "llama.cpp" not in [option.name for option in embed]
+    assert (chat[0].auto_now, embed[0].auto_now) == ("llama.cpp", None)
 
 
 def test_the_first_row_is_auto_and_names_the_engine_auto_picks() -> None:

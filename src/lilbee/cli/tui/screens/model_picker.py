@@ -38,6 +38,7 @@ from lilbee.core.config import cfg
 from lilbee.core.config.enums import EngineSetting
 from lilbee.providers.fleet.engines.choice import AUTO, NoEngineError, loadable_refs
 from lilbee.providers.model_ref import routes_to_native_model
+from lilbee.providers.roles import MODEL_FIELD_TO_ROLE
 
 if TYPE_CHECKING:
     from lilbee.cli.tui.app import LilbeeApp
@@ -317,7 +318,11 @@ class ModelPickerModal(Dialog[str | None]):
             subtitle=self._options.labels.get(ref, ref),
             model=ref,
             current=self._options.engines.get(ref, (None, False))[0] or None,
-            options=engine_service.engine_options(ref) if native else [],
+            options=engine_service.engine_options(
+                ref, role=MODEL_FIELD_TO_ROLE[config_key_for_scope(self._scope)]
+            )
+            if native
+            else [],
             picked=answered,
             notice=notice,
         )
