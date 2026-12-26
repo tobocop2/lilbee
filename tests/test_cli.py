@@ -8755,7 +8755,7 @@ class TestSelfCheck:
     """
 
     @staticmethod
-    def _patch_self_check(*, chat_text: str = " 4", embed_dims: int = 768):
+    def _patch_self_check(*, chat_text: str = " Paris", embed_dims: int = 768):
         """Patch ``_self_check_chat`` and ``_self_check_embed`` with stub results."""
         return (
             mock.patch(
@@ -8902,7 +8902,7 @@ class TestSelfCheck:
         assert result.exit_code == 0, result.output
         payload = json.loads(result.stdout.strip().splitlines()[-1])
         assert payload["ok"] is True
-        assert payload["chat_response"] == " 4"
+        assert payload["chat_response"] == " Paris"
         assert payload["chat_model"] == str(chat)
         assert payload["embedding_dims"] == 768
         assert set(payload["provider"]) == {
@@ -9144,7 +9144,7 @@ class TestSelfCheck:
         chat.write_bytes(b"chat")
         with mock.patch(
             "lilbee.cli.commands.setup._self_check_chat",
-            return_value=(" ok", _unknown_device()),
+            return_value=("Paris", _unknown_device()),
         ) as check_chat:
             result = runner.invoke(
                 app,
@@ -9170,7 +9170,7 @@ class TestSelfCheck:
         with (
             mock.patch(
                 "lilbee.cli.commands.setup._self_check_chat",
-                return_value=(" ok", _unknown_device()),
+                return_value=("Paris", _unknown_device()),
             ) as check_chat,
             mock.patch(
                 "lilbee.cli.commands.setup._self_check_embed",
@@ -9277,7 +9277,7 @@ class TestSelfCheck:
         with (
             mock.patch(
                 "lilbee.cli.commands.setup._self_check_chat",
-                return_value=(" 4", _unknown_device()),
+                return_value=(" Paris", _unknown_device()),
             ),
             mock.patch(
                 "lilbee.cli.commands.setup._self_check_embed",
@@ -9308,7 +9308,7 @@ class TestSelfCheck:
         with (
             mock.patch(
                 "lilbee.cli.commands.setup._self_check_chat",
-                return_value=(" 4", _unknown_device()),
+                return_value=(" Paris", _unknown_device()),
             ),
             mock.patch(
                 "lilbee.cli.commands.setup._self_check_embed",
@@ -9336,7 +9336,7 @@ class TestSelfCheck:
         chat.write_bytes(b"chat")
         emb = tmp_path / "emb.gguf"
         emb.write_bytes(b"emb")
-        chat_patch, embed_patch = self._patch_self_check(chat_text=" hello", embed_dims=384)
+        chat_patch, embed_patch = self._patch_self_check(chat_text=" Paris!", embed_dims=384)
         with (
             chat_patch,
             embed_patch,
@@ -9353,7 +9353,7 @@ class TestSelfCheck:
             )
         assert result.exit_code == 0, result.output
         assert "SELF-CHECK PASSED" in result.output
-        assert "hello" in result.output
+        assert "Paris!" in result.output
         assert "384" in result.output
         assert "Provider:" in result.output
         assert "kv_cache_type=" in result.output

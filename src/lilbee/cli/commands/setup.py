@@ -8,6 +8,8 @@ import functools
 import http.client
 import importlib
 import json
+import math
+import re
 import shutil
 import signal
 import ssl
@@ -45,6 +47,7 @@ from lilbee.runtime.console import styled
 from lilbee.runtime.progress import EventType, SetupProgressEvent
 
 if TYPE_CHECKING:
+    from lilbee.core.vectors import Vector
     from lilbee.providers.fleet.client import LlamaServerClient
     from lilbee.providers.fleet.device_use import DeviceReport
     from lilbee.providers.fleet.swap_manager import SwapManager
@@ -60,6 +63,13 @@ _HUB_ADDRESS_HAS_LOGIN = (
     "The self-check cannot use an HF_ENDPOINT that holds a user name or a password. "
     "Remove that part, or unset HF_ENDPOINT."
 )
+_SELF_CHECK_QUESTION = "What is the capital of France? Answer with one word."
+_SELF_CHECK_ANSWER = "Paris"
+_SELF_CHECK_REPLY_SHOWN = 80
+
+
+class _UnusableAnswerError(RuntimeError):
+    """An engine answered with output that no working model gives."""
 
 
 def _download_tls_context() -> ssl.SSLContext:
@@ -239,14 +249,14 @@ def _self_check_server(
 
 
 def _self_check_chat(model_path: Path, max_tokens: int) -> tuple[str, DeviceReport]:
-    """Request a tiny completion from a one-off llama-swap, report its device, tear down."""
+    """Ask the test question on a one-off llama-swap, report its device, tear down."""
     from lilbee.providers.engine_params import chat_options_to_kwargs
 
     swap, client, work_dir = _self_check_server(WorkerRole.CHAT, model_path)
     try:
         result = client.chat_result(
-            [{"role": "user", "content": "2+2="}],
-            options=chat_options_to_kwargs(aux_options(max_tokens)),
+            [{"role": "user", "content": _SELF_CHECK_QUESTION}],
+            options=chat_options_to_kwargs(aux_options(max_tokens, temperature=0.0)),
             with_defaults=False,
         )
         return result.text, swap.device_report(WorkerRole.CHAT)
@@ -260,7 +270,12 @@ def _self_check_embed(model_path: Path) -> tuple[int, DeviceReport]:
     swap, client, work_dir = _self_check_server(WorkerRole.EMBED, model_path)
     try:
         vectors = client.embed(["test"])
-        dims = len(vectors[0]) if vectors else 0
+        vector: Vector | list[float] = vectors[0] if vectors else []
+        dims = len(vector)
+        if dims and not (all(map(math.isfinite, vector)) and any(vector)):
+            raise _UnusableAnswerError(
+                "The embedding model returned a vector of zeros or of values that are not finite."
+            )
         return dims, swap.device_report(WorkerRole.EMBED)
     finally:
         swap.shutdown()
@@ -287,12 +302,27 @@ def _self_check_leg(
         console.print(Text.assemble(f"Loading {label} model ", str(model_path)), soft_wrap=True)
         result = check(model_path)
     except Exception as exc:
-        _self_check_emit_failure(str(exc) if isinstance(exc, PlacementError) else repr(exc))
+        _self_check_emit_failure(
+            str(exc) if isinstance(exc, (PlacementError, _UnusableAnswerError)) else repr(exc)
+        )
         raise typer.Exit(1) from exc
     finally:
         if download_dir is not None:
             shutil.rmtree(download_dir, ignore_errors=True)
     return result, model_path
+
+
+def _chat_failure(reply: str) -> str | None:
+    """Why *reply* fails the check, or ``None`` when it holds the known answer."""
+    if not reply.strip():
+        return "empty inference response"
+    if re.search(rf"\b{_SELF_CHECK_ANSWER}\b", reply, re.IGNORECASE):
+        return None
+    return (
+        "The chat model did not give the expected answer. "
+        f"Question: {_SELF_CHECK_QUESTION!r}. Expected: {_SELF_CHECK_ANSWER!r}. "
+        f"Reply: {reply.strip()[:_SELF_CHECK_REPLY_SHOWN]!r}"
+    )
 
 
 def _missed_gpu_errors(reports: dict[WorkerRole, tuple[DeviceReport, Path]]) -> list[str]:
@@ -409,10 +439,10 @@ def self_check_cmd(
     nothing suitable is installed does a leg download a pinned tiny model to a
     temp dir, removed when the leg finishes:
 
-    1. **Chat**: ``Qwen3-0.6B-Q8_0.gguf`` (~640MB), spawns a chat server, and
-       requests a tiny completion.
-    2. **Embedding**: ``nomic-embed-text-v1.5.Q4_K_M.gguf`` (~84MB), spawns an
-       embedding server, and requests one embedding vector.
+    1. **Chat**: ``Qwen3-0.6B-Q8_0.gguf`` (~640MB). The reply to one question
+       must hold its known answer.
+    2. **Embedding**: ``nomic-embed-text-v1.5.Q4_K_M.gguf`` (~84MB). One vector
+       must hold finite values that are not all zero.
 
     Exits 0 on success, 1 on any failure. Intended for post-install
     verification and as the end-to-end gate in release CI.
@@ -438,8 +468,9 @@ def self_check_cmd(
             lambda p: _self_check_chat(p, max_tokens),
         )
 
-        if not text.strip():
-            _self_check_emit_failure("empty inference response")
+        failure = _chat_failure(text)
+        if failure is not None:
+            _self_check_emit_failure(failure)
             raise typer.Exit(1)
 
         reports = {WorkerRole.CHAT: (chat_device, chat_path)}

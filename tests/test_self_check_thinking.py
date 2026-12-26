@@ -20,7 +20,7 @@ from lilbee.providers.fleet.engines.llama import LLAMA
 from lilbee.providers.fleet.readback import DeviceEvidence, DeviceUse
 from lilbee.providers.roles import WorkerRole
 
-_ANSWER = "4"
+_ANSWER = "Paris"
 _THOUGHT = "Okay, the user asks for a sum"
 # A thinking model spends this many tokens before its first answer token.
 _THINKING_TOKENS = 200
@@ -117,7 +117,7 @@ def test_the_check_sends_its_own_options_and_not_the_server_defaults(tmp_path: P
 
     assert code == 0, output
     assert requests
-    assert all("temperature" not in body for body in requests)
+    assert all(body["temperature"] == 0.0 for body in requests)
 
 
 def test_an_engine_with_a_thinking_budget_gets_a_budget_of_zero(tmp_path: Path) -> None:
@@ -136,5 +136,5 @@ def test_an_engine_with_no_budget_is_asked_again_when_it_only_thought(tmp_path: 
 
     assert code == 0, output
     # The resend also probes the chat template; only two requests carry the question.
-    asked = [body for body in requests if body["messages"][0]["content"] == "2+2="]
+    asked = [body for body in requests if "capital of France" in body["messages"][0]["content"]]
     assert [len(body["messages"]) for body in asked] == [1, 2]
