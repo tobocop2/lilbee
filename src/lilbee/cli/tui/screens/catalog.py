@@ -14,9 +14,9 @@ from textual import getters, on, work
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Container, Horizontal, VerticalScroll
+from textual.content import Content
 from textual.css.query import NoMatches
 from textual.events import Click, DescendantFocus, MouseScrollDown
-from textual.markup import escape
 from textual.notifications import SeverityLevel
 from textual.screen import Screen
 from textual.timer import Timer
@@ -2193,10 +2193,12 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
             count = msg.CATALOG_LIST_CUT_SHORT.format(count=n_total)
         else:
             count = msg.CATALOG_LIST_COUNT.format(count=n_total)
-        count = escape(self._no_match_note()) or count
-        count += self._hidden_note()
+        note = self._no_match_note()
+        # The note holds the typed search, so it is never read as markup.
+        shown = Content(note) if note else Content.from_markup(count)
         hint = msg.CATALOG_SEARCHING_HF if self._search_in_flight else msg.CATALOG_VIEW_TOGGLE_LIST
-        label.update(f"Sort: {self._sort_column} ({direction})  |  {count}  |  {hint}")
+        head = f"Sort: {self._sort_column} ({direction})  |  "
+        label.update(Content.assemble(head, shown, self._hidden_note(), f"  |  {hint}"))
 
     def _frontier_label_text(self) -> str:
         provider_count = len({r.provider for r in self._frontier_rows})

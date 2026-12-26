@@ -20,7 +20,7 @@ from lilbee.mcp_server import catalog_browse
 from lilbee.providers.fleet.engines import LLAMA
 from lilbee.server.handlers.models import models_catalog
 from lilbee.server.routes.models import models_catalog_route as route
-from tests._async_wait import wait_until
+from tests._async_wait import open_filter, wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost, settle_workers
 from tests.conftest import make_hf_client
 
@@ -114,7 +114,8 @@ async def test_the_screen_says_so_and_the_key_retries(get, text) -> None:
         with mock.patch(_HTTP_GET, side_effect=get):
             await pilot.app.push_screen(screen)
             await pilot.press("2")
-            await pilot.press("slash", *"zebra")
+            await open_filter(pilot)
+            await pilot.press(*"zebra")
 
             def shown() -> str:
                 return "\n".join(
@@ -122,13 +123,13 @@ async def test_the_screen_says_so_and_the_key_retries(get, text) -> None:
                     for strip in pilot.app.screen._compositor.render_strips()
                 )
 
-            assert await wait_until(pilot, lambda: text in shown()), shown()
+            assert await wait_until(pilot, lambda: text in shown(), timeout=30.0), shown()
             assert msg.CATALOG_NO_MATCH.format(query="zebra") not in shown()
 
         with mock.patch(_HTTP_GET, side_effect=_status(200)):
             await pilot.press("ctrl+y")
 
-            assert await wait_until(pilot, lambda: text not in shown()), shown()
+            assert await wait_until(pilot, lambda: text not in shown(), timeout=30.0), shown()
             assert msg.CATALOG_NO_MATCH.format(query="zebra") in shown()
 
 
@@ -166,7 +167,8 @@ async def test_a_search_with_no_match_says_so_on_the_library_tab() -> None:
         with mock.patch(_HTTP_GET, side_effect=_status(200)):
             await pilot.app.push_screen(screen)
             await pilot.press("6")
-            await pilot.press("slash", *"zebra")
+            await open_filter(pilot)
+            await pilot.press(*"zebra")
             text = msg.CATALOG_NO_MATCH.format(query="zebra")
 
-            assert await wait_until(pilot, lambda: screen._no_match_note() == text)
+            assert await wait_until(pilot, lambda: screen._no_match_note() == text, timeout=30.0)

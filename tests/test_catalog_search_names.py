@@ -24,7 +24,7 @@ from lilbee.cli.tui.screens.catalog_utils import (
     matches_search,
 )
 from lilbee.providers.fleet.engines import LLAMA
-from tests._async_wait import wait_until
+from tests._async_wait import open_filter, wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost, settle_workers
 from tests.conftest import stub_hf_listing
 
@@ -41,6 +41,9 @@ _MODELS = [
     ("BAAI/bge-reranker-v2-m3", "bge-reranker-v2-m3", "Bge Reranker v2 m3"),
     ("ggml-org/SmolVLM-500M-Instruct-GGUF", "SmolVLM-500M-Instruct", "SmolVLM 500M"),
 ]
+
+# Ends a wait for a screen that never shows its text; a search can take seconds.
+_SCREEN_TIMEOUT = 30.0
 
 
 def _row(repo: str) -> CatalogModel:
@@ -137,11 +140,14 @@ async def test_a_search_with_no_rows_says_why_and_the_key_lists_the_hidden(
         await pilot.press("2")
         if view_key:
             await pilot.press(view_key)
-        await pilot.press("slash", *"zebra")
+        await open_filter(pilot)
+        await pilot.press(*"zebra")
         note = msg.CATALOG_NO_MATCH.format(query="zebra")
         hidden = "1 hidden (It only speeds up another model and cannot answer alone.)"
         shown = await wait_until(
-            pilot, lambda: note in _screen_text(screen) and hidden in _screen_text(screen)
+            pilot,
+            lambda: note in _screen_text(screen) and hidden in _screen_text(screen),
+            timeout=_SCREEN_TIMEOUT,
         )
         assert shown, _screen_text(screen)
         assert "ctrl+r lists them" in _screen_text(screen)
@@ -170,7 +176,8 @@ async def test_the_hidden_list_is_cut_and_says_how_many_are_left(monkeypatch) ->
 
 
 @pytest.mark.parametrize("view_key", [None, "v"])
-async def test_a_search_with_brackets_is_shown_as_typed(monkeypatch, view_key) -> None:
+@pytest.mark.parametrize("typed", ["[/zz]", "[/zz", "[bold", "zz\\[x"])
+async def test_a_search_with_brackets_is_shown_as_typed(monkeypatch, view_key, typed) -> None:
     _listing(monkeypatch)
     async with _App().run_test(size=(200, 45)) as pilot:
         screen = CatalogScreen()
@@ -178,10 +185,13 @@ async def test_a_search_with_brackets_is_shown_as_typed(monkeypatch, view_key) -
         await pilot.press("2")
         if view_key:
             await pilot.press(view_key)
-        await pilot.press("slash", *"[/zz]")
-        note = msg.CATALOG_NO_MATCH.format(query="[/zz]")
+        await open_filter(pilot)
+        await pilot.press(*typed)
+        note = msg.CATALOG_NO_MATCH.format(query=typed)
 
-        shown = await wait_until(pilot, lambda: note in _screen_text(screen))
+        shown = await wait_until(
+            pilot, lambda: note in _screen_text(screen), timeout=_SCREEN_TIMEOUT
+        )
 
         assert shown, _screen_text(screen)
 
@@ -196,7 +206,10 @@ async def test_the_hidden_list_shows_brackets_as_text(monkeypatch) -> None:
 
         await pilot.press("ctrl+r")
 
-        shown = await wait_until(pilot, lambda: "a/m: needs [bold]npu" in _screen_text(screen))
+        shown = await wait_until(
+            pilot, lambda: "a/m: needs [bold]npu" in _screen_text(screen),
+            timeout=_SCREEN_TIMEOUT,
+        )
         assert shown, _screen_text(screen)
 
 
