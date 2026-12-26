@@ -104,6 +104,7 @@ from lilbee.providers.fleet.swap_manager import (
     member_models,
     reap_stale,
     recorded_states,
+    release_exited_watchers,
     start_limit_s,
     stop_engine,
 )
@@ -3793,6 +3794,7 @@ class FleetProvider:
         # Full teardown: the next build starts from a clean box, so it must
         # re-snapshot memory rather than plan against this boot's probe.
         planning.clear_plan_probe()
+        release_exited_watchers()
         for client in doomed:
             client.close()
         for use in ended:
