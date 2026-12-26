@@ -105,12 +105,23 @@ def test_the_file_of_one_repo_says_what_it_holds(monkeypatch, repo) -> None:
     assert len(hub.probed) == 1
 
 
-def test_the_largest_weights_file_answers_and_a_projector_is_passed_over(monkeypatch) -> None:
-    files = {"mmproj-F16.gguf": 20, "mtp-draft.gguf": 1, "model-Q8_0.gguf": 9}
+@pytest.mark.parametrize(
+    ("files", "read"),
+    [
+        ({"mmproj-F16.gguf": 20, "mtp-draft.gguf": 1, "model-Q8_0.gguf": 9}, "model-Q8_0.gguf"),
+        ({"weights.bin": 90, "mtp-draft.gguf": 1, "model-Q8_0.gguf": 9}, "model-Q8_0.gguf"),
+        (
+            {"draft.gguf": 5, "model-00001-of-00002.gguf": 4, "model-00002-of-00002.gguf": 4},
+            "model-00001-of-00002.gguf",
+        ),
+    ],
+    ids=["projector", "other-format", "split"],
+)
+def test_the_largest_weights_file_answers(monkeypatch, files, read) -> None:
     hub = _Hub(monkeypatch, "dflash", "llama", files)
 
     assert get_services().hf_client.weights_arch("a/model-GGUF") == "llama"
-    assert [url.rsplit("/", 1)[-1] for url in hub.probed] == ["model-Q8_0.gguf"]
+    assert [url.rsplit("/", 1)[-1] for url in hub.probed] == [read]
 
 
 @pytest.mark.parametrize("files", [{"model-Q8_0.gguf": 5}, {"mmproj-F16.gguf": 5}])
