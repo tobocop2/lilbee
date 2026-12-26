@@ -465,6 +465,7 @@ def _set_each(config: Config, values: Mapping[str, Any]) -> None:
 def _restore_values(values: Mapping[str, Any]) -> None:
     """Put *values* back on cfg in one step."""
     commit_config(lambda draft: _set_each(draft, values))
+    persistent_settings.forget_reset_fields(values)
 
 
 def _restore_in_memory(snapshot: SettingsSnapshot) -> None:
@@ -891,6 +892,7 @@ def _settle(
 
     try:
         commit_config(change)
+        persistent_settings.forget_reset_fields(keys)
     finally:
         _invalidate_caches(effective)
     reindex_required = bool((REINDEX_FIELDS - inert_reindex_keys()) & reindex_effective)

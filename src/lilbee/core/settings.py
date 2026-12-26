@@ -20,14 +20,21 @@ from lilbee.core.config import resolve as resolve_mod
 from lilbee.core.config.defaults import SKIP_TOML_ENV
 from lilbee.core.config.enums import SettingSource
 from lilbee.core.config.load_warnings import warn_on_load
-from lilbee.core.config.model import overlay_source, refusal_sentence, toml_value
+from lilbee.core.config.model import (
+    forget_set_fields,
+    overlay_source,
+    refusal_sentence,
+    toml_value,
+)
 from lilbee.core.config.resolve import (
     PROFILE_NAME_KEY,
     PROFILE_TABLE,
     PROFILE_VALUES_KEY,
     ROOT_DERIVED_FIELDS,
     Resolved,
+    builtin_value,
     read_layers,
+    resolve,
     resolve_all,
     sanitize_soft_fields,
 )
@@ -413,6 +420,19 @@ class _LastOverlay:
 _last_overlay = _LastOverlay()
 
 
+def forget_reset_fields(keys: Iterable[str]) -> None:
+    """Stop counting each of *keys* as set when no layer sets it and cfg holds the built-in."""
+    layers = read_layers(cfg.data_root)
+    forget_set_fields(
+        {
+            key
+            for key in keys
+            if resolve(key, layers).source is SettingSource.BUILT_IN
+            and getattr(cfg, key) == builtin_value(key)
+        }
+    )
+
+
 def overlay_persisted_settings(root: Path) -> None:
     """Set every overlayable key on cfg to its resolved value under ``root``.
 
@@ -428,6 +448,7 @@ def overlay_persisted_settings(root: Path) -> None:
     stamp, values = read_persisted(root)
     for key, value in (values or {}).items():
         setattr(cfg, key, value)
+    forget_reset_fields(values or {})
     _last_overlay.record(OverlayReading(root, stamp, values or {}))
 
 

@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from lilbee.core.config.model import forget_set_fields
 from lilbee.data.extract.chunk import chunk_text
 from tests.conftest import make_mock_services
 
@@ -346,6 +347,7 @@ class TestChunkBudgetUnderTheEmbedWindow:
 
         monkeypatch.setattr(cfg, "data_root", tmp_path)
         monkeypatch.setattr(cfg, "chunk_size", 512)
+        forget_set_fields({"chunk_size"})
         mock_services.provider.embed_token_cap.return_value = _BGE_SMALL_CAP
         mock_services.provider.embed_train_window.return_value = 512
         assert _size_params()[0] == 384

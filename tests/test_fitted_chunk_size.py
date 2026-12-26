@@ -4,13 +4,22 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
-from unittest.mock import patch
+from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 import pytest
 
+from lilbee.app.engine_choice import BookReading, EngineBook
 from lilbee.app.services import set_services
 from lilbee.core.config import cfg
+from lilbee.core.config.model import forget_set_fields
+from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN
+from lilbee.providers import engine_params
 from lilbee.providers.base import WarmTimeoutError
+from lilbee.providers.fleet import planning
+from lilbee.providers.fleet.engines import LLAMA
+from lilbee.providers.fleet.provider import FleetProvider
+from tests._fleet_engines import engines_for_all_roles
 from tests.conftest import make_mock_services
 
 _NOMIC_REF = "nomic-ai/nomic-embed-text-v1.5-GGUF/nomic-embed-text-v1.5.Q4_K_M.gguf"
@@ -21,6 +30,7 @@ def small_embedder(monkeypatch, tmp_path) -> Iterator[object]:
     """An unset chunk_size over an embedding model that reads 512 tokens per input."""
     monkeypatch.setattr(cfg, "data_root", tmp_path)
     monkeypatch.setattr(cfg, "chunk_size", 512)
+    forget_set_fields({"chunk_size"})
     services = make_mock_services()
     services.provider.embed_train_window.return_value = 512
     services.provider.embed_token_cap.return_value = 504
@@ -88,6 +98,50 @@ def test_a_slow_engine_refusal_names_the_fitted_size(small_embedder) -> None:
     small_embedder.provider.count_tokens.side_effect = WarmTimeoutError("not ready", wait_s=120.0)
     with pytest.raises(EmbedWarmError, match="chunks of 384 tokens"):
         _require_embedding_model()
+
+
+def test_the_code_chunker_cuts_at_the_fitted_size(small_embedder, tmp_path) -> None:
+    from lilbee.data.extract import code_chunker
+
+    source = tmp_path / "beds.py"
+    source.write_text("def water(bed):\n    return bed\n", encoding="utf-8")
+    with (
+        patch.object(code_chunker, "ProcessConfig") as config,
+        patch.object(code_chunker, "process", side_effect=RuntimeError("no parser")),
+        patch.object(code_chunker, "_fallback_chunks", return_value=[]),
+    ):
+        code_chunker.chunk_code(source)
+    assert config.call_args.kwargs["chunk_max_size"] == 384 * PROSE_CHARS_PER_TOKEN
+
+
+@pytest.fixture
+def gguf_embedder(monkeypatch, tmp_path) -> Path:
+    """A local llama.cpp embedding model whose header names a window of 512 tokens."""
+    monkeypatch.setattr(cfg, "data_root", tmp_path)
+    monkeypatch.setattr(cfg, "embedding_model", "org/repo/e.gguf")
+    model = tmp_path / "e.gguf"
+    monkeypatch.setattr(engine_params, "resolve_model_path", lambda *_a, **_k: model)
+    monkeypatch.setattr(type(LLAMA), "model_meta", lambda _self, _path: {"context_length": "512"})
+    reading = BookReading(engines_for_all_roles(LLAMA), {})
+    monkeypatch.setattr(EngineBook, "read", lambda _self: reading)
+    return model
+
+
+def test_the_local_engine_reads_the_window_of_the_embedder(gguf_embedder) -> None:
+    assert FleetProvider().embed_train_window() == 512
+
+
+def test_health_is_clean_for_a_fitted_size_on_a_small_local_embedder(
+    gguf_embedder, monkeypatch
+) -> None:
+    monkeypatch.setattr(planning, "planned_embed_token_cap", lambda _r, *, engine: 504)
+    assert FleetProvider().health_warnings() == []
+
+
+def test_the_log_at_engine_adoption_names_the_fitted_size(gguf_embedder, caplog) -> None:
+    launch = MagicMock(token_cap=300, model="org/repo/e.gguf")
+    planning.warn_when_embed_window_below_chunk(launch, engine=LLAMA)
+    assert "chunk_size 384 does not fit" in caplog.text
 
 
 def test_the_window_warning_names_the_size_it_is_given() -> None:

@@ -21,6 +21,7 @@ from lilbee.app.settings import apply_settings_update, index_has_chunks, reindex
 from lilbee.app.status import gather_status
 from lilbee.cli.helpers import render_status_result
 from lilbee.core.config import cfg
+from lilbee.core.config.model import forget_set_fields
 from lilbee.data.extract.chunk import chunk_text
 from lilbee.data.ingest import pipeline, sync
 from lilbee.data.store import Store
@@ -299,6 +300,7 @@ def test_the_record_holds_the_fitted_chunk_size(monkeypatch, tmp_path) -> None:
 
     monkeypatch.setattr(cfg, "data_root", tmp_path)
     monkeypatch.setattr(cfg, "chunk_size", 512)
+    forget_set_fields({"chunk_size"})
     services = make_mock_services()
     services.provider.embed_train_window.return_value = 512
     set_services(services)

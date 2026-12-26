@@ -16,8 +16,7 @@ if TYPE_CHECKING:
     from lilbee.modelhub.registry import ModelRegistry
     from lilbee.providers.fleet.engines import EngineAdapter
 from lilbee.core.config import DEFAULT_NUM_CTX, Config, active_config
-from lilbee.core.config.enums import KV_CACHE_TYPE_BYTES, KvCacheType, SettingSource
-from lilbee.core.config.resolve import builtin_value, read_layers, resolve
+from lilbee.core.config.enums import KV_CACHE_TYPE_BYTES, KvCacheType
 from lilbee.core.health_warnings import HealthWarning, WarningCode
 from lilbee.core.tokens import estimate_tokens
 from lilbee.providers.base import (
@@ -92,11 +91,8 @@ def chunk_size_for(window: int | None, config: Config) -> int:
 
 
 def chunk_size_is_set(config: Config) -> bool:
-    """Whether the environment, config.toml, a profile or the live config sets chunk_size."""
-    if config.chunk_size != builtin_value("chunk_size"):
-        return True
-    source = resolve("chunk_size", read_layers(config.data_root)).source
-    return source is not SettingSource.BUILT_IN
+    """Whether the environment, config.toml, a profile or a caller sets chunk_size."""
+    return "chunk_size" in config.model_fields_set
 
 
 def embed_window_warning(cap: int, chunk_size: int) -> HealthWarning | None:
