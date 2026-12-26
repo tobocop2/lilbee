@@ -3305,6 +3305,16 @@ class TestWholeLibraryCountIsConfirmed:
         mock_svc.provider.chat.side_effect = _chat
         assert get_services().searcher.route_direct_answer("how many files?") is None
 
+    def test_each_confirm_call_words_the_question_its_own_way(self, mock_svc):
+        self._script(mock_svc, "yes", "yes")
+        get_services().searcher.route_direct_answer("how many reels are stored?")
+        heads = [
+            c.args[0][0]["content"].split(" Answer yes or no.")[0]
+            for c in mock_svc.provider.chat.call_args_list
+            if _is_confirm(c.args[0])
+        ]
+        assert heads == [_CONFIRM_TURNS_QUESTION, _CONFIRM_MESSAGE_QUESTION]
+
     def test_the_confirm_calls_are_greedy_internal_and_carry_the_question(self, mock_svc):
         self._script(mock_svc, "yes", "yes")
         get_services().searcher.route_direct_answer("how many reels are stored?")
