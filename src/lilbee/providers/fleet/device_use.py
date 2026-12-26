@@ -45,9 +45,11 @@ _BACKEND_VENDORS: dict[str, frozenset[PCIVendorID]] = {
 # "libggml-cuda.so", "ggml-vulkan.dll": the backend modules that sit beside llama-server.
 _MODULE_RE = re.compile(
     r"(?:lib)?ggml-(?P<name>cuda|hip|vulkan|sycl|openvino|metal)"
-    r"\.(?:so|dll|dylib)(?:\.[\d.]+)?"
+    r"(?:\.\d+)*\.(?:so|dll|dylib)(?:\.\d+)*"
 )
 _MODULE_BACKENDS = {"hip": _ROCM}
+# "libggml-cpu.0.dylib", "libggml-cpu-apple_m1.so": the CPU backend of a Mac bundle.
+_CPU_MODULE_RE = re.compile(r"(?:lib)?ggml-cpu(?:-\w+)?(?:\.\d+)*\.(?:so|dylib)")
 
 
 class CpuCause(StrEnum):
@@ -110,19 +112,28 @@ class DeviceReport:
 
 def _llama_backends(binary: Path) -> set[str]:
     """The GPU backends a llama.cpp build at *binary* can load."""
+    names = [entry.name for entry in dir_entries(binary.parent)]
     found = {
         _MODULE_BACKENDS.get(match["name"], match["name"])
-        for entry in dir_entries(binary.parent)
-        if (match := _MODULE_RE.fullmatch(entry.name))
+        for name in names
+        if (match := _MODULE_RE.fullmatch(name))
     }
     if is_cuda_build(binary):
         found.add(_CUDA)
     if is_rocm_build(binary):
         found.add(_ROCM)
-    # An Intel Mac has no Metal build; its packs run on the CPU.
-    if sys.platform == "darwin" and platform.machine() == _APPLE_SILICON:
+    if _builtin_metal(names):
         found.add(_METAL)
     return found
+
+
+def _builtin_metal(names: list[str]) -> bool:
+    """Whether a build with the files *names* has Metal without a Metal library to show it."""
+    # A bundle that carries ggml's CPU library carries each backend it has, so none is built in.
+    if any(_CPU_MODULE_RE.fullmatch(name) for name in names):
+        return False
+    # An Intel Mac has no Metal build; its packs run on the CPU.
+    return sys.platform == "darwin" and platform.machine() == _APPLE_SILICON
 
 
 def _gpu_backends(engine: EngineAdapter, binary: Path) -> set[str]:

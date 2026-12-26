@@ -393,6 +393,29 @@ class TestCpuCause:
         assert cpu_cause(LLAMA, self._llama_launch(tmp_path)) is cause
 
     @pytest.mark.parametrize(
+        ("libraries", "cause"),
+        [
+            (["libggml-cpu.dylib"], CpuCause.CPU_BUILD),
+            (["libggml-cpu-apple_m1.so"], CpuCause.CPU_BUILD),
+            (["libggml-cpu.0.dylib", "libggml-base.0.dylib"], CpuCause.CPU_BUILD),
+            (["libggml-cpu.dylib", "libggml-metal.dylib"], None),
+            (["libggml-cpu.0.dylib", "libggml-metal.0.15.1.dylib"], None),
+            (["libggml-cpufoo.dylib", "libggml-cpu.dylib.bak"], None),
+        ],
+    )
+    def test_a_mac_bundle_with_no_metal_library_is_a_cpu_build(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        libraries: list[str],
+        cause: CpuCause | None,
+    ) -> None:
+        monkeypatch.setattr(device_use.sys, "platform", "darwin")
+        monkeypatch.setattr(device_use.platform, "machine", lambda: "arm64")
+        _installed(monkeypatch)
+        assert cpu_cause(LLAMA, self._llama_launch(tmp_path, *libraries)) is cause
+
+    @pytest.mark.parametrize(
         ("backend", "vendors", "cause"),
         [
             ("cpu", (PCIVendorID.NVIDIA,), CpuCause.CPU_BUILD),
@@ -600,6 +623,34 @@ class TestSelfCheckCommand:
         assert "12 of 29 layers on GPU" in result.output
         assert "Warning:" in result.output
         assert "SELF-CHECK PASSED" in result.output
+
+    @pytest.mark.parametrize(
+        ("libraries", "exit_code"),
+        [
+            (["libggml-cpu.dylib"], 0),
+            (["libggml-cpu.dylib", "libggml-metal.dylib"], 1),
+        ],
+    )
+    def test_on_a_mac_a_cpu_run_fails_only_for_a_build_with_metal(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        libraries: list[str],
+        exit_code: int,
+    ) -> None:
+        monkeypatch.setattr(device_use.sys, "platform", "darwin")
+        monkeypatch.setattr(device_use.platform, "machine", lambda: "arm64")
+        monkeypatch.setattr(cfg, "n_gpu_layers", None)
+        monkeypatch.setattr(cfg, "placement", "")
+        bundle = tmp_path / "bin"
+        bundle.mkdir()
+        for library in libraries:
+            (bundle / library).write_bytes(b"")
+        launch = _launch(server_binary=str(bundle / "llama-server"))
+        manager = TestSwapManager()._manager(tmp_path, launch, _OFFLOAD_NONE)
+        report = manager.device_report(WorkerRole.CHAT)
+        result = self._run(tmp_path, report, report)
+        assert result.exit_code == exit_code, result.output
 
     def test_the_json_of_a_pass_names_each_device(self, tmp_path: Path) -> None:
         unknown = DeviceReport(DeviceEvidence(DeviceUse.UNKNOWN), None)
