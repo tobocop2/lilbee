@@ -161,6 +161,9 @@ def _render_model_notices(view: PlacementView) -> None:
     for tight in view.tight:
         console.print(Text(f"  {tight.notice}", style=theme.WARNING), soft_wrap=True)
 
+    for short in view.low_memory:
+        console.print(Text(f"  {short.notice}", style=theme.WARNING), soft_wrap=True)
+
 
 def _render_rejected(view: PlacementView) -> None:
     """Print why a saved placement is not in use, when it is not."""

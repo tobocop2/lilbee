@@ -78,6 +78,7 @@ from lilbee.providers.fleet.memory_types import (
 from lilbee.providers.fleet.model_memory import (
     UNKNOWN_SIZE_RESERVE_BYTES,
     installed_folder_weight_bytes,
+    low_free_memory_text,
     memory_size_text,
     tight_memory_text,
     unknown_size_text,
@@ -2167,16 +2168,8 @@ def _warn_low_free_memory(
 ) -> None:
     """Warn when *wanted* bytes exceed the *free* system memory; a zero *free* is unread."""
     if free and wanted > free:
-        log.warning(
-            "%s the %s model %s brings this plan to %s in system memory and "
-            "only %s is free. It will still load; close other programs if it swaps "
-            "or runs slowly.",
-            action,
-            role.value,
-            ref,
-            memory_size_text(wanted),
-            memory_size_text(free),
-        )
+        subject = f"{action} the {role.value} model {ref}"
+        log.warning("%s", low_free_memory_text(subject, wanted, free))
 
 
 def _warn_weights_exceed(role: WorkerRole, ref: str, weights: int, total_vram: int) -> None:
@@ -4506,7 +4499,7 @@ def _resolve_placement(
             if past_memory:
                 raise TargetRefusedError(past_memory)
             placed = replace(placed, low_free_memory=low_free)
-        return _with_auto_cpu_findings(
+        return _with_shared_memory_findings(
             placed,
             inputs,
             model_refs,
@@ -4525,7 +4518,7 @@ def _resolve_placement(
         unpinnable=unpinnable,
         refuse_oversize=_is_mixed(engines),
     )
-    return _with_auto_cpu_findings(
+    return _with_shared_memory_findings(
         _with_run_locations(placed, inputs, devices, engines),
         inputs,
         model_refs,
@@ -4681,7 +4674,7 @@ def _with_run_locations(
     return replace(placed, instances=tuple(instances), role_refusals=refusals)
 
 
-def _with_auto_cpu_findings(
+def _with_shared_memory_findings(
     placed: Placement,
     inputs: list[ModelPlacementInput],
     model_refs: Mapping[WorkerRole, str],
@@ -4690,29 +4683,18 @@ def _with_auto_cpu_findings(
     engines: Mapping[WorkerRole, EngineAdapter],
     unified_budget: int | None,
 ) -> Placement:
-    """*placed* with the low free memory finding of each role the auto planner loads on the CPU.
+    """*placed* with the low free memory finding of each role that loads into shared memory.
 
-    Only the shared memory pool puts a role in system memory without a spec: its weights
-    load into the CPU backend when the placement runs it there, or when the engine has no
-    card or no layer goes to one. The pool is admitted against total memory, so the free
-    figure is read here, and only when such a role launches. Every role in the pool, on the
-    CPU or not, holds its footprint. A role whose spec names the CPU holds no pool bytes,
-    so the finding of its own bound stays.
+    Only the shared memory pool puts a role in system memory without a spec, on the CPU or
+    on a shared-memory GPU. The pool is admitted against total memory, so the free figure is
+    read here, and only when some role launches. A role whose spec names the CPU holds no
+    pool bytes, so the finding of its own bound stays.
     """
     if unified_budget is None:
         return placed
-    cpu = frozenset(
-        inst.role
-        for inst in placed.instances
-        if inst.runs_on is RunsOn.CPU
-        or (
-            inst.runs_on is RunsOn.SHARED_POOL
-            and _weights_on_cpu(engines[inst.role], _role_gpu_layers(inst.role))
-        )
-    )
-    if not cpu:
-        return placed
     launching = _launching_instances(placed, inputs, model_refs, devices, engines=engines)
+    if not launching:
+        return placed
     free = _plan_free_system_memory(snapshot_engine(engines))
     count = Counter(inst.role for inst in launching)
     slot = max(
@@ -4736,7 +4718,7 @@ def _with_auto_cpu_findings(
             need = inp.est_vram_bytes * count[inp.role]
             held += need
         short = _low_free(held - need, need, free)
-        if short is not None and inp.role in cpu:
+        if short is not None:
             low_free[inp.role] = short
     return replace(placed, low_free_memory=low_free)
 
@@ -5255,6 +5237,8 @@ class ResolvedPlacement:
     hidden: IcdChoice | None = None
     # Roles placed on the unknown-size reserve because no figure for the model was found.
     size_unknown_roles: tuple[WorkerRole, ...] = ()
+    # Roles that fit the machine but not the memory free now.
+    low_free_memory: dict[WorkerRole, LowFreeMemory] = field(default_factory=dict)
     # What the planner charged one instance of each role, in bytes: its card memory, or its
     # system memory for a CPU role. The figure the launch and fit checks read.
     charged_bytes: dict[WorkerRole, int] = field(default_factory=dict)
@@ -5400,6 +5384,11 @@ def _resolved_placement_plan(
         unanswered_engine=EngineName(engine.name) if reading.unanswered else None,
         hidden=_hidden_choice(devices),
         size_unknown_roles=tuple(inp.role for inp in inputs if not inp.size_known),
+        low_free_memory={
+            role: short
+            for role, short in resolved.low_free_memory.items()
+            if role not in unlaunched
+        },
         charged_bytes={
             inp.role: inp.est_ram_bytes if inp.role in cpu_roles else inp.est_vram_bytes
             for inp in inputs
@@ -5610,7 +5599,7 @@ def _log_placement_findings(
     """Warn about a role that loads over its estimate and about roles that share a card.
 
     With one engine a GPU role is never refused: one whose estimate exceeds the free
-    VRAM still loads on demand, with a warning carrying the shortfall. A CPU role that
+    VRAM still loads on demand, with a warning carrying the shortfall. A role that
     fits the machine but not its free memory warns here, once, from the settled plan.
     """
     for role, shortfall in placement.tight_roles.items():

@@ -196,6 +196,60 @@ async def test_a_chat_model_of_known_size_toasts_nothing_when_it_is_ready(_warmi
         assert [n for n in posted_toasts() if n.severity == "warning"] == []
 
 
+_LOW_NOTICE = "Running the chat model a/b brings this plan to 24.0 GiB in system memory."
+
+
+def _warning_toasts() -> list[str]:
+    return [n.message for n in posted_toasts() if n.severity == "warning"]
+
+
+async def test_a_chat_model_past_the_free_memory_toasts_once_before_the_wait(_warming_services):
+    """The toast is posted before the load is waited on, and only once."""
+    app = _ChatHost()
+    async with app.run_test(size=(80, 24), notifications=True) as pilot:
+        await pilot.pause()
+        screen = app.screen
+        seen_at_wait: list[int] = []
+
+        def _wait(**_kwargs):
+            seen_at_wait.append(len([n for n in posted_toasts() if n.message == _LOW_NOTICE]))
+            return True
+
+        with (
+            mock.patch("lilbee.app.placement.chat_engine_ready", return_value=False),
+            mock.patch("lilbee.app.placement.wait_chat_ready", side_effect=_wait),
+            mock.patch("lilbee.app.placement.size_unknown_notices", return_value=[]),
+            mock.patch("lilbee.app.placement.low_memory_notices", return_value=[_LOW_NOTICE]),
+        ):
+            for _ in range(2):
+                assert await asyncio.to_thread(screen._await_chat_engine, _turn(mock.MagicMock()))
+        await pilot.pause()
+        assert seen_at_wait == [1, 1]
+        warnings = [n for n in posted_toasts() if n.severity == "warning"]
+        assert [n.message for n in warnings] == [_LOW_NOTICE]
+
+
+@pytest.mark.parametrize("path", ["_await_first_engine_load", "_reload_chat_model_worker"])
+async def test_the_boot_load_and_a_model_swap_toast_the_free_memory_warning(
+    _warming_services, path
+):
+    """The first load of the app and a model swap toast the same warning."""
+    from tests._async_wait import wait_until
+
+    app = _ChatHost()
+    async with app.run_test(size=(80, 24), notifications=True) as pilot:
+        await pilot.pause()
+        screen = app.screen
+        with (
+            mock.patch("lilbee.app.placement.request_engine_warm"),
+            mock.patch("lilbee.app.placement.wait_chat_ready", return_value=True),
+            mock.patch("lilbee.app.placement.low_memory_notices", return_value=[_LOW_NOTICE]),
+        ):
+            getattr(screen, path)()
+            await wait_until(pilot, lambda: _LOW_NOTICE in _warning_toasts())
+        assert _LOW_NOTICE in _warning_toasts()
+
+
 async def test_await_engine_cancelled_wait_stays_silent(_warming_services):
     """A stopped turn ends the wait without painting an error."""
     app = _ChatHost()

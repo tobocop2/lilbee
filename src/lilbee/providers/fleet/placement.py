@@ -166,7 +166,7 @@ class Placement:
     its estimated shortfall in bytes. ``swap_classes`` split the co-tenants of one
     swap process: roles in one class stay loaded together, and loading a
     role of another class evicts them. Each co-tenant runs a single instance.
-    ``low_free_memory`` lists each CPU role that fits the machine but
+    ``low_free_memory`` lists each role that fits the machine but
     not the memory free now; the launch path logs it.
     """
 

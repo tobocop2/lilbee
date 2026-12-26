@@ -232,6 +232,32 @@ async def test_a_model_of_unknown_size_shows_its_notice(monkeypatch, size):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("size", [(140, 44), (80, 30)])
+async def test_a_role_past_the_free_memory_shows_its_notice(monkeypatch, size):
+    """A role that needs more memory than is free now says so in the fleet note."""
+    from dataclasses import replace
+
+    from textual.widgets import Static
+
+    from lilbee.app.placement import LowMemoryRole
+    from lilbee.cli.tui.widgets import fleet_body as fbm
+    from lilbee.providers.roles import WorkerRole
+
+    notice = "Running the chat model org/m brings this plan to 24.0 GiB."
+    short = LowMemoryRole(WorkerRole.CHAT, "org/m", 24, 18, notice)
+    monkeypatch.setattr(fbm, "get_placement", lambda: replace(_make_view(), low_memory=(short,)))
+
+    app = FleetTestApp()
+    async with app.run_test(size=size) as pilot:
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        note = app.screen.query_one("#placement-skipped", Static)
+        assert note.display is True
+        assert str(note.render()) == notice
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(140, 44), (80, 30)])
 async def test_a_tight_role_shows_how_much_memory_it_lacks_and_what_to_do(monkeypatch, size):
     """A role placed on a card that cannot hold it says so in the fleet note."""
     from textual.widgets import Static

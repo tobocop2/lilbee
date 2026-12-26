@@ -34,6 +34,7 @@ from lilbee.runtime.lock import LibraryUnlockableError
 
 if TYPE_CHECKING:
     from lilbee.cli.sync import SyncStatus
+    from lilbee.providers.roles import WorkerRole
 
 log = logging.getLogger(__name__)
 
@@ -90,7 +91,19 @@ def announce_cold_start(role: object, model: str) -> PlainConsole | None:
         ),
         soft_wrap=True,
     )
+    _announce_low_memory(err, role)
     return err
+
+
+def _announce_low_memory(err: PlainConsole, role: WorkerRole) -> None:
+    """Print each low-memory sentence before the load, unless the log prints on the terminal."""
+    from lilbee.app.placement import low_memory_notices
+    from lilbee.cli.log_routing import warnings_reach_terminal
+
+    if warnings_reach_terminal():
+        return  # the launch log prints the sentences
+    for notice in low_memory_notices(role):
+        err.print(notice, style=theme.WARNING, soft_wrap=True)
 
 
 def announce_ready(err: PlainConsole | None, role: object) -> None:
