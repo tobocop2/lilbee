@@ -21,7 +21,7 @@ from lilbee.cli.tui.screens.catalog import CatalogScreen
 from lilbee.cli.tui.screens.model_picker import ModelPickerModal
 from lilbee.cli.tui.widgets.model_bar import ModelPickerButton
 from lilbee.core.config import cfg
-from lilbee.modelhub.registry import ModelRegistry
+from lilbee.modelhub.registry import ModelRegistry, RemovedModel
 from lilbee.providers.fleet.engines.choice import NoEngineError
 from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import await_chat, ready_services, settle_workers
@@ -174,7 +174,7 @@ async def test_a_model_deleted_in_a_closed_catalog_leaves_the_chat_picker() -> N
     gate = threading.Event()
     announced: list[None] = []
 
-    def _remove(_ref: str) -> bool:
+    def _remove(_ref: str) -> RemovedModel | None:
         assert gate.wait(timeout=30)
         return ModelRegistry(cfg.models_dir).remove(_REF)
 

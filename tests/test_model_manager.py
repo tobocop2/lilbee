@@ -972,16 +972,16 @@ class TestModelManagerPull:
 
 
 class TestModelManagerRemove:
-    def test_native_removes_file(self, tmp_path: Path) -> None:
+    def test_native_leaves_a_file_without_a_record(self, tmp_path: Path) -> None:
         models_dir = tmp_path / "models"
         models_dir.mkdir()
         model_file = models_dir / "llama3-8b.gguf"
         model_file.write_text("fake model data")
 
         mgr = ModelManager(models_dir, cfg, hf_client=make_hf_client(cfg))
-        removed = mgr.remove("llama3-8b.gguf", ModelSource.NATIVE)
-        assert removed is True
-        assert not model_file.exists()
+
+        assert mgr.remove("llama3-8b.gguf", ModelSource.NATIVE) is None
+        assert model_file.exists()
 
     def test_native_remove_nonexistent(self, tmp_path: Path) -> None:
         models_dir = tmp_path / "models"
@@ -989,7 +989,7 @@ class TestModelManagerRemove:
 
         mgr = ModelManager(models_dir, cfg, hf_client=make_hf_client(cfg))
         removed = mgr.remove("missing.gguf", ModelSource.NATIVE)
-        assert removed is False
+        assert removed is None
 
     def test_native_remove_path_traversal_blocked(self, tmp_path: Path) -> None:
         """The guard refuses the escape, so the file the ref points at survives."""
@@ -1001,7 +1001,7 @@ class TestModelManagerRemove:
         mgr = ModelManager(models_dir, cfg, hf_client=make_hf_client(cfg))
         removed = mgr.remove("../../victim.gguf", ModelSource.NATIVE)
 
-        assert removed is False
+        assert removed is None
         assert victim.exists()
 
     def test_remove_refuses_ollama_source(self) -> None:
@@ -1051,22 +1051,19 @@ class TestModelManagerRemove:
             with pytest.raises(ValueError, match="doesn't remove them"):
                 mgr.remove("llama3:latest")
 
-    def test_none_source_removes_native(self, tmp_path: Path) -> None:
-        """source=None removes a native model without touching any backend."""
-        models_dir = tmp_path / "models"
-        models_dir.mkdir()
-        model_file = models_dir / "my-model.gguf"
-        model_file.write_text("fake")
+    def test_none_source_removes_nothing_from_a_backend(self, tmp_path: Path) -> None:
+        """source=None on an unrecorded name never touches any backend."""
+        with (
+            mock.patch("lilbee.modelhub.model_manager.discovery._http_get") as mock_get,
+            mock.patch("httpx.request") as mock_req,
+        ):
+            mock_get.return_value.json.return_value = {"models": []}
+            mgr = ModelManager(tmp_path, cfg, hf_client=make_hf_client(cfg))
 
-        with mock.patch("httpx.request") as mock_req:
-            mgr = ModelManager(models_dir, cfg, hf_client=make_hf_client(cfg))
-            result = mgr.remove("my-model.gguf", None)
-
-        assert result is True
-        assert not model_file.exists()
+            assert mgr.remove("my-model.gguf", None) is None
         mock_req.assert_not_called()
 
-    def test_remove_unknown_model_source_none_returns_false(self) -> None:
+    def test_remove_unknown_model_source_none_returns_none(self) -> None:
         """source=None on a model in no known source is a no-op, not a refusal."""
         mock_response = mock.Mock()
         mock_response.json.return_value = {"models": []}
@@ -1078,7 +1075,7 @@ class TestModelManagerRemove:
             mgr = ModelManager(Path("/tmp"), cfg, hf_client=make_hf_client(cfg))
             result = mgr.remove("nonexistent.gguf")
 
-        assert result is False
+        assert result is None
 
 
 class TestServicesIntegration:
@@ -1165,8 +1162,9 @@ class TestIsNativeRegistry:
 
 
 class TestRemoveNativeRegistry:
-    def test_remove_native_from_registry(self, tmp_path: Path) -> None:
-        """_remove_native removes the manifest from the registry."""
+    @pytest.mark.parametrize("source", [ModelSource.NATIVE, None])
+    def test_remove_native_from_registry(self, tmp_path: Path, source: ModelSource | None) -> None:
+        """remove drops the manifest from the registry."""
         from lilbee.modelhub.registry import ModelRegistry
 
         models_dir = tmp_path / "models"
@@ -1177,7 +1175,7 @@ class TestRemoveNativeRegistry:
 
         registry = ModelRegistry(models_dir)
         mgr = ModelManager(models_dir, cfg, hf_client=make_hf_client(cfg))
-        assert mgr._remove_native(ref) is True
+        assert mgr.remove(ref, source)
         assert not registry.is_installed(ref)
 
 

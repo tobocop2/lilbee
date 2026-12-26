@@ -1697,17 +1697,25 @@ class ChatScreen(Screen[None]):
         try:
             # The remove call is the only check: a pre-check would answer
             # "installed?" a second way and disagree with `lilbee model rm`.
-            if mgr.remove(name):
+            removed = mgr.remove(name)
+            if removed:
                 call_from_thread(self, self.notify, msg.CMD_REMOVE_SUCCESS.format(name=name))
+                if removed.kept_files:
+                    names = ", ".join(removed.kept_files)
+                    notice = msg.CMD_REMOVE_KEPT_FILES.format(names=names)
+                    call_from_thread(self, self.notify, notice, severity="warning")
                 call_from_thread(self, self.app.models_changed_signal.publish, None)
             else:
                 call_from_thread(
                     self, self.notify, msg.CMD_REMOVE_NOT_FOUND.format(name=name), severity="error"
                 )
-        except Exception:
+        except Exception as exc:
             log.warning("Remove failed for %s", name, exc_info=True)
             call_from_thread(
-                self, self.notify, msg.CMD_REMOVE_FAILED.format(name=name), severity="error"
+                self,
+                self.notify,
+                msg.CMD_REMOVE_FAILED.format(name=name, error=exc),
+                severity="error",
             )
 
     def _cmd_preset(self, args: str) -> None:

@@ -12,6 +12,7 @@ from conftest import make_hf_client
 from lilbee.app import engine_choice
 from lilbee.catalog import runnable
 from lilbee.catalog.models import CatalogModel
+from lilbee.catalog.transfers import note_transfer
 from lilbee.catalog.types import ModelFormat, ModelSource, ModelTask
 from lilbee.core.config.model import cfg
 from lilbee.modelhub.model_manager import ModelManager
@@ -59,6 +60,7 @@ def repo(tmp_path: Path) -> Path:
         link = cache / "snapshots" / _REV / name
         link.parent.mkdir(parents=True, exist_ok=True)
         link.symlink_to(blob)
+        note_transfer(tmp_path, link)
     return tmp_path
 
 
@@ -121,7 +123,7 @@ class TestResolveByFormatRef:
         with pytest.raises(ValueError, match="'bogus'"):
             registry.resolve("org/repo#bogus")
         assert registry.get_manifest("org/repo#bogus") is None
-        assert registry.remove("org/repo#bogus") is False
+        assert registry.remove("org/repo#bogus") is None
 
 
 class TestTwoFormatsOfOneRepo:
@@ -171,6 +173,7 @@ def shared_repo(tmp_path: Path) -> Path:
         link = cache / "snapshots" / _REV / name
         link.parent.mkdir(parents=True, exist_ok=True)
         link.symlink_to(Path("..") / ".." / "blobs" / _digest(name))
+        note_transfer(tmp_path, link)
     return tmp_path
 
 
@@ -178,7 +181,7 @@ class TestRemoveFromTheSharedStore:
     def test_the_removed_models_links_go_and_the_siblings_stay(self, shared_repo: Path) -> None:
         _install(shared_repo, ModelFormat.GGUF)
         _install(shared_repo, ModelFormat.MLX)
-        assert ModelRegistry(shared_repo).remove("org/repo#mlx") is True
+        assert ModelRegistry(shared_repo).remove("org/repo#mlx")
         assert _snapshot_names(shared_repo) == {_GGUF}
         assert _blob_names(shared_repo) == {_digest(_GGUF)}
 
@@ -192,6 +195,7 @@ def copy_repo(tmp_path: Path) -> Path:
         snapshot_file = cache / "snapshots" / _REV / name
         snapshot_file.parent.mkdir(parents=True, exist_ok=True)
         snapshot_file.write_bytes(content)
+        note_transfer(tmp_path, snapshot_file)
     return tmp_path
 
 
@@ -199,20 +203,20 @@ class TestRemoveWithoutSymlinks:
     def test_the_removed_models_files_go_and_the_siblings_stay(self, copy_repo: Path) -> None:
         _install(copy_repo, ModelFormat.GGUF)
         _install(copy_repo, ModelFormat.MLX)
-        assert ModelRegistry(copy_repo).remove("org/repo#mlx") is True
+        assert ModelRegistry(copy_repo).remove("org/repo#mlx")
         assert _snapshot_names(copy_repo) == {_GGUF}
 
     def test_a_file_a_remaining_model_names_stays(self, copy_repo: Path) -> None:
         _install(copy_repo, ModelFormat.MLX)
         _install(copy_repo, ModelFormat.SAFETENSORS)
-        assert ModelRegistry(copy_repo).remove("org/repo#mlx") is True
+        assert ModelRegistry(copy_repo).remove("org/repo#mlx")
         kept = _snapshot_names(copy_repo)
         assert {"model.safetensors", "config.json", "tokenizer.json"} <= kept
 
     def test_removing_the_gguf_keeps_the_other_formats_files(self, copy_repo: Path) -> None:
         _install(copy_repo, ModelFormat.GGUF)
         _install(copy_repo, ModelFormat.MLX)
-        assert ModelRegistry(copy_repo).remove(f"org/repo/{_GGUF}") is True
+        assert ModelRegistry(copy_repo).remove(f"org/repo/{_GGUF}")
         assert _snapshot_names(copy_repo) == {"model.safetensors", "config.json", "tokenizer.json"}
 
     def test_a_sibling_whose_files_cannot_be_named_keeps_every_file(self, copy_repo: Path) -> None:
@@ -221,7 +225,7 @@ class TestRemoveWithoutSymlinks:
         with mock.patch(
             "lilbee.modelhub.registry.select_files", side_effect=ValueError("unusable")
         ):
-            assert ModelRegistry(copy_repo).remove("org/repo#mlx") is True
+            assert ModelRegistry(copy_repo).remove("org/repo#mlx")
         assert _snapshot_names(copy_repo) == set(_FILES)
 
 
@@ -230,7 +234,7 @@ class TestRemoveByFormatRef:
         _install(repo, ModelFormat.GGUF)
         _install(repo, ModelFormat.MLX)
         registry = ModelRegistry(repo)
-        assert registry.remove("org/repo#mlx") is True
+        assert registry.remove("org/repo#mlx")
         assert [m.ref for m in registry.list_installed()] == [f"org/repo/{_GGUF}"]
         assert registry.get_manifest("org/repo#mlx") is None
         assert registry.resolve(f"org/repo/{_GGUF}").name == _digest(_GGUF)
@@ -241,7 +245,7 @@ class TestRemoveByFormatRef:
         _install(repo, ModelFormat.GGUF)
         _install(repo, ModelFormat.MLX)
         registry = ModelRegistry(repo)
-        assert registry.remove(f"org/repo/{_GGUF}") is True
+        assert registry.remove(f"org/repo/{_GGUF}")
         assert [m.ref for m in registry.list_installed()] == ["org/repo#mlx"]
         assert _blob_names(repo) == {
             _digest(n) for n in ("model.safetensors", "config.json", "tokenizer.json")
@@ -252,7 +256,7 @@ class TestRemoveByFormatRef:
         _install(repo, ModelFormat.MLX)
         _install(repo, ModelFormat.SAFETENSORS)
         registry = ModelRegistry(repo)
-        assert registry.remove("org/repo#mlx") is True
+        assert registry.remove("org/repo#mlx")
         assert [m.ref for m in registry.list_installed()] == ["org/repo#safetensors"]
         loaded = registry.resolve("org/repo#safetensors")
         assert {p.name for p in loaded.iterdir() if p.exists()} >= {
@@ -262,11 +266,12 @@ class TestRemoveByFormatRef:
         }
         assert (loaded / "model.safetensors").read_bytes() == _FILES["model.safetensors"]
 
-    def test_removing_the_last_model_leaves_no_cache(self, repo: Path) -> None:
+    def test_removing_the_only_model_keeps_a_file_no_record_names(self, repo: Path) -> None:
         _install(repo, ModelFormat.MLX)
         registry = ModelRegistry(repo)
-        assert registry.remove("org/repo#mlx") is True
-        assert not (repo / "models--org--repo").exists()
+        assert registry.remove("org/repo#mlx")
+        assert _snapshot_names(repo) == {_GGUF}
+        assert _blob_names(repo) == {_digest(_GGUF)}
         assert registry.list_installed() == []
 
     def test_removing_a_model_whose_snapshot_folder_is_gone_still_frees_it(
@@ -280,13 +285,13 @@ class TestRemoveByFormatRef:
         snapshot.rmdir()
         snapshot.parent.rmdir()
         registry = ModelRegistry(repo)
-        assert registry.remove("org/repo#mlx") is True
+        assert registry.remove("org/repo#mlx")
         assert _blob_names(repo) == {_digest(_GGUF)}
 
     def test_removing_a_format_that_is_not_installed_is_false(self, repo: Path) -> None:
         _install(repo, ModelFormat.GGUF)
         registry = ModelRegistry(repo)
-        assert registry.remove("org/repo#mlx") is False
+        assert registry.remove("org/repo#mlx") is None
         assert [m.ref for m in registry.list_installed()] == [f"org/repo/{_GGUF}"]
 
 
@@ -294,7 +299,7 @@ class TestManifestPath:
     def test_each_format_has_its_own_manifest_file(self, repo: Path) -> None:
         _install(repo, ModelFormat.MLX)
         _install(repo, ModelFormat.SAFETENSORS)
-        names = sorted(p.name for p in (repo / "manifests" / "org--repo").iterdir())
+        names = sorted(p.name for p in (repo / "manifests" / "org--repo").glob("*.json"))
         assert names == ["mlx.json", "safetensors.json"]
 
     def test_an_entry_file_that_escapes_the_repo_is_refused(self, repo: Path) -> None:
@@ -337,6 +342,7 @@ def _vision_cache(models_dir: Path, names: list[str]) -> Path:
     snapshot.mkdir(parents=True)
     for name in names:
         (snapshot / name).write_bytes(name.encode())
+        note_transfer(models_dir, snapshot / name)
     return snapshot / "openvino_language_model.xml"
 
 
@@ -363,7 +369,7 @@ class TestAVisionIrFolder:
 
     def test_removing_it_frees_every_part(self, tmp_path: Path) -> None:
         _register_vision(tmp_path, _vision_cache(tmp_path, _VISION_NAMES))
-        assert ModelRegistry(tmp_path).remove("org/repo#openvino") is True
+        assert ModelRegistry(tmp_path).remove("org/repo#openvino")
         assert not list(tmp_path.rglob("openvino_*"))
 
 
@@ -378,7 +384,7 @@ class TestThroughTheModelManager:
         ]
         assert manager.is_installed("org/repo#mlx", ModelSource.NATIVE)
         assert manager.get_source("org/repo#mlx") is ModelSource.NATIVE
-        assert manager.remove("org/repo#mlx") is True
+        assert manager.remove("org/repo#mlx")
         assert manager.list_installed(ModelSource.NATIVE) == [f"org/repo/{_GGUF}"]
         assert not manager.is_installed("org/repo#mlx", ModelSource.NATIVE)
 

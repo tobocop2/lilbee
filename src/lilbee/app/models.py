@@ -17,6 +17,7 @@ from lilbee.catalog.types import ModelCompat, ModelFormat, ModelSource, ModelTas
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import SettingSource
 from lilbee.core.config.resolve import SettingLayers, read_layers, resolve
+from lilbee.modelhub.cache_delete import removal_refusal
 from lilbee.modelhub.registry import ModelRegistry
 from lilbee.providers.config_rules import model_field_refusal
 from lilbee.providers.fleet.engines.choice import loadable_refs
@@ -207,6 +208,7 @@ class RemoveResult(BaseModel):
     model: str
     deleted: bool
     freed_gb: float = Field(default=0.0)
+    kept_files: list[str] = Field(default_factory=list)
 
 
 class AdoptResult(BaseModel):
@@ -670,36 +672,20 @@ def _no_engine_notice(ref: str) -> str | None:
     return None
 
 
-def _legacy_disk_size(ref: str, *, fallback: int) -> int:
-    """Sum a split GGUF's shard sizes on disk; *fallback* on any failure/single file."""
-    import contextlib
-
-    with contextlib.suppress(Exception):
-        shards = get_services().registry.shard_paths(ref)
-        if len(shards) > 1:
-            return sum(path.stat().st_size for path in shards)
-    return fallback
-
-
 def remove_model_data(
     ref: str,
     source: ModelSource | None = None,
 ) -> RemoveResult:
-    """Remove *ref* and return a typed result with freed size."""
-    ref = ModelRegistry(cfg.models_dir).installed_ref(canonical_ref(ref))
-    manager = get_services().model_manager
-    manifests = _native_manifest_index()
-    # disk_size_bytes is the full multi-shard total; size_bytes alone would report
-    # only the first shard for a split GGUF.
-    manifest = manifests.get(ref)
-    size_bytes = manifest.disk_size_bytes if manifest is not None else 0
-    if manifest is not None and manifest.total_size_bytes is None:
-        # Legacy manifest without shard accounting: removal still frees every
-        # shard, so recover the true on-disk total from the shards for the report.
-        size_bytes = _legacy_disk_size(ref, fallback=size_bytes)
-    removed = manager.remove(ref, source=source)
+    """Remove *ref* and return a typed result with the space it freed."""
+    ref = canonical_ref(ref)
+    try:
+        ref = ModelRegistry(cfg.models_dir).installed_ref(ref)
+    except OSError as exc:
+        raise removal_refusal(ref, exc.filename, exc.strerror or str(exc)) from exc
+    removed = get_services().model_manager.remove(ref, source=source)
     return RemoveResult(
         model=ref,
-        deleted=removed,
-        freed_gb=_bytes_to_gb(size_bytes),
+        deleted=removed is not None,
+        freed_gb=_bytes_to_gb(removed.freed_bytes) if removed is not None else 0.0,
+        kept_files=list(removed.kept_files) if removed is not None else [],
     )

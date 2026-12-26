@@ -1,0 +1,966 @@
+"""Removing a model on a real file system: what goes, what stays, what is reported."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+from collections.abc import Iterator
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from filelock import FileLock
+
+from lilbee.app.models import remove_model_data
+from lilbee.app.services import set_services
+from lilbee.catalog.formats import with_whole_sets
+from lilbee.catalog.transfers import note_transfer
+from lilbee.catalog.types import ModelFormat, ModelTask
+from lilbee.cli.tui import messages as msg
+from lilbee.core.config import cfg
+from lilbee.modelhub import cache_delete
+from lilbee.modelhub.cache_delete import DeletionPlan, ModelRemoveError
+from lilbee.modelhub.model_manager.core import ModelManager
+from lilbee.modelhub.registry import (
+    ModelManifest,
+    ModelRegistry,
+    RemovedModel,
+    _same_folder,
+    repo_to_dir,
+)
+from tests.conftest import make_hf_client, make_mock_services
+from tests.test_registry import _seed_shared_store
+
+_REPO = "org/model-GGUF"
+_OTHER_REPO = "org/copy-GGUF"
+_Q4 = "model-Q4_K_M.gguf"
+_Q8 = "model-Q8_0.gguf"
+_MMPROJ = "mmproj-model-f16.gguf"
+_REV = "0123456789abcdef0123456789abcdef01234567"  # pragma: allowlist secret
+_REV2 = "89abcdef0123456789abcdef0123456789abcdef"  # pragma: allowlist secret
+
+
+def _weights(tag: str, size: int = 4096) -> bytes:
+    return (b"GGUF" + tag.encode()).ljust(size, b"\0")
+
+
+def _repo_dir(root: Path, repo: str = _REPO) -> Path:
+    return root / f"models--{repo_to_dir(repo)}"
+
+
+def _download(
+    root: Path, filename: str, content: bytes, *, repo: str = _REPO, rev: str = _REV
+) -> Path:
+    """Seed one shared-store file as a download of lilbee leaves it; return the snapshot link."""
+    link = _seed_shared_store(root, filename, content, repo=repo, rev=rev)
+    note_transfer(root, link)
+    return link
+
+
+def _install(root: Path, filename: str, content: bytes, *, repo: str = _REPO) -> str:
+    """Download one shared-store file and record the model, as a pull does; return the ref."""
+    _download(root, filename, content, repo=repo)
+    ref = f"{repo}/{filename}"
+    ModelRegistry(root).resolve(ref)
+    return ref
+
+
+def _copy(root: Path, filename: str, content: bytes, *, rev: str = _REV) -> Path:
+    """A cache file as the layout without links holds it: a plain file in the snapshot."""
+    path = _repo_dir(root) / "snapshots" / rev / filename
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    return path
+
+
+def _copy_model(root: Path, filename: str, content: bytes) -> str:
+    """Pull one model in the layout without links; return the ref."""
+    registry = ModelRegistry(root)
+    path = _copy(root, filename, content)
+    note_transfer(root, path)
+    registry.install(_REPO, filename, path, _record(_REPO, filename))
+    return f"{_REPO}/{filename}"
+
+
+def _record(repo: str, filename: str, fmt: ModelFormat = ModelFormat.GGUF) -> ModelManifest:
+    return ModelManifest(
+        hf_repo=repo,
+        gguf_filename=filename,
+        size_bytes=1,
+        task=ModelTask.CHAT,
+        downloaded_at="2026-01-01T00:00:00+00:00",
+        format=fmt,
+    )
+
+
+def _files(root: Path) -> dict[str, int]:
+    """Every file and link under *root*, by relative name, with its own size."""
+    return {
+        p.relative_to(root).as_posix(): p.lstat().st_size
+        for p in root.rglob("*")
+        if p.is_symlink() or p.is_file()
+    }
+
+
+def _used(root: Path) -> int:
+    """Bytes of the regular files that hold model data."""
+    return sum(
+        p.lstat().st_size
+        for p in root.rglob("*")
+        if p.is_file() and not p.is_symlink() and p.read_bytes()[:4] == b"GGUF"
+    )
+
+
+def _payloads(root: Path) -> set[bytes]:
+    return {
+        p.read_bytes() for p in (root / "blobs").rglob("*") if p.is_file() and len(p.name) == 64
+    }
+
+
+@pytest.fixture
+def root(tmp_path: Path) -> Path:
+    models = tmp_path / "models"
+    models.mkdir()
+    return models
+
+
+def _refuse_unlink(monkeypatch: pytest.MonkeyPatch, refused: Path) -> None:
+    """Make the file system refuse to delete *refused*, as Windows does for an open file."""
+    real = Path.unlink
+
+    def unlink(self: Path, missing_ok: bool = False) -> None:
+        if os.path.abspath(self) == os.path.abspath(refused):
+            error = PermissionError(13, "The file is in use", str(self))
+            error.winerror = 32  # type: ignore[attr-defined]  # sharing violation
+            raise error
+        real(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+
+
+class TestSharedStore:
+    """The issue itself: the bytes live in the store at the root of the cache."""
+
+    def test_remove_frees_the_bytes_and_reports_them(self, root: Path) -> None:
+        ref = _install(root, _Q4, _weights("q4", 8192))
+        before = _used(root)
+
+        removed = ModelRegistry(root).remove(ref)
+
+        assert removed == RemovedModel(8192)
+        assert before - _used(root) == 8192
+        assert _payloads(root) == set()
+        assert not _repo_dir(root).exists()
+
+
+class TestSharedWeights:
+    """Case 1: two repositories, or two revisions, that share a weights file."""
+
+    def test_the_other_repository_keeps_the_shared_file(self, root: Path) -> None:
+        content = _weights("same")
+        ref = _install(root, _Q4, content)
+        other = _install(root, _Q4, content, repo=_OTHER_REPO)
+
+        removed = ModelRegistry(root).remove(ref)
+
+        assert removed == RemovedModel(0)
+        assert ModelRegistry(root).resolve(other).read_bytes() == content
+        assert not _repo_dir(root).exists()
+        assert ModelRegistry(root).remove(other) == RemovedModel(len(content))
+
+    def test_two_models_on_one_blob_of_one_repository(self, root: Path) -> None:
+        content = _weights("same")
+        ref = _install(root, _Q4, content)
+        other = _install(root, _Q8, content)
+
+        removed = ModelRegistry(root).remove(ref)
+
+        assert removed == RemovedModel(0)
+        assert ModelRegistry(root).resolve(other).read_bytes() == content
+
+    def test_every_revision_of_the_removed_file_goes_and_the_others_stay(self, root: Path) -> None:
+        old, new, kept = _weights("old", 100), _weights("new", 200), _weights("kept", 300)
+        ref = _install(root, _Q4, old)
+        other = _install(root, _Q8, kept)
+        _second_revision(root, _Q4, new, shared_with=(_Q8, kept))
+
+        removed = ModelRegistry(root).remove(ref)
+
+        assert removed == RemovedModel(300)
+        assert ModelRegistry(root).resolve(other).read_bytes() == kept
+        assert _payloads(root) == {kept}
+
+
+def _second_revision(
+    root: Path, filename: str, content: bytes, *, shared_with: tuple[str, bytes]
+) -> None:
+    """A newer snapshot of the repository: one changed file, one unchanged."""
+    for name, data in ((filename, content), shared_with):
+        _download(root, name, data, rev=_REV2)
+
+
+class TestTwoQuantizations:
+    """Case 2: two files of one repository installed as two models."""
+
+    def test_the_other_quantization_and_the_projector_stay(self, root: Path) -> None:
+        _download(root, _MMPROJ, _weights("proj", 500))
+        ref = _install(root, _Q4, _weights("q4", 1000))
+        other = _install(root, _Q8, _weights("q8", 2000))
+
+        assert ModelRegistry(root).remove(ref) == RemovedModel(1000)
+
+        assert ModelRegistry(root).resolve(other).read_bytes() == _weights("q8", 2000)
+        assert _payloads(root) == {_weights("q8", 2000), _weights("proj", 500)}
+
+    def test_the_projector_goes_with_the_last_model(self, root: Path) -> None:
+        _download(root, _MMPROJ, _weights("proj", 500))
+        ref = _install(root, _Q4, _weights("q4", 1000))
+
+        assert ModelRegistry(root).remove(ref) == RemovedModel(1500)
+
+        assert _payloads(root) == set()
+        assert not _repo_dir(root).exists()
+
+
+class TestInUse:
+    """Case 3: a program holds the file."""
+
+    def test_a_refused_delete_keeps_the_model_and_says_so(
+        self, root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        content = _weights("q4")
+        ref = _install(root, _Q4, content)
+        store = next(p for p in (root / "blobs").rglob("*") if len(p.name) == 64)
+        before = _files(root)
+
+        with monkeypatch.context() as held:
+            _refuse_unlink(held, store)
+            with pytest.raises(ModelRemoveError, match=f"(?s){store.name}.*remove it again"):
+                ModelRegistry(root).remove(ref)
+
+        assert set(before) <= set(_files(root))
+        assert ModelRegistry(root).resolve(ref).read_bytes() == content
+        assert ModelRegistry(root).remove(ref) == RemovedModel(len(content))
+        assert _payloads(root) == set()
+
+    @pytest.mark.skipif(os.name == "nt", reason="Windows refuses to delete an open file")
+    def test_an_open_file_on_posix_is_removed_and_still_reads(self, root: Path) -> None:
+        content = _weights("q4")
+        ref = _install(root, _Q4, content)
+
+        with ModelRegistry(root).resolve(ref).open("rb") as engine:
+            assert ModelRegistry(root).remove(ref) == RemovedModel(len(content))
+            assert engine.read() == content
+
+
+class TestFolderSharedWithOtherPrograms:
+    """Case 4: lilbee deletes only what a record of its own names."""
+
+    def test_files_and_models_of_others_stay(self, root: Path) -> None:
+        ref = _install(root, _Q4, _weights("q4"))
+        _seed_shared_store(root, _Q8, _weights("theirs"), repo=_REPO)
+        _seed_shared_store(root, _Q4, _weights("foreign"), repo=_OTHER_REPO)
+        notes = _repo_dir(root) / "notes.txt"
+        notes.write_text("mine", encoding="utf-8")
+        studio = root / "lmstudio-community" / "m" / "m.gguf"
+        studio.parent.mkdir(parents=True)
+        studio.write_bytes(_weights("studio"))
+        theirs = set(_files(root))
+
+        ModelRegistry(root).remove(ref)
+
+        gone = theirs - set(_files(root))
+        etag = hashlib.sha256(_weights("q4")).hexdigest()
+        xet = hashlib.sha256(b"xet" + _weights("q4")).hexdigest()
+        assert gone == {
+            f"manifests/org--model-GGUF/{_Q4}.json",
+            "manifests/org--model-GGUF/transfers",
+            f"models--org--model-GGUF/snapshots/{_REV}/{_Q4}",
+            f"models--org--model-GGUF/blobs/{etag}",
+            f"blobs/{xet[:2]}/{xet}",
+            f"blobs/{xet[:2]}/{xet}.refs",
+        }
+        assert notes.read_text(encoding="utf-8") == "mine"
+
+    @pytest.mark.parametrize("name", ["lmstudio-community/m/m.gguf", "loose.gguf"])
+    def test_a_file_without_a_record_is_not_a_model(self, root: Path, name: str) -> None:
+        stranger = root / name
+        stranger.parent.mkdir(parents=True, exist_ok=True)
+        stranger.write_bytes(_weights("x"))
+        manager = ModelManager(root, cfg, hf_client=make_hf_client(cfg))
+
+        assert manager.remove(name) is None
+        assert stranger.read_bytes() == _weights("x")
+
+
+class TestConcurrentDownload:
+    """Case 5: another process downloads into the same repository."""
+
+    def test_a_partial_download_and_its_folder_stay(self, root: Path) -> None:
+        ref = _install(root, _Q4, _weights("q4"))
+        partial = _repo_dir(root) / "blobs" / f"{'a' * 64}.incomplete"
+        partial.write_bytes(b"half")
+
+        ModelRegistry(root).remove(ref)
+
+        assert partial.read_bytes() == b"half"
+        assert (_repo_dir(root) / "refs" / "main").is_file()
+
+
+class TestOldLayout:
+    """Case 6: the bytes sit inside the folder of the repository."""
+
+    @pytest.mark.parametrize("linked", [True, False], ids=["blob-and-link", "no-symlinks"])
+    def test_the_bytes_go(self, root: Path, linked: bool) -> None:
+        content = _weights("old", 700)
+        snapshot = _repo_dir(root) / "snapshots" / _REV
+        snapshot.mkdir(parents=True)
+        if linked:
+            blob = _repo_dir(root) / "blobs" / hashlib.sha256(content).hexdigest()
+            blob.parent.mkdir()
+            blob.write_bytes(content)
+            (snapshot / _Q4).symlink_to(blob)
+        else:
+            (snapshot / _Q4).write_bytes(content)
+        note_transfer(root, snapshot / _Q4)
+        ref = f"{_REPO}/{_Q4}"
+        ModelRegistry(root).resolve(ref)
+
+        assert ModelRegistry(root).remove(ref) == RemovedModel(700)
+        assert _used(root) == 0
+        assert not _repo_dir(root).exists()
+
+
+class TestLinksOutsideTheModelsFolder:
+    """Case 7: a link out of the models folder is never followed for a delete."""
+
+    def test_a_snapshot_link_out_loses_the_link_only(self, root: Path, tmp_path: Path) -> None:
+        outside = tmp_path / "outside.gguf"
+        outside.write_bytes(_weights("outside"))
+        snapshot = _repo_dir(root) / "snapshots" / _REV
+        snapshot.mkdir(parents=True)
+        (snapshot / _Q4).write_bytes(_weights("q4"))
+        ref = f"{_REPO}/{_Q4}"
+        ModelRegistry(root).resolve(ref)
+        (snapshot / _Q4).unlink()
+        (snapshot / _Q4).symlink_to(outside)
+        note_transfer(root, snapshot / _Q4)
+
+        assert ModelRegistry(root).remove(ref) == RemovedModel(0)
+        assert outside.read_bytes() == _weights("outside")
+
+    def test_a_blob_link_out_loses_the_link_only(self, root: Path, tmp_path: Path) -> None:
+        ref = _install(root, _Q4, _weights("q4"))
+        outside = tmp_path / "outside.gguf"
+        outside.write_bytes(_weights("outside"))
+        entry = _repo_dir(root) / "blobs" / hashlib.sha256(_weights("q4")).hexdigest()
+        entry.unlink()
+        entry.symlink_to(outside)
+
+        ModelRegistry(root).remove(ref)
+
+        assert outside.read_bytes() == _weights("outside")
+
+    def test_a_link_that_loops_is_dropped_and_frees_nothing(self, root: Path) -> None:
+        ref = _install(root, _Q4, _weights("q4"))
+        entry = _repo_dir(root) / "blobs" / hashlib.sha256(_weights("q4")).hexdigest()
+        entry.unlink()
+        entry.symlink_to(entry.name)
+
+        assert ModelRegistry(root).remove(ref) == RemovedModel(0)
+        assert not os.path.lexists(entry)
+        assert ModelRegistry(root).get_manifest(ref) is None
+
+    @pytest.mark.parametrize("part", ["", "snapshots", "blobs"])
+    def test_a_linked_folder_out_is_not_entered(
+        self, root: Path, tmp_path: Path, part: str
+    ) -> None:
+        ref = _install(root, _Q4, _weights("q4"))
+        folder = _repo_dir(root) / part
+        moved = tmp_path / "elsewhere"
+        folder.rename(moved)
+        folder.symlink_to(moved)
+        before = _files(moved)
+
+        assert ModelRegistry(root).remove(ref) == RemovedModel(0, (_Q4,))
+
+        assert _files(moved) == before
+
+
+class TestOddFolders:
+    def test_a_file_that_is_no_ir_model_completes_nothing(self) -> None:
+        names = {"notes.xml", "openvino_notes.txt"}
+        assert with_whole_sets(names) == names
+
+    def test_a_partial_set_names_the_files_that_complete_it(self) -> None:
+        shard, pair = "a-00002-of-00002.safetensors", "openvino_model.xml"
+
+        assert with_whole_sets([shard, pair]) == {
+            shard,
+            "a-00001-of-00002.safetensors",
+            pair,
+            "openvino_model.bin",
+        }
+
+    def test_a_model_that_lost_a_part_still_frees_the_rest(self, root: Path) -> None:
+        snapshot = _repo_dir(root) / "snapshots" / _REV
+        snapshot.mkdir(parents=True)
+        shard = snapshot / "model-00002-of-00002.safetensors"
+        for path in (shard, snapshot / "config.json"):
+            path.write_bytes(b"data")
+            note_transfer(root, path)
+        record = _record(_REPO, "model-00001-of-00002.safetensors", ModelFormat.MLX)
+        ModelRegistry(root)._write_manifest(record)
+
+        assert ModelRegistry(root).remove(f"{_REPO}#mlx") == RemovedModel(8)
+        assert not shard.exists()
+
+    def test_a_revision_linked_out_is_not_entered(self, root: Path, tmp_path: Path) -> None:
+        ref = _install(root, _Q4, _weights("q4"))
+        outside = tmp_path / "elsewhere"
+        outside.mkdir()
+        (outside / _Q4).write_bytes(_weights("outside"))
+        revision = _repo_dir(root) / "snapshots" / _REV2
+        revision.symlink_to(outside)
+        note_transfer(root, revision / _Q4)
+
+        assert ModelRegistry(root).remove(ref).kept_files == (_Q4,)
+
+        assert (outside / _Q4).read_bytes() == _weights("outside")
+
+    def test_a_record_whose_folder_is_gone_is_removed(self, root: Path, tmp_path: Path) -> None:
+        ref = _install(root, _Q4, _weights("q4"))
+        _repo_dir(root).rename(tmp_path / "moved-away")
+
+        assert ModelRegistry(root).remove(ref) == RemovedModel(0)
+        assert ModelRegistry(root).get_manifest(ref) is None
+
+    @pytest.mark.parametrize(
+        ("target", "plain"),
+        [
+            ("\\\\?\\UNC\\server\\share", "\\\\server\\share"),
+            ("\\\\?\\C:\\models", "C:\\models"),
+        ],
+    )
+    def test_a_windows_link_target_loses_its_prefix(
+        self, monkeypatch: pytest.MonkeyPatch, target: str, plain: str
+    ) -> None:
+        monkeypatch.setattr(cache_delete.os, "readlink", lambda _path: target)
+
+        assert cache_delete._plain_target(Path("link")) == plain
+
+
+class TestRecordWithoutTheFolder:
+    def test_a_file_the_snapshot_keeps_in_a_folder_is_freed(self, root: Path) -> None:
+        _download(root, f"Q4/{_Q4}", _weights("q4", 900))
+        record = _record(_REPO, _Q4)
+        record.blob = hashlib.sha256(_weights("q4", 900)).hexdigest()
+        ModelRegistry(root)._write_manifest(record)
+
+        assert ModelRegistry(root).remove(f"{_REPO}/{_Q4}") == RemovedModel(900)
+        assert _payloads(root) == set()
+        assert not _repo_dir(root).exists()
+
+    def test_a_file_lilbee_did_not_download_stays_and_is_named(self, root: Path) -> None:
+        _seed_shared_store(root, f"Q4/{_Q4}", _weights("q4", 900), repo=_REPO)
+        ModelRegistry(root)._write_manifest(_record(_REPO, _Q4))
+
+        removed = ModelRegistry(root).remove(f"{_REPO}/{_Q4}")
+
+        assert removed == RemovedModel(0, (f"Q4/{_Q4}",))
+        assert _payloads(root) == {_weights("q4", 900)}
+
+
+class TestOtherSpellings:
+    def test_a_record_that_shares_the_folder_keeps_its_files(self, root: Path) -> None:
+        shouted = _REPO.upper()
+        ref = _install(root, _Q4, _weights("q4", 1000))
+        _repo_dir(root, shouted).symlink_to(_repo_dir(root))
+        ModelRegistry(root)._write_manifest(_record(shouted, _Q4))
+
+        assert ModelRegistry(root).remove(ref) == RemovedModel(0)
+        assert _payloads(root) == {_weights("q4", 1000)}
+
+    def test_a_record_with_a_folder_of_its_own_protects_nothing_here(self, root: Path) -> None:
+        shouted = _REPO.upper()
+        ref = _install(root, _Q4, _weights("q4", 1000))
+        if _repo_dir(root, shouted).exists():
+            pytest.skip("this file system has one folder for both letter cases")
+        _install(root, _Q4, _weights("other", 2000), repo=shouted)
+
+        assert ModelRegistry(root).remove(ref) == RemovedModel(1000)
+        assert _payloads(root) == {_weights("other", 2000)}
+
+    def test_a_folderless_record_leaves_the_file_another_record_names(self, root: Path) -> None:
+        _download(root, f"sub/{_Q4}", _weights("q4", 900))
+        record = _record(_REPO, _Q4)
+        record.blob = hashlib.sha256(_weights("q4", 900)).hexdigest()
+        ModelRegistry(root)._write_manifest(record)
+        ModelRegistry(root)._write_manifest(_record(_REPO, f"sub/{_Q4}"))
+
+        ModelRegistry(root).remove(f"{_REPO}/{_Q4}")
+
+        assert _payloads(root) == {_weights("q4", 900)}
+
+
+class TestGapsOfTheMutationRun:
+    def test_two_downloaded_projectors_both_go(self, root: Path) -> None:
+        _download(root, _MMPROJ, _weights("proj", 500))
+        _download(root, "mmproj-two.gguf", _weights("two", 700))
+        ref = _install(root, _Q4, _weights("q4", 1000))
+
+        assert ModelRegistry(root).remove(ref) == RemovedModel(2200)
+
+    def test_a_ref_to_a_linked_revision_stays(self, root: Path, tmp_path: Path) -> None:
+        ref = _install(root, _Q4, _weights("q4"))
+        theirs = tmp_path / "their-revision"
+        theirs.mkdir()
+        (_repo_dir(root) / "snapshots" / _REV2).symlink_to(theirs)
+        pin = _repo_dir(root) / "refs" / "their-pin"
+        pin.parent.mkdir(exist_ok=True)
+        pin.write_text(_REV2, encoding="utf-8")
+
+        ModelRegistry(root).remove(ref)
+
+        assert pin.read_text(encoding="utf-8") == _REV2
+
+    def test_the_kept_files_of_every_revision_are_named(self, root: Path) -> None:
+        ref = _install(root, _Q4, _weights("q4", 1000))
+        _seed_shared_store(root, _MMPROJ, _weights("proj"), repo=_REPO)
+        _seed_shared_store(root, "mmproj-two.gguf", _weights("two"), repo=_REPO, rev=_REV2)
+
+        removed = ModelRegistry(root).remove(ref)
+
+        assert removed == RemovedModel(1000, (_MMPROJ, "mmproj-two.gguf"))
+
+    def test_the_library_log_is_open_again_after_a_removal(self, root: Path) -> None:
+        library = logging.getLogger(cache_delete._LIBRARY_DELETE_LOGGER)
+
+        ModelRegistry(root).remove(_install(root, _Q4, _weights("q4")))
+
+        assert cache_delete._keep_for_debug not in library.filters
+
+    def test_an_entry_that_is_already_gone_is_no_refusal(self, root: Path) -> None:
+        assert cache_delete._unlink([root / "gone"]) is None
+
+    def test_folders_are_the_same_by_identity(self, root: Path) -> None:
+        one, other, link = root / "one", root / "other", root / "link"
+        one.mkdir()
+        other.mkdir()
+        link.symlink_to(one)
+
+        assert _same_folder(one, link)
+        assert not _same_folder(one, other)
+        assert not _same_folder(one, root / "gone")
+        assert not _same_folder(root / "gone", one)
+
+    def test_a_linked_repository_folder_is_not_pruned(self, root: Path) -> None:
+        ref = _copy_model(root, _Q4, _weights("q4", 1000))
+        branch = _repo_dir(root) / "refs" / "main"
+        branch.parent.mkdir()
+        branch.write_text(_REV, encoding="utf-8")
+        # Inside the models folder, so the removal deletes through the link and reaches the prune.
+        elsewhere = root / "elsewhere"
+        _repo_dir(root).rename(elsewhere)
+        _repo_dir(root).symlink_to(elsewhere)
+
+        assert ModelRegistry(root).remove(ref) == RemovedModel(2000)
+
+        assert _repo_dir(root).is_symlink()
+        assert (elsewhere / "refs" / "main").is_file()
+
+    def test_a_longer_name_of_another_record_protects_its_file(self, root: Path) -> None:
+        content = _weights("q4", 900)
+        _download(root, f"x/sub/{_Q4}", content)
+        record = _record(_REPO, _Q4)
+        record.blob = hashlib.sha256(content).hexdigest()
+        ModelRegistry(root)._write_manifest(record)
+        ModelRegistry(root)._write_manifest(_record(_REPO, f"sub/{_Q4}"))
+
+        ModelRegistry(root).remove(f"{_REPO}/{_Q4}")
+
+        assert _payloads(root) == {content}
+
+
+class TestRefusedByTheLibrary:
+    def test_an_error_from_the_blob_delete_keeps_the_model(
+        self, root: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        ref = _install(root, _Q4, _weights("q4"))
+        before = set(_files(root))
+
+        def read_only(_self: object) -> None:
+            raise OSError(30, "Read-only file system")
+
+        monkeypatch.setattr("huggingface_hub.DeleteCacheStrategy.execute", read_only)
+
+        with pytest.raises(ModelRemoveError, match="remove it again"):
+            ModelRegistry(root).remove(ref)
+
+        assert set(_files(root)) == before
+        assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+    @pytest.mark.parametrize("weights", ["m.bin", "m.gguf", "m.safetensors"])
+    def test_weights_go_last(
+        self, root: Path, monkeypatch: pytest.MonkeyPatch, weights: str
+    ) -> None:
+        repo_dir = _repo_dir(root)
+        repo_dir.mkdir()
+        files = (repo_dir / weights, repo_dir / "z.json")
+        for path in files:
+            path.write_bytes(b"data")
+        _refuse_unlink(monkeypatch, repo_dir / "z.json")
+
+        with pytest.raises(ModelRemoveError):
+            DeletionPlan(root, repo_dir, files, ()).execute(_REPO)
+
+        assert (repo_dir / weights).is_file()
+
+    def test_a_blob_the_library_leaves_in_a_writable_folder(
+        self, root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ref = _install(root, _Q4, _weights("q4"))
+        monkeypatch.setattr("huggingface_hub.DeleteCacheStrategy.execute", lambda _self: None)
+
+        with pytest.raises(ModelRemoveError, match="the file is still there"):
+            ModelRegistry(root).remove(ref)
+
+
+class TestHalfFailedDelete:
+    """Case 8: the message tells the truth and a second run finishes."""
+
+    def test_a_second_run_finishes(self, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        first, second = "m-00001-of-00002.gguf", "m-00002-of-00002.gguf"
+        _download(root, second, _weights("two", 200))
+        ref = _install(root, first, _weights("one", 100))
+        link = _repo_dir(root) / "snapshots" / _REV / second
+
+        with monkeypatch.context() as held:
+            _refuse_unlink(held, link)
+            with pytest.raises(ModelRemoveError, match=second):
+                ModelRegistry(root).remove(ref)
+
+        assert ModelRegistry(root).get_manifest(ref) is not None
+        assert _payloads(root) == {_weights("one", 100), _weights("two", 200)}
+        assert ModelRegistry(root).remove(ref) == RemovedModel(300)
+        assert _payloads(root) == set()
+
+    def test_an_incomplete_file_set_is_still_removed(self, root: Path) -> None:
+        first, second = "m-00001-of-00002.gguf", "m-00002-of-00002.gguf"
+        _download(root, second, _weights("two", 200))
+        ref = _install(root, first, _weights("one", 100))
+        (_repo_dir(root) / "snapshots" / _REV / second).unlink()
+
+        assert ModelRegistry(root).remove(ref) == RemovedModel(300)
+        assert _payloads(root) == set()
+
+
+@pytest.fixture
+def installed(tmp_path: Path) -> Iterator[tuple[Path, str]]:
+    """One shared-store model in ``cfg.models_dir``, served by a real model manager."""
+    root = cfg.models_dir
+    root.mkdir(parents=True, exist_ok=True)
+    ref = _install(root, _Q4, _weights("q4", 2 * 1024**2))
+    manager = ModelManager(root, cfg, hf_client=make_hf_client(cfg))
+    set_services(make_mock_services(model_manager=manager, registry=ModelRegistry(root)))
+    yield root, ref
+    set_services(None)
+
+
+class TestEverySurface:
+    """CLI, REST, MCP and the TUI reach the one delete and report the same space."""
+
+    _FREED_GB = round(2 / 1024, 2)
+
+    def _assert_gone(self, root: Path) -> None:
+        assert _payloads(root) == set()
+        assert not _repo_dir(root).exists()
+
+    def test_cli(self, installed: tuple[Path, str]) -> None:
+        from typer.testing import CliRunner
+
+        from lilbee.cli.app import app
+
+        root, ref = installed
+        result = CliRunner().invoke(app, ["--json", "model", "rm", ref, "--yes"])
+
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output)["freed_gb"] == self._FREED_GB
+        self._assert_gone(root)
+
+    async def test_rest(self, installed: tuple[Path, str]) -> None:
+        from lilbee.server.handlers.models import models_delete
+
+        root, ref = installed
+        response = await models_delete(ref)
+
+        assert (response.deleted, response.freed_gb) == (True, self._FREED_GB)
+        self._assert_gone(root)
+
+    def test_mcp(self, installed: tuple[Path, str]) -> None:
+        from lilbee.mcp_server import model_rm
+
+        root, ref = installed
+        result = model_rm(ref)
+
+        assert (result["deleted"], result["freed_gb"]) == (True, self._FREED_GB)
+        self._assert_gone(root)
+
+    async def test_terminal_app(self, installed: tuple[Path, str]) -> None:
+        from tests.test_tui_screens import ChatTestApp
+
+        root, ref = installed
+        app = ChatTestApp()
+        async with app.run_test(size=(120, 40)) as pilot:
+            with patch.object(app.screen, "notify") as notify:
+                app.screen._handle_slash(f"/remove {ref}")
+                while app.screen.workers:
+                    await pilot.pause()
+                await pilot.pause()
+
+        assert [c.args[0] for c in notify.call_args_list] == [
+            msg.CMD_REMOVE_SUCCESS.format(name=ref)
+        ]
+        self._assert_gone(root)
+
+
+class TestKeptFilesAreNamed:
+    """The command line and the terminal app name a file that stays in doubt."""
+
+    def test_the_command_line_names_it(self, installed: tuple[Path, str]) -> None:
+        from typer.testing import CliRunner
+
+        from lilbee.cli.app import app
+
+        root, ref = installed
+        _seed_shared_store(root, _MMPROJ, _weights("proj", 500), repo=_REPO)
+
+        result = CliRunner().invoke(app, ["model", "rm", ref, "--yes"])
+
+        assert result.exit_code == 0, result.output
+        said = "".join(result.output.split())
+        assert "".join(msg.CMD_REMOVE_KEPT_FILES.format(names=_MMPROJ).split()) in said
+
+    async def test_the_terminal_app_names_it(self, installed: tuple[Path, str]) -> None:
+        from tests.test_tui_screens import ChatTestApp
+
+        root, ref = installed
+        _seed_shared_store(root, _MMPROJ, _weights("proj", 500), repo=_REPO)
+        app = ChatTestApp()
+        async with app.run_test(size=(120, 40)) as pilot:
+            with patch.object(app.screen, "notify") as notify:
+                app.screen._handle_slash(f"/remove {ref}")
+                while app.screen.workers:
+                    await pilot.pause()
+                await pilot.pause()
+
+        assert [c.args[0] for c in notify.call_args_list] == [
+            msg.CMD_REMOVE_SUCCESS.format(name=ref),
+            msg.CMD_REMOVE_KEPT_FILES.format(names=_MMPROJ),
+        ]
+
+
+class TestDownloadInProgress:
+    """No folder of a repository goes while a download holds its lock."""
+
+    def _lock(self, root: Path) -> Path:
+        lock = root / ".locks" / _repo_dir(root).name / "0123.lock"
+        lock.parent.mkdir(parents=True)
+        lock.touch()
+        return lock
+
+    def test_the_folders_stay_while_the_lock_is_held(self, root: Path) -> None:
+        ref = _install(root, _Q4, _weights("q4"))
+        revision = _repo_dir(root) / "snapshots" / _REV
+
+        with FileLock(self._lock(root)):
+            assert ModelRegistry(root).remove(ref) == RemovedModel(4096)
+
+        assert revision.is_dir()
+        assert (_repo_dir(root) / "refs" / "main").is_file()
+
+    def test_a_lock_file_that_nothing_holds_does_not_count(self, root: Path) -> None:
+        ref = _install(root, _Q4, _weights("q4"))
+        self._lock(root)
+
+        ModelRegistry(root).remove(ref)
+
+        assert not _repo_dir(root).exists()
+
+    def test_a_lock_that_cannot_be_probed_counts_as_held(
+        self, root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ref = _install(root, _Q4, _weights("q4"))
+        self._lock(root)
+        monkeypatch.setattr(cache_delete.FileLock, "acquire", _no_flock)
+
+        ModelRegistry(root).remove(ref)
+
+        assert _repo_dir(root).is_dir()
+
+
+def _no_flock(*_args: object, **_kwargs: object) -> None:
+    raise NotImplementedError
+
+
+class TestBlobOfAnEarlierRevision:
+    def test_a_kept_file_of_any_revision_holds_its_blob(self, root: Path) -> None:
+        first, second = "m-00001-of-00002.gguf", "m-00002-of-00002.gguf"
+        _download(root, second, _weights("two", 200))
+        ref = _install(root, first, _weights("one", 100))
+        _seed_shared_store(root, "mine-a.gguf", _weights("one", 100), repo=_REPO, rev=_REV)
+        _seed_shared_store(root, "mine-b.gguf", _weights("two", 200), repo=_REPO, rev=_REV2)
+
+        assert ModelRegistry(root).remove(ref) == RemovedModel(0)
+
+        snapshots = _repo_dir(root) / "snapshots"
+        assert (snapshots / _REV / "mine-a.gguf").read_bytes() == _weights("one", 100)
+        assert (snapshots / _REV2 / "mine-b.gguf").read_bytes() == _weights("two", 200)
+
+
+class TestFileSystemRefusals:
+    """A permission fault prints one sentence with the file and the reason."""
+
+    def _read_only_record(self, root: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        record = next((root / "manifests").rglob("*.json"))
+        real = Path.unlink
+
+        def unlink(self: Path, missing_ok: bool = False) -> None:
+            if self == record:
+                raise PermissionError(13, "Permission denied", str(self))
+            real(self, missing_ok=missing_ok)
+
+        monkeypatch.setattr(Path, "unlink", unlink)
+        return record
+
+    @pytest.mark.parametrize("json_mode", [True, False])
+    def test_the_command_line_says_the_file_and_the_reason(
+        self, installed: tuple[Path, str], monkeypatch: pytest.MonkeyPatch, json_mode: bool
+    ) -> None:
+        from typer.testing import CliRunner
+
+        from lilbee.cli.app import app
+
+        root, ref = installed
+        record = self._read_only_record(root, monkeypatch)
+        args = ["model", "rm", ref, "--yes"]
+
+        result = CliRunner().invoke(app, ["--json", *args] if json_mode else args)
+
+        assert result.exit_code == 1
+        said = json.loads(result.output)["error"] if json_mode else result.output
+        said = "".join(said.split())
+        assert "".join(f"Could not delete {record} of {ref}: Permission denied.".split()) in said
+        assert "Stoptheprogram" not in said
+
+    @pytest.mark.parametrize("folder", ["snapshots", "blobs"])
+    def test_a_permission_fault_logs_no_warning(
+        self,
+        root: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        folder: str,
+    ) -> None:
+        ref = _install(root, _Q4, _weights("q4"))
+        real = Path.unlink
+
+        def unlink(self: Path, missing_ok: bool = False) -> None:
+            if self.is_relative_to(_repo_dir(root) / folder):
+                raise PermissionError(13, "Permission denied", str(self))
+            real(self, missing_ok=missing_ok)
+
+        monkeypatch.setattr(Path, "unlink", unlink)
+        real_remove = os.remove
+
+        def remove(path: str | Path) -> None:
+            if Path(path).is_relative_to(_repo_dir(root) / folder):
+                raise PermissionError(13, "Permission denied", str(path))
+            real_remove(path)
+
+        monkeypatch.setattr(os, "remove", remove)
+        caplog.set_level("DEBUG")
+
+        with pytest.raises(ModelRemoveError):
+            ModelRegistry(root).remove(ref)
+
+        assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == []
+        assert any(r.exc_info for r in caplog.records)
+
+    def test_a_permission_fault_names_no_program(
+        self, root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ref = _install(root, _Q4, _weights("q4"))
+        link = _repo_dir(root) / "snapshots" / _REV / _Q4
+        real = Path.unlink
+
+        def unlink(self: Path, missing_ok: bool = False) -> None:
+            if self == link:
+                raise PermissionError(13, "Permission denied", str(self))
+            real(self, missing_ok=missing_ok)
+
+        monkeypatch.setattr(Path, "unlink", unlink)
+
+        with pytest.raises(ModelRemoveError) as refused:
+            ModelRegistry(root).remove(ref)
+
+        assert str(refused.value) == f"Could not delete {link} of {ref}: Permission denied."
+
+    def test_a_refused_weight_without_rights_names_no_program(
+        self, root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ref = _install(root, _Q4, _weights("q4"))
+        monkeypatch.setattr("huggingface_hub.DeleteCacheStrategy.execute", lambda _self: None)
+        monkeypatch.setattr(cache_delete.os, "access", lambda *_args: False)
+
+        with pytest.raises(ModelRemoveError) as refused:
+            ModelRegistry(root).remove(ref)
+
+        assert str(refused.value).endswith("Permission denied.")
+
+    def test_a_record_folder_that_cannot_be_read(
+        self, installed: tuple[Path, str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _root, ref = installed
+
+        def unreadable(_self: ModelRegistry, _ref: str) -> str:
+            raise PermissionError(13, "Permission denied", "manifests")
+
+        monkeypatch.setattr(ModelRegistry, "installed_ref", unreadable)
+
+        with pytest.raises(ModelRemoveError, match=r"manifests of .*: Permission denied"):
+            remove_model_data(ref)
+
+
+class TestLayoutWithoutLinks:
+    """The layout Windows writes without the link right: plain files, no store."""
+
+    def test_two_models_and_a_projector(self, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        projector = _copy(root, _MMPROJ, _weights("proj", 500))
+        note_transfer(root, projector)
+        ref = _copy_model(root, _Q4, _weights("q4", 1000))
+        other = _copy_model(root, _Q8, _weights("q8", 2000))
+        weights = _repo_dir(root) / "snapshots" / _REV / _Q4
+        blob = _repo_dir(root) / "blobs" / hashlib.sha256(_weights("q4", 1000)).hexdigest()
+
+        with monkeypatch.context() as held:
+            _refuse_unlink(held, weights)
+            with pytest.raises(ModelRemoveError, match="remove it again"):
+                ModelRegistry(root).remove(ref)
+
+        assert ModelRegistry(root).remove(ref) == RemovedModel(2000)
+        assert not weights.exists()
+        assert not blob.exists()
+        assert projector.is_file()
+        assert ModelRegistry(root).remove(other) == RemovedModel(4500)
+        assert not _repo_dir(root).exists()
+
+    def test_another_programs_file_of_the_same_name_stays(self, root: Path) -> None:
+        ref = _copy_model(root, _Q4, _weights("q4", 1000))
+        theirs = _copy(root, f"BF16/{_Q4}", _weights("bf16", 2000))
+        (_repo_dir(root) / "snapshots" / _REV / _Q4).unlink()
+
+        ModelRegistry(root).remove(ref)
+
+        assert theirs.read_bytes() == _weights("bf16", 2000)

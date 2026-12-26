@@ -731,6 +731,7 @@ class ModelsDeleteResponse(BaseModel):
     deleted: bool
     model: str
     freed_gb: float
+    kept_files: list[str] = []
 
 
 class ExternalModelsResponse(BaseModel):

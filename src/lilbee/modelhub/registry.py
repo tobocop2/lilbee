@@ -10,6 +10,7 @@ repo are two distinct installations. Manifests live at
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import hashlib
 import json
 import logging
@@ -25,9 +26,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from lilbee.catalog.download import cached_file_path
-from lilbee.catalog.formats import select_files
+from lilbee.catalog.formats import select_files, with_whole_sets
 from lilbee.catalog.query import reclassify_by_name
 from lilbee.catalog.refs import (
+    DEFAULT_MMPROJ_PATTERN,
     ModelRef,
     canonical_ref,
     first_file_ref,
@@ -41,11 +43,13 @@ from lilbee.catalog.refs import (
     repo_key,
     split_shard_filenames,
 )
+from lilbee.catalog.transfers import drop_spent_record, note_transfer, transferred_files
 from lilbee.catalog.types import ModelFormat, ModelTask
 from lilbee.catalog.xdna import read_checkpoint, read_task, ticket_path, ticket_paths
 from lilbee.core.config.model import cfg
 from lilbee.core.file_replace import replace_past_sharing_refusal
 from lilbee.core.security import validate_path_within
+from lilbee.modelhub.cache_delete import DeletionPlan, removal_refusal
 from lilbee.providers import gguf_meta
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet.engines.choice import loadable_refs
@@ -169,6 +173,14 @@ class ModelManifest:
         return self.total_size_bytes if self.total_size_bytes is not None else self.size_bytes
 
 
+@dataclass(frozen=True)
+class RemovedModel:
+    """What removing one model gave back to the file system."""
+
+    freed_bytes: int
+    kept_files: tuple[str, ...] = ()
+
+
 class _HashingWriter:
     """A write-only file wrapper that feeds every chunk written to a SHA-256."""
 
@@ -203,6 +215,7 @@ def _copy_atomic(source_path: Path, blobs_dir: Path) -> str:
             tmp_path.unlink()
         else:
             replace_past_sharing_refusal(tmp_path, blobs_dir / digest)
+            note_transfer(blobs_dir.parent.parent, blobs_dir / digest)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise
@@ -733,164 +746,90 @@ class ModelRegistry:
         self._write_manifest(updated)
         return blob_path
 
-    def remove(self, ref: str) -> bool:
-        """Remove a manifest and its backing blob.
+    def remove(self, ref: str) -> RemovedModel | None:
+        """Remove the model *ref* names and the files only it uses; None when not installed.
 
-        The blob is shared via SHA-256 digest, so it only goes away
-        when no other installed manifest references the same digest.
-        Empty cache directories (``blobs/``, the per-repo ``models--``
-        folder, and the per-repo manifest folder) are pruned so a
-        deleted model leaves no orphan bytes behind.
+        A file that another installed model or revision links to stays. The
+        manifest goes last: ``ModelRemoveError`` leaves the model installed, so a
+        second removal finishes the work.
         """
+        try:
+            return self._remove(ref)
+        except OSError as exc:
+            raise removal_refusal(ref, exc.filename, exc.strerror or str(exc)) from exc
+
+    def _remove(self, ref: str) -> RemovedModel | None:
         ref = self.installed_ref(ref)
         try:
             parsed = parse_model_ref(ref)
             if parsed.format is ModelFormat.XDNA:
-                return self._remove_ticket(parsed.hf_repo)
+                return RemovedModel(0) if self._remove_ticket(parsed.hf_repo) else None
             hf_repo, gguf_filename, fmt = _ref_key(ref)
         except ValueError:
-            return False
+            return None
         manifest = self._read_manifest(hf_repo, gguf_filename, fmt)
         if manifest is None:
-            return False
-        # Manifests written before shard accounting existed have no shard_blobs, so
-        # recover them from the cache *before* unlinking (resolve needs the manifest).
-        shard_blobs = manifest.shard_blobs
-        if not shard_blobs and fmt == ModelFormat.GGUF:
-            shard_blobs = self._recover_legacy_shard_blobs(ref)
+            return None
+        removed = self._delete_files(manifest)
         manifest_path = self._manifest_path(hf_repo, gguf_filename, fmt)
-        manifest_path.unlink()
-        repo_dir = manifest_path.parent
-        if repo_dir.exists() and not any(repo_dir.iterdir()):
-            repo_dir.rmdir()
-        if fmt == ModelFormat.GGUF:
-            self._unlink_snapshot_entries(manifest)
-        # Free the primary blob and every extra shard blob; a split GGUF has more
-        # than one, and leaving the others orphans them when a sibling quant keeps
-        # the repo cache dir alive. The surviving manifests for this repo are read
-        # once here rather than per digest (list_installed walks the whole tree).
-        # A symlink-less recovery records no digest; GC still runs once so an
-        # unused repo cache dir is pruned.
-        siblings = [m for m in self.list_installed() if m.hf_repo == manifest.hf_repo]
-        digests: list[str | None] = [d for d in [manifest.blob, *shard_blobs] if d is not None]
-        if fmt != ModelFormat.GGUF:
-            self._unlink_freed_snapshot_entries(manifest, digests, siblings)
-            self._unlink_freed_snapshot_files(manifest, siblings)
-        for digest in digests or [None]:
-            self._gc_blob(manifest.hf_repo, digest, siblings=siblings)
+        manifest_path.unlink(missing_ok=True)
+        manifest_dir = manifest_path.parent
+        if manifest_dir.exists() and not any(manifest_dir.iterdir()):
+            manifest_dir.rmdir()
         log.info("Removed model %s", ref)
-        return True
+        return removed
 
-    def _unlink_snapshot_entries(self, manifest: ModelManifest) -> None:
-        """Drop the snapshot entries for *manifest*'s shards.
+    def _delete_files(self, manifest: ModelManifest) -> RemovedModel:
+        """Delete the cache files that lilbee downloaded and only *manifest* uses."""
+        repo_dir = self._repo_cache_dir(manifest.hf_repo)
+        siblings = [
+            m
+            for m in self._repo_manifests(manifest.hf_repo)
+            if m.ref != manifest.ref and _same_folder(self._repo_cache_dir(m.hf_repo), repo_dir)
+        ]
+        # huggingface_hub resolves the cache folder, so an absolute link names the resolved path.
+        repo_dir = self._root.resolve() / repo_dir.name
+        ours = self._deletable(repo_dir)
+        plan = self._deletion_plan(manifest, siblings, repo_dir, ours)
+        freed = plan.execute(manifest.ref)
+        drop_spent_record(repo_dir)
+        return RemovedModel(freed, plan.unrecorded)
 
-        On a symlink-less cache they hold the bytes and would resurrect the
-        model via cache recovery; on a symlinked cache they would dangle once
-        the blob is gc'd.
-        """
-        for shard in split_shard_filenames(manifest.gguf_filename):
-            snapshot_entry = self._snapshot_gguf_path(manifest.hf_repo, shard)
-            if snapshot_entry is not None:
-                snapshot_entry.unlink(missing_ok=True)
-
-    def _unlink_freed_snapshot_entries(
-        self, manifest: ModelManifest, digests: list[str | None], siblings: list[ModelManifest]
-    ) -> None:
-        """Drop the snapshot links of the blobs only *manifest* used.
-
-        Another model of the same repo keeps loading from the snapshot
-        directory, so a link to a blob that model still lists stays.
-        """
-        kept = {d for m in siblings for d in [m.blob, *m.shard_blobs]}
-        freed = {d for d in digests if d is not None and d not in kept}
-        snapshots = self._repo_cache_dir(manifest.hf_repo) / _HF_SNAPSHOTS_DIR
-        if not snapshots.is_dir():
-            return
-        for link in snapshots.rglob("*"):
-            if link.is_symlink() and repo_blob_entry(link).name in freed:
-                link.unlink()
-
-    def _unlink_freed_snapshot_files(
-        self, manifest: ModelManifest, siblings: list[ModelManifest]
-    ) -> None:
-        """Drop the real snapshot files that only *manifest* names.
-
-        A cache with no symlinks keeps its bytes in the snapshot, so nothing
-        else frees them. A file that a remaining manifest names stays. When
-        a name cannot be worked out, nothing is removed.
-        """
-        snapshots = self._repo_cache_dir(manifest.hf_repo) / _HF_SNAPSHOTS_DIR
-        if not snapshots.is_dir():
-            return
-        for root in (d for d in snapshots.iterdir() if d.is_dir()):
-            files = {
-                p.relative_to(root).as_posix(): p
-                for p in root.rglob("*")
-                if p.is_file() and not p.is_symlink()
-            }
-            try:
-                freed = _manifest_file_names(manifest, files)
-                for sibling in siblings:
-                    freed -= _manifest_file_names(sibling, files)
-            except ValueError:
-                return
-            for name in freed:
-                files[name].unlink()
-
-    def _recover_legacy_shard_blobs(self, ref: str) -> list[str]:
-        """Extra shard blob digests for a pre-accounting split GGUF, best-effort.
-
-        Older manifests recorded only the first shard, so removing them would
-        orphan the rest. Derive the sibling shards from the cache; empty on any
-        failure or for a single-file model, so removal never breaks.
-        """
-        with contextlib.suppress(Exception):
-            shards = self.shard_paths(ref)
-            return [_blob_digest(path) for path in shards[1:]]
-        return []
-
-    def _gc_blob(
-        self, hf_repo: str, digest: str | None, *, siblings: list[ModelManifest] | None = None
-    ) -> None:
-        """Drop blob bytes and HuggingFace cache cruft now that *digest*
-        and possibly the whole repo are unused. A None *digest* (a manifest
-        recovered on a symlink-less cache records no digest) only prunes the
-        repo dir when no installed manifest is left.
-
-        When the per-repo ``models--<repo>/`` directory has no installed
-        manifests left, the whole directory is wiped so HF's ``refs/``,
-        ``snapshots/``, and stale ``blobs/`` all go with it. Otherwise
-        only the specific blob file is removed when no remaining
-        manifest still references its digest.
-
-        ``siblings`` is the surviving-manifest list for *hf_repo*; callers
-        freeing several blobs at once pass it in so the manifest tree is walked
-        once instead of per digest. Defaults to reading it when omitted.
-        """
-        cache_path = self._repo_cache_dir(hf_repo)
+    def _deletable(self, repo_dir: Path) -> set[Path]:
+        """The entries of *repo_dir* that lilbee wrote; none when a folder leads out of the root."""
         try:
-            validate_path_within(cache_path, self._root)
+            for folder in (repo_dir, repo_dir / "blobs"):
+                validate_path_within(folder, self._root)
         except ValueError:
-            log.warning("Refusing to remove cache outside models_dir: %s", cache_path)
-            return
-        if siblings is None:
-            siblings = [m for m in self.list_installed() if m.hf_repo == hf_repo]
-        if not siblings:
-            if cache_path.exists():
-                shutil.rmtree(cache_path)
-            return
-        if digest is None:  # no digest recorded (symlink-less recovery): dir-prune only
-            return
-        if any(digest == m.blob or digest in m.shard_blobs for m in siblings):
-            return
-        blob_file = cache_path / "blobs" / digest
-        try:
-            validate_path_within(blob_file, self._root)
-        except ValueError:
-            log.warning("Refusing to remove blob outside models_dir: %s", blob_file)
-            return
-        if blob_file.exists():
-            blob_file.unlink()
+            log.warning("Refusing to remove cache outside models_dir: %s", repo_dir)
+            return set()
+        return transferred_files(repo_dir)
+
+    def _deletion_plan(
+        self,
+        manifest: ModelManifest,
+        siblings: list[ModelManifest],
+        repo_dir: Path,
+        ours: set[Path],
+    ) -> DeletionPlan:
+        """The files among *ours* that *manifest* uses and no other model needs.
+
+        Every other file of the model stays, and the plan names it.
+        """
+        doomed: list[Path] = []
+        kept: list[Path] = []
+        unrecorded: set[str] = set()
+        for listing in _snapshot_listings(repo_dir):
+            owned = _owned_names(manifest, siblings, listing)
+            doomed += [listing[name] for name in owned if listing[name] in ours]
+            unrecorded |= {name for name in owned if listing[name] not in ours}
+            kept += [p for name, p in listing.items() if name not in owned or p not in ours]
+        blobs = _unused_blobs(manifest, siblings, repo_dir, doomed, kept)
+        linked = {repo_blob_entry(p) for p in doomed if p.is_symlink()}
+        freed = [blob for blob in blobs if blob in ours or blob in linked]
+        unrecorded |= {blob.relative_to(repo_dir).as_posix() for blob in blobs if blob not in freed}
+        left = tuple(sorted(unrecorded))
+        return DeletionPlan(repo_dir.parent, repo_dir, tuple(doomed), tuple(freed), left)
 
     def list_installed(self) -> list[ModelManifest]:
         """Return manifests for models whose blob is fully present on disk.
@@ -1101,6 +1040,87 @@ def _manifest_file_names(manifest: ModelManifest, files: Iterable[str]) -> set[s
     if manifest.format == ModelFormat.GGUF:
         return set(split_shard_filenames(manifest.gguf_filename)) & set(files)
     return set(select_files(manifest.format, files))
+
+
+def _owned_names(
+    manifest: ModelManifest, siblings: list[ModelManifest], listing: Iterable[str]
+) -> set[str]:
+    """The names of one revision that *manifest* uses and no sibling uses.
+
+    The projectors belong to the last GGUF model of the folder.
+    """
+    present = set(listing)
+    names = with_whole_sets(present)
+    try:
+        owned = _manifest_file_names(manifest, names) & present
+        for sibling in siblings:
+            owned -= _manifest_file_names(sibling, names)
+    except ValueError:
+        log.warning("Keeping the files of %s: they cannot be named", manifest.ref, exc_info=True)
+        return set()
+    if manifest.format != ModelFormat.GGUF:
+        return owned
+    # An older manifest can name a file without the folder the snapshot keeps it in.
+    missing = set(split_shard_filenames(manifest.gguf_filename)) - present
+    theirs = {name for m in siblings for name in split_shard_filenames(m.gguf_filename)}
+    owned |= {
+        name
+        for name in present
+        if Path(name).name in missing and not any(f"/{name}".endswith(f"/{n}") for n in theirs)
+    }
+    if not any(m.format == ModelFormat.GGUF for m in siblings):
+        owned |= {name for name in present if _is_projector(name)}
+    return owned
+
+
+def _same_folder(one: Path, other: Path) -> bool:
+    """True when both paths name one folder, as two letter cases do on some file systems."""
+    return one == other or (one.exists() and other.exists() and os.path.samefile(one, other))
+
+
+def _snapshot_listings(repo_dir: Path) -> list[dict[str, Path]]:
+    """For each revision of *repo_dir*, its entries by their repo-relative names."""
+    snapshots = repo_dir / _HF_SNAPSHOTS_DIR
+    if not snapshots.is_dir():
+        return []
+    return [
+        {
+            p.relative_to(revision).as_posix(): p
+            for p in revision.rglob("*")
+            if p.is_symlink() or p.is_file()
+        }
+        for revision in snapshots.iterdir()
+        if revision.is_dir()
+    ]
+
+
+def _is_projector(name: str) -> bool:
+    return fnmatch.fnmatch(Path(name).name, DEFAULT_MMPROJ_PATTERN)
+
+
+def _unused_blobs(
+    manifest: ModelManifest,
+    siblings: list[ModelManifest],
+    repo_dir: Path,
+    doomed: list[Path],
+    kept: list[Path],
+) -> list[Path]:
+    """The ``blobs/`` entries that only the *doomed* files and *manifest* use."""
+    blobs_dir = repo_dir / "blobs"
+
+    def named(model: ModelManifest) -> list[Path]:
+        return [blobs_dir / d for d in [model.blob, *model.shard_blobs] if d is not None]
+
+    used = {repo_blob_entry(p) for p in kept if p.is_symlink()}
+    used.update(blob for sibling in siblings for blob in named(sibling))
+    linked = [repo_blob_entry(p) for p in doomed if p.is_symlink()]
+    unused = []
+    for blob in dict.fromkeys([*linked, *named(manifest)]):
+        if blob.parent != blobs_dir or blob.name == "..":
+            log.warning("Refusing to remove blob outside models_dir: %s", blob)
+        elif blob not in used and os.path.lexists(blob):
+            unused.append(blob)
+    return unused
 
 
 def register_downloaded_model(entry: CatalogModel, file_path: Path) -> None:

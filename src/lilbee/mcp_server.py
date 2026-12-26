@@ -1973,8 +1973,8 @@ async def model_pull(
 
 @_tool
 def model_rm(model: str, source: str = "") -> dict[str, Any]:
-    """Remove an installed model. Only native GGUF models lilbee downloaded;
-    Ollama/LM Studio are read-only."""
+    """Remove a native model and the files lilbee downloaded for it, even if
+    other programs use them."""
     from lilbee.app.models import remove_model_data
 
     try:

@@ -750,6 +750,10 @@ lilbee --json reset --yes                      # factory reset (destructive, req
 lilbee --json init [path]                      # create a .lilbee/ in a directory
 ```
 
+`model rm` deletes the files that lilbee downloaded for the model, even when
+another program uses them from the same model cache. It keeps a file that lilbee did
+not download, or that changed since, and `kept_files` in the output names it.
+
 `add` is the most common entry point: files, directories, and URLs all go
 through it, and indexing happens in the same call. Long ops take seconds to
 minutes; the final JSON includes per-file outcomes and counts.
