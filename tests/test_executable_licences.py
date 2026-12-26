@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import sysconfig
+import tomllib
 from importlib import metadata
 
 import pytest
@@ -46,9 +47,20 @@ def _shipped() -> set[str]:
     return {name for name, _ in seen}
 
 
-def _stage(site: pathlib.Path) -> set[str]:
-    """Copy the dist-info folders of the shipped packages to *site*; return their stems."""
-    shipped = _shipped()
+def _not_locked(installed: dict[str, str], lock: str) -> list[str]:
+    """The installed packages whose version is not one that the uv.lock text *lock* holds."""
+    locked: dict[str, set[str]] = {}
+    for package in tomllib.loads(lock)["package"]:
+        locked.setdefault(canonicalize_name(package["name"]), set()).add(package["version"])
+    return [
+        f"{name} {version}"
+        for name, version in sorted(installed.items())
+        if version not in locked.get(name, set())
+    ]
+
+
+def _stage(site: pathlib.Path, shipped: set[str]) -> set[str]:
+    """Copy the dist-info folders of the *shipped* packages to *site*; return their stems."""
     staged = set()
     for dist in pathlib.Path(sysconfig.get_path("purelib")).glob("*.dist-info"):
         stem = dist.name.removesuffix(".dist-info")
@@ -70,13 +82,40 @@ def _supplied(staged: set[str], out: pathlib.Path) -> pathlib.Path:
     return out
 
 
+def test_a_version_that_the_lock_does_not_hold_is_named() -> None:
+    lock = """
+[[package]]
+name = "Some_Parser"
+version = "2.1"
+
+[[package]]
+name = "painter"
+version = "4.0"
+
+[[package]]
+name = "painter"
+version = "5.0"
+"""
+    installed = {"some-parser": "2.1", "painter": "5.0"}
+    assert _not_locked(installed, lock) == []
+    assert _not_locked({**installed, "some-parser": "2.0", "new-tool": "1.0"}, lock) == [
+        "new-tool 1.0",
+        "some-parser 2.0",
+    ]
+
+
 def test_every_installed_dependency_passes_the_licence_collector(tmp_path: pathlib.Path) -> None:
+    shipped = _shipped()
+    installed = {name: metadata.version(name) for name in shipped}
+    other = _not_locked(installed, (_ROOT / "uv.lock").read_text(encoding="utf-8"))
+    if other:
+        pytest.skip(f"the executable is built from uv.lock, not from: {', '.join(other)}")
     site = tmp_path / "python" / "site-packages"
     site.mkdir(parents=True)
     (site.parent / "LICENSE.txt").write_text(
         "PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2\n", encoding="utf-8"
     )
-    staged = _stage(site)
+    staged = _stage(site, shipped)
     names = {canonicalize_name(stem.rsplit("-", 1)[0]) for stem in staged}
     assert {"agent-client-protocol", "lancedb"} <= names
     done = subprocess.run(
