@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
 from textual.command import CommandInput, Hit, Hits, Provider
@@ -176,8 +177,14 @@ class LilbeeCommandProvider(Provider):
     def _set_model(self, attr: str, value: str) -> None:
         # Route through LilbeeApp.set_active_model so model-bar / scope chip
         # / status bar subscribers (settings_changed_signal) refresh.
+        # circular: commands -> model_pick -> app -> commands
+        from lilbee.cli.tui.widgets.model_pick import offer_missing_engine
+
         app = self._app
-        app.set_active_model(attr, value)
+        if offer_missing_engine(app, attr, value, partial(self._set_model, attr, value)):
+            return
+        if app.set_active_model(attr, value) is None:
+            return
         display = display_label_for_ref(value) or "off"
         app.notify(f"{attr}: {display}")
         if attr == "chat_model":

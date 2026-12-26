@@ -101,6 +101,8 @@ async def test_an_installed_model_pulled_offline_ends_in_done(
 ) -> None:
     _stub_entry(monkeypatch)
     monkeypatch.setattr(app_models, "_vision_projector_missing", lambda _r: False)
+    # The subject is the offline listing, on a computer that has an engine for the model.
+    monkeypatch.setattr(app_models, "_no_engine_notice", lambda _r: None)
     offline = ListingOfflineError("Cannot reach HuggingFace to list acme/vision")
     events = await _pull_events(installed=True, ref=ref, pull_error=offline)
     assert events == [("done", {})]

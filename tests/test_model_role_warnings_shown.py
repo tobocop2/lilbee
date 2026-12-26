@@ -9,6 +9,7 @@ from lilbee.app.services import get_services
 from lilbee.app.settings import SettingsUpdateResult
 from lilbee.catalog.types import ModelSource
 from lilbee.cli.commands import search_chat
+from lilbee.cli.tui import messages as msg
 from lilbee.core.config import cfg
 from lilbee.modelhub import models as models_hub
 
@@ -90,7 +91,8 @@ class TestTuiStartupSwapShowsWarnings:
             ),
         ):
             app.canonicalize_persisted_models()
-        assert toasts == [NOTICE]
+        chose = msg.FIRST_START_CHOICE.format(name="model", label="chat")
+        assert toasts == [NOTICE, msg.FIRST_START_CHOSE.format(choices=chose)]
 
 
 class TestAskShowsWarnings:

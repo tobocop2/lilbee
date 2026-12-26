@@ -125,6 +125,9 @@ class _FakeManager:
             return ModelSource.REMOTE
         return None
 
+    def require_engine(self, ref: str) -> None:
+        return None
+
     def pull(
         self,
         model,

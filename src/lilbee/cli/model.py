@@ -231,6 +231,7 @@ def _run_pull(
                 on_update=on_update,
                 on_retry=on_retry,
                 allow_unsupported=allow_unsupported,
+                report_no_engine=False,
             )
         )
     except UnsupportedArchError as exc:

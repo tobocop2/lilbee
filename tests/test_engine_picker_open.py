@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -210,7 +211,7 @@ class _InfoApp(LilbeeAppHost):
 
     def on_mount(self) -> None:
         row = _option_to_row(ModelOption("Gemma", GGUF_REF), "Gemma", None, False)
-        self.push_screen(ModelInfoModal(row))
+        self.push_screen(ModelInfoModal(replace(row, task="chat")))
 
 
 class _BarApp(LilbeeAppHost):
@@ -278,10 +279,34 @@ async def _drive(
 ) -> Any:
     from lilbee.cli.tui.widgets import fleet_body, gpu_fleet_panel
 
-    monkeypatch.setattr(engine_service, "engine_options", lambda _model, reads=None: list(rows))
+    monkeypatch.setattr(
+        engine_service, "engine_options", lambda _model, reads=None, role=None: list(rows)
+    )
     monkeypatch.setattr(fleet_body, "get_placement", _fleet_view)
     monkeypatch.setattr(gpu_fleet_panel, "probe_gpu_stats", lambda devices: {})
     return app.run_test(size=(120, 40))
+
+
+@pytest.mark.parametrize(("name", "app_cls", "trigger"), EXPLICIT_SITES, ids=SITE_IDS)
+async def test_each_opener_asks_only_for_engines_that_serve_the_role(
+    name: str,
+    app_cls: type[LilbeeAppHost],
+    trigger: Callable[[Any, Any], Awaitable[None]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = app_cls()
+    asked: list[WorkerRole | None] = []
+
+    def _options(_model: str, reads: object = None, role: WorkerRole | None = None):
+        asked.append(role)
+        return _rows(LLAMA, LEMONADE_BY_HAND)
+
+    async with await _drive(app, trigger, [], monkeypatch) as pilot:
+        monkeypatch.setattr(engine_service, "engine_options", _options)
+        await pilot.pause()
+        await trigger(app, pilot)
+        assert await wait_until(pilot, lambda: bool(asked))
+        assert set(asked) == {WorkerRole.CHAT}
 
 
 @pytest.mark.parametrize(("name", "app_cls", "trigger"), EXPLICIT_SITES, ids=SITE_IDS)

@@ -35,6 +35,9 @@ claim about speed.
 when you choose it with `lilbee engine use` or `lilbee engine prefer`. See [How auto
 chooses an engine](auto.md).
 
+If no default engine runs a model that you pick, lilbee saves an installed engine for that
+model. In the app, a pick asks to download a missing engine first.
+
 `lilbee engine list` shows only the engines that this computer can run.
 
 ## Choose an engine and a device

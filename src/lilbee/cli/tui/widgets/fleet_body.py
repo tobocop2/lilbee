@@ -502,7 +502,7 @@ class FleetBody(MountWhenAttached, Widget):
             subtitle=msg.ENGINE_PICKER_SUBTITLE.format(model=view.model, format=view.format),
             model=view.model,
             current=view.engine,
-            options=engine_service.engine_options(view.model),
+            options=engine_service.engine_options(view.model, role=view.role),
             picked=lambda option: self._on_engine_picked(view, option),
             notice=msg.ENGINE_PICKER_NO_ENGINE.format(model=view.model),
         )

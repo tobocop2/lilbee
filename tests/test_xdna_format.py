@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from lilbee.app import engine_choice
 from lilbee.app.models import remove_model_data, show_model_data
 from lilbee.app.services import get_services
 from lilbee.catalog import xdna
@@ -19,12 +20,11 @@ from lilbee.cli.commands.setup import _installed_model_path
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import KvCacheType
 from lilbee.modelhub.model_manager import ModelNotFoundError
-from lilbee.modelhub.model_manager.validation import _first_installed_local_ref
+from lilbee.modelhub.model_manager.validation import _best_installed_local_ref
 from lilbee.modelhub.registry import ModelRegistry
 from lilbee.modelhub.role_validator import validate_model_task_assignment
 from lilbee.providers.fleet import model_memory as mm
 from lilbee.providers.fleet import planning
-from lilbee.providers.fleet.engines import choice
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.lemonade import LEMONADE
 from lilbee.providers.fleet.engines.lemonade_models import parse_models
@@ -292,14 +292,16 @@ class TestInstalledList:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         self._pull(tmp_path, monkeypatch)
-        monkeypatch.setattr(choice, "installed_engines", lambda: {})
-        assert _first_installed_local_ref(ModelTask.CHAT) is None
+        monkeypatch.setattr(engine_choice, "installed_engines", lambda: {})
+        assert _best_installed_local_ref(ModelTask.CHAT) is None
         monkeypatch.setattr(
-            choice,
+            engine_choice,
             "installed_engines",
             lambda: {EngineName.LEMONADE: frozenset({ModelFormat.XDNA})},
         )
-        assert _first_installed_local_ref(ModelTask.CHAT) == self.REF
+        assert _best_installed_local_ref(ModelTask.CHAT) is None
+        monkeypatch.setattr(cfg, "engine_choices", f'{{"{self.REF}": "lemonade"}}')
+        assert _best_installed_local_ref(ModelTask.CHAT) == self.REF
 
     def test_removing_a_listed_tag_reports_no_freed_bytes(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
