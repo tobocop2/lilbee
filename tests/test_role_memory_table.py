@@ -251,26 +251,21 @@ def _observe_computer_memory(tmp_path, monkeypatch, computer, role, kind, target
     monkeypatch.setattr(planning.model_cache, "free_system_memory", lambda: 1 << 20)
     spec = _spec(role, target, "cpu")
     other = _companion(role)
-    found: list = []
-    bound = planning._cpu_roles_past_memory
-
-    def keep(placement, inputs, *args, **kwargs):
-        refused, tight = bound(placement, inputs, *args, **kwargs)
-        found.append(({i.role: i.est_ram_bytes for i in inputs}, tight))
-        return refused, tight
-
-    monkeypatch.setattr(planning, "_cpu_roles_past_memory", keep)
     try:
         planning.capture_plan_probe(engines)
         planning.resolve_placement_plan(spec, engines=engines)
+        plan = planning.plan_all_launches(engines=engines)
     except TargetRefusedError as exc:
         return f"refused: {_reason_of(exc, role)}"
     except Exception as exc:  # the record states what a surface raises
         return f"raised: {type(exc).__name__}"
-    if not found or other not in found[-1][1]:
+    short = planning.warn_low_free_memory(
+        plan, plan.launches, {launch.role for launch in plan.launches}
+    )
+    if other not in short:
         return "unread"
-    needs, tight = found[-1]
-    return _gib(tight[other].wanted - needs[other])
+    total = max(found.wanted for found in short.values())
+    return _gib(total - plan.shared_bytes[other])
 
 
 def _observe_weights(tmp_path, monkeypatch, caplog, computer, role, kind, weights) -> str:
@@ -584,25 +579,15 @@ def test_weights_past_computer_memory_cannot_load_on_an_engines_own_gpu(
     assert said == "too-big"
 
 
-def test_a_role_named_cpu_keeps_the_figures_of_its_own_bound(tmp_path, monkeypatch) -> None:
+def test_a_role_named_cpu_and_its_companion_are_both_in_the_start_warning(
+    tmp_path, monkeypatch
+) -> None:
     engines, _under = _setup(tmp_path, monkeypatch, COMPUTERS["mac"], WorkerRole.CHAT, "llama")
     monkeypatch.setattr(planning.model_cache, "free_system_memory", lambda: 1 << 20)
     monkeypatch.setattr(cfg, "placement", _spec(WorkerRole.CHAT, "cpu", "auto").to_json())
-    bounds: list = []
-    warned: dict[WorkerRole, int] = {}
-    bound = planning._cpu_roles_past_memory
-
-    def keep(*args, **kwargs):
-        refused, tight = bound(*args, **kwargs)
-        bounds.append({role: short.wanted for role, short in tight.items()})
-        return refused, tight
-
-    def warn(role, _ref, wanted, _free, **_k) -> None:
-        warned[role] = wanted
-
-    monkeypatch.setattr(planning, "_cpu_roles_past_memory", keep)
-    monkeypatch.setattr(planning, "_warn_low_free_memory", warn)
     planning.capture_plan_probe(engines)
-    planning.plan_all_launches(engines=engines)
-    assert {role: warned[role] for role in bounds[-1]} == bounds[-1]
-    assert set(warned) == {WorkerRole.CHAT, WorkerRole.EMBED}
+    plan = planning.plan_all_launches(engines=engines)
+    short = planning.warn_low_free_memory(
+        plan, plan.launches, {launch.role for launch in plan.launches}
+    )
+    assert set(short) == {WorkerRole.CHAT, WorkerRole.EMBED}

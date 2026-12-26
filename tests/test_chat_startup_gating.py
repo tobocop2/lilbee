@@ -203,15 +203,16 @@ def _warning_toasts() -> list[str]:
     return [n.message for n in posted_toasts() if n.severity == "warning"]
 
 
-async def test_a_chat_model_past_the_free_memory_toasts_once_before_the_wait(_warming_services):
-    """The toast is posted before the load is waited on, and only once."""
+async def test_a_chat_model_past_the_free_memory_toasts_once_during_the_wait(_warming_services):
+    """The toast is posted while the model loads, and only once."""
     app = _ChatHost()
     async with app.run_test(size=(80, 24), notifications=True) as pilot:
         await pilot.pause()
         screen = app.screen
         seen_at_wait: list[int] = []
 
-        def _wait(**_kwargs):
+        def _wait(*, on_progress, **_kwargs):
+            on_progress(WarmProgress(phase=WarmPhase.LOADING_ENGINE))
             seen_at_wait.append(len([n for n in posted_toasts() if n.message == _LOW_NOTICE]))
             return True
 

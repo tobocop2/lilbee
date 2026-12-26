@@ -2,24 +2,21 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from unittest import mock
 
 import pytest
-from typer.testing import CliRunner
 
 from lilbee.app import placement as app_placement
 from lilbee.app.engine_choice import BookReading
 from lilbee.app.services import set_services
 from lilbee.cli import helpers, log_routing
-from lilbee.cli import placement as cli_placement
-from lilbee.cli.placement import placement_app
 from lilbee.core.config import cfg
 from lilbee.mcp_server import get_placement_tool
 from lilbee.providers.fleet import planning
 from lilbee.providers.fleet.devices import FleetDevice
 from lilbee.providers.fleet.engines.base import EngineName
+from lilbee.providers.fleet.placement import LowFreeMemory
 from lilbee.providers.roles import EngineBackend, WorkerRole
 from lilbee.runtime.console import PlainConsole
 from lilbee.server.models import PlacementResponse
@@ -65,8 +62,7 @@ def _engine(
     prepare_host(monkeypatch, tmp_path, ROLES, TOTAL_GIB * GIB)
     monkeypatch.setattr(cfg, "placement", spec)
     monkeypatch.setattr(cfg, "num_ctx", num_ctx)
-    monkeypatch.setattr(planning, "_plan_free_system_memory", lambda _e: int(free_gib * GIB))
-    return CardEngine(
+    engine = CardEngine(
         EngineName.LLAMA.value,
         tmp_path / "engine-server",
         ROLES,
@@ -74,6 +70,10 @@ def _engine(
         backend=backend,
         cpu_only=cpu_only,
     )
+    monkeypatch.setattr(
+        planning.model_cache, "free_system_memory", lambda: int(free_gib * GIB)
+    )
+    return engine
 
 
 def _launch(
@@ -81,6 +81,9 @@ def _launch(
 ) -> tuple[set[WorkerRole], list[str]]:
     with caplog.at_level("WARNING"):
         plan = planning.plan_all_launches(engines=engines_for_all_roles(engine))
+        planning.warn_low_free_memory(
+            plan, plan.launches, {launch.role for launch in plan.launches}
+        )
     warned = [r.getMessage() for r in caplog.records if "is free" in r.getMessage()]
     return {launch.role for launch in plan.launches}, warned
 
@@ -141,11 +144,18 @@ def test_a_setting_made_by_hand_warns_and_still_starts(
 
 
 @pytest.fixture
-def mac_view(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """The placement every surface reads: a Mac with 18 GiB free and a 24 GiB chat model."""
+def started_short(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> mock.MagicMock:
+    """A Mac whose running 24 GiB chat model started with 18 GiB free."""
     engine = _engine(monkeypatch, tmp_path, "unified memory", 18)
     reading = BookReading(adapters=engines_for_all_roles(engine), notices={})
     monkeypatch.setattr(app_placement, "_planning_engines", lambda: reading)
+    services = mock.MagicMock()
+    services.provider.held_by_role.return_value = {}
+    services.provider.low_memory.return_value = {
+        WorkerRole.CHAT: LowFreeMemory(CHAT_GIB * GIB, 18 * GIB, CHAT_REF)
+    }
+    set_services(services)
+    return services
 
 
 _ROW = {
@@ -157,13 +167,8 @@ _ROW = {
 }
 
 
-@pytest.mark.usefixtures("mac_view")
+@pytest.mark.usefixtures("started_short")
 class TestEverySurfaceShowsTheSameRow:
-    @pytest.fixture(autouse=True)
-    def _keep_the_host_config(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """The command keeps the settings of the fixture host."""
-        monkeypatch.setattr(cli_placement, "_apply_placement_overrides", lambda **_kw: None)
-
     def test_the_rest_response(self) -> None:
         response = PlacementResponse.from_view(app_placement.get_placement())
         assert response.model_dump(mode="json")["low_memory"] == [_ROW]
@@ -171,42 +176,26 @@ class TestEverySurfaceShowsTheSameRow:
     def test_the_mcp_tool(self) -> None:
         assert get_placement_tool()["low_memory"] == [_ROW]
 
-    def test_the_command_line(self) -> None:
-        result = CliRunner().invoke(placement_app, ["show"])
-        assert result.exit_code == 0, result.output
-        assert NOTICE in " ".join(result.output.split())
+    def test_the_notices(self) -> None:
+        assert app_placement.low_memory_notices() == [NOTICE]
 
-    def test_the_json_command_line(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(cfg, "json_mode", True)
-        result = CliRunner().invoke(placement_app, ["show"])
-        assert json.loads(result.output)["low_memory"] == [_ROW]
-
-    def test_the_notices_of_the_asked_role(self) -> None:
-        assert app_placement.low_memory_notices(WorkerRole.CHAT) == [NOTICE]
-        assert app_placement.low_memory_notices(WorkerRole.EMBED) == []
-
+    @pytest.mark.parametrize("failure", [None, "out of memory"])
     @pytest.mark.parametrize("log_on_terminal", [False, True])
-    def test_the_line_before_a_cold_start(
-        self, monkeypatch: pytest.MonkeyPatch, log_on_terminal: bool
+    def test_the_lines_after_the_engine_load(
+        self, monkeypatch: pytest.MonkeyPatch, log_on_terminal: bool, failure: str | None
     ) -> None:
-        monkeypatch.setattr(cfg, "json_mode", False)
         monkeypatch.setattr(log_routing, "warnings_reach_terminal", lambda: log_on_terminal)
+        monkeypatch.setattr(helpers, "_chat_warm_error", lambda _role: failure)
+        monkeypatch.setattr(app_placement, "size_unknown_notices", lambda _role: [])
         printed: list[str] = []
         monkeypatch.setattr(
             PlainConsole, "print", lambda _self, line, **_kw: printed.append(str(line))
         )
-        services = mock.MagicMock()
-        services.provider.role_ready.return_value = False
-        set_services(services)
-        assert helpers.announce_cold_start(WorkerRole.CHAT, CHAT_REF) is not None
-        assert printed[0].startswith("Starting chat engine")
+        helpers.announce_ready(PlainConsole(), WorkerRole.CHAT)
+        assert printed[0] == (failure or "chat engine ready.")
         assert printed[1:] == ([] if log_on_terminal else [NOTICE])
 
 
-def test_an_unreadable_placement_gives_no_notice(monkeypatch: pytest.MonkeyPatch) -> None:
-    def _fail(_reading: object) -> None:
-        raise OSError("no probe")
-
-    monkeypatch.setattr(app_placement, "_read_placement", _fail)
-    monkeypatch.setattr(app_placement, "_planning_engines", lambda: None)
-    assert app_placement.low_memory_notices(WorkerRole.CHAT) == []
+def test_no_running_engine_gives_no_notice(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(app_placement, "peek_services", lambda: None)
+    assert app_placement.low_memory_notices() == []

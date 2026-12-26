@@ -49,6 +49,7 @@ from tests._fleet_engines import (
     cards_of,
     engines_for_all_roles,
     prepare_host,
+    start_engine,
 )
 from tests._litestar_test_client import create_test_client
 from tests.conformance.fake_engine import FakeEngine
@@ -88,6 +89,31 @@ def _plan_free_from_the_snapshot(monkeypatch: pytest.MonkeyPatch, gib: int) -> N
 
 def _instances(inputs: list[ModelPlacementInput]) -> list[InstancePlan]:
     return [InstancePlan(role=model.role, devices=()) for model in inputs]
+
+
+def _start_warnings(plan) -> dict[WorkerRole, LowFreeMemory]:
+    """What the engine start of the whole *plan* reports."""
+    return planning.warn_low_free_memory(
+        plan, plan.launches, {launch.role for launch in plan.launches}
+    )
+
+
+def _start_short(
+    monkeypatch: pytest.MonkeyPatch,
+    spec: PlacementSpec,
+    inputs: list[ModelPlacementInput],
+    free: int,
+) -> dict[WorkerRole, LowFreeMemory]:
+    """What the start of *inputs* on a host with cards reports with *free* bytes free."""
+    monkeypatch.setattr(planning.model_cache, "free_system_memory", lambda: free)
+    cpu = planning._cpu_roles(spec)
+    placed = Placement(instances=tuple(_instances(inputs)), unplaceable_roles=())
+    plan = planning.FleetPlan(
+        tuple(MagicMock(role=m.role, model=f"org/repo/{m.role.value}.gguf") for m in inputs),
+        shared_bytes=planning._committed_bytes(inputs, placed, cpu, unified=False),
+        warnable=cpu,
+    )
+    return _start_warnings(plan)
 
 
 def _charges(plan) -> dict[WorkerRole, int]:
@@ -173,6 +199,8 @@ class TestTheChargeGoesToSystemMemory:
         _plan_free_from_the_snapshot(monkeypatch, 3)
         with caplog.at_level("WARNING"):
             plan = planning.plan_all_launches(engines=engines_for_all_roles(engine))
+            monkeypatch.setattr(planning.model_cache, "free_system_memory", lambda: 3 * GIB)
+            _start_warnings(plan)
         assert set(_launched(plan)) == {WorkerRole.CHAT, WorkerRole.EMBED}
         assert list(plan.refused_roles) == [WorkerRole.RERANK]
         warned = [r.getMessage() for r in caplog.records if "is free" in r.getMessage()]
@@ -204,11 +232,10 @@ class TestTheChargeGoesToSystemMemory:
             ModelPlacementInput(WorkerRole.EMBED, 0, est_ram_bytes=4 * GIB),
             ModelPlacementInput(WorkerRole.RERANK, 0, est_ram_bytes=2 * GIB),
         ]
-        refused, _ = planning._cpu_roles_past_memory(
+        refused = planning._cpu_roles_past_memory(
             spec,
             inputs,
             _instances(inputs),
-            free=0,
             unified=False,
         )
         assert list(refused) == [WorkerRole.RERANK]
@@ -216,112 +243,82 @@ class TestTheChargeGoesToSystemMemory:
             "rerank: the CPU needs 2.0 GiB of system memory, 1.0 GiB of 8.0 GiB is left."
         )
 
-    def test_a_cpu_role_that_fits_the_total_but_not_the_free_memory_is_listed_as_tight(
-        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    @pytest.mark.parametrize(
+        ("spec", "figures", "free", "short"),
+        [
+            pytest.param(
+                '{"embed": {"target": "cpu"}}',
+                [(WorkerRole.EMBED, 0, 4)],
+                3,
+                {WorkerRole.EMBED: 4},
+                id="fits-the-total-not-the-free",
+            ),
+            pytest.param(
+                '{"embed": {"target": "cpu"}}',
+                [(WorkerRole.EMBED, 0, 4)],
+                6,
+                {},
+                id="fits-the-free",
+            ),
+            pytest.param(
+                '{"embed": {"target": "cpu"}}',
+                [(WorkerRole.EMBED, 0, 4)],
+                0,
+                {},
+                id="unread-free",
+            ),
+            pytest.param(
+                '{"chat": {"devices": [0]}, "embed": {"target": "cpu"}}',
+                [(WorkerRole.CHAT, 1, 3), (WorkerRole.EMBED, 0, 3)],
+                5,
+                {WorkerRole.EMBED: 6},
+                id="counts-what-the-card-roles-hold",
+            ),
+            pytest.param(
+                '{"embed": {"target": "cpu"}, "rerank": {"target": "cpu"}}',
+                [(WorkerRole.EMBED, 0, 3), (WorkerRole.RERANK, 0, 3)],
+                5,
+                {WorkerRole.RERANK: 6},
+                id="only-the-role-that-crosses",
+            ),
+            pytest.param(
+                '{"chat": {"devices": [0]}, "embed": {"target": "cpu"}}',
+                [(WorkerRole.CHAT, 1, 8), (WorkerRole.EMBED, 0, 0)],
+                5,
+                {},
+                id="a-role-of-zero-bytes",
+            ),
+        ],
+    )
+    def test_a_start_reports_each_cpu_role_that_passes_the_free_memory(
+        self, monkeypatch: pytest.MonkeyPatch, spec, figures, free, short
     ) -> None:
-        monkeypatch.setattr(planning, "total_system_memory", lambda: 8 * GIB)
-        spec = PlacementSpec.from_json('{"embed": {"target": "cpu"}}')
-        inputs = [ModelPlacementInput(WorkerRole.EMBED, 0, est_ram_bytes=4 * GIB)]
-        with caplog.at_level("WARNING"):
-            refused, tight = planning._cpu_roles_past_memory(
-                spec, inputs, _instances(inputs), free=3 * GIB, unified=False
-            )
-        assert refused == {}
-        assert tight == {WorkerRole.EMBED: LowFreeMemory(wanted=4 * GIB, free=3 * GIB)}
-        assert caplog.text == ""
-
-    def test_a_cpu_role_that_fits_the_free_memory_is_not_listed(self, monkeypatch) -> None:
-        monkeypatch.setattr(planning, "total_system_memory", lambda: 8 * GIB)
-        spec = PlacementSpec.from_json('{"embed": {"target": "cpu"}}')
-        inputs = [ModelPlacementInput(WorkerRole.EMBED, 0, est_ram_bytes=4 * GIB)]
-        refused, tight = planning._cpu_roles_past_memory(
-            spec, inputs, _instances(inputs), free=6 * GIB, unified=False
-        )
-        assert (refused, tight) == ({}, {})
-
-    def test_an_unread_free_memory_of_zero_lists_nothing(self, monkeypatch) -> None:
-        monkeypatch.setattr(planning, "total_system_memory", lambda: 8 * GIB)
-        spec = PlacementSpec.from_json('{"embed": {"target": "cpu"}}')
-        inputs = [ModelPlacementInput(WorkerRole.EMBED, 0, est_ram_bytes=4 * GIB)]
-        refused, tight = planning._cpu_roles_past_memory(
-            spec, inputs, _instances(inputs), free=0, unified=False
-        )
-        assert (refused, tight) == ({}, {})
-
-    def test_the_tight_figure_counts_what_the_card_roles_hold(self, monkeypatch) -> None:
-        monkeypatch.setattr(planning, "total_system_memory", lambda: 16 * GIB)
-        spec = PlacementSpec.from_json('{"chat": {"devices": [0]}, "embed": {"target": "cpu"}}')
         inputs = [
-            ModelPlacementInput(WorkerRole.CHAT, 1 * GIB, est_ram_bytes=3 * GIB),
-            ModelPlacementInput(WorkerRole.EMBED, 0, est_ram_bytes=3 * GIB),
+            ModelPlacementInput(role, vram * GIB, est_ram_bytes=ram * GIB)
+            for role, vram, ram in figures
         ]
-        _, tight = planning._cpu_roles_past_memory(
-            spec, inputs, _instances(inputs), free=5 * GIB, unified=False
-        )
-        assert tight == {WorkerRole.EMBED: LowFreeMemory(wanted=6 * GIB, free=5 * GIB)}
+        found = _start_short(monkeypatch, PlacementSpec.from_json(spec), inputs, free * GIB)
+        assert {role: (s.wanted, s.free) for role, s in found.items()} == {
+            role: (wanted * GIB, free * GIB) for role, wanted in short.items()
+        }
 
-    def test_only_the_second_cpu_role_is_tight_when_it_crosses_cumulatively(
-        self, monkeypatch
-    ) -> None:
-        monkeypatch.setattr(planning, "total_system_memory", lambda: 16 * GIB)
-        spec = PlacementSpec.from_json('{"embed": {"target": "cpu"}, "rerank": {"target": "cpu"}}')
-        inputs = [
-            ModelPlacementInput(WorkerRole.EMBED, 0, est_ram_bytes=3 * GIB),
-            ModelPlacementInput(WorkerRole.RERANK, 0, est_ram_bytes=3 * GIB),
-        ]
-        refused, tight = planning._cpu_roles_past_memory(
-            spec, inputs, _instances(inputs), free=5 * GIB, unified=False
-        )
-        assert refused == {}
-        assert tight == {WorkerRole.RERANK: LowFreeMemory(wanted=6 * GIB, free=5 * GIB)}
-
-    def test_a_zero_byte_cpu_role_is_not_tight_when_cards_hold_past_free(self, monkeypatch) -> None:
-        monkeypatch.setattr(planning, "total_system_memory", lambda: 16 * GIB)
-        spec = PlacementSpec.from_json('{"chat": {"devices": [0]}, "embed": {"target": "cpu"}}')
-        inputs = [
-            ModelPlacementInput(WorkerRole.CHAT, 1 * GIB, est_ram_bytes=8 * GIB),
-            ModelPlacementInput(WorkerRole.EMBED, 0, est_ram_bytes=0),
-        ]
-        _, tight = planning._cpu_roles_past_memory(
-            spec, inputs, _instances(inputs), free=5 * GIB, unified=False
-        )
-        assert tight == {}
-
-    def test_a_refused_cpu_role_is_not_also_listed_as_tight(self, monkeypatch) -> None:
+    def test_a_refused_cpu_role_is_refused_whatever_is_free(self, monkeypatch) -> None:
         monkeypatch.setattr(planning, "total_system_memory", lambda: 8 * GIB)
         spec = PlacementSpec.from_json('{"embed": {"target": "cpu"}}')
         inputs = [ModelPlacementInput(WorkerRole.EMBED, 0, est_ram_bytes=9 * GIB)]
-        refused, tight = planning._cpu_roles_past_memory(
-            spec, inputs, _instances(inputs), free=1 * GIB, unified=False
+        refused = planning._cpu_roles_past_memory(
+            spec, inputs, _instances(inputs), unified=False
         )
         assert list(refused) == [WorkerRole.EMBED]
-        assert tight == {}
-
-    def test_the_launch_log_names_a_tight_cpu_role_as_running_not_offloading(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        placement = Placement(
-            instances=(),
-            unplaceable_roles=(),
-            low_free_memory={WorkerRole.EMBED: LowFreeMemory(wanted=4 * GIB, free=3 * GIB)},
-        )
-        with caplog.at_level("WARNING"):
-            planning._log_placement_findings(placement, {WorkerRole.EMBED: "org/repo/embed.gguf"})
-        assert (
-            "Running the embed model org/repo/embed.gguf brings this plan to 4.0 GiB in "
-            "system memory and only 3.0 GiB is free."
-        ) in caplog.text
-        assert "Offloading" not in caplog.text
 
     def test_replicas_multiply_the_charge(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(planning, "total_system_memory", lambda: 8 * GIB)
         spec = PlacementSpec.from_json('{"embed": {"target": "cpu", "replicas": 3}}')
         inputs = [ModelPlacementInput(WorkerRole.EMBED, 0, est_ram_bytes=3 * GIB)]
-        refused, _ = planning._cpu_roles_past_memory(
+        refused = planning._cpu_roles_past_memory(
             spec,
             inputs,
             _instances(inputs),
-            free=0,
             unified=False,
         )
         assert list(refused) == [WorkerRole.EMBED]
@@ -565,16 +562,14 @@ class TestARoleThatDoesNotLaunchChargesNothing:
                 spec,
                 [held, embed],
                 launching,
-                free=0,
                 unified=False,
-            )[0]
+            )
             == {}
         )
-        charged, _ = planning._cpu_roles_past_memory(
+        charged = planning._cpu_roles_past_memory(
             spec,
             [held, embed],
             placed.instances,
-            free=0,
             unified=False,
         )
         assert list(charged) == [WorkerRole.EMBED]
@@ -671,17 +666,15 @@ class TestTheBoundChargesWhatTheCardsCommit:
                 spec,
                 inputs,
                 instances,
-                free=0,
                 unified=True,
                 swap_classes=swapped,
-            )[0]
+            )
             == {}
         )
-        refused, _ = planning._cpu_roles_past_memory(
+        refused = planning._cpu_roles_past_memory(
             spec,
             inputs,
             instances,
-            free=0,
             unified=True,
             swap_classes=(),
         )
@@ -715,12 +708,12 @@ class TestTheBoundChargesWhatTheCardsCommit:
         together = (frozenset({WorkerRole.CHAT, WorkerRole.RERANK}), frozenset({WorkerRole.VISION}))
         assert (
             planning._cpu_roles_past_memory(
-                spec, inputs, instances, free=0, unified=True, swap_classes=apart
-            )[0]
+                spec, inputs, instances, unified=True, swap_classes=apart
+            )
             == {}
         )
-        refused, _ = planning._cpu_roles_past_memory(
-            spec, inputs, instances, free=0, unified=True, swap_classes=together
+        refused = planning._cpu_roles_past_memory(
+            spec, inputs, instances, unified=True, swap_classes=together
         )
         assert list(refused) == [WorkerRole.EMBED]
 
@@ -753,18 +746,16 @@ class TestTheBoundChargesWhatTheCardsCommit:
         ]
         chat = InstancePlan(role=WorkerRole.CHAT, devices=(0,))
         embed = InstancePlan(role=WorkerRole.EMBED, devices=(), target=RoleTarget.CPU)
-        one, _ = planning._cpu_roles_past_memory(
+        one = planning._cpu_roles_past_memory(
             spec,
             inputs,
             [chat, embed],
-            free=0,
             unified=True,
         )
-        two, _ = planning._cpu_roles_past_memory(
+        two = planning._cpu_roles_past_memory(
             spec,
             inputs,
             [chat, chat, embed],
-            free=0,
             unified=True,
         )
         assert one == {}
@@ -852,7 +843,7 @@ class TestASavedRefusedSpecIsReadable:
 
         monkeypatch.setattr(planning, "total_system_memory", unreadable)
         spec = PlacementSpec.from_json('{"chat": {"devices": [0]}, "embed": {"devices": [0]}}')
-        assert planning._cpu_roles_past_memory(spec, [], [], free=0, unified=False)[0] == {}
+        assert planning._cpu_roles_past_memory(spec, [], [], unified=False) == {}
 
     def test_get_placement_and_gpus_are_200_with_the_refusal(
         self, cpu_host: CardEngine, monkeypatch: pytest.MonkeyPatch
@@ -991,93 +982,93 @@ def _pool(
     free_gib: float,
     counts: dict[WorkerRole, int] | None = None,
     launching: tuple[WorkerRole, ...] | None = None,
-) -> tuple[Placement, list[ModelPlacementInput], dict[WorkerRole, MagicMock]]:
-    """A shared-pool plan of *roles* in GiB, with *free_gib* GiB free."""
+) -> tuple[Placement, list[ModelPlacementInput], list[MagicMock]]:
+    """A shared-pool start of *roles* in GiB, with *free_gib* GiB free."""
     count = counts or {}
     inputs = [ModelPlacementInput(role, int(gib * GIB)) for role, gib in roles]
-    instances = tuple(
-        InstancePlan(role=role, devices=(), replica=replica, runs_on=RunsOn.SHARED_POOL)
-        for role, _ in roles
-        for replica in range(count.get(role, 1))
-    )
     started = {role for role, _ in roles} if launching is None else set(launching)
+    starting = [
+        MagicMock(role=role, model=f"org/repo/{role.value}.gguf")
+        for role, _ in roles
+        if role in started
+        for _ in range(count.get(role, 1))
+    ]
     monkeypatch.setattr(
-        planning,
-        "_launching_instances",
-        lambda placed, *_a, **_k: [i for i in placed.instances if i.role in started],
+        planning.model_cache, "free_system_memory", lambda: int(free_gib * GIB)
     )
-    monkeypatch.setattr(planning, "snapshot_engine", lambda _engines: MagicMock())
-    monkeypatch.setattr(planning, "_plan_free_system_memory", lambda _engine: int(free_gib * GIB))
-    engines = {role: MagicMock(role=role) for role, _ in roles}
-    return Placement(instances=instances, unplaceable_roles=()), inputs, engines
+    return Placement(instances=(), unplaceable_roles=()), inputs, starting
 
 
-def _auto_findings(
-    placed: Placement,
-    inputs: list[ModelPlacementInput],
-    engines: dict[WorkerRole, MagicMock],
-    *,
-    unified_budget: int | None = 64 * GIB,
-) -> Placement:
-    return planning._with_shared_memory_findings(
-        placed, inputs, {}, [], engines=engines, unified_budget=unified_budget
+def _found(
+    placed: Placement, inputs: list[ModelPlacementInput], starting: list[MagicMock]
+) -> dict[WorkerRole, LowFreeMemory]:
+    plan = planning.FleetPlan(
+        tuple(starting),
+        swap_classes=placed.swap_classes,
+        shared_bytes=planning._committed_bytes(inputs, placed, frozenset(), unified=True),
+        warnable=frozenset(m.role for m in inputs),
     )
+    return planning.warn_low_free_memory(plan, starting, {launch.role for launch in starting})
+
+
+def _wanted(found: dict[WorkerRole, LowFreeMemory]) -> dict[WorkerRole, tuple[int, int]]:
+    return {role: (short.wanted, short.free) for role, short in found.items()}
 
 
 class TestAnAutoPlacedRoleWarnsAtLowFreeMemory:
     """An auto plan of the shared memory pool reports the same finding as a cpu pin."""
 
     def test_the_role_that_crosses_the_free_memory_is_listed(self, monkeypatch) -> None:
-        placed, inputs, engines = _pool(
+        placed, inputs, starting = _pool(
             monkeypatch, [(WorkerRole.EMBED, 2), (WorkerRole.RERANK, 2)], free_gib=3
         )
-        found = _auto_findings(placed, inputs, engines)
-        assert found.low_free_memory == {
-            WorkerRole.RERANK: LowFreeMemory(wanted=4 * GIB, free=3 * GIB)
+        found = _found(placed, inputs, starting)
+        assert _wanted(found) == {
+            WorkerRole.RERANK: (4 * GIB, 3 * GIB)
         }
 
     def test_a_plan_that_fits_the_free_memory_lists_nothing(self, monkeypatch) -> None:
-        placed, inputs, engines = _pool(
+        placed, inputs, starting = _pool(
             monkeypatch, [(WorkerRole.EMBED, 2), (WorkerRole.RERANK, 2)], free_gib=5
         )
-        assert _auto_findings(placed, inputs, engines).low_free_memory == {}
+        assert _found(placed, inputs, starting) == {}
 
     def test_an_unread_free_figure_of_zero_lists_nothing(self, monkeypatch) -> None:
-        placed, inputs, engines = _pool(monkeypatch, [(WorkerRole.EMBED, 2)], free_gib=0)
-        assert _auto_findings(placed, inputs, engines).low_free_memory == {}
+        placed, inputs, starting = _pool(monkeypatch, [(WorkerRole.EMBED, 2)], free_gib=0)
+        assert _found(placed, inputs, starting) == {}
 
     def test_every_replica_of_a_role_is_charged(self, monkeypatch) -> None:
-        placed, inputs, engines = _pool(
+        placed, inputs, starting = _pool(
             monkeypatch, [(WorkerRole.EMBED, 1)], free_gib=2, counts={WorkerRole.EMBED: 3}
         )
-        found = _auto_findings(placed, inputs, engines)
-        assert found.low_free_memory == {
-            WorkerRole.EMBED: LowFreeMemory(wanted=3 * GIB, free=2 * GIB)
+        found = _found(placed, inputs, starting)
+        assert _wanted(found) == {
+            WorkerRole.EMBED: (3 * GIB, 2 * GIB)
         }
 
     def test_a_role_that_does_not_launch_holds_nothing(self, monkeypatch) -> None:
-        placed, inputs, engines = _pool(
+        placed, inputs, starting = _pool(
             monkeypatch,
             [(WorkerRole.EMBED, 2), (WorkerRole.RERANK, 2)],
             free_gib=3,
             launching=(WorkerRole.RERANK,),
         )
-        assert _auto_findings(placed, inputs, engines).low_free_memory == {}
+        assert _found(placed, inputs, starting) == {}
 
     def test_a_plan_that_needs_exactly_the_free_memory_lists_nothing(self, monkeypatch) -> None:
-        placed, inputs, engines = _pool(
+        placed, inputs, starting = _pool(
             monkeypatch, [(WorkerRole.EMBED, 2), (WorkerRole.RERANK, 1)], free_gib=3
         )
-        assert _auto_findings(placed, inputs, engines).low_free_memory == {}
+        assert _found(placed, inputs, starting) == {}
 
     def test_a_plan_one_byte_past_the_free_memory_lists_the_last_role(self, monkeypatch) -> None:
-        placed, inputs, engines = _pool(
+        placed, inputs, starting = _pool(
             monkeypatch, [(WorkerRole.EMBED, 2), (WorkerRole.RERANK, 1)], free_gib=3
         )
         inputs[1] = ModelPlacementInput(WorkerRole.RERANK, 1 * GIB + 1)
-        found = _auto_findings(placed, inputs, engines)
-        assert found.low_free_memory == {
-            WorkerRole.RERANK: LowFreeMemory(wanted=3 * GIB + 1, free=3 * GIB)
+        found = _found(placed, inputs, starting)
+        assert _wanted(found) == {
+            WorkerRole.RERANK: (3 * GIB + 1, 3 * GIB)
         }
 
     def test_a_swap_member_that_does_not_launch_does_not_move_the_group_end(
@@ -1085,7 +1076,7 @@ class TestAnAutoPlacedRoleWarnsAtLowFreeMemory:
     ) -> None:
         # The embed member is swapped out and starts nothing. The rerank role launches
         # alone and holds 2 GiB, so the vision member of the group ends at 4 GiB.
-        placed, inputs, engines = _pool(
+        placed, inputs, starting = _pool(
             monkeypatch,
             [(WorkerRole.EMBED, 2), (WorkerRole.RERANK, 2), (WorkerRole.VISION, 2)],
             free_gib=3,
@@ -1096,15 +1087,15 @@ class TestAnAutoPlacedRoleWarnsAtLowFreeMemory:
             unplaceable_roles=(),
             swap_classes=(frozenset({WorkerRole.EMBED}), frozenset({WorkerRole.VISION})),
         )
-        found = _auto_findings(placed, inputs, engines)
-        assert found.low_free_memory == {
-            WorkerRole.VISION: LowFreeMemory(wanted=4 * GIB, free=3 * GIB)
+        found = _found(placed, inputs, starting)
+        assert _wanted(found) == {
+            WorkerRole.VISION: (4 * GIB, 3 * GIB)
         }
 
     def test_a_swap_group_is_charged_its_largest_member_and_each_member_is_listed(
         self, monkeypatch
     ) -> None:
-        placed, inputs, engines = _pool(
+        placed, inputs, starting = _pool(
             monkeypatch, [(WorkerRole.EMBED, 2), (WorkerRole.RERANK, 3)], free_gib=2
         )
         placed = Placement(
@@ -1112,16 +1103,16 @@ class TestAnAutoPlacedRoleWarnsAtLowFreeMemory:
             unplaceable_roles=(),
             swap_classes=(frozenset({WorkerRole.EMBED}), frozenset({WorkerRole.RERANK})),
         )
-        found = _auto_findings(placed, inputs, engines)
-        assert found.low_free_memory == {
-            WorkerRole.EMBED: LowFreeMemory(wanted=3 * GIB, free=2 * GIB),
-            WorkerRole.RERANK: LowFreeMemory(wanted=3 * GIB, free=2 * GIB),
+        found = _found(placed, inputs, starting)
+        assert _wanted(found) == {
+            WorkerRole.EMBED: (3 * GIB, 2 * GIB),
+            WorkerRole.RERANK: (3 * GIB, 2 * GIB),
         }
 
     def test_a_class_of_two_members_is_charged_the_sum_of_its_members(self, monkeypatch) -> None:
         # One class holds embed and rerank together (2 GiB + 3 GiB); vision is a class of
         # its own (4 GiB). The group is charged its largest class, 5 GiB.
-        placed, inputs, engines = _pool(
+        placed, inputs, starting = _pool(
             monkeypatch,
             [(WorkerRole.EMBED, 2), (WorkerRole.RERANK, 3), (WorkerRole.VISION, 4)],
             free_gib=4,
@@ -1134,61 +1125,21 @@ class TestAnAutoPlacedRoleWarnsAtLowFreeMemory:
                 frozenset({WorkerRole.VISION}),
             ),
         )
-        found = _auto_findings(placed, inputs, engines)
-        assert {role: short.wanted for role, short in found.low_free_memory.items()} == {
+        found = _found(placed, inputs, starting)
+        assert {role: short.wanted for role, short in found.items()} == {
             WorkerRole.EMBED: 5 * GIB,
             WorkerRole.RERANK: 5 * GIB,
             WorkerRole.VISION: 5 * GIB,
         }
 
-    def test_a_pool_with_no_shared_memory_budget_is_left_alone(self, monkeypatch) -> None:
-        placed, inputs, engines = _pool(monkeypatch, [(WorkerRole.EMBED, 9)], free_gib=1)
-        assert _auto_findings(placed, inputs, engines, unified_budget=None) is placed
-
-    def test_a_role_pinned_to_the_cpu_by_a_spec_is_left_to_the_spec_check(
-        self, monkeypatch
-    ) -> None:
-        _placed, _inputs, engines = _pool(monkeypatch, [(WorkerRole.EMBED, 9)], free_gib=1)
-        pinned = Placement(
-            instances=(InstancePlan(role=WorkerRole.EMBED, devices=(), target=RoleTarget.CPU),),
-            unplaceable_roles=(),
-        )
-        inputs = [ModelPlacementInput(WorkerRole.EMBED, 0, est_ram_bytes=9 * GIB)]
-        assert _auto_findings(pinned, inputs, engines).low_free_memory == {}
-
-    def test_a_role_on_a_shared_memory_card_is_listed(self, monkeypatch) -> None:
-        _placed, inputs, engines = _pool(monkeypatch, [(WorkerRole.EMBED, 9)], free_gib=1)
-        on_card = Placement(
-            instances=(InstancePlan(role=WorkerRole.EMBED, devices=(0,)),),
-            unplaceable_roles=(),
-        )
-        found = _auto_findings(on_card, inputs, engines)
-        assert found.low_free_memory == {
-            WorkerRole.EMBED: LowFreeMemory(wanted=9 * GIB, free=1 * GIB)
-        }
-
-    def test_the_findings_a_spec_already_made_are_kept(self, monkeypatch) -> None:
-        placed, inputs, engines = _pool(
-            monkeypatch, [(WorkerRole.EMBED, 2), (WorkerRole.RERANK, 2)], free_gib=3
-        )
-        pinned = LowFreeMemory(wanted=9 * GIB, free=3 * GIB)
-        seeded = Placement(
-            instances=placed.instances,
-            unplaceable_roles=(),
-            low_free_memory={WorkerRole.VISION: pinned},
-        )
-        found = _auto_findings(seeded, inputs, engines)
-        assert set(found.low_free_memory) == {WorkerRole.VISION, WorkerRole.RERANK}
-        assert found.low_free_memory[WorkerRole.VISION] is pinned
-
     def test_the_free_memory_is_not_read_when_nothing_launches(self, monkeypatch) -> None:
-        placed, inputs, engines = _pool(
+        placed, inputs, starting = _pool(
             monkeypatch, [(WorkerRole.EMBED, 9)], free_gib=1, launching=()
         )
         monkeypatch.setattr(
-            planning, "_plan_free_system_memory", lambda _e: pytest.fail("free read")
+            planning.model_cache, "free_system_memory", lambda: pytest.fail("free read")
         )
-        assert _auto_findings(placed, inputs, engines) is placed
+        assert _found(placed, inputs, starting) == {}
 
 
 CPU_ONLY_ROLES = (Role(WorkerRole.CHAT, 1), Role(WorkerRole.EMBED, 1))
@@ -1227,6 +1178,7 @@ class TestTheLaunchWarnsAboutAnAutoCpuRole:
         engine = _cpu_only_host(monkeypatch, tmp_path, spec, 1.5)
         with caplog.at_level("WARNING"):
             plan = planning.plan_all_launches(engines=engines_for_all_roles(engine))
+            start_engine(plan, monkeypatch, 1.5)
         assert set(_launched(plan)) == {WorkerRole.CHAT, WorkerRole.EMBED}
         warned = [r.getMessage() for r in caplog.records if "is free" in r.getMessage()]
         assert len(warned) == 1
@@ -1245,6 +1197,7 @@ class TestTheLaunchWarnsAboutAnAutoCpuRole:
         monkeypatch.setattr(engine, "device_targets", lambda _binary: frozenset({RoleTarget.CPU}))
         with caplog.at_level("WARNING"):
             plan = planning.plan_all_launches(engines=engines_for_all_roles(engine))
+            start_engine(plan, monkeypatch, 1.5)
         assert set(_launched(plan)) == {WorkerRole.CHAT, WorkerRole.EMBED}
         warned = [r.getMessage() for r in caplog.records if "is free" in r.getMessage()]
         assert len(warned) == 1
@@ -1256,6 +1209,7 @@ class TestTheLaunchWarnsAboutAnAutoCpuRole:
         engine = _cpu_only_host(monkeypatch, tmp_path, None, 8)
         with caplog.at_level("WARNING"):
             plan = planning.plan_all_launches(engines=engines_for_all_roles(engine))
+            start_engine(plan, monkeypatch, 8)
         assert set(_launched(plan)) == {WorkerRole.CHAT, WorkerRole.EMBED}
         assert "is free" not in caplog.text
 

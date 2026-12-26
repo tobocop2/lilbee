@@ -349,10 +349,6 @@ def _view(
             )
             for role in sorted(resolved.size_unknown_roles, key=lambda r: r.value)
         ),
-        low_memory=tuple(
-            _low_memory_role(role, resolved.model_refs.get(role, ""), short.wanted, short.free)
-            for role, short in sorted(resolved.low_free_memory.items(), key=lambda kv: kv[0].value)
-        ),
     )
 
 
@@ -436,7 +432,16 @@ def _with_held(view: PlacementView) -> PlacementView:
         return view
     held = services.provider.held_by_role()
     roles = tuple(replace(role_view, held=held.get(role_view.role)) for role_view in view.roles)
-    return replace(view, roles=roles)
+    return replace(view, roles=roles, low_memory=_started_short(services))
+
+
+def _started_short(services: Services) -> tuple[LowMemoryRole, ...]:
+    """Each role that the running engine started past the memory free at that time."""
+    found = services.provider.low_memory()
+    return tuple(
+        _low_memory_role(role, short.model, short.wanted, short.free)
+        for role, short in sorted(found.items(), key=lambda kv: kv[0].value)
+    )
 
 
 def get_planned_placement() -> PlacementView:
@@ -541,12 +546,12 @@ def size_unknown_notices(role: WorkerRole) -> list[str]:
     return notices
 
 
-def low_memory_notices(role: WorkerRole) -> list[str]:
-    """The sentences that say *role* needs more memory than is free now; none if unreadable."""
-    view = _readable_placement(role)
-    if view is None:
+def low_memory_notices() -> list[str]:
+    """The sentences for the roles that started past the free memory; builds nothing."""
+    services = peek_services()
+    if services is None:
         return []
-    return [short.notice for short in view.low_memory if short.role is role]
+    return [short.notice for short in _started_short(services)]
 
 
 def _readable_placement(role: WorkerRole) -> PlacementView | None:
@@ -623,8 +628,12 @@ def set_placement(spec: PlacementSpec | None) -> PlacementView:
     if cfg.placement != spec_json:
         return get_placement()  # LILBEE_PLACEMENT outranks the saved spec; report what runs
     if spec is None:
-        return _view(resolved, reading.adapters, manual=False, spec_json=None)
-    return _spec_view(resolved, reading.adapters, spec)
+        view = _view(resolved, reading.adapters, manual=False, spec_json=None)
+    else:
+        view = _spec_view(resolved, reading.adapters, spec)
+    if services is None:
+        return view
+    return replace(view, low_memory=_started_short(services))
 
 
 def _persist(spec_json: str | None) -> None:

@@ -122,12 +122,46 @@ def test_a_failed_estimate_leaves_the_header_read_alone(tool: _Tool, model: Path
     assert gguf_meta.read_gguf_metadata(model) == {"architecture": "llama"}
 
 
-def test_a_failed_header_read_stops_the_estimate(tool: _Tool, model: Path) -> None:
+def test_a_failed_header_read_costs_the_estimate_one_run(tool: _Tool, model: Path) -> None:
     assert gguf_meta.read_gguf_metadata(model) is None
     runs = len(tool.runs)
-    with pytest.raises(ProviderError, match="memory estimator failed to run"):
-        _estimate(model)
-    assert len(tool.runs) == runs
+    _ten_estimates(model)
+    assert len(tool.runs) == runs + 1
+
+
+def _repaired(tool: _Tool, model: Path, broken: Path, **sized) -> None:
+    """Fail an estimate, rewrite *broken*, and check that the parser is asked again."""
+
+    def estimate() -> vram.GgufVramEstimate:
+        return vram.estimate_instance_footprint(
+            model,
+            ctx=2048,
+            slots=1,
+            gpu_layers=-1,
+            flash_attn=True,
+            kv_cache_type=KvCacheType.F16,
+            **sized,
+        )
+
+    broken.write_bytes(b"GGUF" + b"half")
+    for _ in range(3):
+        with pytest.raises(ProviderError, match="memory estimator failed to run"):
+            estimate()
+    assert len(tool.runs) == 1
+    broken.write_bytes(b"GGUF" + b"the whole file")
+    tool.answer = (_ESTIMATE, 0)
+    assert estimate().unified_bytes == 100
+
+
+def test_a_repaired_split_part_is_estimated_again(tool: _Tool, tmp_path: Path) -> None:
+    first = tmp_path / "m-00001-of-00002.gguf"
+    first.write_bytes(b"GGUF" + b"x" * 28)
+    _repaired(tool, first, tmp_path / "m-00002-of-00002.gguf")
+
+
+def test_a_repaired_projector_is_estimated_again(tool: _Tool, model: Path) -> None:
+    projector = model.with_name("mmproj.gguf")
+    _repaired(tool, model, projector, mmproj_path=projector)
 
 
 def test_a_failed_tensor_read_is_not_repeated(tool: _Tool, model: Path) -> None:
@@ -135,12 +169,3 @@ def test_a_failed_tensor_read_is_not_repeated(tool: _Tool, model: Path) -> None:
         with pytest.raises(ProviderError, match="memory estimator failed to run"):
             vram.tensor_bytes(model, "per_layer_token_embd.weight")
     assert len(tool.runs) == 1
-
-
-def test_a_missing_model_file_is_not_remembered(tool: _Tool, tmp_path: Path) -> None:
-    missing = tmp_path / "gone.gguf"
-    gguf_meta.remember_failed_run(missing, tool.path, sizing=True)
-
-    assert not gguf_meta.parser_run_failed(missing, tool.path, sizing=True)
-    missing.write_bytes(b"GGUF")
-    assert not gguf_meta.parser_run_failed(missing, tool.path, sizing=True)
