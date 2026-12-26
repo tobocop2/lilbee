@@ -188,6 +188,22 @@ path_group() {
   done
 }
 
+@test "a Linux shard runs the full target and lets py-spy attach with sudo" {
+  local step='.jobs["test-shard"].steps[] | select(.env.SHARD_COUNT != null)'
+  run yq -r "${step} | .run" "${CI}"
+  [[ "$output" == *$'else\n  make test-ci SHARDS="${SHARD_COUNT}" SHARD=${{ matrix.shard }}\nfi'* ]]
+  run yq -r "${step} | .env.LILBEE_TEST_STALL_SUDO" "${CI}"
+  [ "$output" = "\${{ runner.os == 'Linux' && '1' || '' }}" ]
+}
+
+# GitHub runs none of these on a pull request that could show the race, so the option is pinned.
+@test "every step that evaluates the flake in full does so on one core" {
+  local steps
+  steps="$(grep -rhE '(run:| ) *nix (flake check|eval) ' "${REPO_ROOT}/.github" | grep -v -- '--no-build')"
+  [ "$(grep -c . <<< "${steps}")" -eq 3 ]
+  [ "$(grep -c -- '--option eval-cores 1 ' <<< "${steps}")" -eq 3 ]
+}
+
 # The shard count of a cell: the upload job, the gate job and the matrix must agree.
 @test "the shard matrix, the runs and the gate use one shard count per OS" {
   run yq -r '.jobs["test-shard"].steps[] | select(.env.SHARD_COUNT != null) | .env.SHARD_COUNT' "${CI}"
