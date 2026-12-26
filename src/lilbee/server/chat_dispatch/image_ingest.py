@@ -8,7 +8,7 @@ import hashlib
 import logging
 from typing import TYPE_CHECKING
 
-from lilbee.app.services import get_services
+from lilbee.app.services import Services, get_services
 from lilbee.core.config import cfg
 from lilbee.server.chat_dispatch.canonical import (
     CanonicalChatRequest,
@@ -64,12 +64,11 @@ def _forget_unindexed(store: Store, files: list[tuple[str, bytes]]) -> None:
             (cfg.documents_dir / name).unlink(missing_ok=True)
 
 
-async def _ingest(req: CanonicalChatRequest) -> None:
+async def _ingest(req: CanonicalChatRequest, services: Services) -> None:
     """Add the new images of *req* in one upload batch; a failure is logged, never raised.
 
     When the batch ends, however it ended, a written file that the store does not index is deleted.
     """
-    services = get_services()
     async with services.image_ingest_lock:
         if services.background_stopped.is_set():
             return
@@ -94,7 +93,8 @@ def schedule_image_ingest(req: CanonicalChatRequest) -> None:
     """
     if not cfg.ingest_chat_images:
         return
-    tasks = get_services().background_tasks
-    task = asyncio.create_task(_ingest(req))
+    services = get_services()
+    tasks = services.background_tasks
+    task = asyncio.create_task(_ingest(req, services))
     tasks.add(task)
     task.add_done_callback(tasks.discard)
