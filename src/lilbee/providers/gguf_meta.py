@@ -138,12 +138,14 @@ class _Part(StrEnum):
 
     KEY_LIST = "key list"
     TENSOR_TABLE = "tensor table"
+    ESTIMATE = "memory estimate"
 
 
 _METADATA_CACHE: dict[tuple[str, int, int], dict[str, str] | None] = {}
 _METADATA_CACHE_LOCK = threading.Lock()
-# Files with no answer, each with the identity of the program that ran. The part
-# is None when the run failed, else the part of the report that was unreadable.
+# Files with no answer, each with the identity of the program that ran. The part is
+# None when a read failed, ESTIMATE when a memory estimate failed, else the part of
+# the report that was unreadable.
 _NO_ANSWER: dict[tuple[tuple[str, int, int], _Part | None], str] = {}
 
 # Bump when the extracted field set changes, or when the reader does, so old
@@ -340,6 +342,26 @@ def _find_parser(install: bool) -> Path | None:
 def forget_failed_runs() -> None:
     """Drop the remembered runs that failed, so each file is tried again."""
     _NO_ANSWER.clear()
+
+
+def parser_run_failed(model_path: Path, parser: Path, *, sizing: bool) -> bool:
+    """Whether an earlier run of *parser* on *model_path* failed.
+
+    A failed header read answers every run; a failed memory estimate answers only estimates.
+    """
+    key = _file_key(model_path)
+    if key is None:
+        return False
+    program = _program_identity(parser)
+    parts = (None, _Part.ESTIMATE) if sizing else (None,)
+    return any(_NO_ANSWER.get((key, part)) == program for part in parts)
+
+
+def remember_failed_run(model_path: Path, parser: Path, *, sizing: bool) -> None:
+    """Keep a failed run of *parser* until the file or the program changes, or an install runs."""
+    key = _file_key(model_path)
+    if key is not None:
+        _NO_ANSWER[(key, _Part.ESTIMATE if sizing else None)] = _program_identity(parser)
 
 
 class _ParserSearch:
