@@ -8,10 +8,12 @@ from unittest import mock
 import pytest
 
 from conftest import TEST_EMBED_REF, TEST_LOCAL_REF
+from lilbee.app import engine_service
 from lilbee.app.engine_service import RoleView
 from lilbee.catalog import display_label_for_ref
 from lilbee.cli.tui.app import LilbeeApp
 from lilbee.cli.tui.screens.chat import ChatScreen
+from lilbee.cli.tui.widgets import status_bar
 from lilbee.cli.tui.widgets.status_bar import ViewTabs
 from lilbee.core.config import cfg
 from tests._async_wait import wait_until
@@ -363,12 +365,22 @@ async def test_view_tabs_refreshes_model_pill_on_settings_change(_patch_chat_set
         assert _TEST_LOCAL_LABEL not in _rendered_tab_text(tabs)
 
 
-async def test_view_tabs_ignores_non_model_settings_changes(_patch_chat_setup) -> None:
+async def test_view_tabs_ignores_non_model_settings_changes(
+    _patch_chat_setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Sampling-param signal payloads do not cause spurious refreshes.
 
     Asserted on a non-chat screen so the pill actually renders; on chat
     the pill is hidden regardless, so a regression would slip through.
     """
+    monkeypatch.setattr(engine_service, "roles", lambda *a, **k: _chat_role_views("llama.cpp"))
+    release = threading.Event()
+    deliver = status_bar.call_from_thread
+
+    def held_delivery(*args: object) -> object:
+        release.wait(timeout=10)
+        return deliver(*args)
+
     cfg.chat_model = TEST_LOCAL_REF
     app = LilbeeApp()
     async with app.run_test(size=(120, 40)) as pilot:
@@ -376,20 +388,30 @@ async def test_view_tabs_ignores_non_model_settings_changes(_patch_chat_setup) -
         await pilot.pause()
         await pilot.press("escape")
         await pilot.pause()
+        monkeypatch.setattr(status_bar, "call_from_thread", held_delivery)
         app.switch_view("Settings")
         await pilot.pause()
         await pilot.pause()
 
         tabs = app.screen.query_one(ViewTabs)
+
+        def no_tab_worker_runs() -> bool:
+            return not any(worker.node is tabs for worker in app.workers)
+
+        # A thread resolves the engine pill, then repaints with the model that cfg holds.
+        release.set()
+        assert await wait_until(pilot, no_tab_worker_runs, timeout=10)
         before = _rendered_tab_text(tabs)
+        assert "llama.cpp" in before
 
         # Change cfg out of band but only publish an unrelated key; pill must not flip.
         cfg.chat_model = _ALT_CHAT_REF
         app.settings_changed_signal.publish(("temperature", 0.5))
+        assert await wait_until(pilot, no_tab_worker_runs, timeout=10)
         await pilot.pause()
 
         # The unrelated payload must NOT trigger a refresh; the pill stays stale on
-        # purpose (the only path that swaps the pill is a chat_model signal).
+        # purpose (only the model signal or a pill of the strip repaints it).
         assert _rendered_tab_text(tabs) == before
 
 

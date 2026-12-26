@@ -642,8 +642,10 @@ class FleetBody(MountWhenAttached, Widget):
                 stepper.append(_stepper(role, edit.replicas))
             elif role in _SINGLE_ROLES:
                 children.append(Label(msg.FLEET_TAG_SINGLE, classes="role-tag"))
-            elif len(edit.devices) > 1:
-                children.append(Label(msg.FLEET_TAG_SPLIT, classes="role-tag"))
+            else:
+                tag = Label(msg.FLEET_TAG_SPLIT, id=f"split-{role.value}", classes="role-tag")
+                tag.display = len(edit.devices) > 1
+                children.append(tag)
             choices = Horizontal(*children, classes="role-choices")
             widgets.append(Horizontal(choices, *stepper, classes="role-row"))
         container.mount(*widgets)
@@ -769,9 +771,22 @@ class FleetBody(MountWhenAttached, Widget):
         if edit.target is RoleTarget.AUTO and edit.refuses_replicas:
             edit.replicas = edit.plan_replicas or 1
         edit.release_if_unchosen()
-        self._build_editor()
+        self._repaint_row(edit)
 
-    def _toggle_card(self, pill: FleetPill, key: str) -> None:
+    def _repaint_row(self, edit: _RoleEdit) -> None:
+        """Show the choices and the count of *edit* on the controls its row already has."""
+        role = edit.role.value
+        # Queries for any number of matches: a page change replaces the rows in steps.
+        for idx in self._page_devices():
+            self.query(f"#dev-{role}-{idx}").set_class(idx in edit.devices, "on")
+        for target in _TARGET_CHOICES:
+            self.query(f"#tgt-{role}-{target.value}").set_class(edit.target is target, "on")
+        for count in self.query(f"#repn-{role}").results(Label):
+            count.update(f"x{edit.replicas}")
+        for tag in self.query(f"#split-{role}"):
+            tag.display = len(edit.devices) > 1
+
+    def _toggle_card(self, key: str) -> None:
         """Toggle the card named by *key* (``role-index``) on its role."""
         role_value, idx_str = key.rsplit("-", 1)
         role = WorkerRole(role_value)
@@ -788,21 +803,14 @@ class FleetBody(MountWhenAttached, Widget):
             edit.target = None
             edit.devices = {idx}
             edit.clamp_replicas()
-            self._build_editor()
         elif role in _SINGLE_ROLES:
             # Single pinned instance: the picked card becomes the only one.
             edit.devices = {idx}
-            for other in self._page_devices():
-                self.query_one(f"#dev-{role.value}-{other}", FleetPill).set_class(
-                    other == idx, "on"
-                )
-        elif idx in edit.devices:
-            if len(edit.devices) > 1:  # keep at least one GPU per role
-                edit.devices.discard(idx)
-                pill.remove_class("on")
-        else:
+        elif idx not in edit.devices:
             edit.devices.add(idx)
-            pill.add_class("on")
+        elif len(edit.devices) > 1:  # keep at least one GPU per role
+            edit.devices.discard(idx)
+        self._repaint_row(edit)
 
     def on_fleet_pill_pressed(self, event: FleetPill.Pressed) -> None:
         """Handle a GPU toggle, a replica -/+ press, or a command pill."""
@@ -822,7 +830,7 @@ class FleetBody(MountWhenAttached, Widget):
         if bid.startswith("tgt-"):
             self._choose_target(bid.removeprefix("tgt-"))
         elif bid.startswith("dev-"):
-            self._toggle_card(event.pill, bid.removeprefix("dev-"))
+            self._toggle_card(bid.removeprefix("dev-"))
         elif bid.startswith("rep-"):
             role_value, op = bid.removeprefix("rep-").rsplit("-", 1)
             role = WorkerRole(role_value)
@@ -830,7 +838,7 @@ class FleetBody(MountWhenAttached, Widget):
             if not edit.step_replicas(1 if op == "inc" else -1):
                 self.notify(msg.FLEET_AUTO_ROW_REPLICAS.format(role=role.value), severity="warning")
                 return
-            self.query_one(f"#repn-{role.value}", Label).update(f"x{edit.replicas}")
+            self._repaint_row(edit)
         else:
             return
         self._chose = True

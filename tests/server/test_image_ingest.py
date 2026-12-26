@@ -506,10 +506,12 @@ class _AddOrderSet(set):
     def __init__(self) -> None:
         super().__init__()
         self.added: list[asyncio.Task[None]] = []
+        self.on_add: Callable[[asyncio.Task[None]], None] = lambda _: None
 
     def add(self, task: asyncio.Task[None]) -> None:
         self.added.append(task)
         super().add(task)
+        self.on_add(task)
 
     def __iter__(self):
         return (task for task in self.added if task in self)
@@ -583,6 +585,67 @@ class TestStoppingSeveralIngests:
             reset_services()
             await _wait_for(lambda: not tasks)
         assert forced == [True]
+        assert hang.started == 1
+        assert hang.cancelled == 1
+        assert not (cfg.documents_dir / _name(OTHER_BYTES, "png")).exists()
+
+    @pytest.mark.parametrize("store_rebuilt", [False, True])
+    async def test_a_save_that_has_not_run_yet_does_not_start_after_a_stop(
+        self, provider, monkeypatch, store_rebuilt
+    ):
+        monkeypatch.setattr("lilbee.app.services._new_store", lambda *args: MagicMock())
+        hang = _Hang()
+        monkeypatch.setattr(
+            "lilbee.server.chat_dispatch.image_ingest.add_uploads_stream", hang.stream
+        )
+        tasks = _AddOrderSet()
+        set_services(dataclasses.replace(get_services(), background_tasks=tasks))
+        turn_over = threading.Event()
+        first_cancel_posted = threading.Event()
+        forced: list[bool] = []
+        stops: list[threading.Thread] = []
+
+        def stop_before_the_second_save_runs(second: asyncio.Task[None]) -> None:
+            saving = tasks.added[0]
+            if second is saving:
+                return
+            loop = second.get_loop()
+            hang.on_second_start = turn_over.set
+            second.add_done_callback(lambda _: turn_over.set())
+            post = loop.call_soon_threadsafe
+
+            def post_then_wait(callback, *args):
+                handle = post(callback, *args)
+                if callback == saving.cancel:
+                    first_cancel_posted.set()
+                    # The second save starts or ends before its own cancel is posted.
+                    forced.append(turn_over.wait(timeout=5))
+                return handle
+
+            monkeypatch.setattr(loop, "call_soon_threadsafe", post_then_wait)
+            if store_rebuilt:
+                reset_store()
+            stops.append(threading.Thread(target=reset_services))
+            stops[0].start()
+            # Holds the loop, so the second save takes its first step after the stop began.
+            forced.append(first_cancel_posted.wait(timeout=5))
+
+        tasks.on_add = stop_before_the_second_save_runs
+        async with AsyncTestClient(_app()) as client:
+            first = await client.post(
+                "/v1/messages", json=_messages_body(_anthropic_image(PNG_BYTES)), headers=_headers()
+            )
+            assert first.status_code == 200
+            await _wait_for(lambda: hang.started == 1)
+            # The stop lands inside this request, so its answer is not under test.
+            await client.post(
+                "/v1/messages",
+                json=_messages_body(_anthropic_image(OTHER_BYTES)),
+                headers=_headers(),
+            )
+            await _wait_for(lambda: not tasks)
+        stops[0].join(timeout=5)
+        assert forced == [True, True]
         assert hang.started == 1
         assert hang.cancelled == 1
         assert not (cfg.documents_dir / _name(OTHER_BYTES, "png")).exists()
