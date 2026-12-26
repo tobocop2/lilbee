@@ -11,6 +11,7 @@ from typer.testing import CliRunner
 
 from lilbee.app import placement as app_placement
 from lilbee.app.engine_choice import BookReading
+from lilbee.app.services import set_services
 from lilbee.cli import helpers, log_routing
 from lilbee.cli import placement as cli_placement
 from lilbee.cli.placement import placement_app
@@ -196,7 +197,7 @@ class TestEverySurfaceShowsTheSameRow:
         )
         services = mock.MagicMock()
         services.provider.role_ready.return_value = False
-        monkeypatch.setattr("lilbee.app.services.get_services", lambda: services)
+        set_services(services)
         assert helpers.announce_cold_start(WorkerRole.CHAT, CHAT_REF) is not None
         assert printed[0].startswith("Starting chat engine")
         assert printed[1:] == ([] if log_on_terminal else [NOTICE])

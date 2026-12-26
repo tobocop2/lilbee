@@ -135,3 +135,12 @@ def test_a_failed_tensor_read_is_not_repeated(tool: _Tool, model: Path) -> None:
         with pytest.raises(ProviderError, match="memory estimator failed to run"):
             vram.tensor_bytes(model, "per_layer_token_embd.weight")
     assert len(tool.runs) == 1
+
+
+def test_a_missing_model_file_is_not_remembered(tool: _Tool, tmp_path: Path) -> None:
+    missing = tmp_path / "gone.gguf"
+    gguf_meta.remember_failed_run(missing, tool.path, sizing=True)
+
+    assert not gguf_meta.parser_run_failed(missing, tool.path, sizing=True)
+    missing.write_bytes(b"GGUF")
+    assert not gguf_meta.parser_run_failed(missing, tool.path, sizing=True)
