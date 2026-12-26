@@ -4010,11 +4010,7 @@ class TestTheProviderReleasesWatchers:
 
     @staticmethod
     def _watchers_of(pid: int) -> list[psutil.Process]:
-        return [
-            process
-            for process in psutil.process_iter()
-            if _is_watcher_of(process, pid)
-        ]
+        return [process for process in psutil.process_iter() if _is_watcher_of(process, pid)]
 
     @staticmethod
     def _adopting_provider(manager: SwapManager, data: Path) -> FleetProvider:

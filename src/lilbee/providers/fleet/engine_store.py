@@ -1230,12 +1230,11 @@ class EngineStore:
                     raise found
             if in_use(engine, version, backend):
                 raise _in_use_error(engine_label(engine, version, backend), _REMOVE_AGAIN)
+            # Set-aside folders first, so that no start restores one after the remove.
+            slots = [*_asides_of(build), target] if target == build else [target]
             try:
-                if target == build:
-                    # Before the build, so that no start restores one after the remove.
-                    for aside in _asides_of(build):
-                        discard_build(aside, _REMOVE_AGAIN)
-                discard_build(target, _REMOVE_AGAIN)
+                for slot in slots:
+                    discard_build(slot, _REMOVE_AGAIN)
             except FileNotFoundError as exc:
                 raise EngineNotInstalledError(absent) from exc
 

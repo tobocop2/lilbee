@@ -93,7 +93,6 @@ from lilbee.providers.fleet.swap_manager import (
     EngineReadiness,
     PlanOrigin,
     SwapManager,
-    release_exited_watchers,
     SwapState,
     engine_readiness,
     engine_record_exists,
@@ -101,6 +100,7 @@ from lilbee.providers.fleet.swap_manager import (
     kill_engine,
     reap_stale,
     recorded_states,
+    release_exited_watchers,
     stop_engine,
 )
 from lilbee.providers.model_ref import parse_model_ref
@@ -3564,7 +3564,6 @@ class FleetProvider:
             self._clients = {}
             # No group is left to have failed: the next build records its own result.
             self._reload_failed = False
-        release_exited_watchers()
             if close_all:
                 doomed = live + self._retiring_clients
                 self._retiring_clients = []
@@ -3586,6 +3585,7 @@ class FleetProvider:
         # Full teardown: the next build starts from a clean box, so it must
         # re-snapshot memory rather than plan against this boot's probe.
         planning.clear_plan_probe()
+        release_exited_watchers()
         for client in doomed:
             client.close()
         for use in ended:
