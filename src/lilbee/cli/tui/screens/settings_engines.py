@@ -107,11 +107,9 @@ class EnginesPane(MountWhenAttached, VerticalScroll):
 
     def compose(self) -> ComposeResult:
         yield Static(msg.ENGINES_PREFERRED_LABEL, id="engines-preferred-label", markup=False)
-        yield GuardedSelect(
-            [(EngineSetting.AUTO.value, EngineSetting.AUTO.value)],
-            allow_blank=False,
-            id=PREFERRED_ID,
-        )
+        # The stored value is the one option until the engine list is read.
+        stored = cfg.preferred_engine.value
+        yield GuardedSelect([(stored, stored)], value=stored, allow_blank=False, id=PREFERRED_ID)
         yield Checkbox(
             msg.ENGINES_CHOOSE_ON_PICK_LABEL, value=cfg.choose_engine_on_pick, id=CHOOSE_ID
         )
