@@ -97,6 +97,23 @@ _VIEW_DEPTH = 2
 _JUMP_KEYS = tuple(f"alt+{number}" for number in range(1, len(msg.ALL_NAV_VIEWS) + 1))
 
 
+def _jump_bindings(group: Binding.Group) -> list[Binding]:
+    """One binding per tab number, with the footer showing the first of them for all."""
+    # priority=True so a focused text field gets no digit from the key.
+    return [
+        Binding(
+            key,
+            f"jump_view({number})",
+            msg.NAV_JUMP_DESCRIPTION,
+            show=number == 1,
+            key_display=msg.NAV_JUMP_KEYS,
+            group=group,
+            priority=True,
+        )
+        for number, key in enumerate(_JUMP_KEYS, start=1)
+    ]
+
+
 class TypeAheadKey(StrEnum):
     """A key kept at the gate besides text: the prompt replays it as an edit."""
 
@@ -244,20 +261,7 @@ class LilbeeApp(App[None]):
         # something the tab strip cannot, and nothing else on screen says so.
         Binding("ctrl+g", "toggle_fleet", "Fleet", show=True, priority=True),
         Binding("ctrl+o", "toggle_sessions", "Sessions", show=True, priority=True),
-        # priority=True so a focused text field gets no digit from the key. The footer
-        # shows the first of them for all.
-        *(
-            Binding(
-                key,
-                f"jump_view({number})",
-                msg.NAV_JUMP_DESCRIPTION,
-                show=number == 1,
-                key_display=msg.NAV_JUMP_KEYS,
-                group=_NAV_GROUP,
-                priority=True,
-            )
-            for number, key in enumerate(_JUMP_KEYS, start=1)
-        ),
+        *_jump_bindings(_NAV_GROUP),
         # priority=True so a focused TextArea cannot swallow the bracket
         # under stress (multi-key send-keys etc.); type literal brackets
         # via Shift+[ / Shift+] which produce { / } and bypass these.
