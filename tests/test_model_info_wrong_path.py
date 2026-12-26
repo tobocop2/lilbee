@@ -134,6 +134,36 @@ def test_a_gguf_embed_model_reports_its_header_architecture(
     assert _shown("embed").split()[-1] == "bert"
 
 
+def test_a_folder_embed_model_reports_the_type_in_its_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, parse_calls: list[Path]
+) -> None:
+    path = _directory(tmp_path)
+    (path / "config.json").write_text('{"model_type": "bert"}', encoding="utf-8")
+    _serve(monkeypatch, "embed", path)
+    assert _shown("embed").split()[-1] == "bert"
+    assert parse_calls == []
+
+
+def test_a_folder_model_type_shows_without_terminal_escapes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, parse_calls: list[Path]
+) -> None:
+    path = _directory(tmp_path)
+    (path / "config.json").write_text('{"model_type": "\\u001b[2Jbert\\u0007"}', encoding="utf-8")
+    _serve(monkeypatch, "embed", path)
+    assert _shown("embed").split() == ["Embed", "arch", "bert"]
+
+
+def test_a_gguf_architecture_shows_without_terminal_escapes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "embed.gguf"
+    path.write_bytes(_GGUF_HEADER)
+    header = {"architecture": "\x1b[2Jbert\x07"}
+    monkeypatch.setattr(gguf_meta, "read_gguf_metadata", lambda p: header)
+    _serve(monkeypatch, "embed", path)
+    assert _shown("embed").split() == ["Embed", "arch", "bert"]
+
+
 def test_a_gguf_embed_header_without_an_architecture_shows_unknown(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

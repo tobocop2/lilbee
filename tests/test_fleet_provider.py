@@ -5774,7 +5774,7 @@ def test_preload_chain_gives_every_role_its_warm_attempt(monkeypatch) -> None:
     with pytest.raises(RuntimeError, match="warm broke"):
         p._preload_roles()
     chat.chat_abortable.assert_called_once()  # chat still warmed behind the failed embed
-    assert spawned == [WorkerRole.CHAT]  # a role whose warm failed is not reported loaded
+    assert spawned == [WorkerRole.EMBED, WorkerRole.CHAT]  # the failed warm is told too
 
 
 _HUNG_WARM_PROBE = """

@@ -24,6 +24,7 @@ from lilbee.cli.tui.widgets.message import AssistantMessage, UserMessage
 from lilbee.core.config import cfg
 from lilbee.data.store import FailedPage, Store
 from lilbee.data.types import PartialFile, SyncResult
+from lilbee.providers.roles import RoleState
 from tests._lilbee_app_test_host import await_chat, pump_until
 from tests._lilbee_app_test_host import ready_services as _ready_services
 from tests._signals import child_preexec
@@ -909,6 +910,7 @@ class TestStatusScreenAsync:
 
         mock_svc = mock.MagicMock()
         mock_svc.store = Store(cfg.model_copy(update={"lancedb_dir": tmp_path / "status_lancedb"}))
+        mock_svc.provider.role_state.return_value = RoleState.RUNNING
         set_services(mock_svc)
         try:
             app = LilbeeApp()
@@ -947,6 +949,7 @@ class TestStatusScreenAsync:
             store.upsert_source(f"doc-{i:03d}.txt", f"{i:064x}", chunk_count=i + 1)
         mock_svc = mock.MagicMock()
         mock_svc.store = store
+        mock_svc.provider.role_state.return_value = RoleState.RUNNING
         set_services(mock_svc)
         real_mount = StatusScreen._mount_remaining_sections
 

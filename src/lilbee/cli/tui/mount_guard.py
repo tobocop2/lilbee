@@ -39,14 +39,15 @@ class CallWhileOpen(MessagePump):
 
 
 class MountWhenAttached(MessagePump):
-    """Deliver Mount only while the node is attached to a running app.
+    """Deliver Mount and ScreenResume only while the node is attached to a running app.
 
-    ``is_attached`` is False once the app exits, so the mount handlers of a
-    subclass, and the work they schedule, run only when its children exist.
+    ``is_attached`` is False once the app exits, so the mount and resume handlers
+    of a subclass, and the work they schedule, run only when its children exist.
     """
 
     async def on_event(self, event: events.Event) -> None:
-        if isinstance(event, events.Mount) and not self.is_attached:
+        # Both events arrive through the one message hook, so their types pick them out.
+        if isinstance(event, (events.Mount, events.ScreenResume)) and not self.is_attached:
             return
         await super().on_event(event)
 

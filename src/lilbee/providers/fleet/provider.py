@@ -113,6 +113,7 @@ from lilbee.providers.reload_keys import FLEET_RELOAD_KEYS
 from lilbee.providers.roles import (
     MODEL_FIELD_TO_ROLE,
     ChatModelAdopt,
+    RoleState,
     WorkerRole,
     chat_model_kept_message,
     chat_switch_refused_message,
@@ -300,6 +301,7 @@ class _LazyWarmScope:
 
     def __init__(self, provider: FleetProvider) -> None:
         self._provider = provider
+        self._asked = _configured_model_for(WorkerRole.CHAT)
         self._lease = WarmLease()
         self._answered: list[LlamaServerClient] = []
         self._token: contextvars.Token[list[LlamaServerClient] | None] | None = None
@@ -316,8 +318,11 @@ class _LazyWarmScope:
         self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: object
     ) -> None:
         try:
-            if self._lease.held and (exc is None or isinstance(exc, Exception)):
+            stopped = exc is not None and self._provider._request_stopped(exc)
+            if self._lease.held and not stopped:
                 self._provider._settle_lazy_warm(None if exc is None else str(exc), self._answered)
+            if exc is None:
+                self._provider._load_answered(WorkerRole.CHAT, self._asked)
         finally:
             self._end()
 
@@ -3462,6 +3467,57 @@ class FleetProvider:
             swap = self._swap_for(role)
         return swap is not None and swap.role_ready(role)
 
+    def role_state(self, role: WorkerRole) -> RoleState:
+        """Where *role* stands, from the fleet records and its server; it starts nothing."""
+        configured = _configured_model_for(role)
+        warm = self._warm_tracker.snapshot() if role is WorkerRole.CHAT else None
+        with self._lock:
+            swap = self._swap_for(role)
+            owed = role in self._reload_owed
+            # A server still up for the previous model does not serve this role yet.
+            current = self._serves_configured(role)
+            recorded = self._has_failure_record(role) or (
+                warm is not None and warm.phase is WarmPhase.ERROR and warm.model_ref == configured
+            )
+        if current and swap is not None and swap.role_ready(role):
+            return RoleState.RUNNING
+        if recorded or (swap is not None and not owed and not swap.answers()):
+            return RoleState.FAILED
+        return RoleState.NOT_STARTED
+
+    def _serves_configured(self, role: WorkerRole) -> bool:
+        """Whether each launch of *role* runs its configured model. Caller holds ``_lock``."""
+        configured = canonical_ref(_configured_model_for(role))
+        return all(
+            canonical_ref(launch.model) == configured for launch in self._role_launches(role)
+        )
+
+    def _has_failure_record(self, role: WorkerRole) -> bool:
+        """Whether a start, a load or a request failed for *role*. Caller holds ``_lock``."""
+        return (
+            self._engine_refusal is not None
+            or role in self._failed_starts
+            or role in self._warm_errors
+            or role in self._refused_roles
+            or role in self._skipped_not_installed
+            # A switch that did not load leaves the previous chat model served.
+            or (role is WorkerRole.CHAT and self._after_write.kept is not None)
+        )
+
+    def _forget_failures(self, role: WorkerRole) -> None:
+        """Drop what was recorded against the model *role* had before."""
+        with self._lock:
+            self._failed_starts.pop(role, None)
+            self._refused_roles.pop(role, None)
+            self._skipped_not_installed.pop(role, None)
+            self._forget_load_failure(role)
+
+    def _forget_load_failure(self, role: WorkerRole) -> None:
+        """Drop the record of a load of *role* that failed. Caller holds ``_lock``."""
+        self._warm_errors.pop(role, None)
+        if role is WorkerRole.CHAT:
+            self._warm_tracker.clear_failure()
+
     def max_concurrent_chats(self) -> int:
         """The chat server's batching-slot capacity, so the gate admits that many.
 
@@ -4340,8 +4396,38 @@ class FleetProvider:
             role=WorkerRole.CHAT,
         )
 
+    @contextmanager
+    def _load_recorded(self, role: WorkerRole) -> Iterator[None]:
+        """Record a request that fails before *role* loaded; an answer drops the record."""
+        asked = _configured_model_for(role)
+        try:
+            yield
+        except NotImplementedError:
+            raise  # the engine has no such route, so it got no request
+        except BaseException as exc:
+            if not self._request_stopped(exc) and not self.role_ready(role):
+                with self._lock:
+                    # A switch ends the requests of the model before; the new one did not fail.
+                    if _configured_model_for(role) == asked:
+                        self._warm_errors[role] = str(exc)
+            raise
+        self._load_answered(role, asked)
+
+    def _request_stopped(self, exc: BaseException) -> bool:
+        """Whether a shutdown, a cancel or an interrupt ended the request that raised *exc*."""
+        # Only the type of the error tells a cancel or an interrupt from a failure.
+        stopped = isinstance(exc, TaskCancelledError) or not isinstance(exc, Exception)
+        return stopped or self._shut_down
+
+    def _load_answered(self, role: WorkerRole, asked: str) -> None:
+        """Drop the load failure of *role* once its configured model, *asked*, answered."""
+        with self._lock:
+            if _configured_model_for(role) == asked and self._serves_configured(role):
+                self._forget_load_failure(role)
+
     def embed(self, texts: list[str]) -> list[Vector]:
-        return self._with_rediscover(lambda: self._embed_once(texts), role=WorkerRole.EMBED)
+        with self._load_recorded(WorkerRole.EMBED):
+            return self._with_rediscover(lambda: self._embed_once(texts), role=WorkerRole.EMBED)
 
     def _embed_once(self, texts: list[str]) -> list[Vector]:
         pool = self._live_pool(WorkerRole.EMBED)
@@ -4361,7 +4447,8 @@ class FleetProvider:
         Routes to the embed server's ``/tokenize`` so chunk sizing counts the same
         tokens the embedder consumes, with the same rediscovery retry as embedding.
         """
-        return self._with_rediscover(lambda: self._count_once(text), role=WorkerRole.EMBED)
+        with self._load_recorded(WorkerRole.EMBED):
+            return self._with_rediscover(lambda: self._count_once(text), role=WorkerRole.EMBED)
 
     def _count_once(self, text: str) -> int:
         pool = self._live_pool(WorkerRole.EMBED)
@@ -4430,12 +4517,13 @@ class FleetProvider:
         pool = self._live_vision_pool(deadline, cancel)
         effective = model or str(active_config().vision_model)
         messages = build_vision_messages(prompt or resolve_ocr_prompt(effective), png_bytes)
-        try:
-            return _ocr_dispatch(pool, messages, deadline, cancel)
-        except _PageBudgetExhausted:
-            raise ProviderError(
-                "Vision OCR timed out waiting for a free vision slot.",
-            ) from None
+        with self._load_recorded(WorkerRole.VISION):
+            try:
+                return _ocr_dispatch(pool, messages, deadline, cancel)
+            except _PageBudgetExhausted:
+                raise ProviderError(
+                    "Vision OCR timed out waiting for a free vision slot.",
+                ) from None
 
     def vision_slot_capacity(self) -> int | None:
         """Total fitted ``--parallel`` slots across the running vision replicas, else None."""
@@ -4518,9 +4606,10 @@ class FleetProvider:
     # single-image vision_ocr, which that backend calls.
 
     def rerank(self, query: str, candidates: list[str]) -> list[float]:
-        return self._with_rediscover(
-            lambda: self._rerank_once(query, candidates), role=WorkerRole.RERANK
-        )
+        with self._load_recorded(WorkerRole.RERANK):
+            return self._with_rediscover(
+                lambda: self._rerank_once(query, candidates), role=WorkerRole.RERANK
+            )
 
     def _rerank_once(self, query: str, candidates: list[str]) -> list[float]:
         pool = self._live_pool(WorkerRole.RERANK)
@@ -4811,6 +4900,7 @@ class FleetProvider:
         on_spawning, on_spawned = listeners
         first_exc: Exception | None = None
         for role in chain:
+            warmed = False
             _tell_listeners(on_spawning, role)
             try:
                 if role is WorkerRole.CHAT:
@@ -4819,11 +4909,10 @@ class FleetProvider:
                     warmed = self._warm_role_clients(role, pools[role])
             except Exception as exc:
                 first_exc = first_exc or exc
-            else:
-                _tell_listeners(on_spawned, role)
-                if warmed:
-                    # A replica that failed its warm was marked unhealthy, so it is not read.
-                    self._read_reports(role, [client for client in pools[role] if client.healthy])
+            _tell_listeners(on_spawned, role)
+            if warmed:
+                # A replica that failed its warm was marked unhealthy, so it is not read.
+                self._read_reports(role, [client for client in pools[role] if client.healthy])
         if first_exc is not None:
             raise first_exc
 
@@ -5023,6 +5112,7 @@ class FleetProvider:
         """
         if role is WorkerRole.VISION:
             planning.revoke_vision_on_request()
+        self._forget_failures(role)
         self._dispatch_reload(wait=wait, chat_model_write=role is WorkerRole.CHAT)
 
     def replan_fleet(self, *, wait: bool = False) -> None:
@@ -5233,6 +5323,11 @@ class FleetProvider:
                     # Every planned role that has no server is in a changed group, so
                     # this pass starts it again and records its own failures.
                     self._failed_starts = {}
+                    self._warm_errors = {
+                        role: error
+                        for role, error in self._warm_errors.copy().items()
+                        if role not in self._reload_owed
+                    }
                     busy = [
                         client
                         for client in self._take_out_of_dispatch(changed, drained, owned)

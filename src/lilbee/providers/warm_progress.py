@@ -145,6 +145,13 @@ class WarmProgressTracker:
             self._snapshot = None
             self._started_at = None
 
+    def clear_failure(self) -> None:
+        """Drop the report of a load that failed; any other report stays."""
+        with self._lock:
+            if self._snapshot is not None and self._snapshot.phase is WarmPhase.ERROR:
+                self._snapshot = None
+                self._started_at = None
+
     def snapshot(self) -> WarmProgress | None:
         """Return a copy of the current state with live ``elapsed_s``, or None."""
         with self._lock:

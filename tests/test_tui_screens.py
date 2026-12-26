@@ -57,6 +57,7 @@ from lilbee.core.config.enums import CrawlRenderMode, OcrMode
 from lilbee.crawler import CRAWLER_MISSING_MESSAGE
 from lilbee.data.store import Store
 from lilbee.modelhub.model_manager import RemoteModel
+from lilbee.providers.roles import RoleState
 from lilbee.runtime import splash as splash_mod
 from lilbee.runtime.cancellation import TaskCancelledError
 from lilbee.runtime.progress import EventType, WikiPageEvent, WikiPhase, WikiPhaseEvent
@@ -586,10 +587,9 @@ async def test_status_screen_shows_one_scanned_pages_line(
 
 async def test_status_screen_config_pills_render(mock_svc):
     app = StatusTestApp()
-    async with app.run_test(size=(120, 40)) as _pilot:
+    async with app.run_test(size=(120, 40)) as pilot:
         info = app.screen.query_one("#config-info", Static)
-        rendered = str(info.render())
-        assert "loaded" in rendered or "not set" in rendered
+        assert await wait_until(pilot, lambda: "running" in str(info.render()), timeout=5)
 
 
 def _serve_sources(mock_svc, *names: str, total: int | None = None) -> None:
@@ -830,18 +830,31 @@ async def test_status_screen_escape_invokes_switch_view():
             switch.assert_called_once_with("Chat")
 
 
-def test_status_model_pill_truthy():
+@pytest.mark.parametrize(
+    ("state", "shown"),
+    [
+        (RoleState.RUNNING, "running"),
+        (RoleState.NOT_STARTED, "not started"),
+        (RoleState.FAILED, "failed"),
+        (RoleState.NO_ENGINE, "no engine"),
+    ],
+)
+def test_status_model_pill_states_where_the_role_stands(state, shown):
     from lilbee.cli.tui.screens.status import _model_pill
 
-    result = _model_pill("qwen3:8b")
-    assert "loaded" in str(result)
+    assert str(_model_pill("qwen3:8b", state)).strip() == shown
+
+
+def test_status_model_pill_waits_for_the_state():
+    from lilbee.cli.tui.screens.status import _model_pill
+
+    assert _model_pill("qwen3:8b", None) is None
 
 
 def test_status_model_pill_empty():
     from lilbee.cli.tui.screens.status import _model_pill
 
-    result = _model_pill("")
-    assert "not set" in str(result)
+    assert "not set" in str(_model_pill("", None))
 
 
 def test_status_read_chat_arch_success():
@@ -851,7 +864,7 @@ def test_status_read_chat_arch_success():
     with (
         patch(
             "lilbee.providers.engine_params.resolve_model_path",
-            return_value="/fake/path",
+            return_value=Path("/fake/path"),
         ),
         patch(
             "lilbee.providers.fleet.engines.llama.read_gguf_metadata",
@@ -870,7 +883,7 @@ def test_status_read_embed_arch_success():
     with (
         patch(
             "lilbee.providers.engine_params.resolve_model_path",
-            return_value="/fake/path",
+            return_value=Path("/fake/path"),
         ),
         patch(
             "lilbee.providers.gguf_meta.read_gguf_metadata",
@@ -889,7 +902,7 @@ def test_status_read_vision_arch_success():
     with (
         patch(
             "lilbee.providers.engine_params.resolve_model_path",
-            return_value="/fake/path",
+            return_value=Path("/fake/path"),
         ),
         patch(
             "lilbee.providers.gguf_meta.find_mmproj_for_model",
