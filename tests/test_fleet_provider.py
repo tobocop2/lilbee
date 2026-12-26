@@ -11536,6 +11536,13 @@ class TestAStartReadsTheFreeMemory:
         routing.add_low_memory_listener(listener)
         local.add_low_memory_listener.assert_called_once_with(listener)
 
+    def test_the_routing_provider_shows_what_the_local_engine_started_short(self) -> None:
+        routing = RoutingProvider()
+        assert routing.low_memory() == {}
+        routing._local = MagicMock()
+        routing._local.low_memory.return_value = self._short(4, 3)
+        assert routing.low_memory() == self._short(4, 3)
+
     def test_a_start_that_fails_records_nothing(self, monkeypatch, tmp_path: Path) -> None:
         p, swap, _plan, _free = self._fleet(monkeypatch, tmp_path, free_gib=3)
         monkeypatch.setattr(swap, "start", MagicMock(side_effect=RuntimeError("no room")))
