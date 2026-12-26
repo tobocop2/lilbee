@@ -269,6 +269,7 @@ class StatusConfigInfo(BaseModel):
     vision_model: str = ""
     reranker_model: str = ""
     ocr: OcrMode = OcrMode.AUTO
+    chunk_size: int | None = None
     num_ctx: int | None = None
     num_ctx_max: int | None = None
     chat_n_ctx_target: int | None = None

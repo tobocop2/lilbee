@@ -38,6 +38,7 @@ from lilbee.cli.tui.mount_guard import MountWhenAttached
 from lilbee.cli.tui.pill import pill
 from lilbee.core.config import cfg
 from lilbee.core.text import strip_control_characters
+from lilbee.data.extract.chunk import chunk_tokens
 from lilbee.data.store import DOCUMENTS_PAGE_DEFAULT, FailedPage, SourceRecord
 from lilbee.data.types import SkippedSource, failed_page_messages
 from lilbee.modelhub.model_info import ModelArchInfo, get_model_architecture
@@ -130,6 +131,7 @@ def _build_config_content() -> Content:
         _kv_line(
             "Embed model", cfg.embedding_model or "(disabled)", _model_pill(cfg.embedding_model)
         ),
+        _kv_line("Chunk size", f"{chunk_tokens()} tokens"),
         _kv_line("Vision model", cfg.vision_model or "(disabled)", _model_pill(cfg.vision_model)),
         _kv_line("Reranker", cfg.reranker_model or "(disabled)", _model_pill(cfg.reranker_model)),
         _kv_line(SCANNED_PAGES_LABEL, scanned_pages_state()),

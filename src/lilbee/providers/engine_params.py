@@ -15,8 +15,9 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from lilbee.modelhub.registry import ModelRegistry
     from lilbee.providers.fleet.engines import EngineAdapter
-from lilbee.core.config import DEFAULT_NUM_CTX, active_config
-from lilbee.core.config.enums import KV_CACHE_TYPE_BYTES, KvCacheType
+from lilbee.core.config import DEFAULT_NUM_CTX, Config, active_config
+from lilbee.core.config.enums import KV_CACHE_TYPE_BYTES, KvCacheType, SettingSource
+from lilbee.core.config.resolve import builtin_value, read_layers, resolve
 from lilbee.core.health_warnings import HealthWarning, WarningCode
 from lilbee.core.tokens import estimate_tokens
 from lilbee.providers.base import (
@@ -39,6 +40,9 @@ log = logging.getLogger(__name__)
 
 EMBED_FALLBACK_CTX = 2048
 """Context used for embed/rerank when a GGUF reports junk (e.g. context_length=0)."""
+
+_SMALLEST_CHUNK_SIZE: int = 64
+"""The smallest ``chunk_size`` the config accepts."""
 
 # Sized above chunk_size so BOS re-added on re-tokenization doesn't overflow a full-chunk input.
 _EMBED_CTX_MARGIN = 8
@@ -65,28 +69,49 @@ def embed_token_cap(ctx: int) -> int:
     return max(1, ctx - _EMBED_CTX_MARGIN)
 
 
-def embed_input_reserve() -> int:
+def embed_input_reserve(config: Config) -> int:
     """Tokens every embed input carries beside its chunk: the document prefix and the newline.
 
     Counted at one token a character, which no tokenizer exceeds on the ASCII prefixes, so
     the count needs no engine and the health route and ingest reach the same answer.
     """
-    return len(resolve_embedding_profile(active_config().embedding_model).doc_prefix) + 1
+    return len(resolve_embedding_profile(config.embedding_model).doc_prefix) + 1
 
 
-def embed_window_warning(cap: int) -> HealthWarning | None:
-    """The warning that one chunk and :func:`embed_input_reserve` do not fit *cap*, else None.
+def chunk_size_for(window: int | None, config: Config) -> int:
+    """The chunk size in force for an embedding model that reads *window* tokens per input.
+
+    The configured size, unless the user did not set one and it does not fit *window*.
+    """
+    size = config.chunk_size
+    if window is None or chunk_size_is_set(config):
+        return size
+    if embed_token_cap(window) >= size + embed_input_reserve(config):
+        return size
+    return max(_SMALLEST_CHUNK_SIZE, window - INPUT_HEADROOM_TOKENS)
+
+
+def chunk_size_is_set(config: Config) -> bool:
+    """Whether the environment, config.toml, a profile or the live config sets chunk_size."""
+    if config.chunk_size != builtin_value("chunk_size"):
+        return True
+    source = resolve("chunk_size", read_layers(config.data_root)).source
+    return source is not SettingSource.BUILT_IN
+
+
+def embed_window_warning(cap: int, chunk_size: int) -> HealthWarning | None:
+    """The warning that a chunk and :func:`embed_input_reserve` do not fit *cap*, else None.
 
     Ingest refuses on the same warning, so the health route shows it whenever ingest refuses.
     The remedy names the chunk size that leaves the full headroom.
     """
-    if cap >= active_config().chunk_size + embed_input_reserve():
+    if cap >= chunk_size + embed_input_reserve(active_config()):
         return None
     return HealthWarning(
         code=WarningCode.EMBED_WINDOW_BELOW_CHUNK,
         message=(
             f"The embedding model accepts {cap} tokens per input; "
-            f"chunk_size {active_config().chunk_size} does not fit."
+            f"chunk_size {chunk_size} does not fit."
         ),
         remedy=f"Set chunk_size to {max(1, cap - INPUT_HEADROOM_TOKENS)} or lower.",
     )

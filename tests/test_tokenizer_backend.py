@@ -150,6 +150,9 @@ class _Provider:
     def embed_token_cap(self, *, known_only: bool = False) -> int | None:
         return None
 
+    def embed_train_window(self) -> int | None:
+        return None
+
     def embed_count_key(self) -> str | None:
         return None
 

@@ -8,6 +8,7 @@ from typing import Any
 
 _CONFIG = "config.json"
 _GENERATION_CONFIG = "generation_config.json"
+_WINDOW_KEY = "max_position_embeddings"
 _MODULES = "modules.json"
 _TEXT_CONFIG_KEY = "text_config"
 _HIDDEN_KEY = "hidden_size"
@@ -29,6 +30,20 @@ def _read_json(path: Path) -> object:
 def read_folder_config(folder: Path) -> dict[str, Any]:
     """The ``config.json`` object of a model folder, or an empty one when it is not an object."""
     return _read_object(folder / _CONFIG)
+
+
+def folder_model_meta(folder: Path) -> dict[str, str] | None:
+    """The window of the model, from the ``config.json`` in its folder, or ``None``.
+
+    A vision-language model keeps the value under ``text_config``.
+    """
+    config = read_folder_config(folder)
+    for section in (config, config.get("text_config")):
+        if isinstance(section, dict):
+            window = _positive_int(section.get(_WINDOW_KEY))
+            if window is not None:
+                return {"context_length": str(window)}
+    return None
 
 
 def read_generation_config(folder: Path) -> dict[str, Any]:

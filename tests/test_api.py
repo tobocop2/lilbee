@@ -44,6 +44,7 @@ def _mock_embedder():
             shutdown=mock.MagicMock(),
             # No managed embedder window: the chunker keeps the configured budget.
             embed_token_cap=mock.MagicMock(return_value=None),
+            embed_train_window=mock.MagicMock(return_value=None),
             # The intent call before a search reads a topical question.
             chat=mock.MagicMock(
                 return_value=ChatResult(

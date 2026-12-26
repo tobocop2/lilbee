@@ -55,6 +55,7 @@ from lilbee.core.crawl_patterns import exclude_patterns_refusal
 from lilbee.core.health_warnings import HealthWarning, WarningCode
 from lilbee.core.project_state import dismiss_tip
 from lilbee.core.security import FileLockUnavailableError
+from lilbee.data.extract.chunk import chunk_tokens
 from lilbee.providers.base import is_header_safe
 from lilbee.providers.model_ref import canonical_model_ref, parse_model_ref
 from lilbee.providers.reload_keys import FLEET_RELOAD_KEYS
@@ -1049,7 +1050,10 @@ def reindex_values(config: Config | None = None) -> dict[str, Any]:
     That is each of ``REINDEX_FIELDS`` and the chunk limit, which holds files out.
     """
     source = cfg if config is None else config
-    return {key: getattr(source, key) for key in REINDEX_FIELDS | {CHUNK_LIMIT_KEY}}
+    values = {key: getattr(source, key) for key in REINDEX_FIELDS | {CHUNK_LIMIT_KEY}}
+    # The index records the size its chunks have, which an unset chunk_size fits to the model.
+    values["chunk_size"] = chunk_tokens(source)
+    return values
 
 
 def _pin_chunk_settings(keys: Iterable[str]) -> None:

@@ -111,7 +111,11 @@ from lilbee.providers.fleet.read_rate import measured_read_rate
 from lilbee.providers.fleet.replicas import resolve_replica_count
 from lilbee.providers.fleet.rerank_pair import RerankPair, rerank_pair_from_meta
 from lilbee.providers.fleet.vram import fit_target_mib, usable_vram_fraction
-from lilbee.providers.gguf_meta import declares_vision_config, needs_sidecar_projector
+from lilbee.providers.gguf_meta import (
+    declares_vision_config,
+    needs_sidecar_projector,
+    train_ctx_from_meta,
+)
 from lilbee.providers.model_cache import total_system_memory
 from lilbee.providers.model_ref import parse_model_ref
 from lilbee.providers.roles import (
@@ -204,7 +208,7 @@ def _release_pin(engine: EngineAdapter) -> str | None:
     return None
 
 
-def warn_when_embed_window_below_chunk(launch: InstanceLaunch) -> None:
+def warn_when_embed_window_below_chunk(launch: InstanceLaunch, *, engine: EngineAdapter) -> None:
     """Log when the embed engine's input cap cannot hold one chunk (ingest refuses then).
 
     Runs at engine adoption so the serving process's own log names the window
@@ -212,7 +216,9 @@ def warn_when_embed_window_below_chunk(launch: InstanceLaunch) -> None:
     """
     if launch.token_cap is None:
         return
-    warning = engine_params.embed_window_warning(launch.token_cap)
+    window = embed_model_window(launch.model, engine=engine)
+    size = engine_params.chunk_size_for(window, active_config())
+    warning = engine_params.embed_window_warning(launch.token_cap, size)
     if warning is not None:
         log.warning("%s %s", warning.message, warning.remedy)
 
@@ -949,8 +955,6 @@ def _known_chat_ceiling(model_path: Path, meta: dict[str, str] | None) -> int | 
 
 def _trained_chat_window(model_path: Path, meta: dict[str, str] | None) -> int | None:
     """The context length the GGUF header says the model was trained for, or ``None``."""
-    from lilbee.providers.gguf_meta import train_ctx_from_meta
-
     sentinel = -1
     trained = train_ctx_from_meta(meta, fallback=sentinel, model_path=model_path)
     return trained if trained > 0 else None
@@ -2068,6 +2072,18 @@ def planned_embed_token_cap(ref: str, *, engine: EngineAdapter) -> int | None:
     return engine_params.embed_token_cap(
         apply_ctx_downshift(WorkerRole.EMBED, _aux_role_ctx(WorkerRole.EMBED, path, meta))
     )
+
+
+def embed_model_window(ref: str, *, engine: EngineAdapter) -> int | None:
+    """Tokens *ref* reads per input by its own metadata, or None when it names none."""
+    from lilbee.providers.base import ProviderError
+
+    try:
+        path = engine_params.resolve_model_path(ref)
+        meta = engine.model_meta(path)
+    except (ProviderError, OSError, ValueError):
+        return None
+    return train_ctx_from_meta(meta, fallback=0, model_path=path) or None
 
 
 def _ref_is_moe(ref: str, *, engine: EngineAdapter) -> bool:

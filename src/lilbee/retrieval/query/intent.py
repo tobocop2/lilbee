@@ -27,6 +27,7 @@ from typing import Any
 
 from lilbee.core.llm_json import first_json_object
 from lilbee.core.token_pattern import TOKEN_RE, compile_token_pattern, no_token_after, token_unit
+from lilbee.providers.base import ChatMessage
 from lilbee.runtime.temporal import DateRange, parse_llm_date_range
 
 
@@ -245,6 +246,29 @@ _WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
 # What the prompt lists when the library holds no record types.
 NO_RECORD_TYPES = "none"
 
+# A small model names the whole-library count for questions about the content, so
+# that route stands only when two yes/no calls agree. The examples cover several
+# languages and give the model the shape of the answer.
+_CONFIRM_QUESTION = "Does this question ask how many documents the library holds?"
+
+_CONFIRM_EXAMPLES = (
+    ("How many files have I added here?", "yes"),
+    ("How many eggs does the recipe need?", "no"),
+    ("What is the total number of files in this library?", "yes"),
+    ("Who signed the agreement?", "no"),
+    ("¿Cuántos archivos tengo guardados?", "yes"),
+    ("Wer hat den Mietvertrag unterschrieben?", "no"),
+    ("Wie viele Dateien sind gespeichert?", "yes"),
+    ("What colour is the door?", "no"),
+    ("Combien de fichiers as-tu indexés ?", "yes"),
+    ("Combien de chaises faut-il pour la salle ?", "no"),
+    ("how many files", "yes"),
+    ("frost", "no"),
+    ("Summarize the lease.", "no"),
+)
+
+_CONFIRM_REPLY_RE = re.compile(r"\W*yes\b", re.IGNORECASE)
+
 
 @dataclass(frozen=True)
 class QueryIntent:
@@ -280,6 +304,31 @@ def intent_prompt(question: str, now: datetime | None, type_names: list[str]) ->
         today=now.date().isoformat(),
         weekday=_WEEKDAYS[now.weekday()],
     )
+
+
+def total_sources_checks(question: str) -> tuple[list[ChatMessage], list[ChatMessage]]:
+    """The two yes/no conversations that must both confirm a whole-library count.
+
+    The first gives the examples as chat turns, the second in one message. A model
+    that guesses in one shape rarely guesses the same way in the other.
+    """
+    ask = f"{_CONFIRM_QUESTION} Answer yes or no."
+    turns: list[ChatMessage] = []
+    for index, (example, answer) in enumerate(_CONFIRM_EXAMPLES):
+        head = f"{ask}\n" if index == 0 else ""
+        turns.append({"role": "user", "content": f"{head}Question: {example}"})
+        turns.append({"role": "assistant", "content": answer})
+    turns.append({"role": "user", "content": f"Question: {question}"})
+    examples = "\n".join(f"Question: {q}\nAnswer: {a}" for q, a in _CONFIRM_EXAMPLES)
+    single: list[ChatMessage] = [
+        {"role": "user", "content": f"{ask}\n\n{examples}\nQuestion: {question}\nAnswer:"}
+    ]
+    return turns, single
+
+
+def confirms(reply: str) -> bool:
+    """Whether a yes/no reply says yes."""
+    return _CONFIRM_REPLY_RE.match(reply) is not None
 
 
 def parse_llm_intent(text: str, now: datetime | None) -> QueryIntent:

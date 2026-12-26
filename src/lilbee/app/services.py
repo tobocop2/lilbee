@@ -637,6 +637,11 @@ def set_services(services: Services | None) -> None:
     _state.singleton = services
 
 
+def bound_services() -> Services | None:
+    """The container ``get_services()`` would return without building one, else None."""
+    return _state.override.get() or _state.singleton
+
+
 def _ask_store(question: Callable[[Store], _T]) -> _T:
     """The answer of the bound store to *question*, or of a short-lived one when none is bound.
 
@@ -644,7 +649,7 @@ def _ask_store(question: Callable[[Store], _T]) -> _T:
     """
     from lilbee.core.config import cfg
 
-    bound = _state.override.get() or _state.singleton
+    bound = bound_services()
     if bound is not None:
         return question(bound.store)
     store = _new_store(cfg)

@@ -49,6 +49,7 @@ def _mock_services():
 
     mock_svc = mock.MagicMock()
     mock_svc.provider.list_models.return_value = []
+    mock_svc.provider.embed_train_window.return_value = None
     mock_svc.searcher._embedder.embedding_available.return_value = True
     set_services(mock_svc)
     try:

@@ -788,6 +788,14 @@ class LLMProvider(Protocol):
         """
         return None
 
+    def embed_train_window(self) -> int | None:
+        """Tokens the embedding model reads per input by its own files, or None when unknown.
+
+        Read from the model's metadata, so every process gets one answer with no engine
+        running. Default ``None``: a remote embedder has no model files here.
+        """
+        return None
+
     def health_warnings(self) -> list[HealthWarning]:
         """Serving degradations a client should know about. Default: none."""
         return []

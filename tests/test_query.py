@@ -79,8 +79,17 @@ def _text_result(text: str, *reasoning: str) -> ChatResult:
 
 
 def _intent_reply(mock_svc, **fields) -> None:
-    """Make the chat model answer every call with a JSON reply of *fields*."""
-    mock_svc.provider.chat.return_value = _text_result(json.dumps(fields, ensure_ascii=False))
+    """Make the chat model answer every call with a JSON reply of *fields*.
+
+    A whole-library count also gets a yes from each of its two confirm calls.
+    """
+    verdict = _text_result(json.dumps(fields, ensure_ascii=False))
+    mock_svc.provider.chat.return_value = verdict
+    mock_svc.provider.chat.side_effect = None
+    if fields.get("kind") == "total_sources":
+        mock_svc.provider.chat.side_effect = lambda messages, **_: (
+            _text_result("yes") if _is_confirm(messages) else verdict
+        )
 
 
 _INTENT_PROMPT_HEAD = "Classify this question"
@@ -90,9 +99,20 @@ def _is_intent_call(call) -> bool:
     return call.args[0][0]["content"].startswith(_INTENT_PROMPT_HEAD)
 
 
+_CONFIRM_PROMPT_HEAD = "Does this question ask how many documents"
+
+
+def _is_confirm(messages) -> bool:
+    return messages[0]["content"].startswith(_CONFIRM_PROMPT_HEAD)
+
+
 def _calls_beyond_intent(mock_svc) -> list:
-    """The chat calls that are not the intent classification."""
-    return [c for c in mock_svc.provider.chat.call_args_list if not _is_intent_call(c)]
+    """The chat calls that are not the intent classification or its confirmation."""
+    return [
+        c
+        for c in mock_svc.provider.chat.call_args_list
+        if not _is_intent_call(c) and not _is_confirm(c.args[0])
+    ]
 
 
 def _answer_stream(mock_svc, *replies) -> None:
@@ -3232,6 +3252,74 @@ class TestIntentCall:
         answer = get_services().searcher.route_direct_answer("how many books mention blood?")
         assert answer is not None
         assert "5 documents" in answer
+
+
+class TestWholeLibraryCountIsConfirmed:
+    """A small model names the whole-library count for questions about the content."""
+
+    @staticmethod
+    def _script(mock_svc, *confirmations: str) -> None:
+        replies = iter(confirmations)
+        verdict = _text_result('{"kind": "total_sources"}')
+        mock_svc.provider.chat.side_effect = lambda messages, **_: (
+            _text_result(next(replies)) if _is_confirm(messages) else verdict
+        )
+        mock_svc.store.count_sources.return_value = 369
+        mock_svc.store.count_chunks.return_value = 123456
+
+    @pytest.mark.parametrize(
+        "confirmations",
+        [("no",), ("yes", "no"), ("", "yes"), ("yesterday",)],
+        ids=["first", "second", "empty", "another-word"],
+    )
+    @pytest.mark.parametrize(
+        "question",
+        ["How long does the sealant cure?", "Wer hat den Pachtvertrag unterschrieben?"],
+    )
+    def test_without_two_yes_replies_the_question_is_searched(
+        self, mock_svc, confirmations, question
+    ):
+        self._script(mock_svc, *confirmations)
+        assert get_services().searcher.route_direct_answer(question) is None
+
+    @pytest.mark.parametrize("reply", ["yes", "Yes.", " **YES**"])
+    def test_two_yes_replies_give_the_count(self, mock_svc, reply):
+        self._script(mock_svc, reply, reply)
+        answer = get_services().searcher.route_direct_answer("how many documents are there?")
+        assert answer is not None
+        assert "369" in answer
+
+    def test_a_failed_confirm_call_leaves_the_question_searched(self, mock_svc):
+        def _chat(messages, **_):
+            if _is_confirm(messages):
+                raise RuntimeError("server busy")
+            return _text_result('{"kind": "total_sources"}')
+
+        mock_svc.provider.chat.side_effect = _chat
+        assert get_services().searcher.route_direct_answer("how many files?") is None
+
+    def test_the_confirm_calls_are_greedy_internal_and_carry_the_question(self, mock_svc):
+        self._script(mock_svc, "yes", "yes")
+        get_services().searcher.route_direct_answer("how many reels are stored?")
+        calls = [c for c in mock_svc.provider.chat.call_args_list if _is_confirm(c.args[0])]
+        assert len(calls) == 2
+        from lilbee.retrieval.query.intent import INTENT_CLASSIFY_MAX_TOKENS
+
+        for call in calls:
+            assert "how many reels are stored?" in call.args[0][-1]["content"]
+            assert call.kwargs["internal"] is True
+            assert call.kwargs["stream"] is False
+            options = call.kwargs["options"]
+            assert options["temperature"] == 0.0
+            assert options["num_predict"] == INTENT_CLASSIFY_MAX_TOKENS
+            assert options["think"] is False
+            assert options["cache_prompt"] is False
+
+    def test_another_kind_of_count_takes_no_confirm_call(self, mock_svc):
+        _intent_reply(mock_svc, kind="term_mentions", term="kerosene")
+        mock_svc.store.count_term_mentions.return_value = (10, 3)
+        get_services().searcher.route_direct_answer("how many logs mention kerosene?")
+        assert not any(_is_confirm(c.args[0]) for c in mock_svc.provider.chat.call_args_list)
 
 
 class TestSearchStructured:

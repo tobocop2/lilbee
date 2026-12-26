@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
-from lilbee.core.config import active_config
+from lilbee.core.config import Config, active_config
 from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN, estimate_tokens, sizing_tokens
 
 if TYPE_CHECKING:
@@ -31,6 +31,22 @@ def _embed_token_cap(*, known_only: bool = False) -> int | None:
     from lilbee.app.services import get_services
 
     return get_services().provider.embed_token_cap(known_only=known_only)
+
+
+def chunk_tokens(config: Config | None = None) -> int:
+    """The chunk size in force: ``chunk_size``, fitted to the embedding model when unset.
+
+    Builds no services: without them no model window is known, so the configured size holds.
+    """
+    from lilbee.app.services import bound_services
+    from lilbee.providers.engine_params import chunk_size_for, chunk_size_is_set
+
+    source = active_config() if config is None else config
+    if chunk_size_is_set(source):
+        return source.chunk_size
+    services = bound_services()
+    window = None if services is None else services.provider.embed_train_window()
+    return chunk_size_for(window, source)
 
 
 def count_embed_tokens(text: str) -> int:
@@ -85,25 +101,25 @@ def check_embed_window(*, known_only: bool = False) -> None:
     from lilbee.providers.engine_params import embed_window_warning
 
     cap = _embed_token_cap(known_only=known_only)
-    warning = None if cap is None else embed_window_warning(cap)
+    warning = None if cap is None else embed_window_warning(cap, chunk_tokens())
     if warning is not None:
         model = active_config().embedding_model
         raise EmbedWindowError(f"{model}: {warning.message} {warning.remedy}")
 
 
 def token_budget() -> int:
-    """Tokens one chunk may hold: always ``chunk_size``; the chunk is never cut to the window.
+    """Tokens one chunk may hold: the size in force; a chunk is never cut to the window.
 
     Raises :class:`EmbedWindowError` when the embedder's window cannot hold one chunk.
     """
     check_embed_window()
-    return active_config().chunk_size
+    return chunk_tokens()
 
 
 def _char_budget() -> tuple[int, int]:
     """Return (max_chars, max_overlap) in characters from the token-based cfg."""
     config = active_config()
-    max_chars = config.chunk_size * PROSE_CHARS_PER_TOKEN
+    max_chars = chunk_tokens() * PROSE_CHARS_PER_TOKEN
     max_overlap = min(config.chunk_overlap * PROSE_CHARS_PER_TOKEN, max_chars // 2)
     return max_chars, max_overlap
 

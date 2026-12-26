@@ -6346,7 +6346,7 @@ class TestWarnWhenChatDownsized:
         launch = self._launch(slots=1, ctx=512, target=0)
         launch.token_cap = 504
         with caplog.at_level("WARNING", logger="lilbee.providers.fleet.planning"):
-            planning_mod.warn_when_embed_window_below_chunk(launch)
+            planning_mod.warn_when_embed_window_below_chunk(launch, engine=LLAMA)
         assert [r.message for r in caplog.records] == [
             "The embedding model accepts 504 tokens per input; chunk_size 512 does not fit. "
             "Set chunk_size to 376 or lower."
@@ -6359,8 +6359,10 @@ class TestWarnWhenChatDownsized:
         launch = self._launch(slots=1, ctx=648, target=0)
         launch.token_cap = 640
         with caplog.at_level("WARNING", logger="lilbee.providers.fleet.planning"):
-            planning_mod.warn_when_embed_window_below_chunk(launch)
-            planning_mod.warn_when_embed_window_below_chunk(self._launch(slots=1, ctx=1, target=0))
+            planning_mod.warn_when_embed_window_below_chunk(launch, engine=LLAMA)
+            planning_mod.warn_when_embed_window_below_chunk(
+                self._launch(slots=1, ctx=1, target=0), engine=LLAMA
+            )
         assert caplog.records == []
 
     def test_warns_when_window_is_below_target(self, caplog) -> None:
