@@ -905,7 +905,6 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
             "\n".join(lines),
             title=msg.CATALOG_HIDDEN_TITLE,
             timeout=_HIDDEN_LIST_TIMEOUT_S,
-            markup=False,
         )
 
     def _active_task_truncated(self) -> bool:

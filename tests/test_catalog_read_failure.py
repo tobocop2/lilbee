@@ -124,10 +124,17 @@ async def test_the_screen_says_so_and_the_key_retries(get, text) -> None:
 
             assert await wait_until(pilot, lambda: text in shown(), timeout=30.0), shown()
             assert msg.CATALOG_NO_MATCH.format(query="zebra") not in shown()
+            # A search for the first letters can fail first; the whole word follows it.
+            assert await wait_until(
+                pilot,
+                lambda: screen._searched_query == "zebra" and not screen._search_in_flight,
+                timeout=30.0,
+            )
 
-        with mock.patch(_HTTP_GET, side_effect=_status(200)):
+        with mock.patch(_HTTP_GET, side_effect=_status(200)) as get:
             await pilot.press("ctrl+y")
 
+            assert await wait_until(pilot, lambda: get.called, timeout=30.0)
             assert await wait_until(pilot, lambda: text not in shown(), timeout=30.0), shown()
             assert msg.CATALOG_NO_MATCH.format(query="zebra") in shown()
 
