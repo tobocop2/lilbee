@@ -14,7 +14,7 @@ from lilbee.catalog.refs import (
     quant_label,
     repo_key,
 )
-from lilbee.catalog.types import DeclaredArch, ModelCompat, ModelFormat, ModelTask
+from lilbee.catalog.types import DeclaredArch, ModelCompat, ModelFormat, ModelTask, ReadFailure
 
 if TYPE_CHECKING:
     # circular: the engine modules import the catalog
@@ -154,6 +154,8 @@ class CatalogModel:
     # Safety-stripped (abliterated/uncensored) per the repo's HF tags. Browse
     # rows carry it; recommendation rails exclude rows that set it.
     safety_stripped: bool = False
+    # A speculative-decoding helper: it cannot answer alone, so no rail offers it.
+    helper: bool = False
     # The weight format a pull fetches. For a non-GGUF format ``gguf_filename`` is
     # the entry file the engine loads from.
     format: ModelFormat = ModelFormat.GGUF
@@ -210,6 +212,7 @@ class CatalogResult:
 
     ``truncated`` is True when the HuggingFace scan stopped at its bound with
     rows left unread, so matches past them are unreachable at any offset.
+    ``read_failure`` says why the HuggingFace rows are missing.
     """
 
     total: int | None
@@ -219,6 +222,7 @@ class CatalogResult:
     has_more: bool = False
     truncated: bool = False
     hidden: tuple[HiddenModel, ...] = ()
+    read_failure: ReadFailure | None = None
 
 
 @runtime_checkable
@@ -266,6 +270,7 @@ class HfPage:
 
     models: list[CatalogModel]
     next_cursor: str | None = None
+    failure: ReadFailure | None = None
 
     @property
     def has_more(self) -> bool:

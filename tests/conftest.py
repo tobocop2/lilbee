@@ -1693,6 +1693,13 @@ def make_hf_client(config=None):
     return HfClient(cfg if config is None else config)
 
 
+def _default_registry_mock():
+    """A registry that holds no manifest, so no ref reads as a drafter."""
+    registry = MagicMock()
+    registry.get_manifest.return_value = None
+    return registry
+
+
 def make_mock_services(**overrides):
     """Create a mock Services container. Override individual services via kwargs.
 
@@ -1716,7 +1723,7 @@ def make_mock_services(**overrides):
     searcher = overrides.pop("searcher", None) or Searcher(
         cfg, provider, store, embedder, reranker, concepts
     )
-    registry = overrides.pop("registry", None) or MagicMock()
+    registry = overrides.pop("registry", None) or _default_registry_mock()
     hf_client = overrides.pop("hf_client", None) or make_hf_client(cfg)
     ingest_lock_registry = overrides.pop("ingest_lock_registry", None) or IngestLockRegistry()
     model_manager = overrides.pop("model_manager", None) or MagicMock()

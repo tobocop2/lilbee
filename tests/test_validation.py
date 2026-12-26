@@ -49,6 +49,7 @@ def _installed(ref: str, task: ModelTask) -> mock.MagicMock:
     entry.ref = ref
     entry.hf_repo = ref
     entry.task = task
+    entry.drafter = False
     return entry
 
 
@@ -172,9 +173,11 @@ def test_canonicalize_embedding_skips_installed_chat_model():
     chat_entry = mock.MagicMock()
     chat_entry.ref = "test/installed-chat"
     chat_entry.task = ModelTask.CHAT
+    chat_entry.drafter = False
     embed_entry = mock.MagicMock()
     embed_entry.ref = "test/installed-embed"
     embed_entry.task = ModelTask.EMBEDDING
+    embed_entry.drafter = False
     with mock.patch("lilbee.modelhub.model_manager.validation.ModelRegistry") as registry_cls:
         _holding(registry_cls, [chat_entry, embed_entry])
         canon = canonicalize_embedding_model()
@@ -588,7 +591,7 @@ def test_a_substitute_must_be_loadable_for_the_role_of_the_task(
     from lilbee.modelhub.install_state import InstallState
     from lilbee.modelhub.model_manager import validation
 
-    manifest = mock.Mock(task=task, ref="org/some-model")
+    manifest = mock.Mock(task=task, ref="org/some-model", drafter=False)
     monkeypatch.setattr(
         validation, "ModelRegistry", lambda *_: mock.Mock(list_installed=lambda: [manifest])
     )

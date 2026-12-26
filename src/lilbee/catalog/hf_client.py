@@ -21,7 +21,8 @@ from cachetools import TTLCache
 from huggingface_hub import HfApi, hf_hub_url
 from huggingface_hub.utils import build_hf_headers, get_session, hf_raise_for_status
 
-from lilbee.catalog.content import is_safety_stripped
+from lilbee.catalog.compat import file_header
+from lilbee.catalog.content import is_helper_model, is_safety_stripped
 from lilbee.catalog.formats import formats_from_tags, hf_listing_params, select_files
 from lilbee.catalog.header_probe import ExpertLayout
 from lilbee.catalog.models import (
@@ -32,8 +33,8 @@ from lilbee.catalog.models import (
     estimate_min_ram_gb,
     estimate_size_gb,
 )
-from lilbee.catalog.refs import GGUF_GLOB, rank_gguf_candidates
-from lilbee.catalog.types import ModelFormat
+from lilbee.catalog.refs import GGUF_GLOB, gguf_files_by_size, rank_gguf_candidates
+from lilbee.catalog.types import ModelFormat, ReadFailure
 from lilbee.providers.base import is_header_safe
 
 if TYPE_CHECKING:
@@ -175,8 +176,6 @@ _BYTES_PER_GIB = 1024**3
 
 # Query parameter carrying the listing position in the ``Link rel=next`` URL.
 _HF_CURSOR_PARAM = "cursor"
-
-_EMPTY_HF_PAGE = HfPage(models=[])
 
 
 # A resolved token: the token text, None when the library may look for one, or False
@@ -375,6 +374,15 @@ def _weights_gb(counts: dict[str, int]) -> float:
     return round(weights / _BYTES_PER_GIB, 1) if weights is not None else 0.0
 
 
+_REFUSED_STATUSES = frozenset(
+    {HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN, HTTPStatus.TOO_MANY_REQUESTS}
+)
+
+
+def _failed_page(failure: ReadFailure) -> HfPage:
+    return HfPage(models=[], next_cursor=None, failure=failure)
+
+
 def _resolve_sibling_gguf(filenames: Iterable[str]) -> str:
     """Best-guess GGUF filename among a repo's file names, or ``GGUF_GLOB``.
 
@@ -423,6 +431,7 @@ class HfClient:
         self._cache: dict[str, tuple[float, HfPage]] = {}
         self._cache_lock = threading.Lock()
         self._arch_cache: dict[str, str] = {}
+        self._weights_arch_cache: dict[str, str] = {}
         self._layout_cache: TTLCache[tuple[str, str], ExpertLayout] = TTLCache(
             maxsize=_LAYOUT_CACHE_SIZE, ttl=_LAYOUT_TTL_S
         )
@@ -466,8 +475,8 @@ class HfClient:
         *cursor* names the page to fetch (None is the first). The returned page
         carries the next page's cursor from the ``Link: <...>; rel="next"``
         response header (RFC 5988), the pagination the HuggingFace API documents.
-        A failed read (HTTP error, network error, bad JSON) gives an empty page, and the
-        empty page is cached too, so a browse in the same window makes no request.
+        A failed read (HTTP error, network error, bad JSON) gives an empty page that names
+        the failure. It is cached too, so a browse in the same window makes no request.
         """
         search_value = _hf_search_value(search, fmt)
         cache_key = f"{pipeline_tag}:{sort}:{limit}:{cursor}:{library}:{search_value}:{fmt}"
@@ -494,7 +503,8 @@ class HfClient:
         if cursor:
             params = params.add(_HF_CURSOR_PARAM, cursor)
         read = self._read_listing(params)
-        page = _EMPTY_HF_PAGE if read is None else self._parse_page(*read, fmt)
+        # A failed read is a reason, not a response to parse.
+        page = _failed_page(read) if isinstance(read, ReadFailure) else self._parse_page(*read, fmt)
         with self._cache_lock:
             self._cache[cache_key] = (now, page)
             if len(self._cache) > self.CACHE_MAX_ENTRIES:
@@ -502,21 +512,28 @@ class HfClient:
                 del self._cache[oldest_key]
         return page
 
+    def forget_failed_reads(self) -> None:
+        """Drop the cached pages of failed reads, so the next browse reads again."""
+        with self._cache_lock:
+            for key in [k for k, (_, page) in self._cache.items() if page.failure]:
+                del self._cache[key]
+
     def _read_listing(
         self, params: httpx.QueryParams
-    ) -> tuple[httpx.Response, list[dict[str, Any]]] | None:
-        """The listing response and its decoded rows, or None when the read failed."""
+    ) -> tuple[httpx.Response, list[dict[str, Any]]] | ReadFailure:
+        """The listing response and its decoded rows, or why the read failed."""
         try:
             resp = httpx.get(
                 HF_API_URL, params=params, timeout=DEFAULT_TIMEOUT, headers=hf_headers()
             )
             if resp.status_code >= HTTPStatus.BAD_REQUEST:
                 log.warning("HuggingFace API returned HTTP %d", resp.status_code)
-                return None
+                refused = resp.status_code in _REFUSED_STATUSES
+                return ReadFailure.REFUSED if refused else ReadFailure.UNREACHABLE
             return resp, _decode_rows(resp.content)
         except (httpx.HTTPError, ValueError) as exc:
             self._log_fetch_failure(exc)
-            return None
+            return ReadFailure.UNREACHABLE
 
     def _parse_page(
         self, resp: httpx.Response, data: list[dict[str, Any]], fmt: ModelFormat
@@ -556,6 +573,26 @@ class HfClient:
             self._log_fetch_failure(exc)
             return None
 
+    def _weights_arch(self, repo: str) -> str:
+        """The header architecture of the largest model file of *repo*; empty when unreadable."""
+        cached = self._weights_arch_cache.get(repo)
+        if cached:
+            return cached
+        try:
+            info = HfApi(token=hf_token()).model_info(
+                repo, files_metadata=True, timeout=DEFAULT_TIMEOUT
+            )
+        except HUB_READ_ERRORS as exc:
+            self._log_fetch_failure(exc)
+            return ""
+        sizes = [(s.rfilename, s.size or 0) for s in info.siblings or []]
+        for name in gguf_files_by_size(sizes):
+            header = file_header(repo, name)
+            if header.is_model:
+                self._weights_arch_cache[repo] = header.architecture
+                return header.architecture
+        return ""
+
     def fetch_engine_models(self, engine: ListsModels) -> list[CatalogModel]:
         """The rows of the model list that *engine* publishes, cached for ``CACHE_TTL``.
 
@@ -589,7 +626,8 @@ class HfClient:
         if not raw.get("id"):
             return None
         tensor_counts = _safetensors_counts(raw)
-        filename = _resolve_sibling_file(fmt, [s["rfilename"] for s in raw.get("siblings") or []])
+        names = [s["rfilename"] for s in raw.get("siblings") or []]
+        filename = _resolve_sibling_file(fmt, names)
         if not filename:
             return None
         card = raw.get("cardData")
@@ -602,6 +640,7 @@ class HfClient:
         )
         self.cache_arch(raw["id"], gguf_meta.architecture)
         model_type, classes = config_identifiers(raw.get("config"))
+        tags = raw.get("tags") or []
         return CatalogModel(
             hf_repo=raw["id"],
             gguf_filename=filename,
@@ -614,9 +653,16 @@ class HfClient:
             task=pipeline_to_task(raw.get("pipeline_tag") or ""),
             architecture=gguf_meta.architecture,
             params=gguf_meta.total,
-            safety_stripped=is_safety_stripped(raw.get("tags") or []),
+            safety_stripped=is_safety_stripped(tags),
+            helper=is_helper_model(
+                raw["id"],
+                arch=gguf_meta.architecture,
+                model_type=model_type,
+                classes=classes,
+                weights_arch=lambda: self._weights_arch(raw["id"]),
+            ),
             format=fmt,
-            formats=formats_from_tags(raw.get("tags") or []) | {fmt},
+            formats=formats_from_tags(tags) | {fmt},
             model_type=model_type,
             classes=classes,
         )

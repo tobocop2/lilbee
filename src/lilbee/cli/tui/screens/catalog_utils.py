@@ -20,6 +20,7 @@ from typing import Any, Literal
 from lilbee.app import engine_service
 from lilbee.app.download_label import FORMAT_NAMES, download_target
 from lilbee.catalog import PARAM_COUNT_RE, CatalogModel, ModelFamily, ModelVariant, extract_quant
+from lilbee.catalog.formatting import search_key
 from lilbee.catalog.refs import parse_model_ref, repo_key
 from lilbee.catalog.runnable import TASK_ROLE
 from lilbee.catalog.types import KeyStatus, ModelCompat, ModelFormat, ModelTask
@@ -438,23 +439,18 @@ def row_key(row: CatalogRow) -> tuple[CatalogRowKind, str]:
 def matches_search(row: CatalogRow, search: str) -> bool:
     """Return True if the row matches the search text (hyphen/underscore-insensitive).
 
-    Local rows match against name/task/params/quant/backend; frontier
+    Local rows match against name/ref/task/params/quant/backend; frontier
     rows match against name + provider so users can type "gemini" and
     see every Gemini model regardless of suffix.
     """
     if not search:
         return True
-    needle = _normalize_for_search(search)
+    needle = search_key(search)
     if row.kind == CatalogRowKind.FRONTIER:
         return any(
-            needle in _normalize_for_search(field)
-            for field in (row.name, row.provider, row.provider_id)
+            needle in search_key(field) for field in (row.name, row.provider, row.provider_id)
         )
     return any(
-        needle in _normalize_for_search(field)
-        for field in (row.name, row.task, row.params, row.quant, row.backend)
+        needle in search_key(field)
+        for field in (row.name, row.ref, row.task, row.params, row.quant, row.backend)
     )
-
-
-def _normalize_for_search(value: str) -> str:
-    return value.lower().replace("-", " ").replace("_", " ")

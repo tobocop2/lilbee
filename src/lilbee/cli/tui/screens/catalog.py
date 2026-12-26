@@ -16,6 +16,7 @@ from textual.binding import Binding, BindingType
 from textual.containers import Container, Horizontal, VerticalScroll
 from textual.css.query import NoMatches
 from textual.events import Click, DescendantFocus, MouseScrollDown
+from textual.markup import escape
 from textual.notifications import SeverityLevel
 from textual.screen import Screen
 from textual.timer import Timer
@@ -43,6 +44,7 @@ from lilbee.catalog.download import (
     plan_pull,
     preflight,
 )
+from lilbee.catalog.formatting import search_key
 from lilbee.catalog.hf_client import hf_token
 from lilbee.catalog.models import CatalogResult, dedupe_models, estimate_min_ram_gb
 from lilbee.catalog.refs import (
@@ -54,7 +56,7 @@ from lilbee.catalog.refs import (
     repo_key,
 )
 from lilbee.catalog.runnable import hidden_summary
-from lilbee.catalog.types import ModelCompat, ModelFormat, ModelSource, ModelTask
+from lilbee.catalog.types import ModelCompat, ModelFormat, ModelSource, ModelTask, ReadFailure
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.app import LilbeeApp
 from lilbee.cli.tui.engine_install_flow import install_then
@@ -127,6 +129,10 @@ _HF_PAGE_SIZE = 24
 _HF_SEARCH_LIMIT = 50
 _HF_LOAD_MORE_TRIGGER = 4
 _ALL_TASKS = tuple(ModelTask)
+_READ_FAILURE_NOTES: dict[ReadFailure, str] = {
+    ReadFailure.UNREACHABLE: msg.CATALOG_HUB_UNREACHABLE,
+    ReadFailure.REFUSED: msg.CATALOG_HUB_REFUSED,
+}
 
 # Which config model-role field a selected model is assigned to, keyed by its task.
 # Remote/frontier rows surface into their matching task tab, so selecting one must
@@ -213,6 +219,8 @@ _LIST_ID_PREFIX = "list-"
 
 # Toggles the filter Input between revealed and `display: none` (catalog.tcss).
 _HIDDEN_CLASS = "-hidden"
+_HIDDEN_LIST_MAX = 10
+_HIDDEN_LIST_TIMEOUT_S = 15.0
 
 # Refresh cycles the initial tab activation waits for the tab strip's children
 # to mount before giving up (they mount a frame after construction; a slow host
@@ -394,6 +402,9 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         # and this one is hidden, so it would have flipped the source filter
         # with nothing on screen to say why.
         Binding("o", "cycle_source", "Source", show=False),
+        # ctrl+r reaches the screen while the search box has the focus.
+        Binding("ctrl+r", "show_hidden", "Hidden", show=False),
+        Binding("ctrl+y", "retry_read", "Retry", show=False),
         # Numeric tab shortcuts; 1-6 jump to the corresponding tab in
         # ALL_TAB_IDS order (Discover, Chat, Embed, Vision, Rerank, Library).
         # priority=True so they win against any focused-widget binding that
@@ -450,6 +461,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         self._hf_has_more_by_task: dict[ModelTask, bool] = dict.fromkeys(_ALL_TASKS, True)
         self._hf_truncated_by_task: dict[ModelTask, bool] = dict.fromkeys(_ALL_TASKS, False)
         self._hf_fetched_tasks: set[ModelTask] = set()
+        self._read_failure: ReadFailure | None = None
         self._rows: list[LocalCatalogRow] = []
         self._sort_column: str = "Name"
         self._sort_ascending: bool = True
@@ -819,15 +831,74 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
     def _note_hidden(self, result: CatalogResult) -> None:
         """Remember the rows the listing hid, keyed by repo, with the reason text."""
         self._hidden_texts.update({h.hf_repo: h.text for h in result.hidden})
+        self._read_failure = result.read_failure
 
     def _list_notes(self) -> dict[EngineName, engine_service.ModelListSource]:
         """The notes of the model lists from the last engine read."""
         return self._engine_reads.list_sources if self._engine_reads is not None else {}
 
+    def _hidden_matches(self) -> dict[str, str]:
+        """The hidden repos and reasons that match the search; every one with no search."""
+        needle = search_key(self._get_search_text())
+        return {r: t for r, t in self._hidden_texts.items() if needle in search_key(r)}
+
     def _hidden_note(self) -> str:
         """The hidden-row count and reasons, worded as the server lists them; empty when none."""
-        summary = hidden_summary(list(self._hidden_texts.values()))
+        summary = hidden_summary(list(self._hidden_matches().values()))
         return msg.CATALOG_HIDDEN_NOTE.format(summary=summary) if summary else ""
+
+    def _no_match_note(self) -> str:
+        """The read failure, or the text for a search that shows no row; else empty."""
+        search = self._get_search_text()
+        if self._search_in_flight or self._loading_more:
+            return ""
+        if self._read_failure is not None:
+            return _READ_FAILURE_NOTES[self._read_failure]
+        if not search:
+            return ""
+        tab = self._active_tab_id()
+        shown: list[CatalogRow] = list(self._rows)
+        if tab in TAB_ID_TO_TASK:
+            # Adds the cloud rows that the tab's source mode shows.
+            shown = self._rows_for_active_tab(self._rows, tab)
+        if any(matches_search(row, search) for row in shown):
+            return ""
+        return msg.CATALOG_NO_MATCH.format(query=search)
+
+    def action_retry_read(self) -> None:
+        """Read HuggingFace again after a failed read."""
+        if self._read_failure is None:
+            return
+        get_services().hf_client.forget_failed_reads()
+        self._read_failure = None
+        query = self._get_search_text()
+        if query:
+            self._searched_query = ""
+            self._trigger_remote_search(query)
+            return
+        task = TAB_ID_TO_TASK.get(self._active_tab_id())
+        if task is not None:
+            self._hf_fetched_tasks.discard(task)
+            self._ensure_task_initial_fetch(task)
+
+    def action_show_hidden(self) -> None:
+        """List the hidden models that match the search, with the reason for each."""
+        hidden = sorted(self._hidden_matches().items())
+        if not hidden:
+            self.notify(msg.CATALOG_NOTHING_HIDDEN)
+            return
+        lines = [
+            msg.CATALOG_HIDDEN_LINE.format(repo=repo, reason=reason)
+            for repo, reason in hidden[:_HIDDEN_LIST_MAX]
+        ]
+        if len(hidden) > _HIDDEN_LIST_MAX:
+            lines.append(msg.CATALOG_HIDDEN_MORE.format(count=len(hidden) - _HIDDEN_LIST_MAX))
+        self.notify(
+            "\n".join(lines),
+            title=msg.CATALOG_HIDDEN_TITLE,
+            timeout=_HIDDEN_LIST_TIMEOUT_S,
+            markup=False,
+        )
 
     def _active_task_truncated(self) -> bool:
         """True iff the active task tab's listing stopped at the scan bound with rows unread."""
@@ -1738,6 +1809,8 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         """Pick the bottom scroll-hint text based on fetch state."""
         if self._loading_more:
             return msg.CATALOG_GRID_LOADING_MORE.format(frame=SPINNER_FRAMES[self._spinner_frame])
+        if not hf_count and (no_match := self._no_match_note()):
+            return no_match + self._hidden_note()
         if self._active_task_has_more():
             return msg.CATALOG_GRID_LOAD_MORE.format(count=hf_count) + self._hidden_note()
         if self._active_task_truncated():
@@ -1753,6 +1826,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
             Static(
                 self._grid_scroll_hint_text(hf_count),
                 classes="grid-cta scroll-hint",
+                markup=False,
             )
         ]
         search = self._get_search_text()
@@ -2118,6 +2192,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
             count = msg.CATALOG_LIST_CUT_SHORT.format(count=n_total)
         else:
             count = msg.CATALOG_LIST_COUNT.format(count=n_total)
+        count = escape(self._no_match_note()) or count
         count += self._hidden_note()
         hint = msg.CATALOG_SEARCHING_HF if self._search_in_flight else msg.CATALOG_VIEW_TOGGLE_LIST
         label.update(f"Sort: {self._sort_column} ({direction})  |  {count}  |  {hint}")

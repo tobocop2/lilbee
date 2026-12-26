@@ -39,6 +39,7 @@ from tests._profile_fixtures import (
     gate_releases_at_once,  # noqa: F401 -- autouse fixture, applied by import
     isolated_cfg,  # noqa: F401 -- autouse fixture, applied by import
 )
+from tests.conftest import make_hf_client
 from tests.test_tui_model_bar import _ChatTestApp
 from tests.test_tui_widgets import _ModelBarApp
 
@@ -156,6 +157,7 @@ def _index_built_by(services: mock.MagicMock, ref: str) -> None:
 def services() -> Iterator[mock.MagicMock]:
     previous = peek_services()
     fake = mock.MagicMock()
+    fake.hf_client = make_hf_client()
     fake.store.has_chunks.return_value = True
     _index_built_by(fake, _OLD)
     set_services(fake)

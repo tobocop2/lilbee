@@ -7,6 +7,7 @@ from collections.abc import Callable
 from typing import cast
 
 from lilbee.catalog import CatalogModel, find_pick
+from lilbee.catalog.content import drafter_refusal
 from lilbee.catalog.hf_client import HfClient
 from lilbee.catalog.refs import canonical_ref, is_bare_hf_repo
 from lilbee.catalog.types import ModelTask
@@ -61,6 +62,8 @@ def _resolve_installed_task(registry: ModelRegistry, ref: str) -> ModelTask | No
     manifest = registry.get_manifest(ref)
     if manifest is None:
         return None
+    if manifest.drafter:
+        raise ValueError(drafter_refusal(ref))
     if manifest.task not in tuple(ModelTask):
         raise ValueError(
             f"Model '{ref}' has an unknown task '{manifest.task}', so it cannot be "

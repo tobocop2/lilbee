@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING, Any
 
 from lilbee.app.download_label import download_target
 from lilbee.app.models import empty_model_field
+from lilbee.app.placement import chat_warm_error, request_engine_warm, wait_chat_ready
+from lilbee.app.services import get_services
 from lilbee.catalog.refs import ModelRef, parse_model_ref
 from lilbee.catalog.runnable import TASK_ROLE
 from lilbee.catalog.types import ModelFormat
@@ -26,7 +28,9 @@ from lilbee.cli.tui.task_queue import (
     TaskType,
 )
 from lilbee.cli.tui.thread_safe import call_from_thread
+from lilbee.core.config import cfg
 from lilbee.crawler import bootstrap_chromium, chromium_installed
+from lilbee.providers.roles import WorkerRole
 from lilbee.runtime import asyncio_loop
 from lilbee.runtime.cancellation import TaskCancelledError
 from lilbee.runtime.progress import EventType, LibraryUpgradeEvent, SetupProgressEvent
@@ -657,8 +661,8 @@ class TaskBarController:
     def _adopt_download(self, model: CatalogModel) -> None:
         """Make a downloaded model the active one when its role has none.
 
-        A role that already has a model keeps it. Chat announces itself, since the
-        user's next step (start chatting) can be on another screen.
+        A role that already has a model keeps it. Chat announces itself once the model
+        has started, since the user's next step (start chatting) can be on another screen.
         """
         # circular: model_pick -> app -> task_bar_controller
         from lilbee.cli.tui.widgets.model_pick import apply_model_pick
@@ -669,11 +673,39 @@ class TaskBarController:
 
         def _announce() -> None:
             if field == "chat_model":
-                self.app.notify(msg.CHAT_READY_TOAST)
+                picked = cfg.chat_model
+                self.app.run_worker(
+                    lambda: self._announce_chat_start(picked, model.display_name),
+                    thread=True,
+                    exit_on_error=False,
+                )
 
         apply_model_pick(
             self.app, key=field, ref=model.pull_ref, on_done=_announce, reload_worker=False
         )
+
+    def _announce_chat_start(self, ref: str, name: str) -> None:
+        """Start the chat model *ref* and toast whether it serves; runs on a worker thread.
+
+        Nothing is said when another model was picked meanwhile, or while it still loads.
+        """
+        ready, error = False, None
+        try:
+            get_services().reload_role(WorkerRole.CHAT, wait=True)
+            request_engine_warm()
+            ready = wait_chat_ready()
+            error = None if ready else chat_warm_error()
+        except Exception as exc:  # any failure to start is what the toast reports
+            log.warning("The chat model %s did not start", name, exc_info=True)
+            error = str(exc)
+        if cfg.chat_model != ref:
+            return
+        if ready:
+            call_from_thread(self.app, self.app.notify, msg.CHAT_READY_TOAST)
+        if error is None:
+            return
+        text = msg.CHAT_START_FAILED.format(name=name, error=error)
+        call_from_thread(self.app, self.app.notify, text, severity="error", markup=False)
 
     def reload_wiki_screens(self) -> None:
         """Rescan open wiki and drafts screens after a task rewrote pages or drafts on disk."""

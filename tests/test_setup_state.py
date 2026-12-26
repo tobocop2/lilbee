@@ -9,6 +9,7 @@ import pytest
 from lilbee.app.setup_state import chat_ready, embedding_ready
 from lilbee.core.config import cfg
 from tests._lilbee_app_test_host import await_chat
+from tests.conftest import make_hf_client
 
 
 @pytest.fixture
@@ -136,6 +137,7 @@ def mock_services():
     from lilbee.app.services import set_services
 
     svc = mock.MagicMock()
+    svc.hf_client = make_hf_client()
     svc.provider.list_models.return_value = []
     svc.searcher._embedder.embedding_available.return_value = True
     set_services(svc)

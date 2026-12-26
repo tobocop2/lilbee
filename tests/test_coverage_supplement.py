@@ -222,7 +222,7 @@ class TestCatalogVimNavListView:
             ),
             mock.patch(
                 "lilbee.cli.tui.screens.catalog.get_catalog",
-                return_value=mock.MagicMock(models=[], total=0, has_more=False),
+                return_value=mock.MagicMock(models=[], total=0, has_more=False, read_failure=None),
             ),
         ):
             async with _Probe().run_test(size=(120, 40)) as pilot:
@@ -809,7 +809,7 @@ class TestCatalogSelectFrontierRow:
             ),
             mock.patch(
                 "lilbee.cli.tui.screens.catalog.get_catalog",
-                return_value=mock.MagicMock(models=[], total=0, has_more=False),
+                return_value=mock.MagicMock(models=[], total=0, has_more=False, read_failure=None),
             ),
         ):
             async with _Probe().run_test(size=(120, 40)) as pilot:
@@ -847,7 +847,7 @@ class TestCatalogSelectFrontierRow:
             ),
             mock.patch(
                 "lilbee.cli.tui.screens.catalog.get_catalog",
-                return_value=mock.MagicMock(models=[], total=0, has_more=False),
+                return_value=mock.MagicMock(models=[], total=0, has_more=False, read_failure=None),
             ),
         ):
             async with _Probe().run_test(size=(120, 40)) as pilot:
@@ -890,7 +890,7 @@ class TestCatalogProviderAvailabilityDebounce:
             ),
             mock.patch(
                 "lilbee.cli.tui.screens.catalog.get_catalog",
-                return_value=mock.MagicMock(models=[], total=0, has_more=False),
+                return_value=mock.MagicMock(models=[], total=0, has_more=False, read_failure=None),
             ),
         ):
             async with _Probe().run_test(size=(120, 40)) as pilot:
@@ -1872,6 +1872,7 @@ class TestModelBarVisionSidecarPicker:
             hf_repo="acme/chat-with-vision",
             gguf_filename="model-Q8_0.gguf",
             task=ModelTask.CHAT.value,
+            drafter=False,
         )
         registry = mock.MagicMock()
         registry.list_installed.return_value = [manifest]

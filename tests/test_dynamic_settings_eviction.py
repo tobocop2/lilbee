@@ -296,6 +296,7 @@ def test_resolve_model_path_with_registry_skips_get_services(monkeypatch):
 
     monkeypatch.setattr("lilbee.app.services.get_services", explode)
     fake_registry = mock.MagicMock()
+    fake_registry.get_manifest.return_value = None
     fake_registry.resolve.return_value = Path("/m/embed.gguf")
     assert engine_params.resolve_model_path("ref", fake_registry) == Path("/m/embed.gguf")
     fake_registry.resolve.assert_called_once_with("ref")

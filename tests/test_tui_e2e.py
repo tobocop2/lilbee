@@ -24,6 +24,7 @@ from lilbee.providers.fleet.engines import LLAMA
 from tests._async_wait import wait_for_widget, wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost, await_chat, pump_until
 from tests._settings_test_app import populate_every_pane
+from tests.conftest import make_hf_client
 
 
 async def settle_on_first_tab(pilot, app) -> None:
@@ -87,6 +88,7 @@ def _mock_services():
     from lilbee.app.services import set_services
 
     mock_svc = mock.MagicMock()
+    mock_svc.hf_client = make_hf_client()
     mock_svc.provider.list_models.return_value = []
     mock_svc.searcher._embedder.embedding_available.return_value = True
     set_services(mock_svc)
@@ -168,9 +170,9 @@ class TestModelClassification:
         embed_ref = "nomic-ai/nomic-embed-text-v1.5-GGUF/nomic-Q4_K_M.gguf"
         vision_ref = "noctrex/LightOnOCR-2-1B-GGUF/lightonocr-Q4_K_M.gguf"
         mock_manifests = [
-            mock.MagicMock(ref=chat_ref, task="chat"),
-            mock.MagicMock(ref=embed_ref, task="embedding"),
-            mock.MagicMock(ref=vision_ref, task="vision"),
+            mock.MagicMock(ref=chat_ref, drafter=False, task="chat"),
+            mock.MagicMock(ref=embed_ref, drafter=False, task="embedding"),
+            mock.MagicMock(ref=vision_ref, drafter=False, task="vision"),
         ]
 
         from lilbee.cli.tui.widgets.model_bar import ModelOption
@@ -469,7 +471,7 @@ def _mock_catalog_deps():
     return mock.patch.multiple(
         "lilbee.cli.tui.screens.catalog",
         get_families=mock.MagicMock(return_value=families),
-        get_catalog=mock.MagicMock(return_value=mock.MagicMock(models=[])),
+        get_catalog=mock.MagicMock(return_value=mock.MagicMock(models=[], read_failure=None)),
     )
 
 
@@ -3032,6 +3034,7 @@ class TestChatEmbeddingReadyCoverage:
         snapshot_embed = cfg.embedding_model
         cfg.embedding_model = "ollama/nomic-embed-text:v1.5"
         mock_svc = mock.MagicMock()
+        mock_svc.hf_client = make_hf_client()
         mock_svc.provider.list_models.return_value = ["nomic-embed-text:v1.5"]
         set_services(mock_svc)
         try:
@@ -3060,6 +3063,7 @@ class TestChatEmbeddingReadyCoverage:
         snapshot_embed = cfg.embedding_model
         cfg.embedding_model = "ollama/nomic-embed-text:v1.5"
         mock_svc = mock.MagicMock()
+        mock_svc.hf_client = make_hf_client()
         mock_svc.provider.list_models.return_value = []
         set_services(mock_svc)
         try:

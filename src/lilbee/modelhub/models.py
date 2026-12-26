@@ -354,7 +354,7 @@ def _registry_chat_refs() -> list[str]:
     return [
         manifest.ref
         for manifest in ModelRegistry(cfg.models_dir).list_installed()
-        if manifest.task == ModelTask.CHAT
+        if manifest.task == ModelTask.CHAT and not manifest.drafter
     ]
 
 

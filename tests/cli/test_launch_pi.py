@@ -37,6 +37,7 @@ def _stub_registry():
     manifest = MagicMock()
     manifest.ref = _CHAT_REF
     manifest.task = ModelTask.CHAT
+    manifest.drafter = False
     registry = MagicMock()
     registry.list_installed.return_value = [manifest]
     services = MagicMock()

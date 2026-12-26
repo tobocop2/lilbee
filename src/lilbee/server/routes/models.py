@@ -14,7 +14,7 @@ from litestar.params import FromQuery, Parameter, QueryParameter
 from litestar.response import Stream
 from pydantic import BaseModel
 
-from lilbee.catalog.types import ModelSource, ModelTask
+from lilbee.catalog.types import HubReadError, ModelSource, ModelTask
 from lilbee.modelhub.role_validator import TaskMismatchError
 from lilbee.server import handlers
 from lilbee.server.handlers import ModelsResponse, format_task_mismatch
@@ -128,6 +128,8 @@ async def models_catalog_route(
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except HubReadError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @get("/api/models/installed", opt={NO_LIBRARY_KEY: True})

@@ -112,7 +112,7 @@ def _mock_catalog_deps(families):
     return mock.patch.multiple(
         "lilbee.cli.tui.screens.catalog",
         get_families=mock.MagicMock(return_value=families),
-        get_catalog=mock.MagicMock(return_value=mock.MagicMock(models=[])),
+        get_catalog=mock.MagicMock(return_value=mock.MagicMock(models=[], read_failure=None)),
     )
 
 

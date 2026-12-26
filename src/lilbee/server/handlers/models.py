@@ -43,8 +43,10 @@ from lilbee.catalog.refs import (
 )
 from lilbee.catalog.runnable import hidden_summary
 from lilbee.catalog.types import (
+    READ_FAILURE_TEXT,
     CatalogSize,
     CatalogSort,
+    HubReadError,
     KeyStatus,
     ModelFormat,
     ModelSource,
@@ -614,6 +616,8 @@ async def models_catalog(
         probes=probes,
         families_by_repo=families_by_repo,
     )
+    if result.read_failure and not (hosted or native_rows):
+        raise HubReadError(READ_FAILURE_TEXT[result.read_failure])
     has_more = len(hosted) > offset + limit or result.has_more
     return ModelsCatalogResponse(
         total=None if result.total is None else len(hosted) + result.total,

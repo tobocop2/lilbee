@@ -29,6 +29,7 @@ from lilbee.cli.tui.widgets.task_bar_controller import (
     TaskBarController,
     TaskOutcome,
 )
+from lilbee.providers.fleet.provider import FleetProvider
 from lilbee.runtime.cancellation import TaskCancelledError
 from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost, await_chat, ready_services
@@ -46,6 +47,8 @@ def _stub_repo_listing(monkeypatch: pytest.MonkeyPatch) -> None:
     outcome, which is what each case is actually asserting.
     """
     monkeypatch.setattr("lilbee.catalog.download._repo_sibling_files", lambda _repo, **_kw: [])
+    # A finished chat download starts its model; no test here has an engine to start.
+    monkeypatch.setattr(FleetProvider, "warm_up_pool", lambda _self: None)
 
 
 def _make_model(slug: str = "test", display: str = "Test Model") -> CatalogModel:

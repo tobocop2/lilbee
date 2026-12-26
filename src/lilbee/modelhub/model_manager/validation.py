@@ -155,7 +155,7 @@ def _first_installed_local_ref(want: ModelTask) -> str | None:
     """
     registry = ModelRegistry(cfg.models_dir)
     for manifest in registry.list_installed():
-        if manifest.task != want:
+        if manifest.task != want or manifest.drafter:
             continue
         if install_state(manifest.ref, registry) is InstallState.REGISTERED and loadable_refs(
             [manifest.ref], TASK_ROLE[want]

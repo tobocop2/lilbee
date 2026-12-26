@@ -95,7 +95,11 @@ def _build_models_list_payload() -> ModelsListResponse:
     # concurrency instead of assuming the configured target.
     served_ctx = services.provider.served_chat_ctx()
     served_slots = services.provider.served_chat_slots()
-    chat = {m.ref: m for m in services.registry.list_installed() if m.task == ModelTask.CHAT}
+    chat = {
+        m.ref: m
+        for m in services.registry.list_installed()
+        if m.task == ModelTask.CHAT and not m.drafter
+    }
     installed = {ref: chat[ref] for ref in loadable_refs(chat, WorkerRole.CHAT)}
     # A remote or path-configured chat model has no registry entry but is still
     # listed, configured model first (the launcher's picker order).
