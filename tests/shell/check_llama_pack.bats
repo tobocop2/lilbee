@@ -174,9 +174,18 @@ build() {
       for name in ggml-cuda.dll cudart64_12.dll cublas64_12.dll cublasLt64_12.dll; do put "${P}/${name}" 644; done
       cuda_licences
       ;;
-    macos-metal) put "${P}/libggml.0.dylib" 755 ;;
+    macos-metal)
+      put "${P}/libggml.0.dylib" 755
+      metal_library
+      ;;
   esac
   if [ "${RUNNER_OS}" = Windows ]; then docx "${W}/vs-licence.docx"; fi
+}
+
+# The Metal backend of the pack, as a real Mach-O; "bare" leaves CoreGraphics out of it.
+metal_library() {  # [bare]
+  "${REAL_PYTHON}" "${BATS_TEST_DIRNAME}/../_macho_fixture.py" "${T}/${P}/libggml-metal.0.dylib" "$@"
+  chmod 755 "${T}/${P}/libggml-metal.0.dylib"
 }
 
 # The backend library, the five plugins and the runtime of the pin in engines/openvino.env (2026.5.1 installs as 2651),
@@ -759,6 +768,23 @@ fails_without() {  # cell path failed-fragment [later fragment]
   done
 }
 
+@test "a macOS pack whose Metal library does not load CoreGraphics is refused" {
+  cell macos-metal
+  build
+  metal_library bare
+  check
+  stops "does not load CoreGraphics" "du -sk"
+  [[ "${stderr}" == *"libggml-metal.0.dylib does not load CoreGraphics"*"macOS 14"* ]]
+}
+
+@test "a macOS pack with no Metal library is refused" {
+  cell macos-metal
+  build
+  rm "${T}/${P}/libggml-metal.0.dylib"
+  check
+  stops "holds no libggml-metal library" "du -sk"
+}
+
 @test "a macOS pack whose binary loads a library that is not beside it is refused" {
   cell macos-metal
   build
@@ -851,7 +877,7 @@ fails_without() {  # cell path failed-fragment [later fragment]
 
 @test "a GPU pack whose server cannot list its devices is refused, and a CPU pack is not asked" {
   local name
-  for name in linux-vulkan linux-rocm linux-cuda linux-openvino windows-vulkan windows-cuda; do
+  for name in linux-vulkan linux-rocm linux-cuda linux-openvino windows-vulkan windows-cuda macos-metal; do
     echo "cell: ${name}"
     cell "${name}"
     SERVER=$'#!/bin/sh\ncase "$1" in\n  --version) echo "llama.cpp stub" ;;\n  --help) echo "  --memory   serve GET /memory" ;;\n  --list-devices) exit 4 ;;\nesac'

@@ -121,7 +121,10 @@ case "${backend}_${runner_os}" in
       echo "metal backend is arm64-only; use cpu for Intel Mac" >&2
       exit 1
     fi
+    # macOS 14 gives a Metal device only to a process that loads CoreGraphics. No symbol of
+    # it is used, so the linker keeps it only as a needed framework.
     args="${common_arm} -DGGML_METAL=ON -DGGML_BLAS=OFF"
+    args="${args} -DCMAKE_SHARED_LINKER_FLAGS=-Wl,-needed_framework,CoreGraphics"
     ;;
   vulkan_Linux)
     # Vulkan is cross-vendor (NVIDIA, AMD, Intel Arc). Single Vulkan-built

@@ -69,7 +69,8 @@ the same behavior, so a developer can reproduce a CI build off-runner.
   The pack is a plain archive with `bin/`, `licenses/` and `pack.json` (`pack_archive.py`).
 - `check_llama_pack.sh`: unpacks a built llama.cpp pack, checks its files, licences and
   libraries for the backend and the host, and starts the server. It refuses a pack that
-  holds llama-swap or gguf-parser. `pack_llama.sh` runs it before the pack leaves the build.
+  holds llama-swap or gguf-parser, and a Metal pack whose Metal library does not load
+  CoreGraphics. `pack_llama.sh` runs it before the pack leaves the build.
 - `pack_mlx.sh` — builds and checks the mlx engine pack of its one macOS cell, in the same
   way. `mlx_pack.sh` builds the pack root from the pins of `engines/mlx.env`: `bin/`, `python/`,
   `mlx_embed_server.py` and `licenses/`. delocate reads a throwaway wheel of the tree, and the

@@ -7,7 +7,7 @@
 
 setup() {
   REPO_ROOT="$(cd "${BATS_TEST_DIRNAME}/../.." && pwd)"
-  WORKFLOWS="release.yml build-gpu-executables.yml flatpak-validate.yml"
+  WORKFLOWS="release.yml build-gpu-executables.yml build-oldmac-executables.yml flatpak-validate.yml"
 }
 
 # The code lines of step <index> of workflow <file>: every line whose first
@@ -93,6 +93,11 @@ run_check_step() {
 
 @test "build-gpu-executables.yml checks the engine bundle after the build" {
   assert_check_between_build_and_after build-gpu-executables.yml
+}
+
+@test "build-oldmac-executables.yml checks the engine bundle before the upload" {
+  assert_check_between_build_and_after build-oldmac-executables.yml
+  [ -n "$(index_of build-oldmac-executables.yml upload)" ]
 }
 
 @test "flatpak-validate.yml checks the engine bundle before the upload" {
