@@ -2807,6 +2807,28 @@ async def test_plus_on_a_row_freed_from_a_saved_cpu_entry_is_refused_as_automati
 
 
 @pytest.mark.asyncio
+async def test_choosing_auto_on_a_row_freed_from_a_saved_cpu_entry_shows_one_server(monkeypatch):
+    from dataclasses import replace
+
+    view = replace(
+        _cpu_host_view("llama.cpp", "cpu"), manual=True, spec_json='{"embed": {"target": "cpu"}}'
+    )
+    calls = _record_calls(monkeypatch, view)
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        await _press_pill(app, pilot, "#tgt-embed-cpu")
+        await _press_pill(app, pilot, "#rep-embed-inc")
+        await _press_pill(app, pilot, "#tgt-embed-auto")
+        assert _shown_count(app, "embed") == "x1"
+        await _press_keys(app, pilot, "ctrl+s")
+        assert _notices(app) == []
+
+    assert calls == ['{"chat": {"target": "auto"}, "embed": {"target": "auto"}}']
+
+
+@pytest.mark.asyncio
 async def test_the_cpu_choice_that_the_refusal_names_takes_a_replica_count(monkeypatch):
     calls = _record_calls(monkeypatch, _cpu_host_view("llama.cpp", "cpu"))
 
