@@ -127,6 +127,12 @@ def test_a_failed_estimate_leaves_the_header_read_alone(tool: _Tool, model: Path
     assert gguf_meta.read_gguf_metadata(model) == {"architecture": "llama"}
 
 
+def test_a_failed_estimate_leaves_the_tensor_read_alone(tool: _Tool, model: Path) -> None:
+    _ten_estimates(model)
+    tool.answer = (json.dumps({vram._KEY_TENSOR_INFOS: []}), 0)
+    assert vram.tensor_bytes(model, "token_embd.weight") == 0
+
+
 def test_a_failed_header_read_costs_the_estimate_one_run(tool: _Tool, model: Path) -> None:
     assert gguf_meta.read_gguf_metadata(model) is None
     runs = len(tool.runs)
