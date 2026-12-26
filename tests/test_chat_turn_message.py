@@ -44,6 +44,8 @@ def turn_env(tmp_path, monkeypatch):
     cfg.chat_model = MODEL
     cfg.sessions_enabled = False
     cfg.memory_enabled = False
+    # A request waits for the library to open; a busy host passes the server's own limit.
+    monkeypatch.setattr("lilbee.server.app._UPGRADE_WAIT_SECONDS", 120.0)
     monkeypatch.setattr(placement, "chat_engine_ready", lambda: True)
     monkeypatch.setattr("lilbee.mcp_server._ask_refusal", lambda: None)
     for module in (

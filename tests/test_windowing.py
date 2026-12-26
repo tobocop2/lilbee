@@ -383,9 +383,10 @@ def test_window_measures_the_messages_in_the_order_they_are_sent() -> None:
 
 def test_window_keeps_the_call_when_only_its_result_fits_and_reports_the_real_size() -> None:
     call, result_msg = _pair(0, arg_len=3000, result_len=2)
-    msgs = [_SYS, {"role": "user", "content": "q"}, call, result_msg]
+    question = {"role": "user", "content": "q"}
+    msgs = [_SYS, {"role": "user", "content": "old"}, question, call, result_msg]
     result = fit_chat_window(msgs, None, 40, None)
-    assert result.messages == [_SYS, call, result_msg]
+    assert result.messages == [_SYS, question, call, result_msg]
     assert result.fits is False
     assert result.prompt_tokens == sum(_message_tokens(m, _CHARACTERS) for m in result.messages)
     assert result.prompt_tokens > 40

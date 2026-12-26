@@ -1805,8 +1805,9 @@ def test_fit_chat_context_overflow_names_the_floor_size_when_only_a_tool_result_
         ],
     }
     result = {"role": "tool", "tool_call_id": "c0", "content": "ok"}
-    msgs = [system, {"role": "user", "content": "q"}, call, result]
-    floor_size = sum(_message_tokens(m, _CHARACTERS) for m in (system, call, result))
+    question = {"role": "user", "content": "q"}
+    msgs = [system, question, call, result]
+    floor_size = sum(_message_tokens(m, _CHARACTERS) for m in msgs)
 
     with pytest.raises(ProviderError) as excinfo:
         p._fit_chat_context(msgs, None, None, "m")
