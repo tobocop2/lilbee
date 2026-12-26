@@ -19,6 +19,7 @@ from lilbee.providers.fleet.provider import FleetProvider
 from lilbee.providers.fleet.swap_manager import EngineLifetime
 from lilbee.providers.roles import WorkerRole
 from lilbee.runtime.daemon_call import DaemonCall
+from lilbee.runtime.engine_lock import DeferringLock
 from tests import test_fleet_reload_plan as plan_tests
 from tests.test_fleet_reload_plan import (
     _DRAIN_LIMIT_S,
@@ -165,18 +166,21 @@ def test_a_role_that_the_pass_no_longer_forces_leaves_the_forced_pass_quietly(
 class _FlakyLock:
     """A lock whose next entry raises, then behaves as the lock it wraps."""
 
-    def __init__(self, lock: threading.RLock) -> None:
+    def __init__(self, lock: DeferringLock) -> None:
         self._lock = lock
         self.fail_next = False
 
-    def __enter__(self) -> bool:
+    def __enter__(self) -> None:
         if self.fail_next:
             self.fail_next = False
             raise OSError("the lock failed")
-        return self._lock.__enter__()
+        self._lock.__enter__()
 
     def __exit__(self, *exc: object) -> None:
         self._lock.__exit__(*exc)
+
+    def defer(self, work: Callable[[], None]) -> None:
+        self._lock.defer(work)
 
 
 def _hold_the_fleet_dir(provider: FleetProvider) -> tuple[Path, MagicMock]:
@@ -204,7 +208,7 @@ def test_a_pass_with_no_group_running_holds_the_fleet_it_starts(
     assert restarted
     assert provider._engine_holds == {reload_dir: hold}
     assert provider._dir_users[reload_dir] == len(provider._swaps)
-    hold.release_and_check_last.assert_not_called()
+    hold.release.assert_not_called()
 
 
 def test_a_rediscover_that_never_took_its_uses_gives_none_back(
@@ -223,7 +227,7 @@ def test_a_rediscover_that_never_took_its_uses_gives_none_back(
         provider._with_rediscover(call)
 
     assert provider._dir_users == {}
-    hold.release_and_check_last.assert_not_called()
+    hold.release.assert_not_called()
 
 
 def test_two_overlapping_rediscovers_keep_the_dir_until_the_second_ends(
@@ -277,7 +281,7 @@ def test_two_overlapping_rediscovers_keep_the_dir_until_the_second_ends(
     assert held_after_the_first
     assert results == ["answered", "answered"]
     assert provider._dir_users == {}
-    hold.release_and_check_last.assert_called_once()
+    hold.release.assert_called_once()
 
 
 def test_a_timeout_on_a_role_with_no_clients_restarts_nothing(
