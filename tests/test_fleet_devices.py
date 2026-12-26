@@ -1159,7 +1159,9 @@ def test_a_killed_probe_is_not_replaced_by_the_host_vulkan_loader(
 
     monkeypatch.setattr(dev_mod, "run_bounded", lambda *_a, **_k: ("", -15))
     asked: list[str] = []
-    monkeypatch.setattr(gpu_select, "enumerate_gpu_vram", lambda: asked.append("loader") or [])
+    monkeypatch.setattr(
+        gpu_select, "_enumerate_vulkan_devices", lambda: asked.append("loader") or []
+    )
     with pytest.raises(ProviderError, match="stopped by signal 15"):
         planning._read_devices(Path("llama-server"), LLAMA)
     assert asked == []
