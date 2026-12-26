@@ -154,15 +154,14 @@ screen_not_contains = ["Slash Commands"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["F2", "literal:version", "Enter"]
-wait_for = "INSERT"
+keys = ["F2", "literal:version"]
+wait_for = "Slash Commands"
 [scenario.steps.expect]
-screen_contains = ["/version"]
-screen_not_contains = ["Slash Commands"]
+screen_contains = ["Slash Commands", "/version"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["Enter"]
+keys = ["literal:\r\r"]
 wait_for = "lilbee 0."
 wait_gone = true
 [scenario.steps.expect]

@@ -59,6 +59,7 @@ from lilbee.cli.tui.color_compat import (
 from lilbee.cli.tui.commands import LilbeeCommandProvider
 from lilbee.cli.tui.engine_commands import announce_engines_changed
 from lilbee.cli.tui.engine_mark import engine_variables
+from lilbee.cli.tui.key_order import USER_INPUT, KeyOrder
 from lilbee.cli.tui.pick_order import PickOrder
 from lilbee.cli.tui.screens.analyze_report import start_analysis
 from lilbee.cli.tui.screens.command_palette import LilbeeCommandPalette
@@ -300,6 +301,7 @@ class LilbeeApp(App[None]):
         if self._plain_glyphs:
             css.append(self.SAFE_CSS_PATH)
         super().__init__(css_path=css)
+        self._key_order = KeyOrder(self, self._route_input)
         self._initial_view = initial_view
         self.active_view = msg.DEFAULT_VIEW
         # The view the user came from; go_back returns here so q/Escape mean
@@ -392,6 +394,13 @@ class LilbeeApp(App[None]):
     _type_ahead: list[str | TypeAheadKey] | None = None
 
     async def on_event(self, event: events.Event) -> None:
+        if isinstance(event, USER_INPUT) and not event.is_forwarded:
+            await self._key_order.take(event)
+        else:
+            await super().on_event(event)
+
+    async def _route_input(self, event: events.Event) -> None:
+        """Send one input event to the startup gate, else to the bindings and the focus."""
         if not self._keep_for_the_prompt(event):
             await super().on_event(event)
 
