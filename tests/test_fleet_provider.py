@@ -48,7 +48,7 @@ from lilbee.providers.fleet.groups import SwapGroup
 from lilbee.providers.fleet.launch import CtxLimit, CtxStep, InstanceLaunch
 from lilbee.providers.fleet.provider import FleetProvider, _least_in_flight
 from lilbee.providers.fleet.rerank_pair import RerankPair
-from lilbee.providers.fleet.swap_manager import EngineLifetime, EngineReadiness
+from lilbee.providers.fleet.swap_manager import EngineLifetime, EngineReadiness, MemberModels
 from lilbee.providers.roles import RerankMode, WorkerRole
 from lilbee.providers.routing_provider import RoutingProvider
 from lilbee.providers.warm_progress import WarmLease
@@ -8486,12 +8486,12 @@ def test_an_engine_that_never_loaded_counts_all_its_launches_as_unloaded(
     machine = tmp_path / "machine-slot"
     _engine_state_file(machine, "chat", pin="pin-a", model="m-chat", role="chat")
     monkeypatch.setattr(prov_mod, "engine_readiness", lambda _s, *, now: EngineReadiness.FAILED)
-    monkeypatch.setattr(prov_mod, "loaded_model_ids", lambda _state: set())
-    unloaded = prov_mod._unloaded_launches(machine)
+    models = MemberModels(ready=set(), starting=set())
+    monkeypatch.setattr(prov_mod, "member_models", lambda _state: models)
+    unloaded = prov_mod._peer_loads([machine]).unloaded
     assert [launch.role for launch in unloaded] == [WorkerRole.CHAT]
-    loaded = {launch.model_id for launch in unloaded}
-    monkeypatch.setattr(prov_mod, "loaded_model_ids", lambda _state: loaded)
-    assert prov_mod._unloaded_launches(machine) == []
+    models.ready.update(launch.model_id for launch in unloaded)
+    assert prov_mod._peer_loads([machine]) == ([], 0.0)
 
 
 def test_the_memory_refusal_names_the_sizes_the_cause_and_what_to_do() -> None:
@@ -9459,7 +9459,7 @@ def _rediscover_over_a_held_dir(monkeypatch, order: list[str]) -> tuple[FleetPro
 
 
 def test_rediscover_releases_unused_holds_after_the_retry(monkeypatch) -> None:
-    # The ladder skips this process's own hold, so the holds stay through the
+    # The ladder skips this provider's own hold, so the holds stay through the
     # retry and only the dirs it left behind are released afterwards.
     order: list[str] = []
     p, _hold = _rediscover_over_a_held_dir(monkeypatch, order)

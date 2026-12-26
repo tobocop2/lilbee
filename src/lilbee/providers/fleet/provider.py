@@ -99,9 +99,10 @@ from lilbee.providers.fleet.swap_manager import (
     engine_record_exists,
     ensure_engine_reaper,
     kill_engine,
-    loaded_model_ids,
+    member_models,
     reap_stale,
     recorded_states,
+    start_limit_s,
     stop_engine,
 )
 from lilbee.providers.model_ref import parse_model_ref
@@ -744,14 +745,37 @@ def _await_slot_change(
             return
 
 
-def _unloaded_launches(engine_dir: Path) -> list[InstanceLaunch]:
-    """The launches of *engine_dir*'s running engine whose models are not loaded."""
+class _PeerLoads(NamedTuple):
+    """What the engines of other instances have not loaded, and how long a load can take."""
+
+    unloaded: list[InstanceLaunch]
+    limit_s: float
+    """The start limit of the engines that load a model now; 0 when none does."""
+
+
+def _peer_loads(engine_dirs: Iterable[Path]) -> _PeerLoads:
+    """Read the running engines of *engine_dirs* once each."""
     unloaded: list[InstanceLaunch] = []
-    for state in _healthy_states(engine_dir, in_use=True).values():
-        loaded = loaded_model_ids(state)
-        launches = decoded_launches(state) or []
-        unloaded += [launch for launch in launches if launch.model_id not in loaded]
-    return unloaded
+    limit_s = 0.0
+    for engine_dir in engine_dirs:
+        for state in _healthy_states(engine_dir, in_use=True).values():
+            models = member_models(state)
+            launches = decoded_launches(state) or []
+            unloaded += [launch for launch in launches if launch.model_id not in models.ready]
+            if models.starting:
+                limit_s = max(limit_s, start_limit_s(state))
+    return _PeerLoads(unloaded, limit_s)
+
+
+class _PeerLoadingError(Exception):
+    """A start does not fit by a reading taken while another instance loads a model.
+
+    The memory of such a model is partly taken already, so the reading counts it twice.
+    """
+
+    def __init__(self, short: planning.RoomShortfall, limit_s: float) -> None:
+        super().__init__(_no_room_message(short))
+        self.limit_s = limit_s
 
 
 def _no_room_message(short: planning.RoomShortfall) -> str:
@@ -2364,19 +2388,46 @@ class FleetProvider:
         holds this provider's in-process build lock across the wait, so this process's
         other starts wait the same bound.
         """
-        outcome = self._acquire_in_dir_locked(
-            engine_dir,
-            pin,
-            demand,
-            overflow_dir=overflow_dir,
-            may_wait=time.monotonic() < wait_until,
+        attempt = functools.partial(
+            self._acquire_in_dir_locked, engine_dir, pin, demand, overflow_dir=overflow_dir
+        )
+        outcome = self._past_peer_loads(
+            functools.partial(attempt, may_wait=time.monotonic() < wait_until)
         )
         if isinstance(outcome, _SlotOwed):
             _await_slot_change(engine_dir, outcome.states, wait_until, self._own_hold(engine_dir))
-            outcome = self._acquire_in_dir_locked(
-                engine_dir, pin, demand, overflow_dir=overflow_dir, may_wait=False
-            )
+            outcome = self._past_peer_loads(functools.partial(attempt, may_wait=False))
         return None if isinstance(outcome, _SlotOwed) else outcome
+
+    def _past_peer_loads(
+        self, attempt: Callable[[], bool | None | _SlotOwed]
+    ) -> bool | None | _SlotOwed:
+        """Run *attempt* again after each load of another instance that it has to wait for.
+
+        A new attempt plans on a new memory reading. The wait holds no build lock, and
+        all its passes share one start limit; the start is refused after it.
+        """
+        until: float | None = None
+        while True:
+            try:
+                return attempt()
+            except _PeerLoadingError as loading:
+                if until is None:
+                    until = time.monotonic() + loading.limit_s
+                if not self._await_peer_loads(until):
+                    self._engine_refusal = str(loading)
+                    return False
+
+    def _await_peer_loads(self, until: float) -> bool:
+        """Wait until no other instance loads a model; False at *until* or at a shutdown."""
+        while time.monotonic() < until:
+            with self._lock:
+                if self._shut_down:
+                    return False
+            if not _peer_loads(self._dirs_of_other_instances()).limit_s:
+                return True
+            time.sleep(_DRAIN_POLL_S)
+        return False
 
     def _acquire_in_dir_locked(
         self,
@@ -2461,10 +2512,9 @@ class FleetProvider:
                     self._starting_dirs.discard(engine_dir)
                     cancelled = self._shut_down
                 if cancelled:
-                    # A cancelled start kills its own engine and drops its own hold,
-                    # which the shutdown left to it.
+                    # A cancelled start kills its own engine. The end of its use drops
+                    # the hold, which the shutdown left to it.
                     kill_engine(engine_dir)
-                    self._drop_user_lock(engine_dir)
             if cancelled or not spawned:
                 return False
             self._hold_membership(engine_dir)
@@ -2708,7 +2758,7 @@ class FleetProvider:
         return next(iter(dirs)) if dirs else machine_engine_dir()
 
     def _hold_membership(self, engine_dir: Path) -> None:
-        """Record this process as a user of *engine_dir*'s engine.
+        """Record this provider as a user of *engine_dir*'s engine.
 
         The single point every acquisition passes through, bind and build alike,
         so it is also where this user's persistence opt-in is recorded against
@@ -2737,13 +2787,6 @@ class FleetProvider:
         """``_take_user_lock`` for a caller that has ``_holds_lock``."""
         if engine_dir not in self._engine_holds:
             self._engine_holds[engine_dir] = hold_user_lock(engine_dir)
-
-    def _drop_user_lock(self, engine_dir: Path) -> None:
-        """Release *engine_dir*'s user lock whatever uses it: a cancelled start's own hold."""
-        with self._holds_lock:
-            hold = self._engine_holds.pop(engine_dir, None)
-        if hold is not None:
-            hold.release()
 
     def _hold_and_use(self, engine_dir: Path) -> _DirUse:
         """Hold *engine_dir*'s user lock and count the caller as a user of the dir."""
@@ -2926,15 +2969,23 @@ class FleetProvider:
         """The memory *planned* lacks beside the engines of this process's other instances.
 
         Another process can leave or unload at any moment, so an engine that one uses is
-        not counted, and neither is one with no other instance.
+        not counted, and neither is one with no other instance. Raises
+        ``_PeerLoadingError`` when memory lacks while one of those engines loads a model.
         """
-        with self._holds_lock:
-            own = list(self._engine_holds.values())
-        dirs = dirs_of_other_instances(own)
+        dirs = self._dirs_of_other_instances()
         if not dirs:
             return None
-        unloaded = [launch for path in dirs for launch in _unloaded_launches(path)]
-        return planning.room_shortfall(planned.plan.launches, unloaded, planned.engines)
+        peers = _peer_loads(dirs)
+        short = planning.room_shortfall(planned.plan.launches, peers.unloaded, planned.engines)
+        if short is not None and peers.limit_s:
+            raise _PeerLoadingError(short, peers.limit_s)
+        return short
+
+    def _dirs_of_other_instances(self) -> list[Path]:
+        """The engine dirs that only other instances of this process use."""
+        with self._holds_lock:
+            own = list(self._engine_holds.values())
+        return dirs_of_other_instances(own)
 
     def _adopt_group(
         self, group: SwapGroup, swap: SwapManager, launches: list[InstanceLaunch]
@@ -3221,7 +3272,7 @@ class FleetProvider:
             log.info("Engine unreachable; rediscovering before one retry")
             # The holds stay through the retry: a stream on a retired client and a
             # second thread's rebuild both need the dir held, and the ladder does not
-            # count this process's own hold as a live user. The retry uses every dir
+            # count this provider's own hold as a live user. The retry uses every dir
             # held now, so a dir it did not bind again is released when it ends.
             with self._dirs_held():
                 # An owner that restarted its fleet for new settings wrote them first.

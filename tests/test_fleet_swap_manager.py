@@ -3845,7 +3845,7 @@ class TestLaunchGate:
         assert state is not None
         assert state.peer_wait_s == 600
         alone = dataclasses.replace(state, peer_wait_s=0)
-        assert sm._bind_deadline_s(state) - sm._bind_deadline_s(alone) == 600
+        assert sm.start_limit_s(state) - sm.start_limit_s(alone) == 600
         mgr.shutdown()
 
     def test_a_start_without_peers_records_no_wait(
@@ -3866,17 +3866,25 @@ class TestLaunchGate:
 
 
 @pytest.mark.parametrize(
-    ("listing", "loaded"),
+    ("listing", "ready", "starting"),
     [
-        (None, set()),
-        ([], set()),
-        ([{"model": "a", "state": "ready"}, {"model": "b", "state": "starting"}], {"a"}),
+        (None, set(), set()),
+        ([], set(), set()),
+        (
+            [
+                {"model": "a", "state": "ready"},
+                {"model": "b", "state": "starting"},
+                {"model": "c", "state": "stopping"},
+            ],
+            {"a"},
+            {"b"},
+        ),
     ],
-    ids=["no-answer", "none", "one-of-two"],
+    ids=["no-answer", "none", "one-of-each"],
 )
-def test_loaded_model_ids_are_the_ready_ones(monkeypatch, listing, loaded) -> None:
+def test_member_models_are_read_by_state(monkeypatch, listing, ready, starting) -> None:
     asked: list[str] = []
     monkeypatch.setattr(sm, "_running_listing", lambda url: asked.append(url) or listing)
     state = sm.SwapState(pid=1, pgid=1, proxy_port=4321)
-    assert sm.loaded_model_ids(state) == loaded
+    assert sm.member_models(state) == (ready, starting)
     assert asked == ["http://127.0.0.1:4321"]

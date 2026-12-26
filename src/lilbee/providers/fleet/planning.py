@@ -4351,12 +4351,15 @@ def _need_by_pool(launches: Iterable[InstanceLaunch], shared: Collection[str]) -
 
 
 def _charge_by_pool(launch: InstanceLaunch, shared: Collection[str]) -> dict[str, int]:
-    """*launch*'s charge on each dedicated card, else on the system memory.
+    """*launch*'s charge on each dedicated card and its host bytes, else all on the system memory.
 
-    *shared* names the devices whose memory is the system's.
+    *shared* names the devices whose memory is the system's. The estimate of the host caches
+    is an upper limit, so it is not counted.
     """
     cards = {name: size for name, size in launch.est_vram_by_device.items() if name not in shared}
-    return cards or {_SYSTEM_POOL: launch.est_vram_bytes}
+    if not cards:
+        return {_SYSTEM_POOL: launch.est_vram_bytes}
+    return {**cards, _SYSTEM_POOL: launch.est_host_bytes}
 
 
 def _unified_admission_budget(devices: list[FleetDevice], engine: EngineAdapter) -> int | None:
