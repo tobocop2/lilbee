@@ -1325,19 +1325,23 @@ class ConfigReading:
     """
 
     stamp: tuple[int, int, int] | None
-    values: Mapping[str, Any]
+    values: persistent_settings.PersistedValues
     held: Mapping[str, Any]
 
 
 # The source registry has its own reader, which a running sync's hold on it stops.
 _RELOADED_KEYS = (set(WRITABLE_CONFIG_FIELDS) | MODEL_ROLE_FIELDS) - {"linked_roots"}
 _ABSENT = object()
+# Keys whose use depends on whether a layer sets them, not only on their value.
+_SET_MARK_KEYS = frozenset({"chunk_size"})
 
 
 def read_config_state() -> ConfigReading:
     """Read config.toml under cfg's data root the way startup does, in one locked read."""
     stamp, values = persistent_settings.read_persisted(cfg.data_root)
-    return ConfigReading(stamp, values or {}, _held_values())
+    if values is None:
+        values = persistent_settings.PersistedValues({}, ())
+    return ConfigReading(stamp, values, _held_values())
 
 
 def start_config_reading() -> ConfigReading:
@@ -1381,12 +1385,14 @@ def adopt_external_changes(
     same function startup uses, from one read under the lock a writer takes. A key is
     taken only when its value moved since *last* and cfg does not hold it yet, so a
     value this process set for itself alone (a one-off command-line flag) stays unless
-    the file changed that key. A held key the file stops setting goes back to its
-    startup value. The source registry is read by ``refresh_registry``: while a sync
-    holds it, it keeps its folders, and a later check takes the change. The keys go
-    through the same settle step as an update made here. A file that does not parse
-    changes nothing and keeps *last*, as at startup. A file that an in-place write
-    changed under a second ago is left for the next check (see ``read_settled``).
+    the file changed that key. A key in ``_SET_MARK_KEYS`` is also taken when the file
+    starts or stops setting it, at an equal value too. A held key the file stops
+    setting goes back to its startup value. The source registry is read by
+    ``refresh_registry``: while a sync holds it, it keeps its folders, and a later check
+    takes the change. The keys go through the same settle step as an update made here.
+    A file that does not parse changes nothing and keeps *last*, as at startup. A file
+    that an in-place write changed under a second ago is left for the next check (see
+    ``read_settled``).
     A key in *hold* is never taken: a
     warning says the process takes it at its next start. With *reset_providers* False a
     provider switch leaves the fleet running: the caller stops it with
@@ -1399,14 +1405,15 @@ def adopt_external_changes(
     with _settings_transaction() as txn:
         stamp, values = persistent_settings.read_settled(cfg.data_root, last.stamp)
         now = last if values is None else replace(last, stamp=stamp, values=values)
+        remarked = _remarked_keys(last.values, now.values)
         targets: dict[str, Any] = {}
         for key in _RELOADED_KEYS:
             value = now.values.get(key, _ABSENT)
-            if value == last.values.get(key, _ABSENT):
+            if value == last.values.get(key, _ABSENT) and key not in remarked:
                 continue
             if value is _ABSENT:
                 value = last.held.get(key, _ABSENT)
-            if value is not _ABSENT and value != getattr(cfg, key):
+            if value is not _ABSENT and (value != getattr(cfg, key) or key in remarked):
                 targets[key] = value
         for key in sorted(targets.keys() & hold):
             del targets[key]
@@ -1414,10 +1421,36 @@ def adopt_external_changes(
         if not targets and not roots_changed:
             return now, None
         txn.needs_provider_reset = reset_providers and requires_services_reset(targets)
-        result = _settle(set(targets), embed_in_batch=False, values=targets)
+        result = _settle_taken(targets, remarked)
         if roots_changed:
             result = replace(result, updated=sorted({*result.updated, "linked_roots"}))
         return now, result
+
+
+def _remarked_keys(
+    last: persistent_settings.PersistedValues, now: persistent_settings.PersistedValues
+) -> set[str]:
+    """The keys the file started or stopped setting whose mark on cfg now disagrees."""
+    moved = (last.set_keys ^ now.set_keys) & _SET_MARK_KEYS
+    return {key for key in moved if (key in now.set_keys) != (key in cfg.model_fields_set)}
+
+
+def _settle_taken(targets: Mapping[str, Any], remarked: set[str]) -> SettingsUpdateResult:
+    """Settle *targets* from the file; a key that only changed its mark asks for a rebuild
+    only when a value the index was built with moves.
+    """
+    mark_only = {key for key in remarked & targets.keys() if targets[key] == getattr(cfg, key)}
+    before = reindex_values() if mark_only else {}
+    _pin_chunk_settings(mark_only)
+    result = _settle(
+        set(targets),
+        embed_in_batch=False,
+        values=targets,
+        reindex_changed=set(targets) - mark_only,
+    )
+    if mark_only and reindex_values_differ(before):
+        result = replace(result, reindex_required=True)
+    return result
 
 
 def reset_for_provider_switch(result: SettingsUpdateResult | None) -> None:
