@@ -47,6 +47,10 @@ jobs:
       size_compat_cuda: ${{ steps.info.outputs.size_compat_cuda }}
     steps:
       - uses: actions/checkout@v7
+      - name: Refuse a release candidate
+        env:
+          TAG: ${{ inputs.tag }}
+        run: bash scripts/release_channels.sh require-final "${TAG}" "Flatpak"
       # Dispatched as soon as the stock executables are attached, which can be
       # before the CUDA and compat binaries land, so wait for them before reading
       # their digests rather than publishing a partial set.

@@ -160,6 +160,7 @@ workflow_expr() {  # the value a ${{ }} expression takes in this fixture
   case "$1" in
     "github.token") echo stub ;;
     "needs.resolve.outputs.tag") echo v1.0.0 ;;
+    "needs.resolve.outputs.stable") echo true ;;
     "github.event.workflow_run.id") echo "${RC_RUN_ID:-900}" ;;
     "github.repository") echo tobocop2/lilbee ;;
     *) echo "no fixture value for \${{ $1 }}" >&2; return 1 ;;
@@ -226,4 +227,39 @@ STUB
   [ "$status" -eq 1 ]
   [[ "$output" == *"still missing after 0m"* ]]
   [[ "$output" != *"cannot arrive"* ]]
+}
+
+# verify-release's own channel check, with no time to wait.
+channel_check() {  # tag stable asset...
+  local step wf="${REPO_ROOT}/.github/workflows/verify-release.yml" tag="$1" stable="$2"
+  shift 2
+  printf '%s\n' "$@" > "${FIXTURE}/release_assets"
+  step=$(yq -r '.jobs."verify-channel-assets".steps[] | select(.name == "Every channel artifact reached the release") | .run' "${wf}")
+  [ -n "${step}" ] || return 2
+  mkdir -p "${BATS_TEST_TMPDIR}/tree"
+  cp -R "${REPO_ROOT}/scripts" "${REPO_ROOT}/.github" "${BATS_TEST_TMPDIR}/tree/"
+  (cd "${BATS_TEST_TMPDIR}/tree" && FIXTURE="${FIXTURE}" PATH="${FIXTURE}/bin:${PATH}" GH_TOKEN=stub \
+    REPO=tobocop2/lilbee GITHUB_REPOSITORY=tobocop2/lilbee TAG="${tag}" STABLE="${stable}" \
+    RC_RUN_ID="" WAIT_MINUTES=0 bash -c "${step}")
+}
+
+SNAPS="lilbee-linux-x86_64.snap lilbee-linux-x86_64-cu125.snap lilbee-linux-x86_64-rocm.snap
+  lilbee-compat-linux-x86_64.snap lilbee-compat-linux-x86_64-cu124.snap"
+
+@test "a candidate passes the channel check with its snaps and no Flatpak installer" {
+  run channel_check v0.6.900rc1 false ${SNAPS}
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"flatpakref"* ]]
+}
+
+@test "a candidate with a missing snap fails the channel check" {
+  run channel_check v0.6.900rc1 false ${SNAPS/lilbee-linux-x86_64-cu125.snap/}
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"lilbee-linux-x86_64-cu125.snap"* ]]
+}
+
+@test "a final release with no Flatpak installer fails the channel check" {
+  run channel_check v0.6.900 true ${SNAPS}
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"lilbee.flatpakref"* ]]
 }

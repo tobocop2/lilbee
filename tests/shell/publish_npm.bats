@@ -10,7 +10,8 @@ setup() {
   CALLS="${FIXTURE}/calls"
   mkdir -p "${BIN}" "${PKG}/scripts" "${PKG}/packages/lilbee"
   : > "${CALLS}"
-  cp "${REPO_ROOT}/scripts/publish_npm.sh" "${REPO_ROOT}/scripts/release_version.sh" "${PKG}/scripts/"
+  cp "${REPO_ROOT}/scripts/publish_npm.sh" "${REPO_ROOT}/scripts/release_version.sh" \
+    "${REPO_ROOT}/scripts/release_channels.sh" "${PKG}/scripts/"
 
   # The registry script has its own bats file; here it only records the call.
   printf '#!/bin/sh\necho "registry $*" >> "%s"\n' "${CALLS}" > "${PKG}/scripts/publish_mcp_registry.sh"
@@ -75,22 +76,12 @@ publish() {  # tag
   ! grep -q '^registry' "${CALLS}"
 }
 
-@test "a release candidate is published with the rc tag and is not listed in the registry" {
+@test "a release candidate is refused before npm or the registry is touched" {
   release_files 1.2.3-rc.1 v1.2.3rc1
   NPM_TRUSTED_PUBLISHING=enabled run publish v1.2.3rc1
-  [ "$status" -eq 0 ]
-  [ "$(grep -c '^npm publish' "${CALLS}")" = 1 ]
-  grep -qx 'npm publish --access public --tag rc' "${CALLS}"
-  ! grep -q '^registry' "${CALLS}"
-  [[ "$output" == *"not listed in the MCP Registry"* ]]
-}
-
-@test "a release candidate npm already holds is not published again" {
-  release_files 1.2.3-rc.1 v1.2.3rc1
-  NPM_VERSIONS='["1.2.3-rc.1"]' NPM_TRUSTED_PUBLISHING=enabled run publish v1.2.3rc1
-  [ "$status" -eq 0 ]
-  ! grep -q '^npm publish' "${CALLS}"
-  ! grep -q '^registry' "${CALLS}"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"the GitHub pre-release only"* ]]
+  [ ! -s "${CALLS}" ]
 }
 
 # The resolve step that decides whether the npm job runs, as the workflow runs it.
@@ -104,13 +95,13 @@ npm_requested() {  # channels tag
   sed -n 's/^npm=//p' "${out}"
 }
 
-@test "channels all requests npm for a release candidate, as for a beta" {
+@test "channels all requests npm for a beta and not for a release candidate" {
   run npm_requested all v1.2.3rc1
-  [ "$output" = true ]
+  [ "$output" = false ]
   run npm_requested all v1.2.3b1000
   [ "$output" = true ]
   run npm_requested npm v1.2.3rc1
-  [ "$output" = true ]
+  [ "$status" -ne 0 ]
   run npm_requested homebrew,npm v1.2.3b1000
   [ "$output" = true ]
   run npm_requested homebrew,nix v1.2.3b1000

@@ -33,7 +33,7 @@ jobs:
         id: channels
         env:
           TAG: ${{ inputs.tag }}
-        run: bash scripts/release_channels.sh pointers "${TAG}" >> "$GITHUB_OUTPUT"
+        run: bash scripts/release_channels.sh stable "${TAG}" >> "$GITHUB_OUTPUT"
       - name: Resolve tag and CUDA asset digest
         id: info
         env:

@@ -50,14 +50,21 @@ jobs:
         with:
           ref: ${{ inputs.tag }}
 
-      # A tag cut before the resolver existed has no copy of it, so the
-      # resolver comes from the commit this workflow file runs from.
+      # A tag can carry older scripts or none, so both come from the commit
+      # this workflow file runs from.
       - uses: actions/checkout@v7
         with:
           path: workflow-scripts
           ref: ${{ github.sha }}
-          sparse-checkout: scripts/resolve_rc_run.sh
+          sparse-checkout: |
+            scripts/release_channels.sh
+            scripts/resolve_rc_run.sh
           persist-credentials: false
+
+      - name: Refuse a release candidate
+        env:
+          TAG: ${{ inputs.tag }}
+        run: bash workflow-scripts/scripts/release_channels.sh require-final "${TAG}" "PyPI"
 
       - name: Check tag matches pyproject version
         shell: bash

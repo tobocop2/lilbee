@@ -135,7 +135,7 @@ detect() {  # tag: run detect_promotion.sh at the checked-out release commit
   make_repo false 1.2.3b7
   run cut 1.2.30rc1
   [ "$status" -eq 0 ]
-  [[ "$output" == *"release: PyPI, npm and a GitHub pre-release"* ]]
+  [[ "$output" == *"release: a GitHub pre-release only"* ]]
   [ "$(git -C "${ORIGIN}" tag -l)" = "v1.2.30rc1" ]
   grep -qx 'version = "1.2.30rc1"' "${WORK}/pyproject.toml"
   [ "$(jq -r '.version' "${WORK}/packages/lilbee/package.json")" = "1.2.30-rc.1" ]

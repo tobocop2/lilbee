@@ -141,7 +141,7 @@ explicit_run() {  # id head-sha conclusion workflow-name event
   run yq -r "${step} | .with[\"persist-credentials\"]" "${REPO_ROOT}/.github/workflows/publish.yml"
   [ "$output" = "false" ]
   run yq -r "${step} | .with[\"sparse-checkout\"]" "${REPO_ROOT}/.github/workflows/publish.yml"
-  [ "$output" = "scripts/resolve_rc_run.sh" ]
+  [ "$output" = $'scripts/release_channels.sh\nscripts/resolve_rc_run.sh' ]
 }
 
 @test "publish.yml checks out the resolver before the step that runs it" {

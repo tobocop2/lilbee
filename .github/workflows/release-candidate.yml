@@ -44,6 +44,7 @@ jobs:
       ref: ${{ steps.ver.outputs.ref }}
       promoted_from: ${{ steps.promo.outputs.promoted_from }}
       off_scheme: ${{ steps.scheme.outputs.off_scheme }}
+      stable: ${{ steps.scheme.outputs.stable }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -79,7 +80,9 @@ jobs:
         shell: bash
         env:
           TAG: ${{ steps.ver.outputs.tag }}
-        run: bash scripts/release_channels.sh off-scheme "$TAG" >> "$GITHUB_OUTPUT"
+        run: |
+          bash scripts/release_channels.sh off-scheme "$TAG" >> "$GITHUB_OUTPUT"
+          bash scripts/release_channels.sh stable "$TAG" >> "$GITHUB_OUTPUT"
 
   # Fast fail-first gate: lock consistency, lint, and formatting in a few
   # minutes, so a trivial breakage never burns hours of the executable matrix
@@ -333,7 +336,10 @@ jobs:
   # guard refuse a half-attached release.
   dispatch-publish:
     needs: [resolve, attach-prerelease, smoke-wheels, smoke-pip-install]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    # A release candidate publishes nothing to PyPI.
+    if: >-
+      github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+      && needs.resolve.outputs.stable == 'true'
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -435,10 +441,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.resolve.outputs.tag }}
           REPO: ${{ github.repository }}
+          STABLE: ${{ needs.resolve.outputs.stable }}
         run: |
           set -euo pipefail
           gh workflow run publish-compat-cuda-packages.yml --repo "${REPO}" -f tag="${TAG}"
-          gh workflow run publish-docker.yml --repo "${REPO}" -f tag="${TAG}" -f variant=compat-cuda
+          if [ "${STABLE}" = "true" ]; then
+            gh workflow run publish-docker.yml --repo "${REPO}" -f tag="${TAG}" -f variant=compat-cuda
+          fi
 
   # Supplementary opt-in lilbee[multi-gpu] artifacts on their OWN path. Fully
   # decoupled: not in attach-prerelease's needs and not gating dispatch-publish,

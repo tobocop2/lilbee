@@ -33,13 +33,11 @@ listing, to the npm version.
 
 The `npm` job checks out the tag and runs `scripts/publish_npm.sh`. The script stops when
 `package.json` or `server.json` does not carry the npm version of that tag, or
-when the `server.json` name is
-not the `mcpName` of `package.json`. A beta or a final release publishes with
-`--tag latest`, and a release candidate with `--tag rc`, so `latest` does not
-move. npm 11 refuses a prerelease publish without a dist-tag. If the version
-is already on npm, the script skips the publish. A release candidate is not
-listed in the MCP Registry, because the registry would rank it as the latest
-version.
+when the `server.json` name is not the `mcpName` of `package.json`. It
+publishes with `--tag latest`, because npm 11 refuses a prerelease publish
+without a dist-tag. If the version is already on npm, the script skips the
+publish. A release candidate publishes to neither npm nor the MCP Registry,
+and the script refuses one.
 
 After the npm publish, the script lists the version in the MCP Registry. The
 registry checks the published package for `mcpName`, and the login uses the

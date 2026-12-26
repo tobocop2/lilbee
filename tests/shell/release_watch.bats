@@ -460,46 +460,45 @@ assert_publish_not_dispatched() {
   [[ "$output" == *"| (candidate) | unknown |"* ]]
 }
 
-candidate_release() {  # every leg ran for a release candidate, which stays a pre-release
+candidate_release() {  # the legs a release candidate has; it stays a pre-release
   TAG="v0.6.900rc1"
   local i=1 file label
   while IFS='|' read -r file label; do
     make_leg "${file}" "${label}" "$((100 + i))" success
     i=$((i + 1))
   done <<'LEGS'
-publish.yml|Publish to PyPI
 publish-packages.yml|Publish Packages
 publish-cuda-packages.yml|Publish CUDA Packages
 publish-rocm-packages.yml|Publish ROCm Packages
 publish-compat-packages.yml|Publish compat packages
-publish-docker.yml|Publish Docker Image
-publish-flatpak.yml|Publish Flatpak
 verify-release.yml|Verify release
 publish-compat-cuda-packages.yml|Publish compat CUDA packages
 LEGS
-  add_compat_cuda_image_run
   echo "${TAG} built" > "${FIXTURE}/heads/900"
   echo built > "${FIXTURE}/commits/${TAG}"
   echo true > "${FIXTURE}/prerelease"
 }
 
-@test "a release candidate watches every leg and passes as a pre-release" {
+@test "a release candidate watches only its own legs, and dispatches no other channel" {
   candidate_release
-  run watch
+  APPEAR_MINUTES=0 run watch
   [ "$status" -eq 0 ]
   [ ! -s "${FIXTURE}/actions.log" ]
-  [ "$(grep -c '| green | run ' "${FIXTURE}/summary.md")" = 10 ]
+  [ "$(grep -c '| green | run ' "${FIXTURE}/summary.md")" = 6 ]
   run summary
+  [[ "$output" != *"publish.yml"* ]]
+  [[ "$output" != *"publish-docker.yml"* ]]
+  [[ "$output" != *"publish-flatpak.yml"* ]]
   [[ "$output" == *"v0.6.900rc1 stays a pre-release |"* ]]
 }
 
-@test "a release candidate reruns a failed Flatpak leg" {
+@test "a release candidate reruns a failed snap leg" {
   candidate_release
-  set_conclusion publish-flatpak.yml failure
+  set_conclusion publish-cuda-packages.yml failure
   run watch
   [ "$status" -eq 0 ]
   run dispatch_log
-  [[ "$output" == *"rerun 107"* ]]
+  [[ "$output" == *"rerun 102"* ]]
 }
 
 @test "a release candidate that was marked latest is red" {
@@ -509,11 +508,4 @@ LEGS
   [ "$status" -eq 1 ]
   run summary
   [[ "$output" == *"must stay a pre-release"* ]]
-}
-
-@test "a release candidate still reruns a failed npm leg" {
-  candidate_release
-  set_conclusion publish-packages.yml failure
-  run watch
-  grep -q 'rerun 102' "${FIXTURE}/actions.log"
 }

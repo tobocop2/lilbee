@@ -1,13 +1,11 @@
 #!/usr/bin/env bash
 # Publishes the npm launcher at a release tag, then lists it in the MCP
-# Registry. A release candidate publishes under the dist-tag rc and is not
-# listed, because the registry would rank it as the latest version. The tag's
-# own package.json and server.json must be the release the
-# tag names, so the check runs before anything is published. A version npm
-# already holds is not published again, and the registry listing still runs, so
-# a re-run after a failed listing lists it.
-# The script exits 0 only when every registry it publishes to serves the
-# version. An unset NPM_TRUSTED_PUBLISHING fails it.
+# Registry. A release candidate is refused. The tag's own package.json and
+# server.json must be the release the tag names, so the check runs before
+# anything is published. A version npm already holds is not published again, and
+# the registry listing still runs, so a re-run after a failed listing lists it.
+# The script exits 0 only when npm and the registry serve the version. An unset
+# NPM_TRUSTED_PUBLISHING fails it.
 # Usage: publish_npm.sh <tag>
 # Env: NPM_TRUSTED_PUBLISHING must be 'enabled'.
 set -euo pipefail
@@ -16,6 +14,7 @@ tag="${1:?usage: publish_npm.sh <tag>}"
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
 cd "${root}"
+bash scripts/release_channels.sh require-final "${tag}" "npm"
 bash scripts/release_version.sh check "${tag}"
 
 version=$(jq -r '.version' packages/lilbee/package.json)
@@ -27,18 +26,10 @@ if [ "${NPM_TRUSTED_PUBLISHING:-}" != "enabled" ]; then
   exit 1
 fi
 
-dist_tag=latest
-case "${version}" in *-rc.*) dist_tag=rc ;; esac
-
 if [ "${published}" = "true" ]; then
   echo "Skipped the npm publish: lilbee ${version} is already on npm."
 else
-  (cd packages/lilbee && npm publish --access public --tag "${dist_tag}")
-fi
-
-if [ "${dist_tag}" = "rc" ]; then
-  echo "lilbee ${version} is a release candidate, so it is not listed in the MCP Registry."
-  exit 0
+  (cd packages/lilbee && npm publish --access public --tag latest)
 fi
 
 # The registry reads mcpName from the published package, so this runs after the publish.
