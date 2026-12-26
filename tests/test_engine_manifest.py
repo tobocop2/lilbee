@@ -311,9 +311,9 @@ def test_no_adapter_keeps_a_single_pack_digest() -> None:
 SHIPPED_LLAMA = {
     ("Darwin", "arm64"): (
         "macos-arm64-metal",
-        "b4cb6cced92798465cf8d2e27b73b3b4ef31fca42a2f9a89db673fc64c3f9c1e",
-        "engine-packs-20261224-llama",
-        4,
+        "cf8f0b5cd407f39d6d0060cf437f45db7eb45bc77c047490906677109fa0c5d2",
+        "engine-packs-20261226-llama-metal5",
+        5,
     ),
     ("Linux", "x86_64"): (
         "linux-x86_64-cpu",
