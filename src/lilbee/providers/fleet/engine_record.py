@@ -42,7 +42,8 @@ class PackRow(BaseModel):
     @model_validator(mode="after")
     def _floor_per_platform(self) -> PackRow:
         if (self.min_os is None) != self.platform.startswith("windows-"):
-            raise ValueError("only a Windows row has no min_os")
+            rule = "empty on Windows and set on every other platform"
+            raise ValueError(f"the field min_os must be {rule}")
         return self
 
     @property

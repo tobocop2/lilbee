@@ -506,14 +506,14 @@ def test_a_drained_group_restarts_after_a_rediscover_cleared_the_role_map(
 def _plan_without_chat(monkeypatch: pytest.MonkeyPatch, *, then_fail: bool = False) -> list[int]:
     """Make each plan leave out the chat launches, so a reload drops the chat group.
 
-    With *then_fail*, every plan after the first raises. Returns one entry per plan.
+    With *then_fail*, the second plan raises. Returns one entry per plan.
     """
     real_plan = planning_mod.plan_all_launches
     plans: list[int] = []
 
     def no_chat(**kwargs: object) -> object:
         plans.append(1)
-        if then_fail and len(plans) > 1:
+        if then_fail and len(plans) == 2:
             raise ProviderError("The engine binary is missing.")
         plan = real_plan(**kwargs)
         kept = tuple(launch for launch in plan.launches if launch.role is not CHAT)
@@ -624,7 +624,8 @@ def test_a_rediscover_in_a_failed_pass_waits_until_the_pass_gave_the_server_back
     _join_fleet_threads()
 
     assert calls == [1, 1]
-    assert len(plans) == 2
+    # Two plans of the pass, then the demand and the placement of one build.
+    assert len(plans) == 4
     assert mapped_at_give_back == [True]
     assert old_chat.shutdowns == 0
 
@@ -737,12 +738,15 @@ def test_a_rediscover_still_waiting_at_the_fleet_work_limit_raises_and_keeps_the
     def hold() -> None:
         gate.wait(_JOIN_S)
 
+    def lose_the_server() -> None:
+        raise _connection_error()
+
     with provider._lock:
         provider._fleet_work = DaemonCall(hold, name="held-fleet-work")
 
     try:
         with pytest.raises(ProviderError, match="still starting") as raised:
-            provider._drop_swap_refs()
+            provider._with_rediscover(lose_the_server, role=EMBED)
     finally:
         gate.set()
         with provider._lock:

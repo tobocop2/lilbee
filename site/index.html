@@ -873,11 +873,11 @@
         </div>
         <div class="variant cuda">
           <span class="variant-tag">NVIDIA · CUDA</span>
-          <p class="variant-note">driven via Vulkan by default; for the CUDA path use pip or the <a href="https://github.com/tobocop2/lilbee/releases/latest">binary</a>.</p>
+          <p class="variant-note">lilbee downloads the CUDA engine pack when it finds a usable NVIDIA driver.</p>
         </div>
         <div class="variant rocm">
           <span class="variant-tag">AMD · ROCm</span>
-          <p class="variant-note">Linux only. Use the <a href="https://github.com/tobocop2/lilbee/releases/latest">ROCm binary</a> instead, or set <code>LILBEE_LLAMA_SERVER_PATH</code> to your own ROCm <code>llama-server</code>.</p>
+          <p class="variant-note">Linux only. lilbee downloads the ROCm engine pack for a supported AMD card. The pack needs the NUMA library (<code>libnuma1</code> or <code>numactl-libs</code>).</p>
         </div>
         <div class="variant compat">
           <span class="variant-tag">older CPU · no AVX2</span>
@@ -934,7 +934,7 @@
           <span class="cmd">pip install --pre lilbee</span>
           <button type="button" class="copy" aria-label="Copy command">[ COPY ]</button>
         </div>
-        <p class="variant-note">for installing into a Python you manage. lilbee downloads its engine the first time a model needs it: Metal on Apple silicon, CUDA with an NVIDIA driver, CPU otherwise.</p>
+        <p class="variant-note">for installing into a Python you manage. lilbee downloads its engine the first time a model needs it: Metal on Apple silicon, CUDA with a usable NVIDIA driver, ROCm or Vulkan with an AMD or Intel GPU, CPU otherwise.</p>
         <div class="variant cuda">
           <span class="variant-tag">NVIDIA · CUDA</span>
           <div class="install">
@@ -950,7 +950,7 @@
             <span class="cmd">pip install --pre lilbee</span>
             <button type="button" class="copy" aria-label="Copy command">[ COPY ]</button>
           </div>
-          <p class="variant-note">Linux only. No ROCm engine pack exists yet: set <code>LILBEE_LLAMA_SERVER_PATH</code> to a ROCm <code>llama-server</code> you built, or use a bundled build.</p>
+          <p class="variant-note">Linux only. lilbee downloads the ROCm engine pack for a supported AMD card. The pack needs the NUMA library (<code>libnuma1</code> or <code>numactl-libs</code>).</p>
         </div>
         <div class="variant compat">
           <span class="variant-tag">older CPU · no AVX2</span>
@@ -959,7 +959,7 @@
             <span class="cmd">pip install --pre lilbee 'lancedb==0.40.0+compat' --extra-index-url https://lilbee.sh/compat/</span>
             <button type="button" class="copy" aria-label="Copy command">[ COPY ]</button>
           </div>
-          <p class="variant-note">lilbee downloads the CPU engine pack on first use. The pack runs on CPUs without AVX2.</p>
+          <p class="variant-note">lilbee downloads the engine pack for your hardware on first use. The <code>llama.cpp</code> packs run on CPUs without AVX2.</p>
         </div>
         <button type="button" class="notes-toggle" aria-expanded="false" aria-controls="notes-pip">details</button>
         <div class="notes-body" id="notes-pip" hidden>
@@ -974,7 +974,7 @@
           <span class="cmd">uv tool install --prerelease=allow lilbee</span>
           <button type="button" class="copy" aria-label="Copy command">[ COPY ]</button>
         </div>
-        <p class="variant-note">for installing into a Python you manage. lilbee downloads its engine the first time a model needs it: Metal on Apple silicon, CUDA with an NVIDIA driver, CPU otherwise.</p>
+        <p class="variant-note">for installing into a Python you manage. lilbee downloads its engine the first time a model needs it: Metal on Apple silicon, CUDA with a usable NVIDIA driver, ROCm or Vulkan with an AMD or Intel GPU, CPU otherwise.</p>
         <div class="variant cuda">
           <span class="variant-tag">NVIDIA · CUDA</span>
           <div class="install">
@@ -990,7 +990,7 @@
             <span class="cmd">uv tool install --prerelease=allow lilbee</span>
             <button type="button" class="copy" aria-label="Copy command">[ COPY ]</button>
           </div>
-          <p class="variant-note">Linux only. No ROCm engine pack exists yet: set <code>LILBEE_LLAMA_SERVER_PATH</code> to a ROCm <code>llama-server</code> you built, or use a bundled build.</p>
+          <p class="variant-note">Linux only. lilbee downloads the ROCm engine pack for a supported AMD card. The pack needs the NUMA library (<code>libnuma1</code> or <code>numactl-libs</code>).</p>
         </div>
         <div class="variant compat">
           <span class="variant-tag">older CPU · no AVX2</span>
@@ -999,7 +999,7 @@
             <span class="cmd">uv tool install --prerelease=allow --extra-index-url https://lilbee.sh/compat/ --with 'lancedb==0.40.0+compat' lilbee</span>
             <button type="button" class="copy" aria-label="Copy command">[ COPY ]</button>
           </div>
-          <p class="variant-note">lilbee downloads the CPU engine pack on first use. The pack runs on CPUs without AVX2.</p>
+          <p class="variant-note">lilbee downloads the engine pack for your hardware on first use. The <code>llama.cpp</code> packs run on CPUs without AVX2.</p>
         </div>
         <button type="button" class="notes-toggle" aria-expanded="false" aria-controls="notes-uv">details</button>
         <div class="notes-body" id="notes-uv" hidden>

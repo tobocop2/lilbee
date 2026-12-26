@@ -70,7 +70,7 @@ def _run_self_check(
         http=httpx.Client(base_url="http://engine.invalid", transport=httpx.MockTransport(handler)),
         lift_reasoning=True,
         profile=engine.request_profile(WorkerRole.CHAT),
-        default_options=default_options,
+        default_options=lambda: default_options or {},
     )
     work = tmp_path / "work"
     work.mkdir()

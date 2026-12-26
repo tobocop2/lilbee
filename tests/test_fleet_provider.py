@@ -26,6 +26,7 @@ import pytest
 
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import OcrMode
+from lilbee.data.extract.backends import tokenizer as tokenizer_module
 from lilbee.providers.base import (
     VISION_PAGE_CUT_ERROR,
     VISION_PAGE_UNKNOWN_FINISH_ERROR,
@@ -35,9 +36,11 @@ from lilbee.providers.base import (
     ProviderError,
     ProviderErrorKind,
 )
+from lilbee.providers.fleet import count_gate as count_gate_mod
 from lilbee.providers.fleet import planning as planning_mod
 from lilbee.providers.fleet import provider as prov_mod
 from lilbee.providers.fleet.client import LlamaServerClient
+from lilbee.providers.fleet.count_gate import ChatCountGate
 from lilbee.providers.fleet.engines import LLAMA
 from lilbee.providers.fleet.engines.llama import LlamaCppAdapter
 from lilbee.providers.fleet.engines.tei import TEI
@@ -50,6 +53,7 @@ from lilbee.providers.roles import RerankMode, WorkerRole
 from lilbee.providers.routing_provider import RoutingProvider
 from lilbee.providers.warm_progress import WarmLease
 from lilbee.providers.windowing import _CHARACTERS, _message_tokens, fit_chat_window
+from lilbee.retrieval.query.compaction import compaction_due
 from tests._async_wait import poll_until
 from tests._exit_probe import assert_probe_exits
 from tests._fleet_engines import engines_for_all_roles
@@ -746,16 +750,16 @@ def test_count_tokens_routes_to_embed_server() -> None:
 def test_count_chat_text_tokens_routes_to_chat_server() -> None:
     """Retrieval budgets with the chat model's tokenizer, not the embedder's."""
     chat, embed = _fake_client(), _fake_client()
-    chat.count_text_tokens.return_value = 13
+    chat.count_chat_text_tokens.return_value = 13
     p = _provider_with_clients({WorkerRole.CHAT: [chat], WorkerRole.EMBED: [embed]})
     assert p.count_chat_text_tokens("hello") == 13
-    chat.count_text_tokens.assert_called_once_with("hello")
-    embed.count_text_tokens.assert_not_called()
+    chat.count_chat_text_tokens.assert_called_once_with("hello")
+    embed.count_chat_text_tokens.assert_not_called()
 
 
 def test_count_chat_text_tokens_is_none_when_the_chat_engine_has_no_route() -> None:
     chat = _fake_client()
-    chat.count_text_tokens.return_value = None
+    chat.count_chat_text_tokens.return_value = None
     p = _provider_with_clients({WorkerRole.CHAT: [chat]})
     assert p.count_chat_text_tokens("hello") is None
 
@@ -1611,20 +1615,20 @@ def test_adopt_group_gives_a_chat_client_the_model_files_sampling(monkeypatch) -
         lambda *, engines, roles=None: planning_mod.FleetPlan((launch,)),
     )
     monkeypatch.setattr(
-        prov_mod, "_file_sampling_of", lambda _profile, _role, _launch: {"temperature": 0.05}
+        prov_mod, "_file_sampling_of", lambda _profile, _file: {"temperature": 0.05}
     )
     FleetProvider()._ensure_fleet(list(WorkerRole))
-    assert captured["file_sampling"] == {"temperature": 0.05}
+    assert captured["file_sampling"]() == {"temperature": 0.05}
 
 
-def test_adopt_group_passes_the_launch_role_to_the_file_sampling_read(monkeypatch) -> None:
+def test_adopt_group_passes_the_launch_role_to_the_model_file_lookup(monkeypatch) -> None:
     launch = _fake_launch(WorkerRole.CHAT)
     seen: list[WorkerRole | None] = []
-    real = prov_mod._file_sampling_of
+    real = prov_mod._chat_model_file
 
-    def _spy(profile, role, the_launch):
+    def _spy(role, the_launch):
         seen.append(role)
-        return real(profile, role, the_launch)
+        return real(role, the_launch)
 
     monkeypatch.setattr(prov_mod, "SwapManager", lambda _data_dir, _group: _FakeSwap())
     monkeypatch.setattr(
@@ -1641,7 +1645,7 @@ def test_adopt_group_passes_the_launch_role_to_the_file_sampling_read(monkeypatc
         "plan_all_launches",
         lambda *, engines, roles=None: planning_mod.FleetPlan((launch,)),
     )
-    monkeypatch.setattr(prov_mod, "_file_sampling_of", _spy)
+    monkeypatch.setattr(prov_mod, "_chat_model_file", _spy)
     FleetProvider()._ensure_fleet(list(WorkerRole))
     assert seen == [WorkerRole.CHAT]
 
@@ -3417,7 +3421,7 @@ def test_chat_fits_the_context_to_the_configured_model(monkeypatch, invoke) -> N
         ("chat_result", lambda p: p.chat(_CHAT_MESSAGES)),
         ("chat_stream_items", lambda p: p.chat(_CHAT_MESSAGES, stream=True)),
         ("chat_tools", lambda p: p.chat_with_tools(_CHAT_MESSAGES, tools=_CHAT_TOOLS)),
-        ("count_text_tokens", lambda p: p.count_chat_text_tokens("hi")),
+        ("count_chat_text_tokens", lambda p: p.count_chat_text_tokens("hi")),
         ("count_chat_prompt_tokens", lambda p: p.count_chat_prompt_tokens(_CHAT_MESSAGES)),
     ],
 )
@@ -4120,7 +4124,7 @@ def test_chat_token_counts_hold_the_reservation_for_the_call() -> None:
         seen.append(client.in_flight)
         return 7
 
-    client.count_text_tokens.side_effect = _text_tokens
+    client.count_chat_text_tokens.side_effect = _text_tokens
     client.count_chat_prompt_tokens.side_effect = _prompt_tokens
     p = _provider_with_clients({WorkerRole.CHAT: [client]})
     assert p.count_chat_text_tokens("hi") == 3
@@ -4379,16 +4383,7 @@ _TOOL_AWARE_TEMPLATE = "{% if tools %}{{ tool_calls }}{% endif %}"
 _PLAIN_TEMPLATE = "{% for m in messages %}{{ m.content }}{% endfor %}"
 
 
-@pytest.fixture()
-def _clear_tools_cache():
-    """``_supports_tools_cached`` is module-level lru_cache; clear it per test so
-    a True/False from one case can't leak into the next via a shared path key."""
-    prov_mod._supports_tools_cached.cache_clear()
-    yield
-    prov_mod._supports_tools_cached.cache_clear()
-
-
-def test_supports_tools_true_for_tool_aware_template(monkeypatch, tmp_path, _clear_tools_cache):
+def test_supports_tools_true_for_tool_aware_template(monkeypatch, tmp_path):
     gguf = tmp_path / "chat.gguf"
     gguf.write_bytes(b"gguf")
     monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _m: gguf)
@@ -4399,9 +4394,7 @@ def test_supports_tools_true_for_tool_aware_template(monkeypatch, tmp_path, _cle
     assert FleetProvider().supports_tools("org/repo/chat.gguf") is True
 
 
-def test_supports_tools_reads_a_rewrite_inside_one_modification_tick(
-    monkeypatch, tmp_path, _clear_tools_cache
-):
+def test_supports_tools_reads_a_rewrite_inside_one_modification_tick(monkeypatch, tmp_path):
     gguf = tmp_path / "chat.gguf"
     gguf.write_bytes(b"gguf")
     stamp = gguf.stat().st_mtime_ns
@@ -4418,7 +4411,7 @@ def test_supports_tools_reads_a_rewrite_inside_one_modification_tick(
 
 
 def test_supports_tools_reads_a_same_length_rewrite_with_a_new_modification_time(
-    monkeypatch, tmp_path, _clear_tools_cache
+    monkeypatch, tmp_path
 ):
     gguf = tmp_path / "chat.gguf"
     gguf.write_bytes(b"gguf")
@@ -4434,7 +4427,18 @@ def test_supports_tools_reads_a_same_length_rewrite_with_a_new_modification_time
     assert provider.supports_tools("org/repo/chat.gguf") is True
 
 
-def test_supports_tools_false_for_plain_template(monkeypatch, tmp_path, _clear_tools_cache):
+def test_supports_tools_reads_the_template_once_the_parser_is_there(monkeypatch, tmp_path):
+    gguf = tmp_path / "chat.gguf"
+    gguf.write_bytes(b"gguf")
+    answers: list[dict[str, str] | None] = [None, {"chat_template": _TOOL_AWARE_TEMPLATE}]
+    monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _m: gguf)
+    monkeypatch.setattr("lilbee.providers.gguf_meta.read_gguf_metadata", lambda _p: answers.pop(0))
+    provider = FleetProvider()
+    assert provider.supports_tools("org/repo/chat.gguf") is False
+    assert provider.supports_tools("org/repo/chat.gguf") is True
+
+
+def test_supports_tools_false_for_plain_template(monkeypatch, tmp_path):
     gguf = tmp_path / "chat.gguf"
     gguf.write_bytes(b"gguf")
     monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _m: gguf)
@@ -4445,7 +4449,7 @@ def test_supports_tools_false_for_plain_template(monkeypatch, tmp_path, _clear_t
     assert FleetProvider().supports_tools("org/repo/chat.gguf") is False
 
 
-def test_supports_tools_false_when_metadata_unreadable(monkeypatch, tmp_path, _clear_tools_cache):
+def test_supports_tools_false_when_metadata_unreadable(monkeypatch, tmp_path):
     gguf = tmp_path / "chat.gguf"
     gguf.write_bytes(b"gguf")
     monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _m: gguf)
@@ -4453,7 +4457,7 @@ def test_supports_tools_false_when_metadata_unreadable(monkeypatch, tmp_path, _c
     assert FleetProvider().supports_tools("org/repo/chat.gguf") is False
 
 
-def test_supports_tools_false_when_template_missing(monkeypatch, tmp_path, _clear_tools_cache):
+def test_supports_tools_false_when_template_missing(monkeypatch, tmp_path):
     gguf = tmp_path / "chat.gguf"
     gguf.write_bytes(b"gguf")
     monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _m: gguf)
@@ -4464,7 +4468,7 @@ def test_supports_tools_false_when_template_missing(monkeypatch, tmp_path, _clea
     assert FleetProvider().supports_tools("org/repo/chat.gguf") is False
 
 
-def test_supports_tools_false_when_model_unresolved(monkeypatch, _clear_tools_cache):
+def test_supports_tools_false_when_model_unresolved(monkeypatch):
     from lilbee.providers.base import ProviderError
 
     def _raise(_m: str) -> Path:
@@ -4474,7 +4478,7 @@ def test_supports_tools_false_when_model_unresolved(monkeypatch, _clear_tools_ca
     assert FleetProvider().supports_tools("org/repo/missing.gguf") is False
 
 
-def test_supports_tools_tolerates_unstattable_path(monkeypatch, _clear_tools_cache):
+def test_supports_tools_tolerates_unstattable_path(monkeypatch):
     """A resolved path whose ``stat()`` fails still probes (mtime falls back to 0)."""
     bogus = Path("/does/not/exist/chat.gguf")
     monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _m: bogus)
@@ -4485,9 +4489,7 @@ def test_supports_tools_tolerates_unstattable_path(monkeypatch, _clear_tools_cac
     assert FleetProvider().supports_tools("org/repo/chat.gguf") is True
 
 
-def test_supports_tools_passes_a_model_folder_to_the_chat_engine(
-    monkeypatch, tmp_path, _clear_tools_cache
-):
+def test_supports_tools_passes_a_model_folder_to_the_chat_engine(monkeypatch, tmp_path):
     """A folder has no GGUF header to judge, so it passes after the chat engine resolves."""
     asked: list[WorkerRole] = []
     monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _m: tmp_path)
@@ -4496,9 +4498,7 @@ def test_supports_tools_passes_a_model_folder_to_the_chat_engine(
     assert asked == [WorkerRole.CHAT]
 
 
-def test_supports_tools_raises_for_a_model_folder_no_engine_loads(
-    monkeypatch, tmp_path, _clear_tools_cache
-):
+def test_supports_tools_raises_for_a_model_folder_no_engine_loads(monkeypatch, tmp_path):
     from lilbee.providers.fleet.engines.choice import NoEngineError
 
     def _none(_self, _role):
@@ -4510,7 +4510,7 @@ def test_supports_tools_raises_for_a_model_folder_no_engine_loads(
         FleetProvider().supports_tools("org/repo#safetensors")
 
 
-def test_supports_tools_never_asks_the_engine_for_a_file(monkeypatch, tmp_path, _clear_tools_cache):
+def test_supports_tools_never_asks_the_engine_for_a_file(monkeypatch, tmp_path):
     """A file is judged by its own header on every engine, as before."""
     gguf = tmp_path / "chat.gguf"
     gguf.write_bytes(b"gguf")
@@ -4533,8 +4533,20 @@ def test_supports_tools_never_asks_the_engine_for_a_file(monkeypatch, tmp_path, 
 def test_ensure_fleet_starts_once_and_builds_clients(monkeypatch, tmp_path: Path) -> None:
     launches = [_fake_launch(WorkerRole.CHAT, slots=4, ctx=32768), _fake_launch(WorkerRole.EMBED)]
     swap = _install_engine(monkeypatch, tmp_path, launches=launches)
+    gates: list[ChatCountGate] = []
+
+    def _client(_endpoint, _model, **kwargs):
+        gates.append(kwargs["count_gate"])
+        return _fake_client()
+
+    monkeypatch.setattr(prov_mod, "LlamaServerClient", _client)
     p = FleetProvider()
+    asked: list[WorkerRole] = []
+    monkeypatch.setattr(p, "role_ready", lambda role: asked.append(role) or True)
     assert p._ensure_fleet(list(WorkerRole)) is True
+    assert len({id(gate) for gate in gates}) == 2  # a gate for each client
+    assert [gate.run(lambda limit: limit) for gate in gates] == [4.0, 4.0]
+    assert asked == [WorkerRole.CHAT, WorkerRole.EMBED]  # its own role's readiness
     assert len(swap.started) == 2  # one start per placed role group
     assert set(p._clients) == {WorkerRole.CHAT, WorkerRole.EMBED}  # one client per placed role
     assert p._chat_slots == 4  # chat capacity / ctx taken from the chat launch
@@ -9391,11 +9403,15 @@ def test_plan_and_spawn_missing_binary_keeps_demand_skips(monkeypatch, tmp_path:
 
 
 def _rediscover_over_a_held_dir(monkeypatch, order: list[str]) -> tuple[FleetProvider, MagicMock]:
-    """A provider whose chat group uses one held dir; *order* records the drop and the release."""
+    """A provider whose chat group uses one held dir; its next build finds no server.
+
+    *order* records the drop, the build and the release.
+    """
     p = FleetProvider()
     hold = MagicMock()
     hold.release_and_check_last.side_effect = lambda: order.append("release")
     p._engine_holds = {Path("/e1"): hold}
+    p._swaps = {SwapGroup.CHAT: _FakeSwap()}
     with p._lock:
         p._set_group_dir(SwapGroup.CHAT, Path("/e1"))
     real_drop = p._drop_swap_refs
@@ -9404,7 +9420,12 @@ def _rediscover_over_a_held_dir(monkeypatch, order: list[str]) -> tuple[FleetPro
         order.append("drop")
         real_drop(**kwargs)
 
+    def _find_nothing(_root: Path) -> bool:
+        order.append("build")
+        return False
+
     monkeypatch.setattr(p, "_drop_swap_refs", _drop)
+    monkeypatch.setattr(p, "_acquire_engine", _find_nothing)
     return p, hold
 
 
@@ -9423,7 +9444,7 @@ def test_rediscover_releases_unused_holds_after_the_retry(monkeypatch) -> None:
         return "ok"
 
     assert p._with_rediscover(_call) == "ok"
-    assert order == ["drop", "retry", "release"]
+    assert order == ["drop", "build", "retry", "release"]
 
 
 def test_rediscover_releases_unused_holds_when_the_retry_fails(monkeypatch) -> None:
@@ -9435,7 +9456,7 @@ def test_rediscover_releases_unused_holds_when_the_retry_fails(monkeypatch) -> N
 
     with pytest.raises(type(_connection_error())):
         p._with_rediscover(_call)
-    assert order == ["drop", "release"]
+    assert order == ["drop", "build", "release"]
     assert p._engine_holds == {}
 
 
@@ -9580,15 +9601,15 @@ def test_a_fleet_wait_error_from_the_rediscover_drop_ends_the_retry_uses(monkeyp
 
     with pytest.raises(ProviderError):
         p._with_rediscover(_call)
-    assert order == ["drop"]
+    assert order == []  # the stop ends the wait before the drop
     assert p._dir_users == {Path("/e1"): 1}  # the group's own use; the retry's ended
     hold.release_and_check_last.assert_not_called()
 
 
-def test_rediscover_takes_the_config_file_after_the_drops_and_before_the_retry(
+def test_rediscover_takes_the_config_file_before_the_drop_and_the_build(
     monkeypatch,
 ) -> None:
-    # The take replans; with groups still held the replan would run against them.
+    # The drop starts the build, which plans on the settings that the take brought.
     order: list[str] = []
     p, _hold = _rediscover_over_a_held_dir(monkeypatch, order)
     p._config_refresh = lambda: order.append("refresh")
@@ -9602,7 +9623,7 @@ def test_rediscover_takes_the_config_file_after_the_drops_and_before_the_retry(
         return "ok"
 
     assert p._with_rediscover(_call) == "ok"
-    assert order == ["drop", "refresh", "retry", "release"]
+    assert order == ["refresh", "drop", "build", "retry", "release"]
 
 
 def test_a_call_that_succeeds_never_takes_the_config_file() -> None:
@@ -11336,3 +11357,132 @@ def test_chat_without_an_answer_raises_only_for_the_users_own_call(internal) -> 
     else:
         with pytest.raises(NoAnswerError):
             provider.chat(messages)
+
+
+def test_no_count_comes_from_a_model_that_is_not_the_configured_one(monkeypatch) -> None:
+    client = _counting_client()
+    client.count_chat_text_tokens.return_value = 3
+    p = _provider_with_clients({WorkerRole.CHAT: [client]})
+    monkeypatch.setattr(p, "_chat_serves", lambda wanted: False)
+    assert p.count_chat_text_tokens("hello") is None
+    client.count_chat_text_tokens.assert_not_called()
+
+
+def test_an_unreadable_tokenize_reply_leaves_compaction_to_the_estimate() -> None:
+    http = httpx.Client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, text="<html></html>")),
+        base_url="http://chat0",
+    )
+    client = LlamaServerClient(
+        "http://chat0", "m", http=http, profile=LLAMA.request_profile(WorkerRole.CHAT)
+    )
+    p = _provider_with_clients({WorkerRole.CHAT: [client]})
+    history: list = [{"role": "user", "content": "x" * 900}]
+    assert not compaction_due(history, "", max_tokens=1024, count=p.count_chat_text_tokens)
+
+
+def _numbered_client(serial: int, counts_tokens: bool = True) -> MagicMock:
+    client = _fake_client()
+    client.serial = serial
+    client.counts_tokens = counts_tokens
+    return client
+
+
+def test_embed_count_key_names_the_embed_clients_that_count() -> None:
+    p = _provider_with_clients({WorkerRole.EMBED: [_numbered_client(4), _numbered_client(5)]})
+    assert p.embed_count_key() == (4, 5)
+    p._clients[WorkerRole.EMBED] = [_numbered_client(6)]
+    assert p.embed_count_key() == (6,)
+
+
+def test_embed_count_key_is_none_with_no_embed_client() -> None:
+    assert _provider_with_clients({}).embed_count_key() is None
+
+
+def test_embed_count_key_is_none_when_a_count_is_an_estimate() -> None:
+    clients = [_numbered_client(4), _numbered_client(5, counts_tokens=False)]
+    assert _provider_with_clients({WorkerRole.EMBED: clients}).embed_count_key() is None
+
+
+class _TokenizeEngine:
+    """A mock engine whose tokenize reply has ``tokens`` ids, or is unreadable or slow."""
+
+    def __init__(self, tokens: int) -> None:
+        self.tokens = tokens
+        self.broken = False
+        self.slow = False
+        self.timeouts: list[float] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.timeouts.append(request.extensions["timeout"]["read"])
+        if self.slow:
+            raise httpx.ReadTimeout("slow", request=request)
+        if self.broken:
+            return httpx.Response(200, text="<html></html>")
+        return httpx.Response(200, json={"tokens": [0] * self.tokens})
+
+
+def _engine_client(engine: _TokenizeEngine, role: WorkerRole) -> LlamaServerClient:
+    http = httpx.Client(transport=httpx.MockTransport(engine), base_url="http://engine")
+    return LlamaServerClient(
+        "http://engine",
+        "m",
+        http=http,
+        profile=LLAMA.request_profile(role),
+        count_gate=ChatCountGate(lambda: True),
+    )
+
+
+@pytest.fixture
+def chunk_and_chat_counts(monkeypatch):
+    """A routing provider over a fleet with an embed and a chat engine, and its chunk counter."""
+    backends: list[Any] = []
+    monkeypatch.setattr(tokenizer_module, "_register", backends.append)
+    monkeypatch.setattr(count_gate_mod, "_CHAT_COUNT_LIMIT_S", 2.0)
+    cfg.embedding_model = "org/embed-GGUF/embed.gguf"
+    cfg.chat_model = "org/chat-GGUF/chat.gguf"
+    embed, chat = _TokenizeEngine(3), _TokenizeEngine(7)
+    fleet = _provider_with_clients(
+        {
+            WorkerRole.EMBED: [_engine_client(embed, WorkerRole.EMBED)],
+            WorkerRole.CHAT: [_engine_client(chat, WorkerRole.CHAT)],
+        }
+    )
+    routing = RoutingProvider()
+    routing._local = fleet
+    tokenizer_module._ProviderTokenizers().name_for(routing)
+    embed.timeouts.clear()
+    return routing, backends[-1], embed, chat
+
+
+def test_a_chat_count_and_a_chunk_count_of_one_text_are_kept_apart(chunk_and_chat_counts) -> None:
+    routing, chunks, embed, chat = chunk_and_chat_counts
+    assert chunks.count_tokens("two words") == 3
+    assert routing.count_chat_text_tokens("two words") == 7
+    assert routing.count_chat_text_tokens("two words") == 7
+    assert chunks.count_tokens("two words") == 3
+    assert (len(embed.timeouts), len(chat.timeouts)) == (1, 2)
+
+
+def test_a_chat_count_cut_by_its_limit_stores_no_chunk_count(chunk_and_chat_counts) -> None:
+    routing, chunks, embed, chat = chunk_and_chat_counts
+    chat.slow = True
+    with pytest.raises(ProviderError, match="gave no token count"):
+        routing.count_chat_text_tokens("two words")
+    assert chunks.count_tokens("two words") == 3
+    assert len(embed.timeouts) == 1
+    assert embed.timeouts != [2.0]
+    with pytest.raises(ProviderError, match="a moment ago"):
+        routing.count_chat_text_tokens("two words")
+    assert len(chat.timeouts) == 1
+
+
+def test_an_unreadable_embed_reply_is_not_stored_as_a_chunk_count(chunk_and_chat_counts) -> None:
+    _, chunks, embed, _ = chunk_and_chat_counts
+    embed.broken = True
+    with pytest.raises(ProviderError, match="cannot be read"):
+        chunks.count_tokens("two words")
+    embed.broken = False
+    assert chunks.count_tokens("two words") == 3
+    assert chunks.count_tokens("two words") == 3
+    assert len(embed.timeouts) == 2

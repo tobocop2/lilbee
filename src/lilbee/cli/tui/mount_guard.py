@@ -1,19 +1,41 @@
-"""Skip a node's Mount when the app exits during its compose.
+"""Skip a node's deferred work when its children do not exist.
 
 Once the app is exiting, Textual mounts none of the children a compose
-yields but still sends Mount. A mount handler that queries those children
-then raises ``NoMatches``, and the quit ends with a traceback and exit code 1.
+yields but still sends Mount. It also runs a ``call_after_refresh`` callback
+after the screen of the node is closed. A handler that queries the children
+then raises ``NoMatches``, and the app stops with a traceback.
 """
 
 from __future__ import annotations
 
-from typing import TypeVar
+from collections.abc import Callable
+from functools import partial
+from typing import Any, TypeVar, cast
 
 from textual import events
 from textual.message_pump import MessagePump
+from textual.widget import Widget
 from textual.widgets import Select
 
 _T = TypeVar("_T")
+
+
+# The base is not a ``DOMNode``, because Textual inherits CSS from the first such base.
+class CallWhileOpen(MessagePump):
+    """Run a ``call_after_refresh`` callback only while the node's screen is open."""
+
+    def call_after_refresh(self, callback: Callable[..., Any], *args: Any, **kwargs: Any) -> bool:
+        return super().call_after_refresh(self._call_if_open, partial(callback, *args, **kwargs))
+
+    def _call_if_open(self, call: Callable[[], object]) -> object:
+        if not self.is_attached:
+            return None
+        # Every subclass is a widget.
+        screen = cast(Widget, self).screen
+        # A screen under a dialog stays on the stack. An installed screen can come back.
+        if screen in self.app.screen_stack or self.app.is_screen_installed(screen):
+            return call()
+        return None
 
 
 class MountWhenAttached(MessagePump):

@@ -245,6 +245,7 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         group=SettingGroup.INGEST,
         help_text=(
             "Caption each PDF figure with the vision model and index it as its own chunk; "
+            "a picture with no caption still gets OCR, unless OCR is off; "
             "needs a vision model (changes invalidate the index)"
         ),
     ),
@@ -778,8 +779,9 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         group=SettingGroup.WIKI,
         help_text=(
             "Entity extraction strategy. ner_entities tags named entities by type. llm_tagged "
-            "takes subjects in any language from the per-source wiki call and keeps "
-            "those found in the source; it falls back to ner_entities with no chat model"
+            "takes subjects in any language from the per-source wiki call, and the source "
+            "that names one most writes its page; it falls back to ner_entities with no "
+            "chat model"
         ),
         advanced=True,
     ),

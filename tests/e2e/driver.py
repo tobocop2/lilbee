@@ -701,6 +701,12 @@ class Run:
             self.tui.start(step.size, step.argv)
             self.tui_started = True
         self.write(index, "cmd", " ".join(step.keys))
+        if step.wait_gone:
+            try:
+                self.tui.wait_gone(step.wait_for, step.timeout)
+            except StepFailure as exc:
+                self.write(index, "screen.txt", str(exc))
+                raise self.fail(index, [str(exc).splitlines()[0]]) from exc
         seen = self.tui.screen().count(step.wait_for) if step.keys and step.wait_for else 0
         self.tui.send(step.keys)
         if step.exited:

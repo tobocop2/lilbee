@@ -15,7 +15,11 @@ from collections import Counter
 from pathlib import Path
 
 # The pytest sessions of one shard, as the Makefile recipe of each runner names them.
-SESSIONS = {"windows-latest": ("all",), "macos-latest": ("tui", "rest")}
+SESSIONS = {
+    "ubuntu-latest": ("all",),
+    "windows-latest": ("all",),
+    "macos-latest": ("tui", "rest"),
+}
 SESSION_FILES = (
     ("list of tests", "collected", "txt"),
     ("test report", "report", "jsonl"),

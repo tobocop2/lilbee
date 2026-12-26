@@ -553,3 +553,47 @@ async def test_the_engines_tab_names_an_older_engine(
         text = str(hint.render())
     assert (PHRASE in text) is shown
     assert (str(server) in text) is shown
+
+
+def _unreadable_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A set llama-server path whose folder refuses the stat, on every platform."""
+    server = tmp_path / "closed" / _SERVER_NAME
+    real_is_file = Path.is_file
+
+    def is_file(path: Path) -> bool:
+        if path == server:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_is_file(path)
+
+    monkeypatch.setattr(Path, "is_file", is_file)
+    monkeypatch.setenv("LILBEE_LLAMA_SERVER_PATH", str(server))
+    cfg.llama_server_path = str(server)
+    return server
+
+
+def test_a_set_path_that_cannot_be_read_is_a_provider_error_at_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = _unreadable_path(tmp_path, monkeypatch)
+    with pytest.raises(ProviderError, match="LILBEE_LLAMA_SERVER_PATH cannot be read") as caught:
+        binary.resolve_llama_server()
+    assert str(server) in str(caught.value)
+    assert not binary.llama_server_ready()
+    assert server_build() is None
+
+
+def test_the_engine_list_notes_a_set_path_that_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = _unreadable_path(tmp_path, monkeypatch)
+    note = f"LILBEE_LLAMA_SERVER_PATH cannot be read: {server} (Permission denied)."
+    assert note in str(_list_json()["notice"])
+    text = CliRunner().invoke(cli_app, ["engine", "list"], env={"COLUMNS": "600"})
+    assert text.exit_code == 0, text.output
+    assert note in text.output
+    assert note in engine_commands._builds_text()
+
+
+def test_the_engine_list_notes_a_set_path_that_is_no_file(tmp_path: Path) -> None:
+    cfg.llama_server_path = str(tmp_path / "absent")
+    assert f"is not a file: {tmp_path / 'absent'}" in str(engine_service.engine_list().notice)

@@ -116,6 +116,7 @@ job_needs() {
   [ "${lines[0]}" = "needs.changes.outputs.flake == 'true'" ]
   [[ "$output" == *"nix flake check --all-systems --no-build"* ]]
   [[ "$output" == *"p.drvPath"* ]]
+  [[ "$output" == *"nix eval --option eval-cores 1 --json .#packages "* ]]
 }
 
 # The path filter's two groups, read as the YAML the filter action reads.
@@ -159,7 +160,6 @@ path_group() {
     "npm-launcher=needs.changes.outputs.code == 'true'" \
     "claude-plugin=needs.changes.outputs.code == 'true'" \
     "fuzz-smoke=needs.changes.outputs.code == 'true'" \
-    "test=needs.changes.outputs.code == 'true'" \
     "test-shard=needs.changes.outputs.code == 'true'" \
     "coverage=\${{ !cancelled() && needs.changes.outputs.code == 'true' }}" \
     "integration=needs.changes.outputs.code == 'true'" \
@@ -188,15 +188,60 @@ path_group() {
   done
 }
 
+@test "a Linux shard runs the full target and lets py-spy attach with sudo" {
+  local step='.jobs["test-shard"].steps[] | select(.env.SHARD_COUNT != null)'
+  run yq -r "${step} | .run" "${CI}"
+  [[ "$output" == *$'else\n  make test-ci SHARDS="${SHARD_COUNT}" SHARD=${{ matrix.shard }}\nfi'* ]]
+  run yq -r "${step} | .env.LILBEE_TEST_STALL_SUDO" "${CI}"
+  [ "$output" = "\${{ runner.os == 'Linux' && '1' || '' }}" ]
+}
+
+# GitHub runs none of these on a pull request that could show the race, so the option is pinned.
+@test "every step that evaluates the flake in full does so on one core" {
+  local steps
+  steps="$(grep -rhE '(run:| ) *nix (flake check|eval)($|[^[:alnum:]_-])' "${REPO_ROOT}/.github" | grep -vE -- '--no-build|^ *(- )?name:|^ *#')"
+  [ "$(grep -c . <<< "${steps}")" -eq 3 ]
+  [ "$(grep -c -- '--option eval-cores 1 ' <<< "${steps}")" -eq 3 ]
+}
+
 # The shard count of a cell: the upload job, the gate job and the matrix must agree.
 @test "the shard matrix, the runs and the gate use one shard count per OS" {
   run yq -r '.jobs["test-shard"].steps[] | select(.env.SHARD_COUNT != null) | .env.SHARD_COUNT' "${CI}"
   local in_shard="$output"
   run yq -r '.jobs.coverage.steps[] | select(.env.SHARD_COUNT != null) | .env.SHARD_COUNT' "${CI}"
   [ "$output" = "${in_shard}" ]
-  [ "$in_shard" = "\${{ matrix.os == 'windows-latest' && 4 || 2 }}" ]
+  [ "$in_shard" = "\${{ matrix.os == 'windows-latest' && 4 || matrix.os == 'macos-latest' && 2 || 3 }}" ]
   run yq -r '.jobs["test-shard"].strategy.matrix.shard | join(",")' "${CI}"
   [ "$output" = "1,2,3,4" ]
-  run yq -r '.jobs["test-shard"].strategy.matrix.exclude[] | .os + ":" + (.shard | tostring)' "${CI}"
-  [ "$output" = $'macos-latest:3\nmacos-latest:4' ]
+  run yq -r '.jobs["test-shard"].strategy.matrix.exclude[] | select(.shard != null) | .os + ":" + (.shard | tostring)' "${CI}"
+  [ "$output" = $'ubuntu-latest:4\nmacos-latest:3\nmacos-latest:4' ]
+}
+
+@test "the shard job and the coverage job run the same Python versions on each OS" {
+  local job
+  for job in test-shard coverage; do
+    run yq -r ".jobs[\"${job}\"].strategy.matrix.os | join(\",\")" "${CI}"
+    [ "$output" = "ubuntu-latest,windows-latest,macos-latest" ]
+    run yq -r ".jobs[\"${job}\"].strategy.matrix[\"python-version\"] | join(\",\")" "${CI}"
+    [ "$output" = "3.11,3.12,3.13" ]
+    run yq -r ".jobs[\"${job}\"].strategy.matrix.exclude[] | select(.shard == null) | .os + \":\" + .[\"python-version\"]" "${CI}"
+    [ "$output" = $'macos-latest:3.11\nwindows-latest:3.11' ]
+  done
+}
+
+@test "a draft integration pull request fails the gate and says why" {
+  DRAFT_INTEGRATION=true run gate "$(needs changes:skipped lint:skipped test:skipped)"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"the tests did not run because this pull request is a draft"* ]]
+}
+
+@test "a draft integration pull request fails the gate even if every job passed" {
+  DRAFT_INTEGRATION=true run gate "$(needs changes:success lint:success)"
+  [ "$status" -eq 1 ]
+}
+
+@test "a run that is not a draft integration pull request is judged by its jobs" {
+  DRAFT_INTEGRATION=false run gate "$(needs changes:success lint:success)"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"draft"* ]]
 }

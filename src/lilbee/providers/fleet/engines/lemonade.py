@@ -32,6 +32,7 @@ from lilbee.providers.fleet.engine_manifest import (
 )
 from lilbee.providers.fleet.engine_store import engines_root
 from lilbee.providers.fleet.engines.base import (
+    PLAN_CARDS,
     PORT_SLOT,
     EngineName,
     LaunchRequest,
@@ -291,6 +292,7 @@ class LemonadeAdapter:
     architectures: frozenset[str] = frozenset()
     served_roles = frozenset(_ENDPOINTS)
     takes_device_names = False
+    gpu_vendors = PLAN_CARDS
     spec_values = NO_SPEC_VALUES
     max_spec_slots: int | None = None
     concatenates_pooling = False

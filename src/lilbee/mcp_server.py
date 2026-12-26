@@ -131,7 +131,7 @@ from lilbee.providers.fleet.placement_spec import PlacementError
 from lilbee.providers.fleet.redact import redact_output
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.server_registry import ConfigReadError
-from lilbee.runtime.asyncio_loop import run_main
+from lilbee.runtime.asyncio_loop import run_main, run_waking_on_signals
 from lilbee.runtime.cancellation import TaskCancelledError
 from lilbee.runtime.exit_removals import exit_removals
 from lilbee.runtime.hardware import FitLevel, fit_budget, make_fit_filter, make_fit_warmup
@@ -143,6 +143,7 @@ from lilbee.runtime.progress import (
     EventType,
     ProgressEvent,
     SseErrorCode,
+    WikiPageEvent,
     WikiPhase,
     WikiPhaseEvent,
 )
@@ -1291,6 +1292,10 @@ async def _run_wiki_job(
             # notifications; the total is known once the generate phase names its units.
             if isinstance(data, WikiPhaseEvent) and data.phase is WikiPhase.GENERATE:
                 total = float(sent + data.total + trailing_steps)
+            elif isinstance(data, WikiPageEvent) and total is not None:
+                # A build can add turns after its generate phase named the count.
+                left = data.total - data.current
+                total = max(total, float(sent + left + trailing_steps))
             future = asyncio.run_coroutine_threadsafe(
                 ctx.report_progress(progress=float(sent), total=total, message=line), loop
             )
@@ -2698,6 +2703,13 @@ async def _serve_stdio(server: LilbeeMCP) -> None:
         await server.run_stdio_async()
 
 
+def _build_services() -> None:
+    """Fill an empty chat model, then build the services."""
+    for notice in fill_empty_chat_model():
+        log.info("%s", notice)
+    get_services()
+
+
 def main() -> None:
     """Entry point for the stdio MCP server.
 
@@ -2707,9 +2719,7 @@ def main() -> None:
     # The engine's retry takes through the server's follower from here on.
     follow_config_long_running(PROVIDER_SWITCHING_KEYS, keeper="the server")
     with logged_services_build(log):
-        for notice in fill_empty_chat_model():
-            log.info("%s", notice)
-        get_services()
+        run_waking_on_signals(_build_services)
 
     from lilbee.parent_monitor import parse_parent_pid, watch_parent_thread
 

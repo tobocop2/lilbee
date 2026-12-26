@@ -34,8 +34,8 @@ def _send(engine, route, options, *, default=1.1, file_sampling=None, with_defau
         "m",
         http=httpx.Client(transport=httpx.MockTransport(handler), base_url="http://gpu0"),
         profile=engine.request_profile(WorkerRole.CHAT),
-        file_sampling=file_sampling,
-        default_options=None if default is None else {"repeat_penalty": default},
+        file_sampling=lambda: file_sampling or {},
+        default_options=lambda: {} if default is None else {"repeat_penalty": default},
     )
     client._needs_alternation = False
     # None sends no flag at all, so the route's own default is what is under test.

@@ -25,3 +25,7 @@ reason = "ReDoS in pygments GUID matching (CVE-2026-4539). pygments is only reso
 [[IgnoredVulns]]
 id = "PYSEC-2025-183"
 reason = "DISPUTED weak-encryption finding in pyjwt (CVE-2025-45768). Upstream's response: HMAC key length is chosen by the application, not the library; pyjwt has no plan to enforce a minimum and there is no fixed version. pyjwt is pulled in transitively by mcp 1.26.0; lilbee never imports pyjwt or calls jwt.encode/decode with caller-controlled key material. Revisit if a real (non-disputed) advisory ships or if mcp drops the dependency."
+
+[[IgnoredVulns]]
+id = "GHSA-rr9w-vmjp-9cg9"
+reason = "Pillow ImageMath integer divide and modulo can raise a hardware exception (CVE-2026-137940). No fixed release exists. lilbee does not call ImageMath, and no installed dependency calls it. Remove this entry and update pillow when Pillow publishes a release with the fix."

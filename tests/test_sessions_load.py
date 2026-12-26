@@ -297,7 +297,7 @@ def test_a_long_chat_does_not_compact_on_every_turn() -> None:
     for _ in range(turns):
         history.append({"role": "user", "content": "q " * 50})
         history.append({"role": "assistant", "content": "a " * 300})
-        if not compaction_due(history, summary, max_tokens=budget):
+        if not compaction_due(history, summary, max_tokens=budget, count=None):
             continue
         dropped = foldable(history)
         if not dropped:

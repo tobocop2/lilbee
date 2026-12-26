@@ -24,6 +24,7 @@ import numpy as np
 import numpy.typing as npt
 import pytest
 
+from lilbee.core.tokens import estimate_tokens
 from lilbee.providers.base import (
     ChatResult,
     ChosenSeed,
@@ -37,6 +38,7 @@ from lilbee.providers.base import (
     aux_options,
 )
 from lilbee.providers.engine_params import chat_options_to_kwargs
+from lilbee.providers.fleet import count_gate as count_gate_mod
 from lilbee.providers.fleet.client import (
     _EMBED_BODY_MARGIN,
     _EMBED_PAYLOAD_LIMIT,
@@ -50,6 +52,7 @@ from lilbee.providers.fleet.client import (
     fold_inner_system,
     is_connection_failure,
 )
+from lilbee.providers.fleet.count_gate import ChatCountGate
 from lilbee.providers.fleet.engines import LLAMA
 from lilbee.providers.fleet.engines.base import RerankShape
 from lilbee.providers.fleet.engines.ik_llama import IK_LLAMA
@@ -4572,7 +4575,7 @@ def _options_client(handler, *, default_options=None) -> LlamaServerClient:
         async_transport=httpx.MockTransport(handler),
         profile=LLAMA.request_profile(WorkerRole.CHAT),
         lift_reasoning=True,
-        default_options=default_options,
+        default_options=lambda: default_options or {},
     )
     client._needs_alternation = False
     return client
@@ -5851,6 +5854,7 @@ def test_count_text_tokens_without_tokenize_route_is_none() -> None:
         raise AssertionError(f"no request expected, got {request.url.path}")
 
     assert _no_route_client(handler).count_text_tokens("x" * 10) is None
+    assert _no_route_client(handler).count_chat_text_tokens("x" * 10) is None
 
 
 def test_count_tokens_without_a_count_route_raises_not_implemented() -> None:
@@ -7287,3 +7291,157 @@ def test_a_latin_input_is_cut_to_three_characters_per_token_without_a_tokenize_r
         _stub_without_a_tokenize_route(), "word " * 1000, 100, estimate=True
     )
     assert (len(sent), count) == (300, 100)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"text": "<html>502</html>"},
+        {"json": {}},
+        {"json": [1, 2]},
+        {"json": {"tokens": 5}},
+        {"json": {"tokens": None}},
+        {"json": {"tokens": "abc"}},
+        {"json": {"tokens": ["a", "b"]}},
+    ],
+    ids=["html", "empty", "list", "number", "null", "string", "strings"],
+)
+def test_a_tokenize_reply_that_cannot_be_read_is_a_failed_count(reply) -> None:
+    client = _client(lambda request: httpx.Response(200, **reply))
+    with pytest.raises(ProviderError, match="cannot be read"):
+        client.count_text_tokens("hello")
+
+
+def test_a_count_with_a_limit_times_out_as_a_failed_count(monkeypatch) -> None:
+    seen: list[object] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.extensions["timeout"]["read"])
+        raise httpx.ReadTimeout("slow", request=request)
+
+    client = _client(handler)
+    client._count_gate = ChatCountGate(lambda: True)
+    # Not 5 seconds: that is also the HTTP library's default.
+    monkeypatch.setattr(count_gate_mod, "_CHAT_COUNT_LIMIT_S", 2.0)
+    with pytest.raises(ProviderError, match="gave no token count"):
+        client.count_chat_text_tokens("hello")
+    assert seen == [2.0]
+
+
+def test_a_count_with_no_limit_keeps_the_timeout_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow", request=request)
+
+    with pytest.raises(httpx.ReadTimeout):
+        _client(handler).count_text_tokens("hello")
+    with pytest.raises(httpx.ReadTimeout):
+        _client(handler).count_chat_text_tokens("hello")
+
+
+def test_a_prompt_count_on_a_cold_engine_keeps_the_client_timeout() -> None:
+    seen: list[tuple[str, object]] = []
+    client = _thinking_client(_turn_handler(seen, hung=None, sent=[]))
+    client._count_gate = ChatCountGate(lambda: False)
+    assert client.count_chat_prompt_tokens([{"role": "user", "content": "hi"}]) == 3
+    assert seen == [("apply-template", 600.0), ("tokenize", 600.0)]
+
+
+def test_each_client_has_its_own_serial() -> None:
+    assert _client().serial != _client().serial
+
+
+def test_a_client_counts_tokens_when_its_engine_has_a_count_route() -> None:
+    assert _client().counts_tokens
+    assert _tei_client(_handler).counts_tokens
+    assert not _no_route_client(_handler).counts_tokens
+
+
+def _turn_handler(seen: list[tuple[str, object]], *, hung: str | None, sent: list[dict]):
+    """A chat server whose *hung* count route never answers; records each request."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        route = request.url.path.rsplit("/", 1)[-1]
+        seen.append((route, request.extensions["timeout"]["read"]))
+        if route == hung:
+            raise httpx.ReadTimeout("hung", request=request)
+        if route == "apply-template":
+            return httpx.Response(200, json={"prompt": "rendered"})
+        if route == "tokenize":
+            return httpx.Response(200, json={"tokens": [1, 2, 3]})
+        sent.append(json.loads(request.content))
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
+        )
+
+    return handler
+
+
+def _thinking_client(handler) -> LlamaServerClient:
+    # A request timeout far from the count limit, so a count sent without the limit shows.
+    http = httpx.Client(
+        transport=httpx.MockTransport(handler), base_url="http://gpu0", timeout=600.0
+    )
+    client = LlamaServerClient(
+        "http://gpu0",
+        "m",
+        http=http,
+        chat_ctx=4096,
+        lift_reasoning=True,
+        profile=LLAMA.request_profile(WorkerRole.CHAT),
+        count_gate=ChatCountGate(lambda: True),
+    )
+    client._needs_alternation = False
+    return client
+
+
+@pytest.mark.parametrize(
+    ("hung", "count_routes"),
+    [("tokenize", ["apply-template", "tokenize"]), ("apply-template", ["apply-template"])],
+)
+def test_a_hung_count_holds_a_turn_for_the_limit_and_the_next_turn_sends_none(
+    hung: str, count_routes: list[str]
+) -> None:
+    seen: list[tuple[str, object]] = []
+    sent: list[dict] = []
+    client = _thinking_client(_turn_handler(seen, hung=hung, sent=sent))
+    messages = [{"role": "user", "content": "hi"}]
+
+    for _ in range(2):
+        assert client.chat_result(messages).text == "ok"
+
+    assert [route for route, _ in seen] == [*count_routes, "completions", "completions"]
+    assert [timeout for route, timeout in seen if route != "completions"] == [4.0] * len(
+        count_routes
+    )
+    assert sent[0] == sent[1]
+
+
+def test_a_count_is_asked_again_once_the_pause_ends(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(count_gate_mod, "_CHAT_COUNT_RETRY_S", 0.0)
+    seen: list[tuple[str, object]] = []
+    client = _thinking_client(_turn_handler(seen, hung="tokenize", sent=[]))
+    for _ in range(2):
+        client.chat_result([{"role": "user", "content": "hi"}])
+    assert [route for route, _ in seen].count("tokenize") == 2
+
+
+def test_a_turn_on_a_working_route_renders_and_counts_once_before_the_chat() -> None:
+    seen: list[tuple[str, object]] = []
+    client = _thinking_client(_turn_handler(seen, hung=None, sent=[]))
+    for _ in range(2):
+        client.chat_result([{"role": "user", "content": "hi"}])
+    assert [route for route, _ in seen] == ["apply-template", "tokenize", "completions"] * 2
+
+
+def test_a_refused_thinking_count_is_estimated(monkeypatch) -> None:
+    client = _thinking_client(lambda request: httpx.Response(200, json={}))
+    refusal = ProviderError("refused", kind=ProviderErrorKind.BAD_REQUEST)
+
+    def _refuse(*_args, **_kwargs):
+        raise refusal
+
+    monkeypatch.setattr(client, "count_chat_prompt_tokens", _refuse)
+
+    tokens = client._prompt_tokens([{"role": "user", "content": "hi there"}], None, None, None)
+
+    assert tokens == estimate_tokens("hi there")

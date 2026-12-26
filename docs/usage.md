@@ -390,7 +390,9 @@ CLI; `mcp_sessions_enabled` governs the agent half independently.
 By default, turns that no longer fit the model's context window stop being
 sent. They stay on screen; a `context` gauge by the prompt shows the window
 filling, and a rule in the transcript marks where the model's view now
-begins.
+begins. The gauge and the trigger below use the chat model's own token count.
+When no local engine can count (a remote model, or no engine running), they
+use an estimate, and the gauge shows it as `~62%`.
 
 To keep the old context instead, turn on `chat_compaction` in Settings. When
 the window fills, lilbee folds the oldest turns into short notes the model
@@ -454,6 +456,15 @@ lilbee engine stop
 
 It reports whether anything was running, frees the GPU immediately, and is safe
 to run at any time.
+
+A stop signal, such as `kill` or the hangup of a closed terminal, makes the TUI,
+`lilbee mcp` and `lilbee acp` stop the engine and exit within 30 seconds. On
+Linux and macOS this also holds when the terminal is gone, with one exception:
+lilbee can miss two signals that arrive at the same moment. Send one more signal
+to end it. A later second signal ends lilbee at once. If an engine needs longer
+to stop, lilbee exits first and the engine ends about a second later. If the exit
+cuts a sync, the next sync does the rest. A TUI that you start with `nohup` keeps
+running when its terminal closes.
 
 ### Choose the engine
 
@@ -1520,10 +1531,12 @@ checks its digest. Packs exist for Apple silicon (Metal), NVIDIA on Linux and
 Windows (CUDA), AMD and Intel GPUs on Linux and Windows (Vulkan), AMD GPUs on
 Linux (ROCm), and x86_64 Linux and Windows (CPU). lilbee picks the CUDA pack
 when it finds a usable NVIDIA driver. Next it picks the ROCm pack for a Linux
-computer with a supported AMD GPU, then the Vulkan pack for an AMD or Intel GPU.
+computer with a supported AMD GPU, then the Vulkan pack for AMD or Intel graphics.
 The ROCm pack needs the NUMA library on the computer: install `numactl-libs` on
-Fedora and RHEL, or `libnuma1` on Debian and Ubuntu. Without it, the computer
-gets the Vulkan pack. The Vulkan pack needs the Vulkan loader on Linux:
+Fedora and RHEL, or `libnuma1` on Debian and Ubuntu. Without the library, an
+Instinct card (MI200, MI300 or MI350) gets the CPU pack, and a Radeon card gets
+the Vulkan pack. The ROCm pack is experimental: it was not run on an AMD GPU.
+The Vulkan pack needs the Vulkan loader on Linux:
 install `vulkan-loader` or `libvulkan1`. Without it, the computer gets the CPU
 pack. If you skip the command, lilbee runs the
 same install the first time a model needs an engine. A computer with no network
@@ -1531,7 +1544,7 @@ needs the pack copied into the `packs` folder of the engine cache by hand. The
 error from a failed download names the file to copy.
 
 **Your own engine.** No pack exists for Linux on ARM, Windows on ARM, or Intel
-Macs. On a computer with an AMD or Intel GPU that no pack can use, lilbee
+Macs. On a computer with AMD or Intel graphics that no pack can use, lilbee
 installs the CPU pack and logs a warning that names the GPU vendor. On those
 computers, use a bundled build, or run your own `llama-server`. Build `llama-server` from llama.cpp for your hardware. For ROCm,
 build with `GGML_HIP=ON`. For Vulkan, build with `GGML_VULKAN=ON`. Install

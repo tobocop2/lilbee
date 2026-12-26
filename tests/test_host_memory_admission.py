@@ -14,7 +14,7 @@ import pytest
 
 from lilbee.providers.fleet.devices import FleetDevice
 from lilbee.providers.fleet.engines import LLAMA
-from lilbee.providers.roles import RoleTarget, WorkerRole
+from lilbee.providers.roles import RunsOn, WorkerRole
 
 _GB = 1024**3
 _REF = "some-org/some-model"
@@ -323,7 +323,7 @@ class TestTheSpillWarningFollowsAdmission:
 
         card = FleetDevice(0, "CUDA", "card", total_vram, total_vram)
         placed = SimpleNamespace(
-            instances=(SimpleNamespace(role=WorkerRole.CHAT, target=RoleTarget.GPU),)
+            instances=(SimpleNamespace(role=WorkerRole.CHAT, runs_on=RunsOn.CARDS, devices=(0,)),)
         )
         planning._warn_spilled_roles(
             placed, {WorkerRole.CHAT}, {WorkerRole.CHAT: _REF}, {WorkerRole.CHAT: LLAMA}, [card]

@@ -7,6 +7,7 @@ import base64
 import contextlib
 import dataclasses
 import functools
+import itertools
 import json
 import logging
 import math
@@ -36,7 +37,9 @@ from lilbee.providers.base import (
     ChatToolResult,
     ChosenSeed,
     ClosableIterator,
+    CountUnavailableError,
     FinishReason,
+    PromptTooLongError,
     ProviderError,
     ProviderErrorKind,
     ReasoningDelta,
@@ -49,6 +52,7 @@ from lilbee.providers.base import (
     is_prompt_length_overflow,
 )
 from lilbee.providers.fleet.adapters import LLM_RERANK_CONCURRENCY
+from lilbee.providers.fleet.count_gate import ChatCountGate
 from lilbee.providers.fleet.engine_install import engine_install_hint
 from lilbee.providers.fleet.engines.base import RequestProfile, UpstreamCheck
 from lilbee.providers.fleet.normalize import ChatMessage, to_alternating
@@ -120,6 +124,8 @@ _EMBED_N_SEQ_MAX = 64
 # its encoded body stays within the limit less the margin, and cuts a single longer input.
 _EMBED_PAYLOAD_LIMIT = 2_000_000
 _EMBED_BODY_MARGIN = 4096
+# The engine's own count in the body that refuses a prompt past the window.
+_REFUSED_PROMPT_TOKENS = re.compile(r'"n_prompt_tokens"\s*:\s*(\d+)')
 # llama-swap's error body when the spawned llama-server exited before serving.
 _UPSTREAM_DIED_MARKER = "exited prematurely"
 # llama-swap's error body when a launch did not pass its health wait, and the wait in
@@ -821,6 +827,8 @@ _TRANSIENT_GATEWAY_STATUSES = frozenset({502, 503, 504})
 # config sizes for several lilbee processes at full load, so it is reported,
 # not re-sent.
 _RETRY_KINDS = frozenset({ProviderErrorKind.SERVER, ProviderErrorKind.PORT_CONFLICT})
+# The one kind a chat request sends again: a lost port race is rebuilt at once.
+_CHAT_RETRY_KINDS = frozenset({ProviderErrorKind.SERVER})
 # Error kinds that leave a template probe undetermined: the retry kinds plus a 429.
 _TRANSIENT_KINDS = _RETRY_KINDS | {ProviderErrorKind.RATE_LIMIT}
 _DONE_SENTINEL = "[DONE]"
@@ -921,6 +929,7 @@ def retry_on_gateway_error(
     retries: int = _GATEWAY_RETRIES,
     deadline: float | None = None,
     closing: threading.Event | None = None,
+    kinds: frozenset[ProviderErrorKind] = _RETRY_KINDS,
 ) -> _T:
     """Run *call*, retrying gateway errors and a lost port-bind race with capped backoff.
 
@@ -930,6 +939,7 @@ def retry_on_gateway_error(
     deadline; without one, *retries* bounds the attempts. Every other error,
     a 429 included, and the final still-failing response propagate. A *closing*
     event that is set ends the wait for the next try with ``TaskCancelledError``.
+    Only an error whose kind is in *kinds* is retried.
     """
     delay = _GATEWAY_BACKOFF_BASE_S
     attempt = 0
@@ -937,7 +947,7 @@ def retry_on_gateway_error(
         try:
             return call()
         except ProviderError as exc:
-            if exc.kind not in _RETRY_KINDS:
+            if exc.kind not in kinds:
                 raise
             attempt += 1
             exhausted = (
@@ -950,6 +960,10 @@ def retry_on_gateway_error(
             elif closing.wait(delay):
                 raise TaskCancelledError from None
             delay = min(delay * 2, _GATEWAY_BACKOFF_MAX_S)
+
+
+# Numbers each client, so no two clients ever share a serial.
+_CLIENT_SERIALS = itertools.count(1)
 
 
 class LlamaServerClient:
@@ -973,16 +987,20 @@ class LlamaServerClient:
         engine_log: Path | None = None,
         model_ref: str | None = None,
         profile: RequestProfile,
-        file_sampling: Mapping[str, Any] | None = None,
-        default_options: Mapping[str, Any] | None = None,
+        file_sampling: Callable[[], Mapping[str, Any]] = dict,
+        default_options: Callable[[], Mapping[str, Any]] = dict,
         load: Callable[[LlamaServerClient], None] | None = None,
+        count_gate: ChatCountGate | None = None,
     ) -> None:
+        # The clock of the chat token counts; without one, a count has no limit.
+        self._count_gate = count_gate or ChatCountGate(lambda: False)
         # The sampling values of the model file, for an engine that does not apply them.
-        self._file_sampling = dict(file_sampling or {})
+        self._file_sampling = file_sampling
         # The options a user chat request gets when neither it nor the model file sets them.
-        self._default_options = dict(default_options or {})
+        self._default_options = default_options
         # The request fields and native paths of this server's engine.
         self._profile = profile
+        self.serial = next(_CLIENT_SERIALS)
         self._base = base_url.rstrip("/")
         # The file this server's own engine writes its output to; None when the
         # launch writes none or no swap manager fronts the client (the self-check).
@@ -1057,6 +1075,8 @@ class LlamaServerClient:
         # thread: a reader blocked in iter_lines cannot see a cooperative
         # cancel flag, but a shutdown of its socket unblocks it with an error.
         self._active_streams: set[httpx.Response] = set()
+        # One event for each chat request that may wait to be sent again; a cancel sets them.
+        self._waiting_sends: set[threading.Event] = set()
         # Whether this server's chat template needs OpenAI tool exchanges reshaped
         # into strict user/assistant alternation. Determined lazily by a one-time
         # probe of the live template (see _prepare_chat_messages); None until then.
@@ -1130,9 +1150,10 @@ class LlamaServerClient:
         if resp.status_code == self._profile.context_overflow_status and (
             self._profile.context_overflow.search(body) or is_prompt_length_overflow(body)
         ):
-            raise ProviderError(
+            counted = _REFUSED_PROMPT_TOKENS.search(body)
+            raise PromptTooLongError(
                 _CONTEXT_OVERFLOW_TEXT,
-                kind=ProviderErrorKind.CONTEXT_OVERFLOW,
+                prompt_tokens=int(counted.group(1)) if counted else None,
             )
         # llama-swap answers 429 once its concurrency limit for the model is reached.
         # The swap config sizes that limit for several lilbee processes at full load,
@@ -1639,9 +1660,7 @@ class LlamaServerClient:
             watch = self._engine_limit(
                 payload, payload["messages"], tools, tool_choice, options, stream=False
             )
-            resp = self._http.post(_CHAT_PATH, json=payload)
-            self._raise_for_status(resp)
-            message = resp.json()["choices"][0]["message"]
+            message = self._post_chat(payload).json()["choices"][0]["message"]
         reasoning, content = _message_parts(
             message, self._profile.reasoning_field, self._lift_reasoning
         )
@@ -1725,9 +1744,7 @@ class LlamaServerClient:
         )
         with self._track():
             watch = self._engine_limit(payload, prepared, tools, tool_choice, options, stream=False)
-            resp = self._http.post(_CHAT_PATH, json=payload)
-            self._raise_for_status(resp)
-            body = dict(resp.json())
+            body = dict(self._post_chat(payload).json())
         choice = body["choices"][0]
         usage = _usage_from_body(body) or TokenUsage()
         message = choice["message"]
@@ -1761,6 +1778,43 @@ class LlamaServerClient:
             usage=usage,
             reasoning=reasoning,
         )
+
+    def _post_chat(self, payload: dict[str, Any]) -> httpx.Response:
+        """The reply to one non-streaming chat request; a gateway error is sent again."""
+
+        def _attempt() -> httpx.Response:
+            resp = self._http.post(_CHAT_PATH, json=payload)
+            self._raise_for_status(resp)
+            return resp
+
+        return self._until_answered(_attempt)
+
+    def _until_answered(self, send: Callable[[], _T]) -> _T:
+        """The result of the chat request *send*, sent again after a gateway error.
+
+        ``abort_streams`` and ``close`` end the wait for the next send with
+        ``TaskCancelledError``.
+        """
+        stop = threading.Event()
+        with self._in_flight_lock:
+            self._waiting_sends.add(stop)
+        try:
+            return retry_on_gateway_error(send, closing=stop, kinds=_CHAT_RETRY_KINDS)
+        finally:
+            with self._in_flight_lock:
+                self._waiting_sends.discard(stop)
+
+    def _end_waiting_sends(self) -> None:
+        """End the wait of each chat request that would be sent again; the caller holds the lock."""
+        for waiting in self._waiting_sends:
+            waiting.set()
+
+    @contextlib.contextmanager
+    def _answering_stream(self, payload: dict[str, Any]) -> Iterator[httpx.Response]:
+        """One open chat stream whose status is not an error."""
+        with self._http.stream("POST", _CHAT_PATH, json=payload) as resp:
+            self._raise_for_status(resp)
+            yield resp
 
     def chat_stream_items(
         self,
@@ -1849,8 +1903,11 @@ class LlamaServerClient:
                 watch = self._engine_limit(
                     payload, messages, tools, tool_choice, options, stream=True
                 )
-                with self._http.stream("POST", _CHAT_PATH, json=payload) as resp:
-                    self._raise_for_status(resp)
+                with contextlib.ExitStack() as opened:
+                    # A gateway error has no frame, so a stream is opened again before its first.
+                    resp = self._until_answered(
+                        lambda: opened.enter_context(self._answering_stream(payload))
+                    )
                     bounded = self._bound_body(resp)
                     self._abortable(resp)
                     for line in self._body_lines(resp):
@@ -2028,10 +2085,7 @@ class LlamaServerClient:
             return
         count = len(self._count_window_tokens(path, text))
         if count > self._chat_ctx:
-            raise ProviderError(
-                _CONTEXT_OVERFLOW_TEXT,
-                kind=ProviderErrorKind.CONTEXT_OVERFLOW,
-            )
+            raise PromptTooLongError(_CONTEXT_OVERFLOW_TEXT, prompt_tokens=count)
 
     def _count_window_tokens(self, path: str, text: str) -> list[int]:
         """Token ids of *text* from the engine's count route; a gateway error is retried.
@@ -2077,8 +2131,8 @@ class LlamaServerClient:
         asks for nothing and goes through. Any other format is refused, because the server
         ignores it.
         """
-        defaults = self._default_options if with_defaults else {}
-        given = {**defaults, **self._file_sampling, **(options or {})}
+        defaults = self._default_options() if with_defaults else {}
+        given = {**defaults, **self._file_sampling(), **(options or {})}
         wire = {self._profile.option_names.get(k, k): v for k, v in given.items()}
         # The thinking budget goes to the server under its own name, see _engine_limit.
         wire.pop(REASONING_OPTION, None)
@@ -2918,19 +2972,33 @@ class LlamaServerClient:
         add_special: bool = _TOKENIZE_ADD_SPECIAL,
     ) -> list[int]:
         """Token ids for *text*; a gateway error is retried like an embedding."""
+        body = _tokenize_body(text, parse_special=parse_special, add_special=add_special)
+        return retry_on_gateway_error(lambda: self._tokenize_once(body, None))
 
+    def _tokenize_once(self, body: dict[str, Any], limit: float | None) -> list[int]:
+        """Token ids of one tokenize request that waits *limit* seconds for each read."""
         path = self._require_route(self._profile.tokenize_path, "tokenize")
+        resp = self._post_count(path, body, limit)
+        self._raise_for_status(resp)
+        return self._reply_tokens(resp)
 
-        def _call() -> list[int]:
-            with PROCESS_HOLD.held():
-                resp = self._http.post(
-                    self._native_route(path),
-                    json=_tokenize_body(text, parse_special=parse_special, add_special=add_special),
-                )
-            self._raise_for_status(resp)
-            return list(resp.json()["tokens"])
+    def _post_count(self, path: str, body: dict[str, Any], limit: float | None) -> httpx.Response:
+        """Post *body* to a native route; with no *limit*, the client timeout holds."""
+        extra: dict[str, Any] = {} if limit is None else {"timeout": limit}
+        with PROCESS_HOLD.held():
+            return self._http.post(self._native_route(path), json=body, **extra)
 
-        return retry_on_gateway_error(_call)
+    def _reply_tokens(self, resp: httpx.Response) -> list[int]:
+        """The token ids of a tokenize reply; an unreadable one is no count."""
+        unreadable = f"{self._profile.label} sent a tokenize reply that cannot be read."
+        try:
+            tokens = resp.json()["tokens"]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise CountUnavailableError(unreadable) from exc
+        # isinstance: the reply is untyped JSON from the engine.
+        if not isinstance(tokens, list) or not all(isinstance(t, int) for t in tokens):
+            raise CountUnavailableError(unreadable)
+        return tokens
 
     def count_tokens(self, text: str) -> int:
         """Tokens in *text* under the server's tokenizer; ``NotImplementedError`` with no route."""
@@ -2938,6 +3006,19 @@ class LlamaServerClient:
         if tokens is None:
             raise NotImplementedError(_NO_COUNT_ROUTE_ERROR)
         return tokens
+
+    @property
+    def counts_tokens(self) -> bool:
+        """Whether this server's engine has a route that counts tokens."""
+        profile = self._profile
+        return profile.tokenize_path is not None or profile.input_count_path is not None
+
+    def count_chat_text_tokens(self, text: str) -> int | None:
+        """Tokens in *text* for a chat decision, or None when the engine has no route."""
+        if self._profile.tokenize_path is None:
+            return None
+        body = _tokenize_body(text)
+        return self._count_gate.run(lambda limit: len(self._tokenize_once(body, limit)))
 
     def count_text_tokens(self, text: str) -> int | None:
         """Tokens in *text* under the server's tokenizer, or None when the engine has no route."""
@@ -2968,45 +3049,40 @@ class LlamaServerClient:
         The template's role markers and its tool-call preamble are part of the
         prompt the model reads, so the rendered text is what gets tokenized.
         Special-token strings in the rendered text are parsed, matching how the
-        server tokenizes its own prompt.
+        server tokenizes its own prompt. The render sends the body the chat paths
+        build, messages reshaped to strict alternation when this server's template
+        needs it (see :meth:`_prepare_chat_messages`), so it cannot diverge from the
+        prompt a chat call prefills. The one-time template probes are part of the
+        count. Raises ``CountUnavailableError`` when the engine gives no count.
         """
         self._require_route(self._profile.tokenize_path, "tokenize")
-        rendered = self._render_chat_prompt(messages, tools, tool_choice, options)
-        return len(self._tokenize(rendered, parse_special=True))
 
-    def _render_chat_prompt(
-        self,
-        messages: Sequence[Mapping[str, Any]],
-        tools: Sequence[Mapping[str, Any]] | None,
-        tool_choice: str | dict[str, Any] | None,
-        options: dict[str, Any] | None,
-    ) -> str:
-        """The prompt text this server's template renders for a chat body.
+        def _count(limit: float | None) -> int:
+            payload = self._chat_payload(
+                self._prepare_chat_messages(messages), tools, tool_choice, options, stream=False
+            )
+            rendered = self._render_chat_prompt(payload, limit)
+            return len(self._tokenize_once(_tokenize_body(rendered, parse_special=True), limit))
 
-        Sends the body the chat paths build, messages reshaped to strict
-        alternation when this server's template needs it (see
-        :meth:`_prepare_chat_messages`), so the render cannot diverge from the
-        prompt a chat call prefills. Raises ``NotImplementedError`` when the
-        server has no such route, which is the one case a caller can answer with
-        an estimate instead.
+        return self._count_gate.run(_count)
+
+    def _render_chat_prompt(self, payload: dict[str, Any], limit: float | None) -> str:
+        """The prompt text this server's template renders for the chat body *payload*.
+
+        Raises ``NotImplementedError`` when the server has no such route.
         """
-        payload = self._chat_payload(
-            self._prepare_chat_messages(messages), tools, tool_choice, options, stream=False
-        )
-
-        def _call() -> str:
-            with PROCESS_HOLD.held():
-                resp = self._http.post(
-                    self._native_route(self._profile.apply_template_path), json=payload
-                )
-            if _route_is_absent(resp):
-                raise NotImplementedError(
-                    f"This inference engine has no {self._profile.apply_template_path} route."
-                )
-            self._raise_for_status(resp)
+        resp = self._post_count(self._profile.apply_template_path, payload, limit)
+        if _route_is_absent(resp):
+            raise NotImplementedError(
+                f"This inference engine has no {self._profile.apply_template_path} route."
+            )
+        self._raise_for_status(resp)
+        try:
             return str(resp.json()["prompt"])
-
-        return retry_on_gateway_error(_call)
+        except (ValueError, KeyError, TypeError) as exc:
+            raise CountUnavailableError(
+                f"{self._profile.label} sent a rendered prompt that cannot be read."
+            ) from exc
 
     def _detokenize(self, tokens: list[int]) -> str:
         """Text for *tokens*; a gateway error is retried like a tokenize call."""
@@ -3031,7 +3107,7 @@ class LlamaServerClient:
             self._active_streams.add(resp)
 
     def abort_streams(self) -> None:
-        """Sever every in-flight SSE response on this replica.
+        """Sever every in-flight SSE response on this replica, and end each wait to send again.
 
         Each socket is shut down. The shutdown sends the server a FIN, and
         llama-server stops generating when the connection drops. On Linux and
@@ -3051,6 +3127,7 @@ class LlamaServerClient:
         """
         unsevered: list[httpx.Response] = []
         with self._in_flight_lock:
+            self._end_waiting_sends()
             for resp in self._active_streams:
                 with contextlib.suppress(Exception):
                     if not _shut_down_socket(resp):
@@ -3062,6 +3139,8 @@ class LlamaServerClient:
     def close(self) -> None:
         """End any abortable chat, and close the underlying client if this instance created it."""
         self._closing.set()
+        with self._in_flight_lock:
+            self._end_waiting_sends()
         if self._owns_http:
             self._http.close()
 

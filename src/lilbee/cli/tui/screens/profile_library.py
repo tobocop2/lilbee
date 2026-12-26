@@ -22,6 +22,7 @@ from textual.widgets.option_list import Option
 from lilbee.app import profiles
 from lilbee.app.profiles import ProfileDiff
 from lilbee.cli.tui import messages as msg
+from lilbee.cli.tui.mount_guard import CallWhileOpen
 from lilbee.cli.tui.screens.profile_dialogs import (
     PathRequest,
     ProfilePathDialog,
@@ -153,7 +154,7 @@ def _without(catalog: ProfileCatalog, path: Path) -> ProfileCatalog:
     return replace(catalog, entries=tuple(e for e in catalog.entries if e.path != path))
 
 
-class ProfileLibrary(Dialog[None]):
+class ProfileLibrary(CallWhileOpen, Dialog[None]):
     """Lists every profile and applies, duplicates, renames, deletes, exports or imports one."""
 
     CSS_PATH: ClassVar[CSSPathType] = ["dialog.tcss", "profile_library.tcss"]

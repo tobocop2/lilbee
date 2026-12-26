@@ -83,7 +83,9 @@ class NerConceptsExtractor:
         """True when the spaCy pipeline is loadable. Cached, so this is cheap."""
         return (_shared_spacy().pipeline if quiet else _load_spacy()) is not None
 
-    def extract(self, chunks: list[SearchChunk]) -> list[ExtractedEntity]:
+    def extract(
+        self, chunks: list[SearchChunk], *, changed: set[str] | None = None
+    ) -> list[ExtractedEntity]:
         if not chunks:
             return []
         nlp = _load_spacy()

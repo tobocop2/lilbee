@@ -12,7 +12,6 @@ from pathlib import Path
 import libtmux
 
 from tests.e2e.terminal import (
-    KEY_PAUSE,
     LITERAL_PREFIX,
     POLL_PAUSE,
     SOCKET_NAME_CHARS,
@@ -81,14 +80,12 @@ class TmuxTerminal(Terminal):
             raise StepFailure("the TUI is not started")
         return self._pane
 
-    def send(self, keys: tuple[str, ...]) -> None:
-        for key in keys:
-            key_bytes(key)
-            if key.startswith(LITERAL_PREFIX):
-                self.pane.send_keys(key[len(LITERAL_PREFIX) :], enter=False, literal=True)
-            else:
-                self.pane.send_keys(key, enter=False)
-            time.sleep(KEY_PAUSE)
+    def _type(self, key: str) -> None:
+        key_bytes(key)
+        if key.startswith(LITERAL_PREFIX):
+            self.pane.send_keys(key[len(LITERAL_PREFIX) :], enter=False, literal=True)
+        else:
+            self.pane.send_keys(key, enter=False)
 
     def screen(self) -> str:
         return "\n".join(self.pane.capture_pane())

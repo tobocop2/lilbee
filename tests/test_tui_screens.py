@@ -10062,6 +10062,19 @@ class TestWikify:
         percent, detail, indeterminate = expected
         reporter.update.assert_called_once_with(percent, detail, indeterminate=indeterminate)
 
+    def test_the_bar_does_not_go_back_when_a_build_adds_turns(self):
+        from lilbee.cli.tui.screens.wiki import _build_progress
+
+        reporter = MagicMock()
+        reporter.is_set.return_value = False
+        on_progress = _build_progress(reporter)
+        for current, total in ((3, 4), (4, 8), (7, 8)):
+            on_progress(
+                EventType.WIKI_PAGE,
+                WikiPageEvent(label="doc.pdf", pages=1, current=current, total=total),
+            )
+        assert [c.args[0] for c in reporter.update.call_args_list] == [75, 75, 87]
+
     def test_unrelated_progress_events_are_ignored(self):
         from lilbee.cli.tui.screens.wiki import _build_progress
         from lilbee.runtime.progress import SetupProgressEvent

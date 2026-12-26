@@ -101,6 +101,7 @@ def test_a_connection_blip_after_an_old_failure_shows_no_notice(
     with pytest.raises(ProviderError, match="engine refused"):
         local.replan_fleet(wait=True)
     assert local.reload_notice() == RELOAD_FAILED_NOTICE
+    monkeypatch.setattr(local, "_acquire_engine", lambda _root: False)
     calls = {"n": 0}
 
     def _call() -> str:

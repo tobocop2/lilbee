@@ -21,6 +21,7 @@ from lilbee.providers.base import (
     VISION_CAPABILITY,
     ChatResult,
     ChatStreamItem,
+    CountUnavailableError,
     FinishReason,
     ProviderError,
     ProviderErrorKind,
@@ -515,14 +516,14 @@ def count_request_tokens(req: CanonicalChatRequest, *, canonical_model: str) -> 
 
     Hands the provider the arguments a chat call would send, so the count covers
     the chat template's role markers and tool preamble as well as the content.
-    A backend that cannot render or tokenize falls back to the estimate, and the
-    result carries which of the two answered. A request with images adds a fixed
-    cost for each image to the rendered count and is labelled an estimate.
+    A backend that cannot render or tokenize, or that gave no count, falls back to the
+    estimate, and the result carries which of the two answered. A request with images
+    adds a fixed cost for each image to the rendered count and is labelled an estimate.
     """
     kwargs = _provider_chat_kwargs(req, canonical_model)
     try:
         tokens = get_services().provider.count_chat_prompt_tokens(**kwargs)
-    except NotImplementedError:
+    except (NotImplementedError, CountUnavailableError):
         return PromptTokenCount(
             tokens=_estimate_prompt_tokens(
                 req, wire_messages=kwargs["messages"], canonical_model=canonical_model

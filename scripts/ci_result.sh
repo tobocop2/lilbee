@@ -6,11 +6,17 @@
 # skipped path filter would otherwise pass a run that tested nothing.
 #
 # Reads:
-#   NEEDS_JSON  the workflow's toJSON(needs)
+#   NEEDS_JSON         the workflow's toJSON(needs)
+#   DRAFT_INTEGRATION  "true" for a draft integration pull request, which runs no test
 #
 # Usage: ci_result.sh [job that must succeed]...
 
 set -euo pipefail
+
+if [ "${DRAFT_INTEGRATION:-}" = "true" ]; then
+  echo "::error::ci-result: the tests did not run because this pull request is a draft. Mark it ready for review, then close and reopen it or push a commit. A run started by hand tests the branch but does not count for the pull request."
+  exit 1
+fi
 
 needs="${NEEDS_JSON:?NEEDS_JSON is required}"
 

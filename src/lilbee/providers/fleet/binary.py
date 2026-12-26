@@ -219,17 +219,23 @@ def _resolve_helper(tool: EngineTool) -> Path:
     A missing helper takes the kind ``UNKNOWN``, so the sizing fallback does not report it
     as a model that is not installed.
     """
+    present = present_helper(tool)
+    return present if present is not None else _download_on_first_use(tool)
+
+
+def present_helper(tool: EngineTool) -> Path | None:
+    """llama-swap or gguf-parser as this computer has it now, or None; never installs."""
     bundled = _bundled_tool(tool)
     if bundled is not None:
         return bundled
-    installed = _installed_download(tool)
+    installed = installed_download(tool)
     if installed is not None:
         return installed
     found = shutil.which(tool.value)
-    if found is not None:
-        _warn_path_tool(tool, found)
-        return Path(found)
-    return _download_on_first_use(tool)
+    if found is None:
+        return None
+    _warn_path_tool(tool, found)
+    return Path(found)
 
 
 @functools.cache
@@ -246,20 +252,56 @@ def _warn_path_tool(tool: EngineTool, found: str) -> None:
     )
 
 
+def _configured_server() -> Path | None:
+    """The set llama-server, or None when none is set; raises when the path cannot serve."""
+    from lilbee.core.config import active_config
+
+    if not active_config().llama_server_path:
+        return None
+    configured = Path(active_config().llama_server_path)
+    try:
+        is_file = configured.is_file()
+    except OSError as exc:
+        raise ProviderError(
+            f"LILBEE_LLAMA_SERVER_PATH cannot be read: {configured} ({exc.strerror})."
+        ) from exc
+    if not is_file:
+        raise ProviderError(f"LILBEE_LLAMA_SERVER_PATH is not a file: {configured}")
+    return configured
+
+
+def wheel_supplies_server() -> bool:
+    """True when the engine wheel holds a llama-server."""
+    return _bundled_tool(EngineTool.LLAMA_SERVER) is not None
+
+
+def packs_supply_server() -> bool:
+    """True when no set path and no engine wheel supplies llama-server, so a pack can."""
+    from lilbee.core.config import active_config
+
+    set_path = active_config().llama_server_path
+    return not set_path and not wheel_supplies_server()
+
+
+def configured_server_refusal() -> str | None:
+    """Why the set llama-server cannot serve; None when it can or none is set."""
+    try:
+        _configured_server()
+    except ProviderError as exc:
+        return str(exc)
+    return None
+
+
 def _find_llama_server(
     pack: Callable[[EngineTool], Path | None],
 ) -> tuple[EngineSource, Path] | None:
     """The llama-server in launch order: configured file, wheel, *pack*'s answer, then PATH.
 
-    A configured path that is not a file raises ``ProviderError``. A refusal from *pack*
+    A configured path that cannot serve raises ``ProviderError``. A refusal from *pack*
     raises only when PATH has no llama-server.
     """
-    from lilbee.core.config import active_config
-
-    if active_config().llama_server_path:
-        configured = Path(active_config().llama_server_path)
-        if not configured.is_file():
-            raise ProviderError(f"LILBEE_LLAMA_SERVER_PATH is not a file: {configured}")
+    configured = _configured_server()
+    if configured is not None:
         return EngineSource.OVERRIDE, configured
     bundled = _bundled_tool(EngineTool.LLAMA_SERVER)
     if bundled is not None:
@@ -352,7 +394,7 @@ def _refused(tool: EngineTool, exc: Exception) -> ProviderError:
     return ProviderError(f"{tool.value} binary not found. {exc}{advice}", kind=kind)
 
 
-def _installed_download(tool: EngineTool) -> Path | None:
+def installed_download(tool: EngineTool) -> Path | None:
     """The installed download of *tool*, or ``None``; total, so a lookup never fails on it."""
     # circular: tool_install -> binary
     from lilbee.providers.fleet import tool_install

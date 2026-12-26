@@ -1383,7 +1383,7 @@ class TestBootstrapChromium:
 
         monkeypatch.setattr("lilbee.crawler.bootstrap.chromium_installed", lambda: False)
         # Stub the runner so the test doesn't need a real playwright install
-        # (regular `test` job runs without crawler extras).
+        # (the unit test jobs run without crawler extras).
         monkeypatch.setattr(
             "lilbee.crawler.bootstrap._resolve_playwright_runner",
             lambda: (["/fake/node", "/fake/cli.js"], {}),
@@ -1497,7 +1497,7 @@ class TestResolvePlaywrightRunner:
     ) -> None:
         """Inject a fake ``playwright._impl._driver`` into sys.modules.
 
-        The regular ``test`` CI job runs without lilbee[crawler]; stubbing
+        The CI unit test jobs run without lilbee[crawler]; stubbing
         sys.modules keeps the test importable on every lane.
         """
         playwright = types.ModuleType("playwright")

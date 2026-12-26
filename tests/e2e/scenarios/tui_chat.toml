@@ -120,6 +120,7 @@ screen_contains = ["lilbee 0."]
 kind = "tui"
 keys = ["literal:/version", "Enter"]
 wait_for = "lilbee 0."
+wait_gone = true
 [scenario.steps.expect]
 screen_contains = ["lilbee 0."]
 
@@ -153,11 +154,18 @@ screen_not_contains = ["Slash Commands"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["F2", "literal:version", "Enter", "Enter"]
+keys = ["F2", "literal:version"]
+wait_for = "Slash Commands"
+[scenario.steps.expect]
+screen_contains = ["Slash Commands", "/version"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:\r\r"]
 wait_for = "lilbee 0."
+wait_gone = true
 [scenario.steps.expect]
 screen_contains = ["lilbee 0."]
-screen_not_contains = ["Slash Commands"]
 
 [[scenario.steps]]
 kind = "tui"

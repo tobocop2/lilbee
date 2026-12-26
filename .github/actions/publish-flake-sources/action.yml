@@ -58,7 +58,8 @@ runs:
 
     - name: Validate flake against new sources
       shell: bash
-      run: nix flake check --all-systems
+      # Parallel evaluation can fail with "path ... is not valid".
+      run: nix flake check --option eval-cores 1 --all-systems
 
     # The checkout's deploy key pushes the branch; GH_TOKEN opens the pull request.
     - name: Open the pin pull request

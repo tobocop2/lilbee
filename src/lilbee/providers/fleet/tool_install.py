@@ -7,6 +7,7 @@ import os
 import shutil
 import stat
 import tarfile
+import threading
 import zipfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -49,7 +50,7 @@ from lilbee.providers.fleet.engine_store import (
 )
 from lilbee.providers.fleet.first_use import RefusedInstalls
 from lilbee.providers.fleet.host_caps import HostCaps
-from lilbee.providers.gguf_meta import forget_unanswered_reads
+from lilbee.providers.gguf_meta import forget_failed_runs
 from lilbee.runtime.cancellation import CancelSignal
 
 log = logging.getLogger(__name__)
@@ -161,6 +162,8 @@ TOOL_REFUSALS = (
 """The errors that stop a tool install for a reason the user can act on."""
 
 _refusals = RefusedInstalls()
+# One first-use install of a tool at a time; the callers that wait get its result.
+_first_use_locks: Mapping[EngineTool, threading.Lock] = {tool: threading.Lock() for tool in TOOLS}
 
 
 def _root() -> Path:
@@ -299,7 +302,7 @@ def install_tool(
 
     A copy of the release file in the packs folder is used with no download. The file is copied
     into the stage folder, hashed as it is copied, and read only from that copy. An installed
-    tool also drops the unanswered parser reads and the remembered refusal.
+    tool also drops the failed parser runs and the remembered refusal.
     """
     pinned = TOOLS[tool]
     cell, asset = tool_asset(tool, runnable.session_host())
@@ -308,7 +311,7 @@ def install_tool(
         found = installed_tool(tool)
         if found is None:
             found = _install_release(tool, cell, asset, on_progress, on_retry, cancel)
-    forget_unanswered_reads()
+    forget_failed_runs()
     _refusals.forget(_refusal_key(tool))
     return found
 
@@ -366,9 +369,10 @@ def tool_on_first_use(tool: EngineTool) -> Path:
     if found is not None:
         return found
     key = _refusal_key(tool)
-    _refusals.raise_if_refused(key)
-    try:
-        return install_tool(tool)
-    except TOOL_REFUSALS as exc:
-        _refusals.remember(key, exc)
-        raise
+    with _first_use_locks[tool]:
+        _refusals.raise_if_refused(key)
+        try:
+            return install_tool(tool)
+        except TOOL_REFUSALS as exc:
+            _refusals.remember(key, exc)
+            raise

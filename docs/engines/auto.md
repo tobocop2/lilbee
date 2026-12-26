@@ -90,7 +90,9 @@ The hardware also decides which llama.cpp build installs from a pack:
 
 lilbee tries the rows from the top. A computer with an NVIDIA card that fails the CUDA
 check gets the next build that fits. The ROCm build needs `libnuma` and a card of one
-of the gfx targets that the pack carries.
+of the gfx targets that the pack carries. If such a card is there and `libnuma` is
+missing, lilbee installs the CPU build. The log and `engine list` then name the library,
+the command that installs it and `lilbee engine install llama.cpp`.
 
 ## When a choice cannot run
 

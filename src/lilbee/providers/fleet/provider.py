@@ -21,7 +21,7 @@ import re
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Hashable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Generic, Literal, NamedTuple, NoReturn, TypeVar, overload
@@ -46,6 +46,8 @@ from lilbee.providers.base import (
     GENERATION_RESERVE_TOKENS,
     SERVER_STOPPING_MESSAGE,
     VISION_CAPABILITY,
+    CountUnavailableError,
+    PromptTooLongError,
     ProviderError,
     ProviderErrorKind,
     byte_token_estimate,
@@ -76,6 +78,7 @@ from lilbee.providers.fleet.contract import (
     decoded_launches,
     vision_slots_cover,
 )
+from lilbee.providers.fleet.count_gate import ChatCountGate
 from lilbee.providers.fleet.engines.base import EngineAdapter, RequestProfile, serves
 from lilbee.providers.fleet.engines.choice import shipped_adapter
 from lilbee.providers.fleet.gpu_backends.process_memory import HeldMemory
@@ -116,7 +119,12 @@ from lilbee.providers.warm_progress import (
     WarmProgressTracker,
     is_active_warm,
 )
-from lilbee.providers.windowing import ChatCount, fit_chat_window
+from lilbee.providers.windowing import (
+    ChatCount,
+    estimated_count,
+    fit_chat_window,
+    shorter_window,
+)
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 from lilbee.runtime.daemon_call import DaemonCall
 from lilbee.runtime.engine_lock import (
@@ -224,6 +232,9 @@ _VISION_REPEAT_LINE_MIN_CHARS = 8
 # How often a waiter blocked on full replicas re-polls their health: an
 # unhealthy replica re-admits itself by cool-down expiry, which notifies nobody.
 _DISPATCH_HEALTH_RECHECK_S = 0.5
+# How often a prompt that the engine refuses as too long is cut by its size; the next
+# cut leaves the smallest prompt.
+_LENGTH_CUTS = 3
 _T = TypeVar("_T")
 _Item = TypeVar("_Item")
 # The replicas that answered inside a lazy warm owner's scope; None outside one.
@@ -993,40 +1004,57 @@ def _retry_on_other_replica(
         retry.release()
 
 
-def _file_sampling_of(
-    profile: RequestProfile, role: WorkerRole, launch: InstanceLaunch
-) -> dict[str, float | int]:
-    """The model file's sampling values, for a chat engine that does not apply them itself.
-
-    Read once when the client is built, so a request never reads the header.
-    """
-    if role is not WorkerRole.CHAT or profile.applies_file_sampling:
-        return {}
+def _chat_model_file(role: WorkerRole, launch: InstanceLaunch) -> Path | None:
+    """The model file of a chat *launch*, or None for another role or an unresolved model."""
+    if role is not WorkerRole.CHAT:
+        return None
     from lilbee.providers.engine_params import resolve_model_path
-    from lilbee.providers.gguf_meta import file_sampling_options, read_gguf_metadata
 
     try:
-        return file_sampling_options(read_gguf_metadata(resolve_model_path(launch.model)))
+        return resolve_model_path(launch.model)
     except ProviderError:
+        return None
+
+
+class _ModelFileHeader:
+    """The header values of a chat model file, kept from the first read that has them.
+
+    The first read may install the metadata reader. A later one, made for a request,
+    uses only what is here.
+    """
+
+    def __init__(self, model_file: Path | None) -> None:
+        self._model_file = model_file
+        self._values = self._read(install=True)
+
+    def __call__(self) -> dict[str, str] | None:
+        if self._values is None:
+            self._values = self._read(install=False)
+        return self._values
+
+    def _read(self, *, install: bool) -> dict[str, str] | None:
+        from lilbee.providers.gguf_meta import read_gguf_metadata, starts_with_gguf_magic
+
+        if self._model_file is None or not starts_with_gguf_magic(self._model_file):
+            return None
+        return read_gguf_metadata(self._model_file, install=install)
+
+
+def _file_sampling_of(profile: RequestProfile, header: _ModelFileHeader) -> dict[str, float | int]:
+    """The model file's sampling values, for a chat engine that does not apply them itself."""
+    if profile.applies_file_sampling:
         return {}
+    from lilbee.providers.gguf_meta import file_sampling_options
+
+    return file_sampling_options(header())
 
 
-def _default_options_of(role: WorkerRole, launch: InstanceLaunch) -> dict[str, float]:
+def _default_options_of(header: _ModelFileHeader) -> dict[str, float]:
     """The options a user chat request gets from a small model file that sets no penalty itself.
 
-    Read once when the client is built. A file that is not a GGUF, or that has no
-    readable parameter count, gets none.
+    A file that is not a GGUF, or that has no readable parameter count, gets none.
     """
-    if role is not WorkerRole.CHAT:
-        return {}
-    from lilbee.providers.engine_params import resolve_model_path
-    from lilbee.providers.gguf_meta import read_gguf_metadata, starts_with_gguf_magic
-
-    try:
-        path = resolve_model_path(launch.model)
-    except ProviderError:
-        return {}
-    meta = read_gguf_metadata(path) if starts_with_gguf_magic(path) else None
+    meta = header()
     if meta is None or "sampling_repeat_penalty" in meta:
         return {}
     count = meta.get("parameter_count")
@@ -1127,6 +1155,20 @@ def _raise_if_restarted(client: LlamaServerClient, exc: BaseException) -> None:
         return
     if isinstance(exc, StreamInterruptedError) or is_connection_failure(exc):
         raise _EngineRestartedError(message) from exc
+
+
+def _request_of(err: BaseException) -> httpx.Request | None:
+    """The request that *err*, or the HTTP error behind it, failed on; None if unnamed."""
+    cause: BaseException | None = err
+    # isinstance: a ProviderError keeps the HTTP error it reports as its cause.
+    while cause is not None and not isinstance(cause, httpx.HTTPError):
+        cause = cause.__cause__
+    if cause is None:
+        return None
+    try:
+        return cause.request
+    except RuntimeError:
+        return None
 
 
 def _final_attempt(call: Callable[[], _T]) -> _T:
@@ -1244,16 +1286,11 @@ def _tell_listeners(listeners: tuple[Callable[[WorkerRole], None], ...], role: W
             log.warning("A spawn listener failed for the %s role", role.value, exc_info=True)
 
 
-@functools.lru_cache(maxsize=32)
-def _supports_tools_cached(path_str: str, _mtime_ns: int, _size: int) -> bool:
-    """Memoised tool-template probe keyed on the GGUF's path, mtime and size.
-
-    The mtime and size args participate in the cache key only; a re-quantised file at
-    the same path invalidates automatically because its mtime or size changes.
-    """
+def _template_supports_tools(path: Path) -> bool:
+    """Whether the chat template of the GGUF at *path* renders tools."""
     from lilbee.providers.gguf_meta import read_gguf_metadata
 
-    meta = read_gguf_metadata(Path(path_str))
+    meta = read_gguf_metadata(path)
     if not isinstance(meta, dict):
         return False
     template = meta.get("chat_template")
@@ -1793,6 +1830,18 @@ def _reaper_unloads_weights(engine_dir: Path) -> bool:
     return kept_warm and kernel_arbitrates_locks(engine_dir)
 
 
+def _prompt_budget(ctx: int, options: Mapping[str, Any] | None) -> int:
+    """The tokens a prompt may take of the *ctx* window, for a request with *options*.
+
+    A ``num_predict`` past the default is a ceiling on the answer, not a claim on prompt
+    space: the server stops at the context edge. So it is capped to the default room;
+    an agent that reserves most of the window would otherwise lose its whole history.
+    """
+    requested = (options or {}).get("num_predict")
+    reserve = min(requested, GENERATION_RESERVE_TOKENS) if requested else None
+    return prompt_token_budget(ctx, reserve)
+
+
 class FleetProvider:
     """Routes every role to the managed llama-server fleet (a fleet-of-one on one box)."""
 
@@ -1958,10 +2007,10 @@ class FleetProvider:
         self._failed_starts: dict[WorkerRole, Exception] = {}
         # How the last fleet work ended.
         self._reload_failed = False
-        # Roles the running reload pass may still bring a server back for: every role
-        # from the start of a pass until its plan is known, then the planned
-        # restarts. Empty when no pass runs. A request for any other role does not
-        # wait for the pass.
+        # Roles the running fleet work may still bring a server for: every role during
+        # a build and from the start of a reload pass until its plan is known, then
+        # the planned restarts. Empty when no work runs. A request for any other role
+        # does not wait for the work.
         self._reload_owed: frozenset[WorkerRole] = frozenset()
         # Notified when a pass ends, when it publishes its plan and when it adopts
         # a group, so a request waiting for its role's server wakes at the change
@@ -2147,9 +2196,9 @@ class FleetProvider:
         changes what it wants and reads the field in one lock hold, so a request either
         reaches this loop or starts the next one. A failed pass with a later write runs
         again, since the fresh plan can succeed; any other failure ends the work. The
-        owed roles clear in the lock hold that finds no further forced pass. Each step
-        reads the published Config, or the Config of a library call,
-        with the chat model of a running trial in place of its own.
+        owed roles clear in the lock hold that ends the work. Each step reads the
+        published Config, or the Config of a library call, with the chat model of a
+        running trial in place of its own.
         """
         step: Callable[[], None] | None = None
         failure: BaseException | None = None
@@ -2162,12 +2211,10 @@ class FleetProvider:
                     if step != self._build_fleet:
                         log.error("The engine reload failed: %s", failure)
                     step = None
-                if step == self._forced_pass:
-                    self._reload_owed = frozenset(WorkerRole)
-                else:
-                    self._reload_owed = frozenset()
-                    self._reload_done.notify_all()
+                # Every step can bring a server for any role, a build as well as a reload pass.
+                self._reload_owed = frozenset() if step is None else frozenset(WorkerRole)
                 if step is None:
+                    self._reload_done.notify_all()
                     self._end_fleet_work(failure)
                     break
                 seen = self._writes_wanted
@@ -2824,6 +2871,7 @@ class FleetProvider:
             self._asked_roles.add(role)
             engine = self._engine_of(role_launches[0])
             profile = engine.request_profile(role)
+            header = _ModelFileHeader(_chat_model_file(role, role_launches[0]))
             # token_cap truncates oversize embed/rerank inputs to the per-slot context
             # (the in-process backstop); the longer timeout covers a cold upstream load.
             self._clients[role] = [
@@ -2840,9 +2888,11 @@ class FleetProvider:
                     engine_log=_output_log_of(engine, launch, swap.log_path),
                     model_ref=launch.model,
                     profile=profile,
-                    file_sampling=_file_sampling_of(profile, role, launch),
-                    default_options=_default_options_of(role, launch),
+                    file_sampling=functools.partial(_file_sampling_of, profile, header),
+                    default_options=functools.partial(_default_options_of, header),
                     load=functools.partial(load_role, role),
+                    # One gate for each client, so a new launch or model has the whole limit.
+                    count_gate=ChatCountGate(functools.partial(self.role_ready, role)),
                 )
                 for launch in role_launches
             ]
@@ -2957,38 +3007,42 @@ class FleetProvider:
         before raising so a transient llama-swap restart recovers transparently.
         The same rebuild runs for a role whose server a reload stopped and could
         not start again.
-        A request that lands while a reload restarts the role's group waits, up to
-        ``_RELOAD_GAP_WAIT_S``, until the role has clients or the reload will not
-        bring the role back. A teardown on another thread can empty the fleet after
-        the check below passes, so a fleet that was running and is now empty goes
-        through the check once more. A fleet that never started does not.
+        A request that lands while a reload or a build owes the role waits, up to
+        ``_RELOAD_GAP_WAIT_S``, until the role has clients or the work will not
+        bring the role. Another thread can lose the fleet after the check below
+        passes, so a fleet that was running and is now empty goes through the check
+        and the wait once more. A fleet that never started does not.
         """
         had_fleet = self._ensure_fleet((role,))
+        clients = self._owed_clients(role)
         with self._lock:
-            # The reload dropped this role's group and has not adopted the new one.
-            settled = self._reload_done.wait_for(
-                lambda: bool(self._clients.get(role)) or role not in self._reload_owed,
-                _RELOAD_GAP_WAIT_S,
-            )
-            clients = self._clients.get(role)
-            if not clients and not settled:
-                stuck = role in self._stuck_roles
-                message = _restart_message(role) if stuck else _reload_timeout_message(role)
-                raise ProviderError(message)
             swap = self._swap_for(role)
             fleet_is_empty = not self._swaps
             start_failed = role in self._failed_starts
         if not clients and fleet_is_empty and had_fleet:
             self._ensure_fleet((role,))
-            with self._lock:
-                clients = self._clients.get(role)
+            clients = self._owed_clients(role)
         if not clients and (start_failed or (swap is not None and not swap.is_live())):
             self._rebuild_role(role)
             with self._lock:
-                clients = self._clients.get(role)
+                clients = self._clients.get(role, [])
         if not clients:
             self._raise_no_clients(role)
         return list(clients)
+
+    def _owed_clients(self, role: WorkerRole) -> list[LlamaServerClient]:
+        """*role*'s clients, after a wait while the fleet work owes them; empty when none come."""
+        with self._lock:
+            settled = self._reload_done.wait_for(
+                lambda: bool(self._clients.get(role)) or role not in self._reload_owed,
+                _RELOAD_GAP_WAIT_S,
+            )
+            clients = self._clients.get(role, [])
+            if not clients and not settled:
+                stuck = role in self._stuck_roles
+                message = _restart_message(role) if stuck else _reload_timeout_message(role)
+                raise ProviderError(message)
+            return list(clients)
 
     def _raise_no_clients(self, role: WorkerRole) -> NoReturn:
         """Raise the user-facing error for *role* having no server."""
@@ -3013,12 +3067,12 @@ class FleetProvider:
     def _await_vision_clients(
         self, cancel: CancelSignal | None, page_deadline: float | None
     ) -> None:
-        """Wait while a reload owes vision clients; never builds.
+        """Wait while a reload or a build owes vision clients; never starts a build.
 
         The wait ends at *page_deadline* (a ``time.monotonic`` value), or, for a page
         with no limit, ``vision_load_budget_s`` after the wait starts (0: no wait).
-        Raises when *cancel* is set, when vision has no clients and no reload brings
-        any, or when the reload still owes them at the end of the wait.
+        Raises when *cancel* is set, when vision has no clients and no fleet work
+        brings any, or when the work still owes them at the end of the wait.
         """
         deadline: float | None = None
         with self._lock:
@@ -3048,9 +3102,9 @@ class FleetProvider:
         A vanished engine (it died, or its owner restarted its group) surfaces as
         ProviderErrorKind.CONNECTION, or as a raw httpx transport error when the
         proxy itself is gone (nothing listening to answer with a status). Membership
-        is still held, so dropping the swap refs and retrying sends the call through
-        _ensure_fleet, which rediscovers the new proxy ports or rebuilds. One retry
-        only; a second failure surfaces to the caller.
+        is still held, so one build replaces the fleet: it rediscovers the new proxy
+        ports or starts new servers. One retry only; a second failure surfaces to the
+        caller.
 
         A ProviderErrorKind.CAPACITY failure is the engine dying on load because
         the estimate was too optimistic. Retrying it unchanged respawns the same
@@ -3059,6 +3113,8 @@ class FleetProvider:
         to take (a user-pinned context, or already at the floor) the failure
         surfaces instead: a retry that asks for the same thing is a crash loop.
         """
+        with self._lock:
+            asked = [] if role is None else list(self._clients.get(role, []))
         try:
             return call()
         except (ProviderError, httpx.TransportError) as err:
@@ -3079,15 +3135,15 @@ class FleetProvider:
             # count this process's own hold as a live user. The retry uses every dir
             # held now, so a dir it did not bind again is released when it ends.
             with self._dirs_held():
-                self._drop_swap_refs()
                 # An owner that restarted its fleet for new settings wrote them first.
-                # With no group held, the replan the take starts returns at once, and
-                # the retry plans on the new settings, so it binds the restarted fleet.
-                # When the retry reaches the slot before the owner rebuilds, the ladder
-                # waits for that rebuild (see _acquire_in_dir) instead of overflowing.
+                # The take comes before the drop, so the build that the drop starts plans
+                # on the new settings and binds the restarted fleet. When it reaches the
+                # slot before the owner rebuilds, the ladder waits for that rebuild (see
+                # _acquire_in_dir) instead of overflowing.
                 if self._config_refresh is not None:
                     self._config_refresh()
-                return _final_attempt(call)
+                retry = functools.partial(self._call_replaced, call, err, role, asked)
+                return _final_attempt(retry)
 
     def _left_working(self, err: BaseException, role: WorkerRole) -> bool:
         """Whether *err* timed out on a server that keeps working on the request it left.
@@ -3426,6 +3482,61 @@ class FleetProvider:
                     _watch_bound_engine(engine_dir)
                     log.info("Engine left warm at %s (last user out)", engine_dir)
 
+    def _call_replaced(
+        self,
+        call: Callable[[], _T],
+        err: BaseException,
+        role: WorkerRole | None,
+        asked: list[LlamaServerClient],
+    ) -> _T:
+        """Replace the fleet that *err* lost, unless it is replaced already, and run *call*.
+
+        A build that finds no server ends the request, so one loss costs one build.
+        """
+        work = self._replace_lost_fleet(err, role, asked)
+        if work is not None:
+            self._join_fleet_work(work)
+            with self._lock:
+                absent = not self._swaps and self._fleet_work is None
+            if absent and role is not None:
+                self._raise_no_clients(role)
+        return call()
+
+    def _replace_lost_fleet(
+        self, err: BaseException, role: WorkerRole | None, asked: list[LlamaServerClient]
+    ) -> DaemonCall[None] | None:
+        """Drop the fleet and start the build that replaces it, in one lock hold.
+
+        So a request never finds an empty fleet that no work fills. The drop waits for
+        the running fleet work, which owns the map; a wait that ends on a server stop or
+        at the limit raises and keeps the map. None when *role* has another server than
+        the one that failed: the retry reaches it. An error that names no request failed
+        on one of *asked*, the clients of *role* before the call.
+        """
+        request = _request_of(err)
+
+        def replaced() -> bool:
+            now = [] if role is None else self._clients.get(role, [])
+            if not now:
+                return role in self._reload_owed
+            if request is not None:
+                return not any(client.sent(request) for client in now)
+            return bool(asked) and not any(client in asked for client in now)
+
+        with self._lock:
+            self._reload_done.wait_for(
+                lambda: self._fleet_work is None or self._stop_waiting or replaced(),
+                _FLEET_WAIT_S,
+            )
+            if replaced() or not self._swaps or self._shut_down:
+                return None
+            if self._fleet_work is not None:
+                raise _fleet_wait_error(stopping=self._stop_waiting)
+            self._drop_swap_refs()
+            self._reload_owed = frozenset(WorkerRole)
+            self._build_wanted = True
+            return self._start_fleet_work()
+
     def _drop_swap_refs(self, *, close_all: bool = False) -> None:
         """Clear every group's swap/clients and the chat capacity so the next call rebuilds.
 
@@ -3437,20 +3548,12 @@ class FleetProvider:
         busy ones stay retired for a later pass.
 
         *close_all* is the terminal-shutdown path, where nothing will read again and
-        whatever remains must actually be closed. Any other drop waits, in the same
-        hold, until no fleet work runs: a reload or a build owns the map while it runs,
-        and a drop inside its drain would orphan the groups it keeps. A drop whose
-        wait ends on a server stop or at the fleet-work limit raises the error that a
-        fleet-work join gives then, and the map stays as it is.
+        whatever remains must actually be closed. Any other drop runs in a hold of
+        ``_lock`` that found no fleet work: a reload or a build owns the map while it
+        runs, and a drop inside its drain would orphan the groups it keeps.
         """
         doomed: list[LlamaServerClient] = []
         with self._lock:
-            if not close_all:
-                self._reload_done.wait_for(
-                    lambda: self._fleet_work is None or self._stop_waiting, _FLEET_WAIT_S
-                )
-                if self._fleet_work is not None:
-                    raise _fleet_wait_error(stopping=self._stop_waiting)
             live = [client for pool in self._clients.values() for client in pool]
             pools = [(self._role_dir(role), pool) for role, pool in self._clients.items()]
             self._swaps = {}
@@ -3826,38 +3929,34 @@ class FleetProvider:
 
         with self._chat_model_held(model) as hold, self._lazy_warm_scope():
             self._require_clients(WorkerRole.CHAT)
-            messages = self._fit_chat_context(
-                messages, tools, options, model or str(active_config().chat_model), tool_choice
-            )
             # Translate options exactly as the in-process path did (validate via
             # LLMOptions, num_predict -> max_tokens, drop num_ctx) so the server
             # honors the same generation settings; a raw passthrough would drop
             # num_predict and leak the load-only num_ctx.
             server_options = chat_options_to_kwargs(options) or None
-            if stream:
+
+            def _stream(kept: list[ChatMessage]) -> ClosableIterator[ChatStreamItem]:
                 # The first frame is pulled eagerly so a dead proxy fails inside
                 # _with_rediscover; a failure past the first frame surfaces to the
                 # caller as a retry error, and rediscovery covers the next call.
-                return self._with_rediscover(
-                    lambda: _stream_reserved(
-                        self._chat_pool(hold),
-                        lambda client: client.chat_stream_items(
-                            messages,
-                            tools=tools,
-                            tool_choice=tool_choice,
-                            options=server_options,
-                            with_defaults=not internal,
-                        ),
+                return _stream_reserved(
+                    self._chat_pool(hold),
+                    lambda client: client.chat_stream_items(
+                        kept,
+                        tools=tools,
+                        tool_choice=tool_choice,
+                        options=server_options,
+                        with_defaults=not internal,
                     ),
-                    role=WorkerRole.CHAT,
                 )
-            return self._with_rediscover(
-                lambda: _call_reserved(
+
+            def _answer(kept: list[ChatMessage]) -> ChatResult:
+                return _call_reserved(
                     self._chat_pool(hold),
                     lambda client: reply_of(
                         functools.partial(
                             client.chat_result,
-                            messages,
+                            kept,
                             tools=tools,
                             tool_choice=tool_choice,
                             options=server_options,
@@ -3865,9 +3964,12 @@ class FleetProvider:
                         ),
                         internal=internal,
                     ),
-                ),
-                role=WorkerRole.CHAT,
-            )
+                )
+
+            served = model or str(active_config().chat_model)
+            if stream:
+                return self._send_fitted(_stream, messages, tools, options, served, tool_choice)
+            return self._send_fitted(_answer, messages, tools, options, served, tool_choice)
 
     def chat_with_tools(
         self,
@@ -3884,23 +3986,66 @@ class FleetProvider:
 
         with self._chat_model_held(model) as hold, self._lazy_warm_scope():
             self._require_clients(WorkerRole.CHAT)
-            messages = self._fit_chat_context(
-                messages, tools, options, model or str(active_config().chat_model), tool_choice
-            )
             server_options = chat_options_to_kwargs(options) or None
-            return self._with_rediscover(
-                lambda: _call_reserved(
+
+            def _answer(kept: list[ChatMessage]) -> ChatToolResult:
+                return _call_reserved(
                     self._chat_pool(hold),
                     lambda client: client.chat_tools(
-                        messages,
+                        kept,
                         tools=tools,
                         tool_choice=tool_choice,
                         options=server_options,
                         with_defaults=not internal,
                     ),
-                ),
-                role=WorkerRole.CHAT,
-            )
+                )
+
+            served = model or str(active_config().chat_model)
+            return self._send_fitted(_answer, messages, tools, options, served, tool_choice)
+
+    def _send_fitted(
+        self,
+        send: Callable[[list[ChatMessage]], _T],
+        messages: list[ChatMessage],
+        tools: list[dict[str, Any]] | None,
+        options: dict[str, Any] | None,
+        model: str,
+        tool_choice: str | dict[str, Any] | None,
+    ) -> _T:
+        """*send* the turns that fit the window, fewer again when the engine finds them too long.
+
+        *send* raises a refusal before it returns a reply or a stream, so no word has
+        reached the caller. The refusal surfaces once the smallest prompt has it.
+        """
+        kept = self._fit_chat_context(messages, tools, options, model, tool_choice)
+        cuts = 0
+        while True:
+            try:
+                return self._with_rediscover(functools.partial(send, kept), role=WorkerRole.CHAT)
+            except PromptTooLongError as refusal:
+                shorter = self._cut_refused(
+                    kept, tools, options, refusal, smallest=cuts >= _LENGTH_CUTS
+                )
+                if shorter is None:
+                    raise
+                log.info("The engine refused the prompt as too long; sending fewer turns")
+                kept = shorter
+                cuts += 1
+
+    def _cut_refused(
+        self,
+        sent: list[ChatMessage],
+        tools: list[dict[str, Any]] | None,
+        options: dict[str, Any] | None,
+        refusal: PromptTooLongError,
+        *,
+        smallest: bool,
+    ) -> list[ChatMessage] | None:
+        """Fewer turns of the refused prompt *sent*, or None when none can go."""
+        if not self._chat_ctx:
+            return None
+        budget = 0 if smallest else _prompt_budget(self._chat_ctx, options)
+        return shorter_window(sent, tools, budget, refusal.prompt_tokens)
 
     def _fit_chat_context(
         self,
@@ -3928,22 +4073,16 @@ class FleetProvider:
         # a real per-slot context is always positive, so skip windowing.
         if not self._chat_ctx:
             return messages
-        # An output reservation only ever buys the prompt MORE room, never less:
-        # a num_predict past the default is a ceiling on what the model may
-        # generate, not a claim on prompt space, and llama-server stops at the
-        # context edge regardless. Capping it here rather than retrying after a
-        # failed fit is the difference between a policy and a rescue -- an agent
-        # reserving most of the window leaves a budget of a few dozen tokens, in
-        # which the final turn still "fits" while the whole conversation is
-        # silently evicted.
-        requested = (options or {}).get("num_predict")
-        reserve = min(requested, GENERATION_RESERVE_TOKENS) if requested else None
-        budget = prompt_token_budget(self._chat_ctx, reserve)
+        budget = _prompt_budget(self._chat_ctx, options)
         count = self._chat_count(tools, tool_choice, options)
         try:
             result = fit_chat_window(messages, tools, budget, count)
         except NotImplementedError:
             result = fit_chat_window(messages, tools, budget, None)
+        except CountUnavailableError as exc:
+            log.debug("Fitting the turns by an estimate: %s", exc)
+            # Only the engine refuses a prompt that an estimate finds too long.
+            return fit_chat_window(messages, tools, budget, estimated_count(tools)).messages
         if not result.fits:
             raise ProviderError(
                 f"Prompt of about {result.prompt_tokens} tokens exceeds the "
@@ -3997,6 +4136,14 @@ class FleetProvider:
         pool = self._live_pool(WorkerRole.EMBED)
         return _call_with_failover(pool, lambda client: client.embed(texts))
 
+    def embed_count_key(self) -> Hashable | None:
+        """The embed clients' serials; None with no client or with estimated counts."""
+        with self._lock:
+            clients = self._clients.get(WorkerRole.EMBED, [])
+            if not clients or not all(client.counts_tokens for client in clients):
+                return None
+            return tuple(client.serial for client in clients)
+
     def count_tokens(self, text: str) -> int:
         """Exact token count of *text* under the embedding model's tokenizer.
 
@@ -4010,16 +4157,21 @@ class FleetProvider:
         return _call_with_failover(pool, lambda client: client.count_tokens(text))
 
     def count_chat_text_tokens(self, text: str) -> int | None:
-        """Tokens in *text* under the chat server's tokenizer, or None with no tokenize route.
+        """Tokens in *text* under the configured chat model's tokenizer, or None.
 
         Runs against the chat role, not the embed role that :meth:`count_tokens` uses, so
-        retrieval budgets with the tokenizer of the model that reads the prompt.
+        retrieval budgets with the tokenizer of the model that reads the prompt. None with
+        no tokenize route and while another model is served. ``CountUnavailableError``
+        when the engine gives no count.
         """
+        with self._lock:
+            if not self._chat_serves(canonical_ref(str(active_config().chat_model))):
+                return None
         with self._lazy_warm_scope():
             return self._with_rediscover(
                 lambda: _call_reserved(
                     self._live_pool(WorkerRole.CHAT),
-                    lambda client: client.count_text_tokens(text),
+                    lambda client: client.count_chat_text_tokens(text),
                 ),
                 role=WorkerRole.CHAT,
             )
@@ -4244,12 +4396,7 @@ class FleetProvider:
         if path.is_dir():
             self._adopt_engine(WorkerRole.CHAT)
             return True
-        try:
-            stat = path.stat()
-            mtime_ns, size = stat.st_mtime_ns, stat.st_size
-        except OSError:
-            mtime_ns = size = 0
-        return _supports_tools_cached(str(path), mtime_ns, size)
+        return _template_supports_tools(path)
 
     def warm_up_pool(self) -> None:
         """Pre-load every configured role off the caller's thread (idempotent).

@@ -601,7 +601,7 @@ def test_a_call_in_flight_over_an_owner_restart_rebinds_on_the_new_value(
     monkeypatch.setattr(peer, "_config_refresh", take_the_owner_write, raising=False)
     assert peer._with_rediscover(_call_failing_once_then_binding(peer)) is True
     assert built == []  # no private fleet: the peer bound the owner's
-    assert takes == [False]  # once, after the drops
+    assert takes == [True]  # once, before the drop starts the build
     assert set(peer._swaps) == set(states)
     assert all(swap.bound for swap in peer._swaps.values())
 

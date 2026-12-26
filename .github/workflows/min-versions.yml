@@ -5,6 +5,8 @@ name: Minimum versions
 # each direct dependency to its lowest allowed release and runs the full suite.
 # A pull request that changes pyproject.toml runs it. The weekly run catches code
 # that starts to use a newer API without a change to pyproject.toml.
+# A draft pull request from an integration/* branch does not run it. After it is marked
+# ready for review, a reopen or a push does.
 on:
   pull_request:
     branches: [main]
@@ -24,6 +26,8 @@ permissions:
 
 jobs:
   min-versions:
+    if: >-
+      !(github.event_name == 'pull_request' && github.event.pull_request.draft && startsWith(github.head_ref, 'integration/'))
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:

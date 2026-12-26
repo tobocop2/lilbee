@@ -8,3 +8,13 @@ FleetDrawer {
     border-left: $rail-heavy $primary;
     padding: 0 1;
 }
+
+/* The drawer is too narrow for one line per role: the replica stepper wraps. */
+FleetDrawer FleetBody .role-row {
+    layout: vertical;
+    height: auto;
+}
+
+FleetDrawer FleetBody .rep-stepper {
+    padding-left: 9;
+}

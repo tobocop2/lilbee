@@ -41,6 +41,7 @@ class EngineBackend(StrEnum):
     ROCM = "rocm"
     METAL = "metal"
     SYCL = "sycl"
+    OPENVINO = "openvino"
     VULKAN = "vulkan"
     CPU = "cpu"
     UNKNOWN = "unknown"
@@ -64,6 +65,16 @@ class RoleTarget(StrEnum):
     AUTO = "auto"
     CPU = "cpu"
     GPU = "gpu"
+    NPU = "npu"
+
+
+class RunsOn(StrEnum):
+    """Where the placement runs one instance."""
+
+    CARDS = "cards"
+    OWN_GPU = "own_gpu"
+    SHARED_POOL = "shared_pool"
+    CPU = "cpu"
     NPU = "npu"
 
 

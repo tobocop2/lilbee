@@ -5,7 +5,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Hashable, Mapping
 from typing import TYPE_CHECKING, Any, Literal, overload
 
 from lilbee.app.engine_choice import resolve_engines
@@ -181,6 +181,12 @@ class RoutingProvider(LLMProvider):
         ref = parse_model_ref(require_role_ref(active_config().embedding_model, WorkerRole.EMBED))
         self._announce(WorkerRole.EMBED, ref)
         return self._pick_backend(ref).embed(texts)
+
+    def embed_count_key(self) -> Hashable | None:
+        """The configured embedder and the local servers that count for it."""
+        local = self._local_embedder()
+        served = None if local is None else local.embed_count_key()
+        return None if served is None else (active_config().embedding_model, served)
 
     def count_tokens(self, text: str) -> int:
         ref = parse_model_ref(require_role_ref(active_config().embedding_model, WorkerRole.EMBED))

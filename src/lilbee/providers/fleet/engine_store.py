@@ -298,7 +298,7 @@ class EngineFolderError(OSError):
     def __str__(self) -> str:
         # circular: choice imports engine_store
         from lilbee.catalog.runnable import session_host
-        from lilbee.providers.fleet.engines.choice import install_offered
+        from lilbee.providers.fleet.engines.choice import install_acts
 
         # A file in the place of a folder is damage with the usual fix, as a denied read is.
         usual = (PermissionError, NotADirectoryError)
@@ -312,7 +312,7 @@ class EngineFolderError(OSError):
                 f"lilbee cannot read the engines folder {self.folder}. Correct its "
                 f"permissions and run the command again."
             )
-        offered = install_offered(self.engine, session_host())
+        offered = install_acts(self.engine, session_host())
         install = f" and run 'lilbee engine install {self.engine}'" if offered else ""
         return (
             f"The engine folder {self.folder} holds no build that lilbee can read. If its "

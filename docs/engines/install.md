@@ -52,7 +52,9 @@ With `--json`, the CLI, the MCP tool and the REST route return the same five fie
 - `engines_folder`: the path that the `Engines folder:` line shows.
 
 Each build in `builds` has a `not_run_on` field with the devices of its own cell.
-It also has a `differs_from_pin` field. The field is `true` for a build that is not the build the pin names for this computer. lilbee runs only the pin build, so a build that differs stays on disk and runs nothing. If the pin build of the engine is installed too, `engine list` ends the line of the other build with `, differs from the pin`. If the pin build is missing, see below. The Engines tab shows the same words, and keeps Remove on that row.
+It also has a `differs_from_pin` field. The field is `true` for a build that is not the build the pin names for this computer. A build that differs stays on disk and runs nothing. If the pin build of the engine is installed too, `engine list` ends the line of the other build with `, differs from the pin`. If the pin build is missing, see below. The Engines tab shows the same words, and keeps Remove on that row.
+
+A llama.cpp pack of the pin version and backend with another checksum is the one exception. If lilbee runs its `llama-server` from that pack, the pack keeps serving until you install the listed pack, and `engine list` prints the command `lilbee engine install llama.cpp`. If `LILBEE_LLAMA_SERVER_PATH` is set or lilbee has a bundled engine wheel, that pack does not serve and `engine list` does not mark it.
 
 If lilbee has no record of an engine on a device, the engine is experimental
 there and the line ends with `, experimental: not run on <device>`. The list then
@@ -129,7 +131,7 @@ with server-sent events. It needs `allow_http_engines`. The events are:
 A refusal arrives as an `error` event, because the install runs after the stream opens. The
 route answers 409 while an install of the same engine runs. Other engines install in parallel.
 A client that closes the stream stops the download. The engine stays reserved until the
-download ends. The engine routes answer 200. The pull and add streams answer 201.
+download ends. The engine routes answer 200. The pull and add streams answer 200.
 
 `POST /api/engines/install/cancel` takes `{"engine": "ENGINE"}`, stops the install of that
 engine and answers `{"engine": "ENGINE", "cancelling": true}`. The stream then ends with
@@ -142,10 +144,9 @@ and a note: the build stays, and the router that starts it is missing. The route
 After a launch, lilbee compares the memory that the engine used with its own
 estimate. An engine that serves `GET /memory` answers this directly. Upstream
 llama.cpp has no `GET /memory` (upstream pull request 26130 is open). Every
-llama.cpp pack is built from an upstream release, so today all 9 pack cells
-read the memory from the startup log of the engine. No pack serves
-`GET /memory`. A `llama-server` that you build from the lilbee source pin
-serves `GET /memory`.
+llama.cpp pack is built from the source that lilbee pins, a fork that has
+`GET /memory`, so every pack serves it. A `llama-server` that does not serve
+`GET /memory`, such as an upstream build, is read from its startup log.
 
 <!-- readback-cells:start -->
 | Pack cell | Memory readback |
@@ -165,10 +166,14 @@ serves `GET /memory`.
 
 lilbee looks for `llama-server` in this order: the path in
 `LILBEE_LLAMA_SERVER_PATH`, the `lilbee-engine-llama-cpp` wheel, the llama.cpp
-pack, and then `PATH`. If there is no wheel, lilbee installs the pack on first use.
+pack, and then `PATH`. If there is no wheel and no path is set, lilbee installs the pack on
+first use.
 A `llama-server` on `PATH` runs only when the pack is absent and cannot install, and
 lilbee logs a warning that names the reason. To run your own build, set
-`LILBEE_LLAMA_SERVER_PATH`. To run the pack instead of the wheel, remove the wheel
+`LILBEE_LLAMA_SERVER_PATH`. If that path is not a file or lilbee cannot read it, a launch
+stops and names the reason, and `engine list` shows the same line.
+`lilbee engine install llama.cpp` then stops with the same reason. Correct or clear the
+path. To run the pack instead of the wheel, remove the wheel
 with `pip uninstall lilbee-engine-llama-cpp`, then run `lilbee engine install`.
 
 ### Install from a local pack
@@ -313,3 +318,11 @@ version, the backend, the size, the state, and the roles that use it. Move to a 
 and press Enter to install the engine, or to remove an installed build. Remove asks
 first, and names the roles when a role uses the engine. An install runs as a task in
 the task bar.
+
+If every llama.cpp pack on disk differs from the pin, the tab also shows a llama.cpp row
+that installs the listed pack. A pack of another version or backend stays until you remove
+it. The install replaces a pack of the same version and backend. The row does not show if
+lilbee has an engine wheel or if `LILBEE_LLAMA_SERVER_PATH` is set, because the pack would
+not run. The `bundled` row is the `llama-server` from outside the packs: the engine
+wheel, `LILBEE_LLAMA_SERVER_PATH` or `PATH`. It does not show when a pack serves, or when
+the set path does not work.

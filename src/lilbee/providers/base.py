@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Hashable, Iterator
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, overload, runtime_checkable
@@ -218,6 +218,18 @@ class StructuredOutputRefusedError(ProviderError):
 
     def __init__(self, message: str) -> None:
         super().__init__(message, kind=ProviderErrorKind.BAD_REQUEST)
+
+
+class PromptTooLongError(ProviderError):
+    """The engine refused a prompt past its window; *prompt_tokens* is its count, if named."""
+
+    def __init__(self, message: str, *, prompt_tokens: int | None = None) -> None:
+        super().__init__(message, kind=ProviderErrorKind.CONTEXT_OVERFLOW)
+        self.prompt_tokens = prompt_tokens
+
+
+class CountUnavailableError(ProviderError):
+    """The engine gave no usable token count, so the caller estimates."""
 
 
 class EmbeddingOverflowError(ProviderError):
@@ -449,6 +461,10 @@ class LLMProvider(Protocol):
         """Embed a batch of texts, return list of vectors."""
         ...
 
+    def embed_count_key(self) -> Hashable | None:
+        """Names what counts embed tokens now; None when a count must not be reused."""
+        return None
+
     def count_tokens(self, text: str) -> int:
         """Exact token count of *text* under the embedding model's tokenizer.
 
@@ -461,8 +477,8 @@ class LLMProvider(Protocol):
     def count_chat_text_tokens(self, text: str) -> int | None:
         """Tokens in *text* under the chat model's tokenizer, or None with no tokenize route.
 
-        Retrieval budgets the prompt with this count. None sends it back to
-        the character rule.
+        Retrieval budgets the prompt with this count. None and
+        ``CountUnavailableError`` send it back to the character rule.
         """
         return None
 
@@ -483,21 +499,21 @@ class LLMProvider(Protocol):
         the first call against a fresh replica may issue the same one-token
         template probe :meth:`chat` issues, so this can block for a cold start.
         Raise ``NotImplementedError`` when the backend cannot render or
-        tokenize, and the caller estimates instead with
-        :meth:`estimate_chat_tokens`.
+        tokenize, and ``CountUnavailableError`` when it gave no count. In both
+        cases the caller estimates instead with :meth:`estimate_chat_tokens`.
         """
         ...
 
     def estimate_chat_tokens(self, text: str, *, model: str | None = None) -> int:
         """Tokens *text* takes for the chat model *model*, never fewer than the real count.
 
-        Called when :meth:`count_chat_prompt_tokens` raised ``NotImplementedError``,
-        for the request text without the chat template. *model* defaults to the
-        configured chat model. A backend that has no tokenizer of the model's own,
-        or whose tokenizer reports a load or count error, answers with the default,
-        the UTF-8 byte count. Any other exception from the tokenizer is raised. A
-        backend's first call for a model may load that model's tokenizer, so it can
-        block.
+        Called when :meth:`count_chat_prompt_tokens` raised ``NotImplementedError`` or
+        ``CountUnavailableError``, for the request text without the chat template.
+        *model* defaults to the configured chat model. A backend that has no tokenizer of
+        the model's own, or whose tokenizer reports a load or count error, answers with
+        the default, the UTF-8 byte count. Any other exception from the tokenizer is
+        raised. A backend's first call for a model may load that model's tokenizer, so it
+        can block.
         """
         return byte_token_estimate(text)
 

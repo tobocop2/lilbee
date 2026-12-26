@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import queue
 import re
 import selectors
 import signal
@@ -15,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -1772,6 +1774,8 @@ def test_a_second_ctrl_c_in_a_loop_owned_loop_force_quits(monkeypatch, loop_fact
             signal.raise_signal(signal.SIGINT)
             await until(lambda: forced)
             assert first_press_forced == []
+            # A real force quit ends the process here; the recorded one lets both callbacks run.
+            await until(lambda: len(loop_signals) == 2)
 
     try:
         stop_on_interrupt()
@@ -1915,6 +1919,408 @@ def test_a_wakeup_descriptor_closed_while_the_loop_signals_is_cleared_after_them
             error = raised
         assert error is None
         assert signal.set_wakeup_fd(-1) == -1
+
+
+_POSIX_LOOP = pytest.mark.skipif(
+    sys.platform == "win32", reason="No signal ends a lock wait of the Windows main thread"
+)
+
+
+def _until(condition: Callable[[], bool], seconds: float = 5.0) -> bool:
+    """Poll *condition* off the main thread; False when it stays false for *seconds*."""
+    deadline = time.monotonic() + seconds
+    while not condition():
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.005)
+    return True
+
+
+def _run_with_a_blocked_main_thread(
+    during: Callable[[], None],
+    loop_factory: Callable[[], asyncio.AbstractEventLoop] = asyncio.SelectorEventLoop,
+) -> int | str | None:
+    """Run *during* on a thread while the loop's thread waits in a full queue; return the exit."""
+    full: queue.Queue[None] = queue.Queue(maxsize=1)
+    full.put(None)
+
+    def meanwhile() -> None:
+        try:
+            if _until(lambda: bool(full.not_full._waiters)):
+                during()
+        finally:
+            full.get()
+
+    other = threading.Thread(target=meanwhile)
+
+    async def blocked() -> None:
+        with loop_takes_signals(asyncio.get_running_loop()):
+            other.start()
+            full.put(None)
+            await asyncio.sleep(10)
+
+    try:
+        with (
+            pytest.raises(SystemExit) as raised,
+            asyncio.Runner(loop_factory=loop_factory) as runner,
+        ):
+            runner.run(blocked())
+    finally:
+        other.join(timeout=10)
+    return raised.value.code
+
+
+def _terminate() -> None:
+    os.kill(os.getpid(), signal.SIGTERM)
+
+
+def _record_exits(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int]]:
+    """Set a short exit limit, and record the end of the process in place of it."""
+    ends: list[tuple[str, int]] = []
+    monkeypatch.setattr(services_mod, "_EXIT_LIMIT_S", 0.4)
+    monkeypatch.setattr(services_mod, "_EXIT_FLUSH_S", 0.2)
+    monkeypatch.setattr(
+        services_mod, "_exit_now", lambda status, note: ends.append(("flush", status))
+    )
+    monkeypatch.setattr(services_mod.os, "_exit", lambda status: ends.append(("end", status)))
+    return ends
+
+
+def _limit_threads() -> list[threading.Thread]:
+    return [thread for thread in threading.enumerate() if thread.name == "exit-limit"]
+
+
+@_POSIX_LOOP
+@pytest.mark.parametrize("loop_factory", _LOOPS)
+def test_a_terminate_reaches_the_stop_while_the_main_thread_waits(loop_factory):
+    """The stop runs at once, not when the wait of the main thread ends."""
+    provider = _install_stub_services()
+    install_engine_lifecycle_hooks()
+    stopped: list[bool] = []
+
+    def during() -> None:
+        _terminate()
+        stopped.append(services_mod._lifecycle.wait_stopped(3))
+
+    code = _run_with_a_blocked_main_thread(during, loop_factory)
+
+    assert stopped == [True]
+    assert code == 128 + signal.SIGTERM
+    provider.shutdown.assert_called_once()
+
+
+@_POSIX_LOOP
+def test_a_second_terminate_force_quits_while_the_main_thread_waits(monkeypatch):
+    _install_stub_services()
+    forced: list[int] = []
+    monkeypatch.setattr(services_mod, "_force_quit_from_handler", forced.append)
+    install_engine_lifecycle_hooks()
+    seen: list[list[int]] = []
+
+    def during() -> None:
+        _terminate()
+        _until(lambda: services_mod._lifecycle.stop_requested, 3)
+        seen.append(list(forced))
+        _terminate()
+        _until(lambda: bool(forced), 3)
+        seen.append(list(forced))
+
+    _run_with_a_blocked_main_thread(during)
+    _join_teardown()
+
+    assert seen == [[], [128 + signal.SIGTERM]]
+
+
+@_POSIX_LOOP
+def test_the_exit_limit_ends_a_blocked_process(monkeypatch):
+    _install_stub_services()
+    ends = _record_exits(monkeypatch)
+    install_engine_lifecycle_hooks()
+    in_time: list[bool] = []
+
+    def during() -> None:
+        _terminate()
+        in_time.append(_until(lambda: len(ends) == 2, 3))
+
+    _run_with_a_blocked_main_thread(during)
+    _join_teardown()
+
+    assert in_time == [True]
+    assert ends == [("flush", 128 + signal.SIGTERM), ("end", 128 + signal.SIGTERM)]
+
+
+@_POSIX_LOOP
+def test_the_exit_limit_ends_a_process_whose_log_flush_hangs(monkeypatch):
+    """The blocked main thread can hold the lock of a log handler, which the flush waits for."""
+    _install_stub_services()
+    ends = _record_exits(monkeypatch)
+    release = threading.Event()
+    monkeypatch.setattr(services_mod, "_exit_now", lambda status, note: release.wait(10))
+    install_engine_lifecycle_hooks()
+
+    def during() -> None:
+        _terminate()
+        _until(lambda: bool(ends), 3)
+
+    try:
+        _run_with_a_blocked_main_thread(during)
+    finally:
+        release.set()
+    _join_teardown()
+
+    assert ends == [("end", 128 + signal.SIGTERM)]
+
+
+def test_the_count_and_the_flush_of_the_exit_limit_take_30_seconds(monkeypatch):
+    """docs/usage.md promises the 30 seconds, so this test holds the real values."""
+    ends: list[int] = []
+    limit = services_mod._ExitLimit()
+    limit.count_down(128 + signal.SIGTERM)
+    limit._ended = MagicMock()
+    limit._ended.wait.return_value = False
+    flush = MagicMock()
+    monkeypatch.setattr(services_mod.threading, "Thread", MagicMock(return_value=flush))
+    monkeypatch.setattr(services_mod.os, "_exit", ends.append)
+
+    limit._run()
+
+    (count_s,) = limit._ended.wait.call_args.args
+    (flush_s,) = flush.join.call_args.args
+    assert count_s + flush_s == 30.0
+    assert ends == [128 + signal.SIGTERM]
+
+
+def test_a_second_count_does_not_end_the_exit_limit(monkeypatch):
+    ends = _record_exits(monkeypatch)
+    limit = services_mod._ExitLimit()
+    limit.start()
+
+    limit.count_down(128 + signal.SIGTERM)
+    limit.count_down(128 + signal.SIGINT)
+
+    assert _until(lambda: len(ends) == 2)
+    assert ends == [("flush", 128 + signal.SIGTERM), ("end", 128 + signal.SIGTERM)]
+
+
+@pytest.mark.parametrize("loop_factory", _LOOPS)
+def test_a_second_signal_inside_the_handler_of_the_first_ends_the_process(
+    monkeypatch, loop_factory
+):
+    """The second one ends the process at once, and the limit of the first one still counts."""
+    _install_stub_services()
+    ends = _record_exits(monkeypatch)
+    install_engine_lifecycle_hooks()
+    ask_server = services_mod.request_server_exit
+    second = [signal.SIGTERM]
+
+    def interrupted(status: int) -> bool:
+        if second:
+            signal.raise_signal(second.pop())
+        return ask_server(status)
+
+    monkeypatch.setattr(services_mod, "request_server_exit", interrupted)
+
+    async def serve() -> None:
+        with loop_takes_signals(asyncio.get_running_loop()):
+            signal.raise_signal(signal.SIGTERM)
+            await asyncio.sleep(10)
+
+    with pytest.raises(SystemExit), asyncio.Runner(loop_factory=loop_factory) as runner:
+        runner.run(serve())
+    _join_teardown()
+
+    status = 128 + signal.SIGTERM
+    assert _until(lambda: len(ends) == 3)
+    assert ends == [("end", status), ("flush", status), ("end", status)]
+
+
+_TERMINATED_LOOP_CHILD = """
+import asyncio
+import signal
+
+from lilbee.app.services import install_engine_lifecycle_hooks, loop_takes_signals
+
+
+async def _main() -> None:
+    with loop_takes_signals(asyncio.get_running_loop()):
+        signal.raise_signal(signal.SIGTERM)
+        await asyncio.sleep(60)
+
+
+install_engine_lifecycle_hooks()
+asyncio.run(_main())
+"""
+
+
+def test_a_healthy_process_does_not_wait_for_the_exit_limit(tmp_path):
+    """The interpreter joins no limit thread: the exit ends first, so no limit note appears."""
+    script = tmp_path / "terminated_loop.py"
+    script.write_text(_TERMINATED_LOOP_CHILD, encoding="utf-8")
+
+    ended = subprocess.run(
+        [sys.executable, str(script)],
+        env=clean_env(tmp_path),
+        capture_output=True,
+        encoding="utf-8",
+        timeout=90,
+    )
+
+    assert ended.returncode == 128 + signal.SIGTERM, ended.stderr
+    assert services_mod._LIMIT_NOTE not in ended.stderr
+    assert services_mod._STRAGGLER_NOTE not in ended.stderr
+
+
+@pytest.mark.parametrize("loop_factory", _LOOPS)
+def test_the_exit_limit_still_counts_after_the_loop_ended(monkeypatch, loop_factory):
+    """The rest of the exit can wait for ever too, so the end of the loop does not end the count."""
+    _install_stub_services()
+    ends = _record_exits(monkeypatch)
+    install_engine_lifecycle_hooks()
+
+    async def serve() -> None:
+        with loop_takes_signals(asyncio.get_running_loop()):
+            signal.raise_signal(signal.SIGTERM)
+            await asyncio.sleep(10)
+
+    with pytest.raises(SystemExit), asyncio.Runner(loop_factory=loop_factory) as runner:
+        runner.run(serve())
+    _join_teardown()
+
+    assert _until(lambda: len(ends) == 2)
+    assert ends == [("flush", 128 + signal.SIGTERM), ("end", 128 + signal.SIGTERM)]
+
+
+def test_a_reset_ends_a_running_exit_limit(monkeypatch):
+    _install_stub_services()
+    ends = _record_exits(monkeypatch)
+    monkeypatch.setattr(services_mod, "_EXIT_LIMIT_S", 30.0)
+    install_engine_lifecycle_hooks()
+
+    async def serve() -> None:
+        with loop_takes_signals(asyncio.get_running_loop()):
+            signal.raise_signal(signal.SIGTERM)
+            await asyncio.sleep(10)
+
+    with pytest.raises(SystemExit), asyncio.Runner() as runner:
+        runner.run(serve())
+    _join_teardown()
+    counting = _limit_threads()
+    services_mod._lifecycle.reset()
+
+    assert len(counting) == 1
+    assert _limit_threads() == []
+    assert ends == []
+
+
+@pytest.mark.parametrize("loop_factory", _LOOPS)
+def test_no_signal_starts_no_exit_limit(monkeypatch, loop_factory):
+    """Each run without a signal takes its thread away and puts the handlers back."""
+    ends = _record_exits(monkeypatch)
+    install_engine_lifecycle_hooks()
+    routed = signal.getsignal(signal.SIGTERM)
+    during: list[int] = []
+
+    async def quiet() -> None:
+        with loop_takes_signals(asyncio.get_running_loop()):
+            during.append(len(_limit_threads()))
+
+    for _run in range(2):
+        with asyncio.Runner(loop_factory=loop_factory) as runner:
+            runner.run(quiet())
+        assert _limit_threads() == []
+        assert signal.getsignal(signal.SIGTERM) == routed
+
+    assert during == [1, 1]
+    assert not _until(lambda: bool(ends), 0.6)
+
+
+def test_a_plain_handler_signal_starts_no_exit_limit(monkeypatch):
+    """``serve`` and a one-shot command keep their own exit."""
+    _install_stub_services()
+    ends = _record_exits(monkeypatch)
+    install_engine_lifecycle_hooks()
+
+    with pytest.raises(SystemExit):
+        signal.raise_signal(signal.SIGTERM)
+    _join_teardown()
+
+    assert _limit_threads() == []
+    assert not _until(lambda: bool(ends), 0.6)
+
+
+def test_the_loop_signals_off_the_main_thread_change_nothing():
+    """Only the main thread sets handlers, so a loop on another thread starts no exit limit."""
+    install_engine_lifecycle_hooks()
+    routed = signal.getsignal(signal.SIGTERM)
+    inside: list[tuple[object, int]] = []
+
+    async def body() -> None:
+        with loop_takes_signals(asyncio.get_running_loop()):
+            inside.append((signal.getsignal(signal.SIGTERM), len(_limit_threads())))
+
+    def run() -> None:
+        with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+            runner.run(body())
+
+    other = threading.Thread(target=run)
+    other.start()
+    other.join(timeout=10)
+
+    assert inside == [(routed, 0)]
+    assert signal.getsignal(signal.SIGTERM) == routed
+
+
+@pytest.mark.parametrize("loop_factory", _LOOPS)
+def test_a_signal_that_the_loop_ends_before_still_exits_with_its_status(monkeypatch, loop_factory):
+    """The stop has begun, so the end of the loop raises the exit that no callback raised."""
+    provider = _install_stub_services()
+    forced: list[int] = []
+    monkeypatch.setattr(services_mod, "_force_quit_from_handler", forced.append)
+    install_engine_lifecycle_hooks()
+
+    async def last_step() -> None:
+        with loop_takes_signals(asyncio.get_running_loop()):
+            signal.raise_signal(signal.SIGTERM)
+
+    with pytest.raises(SystemExit) as raised, asyncio.Runner(loop_factory=loop_factory) as runner:
+        runner.run(last_step())
+    _join_teardown()
+
+    assert raised.value.code == 128 + signal.SIGTERM
+    assert forced == []  # a callback that runs after the block is not a second signal
+    provider.shutdown.assert_called_once()
+
+
+def test_two_signals_that_python_reports_as_one_still_force_quit(monkeypatch):
+    """Python runs one handler for two signals in one C call, and the loop runs two callbacks."""
+    _install_stub_services()
+    forced: list[int] = []
+    monkeypatch.setattr(services_mod, "_force_quit_from_handler", forced.append)
+    install_engine_lifecycle_hooks()
+    lifecycle = services_mod._lifecycle
+
+    lifecycle.on_signal_in_loop(signal.SIGTERM, None)
+    with pytest.raises(SystemExit):
+        lifecycle.on_loop_signal(signal.SIGTERM)
+    after_one = list(forced)
+    lifecycle.on_loop_signal(signal.SIGTERM)
+    _join_teardown()
+
+    assert after_one == []
+    assert forced == [128 + signal.SIGTERM]
+
+
+def test_a_signal_that_only_the_loop_saw_stops_the_process():
+    """A signal between the loop's handler and the plain one reaches only the callback."""
+    provider = _install_stub_services()
+    install_engine_lifecycle_hooks()
+
+    with pytest.raises(SystemExit) as raised:
+        services_mod._lifecycle.on_loop_signal(signal.SIGTERM)
+    _join_teardown()
+
+    assert raised.value.code == 128 + signal.SIGTERM
+    provider.shutdown.assert_called_once()
 
 
 def test_the_thread_seam_lists_the_running_threads():

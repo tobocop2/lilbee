@@ -30,7 +30,13 @@ from lilbee.providers.fleet.planning import (
     resolve_placement_plan,
 )
 from lilbee.providers.model_ref import parse_model_ref
-from lilbee.providers.roles import ROLE_REGISTRY, EngineBackend, RoleTarget, WorkerRole
+from lilbee.providers.roles import (
+    ROLE_REGISTRY,
+    EngineBackend,
+    RoleTarget,
+    RunsOn,
+    WorkerRole,
+)
 from lilbee.providers.warm_progress import WarmPhase, WarmProgress, is_active_warm
 
 log = logging.getLogger(__name__)
@@ -100,6 +106,7 @@ class RolePlacementView:
     # What the OS says the role's running engines hold; None when the role has no
     # engine process or the OS gave no reading. It never replaces ``charge_bytes``.
     held: HeldMemory | None = None
+    runs_on: RunsOn = RunsOn.CARDS
 
 
 @dataclass(frozen=True)
@@ -263,6 +270,7 @@ def _view(
                 engine=str(engines[plan.role].name),
                 target=plan.target,
                 charge_bytes=resolved.charged_bytes.get(plan.role),
+                runs_on=plan.runs_on,
             )
     return PlacementView(
         gpus=gpus,

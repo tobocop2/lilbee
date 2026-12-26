@@ -12,7 +12,9 @@ import threading
 import time
 from pathlib import Path
 
+import pyte
 import pytest
+from tools.qa.drivers.tui import ConsoleScreen
 
 from conftest import clean_env
 from tests._signals import child_preexec
@@ -22,9 +24,6 @@ pty = pytest.importorskip("pty", reason="Windows has no pty")
 termios = pytest.importorskip("termios", reason="Windows has no pty")
 
 _MODE_SEQUENCE = re.compile(rb"\x1b\[\?1036([hlsr])")
-_ANSI = re.compile(
-    r"\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b[()][A-Z0-9]|\x1b[=>]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)"
-)
 _CTRL_P = b"\x10"
 _ESCAPE = b"\x1b"
 _REPLACEMENT_CHARACTER = "�"
@@ -38,7 +37,9 @@ mark_interactive_session()
 run_tui()
 """
 _STEP_TIMEOUT_S = 40.0
-_ESCAPE_GAP_S = 0.5
+_PALETTE = "Search for commands"
+_COLUMNS = 120
+_ROWS = 40
 
 
 class _XtermModel:
@@ -46,9 +47,13 @@ class _XtermModel:
 
     def __init__(self, argv: list[str], env: dict[str, str]) -> None:
         controller, terminal = pty.openpty()
-        fcntl.ioctl(terminal, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
+        fcntl.ioctl(terminal, termios.TIOCSWINSZ, struct.pack("HHHH", _ROWS, _COLUMNS, 0, 0))
         self._controller = controller
         self._written: list[bytes] = []
+        # The test answers no terminal query.
+        self._screen = ConsoleScreen(_COLUMNS, _ROWS, lambda reply: None)
+        self._stream = pyte.ByteStream(self._screen)
+        self._fed = 0
         self._reader = threading.Thread(target=self._read, daemon=True)
         self._reader.start()
         self.child = subprocess.Popen(
@@ -101,12 +106,18 @@ class _XtermModel:
         os.write(self._controller, data)
         return data
 
-    def wait_for(self, text: str, start: int, timeout: float = _STEP_TIMEOUT_S) -> bool:
-        """Return whether *text* shows on the screen text written after offset *start*."""
-        deadline = time.monotonic() + timeout
+    def screen_text(self) -> str:
+        """Feed the new output to the screen model and return what the screen shows."""
+        output = self.output()
+        self._stream.feed(output[self._fed :])
+        self._fed = len(output)
+        return "\n".join(self._screen.display)
+
+    def palette_becomes(self, shown: bool) -> bool:
+        """Return whether the command palette comes to be on the screen, or to leave it."""
+        deadline = time.monotonic() + _STEP_TIMEOUT_S
         while time.monotonic() < deadline:
-            shown = _ANSI.sub("", self.output()[start:].decode("utf-8", "replace"))
-            if text in shown:
+            if (_PALETTE in self.screen_text()) is shown:
                 return True
             if self.child.poll() is not None:
                 return False
@@ -114,12 +125,12 @@ class _XtermModel:
         return False
 
     def palette_opens(self) -> bool:
-        """Ctrl+P opens the command palette only while the input thread lives."""
-        start = len(self.output())
+        """Ctrl+P opens the command palette only while the input thread lives; close it again."""
         self.type(_CTRL_P)
-        opened = self.wait_for("Search for commands", start)
+        opened = self.palette_becomes(True)
         self.type(_ESCAPE)
-        time.sleep(_ESCAPE_GAP_S)  # A key within the escape delay would join this Escape.
+        # The app ignores Ctrl+P while the palette is open.
+        assert self.palette_becomes(False), "the command palette did not close"
         return opened
 
     def stop(self) -> None:
@@ -142,9 +153,13 @@ def _boot(tmp_path: Path) -> _XtermModel:
     terminal = _XtermModel(argv, env)
     # The first screen draws once the app runs; the palette answers once the input thread reads.
     deadline = time.monotonic() + _STEP_TIMEOUT_S * 2
-    while not terminal.palette_opens():
-        assert time.monotonic() < deadline, "the TUI never opened the command palette"
-        assert terminal.child.poll() is None, "the TUI exited while starting"
+    try:
+        while not terminal.palette_opens():
+            assert time.monotonic() < deadline, "the TUI never opened the command palette"
+            assert terminal.child.poll() is None, "the TUI exited while starting"
+    except BaseException:  # A failed start must not leave the app running.
+        terminal.stop()
+        raise
     return terminal
 
 

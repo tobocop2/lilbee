@@ -20,15 +20,17 @@ from lilbee.cli.app import app as cli_app
 from lilbee.cli.tui import engine_commands
 from lilbee.cli.tui.screens.settings import SettingsScreen
 from lilbee.cli.tui.screens.settings_engines import ENGINES_PANE_ID
+from lilbee.cli.tui.widgets.confirm_dialog import ConfirmDialog
 from lilbee.core.config import cfg
 from lilbee.modelhub import models
+from lilbee.providers.fleet import binary, engine_manifest
 from lilbee.providers.fleet.engine_store import (
     RECORD_NAME,
     EngineStore,
     engines_root,
     prune_engines,
 )
-from lilbee.providers.fleet.engines import choice
+from lilbee.providers.fleet.engines import LLAMA, choice
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.host_caps import collect
 from lilbee.providers.roles import WorkerRole
@@ -36,6 +38,7 @@ from lilbee.server.routes import engines as engine_routes
 from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
 from tests.conftest import install_fake_model
+from tests.test_engine_server_build import _unreadable_path
 
 _OLD_VERSION = "0.0.1"
 _NAME = EngineName.MISTRAL
@@ -78,6 +81,31 @@ def _place(version: str, backend: str, digest: str = "0" * 64, name: EngineName 
     }
     (folder / RECORD_NAME).write_text(json.dumps(record), encoding="utf-8")
     return folder
+
+
+def _old_llama_pack() -> Path:
+    return _place(_OLD_VERSION, "cpu", name=EngineName.LLAMA)
+
+
+def _llama_pack_that_runs() -> Path:
+    """A pack of the pin version and backend from another download, with its server."""
+    lock = choice.host_lock(LLAMA.pack_pin(), runnable.session_host())
+    folder = _place(lock.version, lock.backend, name=EngineName.LLAMA)
+    _record(folder, binary="bin/llama-server")
+    (folder / "bin").mkdir()
+    server = folder / "bin" / "llama-server"
+    server.write_text("#!/bin/sh\n", encoding="utf-8")
+    server.chmod(0o755)
+    return folder
+
+
+def _record(folder: Path, **changes: str) -> None:
+    record = json.loads((folder / RECORD_NAME).read_text(encoding="utf-8"))
+    (folder / RECORD_NAME).write_text(json.dumps(record | changes), encoding="utf-8")
+
+
+def _llama_states() -> list[engine_service.EngineState]:
+    return [r.state for r in engine_service.engine_rows() if r.engine == EngineName.LLAMA]
 
 
 def _old_build() -> Path:
@@ -252,3 +280,296 @@ def test_a_pull_with_no_engine_names_the_install_command(monkeypatch: pytest.Mon
 
     with pytest.raises(RuntimeError, match=_COMMAND):
         models.ensure_chat_model(hf_client=get_services().hf_client, describe=repr)
+
+
+@pytest.mark.parametrize("name", list(choice.ADAPTERS))
+def test_the_install_advice_of_each_engine_is_no_internal_error(name: EngineName) -> None:
+    advice = choice.install_advice(choice.ADAPTERS[name], runnable.session_host())
+    assert "pin record is not usable" not in advice
+
+
+def test_an_old_llama_pack_leads_to_the_install_command() -> None:
+    _old_llama_pack()
+    assert engine_service.engine_list().notice == (
+        "The installed llama.cpp build is not the one this lilbee uses. "
+        "Run lilbee engine install llama.cpp."
+    )
+
+
+def test_the_advice_for_no_assigned_engine_leaves_out_the_engine_in_the_package() -> None:
+    advice = choice.install_any_advice(runnable.session_host())
+    assert "lilbee engine install llama.cpp" not in advice
+
+
+def test_a_host_with_an_unread_platform_is_offered_no_llama_pack() -> None:
+    unread = collect(system="Plan9", machine="x86_64", cpu_info={}, nvidia=None)
+    assert not choice.install_offered(EngineName.LLAMA, unread)
+
+
+def test_the_tab_offers_an_install_for_a_llama_pack_that_runs_and_differs() -> None:
+    old = _llama_pack_that_runs()
+    assert _llama_states() == [
+        engine_service.EngineState.NOT_INSTALLED,
+        engine_service.EngineState.DIFFERS_FROM_PIN,
+    ]
+    assert old.is_dir()
+
+
+def test_the_tab_offers_an_install_for_an_old_llama_pack_beside_a_server_on_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _old_llama_pack()
+    server = str(tmp_path / "llama-server")
+    monkeypatch.setattr(
+        binary.shutil, "which", lambda name: server if name == "llama-server" else None
+    )
+    assert _llama_states() == [
+        engine_service.EngineState.NOT_INSTALLED,
+        engine_service.EngineState.DIFFERS_FROM_PIN,
+        engine_service.EngineState.BUNDLED,
+    ]
+
+
+def test_the_tab_keeps_the_bundled_row_for_a_set_server_and_offers_no_pack(
+    tmp_path: Path,
+) -> None:
+    _old_llama_pack()
+    server = tmp_path / "llama-server"
+    server.write_text("#!/bin/sh\n", encoding="utf-8")
+    cfg.llama_server_path = str(server)
+    assert _llama_states() == [
+        engine_service.EngineState.DIFFERS_FROM_PIN,
+        engine_service.EngineState.BUNDLED,
+    ]
+
+
+def test_the_tab_shows_no_bundled_row_beside_the_pack_that_runs() -> None:
+    folder = _llama_pack_that_runs()
+    lock = choice.host_lock(LLAMA.pack_pin(), runnable.session_host())
+    _record(folder, sha256=lock.sha256)
+    assert _llama_states() == [engine_service.EngineState.INSTALLED]
+
+
+def _server_on_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    server = str(tmp_path / "llama-server")
+    monkeypatch.setattr(
+        binary.shutil, "which", lambda name: server if name == "llama-server" else None
+    )
+
+
+def _old_glibc(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(engine_manifest, "host_os_version", lambda _os: "2.17")
+
+
+def test_an_unread_session_host_refuses_the_llama_pack(monkeypatch: pytest.MonkeyPatch) -> None:
+    unread = collect(system="Plan9", machine="x86_64", cpu_info={}, nvidia=None)
+    monkeypatch.setattr(runnable, "session_host", lambda: unread)
+    assert not choice.install_answer(LLAMA, unread).ok
+
+
+def test_an_old_glibc_is_offered_no_llama_pack(monkeypatch: pytest.MonkeyPatch) -> None:
+    _old_glibc(monkeypatch)
+    assert not choice.install_offer(LLAMA, runnable.session_host()).ok
+
+
+def test_the_install_row_of_a_missing_llama_names_the_pack() -> None:
+    (row,) = [r for r in engine_service.engine_rows() if r.engine == EngineName.LLAMA]
+    assert row.backend == "cpu"
+    assert row.download_bytes
+
+
+def test_the_tab_offers_no_pack_when_no_llama_build_is_installed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _server_on_path(tmp_path, monkeypatch)
+    assert _llama_states() == [engine_service.EngineState.BUNDLED]
+
+
+def test_the_tab_offers_no_pack_that_an_old_glibc_cannot_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _old_llama_pack()
+    _server_on_path(tmp_path, monkeypatch)
+    _old_glibc(monkeypatch)
+    assert _llama_states() == [
+        engine_service.EngineState.DIFFERS_FROM_PIN,
+        engine_service.EngineState.BUNDLED,
+    ]
+
+
+def _pinned_llama_pack() -> Path:
+    folder = _llama_pack_that_runs()
+    _record(folder, sha256=choice.host_lock(LLAMA.pack_pin(), runnable.session_host()).sha256)
+    return folder
+
+
+def _set_path_that_is_no_file(tmp_path: Path) -> str:
+    cfg.llama_server_path = str(tmp_path / "absent")
+    return f"LILBEE_LLAMA_SERVER_PATH is not a file: {cfg.llama_server_path}"
+
+
+def test_a_broken_set_path_leaves_the_pinned_pack_alone(tmp_path: Path) -> None:
+    _pinned_llama_pack()
+    refusal = _set_path_that_is_no_file(tmp_path)
+    listed = engine_service.engine_list()
+    assert listed.notice == refusal
+    assert [b.differs_from_pin for b in listed.builds] == [False]
+    assert _llama_states() == [engine_service.EngineState.INSTALLED]
+
+
+def _wheel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    server = tmp_path / "wheel-llama-server"
+    server.write_text("#!/bin/sh\n", encoding="utf-8")
+    server.chmod(0o755)
+    monkeypatch.setattr(binary, "_bundled_tool", lambda _tool: server)
+
+
+def _break_set_path(kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Set a llama-server path that cannot serve; return the reason every surface gives."""
+    if kind == "unreadable":
+        server = _unreadable_path(tmp_path, monkeypatch)
+        return f"LILBEE_LLAMA_SERVER_PATH cannot be read: {server} (Permission denied)."
+    refusal = _set_path_that_is_no_file(tmp_path)
+    # The command reads the config again, so the path goes in the environment too.
+    monkeypatch.setenv("LILBEE_LLAMA_SERVER_PATH", cfg.llama_server_path)
+    if kind == "folder":
+        Path(cfg.llama_server_path).mkdir()
+    return refusal
+
+
+def _cli_llama_lines() -> tuple[list[str], str]:
+    """The llama.cpp lines of ``engine list``, and its whole output."""
+    result = CliRunner().invoke(cli_app, ["engine", "list"], env={"COLUMNS": "900"})
+    assert result.exit_code == 0, result.output
+    lines = [line for line in result.output.splitlines() if line.startswith(EngineName.LLAMA)]
+    return lines, result.output
+
+
+@pytest.mark.parametrize("wheel", [False, True], ids=["no wheel", "wheel"])
+@pytest.mark.parametrize("kind", ["missing", "folder", "unreadable"])
+def test_the_list_command_shows_the_pinned_pack_and_why_the_set_path_fails(
+    kind: str, wheel: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _pinned_llama_pack()
+    if wheel:
+        _wheel(tmp_path, monkeypatch)
+    refusal = _break_set_path(kind, tmp_path, monkeypatch)
+    pin = choice.host_lock(LLAMA.pack_pin(), runnable.session_host())
+    lines, output = _cli_llama_lines()
+    assert lines == [f"llama.cpp {pin.version} ({pin.backend})"]
+    assert refusal in output
+    assert engine_service.DIFFERS_FROM_PIN_TEXT not in output
+
+
+def test_the_list_command_marks_only_the_old_pack_under_a_broken_set_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _old_llama_pack()
+    _pinned_llama_pack()
+    refusal = _break_set_path("missing", tmp_path, monkeypatch)
+    pin = choice.host_lock(LLAMA.pack_pin(), runnable.session_host())
+    lines, output = _cli_llama_lines()
+    assert refusal in output
+    assert lines == [
+        f"llama.cpp {_OLD_VERSION} (cpu), differs from the pin",
+        f"llama.cpp {pin.version} ({pin.backend})",
+    ]
+
+
+def test_an_install_under_a_broken_set_path_and_a_wheel_asks_for_no_second_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _wheel(tmp_path, monkeypatch)
+    refusal = _set_path_that_is_no_file(tmp_path)
+    with pytest.raises(engine_service.EngineInstallRefusedError) as refused:
+        engine_service.install(EngineName.LLAMA.value)
+    assert str(refused.value) == (
+        f"{refusal}. Correct or clear it. "
+        "Engine llama.cpp ships with lilbee. There is nothing to install."
+    )
+
+
+def test_a_broken_set_path_offers_no_install_for_an_old_pack(tmp_path: Path) -> None:
+    _old_llama_pack()
+    refusal = _set_path_that_is_no_file(tmp_path)
+    assert engine_service.engine_list().notice == refusal
+    assert _llama_states() == [engine_service.EngineState.DIFFERS_FROM_PIN]
+
+
+def test_a_broken_set_path_shows_no_row_without_a_pack_and_lists_llama_as_absent(
+    tmp_path: Path,
+) -> None:
+    _set_path_that_is_no_file(tmp_path)
+    assert _llama_states() == []
+    assert EngineName.LLAMA in engine_service.engine_list().not_installed
+
+
+def test_an_install_under_a_broken_set_path_is_refused_with_the_path(tmp_path: Path) -> None:
+    refusal = _set_path_that_is_no_file(tmp_path)
+    with pytest.raises(engine_service.EngineInstallRefusedError) as refused:
+        engine_service.install(EngineName.LLAMA.value)
+    assert str(refused.value) == f"{refusal}. Correct or clear it, then install llama.cpp again."
+
+
+def test_an_install_refusal_adds_no_second_period(monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg.llama_server_path = "llama-server"
+    monkeypatch.setattr(engine_service, "configured_server_refusal", lambda: "Cannot read it.")
+    with pytest.raises(engine_service.EngineInstallRefusedError) as refused:
+        engine_service.install(EngineName.LLAMA.value)
+    assert str(refused.value) == (
+        "Cannot read it. Correct or clear it, then install llama.cpp again."
+    )
+
+
+@pytest.mark.parametrize("supplier", ["wheel", "set path", "broken set path"])
+def test_a_damaged_llama_folder_names_no_install_that_would_be_refused(
+    supplier: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (engines_root(cfg.models_dir) / EngineName.LLAMA / "1.0-cpu").mkdir(parents=True)
+    server = tmp_path / "llama-server"
+    server.write_text("#!/bin/sh\n", encoding="utf-8")
+    server.chmod(0o755)
+    if supplier == "wheel":
+        monkeypatch.setattr(binary, "_bundled_tool", lambda _tool: server)
+    else:
+        cfg.llama_server_path = str(server if supplier == "set path" else tmp_path / "absent")
+    (damaged,) = engine_service.damaged_folders()
+    assert str(damaged).endswith("If they do not, remove it.")
+
+
+def test_a_damaged_llama_folder_names_the_install_that_would_run() -> None:
+    (engines_root(cfg.models_dir) / EngineName.LLAMA / "1.0-cpu").mkdir(parents=True)
+    (damaged,) = engine_service.damaged_folders()
+    assert str(damaged).endswith("remove it and run 'lilbee engine install llama.cpp'.")
+
+
+def test_the_tab_offers_no_install_when_one_llama_pack_is_the_pinned_one() -> None:
+    _old_llama_pack()
+    _pinned_llama_pack()
+    assert engine_service.EngineState.NOT_INSTALLED not in _llama_states()
+
+
+def test_the_notes_of_the_engine_list_stand_apart(tmp_path: Path) -> None:
+    _old_build()
+    refusal = _set_path_that_is_no_file(tmp_path)
+    notice = str(engine_service.engine_list().notice)
+    assert notice.startswith(f"{refusal} The installed {_NAME} build")
+
+
+async def test_the_install_row_of_the_llama_pack_asks_to_download_it() -> None:
+    _llama_pack_that_runs()
+    app = _SettingsApp()
+    async with app.run_test(size=(200, 60)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#settings-tabs", TabbedContent).active = ENGINES_PANE_ID
+        table = app.screen.query_one("#engines-table", DataTable)
+        assert await wait_until(pilot, lambda: table.row_count > 0, timeout=20)
+        keys = [str(k.value) for k in table.rows]
+        row = next(
+            i for i, k in enumerate(keys) if k.startswith("llama.cpp|") and "not_installed" in k
+        )
+        assert str(table.get_row_at(row)[6]) == "Install"
+        table.focus()
+        table.move_cursor(row=row)
+        await pilot.press("enter")
+        assert await wait_until(pilot, lambda: isinstance(app.screen, ConfirmDialog), timeout=10)

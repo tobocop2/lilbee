@@ -21,6 +21,11 @@ from typing import TYPE_CHECKING
 
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.gpu_select import USABLE_VULKAN_TYPES, VkDeviceType
+from lilbee.providers.fleet.openvino_listing import (
+    OPENVINO_BACKEND,
+    is_integrated,
+    planned_gpu_name,
+)
 from lilbee.providers.fleet.pci import PciAddress
 from lilbee.providers.fleet.proc import run_bounded
 from lilbee.providers.fleet.redact import redact_output
@@ -85,6 +90,7 @@ _BACKENDS: dict[str, tuple[int, EngineBackend]] = {
     "MTL": (3, EngineBackend.METAL),
     "Metal": (3, EngineBackend.METAL),
     "SYCL": (2, EngineBackend.SYCL),
+    OPENVINO_BACKEND: (2, EngineBackend.OPENVINO),
     VULKAN_BACKEND: (1, EngineBackend.VULKAN),
 }
 # Pin priority when a build reports more than one GPU backend: a real GPU backend
@@ -446,6 +452,11 @@ def _parse_devices(text: str) -> list[FleetDevice]:
         if match is None:
             continue
         backend, index, name, total_mib, free_mib = match.groups()
+        if backend == OPENVINO_BACKEND:
+            gpu_name = planned_gpu_name(line)
+            if gpu_name is None:
+                continue
+            name = gpu_name
         total = int(total_mib) * MIB
         if total == 0:
             # No memory is not a small GPU, it is one that cannot hold a model:
@@ -581,6 +592,8 @@ def _is_unified(backend: str, name: str) -> bool:
     """
     if backend in METAL_BACKENDS:
         return True
+    if backend == OPENVINO_BACKEND:
+        return is_integrated(name)
     if backend == VULKAN_BACKEND:
         return _vulkan_device_type(name) is VkDeviceType.INTEGRATED_GPU
     from lilbee.providers.fleet.gpu_select import host_has_no_discrete_gpu

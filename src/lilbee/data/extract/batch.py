@@ -4,8 +4,8 @@ Active only when ``cfg.batch_extraction`` is on. Intercepts the pipeline's per-f
 extraction coroutines and groups in-flight ones into a single ``extract_batch``,
 leaving the per-file contract (progress, admission, results) untouched. No
 off-the-shelf async coalescer speaks xberg's per-input config, so the buffer-and-
-flush below is hand-rolled. Inputs sharing a mode share a batch config; each keeps
-its own OCR token as a per-file override.
+flush below is hand-rolled. Inputs sharing a mode and PDF-ness share a batch config;
+each keeps its own OCR token as a per-file override.
 """
 
 from __future__ import annotations
@@ -41,13 +41,13 @@ class _Pending:
 
 
 class ExtractBatcher:
-    """Buffers extraction requests per mode and flushes them as one batch call."""
+    """Buffers extraction requests per config and flushes them as one batch call."""
 
     def __init__(
         self,
         *,
         size: int,
-        config_fn: Callable[[ExtractMode], ExtractionConfig],
+        config_fn: Callable[[ExtractMode, bool], ExtractionConfig],
         ocr_fn: Callable[[str], OcrConfig | None],
         batch_fn: Callable[
             [list[BatchItem], ExtractionConfig], Awaitable[list[ExtractedDocument | Exception]]
@@ -59,8 +59,8 @@ class ExtractBatcher:
         self._config_fn = config_fn
         self._ocr_fn = ocr_fn
         self._batch_fn = batch_fn
-        self._groups: dict[ExtractMode, list[_Pending]] = {}
-        self._timers: dict[ExtractMode, asyncio.TimerHandle] = {}
+        self._groups: dict[tuple[ExtractMode, bool], list[_Pending]] = {}
+        self._timers: dict[tuple[ExtractMode, bool], asyncio.TimerHandle] = {}
         self._running: set[asyncio.Task[None]] = set()
 
     async def submit(
@@ -70,6 +70,8 @@ class ExtractBatcher:
         filename: str,
         ocr_token: str,
         on_progress: ProgressCallback | None = None,
+        *,
+        is_pdf: bool = False,
     ) -> ExtractedDocument:
         """Enqueue one extraction; resolves when its batch completes.
 
@@ -77,22 +79,23 @@ class ExtractBatcher:
         """
         loop = asyncio.get_running_loop()
         future: asyncio.Future[ExtractedDocument] = loop.create_future()
-        group = self._groups.setdefault(mode, [])
+        key = (mode, is_pdf)
+        group = self._groups.setdefault(key, [])
         group.append(_Pending(data, filename, ocr_token, on_progress, future))
         if len(group) >= self._size:
-            self._flush(mode)
-        elif mode not in self._timers:
-            self._timers[mode] = loop.call_later(self._window, self._flush, mode)
+            self._flush(key)
+        elif key not in self._timers:
+            self._timers[key] = loop.call_later(self._window, self._flush, key)
         return await future
 
-    def _flush(self, mode: ExtractMode) -> None:
-        timer = self._timers.pop(mode, None)
+    def _flush(self, key: tuple[ExtractMode, bool]) -> None:
+        timer = self._timers.pop(key, None)
         if timer is not None:
             timer.cancel()
-        pending = self._groups.pop(mode, [])
+        pending = self._groups.pop(key, [])
         if not pending:
             return
-        config = self._config_fn(mode)
+        config = self._config_fn(*key)
         # mime=None: xberg detects the format from the filename, matching the
         # single-file path. Passing lilbee's bare content_type here is rejected.
         items = [
@@ -123,8 +126,8 @@ class ExtractBatcher:
 
     async def close(self) -> None:
         """Flush every buffered group and await the batches in flight."""
-        for mode in list(self._groups):
-            self._flush(mode)
+        for key in list(self._groups):
+            self._flush(key)
         if self._running:
             await asyncio.gather(*self._running, return_exceptions=True)
 

@@ -113,7 +113,7 @@ def _forbid_the_parser(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
     monkeypatch.setattr("lilbee.core.system.default_cache_dir", lambda: tmp_path / "cache")
     gguf_meta._METADATA_CACHE.clear()
-    gguf_meta._UNANSWERED.clear()
+    gguf_meta._NO_ANSWER.clear()
     monkeypatch.setattr(
         "lilbee.providers.fleet.binary.resolve_gguf_parser", lambda: Path("/fake/gguf-parser")
     )

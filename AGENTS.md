@@ -534,8 +534,8 @@ closure. These rules exist because each one shipped a broken artifact once.
   `executable-check.yml` narrows it to one cell with `only_asset` so a pull request that
   changes dependencies builds an executable.
 - **A failed publish leg is retried once too.** `release-watch.yml` runs
-  `scripts/release_watch.sh` after every Release candidate, waits for the seven
-  dispatched legs plus `verify-release` (which fires on the candidate's
+  `scripts/release_watch.sh` after every Release candidate, waits for every
+  dispatched leg plus `verify-release` (which fires on the candidate's
   completion, so it is watched but never re-dispatched), reruns a failed one,
   and re-issues a dispatch that never landed.
   It defers while the candidate still has failed cells: `release-selfheal` reruns a
@@ -555,12 +555,14 @@ closure. These rules exist because each one shipped a broken artifact once.
 - **`gh api --paginate` runs the `-q` filter once per page.** That is correct
   when the filter emits one line per item and wrong when it emits a count: two
   pages return `0\n0`, and a numeric test on it errors instead of comparing.
-- **A skipped job on a tag build means stranded, except for a release candidate.**
+- **A skipped job on a tag build means stranded, never "skipped by design".**
   Every dispatch job in `release-candidate.yml` shares one `if` (push +
-  `refs/tags/v`), which is what makes `--failed` safe to point at the run. The
-  jobs that dispatch a channel a release candidate skips add
-  `!contains(github.ref_name, 'rc')`, which a rerun evaluates the same way.
-  `scripts/release_channels.sh` is the definition of those channels.
+  `refs/tags/v`), which is what makes `--failed` safe to point at the run. A new
+  job with a narrower `if` breaks that, and self-heal would fire it. Which
+  channels a release candidate reaches is decided inside the publishers, by
+  `scripts/release_channels.sh`. The one exception is a tag that holds `rc` and
+  is not a candidate: the four vendor dispatch jobs skip it, and a rerun skips
+  it again.
   `attach-prerelease` adds `!cancelled()`, a green `resolve` and a
   not-`failure` result for each build workflow to that shared condition, so on a
   tag build it skips when a person cancelled the run, which self-heal leaves
@@ -715,7 +717,10 @@ slug generator lives at `core/text.py:make_slug`.
 (archives pre-Phase-D noun-chunk concept pages and unwraps stale
 `[[concept-slug]]` links), extracts NER entities from the chunk store
 via `cfg.wiki_entity_mode` (default `ner_entities`: spaCy NER only;
-`llm_tagged` takes the subjects the concept call declared, in any language),
+`llm_tagged` takes the subjects the concept call declared, in any language,
+matched over every source (as whole words where the script puts spaces between
+words); the source that names a subject most
+writes its page, with one late call for a writer that already had its turn),
 and then per source issues one batched LLM call that both identifies
 3–5 concepts worth a wiki page AND writes a section for each identified
 concept plus each extracted entity. Sections are split, citation-verified

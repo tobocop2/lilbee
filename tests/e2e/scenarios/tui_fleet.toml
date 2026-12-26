@@ -2,7 +2,7 @@
 
 [[scenario]]
 id = "tui-fleet:placement-keys"
-title = "The Fleet tab probes the GPUs, shows the placement table, refuses to apply without a GPU and goes back"
+title = "With no GPU, the Fleet tab keeps the placement automatic on preview and apply, and goes back"
 frame = 3
 covers = [
   "tui-screen:FleetScreen",
@@ -39,26 +39,54 @@ wait_for = "Placement  auto"
 screen_contains = ["Placement  auto", "Engine backend: cpu"]
 screen_not_contains = ["Placement  manual"]
 
+# The minus of the embed row, at one replica, marks the screen edited and chooses nothing,
+# so the state line shows when the preview result arrives.
+[[scenario.steps]]
+kind = "tui"
+keys = ["BTab", "BTab", "BTab", "BTab", "BTab", "BTab", "Enter"]
+wait_for = "Placement  edited"
+[scenario.steps.expect]
+screen_contains = ["Placement  edited"]
+
 [[scenario.steps]]
 kind = "tui"
 keys = ["C-r"]
-wait_for = "embed needs at least one GPU"
+wait_for = "Placement  auto"
 [scenario.steps.expect]
-screen_contains = ["embed needs at least one GPU", "no GPUs detected"]
+screen_contains = ["Placement  auto", "no GPUs detected"]
+screen_not_contains = ["Placement  manual", "needs at least one GPU"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["C-s"]
-wait_for = "embed needs at least one GPU"
 [scenario.steps.expect]
-screen_contains = ["embed needs at least one GPU"]
+screen_contains = ["no GPUs detected"]
+screen_not_contains = ["needs at least one GPU"]
+
+# The screen ignores an apply while the fleet rebuilds.
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Placement  auto"
+[scenario.steps.expect]
+screen_contains = ["Placement  auto"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["F5"]
-wait_for = "embed needs at least one GPU"
 [scenario.steps.expect]
-screen_contains = ["embed needs at least one GPU"]
+screen_contains = ["no GPUs detected"]
+screen_not_contains = ["needs at least one GPU"]
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Placement  auto"
+[scenario.steps.expect]
+screen_contains = ["Placement  auto"]
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["placement", "show"]
+expect = { stdout_contains = ["Placement (auto)"] }
 
 [[scenario.steps]]
 kind = "tui"

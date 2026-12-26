@@ -20,7 +20,8 @@ import functools
 import json
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, TypeGuard
@@ -30,7 +31,7 @@ import yaml
 from lilbee.app.services import get_services
 from lilbee.core.config import Config, WikiEntityMode
 from lilbee.core.text import clean_label_for_display, make_slug
-from lilbee.data.store import CitationRecord, SearchChunk, Store
+from lilbee.data.store import CitationRecord, SearchChunk, SourceType, Store
 from lilbee.providers.base import LLMProvider, StructuredOutputRefusedError
 from lilbee.wiki.batch import (
     finalize_section,
@@ -45,7 +46,7 @@ from lilbee.wiki.citations import (
 from lilbee.wiki.entity_extractor import EntityKind, ExtractedEntity
 from lilbee.wiki.entity_extractor.base import mention_rows_by_source
 from lilbee.wiki.entity_extractor.factory import effective_entity_mode
-from lilbee.wiki.entity_extractor.llm_tagged import ground_subjects
+from lilbee.wiki.entity_extractor.llm_tagged import SubjectMatcher
 from lilbee.wiki.grammar import CITATION_BLOCK_COMMENT, CITATION_BLOCK_SEP
 from lilbee.wiki.page import (
     chunk_budget_tokens,
@@ -484,6 +485,124 @@ def group_entities_by_primary_source(
     return grouped
 
 
+@dataclass(frozen=True)
+class DeclaredSubjects:
+    """The subjects one concept call declared: written by this call, or by another."""
+
+    here: list[ExtractedEntity] = field(default_factory=list)
+    elsewhere: set[str] = field(default_factory=set)
+
+
+def _row_keys(rows: list[dict[str, Any]]) -> set[tuple]:
+    """Mention *rows* as comparable tuples."""
+    return {(r["slug"], r["label"], r["mention_count"], tuple(r["chunk_indices"])) for r in rows}
+
+
+class SubjectLedger:
+    """The declared subjects of one build and the source that writes each of them."""
+
+    def __init__(self, store: Store, config: Config, taken: Iterable[str]) -> None:
+        self._store = store
+        self._config = config
+        self._taken = set(taken)
+        self._cleared = store.wiki_mentions_cleared_token()
+        self._sources: set[str] = set()
+        self._matcher: SubjectMatcher | None = None
+        self._owed: dict[str, list[ExtractedEntity]] = {}
+        self._declarers: set[str] = set()
+        self._spellings: dict[str, None] = {}  # every declared label, in declaration order
+        # Keyed by identity: the matcher gives one object for one set of spellings.
+        self._found: dict[int, ExtractedEntity] = {}
+
+    def owed_sources(self) -> list[str]:
+        """The sources that still have a subject to write, in name order."""
+        return sorted(self._owed)
+
+    def owed_through(self, source: str) -> int:
+        """How many writers up to *source* in name order wait for a late turn."""
+        return sum(writer <= source for writer in self._owed)
+
+    def take(self, source: str) -> list[ExtractedEntity]:
+        """The subjects *source* still has to write; each is handed out once."""
+        return self._owed.pop(source, [])
+
+    def declare(self, source: str, labels: set[str], own: set[str]) -> DeclaredSubjects:
+        """Note the *labels* that *source* declared and give each new subject a writer.
+
+        *own* holds the slugs the call already writes. A subject needs the mention
+        floor over all sources; its writer is the source that names it most.
+        """
+        if not labels:
+            return DeclaredSubjects()
+        found = self._match().ground(sorted(labels))
+        if not found:
+            return DeclaredSubjects()
+        self._declarers.add(source)
+        self._spellings.update(dict.fromkeys(sorted(labels)))
+        self._found.update((id(subject), subject) for subject in found)
+        here: list[ExtractedEntity] = []
+        elsewhere: set[str] = set()
+        for subject in found:
+            floor = self._config.wiki_entity_min_mentions
+            if subject.slug in own or len(subject.chunk_refs) < floor:
+                continue
+            if subject.slug not in self._taken:
+                self._taken.add(subject.slug)
+                writer = next(iter(group_entities_by_primary_source([subject])))
+                if writer == source:
+                    here.append(subject)
+                    continue
+                self._owed.setdefault(writer, []).append(subject)
+            elsewhere.add(subject.label)
+        return DeclaredSubjects(here, elsewhere)
+
+    def _match(self) -> SubjectMatcher:
+        """The matcher over the chunks of every source, read once for the build."""
+        if self._matcher is None:
+            chunks: list[SearchChunk] = []
+            for record in self._store.get_sources():
+                self._sources.add(record["filename"])
+                chunks.extend(
+                    chunk.model_copy(update={"vector": []})
+                    for chunk in self._store.get_chunks_by_source(
+                        record["filename"], SourceType.DOCUMENT
+                    )
+                )
+            self._matcher = SubjectMatcher(chunks)
+        return self._matcher
+
+    def record(self) -> None:
+        """Keep a row for each source that names a declared subject, in one write.
+
+        A source keeps its stored subjects while its text names them.
+        """
+        if not self._found:
+            return
+        matcher = self._match()
+        stored: dict[str, list[dict[str, Any]]] = {}
+        for row in self._store.wiki_mention_rows():
+            stored.setdefault(row["source"], []).append(row)
+        naming = set(self._declarers)
+        named_here: dict[str, list[str]] = {}
+        # The label of each subject goes first. A source can hold only another spelling.
+        first = (subject.label for subject in self._found.values())
+        for label in dict.fromkeys([*first, *self._spellings]):
+            for name in matcher.naming(label):
+                named_here.setdefault(name, []).append(label)
+        for subject in self._found.values():
+            naming.update(ref.source for ref in subject.chunk_refs)
+        cap = self._config.wiki_stub_max_chunk_refs
+        changed: dict[str, list[dict[str, Any]]] = {}
+        for name in sorted(naming & self._sources):
+            old = stored.get(name, [])
+            labels = [row["label"] for row in old] + named_here.get(name, [])
+            entities = matcher.ground(labels, source=name)
+            rows = mention_rows_by_source(entities, cap).get(name, [])
+            if _row_keys(rows) != _row_keys(old):
+                changed[name] = rows
+        self._store.replace_wiki_mentions_for_sources(changed, since_cleared=self._cleared)
+
+
 def generate_source_batch(
     source: str,
     entities: list[ExtractedEntity],
@@ -494,6 +613,7 @@ def generate_source_batch(
     *,
     extract_concepts: bool,
     written_concept_slugs: dict[str, str],
+    subjects: SubjectLedger,
     stats: BuildStats | None = None,
 ) -> list[Path]:
     """Write the pages of *source*, one LLM call when its chunks fit the prompt.
@@ -534,6 +654,7 @@ def generate_source_batch(
             extract_concepts=with_concepts,
             source_entities=entities,
             written_concept_slugs=written_concept_slugs,
+            subjects=subjects,
             stats=stats,
         )
 
@@ -621,12 +742,13 @@ def _write_batch(
     extract_concepts: bool,
     source_entities: list[ExtractedEntity],
     written_concept_slugs: dict[str, str],
+    subjects: SubjectLedger,
     stats: BuildStats,
 ) -> list[Path]:
     """Issue one LLM call for *entities* over *chunks* and finalize every recovered section.
 
     *source_entities* holds every entity of the source, so subjects declared by a
-    concept call skip the ones another call covers and are recorded beside them.
+    concept call skip the ones another call covers.
     """
     drafts_dir = _wiki_root(config) / WikiSubdir.DRAFTS
     existing_concepts = _existing_concept_labels(_wiki_root(config)) if extract_concepts else []
@@ -652,8 +774,9 @@ def _write_batch(
         _write_pending_markers(entities, set(), source, drafts_dir, stats)
         return []
 
-    subjects = _grounded_subjects(text, source_entities, budgeted, config) if with_subjects else []
-    named = entities + subjects
+    declared = _parse_declaration(text, _ENTITY_DECLARATION_RE) if with_subjects else set()
+    declaration = subjects.declare(source, declared, {e.slug for e in source_entities})
+    named = entities + declaration.here
     source_names = [source]
     finalize_for = functools.partial(
         _finalize_for_text,
@@ -674,10 +797,11 @@ def _write_batch(
         stats=stats,
     )
     declared_concepts = _parse_declared_concepts(text) if extract_concepts else set()
-    parsed = _split_batched_output(text, {e.label for e in named}, declared_concepts)
+    # A subject that another source writes keeps its section, so it binds to no other label.
+    expected = {e.label for e in named} | declaration.elsewhere
+    sections = _split_batched_output(text, expected, declared_concepts)
+    parsed = {k: v for k, v in sections.items() if k not in declaration.elsewhere}
     pages, written_labels = _finalize_sections(parsed, finalize_for(text))
-    if subjects:
-        _record_subjects(store, source, source_entities + subjects, config)
     missing = [e for e in entities if e.label not in written_labels]
     if missing:
         log.info(
@@ -734,29 +858,6 @@ def _retry_missing_entities(
 def _subjects_declared(config: Config) -> bool:
     """Whether the batched call asks the model to declare the subjects of its source."""
     return effective_entity_mode(config.wiki_entity_mode, config) is WikiEntityMode.LLM_TAGGED
-
-
-def _grounded_subjects(
-    text: str, entities: list[ExtractedEntity], chunks: list[SearchChunk], config: Config
-) -> list[ExtractedEntity]:
-    """The subjects *text* declares that the *chunks* name often enough for a page.
-
-    Subjects an extracted entity already covers are left to it.
-    """
-    known = {e.slug for e in entities}
-    grounded = ground_subjects(sorted(_parse_declaration(text, _ENTITY_DECLARATION_RE)), chunks)
-    floor = config.wiki_entity_min_mentions
-    return [s for s in grounded if s.slug not in known and len(s.chunk_refs) >= floor]
-
-
-def _record_subjects(
-    store: Store, source: str, named: list[ExtractedEntity], config: Config
-) -> None:
-    """Keep *named* as the subjects *source* mentions, for the extractor to read back."""
-    cap = config.wiki_stub_max_chunk_refs
-    store.replace_wiki_mentions_for_source(
-        source, mention_rows_by_source(named, cap).get(source, [])
-    )
 
 
 def _finalize_for_text(text: str, **finalize_kwargs: Any) -> Callable[..., Path | None]:

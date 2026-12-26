@@ -20,7 +20,7 @@ from textual.worker import Worker, get_current_worker
 
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.engine_mark import engine_pill
-from lilbee.cli.tui.mount_guard import MountWhenAttached
+from lilbee.cli.tui.mount_guard import CallWhileOpen, MountWhenAttached
 from lilbee.cli.tui.pill import DOT_SEP, pill
 from lilbee.cli.tui.thread_safe import call_from_thread
 from lilbee.core.config import cfg
@@ -90,7 +90,7 @@ class ViewTab(Label, can_focus=True):
         self.app.switch_view(self.view_name)
 
 
-class ViewTabs(MountWhenAttached, Widget):
+class ViewTabs(CallWhileOpen, MountWhenAttached, Widget):
     """View tab strip with mode and active-model indicator."""
 
     app: LilbeeApp  # type: ignore[assignment]

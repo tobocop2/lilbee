@@ -14,6 +14,7 @@ from lilbee.providers.fleet import adapters
 from lilbee.providers.fleet.engines import choice, openvino
 from lilbee.providers.fleet.engines.base import EngineName, LaunchRequest
 from lilbee.providers.fleet.host_caps import collect
+from lilbee.providers.fleet.openvino_listing import ListedDevice
 
 BINARY = PurePosixPath("/engines/bin/server")
 MODEL = PurePosixPath("/models/model.gguf")
@@ -25,8 +26,8 @@ def list_intel_graphics(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make the OpenVINO runtime list the CPU and an Intel GPU, so a launch is offered."""
     both = staticmethod(
         lambda _binary: (
-            openvino.ListedDevice("CPU", "cpu"),
-            openvino.ListedDevice("GPU", "Intel UHD (iGPU)"),
+            ListedDevice("CPU", "cpu"),
+            ListedDevice("GPU", "Intel UHD (iGPU)"),
         )
     )
     monkeypatch.setattr(openvino.OpenvinoAdapter, "_listed", both)

@@ -11,6 +11,7 @@ import asyncio
 import atexit
 import concurrent.futures
 import contextlib
+import contextvars
 import inspect
 import select
 import signal
@@ -19,10 +20,9 @@ import sys
 import threading
 import time
 from collections.abc import Awaitable, Callable, Coroutine, Iterator
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import Any, TypeVar
 
-if TYPE_CHECKING:
-    from lilbee.runtime.cancellation import SignalFlag
+from lilbee.runtime.cancellation import SignalFlag
 
 T = TypeVar("T")
 
@@ -205,12 +205,41 @@ def _wait_for(done: concurrent.futures.Future[Any], cancel: SignalFlag) -> None:
         writer.setblocking(False)
         done.add_done_callback(lambda _done: _send_wakeup(writer))
         with _wakeup_set(writer):
+            # A signal that another thread took before the line above left no byte. Its
+            # handler runs once this thread takes the GIL again (CPython 3.11 and 3.12).
+            time.sleep(0)
             while not cancel.interrupted:
                 if done.done():
                     return
                 select.select([reader], [], [])
                 _read_wakeups(reader)
             raise KeyboardInterrupt
+
+
+def run_waking_on_signals(func: Callable[[], T]) -> T:
+    """Run *func* on a worker thread while this thread waits, so a signal's handler runs at once.
+
+    A signal that lands just before a blocking call of *func* leaves its Python handler
+    unrun until that call returns, and this wait has no such window. A handler that
+    raises ends only the wait. The worker is not a daemon, so the bounded exit gives it
+    the straggler budget. Off the main thread, *func* runs on this thread.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        return func()
+    done: concurrent.futures.Future[T] = concurrent.futures.Future()
+    context = contextvars.copy_context()
+
+    def work() -> None:
+        try:
+            done.set_result(context.run(func))
+        except BaseException as exc:
+            done.set_exception(exc)
+
+    worker = threading.Thread(target=work, name="lilbee-signalable")
+    worker.start()
+    _wait_for(done, SignalFlag())
+    worker.join()
+    return done.result()
 
 
 if sys.platform == "win32":  # pragma: windows only - the Windows CI lanes measure it

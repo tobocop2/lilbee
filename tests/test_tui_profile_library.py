@@ -26,6 +26,7 @@ from lilbee.cli.tui.screens.profile_library import ProfileLibrary, entry_label
 from lilbee.cli.tui.widgets.confirm_dialog import ConfirmDialog, ConfirmPill
 from lilbee.core.config import cfg
 from lilbee.core.profile_files import PROFILES_DIRNAME, ProfileEntry, ProfileFolder, ProfileStore
+from tests._held_callbacks import HeldCallbacks
 from tests._lilbee_app_test_host import LilbeeAppHost
 from tests._profile_fixtures import (
     gate_releases_at_once,  # noqa: F401 -- autouse fixture, applied by import
@@ -634,6 +635,41 @@ async def test_a_resize_repaints_the_rows_to_the_new_width() -> None:
             await pilot.resize_terminal(100, 40)
             await pilot.pause()
         paint.assert_called()
+
+
+async def test_closing_after_a_resize_queued_a_repaint(monkeypatch) -> None:
+    app = _SettingsApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        library = await _open(app, pilot)
+        await app.workers.wait_for_complete()
+        held = HeldCallbacks(monkeypatch, ProfileLibrary)
+        await pilot.resize_terminal(100, 40)
+        assert await _until(pilot, lambda: "_paint_rows" in held.names)
+        await pilot.press("escape")
+        assert await _until(pilot, lambda: not library.is_attached)
+        await held.run(app, pilot)
+        assert app.return_code is None
+
+
+@pytest.mark.parametrize("covered", [False, True], ids=["shown", "under-a-dialog"])
+async def test_an_open_library_runs_its_queued_repaint(monkeypatch, covered: bool) -> None:
+    app = _SettingsApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        library = await _open(app, pilot)
+        await app.workers.wait_for_complete()
+        held = HeldCallbacks(monkeypatch, ProfileLibrary)
+        await pilot.resize_terminal(100, 40)
+        assert await _until(pilot, lambda: "_paint_rows" in held.names)
+        listing = library.query_one("#library-list", OptionList)
+        if covered:
+            await app.push_screen(ConfirmDialog("Title", "Text"))
+        painted: list[int] = []
+        monkeypatch.setattr(
+            listing, "replace_option_prompt_at_index", lambda index, _: painted.append(index)
+        )
+        repaints = held.names.count("_paint_rows")
+        await held.run(app, pilot)
+        assert painted == list(range(listing.option_count)) * repaints
 
 
 async def test_the_active_profile_is_tagged_and_the_cursor_starts_on_it() -> None:

@@ -11,26 +11,28 @@ commit="${1:?usage: start_pack_builds.sh <lilbee-commit> <bump-output-file>}"
 output="${2:?usage: start_pack_builds.sh <lilbee-commit> <bump-output-file>}"
 packs_repo=tobocop2/lilbee-engine-packs
 report="$(dirname "$0")/engine_pack_issue.sh"
-
-# The name that the packs workflow gives each engine of the bump output.
-pack_of() {
-  case "$1" in
-    llama.cpp | OpenVINO) echo llama ;;
-    ik_llama.cpp) echo ik ;;
-    mistral.rs) echo mistralrs ;;
-    TEI) echo tei ;;
-    mlx-lm) echo mlx ;;
-    "OpenVINO Model Server") echo ovms ;;
-    Lemonade) echo lemonade ;;
-    *)
-      echo "start_pack_builds: no pack is named for the engine '$1'" >&2
-      return 1
-      ;;
-  esac
-}
+# A report that fails stops no later report or build; the script then fails at its end.
+status=0
+# shellcheck source=scripts/engine_pack_names.sh
+source "$(dirname "$0")/engine_pack_names.sh"
 
 while IFS= read -r line; do
-  bash "${report}" "$(sed -E 's/^held ([^:]+): .*/\1/' <<<"${line}")" "The weekly sync held this engine, so no newer pack is built: ${line#*: }"
+  engine=$(sed -E 's/^held ([^:]+): .*/\1/' <<<"${line}")
+  reason=${line#*: }
+  case "${reason}" in
+    *"does not resolve with"*)
+      fix="Read the requirements of the newest ${engine} release. If a newer mlx or mlx-lm release corrects them, the next weekly sync takes it. If not, change the mlx rule in tools/bump_engine_pins.py so that it picks versions that resolve together."
+      ;;
+    *)
+      fix="Check the newest release of ${engine}. If it is complete now, the next weekly sync takes it. If not, change its pack build in tools/wheel-build, or its pin rule in tools/bump_engine_pins.py, both in tobocop2/lilbee."
+      ;;
+  esac
+  # An indented block: the reason holds text of other projects.
+  bash "${report}" "${engine}" "held at the old version" \
+    "The weekly sync did not move ${engine} to its newest release, so no newer pack is built." \
+    "The sync reports:"$'\n\n'"    ${reason}" \
+    "${fix}" \
+    "The weekly sync held this engine, so no newer pack is built: ${reason}" || status=1
 done < <(grep '^held ' "${output}" || true)
 
 started=" "
@@ -41,6 +43,11 @@ while IFS= read -r line; do
   started+="${pack} "
   if ! GH_TOKEN="${PACKS_TOKEN:-}" gh workflow run build-packs.yml --repo "${packs_repo}" \
     -f "engine=${pack}" -f "lilbee_ref=${commit}" -f "tag_suffix=${pack}-${commit:0:12}"; then
-    bash "${report}" "${engine}" "The weekly sync could not start the pack build in ${packs_repo} for ${line#bumped } at lilbee commit ${commit}."
+    bash "${report}" "${engine}" "build did not start" \
+      "The weekly sync moved the pin of ${engine}, but the pack build did not start." \
+      "GitHub did not accept the start of the build workflow in ${packs_repo} at lilbee commit ${commit}. The log of the job holds the error." \
+      "Read the error in the log of the job and correct it. Then start one build by hand with the build steps below, as the README of ${packs_repo} says."$'\n\n'"$(build_steps "${pack}" "${commit}" "${pack}-${commit:0:12}")" \
+      "The weekly sync could not start the pack build in ${packs_repo} for ${line#bumped } at lilbee commit ${commit}." || status=1
   fi
 done < <(grep '^bumped ' "${output}" || true)
+exit "${status}"

@@ -6,7 +6,7 @@ import re
 import subprocess
 import threading
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -40,6 +40,7 @@ from lilbee.providers.fleet.engines.base import (
 from lilbee.providers.fleet.engines.host_gate import PASS, PLATFORM_UNREAD, HostGate, npu_gate
 from lilbee.providers.fleet.engines.llama import _PACK_VERSION as _LLAMA_PACK_VERSION
 from lilbee.providers.fleet.engines.llama import LLAMA
+from lilbee.providers.fleet.gpu_select import PCIVendorID
 from lilbee.providers.fleet.host_caps import HostArch, HostCaps, HostOS, NpuVendor
 from lilbee.providers.fleet.launch import InstanceLaunch
 from lilbee.providers.fleet.memory_types import (
@@ -50,6 +51,11 @@ from lilbee.providers.fleet.memory_types import (
     MemoryRequest,
 )
 from lilbee.providers.fleet.model_memory import estimate_memory
+from lilbee.providers.fleet.openvino_listing import (
+    DEVICE_VAR,
+    ListedDevice,
+    parse_devices,
+)
 from lilbee.providers.fleet.proc import run_bounded
 from lilbee.providers.gguf_meta import read_gguf_metadata
 from lilbee.providers.roles import RerankMode, RoleTarget, WorkerRole
@@ -64,17 +70,10 @@ _TOOL = "llama-server"
 # OpenVINO runtime, oneTBB and oneDNN (Apache-2.0), hwloc (BSD-3-Clause) and the OpenCL loader
 # (BSD-2-Clause). The OpenVINO runtime comes from the Apache-2.0 PyPI wheel.
 _LICENCES = ["MIT AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND ISC AND MIT-0 AND Unlicense"]
-_DEVICE_VAR = "GGML_OPENVINO_DEVICE"
 _CPU_DEVICE = "CPU"
-_GPU_DEVICE = "GPU"
-_INTEL = "intel"
 _ENV = "/usr/bin/env"
 _LIST_TIMEOUT_S = 60.0
 _LIST_KILL_WAIT_S = 5.0
-_DEVICE_LINE = re.compile(
-    r"^\s*OPENVINO\d+:\s*" + _DEVICE_VAR + r"=([\w.]+)(?:\s*\(selected\))?\s*-\s*([^\n]*)",
-    re.MULTILINE,
-)
 _PIN_LAUNCH = ["{binary}", "--model", "{model}", "--host", "127.0.0.1", "--port", "{port}"]
 _NPU_DEVICE = "NPU"
 _NPU_CTX = 512
@@ -116,19 +115,6 @@ _PROFILE = RequestProfile(
 )
 
 
-@dataclass(frozen=True)
-class ListedDevice:
-    """One line of ``llama-server --list-devices``: the full name and its description."""
-
-    name: str
-    description: str
-
-
-def parse_devices(output: str) -> tuple[ListedDevice, ...]:
-    """The devices that ``llama-server --list-devices`` printed, in list order."""
-    return tuple(ListedDevice(name, rest) for name, rest in _DEVICE_LINE.findall(output))
-
-
 def _gpu_ordinal(name: str) -> int:
     """The number in ``GPU.1``; plain ``GPU`` is the alias of ``GPU.0``."""
     _, _, tail = name.partition(".")
@@ -147,12 +133,7 @@ def pick_gpu(devices: tuple[ListedDevice, ...]) -> str | None:
     the list also shows other cards. Intel GPUs are numbered ``GPU.X``, and an
     integrated one is always ``GPU.0``, so the lowest number wins.
     """
-    gpus = [
-        d
-        for d in devices
-        if (d.name == _GPU_DEVICE or d.name.startswith(_GPU_DEVICE + "."))
-        and d.description.lower().startswith(_INTEL)
-    ]
+    gpus = [d for d in devices if d.is_intel_gpu]
     if not gpus:
         return None
     return min(gpus, key=lambda d: _gpu_ordinal(d.name)).name
@@ -237,6 +218,7 @@ class OpenvinoAdapter:
     served_roles = frozenset({WorkerRole.CHAT})
     memory_kind = MemoryKind.SIZED
     takes_device_names = False
+    gpu_vendors: frozenset[PCIVendorID] | None = frozenset({PCIVendorID.INTEL})
     spec_values = LLAMA_SPEC_VALUES
     max_spec_slots: int | None = None
     concatenates_pooling = False
@@ -363,7 +345,7 @@ class OpenvinoAdapter:
             ctx_checkpoints=request.ctx_checkpoints,
             spec_type=spec_type_value(self.spec_values, request.speculation),
         )
-        return [_ENV, f"{_DEVICE_VAR}={device}", *argv]
+        return [_ENV, f"{DEVICE_VAR}={device}", *argv]
 
     def _device_for(self, request: LaunchRequest) -> tuple[str, LaunchRequest]:
         """The device name of the process, and the request with the limits of that device."""

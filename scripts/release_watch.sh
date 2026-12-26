@@ -33,19 +33,19 @@ POLL_SECONDS="${POLL_SECONDS:-60}"
 PACKAGE="${PACKAGE:-lilbee}"
 SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/stdout}"
 
-# file | run-name prefix | may this leg be re-dispatched? | runs for a release candidate?
+# file | run-name prefix | may this leg be re-dispatched? | Docker variant
 #
 # verify-release must not be re-dispatched: its promote job is gated on
 # github.event_name == 'workflow_run', so a dispatched copy never marks latest.
-LEGS='publish.yml|Publish to PyPI|yes|yes
-publish-packages.yml|Publish Packages|yes|yes
-publish-cuda-packages.yml|Publish CUDA Packages|yes|no
-publish-rocm-packages.yml|Publish ROCm Packages|yes|no
-publish-compat-packages.yml|Publish compat packages|yes|no
-publish-compat-cuda-packages.yml|Publish compat CUDA packages|yes|no
-publish-docker.yml|Publish Docker Image|yes|no
-publish-flatpak.yml|Publish Flatpak|yes|no
-verify-release.yml|Verify release|no|yes'
+LEGS='publish.yml|Publish to PyPI|yes
+publish-packages.yml|Publish Packages|yes
+publish-cuda-packages.yml|Publish CUDA Packages|yes
+publish-rocm-packages.yml|Publish ROCm Packages|yes
+publish-compat-packages.yml|Publish compat packages|yes
+publish-compat-cuda-packages.yml|Publish compat CUDA packages|yes
+publish-docker.yml|Publish Docker Image|yes
+publish-flatpak.yml|Publish Flatpak|yes
+verify-release.yml|Verify release|no'
 
 state_dir="$(mktemp -d "${TMPDIR:-/tmp}/release-watch.XXXXXX")"
 # A delete that fails is reported, and it does not change the exit code.
@@ -60,9 +60,17 @@ smoke_failed=0
 # The release-candidate jobs that gate a publish.
 SMOKE_GATES="smoke-wheels smoke-pip-install"
 
-# A release candidate skips the packaging legs and stays a pre-release.
+# A release candidate stays a pre-release.
 candidate=0
 if bash "$(dirname "$0")/release_channels.sh" is-candidate "${TAG}"; then candidate=1; fi
+
+# The compat-cuda image is a second run of the Docker workflow. An off-scheme rc tag gets none.
+if [ "$(bash "$(dirname "$0")/release_channels.sh" off-scheme "${TAG}")" != "off_scheme=true" ]; then
+  LEGS+=$'\npublish-docker.yml|Publish Docker Image|yes|compat-cuda'
+fi
+
+# A leg's name: its workflow file, with the variant when it has one.
+leg_name() { echo "$1${2:+ ($2)}"; }  # file  variant
 
 note() { echo "$*"; }
 now() { date +%s; }
@@ -160,34 +168,36 @@ version_is_on_pypi() {
   curl -fsS -o /dev/null "https://pypi.org/pypi/${PACKAGE}/${TAG#v}/json"
 }
 
-handle_missing_leg() {  # file  title  redispatchable
-  local file="$1" title="$2" redispatchable="$3" deadline_file="${state_dir}/$1.deadline"
+handle_missing_leg() {  # file  variant  title  redispatchable
+  local file="$1" variant="$2" title="$3" redispatchable="$4" leg deadline_file
+  leg=$(leg_name "${file}" "${variant}")
+  deadline_file="${state_dir}/${leg}.deadline"
 
   # Per leg: one leg's re-dispatch must not extend another leg's wait.
   [ -f "${deadline_file}" ] || echo "$(( $(now) + APPEAR_MINUTES * 60 ))" > "${deadline_file}"
   [ "$(now)" -lt "$(cat "${deadline_file}")" ] && return 0
 
   if [ "${smoke_failed}" -eq 1 ] && [ "${redispatchable}" = "yes" ]; then
-    settle "${file}" red "never appeared; the release smoke checks did not all pass, so it is not dispatched"
+    settle "${leg}" red "never appeared; the release smoke checks did not all pass, so it is not dispatched"
     return 0
   fi
-  if [ "${redispatchable}" != "yes" ] || [ -f "${state_dir}/${file}.redispatched" ]; then
-    settle "${file}" red "never appeared"
+  if [ "${redispatchable}" != "yes" ] || [ -f "${state_dir}/${leg}.redispatched" ]; then
+    settle "${leg}" red "never appeared"
     return 0
   fi
 
-  touch "${state_dir}/${file}.redispatched"
+  touch "${state_dir}/${leg}.redispatched"
   if [ "${DRY_RUN}" = "true" ]; then
-    note "${file}: would re-dispatch (no run titled '${title}' after ${APPEAR_MINUTES}m)"
-    settle "${file}" red "dry run: never appeared"
+    note "${leg}: would re-dispatch (no run titled '${title}' after ${APPEAR_MINUTES}m)"
+    settle "${leg}" red "dry run: never appeared"
     return 0
   fi
-  note "${file}: no run titled '${title}' after ${APPEAR_MINUTES}m; the dispatch was lost, issuing it again"
-  gh workflow run "${file}" --repo "${REPO}" -f tag="${TAG}" || true
+  note "${leg}: no run titled '${title}' after ${APPEAR_MINUTES}m; the dispatch was lost, issuing it again"
+  gh workflow run "${file}" --repo "${REPO}" -f tag="${TAG}" ${variant:+-f "variant=${variant}"} || true
   echo "$(( $(now) + APPEAR_MINUTES * 60 ))" > "${deadline_file}"
 }
 
-handle_completed_leg() {  # file  run-json
+handle_completed_leg() {  # leg  run-json
   local file="$1" run="$2" conclusion run_id attempt
   conclusion=$(echo "${run}" | jq -r .conclusion)
   run_id=$(echo "${run}" | jq -r .databaseId)
@@ -219,35 +229,32 @@ handle_completed_leg() {  # file  run-json
 }
 
 # Not `gh run watch <id> --exit-status`: a leg that never appeared has no run id,
-# and the fan-in needs one deadline and one attempt bound across all eight.
+# and the fan-in needs one deadline and one attempt bound across every leg.
 watch_legs() {
-  local watch_deadline pending file label redispatchable for_candidate title run status
+  local watch_deadline pending file label redispatchable variant leg title run status
   watch_deadline=$(( $(now) + WATCH_MINUTES * 60 ))
 
   while true; do
     pending=0
-    while IFS='|' read -r file label redispatchable for_candidate; do
+    while IFS='|' read -r file label redispatchable variant; do
       [ -n "${file}" ] || continue
-      [ -f "${state_dir}/${file}.state" ] && continue
-      if [ "${candidate}" -eq 1 ] && [ "${for_candidate}" = "no" ]; then
-        settle "${file}" skipped "not published for a release candidate"
-        continue
-      fi
+      leg=$(leg_name "${file}" "${variant}")
+      [ -f "${state_dir}/${leg}.state" ] && continue
       pending=1
-      title="${label} ${TAG}"
+      title="${label} ${TAG}${variant:+ (${variant})}"
 
       if ! run=$(find_run "${file}" "${title}"); then
-        note "${file}: could not list runs; leaving it pending rather than re-dispatching"
+        note "${leg}: could not list runs; leaving it pending rather than re-dispatching"
         continue
       fi
       if [ -z "${run}" ] || [ "${run}" = "null" ]; then
-        handle_missing_leg "${file}" "${title}" "${redispatchable}"
+        handle_missing_leg "${file}" "${variant}" "${title}" "${redispatchable}"
         continue
       fi
 
       status=$(echo "${run}" | jq -r .status)
       [ "${status}" = "completed" ] || continue
-      handle_completed_leg "${file}" "${run}"
+      handle_completed_leg "${leg}" "${run}"
     done <<< "${LEGS}"
 
     [ "${pending}" -eq 0 ] && return 0
@@ -260,7 +267,7 @@ watch_legs() {
 }
 
 report() {  # -> 0 when everything shipped
-  local failed=0 file label redispatchable for_candidate state reason prerelease wanted=false
+  local failed=0 file label redispatchable variant leg state reason prerelease wanted=false
   local shipped="is promoted to latest" unshipped="is not promoted" standing="is latest"
   if [ "${candidate}" -eq 1 ]; then
     wanted=true
@@ -275,17 +282,18 @@ report() {  # -> 0 when everything shipped
     echo "| --- | --- | --- |"
   } >> "${SUMMARY}"
 
-  while IFS='|' read -r file label redispatchable for_candidate; do
+  while IFS='|' read -r file label redispatchable variant; do
     [ -n "${file}" ] || continue
-    if [ -f "${state_dir}/${file}.state" ]; then
-      state=$(cat "${state_dir}/${file}.state")
-      reason=$(cat "${state_dir}/${file}.reason")
+    leg=$(leg_name "${file}" "${variant}")
+    if [ -f "${state_dir}/${leg}.state" ]; then
+      state=$(cat "${state_dir}/${leg}.state")
+      reason=$(cat "${state_dir}/${leg}.reason")
     else
       state="unsettled"
       reason="still running when the watch budget ran out"
     fi
-    [ "${state}" = "green" ] || [ "${state}" = "skipped" ] || failed=1
-    echo "| ${file} | ${state} | ${reason} |" >> "${SUMMARY}"
+    [ "${state}" = "green" ] || failed=1
+    echo "| ${leg} | ${state} | ${reason} |" >> "${SUMMARY}"
   done <<< "${LEGS}"
 
   # isPrerelease=false is the definition of a shipped release, and true of a

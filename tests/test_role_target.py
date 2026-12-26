@@ -24,7 +24,7 @@ from lilbee.providers.fleet.placement_spec import (
     RolePlacement,
     TargetRefusedError,
 )
-from lilbee.providers.roles import RoleTarget, WorkerRole
+from lilbee.providers.roles import RoleTarget, RunsOn, WorkerRole
 
 GIB = 1 << 30
 LLAMA_HELP = "  --device <dev1,dev2,..>  devices\n  --fit-target N  margin\n"
@@ -35,6 +35,9 @@ def _no_estimate(
     role: WorkerRole, ratio: tuple[int, ...], _cards: tuple[int, ...]
 ) -> tuple[int, ...]:
     raise AssertionError(f"{role} was sized for a card")
+
+
+_CPU_EMBED_INSTANCE = InstancePlan(WorkerRole.EMBED, (), (), 0, RoleTarget.CPU, runs_on=RunsOn.CPU)
 
 
 def _role_draft(plan: InstancePlan, _ref, _by, **_k) -> SimpleNamespace:
@@ -418,6 +421,7 @@ class _NeverAsked:
     """An engine a gpu role must not question about targets."""
 
     takes_device_names = True
+    gpu_vendors = None
 
     def device_targets(self, binary: Path) -> frozenset[RoleTarget]:
         raise AssertionError("a gpu role asked for device targets")
@@ -497,7 +501,7 @@ class TestTargetRefusedPlainMessage:
         _help(monkeypatch, LLAMA_HELP)
         monkeypatch.setattr(type(LLAMA), "binary", lambda _self: tmp_path / "server")
         plan = self._resolve('{"embed": {"target": "cpu"}}', LLAMA)
-        assert plan.instances == (InstancePlan(WorkerRole.EMBED, (), (), 0, RoleTarget.CPU),)
+        assert plan.instances == (_CPU_EMBED_INSTANCE,)
 
     def test_gpu_role_never_asks_the_engine_about_targets(self) -> None:
         refused = planning._unusable_targets(
@@ -523,7 +527,7 @@ class TestTargetRefusedPlainMessage:
         monkeypatch.setattr(planning, "_roles_without_a_pin", lambda *_a: (WorkerRole.EMBED,))
         cards = [FleetDevice("CUDA", i, f"gpu{i}", 8 * GIB, 8 * GIB) for i in range(2)]
         plan = self._resolve('{"embed": {"target": "cpu"}}', LLAMA, cards)
-        assert plan.instances == (InstancePlan(WorkerRole.EMBED, (), (), 0, RoleTarget.CPU),)
+        assert plan.instances == (_CPU_EMBED_INSTANCE,)
         monkeypatch.setattr(planning, "_peak_estimator", lambda *_a: _no_estimate)
         refusal = (
             "embed: this engine cannot be told which GPU to use. "
@@ -564,6 +568,7 @@ class TestNoFallbackToAuto:
             engines={WorkerRole.EMBED: LLAMA},
             unified_budget=None,
             host_cards=planning.HostCards([]),
+            unpinned=lambda: ([], {WorkerRole.EMBED: "ref"}),
         )
 
     def test_refused_cpu_target_raises(
@@ -665,6 +670,7 @@ class TestExplicitGpuOnABuildWithoutOne:
                 engines={WorkerRole.EMBED: TEI},
                 unified_budget=None,
                 host_cards=planning.HostCards([FleetDevice("CUDA", 0, "gpu0", 24 * GIB, 23 * GIB)]),
+                unpinned=lambda: ([], {WorkerRole.EMBED: "ref"}),
             )
         assert "automatic placement" not in caplog.text
 

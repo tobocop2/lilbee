@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gc
 import threading
+import tracemalloc
 
 import pytest
 from xberg import ChunkingConfig, ChunkSizing, ExtractedDocument, ExtractionConfig
@@ -147,6 +148,9 @@ class _Provider:
         self.calls = 0
 
     def embed_token_cap(self, *, known_only: bool = False) -> int | None:
+        return None
+
+    def embed_count_key(self) -> str | None:
         return None
 
     def count_tokens(self, text: str) -> int:
@@ -533,3 +537,117 @@ def test_the_token_count_error_tells_the_user_what_failed_and_what_to_do():
         "was not indexed. Check that the embedding model is running, then try again."
     )
     assert error.kind == ProviderErrorKind.CONNECTION
+
+
+class _Keyed(_Provider):
+    """A provider whose counting server is named by ``key``; each count is recorded."""
+
+    def __init__(self, key: str | None = "server-a", width: int = 1) -> None:
+        super().__init__()
+        self.key = key
+        self.width = width
+        self.sent: list[str] = []
+        self.failures = 0
+
+    def embed_count_key(self) -> str | None:
+        return self.key
+
+    def count_tokens(self, text: str) -> int:
+        self.sent.append(text)
+        if self.failures:
+            self.failures -= 1
+            raise ProviderError("The embedding server stopped")
+        return self.width * len(text.split())
+
+
+class TestCountCache:
+    @pytest.fixture
+    def registered(self, monkeypatch) -> list[LilbeeTokenizerBackend]:
+        backends: list[LilbeeTokenizerBackend] = []
+        monkeypatch.setattr(tokenizer_module, "_register", backends.append)
+        return backends
+
+    def _backend(self, registered, provider: _Keyed) -> LilbeeTokenizerBackend:
+        _ProviderTokenizers().name_for(provider)
+        provider.sent.clear()
+        return registered[-1]
+
+    def test_the_same_text_is_counted_once(self, registered):
+        provider = _Keyed()
+        backend = self._backend(registered, provider)
+        assert [backend.count_tokens("two words") for _ in range(3)] == [2, 2, 2]
+        assert backend.count_tokens("three more words") == 3
+        assert provider.sent == ["two words", "three more words"]
+
+    def test_another_server_counts_the_text_again(self, registered):
+        provider = _Keyed()
+        backend = self._backend(registered, provider)
+        assert backend.count_tokens("two words") == 2
+        provider.key, provider.width = "server-b", 5
+        assert backend.count_tokens("two words") == 10
+        assert backend.count_tokens("two words") == 10
+        assert provider.sent == ["two words", "two words"]
+
+    def test_counts_that_must_not_be_reused_are_asked_each_time(self, registered):
+        provider = _Keyed(key=None)
+        backend = self._backend(registered, provider)
+        assert backend.count_tokens("two words") == 2
+        provider.width = 4
+        assert backend.count_tokens("two words") == 8
+        assert provider.sent == ["two words", "two words"]
+
+    def test_a_failed_count_is_asked_again(self, registered):
+        provider = _Keyed()
+        backend = self._backend(registered, provider)
+        provider.failures = 1
+        with pytest.raises(ProviderError, match="The embedding server stopped"):
+            backend.count_tokens("two words")
+        assert backend.count_tokens("two words") == 2
+        assert provider.sent == ["two words", "two words"]
+
+    def test_the_estimate_of_a_missing_tokenizer_is_not_kept(self, registered):
+        class _NoTokenizer(_Keyed):
+            def count_tokens(self, text: str) -> int:
+                self.sent.append(text)
+                raise NotImplementedError("no local tokenizer")
+
+        provider = _NoTokenizer()
+        backend = self._backend(registered, provider)
+        assert backend.count_tokens("x" * 9) == backend.count_tokens("x" * 9) == 3
+        assert len(provider.sent) == 2
+
+    def test_each_provider_keeps_its_own_counts(self, registered):
+        first, second = _Keyed(width=1), _Keyed(width=7)
+        first_backend = self._backend(registered, first)
+        second_backend = self._backend(registered, second)
+        assert first_backend.count_tokens("two words") == 2
+        assert second_backend.count_tokens("two words") == 14
+
+    def test_the_oldest_count_leaves_a_full_cache(self, registered, monkeypatch):
+        monkeypatch.setattr(tokenizer_module, "_CACHED_COUNTS", 2)
+        provider = _Keyed()
+        backend = self._backend(registered, provider)
+        for text in ("b", "c", "d"):
+            backend.count_tokens(text)
+        provider.sent.clear()
+        for text in ("d", "c", "b"):
+            backend.count_tokens(text)
+        assert provider.sent == ["b"]
+
+    def test_the_cache_keeps_no_text(self, registered):
+        class _Sizes(_Keyed):
+            def count_tokens(self, text: str) -> int:
+                return len(text)
+
+        provider = _Sizes()
+        backend = self._backend(registered, provider)
+        tracemalloc.start()
+        try:
+            before = tracemalloc.get_traced_memory()[0]
+            for index in range(20):
+                backend.count_tokens(f"{index}" + "x" * 1_000_000)
+            gc.collect()
+            retained = tracemalloc.get_traced_memory()[0] - before
+        finally:
+            tracemalloc.stop()
+        assert retained < 1_000_000

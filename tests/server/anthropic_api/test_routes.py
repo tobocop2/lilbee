@@ -1018,6 +1018,27 @@ class TestCountTokens:
         assert resp.json()["error"]["type"] == "api_error"
         assert "127.0.0.1" not in resp.json()["error"]["message"]
 
+    @pytest.mark.parametrize("route", ["apply-template", "tokenize"])
+    async def test_a_lasting_gateway_error_is_estimated_after_one_try(
+        self, services_with_chat_model, _auth_token, monkeypatch, route: str
+    ):
+        from lilbee.core.config import cfg
+        from tests.test_fleet_chat_length import _Engine, _fleet
+
+        monkeypatch.setattr(cfg, "chat_model", INSTALLED_REF)
+        engine = _Engine()
+        engine.failures[route] = (502, {"error": "bad gateway"})
+        services_with_chat_model.provider.count_chat_prompt_tokens.side_effect = _fleet(
+            engine
+        ).count_chat_prompt_tokens
+        async with AsyncTestClient(_build_app()) as client:
+            resp = await client.post(COUNT_PATH, json=_count_body(), headers=_h())
+
+        assert resp.status_code == 200
+        assert resp.json()["input_tokens"] > 0
+        assert resp.headers[COUNT_ACCURACY_HEADER] == TokenCountAccuracy.ESTIMATED
+        assert engine.asked.count(route) == 1
+
     async def test_a_remote_model_is_estimated_rather_than_rejected(
         self, services_with_chat_model, _auth_token
     ):

@@ -31,6 +31,7 @@ from lilbee.providers.fleet.engines.base import (
     ServerProcess,
 )
 from lilbee.providers.fleet.engines.host_gate import PASS, PLATFORM_UNREAD, HostGate, npu_gate
+from lilbee.providers.fleet.gpu_select import PCIVendorID
 from lilbee.providers.fleet.host_caps import HostArch, HostCaps, HostOS, NpuVendor
 from lilbee.providers.fleet.launch import InstanceLaunch
 from lilbee.providers.fleet.memory_types import (
@@ -157,6 +158,7 @@ class OvmsAdapter:
     served_roles = frozenset(_TASKS)
     memory_kind = MemoryKind.SIZED
     takes_device_names = False
+    gpu_vendors: frozenset[PCIVendorID] | None = frozenset({PCIVendorID.INTEL})
     spec_values = NO_SPEC_VALUES
     max_spec_slots: int | None = None
     concatenates_pooling = False

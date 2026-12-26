@@ -279,9 +279,19 @@ def test_a_rediscover_that_binds_the_same_dir_keeps_its_hold() -> None:
     assert p._dir_users == {_DIR: 1}
 
 
-def test_a_failed_rediscover_retry_still_ends_its_uses() -> None:
+def _provider_that_lost_its_group(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[FleetProvider, dict[Path, MagicMock]]:
+    """A provider with one group in _DIR, whose next build finds no server."""
     p, holds = _provider(_DIR)
+    p._swaps[_group()] = MagicMock()
     _bound(p, _group(), _DIR)
+    monkeypatch.setattr(p, "_acquire_engine", lambda _root: False)
+    return p, holds
+
+
+def test_a_failed_rediscover_retry_still_ends_its_uses(monkeypatch) -> None:
+    p, holds = _provider_that_lost_its_group(monkeypatch)
 
     def _call() -> str:
         raise _connection_error()
@@ -291,9 +301,8 @@ def test_a_failed_rediscover_retry_still_ends_its_uses() -> None:
     _assert_released(p, holds)
 
 
-def test_a_transport_error_rediscover_also_ends_its_uses() -> None:
-    p, holds = _provider(_DIR)
-    _bound(p, _group(), _DIR)
+def test_a_transport_error_rediscover_also_ends_its_uses(monkeypatch) -> None:
+    p, holds = _provider_that_lost_its_group(monkeypatch)
 
     def _call() -> str:
         raise httpx.ConnectError("refused")

@@ -94,8 +94,30 @@ def _count_of(kept: list[ChatMessage], count: TextCount) -> int | None:
     try:
         return count(_joined(kept))
     except ProviderError:
-        log.debug("Chat engine tokenize failed; the history share keeps the bytes bound.")
+        log.debug("Chat engine tokenize failed; the history is sized without it.")
         return None
+
+
+class HistorySize(NamedTuple):
+    """The tokens some messages carry, and whether the chat engine counted them."""
+
+    tokens: int
+    counted: bool
+
+
+def history_size(
+    messages: list[ChatMessage], *, above: float, count: TextCount | None
+) -> HistorySize:
+    """Tokens of *messages*: the engine's count when their UTF-8 bytes exceed *above*.
+
+    Messages within *above* bytes cannot hold more than *above* tokens, so they are not
+    counted. With no count, and for those, the size is the estimate.
+    """
+    if count is not None and _utf8_length(messages) > above:
+        counted = _count_of(messages, count)
+        if counted is not None:
+            return HistorySize(counted, True)
+    return HistorySize(sum(estimate_message_tokens(m) for m in messages), False)
 
 
 def _pair_starts(messages: list[ChatMessage]) -> list[int]:

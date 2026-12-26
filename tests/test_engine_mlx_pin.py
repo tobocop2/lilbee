@@ -14,6 +14,7 @@ import tarfile
 from pathlib import Path
 
 import pytest
+from packaging.version import Version
 
 from lilbee.providers.fleet import engine_manifest, engine_store
 from lilbee.providers.fleet.engine_crates import MPL_PYPI_CHECKSUMS
@@ -80,8 +81,18 @@ def test_the_requirements_pin_mlx_lm_and_the_mlx_files_of_the_floor() -> None:
     assert f"/mlx_metal-{version}-py3-none-{platform}.whl \\\n" in text
 
 
+def test_the_pack_pins_a_transformers_with_the_serve_advisory_fixed() -> None:
+    """GHSA-p9cj-vqc4-6qf6 is fixed in transformers 5.25.0."""
+    found = re.search(r"^transformers==(\S+) ", _requirements(), re.MULTILINE)
+    assert found is not None
+    assert Version(found.group(1)) >= Version("5.25.0")
+
+
 def test_every_requirement_is_pinned_with_a_hash() -> None:
-    blocks = re.split(r"\n(?=\S)", _requirements().split("\n", 4)[-1].strip())
+    requirements = "\n".join(
+        line for line in _requirements().splitlines() if not line.startswith("#")
+    )
+    blocks = re.split(r"\n(?=\S)", requirements.strip())
     assert len(blocks) > 30
     for block in blocks:
         assert "--hash=sha256:" in block, block.splitlines()[0]

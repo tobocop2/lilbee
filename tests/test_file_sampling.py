@@ -46,7 +46,7 @@ def _sent_to(engine, file_sampling, options) -> dict:
         "m",
         http=httpx.Client(transport=httpx.MockTransport(handler), base_url="http://gpu0"),
         profile=engine.request_profile(WorkerRole.CHAT),
-        file_sampling=file_sampling,
+        file_sampling=lambda: file_sampling or {},
     )
     client._needs_alternation = False
     client.chat(_MESSAGES, options=options)
@@ -62,7 +62,7 @@ class TestReadingTheFile:
             "general.sampling.min_p": gguf_meta._Scalar("0.1", False),
             "general.sampling.penalty_repeat": gguf_meta._Scalar("1.2", False),
         }
-        monkeypatch.setattr(gguf_meta, "_kv_via_parser", lambda _p: kv)
+        monkeypatch.setattr(gguf_meta, "_kv_via_parser", lambda *_: kv)
         meta = gguf_meta._read_gguf_metadata_uncached(Path("m.gguf"))
         assert gguf_meta.file_sampling_options(meta) == {
             "temperature": 0.05,
@@ -147,33 +147,43 @@ def _launch(model: str = "m") -> InstanceLaunch:
     return InstanceLaunch(role=WorkerRole.CHAT, argv=[], env_overrides={}, model=model)
 
 
+def _sampling(profile, role: WorkerRole) -> dict[str, float | int]:
+    """The file sampling a client of *role* sends for the model of its launch."""
+    header = prov_mod._ModelFileHeader(prov_mod._chat_model_file(role, _launch()))
+    return prov_mod._file_sampling_of(profile, header)
+
+
 class TestWhichEnginesAreRead:
     @pytest.fixture
-    def file(self, monkeypatch):
+    def file(self, monkeypatch, tmp_path):
         reads: list[str] = []
 
-        def read(path):
+        def read(path, *, install):
             reads.append(str(path))
             return dict(_FILE)
 
-        monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda m: Path(m))
+        model_file = tmp_path / "m"
+        model_file.write_bytes(b"GGUF")
+        monkeypatch.setattr(
+            "lilbee.providers.engine_params.resolve_model_path", lambda _m: model_file
+        )
         monkeypatch.setattr("lilbee.providers.gguf_meta.read_gguf_metadata", read)
         return reads
 
     def test_mistral_chat_reads_the_file(self, file) -> None:
         profile = MISTRAL.request_profile(WorkerRole.CHAT)
-        got = prov_mod._file_sampling_of(profile, WorkerRole.CHAT, _launch())
+        got = _sampling(profile, WorkerRole.CHAT)
         assert got["temperature"] == 0.05
-        assert file == ["m"]
+        assert [Path(p).name for p in file] == ["m"]
 
     def test_llama_cpp_is_left_to_apply_the_file_itself(self, file) -> None:
         profile = LLAMA.request_profile(WorkerRole.CHAT)
-        assert prov_mod._file_sampling_of(profile, WorkerRole.CHAT, _launch()) == {}
-        assert file == []
+        assert _sampling(profile, WorkerRole.CHAT) == {}
+        assert len(file) == 1  # the read of the client build, none for the sampling
 
     def test_a_role_that_is_not_chat_reads_nothing(self, file) -> None:
         profile = MISTRAL.request_profile(WorkerRole.EMBED)
-        assert prov_mod._file_sampling_of(profile, WorkerRole.EMBED, _launch()) == {}
+        assert _sampling(profile, WorkerRole.EMBED) == {}
         assert file == []
 
     def test_a_model_that_does_not_resolve_sends_nothing(self, monkeypatch) -> None:
@@ -182,4 +192,4 @@ class TestWhichEnginesAreRead:
 
         monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", missing)
         profile = MISTRAL.request_profile(WorkerRole.CHAT)
-        assert prov_mod._file_sampling_of(profile, WorkerRole.CHAT, _launch()) == {}
+        assert _sampling(profile, WorkerRole.CHAT) == {}

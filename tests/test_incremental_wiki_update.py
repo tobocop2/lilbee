@@ -64,6 +64,14 @@ class TestIncrementalWikiUpdate:
         build.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_the_extractor_is_told_which_sources_changed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        extractor, _ = _install_service_stubs(monkeypatch, [])
+        await incremental_update({"changed.txt"})
+        extractor.extract.assert_called_once_with([], changed={"changed.txt"})
+
+    @pytest.mark.asyncio
     async def test_noop_when_changed_sources_empty(self, monkeypatch: pytest.MonkeyPatch) -> None:
         with patch("lilbee.wiki.build_wiki") as build:
             await incremental_update(set())
