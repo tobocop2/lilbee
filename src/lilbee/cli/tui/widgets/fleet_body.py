@@ -9,7 +9,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
@@ -198,6 +198,14 @@ class _RoleEdit:
     engine: str | None = None
     # True when the plan holds no card for the role.
     holds_no_card: bool = False
+    # The server count of the planner; None while a saved entry holds the count.
+    plan_replicas: int | None = None
+
+    @property
+    def refuses_replicas(self) -> bool:
+        """Whether the row is left to the planner on no card, so it takes no replica count."""
+        automatic = self.target in (None, RoleTarget.AUTO) and not self.devices
+        return self.holds_no_card and automatic and self.plan_replicas is not None
 
     @property
     def replica_ceiling(self) -> int | None:
@@ -211,12 +219,18 @@ class _RoleEdit:
         if ceiling is not None:
             self.replicas = min(self.replicas, ceiling)
 
-    def step_replicas(self, delta: int) -> None:
-        """Move the replica count by *delta*; a plan's own servers per card step down to one."""
+    def step_replicas(self, delta: int) -> bool:
+        """Move the replica count by *delta*; a plan's own servers per card step down to one.
+
+        False when the planner holds the row and the step goes below its count.
+        """
+        count = max(1, self.replicas + delta)
+        if delta < 0 and self.refuses_replicas and count < (self.plan_replicas or 1):
+            return False
         ceiling = self.replica_ceiling
         stacked = ceiling is not None and self.replicas > ceiling
         if stacked and delta > 0:
-            return
+            return True
         if stacked:
             self.devices = set(sorted(self.devices)[:1])
             self.tensor_split = None
@@ -224,11 +238,14 @@ class _RoleEdit:
         self.replicas = max(1, self.replicas + delta)
         self.clamp_replicas()
         self.release_if_unchosen()
+        return True
 
     def release_if_unchosen(self) -> None:
         """Leave a row with no card and no choice to the planner."""
-        unchosen = self.target is None and not self.devices and self.replicas == 1
+        planner_count = self.plan_replicas or 1
+        unchosen = self.target is None and not self.devices and self.replicas <= planner_count
         if self.holds_no_card and unchosen:
+            self.replicas = self.plan_replicas = planner_count
             self.planned = True
 
 
@@ -256,14 +273,30 @@ def _keeps_the_plan(row: RolePlacementView, view: PlacementView) -> bool:
     return _holds_no_card(row) or row.role in view.co_tenants or _runs_a_server_per_card(row)
 
 
-def _edits_from_view(view: PlacementView) -> dict[WorkerRole, _RoleEdit]:
-    """One editor row per role: what the saved spec names, else what the plan runs.
+def _stepper(role: WorkerRole, replicas: int) -> Horizontal:
+    """The replica count of a row between its minus and plus pills."""
+    return Horizontal(
+        FleetPill(" - ", id=f"rep-{role.value}-dec", classes="rep-pill"),
+        Label(f"x{replicas}", id=f"repn-{role.value}", classes="rep-count"),
+        FleetPill(" + ", id=f"rep-{role.value}-inc", classes="rep-pill"),
+        classes="rep-stepper",
+    )
+
+
+def _named_entries(view: PlacementView) -> Mapping[WorkerRole, RolePlacement]:
+    """The entries of the spec that *view* holds: saved, previewed or refused."""
+    spec_json = view.spec_json or view.rejected_spec_json
+    return PlacementSpec.from_json(spec_json).roles if spec_json else {}
+
+
+def _edits_from_view(
+    view: PlacementView, named: Mapping[WorkerRole, RolePlacement]
+) -> dict[WorkerRole, _RoleEdit]:
+    """One editor row per role: what the *named* spec entries say, else what the plan runs.
 
     A refused spec holds the user's choices, so its roles keep their rows and
     targets even when the plan runs something else for them.
     """
-    spec_json = view.spec_json or view.rejected_spec_json
-    named = PlacementSpec.from_json(spec_json).roles if spec_json else {}
     edits: dict[WorkerRole, _RoleEdit] = {}
     for r in view.roles:
         entry = named.get(r.role)
@@ -277,6 +310,7 @@ def _edits_from_view(view: PlacementView) -> dict[WorkerRole, _RoleEdit]:
                 planned=_keeps_the_plan(r, view),
                 engine=r.engine,
                 holds_no_card=_holds_no_card(r),
+                plan_replicas=r.replicas,
             )
         elif view.rejected_spec_json:
             edits[r.role] = _edit_from_entry(r.role, r.model, entry)
@@ -290,6 +324,7 @@ def _edits_from_view(view: PlacementView) -> dict[WorkerRole, _RoleEdit]:
                 entry.target,
                 engine=r.engine,
                 holds_no_card=_holds_no_card(r),
+                plan_replicas=r.replicas if entry.target is RoleTarget.AUTO else None,
             )
     if view.rejected_spec_json and view.refusal_kind is not PlacementRefusal.WAITING_FOR_ENGINE:
         for role, entry in named.items():
@@ -334,6 +369,9 @@ class FleetBody(MountWhenAttached, Widget):
         self._edits: dict[WorkerRole, _RoleEdit] = {}
         self._device_indices: tuple[int, ...] = ()
         self._view_manual = False
+        self._named: Mapping[WorkerRole, RolePlacement] = {}
+        # True once the user presses a choice; a preview keeps it, a saved view clears it.
+        self._chose = False
         self._page = 0
         self._refocus_id: str | None = None
         self._command_actions: dict[str, Callable[[], None]] = {
@@ -488,7 +526,7 @@ class FleetBody(MountWhenAttached, Widget):
             log.debug("Failed to load placement", exc_info=True)
             call_from_thread(self, self._render_load_failure, str(exc))
             return
-        call_from_thread(self, self._render_view, view)
+        call_from_thread(self, self._render_saved, view)
 
     def _render_load_failure(self, reason: str) -> None:
         """Name the placement-load failure in the panel instead of probing forever."""
@@ -497,11 +535,17 @@ class FleetBody(MountWhenAttached, Widget):
 
     # -- rendering -------------------------------------------------------
 
+    def _render_saved(self, view: PlacementView) -> None:
+        """Render the saved placement; no press applies to it."""
+        self._chose = False
+        self._render_view(view)
+
     def _render_view(self, view: PlacementView) -> None:
         """Reset the widget (title, live table, editor) from a resolved placement view."""
         self._view_manual = view.manual
         self._device_indices = tuple(g.index for g in view.gpus)
-        edits = _edits_from_view(view)
+        self._named = _named_entries(view)
+        edits = _edits_from_view(view, self._named)
         # Rows render in _EDITOR_ROLE_ORDER; any role beyond it keeps plan order.
         self._edits = {role: edits.pop(role) for role in _EDITOR_ROLE_ORDER if role in edits}
         self._edits.update(edits)
@@ -593,17 +637,15 @@ class FleetBody(MountWhenAttached, Widget):
                         classes=f"dev-toggle {kind}{on}",
                     )
                 )
+            stepper: list[Horizontal] = []
             if role in _REPLICA_ROLES:
-                children.append(FleetPill(" - ", id=f"rep-{role.value}-dec", classes="rep-pill"))
-                children.append(
-                    Label(f"x{edit.replicas}", id=f"repn-{role.value}", classes="rep-count")
-                )
-                children.append(FleetPill(" + ", id=f"rep-{role.value}-inc", classes="rep-pill"))
+                stepper.append(_stepper(role, edit.replicas))
             elif role in _SINGLE_ROLES:
                 children.append(Label(msg.FLEET_TAG_SINGLE, classes="role-tag"))
             elif len(edit.devices) > 1:
                 children.append(Label(msg.FLEET_TAG_SPLIT, classes="role-tag"))
-            widgets.append(Horizontal(*children, classes="role-row"))
+            choices = Horizontal(*children, classes="role-choices")
+            widgets.append(Horizontal(choices, *stepper, classes="role-row"))
         container.mount(*widgets)
         if self._page_count() > 1:
             container.mount(self._pager_row())
@@ -662,12 +704,21 @@ class FleetBody(MountWhenAttached, Widget):
 
     # -- editor state ----------------------------------------------------
 
+    def _entries_with_no_row(self) -> dict[WorkerRole, RolePlacement]:
+        """The named entries of roles that the editor shows no row for."""
+        return {role: entry for role, entry in self._named.items() if role not in self._edits}
+
     def _spec_from_editor(self) -> PlacementSpec | None:
-        """Build a PlacementSpec from the editor; None when nothing is configured."""
-        if not self._edits:
+        """Build a PlacementSpec from the editor; None when nothing is configured.
+
+        An entry with no row goes into the spec unchanged.
+        """
+        roles = self._entries_with_no_row()
+        if not self._edits and not roles:
             return None
-        roles: dict[WorkerRole, RolePlacement] = {}
         for edit in self._edits.values():
+            if edit.refuses_replicas and edit.replicas > (edit.plan_replicas or 1):
+                raise PlacementError(msg.FLEET_AUTO_ROW_REPLICAS.format(role=edit.role.value))
             if edit.planned:
                 roles[edit.role] = RolePlacement(devices=(), target=RoleTarget.AUTO)
                 continue
@@ -693,8 +744,15 @@ class FleetBody(MountWhenAttached, Widget):
         return spec
 
     def _spec_to_send(self) -> PlacementSpec | None:
-        """The editor's spec; None, the automatic plan, when every role is left to the planner."""
-        if all(edit.planned for edit in self._edits.values()):
+        """The editor's spec, or None for the automatic plan.
+
+        A card that the plan shows is not a choice: with no named entry and no press,
+        the plan stays automatic.
+        """
+        if not self._named and not self._chose:
+            return None
+        planned = all(edit.planned for edit in self._edits.values())
+        if planned and not self._entries_with_no_row():
             return None
         return self._spec_from_editor()
 
@@ -708,6 +766,8 @@ class FleetBody(MountWhenAttached, Widget):
         if edit.target is not None:
             edit.devices = set()
             edit.tensor_split = None
+        if edit.target is RoleTarget.AUTO and edit.refuses_replicas:
+            edit.replicas = edit.plan_replicas or 1
         edit.release_if_unchosen()
         self._build_editor()
 
@@ -767,10 +827,13 @@ class FleetBody(MountWhenAttached, Widget):
             role_value, op = bid.removeprefix("rep-").rsplit("-", 1)
             role = WorkerRole(role_value)
             edit = self._edits[role]
-            edit.step_replicas(1 if op == "inc" else -1)
+            if not edit.step_replicas(1 if op == "inc" else -1):
+                self.notify(msg.FLEET_AUTO_ROW_REPLICAS.format(role=role.value), severity="warning")
+                return
             self.query_one(f"#repn-{role.value}", Label).update(f"x{edit.replicas}")
         else:
             return
+        self._chose = True
         self._refresh_title(dirty=True)
 
     # -- actions ---------------------------------------------------------
@@ -788,9 +851,20 @@ class FleetBody(MountWhenAttached, Widget):
     def _preview_worker(self, spec: PlacementSpec | None) -> None:
         try:
             view = preview_placement(spec)
-            call_from_thread(self, self._render_view, view)
+            call_from_thread(self, self._render_preview, view)
         except Exception as exc:
             call_from_thread(self, self.notify, str(exc), severity="error")
+
+    def _render_preview(self, view: PlacementView) -> None:
+        """Render a preview; the editor control that had the focus gets it back."""
+        focused = self.app.focused
+        editor = self.query_one(_EDITOR_ID, Vertical)
+        kept = focused.id if focused is not None and editor in focused.ancestors else None
+        if kept is not None:
+            self.screen.set_focus(None)
+        self._render_view(view)
+        if kept is not None:
+            self.call_after_refresh(self._restore_focus, kept)
 
     def action_apply(self) -> None:
         """Apply the edited placement (persists and reloads the fleet)."""
@@ -842,7 +916,7 @@ class FleetBody(MountWhenAttached, Widget):
         try:
             if view is None:
                 view = get_placement()
-            call_from_thread(self, self._render_view, view)
+            call_from_thread(self, self._render_saved, view)
         except Exception as exc:
             error = error or str(exc)
         if error is not None:

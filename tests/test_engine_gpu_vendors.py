@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from typer.testing import CliRunner
@@ -244,6 +243,13 @@ def test_an_intel_engine_reads_only_the_intel_cards_of_the_vulkan_loader(
     assert all(d.from_loader for d in devices)
 
 
+def _editor_spec(view: PlacementView) -> PlacementSpec:
+    """The spec the Fleet editor builds from *view* with nothing saved."""
+    body = FleetBody()
+    body._edits = _edits_from_view(view, {})
+    return body._spec_from_editor()
+
+
 def test_the_placement_editor_saves_a_gpu_row_that_holds_no_card() -> None:
     rows = (
         RolePlacementView(
@@ -252,7 +258,7 @@ def test_the_placement_editor_saves_a_gpu_row_that_holds_no_card() -> None:
         RolePlacementView(WorkerRole.EMBED, "org/embed.gguf", (0,), None, 1, "llama.cpp"),
     )
     view = PlacementView(gpus=(), roles=rows, unplaceable=(), manual=False, spec_json=None)
-    spec = FleetBody._spec_from_editor(SimpleNamespace(_edits=_edits_from_view(view)))
+    spec = _editor_spec(view)
     assert spec.roles[WorkerRole.CHAT] == RolePlacement(devices=(), target=RoleTarget.AUTO)
     assert spec.roles[WorkerRole.EMBED].devices == (0,)
 
@@ -695,7 +701,7 @@ def test_the_placement_editor_leaves_a_row_with_no_cards_of_its_own_to_the_plann
         spec_json=None,
         swap_classes=swap_classes,
     )
-    spec = FleetBody._spec_from_editor(SimpleNamespace(_edits=_edits_from_view(view)))
+    spec = _editor_spec(view)
     assert spec.roles[WorkerRole.CHAT] == RolePlacement(devices=(), target=RoleTarget.AUTO)
 
 
