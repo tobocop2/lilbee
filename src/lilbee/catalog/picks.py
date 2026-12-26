@@ -76,9 +76,9 @@ def _serves_role(model: CatalogModel, task: ModelTask, reads: _ProjectorReads) -
     # model-ref validator (config -> model_ref -> catalog -> here).
     from lilbee.core.config import cfg
 
-    if model.compat is not ModelCompat.SUPPORTED:
-        # A pick is a recommendation. Offering an architecture the bundled
-        # engine cannot load turns one click into a failed download.
+    if model.compat is not ModelCompat.SUPPORTED or model.helper:
+        # A pick is a recommendation. An architecture the engine cannot load, or a
+        # helper that cannot answer alone, turns one click into a failure.
         return False
     if model.safety_stripped and not cfg.include_uncensored:
         # A pick is a recommendation. A stripped model stays in browse

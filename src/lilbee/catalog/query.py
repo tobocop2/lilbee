@@ -233,22 +233,29 @@ def _runnable_rows(
 ) -> Iterator[CatalogModel]:
     """Rows an engine can run here, with their runnable formats; the others go to *refused*.
 
-    A row whose architecture no engine lists stays when the model is installed.
+    A helper, or a row whose architecture no engine lists, stays when it is installed.
     """
     engines = runnable.runnable_engines(host, offers)
     for row in rows:
         model = runnable.judged(row, engines, host)
-        why = explain(model.formats, host, offers)
-        if (
-            why is None
-            and model.compat is ModelCompat.UNSUPPORTED
-            and _row_key(model) not in on_disk()
-        ):
-            why = runnable.unsupported_arch()
+        why = explain(model.formats, host, offers) or _not_offered(model, on_disk)
         if why is None:
             yield replace(model, formats=runnable_formats(model.formats, host, offers))
         else:
             refused.append((model, HiddenModel(model.hf_repo, why.reason.value, why.text)))
+
+
+def _not_offered(
+    model: CatalogModel, on_disk: Callable[[], frozenset[tuple[str, ModelFormat]]]
+) -> runnable.Hidden | None:
+    """Why a runnable row is not offered for download, or None; an installed row is offered."""
+    if model.helper:
+        why = runnable.helper_model()
+    elif model.compat is ModelCompat.UNSUPPORTED:
+        why = runnable.unsupported_arch()
+    else:
+        return None
+    return None if _row_key(model) in on_disk() else why
 
 
 class _HfScan:

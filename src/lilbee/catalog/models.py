@@ -154,6 +154,8 @@ class CatalogModel:
     # Safety-stripped (abliterated/uncensored) per the repo's HF tags. Browse
     # rows carry it; recommendation rails exclude rows that set it.
     safety_stripped: bool = False
+    # A speculative-decoding helper: it cannot answer alone, so no rail offers it.
+    helper: bool = False
     # The weight format a pull fetches. For a non-GGUF format ``gguf_filename`` is
     # the entry file the engine loads from.
     format: ModelFormat = ModelFormat.GGUF
