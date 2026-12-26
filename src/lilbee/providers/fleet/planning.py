@@ -3251,30 +3251,24 @@ class DeviceReading:
 
 
 def _loader_devices(vendors: frozenset[PCIVendorID] | None) -> list[FleetDevice]:
-    """The Vulkan loader's cards: all of them, or only those of *vendors*, by name."""
-    from lilbee.providers.fleet.gpu_select import (
-        enumerate_gpu_vram,
-        integrated_vulkan_indices,
-    )
+    """The Vulkan loader's cards: all of them, or only those of *vendors*."""
+    from lilbee.providers.fleet.gpu_select import integrated_vulkan_indices
 
     integrated = integrated_vulkan_indices()
-    if vendors is None:
-        cards = [(index, "", vram, free) for index, vram, free in (enumerate_gpu_vram() or [])]
-    else:
-        cards = [
-            (
-                d.index,
-                d.device_name,
-                d.vram_bytes,
-                d.vram_bytes if d.free_bytes is None else d.free_bytes,
-            )
-            for d in vulkan_adapters_of(vendors)
-        ]
     return [
         FleetDevice(
-            VULKAN_BACKEND, index, name, vram, free, unified=index in integrated, from_loader=True
+            VULKAN_BACKEND,
+            d.index,
+            # An all-vendor read has no name: only a UUID or a bus address says which card.
+            d.device_name if vendors else "",
+            d.vram_bytes,
+            d.vram_bytes if d.free_bytes is None else d.free_bytes,
+            unified=d.index in integrated,
+            from_loader=True,
+            uuid=d.nvidia_uuid,
+            pci=d.pci_address,
         )
-        for index, name, vram, free in cards
+        for d in vulkan_adapters_of(vendors)
     ]
 
 
@@ -3985,9 +3979,11 @@ def _restated(probe: _PlanProbe, *, engine: EngineAdapter) -> _PlanProbe | None:
 
 def _same_card(old: FleetDevice, new: FleetDevice) -> bool:
     """Whether two readings, on any backend, are one physical card."""
-    # UUIDs decide when both sides have one; the name and a total within a window otherwise.
+    # The UUID, else the bus address, decides when both sides have it; else name and total.
     if old.uuid and new.uuid:
         return old.uuid == new.uuid
+    if old.pci and new.pci:
+        return old.pci == new.pci
     return old.name == new.name and abs(old.total_bytes - new.total_bytes) <= _SAME_CARD_WINDOW
 
 
