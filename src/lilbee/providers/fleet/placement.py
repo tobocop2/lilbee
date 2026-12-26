@@ -139,10 +139,11 @@ class RoomHolder:
 
 @dataclass(frozen=True)
 class LowFreeMemory:
-    """System memory a CPU role brings its plan to, and the memory free when it was read."""
+    """What a start brings the load to, the memory free then, and the model of the role."""
 
     wanted: int
     free: int
+    model: str = ""
 
 
 @dataclass(frozen=True)
@@ -166,15 +167,12 @@ class Placement:
     its estimated shortfall in bytes. ``swap_classes`` split the co-tenants of one
     swap process: roles in one class stay loaded together, and loading a
     role of another class evicts them. Each co-tenant runs a single instance.
-    ``low_free_memory`` lists each CPU role that fits the machine but
-    not the memory free now; the launch path logs it.
     """
 
     instances: tuple[InstancePlan, ...]
     unplaceable_roles: tuple[WorkerRole, ...]
     swap_classes: tuple[frozenset[WorkerRole], ...] = ()
     tight_roles: dict[WorkerRole, int] = field(default_factory=dict)
-    low_free_memory: dict[WorkerRole, LowFreeMemory] = field(default_factory=dict)
     split_misses: dict[WorkerRole, SplitMiss] = field(default_factory=dict, compare=False)
     """Per role, the nearest split the planner tried, from the first pack that tried one."""
     room_left: dict[int, float] = field(default_factory=dict, compare=False)

@@ -156,6 +156,15 @@ def tight_memory_text(subject: str, shortfall_bytes: int) -> str:
     )
 
 
+def low_free_memory_text(subject: str, wanted_bytes: int, free_bytes: int) -> str:
+    """The sentence that says *subject* needs more memory than is free now, and what to do."""
+    return (
+        f"{subject} brings this plan to {memory_size_text(wanted_bytes)} in system memory and "
+        f"only {memory_size_text(free_bytes)} is free. It will still load; close other programs "
+        "or use a smaller model if it swaps or runs slowly."
+    )
+
+
 @dataclass(frozen=True)
 class KvPerToken:
     """The cache bytes one token holds, and whether the figure is a ceiling."""

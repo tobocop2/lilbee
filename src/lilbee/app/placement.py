@@ -18,7 +18,12 @@ from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.engines.base import EngineAdapter, EngineName
 from lilbee.providers.fleet.gpu_backends.process_memory import HeldMemory
 from lilbee.providers.fleet.groups import class_roles
-from lilbee.providers.fleet.model_memory import tight_memory_text, unknown_size_text
+from lilbee.providers.fleet.model_memory import (
+    low_free_memory_text,
+    tight_memory_text,
+    unknown_size_text,
+)
+from lilbee.providers.fleet.placement import LowFreeMemory
 from lilbee.providers.fleet.placement_spec import (
     PlacementError,
     PlacementSpec,
@@ -136,6 +141,17 @@ class SizeUnknownRole:
 
 
 @dataclass(frozen=True)
+class LowMemoryRole:
+    """A placed role that brings the plan past the memory free now, with what to do."""
+
+    role: WorkerRole
+    model: str
+    needed_bytes: int
+    free_bytes: int
+    notice: str
+
+
+@dataclass(frozen=True)
 class TightRole:
     """A placed role whose estimate exceeds the memory on the card it landed on."""
 
@@ -195,6 +211,8 @@ class PlacementView:
     hidden_note: str | None = None
     # Roles placed on the unknown-size reserve, so a surface can say the figure is a guess.
     size_unknown: tuple[SizeUnknownRole, ...] = ()
+    # Roles that fit this machine but not the memory free now; they still load.
+    low_memory: tuple[LowMemoryRole, ...] = ()
     # True for a dry run: nothing is saved, so no surface offers to clear a placement.
     previewed: bool = False
 
@@ -225,6 +243,20 @@ def _tight_role(role: WorkerRole, model: str, shortfall_bytes: int) -> TightRole
         model=model,
         shortfall_bytes=shortfall_bytes,
         notice=tight_memory_text(subject, shortfall_bytes),
+    )
+
+
+def _low_memory_role(
+    role: WorkerRole, model: str, needed_bytes: int, free_bytes: int
+) -> LowMemoryRole:
+    """A low-memory role with the sentence that names the need, the free memory and the fix."""
+    subject = f"Running the {role.value} model {model}"
+    return LowMemoryRole(
+        role=role,
+        model=model,
+        needed_bytes=needed_bytes,
+        free_bytes=free_bytes,
+        notice=low_free_memory_text(subject, needed_bytes, free_bytes),
     )
 
 
@@ -401,7 +433,21 @@ def _with_held(view: PlacementView) -> PlacementView:
         return view
     held = services.provider.held_by_role()
     roles = tuple(replace(role_view, held=held.get(role_view.role)) for role_view in view.roles)
-    return replace(view, roles=roles)
+    return replace(view, roles=roles, low_memory=_started_short(services))
+
+
+def low_memory_notice(role: WorkerRole, short: LowFreeMemory) -> str:
+    """The sentence for a *role* that starts past the free memory."""
+    return _low_memory_role(role, short.model, short.wanted, short.free).notice
+
+
+def _started_short(services: Services) -> tuple[LowMemoryRole, ...]:
+    """Each role that the running engine started past the memory free at that time."""
+    found = services.provider.low_memory()
+    return tuple(
+        _low_memory_role(role, short.model, short.wanted, short.free)
+        for role, short in sorted(found.items(), key=lambda kv: kv[0].value)
+    )
 
 
 def get_planned_placement() -> PlacementView:
@@ -498,14 +544,27 @@ def size_unknown_notices(role: WorkerRole) -> list[str]:
     Each sentence is logged once per call, so a surface that asks for the role it
     just started logs the fact once.
     """
-    try:
-        view = _read_placement(_planning_engines())
-    except PLACEMENT_READ_ERRORS as exc:
-        log.debug("No size notice for the %s model: the placement could not be read: %s", role, exc)
+    view = _readable_placement(role)
+    if view is None:
         return []
     notices = [unknown.notice for unknown in view.size_unknown if unknown.role is role]
     _log_size_unknown(notices)
     return notices
+
+
+def low_memory_roles() -> tuple[LowMemoryRole, ...]:
+    """The roles that started past the free memory; builds nothing."""
+    services = peek_services()
+    return () if services is None else _started_short(services)
+
+
+def _readable_placement(role: WorkerRole) -> PlacementView | None:
+    """The placement for a notice about *role*, or ``None`` when it cannot be read."""
+    try:
+        return _read_placement(_planning_engines())
+    except PLACEMENT_READ_ERRORS as exc:
+        log.debug("No notice for the %s model: the placement could not be read: %s", role, exc)
+        return None
 
 
 def preview_placement(spec: PlacementSpec | None = None) -> PlacementView:
@@ -573,8 +632,12 @@ def set_placement(spec: PlacementSpec | None) -> PlacementView:
     if cfg.placement != spec_json:
         return get_placement()  # LILBEE_PLACEMENT outranks the saved spec; report what runs
     if spec is None:
-        return _view(resolved, reading.adapters, manual=False, spec_json=None)
-    return _spec_view(resolved, reading.adapters, spec)
+        view = _view(resolved, reading.adapters, manual=False, spec_json=None)
+    else:
+        view = _spec_view(resolved, reading.adapters, spec)
+    if services is None:
+        return view
+    return replace(view, low_memory=_started_short(services))
 
 
 def _persist(spec_json: str | None) -> None:

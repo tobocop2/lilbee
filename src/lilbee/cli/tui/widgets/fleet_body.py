@@ -578,6 +578,7 @@ class FleetBody(MountWhenAttached, Widget):
         )
         lines.extend(unknown.notice for unknown in view.size_unknown)
         lines.extend(tight.notice for tight in view.tight)
+        lines.extend(short.notice for short in view.low_memory)
         if view.refusal:
             lines.append(view.refusal)
         if view.pins_dropped:

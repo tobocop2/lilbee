@@ -1093,6 +1093,16 @@ class SizeUnknownResponse(BaseModel):
     notice: str
 
 
+class LowMemoryRoleResponse(BaseModel):
+    """A placed role that needs more memory than is free now; it still loads."""
+
+    role: WorkerRole
+    model: str
+    needed_bytes: int
+    free_bytes: int
+    notice: str
+
+
 class TightRoleResponse(BaseModel):
     """A placed role whose estimate exceeds the memory on its card, and what to do about it."""
 
@@ -1134,6 +1144,8 @@ class PlacementResponse(BaseModel):
     size_unknown: list[SizeUnknownResponse] = []
     # Roles placed on a card that cannot hold them; empty when every role fits.
     tight: list[TightRoleResponse] = []
+    # Roles that fit this machine but not the memory free now; empty when all fit.
+    low_memory: list[LowMemoryRoleResponse] = []
 
     @classmethod
     def from_view(cls, view: PlacementView) -> PlacementResponse:
@@ -1180,6 +1192,16 @@ class PlacementResponse(BaseModel):
                     role=t.role, model=t.model, shortfall_bytes=t.shortfall_bytes, notice=t.notice
                 )
                 for t in view.tight
+            ],
+            low_memory=[
+                LowMemoryRoleResponse(
+                    role=m.role,
+                    model=m.model,
+                    needed_bytes=m.needed_bytes,
+                    free_bytes=m.free_bytes,
+                    notice=m.notice,
+                )
+                for m in view.low_memory
             ],
         )
 

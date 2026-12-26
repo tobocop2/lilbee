@@ -1892,6 +1892,14 @@ running, if a model that offloads to host memory is being refused.
 
 Both are writable at runtime through `/settings`, `lilbee settings set`, and MCP.
 
+**If a model needs more memory than is free:** lilbee starts it and warns you.
+The warning names the model, what the start needs and what is free. Close other
+programs or use a smaller model if it swaps or runs slowly. `lilbee ask` shows
+the warning before the model loads, and the terminal app shows it while the
+engine loads. The server writes it to its log. On a running server,
+`GET /api/placement` and
+the MCP placement tools list each such role in `low_memory`.
+
 **If a model is refused for memory it looks like it should have:** run
 `lilbee placement preview` to see what the planner budgeted. Each role row shows
 its `charge`: the memory the planner charges for one instance of the role, on a

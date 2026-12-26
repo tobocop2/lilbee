@@ -46,6 +46,7 @@ from lilbee.providers.fleet.engines.llama import LlamaCppAdapter
 from lilbee.providers.fleet.engines.tei import TEI
 from lilbee.providers.fleet.groups import SwapGroup
 from lilbee.providers.fleet.launch import CtxLimit, CtxStep, InstanceLaunch
+from lilbee.providers.fleet.placement import LowFreeMemory
 from lilbee.providers.fleet.provider import FleetProvider, _least_in_flight
 from lilbee.providers.fleet.rerank_pair import RerankPair
 from lilbee.providers.fleet.swap_manager import EngineLifetime, EngineReadiness
@@ -189,6 +190,9 @@ class _FakeSwap:
     def shutdown(self) -> None:
         self.shutdowns += 1
         self.running = False
+
+
+_LOW_GIB = 1 << 30
 
 
 @pytest.fixture(autouse=True)
@@ -11486,3 +11490,150 @@ def test_an_unreadable_embed_reply_is_not_stored_as_a_chunk_count(chunk_and_chat
     assert chunks.count_tokens("two words") == 3
     assert chunks.count_tokens("two words") == 3
     assert len(embed.timeouts) == 2
+
+
+class TestAStartReadsTheFreeMemory:
+    """Each server start compares what it loads with the memory free at that moment."""
+
+    def _fleet(self, monkeypatch, tmp_path: Path, *, free_gib: int, need_gib: int = 4):
+        """A provider whose chat server needs *need_gib* GiB with *free_gib* GiB free."""
+        plan = [(_fake_launch(WorkerRole.CHAT), need_gib)]
+        free = [free_gib]
+        swap = _install_engine(monkeypatch, tmp_path, launches=[])
+        monkeypatch.setattr(
+            planning_mod,
+            "plan_all_launches",
+            lambda *, engines, roles=None: planning_mod.FleetPlan(
+                (plan[0][0],),
+                shared_bytes={WorkerRole.CHAT: plan[0][1] * _LOW_GIB},
+                warnable=frozenset({WorkerRole.CHAT}),
+            ),
+        )
+        monkeypatch.setattr(
+            planning_mod.model_cache, "free_system_memory", lambda: free[0] * _LOW_GIB
+        )
+        return FleetProvider(), swap, plan, free
+
+    def _short(self, wanted: int, free: int, model: str = "model-chat"):
+        return {WorkerRole.CHAT: LowFreeMemory(wanted * _LOW_GIB, free * _LOW_GIB, model)}
+
+    def test_a_listener_hears_of_a_short_start_before_the_server_loads(
+        self, monkeypatch, tmp_path: Path
+    ) -> None:
+        p, swap, _plan, _free = self._fleet(monkeypatch, tmp_path, free_gib=3)
+        heard: list[tuple[WorkerRole, LowFreeMemory, bool]] = []
+        p.add_low_memory_listener(
+            lambda role, short: heard.append((role, short, bool(swap.started)))
+        )
+        p._ensure_fleet(list(WorkerRole))
+        assert heard == [(WorkerRole.CHAT, self._short(4, 3)[WorkerRole.CHAT], False)]
+
+    def test_the_routing_provider_registers_on_the_local_engine(self, monkeypatch) -> None:
+        local = MagicMock()
+        routing = RoutingProvider()
+        monkeypatch.setattr(routing, "_get_local", lambda: local)
+        listener = MagicMock()
+        routing.add_low_memory_listener(listener)
+        local.add_low_memory_listener.assert_called_once_with(listener)
+
+    def test_the_routing_provider_shows_what_the_local_engine_started_short(self) -> None:
+        routing = RoutingProvider()
+        assert routing.low_memory() == {}
+        routing._local = MagicMock()
+        routing._local.low_memory.return_value = self._short(4, 3)
+        assert routing.low_memory() == self._short(4, 3)
+
+    def test_a_start_that_fails_records_nothing(self, monkeypatch, tmp_path: Path) -> None:
+        p, swap, _plan, _free = self._fleet(monkeypatch, tmp_path, free_gib=3)
+        monkeypatch.setattr(swap, "start", MagicMock(side_effect=RuntimeError("no room")))
+        with pytest.raises(RuntimeError, match="no room"):
+            p._ensure_fleet(list(WorkerRole))
+        assert p.low_memory() == {}
+
+    @pytest.mark.parametrize("stop", ["_drop_swap_refs", "shutdown"])
+    def test_a_server_that_is_dropped_leaves_no_record(
+        self, monkeypatch, tmp_path: Path, stop: str
+    ) -> None:
+        p, _swap, _plan, _free = self._fleet(monkeypatch, tmp_path, free_gib=3)
+        p._ensure_fleet(list(WorkerRole))
+        assert p.low_memory() == self._short(4, 3)
+        getattr(p, stop)()
+        assert p.low_memory() == {}
+
+    def test_a_start_past_the_free_memory_still_starts_and_says_so(
+        self, monkeypatch, tmp_path: Path
+    ) -> None:
+        p, swap, _plan, _free = self._fleet(monkeypatch, tmp_path, free_gib=3)
+        p._ensure_fleet(list(WorkerRole))
+        assert swap.started
+        assert p.low_memory() == self._short(4, 3)
+
+    def test_enough_free_memory_says_nothing(self, monkeypatch, tmp_path: Path) -> None:
+        p, swap, _plan, _free = self._fleet(monkeypatch, tmp_path, free_gib=8)
+        p._ensure_fleet(list(WorkerRole))
+        assert swap.started
+        assert p.low_memory() == {}
+
+    def test_a_model_switch_reads_again_after_the_old_server_stops(
+        self, monkeypatch, tmp_path: Path
+    ) -> None:
+        p, swap, plan, _free = self._fleet(monkeypatch, tmp_path, free_gib=8)
+        p._ensure_fleet(list(WorkerRole))
+        stops_at_read: list[int] = []
+
+        def read() -> int:
+            stops_at_read.append(swap.shutdowns)
+            return 3 * _LOW_GIB
+
+        monkeypatch.setattr(planning_mod.model_cache, "free_system_memory", read)
+        plan[0] = (_fake_launch(WorkerRole.CHAT, model="big"), 6)
+        p._reload_pass(force=frozenset({WorkerRole.CHAT}))
+        assert stops_at_read == [1]
+        assert p.low_memory() == self._short(6, 3, "big")
+
+    def test_a_switch_to_a_model_that_fits_drops_the_warning(
+        self, monkeypatch, tmp_path: Path
+    ) -> None:
+        p, _swap, plan, free = self._fleet(monkeypatch, tmp_path, free_gib=3)
+        p._ensure_fleet(list(WorkerRole))
+        plan[0] = (_fake_launch(WorkerRole.CHAT, model="small"), 1)
+        free[0] = 8
+        p._reload_pass(force=frozenset({WorkerRole.CHAT}))
+        assert p.low_memory() == {}
+
+    def test_a_reload_of_two_servers_says_each_role_once(self, monkeypatch, tmp_path: Path) -> None:
+        both = (WorkerRole.CHAT, WorkerRole.EMBED)
+        launches = tuple(_fake_launch(role) for role in both)
+        free = [16]
+        _install_engine(monkeypatch, tmp_path, launches=[])
+        monkeypatch.setattr(
+            planning_mod,
+            "plan_all_launches",
+            lambda *, engines, roles=None: planning_mod.FleetPlan(
+                launches,
+                shared_bytes=dict.fromkeys(both, 4 * _LOW_GIB),
+                warnable=frozenset(both),
+            ),
+        )
+        monkeypatch.setattr(
+            planning_mod.model_cache, "free_system_memory", lambda: free[0] * _LOW_GIB
+        )
+        p = FleetProvider()
+        p._ensure_fleet(list(WorkerRole))
+        heard: list[WorkerRole] = []
+        p.add_low_memory_listener(lambda role, _short: heard.append(role))
+        free[0] = 1
+        p._reload_pass(force=frozenset(both))
+        assert sorted(heard) == sorted(both)
+
+    def test_a_server_that_another_process_runs_costs_no_memory(
+        self, monkeypatch, tmp_path: Path
+    ) -> None:
+        p, swap, _plan, _free = self._fleet(monkeypatch, tmp_path, free_gib=1)
+        monkeypatch.setattr(p, "_bind_live_peer", lambda *_args: True)
+        monkeypatch.setattr(
+            planning_mod.model_cache, "free_system_memory", lambda: pytest.fail("free read")
+        )
+        p._reload_pass()
+        assert swap.started == []
+        assert p.low_memory() == {}

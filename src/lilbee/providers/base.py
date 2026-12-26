@@ -19,6 +19,7 @@ from lilbee.runtime.cancellation import CancelSignal
 if TYPE_CHECKING:
     from lilbee.providers.fleet.gpu_backends.process_memory import HeldMemory
     from lilbee.providers.fleet.launch import CtxStep
+    from lilbee.providers.fleet.placement import LowFreeMemory
     from lilbee.providers.warm_progress import WarmProgress
 
 T_co = TypeVar("T_co", covariant=True)
@@ -800,6 +801,10 @@ class LLMProvider(Protocol):
         """
         return {}
 
+    def low_memory(self) -> dict[WorkerRole, LowFreeMemory]:
+        """Each local role started past the memory free at that time. Default: none."""
+        return {}
+
     def chat_prefill_progress(self) -> tuple[int, int] | None:
         """``(processed, total)`` prompt tokens of a chat prefill in flight, or None.
 
@@ -840,4 +845,10 @@ class LLMProvider(Protocol):
         ``on_spawned`` once it is healthy, so the TUI can surface cold-start and
         reload progress. Providers without managed servers ignore it.
         """
+        return
+
+    def add_low_memory_listener(
+        self, listener: Callable[[WorkerRole, LowFreeMemory], None]
+    ) -> None:
+        """Hear of each start past the free memory, before its server loads. No-op default."""
         return

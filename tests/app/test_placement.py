@@ -8,7 +8,7 @@ from lilbee.core.settings import ReadOnlyConfigError
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet.devices import FleetDevice
 from lilbee.providers.fleet.engines import LLAMA
-from lilbee.providers.fleet.placement import InstancePlan
+from lilbee.providers.fleet.placement import InstancePlan, LowFreeMemory
 from lilbee.providers.fleet.placement_spec import PlacementError, PlacementSpec, RolePlacement
 from lilbee.providers.fleet.planning import ResolvedPlacement
 from lilbee.providers.roles import WorkerRole
@@ -249,6 +249,9 @@ class _FakeProviderServices:
         def held_by_role(self) -> dict:
             return {}
 
+        def low_memory(self) -> dict:
+            return {}
+
     def __init__(self) -> None:
         self.provider = self._Provider()
 
@@ -267,6 +270,23 @@ def test_set_persists_and_reloads_live_fleet(monkeypatch):
         # The live fleet applied the change surgically and synchronously.
         assert services.provider.reloads == [True]
         assert app_placement.cfg.placement == spec.to_json()
+    finally:
+        app_placement.cfg.placement = prior
+
+
+def test_set_returns_what_the_live_fleet_started_short(monkeypatch):
+    services = _FakeProviderServices()
+    short = {WorkerRole.CHAT: LowFreeMemory(4 << 30, 3 << 30, "org/repo/chat.gguf")}
+    monkeypatch.setattr(services.provider, "low_memory", lambda: short)
+    monkeypatch.setattr(app_placement, "resolve_placement_plan", lambda spec, **_kw: _resolved())
+    monkeypatch.setattr(app_placement, "_active_spec", lambda: None)
+    monkeypatch.setattr(app_placement, "peek_services", lambda: services)
+    prior = app_placement.cfg.placement
+    try:
+        view = app_placement.set_placement(
+            PlacementSpec({WorkerRole.CHAT: RolePlacement(devices=(0,))})
+        )
+        assert [row.role for row in view.low_memory] == [WorkerRole.CHAT]
     finally:
         app_placement.cfg.placement = prior
 
