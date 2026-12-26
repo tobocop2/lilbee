@@ -282,10 +282,13 @@ def test_the_handler_force_quit_writes_to_fd_2_and_takes_no_lock(monkeypatch):
     monkeypatch.setattr(services_mod.os, "_exit", exits.append)
     monkeypatch.setattr(services_mod, "_write_exit_note", _no_lock_taking_call)
     monkeypatch.setattr(services_mod, "_flush_logs", _no_lock_taking_call)
+    monkeypatch.setattr(services_mod, "_EXIT_FLUSH_S", 10.0)
     services_mod._lifecycle._signalled = True
+    began = time.monotonic()
 
     services_mod._lifecycle._on_hard_exit(signal.SIGINT, None)
 
+    assert time.monotonic() - began < 8  # it does not wait out the bound
     assert writes == [(2, services_mod._FORCE_QUIT_NOTE.encode())]
     assert exits == [services_mod.INTERRUPTED_EXIT_STATUS]
 

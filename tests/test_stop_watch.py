@@ -209,7 +209,22 @@ def test_a_fault_of_the_wait_leaves_the_signals_and_the_limit_working(loop, monk
     assert "Too many open files" in str(record.exc_info)
 
 
-def test_a_stop_that_fails_twice_still_ends_at_the_limit(loop):
+@_POSIX
+def test_the_limit_ends_the_process_when_no_wait_works(loop, monkeypatch):
+    def fail(self: object, timeout: float | None) -> bool:
+        raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr(stop_watch._Events, "wait", fail)
+    monkeypatch.setattr(stop_watch._SocketEvents, "wait", fail)
+    events = _Events()
+    watch = _watch(loop, events, limit_s=0.3)
+
+    with watch.running():
+        assert events.until("end")
+
+
+@pytest.mark.parametrize("signals", [1, 2])
+def test_a_stop_that_fails_still_ends_at_the_limit(loop, signals):
     ends: list[str] = []
     tried: list[int] = []
 
@@ -226,10 +241,9 @@ def test_a_stop_that_fails_twice_still_ends_at_the_limit(loop):
     watch = StopWatch(loop, (signal.SIGTERM,), actions, 1.0)
 
     with watch.running():
-        signal.raise_signal(signal.SIGTERM)
-        assert _until(lambda: len(tried) == 1)
-        signal.raise_signal(signal.SIGTERM)
-        assert _until(lambda: len(tried) == 2)
+        for count in range(1, signals + 1):
+            signal.raise_signal(signal.SIGTERM)
+            assert _until(lambda count=count: len(tried) == count)
 
     assert _until(lambda: ends == ["end"])
 
