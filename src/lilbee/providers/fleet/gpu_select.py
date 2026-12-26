@@ -29,6 +29,7 @@ from ctypes import POINTER, byref, c_char, c_char_p, c_uint8, c_uint32, c_uint64
 from dataclasses import dataclass
 from enum import IntEnum, StrEnum
 from functools import lru_cache
+from uuid import UUID
 
 from lilbee.providers.fleet.gpu_hardware import compute_only_vendor_ids, installed_gpu_vendor_ids
 from lilbee.providers.fleet.pci import PciAddress
@@ -130,6 +131,13 @@ class VulkanDevice:
     # The PCI function the device sits on, from VK_EXT_pci_bus_info. ``None`` when the
     # loader does not offer the extension or prints no address, and no guess stands in.
     pci_address: PciAddress | None = None
+
+    @property
+    def nvidia_uuid(self) -> str:
+        """The UUID as nvidia-smi prints it, empty for another vendor or an unread UUID."""
+        if self.vendor_id != PCIVendorID.NVIDIA or not self.device_uuid:
+            return ""
+        return f"GPU-{UUID(bytes=self.device_uuid)}"
 
 
 class PCIVendorID(IntEnum):
@@ -376,47 +384,16 @@ class _VkPhysicalDeviceMemoryBudgetPropertiesEXT(ctypes.Structure):
     ]
 
 
-def enumerate_gpu_vram() -> list[tuple[int, int, int]] | None:
-    """Return ``[(device_index, device_local_vram_bytes, free_bytes), ...]`` or ``None``.
+def vulkan_adapters_of(vendors: frozenset[PCIVendorID] | None) -> list[VulkanDevice]:
+    """The loader's discrete and integrated adapters, of *vendors* only when given.
 
-    Cross-vendor via the Vulkan probe (NVIDIA/AMD/Intel). ``None`` when the
-    loader/probe is unavailable (macOS Metal, no Vulkan driver), so the
-    placement planner can degrade to count-only or in-process.
-
-    Only discrete and integrated adapters are returned, the same rule ggml's
-    Vulkan backend applies when it picks a device, so this cannot offer
-    placement something the engine would refuse to run on. Matching that rule
-    is the point: where the two disagree about which devices exist, placement
-    sizes against a device llama-server never uses.
-
-    Two kinds are excluded. Mesa's llvmpipe is a software rasterizer that
-    advertises itself through Vulkan and reports system RAM as its device
-    memory, so beside integrated graphics it appears at an identical size and
-    is indistinguishable by VRAM alone; planning against it splits the model
-    across a real GPU and a CPU renderer. Paravirtual adapters (virgl, VMware,
-    VirtIO-GPU) report as ``VIRTUAL_GPU`` and are typically compute-incapable
-    or proxies that fail on allocation.
-
-    The device type is the only signal separating any of these, and the caller
-    has no access to it: this returns sizes, and the ``--list-devices`` text it
-    feeds carries no names on the fallback path.
+    ggml's Vulkan backend runs on no other type, so a software rasterizer or a
+    paravirtual adapter is never offered to placement.
     """
-    devices = _enumerate_vulkan_devices()
-    if devices is None:
-        return None
-    return [
-        (d.index, d.vram_bytes, d.free_bytes if d.free_bytes is not None else d.vram_bytes)
-        for d in devices
-        if d.device_type in USABLE_VULKAN_TYPES
-    ]
-
-
-def vulkan_adapters_of(vendors: frozenset[PCIVendorID]) -> list[VulkanDevice]:
-    """The usable adapters of *vendors* that the Vulkan loader reports."""
     return [
         d
         for d in _enumerate_vulkan_devices() or []
-        if d.device_type in USABLE_VULKAN_TYPES and d.vendor_id in vendors
+        if d.device_type in USABLE_VULKAN_TYPES and (vendors is None or d.vendor_id in vendors)
     ]
 
 
