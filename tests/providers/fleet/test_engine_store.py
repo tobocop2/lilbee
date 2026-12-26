@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import codecs
+import errno
 import hashlib
 import json
 import os
@@ -1570,6 +1571,92 @@ def test_an_install_replaces_a_file_in_the_place_of_a_build(
 
     assert [b.sha256 for b in store.installed()] == [sha]
     assert names(store.root / "fx") == ["1-cpu"]
+
+
+def _refuse_unlink_of(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """Make each delete of a file called *name* fail, as an immutable file does."""
+    real = os.unlink
+
+    def unlink(path: str | os.PathLike[str], *, dir_fd: int | None = None) -> None:
+        if Path(path).name == name:
+            raise PermissionError(errno.EPERM, "Operation not permitted", str(path))
+        real(path, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+
+
+def test_a_file_that_cannot_be_deleted_in_a_build_slot_says_to_make_the_folder_writable(
+    store: EngineStore, wheel: tuple[Path, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path, sha = wheel
+    (store.root / "fx").mkdir(parents=True)
+    (store.root / "fx" / "1-cpu").write_text("not a build", encoding="utf-8")
+    _refuse_unlink_of(monkeypatch, "1-cpu")
+
+    with pytest.raises(engine_store.ReadOnlyFolderError, match="Make it writable"):
+        store.install_from_archive(pin(sha), path)
+
+
+def test_a_half_deleted_old_build_does_not_come_back_after_a_remove(
+    store: EngineStore,
+    wheel: tuple[Path, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    other, other_sha = _rebuilt_pack(store, wheel, tmp_path)
+    _refuse_unlink_of(monkeypatch, "data.txt")
+    store.install_from_archive(pin(other_sha), other)
+    store.remove("fx", "1", "cpu", in_use=lambda *_name: False)
+
+    store.sweep()
+
+    assert store.installed() == []
+    assert store.damaged() == []
+    assert "1-cpu" not in names(store.root / "fx")
+
+
+@pytest.mark.parametrize("gone", [RECORD_NAME, "bin/server"])
+def test_the_next_start_does_not_restore_a_set_aside_build_with_a_part_gone(
+    store: EngineStore,
+    wheel: tuple[Path, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    gone: str,
+) -> None:
+    other, other_sha = _rebuilt_pack(store, wheel, tmp_path)
+    with monkeypatch.context() as patched:
+        _fail_the_new_build(patched, _Stopped())
+        with pytest.raises(_Stopped):
+            store.install_from_archive(pin(other_sha), other)
+    [aside] = [p for p in (store.root / "fx").iterdir() if p.name.startswith(".old-")]
+    (aside / gone).unlink()
+
+    store.sweep()
+
+    assert names(store.root / "fx") == []
+
+
+@POSIX_DENIES_READS
+def test_the_next_start_restores_a_set_aside_build_it_cannot_read(
+    store: EngineStore,
+    wheel: tuple[Path, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    other, other_sha = _rebuilt_pack(store, wheel, tmp_path)
+    with monkeypatch.context() as patched:
+        _fail_the_new_build(patched, _Stopped())
+        with pytest.raises(_Stopped):
+            store.install_from_archive(pin(other_sha), other)
+    [aside] = [p for p in (store.root / "fx").iterdir() if p.name.startswith(".old-")]
+
+    record = aside / RECORD_NAME
+    record.chmod(0o000)
+    try:
+        store.sweep()
+        assert names(store.root / "fx") == ["1-cpu"]
+    finally:
+        (store.root / "fx" / "1-cpu" / RECORD_NAME).chmod(0o644)
 
 
 def rewrite_record(build: Path, binary: str) -> None:

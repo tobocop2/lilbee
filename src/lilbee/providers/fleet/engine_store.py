@@ -880,17 +880,27 @@ def _move_aside(build: Path, retry: str) -> Path:
 
 
 def _restore_aside(aside: Path) -> bool:
-    """Give a build that was moved aside its name back; False when a build has the name."""
+    """Give a complete build that was moved aside its name back.
+
+    False when a build has the name or a part of the folder is gone. A read that fails does
+    not prove a part is gone, so that folder gets its name back.
+    """
     build = aside.with_name(aside.name[len(_ASIDE_PREFIX) + _SCRATCH_ID_CHARS + 1 :])
     if os.path.lexists(build):
         return False
+    try:
+        if _read_record(aside, build) is None:
+            return False
+    except EngineFolderError:
+        pass
     aside.rename(build)
     return True
 
 
-def _read_record(directory: Path) -> InstalledEngine | None:
+def _read_record(directory: Path, slot: Path | None = None) -> InstalledEngine | None:
     """The record of *directory* when it is a complete build, else None.
 
+    The record must name the build of *slot*, which is *directory* when not given.
     Raises ``EngineFolderError`` when a read of the build fails: that build is not absent.
     A folder in the place of the record is damage, not a failed read.
     """
@@ -916,10 +926,8 @@ def _read_record(directory: Path) -> InstalledEngine | None:
         return None
     except OSError as exc:
         raise EngineFolderError(directory, directory.parent.name, exc) from exc
-    if (
-        directory.name != f"{found.version}-{found.backend}"
-        or directory.parent.name != found.engine
-    ):
+    named = slot or directory
+    if named.name != f"{found.version}-{found.backend}" or named.parent.name != found.engine:
         return None
     return found
 
@@ -1133,7 +1141,8 @@ class EngineStore:
         self._write_record(stage, lock, binary)
         make_in_use_file(stage)
         if os.path.islink(final) or not os.path.isdir(final):
-            delete_tree(final)
+            with _naming_refusals(final, _INSTALL_AGAIN):
+                delete_tree(final)
             replace_past_sharing_refusal(stage, final)
             return
         aside = _move_aside(final, _INSTALL_AGAIN)
@@ -1261,7 +1270,7 @@ class EngineStore:
     def sweep(self) -> list[Path]:
         """Remove stage, trash, download and aged partial folders that no live install holds.
 
-        A build that a stopped replace left aside gets its name back first.
+        A complete build that a stopped replace left aside gets its name back first.
 
         Never raises. The engine lock says who is live: an installer holds it from its stage
         folder to the rename, and a download holds a lock named for its folder. A folder whose
@@ -1314,8 +1323,8 @@ class EngineStore:
         return [scratch] if gone else []
 
     def _sweep_engine(self, engine: Path) -> list[Path]:
-        """Restore a build left aside, then delete the stage, trash and aside entries of
-        one engine folder; a link is unlinked."""
+        """Restore a complete build left aside, then delete the stage, trash and aside
+        entries of one engine folder; a link is unlinked."""
         try:
             with file_lock(self.root / LOCK_DIR / engine.name, _NO_WAIT_S):
                 leftovers = []
