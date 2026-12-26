@@ -302,6 +302,14 @@ def _collector_settings_stay_in_the_test():
 
 
 @pytest.fixture(autouse=True)
+def _no_engine_holds_of_other_tests(monkeypatch):
+    """Start each test with no engine user lock of a provider that another test left open."""
+    from lilbee.runtime import engine_lock
+
+    monkeypatch.setattr(engine_lock, "_HOLDS", engine_lock._ProcessHolds())
+
+
+@pytest.fixture(autouse=True)
 def _no_real_browser(monkeypatch):
     """Stop a test from opening a page on the machine that runs the suite."""
     monkeypatch.setattr("webbrowser.open", MagicMock())

@@ -3,19 +3,22 @@
 The plan, the ladder, the contract, the reload pass and the user locks are real. The process
 layer and the health probe are fake, with four more fakes on the provider: the engine
 watcher, the check that a build can proceed, the engine stop, and the check for a recorded
-engine. A peer is a user lock under another pid.
+engine. A peer is a user lock under another pid, or a second provider in this process.
 """
 
 from __future__ import annotations
 
 import dataclasses
-import os
 import threading
+import time
+from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import httpx
 import pytest
+from filelock import FileLock
 
 from lilbee.core.config import cfg
 from lilbee.providers import engine_params
@@ -31,15 +34,16 @@ from lilbee.providers.fleet.engines import llama as llama_mod
 from lilbee.providers.fleet.groups import SwapGroup
 from lilbee.providers.fleet.launch import InstanceLaunch
 from lilbee.providers.fleet.provider import FleetProvider, _launches_by_group
-from lilbee.providers.fleet.swap_manager import SwapManager, SwapState
+from lilbee.providers.fleet.swap_manager import MemberModels, SwapManager, SwapState
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.warm_progress import WarmLease
 from lilbee.runtime.engine_lock import (
+    _BUILD_LOCK_NAME,
     UserLockHold,
-    _user_lock_path,
     hold_user_lock,
     live_users_exist,
 )
+from tests._engine_users import as_other_process
 from tests._fleet_engines import engines_for_all_roles
 from tests.test_fleet_provider import _connection_error, _fake_client, _FakeSwap
 from tests.test_fleet_reload_plan import (
@@ -57,6 +61,7 @@ _PEER_PID = 4_000_001
 _RERANK_REF = "BAAI/rr-GGUF/rr-Q8_0.gguf"
 _SLOT = "slot"
 _PRIVATE = "private"
+_OTHER = "other"
 
 
 class _Box:
@@ -71,6 +76,10 @@ class _Box:
         self.private = self.dirs[_PRIVATE]
         self.records: dict[str, dict[SwapGroup, SwapState]] = {_SLOT: {}, _PRIVATE: {}}
         self.stopped: list[str] = []
+        # The model ids that every engine reports as loaded.
+        self.loaded: set[str] = set()
+        # The model ids that every engine reports as loading.
+        self.starting: set[str] = set()
         self.next_pid = 100
 
     def record(self, engine_dir: Path, group: SwapGroup, launches: list[InstanceLaunch]) -> None:
@@ -114,6 +123,7 @@ class _Box:
 @pytest.fixture
 def box(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Box:
     machine = _Box(tmp_path)
+    as_other_process(monkeypatch, lambda path: path.name.startswith(f"{_PEER_PID}-"))
 
     class _ProcessSwap(_FakeSwap):
         def __init__(self, engine_dir: Path, group: SwapGroup) -> None:
@@ -148,6 +158,9 @@ def box(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Box:
     monkeypatch.setattr(prov_mod, "stop_engine", machine.stop_engine)
     monkeypatch.setattr(prov_mod, "engine_record_exists", lambda d: bool(machine.records[d.name]))
     monkeypatch.setattr(prov_mod, "_healthy_states", lambda d, **_kw: dict(machine.records[d.name]))
+    monkeypatch.setattr(
+        prov_mod, "member_models", lambda _state: MemberModels(machine.loaded, machine.starting)
+    )
     monkeypatch.setattr(cfg, "keep_engine_warm", False)
     return machine
 
@@ -359,7 +372,7 @@ def test_with_the_slot_free_a_new_process_binds_the_live_private_fleet(
     assert box.pids(box.private) == private_pids
     assert list(joiner._engine_holds) == [box.private]
     # The joiner holds a user lock in the private dir, so the peer is not last out.
-    assert _user_lock_path(box.private, os.getpid()).exists()
+    assert joiner._engine_holds[box.private].path.exists()
     assert peer_hold.release_and_check_last() is False
     joiner.shutdown()
     assert box.stopped == [_PRIVATE]
@@ -567,7 +580,7 @@ def test_a_stream_in_flight_through_a_rediscover_keeps_a_peer_from_ending_its_en
     assert set(process._group_dirs.values()) == {box.private}
     assert stream in process._retiring_clients
     assert sorted(process._engine_holds) == sorted([box.slot, box.private])
-    own_slot_lock = _user_lock_path(box.slot, os.getpid())
+    own_slot_lock = process._engine_holds[box.slot].path
     assert own_slot_lock.exists()
     assert peer_hold.release_and_check_last() is False
     peer_hold = hold_user_lock(box.slot, pid=_PEER_PID)
@@ -1169,3 +1182,664 @@ def test_the_extender_records_its_warm_opt_in_against_the_slot(
     assert box.slot in marked
     joiner.shutdown()
     peer_hold.release_and_check_last()
+
+
+def test_a_second_provider_with_another_model_leaves_the_engine_of_the_first(
+    real_planner, box: _Box, monkeypatch
+) -> None:
+    first = _process(monkeypatch)
+    assert first._acquire_engine(box.root) is True
+    slot_pids = box.pids(box.slot)
+    assert slot_pids
+    box.stopped.clear()
+    monkeypatch.setattr(cfg, "chat_model", _OTHER_CHAT_REF)
+    second = _process(monkeypatch)
+    assert second._acquire_engine(box.root) is True
+    assert box.stopped == []
+    assert box.pids(box.slot) == slot_pids
+    _assert_serves_all_from_private(second, box)
+    second.shutdown()
+    assert box.stopped == [_PRIVATE]
+    assert box.pids(box.slot) == slot_pids
+    first.shutdown()
+    assert box.stopped == [_PRIVATE, _SLOT]
+
+
+def test_a_third_provider_with_a_third_setup_is_refused_and_stops_no_engine(
+    real_planner, box: _Box, monkeypatch, tmp_path: Path
+) -> None:
+    first = _process(monkeypatch)
+    assert first._acquire_engine(box.root) is True
+    monkeypatch.setattr(cfg, "chat_model", _OTHER_CHAT_REF)
+    second = _process(monkeypatch)
+    assert second._acquire_engine(box.root) is True
+    pids = [box.pids(box.slot), box.pids(box.private)]
+    assert all(pids)
+    box.stopped.clear()
+    monkeypatch.setattr(cfg, "num_ctx", 1024)
+    monkeypatch.setattr(cfg, "chat_model", _CHAT_REF)
+    _pick_reranker(monkeypatch, tmp_path)
+    _nothing_fits_beside_the_live_fleet(monkeypatch)
+    third = _process(monkeypatch)
+    assert third._acquire_engine(box.root) is False
+    assert third._engine_refusal == prov_mod._ENGINES_IN_USE_BY_INSTANCES_MESSAGE
+    assert third._engine_holds == {}
+    third.shutdown()
+    assert box.stopped == []
+    assert [box.pids(box.slot), box.pids(box.private)] == pids
+    second.shutdown()
+    first.shutdown()
+
+
+def test_a_second_provider_with_the_same_models_shares_the_engine_until_both_close(
+    real_planner, box: _Box, monkeypatch
+) -> None:
+    first = _process(monkeypatch)
+    assert first._acquire_engine(box.root) is True
+    slot_pids = box.pids(box.slot)
+    box.stopped.clear()
+    second = _process(monkeypatch)
+    assert second._acquire_engine(box.root) is True
+    assert box.pids(box.slot) == slot_pids
+    assert all(swap.bound for swap in second._swaps.values())
+    first.shutdown()
+    assert box.stopped == []
+    assert second._engine_holds[box.slot].path.exists()
+    second.shutdown()
+    assert box.stopped == [_SLOT]
+
+
+def test_two_providers_that_start_together_build_one_engine(
+    real_planner, box: _Box, monkeypatch
+) -> None:
+    providers = [_process(monkeypatch), _process(monkeypatch)]
+    together = threading.Barrier(len(providers))
+    outcomes: list[bool] = []
+
+    def start(provider: FleetProvider) -> None:
+        together.wait(10)
+        outcomes.append(provider._acquire_engine(box.root))
+
+    threads = [threading.Thread(target=start, args=(provider,)) for provider in providers]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(60)
+    assert outcomes == [True, True]
+    assert box.records[_PRIVATE] == {}
+    bound = [{swap.bound for swap in provider._swaps.values()} for provider in providers]
+    assert sorted(bound, key=str) == [{False}, {True}]
+    box.stopped.clear()
+    providers[0].shutdown()
+    assert box.stopped == []
+    providers[1].shutdown()
+    assert box.stopped == [_SLOT]
+
+
+def _room(monkeypatch: pytest.MonkeyPatch, free: int) -> None:
+    """The next plan reads *free* bytes on the one card."""
+    card = FleetDevice("CUDA", 0, "gpu", 24 * 1024**3, free)
+    probe = DeviceProbe([card], "Available devices:\n", spoke_protocol=True)
+    monkeypatch.setattr(llama_mod, "probe_devices", lambda _binary: probe)
+    planning_mod.clear_read_device_cache()
+    planning_mod.clear_plan_probe()
+
+
+def _need_of_the_plan() -> int:
+    plan = planning_mod.plan_all_launches(engines=engines_for_all_roles(LLAMA))
+    return sum(launch.est_vram_bytes for launch in plan.launches)
+
+
+def _slot_models(box: _Box, name: str = _SLOT) -> set[str]:
+    """The model ids of the engine in the shared slot, or in the dir *name*."""
+    return {
+        launch.model_id
+        for state in box.records[name].values()
+        for launch in prov_mod.decoded_launches(state) or ()
+    }
+
+
+@pytest.mark.parametrize("loaded", [True, False], ids=["loaded", "not-loaded"])
+def test_a_second_provider_that_does_not_fit_beside_the_first_is_refused(
+    real_planner, box: _Box, monkeypatch, loaded: bool
+) -> None:
+    first = _process(monkeypatch)
+    assert first._acquire_engine(box.root) is True
+    slot_pids = box.pids(box.slot)
+    first_need = _need_of_the_plan()
+    if loaded:
+        box.loaded = _slot_models(box)
+    monkeypatch.setattr(cfg, "chat_model", _OTHER_CHAT_REF)
+    # The second plan fits the free memory, but not with the models that the first still loads.
+    _room(monkeypatch, first_need + _need_of_the_plan() - 1)
+    second = _process(monkeypatch)
+    assert second._acquire_engine(box.root) is loaded
+    assert box.stopped == []
+    assert box.pids(box.slot) == slot_pids
+    if not loaded:
+        assert box.records[_PRIVATE] == {}
+        assert second._engine_holds == {}
+        with pytest.raises(ProviderError, match="of another lilbee instance in this program"):
+            second._require_clients(WorkerRole.EMBED)
+    second.shutdown()
+    first.shutdown()
+
+
+def _first_still_loads(box: _Box, monkeypatch: pytest.MonkeyPatch) -> FleetProvider:
+    """A first instance whose models load with their memory taken; the rest fits a second one."""
+    first = _process(monkeypatch)
+    assert first._acquire_engine(box.root) is True
+    box.starting = _slot_models(box)
+    monkeypatch.setattr(cfg, "chat_model", _OTHER_CHAT_REF)
+    _room(monkeypatch, _need_of_the_plan())
+    return first
+
+
+def _on_each_wait(monkeypatch: pytest.MonkeyPatch, step: Callable[[], None]) -> list[float]:
+    """Run *step* in place of each sleep of the provider; the list gets each sleep."""
+    sleeps: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        step()
+
+    fake_time = SimpleNamespace(monotonic=lambda: sum(sleeps), sleep=sleep, time=time.time)
+    monkeypatch.setattr(prov_mod, "time", fake_time)
+    return sleeps
+
+
+def test_a_second_provider_waits_for_the_first_to_load_and_then_starts(
+    real_planner, box: _Box, monkeypatch
+) -> None:
+    first = _first_still_loads(box, monkeypatch)
+    second = _process(monkeypatch)
+
+    def load_ends() -> None:
+        # The wait holds no engine and no lock, so another start can use the dir.
+        assert second._engine_holds == {}
+        assert not prov_mod._START_LOCK.locked()
+        for engine_dir in (box.slot, box.private):
+            with FileLock(engine_dir / _BUILD_LOCK_NAME, timeout=0):
+                pass
+        if len(sleeps) == 3:
+            box.loaded, box.starting = box.starting, set()
+
+    sleeps = _on_each_wait(monkeypatch, load_ends)
+    assert second._acquire_engine(box.root) is True
+    assert len(sleeps) == 3
+    assert second._engine_refusal is None
+    assert box.records[_PRIVATE] != {}
+    assert box.stopped == []
+    second.shutdown()
+    first.shutdown()
+
+
+def test_a_second_provider_plans_again_on_the_memory_after_the_load(
+    real_planner, box: _Box, monkeypatch
+) -> None:
+    first = _first_still_loads(box, monkeypatch)
+    second = _process(monkeypatch)
+
+    def load_takes_the_rest() -> None:
+        box.loaded, box.starting = box.starting, set()
+        _room(monkeypatch, 0)
+
+    _on_each_wait(monkeypatch, load_takes_the_rest)
+    assert second._acquire_engine(box.root) is False
+    assert "0 MiB is free" in str(second._engine_refusal)
+    assert second._engine_holds == {}
+    second.shutdown()
+    first.shutdown()
+
+
+def test_a_second_provider_is_refused_when_the_load_passes_the_start_limit(
+    real_planner, box: _Box, monkeypatch
+) -> None:
+    first = _first_still_loads(box, monkeypatch)
+    monkeypatch.setattr(prov_mod, "start_limit_s", lambda _state: 5.0)
+    second = _process(monkeypatch)
+    sleeps = _on_each_wait(monkeypatch, lambda: None)
+    assert second._acquire_engine(box.root) is False
+    assert sum(sleeps) == 5.0
+    assert "of another lilbee instance in this program" in str(second._engine_refusal)
+    assert box.stopped == []
+    second.shutdown()
+    first.shutdown()
+
+
+def test_a_second_load_during_the_wait_does_not_start_a_new_limit(
+    real_planner, box: _Box, monkeypatch
+) -> None:
+    first = _first_still_loads(box, monkeypatch)
+    monkeypatch.setattr(prov_mod, "start_limit_s", lambda _state: 5.0)
+    second = _process(monkeypatch)
+    models = box.starting
+    wait_for_loads = second._await_peer_loads
+
+    def first_load_ends() -> None:
+        if len(sleeps) == 3:
+            box.starting = set()
+
+    def next_load_starts(until: float) -> bool:
+        ended = wait_for_loads(until)
+        box.starting = models
+        return ended
+
+    monkeypatch.setattr(second, "_await_peer_loads", next_load_starts)
+    sleeps = _on_each_wait(monkeypatch, first_load_ends)
+    assert second._acquire_engine(box.root) is False
+    assert sum(sleeps) == 5.0
+    second.shutdown()
+    first.shutdown()
+
+
+class _SideBySide:
+    """Two starts next to each other, in place of the start lock.
+
+    The first memory check goes on when the other start is at its own check or at the lock.
+    """
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._lock = threading.Lock()
+        self._arrived: set[int] = set()
+        self._both = threading.Event()
+        room_shortfall = planning_mod.room_shortfall
+
+        def check(*args: object) -> object:
+            self._arrive()
+            self._both.wait(10)
+            return room_shortfall(*args)
+
+        monkeypatch.setattr(planning_mod, "room_shortfall", check)
+        monkeypatch.setattr(prov_mod, "_START_LOCK", self)
+
+    def _arrive(self) -> None:
+        self._arrived.add(threading.get_ident())
+        if len(self._arrived) == 2:
+            self._both.set()
+
+    def __enter__(self) -> None:
+        self._arrive()
+        self._lock.acquire()
+
+    def __exit__(self, *_exc: object) -> None:
+        self._lock.release()
+
+    def again(self) -> None:
+        """The next check waits for the other start once more."""
+        self._arrived.clear()
+        self._both.clear()
+
+
+def _other_data_folder(box: _Box, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The config root of an instance with its own data folder, so with its own private dir."""
+    root = box.root.with_name("other-root")
+    box.dirs[_OTHER] = box.root.with_name(_OTHER)
+    box.dirs[_OTHER].mkdir()
+    box.records[_OTHER] = {}
+    monkeypatch.setattr(
+        prov_mod, "private_engine_dir", lambda r: box.dirs[_OTHER] if r == root else box.private
+    )
+    return root
+
+
+@pytest.mark.parametrize("waits", [True, False], ids=["after-a-wait", "with-no-wait"])
+def test_one_of_two_instances_with_two_data_folders_starts_when_one_fits(
+    real_planner, box: _Box, monkeypatch, waits: bool
+) -> None:
+    first = _first_still_loads(box, monkeypatch)
+    slot_models = box.starting
+    roots = [box.root, _other_data_folder(box, monkeypatch)]
+    # Only the first engine loads its models; the engine of a new start has loaded nothing.
+    monkeypatch.setattr(
+        prov_mod,
+        "member_models",
+        lambda state: (
+            MemberModels(box.loaded, box.starting)
+            if state in box.records[_SLOT].values()
+            else MemberModels(set(), set())
+        ),
+    )
+    checks = _SideBySide(monkeypatch)
+
+    def load_ends() -> None:
+        box.loaded, box.starting = slot_models, set()
+        checks.again()
+
+    if not waits:
+        load_ends()
+    both_wait = threading.Barrier(2, action=load_ends)
+    sleeps = _on_each_wait(monkeypatch, lambda: both_wait.wait(10))
+    starters = [_process(monkeypatch) for _ in roots]
+    outcomes: dict[int, bool] = {}
+
+    def start(index: int) -> None:
+        outcomes[index] = starters[index]._acquire_engine(roots[index])
+
+    threads = [threading.Thread(target=start, args=(index,)) for index in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(60)
+    assert sorted(outcomes.values()) == [False, True]
+    assert len(sleeps) == (2 if waits else 0)
+    assert sorted(bool(box.records[name]) for name in (_PRIVATE, _OTHER)) == [False, True]
+    refused = next(starters[index] for index, served in outcomes.items() if not served)
+    assert "of another lilbee instance in this program" in str(refused._engine_refusal)
+    for provider in (*starters, first):
+        provider.shutdown()
+
+
+def _start_lock_at_each_start(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """Whether the start lock is held at each start of an engine."""
+    held: list[bool] = []
+    start = prov_mod.SwapManager.start
+
+    def record(swap: SwapManager, launches: list[InstanceLaunch], **kwargs: object) -> None:
+        held.append(prov_mod._START_LOCK.locked())
+        start(swap, launches, **kwargs)
+
+    monkeypatch.setattr(prov_mod.SwapManager, "start", record)
+    return held
+
+
+def test_a_build_and_a_restart_after_a_setting_change_hold_the_start_lock(
+    real_planner, box: _Box, monkeypatch
+) -> None:
+    held = _start_lock_at_each_start(monkeypatch)
+    only = _process(monkeypatch)
+    assert only._acquire_engine(box.root) is True
+    built = len(held)
+    assert built > 0
+    cfg.chunk_size = _NOTES_CHUNK_SIZE
+    _apply_settings_write(monkeypatch, only, {"chunk_size"})
+    assert len(held) > built
+    assert all(held)
+    assert not prov_mod._START_LOCK.locked()
+    only.shutdown()
+
+
+def test_a_role_that_starts_beside_a_live_engine_holds_the_start_lock(
+    real_planner, box: _Box, monkeypatch, tmp_path: Path
+) -> None:
+    box.seed_fleet(box.slot)
+    peer_hold = hold_user_lock(box.slot, pid=_PEER_PID)
+    _pick_reranker(monkeypatch, tmp_path)
+    held = _start_lock_at_each_start(monkeypatch)
+    joiner = _process(monkeypatch)
+    assert joiner._acquire_engine(box.root) is True
+    assert held == [True]
+    assert not prov_mod._START_LOCK.locked()
+    joiner.shutdown()
+    peer_hold.release_and_check_last()
+
+
+@pytest.mark.parametrize("left", [0, 1], ids=["no-memory-left", "memory-left"])
+def test_a_load_that_ends_during_the_plan_makes_the_second_provider_plan_again(
+    real_planner, box: _Box, monkeypatch, left: int
+) -> None:
+    first = _process(monkeypatch)
+    assert first._acquire_engine(box.root) is True
+    monkeypatch.setattr(cfg, "chat_model", _OTHER_CHAT_REF)
+    need = _need_of_the_plan()
+    _room(monkeypatch, need)
+    second = _process(monkeypatch)
+    read_memory = planning_mod.capture_plan_probe
+    wait_for_loads = second._await_peer_loads
+
+    def load_ends_after_the_reading(engines: object) -> None:
+        read_memory(engines)
+        box.loaded = _slot_models(box)
+
+    def next_reading_has_the_load(until: float) -> bool:
+        _room(monkeypatch, left * need)
+        return wait_for_loads(until)
+
+    monkeypatch.setattr(planning_mod, "capture_plan_probe", load_ends_after_the_reading)
+    monkeypatch.setattr(second, "_await_peer_loads", next_reading_has_the_load)
+    sleeps = _on_each_wait(monkeypatch, lambda: None)
+    assert second._acquire_engine(box.root) is bool(left)
+    assert sleeps == []
+    assert bool(box.records[_PRIVATE]) is bool(left)
+    second.shutdown()
+    first.shutdown()
+
+
+def test_a_plan_above_the_free_memory_is_refused_with_no_wait(
+    real_planner, box: _Box, monkeypatch
+) -> None:
+    first = _first_still_loads(box, monkeypatch)
+    _room(monkeypatch, _need_of_the_plan() - 1)
+    second = _process(monkeypatch)
+    sleeps = _on_each_wait(monkeypatch, lambda: None)
+    assert second._acquire_engine(box.root) is False
+    assert sleeps == []
+    assert "of another lilbee instance in this program" in str(second._engine_refusal)
+    second.shutdown()
+    first.shutdown()
+
+
+def test_a_plan_that_fits_does_not_wait_for_a_load(real_planner, box: _Box, monkeypatch) -> None:
+    first_need = _need_of_the_plan()
+    first = _first_still_loads(box, monkeypatch)
+    _room(monkeypatch, first_need + _need_of_the_plan())
+    second = _process(monkeypatch)
+    sleeps = _on_each_wait(monkeypatch, lambda: None)
+    assert second._acquire_engine(box.root) is True
+    assert sleeps == []
+    second.shutdown()
+    first.shutdown()
+
+
+def _first_loads_in_its_own_folder(box: _Box, monkeypatch: pytest.MonkeyPatch) -> FleetProvider:
+    """A first instance that loads in a private dir of its own, with the shared slot free."""
+    root = _other_data_folder(box, monkeypatch)
+    first = _process(monkeypatch)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(prov_mod, "kernel_arbitrates_locks", lambda _dir: False)
+        assert first._acquire_engine(root) is True
+    assert box.records[_SLOT] == {}
+    box.starting = _slot_models(box, _OTHER)
+    monkeypatch.setattr(cfg, "chat_model", _OTHER_CHAT_REF)
+    _room(monkeypatch, _need_of_the_plan())
+    return first
+
+
+def test_the_waits_for_both_folders_share_one_limit(real_planner, box: _Box, monkeypatch) -> None:
+    first = _first_loads_in_its_own_folder(box, monkeypatch)
+    monkeypatch.setattr(prov_mod, "start_limit_s", lambda _state: 5.0)
+    second = _process(monkeypatch)
+    models = box.starting
+    slot_users: list[UserLockHold] = []
+    wait_for_loads = second._await_peer_loads
+
+    def first_load_ends() -> None:
+        if len(sleeps) == 3:
+            box.starting = set()
+
+    def slot_is_taken(until: float) -> bool:
+        ended = wait_for_loads(until)
+        box.starting = models
+        if not slot_users:
+            box.seed_roles(box.slot, tuple(WorkerRole))
+            slot_users.append(hold_user_lock(box.slot, pid=_PEER_PID))
+        return ended
+
+    monkeypatch.setattr(second, "_await_peer_loads", slot_is_taken)
+    sleeps = _on_each_wait(monkeypatch, first_load_ends)
+    assert second._acquire_engine(box.root) is False
+    assert len(slot_users) == 1
+    assert sum(sleeps) == 5.0
+    second.shutdown()
+    first.shutdown()
+    for hold in slot_users:
+        hold.release_and_check_last()
+
+
+def test_a_start_waits_for_a_load_after_the_wait_for_an_owed_rebuild(
+    real_planner, box: _Box, monkeypatch
+) -> None:
+    first = _first_loads_in_its_own_folder(box, monkeypatch)
+    box.seed_roles(box.slot, tuple(WorkerRole))
+    owner = hold_user_lock(box.slot, pid=_PEER_PID)
+    second = _process(monkeypatch)
+
+    def owner_leaves(*_args: object) -> None:
+        owner.release_and_check_last()
+        box.records[_SLOT] = {}
+
+    def load_ends() -> None:
+        if len(sleeps) == 3:
+            box.loaded, box.starting = box.starting, set()
+
+    monkeypatch.setattr(prov_mod, "_owner_owes_the_file", lambda _states: True)
+    monkeypatch.setattr(prov_mod, "_await_slot_change", owner_leaves)
+    sleeps = _on_each_wait(monkeypatch, load_ends)
+    assert second._acquire_engine(box.root) is True
+    assert len(sleeps) == 3
+    assert set(second._group_dirs.values()) == {box.slot}
+    second.shutdown()
+    first.shutdown()
+
+
+def test_the_longest_limit_and_a_load_in_any_folder_count(
+    real_planner, box: _Box, monkeypatch
+) -> None:
+    box.seed_fleet(box.slot)
+    box.seed_fleet(box.private)
+    limits = {_SLOT: 3.0, _PRIVATE: 7.0}
+    monkeypatch.setattr(
+        prov_mod,
+        "start_limit_s",
+        lambda state: next(limits[n] for n, r in box.records.items() if state in r.values()),
+    )
+    monkeypatch.setattr(
+        prov_mod,
+        "member_models",
+        lambda state: MemberModels(set(), {"m"} if state in box.records[_SLOT].values() else set()),
+    )
+    for dirs in ([box.slot, box.private], [box.private, box.slot]):
+        loads = prov_mod._peer_loads(dirs)
+        assert (loads.limit_s, loads.loading) == (7.0, True)
+    assert prov_mod._peer_loads([box.private]).loading is False
+
+
+def test_a_shutdown_ends_the_wait_for_the_load_of_another_instance(
+    real_planner, box: _Box, monkeypatch
+) -> None:
+    first = _first_still_loads(box, monkeypatch)
+    second = _process(monkeypatch)
+    sleeps = _on_each_wait(monkeypatch, second.shutdown)
+    assert second._acquire_engine(box.root) is False
+    assert len(sleeps) == 1
+    assert box.records[_PRIVATE] == {}
+    first.shutdown()
+
+
+def test_one_instance_alone_is_never_checked_for_room(real_planner, box: _Box, monkeypatch) -> None:
+    asked = MagicMock()
+    monkeypatch.setattr(planning_mod, "room_shortfall", asked)
+    only = _process(monkeypatch)
+    assert only._acquire_engine(box.root) is True
+    asked.assert_not_called()
+    only.shutdown()
+
+
+def test_the_room_check_leaves_a_setup_beside_another_process_alone(
+    real_planner, box: _Box, monkeypatch
+) -> None:
+    _seed_other_chat(box, box.slot)
+    peer_hold = hold_user_lock(box.slot, pid=_PEER_PID)
+    first = _process(monkeypatch)
+    asked = MagicMock()
+    monkeypatch.setattr(planning_mod, "room_shortfall", asked)
+    assert first._acquire_engine(box.root) is True
+    asked.assert_not_called()
+    first.shutdown()
+    peer_hold.release_and_check_last()
+
+
+@pytest.mark.parametrize(
+    ("foreign", "message"),
+    [
+        ((), prov_mod._ENGINES_IN_USE_BY_INSTANCES_MESSAGE),
+        ((_SLOT,), prov_mod._ENGINES_IN_USE_BY_BOTH_MESSAGE),
+        ((_SLOT, _PRIVATE), prov_mod._ENGINES_IN_USE_MESSAGE),
+    ],
+    ids=["instances", "both", "processes"],
+)
+def test_the_refusal_names_the_users_that_have_the_engines(
+    real_planner, box: _Box, monkeypatch, foreign: tuple[str, ...], message: str
+) -> None:
+    _seed_other_chat(box, box.slot)
+    _seed_other_chat(box, box.private)
+    holds = {name: hold_user_lock(box.dirs[name]) for name in (_SLOT, _PRIVATE)}
+    others = {holds[name].path for name in foreign}
+    as_other_process(monkeypatch, lambda path: path in others)
+    joiner = _process(monkeypatch)
+    assert joiner._acquire_engine(box.root) is False
+    with pytest.raises(ProviderError) as raised:
+        joiner._require_clients(WorkerRole.EMBED)
+    assert str(raised.value) == message
+    for hold in holds.values():
+        hold.release_and_check_last()
+
+
+def test_the_refusal_beside_a_live_embed_only_fleet_names_the_instance(
+    real_planner, box: _Box, monkeypatch
+) -> None:
+    box.seed_roles(box.slot, (WorkerRole.EMBED,))
+    hold = hold_user_lock(box.slot)
+    _nothing_fits_beside_the_live_fleet(monkeypatch)
+    joiner = _process(monkeypatch)
+    assert joiner._acquire_engine(box.root) is False
+    assert joiner._engine_refusal == prov_mod._ENGINES_IN_USE_BY_INSTANCES_MESSAGE
+    hold.release_and_check_last()
+
+
+def test_the_refusal_does_not_count_the_hold_of_the_refused_instance(
+    box: _Box, monkeypatch
+) -> None:
+    other = hold_user_lock(box.slot)
+    as_other_process(monkeypatch, lambda path: path == other.path)
+    provider = FleetProvider()
+    use = provider._hold_and_use(box.private)
+    assert provider._engines_in_use_message(box.private) == prov_mod._ENGINES_IN_USE_MESSAGE
+    use.end()
+    other.release()
+
+
+def test_the_refusal_never_probes_a_slot_without_kernel_locks(
+    box: _Box, monkeypatch, tmp_path: Path
+) -> None:
+    probed: list[Path] = []
+    monkeypatch.setattr(prov_mod, "kernel_arbitrates_locks", lambda _dir: False)
+    monkeypatch.setattr(prov_mod, "live_users", lambda d, **_kw: probed.append(d) or frozenset())
+    message = FleetProvider()._engines_in_use_message(box.private)
+    assert message == prov_mod._ENGINES_IN_USE_MESSAGE
+    assert probed == [box.private]
+
+
+def test_a_new_provider_replaces_the_engine_of_one_that_shuts_down(
+    real_planner, box: _Box, monkeypatch
+) -> None:
+    old = _process(monkeypatch)
+    assert old._acquire_engine(box.root) is True
+    monkeypatch.setattr(cfg, "chat_model", _OTHER_CHAT_REF)
+    new = _process(monkeypatch)
+    release = old._release_engines
+    taken: list[bool] = []
+
+    def _new_provider_first() -> None:
+        # The old provider has latched its shutdown and still has its user lock.
+        taken.append(new._acquire_engine(box.root))
+        release()
+
+    monkeypatch.setattr(old, "_release_engines", _new_provider_first)
+    old.shutdown()
+    assert taken == [True]
+    assert set(new._group_dirs.values()) == {box.slot}
+    assert box.records[_PRIVATE] == {}
+    # The old provider stopped nothing after the new one had built.
+    assert box.stopped == [_SLOT]
+    new.shutdown()
