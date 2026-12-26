@@ -18,6 +18,9 @@ A Linux bundle is also read for the libraries its ELF files need: each one is in
 bundle, or is one a Linux host provides (glibc, the C++ runtime, the GPU driver). The
 build host holds more, such as the OpenMP runtime, so a library resolved there proves nothing.
 
+A macOS bundle's Metal library loads CoreGraphics. macOS 14 gives no GPU to a process
+without it, so the engine builds, loads and then does not start there.
+
 ``--backend`` at build time, where the wheel has no ``-1.<backend>-`` tag yet.
 A directory has no file name to read the platform from: ``--platform`` takes the
 runner OS (``Linux``, ``macOS`` or ``Windows``).
@@ -36,11 +39,15 @@ Usage:
     assert_engine_bundle.py [--backend <flavor>] --platform <runner OS> <bin dir>
     assert_engine_bundle.py --imports-only [--allow <dll> ...] <folder> [<folder> ...]
     assert_engine_bundle.py --prune-runtime <folder> [<folder> ...]
+    assert_engine_bundle.py --metal-only <folder> [<folder> ...]
 
 ``--imports-only`` runs the import check of a Windows bundle alone, on any folder of
 Windows files. The mistral.rs wheel check uses it on the folder its wheel installs.
 ``--allow`` names a DLL that a GPU or NPU driver provides, for the engine that imports it;
 the OpenVINO Model Server pack allows ``ze_loader.dll``.
+
+``--metal-only`` runs the Metal library check of a macOS bundle alone, on any folder, and
+refuses a folder with no Metal library. The llama.cpp pack check uses it.
 
 ``--prune-runtime`` deletes each Visual C++ runtime DLL of a folder that no file of the
 folder imports, read from the same import tables. The Windows packs run it before the build.
@@ -180,6 +187,13 @@ _ELF_MAGIC = b"\x7fELF"
 _ELF_CLASS, _ELF_DATA, _ELF_SHOFF = 4, 5, 0x28
 _ELF_64, _ELF_LSB = 2, 1
 _SHT_DYNAMIC, _DT_NEEDED = 6, 1
+# Mach-O 64-bit header size and the load commands that name a library to load
+# (LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB, LC_REEXPORT_DYLIB), read in _macho_loads.
+_MACHO_MAGIC_64 = b"\xcf\xfa\xed\xfe"
+_MACHO_HEADER_SIZE = 32
+_MACHO_LOAD_DYLIBS = frozenset({0xC, 0x80000018, 0x8000001F})
+_METAL_LIBRARY = re.compile(r"libggml-metal(\.[\d.]+)?\.dylib")
+_CORE_GRAPHICS = "/System/Library/Frameworks/CoreGraphics.framework/"
 # Windows maps these virtual names onto the system's own files.
 _WINDOWS_SYSTEM_PREFIXES = ("api-ms-win-", "ext-ms-win-")
 # What a ROCm wheel carries beside its backend. Matched on the library, not its
@@ -288,7 +302,7 @@ def _missing_backend_library(
 
 def _macho_archs(head: bytes) -> set[str]:
     """The architectures that the Mach-O header *head* names; empty for any other file."""
-    if head[:4] == b"\xcf\xfa\xed\xfe":
+    if head[:4] == _MACHO_MAGIC_64:
         cpus = [int.from_bytes(head[4:8], "little")]
     elif head[:4] == b"\xca\xfe\xba\xbe":
         count = min(int.from_bytes(head[4:8], "big"), (len(head) - 8) // 20)
@@ -534,6 +548,40 @@ def _linux_import_problems(
     ]
 
 
+def _macho_loads(data: bytes, file: str) -> list[str]:
+    """The libraries that the thin 64-bit Mach-O *data* loads.
+
+    Raises ValueError, naming *file*, for any other content: the answer would be empty.
+    """
+    if data[:4] != _MACHO_MAGIC_64:
+        raise ValueError(f"{file} is not a 64-bit Mach-O, so its libraries cannot be read")
+    count = struct.unpack_from("<I", data, 16)[0]
+    offset, names = _MACHO_HEADER_SIZE, []
+    for _ in range(count):
+        command, size = struct.unpack_from("<II", data, offset)
+        if command in _MACHO_LOAD_DYLIBS:
+            start = offset + struct.unpack_from("<I", data, offset + 8)[0]
+            names.append(data[start : offset + size].split(b"\0")[0].decode("utf-8", "replace"))
+        offset += size
+    return names
+
+
+def _is_metal_library(entry: str) -> bool:
+    """Whether the bin file *entry* is a Metal backend, under any of its version names."""
+    return bool(_METAL_LIBRARY.fullmatch(entry.rsplit("/", 1)[-1]))
+
+
+def _metal_problems(bundle: Path, name: str, entries: list[str]) -> list[str]:
+    """One problem line for each Metal library of *bundle* that macOS 14 cannot use."""
+    loads = _read_imports(bundle, entries, _is_metal_library, _macho_loads)
+    return [
+        f"{name}: {file} does not load CoreGraphics, so the engine finds no GPU on macOS 14 "
+        "and does not start"
+        for file, libraries in loads.items()
+        if not any(library.startswith(_CORE_GRAPHICS) for library in libraries)
+    ]
+
+
 def _file_size(bundle: Path, entry: str) -> int:
     """The size of the bin file *entry* of a wheel or a bin directory."""
     if bundle.is_dir():
@@ -650,6 +698,7 @@ def check(
         problems.append(missing)
     if backend:
         problems.extend(_missing_dispatch_modules(name, backend, platform, entries, kind))
+    problems.extend(_metal_problems(bundle, name, entries))
 
     if platform == "linux":
         problems.extend(_linux_problems(bundle, name, entries, kind, backend, bool(missing)))
@@ -788,7 +837,29 @@ def _imports_only(folders: list[str]) -> int:
     return 1 if problems else 0
 
 
+def _metal_only(folders: list[str]) -> int:
+    """Check that the Metal library of each folder loads CoreGraphics."""
+    paths = [Path(f) for f in folders]
+    if not paths or not all(p.is_dir() for p in paths):
+        print(
+            "usage: assert_engine_bundle.py --metal-only <folder> [<folder> ...]",
+            file=sys.stderr,
+        )
+        return 2
+    problems: list[str] = []
+    for path in paths:
+        entries = _bin_entries(path)
+        if not any(map(_is_metal_library, entries)):
+            problems.append(f"{path}: holds no libggml-metal library")
+        problems.extend(_metal_problems(path, str(path), entries))
+    for problem in problems:
+        print(f"FAIL: {problem}", file=sys.stderr)
+    return 1 if problems else 0
+
+
 def main(argv: list[str]) -> int:
+    if argv[:1] == ["--metal-only"]:
+        return _metal_only(argv[1:])
     if argv[:1] == ["--imports-only"]:
         return _imports_only(argv[1:])
     if argv[:1] == ["--prune-runtime"]:

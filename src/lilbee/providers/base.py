@@ -182,6 +182,7 @@ class ProviderErrorKind(StrEnum):
     PORT_CONFLICT = "port_conflict"
     MODEL_FILE_BROKEN = "model_file_broken"
     CPU_UNSUPPORTED = "cpu_unsupported"
+    GPU_START_FAILED = "gpu_start_failed"
     UNSUPPORTED_ARCHITECTURE = "unsupported_architecture"
     MISSING_LIBRARY = "missing_library"
     STARTING = "starting"

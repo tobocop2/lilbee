@@ -171,3 +171,11 @@ def test_other_cuda_builds_keep_their_flags(runner_os: str, server_only: str) ->
     flags = _flags("cu124", runner_os, "x86_64", ENGINE_SERVER_ONLY=server_only)
     assert "-DCMAKE_CUDA_ARCHITECTURES=all-major" in flags
     assert "-DGGML_BACKEND_DL=ON" not in flags
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs cmake_args.sh with bash")
+def test_the_metal_build_keeps_core_graphics_linked() -> None:
+    # macOS 14 hands a Metal device only to a process that loads CoreGraphics, and the
+    # linker drops a framework that no symbol uses unless it is marked needed.
+    flags = _flags("metal", "macOS", "arm64")
+    assert "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-needed_framework,CoreGraphics" in flags
