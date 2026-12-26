@@ -106,7 +106,7 @@ def _handler(request: httpx.Request) -> httpx.Response:
     return httpx.Response(404)
 
 
-def _unprobed_client(handler=_handler) -> LlamaServerClient:
+def _unprobed_client(handler=_handler, adapter=LLAMA) -> LlamaServerClient:
     """A client whose template has not yet been probed for strict alternation."""
     http = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://gpu0")
     return LlamaServerClient(
@@ -114,7 +114,7 @@ def _unprobed_client(handler=_handler) -> LlamaServerClient:
         "test-model",
         http=http,
         async_transport=httpx.MockTransport(handler),
-        profile=LLAMA.request_profile(WorkerRole.CHAT),
+        profile=adapter.request_profile(WorkerRole.CHAT),
     )
 
 
@@ -127,9 +127,9 @@ def _client(handler=_handler) -> LlamaServerClient:
     return client
 
 
-def _raise_for_status(resp: httpx.Response) -> None:
+def _raise_for_status(resp: httpx.Response, adapter=LLAMA) -> None:
     """Report *resp* through a client that knows no model and no engine log."""
-    _unprobed_client()._raise_for_status(resp)
+    _unprobed_client(adapter=adapter)._raise_for_status(resp)
 
 
 # A BERT-style layout: [CLS] query [SEP] document [SEP].
@@ -2432,7 +2432,7 @@ def test_raise_for_status_tags_recorded_prompt_length_400_as_overflow() -> None:
     from lilbee.providers.base import ProviderErrorKind
 
     with pytest.raises(ProviderError, match="context window") as excinfo:
-        _raise_for_status(httpx.Response(400, text=_MISTRALRS_OVERFLOW_BODY))
+        _raise_for_status(httpx.Response(400, text=_MISTRALRS_OVERFLOW_BODY), MISTRAL)
     assert excinfo.value.kind is ProviderErrorKind.CONTEXT_OVERFLOW
 
 
@@ -4431,7 +4431,7 @@ def test_embed_retries_with_exact_tokenize_on_context_overflow() -> None:
         if path == "/v1/embeddings":
             calls["embed"] += 1
             if calls["embed"] == 1:
-                return httpx.Response(400, text='{"error":{"message":"exceed_context_size_error"}}')
+                return httpx.Response(400, text='{"error":{"type":"exceed_context_size_error"}}')
             return httpx.Response(200, json=_embed_body([[0.5]]))
         return httpx.Response(404)
 
@@ -5712,12 +5712,12 @@ def test_stream_ending_with_no_finish_and_no_sentinel_is_cut() -> None:
     assert "Send your message again." in str(caught.value)
 
 
-def test_stream_with_no_frame_at_all_is_not_called_cut() -> None:
-    """No frame was sent, so the caller's existing retry path decides, not this check."""
+def test_stream_with_no_frame_at_all_is_an_error_not_a_cut_answer() -> None:
     server = _CleanEndServer(finish=False, sentinel=False, text=False)
-    items = list(_real_client(server.url).chat_stream_items([{"role": "user", "content": "hi"}]))
+    with pytest.raises(ProviderError, match="stopped before it answered") as caught:
+        list(_real_client(server.url).chat_stream_items([{"role": "user", "content": "hi"}]))
     server.close()
-    assert items == []
+    assert not isinstance(caught.value, StreamInterruptedError)
 
 
 def test_stream_cut_before_first_frame_keeps_the_transport_error() -> None:
@@ -5767,7 +5767,7 @@ def test_embed_without_tokenize_route_keeps_input_within_cap() -> None:
 def _overflowing_handler(calls: list[list[str]]):
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(json.loads(request.content)["input"])
-        return httpx.Response(400, json={"error": {"message": "exceed_context_size"}})
+        return httpx.Response(400, json={"error": {"type": "exceed_context_size_error"}})
 
     return handler
 
@@ -5829,7 +5829,7 @@ def test_embed_redo_after_overflow_sends_the_input_truncated_by_the_server_token
             return httpx.Response(200, json={"tokens": list(range(20))})
         sent.append(json.loads(request.content)["input"])
         if len(sent) == 1:
-            return httpx.Response(400, json={"error": {"message": "exceed_context_size"}})
+            return httpx.Response(400, json={"error": {"type": "exceed_context_size_error"}})
         return httpx.Response(200, json=_embed_body([[0.5]]))
 
     out = _capped_client(handler, 10).embed(["dense"])
@@ -6778,6 +6778,10 @@ def _inner_system_server(accepts: bool, probe_status: int = 200):
             return httpx.Response(500, text="System message must be at the beginning.")
         if inner and probe_status != 200:
             return httpx.Response(probe_status)
+        if json.loads(request.content).get("stream"):
+            return httpx.Response(
+                200, text='data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n'
+            )
         return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
 
     return handler, seen

@@ -13,6 +13,7 @@ from lilbee.providers.base import CHAT_MESSAGE_OVERHEAD_TOKENS, IMAGE_TOKEN_ESTI
 
 _SYSTEM_ROLE = "system"
 _TOOL_ROLE = "tool"
+_USER_ROLE = "user"
 # A refused prompt whose size the engine does not name is taken as this many budgets.
 _UNCOUNTED_REFUSAL_FACTOR = 2
 
@@ -118,11 +119,21 @@ class _Window:
         self._convo_at = [i for i, m in enumerate(messages) if not _is_system(m)]
         self.convo = [messages[i] for i in self._convo_at]
         self.last = _first_whole_unit(self.convo, len(self.convo) - 1) if self.convo else 0
+        self._asked = max(
+            (i for i, m in enumerate(self.convo) if m.get("role") == _USER_ROLE), default=None
+        )
 
     def kept(self, start: int) -> list[dict[str, Any]]:
-        """Every system message plus each conversation message from *start* on, in sent order."""
+        """The system messages, the last question and the turns from *start* on, in sent order."""
         first = self._convo_at[start] if start < len(self.convo) else len(self._messages)
-        return [m for i, m in enumerate(self._messages) if i >= first or _is_system(m)]
+        asked = None if self._asked is None else self._convo_at[self._asked]
+        return [
+            m for i, m in enumerate(self._messages) if i >= first or i == asked or _is_system(m)
+        ]
+
+    def dropped(self, start: int) -> int:
+        """How many conversation messages go when the turns are kept from *start*."""
+        return start - (self._asked is not None and self._asked < start)
 
     def cost(self, start: int, estimate: _Estimate) -> int:
         """Estimated tokens of the messages kept from *start*, tools included."""
@@ -135,7 +146,8 @@ class _Window:
         start = self.last
         used = self.cost(start, estimate)
         while start > 0:
-            used += _message_tokens(self.convo[start - 1], estimate)
+            if start - 1 != self._asked:
+                used += _message_tokens(self.convo[start - 1], estimate)
             if used > budget:
                 break
             start -= 1
@@ -150,7 +162,7 @@ class _Window:
         return [*inner, self.last]
 
     def result(self, start: int, tokens: int, budget: int) -> WindowResult:
-        return WindowResult(self.kept(start), tokens <= budget, tokens, start)
+        return WindowResult(self.kept(start), tokens <= budget, tokens, self.dropped(start))
 
 
 def estimated_count(tools: list[dict[str, Any]] | None) -> ChatCount:
@@ -168,10 +180,10 @@ def shorter_window(
 
     *refused_tokens* is the engine's count of *sent*: it scales the character estimate to
     the text. With no count, *sent* is taken as twice the budget. At least one turn goes,
-    and the last whole turn stays, whatever its size.
+    and the last whole turn and the last question stay, whatever their size.
     """
     window = _Window(sent, tools)
-    later = [start for start in window.whole_starts() if start > 0]
+    later = [start for start in window.whole_starts() if window.dropped(start)]
     if not later:
         return None
     real = refused_tokens or _UNCOUNTED_REFUSAL_FACTOR * budget
@@ -220,7 +232,8 @@ def fit_chat_window(
     """Drop oldest conversation turns until the prompt fits *budget*; ``fits`` False refuses.
 
     *count* is the chat engine's count, None for an engine with no tokenize route. A floor
-    (system messages, tools, the newest turn) over the budget by the character estimate is
+    (system messages, tools, the last question, the newest turn) over the budget by the
+    character estimate is
     refused before any request, except a tool prompt that the engine counts. With no count,
     turns are kept by the bytes bound. With one, a prompt the bound fits is sent uncounted,
     and any other keeps the character fit, cut to the most turns the count fits. A tool
