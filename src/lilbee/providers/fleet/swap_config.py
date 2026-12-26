@@ -19,6 +19,7 @@ from lilbee.providers.fleet.launch_gate import (
     ANY_LOCK_FLAG,
     HEALTH_PATH_FLAG,
     LOCK_FLAG,
+    STALL_FLAG,
     SWEEP_FLAG,
 )
 from lilbee.providers.fleet.readback import MEMORY_FLAG, engine_log_env
@@ -55,6 +56,9 @@ _MIN_MEASURED_BYTES_PER_S = 10 * 1024 * 1024
 # The longest wait a measured rate can set. The base wait at the conservative rate
 # stays the floor, so a very large model keeps its own longer wait.
 _MEASURED_WAIT_CAP_S = 3600
+# The longest wait for a load that still makes progress. The launch gate ends a load
+# that makes none after its cold-load wait.
+_START_CEILING_S = 3600
 _LOG_LEVEL = "info"
 # The streams llama-swap copies to its stdout, which lilbee writes to the group
 # log. The upstream stream is the engines' own output, and it is one setting for
@@ -99,8 +103,9 @@ CONCURRENCY_LIMIT = 1024
 # 6: every launch command runs under the launch gate, which holds the lock of each card
 # the launch allocates on until the engine answers health. 7: the gate takes a host-wide
 # lock around taking its card locks, and a launch that pins no card reads the card list
-# when it starts. 8: a chat server is launched with the reasoning limit message.
-SWAP_CONFIG_REVISION = 8
+# when it starts. 8: a chat server is launched with the reasoning limit message. 9: every
+# launch runs under the gate with a stall window, and the health timeout is the start ceiling.
+SWAP_CONFIG_REVISION = 9
 # The launch gate module (see launch_gate); llama-swap runs it in place of the engine.
 GATE_MODULE = "lilbee.providers.fleet.launch_gate"
 _DEFAULT_CHECK_ENDPOINT = "/health"
@@ -232,7 +237,7 @@ def _evicting_groups(launches: list[InstanceLaunch]) -> dict[str, object]:
 
 
 def cold_load_timeout_s(weights_bytes: int, role: WorkerRole, read_bytes_per_s: int) -> int:
-    """Cold-load ceiling for one member's weights at its volume's read rate, floored per role.
+    """Cold-load wait for one member's weights at its volume's read rate, floored per role.
 
     *read_bytes_per_s* is the measured read rate of the volume that holds the
     weights, or 0 when it was not measured. The base wait uses the conservative
@@ -240,10 +245,9 @@ def cold_load_timeout_s(weights_bytes: int, role: WorkerRole, read_bytes_per_s: 
     the wait uses that half instead, floored at 10 MiB/s, and stops at one hour.
     The base wait stays the floor, so a measurement never shortens the wait.
 
-    The single source of the scaling formula: llama-swap's health-check timeout,
-    the provider's per-client request timeout, the bind deadline and the
-    launcher's warm wait all derive from it, so a model whose load llama-swap
-    would wait out can never time out the client first.
+    The single source of the scaling formula: the time a load may go without
+    progress, the start ceiling and the provider's per-client request timeout
+    all derive from it.
     """
     base = max(_COLD_LOAD_FLOOR_S[role], weights_bytes // _COLD_LOAD_BYTES_PER_S)
     if read_bytes_per_s <= 0:
@@ -256,30 +260,35 @@ def cold_load_timeout_s(weights_bytes: int, role: WorkerRole, read_bytes_per_s: 
 def health_check_timeout_s(
     launches: list[InstanceLaunch], peers: Iterable[InstanceLaunch] = ()
 ) -> int:
-    """Longest wait for one member: its cold-load ceiling plus those of the peers it waits for.
+    """Longest wait for one member: its start ceiling plus those of the peers it waits for.
 
     The timeout is proxy-global in llama-swap, so the slowest possible load sets it. A
     member waits for the launch gate while a peer holds a card it allocates on; the
-    wait is at most that peer's cold load. The members of one group never wait for each
+    wait is at most that peer's start. The members of one group never wait for each
     other: replicas pin different cards, and a swap group loads one class at a time.
     """
     waits = [(launch, card_scope(launch.env_overrides)) for launch in peers]
     return max(
         (
-            _ceiling_s(launch)
+            _start_ceiling_s(launch)
             + sum(
-                _ceiling_s(peer)
+                _start_ceiling_s(peer)
                 for peer, peer_scope in waits
                 if peer_scope.overlaps(card_scope(launch.env_overrides))
             )
             for launch in launches
         ),
-        default=max(_COLD_LOAD_FLOOR_S.values()),
+        default=_START_CEILING_S,
     )
 
 
-def _ceiling_s(launch: InstanceLaunch) -> int:
-    """Cold-load ceiling of one launch."""
+def _start_ceiling_s(launch: InstanceLaunch) -> int:
+    """Longest one launch may take to start while it makes progress."""
+    return max(_START_CEILING_S, _stall_window_s(launch))
+
+
+def _stall_window_s(launch: InstanceLaunch) -> int:
+    """Seconds one launch may load without progress."""
     return cold_load_timeout_s(launch.weights_bytes, launch.role, launch.read_bytes_per_s)
 
 
@@ -301,20 +310,21 @@ def _command_line(argv: Sequence[str], port: int, gate: Sequence[str] = ()) -> s
 def _gate_argv(
     launch: InstanceLaunch, port: int, lock_dir: Path | None, plan_cards: set[CardKey]
 ) -> list[str]:
-    """The launch gate's command line up to the engine argv; empty when the launch needs none.
+    """The launch gate's command line up to the engine argv.
 
-    A launch that allocates on no card (a CPU launch, or Metal) runs bare. A launch that
+    A launch that allocates on no card (a CPU launch, or Metal) takes no lock. A launch that
     pins no card sees every card: the gate reads the card list when it starts and takes
     the lock of each card that exists, of each card in the plan, and of each card lock
-    file in *lock_dir*. Every gated launch takes the host-wide lock while it takes its locks.
+    file in *lock_dir*. Every launch with a lock takes the host-wide lock while it takes them.
     """
-    scope = card_scope(launch.env_overrides)
-    if lock_dir is None or scope.is_empty:
-        return []
-    cards = plan_cards if scope.every_card else scope.cards
-    names = sorted({card.lock_name for card in cards})
     endpoint = launch.swap_extras.get(_KEY_CHECK_ENDPOINT, _DEFAULT_CHECK_ENDPOINT)
     gate = [sys.executable, "-m", GATE_MODULE, PORT_FLAG, str(port), HEALTH_PATH_FLAG, endpoint]
+    gate += [STALL_FLAG, str(_stall_window_s(launch))]
+    scope = card_scope(launch.env_overrides)
+    if lock_dir is None or scope.is_empty:
+        return [*gate, "--"]
+    cards = plan_cards if scope.every_card else scope.cards
+    names = sorted({card.lock_name for card in cards})
     gate += [ANY_LOCK_FLAG, (lock_dir / HOST_LOCK_NAME).as_posix()]
     for name in names:
         gate += [LOCK_FLAG, (lock_dir / name).as_posix()]

@@ -646,6 +646,42 @@ class TestSync:
         assert all(read == mock.call(known_only=True) for read in reads)
         mock_extract_file.assert_not_called()
 
+    async def test_a_sync_reports_an_embedding_check_that_takes_long(
+        self, mock_extract_file, isolated_env, mock_svc, monkeypatch
+    ):
+        import time
+
+        from lilbee.data.ingest import sync
+        from lilbee.runtime.progress import EventType
+
+        monkeypatch.setattr("lilbee.data.ingest.pipeline._ENGINE_LOAD_NOTICE_S", 0.01)
+        monkeypatch.setattr("lilbee.data.ingest.pipeline.plan_fanout", list)
+        monkeypatch.setattr(
+            "lilbee.data.ingest.pipeline._require_embedding_model", lambda: time.sleep(0.3)
+        )
+        (isolated_env / "doc.txt").write_text("A document. " * 40, encoding="utf-8")
+        events: list[EventType] = []
+
+        await sync(on_progress=lambda event_type, _data: events.append(event_type))
+
+        assert events.count(EventType.ENGINE_LOAD) == 1
+
+    async def test_a_stalled_embed_engine_is_reported_without_chunk_size_advice(
+        self, mock_extract_file, isolated_env, mock_svc, monkeypatch
+    ):
+        from lilbee.data.ingest import sync
+        from lilbee.providers.base import EngineStalledError
+
+        mock_svc.provider.count_tokens.side_effect = EngineStalledError("the engine stalled")
+        mock_svc.provider.embed_token_cap.return_value = None
+        monkeypatch.setattr("lilbee.data.ingest.pipeline.plan_fanout", list)
+        (isolated_env / "doc.txt").write_text("A document. " * 40, encoding="utf-8")
+
+        with pytest.raises(EngineStalledError, match=r"^the engine stalled$"):
+            await sync()
+
+        mock_extract_file.assert_not_called()
+
     async def test_a_window_below_one_chunk_refuses_first_when_the_warm_also_failed(
         self, mock_extract_file, isolated_env, mock_svc, monkeypatch
     ):

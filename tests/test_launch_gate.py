@@ -41,7 +41,7 @@ from tests.conftest import child_pythonpath
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="a signal ends a process there")
 
 _ENGINE_SRC = r"""
-import http.server, os, signal, sys, time
+import http.server, os, signal, subprocess, sys, time
 
 port, mode, marks = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 
@@ -63,6 +63,11 @@ if mode == "exit3":
 if mode == "kill-self":
     os.kill(os.getpid(), signal.SIGKILL)
 if mode == "hang":
+    time.sleep(120)
+if mode == "hang-with-child":
+    worker = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    with open(os.path.join(marks, "worker"), "w") as handle:
+        handle.write(str(worker.pid))
     time.sleep(120)
 
 
@@ -97,6 +102,54 @@ def _wait_for(condition: Callable[[], bool], what: str, timeout_s: float = 30.0)
     while not condition():
         assert time.monotonic() < deadline, f"timed out waiting for {what}"
         time.sleep(0.02)
+
+
+def _process_runs(pid: int) -> bool:
+    try:
+        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return False
+
+
+class TestProgressWatch:
+    """A load makes progress when its tree uses CPU time or grows in memory."""
+
+    @staticmethod
+    def _stalled_after(
+        monkeypatch: pytest.MonkeyPatch, usages: list[tuple[float, int]]
+    ) -> list[bool]:
+        """The verdict at each sample, one sample every 10 s, with a 25 s window."""
+        clock = iter(range(0, 10 * (len(usages) + 1), 10))
+        samples = iter(usages)
+        monkeypatch.setattr(launch_gate, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+        monkeypatch.setattr(launch_gate, "_tree_usage", lambda _pid: next(samples))
+        watch = launch_gate._ProgressWatch(1, 25.0)
+        return [watch.stalled() for _ in usages]
+
+    def test_cpu_time_is_progress(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        usages = [(float(second), 0) for second in (2, 4, 6, 8, 10)]
+        assert self._stalled_after(monkeypatch, usages) == [False] * 5
+
+    def test_memory_growth_is_progress(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        usages = [(0.0, steps * launch_gate._PROGRESS_BYTES) for steps in (1, 2, 3, 4, 5)]
+        assert self._stalled_after(monkeypatch, usages) == [False] * 5
+
+    def test_a_tree_that_only_idles_stalls_after_the_window(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        usages = [(5.0, 0), (5.1, 4096), (5.2, 8192), (5.3, 8192)]
+        assert self._stalled_after(monkeypatch, usages) == [False, False, False, True]
+
+    def test_no_sample_is_read_before_the_sample_interval(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(launch_gate, "_tree_usage", lambda _pid: pytest.fail("sampled"))
+        assert not launch_gate._ProgressWatch(os.getpid(), 25.0).stalled()
+
+    def test_a_process_that_is_gone_uses_nothing(self) -> None:
+        done = subprocess.Popen([sys.executable, "-c", ""])
+        done.wait()
+        assert launch_gate._tree_usage(done.pid) == (0.0, 0)
 
 
 def _lock_is_held(path: Path) -> bool:
@@ -141,6 +194,8 @@ _HOST: dict[str, Path] = {}
 class _StillLoading:
     """An engine process that is still running at each wait."""
 
+    pid = os.getpid()
+
     def __init__(self) -> None:
         self.waits = 0
 
@@ -157,6 +212,7 @@ def _host_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def run(argv: list[str], **kwargs: object) -> int:
+    kwargs.setdefault("stall_s", 600.0)
     return launch_gate.run(argv, any_lock=_HOST["lock"], **kwargs)  # type: ignore[arg-type]
 
 
@@ -185,6 +241,8 @@ def _gate_process(
         "lilbee.providers.fleet.launch_gate",
         "--port",
         str(engine.port),
+        "--stall-s",
+        "600",
         "--any-lock",
         str(_HOST["lock"]),
         "--lock",
@@ -518,7 +576,7 @@ class TestRun:
 
         monkeypatch.setattr(launch_gate, "engine_is_healthy", healthy)
         child = _StillLoading()
-        launch_gate._wait_until_loaded(child, 8080, "/health")
+        launch_gate._wait_until_loaded(child, 8080, "/health", 600.0)
         assert (polls, child.waits) == (["/health", "/health"], 1)
 
     def test_the_lock_is_freed_when_an_engine_that_exits_at_start_ends_the_wait(
@@ -554,6 +612,31 @@ class TestRun:
 
     def test_a_launch_that_takes_no_lock_runs_the_engine(self, engine: _Engine) -> None:
         assert run(engine.argv("exit3"), port=engine.port) == 3
+
+    def test_a_launch_without_a_host_lock_takes_no_lock(
+        self, engine: _Engine, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            launch_gate, "take_locks", lambda *_args: pytest.fail("a lock was taken")
+        )
+        code = launch_gate.run(engine.argv("exit3"), port=engine.port, stall_s=600.0)
+        assert code == 3
+
+    def test_an_engine_that_makes_no_progress_is_killed_with_its_processes(
+        self,
+        engine: _Engine,
+        monkeypatch: pytest.MonkeyPatch,
+        capfd: pytest.CaptureFixture[str],
+    ) -> None:
+        monkeypatch.setattr(launch_gate, "_SAMPLE_S", 0.05)
+        code = run(engine.argv("hang-with-child"), port=engine.port, stall_s=2.0)
+        assert code != 0
+        assert capfd.readouterr().err.splitlines()[-1] == (
+            f"{launch_gate.STALL_MARKER}: none for 2 s."
+        )
+        _wait_for(
+            lambda: not _process_runs(engine.pid("worker")), "the process of the engine to end"
+        )
 
     @posix_only
     def test_a_stop_signal_before_the_engine_starts_ends_the_launch_without_an_engine(
@@ -691,6 +774,8 @@ class TestMain:
             [
                 "--port",
                 str(engine.port),
+                "--stall-s",
+                "600",
                 "--any-lock",
                 str(_HOST["lock"]),
                 "--lock",
@@ -718,6 +803,8 @@ class TestMain:
             [
                 "--port",
                 str(engine.port),
+                "--stall-s",
+                "600",
                 "--any-lock",
                 str(_HOST["lock"]),
                 SWEEP_FLAG,
@@ -750,6 +837,8 @@ class TestMain:
             [
                 "--port",
                 str(engine.port),
+                "--stall-s",
+                "600",
                 *([HEALTH_PATH_FLAG, flags[0]] if flags else []),
                 ANY_LOCK_FLAG,
                 str(_HOST["lock"]),
@@ -764,12 +853,12 @@ class TestMain:
 
     def test_a_command_line_without_an_engine_is_refused(self, tmp_path: Path) -> None:
         with pytest.raises(SystemExit) as refused:
-            main(["--port", "5000", "--any-lock", str(_HOST["lock"]), "--"])
+            main(["--port", "5000", "--stall-s", "600", "--any-lock", str(_HOST["lock"]), "--"])
         assert refused.value.code == 2
 
     def test_a_command_line_without_a_separator_is_refused(self) -> None:
         with pytest.raises(SystemExit) as refused:
-            main(["--port", "5000", "--any-lock", str(_HOST["lock"])])
+            main(["--port", "5000", "--stall-s", "600", "--any-lock", str(_HOST["lock"])])
         assert refused.value.code == 2
 
 
@@ -797,6 +886,8 @@ def _run_frozen_gate(tmp_path: Path, engine_payload: str) -> int:
                 str(_frozen_driver(tmp_path)),
                 "--port",
                 str(port),
+                "--stall-s",
+                "600",
                 ANY_LOCK_FLAG,
                 str(tmp_path / "host" / HOST_LOCK_NAME),
                 "--",

@@ -992,10 +992,10 @@ class TestEngineReadiness:
         assert sm.engine_readiness(state, now=slow - 1) is sm.EngineReadiness.IDLE
         assert sm.engine_readiness(state, now=slow) is sm.EngineReadiness.FAILED
 
-    def test_the_deadline_follows_the_recorded_read_rate(
+    def test_the_deadline_of_a_recorded_launch_is_the_start_ceiling(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # A record from a slow volume is not called failed while llama-swap still waits.
+        # A record is not called failed while a load that makes progress may still run.
         self._listing(monkeypatch)
         slow_volume = InstanceLaunch(
             role=WorkerRole.CHAT,
@@ -1008,7 +1008,7 @@ class TestEngineReadiness:
         state = sm.SwapState(
             pid=1, pgid=None, created_at=0.0, proxy_port=4100, launches=(slow_volume.to_state(),)
         )
-        deadline = 1638 + sm._BOOT_TIMEOUT_S
+        deadline = 3600 + sm._BOOT_TIMEOUT_S
         assert sm.engine_readiness(state, now=deadline - 1) is sm.EngineReadiness.IDLE
         assert sm.engine_readiness(state, now=deadline) is sm.EngineReadiness.FAILED
 
@@ -3957,7 +3957,7 @@ class TestLaunchGate:
             tmp_path, monkeypatch, _pinned_launch(WorkerRole.EMBED, "0"), peers=[chat]
         )
         config = json.loads(mgr._config_path.read_text(encoding="utf-8"))
-        assert config["healthCheckTimeout"] == 120 + 600
+        assert config["healthCheckTimeout"] == 2 * 3600
 
     def test_the_wait_for_peers_is_recorded_so_a_binder_does_not_call_the_engine_failed_early(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -3968,9 +3968,9 @@ class TestLaunchGate:
         )
         state = sm._load_state(_own_state_path(tmp_path / "private"))
         assert state is not None
-        assert state.peer_wait_s == 600
+        assert state.peer_wait_s == 3600
         alone = dataclasses.replace(state, peer_wait_s=0)
-        assert sm.start_limit_s(state) - sm.start_limit_s(alone) == 600
+        assert sm.start_limit_s(state) - sm.start_limit_s(alone) == 3600
         mgr.shutdown()
 
     def test_a_start_without_peers_records_no_wait(

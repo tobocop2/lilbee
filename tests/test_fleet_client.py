@@ -497,7 +497,8 @@ def test_a_timeout_before_a_launchs_first_answer_is_a_warm_timeout() -> None:
     with pytest.raises(WarmTimeoutError) as excinfo:
         client.embed(["hello"])
     assert excinfo.value.wait_s == 240.0
-    assert calls["n"] == 1
+    # The request, then one read of the engine's state.
+    assert calls["n"] == 2
 
 
 def test_a_timeout_after_the_first_answer_stays_a_transport_error() -> None:

@@ -92,5 +92,6 @@ def test_the_config_is_byte_identical_to_the_golden(
         }
     with monkeypatch.context() as patched:
         patched.setattr(sys, "platform", "linux")  # the golden text has POSIX quoting
+        patched.setattr(sys, "executable", "/engine/python")  # runs the launch gate
         rendered = build_swap_config(launches, ports, engine_logs=engine_logs, **CONFIGS[name])
     assert rendered == golden[name]

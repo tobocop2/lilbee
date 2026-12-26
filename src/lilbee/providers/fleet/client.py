@@ -39,6 +39,7 @@ from lilbee.providers.base import (
     ChosenSeed,
     ClosableIterator,
     CountUnavailableError,
+    EngineStalledError,
     FinishReason,
     PromptTooLongError,
     ProviderError,
@@ -55,11 +56,17 @@ from lilbee.providers.fleet.adapters import LLM_RERANK_CONCURRENCY
 from lilbee.providers.fleet.count_gate import ChatCountGate
 from lilbee.providers.fleet.engine_install import engine_install_hint
 from lilbee.providers.fleet.engines.base import RequestProfile, UpstreamCheck
+from lilbee.providers.fleet.launch_gate import STALL_MARKER
 from lilbee.providers.fleet.normalize import ChatMessage, to_alternating
 from lilbee.providers.fleet.redact import redact_output
 from lilbee.providers.fleet.repeat_guard import RepeatedLineGuard
 from lilbee.providers.fleet.rerank_pair import RerankPair, cut_longest_first
-from lilbee.providers.fleet.swap_manager import RUNNING_PATH, UNLOAD_PATH, ready_model_ids
+from lilbee.providers.fleet.swap_manager import (
+    RUNNING_PATH,
+    UNLOAD_PATH,
+    ready_model_ids,
+    starting_model_ids,
+)
 from lilbee.providers.reasoning import ThinkTagSplitter, message_parts
 from lilbee.providers.reasoning_limit import (
     BUDGET_MESSAGE,
@@ -138,6 +145,10 @@ _HTTP_UNPROCESSABLE = 422
 _SCHEMA_REFUSAL_STATUSES = frozenset({_HTTP_BAD_REQUEST, _HTTP_UNPROCESSABLE})
 _WARM_WAIT_PATTERN = re.compile(r"health check timed out after (?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?")
 _WARM_TIMEOUT_MESSAGE = "The engine for {model} did not finish starting in time."
+_STALLED_MESSAGE = (
+    "The engine for {model} stopped making progress while it loaded, so lilbee stopped it. "
+    "Try again. If it happens again, check the engine log."
+)
 # llama-server's exit line when the port lilbee picked was taken by the time
 # the server bound it (the pick-then-bind gap spans the whole lazy-spawn wait,
 # so a passing ephemeral connection can occupy it). The occupation is
@@ -626,6 +637,12 @@ def _health_wait_s(body: str) -> float | None:
         return None
     hours, minutes, seconds = (int(part or 0) for part in found.groups())
     return float(hours * 3600 + minutes * 60 + seconds)
+
+
+def _stalled_load(tail: str) -> bool:
+    """Whether the last line of the engine output says the launch gate stopped a stalled load."""
+    lines = tail.strip().splitlines()
+    return bool(lines) and STALL_MARKER in lines[-1]
 
 
 def is_connection_failure(exc: Exception) -> bool:
@@ -1230,19 +1247,7 @@ class LlamaServerClient:
         # captured output goes to the log (in _upstream_failure_tail) and decides the
         # kind; the message the user sees stays one plain line.
         if _UPSTREAM_DIED_MARKER in body:
-            tail = _upstream_failure_tail(resp)
-            classified = classify_upstream_death(tail)
-            if classified is not None:
-                kind = classified
-            message = _upstream_death_message(
-                kind, resp.status_code, self.model_ref, self.engine_log, tail
-            )
-            public = _upstream_death_message(kind, resp.status_code, self.model_ref, None, tail)
-            raise ProviderError(
-                self._with_load_hint(message, kind),
-                kind=kind,
-                public_message=self._with_load_hint(public, kind),
-            )
+            raise self._upstream_death_error(resp, kind)
         detail = f": {redact_output(body)[:600]}" if body else ""
         raise ProviderError(
             f"{self._profile.label} returned HTTP {resp.status_code}{detail}",
@@ -1273,6 +1278,24 @@ class LlamaServerClient:
             public_message=_STREAM_ERROR_MESSAGE,
         )
 
+    def _upstream_death_error(self, resp: httpx.Response, kind: ProviderErrorKind) -> ProviderError:
+        """The error for an engine that exited, read from its captured output."""
+        tail = _upstream_failure_tail(resp)
+        if _stalled_load(tail):
+            return EngineStalledError(_STALLED_MESSAGE.format(model=_model_subject(self.model_ref)))
+        classified = classify_upstream_death(tail)
+        if classified is not None:
+            kind = classified
+        message = _upstream_death_message(
+            kind, resp.status_code, self.model_ref, self.engine_log, tail
+        )
+        public = _upstream_death_message(kind, resp.status_code, self.model_ref, None, tail)
+        return ProviderError(
+            self._with_load_hint(message, kind),
+            kind=kind,
+            public_message=self._with_load_hint(public, kind),
+        )
+
     def _with_load_hint(self, message: str, kind: ProviderErrorKind) -> str:
         """*message* with the engine's load hint, unless the model was not the cause."""
         hint = self._profile.load_hint
@@ -1289,19 +1312,30 @@ class LlamaServerClient:
         )
 
     def _first_answer(self, call: Callable[[], _T]) -> _T:
-        """Run *call*; a timeout before this launch's first answer is a warm timeout.
+        """Run *call*, again for as long as the engine of this launch is still starting.
 
-        The first request of a launch waits for the engine to start, so a request
-        that passes the client budget there means the engine did not finish starting.
+        The first request of a launch waits for the engine to start. A request that
+        passes the client budget while the engine no longer starts is a warm timeout.
         """
         if self._answered:
             return call()
-        try:
-            result = call()
-        except httpx.TimeoutException as exc:
-            raise self._warm_timeout_error(self._timeout) from exc
-        self._answered = True
-        return result
+        while True:
+            try:
+                result = call()
+            except httpx.TimeoutException as exc:
+                if self._closing.is_set() or not self._engine_starting():
+                    raise self._warm_timeout_error(self._timeout) from exc
+                log.info("The engine for %s is still loading.", _model_subject(self.model_ref))
+                continue
+            self._answered = True
+            return result
+
+    def _engine_starting(self) -> bool:
+        """Whether llama-swap lists this model as starting now."""
+        with contextlib.suppress(httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+            listing = self._http.get(f"{self._base}{RUNNING_PATH}", timeout=_HEALTH_TIMEOUT_S)
+            return self._model in starting_model_ids(listing.json())
+        return False
 
     def mark_unhealthy(self) -> None:
         """Record a connection-level failure so the router skips this replica."""
@@ -2609,6 +2643,10 @@ class LlamaServerClient:
         """
         if not candidates:
             return []
+        return self._first_answer(lambda: self._rerank_scores(query, candidates))
+
+    def _rerank_scores(self, query: str, candidates: list[str]) -> list[float]:
+        """The scores of a non-empty candidate list, by the path the engine serves."""
         if self._profile.rerank_path is not None:
             step = self._batch_limit or len(candidates)
             return self._rerank_route(self._profile.rerank_path, query, candidates, step)

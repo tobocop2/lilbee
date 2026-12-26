@@ -127,7 +127,12 @@ from lilbee.data.types import (
     _IngestResult,
     failed_page_messages,
 )
-from lilbee.providers.base import ProviderError, ProviderErrorKind, WarmTimeoutError
+from lilbee.providers.base import (
+    EngineStalledError,
+    ProviderError,
+    ProviderErrorKind,
+    WarmTimeoutError,
+)
 from lilbee.providers.fleet.gpu_stats import DeviceLike
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.truncation import cut_inputs_in_scope, one_truncation_warning
@@ -148,6 +153,7 @@ from lilbee.runtime.progress import (
     ConceptEvent,
     DetailedProgressCallback,
     EmbedEvent,
+    EngineLoadEvent,
     EventType,
     ExtractEvent,
     FileDoneEvent,
@@ -1120,6 +1126,11 @@ _ENGINE_SILENT = "the model engine failed without a message"
 _RETRY_REASON_LIMIT = 200
 # The text a rebuild embeds once to prove the embedder answers before it drops an index.
 _REBUILD_PROBE = "lilbee"
+# The embedding check of a sync that runs longer than this waits for the engine to load.
+_ENGINE_LOAD_NOTICE_S = 5.0
+_ENGINE_LOAD_MESSAGE = (
+    "Loading the embedding model. This can take several minutes on a slow computer."
+)
 # The chunk settings in force when the running sync started. Each sync sets it before
 # it chunks, and the ingest threads copy it, so the index records the settings the
 # sync cut with, not the ones a settings change made current before the write.
@@ -1542,6 +1553,15 @@ def _scan_corpus(
     return _ScannedCorpus(scan, existing_sources, ignored, refused, moves)
 
 
+async def _await_embedding_model(on_progress: DetailedProgressCallback) -> None:
+    """Require the embedding model, and report a check that waits for the engine to load."""
+    check = ingest_thread_future(_require_embedding_model)
+    done, _ = await asyncio.wait([check], timeout=_ENGINE_LOAD_NOTICE_S)
+    if not done:
+        on_progress(EventType.ENGINE_LOAD, EngineLoadEvent(message=_ENGINE_LOAD_MESSAGE))
+    await check
+
+
 def _require_embedding_model() -> None:
     """Refuse ingest without an embedding model, or with a window smaller than one chunk.
 
@@ -1566,6 +1586,8 @@ def _require_embedding_model() -> None:
     # read sends no request, since any request starts the same slow launch again.
     try:
         count_embed_tokens("\n")
+    except EngineStalledError:
+        raise
     except WarmTimeoutError as exc:
         check_embed_window(known_only=True)
         config = active_config()
@@ -1951,7 +1973,7 @@ async def _sync(
             from lilbee.providers.fleet.ingest_warmth import keep_fleet_warm
 
             with keep_fleet_warm():
-                await to_ingest_thread(_require_embedding_model)
+                await _await_embedding_model(on_progress)
                 await ingest_stream(
                     _chain_plan_batches(first, plan_batches),
                     added,

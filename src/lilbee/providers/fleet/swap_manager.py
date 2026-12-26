@@ -1360,6 +1360,14 @@ def ready_model_ids(payload: Any) -> set[str]:
     return _models_in_state(payload[_KEY_RUNNING], _STATE_READY)
 
 
+def starting_model_ids(payload: Any) -> set[str]:
+    """The model ids that a decoded ``/running`` body lists as starting.
+
+    Raises KeyError, TypeError or AttributeError for a body of another shape.
+    """
+    return _models_in_state(payload[_KEY_RUNNING], _STATE_STARTING)
+
+
 def _models_in_state(listing: list[dict], wanted: str) -> set[str]:
     """The model ids that the ``running`` entries *listing* give in the state *wanted*."""
     return {entry[_KEY_MODEL] for entry in listing if entry.get(_KEY_STATE) == wanted}

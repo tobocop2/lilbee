@@ -86,7 +86,7 @@ def test_extras_of_the_second_engine_reach_its_swap_entry() -> None:
     ]
     assert entry["checkEndpoint"] == "/live"
     assert entry["useModelName"] == "default"
-    assert entry["cmd"].startswith("/b ")
+    assert entry["cmd"].split(" -- ")[1].startswith("/b ")
     bare = json.loads(build_swap_config([plain], {plain.model_id: 9}, engine_logs={}))["models"][
         plain.model_id
     ]

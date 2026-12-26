@@ -187,7 +187,7 @@ class TestBuildSwapConfig:
         cmd = _config([_launch(WorkerRole.CHAT, argv)])["models"][_mid(WorkerRole.CHAT)]["cmd"]
         assert "'" not in cmd
         assert '"C:\\Program Files\\lilbee\\m.gguf"' in cmd
-        assert cmd.startswith("C:\\llama\\llama-server.exe")
+        assert "-- C:\\llama\\llama-server.exe" in cmd
 
     def test_env_overrides_become_env_list_when_present(self) -> None:
         cfg = _config(
@@ -248,6 +248,12 @@ class TestBuildSwapConfig:
         assert cfg["models"][_mid(WorkerRole.CHAT)]["ttl"] == 900
 
 
+def _stall_s(cfg: dict, role: WorkerRole) -> int:
+    """The stall window the launch gate of *role* is started with."""
+    words = cfg["models"][_mid(role)]["cmd"].split()
+    return int(words[words.index("--stall-s") + 1])
+
+
 class TestHealthCheckTimeoutScaling:
     @pytest.mark.parametrize(
         ("role", "floor_s"),
@@ -259,48 +265,49 @@ class TestHealthCheckTimeoutScaling:
         ],
     )
     def test_small_model_gets_its_role_floor(self, role: WorkerRole, floor_s: int) -> None:
-        # An embedder's weights load in seconds, so llama-swap gives up on a wedged
+        # An embedder's weights load in seconds, so the gate gives up on a wedged
         # embed restart after two minutes; the generating roles keep ten.
         launch = _launch(role, ["/bin/llama-server"])
         launch.weights_bytes = 4 * 1024**3
         cfg = _config([launch])
-        assert cfg["healthCheckTimeout"] == floor_s
+        assert _stall_s(cfg, role) == floor_s
+        assert cfg["healthCheckTimeout"] == 3600
 
-    def test_giant_model_scales_the_timeout_past_the_floor(self) -> None:
+    def test_giant_model_scales_its_window_past_the_floor(self) -> None:
         # 300 GB at the conservative 150 MB/s disk rate needs ~2048s, not 600s;
-        # llama-swap would otherwise kill the server mid-load.
+        # the gate would otherwise kill the server mid-load.
         launch = _launch(WorkerRole.CHAT, ["/bin/llama-server"])
         launch.weights_bytes = 300 * 1024**3
         cfg = _config([launch])
-        assert cfg["healthCheckTimeout"] == 2048
+        assert _stall_s(cfg, WorkerRole.CHAT) == 2048
 
     def test_giant_embedder_scales_past_its_floor(self) -> None:
         # 30 GB streams in ~204s at the conservative rate, past the embed floor.
         launch = _launch(WorkerRole.EMBED, ["/bin/llama-server"])
         launch.weights_bytes = 30 * 1024**3
         cfg = _config([launch])
-        assert cfg["healthCheckTimeout"] == 204
+        assert _stall_s(cfg, WorkerRole.EMBED) == 204
 
     def test_heaviest_member_sets_the_proxy_global_timeout(self) -> None:
         small = _launch(WorkerRole.EMBED, ["/bin/llama-server"])
         small.weights_bytes = 1 * 1024**3
         giant = _launch(WorkerRole.CHAT, ["/bin/llama-server"])
-        giant.weights_bytes = 300 * 1024**3
+        giant.weights_bytes = 1024 * 1024**3
         cfg = _config([small, giant])
-        assert cfg["healthCheckTimeout"] == 2048
+        assert cfg["healthCheckTimeout"] == 6990
 
-    def test_co_tenant_embedder_takes_the_slower_role_floor(self) -> None:
-        # The timeout is proxy-global: an embedder sharing a group with a small
-        # reranker must not cut the reranker's load short at the embed floor.
+    def test_co_tenants_keep_their_own_windows(self) -> None:
+        # An embedder sharing a group with a small reranker must not cut the
+        # reranker's load short at the embed floor.
         embed = _launch(WorkerRole.EMBED, ["/bin/llama-server"])
         embed.weights_bytes = 1 * 1024**3
         rerank = _launch(WorkerRole.RERANK, ["/bin/llama-server"])
         rerank.weights_bytes = 1 * 1024**3
         cfg = _config([embed, rerank])
-        assert cfg["healthCheckTimeout"] == 600
+        assert (_stall_s(cfg, WorkerRole.EMBED), _stall_s(cfg, WorkerRole.RERANK)) == (120, 600)
 
-    def test_no_members_takes_the_longest_floor(self) -> None:
-        assert _config([])["healthCheckTimeout"] == 600
+    def test_no_members_takes_the_start_ceiling(self) -> None:
+        assert _config([])["healthCheckTimeout"] == 3600
 
     def test_cold_load_timeout_floors_small_weights_per_role(self) -> None:
         # The shared per-member helper; the provider's client timeout derives from it.
@@ -369,11 +376,11 @@ class TestHealthCheckTimeoutScaling:
         assert cold_load_timeout_s(weights, WorkerRole.CHAT, 0) == 6990
         assert cold_load_timeout_s(weights, WorkerRole.CHAT, 1) == 6990
 
-    def test_the_slowest_measured_member_sets_the_proxy_global_timeout(self) -> None:
+    def test_a_slow_measured_member_stretches_its_window(self) -> None:
         member = _launch(WorkerRole.CHAT, ["/bin/llama-server"])
         member.weights_bytes = 20 * 1024**3
         member.read_bytes_per_s = 25 * 1024**2
-        assert _config([member])["healthCheckTimeout"] == 1638
+        assert _stall_s(_config([member]), WorkerRole.CHAT) == 1638
 
     def test_a_stalled_member_sets_the_proxy_global_timeout_at_the_cap(self) -> None:
         member = _launch(WorkerRole.CHAT, ["/bin/llama-server"])
@@ -543,7 +550,8 @@ class TestOverrideTensorThroughTheCommandLine:
         assert "\\." in value and "(?:" in value and "$=CPU" in value
         argv = ["/bin/llama-server", "--override-tensor", value]
         cmd = _config([_launch(WorkerRole.CHAT, argv)])["models"][_mid(WorkerRole.CHAT)]["cmd"]
-        assert shlex.split(cmd)[:3] == argv
+        words = shlex.split(cmd)
+        assert words[words.index("--") + 1 :][:3] == argv
 
     @pytest.mark.parametrize(
         "kwargs",
