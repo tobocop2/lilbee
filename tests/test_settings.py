@@ -928,6 +928,18 @@ class TestMutateValue:
         assert loaded["chat_model"] == "keep-me"
         assert loaded["linked_roots"] == {"a": "/x"}
 
+    def test_an_unchanged_value_can_be_left_unwritten(self, tmp_path):
+        settings.update_values(tmp_path, {"linked_roots": {"a": "/x"}})
+        (tmp_path / "config.toml").chmod(0o400)
+
+        def _keep(current):
+            return current, "kept"
+
+        kept = settings.mutate_value(tmp_path, "linked_roots", _keep, skip_unchanged=True)
+        assert kept == "kept"
+        with pytest.raises(settings.ReadOnlyConfigError):
+            settings.mutate_value(tmp_path, "linked_roots", _keep)
+
 
 class TestDeleteValue:
     def test_delete_existing_key(self, tmp_path):

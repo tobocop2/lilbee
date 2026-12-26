@@ -644,14 +644,17 @@ def with_role_adopted(result: PullResult) -> PullResult:
     The pull itself leaves the no-engine notice out: a filled role saves the engine its
     model needs and reports what is still missing, so only an unfilled one needs it here.
     """
-    adopted = adopt_pulled_model(result.model)
-    native = result.source == ModelSource.NATIVE
-    unfilled = _no_engine_notice(result.model) if native and not adopted.role_set else None
-    return result.model_copy(
-        update={
-            "role_set": adopted.role_set,
-            "warning": join_warnings(unfilled, result.warning, adopted.notice),
-        }
+    adopted = adopted_pull(result.model, ModelSource(result.source), result.warning)
+    return result.model_copy(update={"role_set": adopted.role_set, "warning": adopted.notice})
+
+
+def adopted_pull(ref: str, source: ModelSource, warning: str | None) -> RoleAdoption:
+    """The role the pulled model *ref* fills, with every notice of the pull as one text."""
+    adopted = adopt_pulled_model(ref)
+    native = source is ModelSource.NATIVE
+    unfilled = _no_engine_notice(ref) if native and not adopted.role_set else None
+    return RoleAdoption(
+        role_set=adopted.role_set, notice=join_warnings(unfilled, warning, adopted.notice)
     )
 
 

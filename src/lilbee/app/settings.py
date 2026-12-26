@@ -16,10 +16,10 @@ from pydantic import ValidationError
 
 from lilbee.app.engine_choice import (
     CHOICES_KEY,
+    add_pick_choices,
     choices_with,
     engine_a_pick_saves,
     resolve_engines,
-    stored_choices,
 )
 from lilbee.app.settings_map import CHUNK_LIMIT_KEY, SETTINGS_MAP, SettingDef, SettingGroup
 from lilbee.catalog.hf_client import is_hf_token_sendable
@@ -496,29 +496,16 @@ def _apply_updates(config: Config, updates: dict[str, Any]) -> tuple[dict[str, A
     return to_persist, to_delete
 
 
-def _choices_on_disk(config: Config) -> str | None:
-    """The engine choices text in config.toml; the loaded one when the file holds none."""
-    raw = persistent_settings.load(config.data_root).get(CHOICES_KEY)
-    # An untyped TOML value.
-    return raw if isinstance(raw, str) else config.engine_choices
-
-
-def _save_picked_engines(config: Config, fields: Collection[str]) -> dict[str, str | None]:
-    """Put on *config* the engine each picked model needs; return what config.toml takes."""
-    saved: dict[str, str | None] = {}
+def _pick_engines(config: Config, fields: Collection[str]) -> dict[str, str]:
+    """Set on *config* the engine each model that *fields* picks needs; returns them by ref."""
+    picks: dict[str, str] = {}
     for field in sorted(fields):
         ref = str(getattr(config, field) or "")
         engine = engine_a_pick_saves(config, ref, MODEL_FIELD_TO_ROLE[field])
-        if engine is None:
-            continue
-        # Another process can store a choice after this one loaded its config.
-        raw = _choices_on_disk(config)
-        if ref in stored_choices(raw):
-            config.engine_choices = raw
-            continue
-        config.engine_choices = choices_with(raw, ref, engine)
-        saved[CHOICES_KEY] = config.engine_choices
-    return saved
+        if engine is not None:
+            picks[ref] = str(engine)
+            config.engine_choices = choices_with(config.engine_choices, ref, picks[ref])
+    return picks
 
 
 def _reload_changed_roles(changed_keys: set[str]) -> None:
@@ -713,10 +700,12 @@ def apply_settings_update(
         snapshot_keys = [*updates, CHOICES_KEY] if picked_fields else list(updates)
         before = snapshot_settings(snapshot_keys)
 
+        picks: dict[str, str] = {}
+
         def change(draft: Config) -> tuple[dict[str, Any], list[str]]:
             # The embedder, its engine and its dim publish together, before config.toml.
             to_persist, to_delete = _apply_updates(draft, updates)
-            to_persist.update(_save_picked_engines(draft, picked_fields))
+            picks.update(_pick_engines(draft, picked_fields))
             _rederive_from_resolved(draft, set(updates))
             return to_persist, to_delete
 
@@ -731,6 +720,9 @@ def apply_settings_update(
                 written = written.merged(
                     persistent_settings.delete_values(cfg.data_root, to_delete)
                 )
+            if picks:
+                written = written.merged(add_pick_choices(cfg, picks))
+                applied = snapshot_settings(snapshot_keys)
         except Exception:
             # No cache saw the new values yet, so none is dropped.
             _undo_update(UpdateReceipt(before, applied, written), invalidate_caches=False)

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from functools import partial
@@ -13,6 +14,7 @@ from typing import Any, TypeVar
 
 from lilbee.app.engine_choice import (
     CHOICES_KEY,
+    add_pick_choices,
     choices_with,
     engine_a_pick_saves,
     engine_for_format,
@@ -252,8 +254,15 @@ def _store(
     commit: Callable[[_T], None],
 ) -> None:
     """Write one setting; the live value changes only after the file is written."""
-    try:
+    with _saving():
         settings.mutate_value(cfg.data_root, key, apply, commit)
+
+
+@contextmanager
+def _saving() -> Iterator[None]:
+    """Report a refused settings write of an engine choice as ``EngineNotSavedError``."""
+    try:
+        yield
     except OSError as exc:
         log.warning("The engine choice was not saved: %s", exc)
         raise EngineNotSavedError(
@@ -839,10 +848,18 @@ def pull_declared(model: CatalogModel) -> DeclaredArch:
 
 
 def save_pick(ref: str, role: WorkerRole, declared: DeclaredArch | None = None) -> None:
-    """Store the engine that a pick of *ref* needs when no default engine runs it."""
+    """Store the engine that a pick of *ref* needs when no default engine runs it.
+
+    Raises ``EngineNotSavedError`` or ``EngineNotAppliedError``.
+    """
     engine = engine_a_pick_saves(cfg, ref, role, declared)
-    if engine is not None:
-        use(ref, str(engine))
+    if engine is None:
+        return
+    before = cfg.engine_choices
+    with _saving():
+        add_pick_choices(cfg, {ref: str(engine)})
+    if cfg.engine_choices != before:
+        _apply_to_running()
 
 
 def saved_engine(model: str) -> str | None:

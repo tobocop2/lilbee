@@ -1663,7 +1663,8 @@ class ChatScreen(Screen[None]):
             retry = partial(self._cmd_model, args)
             if offer_missing_engine(cast(LilbeeApp, self.app), "chat_model", args, retry):
                 return
-            apply_active_model(self.app, "chat_model", args)
+            if apply_active_model(self.app, "chat_model", args) is None:
+                return
             self.app.title = msg.app_title(cfg.chat_model)
             self.notify(
                 msg.CMD_MODEL_SET.format(name=display_label_for_ref(cfg.chat_model)),

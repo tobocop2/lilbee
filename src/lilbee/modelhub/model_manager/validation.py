@@ -166,7 +166,7 @@ def _best_installed_local_ref(want: ModelTask) -> str | None:
     Raises ``OSError`` when the registry cannot be read, so an unreadable
     tree never reads as "nothing to substitute".
     """
-    # circular: app.engine_choice -> modelhub.registry -> modelhub.model_manager
+    # Function-local: the layers put app above modelhub, so this import reaches upward.
     from lilbee.app.engine_choice import has_engine
 
     registry = ModelRegistry(cfg.models_dir)

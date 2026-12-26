@@ -5068,7 +5068,14 @@ class TestModelsPull:
         mock_manager.is_installed.return_value = False
 
         def fake_pull(
-            model, source, *, on_bytes=None, on_notice=None, allow_unsupported=False, cancel=None
+            model,
+            source,
+            *,
+            on_bytes=None,
+            on_notice=None,
+            allow_unsupported=False,
+            report_no_engine=True,
+            cancel=None,
         ):
             if on_bytes:
                 on_bytes(500, 1000)
@@ -5269,7 +5276,14 @@ class TestModelsPull:
         mock_manager.is_installed.return_value = False
 
         def blocking_pull(
-            model, source, *, on_bytes=None, on_notice=None, allow_unsupported=False, cancel=None
+            model,
+            source,
+            *,
+            on_bytes=None,
+            on_notice=None,
+            allow_unsupported=False,
+            report_no_engine=True,
+            cancel=None,
         ):
             on_bytes(100, 1000)
             barrier.wait(timeout=2)
@@ -6706,7 +6720,14 @@ class TestModelPullProgressCancel:
         aborted = threading.Event()
 
         def fake_pull(
-            model, source, *, on_bytes=None, on_notice=None, allow_unsupported=False, cancel=None
+            model,
+            source,
+            *,
+            on_bytes=None,
+            on_notice=None,
+            allow_unsupported=False,
+            report_no_engine=True,
+            cancel=None,
         ):
             progress_called.set()
             try:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, TypeVar
 
@@ -11,6 +12,7 @@ from lilbee.catalog.compat import candidates, lists
 from lilbee.catalog.hf_client import config_identifiers
 from lilbee.catalog.refs import model_format
 from lilbee.catalog.types import DeclaredArch, ModelFormat
+from lilbee.core import settings
 from lilbee.modelhub.registry import ModelRegistry
 from lilbee.providers.base import ProviderError
 from lilbee.providers.engine_params import resolve_model_path
@@ -166,14 +168,17 @@ def engine_a_pick_saves(
 ) -> EngineName | None:
     """The engine a pick of *ref* for *role* stores: one for a model that no default runs.
 
-    ``None`` when a run has an engine already, a choice is stored or unreadable, the model
-    is not a local one, or no installed engine runs it on this computer.
+    ``None`` when a default runs it, the model is not a local one, or no installed engine
+    runs it on this computer. A stored choice is not read here: ``add_pick_choices`` does.
     """
-    stored = _parse_choices(config.engine_choices)
-    if not ref or stored is None or ref in stored or not routes_to_native_model(ref):
+    if not ref or not routes_to_native_model(ref):
         return None
     installed = installed_engines()
-    if _choice_for(config, ref, installed, role).name is not None:
+    # Only config.toml says whether a choice is stored, so the loaded entry does not count.
+    unchosen = config.model_copy(
+        update={"engine_choices": choices_with(config.engine_choices, ref, AUTO)}
+    )
+    if _choice_for(unchosen, ref, installed, role).name is not None:
         return None
     fmt = model_format(ref)
     serving = [
@@ -181,6 +186,43 @@ def engine_a_pick_saves(
     ]
     able = listing_names(config, ref, serving, role, declared)
     return next((name for name in able if fmt in installed.get(name, ())), None)
+
+
+def add_pick_choices(config: Config, picks: Mapping[str, str]) -> settings.WriteReceipt:
+    """Store each engine of *picks* (model ref to name) unless config.toml holds a choice.
+
+    One locked read, merge and write; *config* takes the choices the file holds after it.
+    Unreadable stored choices stay as they are. Raises ``OSError`` when the file refuses.
+    """
+
+    def merge(raw: object) -> tuple[object, tuple[object, object]]:
+        # An untyped TOML value.
+        if raw is not None and not isinstance(raw, str):
+            return raw, (raw, raw)
+        stored = _parse_choices(raw)
+        merged = raw
+        if stored is not None:
+            for ref, name in picks.items():
+                if ref not in stored:
+                    merged = choices_with(merged, ref, name)
+        return merged, (raw, merged)
+
+    def commit(result: tuple[object, object]) -> None:
+        _before, after = result
+        # An untyped TOML value.
+        if after is None or isinstance(after, str):
+            config.engine_choices = after
+
+    before, after = settings.mutate_value(
+        config.data_root, CHOICES_KEY, merge, commit, skip_unchanged=True
+    )
+    if before == after:
+        return settings.WriteReceipt()
+    return settings.WriteReceipt(
+        frozenset({CHOICES_KEY}),
+        {} if before is None else {CHOICES_KEY: before},
+        {CHOICES_KEY: after},
+    )
 
 
 def pick_refusal(field: str, ref: str, config: Config) -> str | None:

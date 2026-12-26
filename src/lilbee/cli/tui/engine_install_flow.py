@@ -162,12 +162,18 @@ def confirm_and_install(
     then: Callable[[], object],
     use_for_model: bool = True,
     failure_hint: str | None = None,
+    declined: str | None = None,
 ) -> None:
-    """Ask to download the engine of *option*; on yes, install it as a task, then run *then*."""
+    """Ask to download the engine of *option*; on yes, install it as a task, then run *then*.
+
+    On no, show *declined*.
+    """
 
     def answered(yes: bool | None) -> None:
         if yes:
             install_then(app, option.name, then, failure_hint)
+        elif declined is not None:
+            app.notify(declined)
 
     app.push_screen(
         ConfirmDialog(

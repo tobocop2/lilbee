@@ -2400,7 +2400,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         call_from_thread(app, self.notify, text, severity=severity)
 
     def _offer_or_save_engine(self, app: LilbeeApp, model: CatalogModel, role: WorkerRole) -> bool:
-        """Offer the engine *model* lacks and return True; else save the one it needs.
+        """Offer the engine *model* lacks or save the one it needs; True stops the download.
 
         Runs off the UI thread. The offer runs the install of *model* again after the engine.
         """
@@ -2409,11 +2409,16 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         if missing is not None:
             retry = partial(self._install_format, model)
             hint = msg.ENGINE_PICK_NOT_SAVED
-            call_from_thread(app, confirm_and_install, app, missing, retry, True, hint)
+            declined = msg.ENGINE_PICK_NOT_DOWNLOADED
+            call_from_thread(app, confirm_and_install, app, missing, retry, True, hint, declined)
             return True
         try:
             engine_service.save_pick(model.pull_ref, role, declared)
-        except engine_service.EngineRefusedError as exc:
+        except engine_service.EngineNotSavedError as exc:
+            text = f"{exc} {msg.ENGINE_PICK_NOT_SAVED}"
+            call_from_thread(app, self.notify, text, severity="error")
+            return True
+        except engine_service.EngineNotAppliedError as exc:
             call_from_thread(app, self.notify, str(exc), severity="warning")
         return False
 
