@@ -30,7 +30,7 @@ from lilbee.providers.fleet.groups import SwapGroup
 from lilbee.providers.fleet.provider import FleetProvider, _launches_by_group
 from lilbee.providers.fleet.swap_manager import PlanOrigin, SwapState
 from lilbee.providers.reload_keys import ENGINE_TUNING_KEYS, FLEET_RELOAD_KEYS
-from lilbee.runtime.engine_lock import private_engine_dir
+from lilbee.runtime.engine_lock import UserLockHold, private_engine_dir
 from tests._fleet_engines import engines_for_all_roles
 from tests.test_fleet_provider import _FakeSwap
 from tests.test_fleet_reload_plan import _OTHER_CHAT_REF, real_planner
@@ -103,9 +103,11 @@ def _gap(
     waits = threading.Event()
     real_wait = prov_mod._await_slot_change
 
-    def noted_wait(engine_dir: Path, before: _States, deadline: float) -> None:
+    def noted_wait(
+        engine_dir: Path, before: _States, deadline: float, own: UserLockHold | None
+    ) -> None:
         waits.set()
-        real_wait(engine_dir, before, deadline)
+        real_wait(engine_dir, before, deadline, own)
 
     monkeypatch.setattr(prov_mod, "_await_slot_change", noted_wait)
     monkeypatch.setattr(prov_mod, "_OWNER_CATCH_UP_POLL_S", 0.001)
@@ -420,6 +422,34 @@ def test_one_bind_attempt_waits_within_one_bound_over_both_dirs(
     assert clock[0] == 30.0
     private = private_engine_dir(cfg.data_root)
     assert passes == [(tmp_path / "slot", True), (tmp_path / "slot", False), (private, False)]
+
+
+def test_the_slot_wait_ends_when_only_the_callers_own_hold_is_left(
+    monkeypatch, tmp_path: Path
+) -> None:
+    clock = [0.0]
+
+    def advance(seconds: float) -> None:
+        clock[0] += seconds
+
+    fake_time = SimpleNamespace(monotonic=lambda: clock[0], sleep=advance)
+    monkeypatch.setattr(prov_mod, "time", fake_time)
+    monkeypatch.setattr(prov_mod, "_OWNER_CATCH_UP_POLL_S", 0.5)
+    monkeypatch.setattr(prov_mod, "_healthy_states", lambda _dir, **_kw: {})
+    peer = FleetProvider()
+    monkeypatch.setattr(
+        peer,
+        "_acquire_in_dir_locked",
+        lambda *_a, may_wait, **_kw: prov_mod._SlotOwed({}) if may_wait else True,
+    )
+    slot = tmp_path / "slot"
+    use = peer._hold_and_use(slot)
+    try:
+        demand = prov_mod._EngineDemand(set(), 0, {}, {})
+        assert peer._acquire_in_dir(slot, "pin", demand, overflow_dir=None, wait_until=30.0)
+    finally:
+        use.end()
+    assert clock == [0.5]  # one poll, not the whole wait
 
 
 def test_a_reload_that_keeps_every_group_restamps_them_with_the_file(

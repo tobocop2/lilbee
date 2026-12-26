@@ -14,11 +14,16 @@ import logging
 import math
 import os
 import re
+import secrets
 import socket
 import subprocess
 import sys
+import threading
+import weakref
+from collections import deque
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
+from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -29,7 +34,7 @@ from filelock import Timeout as FileLockTimeout
 from lilbee.runtime.shard_process import shard_process
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Collection, Iterator
 
 log = logging.getLogger(__name__)
 
@@ -63,9 +68,75 @@ _FLOCK_PROBE_PREFIX = ".flock-probe."
 # Non-blocking probe: a live peer refuses instantly.
 _PROBE_TIMEOUT_S = 0.0
 # Finite: infinite acquires trip filelock's thread-local deadlock detection
-# after a cross-thread release. The pid-named file has no live contender, so
-# this never waits in practice.
+# after a cross-thread release. Each hold has its own file, so this never
+# waits in practice.
 _HOLD_TIMEOUT_S = 10.0
+_HOLD_TOKEN_BYTES = 4
+# Longer than one hold's own limit, which a step under the guard can spend.
+_USER_LOCKS_LIMIT_S = 2 * _HOLD_TIMEOUT_S
+
+
+class DeferringLock:
+    """A lock with a time limit, and with work that never waits for it.
+
+    ``defer`` runs its work at once when the lock is free; else the thread that has
+    the lock runs it at its release. So a finalizer can defer work on any thread, also
+    on one that has the lock. The work must not raise. Not reentrant.
+    """
+
+    def __init__(self, limit_s: float) -> None:
+        self._lock = threading.Lock()
+        self._limit_s = limit_s
+        self._owed: deque[Callable[[], None]] = deque()
+
+    def __enter__(self) -> None:
+        if not self._lock.acquire(timeout=self._limit_s):
+            raise TimeoutError(f"The engine user locks stayed busy for {self._limit_s:.0f} s.")
+
+    def __exit__(self, *exc: object) -> None:
+        self._lock.release()
+        self._run_owed()
+
+    def defer(self, work: Callable[[], None]) -> None:
+        """Run *work* under the lock, now or at its release by the thread that has it."""
+        self._owed.append(work)
+        self._run_owed()
+
+    def _run_owed(self) -> None:
+        # The test comes again after each release, so work that arrives while the lock
+        # is taken always has a thread that runs it.
+        while self._owed and self._lock.acquire(blocking=False):
+            try:
+                while self._owed:
+                    self._owed.popleft()()
+            finally:
+                self._lock.release()
+
+
+class EngineUser(StrEnum):
+    """What a live user of an engine dir is to this process."""
+
+    INSTANCE = "instance"
+    LEAVING_INSTANCE = "leaving instance"
+    OTHER_PROCESS = "other process"
+
+
+class _ProcessHolds:
+    """The user locks this process has now, and the lock around each step on their files.
+
+    A probe shares the lock instance of a hold in this process, and must not delete
+    the file while the hold is being taken. The table is weak, so a hold that is
+    garbage collected without a release gives its lock back.
+    """
+
+    def __init__(self) -> None:
+        self.guard = DeferringLock(_USER_LOCKS_LIMIT_S)
+        self.by_path: weakref.WeakValueDictionary[Path, UserLockHold] = (
+            weakref.WeakValueDictionary()
+        )
+
+
+_HOLDS = _ProcessHolds()
 
 
 _HOST_UNSAFE = re.compile(r"[^A-Za-z0-9._-]")
@@ -280,78 +351,132 @@ def _unlink_best_effort(path: Path) -> None:
         path.unlink(missing_ok=True)
 
 
-def _user_lock_path(engine_dir: Path, pid: int) -> Path:
-    return _users_dir(engine_dir) / f"{pid}{_USER_LOCK_SUFFIX}"
+def _new_user_lock_path(engine_dir: Path, pid: int) -> Path:
+    """A file name that no other hold has, in this process or after a reuse of *pid*."""
+    token = secrets.token_hex(_HOLD_TOKEN_BYTES)
+    return _users_dir(engine_dir) / f"{pid}-{token}{_USER_LOCK_SUFFIX}"
 
 
 @dataclass
 class UserLockHold:
-    """One process's held membership in an engine's user set."""
+    """One provider's held membership in an engine's user set."""
 
     engine_dir: Path
     path: Path
     _lock: FileLock = field(repr=False)
+    leaving: bool = False
+    """Its provider shuts down, so another instance of this process can replace the engine."""
+
+    def release(self) -> None:
+        """Release this hold and delete its file, without a wait; safe in a finalizer."""
+        _HOLDS.guard.defer(self._end_logged)
 
     def release_and_check_last(self) -> bool:
         """Release this hold and report whether no live peers remain.
 
-        Idempotent. The lock file is removed when the last in-process hold
-        releases; acquirable peer files belong to dead processes and are
+        Idempotent. Acquirable peer files belong to dead processes and are
         deleted in passing.
         """
+        with _HOLDS.guard:
+            self._end()
+        return not live_users(self.engine_dir)
+
+    def _end(self) -> None:
+        """Give the lock back and delete its file; caller has the guard."""
+        _HOLDS.by_path.pop(self.path, None)
         if self._lock.is_locked:
             self._lock.release()
-            if not self._lock.is_locked:
-                _unlink_best_effort(self.path)
-        return not live_users_exist(self.engine_dir)
+            _unlink_best_effort(self.path)
+
+    def _end_logged(self) -> None:
+        try:
+            self._end()
+        except Exception:
+            log.warning("Releasing the engine hold at %s failed", self.engine_dir, exc_info=True)
 
 
 def hold_user_lock(engine_dir: Path, pid: int | None = None) -> UserLockHold:
-    """Hold this process's user lock for *engine_dir* until released or death.
+    """Hold a new user lock for *engine_dir* until released or death.
 
-    *pid* names the lock file (defaults to this process); tests pass explicit
-    pids to simulate peers from one process.
+    Each call takes a lock of its own, so two holds in one process are two users.
+    *pid* starts the file name and defaults to this process.
     """
-    path = _user_lock_path(engine_dir, os.getpid() if pid is None else pid)
+    path = _new_user_lock_path(engine_dir, os.getpid() if pid is None else pid)
     path.parent.mkdir(parents=True, exist_ok=True)
     lock = _user_file_lock(path)
-    lock.acquire(timeout=_HOLD_TIMEOUT_S)
-    return UserLockHold(engine_dir=engine_dir, path=path, _lock=lock)
+    hold = UserLockHold(engine_dir=engine_dir, path=path, _lock=lock)
+    with _HOLDS.guard:
+        lock.acquire(timeout=_HOLD_TIMEOUT_S)
+        _HOLDS.by_path[path] = hold
+    return hold
 
 
 def _user_file_lock(path: Path) -> FileLock:
     """One process-wide reentrant lock instance per user-lock path.
 
     Not thread-local: acquire and release run on different threads.
-    Singleton: two providers in one process hold the same pid-named file,
-    and separate instances over fcntl falsely succeed or trip filelock's
+    Singleton: a probe must see a hold of this process on the same instance,
+    since separate instances over fcntl falsely succeed or trip filelock's
     deadlock detection.
     """
     return FileLock(path, thread_local=False, is_singleton=True)
 
 
-def live_users_exist(engine_dir: Path, *, exclude_self: bool = False) -> bool:
-    """Probe every user lock file; clean the dead, report whether any refused.
+def live_users_exist(engine_dir: Path, *, own: UserLockHold | None = None) -> bool:
+    """Whether *engine_dir* has a live user that keeps its engine.
 
-    *exclude_self* skips this process's own lock file, so the answer is whether
-    another process uses the engine.
+    *own*, the caller's hold, does not count, and neither does an instance of this
+    process that shuts down.
     """
-    users = _users_dir(engine_dir)
-    own = _user_lock_path(engine_dir, os.getpid()) if exclude_self else None
-    for path in sorted(users.glob(f"*{_USER_LOCK_SUFFIX}")):
-        if path == own:
-            continue
+    return bool(live_users(engine_dir, own=own) - {EngineUser.LEAVING_INSTANCE})
+
+
+def live_users(engine_dir: Path, *, own: UserLockHold | None = None) -> frozenset[EngineUser]:
+    """The kinds of live user of *engine_dir* other than *own*, the caller's hold.
+
+    The files of dead users are deleted in passing.
+    """
+    own_path = None if own is None else own.path
+    paths = sorted(_users_dir(engine_dir).glob(f"*{_USER_LOCK_SUFFIX}"))
+    users = (_live_user(path) for path in paths if path != own_path)
+    return frozenset(user for user in users if user is not None)
+
+
+def _live_user(path: Path) -> EngineUser | None:
+    """The kind of the live user with the lock file *path*; a dead user's file is deleted."""
+    with _HOLDS.guard:
         probe = _user_file_lock(path)
         if probe.is_locked:
             # Held by this process; acquiring would reentrantly succeed.
-            return True
+            hold = _HOLDS.by_path.get(path)
+            leaving = hold is not None and hold.leaving
+            return EngineUser.LEAVING_INSTANCE if leaving else EngineUser.INSTANCE
         try:
             probe.acquire(timeout=_PROBE_TIMEOUT_S)
         except FileLockTimeout:
-            return True
+            return EngineUser.OTHER_PROCESS
         probe.release()
         _unlink_best_effort(path)
-    return False
+        return None
+
+
+def dirs_of_other_instances(own: Collection[UserLockHold]) -> list[Path]:
+    """The engine dirs that other instances of this process use and no other process does.
+
+    *own* are the caller's holds. An instance that shuts down does not count.
+    """
+    own_paths = {hold.path for hold in own}
+    with _HOLDS.guard:
+        dirs = {
+            hold.engine_dir
+            for path, hold in _HOLDS.by_path.items()
+            if path not in own_paths and not hold.leaving
+        }
+    return [
+        engine_dir
+        for engine_dir in sorted(dirs)
+        if EngineUser.OTHER_PROCESS not in live_users(engine_dir)
+    ]
 
 
 def try_hold_reaper_lock(engine_dir: Path, *, timeout: float = _PROBE_TIMEOUT_S) -> FileLock | None:
