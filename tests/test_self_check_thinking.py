@@ -112,12 +112,13 @@ def test_an_engine_that_returns_no_text_fails_the_check(tmp_path: Path) -> None:
 
 def test_the_check_sends_its_own_options_and_not_the_server_defaults(tmp_path: Path) -> None:
     code, output, requests = _run_self_check(
-        tmp_path, LLAMA, _thinking_model, default_options={"temperature": 1.7}
+        tmp_path, LLAMA, _thinking_model, default_options={"temperature": 1.7, "top_p": 0.3}
     )
 
     assert code == 0, output
     assert requests
     assert all(body["temperature"] == 0.0 for body in requests)
+    assert all("top_p" not in body for body in requests)
 
 
 def test_an_engine_with_a_thinking_budget_gets_a_budget_of_zero(tmp_path: Path) -> None:

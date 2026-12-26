@@ -158,14 +158,17 @@ def test_self_check_server_reads_the_engine_of_the_role_it_checks(
 ) -> None:
     seen: list[str] = []
 
-    def _launch(r: WorkerRole, path: Path, *, engine: Any) -> None:
+    def _launch(r: WorkerRole, path: Path, *, engine: Any, model_ref: str | None) -> None:
         seen.append(_tag(engine))
         raise RuntimeError("stop")
 
-    monkeypatch.setattr(setup_cmd, "cfg", _config(mlx_role))
+    config = _config(mlx_role)
+    monkeypatch.setattr(setup_cmd, "cfg", config)
     monkeypatch.setattr("lilbee.providers.fleet.planning.build_single_role_launch", _launch)
     with pytest.raises(RuntimeError, match="stop"):
-        setup_cmd._self_check_server(role, Path("/x.gguf"))
+        setup_cmd._self_check_server(
+            role, Path("/x.gguf"), engine_ref=getattr(config, _FIELD[role])
+        )
     assert seen == [_expected(role, mlx_role)]
 
 

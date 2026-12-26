@@ -305,7 +305,7 @@ def _refused(
     return [(name, answer) for name, answer in answers if not answer.ok]
 
 
-def _choose_hint(names: list[EngineName], role: WorkerRole | None) -> str:
+def _choose_hint(names: list[EngineName], role: WorkerRole | None, model: str | None) -> str:
     """The commands that fix the choice; ``use`` works only once a role holds the model."""
     which = " or ".join(names)
     if role is None:
@@ -314,7 +314,7 @@ def _choose_hint(names: list[EngineName], role: WorkerRole | None) -> str:
             "It applies to every model without its own choice."
         )
     return (
-        f"Choose {which} with lilbee engine use for this model, "
+        f"Choose {which} with lilbee engine use {role} {model or 'MODEL'} {names[0]}, "
         "or with lilbee engine prefer for every model without its own choice."
     )
 
@@ -338,6 +338,7 @@ def _by_default(
     host: HostSource,
     installed: InstalledEngines,
     role: WorkerRole | None,
+    model: str | None,
     of_model: str,
     outdated: Collection[EngineName],
 ) -> EngineChoice:
@@ -348,7 +349,7 @@ def _by_default(
     candidates = _candidates(fmt, installed, role, host)
     if candidates:
         text = f"No engine is chosen by default for the {fmt} format{of_model}. "
-        text += _choose_hint(candidates, role)
+        text += _choose_hint(candidates, role, model)
     elif role is not None and (missing := _servers_to_install(fmt, installed, role)):
         text = (
             f"No installed engine serves the {fmt} format{of_model} for {role.value}. "
@@ -396,7 +397,7 @@ def choose_engine(
     eligible = _eligible(installed, listed)
     if request is None or _skips_preference(request, installed, eligible):
         return _telling_the_skip(
-            request, _by_default(fmt, host, eligible, role, of_model, outdated), of_model
+            request, _by_default(fmt, host, eligible, role, model, of_model, outdated), of_model
         )
     name, kind = request
     loads = name in engines_loading(fmt, installed)
@@ -432,7 +433,7 @@ def choose_engine(
     if default is None:
         candidates = _candidates(fmt, eligible, role, host)
         tail = (
-            f"No engine is chosen by default. {_choose_hint(candidates, role)}"
+            f"No engine is chosen by default. {_choose_hint(candidates, role, model)}"
             if candidates
             else f"No installed engine {left}."
         )

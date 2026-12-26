@@ -616,7 +616,7 @@ class TestSelfCheckCommand:
         swap.start.side_effect = lambda launches, **_kw: started.extend(launches)
         monkeypatch.setattr(
             "lilbee.providers.fleet.planning.build_single_role_launch",
-            lambda role, path, *, engine: _launch(env_overrides={"A": "1"}),
+            lambda role, path, *, engine, model_ref: _launch(env_overrides={"A": "1"}),
         )
         monkeypatch.setattr("lilbee.providers.fleet.swap_manager.SwapManager", lambda *_a: swap)
         monkeypatch.setattr("lilbee.providers.fleet.client.LlamaServerClient", mock.MagicMock())

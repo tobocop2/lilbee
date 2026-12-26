@@ -29,7 +29,7 @@ NOTICE = f"No engine is chosen by default for the safetensors format of {REF}. {
 # The adopt shows the settings notice of the embedding role, once, instead of the pull notice.
 ROLE_NOTICE = (
     f"For embed: No engine is chosen by default for the safetensors format of {REF}. "
-    "Choose tei with lilbee engine use for this model, or with lilbee engine prefer "
+    f"Choose tei with lilbee engine use embed {REF} tei, or with lilbee engine prefer "
     "for every model without its own choice."
 )
 
