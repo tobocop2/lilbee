@@ -5800,7 +5800,7 @@ def _planned_launches(
         log.warning(reason)
     launched = {launch.role for launch in launches}
     _warn_spilled_roles(placement, launched, model_refs, engines, devices)
-    cpu = _cpu_roles(spec if spec_applied else None)
+    cpu = _cpu_roles(spec)
     unified = unified_budget is not None
     return FleetPlan(
         launches=tuple(launches),
