@@ -56,19 +56,7 @@ runs:
       env:
         MIRROR_RELEASE_TAG: ${{ inputs.release-tag }}
         MIRROR_REFRESH_DAYS: ${{ inputs.refresh-days }}
-      run: |
-        set -uo pipefail
-        bash tools/wheel-build/ci_mirror.sh fetch "${{ inputs.key }}" "${{ inputs.cache-dir }}"
-        status=$?
-        # 0: current bucket. 3: the bucket before it, so restore it and publish
-        # the current one. Anything else: a miss.
-        case "${status}" in
-          0) restored=true;  current=true ;;
-          3) restored=true;  current=false ;;
-          *) restored=false; current=false ;;
-        esac
-        echo "restored=${restored}" >> "$GITHUB_OUTPUT"
-        echo "current=${current}" >> "$GITHUB_OUTPUT"
+      run: bash scripts/restore_nuitka_cache.sh "${{ inputs.key }}" "${{ inputs.cache-dir }}"
 
     # No ref guard, deliberately, and this is the point of routing it through the
     # mirror: an actions/cache save on a tag writes to a scope no later run can

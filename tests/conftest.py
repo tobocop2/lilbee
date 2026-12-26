@@ -30,6 +30,7 @@ from PIL import Image, ImageDraw
 import tests._suite_data_root  # noqa: F401  # must run before lilbee and huggingface_hub load
 from tests import _stated_sizes as stated_sizes_module
 from tests._clock import FrozenClock
+from tests._shard_record import record_collected
 from tests._shared_patch_probe import left_patches
 
 # Opt tests out of the per-role catalog-task validator at import time so
@@ -170,7 +171,7 @@ def pytest_configure(config: pytest.Config) -> None:
     )
 
 
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+def _skip_outside_mutation_copy(items: list[pytest.Item]) -> None:
     """Skip each ``no_mutation_copy`` test when the run belongs to a mutation tool."""
     if "MUTANT_UNDER_TEST" not in os.environ:
         return
@@ -178,6 +179,15 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     for item in items:
         if item.get_closest_marker("no_mutation_copy"):
             item.add_marker(skip)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> Generator[None, None, None]:
+    """Mark the tests to skip, and record every collected test before a split drops any."""
+    collected = list(items)
+    _skip_outside_mutation_copy(collected)
+    yield
+    record_collected(collected)
 
 
 def pytest_collection_finish() -> None:

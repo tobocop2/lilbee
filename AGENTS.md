@@ -505,9 +505,11 @@ closure. These rules exist because each one shipped a broken artifact once.
   per run, so one timed-out cell reruns every cancelled cell beside it. For that
   reason a run with any cell that carries the runner's "The run was canceled
   by @user" or "canceled forcefully by @user" annotation heals nothing, as does
-  a run with a cancelled cell that has no steps and no time-limit annotation (it
-  never started, so only a cancel of the run took it out; a no-step cell with
-  the time-limit annotation is still a dropped cell), and
+  a run with a cancelled cell that has no steps and no annotation that drops it
+  (it never started, so only a cancel of the run took it out). A cell past its
+  limit is dropped with or without steps, and so is a cell that carries the
+  runner's "The job was not acquired by Runner" annotation: no hosted runner
+  picked it up.
   `release_selfheal.sh` also skips a run whose tag now points at another commit. An
   annotation list that cannot be read is unknown, not clean. The script names
   the job id and exits non-zero, so `release_selfheal.sh` stops instead of
@@ -515,7 +517,7 @@ closure. These rules exist because each one shipped a broken artifact once.
   `release_watch.sh` falls back to watching the legs. It adds an unknown
   candidate row and exits 1, so an unreadable list never reads as every channel
   published.
-  This is the one place a GitHub string is matched. The blind-retry rule above
+  These annotations are the one place a GitHub string is matched. The blind-retry rule above
   still holds: there the text would only refine a decision whose wrong answer
   costs one rebuild. Here it is the only signal that separates a cell past its
   limit from a release a person cancelled.
@@ -526,7 +528,9 @@ closure. These rules exist because each one shipped a broken artifact once.
   `needs` for ordering, and calls `scripts/assert_required_binaries.sh`, which
   derives the required assets from the cells in `.github/release-cells.yml`
   that carry no `soft: true`. A new required cell needs nothing added: drop `soft` and the
-  gate picks it up. `release.yml` reads the same file for its build matrix, and
+  gate picks it up. A step limit ends a step as a failure, which soft covers, so the long
+  steps of the Intel cell carry limits that add up to less than the job limit.
+  `release.yml` reads the same file for its build matrix, and
   `executable-check.yml` narrows it to one cell with `only_asset` so a pull request that
   changes dependencies builds an executable.
 - **A failed publish leg is retried once too.** `release-watch.yml` runs

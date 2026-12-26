@@ -11404,7 +11404,7 @@ class TestWikiCoverageEdgeCases:
                 await pilot.pause()
                 with patch.object(screen, "_load_pages") as mock_load:
                     app.switch_screen("wiki")
-                    await pilot.pause()
+                    await wait_until(pilot, lambda: mock_load.called, timeout=10.0)
                     mock_load.assert_called_once_with(filter_text="brakes")
 
     async def test_load_pages_failure_surfaces_in_content_pane(self, tmp_path):

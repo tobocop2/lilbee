@@ -13,7 +13,6 @@ setup() {
   REQUIRED=(
     lilbee-linux-x86_64
     lilbee-macos-arm64
-    lilbee-macos-x86_64
     lilbee-windows-x86_64.exe
   )
   for asset in "${REQUIRED[@]}"; do : > "${FIXTURE}/bins/${asset}"; done
@@ -37,7 +36,7 @@ assert_binaries() {
 }
 
 @test "every cell without soft is required, and the gate names the one missing" {
-  [ "${#REQUIRED[@]}" -eq 4 ]
+  [ "${#REQUIRED[@]}" -eq 3 ]
   local checked=0
   for asset in "${REQUIRED[@]}"; do
     mv "${FIXTURE}/bins/${asset}" "${FIXTURE}/held/${asset}"
@@ -48,16 +47,15 @@ assert_binaries() {
     mv "${FIXTURE}/held/${asset}" "${FIXTURE}/bins/${asset}"
     checked=$(( checked + 1 ))
   done
-  [ "${checked}" -eq 4 ]
+  [ "${checked}" -eq 3 ]
 }
 
-# publish-packages.yml cannot publish the default Homebrew formula without the
-# Intel macOS binary: Homebrew refuses to load a formula that carries no url for
-# the host architecture. A release that drops it is not shippable, so the
-# derivation must name it.
-@test "the Intel macOS binary is required" {
+@test "a release without the Intel macOS binary passes the gate" {
+  [ ! -e "${FIXTURE}/bins/lilbee-macos-x86_64" ]
   # -x: an exact line, so lilbee-compat-macos-x86_64 cannot satisfy the check.
-  bash "${DERIVE}" "${WORKFLOW}" | grep -qxF lilbee-macos-x86_64
+  bash "${DERIVE}" --soft "${WORKFLOW}" | grep -qxF lilbee-macos-x86_64
+  run assert_binaries
+  [ "$status" -eq 0 ]
 }
 
 @test "the derivation omits every soft cell" {
@@ -83,7 +81,7 @@ assert_binaries() {
     [ "$status" -ne 0 ]
     checked=$(( checked + 1 ))
   done <<< "${soft}"
-  [ "${checked}" -eq 2 ]
+  [ "${checked}" -eq 3 ]
 }
 
 # The old-Mac builds live outside the release matrix, so a fork wheel that lags

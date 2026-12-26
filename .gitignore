@@ -13,6 +13,7 @@ build/
 /reports/
 .coverage.*
 htmlcov/
+/shard-out/
 *.pdf
 *.html
 *.txt
@@ -77,6 +78,7 @@ scripts/*
 !scripts/detect_promotion.sh
 !scripts/create_prerelease.sh
 !scripts/strip_own_version.sh
+!scripts/restore_nuitka_cache.sh
 !scripts/assert_launcher_boots.sh
 !scripts/assert_required_binaries.sh
 !scripts/assert_engine_wheels.sh
@@ -102,6 +104,8 @@ scripts/*
 !scripts/report_unpublished_packs.sh
 !scripts/apply_pack_manifests.sh
 !scripts/open_pack_list_pr.sh
+!scripts/check_shards.py
+!scripts/show_hang_dumps.sh
 !scripts/qa/
 scripts/qa/*
 !scripts/qa/*.py

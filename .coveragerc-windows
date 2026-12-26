@@ -9,10 +9,17 @@
 # file measures it.
 [run]
 source = lilbee
+relative_files = True
 concurrency = thread
 omit =
     */lilbee/core/system.py
     */lilbee/runtime/splash.py
+
+[paths]
+lilbee =
+    src/lilbee/
+    src\lilbee\
+    *\src\lilbee\
 
 [report]
 show_missing = True
