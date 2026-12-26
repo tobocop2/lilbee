@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
+from lilbee.catalog.header_probe import ExpertLayout
 from lilbee.catalog.runnable import TASK_ROLE
 from lilbee.catalog.types import KeyStatus, ModelTask
 from lilbee.core.config import cfg
@@ -28,13 +29,13 @@ from lilbee.modelhub.model_manager.discovery import (
 from lilbee.modelhub.model_manager.types import ValidationResult
 from lilbee.modelhub.registry import ModelRegistry
 from lilbee.providers import availability
-from lilbee.providers.fleet.engines.choice import loadable_refs
 from lilbee.providers.key_check import provider_key_status
 from lilbee.providers.local_servers import LocalServerSpec
 from lilbee.providers.local_servers.config_urls import base_url_for
 from lilbee.providers.local_servers.registry import local_server_for_key
 from lilbee.providers.model_ref import ProviderModelRef, format_remote_ref, parse_model_ref
 from lilbee.providers.sdk_backend import PROVIDER_API_KEY_FIELD
+from lilbee.runtime.hardware import FitBudget, FitLevel, compute_fit, fit_budget
 
 log = logging.getLogger(__name__)
 
@@ -141,8 +142,20 @@ def _first_available_api_chat_ref() -> str | None:
     return None
 
 
-def _first_installed_local_ref(want: ModelTask) -> str | None:
-    """Return the first registered local ref whose task matches *want*.
+def _fit_rank(size_bytes: int, budget: FitBudget | None) -> tuple[bool, int]:
+    """Sort key of a candidate: one that fits comes first, then the larger of two that fit.
+
+    A model too large for the computer ranks below every one that fits, the smallest first.
+    """
+    fits = budget is None or (
+        compute_fit(size_bytes, budget.pool(False, ExpertLayout.UNKNOWN)).level
+        is not FitLevel.WONT_RUN
+    )
+    return fits, size_bytes if fits else -size_bytes
+
+
+def _best_installed_local_ref(want: ModelTask) -> str | None:
+    """Return the largest registered local ref of task *want* that fits and has a default engine.
 
     Registered only, a narrower bar than the persisted ref clears: a
     substitute must be a ref every surface can name and the engine can load,
@@ -153,15 +166,21 @@ def _first_installed_local_ref(want: ModelTask) -> str | None:
     Raises ``OSError`` when the registry cannot be read, so an unreadable
     tree never reads as "nothing to substitute".
     """
+    # circular: app.engine_choice -> modelhub.registry -> modelhub.model_manager
+    from lilbee.app.engine_choice import has_engine
+
     registry = ModelRegistry(cfg.models_dir)
-    for manifest in registry.list_installed():
-        if manifest.task != want:
-            continue
-        if install_state(manifest.ref, registry) is InstallState.REGISTERED and loadable_refs(
-            [manifest.ref], TASK_ROLE[want]
-        ):
-            return manifest.ref
-    return None
+    candidates = [
+        manifest
+        for manifest in registry.list_installed()
+        if manifest.task == want
+        and install_state(manifest.ref, registry) is InstallState.REGISTERED
+        and has_engine(cfg, manifest.ref, TASK_ROLE[want])
+    ]
+    if not candidates:
+        return None
+    budget = fit_budget()
+    return max(candidates, key=lambda m: _fit_rank(m.disk_size_bytes, budget)).ref
 
 
 def _canonicalize(original: str, *, allow_api: bool, want_task: ModelTask) -> CanonicalRef:
@@ -178,7 +197,7 @@ def _canonicalize(original: str, *, allow_api: bool, want_task: ModelTask) -> Ca
     candidates: list[str | None] = []
     if allow_api:
         candidates.append(_first_available_api_chat_ref())
-    candidates.append(_first_installed_local_ref(want_task))
+    candidates.append(_best_installed_local_ref(want_task))
     effective = next((c for c in candidates if c), original)
     return CanonicalRef(original=original, effective=effective, status=status, reason=reason)
 

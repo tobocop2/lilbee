@@ -121,6 +121,11 @@ def _choice_for(
     return chosen
 
 
+def has_engine(config: Config, ref: str, role: WorkerRole) -> bool:
+    """True when a run of the model *ref* for *role* has an engine under *config*."""
+    return _choice_for(config, ref, installed_engines(), role).name is not None
+
+
 def pick_refusal(field: str, ref: str, config: Config) -> str | None:
     """Why the model *ref* cannot be picked for the role of *field* yet, or ``None``.
 

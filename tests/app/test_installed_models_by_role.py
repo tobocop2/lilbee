@@ -5,13 +5,13 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from lilbee.app import engine_choice
 from lilbee.app.models import installed_chat_model_refs
 from lilbee.app.services import set_services
 from lilbee.catalog.types import ModelFormat, ModelTask
 from lilbee.core.config import cfg
 from lilbee.modelhub.install_state import InstallState
-from lilbee.modelhub.model_manager.validation import _first_installed_local_ref
-from lilbee.providers.fleet.engines import choice
+from lilbee.modelhub.model_manager.validation import _best_installed_local_ref
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.choice import loadable_refs
 from lilbee.providers.roles import WorkerRole
@@ -36,6 +36,7 @@ def _manifest(ref: str, task: ModelTask) -> MagicMock:
     manifest.hf_repo = ref.split("#")[0]
     manifest.gguf_filename = "model.gguf"
     manifest.downloaded_at = "2026-05-15T00:00:00+00:00"
+    manifest.disk_size_bytes = 1
     return manifest
 
 
@@ -131,9 +132,12 @@ class TestSubstituteForARole:
             yield registry
 
     def test_ask_finds_no_chat_substitute_when_only_tei_loads_the_model(self, repo) -> None:
-        with patch.object(choice, "installed_engines", lambda: TEI_ONLY):
-            assert _first_installed_local_ref(ModelTask.CHAT) is None
+        with patch.object(engine_choice, "installed_engines", lambda: TEI_ONLY):
+            assert _best_installed_local_ref(ModelTask.CHAT) is None
 
-    def test_the_embedding_substitute_is_still_found_with_tei(self, repo) -> None:
-        with patch.object(choice, "installed_engines", lambda: TEI_ONLY):
-            assert _first_installed_local_ref(ModelTask.EMBEDDING) == SAFETENSORS_EMBED
+    def test_an_opt_in_engine_is_no_substitute_until_the_user_chose_it(self, repo) -> None:
+        with patch.object(engine_choice, "installed_engines", lambda: TEI_ONLY):
+            assert _best_installed_local_ref(ModelTask.EMBEDDING) is None
+            saved = f'{{"{SAFETENSORS_EMBED}": "tei"}}'
+            with patch.object(cfg, "engine_choices", saved):
+                assert _best_installed_local_ref(ModelTask.EMBEDDING) == SAFETENSORS_EMBED
