@@ -271,7 +271,11 @@ class LiterLlmBackend:
             ) from exc
         # The library drops an error line it does not read, which leaves no chunk at all.
         if first is None:
-            raise ProviderError(NO_ANSWER_MESSAGE, kind=ProviderErrorKind.SERVER)
+            raise ProviderError(
+                NO_ANSWER_MESSAGE,
+                kind=ProviderErrorKind.SERVER,
+                public_message=NO_ANSWER_MESSAGE,
+            )
         chunks = self._stream_chunks(stream, first, model, preset, request.role is WorkerRole.CHAT)
         return _OpenStream(chunks, stream)
 

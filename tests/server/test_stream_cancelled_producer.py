@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import pytest
 
+from lilbee.providers.base import ProviderError
 from lilbee.server import handlers
 from lilbee.server.handlers import analyze as analyze_handlers
 from lilbee.server.handlers import wiki as wiki_handlers
@@ -63,6 +64,17 @@ async def test_a_cancelled_analyze_run_ends_the_stream_without_a_terminal_frame(
     with patch.object(analyze_handlers, "_run", _cancelled):
         frames = await _collect(analyze_handlers.analyze_stream(request))
     assert frames == []
+
+
+async def test_the_last_frame_of_a_failed_producer_leaves_out_what_the_engine_wrote() -> None:
+    async def fail() -> None:
+        raise ProviderError("Log: /opt/planted.log", public_message="The engine stopped.")
+
+    task = asyncio.ensure_future(fail())
+    await asyncio.wait({task})
+    frame = SseStream().terminal_frame(task, lambda result: result)
+    assert frame is not None
+    assert "The engine stopped." in frame and "planted.log" not in frame
 
 
 async def test_drain_skips_a_second_sentinel_left_in_the_queue() -> None:

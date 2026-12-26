@@ -828,6 +828,8 @@ _UPSTREAM_PREFIX = "/upstream"
 # the render carries them.
 _TOKENIZE_ADD_SPECIAL = True
 _TOKENIZE_PARSE_SPECIAL = False
+_STREAM_ERROR_MESSAGE = "The model server reported an error and stopped the answer."
+_SCHEMA_REFUSED_MESSAGE = "The model server refused the JSON schema."
 _HTTP_OK = 200
 _HTTP_SERVER_ERROR = 500
 _BUSY_MESSAGE = "The model is busy with too many requests. Try again in a moment."
@@ -928,7 +930,10 @@ class StreamInterruptedError(ProviderError):
     """A chat stream broke after it had sent frames, so its answer is cut."""
 
     def __init__(self) -> None:
-        super().__init__(_STREAM_INTERRUPTED_MESSAGE)
+        super().__init__(
+            _STREAM_INTERRUPTED_MESSAGE,
+            public_message=_STREAM_INTERRUPTED_MESSAGE,
+        )
 
 
 class StreamSilentError(httpx.ReadTimeout):
@@ -1210,7 +1215,8 @@ class LlamaServerClient:
             and _request_asked_for_schema(resp)
         ):
             raise StructuredOutputRefusedError(
-                f"{self._profile.label} refused the JSON schema: {redact_output(body)[:600]}"
+                f"{self._profile.label} refused the JSON schema: {redact_output(body)[:600]}",
+                public_message=_SCHEMA_REFUSED_MESSAGE,
             )
         kind = _classify_error(resp.status_code, body, self._profile)
         if kind is ProviderErrorKind.WARM_TIMEOUT:
@@ -1231,11 +1237,17 @@ class LlamaServerClient:
             message = _upstream_death_message(
                 kind, resp.status_code, self.model_ref, self.engine_log, tail
             )
-            raise ProviderError(self._with_load_hint(message, kind), kind=kind)
+            public = _upstream_death_message(kind, resp.status_code, self.model_ref, None, tail)
+            raise ProviderError(
+                self._with_load_hint(message, kind),
+                kind=kind,
+                public_message=self._with_load_hint(public, kind),
+            )
         detail = f": {redact_output(body)[:600]}" if body else ""
         raise ProviderError(
             f"{self._profile.label} returned HTTP {resp.status_code}{detail}",
             kind=kind,
+            public_message=_refused_request_message(resp.status_code),
         )
 
     def _raise_on_stream_error(self, line: str) -> None:
@@ -1258,6 +1270,7 @@ class LlamaServerClient:
         raise ProviderError(
             f"{self._profile.label} stopped with an error: {redact_output(event.message)[:600]}",
             kind=_classify_error(status, event.body, self._profile),
+            public_message=_STREAM_ERROR_MESSAGE,
         )
 
     def _with_load_hint(self, message: str, kind: ProviderErrorKind) -> str:
@@ -3619,7 +3632,9 @@ def _raise_if_cut(*, started: bool, ended: bool) -> None:
         return
     if started:
         raise StreamInterruptedError()
-    raise ProviderError(NO_ANSWER_MESSAGE, kind=ProviderErrorKind.SERVER)
+    raise ProviderError(
+        NO_ANSWER_MESSAGE, kind=ProviderErrorKind.SERVER, public_message=NO_ANSWER_MESSAGE
+    )
 
 
 def _is_done_line(line: str) -> bool:
@@ -3638,6 +3653,12 @@ def _sse_data_body(line: str) -> str | None:
     if not line.startswith(_DATA_PREFIX):
         return None
     return line[len(_DATA_PREFIX) :].strip()
+
+
+def _refused_request_message(status: int) -> str:
+    """What a response says about an HTTP *status* of the model server."""
+    verb = "refused the request" if status < _HTTP_SERVER_ERROR else "failed on the request"
+    return f"The model server {verb} (HTTP {status})."
 
 
 def _stream_error(line: str) -> _StreamError | None:

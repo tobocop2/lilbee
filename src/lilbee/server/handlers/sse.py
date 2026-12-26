@@ -22,7 +22,7 @@ from lilbee.runtime.progress import (
     SseErrorCode,
     SseEvent,
 )
-from lilbee.server.chat_completions_api.errors import CompletionsErrorCode
+from lilbee.server.chat_completions_api.errors import CompletionsErrorCode, reply_text
 from lilbee.server.route_names import name_routes
 
 log = logging.getLogger(__name__)
@@ -377,7 +377,7 @@ class SseStream:
             return None
         exc = task.exception()
         if exc is not None:
-            return sse_error(str(exc))
+            return sse_error(reply_text(exc))
         return sse_done(payload(task.result()))
 
     @staticmethod

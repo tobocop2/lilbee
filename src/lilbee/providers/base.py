@@ -193,11 +193,32 @@ class ProviderErrorKind(StrEnum):
     UNKNOWN = "unknown"
 
 
+# Kinds describing the backend, not the caller's request. Their text is built
+# at the fleet boundary and carries up to 600 bytes of upstream body plus the
+# dead server's stderr (loopback ports, engine paths), so it is logged rather
+# than returned. The client-input kinds stay pass-through.
+_INFRASTRUCTURE_KINDS = frozenset(
+    {
+        ProviderErrorKind.CONNECTION,
+        ProviderErrorKind.SERVER,
+        ProviderErrorKind.CAPACITY,
+        ProviderErrorKind.PORT_CONFLICT,
+        ProviderErrorKind.CPU_UNSUPPORTED,
+        ProviderErrorKind.GPU_START_FAILED,
+        ProviderErrorKind.MISSING_LIBRARY,
+    }
+)
+
+BACKEND_FAILURE_MESSAGE = "The model backend is unavailable. Check the server logs for details."
+
+
 class ProviderError(Exception):
     """Raised when an LLM provider operation fails.
 
     ``kind`` is the provider-agnostic category; backends that can't classify a
     failure leave it ``UNKNOWN``. The message is redacted when the error is built.
+    ``public_message`` is lilbee's own words for the failure, with nothing a server
+    wrote; a response to a client sends it in place of the message.
     """
 
     def __init__(
@@ -205,9 +226,18 @@ class ProviderError(Exception):
         message: str,
         *,
         kind: ProviderErrorKind = ProviderErrorKind.UNKNOWN,
+        public_message: str | None = None,
     ) -> None:
         self.kind = kind
+        self.public_message = public_message
         super().__init__(redact_output(message))
+
+    @property
+    def client_message(self) -> str:
+        """The words a client may get: no path or output of a server."""
+        if self.public_message is not None:
+            return self.public_message
+        return BACKEND_FAILURE_MESSAGE if self.kind in _INFRASTRUCTURE_KINDS else str(self)
 
     @property
     def repeats_on_retry(self) -> bool:
@@ -215,11 +245,16 @@ class ProviderError(Exception):
         return self.kind is ProviderErrorKind.CONTEXT_OVERFLOW
 
 
+def client_message_of(exc: BaseException) -> str:
+    """The words a client may get for a model that did not load because of *exc*."""
+    return exc.client_message if isinstance(exc, ProviderError) else BACKEND_FAILURE_MESSAGE
+
+
 class StructuredOutputRefusedError(ProviderError):
     """The engine refused the request over its ``response_format`` (a BAD_REQUEST)."""
 
-    def __init__(self, message: str) -> None:
-        super().__init__(message, kind=ProviderErrorKind.BAD_REQUEST)
+    def __init__(self, message: str, *, public_message: str | None = None) -> None:
+        super().__init__(message, kind=ProviderErrorKind.BAD_REQUEST, public_message=public_message)
 
 
 class PromptTooLongError(ProviderError):

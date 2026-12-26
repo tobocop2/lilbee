@@ -148,6 +148,7 @@ from lilbee.runtime.progress import (
     WikiPhaseEvent,
 )
 from lilbee.server import handlers
+from lilbee.server.chat_completions_api.errors import reply_text, response_message
 from lilbee.server.chat_dispatch import concurrency
 from lilbee.server.route_names import name_engine_list, name_tools, name_warnings
 from lilbee.sessions import (
@@ -379,6 +380,11 @@ def _error(msg: str) -> dict[str, Any]:
     return {"error": redact_output(_name_tools(msg))}
 
 
+def _failure(exc: BaseException) -> dict[str, Any]:
+    """The error reply for *exc*."""
+    return _error(reply_text(exc))
+
+
 def _wiki_run_errors() -> tuple[type[Exception], ...]:
     """The refusals and failures a wiki tool reports as its error."""
     from lilbee.app.ingest import LIBRARY_REFUSALS
@@ -404,7 +410,7 @@ def _wiki_tool(fn: _F) -> _F:
             try:
                 return await fn(*args, **kwargs)
             except _wiki_run_errors() as exc:
-                return _error(str(exc))
+                return _failure(exc)
 
         guarded: Callable[..., Any] = guarded_async
     else:
@@ -416,7 +422,7 @@ def _wiki_tool(fn: _F) -> _F:
             try:
                 return fn(*args, **kwargs)
             except _wiki_run_errors() as exc:
-                return _error(str(exc))
+                return _failure(exc)
 
         guarded = guarded_sync
 
@@ -485,7 +491,7 @@ def search(
     except EmbeddingModelMismatchError as exc:
         return _search_result(_embedding_mismatch_error(exc))
     except Exception as exc:
-        return _search_result(_error(str(exc)))
+        return _search_result(_failure(exc))
 
 
 # Under the 120 s call timeout that the opencode launcher writes into its MCP config.
@@ -530,8 +536,11 @@ async def _answer_then_release(
         return await asyncio.to_thread(_ask_reply, result)
     except EmbeddingModelMismatchError as exc:
         return _embedding_mismatch_error(exc)
+    except ProviderError as exc:
+        return _error(response_message(exc))
     except Exception as exc:
-        return _error(str(exc))
+        log.warning("Chat request failed", exc_info=exc)
+        return _failure(exc)
     finally:
         await concurrency.release_chat_slot()
 
@@ -559,7 +568,7 @@ async def ask(
             answer = asyncio.ensure_future(_answer_then_release(question, ask_top_k, chunk_type))
             return await asyncio.shield(answer)
     except concurrency.ChatBusyError as exc:
-        return _error(str(exc))
+        return _failure(exc)
     except TimeoutError:
         return _error(_ASK_NOT_READY)
 
@@ -619,7 +628,7 @@ async def sync(
     try:
         validate_ocr_options(ocr, ocr_timeout)
     except ValueError as exc:
-        return _error(str(exc))
+        return _failure(exc)
     with temporary_ocr_config(ocr, ocr_timeout), _cancel_token() as cancel:
         try:
             result = await run_sync(
@@ -631,7 +640,7 @@ async def sync(
                 started_by=_SYNC_STARTER,
             )
         except (*SYNC_REFUSALS, ProviderError) as exc:
-            return _error(str(exc))
+            return _failure(exc)
     return result.model_dump()
 
 
@@ -719,7 +728,7 @@ async def add(
     try:
         validate_ocr_options(ocr, ocr_timeout)
     except ValueError as exc:
-        return _error(str(exc))
+        return _failure(exc)
 
     errors: list[str] = []
     valid: list[Path] = []
@@ -759,7 +768,7 @@ async def add(
         reached = reg_result.reached_corpus or bool(crawled_count)
         sync_result = await _sync_after_add(reached, ocr, ocr_timeout)
     except (*SYNC_REFUSALS, ProviderError) as exc:
-        return _error(str(exc))
+        return _failure(exc)
     result: dict[str, Any] = {
         "command": "add",
         "copied": reg_result.registered,
@@ -805,14 +814,14 @@ async def crawl(
     try:
         login = crawl_login([url], CrawlLogin(authorization, username, password, cookie))
     except ValueError as exc:
-        return _error(str(exc))
+        return _failure(exc)
     try:
         # URL validation resolves the host (blocking DNS), so it runs off the loop.
         # The crawl itself must be scheduled ON the loop: start_crawl uses
         # asyncio.create_task, which requires a running event loop.
         await anyio.to_thread.run_sync(require_valid_crawl_url, url)
     except ValueError as exc:
-        return _error(str(exc))
+        return _failure(exc)
 
     task_id = start_crawl(
         url,
@@ -903,7 +912,7 @@ async def remove(names: list[str]) -> dict[str, Any]:
     try:
         result = await anyio.to_thread.run_sync(remove_documents_durably, names)
     except LIBRARY_REFUSALS as exc:
-        return _error(str(exc))
+        return _failure(exc)
     return {"command": "remove", "removed": result.removed, "not_found": result.not_found}
 
 
@@ -960,7 +969,7 @@ def session_get(session_id: str) -> dict[str, Any]:
     try:
         session = _require_agent_session(session_id)
     except SessionNotFoundError as exc:
-        return _error(str(exc))
+        return _failure(exc)
     return _session_payload(session)
 
 
@@ -986,7 +995,7 @@ def session_fork(session_id: str, message_count: int | None = None) -> dict[str,
         _require_agent_session(session_id)
         fork_id = store.fork(session_id, message_count=message_count, origin=SessionOrigin.MCP)
     except (SessionNotFoundError, SessionForkRangeError) as exc:
-        return _error(str(exc))
+        return _failure(exc)
     return _session_payload(store.get(fork_id))
 
 
@@ -1034,7 +1043,7 @@ def session_add_message(
             store.transfer(session_id, SessionOrigin.MCP)
         store.add_message(session_id, message, surface=SessionOrigin.MCP)
     except (SessionNotFoundError, SessionOwnershipError, LocatorError) as exc:
-        return _error(str(exc))
+        return _failure(exc)
     except ValueError as exc:
         return _error(f"invalid role {role!r}: {exc}")
     return {"id": session_id, "added": True}
@@ -1049,7 +1058,7 @@ def session_set_summary(session_id: str, summary: str) -> dict[str, Any]:
         _require_agent_session(session_id)
         get_services().session_store.set_summary(session_id, summary)
     except SessionNotFoundError as exc:
-        return _error(str(exc))
+        return _failure(exc)
     return {"id": session_id, "summary": summary}
 
 
@@ -1062,7 +1071,7 @@ def session_rename(session_id: str, title: str) -> dict[str, Any]:
         _require_agent_session(session_id)
         get_services().session_store.set_title(session_id, title, TitleSource.CUSTOM)
     except SessionNotFoundError as exc:
-        return _error(str(exc))
+        return _failure(exc)
     return {"id": session_id, "title": title}
 
 
@@ -1075,7 +1084,7 @@ def session_delete(session_id: str) -> dict[str, Any]:
         _require_agent_session(session_id)
         get_services().session_store.delete(session_id)
     except SessionNotFoundError as exc:
-        return _error(str(exc))
+        return _failure(exc)
     return {"id": session_id, "deleted": True}
 
 
@@ -1090,7 +1099,7 @@ def export_dataset(output: str, fmt: str = "", source: str = "") -> dict[str, An
     try:
         summary = export_to_path(Path(output), fmt, source or None, cancel=_caller_cancelled())
     except (DatasetError, OSError) as exc:  # OSError: output path unwritable or library unreadable
-        return _error(str(exc))
+        return _failure(exc)
     return summary.model_dump()
 
 
@@ -1128,7 +1137,7 @@ async def import_dataset(dataset: str, fmt: str = "", ctx: Context | None = None
         try:
             summary = await import_from_path(Path(dataset), fmt, on_progress=on_progress)
         except (DatasetError, *SYNC_REFUSALS, ProviderError) as exc:
-            return _error(str(exc))
+            return _failure(exc)
     return summary.model_dump()
 
 
@@ -1147,7 +1156,7 @@ def reset(confirm: bool = False) -> dict[str, Any]:
     try:
         result = perform_reset().model_dump()
     except ResetRefusedError as exc:
-        return _error(str(exc))
+        return _failure(exc)
     except (FileLockUnavailableError, ReadOnlyConfigError) as exc:
         return _error(config_write_failure_message(exc))
     # Reopen LanceDB against the empty data dir; keep providers loaded.
@@ -1377,7 +1386,7 @@ def wiki_generate(slug: str) -> dict[str, Any]:
     try:
         path = generate_stub_page(slug, get_services().store)
     except (UnknownStubError, NoValidCitationError) as exc:
-        return _error(str(exc))
+        return _failure(exc)
     if path is None:
         return _error(f"index entry for {slug} is stale; its sources are gone")
     # The read surfaces address pages by section, so answer with that slug.
@@ -1440,7 +1449,7 @@ def settings_list(group: str = "") -> dict[str, Any]:
     try:
         infos = list_settings(group or None)
     except ValueError as exc:
-        return _error(str(exc))
+        return _failure(exc)
     return {
         "command": "settings_list",
         "settings": [_setting_info_to_dict(info) for info in infos],
@@ -1455,7 +1464,7 @@ def settings_get(key: str) -> dict[str, Any]:
     try:
         info = get_setting(key)
     except (KeyError, ValueError) as exc:
-        return _error(str(exc))
+        return _failure(exc)
     return {"command": "settings_get", "setting": _setting_info_to_dict(info)}
 
 
@@ -1468,7 +1477,7 @@ def settings_set(updates: dict[str, Any]) -> dict[str, Any]:
     try:
         result = apply_settings_update(updates)
     except (ValueError, TypeError, ConfigReadError) as exc:
-        return _error(str(exc))
+        return _failure(exc)
     except OSError as exc:
         return _error(config_write_failure_message(exc))
     return {
@@ -1487,7 +1496,7 @@ def settings_reset(keys: list[str]) -> dict[str, Any]:
     try:
         result = reset_settings(keys)
     except (ValueError, TypeError) as exc:
-        return _error(str(exc))
+        return _failure(exc)
     except OSError as exc:
         return _error(config_write_failure_message(exc))
     return {
@@ -1540,7 +1549,7 @@ def _profile_call(operation: Callable[[], dict[str, Any]]) -> dict[str, Any]:
     try:
         return operation()
     except ValueError as exc:
-        return _error(str(exc))
+        return _failure(exc)
     except OSError as exc:
         return _error(profiles.file_failure_message(exc))
 
@@ -1712,7 +1721,7 @@ async def _rebuild_when(needed: bool) -> dict[str, Any]:
                 quiet=True, force_rebuild=True, cancel=cancel, started_by=_SYNC_STARTER
             )
         except (*SYNC_REFUSALS, ProviderError) as exc:
-            return {"rebuild": None, "rebuild_error": _name_tools(str(exc))}
+            return {"rebuild": None, "rebuild_error": _name_tools(reply_text(exc))}
     return {"rebuild": result.model_dump()}
 
 
@@ -1767,7 +1776,7 @@ async def analyze(
         with _cancel_token() as cancel:
             report = await run_analysis(_profile_store(), request, cancel=cancel)
     except ValueError as exc:
-        return _error(str(exc))
+        return _failure(exc)
     except OSError as exc:
         return _error(profiles.file_failure_message(exc))
     return AnalyzeResponse.from_report(report).model_dump(mode="json")
@@ -1795,11 +1804,11 @@ def model_list(source: str = "", task: str = "") -> dict[str, Any]:
     try:
         src = ModelSource.parse(source)
     except ValueError as exc:
-        return _error(str(exc))
+        return _failure(exc)
     try:
         parsed_task = ModelTask(task) if task else None
     except ValueError as exc:
-        return _error(str(exc))
+        return _failure(exc)
     return list_models_data(source=src, task=parsed_task).model_dump()
 
 
@@ -1829,7 +1838,7 @@ def catalog_browse(
         parsed_sort = CatalogSort(sort)
         parsed_max_fit = FitLevel(max_fit) if max_fit else None
     except ValueError as exc:
-        return _error(str(exc))
+        return _failure(exc)
     # The rows here carry no fit chip; only the filter needs the uncached GPU probe.
     budget = fit_budget() if parsed_max_fit is not None else None
     probes = LayoutProbes(get_services().hf_client)
@@ -1849,7 +1858,7 @@ def catalog_browse(
             hf_client=get_services().hf_client,
         )
     except ValueError as exc:
-        return _error(str(exc))
+        return _failure(exc)
     return {
         "command": "catalog_browse",
         "total": result.total,
@@ -1889,7 +1898,7 @@ def model_show(model: str) -> dict[str, Any]:
     try:
         return show_model_data(model).model_dump()
     except ModelNotFoundError as exc:
-        return _error(str(exc))
+        return _failure(exc)
 
 
 def _log_progress_failure(future: concurrent.futures.Future[None]) -> None:
@@ -1924,7 +1933,7 @@ async def model_pull(
     try:
         src = ModelSource.parse(source) or ModelSource.NATIVE
     except ValueError as exc:
-        return _error(str(exc))
+        return _failure(exc)
 
     loop = asyncio.get_running_loop()
 
@@ -1966,7 +1975,7 @@ async def model_pull(
                 },
             }
         except (RuntimeError, PermissionError, NoEngineError, ReadOnlySourceError) as exc:
-            return _error(str(exc))
+            return _failure(exc)
         result = await asyncio.to_thread(with_role_adopted, result)
     return result.model_dump()
 
@@ -1981,7 +1990,7 @@ def model_rm(model: str, source: str = "") -> dict[str, Any]:
         src = ModelSource.parse(source)
         return remove_model_data(model, source=src).model_dump()
     except ValueError as exc:
-        return _error(str(exc))
+        return _failure(exc)
 
 
 @_wiki_tool
@@ -2009,7 +2018,7 @@ def wiki_drafts_diff(slug: str) -> dict[str, Any]:
     try:
         diff = diff_draft(slug, wiki_root, get_services().store)
     except FileNotFoundError as exc:
-        return _error(str(exc))
+        return _failure(exc)
     except PathTraversalError:
         return _error(INVALID_DRAFT_SLUG_ERROR)
     return {"command": "wiki_drafts_diff", "slug": slug, "diff": diff}
@@ -2253,7 +2262,7 @@ def memory_remember(
     except EmbeddingModelMismatchError as exc:
         return _embedding_mismatch_error(exc)
     except ProviderError as exc:
-        return _error(str(exc))
+        return _failure(exc)
     return {"ok": True, "id": memory_id, "owner": owner}
 
 
@@ -2270,7 +2279,7 @@ def memory_recall(
     except EmbeddingModelMismatchError as exc:
         return _embedding_mismatch_error(exc)
     except ProviderError as exc:
-        return _error(str(exc))
+        return _failure(exc)
     return {
         "memories": [
             {"id": m.id, "text": m.text, "kind": m.kind.value, "owner": m.owner} for m in memories
@@ -2321,7 +2330,7 @@ def _placement_guard(
     except FileLockUnavailableError as exc:
         return _error(config_write_failure_message(exc))
     except errors as exc:
-        return _error(str(exc))
+        return _failure(exc)
 
 
 def _placement_result(
@@ -2512,7 +2521,7 @@ def _engine_result(action: Callable[[], BaseModel]) -> dict[str, Any]:
     except engine_service.EngineInstallRefusedError as exc:
         return {**_error(str(exc)), "code": SseErrorCode.ENGINE_INSTALL_REFUSED}
     except (engine_service.EngineRefusedError, engine_service.EngineNotSavedError) as exc:
-        return _error(str(exc))
+        return _failure(exc)
     except engine_service.EngineNotAppliedError as exc:
         return {**_error(str(exc)), "code": engine_service.NOT_APPLIED_CODE, "saved": True}
     except engine_service.EmbedConfirmRequiredError as exc:

@@ -161,7 +161,7 @@ def _fail_the_load_of(
         with provider._lock:
             if _served(provider) != [model]:
                 return
-            provider._warm_errors[WorkerRole.CHAT] = _LOAD_ERROR
+            provider._warm_errors[WorkerRole.CHAT] = ProviderError(_LOAD_ERROR)
             for client in provider._clients.get(WorkerRole.CHAT, ()):
                 client.mark_unhealthy()
         then()

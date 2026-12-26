@@ -44,9 +44,8 @@ from lilbee.retrieval.reasoning import (
 )
 from lilbee.runtime.progress import SseErrorCode, SseEvent
 from lilbee.server.chat_completions_api.errors import (
-    _BACKEND_FAILURE_MESSAGE,
-    _INFRASTRUCTURE_KINDS,
     CompletionsErrorCode,
+    response_message,
 )
 from lilbee.server.chat_dispatch.canonical import (
     CanonicalChatRequest,
@@ -101,6 +100,13 @@ _STREAM_KIND_CODES: dict[ProviderErrorKind, CompletionsErrorCode] = {
 }
 
 
+def _error_detail(exc: BaseException, code: SseErrorCodeValue | None) -> str | None:
+    """The longer text of an error event that has a code."""
+    if code is None:
+        return None
+    return response_message(exc) if isinstance(exc, ProviderError) else str(exc)
+
+
 def _classify_stream_error(exc: BaseException) -> tuple[SseErrorCodeValue | None, str]:
     """Return ``(code, user_message)`` for an SSE error event, typed-exception aware."""
     if isinstance(exc, ModelNotFoundError):
@@ -108,18 +114,8 @@ def _classify_stream_error(exc: BaseException) -> tuple[SseErrorCodeValue | None
     if isinstance(exc, ModelDoesNotSupportToolsError):
         return CompletionsErrorCode.MODEL_DOES_NOT_SUPPORT_TOOLS, str(exc)
     if isinstance(exc, ProviderError):
-        mapped = _STREAM_KIND_CODES.get(exc.kind)
-        if mapped is not None:
-            return mapped, str(exc)
         code = None if exc.kind is ProviderErrorKind.UNKNOWN else exc.kind
-        if exc.kind in _INFRASTRUCTURE_KINDS:
-            # Kinds that describe the backend rather than the request. Their text
-            # is built at the fleet boundary and carries the dead engine's stderr,
-            # so it is logged rather than sent, exactly as the completions surface
-            # already does. Both surfaces answer to the same set.
-            log.warning("Backend failure on the stream surface: %s", exc)
-            return code, _BACKEND_FAILURE_MESSAGE
-        return code, str(exc)
+        return _STREAM_KIND_CODES.get(exc.kind, code), response_message(exc)
     return classify_load_error(str(exc))
 
 
@@ -499,7 +495,7 @@ async def _stream_rag_response(
         raw = str(exc)
         code, user_message = _classify_stream_error(exc)
         log.warning("Stream error: %s", raw)
-        yield sse_error(user_message, code=code, detail=raw if code else None)
+        yield sse_error(user_message, code=code, detail=_error_detail(exc, code))
         sse.cancel.set()
         return
 
@@ -911,7 +907,7 @@ async def _chat_answer_frames(
         raw = str(exc)
         code, user_message = _classify_stream_error(exc)
         log.warning("Stream error: %s", raw)
-        yield sse_error(user_message, code=code, detail=raw if code else None)
+        yield sse_error(user_message, code=code, detail=_error_detail(exc, code))
         return
 
     tail_frame = _chat_answer_tail_frame(cite_filter, answer_parts)

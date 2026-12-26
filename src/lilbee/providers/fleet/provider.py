@@ -52,6 +52,7 @@ from lilbee.providers.base import (
     ProviderError,
     ProviderErrorKind,
     byte_token_estimate,
+    client_message_of,
     ocr_page_text,
     prompt_token_budget,
     reply_of,
@@ -319,7 +320,7 @@ class _LazyWarmScope:
         try:
             stopped = exc is not None and self._provider._request_stopped(exc)
             if self._lease.held and not stopped:
-                self._provider._settle_lazy_warm(None if exc is None else str(exc), self._answered)
+                self._provider._settle_lazy_warm(exc, self._answered)
         finally:
             self._end()
 
@@ -1180,7 +1181,9 @@ def _raise_no_healthy_replica(cause: Exception) -> NoReturn:
     if isinstance(cause, ProviderError):
         raise cause
     message = str(cause) if isinstance(cause, StreamSilentError) else _NOT_RESPONDING_MESSAGE
-    raise ProviderError(message, kind=ProviderErrorKind.CONNECTION) from cause
+    raise ProviderError(
+        message, kind=ProviderErrorKind.CONNECTION, public_message=message
+    ) from cause
 
 
 def _restart_message(role: WorkerRole) -> str:
@@ -2051,7 +2054,7 @@ class FleetProvider:
         self._warm_tracker = WarmProgressTracker()
         # The engine's own reason a role's model failed to warm, so the launcher and
         # the TUI report the real cause instead of a generic "did not load".
-        self._warm_errors: dict[WorkerRole, str] = {}
+        self._warm_errors: dict[WorkerRole, ProviderError] = {}
         # Configured roles the last plan left unplaced because their model isn't
         # installed (role -> ref). The warm finalizer reads it to fail a not-installed
         # chat with a named reason instead of clearing to a silent "not ready" retry.
@@ -3437,7 +3440,11 @@ class FleetProvider:
             with self._lock:
                 if self._failed_starts.get(role) is not err:
                     raise
-            raise ProviderError(_failed_start_message(role, str(err)), kind=err.kind) from err
+            raise ProviderError(
+                _failed_start_message(role, str(err)),
+                kind=err.kind,
+                public_message=_failed_start_message(role, err.client_message),
+            ) from err
 
     def _force_restart(
         self, role: WorkerRole, *, stopped_answering: bool
@@ -3941,9 +3948,12 @@ class FleetProvider:
                 replaced = self._chat_trial is not trial
             # An error of a model that a write put in place of the trial is not the asker's.
             reason = _SWITCH_NOT_APPLIED if replaced else str(exc)
+            shown = _SWITCH_NOT_APPLIED if replaced else exc.client_message
             kind = ProviderErrorKind.STARTING if replaced else exc.kind
             raise ProviderError(
-                chat_switch_refused_message(wanted, stays, reason), kind=kind
+                chat_switch_refused_message(wanted, stays, reason),
+                kind=kind,
+                public_message=chat_switch_refused_message(wanted, stays, shown),
             ) from exc
         finally:
             self._end_chat_trial(trial)
@@ -3980,13 +3990,13 @@ class FleetProvider:
         with self._lock:
             if reason is None or same or self._chat_writes != seen:
                 return
-            notice = chat_model_kept_message(written, before, reason)
+            notice = chat_model_kept_message(written, before, reason.client_message)
             self._after_write.kept = _KeptChat(before, notice)
             work = self._want_pass()
-        log.warning("%s", notice)
+        log.warning("%s", chat_model_kept_message(written, before, str(reason)))
         self._join_quietly(work)
 
-    def _chat_not_loaded(self, work: DaemonCall[None] | None) -> str | None:
+    def _chat_not_loaded(self, work: DaemonCall[None] | None) -> ProviderError | None:
         """Why no chat model answers once *work* and its load end; None when one answers.
 
         None also while the engines still start, when nothing is known yet.
@@ -3994,7 +4004,7 @@ class FleetProvider:
         try:
             self._await_chat_load(work)
         except ProviderError as exc:
-            return None if exc.kind is ProviderErrorKind.STARTING else str(exc)
+            return None if exc.kind is ProviderErrorKind.STARTING else exc
         with self._lock:
             loaded = self._chat_answers()
         return None if loaded else self._chat_load_failure()
@@ -4075,7 +4085,7 @@ class FleetProvider:
         if not served:
             raise ProviderError(_SWITCH_NOT_APPLIED, kind=ProviderErrorKind.STARTING)
         if not loaded:
-            raise ProviderError(self._chat_load_failure(), kind=ProviderErrorKind.BAD_REQUEST)
+            raise self._chat_load_failure()
 
     def _adopt_chat_trial(self, trial: _ChatTrial) -> None:
         """Name the loaded model of *trial* on the config, unless a write replaced the trial."""
@@ -4407,7 +4417,9 @@ class FleetProvider:
                 with self._lock:
                     # A switch ends the requests of the model before; the new one did not fail.
                     if _configured_model_for(role) == asked:
-                        self._warm_errors[role] = str(exc)
+                        self._warm_errors[role] = ProviderError(
+                            str(exc), public_message=client_message_of(exc)
+                        )
             raise
 
     def _request_stopped(self, exc: BaseException) -> bool:
@@ -4793,11 +4805,11 @@ class FleetProvider:
                 # from.
                 log.warning("Engine warm-up failed: %s", exc)
                 log.debug("Engine warm-up failure detail.", exc_info=True)
-            self._fail_warm_unless_ready(str(exc))
+            self._fail_warm_unless_ready(exc)
         finally:
             lease.release()
 
-    def _fail_warm_unless_ready(self, message: str) -> None:
+    def _fail_warm_unless_ready(self, cause: BaseException) -> None:
         """Stamp the warm tracker ERROR unless the chat warm already finished.
 
         A failure in a later role's preload must not clobber a chat warm that
@@ -4807,7 +4819,7 @@ class FleetProvider:
         """
         snapshot = self._warm_tracker.snapshot()
         if snapshot is None or snapshot.phase is not WarmPhase.READY:
-            self._warm_tracker.fail(message)
+            self._warm_tracker.fail(str(cause), client_message_of(cause))
 
     def _finalize_warm_if_chat_never_ran(self) -> None:
         """Terminate the early STARTING stamp when no chat instance was placed.
@@ -4945,7 +4957,10 @@ class FleetProvider:
                 # carries its own cool-down, so a device that recovers rejoins
                 # without anything having to remember it was bad.
                 client.mark_unhealthy()
-                self._warm_errors[role] = str(exc)
+                # A new error holds no traceback, so no frame of the load stays alive.
+                self._warm_errors[role] = ProviderError(
+                    str(exc), public_message=client_message_of(exc)
+                )
                 log.warning(
                     "The %s model failed to load: %s",
                     role.value,
@@ -4999,7 +5014,8 @@ class FleetProvider:
                 if warmed:
                     self._warm_tracker.ready()
                 else:
-                    self._warm_tracker.fail(self._chat_load_failure())
+                    failure = self._chat_load_failure()
+                    self._warm_tracker.fail(str(failure), failure.client_message)
             finally:
                 lease.release()
         return warmed
@@ -5024,10 +5040,12 @@ class FleetProvider:
             return False
         return self._warm_tracker.claim(lease, str(active_config().chat_model))
 
-    def _settle_lazy_warm(self, error: str | None, answered: list[LlamaServerClient]) -> None:
+    def _settle_lazy_warm(
+        self, error: BaseException | None, answered: list[LlamaServerClient]
+    ) -> None:
         """Stamp the end of a warm that ran to its end, then read the replicas that answered."""
         if error is not None and not self.role_ready(WorkerRole.CHAT):
-            self._warm_tracker.fail(error)
+            self._warm_tracker.fail(str(error), client_message_of(error))
             return
         if error is None and self._warm_tracker.failure() is not None:
             return  # an answer drops the failure, so no engine answered
@@ -5037,12 +5055,15 @@ class FleetProvider:
         loaded = [client for client in chat if client in answered]
         self._read_reports(WorkerRole.CHAT, loaded)
 
-    def _chat_load_failure(self) -> str:
-        """The engine's own reason the chat model did not load, when it gave one."""
-        reason = self._warm_errors.get(WorkerRole.CHAT)
-        if not reason:
-            return "The chat model did not finish loading."
-        return f"The chat model did not load: {reason}"
+    def _chat_load_failure(self) -> ProviderError:
+        """Why the chat model did not load, with the engine's own reason when it gave one."""
+        cause = self._warm_errors.get(WorkerRole.CHAT)
+        if cause is None or not str(cause):
+            full = shown = "The chat model did not finish loading."
+        else:
+            lead = "The chat model did not load: "
+            full, shown = f"{lead}{cause}", f"{lead}{client_message_of(cause)}"
+        return ProviderError(full, kind=ProviderErrorKind.BAD_REQUEST, public_message=shown)
 
     def _prewarm_chat_weights(self) -> None:
         """Page the chat model's GGUF shards into the OS cache, reporting byte progress.
