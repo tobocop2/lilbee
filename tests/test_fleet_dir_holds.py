@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import httpx
@@ -22,6 +23,7 @@ from lilbee.providers.fleet.engines import LLAMA
 from lilbee.providers.fleet.groups import SwapGroup
 from lilbee.providers.fleet.provider import FleetProvider
 from lilbee.providers.roles import WorkerRole
+from lilbee.runtime.engine_lock import DeferringLock
 
 _DIR = Path("/engine/a")
 _OTHER = Path("/engine/b")
@@ -76,7 +78,7 @@ def _assert_released(p: FleetProvider, holds: dict[Path, MagicMock]) -> None:
     assert p._dir_users == {}
     assert p._engine_holds == {}
     for hold in holds.values():
-        hold.release_and_check_last.assert_called_once()
+        hold.release.assert_called_once()
 
 
 def _connection_error() -> ProviderError:
@@ -94,10 +96,10 @@ def test_the_last_request_releases_the_hold_on_its_own_thread(monkeypatch) -> No
     monkeypatch.setattr(threading.Thread, "start", recording_start)
     p, hold, client = _provider_with_busy_chat()
     p._drop_swap_refs()  # the rediscover drop: the group ends, the client retires busy
-    hold.release_and_check_last.assert_not_called()
+    hold.release.assert_not_called()
     client.release()
     assert started == [], f"a helper thread started: {started}"
-    hold.release_and_check_last.assert_called_once()
+    hold.release.assert_called_once()
     assert _DIR not in p._engine_holds
 
 
@@ -127,6 +129,17 @@ def test_ending_the_last_request_never_waits_on_the_provider_lock() -> None:
     assert ender_done, "the release waited on the provider lock held by another thread"
 
 
+def test_a_use_that_ends_inside_the_hold_lock_is_given_back_at_its_release() -> None:
+    # As a finalizer does that runs while its thread is inside the lock.
+    p, holds = _provider(_DIR)
+    p._holds_lock = DeferringLock(0.05)
+    use = p._use_dir(_DIR)
+    with p._holds_lock:
+        use.end()
+        assert p._dir_users == {_DIR: 1}
+    _assert_released(p, holds)
+
+
 def test_a_reload_that_stops_every_group_of_its_dir_keeps_the_dir_held() -> None:
     p, hold, client = _provider_with_busy_chat()
     client.release()  # drained: no request in flight
@@ -135,7 +148,7 @@ def test_a_reload_that_stops_every_group_of_its_dir_keeps_the_dir_held() -> None
     p._stop_groups({group}, set(), frozenset(), drained, {})
     # The start phase of the same pass binds a new group in _DIR next, so the dir
     # must still be held here.
-    hold.release_and_check_last.assert_not_called()
+    hold.release.assert_not_called()
     assert _DIR in p._engine_holds
 
 
@@ -147,7 +160,7 @@ def test_a_reload_stop_that_raises_gives_back_the_uses_it_took() -> None:
     with pytest.raises(OSError, match="stop failed"):
         p._stop_groups({SwapGroup.CHAT}, set(), frozenset(), {}, {SwapGroup.CHAT: swap})
     assert p._dir_users == {}
-    holds[_DIR].release_and_check_last.assert_called_once()
+    holds[_DIR].release.assert_called_once()
 
 
 def test_the_last_use_releases_the_hold_and_stops_no_engine(monkeypatch) -> None:
@@ -159,8 +172,8 @@ def test_the_last_use_releases_the_hold_and_stops_no_engine(monkeypatch) -> None
     with p._lock:
         p._drop_group(SwapGroup.CHAT)
     assert p._engine_holds == {_OTHER: holds[_OTHER]}
-    holds[_DIR].release_and_check_last.assert_called_once()
-    holds[_OTHER].release_and_check_last.assert_not_called()
+    holds[_DIR].release.assert_called_once()
+    holds[_OTHER].release.assert_not_called()
     assert stopped == []
 
 
@@ -169,8 +182,8 @@ def test_moving_a_group_to_a_new_dir_releases_only_the_old_dir() -> None:
     _bound(p, _group(), _DIR)
     _bound(p, _group(), _OTHER)
     assert p._engine_holds == {_OTHER: holds[_OTHER]}
-    holds[_DIR].release_and_check_last.assert_called_once()
-    holds[_OTHER].release_and_check_last.assert_not_called()
+    holds[_DIR].release.assert_called_once()
+    holds[_OTHER].release.assert_not_called()
 
 
 def test_binding_a_group_again_in_the_same_dir_never_drops_the_hold() -> None:
@@ -178,7 +191,7 @@ def test_binding_a_group_again_in_the_same_dir_never_drops_the_hold() -> None:
     _bound(p, _group(), _DIR)
     _bound(p, _group(), _DIR)
     assert p._dir_users == {_DIR: 1}
-    holds[_DIR].release_and_check_last.assert_not_called()
+    holds[_DIR].release.assert_not_called()
 
 
 def test_a_retired_client_with_a_request_in_flight_keeps_the_dir_after_its_group_ends() -> None:
@@ -189,7 +202,7 @@ def test_a_retired_client_with_a_request_in_flight_keeps_the_dir_after_its_group
     with p._lock:
         p._retire_clients([client], _DIR)
         p._drop_group(_group())
-    holds[_DIR].release_and_check_last.assert_not_called()
+    holds[_DIR].release.assert_not_called()
     client.release()
     _assert_released(p, holds)
     client.close()
@@ -238,7 +251,7 @@ def test_giving_a_client_back_to_dispatch_ends_its_use() -> None:
     assert p._dir_users == {_DIR: 1}
     client.release()
     assert p._dir_users == {_DIR: 1}
-    holds[_DIR].release_and_check_last.assert_not_called()
+    holds[_DIR].release.assert_not_called()
     client.close()
 
 
@@ -252,13 +265,13 @@ def test_a_rediscover_keeps_the_holds_through_the_retry_and_releases_the_dir_it_
         calls["n"] += 1
         if calls["n"] == 1:
             raise _connection_error()
-        seen.append(holds[_DIR].release_and_check_last.called)
+        seen.append(holds[_DIR].release.called)
         _bound(p, _group(), _OTHER)
         return "ok"
 
     assert p._with_rediscover(_call) == "ok"
     assert seen == [False]
-    holds[_DIR].release_and_check_last.assert_called_once()
+    holds[_DIR].release.assert_called_once()
     assert p._dir_users == {_OTHER: 1}
 
 
@@ -275,7 +288,7 @@ def test_a_rediscover_that_binds_the_same_dir_keeps_its_hold() -> None:
         return "ok"
 
     assert p._with_rediscover(_call) == "ok"
-    holds[_DIR].release_and_check_last.assert_not_called()
+    holds[_DIR].release.assert_not_called()
     assert p._dir_users == {_DIR: 1}
 
 
@@ -330,7 +343,7 @@ def test_a_client_that_goes_idle_during_a_retry_keeps_the_dir_until_the_retry_en
 
     assert p._with_rediscover(_call) == "ok"
     assert held_after_idle == [True]
-    hold.release_and_check_last.assert_called_once()
+    hold.release.assert_called_once()
     assert p._engine_holds == {}
 
 
@@ -352,7 +365,7 @@ def test_a_retry_counts_a_dir_that_only_a_busy_retired_client_holds() -> None:
 
     assert p._with_rediscover(_call) == "ok"
     assert held_after_idle == [True]
-    hold.release_and_check_last.assert_called_once()
+    hold.release.assert_called_once()
     assert p._engine_holds == {}
 
 
@@ -361,24 +374,34 @@ def test_a_retired_client_with_two_requests_keeps_the_dir_until_both_end() -> No
     client.reserve()
     p._drop_swap_refs()
     client.release()
-    hold.release_and_check_last.assert_not_called()
+    hold.release.assert_not_called()
     assert _DIR in p._engine_holds
     client.release()
-    hold.release_and_check_last.assert_called_once()
+    hold.release.assert_called_once()
     assert _DIR not in p._engine_holds
 
 
-def test_a_release_that_raises_still_ends_every_other_use() -> None:
-    p, holds = _provider(_DIR, _OTHER)
-    _bound(p, SwapGroup.CHAT, _DIR)
-    _bound(p, SwapGroup.EMBED, _OTHER)
-    for hold in holds.values():
-        hold.release_and_check_last.side_effect = RuntimeError("release failed")
+def test_a_release_that_raises_still_ends_every_other_use(
+    monkeypatch, tmp_path: Path, caplog
+) -> None:
+    p = FleetProvider()
+    broken = []
+    for group, name in ((SwapGroup.CHAT, "a"), (SwapGroup.EMBED, "b")):
+        p._hold_and_use(tmp_path / name).end()
+        p._take_user_lock(tmp_path / name)
+        hold = p._engine_holds[tmp_path / name]
+        real = hold._lock
+        fail = MagicMock(side_effect=OSError("release failed"))
+        monkeypatch.setattr(hold, "_lock", SimpleNamespace(is_locked=True, release=fail))
+        broken.append((real, fail))
+        _bound(p, group, tmp_path / name)
     p._drop_swap_refs()
     assert p._dir_users == {}
     assert p._engine_holds == {}
-    for hold in holds.values():
-        hold.release_and_check_last.assert_called_once()
+    for real, fail in broken:
+        fail.assert_called_once()
+        real.release()
+    assert caplog.text.count("Releasing the engine hold at") == 2
 
 
 def test_a_start_that_fails_on_a_held_dir_gives_its_use_back(monkeypatch) -> None:
@@ -394,7 +417,7 @@ def test_a_start_that_fails_on_a_held_dir_gives_its_use_back(monkeypatch) -> Non
     monkeypatch.setattr(p, "_plan_and_spawn", _spawn_after_the_group_left)
     assert p._start_and_hold(_DIR) is False
     assert p._engine_holds == {}
-    holds[_DIR].release_and_check_last.assert_called_once()
+    holds[_DIR].release.assert_called_once()
 
 
 def test_the_last_group_use_that_ends_during_a_start_into_the_dir_leaves_it_held(
@@ -416,7 +439,7 @@ def test_the_last_group_use_that_ends_during_a_start_into_the_dir_leaves_it_held
     assert p._start_and_hold(_DIR) is True
     assert held_during_start == [True]
     assert p._dir_users == {_DIR: 1}
-    holds[_DIR].release_and_check_last.assert_not_called()
+    holds[_DIR].release.assert_not_called()
 
 
 def test_ending_the_last_use_never_waits_on_the_fleet_work() -> None:
