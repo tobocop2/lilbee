@@ -388,6 +388,19 @@ def test_the_handler_force_quit_exits_when_fd_2_is_gone(monkeypatch):
     assert exits == [128 + signal.SIGTERM]
 
 
+def test_a_force_quit_writes_its_note_before_the_end(monkeypatch):
+    steps: list[object] = []
+    monkeypatch.setattr(
+        services_mod._thread, "start_new_thread", lambda speak, args: speak(*args)
+    )  # coverage does not trace a bare thread
+    monkeypatch.setattr(services_mod.os, "write", lambda fd, data: steps.append((fd, data)))
+    monkeypatch.setattr(services_mod.os, "_exit", steps.append)
+
+    services_mod._force_quit_from_handler(128 + signal.SIGTERM)
+
+    assert steps == [(2, services_mod._FORCE_QUIT_NOTE.encode()), 128 + signal.SIGTERM]
+
+
 def test_a_force_quit_does_not_wait_for_a_stderr_that_nobody_reads(monkeypatch):
     release = threading.Event()
     written: list[bool] = []
