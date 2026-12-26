@@ -116,6 +116,7 @@ job_needs() {
   [ "${lines[0]}" = "needs.changes.outputs.flake == 'true'" ]
   [[ "$output" == *"nix flake check --all-systems --no-build"* ]]
   [[ "$output" == *"p.drvPath"* ]]
+  [[ "$output" == *"nix eval --option eval-cores 1 --json .#packages "* ]]
 }
 
 # The path filter's two groups, read as the YAML the filter action reads.

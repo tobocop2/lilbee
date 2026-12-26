@@ -648,8 +648,9 @@ jobs:
       - name: Evaluate the flake against its pins
         run: nix flake check --all-systems --no-build
       - name: Instantiate every package of every system
+        # Parallel evaluation, the installer's default, can fail with "path ... is not valid".
         run: |
-          nix eval --json .#packages --apply 'builtins.mapAttrs (_: builtins.mapAttrs (_: p: p.drvPath))'
+          nix eval --option eval-cores 1 --json .#packages --apply 'builtins.mapAttrs (_: builtins.mapAttrs (_: p: p.drvPath))'
 
   # Compiles every engine backend, CUDA included, when an engine pin or build
   # script changes. It runs here because ci-result is the only check that
