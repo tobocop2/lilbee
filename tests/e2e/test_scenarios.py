@@ -326,6 +326,21 @@ def test_a_terminal_step_reads_the_exit_status_and_the_open_issue_it_shows() -> 
     assert (plain.steps[0].exit_rc, plain.steps[0].known_gap) == (None, "#1")
 
 
+def test_a_step_that_waits_for_the_screen_to_drop_a_text_takes_keys_and_no_wait_text() -> None:
+    step = {
+        "kind": "tui",
+        "keys": ["Escape"],
+        "until_gone": "close line",
+        "expect": {"screen_contains": ["grid"]},
+    }
+    covers = ["tui-screen:S"]
+    scenario = parse_scenario(_raw(covers=covers, steps=[step]), SOURCE)
+    assert scenario.steps[0].until_gone == "close line"
+    for wrong in ({**step, "wait_for": "x"}, {"kind": "tui", "wait_for": "x", "until_gone": "y"}):
+        with pytest.raises(ScenarioError, match="until_gone needs keys and no wait_for"):
+            parse_scenario(_raw(covers=covers, steps=[wrong]), SOURCE)
+
+
 def test_a_setup_takes_the_recorded_hub_unless_it_names_the_live_one() -> None:
     assert parse_scenario(_raw(), SOURCE).setup.hub is HubSource.RECORDED
     assert parse_scenario(_raw(setup={"hub": "live"}), SOURCE).setup.hub is HubSource.LIVE

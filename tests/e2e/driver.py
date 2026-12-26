@@ -720,6 +720,8 @@ class Run:
                 self.check_exit_status(index, step.exit_rc)
             return
         try:
+            if step.until_gone:
+                self.tui.wait_gone(step.until_gone, step.timeout)
             screen = (
                 self.tui.wait_for(step.wait_for, step.timeout, seen)
                 if step.wait_for

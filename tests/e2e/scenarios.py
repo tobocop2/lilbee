@@ -56,6 +56,7 @@ TUI_STEP_KEYS = frozenset(
         "keys",
         "wait_for",
         "wait_gone",
+        "until_gone",
         "timeout",
         "size",
         "expect",
@@ -189,6 +190,8 @@ class Step:
     wait_for: str = ""
     # Send the keys only once `wait_for` is off the screen: an earlier notice holds the same text.
     wait_gone: bool = False
+    # After the keys, wait until this text leaves the screen, as a closed card does.
+    until_gone: str = ""
     timeout: float = DEFAULT_TIMEOUT
     size: tuple[int, int] = DEFAULT_SIZE
     screen_contains: tuple[str, ...] = ()
@@ -372,12 +375,16 @@ def _tui_step(raw: dict[str, Any], where: str) -> Step:
     wait_gone = bool(raw.get("wait_gone", False))
     if wait_gone and not (keys and wait_for):
         raise ScenarioError(f"{where}: wait_gone needs keys and wait_for")
+    until_gone = str(raw.get("until_gone", ""))
+    if until_gone and (not keys or wait_for):
+        raise ScenarioError(f"{where}: until_gone needs keys and no wait_for")
     return Step(
         kind=StepKind.TUI,
         argv=_strings(raw.get("argv", []), f"{where}.argv"),
         keys=keys,
         wait_for=wait_for,
         wait_gone=wait_gone,
+        until_gone=until_gone,
         timeout=float(raw.get("timeout", DEFAULT_TIMEOUT)),
         size=_size(raw["size"], where) if "size" in raw else DEFAULT_SIZE,
         screen_contains=_strings(expect.get("screen_contains", []), f"{where}.expect"),
