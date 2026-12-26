@@ -2363,9 +2363,7 @@ class ChatScreen(Screen[None]):
         # for many seconds, and a bare scanner reads as a hang.
         with contextlib.suppress(Exception):
             call_from_thread(self, widget.set_thinking_status, msg.ENGINE_WARMING)
-        ready = wait_chat_ready(
-            on_progress=_paint, should_abort=lambda: self._turn_stopped(turn)
-        )
+        ready = wait_chat_ready(on_progress=_paint, should_abort=lambda: self._turn_stopped(turn))
         self._tell_low_memory()
         if ready:
             with contextlib.suppress(Exception):

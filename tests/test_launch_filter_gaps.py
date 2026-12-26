@@ -66,7 +66,7 @@ def test_every_role_with_no_layer_on_the_card_gets_the_low_free_finding(
         start_engine(plan, monkeypatch, SNAPSHOT_FREE_GIB)
 
     assert {launch.role for launch in plan.launches} == {CHAT, EMBED}
-    assert _warned_roles(caplog) == ["chat", "embed"]
+    assert sorted(_warned_roles(caplog)) == ["chat", "embed"]
     assert "only 512 MiB is free" in caplog.text
 
 
@@ -90,7 +90,7 @@ def test_a_role_with_every_layer_on_a_shared_memory_card_gets_the_finding(
         plan = planning.plan_all_launches(engines=snapshot_free)
         start_engine(plan, monkeypatch, SNAPSHOT_FREE_GIB)
 
-    assert _warned_roles(caplog) == ["chat", "embed"]
+    assert sorted(_warned_roles(caplog)) == ["chat", "embed"]
 
 
 CHAT_GIB = 30

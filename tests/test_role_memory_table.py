@@ -254,6 +254,7 @@ def _observe_computer_memory(tmp_path, monkeypatch, computer, role, kind, target
     try:
         planning.capture_plan_probe(engines)
         planning.resolve_placement_plan(spec, engines=engines)
+        monkeypatch.setattr(cfg, "placement", spec.to_json())
         plan = planning.plan_all_launches(engines=engines)
     except TargetRefusedError as exc:
         return f"refused: {_reason_of(exc, role)}"
