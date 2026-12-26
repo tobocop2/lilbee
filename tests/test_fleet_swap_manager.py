@@ -1225,6 +1225,67 @@ class TestLifecycle:
 
         assert released == [proc.pid]
 
+    def test_a_dead_swap_releases_its_watcher_once(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        proc = _FakeProc(poll_result=None)
+        _patch_spawn(monkeypatch, proc)
+        _patch_http(monkeypatch, lambda _url: _fake_response(status=200))
+        released: list[int] = []
+        monkeypatch.setattr(sm, "release_death_pipe", released.append)
+        mgr = SwapManager(tmp_path, _GROUP)
+        mgr.start([_launch(WorkerRole.CHAT)], engines=engines_for_all_roles(LLAMA))
+        proc._poll_result = -9
+
+        assert not mgr.is_live()
+        assert not mgr.is_live()
+        mgr.shutdown()
+
+        assert released == [proc.pid]
+
+    def test_a_shutdown_during_the_check_of_a_dead_swap_raises_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        proc = _FakeProc(poll_result=None)
+        _patch_spawn(monkeypatch, proc)
+        _patch_http(monkeypatch, lambda _url: _fake_response(status=200))
+        released: list[int] = []
+        monkeypatch.setattr(sm, "release_death_pipe", released.append)
+        mgr = SwapManager(tmp_path, _GROUP)
+        mgr.start([_launch(WorkerRole.CHAT)], engines=engines_for_all_roles(LLAMA))
+
+        def poll_beside_a_shutdown() -> int:
+            mgr.shutdown()
+            return -9
+
+        monkeypatch.setattr(proc, "poll", poll_beside_a_shutdown)
+
+        assert not mgr.is_live()
+
+        assert released == [proc.pid]
+
+    def test_a_swap_with_no_watcher_releases_none(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        proc = _FakeProc(poll_result=None)
+        _patch_spawn(monkeypatch, proc)
+        _patch_http(monkeypatch, lambda _url: _fake_response(status=200))
+        released: list[int] = []
+        monkeypatch.setattr(sm, "release_death_pipe", released.append)
+        monkeypatch.setattr(sm, "ensure_engine_reaper", lambda _data_dir: True)
+        mgr = SwapManager(tmp_path, _GROUP)
+        mgr.start(
+            [_launch(WorkerRole.CHAT)],
+            engines=engines_for_all_roles(LLAMA),
+            lifetime=sm.EngineLifetime.USERS,
+        )
+        proc._poll_result = -9
+
+        assert not mgr.is_live()
+        mgr.shutdown()
+
+        assert released == []
+
     def test_a_swap_that_exits_while_it_starts_releases_its_watcher_at_once(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

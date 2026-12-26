@@ -382,6 +382,8 @@ class SwapManager:
         self._warnings_lock = threading.Lock()
         self._state_path = data_dir / _state_filename(os.getpid(), group.value)
         self._proc: subprocess.Popen[bytes] | None = None
+        # The pid that has a watcher, until the one release of that watcher.
+        self._watched: list[int] = []
         self._log_file: BinaryIO | None = None
         # Where this boot's output starts in the append-mode log file.
         self._log_offset = 0
@@ -511,6 +513,7 @@ class SwapManager:
                 [self._swap_binary, *(launch.server_binary for launch in launches)],
             )
         )
+        bind_lifetime = lifetime is EngineLifetime.BUILDER
         try:
             self._proc = spawn_bound_child(
                 [
@@ -520,7 +523,7 @@ class SwapManager:
                     _LISTEN_FLAG,
                     f"{_HOST}:{self._port}",
                 ],
-                bind_lifetime=lifetime is EngineLifetime.BUILDER,
+                bind_lifetime=bind_lifetime,
                 env=engine_environ(),
                 stdout=self._log_file,
                 stderr=subprocess.STDOUT,
@@ -530,6 +533,7 @@ class SwapManager:
             )
         finally:
             holds.close()
+        self._watched = [self._proc.pid] if bind_lifetime else []
         self._started_mono = time.monotonic()
         self._started_boot = boot_identity()
         self._write_state()
@@ -978,9 +982,8 @@ class SwapManager:
         # Nothing is coming back to bind these, so the picker can offer them again.
         release_reserved_ports([*self._member_ports, *([self._port] if self._port else [])])
         self._state_path.unlink(missing_ok=True)
-        if self._proc is not None:
-            # Free this engine's death pipe so its watcher exits now, not at our death.
-            release_death_pipe(self._proc.pid)
+        # Free this engine's death pipe so its watcher exits now, not at our death.
+        self._release_watcher()
         self._proc = None
         self._port = None
         self._close_log()
@@ -992,12 +995,19 @@ class SwapManager:
                 self._log_file.close()
             self._log_file = None
 
+    def _release_watcher(self) -> None:
+        """Release the watcher of the spawned swap; only the first call does it."""
+        # pop is one step, so two threads cannot both release the pid.
+        with contextlib.suppress(IndexError):
+            release_death_pipe(self._watched.pop())
+
     def _exited(self) -> bool:
         """True when the spawned swap has exited; its watcher is then released."""
-        if self._proc is None or self._proc.poll() is None:
+        proc = self._proc  # one read: a shutdown in another thread clears it
+        if proc is None or proc.poll() is None:
             return False
         # poll reaped the process, so the system can give its pid to another one.
-        release_death_pipe(self._proc.pid)
+        self._release_watcher()
         return True
 
     def _await_health(self) -> None:
