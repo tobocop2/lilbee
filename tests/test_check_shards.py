@@ -165,16 +165,14 @@ def test_a_split_run_records_every_test_before_the_split(tmp_path):
     assert set(selected) < set(recorded)
 
 
-def _coverage_job_commands(rcfile: str) -> list[list[str]]:
-    """The commands of the coverage job's last step, run by this interpreter."""
+def _coverage_job_command(step_name: str, rcfile: str) -> list[str]:
+    """The command of the coverage job's step *step_name*, run by this interpreter."""
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
-    step = workflow["jobs"]["coverage"]["steps"][-1]
-    commands = []
-    for line in step["run"].splitlines():
-        words = shlex.split(line.replace("${RCFILE}", rcfile))
-        assert words[:3] == ["uv", "run", "coverage"]
-        commands.append([sys.executable, "-m", "coverage", *words[3:]])
-    return commands
+    steps = workflow["jobs"]["coverage"]["steps"]
+    (run,) = [s["run"] for s in steps if s.get("name") == step_name]
+    words = shlex.split(run.replace("${RCFILE}", rcfile))
+    assert words[:3] == ["uv", "run", "coverage"]
+    return [sys.executable, "-m", "coverage", *words[3:]]
 
 
 @pytest.mark.parametrize(("ran_lines", "passes"), [([1, 2], True), ([1], False)])
@@ -190,10 +188,43 @@ def test_the_coverage_job_gates_the_source_tree_alone(tmp_path, ran_lines, passe
     data.write()
     env = {k: v for k, v in os.environ.items() if not k.startswith(("COVERAGE_", "COV_CORE_"))}
 
-    combine, report = _coverage_job_commands("pyproject.toml")
+    combine = _coverage_job_command("Combine the coverage", "pyproject.toml")
+    report = _coverage_job_command("Apply 100% to lines", "pyproject.toml")
     assert combine[-1] == "shards/*/coverage.dat"
     subprocess.run([*combine[:-1], str(shard / "coverage.dat")], cwd=tmp_path, env=env, check=True)
     shown = subprocess.run(report, cwd=tmp_path, env=env, capture_output=True, encoding="utf-8")
+
+    assert (shown.returncode == 0) is passes, shown.stdout + shown.stderr
+
+
+# Every arc of the two-line branch below, and the same run with the false branch never taken.
+_ALL_ARCS = [(-1, 1), (1, 2), (2, 3), (3, 4), (2, 4), (4, -1)]
+_ONE_BRANCH = [arc for arc in _ALL_ARCS if arc != (2, 4)]
+
+
+@needs_make
+@pytest.mark.parametrize(("arcs", "passes"), [(_ALL_ARCS, True), (_ONE_BRANCH, False)])
+def test_the_linux_coverage_job_gates_branches(tmp_path, arcs, passes):
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["coverage"]["steps"]
+    (gate,) = [s for s in steps if s.get("name") == "Apply 100% to lines and branches"]
+    assert gate["if"] == "matrix.os == 'ubuntu-latest'"
+    assert gate["run"] == "make coverage-gate"
+    (tmp_path / "src/lilbee").mkdir(parents=True)
+    source = "A = 1\nif A:\n    B = 2\nC = 3\n"
+    (tmp_path / "src/lilbee/module.py").write_text(source, encoding="utf-8")
+    for name in ("pyproject.toml", ".coveragerc-lineonly"):
+        shutil.copy(ROOT / name, tmp_path)
+    data = CoverageData(str(tmp_path / ".coverage"))
+    data.add_arcs({"src/lilbee/module.py": arcs})
+    data.write()
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("COVERAGE_", "COV_CORE_"))}
+
+    # The first report of the gate measures branches; the second, lines of packages not used here.
+    branch_report = shlex.split(_recipe("coverage-gate")[0])
+    assert branch_report[:3] == ["uv", "run", "coverage"]
+    command = [sys.executable, "-m", "coverage", *branch_report[3:]]
+    shown = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, encoding="utf-8")
 
     assert (shown.returncode == 0) is passes, shown.stdout + shown.stderr
 
@@ -266,6 +297,8 @@ def _checker_step(os_name: str, folders: list[str]) -> list[str]:
         ("macos-latest", ["tui", "rest"], None),
         ("macos-latest", ["rest"], "tui"),
         ("macos-latest", ["tui"], "rest"),
+        ("ubuntu-latest", ["all"], None),
+        ("ubuntu-latest", ["other"], "all"),
         ("windows-latest", ["all"], None),
         ("windows-latest", ["other"], "all"),
     ],
@@ -294,7 +327,12 @@ def test_the_coverage_job_fails_when_every_shard_lacks_a_session(
 
 @needs_make
 @pytest.mark.parametrize(
-    ("os_name", "target"), [("windows-latest", "test-ci"), ("macos-latest", "test-ci-split")]
+    ("os_name", "target"),
+    [
+        ("ubuntu-latest", "test-ci"),
+        ("windows-latest", "test-ci"),
+        ("macos-latest", "test-ci-split"),
+    ],
 )
 def test_the_checker_names_the_sessions_of_the_make_recipe(os_name, target):
     dry = subprocess.run(
