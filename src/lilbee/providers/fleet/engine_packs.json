@@ -110,13 +110,13 @@
   {
     "engine": "llama.cpp",
     "version": "1.13614.1",
-    "build": 4,
+    "build": 5,
     "platform": "macos-arm64",
     "min_os": "14.0",
     "backend": "metal",
-    "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261224-llama/llama.cpp-1.13614.1-4-macos-arm64-metal.tar.gz",
-    "sha256": "b4cb6cced92798465cf8d2e27b73b3b4ef31fca42a2f9a89db673fc64c3f9c1e",
-    "size": 21728445,
+    "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261226-llama-metal5/llama.cpp-1.13614.1-5-macos-arm64-metal.tar.gz",
+    "sha256": "cf8f0b5cd407f39d6d0060cf437f45db7eb45bc77c047490906677109fa0c5d2",
+    "size": 21731127,
     "license": "MIT AND MIT-0 AND Unlicense"
   },
   {

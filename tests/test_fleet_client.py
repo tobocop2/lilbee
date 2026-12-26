@@ -7445,3 +7445,22 @@ def test_a_refused_thinking_count_is_estimated(monkeypatch) -> None:
     tokens = client._prompt_tokens([{"role": "user", "content": "hi there"}], None, None, None)
 
     assert tokens == estimate_tokens("hi there")
+
+
+def test_a_gpu_that_did_not_start_is_not_reported_as_out_of_memory(monkeypatch) -> None:
+    import lilbee.providers.fleet.client as client_mod
+    from lilbee.providers.base import ProviderErrorKind
+
+    tail = (
+        "E ggml_metal_init: error: failed to create command queue\n"
+        "E ggml_backend_metal_device_init_backend: error: failed to allocate context\n"
+    )
+    monkeypatch.setattr(client_mod, "_upstream_failure_tail", lambda resp: tail)
+    with pytest.raises(ProviderError) as excinfo:
+        _raise_for_status(_premature_exit_response())
+    assert excinfo.value.kind is ProviderErrorKind.GPU_START_FAILED
+    assert "could not start on the GPU" in str(excinfo.value)
+    assert "memory" not in str(excinfo.value)
+    assert ProviderErrorKind.GPU_START_FAILED not in client_mod._RETRY_KINDS
+    assert ProviderErrorKind.GPU_START_FAILED not in client_mod._REBUILDABLE_KINDS
+    assert ProviderErrorKind.GPU_START_FAILED in client_mod._NOT_THE_MODEL_KINDS

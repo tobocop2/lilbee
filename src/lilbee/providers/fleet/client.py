@@ -288,6 +288,7 @@ _UPSTREAM_DEATH_MESSAGES: dict[ProviderErrorKind, str] = {
     ProviderErrorKind.CPU_UNSUPPORTED: (
         "The engine for {model} stopped on an instruction this CPU does not have"
     ),
+    ProviderErrorKind.GPU_START_FAILED: "The engine for {model} could not start on the GPU",
 }
 _UPSTREAM_DEATH_DEFAULT = "The engine for {model} stopped before it could answer"
 _MISSING_ENGINE_MESSAGE = "The engine program for {model} is missing. {hint}"
@@ -440,6 +441,12 @@ def _no_log_clause(engine_log: Path, tail: str) -> str:
     return f"The engine wrote no log to {engine_log}. Its last output:\n" + "\n".join(lines)
 
 
+# An allocation that failed for lack of memory names what it asked for. A GPU that did not
+# start says only "failed to allocate context".
+_ALLOC_FAILURE_PATTERN = re.compile(
+    r"failed to allocate [^\n]*?(?:buffer|bytes|\bmi?b\b|memory|graph|state)"
+)
+
 # What the engine prints when a device allocation fails during load. Every
 # backend words it differently and all of them mean the same thing: the plan
 # asked for more memory than the device had. Taken from the emit sites in
@@ -454,7 +461,6 @@ def _no_log_clause(engine_log: Path, tail: str) -> str:
 # GPU lands, and it says neither "out of memory" nor "failed to allocate".
 _OOM_MARKERS: tuple[str, ...] = (
     "out of memory",
-    "failed to allocate",  # Metal's buffer failure, and most generic paths
     "cudamalloc failed",  # CUDA, HIP and MUSA alike
     "device memory allocation of size",  # ggml-vulkan's fatal allocation failure
     "outofdevicememory",  # a vk::OutOfDeviceMemoryError that reached the log
@@ -476,6 +482,16 @@ def _is_survivable_line(line: str) -> bool:
     lowered = line.lower()
     return any(marker in lowered for marker in _SURVIVABLE_LINE_MARKERS)
 
+
+def _is_out_of_memory(line: str) -> bool:
+    """Whether the lower-case *line* reports an allocation that memory could not meet."""
+    return any(marker in line for marker in _OOM_MARKERS) or bool(
+        _ALLOC_FAILURE_PATTERN.search(line)
+    )
+
+
+# What Metal prints when the system gives the process no GPU to use.
+_NO_COMMAND_QUEUE_MARKER = "failed to create command queue"
 
 # What an engine prints about an illegal instruction in its own output. A process
 # that SIGILL kills without printing leaves no text here and keeps the generic error.
@@ -502,6 +518,7 @@ def _classify_engine_output(tail: str) -> ProviderErrorKind | None:
 
     Return ``MODEL_FILE_BROKEN`` for a weights file the engine cannot read.
     Return ``UNSUPPORTED_ARCHITECTURE`` for a model of an architecture the engine lacks.
+    Return ``GPU_START_FAILED`` for a GPU that gave the engine no command queue.
     Return ``CAPACITY`` for a load that ran out of device memory.
     Return ``PORT_CONFLICT`` for a lost port-bind race.
     Return ``CPU_UNSUPPORTED`` for an engine the CPU cannot run.
@@ -518,9 +535,10 @@ def _classify_engine_output(tail: str) -> ProviderErrorKind | None:
         ),
         (ProviderErrorKind.UNSUPPORTED_ARCHITECTURE, unsupported_architecture(tail) is not None),
         (
-            ProviderErrorKind.CAPACITY,
-            any(marker in line for line in fatal for marker in _OOM_MARKERS),
+            ProviderErrorKind.GPU_START_FAILED,
+            any(_NO_COMMAND_QUEUE_MARKER in line for line in fatal),
         ),
+        (ProviderErrorKind.CAPACITY, any(map(_is_out_of_memory, fatal))),
         (ProviderErrorKind.PORT_CONFLICT, _BIND_FAILURE_MARKER in tail),
         (
             ProviderErrorKind.CPU_UNSUPPORTED,
@@ -542,6 +560,7 @@ _NOT_THE_MODEL_KINDS = frozenset(
         ProviderErrorKind.PORT_CONFLICT,
         ProviderErrorKind.MISSING_LIBRARY,
         ProviderErrorKind.CPU_UNSUPPORTED,
+        ProviderErrorKind.GPU_START_FAILED,
         ProviderErrorKind.ENGINE_MISSING,
     }
 )
