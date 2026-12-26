@@ -568,7 +568,7 @@ class TestSelfCheckCommand:
         model = tmp_path / "m.gguf"
         model.write_bytes(b"m")
         with (
-            mock.patch.object(setup, "_self_check_chat", return_value=(" 4", chat)),
+            mock.patch.object(setup, "_self_check_chat", return_value=("Paris", chat)),
             mock.patch.object(setup, "_self_check_embed", return_value=(8, embed)),
         ):
             paths = ["--chat-model-path", str(model), "--embed-model-path", str(model)]
@@ -616,7 +616,7 @@ class TestSelfCheckCommand:
         swap.start.side_effect = lambda launches, **_kw: started.extend(launches)
         monkeypatch.setattr(
             "lilbee.providers.fleet.planning.build_single_role_launch",
-            lambda role, path, *, engine: _launch(env_overrides={"A": "1"}),
+            lambda role, path, *, engine, model_ref: _launch(env_overrides={"A": "1"}),
         )
         monkeypatch.setattr("lilbee.providers.fleet.swap_manager.SwapManager", lambda *_a: swap)
         monkeypatch.setattr("lilbee.providers.fleet.client.LlamaServerClient", mock.MagicMock())

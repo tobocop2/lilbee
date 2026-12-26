@@ -16,7 +16,7 @@ from lilbee.catalog.formats import formats_from_tags, select_files
 from lilbee.catalog.query import resolve_pull_target
 from lilbee.catalog.refs import ModelRef, model_format, parse_model_ref
 from lilbee.catalog.types import ModelFormat, ModelTask
-from lilbee.cli.commands.setup import _installed_model_path
+from lilbee.cli.commands.setup import _installed_model
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import KvCacheType
 from lilbee.modelhub.model_manager import ModelNotFoundError
@@ -277,16 +277,18 @@ class TestInstalledList:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
         self._pull(tmp_path, monkeypatch)
-        assert _installed_model_path(ModelTask.CHAT, self.REF) is None
-        assert (
-            f"Skipping {self.REF}: the self-check loads GGUF files only." in capsys.readouterr().out
+        assert _installed_model(ModelTask.CHAT, "").path is None
+        assert f"Skipping {self.REF}: with no configured model" in " ".join(
+            capsys.readouterr().out.split()
         )
 
-    def test_the_self_check_never_takes_a_ticket_for_a_gguf(
+    def test_the_self_check_loads_a_configured_ticket(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         self._pull(tmp_path, monkeypatch)
-        assert _installed_model_path(ModelTask.CHAT, self.REF) is None
+        model = _installed_model(ModelTask.CHAT, self.REF)
+        assert (model.ref, model.engine_ref) == (self.REF, self.REF)
+        assert model.path == ModelRegistry(tmp_path).resolve(self.REF)
 
     def test_a_substitute_model_needs_an_engine_that_loads_it(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

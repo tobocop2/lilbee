@@ -8755,7 +8755,7 @@ class TestSelfCheck:
     """
 
     @staticmethod
-    def _patch_self_check(*, chat_text: str = " 4", embed_dims: int = 768):
+    def _patch_self_check(*, chat_text: str = " Paris", embed_dims: int = 768):
         """Patch ``_self_check_chat`` and ``_self_check_embed`` with stub results."""
         return (
             mock.patch(
@@ -8902,7 +8902,7 @@ class TestSelfCheck:
         assert result.exit_code == 0, result.output
         payload = json.loads(result.stdout.strip().splitlines()[-1])
         assert payload["ok"] is True
-        assert payload["chat_response"] == " 4"
+        assert payload["chat_response"] == " Paris"
         assert payload["chat_model"] == str(chat)
         assert payload["embedding_dims"] == 768
         assert set(payload["provider"]) == {
@@ -9005,7 +9005,7 @@ class TestSelfCheck:
     def test_installed_model_path_raises_when_registry_listing_fails(self) -> None:
         """An unreadable registry is not "no model installed": it must not trigger a download."""
         from lilbee.catalog.types import ModelTask
-        from lilbee.cli.commands.setup import _installed_model_path
+        from lilbee.cli.commands.setup import _installed_model
 
         with (
             mock.patch(
@@ -9014,7 +9014,7 @@ class TestSelfCheck:
             ),
             pytest.raises(OSError, match="corrupt manifest"),
         ):
-            _installed_model_path(ModelTask.CHAT, "acme/x-GGUF/x.gguf")
+            _installed_model(ModelTask.CHAT, "acme/x-GGUF/x.gguf")
 
     @pytest.mark.parametrize("flags", [[], ["--json"]], ids=["text", "json"])
     def test_an_unreadable_registry_ends_the_check_through_its_failure_output(
@@ -9022,7 +9022,7 @@ class TestSelfCheck:
     ) -> None:
         """The stop shows the check's own failure line or JSON object, never a traceback."""
         with mock.patch(
-            "lilbee.cli.commands.setup._installed_model_path",
+            "lilbee.cli.commands.setup._installed_model",
             side_effect=OSError("manifests unreadable"),
         ):
             result = runner.invoke(app, [*flags, "self-check"])
@@ -9046,9 +9046,10 @@ class TestSelfCheck:
         assert printed.plain == "SELF-CHECK FAILED: FileNotFoundError: note[draft].gguf"
 
     def test_installed_model_path_skips_unresolvable_refs(self) -> None:
-        """A manifest whose blob is gone is skipped; nothing suitable yields None."""
+        """A manifest whose blob is gone is skipped; a configured one is an error."""
         from lilbee.catalog.types import ModelTask
-        from lilbee.cli.commands.setup import _installed_model_path
+        from lilbee.cli.commands.setup import _installed_model
+        from lilbee.providers.base import ProviderError
         from tests.conftest import install_fake_model
 
         ref = install_fake_model("acme/Jan-v3.5-4B-GGUF", "jan.gguf", "chat")
@@ -9056,7 +9057,9 @@ class TestSelfCheck:
             "lilbee.modelhub.registry.ModelRegistry.resolve",
             side_effect=KeyError("blob missing"),
         ):
-            assert _installed_model_path(ModelTask.CHAT, ref) is None
+            assert _installed_model(ModelTask.CHAT, "").path is None
+            with pytest.raises(ProviderError, match="lilbee model pull"):
+                _installed_model(ModelTask.CHAT, ref)
 
     def test_prefers_installed_models_over_download(self) -> None:
         """Installed chat and embedding models are checked in place, nothing is downloaded."""
@@ -9144,7 +9147,7 @@ class TestSelfCheck:
         chat.write_bytes(b"chat")
         with mock.patch(
             "lilbee.cli.commands.setup._self_check_chat",
-            return_value=(" ok", _unknown_device()),
+            return_value=("Paris", _unknown_device()),
         ) as check_chat:
             result = runner.invoke(
                 app,
@@ -9170,7 +9173,7 @@ class TestSelfCheck:
         with (
             mock.patch(
                 "lilbee.cli.commands.setup._self_check_chat",
-                return_value=(" ok", _unknown_device()),
+                return_value=("Paris", _unknown_device()),
             ) as check_chat,
             mock.patch(
                 "lilbee.cli.commands.setup._self_check_embed",
@@ -9277,7 +9280,7 @@ class TestSelfCheck:
         with (
             mock.patch(
                 "lilbee.cli.commands.setup._self_check_chat",
-                return_value=(" 4", _unknown_device()),
+                return_value=(" Paris", _unknown_device()),
             ),
             mock.patch(
                 "lilbee.cli.commands.setup._self_check_embed",
@@ -9308,7 +9311,7 @@ class TestSelfCheck:
         with (
             mock.patch(
                 "lilbee.cli.commands.setup._self_check_chat",
-                return_value=(" 4", _unknown_device()),
+                return_value=(" Paris", _unknown_device()),
             ),
             mock.patch(
                 "lilbee.cli.commands.setup._self_check_embed",
@@ -9336,7 +9339,7 @@ class TestSelfCheck:
         chat.write_bytes(b"chat")
         emb = tmp_path / "emb.gguf"
         emb.write_bytes(b"emb")
-        chat_patch, embed_patch = self._patch_self_check(chat_text=" hello", embed_dims=384)
+        chat_patch, embed_patch = self._patch_self_check(chat_text=" Paris!", embed_dims=384)
         with (
             chat_patch,
             embed_patch,
@@ -9353,7 +9356,7 @@ class TestSelfCheck:
             )
         assert result.exit_code == 0, result.output
         assert "SELF-CHECK PASSED" in result.output
-        assert "hello" in result.output
+        assert "Paris!" in result.output
         assert "384" in result.output
         assert "Provider:" in result.output
         assert "kv_cache_type=" in result.output
@@ -9392,7 +9395,7 @@ class TestSelfCheckHelpers:
         """
         from lilbee.providers.fleet.launch import InstanceLaunch
 
-        def _launch(role, model_path, *, engine):
+        def _launch(role, model_path, *, engine, model_ref):
             return InstanceLaunch(
                 role=role,
                 argv=["/bin/llama-server"],
