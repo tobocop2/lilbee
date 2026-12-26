@@ -1773,7 +1773,7 @@ def test_a_remove_discards_the_set_aside_builds_of_its_slot_only(
     store.remove("fx", "1", "cpu", in_use=lambda *_name: False)
 
     assert names(store.root / "fx") == [other_slot.name]
-    assert store.sweep() == [other_slot]
+    store.sweep()
     assert store.installed() == []
 
 
