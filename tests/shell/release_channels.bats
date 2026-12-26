@@ -457,3 +457,73 @@ form_step() {  # workflow job tag
   run yq -r '.jobs.build.needs' "${workflow}"
   [ "$output" = plan ]
 }
+
+# Run the Flatpak action's build and installer steps against stubbed flatpak
+# tools, with /tmp moved under the test directory.
+flatpak_publish() {  # tag
+  local tree="${BATS_TEST_TMPDIR}/tree" step name
+  export RUNNER_TEMP="${BATS_TEST_TMPDIR}/runner" GNUPGHOME="${BATS_TEST_TMPDIR}" KEYID=k
+  mkdir -p "${tree}" "${BATS_TEST_TMPDIR}/bin" "${BATS_TEST_TMPDIR}/tmp"
+  cp -R "${REPO_ROOT}/scripts" "${REPO_ROOT}/packaging" "${tree}/"
+  for tool in flatpak flatpak-builder; do
+    printf '#!/usr/bin/env bash\necho "%s $*" >> "%s"\n' "${tool}" "${BATS_TEST_TMPDIR}/flatpak.log" \
+      > "${BATS_TEST_TMPDIR}/bin/${tool}"
+    chmod +x "${BATS_TEST_TMPDIR}/bin/${tool}"
+  done
+  echo key > "${BATS_TEST_TMPDIR}/key.gpg"
+  for name in "Render manifest and build into the OSTree repo" "Render the flatpakref installers"; do
+    step=$(yq -r ".runs.steps[] | select(.name == \"${name}\") | .run" \
+      "${REPO_ROOT}/.github/actions/publish-flatpak/action.yml")
+    [ -n "${step}" ] || return 2
+    step=${step//\/tmp\//${BATS_TEST_TMPDIR}/tmp/}
+    (cd "${tree}" && PATH="${BATS_TEST_TMPDIR}/bin:${PATH}" VERSION="${1#v}" \
+      MANIFEST=packaging/flatpak/io.github.tobocop2.lilbee.yml SHA_LINUX=ab SIZE_LINUX=1 \
+      ASSET=lilbee-linux-x86_64 APP_ID=io.github.tobocop2.lilbee REF=lilbee.flatpakref \
+      PUBKEY="${BATS_TEST_TMPDIR}/key.gpg" bash -eo pipefail -c "${step}") || return 1
+  done
+}
+
+@test "the Flatpak is built into the repository that the installer names" {
+  local published repo
+  flatpak_publish v0.6.900
+  # The pages site serves each folder of the clone, so the installer's URL names one.
+  published=$(sed -n 's|^Url=https://tobocop2.github.io/flatpak-lilbee/\(.*\)/$|\1|p' \
+    "${BATS_TEST_TMPDIR}/tmp/lilbee.flatpakref")
+  [ -n "${published}" ]
+  repo="${BATS_TEST_TMPDIR}/tmp/pages/${published}"
+  run sed -n 's/^flatpak-builder .* --repo=\([^ ]*\) .*/\1/p' "${BATS_TEST_TMPDIR}/flatpak.log"
+  [ "$output" = "${repo}" ] || { echo "built into ${output}, published ${repo}" >&2; return 1; }
+  grep -q "^flatpak build-update-repo .* ${repo}\$" "${BATS_TEST_TMPDIR}/flatpak.log"
+}
+
+@test "the published repository gets its empty folders back after the clone" {
+  local step folder pages="${BATS_TEST_TMPDIR}/tmp/pages"
+  mkdir -p "${BATS_TEST_TMPDIR}/bin"
+  # The clone brings the files git can track: the repository's config.
+  printf '#!/usr/bin/env bash\n[ "$1" = clone ] && mkdir -p "%s/repo" && touch "%s/repo/config"\nexit 0\n' \
+    "${pages}" "${pages}" > "${BATS_TEST_TMPDIR}/bin/git"
+  chmod +x "${BATS_TEST_TMPDIR}/bin/git"
+  step=$(yq -r '.runs.steps[] | select(.name == "Clone the pages repo") | .run' \
+    "${REPO_ROOT}/.github/actions/publish-flatpak/action.yml")
+  step=${step//\/tmp\//${BATS_TEST_TMPDIR}/tmp/}
+  PATH="${BATS_TEST_TMPDIR}/bin:${PATH}" PAGES_TOKEN=x bash -eo pipefail -c "${step}"
+  for folder in refs/remotes refs/mirrors tmp state extensions; do
+    [ -d "${pages}/repo/${folder}" ] || { echo "no ${folder}" >&2; return 1; }
+  done
+}
+
+@test "each Docker image is pushed under the names of its own flavor only" {
+  local pair tags
+  # "<step>=<tags>", V standing for the version of the release.
+  for pair in "default image=V latest " "CUDA image=V-cuda cuda " "ROCm image=V-rocm rocm " \
+    "compat CUDA image=V-compat-cuda compat-cuda "; do
+    tags=$(yq -r ".jobs.docker.steps[] | select(.name == \"Build & push ${pair%=*}\") | .with.tags" \
+      "${WF}/publish-docker.yml" \
+      | sed -e 's|^ghcr.io/${{ github.repository_owner }}/lilbee:||' -e 's|${{ steps.info.outputs.version }}|V|' -e '/^$/d' \
+      | tr '\n' ' ')
+    [ "${tags}" = "${pair#*=}" ] || { echo "${pair%=*}: ${tags}" >&2; return 1; }
+  done
+  run yq -r '[.jobs.docker.steps[] | select((.uses // "") == "docker/build-push-action*")] | length' \
+    "${WF}/publish-docker.yml"
+  [ "$output" = 4 ]
+}
