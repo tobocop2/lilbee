@@ -25,6 +25,7 @@ from lilbee.cli.tui.engine_mark import engine_mark, format_size
 from lilbee.cli.tui.mount_guard import GuardedSelect, MountWhenAttached
 from lilbee.cli.tui.thread_safe import call_from_thread
 from lilbee.cli.tui.widgets.confirm_dialog import ConfirmDialog
+from lilbee.config_meta import MODEL_ROLE_FIELDS
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import EngineSetting
 
@@ -126,7 +127,8 @@ class EnginesPane(MountWhenAttached, VerticalScroll):
         self.reload()
 
     def _on_settings_changed(self, payload: tuple[str, object]) -> None:
-        if payload[0] in ENGINE_SETTING_KEYS:
+        # The table names the roles each engine serves, so a model change moves them too.
+        if payload[0] in ENGINE_SETTING_KEYS | MODEL_ROLE_FIELDS:
             self.reload()
 
     @work(thread=True, exclusive=True, group="engines-load")

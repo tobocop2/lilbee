@@ -53,6 +53,7 @@ _DOCS_PAGE_SIZE = DOCUMENTS_PAGE_DEFAULT
 _DOCS_SCROLL_PREFETCH_RATIO = 0.85
 _WORKER_FETCH_SOURCES = "status_fetch_sources"
 _WORKER_FETCH_DOCS_PAGE = "status_fetch_docs_page"
+_WORKER_FETCH_ARCH = "status_fetch_arch"
 # The first read and every page share a group, so a new first read cancels a page in flight.
 _WORKER_GROUP_DOCS = "status_docs"
 
@@ -250,10 +251,25 @@ class StatusScreen(MountWhenAttached, Screen[None]):
         self._load_config()
         self.call_after_refresh(self._mount_remaining_sections)
         self._fetch_sources_worker()
-        self._fetch_arch_worker()
         # A sync adds and removes sources, so the table and the count read the store
         # again at the end of each task.
         self.app.task_bar.subscribe_work_end(self._refresh_sources)
+        self.app.settings_changed_signal.subscribe(self, self._on_settings_changed)
+
+    def on_screen_resume(self) -> None:
+        """Show the settings as they are now, with what another process wrote."""
+        self.app.adopt_external_settings()
+        self._refresh_configuration()
+
+    def _on_settings_changed(self, _change: tuple[str, object]) -> None:
+        """Repaint a visible screen; a hidden one repaints when it resumes."""
+        if self.app.screen is self:
+            self._refresh_configuration()
+
+    def _refresh_configuration(self) -> None:
+        """Repaint the configuration and read the model details again."""
+        self._load_config()
+        self._fetch_arch_worker()
 
     def on_unmount(self) -> None:
         self.app.task_bar.unsubscribe_work_end(self._refresh_sources)
@@ -387,7 +403,13 @@ class StatusScreen(MountWhenAttached, Screen[None]):
             log.debug("Failed to read a page of sources for status screen", exc_info=True)
             return _DocsPage(sources=[], load_failed=True)
 
-    @work(thread=True, name="status_fetch_arch", exit_on_error=False)
+    @work(
+        thread=True,
+        name=_WORKER_FETCH_ARCH,
+        group=_WORKER_FETCH_ARCH,
+        exclusive=True,
+        exit_on_error=False,
+    )
     def _fetch_arch_worker(self) -> ModelArchInfo:
         try:
             return get_model_architecture()
@@ -408,7 +430,7 @@ class StatusScreen(MountWhenAttached, Screen[None]):
                 self._apply_docs(docs)
             else:
                 self._pending_docs = docs
-        elif event.worker.name == "status_fetch_arch":
+        elif event.worker.name == _WORKER_FETCH_ARCH:
             arch = event.worker.result
             if isinstance(arch, ModelArchInfo):
                 if self._sections_mounted:
