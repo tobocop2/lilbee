@@ -565,5 +565,6 @@ def test_each_published_image_records_one_of_its_own_tags() -> None:
         dockerfile = (_REPO / build["file"]).read_text(encoding="utf-8")
         assert "\nENV LILBEE_IMAGE_TAG=${IMAGE_TAG}\n" in dockerfile
         args = dict(line.split("=", 1) for line in build["build-args"].splitlines())
-        flavor = build["tags"].removeprefix("${{ steps.info.outputs.").removesuffix("_tags }}")
-        assert args["IMAGE_TAG"] == f"${{{{ steps.info.outputs.{flavor}_image_tag }}}}"
+        default = dockerfile.split("\nARG IMAGE_TAG=", 1)[1].split("\n", 1)[0]
+        tag = args.get("IMAGE_TAG", default)
+        assert any(pushed.endswith(f"/lilbee:{tag}") for pushed in build["tags"].split("\n"))

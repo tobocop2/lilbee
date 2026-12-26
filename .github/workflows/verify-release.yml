@@ -44,6 +44,7 @@ jobs:
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       off_scheme: ${{ steps.scheme.outputs.off_scheme }}
+      stable: ${{ steps.scheme.outputs.stable }}
     steps:
       - id: tag
         env:
@@ -54,7 +55,9 @@ jobs:
       - id: scheme
         env:
           TAG: ${{ steps.tag.outputs.tag }}
-        run: bash scripts/release_channels.sh off-scheme "$TAG" >> "$GITHUB_OUTPUT"
+        run: |
+          bash scripts/release_channels.sh off-scheme "$TAG" >> "$GITHUB_OUTPUT"
+          bash scripts/release_channels.sh stable "$TAG" >> "$GITHUB_OUTPUT"
       - name: Publish SHA256SUMS on the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -151,6 +154,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.resolve.outputs.tag }}
+          STABLE: ${{ needs.resolve.outputs.stable }}
           # The candidate that dispatched the publishers. A manual run has none.
           RC_RUN_ID: ${{ github.event.workflow_run.id }}
           REPO: ${{ github.repository }}
@@ -180,6 +184,8 @@ jobs:
           expected=""
           for pair in ${pairs}; do
             grep -qxF "${pair#*:}" <<< "${soft}" && continue
+            # A release candidate has no Flatpak installer.
+            [[ "${STABLE}" == false && "${pair%%:*}" == *.flatpakref ]] && continue
             expected="${expected} ${pair%%:*}"
           done
           echo "waiting on:${expected}"

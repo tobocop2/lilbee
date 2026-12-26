@@ -52,6 +52,20 @@ jobs:
         with:
           ref: ${{ inputs.tag }}
 
+      # A tag can carry older scripts or none, so this one comes from the commit
+      # this workflow file runs from.
+      - uses: actions/checkout@v7
+        with:
+          path: workflow-scripts
+          ref: ${{ github.sha }}
+          sparse-checkout: scripts/release_channels.sh
+          persist-credentials: false
+
+      - name: Refuse a release candidate
+        env:
+          TAG: ${{ inputs.tag }}
+        run: bash workflow-scripts/scripts/release_channels.sh require-final "${TAG}" "PyPI"
+
       - name: Check tag matches pyproject version
         shell: bash
         env:
