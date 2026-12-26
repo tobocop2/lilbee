@@ -10,6 +10,7 @@ import pytest
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.client import LlamaServerClient
 from lilbee.providers.fleet.engines import LLAMA
+from lilbee.providers.fleet.engines.mistral import MISTRAL
 from lilbee.providers.roles import WorkerRole
 from tests.conformance.fake_engine import PROFILES, FakeEngine
 
@@ -28,8 +29,10 @@ def _error_of(call: Callable[[], Any]) -> Exception | None:
     return None
 
 
-def _client(engine: FakeEngine, model: str, **options: Any) -> LlamaServerClient:
-    profile = LLAMA.request_profile(WorkerRole.CHAT)
+def _client(
+    engine: FakeEngine, model: str, adapter: Any = LLAMA, **options: Any
+) -> LlamaServerClient:
+    profile = adapter.request_profile(WorkerRole.CHAT)
     return LlamaServerClient(engine.url, model, timeout=5.0, profile=profile, **options)
 
 
@@ -72,12 +75,11 @@ def test_L3_reasoning_field_is_read_as_well_as_reasoning_content() -> None:
 def test_L4_sequence_length_overflow_text_is_a_context_overflow() -> None:
     """The text "sequence length is greater than" classifies as context overflow, not unknown."""
     with FakeEngine(PROFILES["mistralrs_cpu"].behaviour) as engine:
-        error = _error_of(lambda: _client(engine, "m-chat").chat(_OVERSIZE))
+        error = _error_of(lambda: _client(engine, "m-chat", MISTRAL).chat(_OVERSIZE))
     assert isinstance(error, ProviderError)
     assert error.kind is ProviderErrorKind.CONTEXT_OVERFLOW
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="L4, owner item 1180")
 def test_L4_context_length_exceeded_code_is_a_context_overflow() -> None:
     """The oMLX 400 with the code `context_length_exceeded` (row 86) is an overflow, not unknown."""
     with FakeEngine(PROFILES["omlx_chat"].behaviour) as engine:

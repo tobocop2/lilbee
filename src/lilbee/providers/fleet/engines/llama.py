@@ -42,6 +42,7 @@ from lilbee.providers.fleet.devices import (
 )
 from lilbee.providers.fleet.engines.base import (
     PLAN_CARDS,
+    TYPED_CONTEXT_OVERFLOW,
     EngineName,
     LaunchRequest,
     RequestProfile,
@@ -97,7 +98,7 @@ _PROFILE = RequestProfile(
     apply_template_path="/apply-template",
     rerank_shape=RerankShape.DOCUMENTS,
     label="llama-server",
-    context_overflow=re.compile("exceed_context_size|context size", re.IGNORECASE),
+    context_overflow=TYPED_CONTEXT_OVERFLOW,
     batch_overflow=re.compile("too large to process"),
     unreadable_embedding_hint="base64 embedding responses need llama-server b4391 or newer.",
     reasoning_field="reasoning_content",

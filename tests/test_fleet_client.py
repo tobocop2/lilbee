@@ -106,7 +106,7 @@ def _handler(request: httpx.Request) -> httpx.Response:
     return httpx.Response(404)
 
 
-def _unprobed_client(handler=_handler) -> LlamaServerClient:
+def _unprobed_client(handler=_handler, adapter=LLAMA) -> LlamaServerClient:
     """A client whose template has not yet been probed for strict alternation."""
     http = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://gpu0")
     return LlamaServerClient(
@@ -114,7 +114,7 @@ def _unprobed_client(handler=_handler) -> LlamaServerClient:
         "test-model",
         http=http,
         async_transport=httpx.MockTransport(handler),
-        profile=LLAMA.request_profile(WorkerRole.CHAT),
+        profile=adapter.request_profile(WorkerRole.CHAT),
     )
 
 
@@ -127,9 +127,9 @@ def _client(handler=_handler) -> LlamaServerClient:
     return client
 
 
-def _raise_for_status(resp: httpx.Response) -> None:
+def _raise_for_status(resp: httpx.Response, adapter=LLAMA) -> None:
     """Report *resp* through a client that knows no model and no engine log."""
-    _unprobed_client()._raise_for_status(resp)
+    _unprobed_client(adapter=adapter)._raise_for_status(resp)
 
 
 # A BERT-style layout: [CLS] query [SEP] document [SEP].
@@ -2432,7 +2432,7 @@ def test_raise_for_status_tags_recorded_prompt_length_400_as_overflow() -> None:
     from lilbee.providers.base import ProviderErrorKind
 
     with pytest.raises(ProviderError, match="context window") as excinfo:
-        _raise_for_status(httpx.Response(400, text=_MISTRALRS_OVERFLOW_BODY))
+        _raise_for_status(httpx.Response(400, text=_MISTRALRS_OVERFLOW_BODY), MISTRAL)
     assert excinfo.value.kind is ProviderErrorKind.CONTEXT_OVERFLOW
 
 
