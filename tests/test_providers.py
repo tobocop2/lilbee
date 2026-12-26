@@ -558,6 +558,18 @@ class TestRoutingProvider:
 
         assert _Bare().estimate_chat_tokens("héllo", model="any/model") == len("héllo".encode())
 
+    def test_a_remote_provider_starts_nothing_short_of_memory(self) -> None:
+        """It lists no role and never calls a low memory listener."""
+        from lilbee.providers.sdk_llm_provider import SdkLLMProvider
+
+        provider = SdkLLMProvider(mock.MagicMock())
+        heard = mock.MagicMock()
+
+        provider.add_low_memory_listener(heard)
+
+        assert provider.low_memory() == {}
+        heard.assert_not_called()
+
     def test_local_ref_never_falls_through_to_sdk(self) -> None:
         """Local HF refs stay on the local engine even when the providers extra is installed.
 

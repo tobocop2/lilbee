@@ -15,6 +15,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, cast
 
+from lilbee.catalog.header_probe import SPLIT_GGUF_NAME
 from lilbee.core.config.enums import KV_CACHE_TYPE_BYTES, KvCacheType
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.adapters import (
@@ -25,7 +26,11 @@ from lilbee.providers.fleet.adapters import (
 )
 from lilbee.providers.fleet.binary import resolve_gguf_parser
 from lilbee.providers.fleet.proc import run_bounded
-from lilbee.providers.gguf_meta import starts_with_gguf_magic
+from lilbee.providers.gguf_meta import (
+    parser_run_failed,
+    remember_failed_run,
+    starts_with_gguf_magic,
+)
 
 # gguf-parser CLI flags (the batch flags are shared with the llama-server argv builder).
 _FLAG_PATH = "--path"
@@ -379,7 +384,9 @@ def _run_parser(argv: list[str], path_str: str) -> str:
     """Run gguf-parser, returning its JSON stdout or a user-facing error.
 
     Every spawn in this module comes through here, so a file that is not a GGUF (a saved
-    login page, a truncated download) is named as such and no parser runs.
+    login page, a truncated download) is named as such and no parser runs. A run that
+    ends with an error is remembered for the files it read, so it is not repeated. A run
+    that cannot start, times out or is killed runs again.
     """
     if not starts_with_gguf_magic(Path(path_str)):
         raise ProviderError(
@@ -390,6 +397,10 @@ def _run_parser(argv: list[str], path_str: str) -> str:
         f"Could not size the model '{path_str}': the memory estimator failed to run.",
         kind=ProviderErrorKind.SERVER,
     )
+    files, parser = _files_read(argv, Path(path_str)), Path(argv[0])
+    sizing = _FLAG_RAW not in argv
+    if parser_run_failed(files, parser, sizing=sizing):
+        raise failed
     try:
         stdout, returncode = run_bounded(
             argv, timeout_s=_PARSE_TIMEOUT_S, kill_wait_s=_PARSE_KILL_WAIT_S, label="gguf-parser"
@@ -397,8 +408,26 @@ def _run_parser(argv: list[str], path_str: str) -> str:
     except (OSError, subprocess.SubprocessError) as exc:
         raise failed from exc
     if returncode != 0:
+        if returncode > 0:  # a negative code is a signal, which the files do not explain
+            remember_failed_run(files, parser, sizing=sizing)
         raise failed
     return stdout
+
+
+def _files_read(argv: list[str], model_path: Path) -> list[Path]:
+    """The files a run of *argv* reads: the model, its other split parts, the projector."""
+    files = [model_path]
+    split = SPLIT_GGUF_NAME.fullmatch(model_path.name)
+    if split is not None and model_path.parent.is_dir():
+        parts = (SPLIT_GGUF_NAME.fullmatch(p.name) for p in model_path.parent.iterdir())
+        files += sorted(
+            model_path.parent / part.string
+            for part in parts
+            if part is not None and part["prefix"] == split["prefix"]
+        )
+    if _FLAG_MMPROJ in argv:
+        files.append(Path(argv[argv.index(_FLAG_MMPROJ) + 1]))
+    return files
 
 
 def repacked_weight_bytes(model_path: Path, skip: tuple[str, ...] = ()) -> int:
