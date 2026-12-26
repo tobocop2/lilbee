@@ -544,8 +544,10 @@ def size_unknown_notices(role: WorkerRole) -> list[str]:
     Each sentence is logged once per call, so a surface that asks for the role it
     just started logs the fact once.
     """
-    view = _readable_placement(role)
-    if view is None:
+    try:
+        view = _read_placement(_planning_engines())
+    except PLACEMENT_READ_ERRORS as exc:
+        log.debug("No size notice for the %s model: the placement could not be read: %s", role, exc)
         return []
     notices = [unknown.notice for unknown in view.size_unknown if unknown.role is role]
     _log_size_unknown(notices)
@@ -556,15 +558,6 @@ def low_memory_roles() -> tuple[LowMemoryRole, ...]:
     """The roles that started past the free memory; builds nothing."""
     services = peek_services()
     return () if services is None else _started_short(services)
-
-
-def _readable_placement(role: WorkerRole) -> PlacementView | None:
-    """The placement for a notice about *role*, or ``None`` when it cannot be read."""
-    try:
-        return _read_placement(_planning_engines())
-    except PLACEMENT_READ_ERRORS as exc:
-        log.debug("No notice for the %s model: the placement could not be read: %s", role, exc)
-        return None
 
 
 def preview_placement(spec: PlacementSpec | None = None) -> PlacementView:
