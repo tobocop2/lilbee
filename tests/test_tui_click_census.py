@@ -230,6 +230,28 @@ async def test_a_footer_restyle_is_not_an_effect() -> None:
         assert rec.effects == set()
 
 
+@pytest.mark.asyncio
+async def test_the_timed_role_read_of_status_is_not_an_effect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reads: list[bool] = []
+    read_runtime = status_screen._read_runtime
+
+    def read() -> status_screen._Runtime:
+        reads.append(True)
+        return read_runtime()
+
+    monkeypatch.setattr(status_screen, "_ROLE_READ_INTERVAL_S", 0.05)
+    monkeypatch.setattr(status_screen, "_read_runtime", read)
+    app = SurfaceApp(StatusScreen)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await open_surface(pilot, app)
+        with Recorder(app) as rec:
+            before = len(reads)
+            assert await wait_until(pilot, lambda: len(reads) > before + 2)
+        assert rec.effects == set()
+
+
 class _FocusStartsWork(Screen[None]):
     """A screen where the first focus that moves off the lead key starts a slow worker."""
 

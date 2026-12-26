@@ -1012,9 +1012,12 @@ class LlamaServerClient:
         default_options: Callable[[], Mapping[str, Any]] = dict,
         load: Callable[[LlamaServerClient], None] | None = None,
         count_gate: ChatCountGate | None = None,
+        on_answer: Callable[[], None] = lambda: None,
     ) -> None:
         # The clock of the chat token counts; without one, a count has no limit.
         self._count_gate = count_gate or ChatCountGate(lambda: False)
+        # Called with each success answer, on the thread that reads it.
+        self._on_answer = on_answer
         # The sampling values of the model file, for an engine that does not apply them.
         self._file_sampling = file_sampling
         # The options a user chat request gets when neither it nor the model file sets them.
@@ -1152,7 +1155,7 @@ class LlamaServerClient:
         )
 
     def _raise_for_status(self, resp: httpx.Response) -> None:
-        """Raise the plain error for a failed *resp*, naming this client's model and log.
+        """Report a success *resp* as an answer; raise the plain error for a failed one.
 
         The one place a client reports a failed response, so no call site can skip the
         model name and the engine log. ``raise_for_status`` drops the server's error
@@ -1160,6 +1163,7 @@ class LlamaServerClient:
         dead server), which both diagnosis and the user-facing error need.
         """
         if resp.is_success:
+            self._on_answer()
             return
         resp.read()  # streaming responses aren't read yet; a no-op for buffered ones
         body = resp.text.strip()

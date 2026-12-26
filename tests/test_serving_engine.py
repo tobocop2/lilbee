@@ -133,11 +133,11 @@ def test_the_cli_status_lines_name_the_engine(monkeypatch: pytest.MonkeyPatch) -
 def test_the_tui_config_section_names_the_engine(
     preset_cfg: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from lilbee.cli.tui.screens.status import _build_config_content
+    from lilbee.cli.tui.screens.status import _build_config_content, _read_runtime
 
     monkeypatch.setattr(cfg, "chat_model", "box/chat-a")
-    assert "Chat engine" in _build_config_content().plain
-    assert "box preset" in _build_config_content().plain
+    assert "Chat engine" in _build_config_content(_read_runtime()).plain
+    assert "box preset" in _build_config_content(_read_runtime()).plain
 
 
 def _provider(monkeypatch: pytest.MonkeyPatch) -> tuple[RoutingProvider, MagicMock, MagicMock]:
@@ -327,7 +327,7 @@ async def test_every_surface_names_the_same_engine_for_one_state(
     from lilbee.app import services as svc_mod
     from lilbee.app.status import gather_status
     from lilbee.cli.helpers import render_status_result
-    from lilbee.cli.tui.screens.status import _build_config_content
+    from lilbee.cli.tui.screens.status import _build_config_content, _read_runtime
     from lilbee.providers.fleet.devices import FleetDevice
     from lilbee.providers.fleet.placement import InstancePlan
     from lilbee.providers.fleet.planning import ResolvedPlacement
@@ -353,7 +353,7 @@ async def test_every_surface_names_the_same_engine_for_one_state(
     finally:
         svc_mod.set_services(None)
     placed = {r.role: r.engine for r in app_placement.get_placement().roles}
-    tui = _build_config_content().plain
+    tui = _build_config_content(_read_runtime()).plain
     assert rest == {WorkerRole.CHAT: "box", WorkerRole.EMBED: "llama.cpp"}
     assert mcp == {"chat": "box", "embed": "llama.cpp"}
     assert health == "box"

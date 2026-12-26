@@ -55,6 +55,7 @@ def _owns_a_fresh_warm(p: FleetProvider) -> bool:
     """True when a new request that finds the chat role cold owns the warm and ends it ready."""
     with p._lazy_warm_scope():
         assert _phase(p) is WarmPhase.STARTING
+        p._load_answered(WorkerRole.CHAT, cfg.chat_model)  # as the real client reports it
     return _phase(p) is WarmPhase.READY
 
 

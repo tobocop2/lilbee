@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 from lilbee.core.config import cfg
+from lilbee.core.text import strip_control_characters
+from lilbee.providers.folder_embed_width import read_folder_config
 
 log = logging.getLogger(__name__)
 
@@ -30,8 +34,19 @@ def get_model_architecture() -> ModelArchInfo:
     return _read_vision_arch(_read_embed_arch(_read_chat_arch(ModelArchInfo())))
 
 
+def _architecture(path: Path, read_header: Callable[[Path], dict[str, str] | None]) -> str:
+    """The architecture of a model folder or weight file, or ``unknown``."""
+    if path.is_dir():
+        # A downloaded file supplies this text, and the screen prints it.
+        found = strip_control_characters(str(read_folder_config(path).get("model_type") or ""))
+    else:
+        header = read_header(path) or {}
+        found = strip_control_characters(header.get("architecture") or "")
+    return found or "unknown"
+
+
 def _read_chat_arch(info: ModelArchInfo) -> ModelArchInfo:
-    """Read the chat architecture from the GGUF header and the handler from the chat engine."""
+    """Read the chat architecture from the model and the handler from the chat engine."""
     try:
         from lilbee.app.engine_choice import resolve_engines
         from lilbee.providers.engine_params import resolve_model_path
@@ -41,24 +56,20 @@ def _read_chat_arch(info: ModelArchInfo) -> ModelArchInfo:
         path = resolve_model_path(cfg.chat_model)
         engine = resolve_engines(cfg).for_role(WorkerRole.CHAT).adapter
         info.active_handler = engine.request_profile(WorkerRole.CHAT).label
-        meta = LLAMA.model_meta(path)
-        if meta:
-            info.chat_arch = meta.get("architecture", "unknown")
+        info.chat_arch = _architecture(path, LLAMA.model_meta)
     except Exception:
         log.debug("Failed to read chat model architecture", exc_info=True)
     return info
 
 
 def _read_embed_arch(info: ModelArchInfo) -> ModelArchInfo:
-    """Read embedding model architecture from GGUF metadata."""
+    """Read the architecture of the embedding model."""
     try:
         from lilbee.providers.engine_params import resolve_model_path
         from lilbee.providers.gguf_meta import read_gguf_metadata
 
         path = resolve_model_path(cfg.embedding_model)
-        meta = read_gguf_metadata(path)
-        if meta:
-            info.embed_arch = meta.get("architecture", "unknown")
+        info.embed_arch = _architecture(path, read_gguf_metadata)
     except Exception:
         log.debug("Failed to read embedding model architecture", exc_info=True)
     return info

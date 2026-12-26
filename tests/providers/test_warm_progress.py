@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from lilbee.providers.warm_progress import (
     WarmLease,
     WarmPhase,
@@ -114,6 +116,38 @@ def test_a_terminal_phase_outlives_its_lease() -> None:
     tracker.fail("out of memory")
     del other
     assert tracker.snapshot().phase is WarmPhase.ERROR
+
+
+def test_a_claimed_warm_that_ends_with_no_result_leaves_the_failure_before_it() -> None:
+    tracker = WarmProgressTracker()
+    _begun(tracker)
+    tracker.fail("out of memory")
+    lease = WarmLease()
+    assert tracker.claim(lease, "m")
+    assert tracker.snapshot().phase is WarmPhase.STARTING
+    lease.release()
+    assert tracker.snapshot().error == "out of memory"
+
+
+@pytest.mark.parametrize("end", ["ready", "clear", "clear_failure"])
+def test_a_failure_stands_until_the_model_loads_or_a_clear(end: str) -> None:
+    tracker = WarmProgressTracker()
+    _begun(tracker)
+    tracker.fail("out of memory")
+    lease = WarmLease()
+    assert tracker.claim(lease, "m")
+    assert tracker.failure().error == "out of memory"
+    getattr(tracker, end)()
+    assert tracker.failure() is None
+
+
+def test_a_new_full_warm_drops_the_failure_before_it() -> None:
+    tracker = WarmProgressTracker()
+    _begun(tracker)
+    tracker.fail("out of memory")
+    _begun(tracker)
+    assert tracker.failure() is None
+    assert tracker.snapshot() is None
 
 
 def test_a_live_lease_blocks_a_claim() -> None:

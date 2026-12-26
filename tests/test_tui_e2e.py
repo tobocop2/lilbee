@@ -21,6 +21,7 @@ from lilbee.cli.tui import messages as msg_module
 from lilbee.cli.tui.widgets.chat_input import ChatInput
 from lilbee.core.config import cfg
 from lilbee.providers.fleet.engines import LLAMA
+from lilbee.providers.roles import RoleState
 from tests._async_wait import wait_for_widget, wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost, await_chat, pump_until
 from tests._settings_test_app import populate_every_pane
@@ -2183,6 +2184,7 @@ class TestStatusInteractions:
         services.store.get_sources.return_value = mock_sources
         services.store.count_sources.return_value = 2
         services.store.partly_read_sources.return_value = ({}, 0)
+        services.provider.role_state.return_value = RoleState.RUNNING
         with (
             _mock_status_deps(),
             mock.patch(

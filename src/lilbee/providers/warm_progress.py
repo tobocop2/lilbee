@@ -92,10 +92,13 @@ class WarmProgressTracker:
         self._snapshot: WarmProgress | None = None
         self._started_at: float | None = None
         self._lease: weakref.ref[WarmLease] | None = None
+        # The last load that failed; a claimed warm that ends with no result leaves it.
+        self._failure: WarmProgress | None = None
 
     def begin(self, lease: WarmLease, model_ref: str | None) -> None:
         """Mark the start of a cold load under *lease*."""
         with self._lock:
+            self._failure = None
             self._stamp(lease, model_ref)
 
     def claim(self, lease: WarmLease, model_ref: str | None) -> bool:
@@ -139,18 +142,32 @@ class WarmProgressTracker:
         """Mark the load as failed with a user-facing reason."""
         self._advance(WarmPhase.ERROR, error=message)
 
+    def failure(self) -> WarmProgress | None:
+        """The load that failed last, until ``ready``, ``begin`` or a clear drops it."""
+        with self._lock:
+            return self._failure
+
     def clear(self) -> None:
         """Drop any recorded warm state."""
         with self._lock:
+            self._failure = None
             self._snapshot = None
             self._started_at = None
+
+    def clear_failure(self) -> None:
+        """Drop the report of a load that failed; any other report stays."""
+        with self._lock:
+            self._failure = None
+            if self._snapshot is not None and self._snapshot.phase is WarmPhase.ERROR:
+                self._snapshot = None
+                self._started_at = None
 
     def snapshot(self) -> WarmProgress | None:
         """Return a copy of the current state with live ``elapsed_s``, or None."""
         with self._lock:
             held = self._snapshot
             if held is not None and is_active_warm(held) and not self._running():
-                held = None
+                held = self._failure
             started_at = self._started_at
         if held is None:
             return None
@@ -176,3 +193,7 @@ class WarmProgressTracker:
                 detail=detail,
                 error=error,
             )
+            if phase is WarmPhase.ERROR:
+                self._failure = self._snapshot
+            elif phase is WarmPhase.READY:
+                self._failure = None
