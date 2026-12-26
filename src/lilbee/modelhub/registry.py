@@ -601,7 +601,8 @@ class ModelRegistry:
             return None
         try:
             validate_path_within(candidate.resolve(), self._root)
-        except ValueError:
+        # Before Python 3.13, pathlib raises RuntimeError for a link that loops.
+        except (ValueError, RuntimeError):
             return None
         return candidate
 
