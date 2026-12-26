@@ -207,7 +207,8 @@ async def test_the_hidden_list_shows_brackets_as_text(monkeypatch) -> None:
         await pilot.press("ctrl+r")
 
         shown = await wait_until(
-            pilot, lambda: "a/m: needs [bold]npu" in _screen_text(screen),
+            pilot,
+            lambda: "a/m: needs [bold]npu" in _screen_text(screen),
             timeout=_SCREEN_TIMEOUT,
         )
         assert shown, _screen_text(screen)
