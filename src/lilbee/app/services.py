@@ -20,6 +20,7 @@ import _thread
 import asyncio
 import atexit
 import concurrent.futures.thread
+import itertools
 import logging
 import multiprocessing
 import os
@@ -134,6 +135,9 @@ class CrawlerSyncState:
     last_run: float = 0.0
 
 
+_serials = itertools.count(1)
+
+
 @dataclass(frozen=True)
 class Services:
     """Holds all runtime service instances.
@@ -171,6 +175,8 @@ class Services:
     """Held by one chat image ingest at a time, from its file check to its file cleanup."""
     background_stopped: threading.Event = field(default_factory=threading.Event)
     """Set by the stop before its first cancel; a background task starts no new work after it."""
+    serial: int = field(default_factory=lambda: next(_serials))
+    """Tells this container apart from every other of the process, dead ones included."""
 
     def cancel_background_tasks(self) -> None:
         """Cancel each running background task on its own loop. Safe from any thread.
@@ -550,6 +556,11 @@ def services_scope(services: Services) -> Iterator[None]:
         yield
     finally:
         _state.override.reset(token)
+
+
+def scoped_services() -> Services | None:
+    """The container :func:`services_scope` bound for this task, or None."""
+    return _state.override.get()
 
 
 def mark_interactive_session() -> None:

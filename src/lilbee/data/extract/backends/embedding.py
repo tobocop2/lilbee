@@ -11,10 +11,11 @@ import threading
 import weakref
 from typing import TYPE_CHECKING
 
-from lilbee.core.config import cfg
+from lilbee.core.config import active_config
 from lilbee.data.types import EmbeddingBackendName
 
-from .released import ReleasedNames, next_serial
+from .caller import CallerKey, bind_caller, caller_key, caller_services
+from .released import ReleasedNames, drop_names, is_name, next_serial
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -56,48 +57,70 @@ class LilbeeEmbeddingBackend:
 
 
 class _ProviderEmbedders:
-    """One registered embedding backend per provider.
+    """One registered embedding backend per provider and library instance.
 
-    A name stays registered while its provider lives, so a config built for one
-    provider keeps its embedder while another provider registers its own. The name
-    of a provider that is gone is unregistered by the next name lookup. Each backend
-    holds its provider weakly; an embed already in flight when its provider is gone
-    fails.
+    A name stays registered while its provider and library instance live, so a config
+    built for one keeps its embedder while another registers its own. A closed
+    instance unregisters its names at once. The name of a collected provider or
+    instance is unregistered by the next name lookup. Each backend holds its provider
+    weakly; an embed already in flight when its provider is gone fails.
     """
 
     def __init__(self) -> None:
-        self._names: weakref.WeakKeyDictionary[LLMProvider, str] = weakref.WeakKeyDictionary()
+        self._names: weakref.WeakKeyDictionary[LLMProvider, dict[CallerKey | None, str]] = (
+            weakref.WeakKeyDictionary()
+        )
         self._released = ReleasedNames()
         self._lock = threading.Lock()
 
     def name_for(self, provider: LLMProvider) -> str:
-        """The registered embedding name for *provider*, registering it on first use.
+        """The embedding name for *provider* and the calling instance, registered on first use.
 
         The lock guards the name table only, so a slow registration never blocks the
         name of a provider that is already registered. Two first uses at once both
         register; the first name stored wins, the other is released.
         """
-        for released in self._released.take():
-            _unregister(released)
+        self._unregister_released()
+        key = caller_key()
         with self._lock:
-            name = self._names.get(provider)
+            name = self._names.get(provider, {}).get(key)
             if name is not None:
                 return name
             name = f"{EmbeddingBackendName.LILBEE}-{next_serial()}"
         _register(
             LilbeeEmbeddingBackend(
                 name=name,
-                embed_fn=self._embedder(provider),
-                dim_fn=lambda: cfg.embedding_dim,
+                embed_fn=bind_caller(self._embedder(provider)),
+                dim_fn=bind_caller(lambda: active_config().embedding_dim),
             )
         )
         with self._lock:
-            stored = self._names.setdefault(provider, name)
+            stored = self._names.setdefault(provider, {}).setdefault(key, name)
         if stored != name:
             self._released.release(name)
         else:
             self._released.release_when_collected(provider, name)
+            services = caller_services()
+            if services is not None:
+                self._released.release_when_collected(services, name)
         return stored
+
+    def release_instance(self, serial: int) -> None:
+        """Unregister each backend of the library instance whose Services hold *serial*."""
+        with self._lock:
+            names = drop_names(
+                self._names.values(), lambda key, _: key is not None and key.services == serial
+            )
+        for name in names:
+            self._released.release(name)
+        self._unregister_released()
+
+    def _unregister_released(self) -> None:
+        """Unregister each released name."""
+        for name in self._released.take():
+            with self._lock:
+                drop_names(self._names.values(), is_name(name))
+            _unregister(name)
 
     @staticmethod
     def _embedder(provider: LLMProvider) -> Callable[[list[str]], list[Vector]]:

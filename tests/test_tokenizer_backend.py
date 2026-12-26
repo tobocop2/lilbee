@@ -5,10 +5,14 @@ from __future__ import annotations
 import gc
 import threading
 import tracemalloc
+from unittest.mock import MagicMock
 
 import pytest
+import xberg
 from xberg import ChunkingConfig, ChunkSizing, ExtractedDocument, ExtractionConfig
 
+import lilbee.app.services as svc_mod
+from lilbee.core.config import cfg, config_scope
 from lilbee.core.tokens import sizing_tokens
 from lilbee.data.extract.backends import tokenizer as tokenizer_module
 from lilbee.data.extract.backends.tokenizer import (
@@ -651,3 +655,69 @@ class TestCountCache:
         finally:
             tracemalloc.stop()
         assert retained < 1_000_000
+
+
+def test_a_shared_provider_counts_for_each_library_instance_with_its_config(monkeypatch):
+    from lilbee.core.config import active_config, cfg, config_scope
+
+    backends: list[LilbeeTokenizerBackend] = []
+    monkeypatch.setattr(tokenizer_module, "_register", backends.append)
+    monkeypatch.setattr(cfg, "embedding_model", "org/process")
+
+    class _ByModel(_Provider):
+        def count_tokens(self, text: str) -> int:
+            return len(active_config().embedding_model)
+
+    provider, tokenizers = _ByModel(), _ProviderTokenizers()
+    own = [cfg.model_copy(update={"embedding_model": ref}) for ref in ("org/a", "org/abc")]
+    names = []
+    for config in own:
+        with config_scope(config):
+            names.append(tokenizers.name_for(provider))
+            assert tokenizers.name_for(provider) == names[-1]
+    names.append(tokenizers.name_for(provider))
+
+    assert len(set(names)) == 3
+    assert [backend.count_tokens("text") for backend in backends] == [5, 7, 11]
+
+
+class TestALibraryInstanceLeavesWithItsTokenizer:
+    def _instance(self, table, services, config, provider) -> str:
+        with config_scope(config), svc_mod.services_scope(services):
+            return table.name_for(provider)
+
+    def _provider(self) -> MagicMock:
+        provider = MagicMock()
+        provider.count_tokens.return_value = 1
+        provider.embed_count_key.return_value = None
+        return provider
+
+    def test_releasing_an_instance_unregisters_its_tokenizer_alone(self):
+        table, provider, config = _ProviderTokenizers(), self._provider(), cfg.model_copy()
+        gone, kept = make_mock_services(), make_mock_services()
+        gone_name = self._instance(table, gone, config, provider)
+        kept_name = self._instance(table, kept, config, provider)
+
+        table.release_instance(gone.serial)
+
+        registered = set(xberg.list_tokenizer_backends())
+        assert gone_name != kept_name
+        assert gone_name not in registered
+        assert kept_name in registered
+        assert table.failures(gone_name) is None
+        assert self._instance(table, kept, config, provider) == kept_name
+        table.release_instance(kept.serial)
+
+    def test_a_collected_instance_leaves_at_the_next_registration(self):
+        table, provider, config = _ProviderTokenizers(), self._provider(), cfg.model_copy()
+        services = make_mock_services()
+        name = self._instance(table, services, config, provider)
+        del services
+        gc.collect()
+
+        kept = make_mock_services()
+        self._instance(table, kept, config, provider)
+
+        assert name not in set(xberg.list_tokenizer_backends())
+        assert name not in table._names[provider].values()
+        table.release_instance(kept.serial)

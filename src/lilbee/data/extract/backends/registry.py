@@ -13,6 +13,9 @@ from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import TYPE_CHECKING, Any
 
+from .embedding import provider_embedders
+from .tokenizer import provider_tokenizers
+
 if TYPE_CHECKING:
     from lilbee.core.config.model import Config
     from lilbee.providers.base import LLMProvider
@@ -119,6 +122,12 @@ def sync_xberg_backend(kind: BackendKind, provider: LLMProvider) -> None:
 
     _load_bindings()
     _registry.sync(kind, provider, cfg)
+
+
+def release_instance_backends(serial: int) -> None:
+    """Unregister the chunking backends of the library instance whose Services hold *serial*."""
+    provider_tokenizers.release_instance(serial)
+    provider_embedders.release_instance(serial)
 
 
 def bind_backend(kind: BackendKind, provider: LLMProvider) -> None:
