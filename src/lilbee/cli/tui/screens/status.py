@@ -39,6 +39,7 @@ from lilbee.cli.tui.mount_guard import MountWhenAttached
 from lilbee.cli.tui.pill import pill
 from lilbee.core.config import cfg
 from lilbee.core.text import strip_control_characters
+from lilbee.data.extract.chunk import chunk_tokens
 from lilbee.data.store import DOCUMENTS_PAGE_DEFAULT, FailedPage, SourceRecord
 from lilbee.data.types import SkippedSource, failed_page_messages
 from lilbee.modelhub.model_info import ModelArchInfo, get_model_architecture
@@ -183,6 +184,7 @@ def _build_config_content(runtime: _Runtime) -> Content:
         _kv_line("Data dir", _collapse_home(cfg.data_dir), _data_dir_pill()),
         _model_line("Chat model", cfg.chat_model, states.get(WorkerRole.CHAT)),
         _model_line("Embed model", cfg.embedding_model, states.get(WorkerRole.EMBED)),
+        _kv_line("Chunk size", f"{chunk_tokens()} tokens"),
         _model_line("Vision model", cfg.vision_model, states.get(WorkerRole.VISION)),
         _model_line("Reranker", cfg.reranker_model, states.get(WorkerRole.RERANK)),
         _kv_line(SCANNED_PAGES_LABEL, scanned_pages_state()),

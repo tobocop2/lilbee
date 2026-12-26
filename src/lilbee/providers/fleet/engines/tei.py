@@ -52,6 +52,7 @@ from lilbee.providers.fleet.model_memory import (
     estimate_hub_encoder,
     estimate_installed_encoder,
 )
+from lilbee.providers.folder_embed_width import folder_model_meta
 from lilbee.providers.roles import RerankMode, RoleTarget, WorkerRole
 
 _VERSION = TEI_VERSION
@@ -348,7 +349,7 @@ class TeiAdapter:
         return False
 
     def model_meta(self, path: Path) -> dict[str, str] | None:
-        return None
+        return folder_model_meta(path)
 
     def assert_loadable(self, repo: str, filename: str, token: HfToken) -> None:
         return None

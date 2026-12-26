@@ -154,6 +154,7 @@ def _counting_services(count_tokens, window: int | None = None):
     svc = MagicMock()
     svc.provider.count_tokens.side_effect = count_tokens
     svc.provider.embed_token_cap.return_value = window
+    svc.provider.embed_train_window.return_value = None
     set_services(svc)
     try:
         yield svc

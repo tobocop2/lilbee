@@ -43,6 +43,7 @@ from lilbee.data.extract.chunk import (
     ChunkLimitError,
     EmbedWarmError,
     check_embed_window,
+    chunk_tokens,
     count_embed_tokens,
 )
 from lilbee.data.extract.document import (
@@ -1156,7 +1157,8 @@ def _overflow_inputs() -> str:
     capped = get_services().provider.embed_token_cap(known_only=True) is not None
     chars = "" if capped else f"max_embed_chars={c.max_embed_chars};"
     return (
-        f"chunk_size={c.chunk_size};{chars}embedding_model={c.embedding_model};num_ctx={c.num_ctx}"
+        f"chunk_size={chunk_tokens()};{chars}"
+        f"embedding_model={c.embedding_model};num_ctx={c.num_ctx}"
     )
 
 
@@ -1569,7 +1571,7 @@ def _require_embedding_model() -> None:
     except WarmTimeoutError as exc:
         check_embed_window(known_only=True)
         config = active_config()
-        raise EmbedWarmError(config.embedding_model, config.chunk_size, exc.wait_s) from exc
+        raise EmbedWarmError(config.embedding_model, chunk_tokens(), exc.wait_s) from exc
     except ProviderError:
         pass
     check_embed_window()

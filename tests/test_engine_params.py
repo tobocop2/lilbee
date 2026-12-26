@@ -346,7 +346,7 @@ class TestEmbedWindowWarning:
         from lilbee.core.health_warnings import WarningCode
 
         monkeypatch.setattr(cfg, "chunk_size", 512)
-        warning = ep.embed_window_warning(504)
+        warning = ep.embed_window_warning(504, 512)
         assert warning is not None
         assert warning.code is WarningCode.EMBED_WINDOW_BELOW_CHUNK
         assert warning.message == (
@@ -358,13 +358,13 @@ class TestEmbedWindowWarning:
         monkeypatch.setattr(cfg, "chunk_size", 512)
         monkeypatch.setattr(cfg, "embedding_model", "nomic-ai/nomic-embed-text-v1.5-GGUF")
         # "search_document: " is 17 characters; with the newline the reserve is 18.
-        assert ep.embed_input_reserve() == 18
-        assert ep.embed_window_warning(529) is not None
-        assert ep.embed_window_warning(530) is None
+        assert ep.embed_input_reserve(cfg) == 18
+        assert ep.embed_window_warning(529, 512) is not None
+        assert ep.embed_window_warning(530, 512) is None
 
     def test_the_remedy_never_names_a_size_below_one(self, monkeypatch) -> None:
         monkeypatch.setattr(cfg, "chunk_size", 512)
-        warning = ep.embed_window_warning(100)
+        warning = ep.embed_window_warning(100, 512)
         assert warning is not None
         assert warning.remedy == "Set chunk_size to 1 or lower."
 
@@ -374,4 +374,40 @@ class TestEmbedWindowWarning:
     ) -> None:
         monkeypatch.setattr(cfg, "chunk_size", 512)
         monkeypatch.setattr(cfg, "embedding_model", "org/repo/e.gguf")  # no document prefix
-        assert ep.embed_window_warning(cap) is None
+        assert ep.embed_window_warning(cap, 512) is None
+
+
+class TestChunkSizeFittedToTheEmbedder:
+    """An unset chunk_size shrinks to fit a small embedder; a set one never changes."""
+
+    @pytest.fixture(autouse=True)
+    def _unset(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(cfg, "data_root", tmp_path)
+        monkeypatch.setattr(cfg, "chunk_size", 512)
+        monkeypatch.setattr(cfg, "embedding_model", "org/repo/e.gguf")
+        monkeypatch.delenv("LILBEE_CHUNK_SIZE", raising=False)
+
+    def test_a_small_window_gets_the_size_that_leaves_the_headroom(self) -> None:
+        assert ep.chunk_size_for(512, cfg) == 512 - ep.INPUT_HEADROOM_TOKENS
+
+    @pytest.mark.parametrize("window", [None, 8192, 521])
+    def test_a_window_that_holds_the_default_or_is_unknown_keeps_it(self, window) -> None:
+        assert ep.chunk_size_for(window, cfg) == 512
+
+    def test_a_window_one_token_short_of_the_default_is_fitted(self) -> None:
+        assert ep.chunk_size_for(520, cfg) == 520 - ep.INPUT_HEADROOM_TOKENS
+
+    def test_a_tiny_window_stops_at_the_smallest_chunk_size(self) -> None:
+        assert ep.chunk_size_for(100, cfg) == 64
+
+    def test_a_size_in_config_toml_stays_even_when_it_equals_the_default(self, tmp_path) -> None:
+        (tmp_path / "config.toml").write_text("chunk_size = 512\n", encoding="utf-8")
+        assert ep.chunk_size_for(512, cfg) == 512
+
+    def test_a_size_in_the_environment_stays(self, monkeypatch) -> None:
+        monkeypatch.setenv("LILBEE_CHUNK_SIZE", "512")
+        assert ep.chunk_size_for(512, cfg) == 512
+
+    def test_a_size_changed_on_the_live_config_stays(self, monkeypatch) -> None:
+        monkeypatch.setattr(cfg, "chunk_size", 600)
+        assert ep.chunk_size_for(512, cfg) == 600

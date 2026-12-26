@@ -340,6 +340,19 @@ class TestChunkBudgetUnderTheEmbedWindow:
         assert (max_size, overlap) == (_BGE_SMALL_CHUNK, _BGE_SMALL_CHUNK // 2)
         assert str(sizing) == _current_provider_sizing()
 
+    def test_an_unset_chunk_size_fits_a_small_embedder(self, monkeypatch, tmp_path, mock_services):
+        from lilbee.core.config import cfg
+        from lilbee.data.extract.chunk import _char_budget, _size_params
+
+        monkeypatch.setattr(cfg, "data_root", tmp_path)
+        monkeypatch.setattr(cfg, "chunk_size", 512)
+        mock_services.provider.embed_token_cap.return_value = _BGE_SMALL_CAP
+        mock_services.provider.embed_train_window.return_value = 512
+        assert _size_params()[0] == 384
+        from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN
+
+        assert _char_budget()[0] == 384 * PROSE_CHARS_PER_TOKEN
+
     def test_wide_window_keeps_chunk_size(self, monkeypatch, mock_services):
         from lilbee.core.config import cfg
         from lilbee.data.extract.chunk import _size_params
