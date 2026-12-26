@@ -250,8 +250,6 @@ class StopWatch:
 
     def _end(self) -> None:
         """End the watch after the signals already written; a limit that counts goes on."""
-        # A signal after the wakeup went back wrote no byte.
-        self._missed = self._handled
         self._writer.close()
         self._ended.wait()
         if self._deadline is None:
@@ -305,8 +303,11 @@ class StopWatch:
             for signum in written or b"":
                 if signum in self._signals:
                     self._stop_for(signum)
-            if written is not None and (written == b"" or _WAKE in written):
-                self._take_missed()
+            if written and _WAKE in written:
+                self._take_missed(self._missed)
+            if written == b"":
+                # A signal after the wakeup went back wrote no byte; every other byte is read now.
+                self._take_missed(self._handled)
             if lost and self._deadline is None:  # pragma: posix only - no terminal on Windows
                 self._start_limit()
                 self._actions.lose_terminal()
@@ -323,10 +324,10 @@ class StopWatch:
         except BlockingIOError:
             return None
 
-    def _take_missed(self) -> None:
-        """Take the signal that wrote no byte, unless a stop began: a byte came before it then."""
-        if self._missed is not None and self._deadline is None:
-            self._stop_for(self._missed)
+    def _take_missed(self, signum: int | None) -> None:
+        """Take a signal that wrote no byte, unless a stop began: a byte came before it then."""
+        if signum is not None and self._deadline is None:
+            self._stop_for(signum)
 
     def _stop_for(self, signum: int) -> None:
         """Start the limit first, so that it counts even if the stop itself fails."""

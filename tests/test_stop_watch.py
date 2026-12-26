@@ -188,6 +188,30 @@ def test_a_signal_that_lands_after_a_read_counts_once(loop, monkeypatch):
     watch._writer.close()
 
 
+def test_a_signal_counts_once_when_the_block_ends_before_the_thread_goes_on(loop, monkeypatch):
+    """The thread has read the first wake byte alone; the signal and the end of the block follow."""
+    events = _Events()
+    watch = _watch(loop, events)
+    read = watch._read
+    woken = threading.Event()
+
+    def slow_read() -> bytes | None:
+        written = read()
+        if written == b"\0":
+            woken.set()
+            assert _until(lambda: watch._writer.fileno() == -1)
+        return written
+
+    monkeypatch.setattr(watch, "_read", slow_read)
+
+    with watch.running():
+        assert woken.wait(5)
+        signal.raise_signal(signal.SIGTERM)
+
+    assert events.seen == [signal.SIGTERM]
+    watch.cancel()
+
+
 @_POSIX
 def test_a_fault_of_the_wait_leaves_the_signals_and_the_limit_working(loop, monkeypatch, caplog):
     def fail(self: object, timeout: float | None) -> bool:
