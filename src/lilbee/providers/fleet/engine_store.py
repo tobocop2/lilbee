@@ -898,13 +898,27 @@ def _move_aside(build: Path, retry: str) -> Path:
     return aside
 
 
+def _aside_slot(aside: Path) -> Path:
+    """The build folder that *aside* was moved from."""
+    return aside.with_name(aside.name[len(_ASIDE_PREFIX) + _SCRATCH_ID_CHARS + 1 :])
+
+
+def _asides_of(build: Path) -> list[Path]:
+    """The folders that were moved aside from *build*."""
+    return [
+        entry
+        for entry in build.parent.iterdir()
+        if entry.name.startswith(_ASIDE_PREFIX) and _aside_slot(entry) == build
+    ]
+
+
 def _restore_aside(aside: Path) -> bool:
     """Give a build that was moved aside its name back.
 
     False when a build has the name, or the folder has no record or no server it can run.
     A read that fails proves neither, so that folder gets its name back.
     """
-    build = aside.with_name(aside.name[len(_ASIDE_PREFIX) + _SCRATCH_ID_CHARS + 1 :])
+    build = _aside_slot(aside)
     if os.path.lexists(build):
         return False
     try:
@@ -1189,7 +1203,7 @@ class EngineStore:
         *,
         wait_s: float = _LOCK_TIMEOUT_S,
     ) -> None:
-        """Delete one build; refuse while *in_use* says a launch uses it.
+        """Delete one build and its set-aside folders; refuse while *in_use* says a launch uses it.
 
         The install lock of the engine is awaited for *wait_s* seconds.
         """
@@ -1217,6 +1231,10 @@ class EngineStore:
             if in_use(engine, version, backend):
                 raise _in_use_error(engine_label(engine, version, backend), _REMOVE_AGAIN)
             try:
+                if target == build:
+                    # Before the build, so that no start restores one after the remove.
+                    for aside in _asides_of(build):
+                        discard_build(aside, _REMOVE_AGAIN)
                 discard_build(target, _REMOVE_AGAIN)
             except FileNotFoundError as exc:
                 raise EngineNotInstalledError(absent) from exc

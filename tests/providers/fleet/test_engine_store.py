@@ -1467,6 +1467,7 @@ def test_the_next_start_restores_a_build_whose_replace_stopped(
     wheel: tuple[Path, str],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     other, other_sha = _rebuilt_pack(store, wheel, tmp_path)
     with monkeypatch.context() as patched:
@@ -1476,8 +1477,10 @@ def test_the_next_start_restores_a_build_whose_replace_stopped(
     assert store.installed() == []
     (store.root / "fx" / ".stage-left").mkdir()
 
-    gone = store.sweep()
+    with caplog.at_level("WARNING"):
+        gone = store.sweep()
 
+    assert caplog.messages == []
     assert [p.name for p in gone] == [".stage-left"]
     assert [b.sha256 for b in store.installed()] == [wheel[1]]
     assert names(store.root / "fx") == ["1-cpu"]
@@ -1746,6 +1749,32 @@ def test_an_old_build_that_cannot_take_a_trash_name_stays_whole(
     assert [b.sha256 for b in store.installed()] == [sha]
     stays = f"lilbee cannot delete {aside}. Correct its permissions; the next start removes it."
     assert caplog.messages == [stays, stays]
+
+
+def test_a_remove_discards_the_set_aside_builds_of_its_slot_only(
+    store: EngineStore,
+    two_packs: tuple[Path, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path, sha = two_packs
+    real = Path.rename
+
+    def rename(source: Path, target: Path) -> Path:
+        if Path(target).name.startswith(".trash-"):
+            raise PermissionError("held")
+        return real(source, target)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "rename", rename)
+        store.install_from_archive(pin(sha), path)
+    other_slot = store.root / "fx" / ".old-0123abcd-2-cpu"
+    other_slot.mkdir()
+
+    store.remove("fx", "1", "cpu", in_use=lambda *_name: False)
+
+    assert names(store.root / "fx") == [other_slot.name]
+    assert store.sweep() == [other_slot]
+    assert store.installed() == []
 
 
 def rewrite_record(build: Path, binary: str) -> None:
