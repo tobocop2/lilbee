@@ -1,0 +1,334 @@
+"""The main, Settings and catalog tab strips: the open tab, its number key and the task count."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from rich.color import Color
+from textual import events
+from textual._xterm_parser import XTermParser
+from textual.geometry import Region
+from textual.widget import Widget
+from textual.widgets import Footer, Input, Tab
+
+from lilbee.app.themes import DARK_THEMES
+from lilbee.cli.tui import messages as msg
+from lilbee.cli.tui.screens.catalog import CatalogScreen
+from lilbee.cli.tui.screens.chat import ChatScreen
+from lilbee.cli.tui.screens.settings import SettingsScreen
+from lilbee.cli.tui.task_queue import TaskType
+from lilbee.cli.tui.widgets.status_bar import ViewTab, ViewTabs
+from lilbee.core.config import cfg
+from tests._async_wait import wait_until
+from tests._lilbee_app_test_host import ready_services
+from tests._tui_census import SurfaceApp, open_surface, settle
+
+MINIMUM_CONTRAST = 3.0
+TALL = (120, 40)
+SHORT = (120, 24)
+# The surface each strip is on, and the selector of its tabs.
+STRIPS: tuple[tuple[type, str], ...] = (
+    (ChatScreen, ".view-tab"),
+    (SettingsScreen, "#settings-tabs Tab"),
+    (CatalogScreen, "#catalog-tabs Tab"),
+)
+
+
+@pytest.fixture(autouse=True)
+def _no_services_or_network(monkeypatch: pytest.MonkeyPatch):
+    for name in (
+        "_fetch_installed_names",
+        "_fetch_families",
+        "_fetch_remote_models",
+        "_fetch_frontier_models",
+        "_ensure_task_initial_fetch",
+    ):
+        monkeypatch.setattr(CatalogScreen, name, lambda *a, **k: None)
+    snapshot = cfg.model_copy()
+    with ready_services():
+        yield
+    for field_name in type(snapshot).model_fields:
+        setattr(cfg, field_name, getattr(snapshot, field_name))
+
+
+def _luminance(color: Color) -> float:
+    def channel(value: int) -> float:
+        scaled = value / 255
+        return scaled / 12.92 if scaled <= 0.03928 else ((scaled + 0.055) / 1.055) ** 2.4
+
+    red, green, blue = color.get_truecolor()
+    return 0.2126 * channel(red) + 0.7152 * channel(green) + 0.0722 * channel(blue)
+
+
+def _contrast(one: Color, other: Color) -> float:
+    high, low = sorted((_luminance(one), _luminance(other)), reverse=True)
+    return (high + 0.05) / (low + 0.05)
+
+
+def _rows(widget: Widget) -> list[str]:
+    size = widget.region.size
+    return [strip.text for strip in widget.render_lines(Region(0, 0, size.width, size.height))]
+
+
+def _tabs(screen: Any, selector: str) -> list[Widget]:
+    return [tab for tab in screen.query(selector) if tab.display]
+
+
+def _pair(screen: Any, selector: str) -> tuple[Widget, Widget]:
+    """The open tab of the strip and one that is not open."""
+    tabs = _tabs(screen, selector)
+    active = [tab for tab in tabs if tab.has_class("-active")]
+    assert len(active) == 1, [tab.id for tab in tabs]
+    inactive = next(tab for tab in tabs if tab is not active[0])
+    return active[0], inactive
+
+
+@pytest.mark.parametrize(("surface", "selector"), STRIPS)
+@pytest.mark.parametrize("size", [TALL, SHORT])
+async def test_the_open_tab_stands_out_from_its_strip_in_every_theme(
+    surface: type, selector: str, size: tuple[int, int]
+) -> None:
+    app = SurfaceApp(surface)
+    async with app.run_test(size=size) as pilot:
+        screen: Any = await open_surface(pilot, app)
+        assert DARK_THEMES
+        failures: list[str] = []
+        for theme in DARK_THEMES:
+            app.theme = theme
+            await settle(pilot)
+            active, inactive = _pair(screen, selector)
+            label_row = active.region.bottom - 1
+            stripe = screen.get_style_at(active.region.x, label_row)
+            strip = screen.get_style_at(inactive.region.right - 1, label_row).bgcolor
+            label = screen.get_style_at(active.region.x + 3, label_row)
+            page = screen.get_style_at(active.region.x + 1, label_row).bgcolor
+            checks = {
+                "stripe": _contrast(stripe.color, strip),
+                "label": _contrast(label.color, page),
+            }
+            if size == TALL:
+                edge = screen.get_style_at(active.region.x + 1, active.region.y)
+                checks["edge"] = _contrast(edge.color, strip)
+            failures += [
+                f"{theme} {name} {ratio:.2f}"
+                for name, ratio in checks.items()
+                if ratio < MINIMUM_CONTRAST
+            ]
+            assert page != strip, theme
+        assert not failures, failures
+
+
+@pytest.mark.parametrize(("surface", "selector"), STRIPS)
+async def test_the_open_tab_has_a_stripe_and_a_raised_edge(surface: type, selector: str) -> None:
+    app = SurfaceApp(surface)
+    async with app.run_test(size=TALL) as pilot:
+        screen: Any = await open_surface(pilot, app)
+        active, inactive = _pair(screen, selector)
+        edge, labels = _rows(active)
+        assert set(edge) == {"▄"}
+        assert labels.startswith("▎")
+        other_edge, other_labels = _rows(inactive)
+        assert set(other_edge) == {" "}
+        assert other_labels.startswith("▏")
+
+
+@pytest.mark.parametrize(("surface", "selector"), STRIPS)
+async def test_a_short_terminal_drops_the_raised_edge(surface: type, selector: str) -> None:
+    app = SurfaceApp(surface)
+    async with app.run_test(size=SHORT) as pilot:
+        screen: Any = await open_surface(pilot, app)
+        active, _ = _pair(screen, selector)
+        assert active.region.height == 1
+        assert _rows(active)[0].startswith("▎")
+        await pilot.resize_terminal(*TALL)
+        assert await wait_until(pilot, lambda: active.region.height == 2)
+
+
+@pytest.mark.parametrize(("surface", "selector"), STRIPS)
+async def test_a_terminal_without_block_glyphs_draws_box_rails(
+    monkeypatch: pytest.MonkeyPatch, surface: type, selector: str
+) -> None:
+    monkeypatch.setattr("lilbee.cli.tui.app.draws_block_glyphs", lambda *a: False)
+    app = SurfaceApp(surface)
+    async with app.run_test(size=TALL) as pilot:
+        screen: Any = await open_surface(pilot, app)
+        active, inactive = _pair(screen, selector)
+        edge, labels = _rows(active)
+        assert "─" in edge and "▄" not in edge
+        assert labels.startswith("│")
+        assert _rows(inactive)[1].startswith("│")
+
+
+async def test_each_main_tab_shows_its_number() -> None:
+    cfg.wiki = False
+    app = SurfaceApp(ChatScreen)
+    async with app.run_test(size=TALL) as pilot:
+        screen: Any = await open_surface(pilot, app)
+        shown = [str(tab.render()) for tab in _tabs(screen, ".view-tab")]
+        assert shown == [f"{i} {name}" for i, name in enumerate(msg.get_nav_views(), start=1)]
+        cfg.wiki = True
+        app.settings_changed_signal.publish(("wiki", True))
+        assert await wait_until(
+            pilot,
+            lambda: [str(t.render()) for t in _tabs(screen, ".view-tab")]
+            == [f"{i} {name}" for i, name in enumerate(msg.get_nav_views(), start=1)],
+        )
+        assert str(screen.query_one("#view-tab-fleet", ViewTab).render()) == "7 Fleet"
+
+
+async def test_the_footer_shows_the_key_form_of_the_numbers() -> None:
+    app = SurfaceApp(ChatScreen)
+    async with app.run_test(size=(200, 40)) as pilot:
+        screen: Any = await open_surface(pilot, app)
+        footer = screen.query_one(Footer)
+        text = " ".join(row for child in footer.query("FooterKey") for row in _rows(child))
+        assert msg.NAV_JUMP_KEYS in text, text
+
+
+async def test_the_number_key_opens_the_tab() -> None:
+    cfg.wiki = False
+    app = SurfaceApp(ChatScreen)
+    async with app.run_test(size=TALL) as pilot:
+        await open_surface(pilot, app)
+        for number, view in ((4, "Settings"), (2, msg.CATALOG_VIEW), (1, msg.DEFAULT_VIEW)):
+            await pilot.press(f"alt+{number}")
+            assert await wait_until(pilot, lambda: app.active_view == view)
+            await settle(pilot)
+
+
+async def test_a_number_past_the_last_tab_does_nothing() -> None:
+    cfg.wiki = False
+    app = SurfaceApp(ChatScreen)
+    async with app.run_test(size=TALL) as pilot:
+        await open_surface(pilot, app)
+        await pilot.press("alt+8")
+        await settle(pilot)
+        assert app.active_view == msg.DEFAULT_VIEW
+
+
+def _terminal_keys(sequence: str) -> list[events.Key]:
+    """The key events the terminal reader makes of *sequence*."""
+    return [e for e in XTermParser().feed(sequence) if isinstance(e, events.Key)]
+
+
+def test_the_terminal_reader_gives_alt_and_a_number_a_printable_character() -> None:
+    (key,) = _terminal_keys("\x1b4")
+    assert (key.key, key.character) == ("alt+4", "4")
+
+
+async def test_the_number_key_writes_nothing_into_the_chat_prompt() -> None:
+    cfg.wiki = False
+    app = SurfaceApp(ChatScreen)
+    async with app.run_test(size=TALL) as pilot:
+        screen: Any = await open_surface(pilot, app)
+        prompt = screen.query_one("#chat-input")
+        prompt.focus()
+        await pilot.press("a")
+        app.post_message(_terminal_keys("\x1b2")[0])
+        assert await wait_until(pilot, lambda: app.active_view == msg.CATALOG_VIEW)
+        assert prompt.value == "a"
+
+
+async def test_the_number_key_writes_nothing_over_a_dialog() -> None:
+    from lilbee.cli.tui.widgets.confirm_dialog import ConfirmDialog
+
+    app = SurfaceApp(SettingsScreen)
+    async with app.run_test(size=TALL) as pilot:
+        await open_surface(pilot, app)
+        await app.push_screen(ConfirmDialog("title", "message"))
+        await settle(pilot)
+        await pilot.press("alt+2")
+        await settle(pilot)
+        assert isinstance(app.screen, ConfirmDialog)
+
+
+async def test_the_number_key_writes_nothing_into_the_catalog_search() -> None:
+    app = SurfaceApp(CatalogScreen)
+    async with app.run_test(size=TALL) as pilot:
+        screen: Any = await open_surface(pilot, app)
+        await pilot.press("slash")
+        search = screen.query_one("#catalog-search", Input)
+        assert await wait_until(pilot, lambda: app.focused is search)
+        app.post_message(_terminal_keys("\x1b4")[0])
+        assert await wait_until(pilot, lambda: app.active_view == "Settings")
+        assert search.value == ""
+
+
+async def test_plain_numbers_still_pick_the_catalog_tab() -> None:
+    app = SurfaceApp(CatalogScreen)
+    async with app.run_test(size=TALL) as pilot:
+        screen: Any = await open_surface(pilot, app)
+        await pilot.press("3")
+        embed = screen.query("#catalog-tabs Tab")[2]
+        assert await wait_until(pilot, lambda: embed.has_class("-active"))
+        assert app.active_view == msg.DEFAULT_VIEW
+
+
+async def test_the_number_keys_are_not_kept_for_the_chat_prompt_at_the_gate() -> None:
+    app = SurfaceApp(ChatScreen)
+    app._type_ahead = []
+    assert app._keep_for_the_prompt(_terminal_keys("\x1b2")[0]) is False
+    assert app._type_ahead == []
+
+
+async def test_tasks_shows_how_many_tasks_run() -> None:
+    app = SurfaceApp(ChatScreen)
+    async with app.run_test(size=TALL) as pilot:
+        screen: Any = await open_surface(pilot, app)
+        tab = screen.query_one("#view-tab-tasks", ViewTab)
+        queue = app.task_bar.queue
+        number = msg.get_nav_views().index(msg.TASKS_VIEW) + 1
+        plain = f"{number} {msg.TASKS_VIEW}"
+        first = queue.enqueue(lambda: None, "one", TaskType.SYNC)
+        queue.enqueue(lambda: None, "two", TaskType.CRAWL)
+        queue.advance(TaskType.SYNC)
+        queue.advance(TaskType.CRAWL)
+        assert await wait_until(pilot, lambda: str(tab.render()) == f"{plain} (2)")
+        queue.complete_task(first)
+        assert await wait_until(pilot, lambda: str(tab.render()) == f"{plain} (1)")
+        for task in queue.active_tasks:
+            queue.complete_task(task.task_id)
+        assert await wait_until(pilot, lambda: str(tab.render()) == plain)
+
+
+@pytest.mark.parametrize("size", [(80, 24), (80, 40)])
+async def test_every_main_tab_fits_in_80_columns(size: tuple[int, int]) -> None:
+    cfg.wiki = True
+    app = SurfaceApp(ChatScreen)
+    async with app.run_test(size=size) as pilot:
+        screen: Any = await open_surface(pilot, app)
+        queue = app.task_bar.queue
+        queue.enqueue(lambda: None, "one", TaskType.SYNC)
+        queue.advance(TaskType.SYNC)
+        tab = screen.query_one("#view-tab-tasks", ViewTab)
+        assert await wait_until(pilot, lambda: "(1)" in str(tab.render()))
+        tabs = _tabs(screen, ".view-tab")
+        assert len(tabs) == len(msg.ALL_NAV_VIEWS)
+        assert max(t.region.right for t in tabs) <= 80
+
+
+async def test_the_open_tab_stays_on_screen_when_the_strip_is_too_narrow() -> None:
+    cfg.wiki = True
+    app = SurfaceApp(ChatScreen)
+    async with app.run_test(size=(80, 40)) as pilot:
+        screen: Any = await open_surface(pilot, app)
+        await pilot.resize_terminal(40, 40)
+        tabs = screen.query_one(ViewTabs)
+        tabs.active_view = msg.SESSIONS_VIEW
+        last = screen.query_one("#view-tab-sessions", ViewTab)
+        row = screen.query_one("#view-tabs-row")
+        assert await wait_until(
+            pilot, lambda: row.region.x <= last.region.x and last.region.right <= row.region.right
+        )
+
+
+@pytest.mark.parametrize(("surface", "selector"), STRIPS[1:])
+async def test_a_click_opens_a_sub_tab(surface: type, selector: str) -> None:
+    app = SurfaceApp(surface)
+    async with app.run_test(size=TALL) as pilot:
+        screen: Any = await open_surface(pilot, app)
+        _, inactive = _pair(screen, selector)
+        assert isinstance(inactive, Tab)
+        await pilot.click(f"#{inactive.id}")
+        assert await wait_until(pilot, lambda: inactive.has_class("-active"))

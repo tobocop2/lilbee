@@ -3895,9 +3895,7 @@ class TestViewTabsWikiVisibility:
             await await_chat(app, pilot)
             await pilot.pause()
             wiki_tab = app.screen.query_one("#view-tab-wiki", ViewTab)
-            wiki_sep = app.screen.query_one("#view-tab-sep-wiki")
             assert wiki_tab.display is False
-            assert wiki_sep.display is False
 
 
 class TestViewTabs:
@@ -4130,29 +4128,6 @@ class LilbeeAppHostViewTabs:
                 f"exactly one tab should carry the active marker, got {len(active)}"
             )
             assert active[0].view_name == app.active_view
-
-    async def test_view_tabs_dot_separators(self) -> None:
-        """Inactive tabs should be separated by dot characters."""
-        cfg.chat_model = TEST_LOCAL_REF
-        cfg.embedding_model = TEST_EMBED_REF
-        from lilbee.cli.tui.app import LilbeeApp
-        from lilbee.cli.tui.screens.chat import ChatScreen
-        from lilbee.cli.tui.widgets.status_bar import ViewTab
-
-        app = LilbeeApp()
-        async with app.run_test() as pilot:
-            await await_chat(app, pilot)
-            await pilot.pause()
-            while not isinstance(app.screen, ChatScreen):
-                app.pop_screen()
-                await pilot.pause()
-            seps = list(app.screen.query(".view-tab-sep"))
-            tabs = list(app.screen.query(ViewTab))
-            assert tabs, "ViewTabs should mount per-view ViewTab labels"
-            assert len(seps) == len(tabs) - 1, (
-                f"separator count must be tabs-1; got {len(seps)} for {len(tabs)} tabs"
-            )
-
 
 class TestPill:
     def test_pill_from_string(self) -> None:

@@ -93,6 +93,8 @@ _GATE_BLOCKED_ACTIONS = frozenset(
 )
 # Textual's default screen, then the current view; anything higher is pushed over the view.
 _VIEW_DEPTH = 2
+# One key per tab: alt and the number the tab shows.
+_JUMP_KEYS = tuple(f"alt+{number}" for number in range(1, len(msg.ALL_NAV_VIEWS) + 1))
 
 
 class TypeAheadKey(StrEnum):
@@ -199,6 +201,7 @@ class LilbeeApp(App[None]):
 
     TITLE = "lilbee"
     CSS_PATH = Path(__file__).parent / "app.tcss"
+    TAB_CSS_PATH = Path(__file__).parent / "widgets" / "tab_strip.tcss"
     # Restates Textual's own block-based borders in box-drawing. Loaded only
     # where the terminal needs it; see __init__.
     SAFE_CSS_PATH = Path(__file__).parent / "app_safe.tcss"
@@ -206,6 +209,8 @@ class LilbeeApp(App[None]):
     # Under 100 columns a screen gets "-narrow" and from 100 to 119 "-medium"; app.tcss shortens
     # the tab strip by either class. Other screens read only "-narrow".
     HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (100, "-medium"), (120, "-wide")]  # noqa: RUF012
+    # Under 30 rows the tab strips drop their raised edge and give the row to the page.
+    VERTICAL_BREAKPOINTS = [(0, "-short"), (30, "-tall")]  # noqa: RUF012
     COMMANDS = {LilbeeCommandProvider}  # noqa: RUF012
 
     # The app row is [ and ] to move between views, plus Help and Quit. Every
@@ -239,6 +244,20 @@ class LilbeeApp(App[None]):
         # something the tab strip cannot, and nothing else on screen says so.
         Binding("ctrl+g", "toggle_fleet", "Fleet", show=True, priority=True),
         Binding("ctrl+o", "toggle_sessions", "Sessions", show=True, priority=True),
+        # priority=True so a focused text field gets no digit from the key. The footer
+        # shows the first of them for all.
+        *(
+            Binding(
+                key,
+                f"jump_view({number})",
+                msg.NAV_JUMP_DESCRIPTION,
+                show=number == 1,
+                key_display=msg.NAV_JUMP_KEYS,
+                group=_NAV_GROUP,
+                priority=True,
+            )
+            for number, key in enumerate(_JUMP_KEYS, start=1)
+        ),
         # priority=True so a focused TextArea cannot swallow the bracket
         # under stress (multi-key send-keys etc.); type literal brackets
         # via Shift+[ / Shift+] which produce { / } and bypass these.
@@ -297,7 +316,7 @@ class LilbeeApp(App[None]):
         self._eight_bit_filter = (
             EightBitPalette() if needs_eight_bit(color_system, term_program) else None
         )
-        css: list[str | PurePath] = [self.CSS_PATH]
+        css: list[str | PurePath] = [self.CSS_PATH, self.TAB_CSS_PATH]
         if self._plain_glyphs:
             css.append(self.SAFE_CSS_PATH)
         super().__init__(css_path=css)
@@ -412,6 +431,8 @@ class LilbeeApp(App[None]):
         prompt some steps later, and a key routed in that gap reaches no input.
         """
         if self._type_ahead is None or event.is_forwarded:
+            return False
+        if isinstance(event, events.Key) and event.key in _JUMP_KEYS:
             return False
         piece: str | TypeAheadKey
         if isinstance(event, events.Key) and event.is_printable and event.character:
@@ -1454,6 +1475,16 @@ class LilbeeApp(App[None]):
         view_names = msg.get_nav_views()
         current_idx = view_names.index(self.active_view)
         self.switch_view(view_names[(current_idx - 1) % len(view_names)])
+
+    def action_jump_view(self, number: int) -> None:
+        """Open the view whose tab shows *number*.
+
+        The action runs even where it opens nothing, so the key never types its digit.
+        """
+        views = msg.get_nav_views()
+        if number > len(views) or self.screen.is_modal or self._gate_is_showing():
+            return
+        self.switch_view(views[number - 1])
 
     def action_nav_next(self) -> None:
         """Navigate to next view (] key)."""

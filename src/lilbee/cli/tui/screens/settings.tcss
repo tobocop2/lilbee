@@ -117,27 +117,6 @@ SettingsScreen {
         padding: 0 1;
     }
 
-    /* Settings sub-tabs: bold $primary text on a $surface background pill
-     * for the active tab, dim text for inactive. Top-level ViewTabs share
-     * this aesthetic so navigation reads the same at both levels.
-     */
-    #settings-tabs Tab {
-        padding: 0 2;
-        color: $text-muted;
-    }
-    #settings-tabs Tab.-active {
-        color: $primary;
-        text-style: bold;
-        background: $surface;
-    }
-    #settings-tabs Tabs:focus Tab.-active {
-        color: $accent;
-        text-style: bold underline;
-    }
-    #settings-tabs Underline {
-        color: $primary;
-    }
-
     .api-keys-warning {
         color: $warning;
         text-style: italic;

@@ -1,0 +1,106 @@
+/* One tab style for the main strip, the Settings strip and the catalog strip: the open tab is a
+ * raised block with a stripe on its left and the page background, on a darker strip. */
+
+ViewTabs,
+#settings-tabs > ContentTabs,
+#catalog-tabs > ContentTabs {
+    background: $background-darken-2;
+}
+
+/* A strip is two rows high: the raised edge of the open tab, then the labels. */
+ViewTabs,
+ViewTabs > Horizontal,
+#settings-tabs > ContentTabs,
+#catalog-tabs > ContentTabs {
+    height: 2;
+}
+
+#settings-tabs Underline,
+#catalog-tabs Underline {
+    display: none;
+}
+
+.view-tab,
+#settings-tabs Tab,
+#catalog-tabs Tab {
+    width: auto;
+    height: 2;
+    padding: 0 2;
+    color: $text-muted;
+    background: transparent;
+    border-top: blank;
+    border-left: vkey $foreground 30%;
+}
+
+.view-tab:hover,
+#settings-tabs Tab:hover,
+#catalog-tabs Tab:hover {
+    color: $foreground;
+    text-style: bold;
+}
+
+.view-tab.-active,
+#settings-tabs Tab.-active,
+#catalog-tabs Tab.-active {
+    color: $foreground;
+    text-style: bold;
+    background: $background;
+    border-top: block $primary;
+    border-left: wide $primary;
+}
+
+#settings-tabs Tabs:focus Tab.-active,
+#catalog-tabs Tabs:focus Tab.-active {
+    color: $foreground;
+    text-style: bold underline;
+    background: $background;
+}
+
+/* The pills after the main tabs share the label row. */
+ViewTabs #view-tabs-trailing {
+    margin-top: 1;
+}
+
+/* Under 120 columns the tabs give up padding, so the main strip fits in 80 columns. */
+Screen.-medium .view-tab,
+Screen.-medium #settings-tabs Tab,
+Screen.-medium #catalog-tabs Tab {
+    padding: 0 1;
+}
+
+Screen.-narrow .view-tab {
+    padding: 0;
+}
+
+Screen.-narrow .view-tab.-active {
+    padding: 0 1 0 0;
+}
+
+Screen.-narrow #settings-tabs Tab,
+Screen.-narrow #catalog-tabs Tab {
+    padding: 0 1;
+}
+
+/* A short terminal keeps its rows for the page: the strips lose the raised edge. */
+Screen.-short ViewTabs,
+Screen.-short ViewTabs > Horizontal,
+Screen.-short #settings-tabs > ContentTabs,
+Screen.-short #catalog-tabs > ContentTabs,
+Screen.-short .view-tab,
+Screen.-short #settings-tabs Tab,
+Screen.-short #catalog-tabs Tab {
+    height: 1;
+}
+
+Screen.-short .view-tab,
+Screen.-short .view-tab.-active,
+Screen.-short #settings-tabs Tab,
+Screen.-short #settings-tabs Tab.-active,
+Screen.-short #catalog-tabs Tab,
+Screen.-short #catalog-tabs Tab.-active {
+    border-top: none;
+}
+
+Screen.-short ViewTabs #view-tabs-trailing {
+    margin-top: 0;
+}

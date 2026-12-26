@@ -167,14 +167,17 @@ async def test_a_tab_label_keeps_one_space_each_side_when_the_screen_is_narrow(
         await await_chat(app, pilot)
         tabs = [tab for tab in app.screen.query_one(ViewTabs).query(ViewTab) if tab.display]
         assert tabs
-        assert [tab.region.width for tab in tabs] == [len(tab.view_name) + 2 for tab in tabs]
+        # A rail, the label and, on the open tab, one space after it.
+        assert [tab.region.width for tab in tabs] == [
+            len(str(tab.render())) + (2 if tab.has_class("-active") else 1) for tab in tabs
+        ]
         await pilot.resize_terminal(140, 24)
         assert await wait_until(
-            pilot, lambda: all(tab.region.width == len(tab.view_name) + 4 for tab in tabs)
+            pilot, lambda: all(tab.region.width == len(str(tab.render())) + 5 for tab in tabs)
         )
 
 
-@pytest.mark.parametrize(("width", "pad"), [(80, 2), (100, 2), (119, 2), (120, 4), (140, 4)])
+@pytest.mark.parametrize(("width", "pad"), [(100, 3), (119, 3), (120, 5), (140, 5)])
 async def test_a_tab_is_its_label_plus_the_padding_of_its_width_band(
     _patch_chat_setup, width: int, pad: int
 ) -> None:
@@ -186,9 +189,9 @@ async def test_a_tab_is_its_label_plus_the_padding_of_its_width_band(
         tabs = [tab for tab in app.screen.query_one(ViewTabs).query(ViewTab) if tab.display]
         assert tabs
         assert await wait_until(
-            pilot, lambda: all(tab.region.width == len(tab.view_name) + pad for tab in tabs)
+            pilot, lambda: all(tab.region.width == len(str(tab.render())) + pad for tab in tabs)
         )
-        assert [tab.region.width for tab in tabs] == [len(tab.view_name) + pad for tab in tabs]
+        assert [tab.region.width for tab in tabs] == [len(str(tab.render())) + pad for tab in tabs]
 
 
 def _chat_role_views(engine: str | None) -> list[RoleView]:

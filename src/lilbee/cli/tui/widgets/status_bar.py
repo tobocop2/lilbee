@@ -13,6 +13,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Horizontal
 from textual.content import Content
+from textual.message import Message
 from textual.reactive import reactive
 from textual.widget import Widget
 from textual.widgets import Label, Static
@@ -21,8 +22,8 @@ from textual.worker import Worker, get_current_worker
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.engine_mark import engine_pill
 from lilbee.cli.tui.mount_guard import CallWhileOpen, MountWhenAttached
-from lilbee.cli.tui.pill import DOT_SEP, pill
-from lilbee.cli.tui.thread_safe import call_from_thread
+from lilbee.cli.tui.pill import pill
+from lilbee.cli.tui.thread_safe import call_from_thread, post_from_thread
 from lilbee.core.config import cfg
 from lilbee.providers.roles import WorkerRole
 
@@ -47,9 +48,8 @@ class ViewTab(Label, can_focus=True):
     """A focusable, clickable tab label inside ViewTabs.
 
     Owns its `view_name`. Click and Enter / Space when focused both
-    fire the app's view switcher. Active and focus styling are
-    handled in status_bar.tcss via the ``-active`` and ``:focus``
-    pseudo-classes.
+    fire the app's view switcher. Active and hover styling are in
+    tab_strip.tcss.
     """
 
     app: LilbeeApp  # type: ignore[assignment]
@@ -62,23 +62,13 @@ class ViewTab(Label, can_focus=True):
     def __init__(self, view_name: str) -> None:
         # The label is there from the first layout: a tab built empty measures zero wide,
         # and the layout pass that already ran does not always measure it again.
-        super().__init__(
-            Content.styled(view_name, "dim"),
-            id=f"view-tab-{view_name.lower()}",
-            classes="view-tab",
-        )
+        super().__init__(view_name, id=f"view-tab-{view_name.lower()}", classes="view-tab")
         self.view_name = view_name
 
-    def set_active(self, active: bool) -> None:
-        self.set_class(active, "-active")
-        if active:
-            # Bold $primary on a $surface background pill, mirroring the
-            # Settings sub-tab aesthetic (#settings-tabs Tab.-active in
-            # screens/settings.tcss). Background comes from the .-active
-            # CSS class so the pill fills the padded label region.
-            self.update(Content.styled(self.view_name, "bold $primary"))
-        else:
-            self.update(Content.styled(self.view_name, "dim"))
+    def show_label(self, number: int, count: int) -> None:
+        """Show the tab's number, its name and, above zero, *count* in brackets."""
+        template = msg.TAB_LABEL_COUNT if count else msg.TAB_LABEL
+        self.update(template.format(number=number, name=self.view_name, count=count))
 
     def on_click(self) -> None:
         self._switch()
@@ -95,6 +85,9 @@ class ViewTabs(CallWhileOpen, MountWhenAttached, Widget):
 
     app: LilbeeApp  # type: ignore[assignment]
 
+    class TasksChanged(Message):
+        """The task queue changed."""
+
     # NOTE: no ``dock: bottom`` here. ViewTabs is always mounted inside a
     # ``BottomBars`` container that owns the dock; multiple dock-bottom
     # siblings overlap at the same row in Textual (see BottomBars docstring).
@@ -106,15 +99,8 @@ class ViewTabs(CallWhileOpen, MountWhenAttached, Widget):
         # Compose every nav view including Wiki; visibility is toggled at
         # runtime via _apply_wiki_visibility so the user can flip the wiki
         # setting without restarting.
-        all_views = list(msg.ALL_NAV_VIEWS)
         with Horizontal(id="view-tabs-row"):
-            for i, name in enumerate(all_views):
-                if i > 0:
-                    yield Static(
-                        DOT_SEP,
-                        classes="view-tab-sep",
-                        id=f"view-tab-sep-{name.lower()}",
-                    )
+            for name in msg.ALL_NAV_VIEWS:
                 yield ViewTab(name)
             yield Static(id="view-tabs-trailing")
 
@@ -128,12 +114,26 @@ class ViewTabs(CallWhileOpen, MountWhenAttached, Widget):
     def on_mount(self) -> None:
         self.active_view = self.app.active_view
         self.app.settings_changed_signal.subscribe(self, self._on_settings_changed)
+        self.app.task_bar.queue.subscribe(self._on_queue_change)
         self._resolve_lilbee_label()
         self._resolve_chat_engine()
         self._apply_wiki_visibility()
         # The initial paint is deferred: query() during on_mount can no-op while
         # ViewTab children are still completing their mount cycle.
         self.call_after_refresh(self._refresh)
+
+    def on_unmount(self) -> None:
+        self.app.task_bar.queue.unsubscribe(self._on_queue_change)
+
+    def on_resize(self) -> None:
+        self.call_after_refresh(self._show_active_tab)
+
+    def _on_queue_change(self) -> None:
+        """Queue subscriber, called from any thread."""
+        post_from_thread(self, self.TasksChanged())
+
+    def on_view_tabs_tasks_changed(self) -> None:
+        self._label_tabs()
 
     def watch_active_view(self, value: str) -> None:
         self._refresh()
@@ -146,6 +146,7 @@ class ViewTabs(CallWhileOpen, MountWhenAttached, Widget):
         key, _value = payload
         if key == "wiki":
             self._apply_wiki_visibility()
+            self._label_tabs()
             return
         if key in _ENGINE_PILL_KEYS:
             self._resolve_chat_engine()
@@ -191,8 +192,26 @@ class ViewTabs(CallWhileOpen, MountWhenAttached, Widget):
         if not self.is_mounted:
             return
         for tab in self.query(ViewTab):
-            tab.set_active(tab.view_name == self.active_view)
+            tab.set_class(tab.view_name == self.active_view, "-active")
+        self._label_tabs()
         self._update_trailing()
+        self.call_after_refresh(self._show_active_tab)
+
+    def _label_tabs(self) -> None:
+        """Number the tabs in the order of the views in use, with the count of running tasks."""
+        views = msg.get_nav_views()
+        running = len(self.app.task_bar.queue.active_tasks)
+        for tab in self.query(ViewTab):
+            if tab.view_name in views:
+                count = running if tab.view_name == msg.TASKS_VIEW else 0
+                tab.show_label(views.index(tab.view_name) + 1, count)
+
+    def _show_active_tab(self) -> None:
+        """Scroll the row so the open tab stays on screen."""
+        active = self.query("ViewTab.-active")
+        if active:
+            row = self.query_one("#view-tabs-row", Horizontal)
+            row.scroll_to_widget(active.first(), animate=False, force=True)
 
     def _update_trailing(self) -> None:
         from lilbee.catalog import display_label_for_ref

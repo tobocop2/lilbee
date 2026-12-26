@@ -404,42 +404,14 @@ def _shown(screen: Any, selector: str) -> list[str | None]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("width", "dots"), [(80, False), (100, False), (119, False), (120, True)])
-async def test_the_tab_dots_show_from_120_columns_and_hide_below(width: int, dots: bool) -> None:
-    cfg.wiki = True
-    app = SurfaceApp(ChatScreen)
-    async with app.run_test(size=(width, 24)) as pilot:
-        screen: Any = await open_surface(pilot, app)
-        assert bool(_shown(screen, ".view-tab-sep")) is dots
-        if dots:
-            assert len(_shown(screen, ".view-tab-sep")) == len(screen.query(ViewTab)) - 1
-
-
-@pytest.mark.asyncio
-async def test_the_tab_dots_follow_a_resize() -> None:
-    cfg.wiki = True
-    app = SurfaceApp(ChatScreen)
-    async with app.run_test(size=(120, 24)) as pilot:
-        screen: Any = await open_surface(pilot, app)
-        assert _shown(screen, ".view-tab-sep")
-        await pilot.resize_terminal(80, 24)
-        assert await wait_until(pilot, lambda: not _shown(screen, ".view-tab-sep"))
-        await pilot.resize_terminal(120, 24)
-        assert await wait_until(pilot, lambda: bool(_shown(screen, ".view-tab-sep")))
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("width", [80, 120])
 @pytest.mark.parametrize("wiki", [True, False])
-async def test_the_wiki_tab_and_its_dot_follow_the_wiki_setting(width: int, wiki: bool) -> None:
+async def test_the_wiki_tab_follows_the_wiki_setting(width: int, wiki: bool) -> None:
     cfg.wiki = wiki
     app = SurfaceApp(ChatScreen)
     async with app.run_test(size=(width, 24)) as pilot:
         screen: Any = await open_surface(pilot, app)
         assert ("view-tab-wiki" in _shown(screen, ".view-tab")) is wiki
-        if width >= 120:
-            assert ("view-tab-sep-wiki" in _shown(screen, ".view-tab-sep")) is wiki
-            assert _shown(screen, ".view-tab-sep")
 
 
 class _PickerHost(LilbeeAppHost):

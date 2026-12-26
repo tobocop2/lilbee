@@ -84,6 +84,17 @@ contrast and layering are the same either way.
   `COLORTERM` from Terminal.app tells the remote to send color the terminal
   will render as garbage. Left alone, SSH from Terminal.app is already correct.
 
+### Tabs
+
+The strip at the top has one tab for each screen. The open tab is a raised block
+with a stripe on its left. Each tab shows a number, and `Alt` with that number
+opens it. `[` and `]` move to the tab before and after. A click opens a tab too.
+The Tasks tab shows the number of tasks that run.
+
+macOS Terminal and iTerm2 send `Alt` only when you set the Option key as the meta
+key. On a terminal with fewer than 30 rows, the raised edge of the tabs is not
+drawn.
+
 ### First run
 
 A fresh install opens on the model catalog. Each card carries a fit chip that

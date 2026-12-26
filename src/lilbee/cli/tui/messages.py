@@ -801,6 +801,7 @@ COMPAT_MODAL_BODY = (
 PULL_UNSUPPORTED_ARCH = "No engine on this computer supports architecture {arch}."
 DEFAULT_VIEW = "Chat"
 CATALOG_VIEW = "Catalog"
+TASKS_VIEW = "Tasks"
 WIKI_VIEW = "Wiki"
 FLEET_VIEW = "Fleet"
 SESSIONS_VIEW = "Sessions"
@@ -888,11 +889,19 @@ ALL_NAV_VIEWS: tuple[str, ...] = (
     CATALOG_VIEW,
     "Status",
     "Settings",
-    "Tasks",
+    TASKS_VIEW,
     WIKI_VIEW,
     FLEET_VIEW,
     SESSIONS_VIEW,
 )
+
+
+# A tab shows its number, and the count of running tasks in brackets.
+TAB_LABEL = "{number} {name}"
+TAB_LABEL_COUNT = "{number} {name} ({count})"
+# The footer text for the keys that open a tab by its number.
+NAV_JUMP_KEYS = "alt+number"
+NAV_JUMP_DESCRIPTION = "Tabs"
 
 
 def get_nav_views() -> list[str]:

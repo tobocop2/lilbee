@@ -8,9 +8,6 @@ terminal.
 
 from textual.content import Content
 
-DOT_SEP = " · "  # middle-dot separator for inline dividers
-
-
 def pill(text: Content | str, background: str, foreground: str) -> Content:
     """Format *text* as a colored pill badge: the label on a ``{background}`` fill.
 

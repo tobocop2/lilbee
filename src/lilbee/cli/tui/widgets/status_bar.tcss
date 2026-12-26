@@ -1,16 +1,11 @@
 ViewTabs {
-    height: 1;
     width: 100%;
-    /* No strip background: inherit the screen's $background so the
-     * active tab's $surface pill pops against it the same way Settings
-     * sub-tabs do. With background: $surface here the active pill would
-     * be invisible against the strip. */
-    background: transparent;
 }
 
+/* The row scrolls to the open tab when the tabs are wider than the strip. */
 ViewTabs > Horizontal {
-    height: 1;
     width: 100%;
+    overflow: hidden;
 }
 
 ViewTabs Static {
@@ -22,27 +17,4 @@ ViewTabs #view-tabs-trailing {
     width: 1fr;
     text-wrap: nowrap;
     text-overflow: ellipsis;
-}
-
-.view-tab {
-    width: auto;
-    padding: 0 2;
-}
-
-.view-tab:hover {
-    text-style: bold;
-}
-
-/* Active tab gets the same highlighted pill as Settings sub-tabs
- * (#settings-tabs Tab.-active in screens/settings.tcss). The pill is the
- * SOLE indicator of which tab is current. No :focus override layered on
- * top: a mouse click and a keyboard > / < cycle produce the exact same
- * visual, no second highlight when the tab also has keyboard focus. */
-.view-tab.-active {
-    background: $surface;
-}
-
-.view-tab-sep {
-    width: auto;
-    color: $text-muted;
 }
