@@ -6,7 +6,6 @@ from unittest.mock import patch
 
 import pytest
 from litestar import get
-from litestar.testing import create_test_client
 
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.engines.choice import NoEngineError
@@ -14,6 +13,7 @@ from lilbee.server import app as app_module
 from lilbee.server.app import create_app
 from lilbee.server.route_names import name_routes
 from lilbee.server.routes import search as search_routes
+from tests._litestar_test_client import create_test_client
 
 _TEXT = "For chat: No installed engine loads the mlx format. Run lilbee engine list."
 _NO_ENGINE = NoEngineError(_TEXT, kind=ProviderErrorKind.BAD_REQUEST)
