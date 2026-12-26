@@ -27,7 +27,7 @@ jobs:
 
       - name: Take the pins of the pack pull request
         run: |
-          if [ -n "$(gh pr list --head chore/engine-pack-sync --state open --json number --jq '.[].number')" ]; then
+          if [ -n "$(bash scripts/own_pr.sh chore/engine-pack-sync)" ]; then
             git fetch origin chore/engine-pack-sync
             git checkout FETCH_HEAD -- engine-versions.env engines
             commit=$(git rev-parse FETCH_HEAD)
