@@ -95,12 +95,20 @@ _GATE_BLOCKED_ACTIONS = frozenset(
 _VIEW_DEPTH = 2
 # One key per tab: alt and the number the tab shows.
 _JUMP_KEYS = tuple(f"alt+{number}" for number in range(1, len(msg.ALL_NAV_VIEWS) + 1))
+# The same keys on a terminal without the kitty keyboard protocol: macOS types these characters
+# for Option+1 to Option+8, and Textual reads ESC+number as them.
+_OPTION_CHARACTERS = "¡™£¢∞§¶•"
 
 
 def _jump_bindings(group: Binding.Group) -> list[Binding]:
-    """One binding per tab number, with the footer showing the first of them for all."""
-    # priority=True so a focused text field gets no digit from the key.
-    return [
+    """Bindings for each tab number, with the footer showing the first of them for all."""
+    # priority=True so a focused text field gets no digit from the key. The characters have
+    # no priority, so a text field types them.
+    characters = [
+        Binding(character, f"jump_view({number})", msg.NAV_JUMP_DESCRIPTION, show=False)
+        for number, character in enumerate(_OPTION_CHARACTERS, start=1)
+    ]
+    return characters + [
         Binding(
             key,
             f"jump_view({number})",

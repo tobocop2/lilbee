@@ -91,9 +91,10 @@ with a stripe on its left. Each tab shows a number, and `Alt` with that number
 opens it. `[` and `]` move to the tab before and after. A click opens a tab too.
 The Tasks tab shows the number of tasks that run.
 
-macOS Terminal and iTerm2 send `Alt` only when you set the Option key as the meta
-key. On a terminal with fewer than 30 rows, the raised edge of the tabs is not
-drawn.
+On macOS, `Alt` is the Option key. A terminal with the kitty keyboard protocol
+(kitty, Ghostty) opens a tab from a text field too. In other terminals, press
+`Esc` to leave the field first. On a terminal with fewer than 30 rows, the raised
+edge of the tabs is not drawn.
 
 ### First run
 

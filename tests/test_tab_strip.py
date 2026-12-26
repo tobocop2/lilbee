@@ -45,6 +45,7 @@ def _no_services_or_network(monkeypatch: pytest.MonkeyPatch):
         "_ensure_task_initial_fetch",
     ):
         monkeypatch.setattr(CatalogScreen, name, lambda *a, **k: None)
+    monkeypatch.setattr("lilbee.cli.tui.app.draws_block_glyphs", lambda *a: True)
     snapshot = cfg.model_copy()
     with ready_services():
         yield
@@ -188,10 +189,10 @@ async def test_the_footer_shows_the_key_form_of_the_numbers() -> None:
 
 async def test_the_number_key_opens_the_tab() -> None:
     cfg.wiki = False
-    app = SurfaceApp(ChatScreen)
+    app = SurfaceApp(SettingsScreen)
     async with app.run_test(size=TALL) as pilot:
         await open_surface(pilot, app)
-        for number, view in ((4, "Settings"), (2, msg.CATALOG_VIEW), (1, msg.DEFAULT_VIEW)):
+        for number, view in ((2, msg.CATALOG_VIEW), (1, msg.DEFAULT_VIEW), (4, "Settings")):
             await pilot.press(f"alt+{number}")
             assert await wait_until(pilot, lambda: app.active_view == view)
             await settle(pilot)
@@ -212,22 +213,49 @@ def _terminal_keys(sequence: str) -> list[events.Key]:
     return [e for e in XTermParser().feed(sequence) if isinstance(e, events.Key)]
 
 
-def test_the_terminal_reader_gives_alt_and_a_number_a_printable_character() -> None:
-    (key,) = _terminal_keys("\x1b4")
-    assert (key.key, key.character) == ("alt+4", "4")
+# alt+4 as the kitty keyboard protocol sends it.
+_KITTY_ALT_4 = "\x1b[52;3u"
 
 
-async def test_the_number_key_writes_nothing_into_the_chat_prompt() -> None:
+def test_the_terminal_reader_gives_alt_and_a_number_in_both_forms() -> None:
+    (kitty,) = _terminal_keys(_KITTY_ALT_4)
+    assert kitty.key == "alt+4"
+    for number, character in enumerate("¡™£¢∞§¶•", start=1):
+        (legacy,) = _terminal_keys(f"\x1b{number}")
+        assert legacy.character == character
+
+
+@pytest.mark.parametrize("sequence", [_KITTY_ALT_4, "\x1b4"])
+async def test_the_number_key_opens_the_tab_from_the_terminal_bytes(sequence: str) -> None:
     cfg.wiki = False
-    app = SurfaceApp(ChatScreen)
+    app = SurfaceApp(SettingsScreen)
+    async with app.run_test(size=TALL) as pilot:
+        await open_surface(pilot, app)
+        await pilot.press("alt+1")
+        assert await wait_until(pilot, lambda: app.active_view == msg.DEFAULT_VIEW)
+        await settle(pilot)
+        await pilot.press("escape")
+        await settle(pilot)
+        app.post_message(_terminal_keys(sequence)[0])
+        assert await wait_until(pilot, lambda: app.active_view == "Settings")
+
+
+@pytest.mark.parametrize(("sequence", "typed"), [(_KITTY_ALT_4, ""), ("\x1b4", "¢")])
+async def test_the_number_key_writes_no_number_into_a_text_field(
+    sequence: str, typed: str
+) -> None:
+    cfg.wiki = False
+    app = SurfaceApp(CatalogScreen)
     async with app.run_test(size=TALL) as pilot:
         screen: Any = await open_surface(pilot, app)
-        prompt = screen.query_one("#chat-input")
-        prompt.focus()
-        await pilot.press("a")
-        app.post_message(_terminal_keys("\x1b2")[0])
-        assert await wait_until(pilot, lambda: app.active_view == msg.CATALOG_VIEW)
-        assert prompt.value == "a"
+        await pilot.press("slash")
+        search = screen.query_one("#catalog-search", Input)
+        assert await wait_until(pilot, lambda: app.focused is search)
+        app.post_message(_terminal_keys(sequence)[0])
+        await settle(pilot)
+        assert search.value == typed
+        # Only the alt key leaves the field; the character is text there.
+        assert app.active_view == ("Settings" if not typed else msg.DEFAULT_VIEW)
 
 
 async def test_the_number_key_writes_nothing_over_a_dialog() -> None:
@@ -268,7 +296,7 @@ async def test_plain_numbers_still_pick_the_catalog_tab() -> None:
 async def test_the_number_keys_are_not_kept_for_the_chat_prompt_at_the_gate() -> None:
     app = SurfaceApp(ChatScreen)
     app._type_ahead = []
-    assert app._keep_for_the_prompt(_terminal_keys("\x1b2")[0]) is False
+    assert app._keep_for_the_prompt(_terminal_keys(_KITTY_ALT_4)[0]) is False
     assert app._type_ahead == []
 
 
