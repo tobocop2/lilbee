@@ -11,6 +11,7 @@ import pytest
 from lilbee.core.tokens import estimate_tokens
 from lilbee.providers.base import CHAT_MESSAGE_OVERHEAD_TOKENS, IMAGE_TOKEN_ESTIMATE
 from lilbee.providers.windowing import (
+    _BOUND,
     _CHARACTERS,
     ChatCount,
     WindowResult,
@@ -390,6 +391,19 @@ def test_window_keeps_the_call_when_only_its_result_fits_and_reports_the_real_si
     assert result.fits is False
     assert result.prompt_tokens == sum(_message_tokens(m, _CHARACTERS) for m in result.messages)
     assert result.prompt_tokens > 40
+    assert result.dropped == 1
+
+
+def test_window_counts_the_kept_question_once() -> None:
+    reply = {"role": "assistant", "content": "r" * 90}
+    question = {"role": "user", "content": "q" * 300}
+    fits = [_SYS, reply, question, *_pair(0, arg_len=30, result_len=30)]
+    old = {"role": "user", "content": "o" * 4000}
+    budget = sum(_message_tokens(m, _BOUND) for m in fits)
+
+    result = fit_chat_window([_SYS, old, *fits[1:]], None, budget, None)
+
+    assert result.messages == fits
     assert result.dropped == 1
 
 
