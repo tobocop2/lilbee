@@ -3335,6 +3335,7 @@ class TestHostedRequestKey:
         provider = SdkLLMProvider(LiterLlmBackend())
         fake = fakes.FakeSdk()
         fake.chat_result = fakes.text_response("hello")
+        fake.stream_chunks = [fakes.chunk("hello")]
         fake.embed_result = fakes.embedding_response([(0, [0.1, 0.2])])
         fake.rerank_result = fakes.rerank_response([(0, 0.5)])
         messages = [{"role": "user", "content": "hi"}]

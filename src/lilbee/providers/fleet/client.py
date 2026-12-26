@@ -31,6 +31,7 @@ from lilbee.core.config import active_config
 from lilbee.core.tokens import cut_to_tokens, estimate_tokens
 from lilbee.core.vectors import Vector
 from lilbee.providers.base import (
+    NO_ANSWER_MESSAGE,
     REASONING_OPTION,
     ChatResult,
     ChatStreamItem,
@@ -828,6 +829,8 @@ _UPSTREAM_PREFIX = "/upstream"
 _TOKENIZE_ADD_SPECIAL = True
 _TOKENIZE_PARSE_SPECIAL = False
 _HTTP_OK = 200
+_HTTP_SERVER_ERROR = 500
+_BUSY_MESSAGE = "The model is busy with too many requests. Try again in a moment."
 _HTTP_NOT_FOUND = 404
 _HTTP_METHOD_NOT_ALLOWED = 405
 _HTTP_TOO_MANY_REQUESTS = 429
@@ -851,6 +854,11 @@ _CHAT_RETRY_KINDS = frozenset({ProviderErrorKind.SERVER})
 _TRANSIENT_KINDS = _RETRY_KINDS | {ProviderErrorKind.RATE_LIMIT}
 _DONE_SENTINEL = "[DONE]"
 _DATA_PREFIX = "data:"
+# llama-server b6000 names a failure in a stream on a line of its own.
+_ERROR_PREFIX = "error:"
+# OVMS writes the failure of a started stream as a bare object, with no prefix.
+_BARE_ERROR_PREFIX = '{"error"'
+_ERROR_KEY = '"error"'
 _DEFAULT_TIMEOUT_S = 300.0
 # The longest silence, in seconds, between two reads of a chat stream's body. The client
 # timeout stays the wait for the headers: llama-swap sends no byte while it loads a model,
@@ -907,7 +915,13 @@ class ChatDeadlineError(ProviderError):
     """
 
 
-_NO_ANSWER_MESSAGE = "The model server stopped before it answered. Send your message again."
+@dataclasses.dataclass(frozen=True)
+class _StreamError:
+    """An error event of a chat stream: its HTTP-like status, its text and its raw body."""
+
+    status: int | None
+    message: str
+    body: str
 
 
 class StreamInterruptedError(ProviderError):
@@ -1182,10 +1196,7 @@ class LlamaServerClient:
         # The swap config sizes that limit for several lilbee processes at full load,
         # so a request past it is reported rather than re-sent into the same load.
         if resp.status_code == _HTTP_TOO_MANY_REQUESTS:
-            raise ProviderError(
-                "The model is busy with too many requests. Try again in a moment.",
-                kind=ProviderErrorKind.RATE_LIMIT,
-            )
+            raise ProviderError(_BUSY_MESSAGE, kind=ProviderErrorKind.RATE_LIMIT)
         refusal = self._profile.batch_count_refusal
         if refusal is not None and refusal.search(body):
             raise ProviderError(
@@ -1225,6 +1236,28 @@ class LlamaServerClient:
         raise ProviderError(
             f"{self._profile.label} returned HTTP {resp.status_code}{detail}",
             kind=kind,
+        )
+
+    def _raise_on_stream_error(self, line: str) -> None:
+        """Raise the error of *line* when it is an error event of a stream."""
+        event = _stream_error(line)
+        if event is None:
+            return
+        overflow_status = self._profile.context_overflow_status
+        if event.status in (None, overflow_status) and self._profile.context_overflow.search(
+            event.body
+        ):
+            counted = _REFUSED_PROMPT_TOKENS.search(event.body)
+            raise PromptTooLongError(
+                _CONTEXT_OVERFLOW_TEXT,
+                prompt_tokens=int(counted.group(1)) if counted else None,
+            )
+        status = event.status or _HTTP_SERVER_ERROR
+        if status == _HTTP_TOO_MANY_REQUESTS:
+            raise ProviderError(_BUSY_MESSAGE, kind=ProviderErrorKind.RATE_LIMIT)
+        raise ProviderError(
+            f"{self._profile.label} stopped with an error: {redact_output(event.message)[:600]}",
+            kind=_classify_error(status, event.body, self._profile),
         )
 
     def _with_load_hint(self, message: str, kind: ProviderErrorKind) -> str:
@@ -1422,6 +1455,7 @@ class LlamaServerClient:
                 bounded = self._bound_body(resp)
                 self._abortable(resp)
                 for line in self._body_lines(resp):
+                    self._raise_on_stream_error(line)
                     _, delta = _parse_sse_deltas(line, self._profile.reasoning_field)
                     if delta:
                         started = True
@@ -1615,6 +1649,7 @@ class LlamaServerClient:
                     else resp.aiter_lines()
                 )
                 async for line in lines:
+                    self._raise_on_stream_error(line)
                     text, reason = _line_text_and_finish(
                         line, splitter, self._profile.reasoning_field, self._lift_reasoning
                     )
@@ -1940,6 +1975,7 @@ class LlamaServerClient:
                     bounded = self._bound_body(resp)
                     self._abortable(resp)
                     for line in self._body_lines(resp):
+                        self._raise_on_stream_error(line)
                         if on_prefill is not None:
                             progress = _prefill_progress(line)
                             if progress is not None:
@@ -3583,7 +3619,7 @@ def _raise_if_cut(*, started: bool, ended: bool) -> None:
         return
     if started:
         raise StreamInterruptedError()
-    raise ProviderError(_NO_ANSWER_MESSAGE, kind=ProviderErrorKind.SERVER)
+    raise ProviderError(NO_ANSWER_MESSAGE, kind=ProviderErrorKind.SERVER)
 
 
 def _is_done_line(line: str) -> bool:
@@ -3602,6 +3638,41 @@ def _sse_data_body(line: str) -> str | None:
     if not line.startswith(_DATA_PREFIX):
         return None
     return line[len(_DATA_PREFIX) :].strip()
+
+
+def _stream_error(line: str) -> _StreamError | None:
+    """The error event *line* holds, or None for any other line."""
+    if line.startswith(_ERROR_PREFIX):
+        return _stream_error_of(line[len(_ERROR_PREFIX) :].strip(), None)
+    bare = line.startswith(_BARE_ERROR_PREFIX)
+    body = line if bare else _sse_data_body(line)
+    if body is None or _ERROR_KEY not in body:
+        return None
+    try:
+        obj = json.loads(body)
+    except json.JSONDecodeError:
+        # OVMS puts its text into the object unescaped.
+        return _StreamError(None, body, body) if bare else None
+    # isinstance: a data line can hold any JSON value.
+    if not isinstance(obj, dict) or not obj.get("error"):
+        return None
+    return _stream_error_of(body, obj["error"])
+
+
+def _stream_error_of(body: str, error: Any) -> _StreamError:
+    """The error event of *body*, whose ``error`` value is *error* when already read."""
+    if error is None:
+        try:
+            error = json.loads(body)
+        except json.JSONDecodeError:
+            error = body
+    # isinstance: engines send an object, a text or anything else.
+    if not isinstance(error, dict):
+        return _StreamError(None, str(error), body)
+    status = error.get("code", error.get("status_code"))
+    return _StreamError(
+        status if isinstance(status, int) else None, str(error.get("message") or body), body
+    )
 
 
 def _with_prompt(messages: Sequence[Mapping[str, Any]], prompt: str) -> list[Mapping[str, Any]]:

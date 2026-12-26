@@ -386,6 +386,9 @@ class ChatResult:
     reasoning: tuple[str, ...] = ()
 
 
+NO_ANSWER_MESSAGE = "The model server stopped before it answered. Send your message again."
+
+
 class NoAnswerError(ProviderError):
     """A model that lilbee asked twice and that gave no answer.
 

@@ -2525,26 +2525,29 @@ class ChatScreen(Screen[None]):
                 call_from_thread(self, widget.append_content, "".join(content_buf))
                 content_buf.clear()
 
-        for token in stream:
-            if self._turn_stopped(turn):
-                break
-            try:
-                if isinstance(token, RetrievalNotice):
-                    self._show_retrieval_notice(widget, token)
-                    continue
-                if isinstance(token, AnswerSources):
-                    # Shown under the answer, saved beside it: never part of its text.
-                    turn.source_refs = token.refs()
-                    # The links resolve here, on the worker: a wiki source reads the store.
-                    urls = source_file_urls(turn.source_refs)
-                    call_from_thread(self, widget.show_sources, turn.source_refs, urls)
-                    continue
-                self._buffer_token(token, reason_buf, content_buf, response_parts)
-                self._maybe_flush(flush, timings)
-            except Exception:
-                break  # App shutting down (Ctrl-C) -- stop streaming
-        with contextlib.suppress(Exception):
-            flush()
+        try:
+            for token in stream:
+                if self._turn_stopped(turn):
+                    break
+                try:
+                    if isinstance(token, RetrievalNotice):
+                        self._show_retrieval_notice(widget, token)
+                        continue
+                    if isinstance(token, AnswerSources):
+                        # Shown under the answer, saved beside it: never part of its text.
+                        turn.source_refs = token.refs()
+                        # The links resolve here, on the worker: a wiki source reads the store.
+                        urls = source_file_urls(turn.source_refs)
+                        call_from_thread(self, widget.show_sources, turn.source_refs, urls)
+                        continue
+                    self._buffer_token(token, reason_buf, content_buf, response_parts)
+                    self._maybe_flush(flush, timings)
+                except Exception:
+                    break  # App shutting down (Ctrl-C) -- stop streaming
+        finally:
+            # A stream that raises still shows the text that came before the error.
+            with contextlib.suppress(Exception):
+                flush()
 
     def _show_retrieval_notice(self, widget: Any, notice: RetrievalNotice) -> None:
         """Show the rewritten query in the status row and a toast for each failed search step."""
