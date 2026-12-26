@@ -40,7 +40,14 @@ from lilbee.providers.fleet.placement import (
 )
 from lilbee.providers.fleet.vram import GgufVramEstimate
 from lilbee.providers.roles import EngineBackend, RerankMode, RoleTarget, WorkerRole
-from tests._fleet_engines import CardEngine, Role, cards_of, engines_for_all_roles, prepare_host
+from tests._fleet_engines import (
+    CardEngine,
+    Role,
+    cards_of,
+    engines_for_all_roles,
+    loader_card,
+    prepare_host,
+)
 from tests._gguf_fixture import GGUF_MAGIC
 from tests._safetensors import safetensors_bytes
 from tests._stated_sizes import state_size
@@ -3239,8 +3246,8 @@ class TestBuildFleetWiring:
             llama_mod, "probe_devices", lambda _binary: DeviceProbe([], "", spoke_protocol=False)
         )
         monkeypatch.setattr(
-            "lilbee.providers.fleet.gpu_select.enumerate_gpu_vram",
-            lambda: [(0, 24 * _GB, 20 * _GB)],
+            "lilbee.providers.fleet.gpu_select._enumerate_vulkan_devices",
+            lambda: [loader_card(0, 24 * _GB, free=20 * _GB)],
         )
         seen: dict[str, list] = {}
         monkeypatch.setattr(
@@ -3367,7 +3374,9 @@ class TestResolveDevicesProbeFailureWarning:
             "lilbee.providers.fleet.gpu_hardware.installed_gpu_vendor_ids",
             lambda: frozenset({0x10DE}),
         )
-        monkeypatch.setattr("lilbee.providers.fleet.gpu_select.enumerate_gpu_vram", lambda: [])
+        monkeypatch.setattr(
+            "lilbee.providers.fleet.gpu_select._enumerate_vulkan_devices", lambda: []
+        )
         with caplog.at_level("WARNING", logger=planning_mod.__name__):
             devices = planning_mod.resolve_devices(Path("/bin/llama-server"), engine=LLAMA)
         assert devices == []
@@ -3382,7 +3391,9 @@ class TestResolveDevicesProbeFailureWarning:
         monkeypatch.setattr(
             "lilbee.providers.fleet.gpu_hardware.installed_gpu_vendor_ids", frozenset
         )
-        monkeypatch.setattr("lilbee.providers.fleet.gpu_select.enumerate_gpu_vram", lambda: [])
+        monkeypatch.setattr(
+            "lilbee.providers.fleet.gpu_select._enumerate_vulkan_devices", lambda: []
+        )
         with caplog.at_level("WARNING", logger=planning_mod.__name__):
             planning_mod.resolve_devices(Path("/bin/llama-server"), engine=LLAMA)
         assert not any("shared-memory mode" in record.message for record in caplog.records)
@@ -3454,7 +3465,9 @@ class TestResolveDevicesProbeFailureWarning:
         )
         monkeypatch.setattr("lilbee.providers.model_cache.has_nvidia_gpu", lambda: True)
         monkeypatch.setattr(cuda_runtime, "_links_cuda_runtime", lambda *_a: True)
-        monkeypatch.setattr(gpu_select, "enumerate_gpu_vram", lambda: [(0, 8 * _GB, 8 * _GB)])
+        monkeypatch.setattr(
+            gpu_select, "_enumerate_vulkan_devices", lambda: [loader_card(0, 8 * _GB)]
+        )
         monkeypatch.setattr(gpu_select, "integrated_vulkan_indices", frozenset)
 
         devices = planning_mod.resolve_devices(Path("/bin/llama-server"), engine=LLAMA)
@@ -3473,7 +3486,9 @@ class TestResolveDevicesProbeFailureWarning:
             raise AssertionError("Vulkan fallback must not run after a probe timeout")
 
         monkeypatch.setattr(llama_mod, "probe_devices", _wedged)
-        monkeypatch.setattr("lilbee.providers.fleet.gpu_select.enumerate_gpu_vram", _must_not_run)
+        monkeypatch.setattr(
+            "lilbee.providers.fleet.gpu_select._enumerate_vulkan_devices", _must_not_run
+        )
         with pytest.raises(ProviderError, match="did not respond"):
             planning_mod.resolve_devices(Path("/bin/llama-server"), engine=LLAMA)
 
@@ -5723,7 +5738,9 @@ def test_engine_reporting_no_devices_is_believed_over_the_host_loader(monkeypatc
         "lilbee.providers.fleet.cuda_runtime.assert_cuda_devices_usable", lambda *_a: None
     )
     # The host loader can see a GPU; the engine still cannot use it.
-    monkeypatch.setattr(gpu_select, "enumerate_gpu_vram", lambda: [(0, 8 * 10**9, 8 * 10**9)])
+    monkeypatch.setattr(
+        gpu_select, "_enumerate_vulkan_devices", lambda: [loader_card(0, 8 * 10**9)]
+    )
 
     assert planning_mod.resolve_devices(_Path("/fake/llama-server"), engine=LLAMA) == []
 
@@ -5747,7 +5764,9 @@ def test_a_probe_that_could_not_run_still_falls_back(monkeypatch) -> None:
     monkeypatch.setattr(
         "lilbee.providers.fleet.cuda_runtime.assert_cuda_devices_usable", lambda *_a: None
     )
-    monkeypatch.setattr(gpu_select, "enumerate_gpu_vram", lambda: [(0, 8 * 10**9, 8 * 10**9)])
+    monkeypatch.setattr(
+        gpu_select, "_enumerate_vulkan_devices", lambda: [loader_card(0, 8 * 10**9)]
+    )
     monkeypatch.setattr(gpu_select, "integrated_vulkan_indices", frozenset)
 
     devices = planning_mod.resolve_devices(_Path("/fake/llama-server"), engine=LLAMA)
@@ -5767,7 +5786,9 @@ def test_a_build_without_list_devices_falls_back_to_the_host_loader(
     )
     engine.chmod(0o755)
     monkeypatch.setattr(planning_mod.model_cache, "has_nvidia_gpu", lambda: False)
-    monkeypatch.setattr(gpu_select, "enumerate_gpu_vram", lambda: [(0, 8 * 10**9, 8 * 10**9)])
+    monkeypatch.setattr(
+        gpu_select, "_enumerate_vulkan_devices", lambda: [loader_card(0, 8 * 10**9)]
+    )
     monkeypatch.setattr(gpu_select, "integrated_vulkan_indices", frozenset)
 
     with caplog.at_level("WARNING"):
@@ -5785,7 +5806,9 @@ def test_an_engine_with_no_device_listing_gets_no_loader_warning(monkeypatch, ca
     from lilbee.providers.fleet import gpu_select
     from lilbee.providers.fleet.engines.ik_llama import IK_LLAMA
 
-    monkeypatch.setattr(gpu_select, "enumerate_gpu_vram", lambda: [(0, 8 * 10**9, 8 * 10**9)])
+    monkeypatch.setattr(
+        gpu_select, "_enumerate_vulkan_devices", lambda: [loader_card(0, 8 * 10**9)]
+    )
     monkeypatch.setattr(gpu_select, "integrated_vulkan_indices", frozenset)
 
     with caplog.at_level("WARNING"):
@@ -5819,7 +5842,9 @@ def test_an_engine_that_does_not_know_the_flag_still_reaches_the_fallback(monkey
     monkeypatch.setattr(
         "lilbee.providers.fleet.cuda_runtime.assert_cuda_devices_usable", lambda *_a: None
     )
-    monkeypatch.setattr(gpu_select, "enumerate_gpu_vram", lambda: [(0, 8 * 10**9, 8 * 10**9)])
+    monkeypatch.setattr(
+        gpu_select, "_enumerate_vulkan_devices", lambda: [loader_card(0, 8 * 10**9)]
+    )
     monkeypatch.setattr(gpu_select, "integrated_vulkan_indices", frozenset)
 
     devices = planning_mod.resolve_devices(_Path("/fake/llama-server"), engine=LLAMA)
@@ -5968,7 +5993,9 @@ class TestLoaderDerivedDevicesAreSizedAgainstButNeverPinned:
         )
         monkeypatch.setattr(llama_mod, "probe_devices", lambda _b: probe)
         monkeypatch.setattr(planning_mod.model_cache, "has_nvidia_gpu", lambda: False)
-        monkeypatch.setattr(gpu_select, "enumerate_gpu_vram", lambda: [(1, 8 * _GB, 8 * _GB)])
+        monkeypatch.setattr(
+            gpu_select, "_enumerate_vulkan_devices", lambda: [loader_card(1, 8 * _GB)]
+        )
         monkeypatch.setattr(gpu_select, "integrated_vulkan_indices", frozenset)
 
         devices = planning_mod.resolve_devices(_Path("/fake/llama-server"), engine=LLAMA)

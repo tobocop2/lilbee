@@ -399,7 +399,7 @@ class TestDeviceReads:
                 return DeviceProbe([], "", spoke_protocol=spoke, has_listing=has_listing)
 
         monkeypatch.setattr(gpu_hardware, "installed_gpu_vendor_ids", lambda: set())
-        monkeypatch.setattr(gpu_select, "enumerate_gpu_vram", lambda: [])
+        monkeypatch.setattr(gpu_select, "_enumerate_vulkan_devices", lambda: [])
         planning.clear_read_device_cache()
         resolved = planning.resolve_placement_plan(
             None, engines=engines_for_all_roles(Listing(spy.binary()))
