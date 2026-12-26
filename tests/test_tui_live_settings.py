@@ -306,3 +306,22 @@ async def test_a_slow_read_of_the_old_model_does_not_overwrite_the_new_one(
         await app.workers.wait_for_complete()
         await pilot.pause()
         assert new_text in shown(), shown()
+
+
+async def test_a_hidden_status_screen_reads_no_role(monkeypatch: pytest.MonkeyPatch) -> None:
+    reads: list[str] = []
+    monkeypatch.setattr(
+        "lilbee.cli.tui.screens.status.provider_chat_context", lambda: reads.append("read")
+    )
+    app = LilbeeAppHost()
+    async with app.run_test(size=SIZE) as pilot:
+        await _start(app)
+        await _view(app, pilot, "Status", StatusScreen)
+        await _view(app, pilot, NEUTRAL_VIEW, TaskCenter)
+        await app.workers.wait_for_complete()
+        before = len(reads)
+        app.settings_changed_signal.publish(("chat_model", OLD))
+        app.role_settled_signal.publish(WorkerRole.CHAT)
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        assert len(reads) == before
