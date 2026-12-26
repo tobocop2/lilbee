@@ -384,8 +384,9 @@ def _run_parser(argv: list[str], path_str: str) -> str:
     """Run gguf-parser, returning its JSON stdout or a user-facing error.
 
     Every spawn in this module comes through here, so a file that is not a GGUF (a saved
-    login page, a truncated download) is named as such and no parser runs. A failed run
-    is remembered for the file, so it is not repeated.
+    login page, a truncated download) is named as such and no parser runs. A run that
+    ends with an error is remembered for the files it read, so it is not repeated. A run
+    that cannot start, times out or is killed runs again.
     """
     if not starts_with_gguf_magic(Path(path_str)):
         raise ProviderError(
@@ -405,10 +406,10 @@ def _run_parser(argv: list[str], path_str: str) -> str:
             argv, timeout_s=_PARSE_TIMEOUT_S, kill_wait_s=_PARSE_KILL_WAIT_S, label="gguf-parser"
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        remember_failed_run(files, parser, sizing=sizing)
         raise failed from exc
     if returncode != 0:
-        remember_failed_run(files, parser, sizing=sizing)
+        if returncode > 0:  # a negative code is a signal, which the files do not explain
+            remember_failed_run(files, parser, sizing=sizing)
         raise failed
     return stdout
 

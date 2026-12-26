@@ -67,18 +67,25 @@ def _ten_estimates(model: Path) -> None:
             _estimate(model, ctx=2048 + step)
 
 
+def test_a_failed_estimate_runs_the_parser_once(tool: _Tool, model: Path) -> None:
+    _ten_estimates(model)
+    assert len(tool.runs) == 1
+
+
 @pytest.mark.parametrize(
     "failure",
     [
-        pytest.param(("", 1), id="exits-with-an-error"),
+        pytest.param(("", -9), id="killed"),
         pytest.param(OSError("cannot start"), id="cannot-start"),
         pytest.param(subprocess.TimeoutExpired("gguf-parser", 60), id="times-out"),
     ],
 )
-def test_a_failed_estimate_runs_the_parser_once(tool: _Tool, model: Path, failure) -> None:
+def test_a_failure_the_file_does_not_explain_runs_again(
+    tool: _Tool, model: Path, failure
+) -> None:
     tool.answer = failure
     _ten_estimates(model)
-    assert len(tool.runs) == 1
+    assert len(tool.runs) == 10
 
 
 def test_a_changed_model_file_is_estimated_again(tool: _Tool, model: Path) -> None:
@@ -162,6 +169,27 @@ def test_a_repaired_split_part_is_estimated_again(tool: _Tool, tmp_path: Path) -
 def test_a_repaired_projector_is_estimated_again(tool: _Tool, model: Path) -> None:
     projector = model.with_name("mmproj.gguf")
     _repaired(tool, model, projector, mmproj_path=projector)
+
+
+def test_a_projector_that_arrives_later_is_estimated_again(tool: _Tool, model: Path) -> None:
+    projector = model.with_name("mmproj.gguf")
+
+    def estimate() -> vram.GgufVramEstimate:
+        return vram.estimate_instance_footprint(
+            model,
+            ctx=2048,
+            slots=1,
+            gpu_layers=-1,
+            flash_attn=True,
+            kv_cache_type=KvCacheType.F16,
+            mmproj_path=projector,
+        )
+
+    with pytest.raises(ProviderError, match="memory estimator failed to run"):
+        estimate()
+    projector.write_bytes(b"GGUF" + b"the whole file")
+    tool.answer = (_ESTIMATE, 0)
+    assert estimate().unified_bytes == 100
 
 
 def test_a_failed_tensor_read_is_not_repeated(tool: _Tool, model: Path) -> None:

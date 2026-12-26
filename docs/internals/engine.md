@@ -274,7 +274,10 @@ Header math (`model_cache.compute_dynamic_ctx`) is the fallback
   Full fleet teardown clears the snapshot, so the next boot probes fresh and
   still respects VRAM other processes hold. The read/view surfaces
   (`GET /api/placement`, `placement show`, preview) keep a live short-TTL probe
-  so displayed free bytes stay current; they never feed the launch path.
+  so displayed free bytes stay current; they never feed the launch path. Their
+  `low_memory` list is not one of these live figures: the provider reads free
+  system memory just before it starts a server, and the view reports what it
+  found until that server stops.
 
 ```mermaid
 flowchart TB
