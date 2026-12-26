@@ -59,7 +59,7 @@ shows one of four notices. `lilbee engine roles` starts each notice with
 
 - If an installed engine loads the format, serves the role and can run on this computer,
   the notice is, for example,
-  `No engine is chosen by default for the safetensors format of org/repo. Choose tei with lilbee engine use for this model, or with lilbee engine prefer for every model without its own choice.`
+  `No engine is chosen by default for the safetensors format of org/repo. Choose tei with lilbee engine use embed org/repo tei, or with lilbee engine prefer for every model without its own choice.`
   With no role, the notice offers only `lilbee engine prefer`.
 - If an installed engine loads the format but no installed engine serves the role, the
   notice is, for example,

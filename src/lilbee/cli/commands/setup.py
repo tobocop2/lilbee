@@ -8,6 +8,8 @@ import functools
 import http.client
 import importlib
 import json
+import math
+import re
 import shutil
 import signal
 import ssl
@@ -45,6 +47,8 @@ from lilbee.runtime.console import styled
 from lilbee.runtime.progress import EventType, SetupProgressEvent
 
 if TYPE_CHECKING:
+    from lilbee.catalog.types import ModelTask
+    from lilbee.core.vectors import Vector
     from lilbee.providers.fleet.client import LlamaServerClient
     from lilbee.providers.fleet.device_use import DeviceReport
     from lilbee.providers.fleet.swap_manager import SwapManager
@@ -60,6 +64,22 @@ _HUB_ADDRESS_HAS_LOGIN = (
     "The self-check cannot use an HF_ENDPOINT that holds a user name or a password. "
     "Remove that part, or unset HF_ENDPOINT."
 )
+_SELF_CHECK_QUESTION = "What is the capital of France? Answer with one word."
+_SELF_CHECK_ANSWER = "Paris"
+_SELF_CHECK_REPLY_SHOWN = 80
+
+
+@dataclasses.dataclass(frozen=True)
+class _LegModel:
+    """The model of one leg; a ``path`` of ``None`` means the pinned download."""
+
+    path: Path | None = None
+    ref: str | None = None
+    engine_ref: str = ""
+
+
+class _UnusableAnswerError(RuntimeError):
+    """An engine answered with output that no working model gives."""
 
 
 def _download_tls_context() -> ssl.SSLContext:
@@ -115,27 +135,105 @@ def _download_self_check_model(repo: str, filename: str) -> Path:
         raise
 
 
-def _installed_model_path(want: str, configured: str) -> Path | None:
-    """Path of an installed native GGUF whose task is *want*, or ``None``.
+def _installed_model(want: ModelTask, configured: str) -> _LegModel:
+    """The configured local model of the role; without one, an installed GGUF, else none.
 
-    Prefers the configured ref when it is installed and matches the role,
-    so the check exercises the model the user actually runs.
+    Raises ``ProviderError`` when the configured local model cannot be loaded.
     """
     from lilbee.catalog.types import ModelFormat
     from lilbee.modelhub.registry import ModelRegistry
+    from lilbee.providers.engine_params import resolve_model_path
+    from lilbee.providers.model_ref import parse_model_ref
 
     registry = ModelRegistry(cfg.models_dir)
     manifests = [m for m in registry.list_installed() if m.task == want]
-    for skipped in (m for m in manifests if m.format is not ModelFormat.GGUF):
-        console.print(f"Skipping {skipped.ref}: the self-check loads GGUF files only.")
-    refs = [m.ref for m in manifests if m.format is ModelFormat.GGUF]
-    ordered = [configured, *refs] if configured in refs else refs
-    for ref in ordered:
+    remote = bool(configured) and parse_model_ref(configured).is_remote
+    if configured and not remote:
+        return _LegModel(resolve_model_path(configured, registry), configured, configured)
+    if remote:
+        line = (
+            f"The self-check covers local models only. "
+            f"The configured {want.value} model {configured} is not checked."
+        )
+        console.print(Text(line), soft_wrap=True)
+    else:
+        for skipped in (m for m in manifests if m.format is not ModelFormat.GGUF):
+            line = f"Skipping {skipped.ref}: with no configured model, only GGUF files are checked."
+            console.print(Text(line), soft_wrap=True)
+    for ref in (m.ref for m in manifests if m.format is ModelFormat.GGUF):
         try:
-            return registry.resolve(ref)
+            path = registry.resolve(ref)
         except (KeyError, ValueError):
             continue
-    return None
+        if remote:
+            console.print(Text(f"Checking the installed model {ref} instead."), soft_wrap=True)
+        return _LegModel(path, ref, ref)
+    return _LegModel()
+
+
+def _chosen_model(want: ModelTask, configured: str, explicit: Path | None) -> _LegModel:
+    """The model one leg loads: the file the user names, or what :func:`_installed_model` finds."""
+    from lilbee.catalog.refs import model_format
+    from lilbee.catalog.types import ModelFormat
+
+    if explicit is None:
+        return _installed_model(want, configured)
+    is_gguf = model_format(configured) is ModelFormat.GGUF
+    return _LegModel(explicit, engine_ref=configured if is_gguf else "")
+
+
+def _with_repair_command(role: WorkerRole, ref: str, reason: str) -> str:
+    """*reason*, with each command still needed for an engine to run *ref* for *role*."""
+    from lilbee.app.engine_choice import engine_once_installed, stored_choices
+    from lilbee.catalog.refs import model_format
+    from lilbee.catalog.runnable import session_host
+    from lilbee.providers.fleet.engines.choice import (
+        ADAPTERS,
+        install_advice,
+        installed_engines,
+        serving_engines,
+    )
+
+    servers = serving_engines(model_format(ref), role)
+    chosen = stored_choices(cfg.engine_choices).get(ref)
+    installed = installed_engines()
+    asked = chosen or str(cfg.preferred_engine)
+    # The engine the config names, else an installed one, else the first that serves the role.
+    target = min(servers, key=lambda server: (server != asked, server not in installed))
+    commands = []
+    if target not in installed:
+        advice = install_advice(ADAPTERS[target], session_host())
+        if advice != f"Run lilbee engine install {target}.":
+            return reason if advice in reason else f"{reason} {advice}"
+        commands.append(f"lilbee engine install {target}")
+    if chosen != target and engine_once_installed(role, ref, target, cfg) is None:
+        commands.append(f"lilbee engine use {role.value} {ref} {target}")
+    return " ".join([reason, *(f"Run {c}." for c in commands if c not in reason)])
+
+
+def _choose_models(
+    wanted: dict[WorkerRole, tuple[ModelTask, str, Path | None]],
+) -> tuple[dict[WorkerRole, _LegModel], dict[WorkerRole, str]]:
+    """The model of each role that can be checked, and the reason for each that cannot."""
+    from lilbee.app.engine_choice import engine_for_role
+    from lilbee.providers.base import ProviderError
+    from lilbee.providers.fleet.engines.choice import NoEngineError
+
+    models: dict[WorkerRole, _LegModel] = {}
+    skipped: dict[WorkerRole, str] = {}
+    for role, (want, configured, explicit) in wanted.items():
+        try:
+            model = _chosen_model(want, configured, explicit)
+            engine_for_role(role, model.engine_ref, cfg)
+        except NoEngineError as exc:
+            skipped[role] = _with_repair_command(role, model.engine_ref, str(exc))
+        except ProviderError as exc:
+            skipped[role] = str(exc)
+        else:
+            models[role] = model
+            continue
+        console.print(Text(f"Skipping the {role.value} model: {skipped[role]}"), soft_wrap=True)
+    return models, skipped
 
 
 _self_check_chat_path_option = typer.Option(
@@ -194,7 +292,7 @@ def _resolved_provider_kwargs() -> dict[str, Any]:
 
 
 def _self_check_server(
-    role: WorkerRole, model_path: Path
+    role: WorkerRole, model_path: Path, *, engine_ref: str = "", ref: str | None = None
 ) -> tuple[SwapManager, LlamaServerClient, Path]:
     """Start a one-model llama-swap for *model_path* in *role* and return its
     manager plus an OpenAI client.
@@ -204,7 +302,7 @@ def _self_check_server(
     real request drives. The upstream loads on the first request; the caller
     shuts the manager down.
     """
-    from lilbee.app.engine_choice import resolve_engines
+    from lilbee.app.engine_choice import engine_for_role
     from lilbee.providers.fleet.client import LlamaServerClient
     from lilbee.providers.fleet.groups import SwapGroup
     from lilbee.providers.fleet.planning import build_single_role_launch
@@ -212,8 +310,8 @@ def _self_check_server(
     from lilbee.providers.fleet.readback import load_report_env
     from lilbee.providers.fleet.swap_manager import SwapManager
 
-    engine = resolve_engines(cfg).for_role(role).adapter
-    launch = build_single_role_launch(role, model_path, engine=engine)
+    engine = engine_for_role(role, engine_ref, cfg)
+    launch = build_single_role_launch(role, model_path, engine=engine, model_ref=ref)
     # The layer count of the load report is the device evidence.
     launch = dataclasses.replace(
         launch, env_overrides={**launch.env_overrides, **load_report_env()}
@@ -238,15 +336,19 @@ def _self_check_server(
     return swap, client, work_dir
 
 
-def _self_check_chat(model_path: Path, max_tokens: int) -> tuple[str, DeviceReport]:
-    """Request a tiny completion from a one-off llama-swap, report its device, tear down."""
+def _self_check_chat(
+    model_path: Path, max_tokens: int, *, engine_ref: str = "", ref: str | None = None
+) -> tuple[str, DeviceReport]:
+    """Ask the test question on a one-off llama-swap, report its device, tear down."""
     from lilbee.providers.engine_params import chat_options_to_kwargs
 
-    swap, client, work_dir = _self_check_server(WorkerRole.CHAT, model_path)
+    swap, client, work_dir = _self_check_server(
+        WorkerRole.CHAT, model_path, engine_ref=engine_ref, ref=ref
+    )
     try:
         result = client.chat_result(
-            [{"role": "user", "content": "2+2="}],
-            options=chat_options_to_kwargs(aux_options(max_tokens)),
+            [{"role": "user", "content": _SELF_CHECK_QUESTION}],
+            options=chat_options_to_kwargs(aux_options(max_tokens, temperature=0.0)),
             with_defaults=False,
         )
         return result.text, swap.device_report(WorkerRole.CHAT)
@@ -255,12 +357,21 @@ def _self_check_chat(model_path: Path, max_tokens: int) -> tuple[str, DeviceRepo
         shutil.rmtree(work_dir, ignore_errors=True)
 
 
-def _self_check_embed(model_path: Path) -> tuple[int, DeviceReport]:
+def _self_check_embed(
+    model_path: Path, *, engine_ref: str = "", ref: str | None = None
+) -> tuple[int, DeviceReport]:
     """Embed on a one-off llama-swap, return the vector dim and the device report."""
-    swap, client, work_dir = _self_check_server(WorkerRole.EMBED, model_path)
+    swap, client, work_dir = _self_check_server(
+        WorkerRole.EMBED, model_path, engine_ref=engine_ref, ref=ref
+    )
     try:
         vectors = client.embed(["test"])
-        dims = len(vectors[0]) if vectors else 0
+        vector: Vector | list[float] = vectors[0] if vectors else []
+        dims = len(vector)
+        if dims and not (all(map(math.isfinite, vector)) and any(vector)):
+            raise _UnusableAnswerError(
+                "The embedding model returned a vector of zeros or of values that are not finite."
+            )
         return dims, swap.device_report(WorkerRole.EMBED)
     finally:
         swap.shutdown()
@@ -287,12 +398,27 @@ def _self_check_leg(
         console.print(Text.assemble(f"Loading {label} model ", str(model_path)), soft_wrap=True)
         result = check(model_path)
     except Exception as exc:
-        _self_check_emit_failure(str(exc) if isinstance(exc, PlacementError) else repr(exc))
+        _self_check_emit_failure(
+            str(exc) if isinstance(exc, (PlacementError, _UnusableAnswerError)) else repr(exc)
+        )
         raise typer.Exit(1) from exc
     finally:
         if download_dir is not None:
             shutil.rmtree(download_dir, ignore_errors=True)
     return result, model_path
+
+
+def _chat_failure(reply: str) -> str | None:
+    """Why *reply* fails the check, or ``None`` when it holds the known answer."""
+    if not reply.strip():
+        return "empty inference response"
+    if re.search(rf"\b{_SELF_CHECK_ANSWER}\b", reply, re.IGNORECASE):
+        return None
+    return (
+        "The chat model did not give the expected answer. "
+        f"Question: {_SELF_CHECK_QUESTION!r}. Expected: {_SELF_CHECK_ANSWER!r}. "
+        f"Reply: {reply.strip()[:_SELF_CHECK_REPLY_SHOWN]!r}"
+    )
 
 
 def _missed_gpu_errors(reports: dict[WorkerRole, tuple[DeviceReport, Path]]) -> list[str]:
@@ -348,28 +474,35 @@ def _teardown_on_sigterm() -> Iterator[None]:
 
 def _self_check_report(
     reports: dict[WorkerRole, tuple[DeviceReport, Path]],
-    text: str,
-    chat_path: Path,
+    text: str | None,
     embedding_dims: int | None,
+    skipped: dict[WorkerRole, str],
 ) -> None:
-    """Print the result of the legs; exit 1 when a model missed the GPU."""
+    """Print the result of the legs; exit 1 when a model was skipped or missed the GPU."""
     devices = {role.value: report.to_payload() for role, (report, _) in reports.items()}
-    errors = _missed_gpu_errors(reports)
+    skipped_payload = {role.value: reason for role, reason in skipped.items()}
+    errors = _missed_gpu_errors(reports) + [
+        f"The {role.value} model was not checked: {reason}" for role, reason in skipped.items()
+    ]
     if errors:
         if not cfg.json_mode:
             _print_devices(reports)
-        _self_check_emit_failure(" ".join(errors), devices=devices)
+        details: dict[str, Any] = {"devices": devices}
+        if skipped:
+            details["skipped"] = skipped_payload
+        _self_check_emit_failure(" ".join(errors), **details)
         raise typer.Exit(1)
 
     provider_kwargs = _resolved_provider_kwargs()
     if cfg.json_mode:
         payload: dict[str, Any] = {
             "ok": True,
-            "chat_response": text,
-            "chat_model": str(chat_path),
             "provider": provider_kwargs,
             "devices": devices,
         }
+        _, chat_path = reports[WorkerRole.CHAT]
+        payload["chat_response"] = text
+        payload["chat_model"] = str(chat_path)
         if embedding_dims is not None:
             payload["embedding_dims"] = embedding_dims
         json_output(payload)
@@ -402,63 +535,77 @@ def self_check_cmd(
     fleet uses (so the dynamic-``n_ctx`` picker, flash-attention default, KV cache
     type, and ``n_gpu_layers`` resolution all fire), then issues a request over
     HTTP -- i.e. the same engine a real ``lilbee ask`` / ``lilbee chat`` drives.
-    Failure here means either the bundled binary / its shared libraries don't load
-    or one of the cfg-driven knobs is misconfigured for the host.
 
-    Two legs, each preferring an already-installed model of the role. Only when
-    nothing suitable is installed does a leg download a pinned tiny model to a
-    temp dir, removed when the leg finishes:
+    Two legs. Each loads the configured local model of its role, on the engine of
+    that model. With no configured local model it loads an installed GGUF, and with
+    none it downloads a pinned tiny model to a temp dir that it removes afterwards.
+    A model on a remote service is outside the check.
 
-    1. **Chat**: ``Qwen3-0.6B-Q8_0.gguf`` (~640MB), spawns a chat server, and
-       requests a tiny completion.
-    2. **Embedding**: ``nomic-embed-text-v1.5.Q4_K_M.gguf`` (~84MB), spawns an
-       embedding server, and requests one embedding vector.
+    1. **Chat**: ``Qwen3-0.6B-Q8_0.gguf`` (~640MB). The reply to one question
+       must hold its known answer.
+    2. **Embedding**: ``nomic-embed-text-v1.5.Q4_K_M.gguf`` (~84MB). One vector
+       must hold finite values that are not all zero.
 
-    Exits 0 on success, 1 on any failure. Intended for post-install
-    verification and as the end-to-end gate in release CI.
+    Exits 0 only when each model asked for was tested: chat, and embedding without
+    ``--skip-embedding``. Exits 1 when a test fails, when a configured local model
+    is not installed, or when no installed engine runs it.
     """
     from lilbee.catalog.types import ModelTask
 
     refuse_bad_option("max_tokens", MAX_TOKENS_FLAG, max_tokens)
+    wanted = {WorkerRole.CHAT: (ModelTask.CHAT, cfg.chat_model, chat_model_path)}
+    if not skip_embedding:
+        wanted[WorkerRole.EMBED] = (ModelTask.EMBEDDING, cfg.embedding_model, embed_model_path)
     try:
-        if chat_model_path is None:
-            chat_model_path = _installed_model_path(ModelTask.CHAT, cfg.chat_model)
-        if embed_model_path is None and not skip_embedding:
-            embed_model_path = _installed_model_path(ModelTask.EMBEDDING, cfg.embedding_model)
+        models, skipped = _choose_models(wanted)
     except OSError as exc:
         _self_check_emit_failure(f"Could not read the model registry: {exc}")
         raise typer.Exit(1) from exc
+    except Exception as exc:
+        _self_check_emit_failure(repr(exc))
+        raise typer.Exit(1) from exc
 
+    reports: dict[WorkerRole, tuple[DeviceReport, Path]] = {}
+    text: str | None = None
+    embedding_dims: int | None = None
     with _teardown_on_sigterm():
-        (text, chat_device), chat_path = _self_check_leg(
-            chat_model_path,
-            _SELF_CHECK_CHAT_REPO,
-            _SELF_CHECK_CHAT_FILE,
-            "chat",
-            lambda p: _self_check_chat(p, max_tokens),
-        )
+        if WorkerRole.CHAT in models:
+            text, reports[WorkerRole.CHAT] = _chat_leg(models[WorkerRole.CHAT], max_tokens)
+        if WorkerRole.EMBED in models:
+            embedding_dims, reports[WorkerRole.EMBED] = _embed_leg(models[WorkerRole.EMBED])
 
-        if not text.strip():
-            _self_check_emit_failure("empty inference response")
-            raise typer.Exit(1)
+    _self_check_report(reports, text, embedding_dims, skipped)
 
-        reports = {WorkerRole.CHAT: (chat_device, chat_path)}
-        embedding_dims: int | None = None
-        if not skip_embedding:
-            (embedding_dims, embed_device), embed_path = _self_check_leg(
-                embed_model_path,
-                _SELF_CHECK_EMBED_REPO,
-                _SELF_CHECK_EMBED_FILE,
-                "embedding",
-                _self_check_embed,
-            )
 
-            if not embedding_dims:
-                _self_check_emit_failure("empty embedding vector")
-                raise typer.Exit(1)
-            reports[WorkerRole.EMBED] = (embed_device, embed_path)
+def _chat_leg(model: _LegModel, max_tokens: int) -> tuple[str, tuple[DeviceReport, Path]]:
+    """Run the chat leg; exit 1 when the reply fails the check."""
+    (text, device), path = _self_check_leg(
+        model.path,
+        _SELF_CHECK_CHAT_REPO,
+        _SELF_CHECK_CHAT_FILE,
+        "chat",
+        lambda p: _self_check_chat(p, max_tokens, engine_ref=model.engine_ref, ref=model.ref),
+    )
+    failure = _chat_failure(text)
+    if failure is not None:
+        _self_check_emit_failure(failure)
+        raise typer.Exit(1)
+    return text, (device, path)
 
-    _self_check_report(reports, text, chat_path, embedding_dims)
+
+def _embed_leg(model: _LegModel) -> tuple[int, tuple[DeviceReport, Path]]:
+    """Run the embedding leg; exit 1 when it returns no vector or an unusable one."""
+    (dims, device), path = _self_check_leg(
+        model.path,
+        _SELF_CHECK_EMBED_REPO,
+        _SELF_CHECK_EMBED_FILE,
+        "embedding",
+        lambda p: _self_check_embed(p, engine_ref=model.engine_ref, ref=model.ref),
+    )
+    if not dims:
+        _self_check_emit_failure("empty embedding vector")
+        raise typer.Exit(1)
+    return dims, (device, path)
 
 
 _SELF_CHECK_EXTRAS = ("providers", "crawlberg", "ada_url", "spacy", "graspologic_native", "xberg")

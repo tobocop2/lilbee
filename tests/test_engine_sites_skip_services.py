@@ -98,7 +98,7 @@ def test_self_check_server_plans_with_the_selected_engine(
         model_id: str = "m"
         env_overrides: dict[str, str] = field(default_factory=dict)
 
-    def _plan(role: object, path: object, *, engine: Any) -> _Launch:
+    def _plan(role: object, path: object, *, engine: Any, model_ref: str | None) -> _Launch:
         seen.append(engine)
         return _Launch()
 

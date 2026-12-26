@@ -208,7 +208,7 @@ def test_a_choice_for_a_role_names_use_and_prefer() -> None:
     assert got.notice == (
         "For embed: No engine is chosen by default "
         "for the safetensors format of org/m#safetensors. "
-        "Choose mlx with lilbee engine use for this model, "
+        "Choose mlx with lilbee engine use embed org/m#safetensors mlx, "
         "or with lilbee engine prefer for every model without its own choice."
     )
 
@@ -236,7 +236,7 @@ def test_a_preference_that_skips_a_role_names_use_and_prefer() -> None:
     assert got.notice is not None
     assert got.notice.endswith(
         "No engine is chosen by default. "
-        "Choose mlx with lilbee engine use for this model, "
+        "Choose mlx with lilbee engine use embed org/m#safetensors mlx, "
         "or with lilbee engine prefer for every model without its own choice."
     )
 

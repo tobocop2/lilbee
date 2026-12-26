@@ -796,6 +796,19 @@ lilbee --json wiki wipe --yes                  # delete every generated page and
   carries one more warning, with the code `gpu_not_served`, once. The same code
   appears in the engine health warnings when a model runs on the CPU although its
   engine build and this computer have a GPU for it.
+- **Self-check tests the answer.** `lilbee self-check` loads the configured chat
+  and embedding model, each on its own engine. With no configured model it
+  loads an installed GGUF, or downloads a small one. The chat model must name
+  the capital of France in its reply. The embedding model must return a vector
+  of finite values that are not all zero. A chat model that is quantized so far
+  that it cannot answer fails the check.
+- **Self-check exit codes.** The check exits 0 only when each model you asked
+  for was tested: chat, and embedding unless you pass `--skip-embedding`. It
+  exits 1 when a test fails, when a configured model is not installed, or when
+  no installed engine runs it. The message gives the reason and the command that
+  repairs it, and `--json` lists the role under `skipped`. The check covers
+  local models only. If the configured model runs on a remote service, the check
+  says so, tests a local model instead, and exits with the result of that test.
 - **Self-check names the device.** `lilbee self-check` prints where each model
   runs: on the GPU with its layer count, partly on the GPU, on the CPU, or not
   known. It says GPU only when the engine reports it. The check fails when the

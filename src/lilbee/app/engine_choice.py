@@ -288,6 +288,22 @@ def engine_for_ref(ref: str, config: Config) -> EngineAdapter:
     return ADAPTERS[_choice_for(config, ref, installed_engines()).require()]
 
 
+def engine_for_role(role: WorkerRole, ref: str, config: Config) -> EngineAdapter:
+    """The adapter a run picks for the model *ref* in *role*; raises ``NoEngineError``.
+
+    An empty *ref* reads as a GGUF file.
+    """
+    return ADAPTERS[_choice_for(config, ref, installed_engines(), role).require()]
+
+
+def engine_once_installed(
+    role: WorkerRole, ref: str, engine: EngineName, config: Config
+) -> EngineName | None:
+    """The engine a run picks for *ref* in *role* when *engine* is installed, or ``None``."""
+    installed = {**installed_engines(), engine: ADAPTERS[engine].formats}
+    return _choice_for(config, ref, installed, role).name
+
+
 @dataclass(frozen=True)
 class BookReading:
     """One read of the book: the adapter of each role with an engine, the notice of each without."""

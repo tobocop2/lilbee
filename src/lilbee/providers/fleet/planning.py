@@ -3119,9 +3119,11 @@ def _draft_launch(
 
 
 def build_single_role_launch(
-    role: WorkerRole, model_path: Path, *, engine: EngineAdapter
+    role: WorkerRole, model_path: Path, *, engine: EngineAdapter, model_ref: str | None = None
 ) -> InstanceLaunch:
     """The launch the fleet would build for *role* serving *model_path*, alone.
+
+    *model_ref* names an installed model; a file with none is named by its path.
 
     One construction path. The self-check used to assemble its own beside this
     one and the two disagreed on slot count, on the context that follows from it,
@@ -3158,7 +3160,7 @@ def build_single_role_launch(
         plan = InstancePlan(role=role, devices=placed, target=target)
         return _launch_for(
             plan,
-            str(model_path),
+            model_ref or str(model_path),
             by_index,
             unified_budget=_unified_memory_budget(devices, engine),
             model_path=model_path,
