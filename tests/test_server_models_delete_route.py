@@ -50,8 +50,21 @@ class TestDeleteWithSlashRef:
     def test_a_ref_with_slashes_reaches_the_remove_path(self, client, installed_model):
         resp = client.delete(f"/api/models/{SLASH_REF}")
         assert resp.status_code == 200
-        assert resp.json() == {"deleted": True, "model": SLASH_REF, "freed_gb": 4.5}
+        assert resp.json() == {
+            "deleted": True,
+            "model": SLASH_REF,
+            "freed_gb": 4.5,
+            "kept_files": [],
+        }
         assert installed_model.call_args.args[0] == SLASH_REF
+
+    def test_the_kept_files_reach_the_caller(self, client, installed_model):
+        installed_model.side_effect = None
+        installed_model.return_value = RemoveResult(
+            model=SLASH_REF, deleted=True, freed_gb=4.5, kept_files=["mmproj.gguf"]
+        )
+        resp = client.delete(f"/api/models/{SLASH_REF}")
+        assert resp.json()["kept_files"] == ["mmproj.gguf"]
 
     def test_the_ref_arrives_without_a_leading_slash(self, client, installed_model):
         client.delete(f"/api/models/{SLASH_REF}")

@@ -103,16 +103,16 @@ class TestPullReportsWhatItDid:
         assert manager.is_installed("llama3-8b.gguf", ModelSource.NATIVE) is False
         assert manager.get_source("llama3-8b.gguf") is None
 
-    def test_rm_still_deletes_a_loose_gguf(self, tmp_path: Path) -> None:
-        """Removal keeps its stray-file sweep so an unregistered GGUF is reclaimable."""
+    def test_rm_leaves_a_loose_gguf(self, tmp_path: Path) -> None:
+        """Removal deletes only what a record names; a loose file is not lilbee's."""
         models_dir = tmp_path / "models"
         models_dir.mkdir()
         stray = models_dir / "llama3-8b.gguf"
         stray.write_bytes(_BLOB)
         manager = ModelManager(models_dir, cfg, hf_client=make_hf_client(cfg))
 
-        assert manager.remove("llama3-8b.gguf") is True
-        assert not stray.exists()
+        assert manager.remove("llama3-8b.gguf") is None
+        assert stray.read_bytes() == _BLOB
 
     def test_registered_model_is_installed(self, tmp_path: Path) -> None:
         """Control: the same check answers True once a manifest exists."""

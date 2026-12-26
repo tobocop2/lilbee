@@ -310,7 +310,10 @@ SEARCHING_FOR = "Searching for: {query}"
 CMD_REMOVE_USAGE = "Usage: /remove <model_name>"
 CMD_REMOVE_NOT_FOUND = "{name} is not installed"
 CMD_REMOVE_SUCCESS = "Removed {name}"
-CMD_REMOVE_FAILED = "Failed to remove {name}"
+CMD_REMOVE_FAILED = "Failed to remove {name}: {error}"
+CMD_REMOVE_KEPT_FILES = (
+    "Kept {names}: lilbee deletes only unchanged files that it downloaded into the models folder."
+)
 PRESET_USAGE = (
     "Use /preset list, /preset add NAME URL --roles ROLES, /preset edit NAME, "
     "or /preset remove NAME."

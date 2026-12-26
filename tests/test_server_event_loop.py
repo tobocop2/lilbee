@@ -208,7 +208,7 @@ class TestOffLoopCallsKeepTheirArguments:
         assert response.upgrade == event
 
     async def test_models_delete_hands_the_model_and_source_to_the_manager(self, services):
-        services.model_manager.remove.return_value = True
+        services.model_manager.remove.return_value = None
         await model_handlers.models_delete("org/repo/m.gguf", source="ollama")
         services.model_manager.remove.assert_called_once_with(
             "org/repo/m.gguf", source=ModelSource.OLLAMA

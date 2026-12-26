@@ -28,7 +28,7 @@ from lilbee.catalog.types import ModelSource
 from lilbee.cli import app
 from lilbee.core.config import cfg
 from lilbee.modelhub.model_manager import ModelNotFoundError
-from lilbee.modelhub.registry import ModelManifest
+from lilbee.modelhub.registry import ModelManifest, RemovedModel
 
 runner = CliRunner()
 
@@ -97,6 +97,7 @@ class _FakeManager:
         self.pull_notice: str | None = None
         self.pull_retry: tuple[int, int, str] | None = None
         self.remove_calls: list[tuple[str, ModelSource | None]] = []
+        self.freed_bytes = 5 * 1024**3
 
     def list_installed(self, source: ModelSource | None = None) -> list[str]:
         if source is None:
@@ -149,7 +150,7 @@ class _FakeManager:
             on_retry(*self.pull_retry)
         return f"/fake/{model}.gguf"
 
-    def remove(self, model, source=None) -> bool:
+    def remove(self, model, source=None) -> RemovedModel | None:
         # Mirror ModelManager: only native models are removable; local servers
         # are read-only, so a non-native source is refused.
         self.remove_calls.append((model, source))
@@ -157,8 +158,8 @@ class _FakeManager:
             raise ValueError("lilbee runs Ollama models but doesn't remove them.")
         if model in self._native:
             self._native.remove(model)
-            return True
-        return False
+            return RemovedModel(self.freed_bytes)
+        return None
 
 
 @pytest.fixture
@@ -254,51 +255,6 @@ class TestModelEntryFactories:
         manifest = _manifest(repo, filename, size=1024**3, task="chat")
         entry = ModelEntry.from_native(f"{repo}/{filename}", manifest)
         assert entry.task == "embedding"
-
-
-class TestRemoveModelDataFreedSize:
-    def test_legacy_split_manifest_reports_full_shard_total(self, tmp_path, monkeypatch):
-        # A pre-accounting split manifest
-        # (total_size_bytes None) still frees every shard, so the reported freed
-        # size must reflect the on-disk total, not just the first shard.
-        from unittest.mock import MagicMock
-
-        from lilbee.app.models import _bytes_to_gb, remove_model_data
-
-        manifest = _manifest(_CHAT_REPO, _CHAT_FILE, size=10, task="chat")  # first shard only
-        shards = []
-        for n in (1, 2, 3):
-            path = tmp_path / f"shard{n}.gguf"
-            path.write_bytes(b"x" * 100)  # 100 bytes each -> 300 total
-            shards.append(path)
-        registry = MagicMock()
-        registry.shard_paths.return_value = shards
-        manager = MagicMock()
-        manager.remove.return_value = True
-        services = MagicMock(model_manager=manager, registry=registry)
-        monkeypatch.setattr(model_mod, "get_services", lambda: services)
-        monkeypatch.setattr(model_mod, "_native_manifest_index", lambda: {_CHAT_REF: manifest})
-
-        result = remove_model_data(_CHAT_REF)
-        assert result.freed_gb == _bytes_to_gb(300)  # all 3 shards, not the 10-byte first
-
-    def test_modern_manifest_uses_recorded_total(self, monkeypatch):
-        from unittest.mock import MagicMock
-
-        from lilbee.app.models import _bytes_to_gb, remove_model_data
-
-        manifest = _manifest(_CHAT_REPO, _CHAT_FILE, size=10, task="chat")
-        manifest.total_size_bytes = 600  # accounted at install; no shard re-stat needed
-        registry = MagicMock()
-        manager = MagicMock()
-        manager.remove.return_value = True
-        services = MagicMock(model_manager=manager, registry=registry)
-        monkeypatch.setattr(model_mod, "get_services", lambda: services)
-        monkeypatch.setattr(model_mod, "_native_manifest_index", lambda: {_CHAT_REF: manifest})
-
-        result = remove_model_data(_CHAT_REF)
-        assert result.freed_gb == _bytes_to_gb(600)
-        registry.shard_paths.assert_not_called()  # recorded total used directly
 
 
 class TestRemoveModelDataGgufQualifier:
@@ -661,7 +617,7 @@ class TestEnsureVisionProjector:
     def _entry(task):
         from types import SimpleNamespace
 
-        return SimpleNamespace(task=task)
+        return SimpleNamespace(task=task, hf_repo="acme/Vision-GGUF")
 
     def test_chat_classified_install_missing_projector_downloads_mmproj(self, monkeypatch):
         # A dual-use VL repo (SmolVLM2, Qwen-VL) classifies as chat; the listing,
@@ -1096,9 +1052,11 @@ class TestRemoveModelData:
         assert result.freed_gb == 5.0
         assert fake_manager.remove_calls == [(_CHAT_REF, None)]
 
-    def test_missing_manifest_returns_zero_freed(self, fake_manager):
-        with patch("lilbee.app.models._native_manifest_index", return_value={}):
-            result = model_mod.remove_model_data(_CHAT_REF)
+    def test_reports_the_space_the_delete_freed_not_the_model_size(
+        self, fake_manager, native_manifests
+    ):
+        fake_manager.freed_bytes = 0
+        result = model_mod.remove_model_data(_CHAT_REF)
         assert result.deleted is True
         assert result.freed_gb == 0.0
 

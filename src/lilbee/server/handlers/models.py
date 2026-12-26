@@ -776,7 +776,10 @@ async def models_delete(model: str, *, source: str = "native") -> ModelsDeleteRe
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return ModelsDeleteResponse(
-        deleted=result.deleted, model=result.model, freed_gb=result.freed_gb
+        deleted=result.deleted,
+        model=result.model,
+        freed_gb=result.freed_gb,
+        kept_files=result.kept_files,
     )
 
 
