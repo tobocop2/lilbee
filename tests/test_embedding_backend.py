@@ -310,3 +310,43 @@ provider_embedders.name_for(live)
 provider_embedders.name_for(live)
 print("gone" if old_name not in xberg.list_embedding_backends() else "left")
 """
+
+
+class TestEachLibraryInstanceEmbedsItsOwnBoundaries:
+    def test_boundary_embeds_read_the_instance_config(self, monkeypatch):
+        from lilbee.core.config import active_config, config_scope
+        from lilbee.data.extract.chunk import chunk_text
+
+        monkeypatch.setattr(cfg, "embedding_model", "org/process-GGUF/process.gguf")
+        own = cfg.model_copy(update={"embedding_model": "org/own-GGUF/own.gguf"})
+        seen: list[str] = []
+
+        def embed(texts: list[str]) -> list[np.ndarray]:
+            seen.append(active_config().embedding_model)
+            return [_vector(t) for t in texts]
+
+        provider = _provider()
+        provider.embed.side_effect = embed
+        services = make_mock_services(provider=provider)
+        with config_scope(own), svc_mod.services_scope(services):
+            assert chunk_text(_TEXT)
+
+        assert set(seen) == {"org/own-GGUF/own.gguf"}
+
+    def test_each_instance_registers_its_own_width_on_a_shared_provider(self, monkeypatch):
+        import xberg
+
+        from lilbee.core.config import config_scope
+        from lilbee.data.extract.backends.embedding import _ProviderEmbedders
+
+        register = MagicMock()
+        monkeypatch.setattr(xberg, "register_embedding_backend", register)
+        embedders, provider = _ProviderEmbedders(), _provider()
+        configs = [cfg.model_copy(update={"embedding_dim": width}) for width in (5, 9)]
+        names = []
+        for config in configs:
+            with config_scope(config):
+                names.append(embedders.name_for(provider))
+
+        assert len(set(names)) == 2
+        assert [c.args[0].dimensions() for c in register.call_args_list] == [5, 9]
