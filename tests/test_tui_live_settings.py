@@ -32,7 +32,7 @@ from lilbee.core import settings as persistent_settings
 from lilbee.core.config import cfg
 from lilbee.modelhub.model_info import ModelArchInfo
 from lilbee.providers.roles import WorkerRole
-from tests._async_wait import wait_until
+from tests._async_wait import comes, wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost, ready_services
 
 SIZE = (140, 40)
@@ -313,15 +313,15 @@ async def test_a_hidden_status_screen_reads_no_role(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(
         "lilbee.cli.tui.screens.status.provider_chat_context", lambda: reads.append("read")
     )
+    monkeypatch.setattr("lilbee.cli.tui.screens.status._ROLE_READ_INTERVAL_S", 0.1)
     app = LilbeeAppHost()
     async with app.run_test(size=SIZE) as pilot:
         await _start(app)
         await _view(app, pilot, "Status", StatusScreen)
         await _view(app, pilot, NEUTRAL_VIEW, TaskCenter)
-        await app.workers.wait_for_complete()
+        assert await wait_until(
+            pilot, lambda: all(worker.is_finished for worker in app.workers), timeout=WAIT_S
+        )
         before = len(reads)
         app.settings_changed_signal.publish(("chat_model", OLD))
-        app.role_settled_signal.publish(WorkerRole.CHAT)
-        await pilot.pause()
-        await app.workers.wait_for_complete()
-        assert len(reads) == before
+        assert not await comes(pilot, lambda: len(reads) > before)

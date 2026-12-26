@@ -60,6 +60,8 @@ _WORKER_FETCH_ARCH = "status_fetch_arch"
 _WORKER_FETCH_RUNTIME = "status_fetch_runtime"
 # The first read and every page share a group, so a new first read cancels a page in flight.
 _WORKER_GROUP_DOCS = "status_docs"
+# How often the visible screen reads the roles again.
+_ROLE_READ_INTERVAL_S = 2.0
 
 
 @dataclass
@@ -300,7 +302,7 @@ class StatusScreen(MountWhenAttached, Screen[None]):
         # again at the end of each task.
         self.app.task_bar.subscribe_work_end(self._refresh_sources)
         self.app.settings_changed_signal.subscribe(self, self._on_settings_changed)
-        self.app.role_settled_signal.subscribe(self, self._on_role_settled)
+        self.set_interval(_ROLE_READ_INTERVAL_S, self._read_roles_again)
 
     def on_screen_resume(self) -> None:
         """Show the settings as they are now, with what another process wrote."""
@@ -309,12 +311,16 @@ class StatusScreen(MountWhenAttached, Screen[None]):
 
     def _on_settings_changed(self, _change: tuple[str, object]) -> None:
         """Repaint a visible screen; a hidden one repaints when it resumes."""
-        if self.app.screen is self:
+        if self.is_active:
             self._refresh_configuration()
 
-    def _on_role_settled(self, _role: WorkerRole) -> None:
-        """Read the roles again after a server started, failed or stopped."""
-        if self.app.screen is self:
+    def _read_roles_again(self) -> None:
+        """Read the roles of a visible screen, unless a read is still running."""
+        reading = any(
+            worker.node is self and worker.name == _WORKER_FETCH_RUNTIME and not worker.is_finished
+            for worker in self.workers
+        )
+        if self.is_active and not reading:
             self._fetch_runtime_worker()
 
     def _refresh_configuration(self) -> None:
@@ -498,7 +504,8 @@ class StatusScreen(MountWhenAttached, Screen[None]):
                 self._pending_docs = docs
         elif event.worker.name == _WORKER_FETCH_RUNTIME:
             runtime = event.worker.result
-            if isinstance(runtime, _Runtime):
+            # A repaint for each unchanged read would repaint an idle screen without end.
+            if isinstance(runtime, _Runtime) and runtime != self._runtime:
                 self._runtime = runtime
                 self._load_config()
         elif event.worker.name == _WORKER_FETCH_ARCH:

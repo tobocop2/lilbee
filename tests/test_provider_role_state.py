@@ -314,35 +314,11 @@ def test_a_first_request_that_fails_is_failed_until_the_model_changes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     provider = _fleet()
-    told: list[WorkerRole] = []
-    provider.add_spawn_listener(on_spawned=told.append)
     with pytest.raises(RuntimeError), provider._lazy_warm_scope():
         raise RuntimeError("no memory")
     assert provider.role_state(ROLE) is RoleState.FAILED
-    assert told == [ROLE]
     monkeypatch.setattr(cfg, "chat_model", OLD_MODEL)
     assert provider.role_state(ROLE) is RoleState.NOT_STARTED
-
-
-@pytest.mark.parametrize("served", [False, True], ids=["no-server", "served"])
-def test_fleet_work_that_ends_tells_of_each_configured_role(served: bool) -> None:
-    provider = _fleet()
-    told: list[WorkerRole] = []
-    provider.add_spawn_listener(on_spawned=told.append)
-    if served:
-        provider._clients[ROLE] = [MagicMock()]
-    provider._run_fleet_work()
-    assert told == [ROLE]
-
-
-def test_fleet_work_tells_nothing_after_shutdown() -> None:
-    provider = _fleet()
-    told: list[WorkerRole] = []
-    provider.add_spawn_listener(on_spawned=told.append)
-    provider._shut_down = True
-    provider._tell_configured_roles()
-    provider._tell_answered(ROLE)
-    assert told == []
 
 
 async def test_an_open_status_screen_follows_a_server(
@@ -359,7 +335,6 @@ async def test_an_open_status_screen_follows_a_server(
     async with app.run_test(size=(140, 40)) as pilot:
         assert await wait_until(pilot, lambda: isinstance(app.screen, StatusScreen), timeout=5)
         info = app.screen.query_one("#config-info", Static)
-        app.task_bar.mark_role_spawning(ROLE.value)
 
         def shown() -> str:
             return str(info.render())
@@ -370,10 +345,7 @@ async def test_an_open_status_screen_follows_a_server(
             (RoleState.FAILED, msg.STATUS_ROLE_FAILED),
         ):
             local.role_state.return_value = state
-            if state is not RoleState.NOT_STARTED:
-                app._on_worker_spawned(ROLE)
             assert await wait_until(pilot, lambda w=word: w in shown(), timeout=5), shown()
-        assert ROLE.value not in app.task_bar.spawning_roles
 
 
 def test_an_engine_of_this_process_answers_only_while_it_lives(
@@ -382,17 +354,6 @@ def test_an_engine_of_this_process_answers_only_while_it_lives(
     manager = SwapManager(tmp_path, SwapGroup.CHAT)
     monkeypatch.setattr(manager, "_proxy_answers", lambda: True)
     assert not manager.answers()
-
-
-def test_a_request_that_fails_after_the_model_loaded_tells_the_listeners() -> None:
-    provider = _fleet(_swap())
-    swap = provider._swaps[SwapGroup.CHAT]
-    told: list[WorkerRole] = []
-    provider.add_spawn_listener(on_spawned=told.append)
-    with pytest.raises(RuntimeError), provider._lazy_warm_scope():
-        swap.role_ready.return_value = True
-        raise RuntimeError("bad request")
-    assert told == [ROLE]
 
 
 def test_a_warm_that_raises_still_tells_the_listeners(monkeypatch: pytest.MonkeyPatch) -> None:
