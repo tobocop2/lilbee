@@ -1454,7 +1454,7 @@ class TestAParserThatArrives:
         _installed_by_another_process(installed)
         assert gguf_meta.read_gguf_metadata(model) is None
         assert gguf_meta.read_gguf_metadata(model) is None
-        assert runs == ["/opt/gguf-parser", str(installed)]
+        assert runs == [str(Path("/opt/gguf-parser")), str(installed)]
 
     def test_removed_again_keeps_the_answers_and_finds_it_when_it_returns(
         self, spawns: list, tmp_path: Path

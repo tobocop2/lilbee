@@ -31,7 +31,7 @@ from lilbee.cli.tui.widgets.model_grid import ModelGrid
 from lilbee.cli.tui.widgets.model_list import ModelList
 from lilbee.modelhub.model_manager import RemoteModel
 from lilbee.modelhub.model_manager.types import ApiModelGroup
-from tests._async_wait import wait_until
+from tests._async_wait import close_filter, open_filter, wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
 from tests.conftest import make_mock_services, make_test_catalog_model
 
@@ -141,7 +141,8 @@ async def test_library_order_holds_from_first_render_to_filter(manager, list_vie
         assert names(screen) == _ORDER
         # "l" drops only Echo: the other names or backends contain it.
         kept = [name for name in _ORDER if name != "Echo"]
-        await pilot.press("slash", "l")
+        await open_filter(pilot)
+        await pilot.press("l")
         assert await wait_until(pilot, lambda: names(screen) == kept, timeout=10.0), (
             names(screen),
             screen._get_search_text(),
@@ -372,14 +373,16 @@ async def test_library_shows_a_model_once_when_a_search_and_a_page_both_return_i
         tabs = screen.query_one("#catalog-tabs", TabbedContent)
         assert await wait_until(pilot, lambda: tabs.active == TAB_CHAT, timeout=10.0)
         # "h" is in "charlie", "echo" and "alpha".
-        await pilot.press("slash", "h")
+        await open_filter(pilot)
+        await pilot.press("h")
         assert await wait_until(pilot, searching.is_set, timeout=10.0)
         page.set()
         assert await wait_until(pilot, lambda: bool(screen._hf_models), timeout=10.0)
         hits.set()
         await pilot.app.workers.wait_for_complete()
         await pilot.pause()
-        await pilot.press("escape", "v")
+        await close_filter(pilot)
+        await pilot.press("v")
         await pilot.app.workers.wait_for_complete()
         await pilot.pause()
         ml = screen.query_one(f"#list-{TAB_CHAT}", ModelList)
@@ -546,7 +549,7 @@ async def test_library_grid_focuses_its_first_rows_when_they_land(manager, monke
 async def test_library_rows_that_land_leave_the_search_focused(manager, monkeypatch) -> None:
     async with _library_before_its_rows(manager, monkeypatch, list_view=False) as held:
         pilot, screen, listed = held
-        await pilot.press("slash")
+        await open_filter(pilot)
         search = screen.focused
         assert search is screen._search_input
         await _land_rows(pilot, screen, listed)
