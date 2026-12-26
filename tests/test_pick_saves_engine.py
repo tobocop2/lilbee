@@ -587,10 +587,14 @@ def test_a_choice_that_cannot_be_stored_leaves_the_model_unset(
     assert "embedding_model" not in persistent_settings.load(cfg.data_root)
 
 
+@pytest.mark.parametrize("others", [{}, {"org/other#safetensors": "tei"}])
 def test_an_update_that_fails_after_the_write_removes_the_choice(
-    engines: set[EngineName], monkeypatch: pytest.MonkeyPatch
+    engines: set[EngineName], monkeypatch: pytest.MonkeyPatch, others: dict[str, str]
 ) -> None:
     engines.add(EngineName.TEI)
+    if others:
+        stored = {"engine_choices": json.dumps(others)}
+        persistent_settings.update_values(cfg.data_root, stored)
 
     def _fail(*_args: Any, **_kwargs: Any) -> None:
         raise RuntimeError("store")
@@ -599,7 +603,23 @@ def test_an_update_that_fails_after_the_write_removes_the_choice(
     with pytest.raises(RuntimeError, match="store"):
         appset.apply_settings_update({"embedding_model": EMBEDDER})
     assert (cfg.embedding_model, cfg.engine_choices) == ("", None)
-    assert "engine_choices" not in persistent_settings.load(cfg.data_root)
+    assert _on_disk() == others
+
+
+def test_the_embedder_and_its_engine_are_live_together(
+    engines: set[EngineName], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engines.add(EngineName.TEI)
+    update = persistent_settings.update_values
+    live: list[dict[str, str]] = []
+
+    def _record(data_root: Path, values: dict[str, Any], **kwargs: Any) -> Any:
+        live.append(_saved())
+        return update(data_root, values, **kwargs)
+
+    monkeypatch.setattr(persistent_settings, "update_values", _record)
+    appset.apply_settings_update({"embedding_model": EMBEDDER})
+    assert live == [{EMBEDDER: "tei"}]
 
 
 def test_a_stored_choice_is_picked_again_on_a_read_only_config(
