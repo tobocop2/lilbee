@@ -817,12 +817,31 @@ def delete_tree(path: Path) -> bool:
     else:
         shutil.rmtree(path, onerror=hook)  # pragma: no cover - Python 3.11
     if os.path.lexists(path):
-        if os.access(path.parent, os.W_OK):
-            log.warning(_STAYS, path)
-        else:
-            log.warning(_READ_ONLY, path.parent, path)
+        _warn_stays(path)
         return False
     return True
+
+
+def _warn_stays(path: Path) -> None:
+    """Log that *path* stays, and name the folder to make writable."""
+    if os.access(path.parent, os.W_OK):
+        log.warning(_STAYS, path)
+    else:
+        log.warning(_READ_ONLY, path.parent, path)
+
+
+def _retire(aside: Path) -> Path | None:
+    """Give a set-aside build a trash name before its delete; None when it stays whole.
+
+    No start restores a trash name, so a delete that stops part way cannot come back.
+    """
+    trash = aside.with_name(scratch_name(_TRASH_PREFIX))
+    try:
+        aside.rename(trash)
+    except OSError:
+        _warn_stays(aside)
+        return None
+    return trash
 
 
 def _clean_up(folder: Path) -> None:
@@ -879,18 +898,42 @@ def _move_aside(build: Path, retry: str) -> Path:
     return aside
 
 
+def _aside_slot(aside: Path) -> Path:
+    """The build folder that *aside* was moved from."""
+    return aside.with_name(aside.name[len(_ASIDE_PREFIX) + _SCRATCH_ID_CHARS + 1 :])
+
+
+def _asides_of(build: Path) -> list[Path]:
+    """The folders that were moved aside from *build*."""
+    return [
+        entry
+        for entry in build.parent.iterdir()
+        if entry.name.startswith(_ASIDE_PREFIX) and _aside_slot(entry) == build
+    ]
+
+
 def _restore_aside(aside: Path) -> bool:
-    """Give a build that was moved aside its name back; False when a build has the name."""
-    build = aside.with_name(aside.name[len(_ASIDE_PREFIX) + _SCRATCH_ID_CHARS + 1 :])
+    """Give a build that was moved aside its name back.
+
+    False when a build has the name, or the folder has no record or no server it can run.
+    A read that fails proves neither, so that folder gets its name back.
+    """
+    build = _aside_slot(aside)
     if os.path.lexists(build):
         return False
+    try:
+        if _read_record(aside, build) is None:
+            return False
+    except EngineFolderError:
+        pass
     aside.rename(build)
     return True
 
 
-def _read_record(directory: Path) -> InstalledEngine | None:
+def _read_record(directory: Path, slot: Path | None = None) -> InstalledEngine | None:
     """The record of *directory* when it is a complete build, else None.
 
+    The record must name the build of *slot*, which is *directory* when not given.
     Raises ``EngineFolderError`` when a read of the build fails: that build is not absent.
     A folder in the place of the record is damage, not a failed read.
     """
@@ -916,10 +959,8 @@ def _read_record(directory: Path) -> InstalledEngine | None:
         return None
     except OSError as exc:
         raise EngineFolderError(directory, directory.parent.name, exc) from exc
-    if (
-        directory.name != f"{found.version}-{found.backend}"
-        or directory.parent.name != found.engine
-    ):
+    named = slot or directory
+    if named.name != f"{found.version}-{found.backend}" or named.parent.name != found.engine:
         return None
     return found
 
@@ -1133,7 +1174,8 @@ class EngineStore:
         self._write_record(stage, lock, binary)
         make_in_use_file(stage)
         if os.path.islink(final) or not os.path.isdir(final):
-            delete_tree(final)
+            with _naming_refusals(final, _INSTALL_AGAIN):
+                delete_tree(final)
             replace_past_sharing_refusal(stage, final)
             return
         aside = _move_aside(final, _INSTALL_AGAIN)
@@ -1142,7 +1184,9 @@ class EngineStore:
         except OSError:
             aside.rename(final)
             raise
-        _clean_up(aside)
+        trash = _retire(aside)
+        if trash is not None:
+            _clean_up(trash)
 
     def _inside_root(self, path: Path) -> Path:
         """*path* when it is a real entry under the engines root, else StorePathError."""
@@ -1159,7 +1203,7 @@ class EngineStore:
         *,
         wait_s: float = _LOCK_TIMEOUT_S,
     ) -> None:
-        """Delete one build; refuse while *in_use* says a launch uses it.
+        """Delete one build and its set-aside folders; refuse while *in_use* says a launch uses it.
 
         The install lock of the engine is awaited for *wait_s* seconds.
         """
@@ -1186,8 +1230,11 @@ class EngineStore:
                     raise found
             if in_use(engine, version, backend):
                 raise _in_use_error(engine_label(engine, version, backend), _REMOVE_AGAIN)
+            # Set-aside folders first, so that no start restores one after the remove.
+            slots = [*_asides_of(build), target] if target == build else [target]
             try:
-                discard_build(target, _REMOVE_AGAIN)
+                for slot in slots:
+                    discard_build(slot, _REMOVE_AGAIN)
             except FileNotFoundError as exc:
                 raise EngineNotInstalledError(absent) from exc
 
@@ -1318,14 +1365,14 @@ class EngineStore:
         one engine folder; a link is unlinked."""
         try:
             with file_lock(self.root / LOCK_DIR / engine.name, _NO_WAIT_S):
-                leftovers = []
+                leftovers: list[Path | None] = []
                 for entry in _entries(engine, engine.name):
                     child = engine / entry.name
-                    if entry.name.startswith(_ASIDE_PREFIX) and _restore_aside(child):
-                        continue
-                    if entry.name.startswith((STAGE_PREFIX, _TRASH_PREFIX, _ASIDE_PREFIX)):
+                    if entry.name.startswith((STAGE_PREFIX, _TRASH_PREFIX)):
                         leftovers.append(child)
-                return [child for child in leftovers if delete_tree(child)]
+                    elif entry.name.startswith(_ASIDE_PREFIX) and not _restore_aside(child):
+                        leftovers.append(_retire(child))
+                return [child for child in leftovers if child is not None and delete_tree(child)]
         except FileLockUnavailableError:
             return []
 

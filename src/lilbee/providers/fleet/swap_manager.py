@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import lru_cache, partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, BinaryIO
+from typing import TYPE_CHECKING, Any, BinaryIO, ClassVar
 
 import httpx
 import psutil
@@ -353,6 +353,10 @@ class SwapManager:
     or model change) never touches another group's loaded servers.
     """
 
+    _watching: ClassVar[set[SwapManager]] = set()
+    """The managers that hold a watcher. The set keeps a dropped one, so the process number
+    of its dead engine stays taken until the watcher is released."""
+
     def __init__(self, data_dir: Path, group: SwapGroup) -> None:
         self._data_dir = data_dir
         self._group = group
@@ -382,6 +386,8 @@ class SwapManager:
         self._warnings_lock = threading.Lock()
         self._state_path = data_dir / _state_filename(os.getpid(), group.value)
         self._proc: subprocess.Popen[bytes] | None = None
+        # The pid that has a watcher, until the one release of that watcher.
+        self._watched: list[int] = []
         self._log_file: BinaryIO | None = None
         # Where this boot's output starts in the append-mode log file.
         self._log_offset = 0
@@ -511,6 +517,7 @@ class SwapManager:
                 [self._swap_binary, *(launch.server_binary for launch in launches)],
             )
         )
+        bind_lifetime = lifetime is EngineLifetime.BUILDER
         try:
             self._proc = spawn_bound_child(
                 [
@@ -520,7 +527,7 @@ class SwapManager:
                     _LISTEN_FLAG,
                     f"{_HOST}:{self._port}",
                 ],
-                bind_lifetime=lifetime is EngineLifetime.BUILDER,
+                bind_lifetime=bind_lifetime,
                 env=engine_environ(),
                 stdout=self._log_file,
                 stderr=subprocess.STDOUT,
@@ -530,6 +537,9 @@ class SwapManager:
             )
         finally:
             holds.close()
+        if bind_lifetime:
+            self._watched = [self._proc.pid]
+            self._watching.add(self)
         self._started_mono = time.monotonic()
         self._started_boot = boot_identity()
         self._write_state()
@@ -913,7 +923,7 @@ class SwapManager:
 
     def is_live(self) -> bool:
         """Whether the swap process is up and its proxy answers ``/running``."""
-        if self._proc is None or self._proc.poll() is not None:
+        if self._proc is None or self._exited():
             return False
         if self._port is None:
             return False
@@ -978,12 +988,13 @@ class SwapManager:
         # Nothing is coming back to bind these, so the picker can offer them again.
         release_reserved_ports([*self._member_ports, *([self._port] if self._port else [])])
         self._state_path.unlink(missing_ok=True)
-        if self._proc is not None:
-            # Free this engine's death pipe so its watcher exits now, not at our death.
-            release_death_pipe(self._proc.pid)
+        # Free this engine's death pipe so its watcher exits now, not at our death.
+        self._release_watcher()
         self._proc = None
         self._port = None
         self._close_log()
+        # The stop above also ends an older engine of this config, one a provider dropped.
+        release_exited_watchers()
 
     def _close_log(self) -> None:
         """Close the captured llama-swap log handle, if one is open."""
@@ -992,12 +1003,28 @@ class SwapManager:
                 self._log_file.close()
             self._log_file = None
 
+    def _release_watcher(self) -> None:
+        """Release the watcher of the spawned swap; only the first call does it."""
+        # pop is one step, so two threads cannot both release the pid.
+        with contextlib.suppress(IndexError):
+            release_death_pipe(self._watched.pop())
+        self._watching.discard(self)
+
+    def _exited(self) -> bool:
+        """True when the spawned swap has exited; its watcher is then released."""
+        proc = self._proc  # one read: a shutdown in another thread clears it
+        if proc is None or proc.poll() is None:
+            return False
+        # poll reaped the process, so the system can give its pid to another one.
+        self._release_watcher()
+        return True
+
     def _await_health(self) -> None:
         """Poll the proxy's /health until it answers, or fail with a clear error."""
         url = f"{self.endpoint()}{_HEALTH_PATH}"
         deadline = time.monotonic() + _BOOT_TIMEOUT_S
         while time.monotonic() < deadline:
-            if self._proc is not None and self._proc.poll() is not None:
+            if self._exited():
                 self._fail("The local model engine exited before it was ready.")
             with contextlib.suppress(httpx.HTTPError):
                 if _probe_client().get(url, timeout=_PROBE_TIMEOUT_S).status_code == httpx.codes.OK:
@@ -1478,6 +1505,12 @@ def engine_record_exists(data_dir: Path) -> bool:
     return any(data_dir.glob(_STATE_FILE_GLOB))
 
 
+def release_exited_watchers() -> None:
+    """Release the watcher of each exited engine, also of one whose manager was dropped."""
+    for swap in list(SwapManager._watching):
+        swap._exited()
+
+
 def stop_engine(data_dir: Path) -> list[str]:
     """Stop every engine the dir's state files record, regardless of liveness.
 
@@ -1526,6 +1559,7 @@ def _stop_recorded_engines(data_dir: Path, stop: Callable[[SwapState], bool]) ->
             if group is not None:
                 stopped.append(group)
         state_path.unlink(missing_ok=True)
+    release_exited_watchers()
     return stopped
 
 
@@ -1648,6 +1682,7 @@ def reap_stale(data_dir: Path) -> bool:
             continue
         stopped = _stop_recorded_engine(state) or stopped
         state_path.unlink(missing_ok=True)
+    release_exited_watchers()
     return stopped
 
 

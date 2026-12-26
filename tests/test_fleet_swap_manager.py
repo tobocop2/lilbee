@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import dataclasses
 import errno
@@ -25,6 +26,8 @@ from lilbee import parent_monitor
 from lilbee.core.config import cfg
 from lilbee.core.health_warnings import HealthWarning, WarningCode
 from lilbee.providers.base import ProviderError
+from lilbee.providers.fleet import child_guard
+from lilbee.providers.fleet import provider as fleet_provider
 from lilbee.providers.fleet import swap_manager as sm
 from lilbee.providers.fleet.build_use import IN_USE_NAME, build_in_use, removing
 from lilbee.providers.fleet.device_use import CpuCause
@@ -32,6 +35,7 @@ from lilbee.providers.fleet.engines import LLAMA
 from lilbee.providers.fleet.engines.llama import LlamaCppAdapter
 from lilbee.providers.fleet.groups import SwapGroup
 from lilbee.providers.fleet.launch import InstanceLaunch
+from lilbee.providers.fleet.provider import FleetProvider
 from lilbee.providers.fleet.swap_manager import EngineLifetime, SwapManager
 from lilbee.providers.roles import EngineBackend, WorkerRole
 from tests._engine_logs import enrol_launch
@@ -40,6 +44,14 @@ from tests._router_release import ROUTER, router_reports
 
 # All lifecycle tests run one manager for the chat group unless stated otherwise.
 _GROUP = SwapGroup.CHAT
+
+
+def _is_watcher_of(process: psutil.Process, pid: int) -> bool:
+    """Whether *process* is the watcher script of the engine *pid*."""
+    with contextlib.suppress(psutil.Error):
+        argv = process.cmdline()
+        return argv[1:] == [str(child_guard._DEATH_PIPE_WATCHER), str(pid)]
+    return False
 
 
 class _FakeProc:
@@ -1206,6 +1218,101 @@ class TestLifecycle:
         mgr.start([_launch(WorkerRole.CHAT)], engines=engines_for_all_roles(LLAMA))
         mgr.shutdown()
         assert released == [proc.pid]
+
+    def test_a_swap_found_dead_releases_its_watcher(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        proc = _FakeProc(poll_result=None)
+        _patch_spawn(monkeypatch, proc)
+        _patch_http(monkeypatch, lambda _url: _fake_response(status=200))
+        released: list[int] = []
+        monkeypatch.setattr(sm, "release_death_pipe", released.append)
+        mgr = SwapManager(tmp_path, _GROUP)
+        mgr.start([_launch(WorkerRole.CHAT)], engines=engines_for_all_roles(LLAMA))
+        assert mgr.is_live()
+        assert released == []
+        proc._poll_result = -9
+
+        assert not mgr.is_live()
+
+        assert released == [proc.pid]
+
+    def test_a_dead_swap_releases_its_watcher_once(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        proc = _FakeProc(poll_result=None)
+        _patch_spawn(monkeypatch, proc)
+        _patch_http(monkeypatch, lambda _url: _fake_response(status=200))
+        released: list[int] = []
+        monkeypatch.setattr(sm, "release_death_pipe", released.append)
+        mgr = SwapManager(tmp_path, _GROUP)
+        mgr.start([_launch(WorkerRole.CHAT)], engines=engines_for_all_roles(LLAMA))
+        proc._poll_result = -9
+
+        assert not mgr.is_live()
+        assert not mgr.is_live()
+        mgr.shutdown()
+
+        assert released == [proc.pid]
+
+    def test_a_shutdown_during_the_check_of_a_dead_swap_raises_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        proc = _FakeProc(poll_result=None)
+        _patch_spawn(monkeypatch, proc)
+        _patch_http(monkeypatch, lambda _url: _fake_response(status=200))
+        released: list[int] = []
+        monkeypatch.setattr(sm, "release_death_pipe", released.append)
+        mgr = SwapManager(tmp_path, _GROUP)
+        mgr.start([_launch(WorkerRole.CHAT)], engines=engines_for_all_roles(LLAMA))
+
+        def poll_beside_a_shutdown() -> int:
+            mgr.shutdown()
+            return -9
+
+        monkeypatch.setattr(proc, "poll", poll_beside_a_shutdown)
+
+        assert not mgr.is_live()
+
+        assert released == [proc.pid]
+
+    def test_a_swap_with_no_watcher_releases_none(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        proc = _FakeProc(poll_result=None)
+        _patch_spawn(monkeypatch, proc)
+        _patch_http(monkeypatch, lambda _url: _fake_response(status=200))
+        released: list[int] = []
+        monkeypatch.setattr(sm, "release_death_pipe", released.append)
+        monkeypatch.setattr(sm, "ensure_engine_reaper", lambda _data_dir: True)
+        mgr = SwapManager(tmp_path, _GROUP)
+        mgr.start(
+            [_launch(WorkerRole.CHAT)],
+            engines=engines_for_all_roles(LLAMA),
+            lifetime=sm.EngineLifetime.USERS,
+        )
+        proc._poll_result = -9
+
+        assert not mgr.is_live()
+        mgr.shutdown()
+
+        assert released == []
+
+    def test_a_swap_that_exits_while_it_starts_releases_its_watcher_at_once(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        proc = _FakeProc(poll_result=1)
+        _patch_spawn(monkeypatch, proc)
+        _patch_http(monkeypatch, lambda _url: _fake_response(status=503))
+        events: list[str] = []
+        monkeypatch.setattr(sm, "release_death_pipe", lambda _pid: events.append("released"))
+        mgr = SwapManager(tmp_path, _GROUP)
+        monkeypatch.setattr(mgr, "shutdown", lambda: events.append("shutdown"))
+
+        with pytest.raises(ProviderError, match="exited before it was ready"):
+            mgr.start([_launch(WorkerRole.CHAT)], engines=engines_for_all_roles(LLAMA))
+
+        assert events == ["released", "shutdown"]
 
 
 class _FakeChild:
@@ -3863,3 +3970,126 @@ class TestLaunchGate:
         state = sm._load_state(path)
         assert state is not None
         assert state.peer_wait_s == 0
+
+
+@_posix_only
+class TestTheProviderReleasesWatchers:
+    """A real watcher on a real engine process, through the provider's drop and stop paths."""
+
+    @pytest.fixture
+    def engine(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        data = tmp_path / "engine"
+        data.mkdir()
+        interpreter = os.path.realpath(sys.executable)
+        router = tmp_path / "bin" / "llama-swap"
+        router.parent.mkdir()
+        # A hard link gives the engine the process name that a stop looks for.
+        try:
+            os.link(interpreter, router)
+        except OSError:
+            shutil.copy2(interpreter, router)
+        (tmp_path / "lib").symlink_to(Path(interpreter).parent.parent / "lib")
+        real_spawn = sm.spawn_bound_child
+
+        def spawn(argv: list[str], **kwargs: Any) -> subprocess.Popen[Any]:
+            sleeper = "import time; time.sleep(300)"
+            kwargs["env"] = {**kwargs["env"], "PYTHONHOME": sys.base_prefix}
+            return real_spawn([str(router), "-c", sleeper, *argv[1:]], **kwargs)
+
+        monkeypatch.setattr(sm, "resolve_llama_swap", lambda: router)
+        monkeypatch.setattr(sm, "spawn_bound_child", spawn)
+        _patch_http(monkeypatch, lambda _url: _fake_response(status=200))
+        manager = SwapManager(data, _GROUP)
+        manager.start([_launch(WorkerRole.CHAT)], engines=engines_for_all_roles(LLAMA))
+        proc = manager._proc
+        assert proc is not None
+        [watcher] = self._watchers_of(proc.pid)
+        yield manager, data, psutil.Process(proc.pid), watcher
+        proc.kill()
+        proc.wait()
+
+    @staticmethod
+    def _watchers_of(pid: int) -> list[psutil.Process]:
+        return [process for process in psutil.process_iter() if _is_watcher_of(process, pid)]
+
+    @staticmethod
+    def _adopting_provider(manager: SwapManager, data: Path) -> FleetProvider:
+        provider = FleetProvider()
+        provider._swaps = {_GROUP: manager}
+        provider._group_dirs = {_GROUP: data}
+        provider._role_group = {WorkerRole.CHAT: _GROUP}
+        provider._hold_membership(data)
+        return provider
+
+    @staticmethod
+    def _kill_unreaped(engine: psutil.Process) -> None:
+        engine.kill()
+        deadline = time.monotonic() + 10
+        while engine.status() != psutil.STATUS_ZOMBIE and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert engine.status() == psutil.STATUS_ZOMBIE
+
+    @staticmethod
+    def _lose_the_fleet(provider: FleetProvider, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(provider, "_start_fleet_work", lambda: None)
+        provider._replace_lost_fleet(RuntimeError("lost"), None, [])
+
+    def test_a_lost_engine_releases_its_watcher(
+        self, engine: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        manager, data, process, watcher = engine
+        provider = self._adopting_provider(manager, data)
+        self._kill_unreaped(process)
+
+        self._lose_the_fleet(provider, monkeypatch)
+
+        watcher.wait(timeout=10)
+
+    def test_a_provider_shutdown_releases_the_watcher_of_the_engine_it_stops(
+        self, engine: Any
+    ) -> None:
+        manager, data, process, watcher = engine
+        provider = self._adopting_provider(manager, data)
+
+        provider.shutdown()
+
+        watcher.wait(timeout=10)
+        assert not process.is_running() or process.status() == psutil.STATUS_ZOMBIE
+
+    def test_an_engine_left_up_for_another_user_keeps_its_watcher(
+        self, engine: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        manager, data, process, watcher = engine
+        monkeypatch.setattr(fleet_provider, "_watch_bound_engine", lambda _dir: None)
+        other = FleetProvider()
+        other._hold_membership(data)
+        provider = self._adopting_provider(manager, data)
+
+        provider.shutdown()
+
+        with pytest.raises(psutil.TimeoutExpired):
+            watcher.wait(timeout=1)
+        assert process.status() != psutil.STATUS_ZOMBIE
+        # The dropped manager stays reachable, so a later stop releases it.
+        sm.stop_engine(data)
+        watcher.wait(timeout=10)
+
+    @pytest.mark.parametrize("end", ["stop", "reap", "replacement"])
+    def test_a_dropped_live_engine_keeps_its_watcher_until_it_ends(
+        self, engine: Any, monkeypatch: pytest.MonkeyPatch, end: str
+    ) -> None:
+        manager, data, _process, watcher = engine
+        provider = self._adopting_provider(manager, data)
+        self._lose_the_fleet(provider, monkeypatch)
+        with pytest.raises(psutil.TimeoutExpired):
+            watcher.wait(timeout=1)
+
+        if end == "stop":
+            sm.stop_engine(data)
+        elif end == "reap":
+            _patch_http(monkeypatch, lambda _url: _fake_response(status=503))
+            sm.reap_stale(data)
+        else:
+            SwapManager(data, _GROUP).shutdown()
+
+        watcher.wait(timeout=10)

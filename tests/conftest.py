@@ -318,6 +318,14 @@ def _no_held_install_warnings() -> Generator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_watched_engines(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start each test with no engine under watch, so one test's fake process never leaks."""
+    from lilbee.providers.fleet.swap_manager import SwapManager
+
+    monkeypatch.setattr(SwapManager, "_watching", set())
+
+
+@pytest.fixture(autouse=True)
 def _fresh_nvidia_probes() -> Generator[None]:
     """Start and end each test with no cached nvidia-smi answer, so one test's fake never leaks."""
     from lilbee.providers.fleet.gpu_backends import nvidia
