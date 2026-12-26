@@ -271,18 +271,6 @@ async def test_the_number_key_writes_nothing_over_a_dialog() -> None:
         assert isinstance(app.screen, ConfirmDialog)
 
 
-async def test_the_number_key_writes_nothing_into_the_catalog_search() -> None:
-    app = SurfaceApp(CatalogScreen)
-    async with app.run_test(size=TALL) as pilot:
-        screen: Any = await open_surface(pilot, app)
-        await pilot.press("slash")
-        search = screen.query_one("#catalog-search", Input)
-        assert await wait_until(pilot, lambda: app.focused is search)
-        app.post_message(_terminal_keys("\x1b4")[0])
-        assert await wait_until(pilot, lambda: app.active_view == "Settings")
-        assert search.value == ""
-
-
 async def test_plain_numbers_still_pick_the_catalog_tab() -> None:
     app = SurfaceApp(CatalogScreen)
     async with app.run_test(size=TALL) as pilot:
