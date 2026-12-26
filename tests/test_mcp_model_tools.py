@@ -135,7 +135,9 @@ class TestMcpPull:
             ),
         )
 
-        def fake_pull(model, source, *, on_update, allow_unsupported=False, cancel=None):
+        def fake_pull(
+            model, source, *, on_update, allow_unsupported=False, cancel=None, report_no_engine=True
+        ):
             resolve_filename(build_adhoc_entry(model), LLAMA)
 
         with patch("lilbee.app.models.pull_model_data", side_effect=fake_pull):
@@ -153,7 +155,9 @@ class TestMcpPull:
         ctx = self._fake_ctx()
         final = PullResult(model="qwen3:0.6b", source="native", status=PullStatus.OK)
 
-        def fake_pull(model, source, *, on_update, allow_unsupported=False, cancel=None):
+        def fake_pull(
+            model, source, *, on_update, allow_unsupported=False, cancel=None, report_no_engine=True
+        ):
             on_update(DownloadProgress(percent=10, detail="10 MB", is_cache_hit=False))
             on_update(DownloadProgress(percent=50, detail="50 MB", is_cache_hit=False))
             return final
@@ -176,7 +180,9 @@ class TestMcpPull:
     async def test_pull_without_ctx_does_not_report_progress(self):
         final = PullResult(model="qwen3:0.6b", source="native", status=PullStatus.OK)
 
-        def fake_pull(model, source, *, on_update, allow_unsupported=False, cancel=None):
+        def fake_pull(
+            model, source, *, on_update, allow_unsupported=False, cancel=None, report_no_engine=True
+        ):
             on_update(DownloadProgress(percent=30, detail="", is_cache_hit=False))
             return final
 
@@ -189,7 +195,9 @@ class TestMcpPull:
         captured: list[ModelSource] = []
         final = PullResult(model="llama3:latest", source="remote", status=PullStatus.OK)
 
-        def fake_pull(model, source, *, on_update, allow_unsupported=False, cancel=None):
+        def fake_pull(
+            model, source, *, on_update, allow_unsupported=False, cancel=None, report_no_engine=True
+        ):
             captured.append(source)
             return final
 

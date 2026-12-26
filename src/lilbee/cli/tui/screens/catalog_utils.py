@@ -291,7 +291,9 @@ def catalog_to_row(
 ) -> LocalCatalogRow:
     """Convert a CatalogModel to a LocalCatalogRow; *reads* is one read of the engines."""
     quant = extract_quant(m.gguf_filename)
-    engine, _missing = engine_service.format_engine(m.pull_ref, reads, TASK_ROLE.get(m.task))
+    engine, _missing = engine_service.format_engine(
+        m.pull_ref, reads, TASK_ROLE.get(m.task), m.declared
+    )
     return LocalCatalogRow(
         name=m.display_name,
         task=m.task,

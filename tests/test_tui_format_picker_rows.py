@@ -76,7 +76,7 @@ def _options(
 ) -> Callable[..., list[EngineOption]]:
     """An ``engine_options`` stand-in: the rows by the format named in the ref."""
 
-    def options(ref: str, _reads: object = None) -> list[EngineOption]:
+    def options(ref: str, _reads: object = None, role: object = None) -> list[EngineOption]:
         fmt = ref.rpartition("#")[2] if "#" in ref else "gguf"
         return table[fmt]
 
@@ -310,7 +310,7 @@ async def _open_picker(
     monkeypatch.setattr("lilbee.cli.tui.screens.catalog.disk_shortfall", lambda *_a, **_kw: None)
     monkeypatch.setattr(
         "lilbee.cli.tui.screens.catalog.install_then",
-        lambda _app, name, then: installs.append((name, then)),
+        lambda _app, name, then, *_hint: installs.append((name, then)),
     )
     screen._install_model(model)
     assert await wait_until(pilot, lambda: isinstance(app.screen, FormatPicker))  # type: ignore[arg-type]
@@ -354,6 +354,24 @@ async def test_a_format_whose_engine_is_missing_installs_the_engine_then_downloa
         assert [(m.format, m.pull_ref) for m in started] == [
             (ModelFormat.SAFETENSORS, "acme/two#safetensors")
         ]
+
+
+async def test_a_failed_engine_install_from_the_picker_says_the_model_was_not_chosen(
+    monkeypatch: pytest.MonkeyPatch,
+    engines: Callable[[dict[str, list[EngineOption]]], None],
+    hub_fit: list[tuple[str, str]],
+) -> None:
+    engines({"gguf": _LLAMA_NOW, "safetensors": _MLX_MISSING})
+    async with _App().run_test(size=(140, 40)) as pilot:
+        await _open_picker(pilot, monkeypatch, _model())
+        hints: list[tuple[object, ...]] = []
+        monkeypatch.setattr(
+            "lilbee.cli.tui.screens.catalog.install_then",
+            lambda _app, _name, _then, *hint: hints.append(hint),
+        )
+        await pilot.press("down", "enter")
+        assert await wait_until(pilot, lambda: bool(hints))
+        assert hints == [(msg.ENGINE_PICK_NOT_SAVED,)]
 
 
 async def test_a_format_whose_engine_is_installed_downloads_at_once(
@@ -454,7 +472,7 @@ async def test_the_engine_install_gets_the_running_app(
         apps: list[object] = []
         monkeypatch.setattr(
             "lilbee.cli.tui.screens.catalog.install_then",
-            lambda app, _name, _then: apps.append(app),
+            lambda app, _name, _then, *_hint: apps.append(app),
         )
         await pilot.press("down", "enter")
         assert await wait_until(pilot, lambda: bool(apps))

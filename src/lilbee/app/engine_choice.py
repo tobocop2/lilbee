@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 
 from lilbee.catalog import runnable
 from lilbee.catalog.compat import candidates, lists
@@ -17,6 +17,7 @@ from lilbee.providers.engine_params import resolve_model_path
 from lilbee.providers.fleet.engines.base import EngineAdapter
 from lilbee.providers.fleet.engines.choice import (
     ADAPTERS,
+    AUTO,
     EngineAssignment,
     EngineChoice,
     EngineName,
@@ -24,15 +25,19 @@ from lilbee.providers.fleet.engines.choice import (
     NoEngineError,
     RoleEngine,
     choose_engine,
+    host_answer,
     installed_engines,
     outdated_engines,
+    serving_engines,
     unchosen_only_loader,
 )
 from lilbee.providers.folder_embed_width import read_folder_config
 from lilbee.providers.gguf_meta import read_gguf_metadata
+from lilbee.providers.model_ref import routes_to_native_model
 from lilbee.providers.roles import MODEL_FIELD_TO_ROLE, ROLE_REGISTRY, WorkerRole
 
 CHOICES_KEY = "engine_choices"
+_Name = TypeVar("_Name", bound=str)
 _UNREADABLE_CHOICES = (
     "The saved engine choices cannot be read. Using the default engine for each role. "
     "Run lilbee engine use to choose again."
@@ -100,6 +105,26 @@ def _listing_engines(
     return names or None
 
 
+def listing_names(
+    config: Config,
+    ref: str,
+    names: list[_Name],
+    role: WorkerRole | None,
+    declared: DeclaredArch | None = None,
+) -> list[_Name]:
+    """The engines of *names* that list the architecture of *ref*; every name when none does.
+
+    *declared* is what a catalog row states, for a model that is not on disk.
+    """
+    if declared is None or not declared.stated:
+        declared = _installed_arch(config, ref)
+    if declared is None or not declared.stated:
+        return names
+    host = runnable.session_host()
+    listed = [name for name in names if lists(ADAPTERS[EngineName(name)], declared, role, host)]
+    return listed or names
+
+
 def _choice_for(
     config: Config, ref: str, installed: InstalledEngines, role: WorkerRole | None = None
 ) -> EngineChoice:
@@ -119,6 +144,43 @@ def _choice_for(
     if stored is None and role is not None:
         return replace(chosen, notice=f"{_UNREADABLE_CHOICES} {chosen.notice or ''}".strip())
     return chosen
+
+
+def has_engine(config: Config, ref: str, role: WorkerRole) -> bool:
+    """True when a run of the model *ref* for *role* has an engine under *config*."""
+    return _choice_for(config, ref, installed_engines(), role).name is not None
+
+
+def choices_with(raw: str | None, ref: str, name: str) -> str | None:
+    """The stored choices text with engine *name* for *ref*; ``auto`` removes the entry."""
+    chosen = stored_choices(raw)
+    if name == AUTO:
+        chosen.pop(ref, None)
+    else:
+        chosen[ref] = name
+    return json.dumps(chosen, sort_keys=True) if chosen else None
+
+
+def engine_a_pick_saves(
+    config: Config, ref: str, role: WorkerRole, declared: DeclaredArch | None = None
+) -> EngineName | None:
+    """The engine a pick of *ref* for *role* stores: one for a model that no default runs.
+
+    ``None`` when a run has an engine already, a choice is stored or unreadable, the model
+    is not a local one, or no installed engine runs it on this computer.
+    """
+    stored = _parse_choices(config.engine_choices)
+    if not ref or stored is None or ref in stored or not routes_to_native_model(ref):
+        return None
+    installed = installed_engines()
+    if _choice_for(config, ref, installed, role).name is not None:
+        return None
+    fmt = model_format(ref)
+    serving = [
+        name for name in serving_engines(fmt, role) if host_answer(name, runnable.session_host).ok
+    ]
+    able = listing_names(config, ref, serving, role, declared)
+    return next((name for name in able if fmt in installed.get(name, ())), None)
 
 
 def pick_refusal(field: str, ref: str, config: Config) -> str | None:

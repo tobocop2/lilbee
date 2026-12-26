@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 from collections.abc import Callable, Collection, Iterable, Sequence
@@ -14,7 +13,10 @@ from typing import Any, TypeVar
 
 from lilbee.app.engine_choice import (
     CHOICES_KEY,
+    choices_with,
+    engine_a_pick_saves,
     engine_for_format,
+    listing_names,
     resolve_engines,
     stored_choices,
 )
@@ -22,10 +24,11 @@ from lilbee.app.services import Services, _new_store, peek_services
 from lilbee.catalog import runnable
 from lilbee.catalog.download import retry_reporter
 from lilbee.catalog.download_progress import make_download_callback
-from lilbee.catalog.models import DownloadProgress, ListsModels
+from lilbee.catalog.hf_client import config_identifiers, read_model_config
+from lilbee.catalog.models import CatalogModel, DownloadProgress, ListsModels
 from lilbee.catalog.refs import ModelRef, canonical_ref, model_format, parse_model_ref
 from lilbee.catalog.runnable import refresh_session_host
-from lilbee.catalog.types import ModelFormat
+from lilbee.catalog.types import DeclaredArch, ModelFormat
 from lilbee.core import settings
 from lilbee.core.config import Config, cfg
 from lilbee.core.config.enums import EngineSetting
@@ -84,6 +87,7 @@ from lilbee.providers.fleet.engines.llama_build import ServerBuild, server_build
 from lilbee.providers.fleet.engines.proof import experimental_clause, experimental_devices
 from lilbee.providers.fleet.placement_spec import PlacementSpec
 from lilbee.providers.fleet.tool_install import TOOL_REFUSALS, TOOLS, install_tool
+from lilbee.providers.model_ref import routes_to_native_model
 from lilbee.providers.roles import ROLE_REGISTRY, RoleTarget, WorkerRole, unserved_role_message
 from lilbee.retrieval.canary_probe import embedder_trigger
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
@@ -733,18 +737,26 @@ def _bundled_backend(name: EngineName) -> str:
     return pack_backend(runnable.session_host()) if name is EngineName.LLAMA else ""
 
 
-def engine_options(model: str, reads: EngineReads | None = None) -> list[EngineOption]:
+def engine_options(
+    model: str, reads: EngineReads | None = None, role: WorkerRole | None = None
+) -> list[EngineOption]:
     """The rows a surface shows to choose the engine of *model*: ``auto``, then each engine.
 
     An engine row appears for an engine that loads the format of *model* and that the host
-    gate lets this host run, whether or not a build of it is installed. A caller that asks
-    for many models passes one ``read_engines()`` result, so the store is read once.
+    gate lets this host run, whether or not a build of it is installed. With *role*, only an
+    engine that can serve the role appears. A caller that asks for many models passes one
+    ``read_engines()`` result, so the store is read once.
     """
     fmt = model_format(model)
     reads = reads or read_engines()
-    rows = [EngineOption(AUTO, auto_now=_auto_now(model, reads))]
+    auto_now = _auto_now(model, reads)
+    if role is not None and auto_now is not None and not choice.offers_role(auto_now, role, fmt):
+        auto_now = None
+    rows = [EngineOption(AUTO, auto_now=auto_now)]
     for name, adapter in choice.ADAPTERS.items():
         if fmt not in adapter.formats:
+            continue
+        if role is not None and not choice.offers_role(name, role, fmt):
             continue
         if name in reads.offered:
             backend = reads.backends.get(str(name)) or _bundled_backend(name)
@@ -768,11 +780,15 @@ class FormatEngine:
 
 
 def format_engine(
-    ref: str, reads: EngineReads | None = None, role: WorkerRole | None = None
+    ref: str,
+    reads: EngineReads | None = None,
+    role: WorkerRole | None = None,
+    declared: DeclaredArch | None = None,
 ) -> tuple[str | None, EngineOption | None]:
     """The engine that runs *ref*, and the option to install when that engine is missing.
 
-    With *role*, only an engine that serves the role counts.
+    With *role*, only an engine that serves the role counts. An engine that lists the
+    architecture of the model wins over one that does not.
     """
     auto, *options = engine_options(ref, reads)
     auto_now = auto.auto_now
@@ -782,6 +798,8 @@ def format_engine(
         auto_now = auto_now if auto_now in serving else None
     if auto_now is not None:
         return auto_now, None
+    able = listing_names(cfg, ref, [o.name for o in options], role, declared)
+    options = [o for o in options if o.name in able]
     pick = next((o for o in options if o.installed), options[0] if options else None)
     if pick is None:
         return None, None
@@ -797,6 +815,34 @@ def format_engines(
         FormatEngine(fmt, *format_engine(ModelRef(hf_repo, "", fmt).canonical, reads))
         for fmt in sorted(formats)
     ]
+
+
+def engine_to_install(
+    ref: str, role: WorkerRole, declared: DeclaredArch | None = None
+) -> EngineOption | None:
+    """The engine to download before the model *ref* can run for *role*, or ``None``."""
+    if not routes_to_native_model(ref) or saved_engine(ref) is not None:
+        return None
+    _engine, missing = format_engine(ref, role=role, declared=declared)
+    return missing if missing is not None and missing.offers_download else None
+
+
+def pull_declared(model: CatalogModel) -> DeclaredArch:
+    """The architecture of *model*, read from the Hub when a folder row states none.
+
+    Blocks on the network, so call it off the UI thread.
+    """
+    if model.declared.stated or model.format is ModelFormat.GGUF:
+        return model.declared
+    model_type, classes = config_identifiers(read_model_config(model.hf_repo))
+    return DeclaredArch(model.format, model_type=model_type, classes=classes)
+
+
+def save_pick(ref: str, role: WorkerRole, declared: DeclaredArch | None = None) -> None:
+    """Store the engine that a pick of *ref* needs when no default engine runs it."""
+    engine = engine_a_pick_saves(cfg, ref, role, declared)
+    if engine is not None:
+        use(ref, str(engine))
 
 
 def saved_engine(model: str) -> str | None:
@@ -1242,19 +1288,13 @@ def use(model: str, name: str, confirmed: bool = False) -> str:
                 f"Choose an engine that loads {fmt}."
             )
 
-    def merged(raw: str | None) -> str | None:
-        chosen = stored_choices(raw)
-        if name == AUTO:
-            chosen.pop(model, None)
-        else:
-            chosen[model] = name
-        return json.dumps(chosen, sort_keys=True) if chosen else None
-
-    candidate = cfg.model_copy(update={"engine_choices": merged(cfg.engine_choices)})
+    candidate = cfg.model_copy(
+        update={"engine_choices": choices_with(cfg.engine_choices, model, name)}
+    )
     _check_embed_identity(candidate, confirmed)
 
     def apply(raw: object) -> tuple[str | None, str | None]:
-        encoded = merged(raw if isinstance(raw, str) else None)
+        encoded = choices_with(raw if isinstance(raw, str) else None, model, name)
         return encoded, encoded
 
     def commit(encoded: str | None) -> None:

@@ -229,7 +229,6 @@ def adopt_embedder(ref: str) -> AdoptResult:
     also carries the warning of the download and the notices of the settings
     update, such as an embedder that no installed engine loads.
     """
-    from lilbee.app.engine_choice import pick_refusal
     from lilbee.app.settings import apply_settings_update
     from lilbee.catalog.types import ModelSource
 
@@ -238,9 +237,6 @@ def adopt_embedder(ref: str) -> AdoptResult:
     refusal = model_field_refusal("embedding_model", ref)
     if refusal is not None:
         raise ValueError(refusal)
-    unchosen = pick_refusal("embedding_model", ref, cfg)
-    if unchosen is not None:
-        raise ValueError(unchosen)
     ref = ModelRegistry(cfg.models_dir).installed_ref(ref)
     manager = get_services().model_manager
     installed = manager.is_installed(ref, ModelSource.NATIVE)
@@ -643,14 +639,32 @@ def adopt_pulled_model(ref: str) -> RoleAdoption:
 
 
 def with_role_adopted(result: PullResult) -> PullResult:
-    """*result* with the role its model filled, for a surface that reports a pull."""
+    """*result* with the role its model filled, for a surface that reports a pull.
+
+    The pull itself leaves the no-engine notice out: a filled role saves the engine its
+    model needs and reports what is still missing, so only an unfilled one needs it here.
+    """
     adopted = adopt_pulled_model(result.model)
+    native = result.source == ModelSource.NATIVE
+    unfilled = _no_engine_notice(result.model) if native and not adopted.role_set else None
     return result.model_copy(
         update={
             "role_set": adopted.role_set,
-            "warning": join_warnings(result.warning, adopted.notice),
+            "warning": join_warnings(unfilled, result.warning, adopted.notice),
         }
     )
+
+
+def _no_engine_notice(ref: str) -> str | None:
+    """Why no engine runs the model *ref*, or ``None`` when one does."""
+    # heavy: the engine rule pulls the fleet adapters.
+    from lilbee.providers.fleet.engines.choice import NoEngineError
+
+    try:
+        get_services().model_manager.require_engine(ref)
+    except NoEngineError as exc:
+        return str(exc)
+    return None
 
 
 def _legacy_disk_size(ref: str, *, fallback: int) -> int:

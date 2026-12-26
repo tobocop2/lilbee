@@ -28,6 +28,7 @@ import pytest
 from textual.app import ComposeResult
 from textual.widgets import Static
 
+from lilbee.app import engine_service
 from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.types import ModelFormat, ModelTask
 from lilbee.cli.tui.task_queue import TaskQueue
@@ -246,6 +247,8 @@ async def _tui_install(
     from lilbee.core.config import cfg
 
     monkeypatch.setattr(cfg, "models_dir", models_dir)
+    # The engine question has its own tests; these compare what the two paths charge.
+    monkeypatch.setattr(engine_service, "engine_to_install", lambda *_args: None)
     async with _App().run_test(size=(120, 40)) as pilot:
         screen = CatalogScreen()
         await pilot.app.push_screen(screen)

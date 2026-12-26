@@ -53,11 +53,11 @@ from lilbee.catalog.refs import (
     matching_ref,
     repo_key,
 )
-from lilbee.catalog.runnable import hidden_summary
+from lilbee.catalog.runnable import TASK_ROLE, hidden_summary
 from lilbee.catalog.types import ModelCompat, ModelFormat, ModelSource, ModelTask
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.app import LilbeeApp
-from lilbee.cli.tui.engine_install_flow import install_then
+from lilbee.cli.tui.engine_install_flow import confirm_and_install, install_then
 from lilbee.cli.tui.format_rows import FormatRow, format_rows
 from lilbee.cli.tui.mount_guard import CallWhileOpen
 from lilbee.cli.tui.screens.catalog_grouping import (
@@ -113,6 +113,7 @@ from lilbee.cli.tui.widgets.top_bars import TopBars
 from lilbee.core.config import cfg
 from lilbee.modelhub.model_manager import RemoteModel, classify_all_remote_models
 from lilbee.providers.fleet.engines.base import EngineName
+from lilbee.providers.roles import WorkerRole
 from lilbee.providers.sdk_backend import PROVIDER_API_KEY_FIELD
 from lilbee.runtime.hardware import FitBudget, chip_for_size, fit_budget
 
@@ -2347,7 +2348,8 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
             if missing is None:
                 self._install_format(picked)
             else:
-                install_then(self.app, missing.name, lambda: self._install_format(picked))
+                retry = partial(self._install_format, picked)
+                install_then(self.app, missing.name, retry, msg.ENGINE_PICK_NOT_SAVED)
 
         self.app.push_screen(FormatPicker(model.display_name, rows), _after_pick)
 
@@ -2386,6 +2388,9 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         """
         refusal = _pull_refusal(model)
         if refusal is None:
+            role = TASK_ROLE.get(model.task)
+            if role is not None and self._offer_or_save_engine(app, model, role):
+                return
             call_from_thread(app, self._enqueue_unless_pending, model)
             return
         if refusal is _PullState.INSTALLED:
@@ -2393,6 +2398,24 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
             return
         text, severity = refusal
         call_from_thread(app, self.notify, text, severity=severity)
+
+    def _offer_or_save_engine(self, app: LilbeeApp, model: CatalogModel, role: WorkerRole) -> bool:
+        """Offer the engine *model* lacks and return True; else save the one it needs.
+
+        Runs off the UI thread. The offer runs the install of *model* again after the engine.
+        """
+        declared = engine_service.pull_declared(model)
+        missing = engine_service.engine_to_install(model.pull_ref, role, declared)
+        if missing is not None:
+            retry = partial(self._install_format, model)
+            hint = msg.ENGINE_PICK_NOT_SAVED
+            call_from_thread(app, confirm_and_install, app, missing, retry, True, hint)
+            return True
+        try:
+            engine_service.save_pick(model.pull_ref, role, declared)
+        except engine_service.EngineRefusedError as exc:
+            call_from_thread(app, self.notify, str(exc), severity="warning")
+        return False
 
     def _on_chat_ready_changed(self, ready: bool) -> None:
         """Show the first-run welcome only while no chat model resolves."""

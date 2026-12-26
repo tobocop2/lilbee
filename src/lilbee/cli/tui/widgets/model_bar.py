@@ -344,7 +344,7 @@ class ModelPickerButton(Static, can_focus=True):
             subtitle=msg.ENGINE_PICKER_SUBTITLE.format(model=view.model, format=view.format),
             model=view.model,
             current=view.engine,
-            options=engine_service.engine_options(view.model),
+            options=engine_service.engine_options(view.model, role=role),
             picked=lambda option: self._on_engine_picked(role, option),
             notice=msg.ENGINE_PICKER_NO_ENGINE.format(model=view.model),
         )

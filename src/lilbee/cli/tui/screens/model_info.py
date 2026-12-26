@@ -12,6 +12,8 @@ from textual.widgets import Markdown, Static
 
 from lilbee.app import engine_service
 from lilbee.app.engine_choice import engine_for_ref
+from lilbee.catalog.runnable import TASK_ROLE
+from lilbee.catalog.types import ModelTask
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.engine_install_flow import choose_for_model
 from lilbee.cli.tui.engine_mark import engine_mark
@@ -23,11 +25,17 @@ from lilbee.cli.tui.screens.engine_picker import (
 from lilbee.cli.tui.widgets.dialog import CancelButton, Dialog, DialogFooter
 from lilbee.core.config import cfg
 from lilbee.providers.fleet.engines.choice import AUTO, NoEngineError
+from lilbee.providers.roles import WorkerRole
 
 if TYPE_CHECKING:
     from lilbee.cli.tui.app import LilbeeApp
 
 _SEPARATOR = ", "
+
+
+def _row_role(row: LocalCatalogRow) -> WorkerRole | None:
+    """The role of the row's task, or ``None`` for a row that names no task."""
+    return TASK_ROLE.get(ModelTask(row.task)) if row.task else None
 
 
 def _current_engine(ref: str) -> str | None:
@@ -131,7 +139,7 @@ class ModelInfoModal(Dialog[None]):
             subtitle=ref,
             model=ref,
             current=_current_engine(ref),
-            options=engine_service.engine_options(ref),
+            options=engine_service.engine_options(ref, role=_row_role(self._row)),
             picked=self._on_engine_picked,
             notice=msg.MODEL_INFO_NO_ENGINE_CHOICE,
         )

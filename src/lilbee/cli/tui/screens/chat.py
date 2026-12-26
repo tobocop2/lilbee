@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from pydantic import ValidationError
 from rich.rule import Rule
@@ -1658,7 +1658,11 @@ class ChatScreen(Screen[None]):
     def _cmd_model(self, args: str) -> None:
         if args:
             from lilbee.catalog.formatting import display_label_for_ref
+            from lilbee.cli.tui.widgets.model_pick import offer_missing_engine
 
+            retry = partial(self._cmd_model, args)
+            if offer_missing_engine(cast(LilbeeApp, self.app), "chat_model", args, retry):
+                return
             apply_active_model(self.app, "chat_model", args)
             self.app.title = msg.app_title(cfg.chat_model)
             self.notify(

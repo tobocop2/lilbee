@@ -14,7 +14,13 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
 
-from lilbee.app.engine_choice import resolve_engines
+from lilbee.app.engine_choice import (
+    CHOICES_KEY,
+    choices_with,
+    engine_a_pick_saves,
+    resolve_engines,
+    stored_choices,
+)
 from lilbee.app.settings_map import CHUNK_LIMIT_KEY, SETTINGS_MAP, SettingDef, SettingGroup
 from lilbee.catalog.hf_client import is_hf_token_sendable
 from lilbee.config_meta import (
@@ -490,6 +496,31 @@ def _apply_updates(config: Config, updates: dict[str, Any]) -> tuple[dict[str, A
     return to_persist, to_delete
 
 
+def _choices_on_disk(config: Config) -> str | None:
+    """The engine choices text in config.toml; the loaded one when the file holds none."""
+    raw = persistent_settings.load(config.data_root).get(CHOICES_KEY)
+    # An untyped TOML value.
+    return raw if isinstance(raw, str) else config.engine_choices
+
+
+def _save_picked_engines(config: Config, fields: Collection[str]) -> dict[str, str | None]:
+    """Put on *config* the engine each picked model needs; return what config.toml takes."""
+    saved: dict[str, str | None] = {}
+    for field in sorted(fields):
+        ref = str(getattr(config, field) or "")
+        engine = engine_a_pick_saves(config, ref, MODEL_FIELD_TO_ROLE[field])
+        if engine is None:
+            continue
+        # Another process can store a choice after this one loaded its config.
+        raw = _choices_on_disk(config)
+        if ref in stored_choices(raw):
+            config.engine_choices = raw
+            continue
+        config.engine_choices = choices_with(raw, ref, engine)
+        saved[CHOICES_KEY] = config.engine_choices
+    return saved
+
+
 def _reload_changed_roles(changed_keys: set[str]) -> None:
     """Re-plan the fleet off-thread, so only the servers whose launch changed restart.
 
@@ -677,16 +708,20 @@ def apply_settings_update(
             # attempt.
             _pin_legacy_store_meta()
         _pin_chunk_settings(updates.keys())
-        before = snapshot_settings(updates)
+        picked_fields = MODEL_FIELD_TO_ROLE.keys() & updates.keys()
+        # A model pick can also move the engine choices, so a failed write puts them back.
+        snapshot_keys = [*updates, CHOICES_KEY] if picked_fields else list(updates)
+        before = snapshot_settings(snapshot_keys)
 
         def change(draft: Config) -> tuple[dict[str, Any], list[str]]:
-            # The embedder and its dim publish together, before config.toml takes the batch.
-            result = _apply_updates(draft, updates)
+            # The embedder, its engine and its dim publish together, before config.toml.
+            to_persist, to_delete = _apply_updates(draft, updates)
+            to_persist.update(_save_picked_engines(draft, picked_fields))
             _rederive_from_resolved(draft, set(updates))
-            return result
+            return to_persist, to_delete
 
         to_persist, to_delete = commit_config(change)
-        applied = snapshot_settings(updates)
+        applied = snapshot_settings(snapshot_keys)
         written = persistent_settings.WriteReceipt()
         try:
             # A write can fail part way: the update lands and the delete raises.
@@ -957,7 +992,7 @@ def _pin_legacy_store_meta() -> None:
     get_services().store.initialize_meta_if_legacy()
 
 
-def _concatenates_pooling(ref: str) -> bool:
+def _concatenates_pooling(ref: str, config: Config) -> bool:
     """Whether the engine that serves *ref* gives one vector block per pooling mode.
 
     False when no installed engine loads the model: one block is the width
@@ -967,12 +1002,14 @@ def _concatenates_pooling(ref: str) -> bool:
     from lilbee.providers.fleet.engines.choice import NoEngineError
 
     try:
-        return engine_for_ref(ref, cfg).concatenates_pooling
+        return engine_for_ref(ref, config).concatenates_pooling
     except NoEngineError:
         return False
 
 
-def _embedder_dim(ref: str, registry: ModelRegistry | None = None) -> int | None:
+def _embedder_dim(
+    ref: str, registry: ModelRegistry | None = None, config: Config | None = None
+) -> int | None:
     """The embedder's output width, read from the model itself.
 
     A model folder gives it from its config files; a GGUF file from its header
@@ -990,7 +1027,8 @@ def _embedder_dim(ref: str, registry: ModelRegistry | None = None) -> int | None
         # which has no local model -- those embedders carry no width to derive here.
         path = resolve_model_path(ref, registry)
         if path.is_dir():
-            return folder_embedding_width(path, concatenates_pooling=_concatenates_pooling(ref))
+            two_modes = _concatenates_pooling(ref, config or cfg)
+            return folder_embedding_width(path, concatenates_pooling=two_modes)
         meta = read_gguf_metadata(path)
     except (ProviderError, ValueError, OSError, RuntimeError, TypeError):
         return None
@@ -1015,7 +1053,7 @@ def reconcile_embedding_dim(
     from lilbee.data.store.lance_helpers import persisted_embedding_width
 
     target = cfg if config is None else config
-    dim = _embedder_dim(target.embedding_model, registry)
+    dim = _embedder_dim(target.embedding_model, registry, target)
     if dim is None:
         dim = persisted_embedding_width(target.lancedb_dir, target.embedding_model)
     if dim is not None and dim != target.embedding_dim:
