@@ -382,6 +382,15 @@ class _DirUse:
         self._owner._end_use(self)
 
 
+@dataclasses.dataclass
+class _Announced:
+    """The spawn listeners, in the order given, and the last state given out for each role."""
+
+    on_spawning: list[Callable[[WorkerRole], None]] = dataclasses.field(default_factory=list)
+    on_spawned: list[Callable[[WorkerRole], None]] = dataclasses.field(default_factory=list)
+    given: dict[WorkerRole, RoleState] = dataclasses.field(default_factory=dict)
+
+
 @dataclasses.dataclass(frozen=True)
 class _LivePool(Generic[_Item]):
     """A role's replicas, read fresh at each pick under the lock that retires them.
@@ -394,6 +403,12 @@ class _LivePool(Generic[_Item]):
     lock: AbstractContextManager[object]
     read: Callable[[], Sequence[_Item]]
     wait: Callable[[], object]
+    on_answer: Callable[[], object] = dataclasses.field(default=lambda: None, kw_only=True)
+
+    def answered(self, client: LlamaServerClient) -> None:
+        """Record that *client* answered a request of this pool's role."""
+        _note_answered(client)
+        self.on_answer()
 
     def pick(self, choose: Callable[[Sequence[_Item]], _T]) -> _T:
         """Run *choose* on the live members; a client it reserves is never closed under it."""
@@ -901,7 +916,7 @@ def _stream_reserved(
             return _stream_on_other_replica(pool, client, open_stream, exc)
         _raise_if_restarted(client, exc)
         raise
-    _note_answered(client)
+    pool.answered(client)
     return stream
 
 
@@ -925,7 +940,7 @@ def _stream_on_other_replica(
     except BaseException:
         retry.release()
         raise
-    _note_answered(retry)
+    pool.answered(retry)
     return stream
 
 
@@ -946,7 +961,7 @@ def _call_reserved(
         _raise_if_restarted(client, exc)
         raise
     else:
-        _note_answered(client)
+        pool.answered(client)
         return result
     finally:
         client.release()
@@ -974,6 +989,7 @@ def _call_with_failover(
         return _retry_on_other_replica(pool, client, call, exc)
     else:
         client.mark_healthy()
+        pool.answered(client)
         return result
     finally:
         client.release()
@@ -999,7 +1015,7 @@ def _retry_on_other_replica(
         raise
     else:
         retry.mark_healthy()
-        _note_answered(retry)
+        pool.answered(retry)
         return retry_result
     finally:
         retry.release()
@@ -1432,6 +1448,7 @@ def _dispatch_vision(
             failed, cause = client, exc
         else:
             client.mark_healthy()
+            pool.answered(client)
             return result
     others = dataclasses.replace(
         pool,
@@ -1447,6 +1464,7 @@ def _dispatch_vision(
                 _raise_no_healthy_replica(retry_exc)
             raise
         retry_client.mark_healthy()
+        pool.answered(retry_client)
         return retry_result
 
 
@@ -1954,10 +1972,7 @@ class FleetProvider:
         # What a switch leaves for a chat model write that lands during it. Guarded
         # by ``_lock``.
         self._after_write = _SwitchOutcome()
-        # Spawn-lifecycle listeners, every one that add_spawn_listener was given, in
-        # the order given. Warm-up calls each as it pre-loads each upstream.
-        self._on_spawning: list[Callable[[WorkerRole], None]] = []
-        self._on_spawned: list[Callable[[WorkerRole], None]] = []
+        self._announced = _Announced()
         # Granular cold-load progress for the chat role, streamed to a launcher so
         # the user sees real read/engine-load progress instead of a frozen spinner.
         self._warm_tracker = WarmProgressTracker()
@@ -2233,20 +2248,28 @@ class FleetProvider:
             finally:
                 with self._lock:
                     self._reload_done.notify_all()
-        self._tell_unserved_roles()
+        self._tell_configured_roles()
         if failure is not None:
             raise failure
 
-    def _tell_unserved_roles(self) -> None:
-        """Tell the spawn listeners of each local role the ended work leaves with no server."""
+    def _tell_configured_roles(self) -> None:
+        """Tell the spawn listeners to read each configured role again."""
         with self._lock:
             if self._shut_down:
                 return
-            listeners = tuple(self._on_spawned)
-            unserved = [role for role in WorkerRole if not self._clients.get(role)]
-        for role in unserved:
+            listeners = tuple(self._announced.on_spawned)
+        for role in WorkerRole:
             if _configured_model_for(role):
                 _tell_listeners(listeners, role)
+
+    def _tell_answered(self, role: WorkerRole) -> None:
+        """Tell the listeners that *role* answered, unless its last given state says running."""
+        with self._lock:
+            if self._shut_down or self._announced.given.get(role) is RoleState.RUNNING:
+                return
+            self._announced.given[role] = RoleState.RUNNING
+            listeners = tuple(self._announced.on_spawned)
+        _tell_listeners(listeners, role)
 
     def _end_fleet_work(self, failure: BaseException | None) -> None:
         """Clear the field, and after a failure the dead groups; caller holds ``_lock``."""
@@ -3271,6 +3294,13 @@ class FleetProvider:
 
     def role_state(self, role: WorkerRole) -> RoleState:
         """Where *role* stands, from the fleet records and its server; it starts nothing."""
+        state = self._read_role_state(role)
+        with self._lock:
+            self._announced.given[role] = state
+        return state
+
+    def _read_role_state(self, role: WorkerRole) -> RoleState:
+        """The state of *role* now."""
         configured = _configured_model_for(role)
         warm = self._warm_tracker.snapshot() if role is WorkerRole.CHAT else None
         with self._lock:
@@ -3592,9 +3622,7 @@ class FleetProvider:
             self._drop_swap_refs()
             self._reload_owed = frozenset(WorkerRole)
             self._build_wanted = True
-            work = self._start_fleet_work()
-        self._tell_unserved_roles()
-        return work
+            return self._start_fleet_work()
 
     def _drop_swap_refs(self, *, close_all: bool = False) -> None:
         """Clear every group's swap/clients and the chat capacity so the next call rebuilds.
@@ -3937,7 +3965,7 @@ class FleetProvider:
             self._hold_chat_model(wanted).release()
             pool.wait()
 
-        return _HeldPool(pool.lock, read, wait, hold)
+        return _HeldPool(pool.lock, read, wait, hold, on_answer=pool.on_answer)
 
     @overload
     def chat(
@@ -4302,7 +4330,10 @@ class FleetProvider:
             _HeldInOrder(self._chat_switch, self._lock) if role is WorkerRole.CHAT else self._lock
         )
         return _LivePool(
-            lock, lambda: self._clients.get(role, []), lambda: self._require_clients(role)
+            lock,
+            lambda: self._clients.get(role, []),
+            lambda: self._require_clients(role),
+            on_answer=lambda: self._tell_answered(role),
         )
 
     def _live_vision_pool(
@@ -4316,6 +4347,7 @@ class FleetProvider:
             self._lock,
             lambda: self._vision_replicas(self._clients.get(WorkerRole.VISION, [])),
             lambda: self._await_vision_clients(cancel, page_deadline),
+            on_answer=lambda: self._tell_answered(WorkerRole.VISION),
         )
 
     def _vision_replicas(self, clients: list[LlamaServerClient]) -> list[_VisionReplica]:
@@ -4622,7 +4654,7 @@ class FleetProvider:
                 for role, clients in self._clients.items()
                 if roles is None or role in roles
             }
-            listeners = (tuple(self._on_spawning), tuple(self._on_spawned))
+            listeners = (tuple(self._announced.on_spawning), tuple(self._announced.on_spawned))
             device_sets = _role_device_sets(
                 launch for launches in self._launches.values() for launch in launches
             )
@@ -4667,6 +4699,7 @@ class FleetProvider:
                     warmed = self._warm_role_clients(role, pools[role])
             except Exception as exc:
                 first_exc = first_exc or exc
+                _tell_listeners(on_spawned, role)
             else:
                 _tell_listeners(on_spawned, role)
                 if warmed:
@@ -4786,13 +4819,14 @@ class FleetProvider:
     def _settle_lazy_warm(self, error: str | None, answered: list[LlamaServerClient]) -> None:
         """Stamp the end of a warm that ran to its end, then read the replicas that answered."""
         with self._lock:
-            listeners = tuple(self._on_spawned)
+            listeners = tuple(self._announced.on_spawned)
         if error is not None and not self.role_ready(WorkerRole.CHAT):
             self._warm_tracker.fail(error)
             _tell_listeners(listeners, WorkerRole.CHAT)
             return
         self._warm_tracker.ready()
-        _tell_listeners(listeners, WorkerRole.CHAT)
+        if error is not None:
+            _tell_listeners(listeners, WorkerRole.CHAT)
         with self._lock:
             chat = list(self._clients.get(WorkerRole.CHAT, ()))
         loaded = [client for client in chat if client in answered]
@@ -5361,9 +5395,9 @@ class FleetProvider:
         """Add spawn-lifecycle callbacks; warm-up fires every added one as each role loads."""
         with self._lock:
             if on_spawning is not None:
-                self._on_spawning.append(on_spawning)
+                self._announced.on_spawning.append(on_spawning)
             if on_spawned is not None:
-                self._on_spawned.append(on_spawned)
+                self._announced.on_spawned.append(on_spawned)
 
     def shutdown(self) -> None:
         # The on-request vision grant is process-wide; the next provider starts from the setting.

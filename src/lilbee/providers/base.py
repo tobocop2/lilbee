@@ -840,8 +840,8 @@ class LLMProvider(Protocol):
     ) -> None:
         """Subscribe to server (re)spawn lifecycle events. No-op default.
 
-        The fleet calls ``on_spawning`` before a role's server starts and
-        ``on_spawned`` once it is healthy, so the TUI can surface cold-start and
-        reload progress. Providers without managed servers ignore it.
+        The fleet calls ``on_spawning`` before a role's model loads and
+        ``on_spawned`` when the caller must read the role again. Providers
+        without managed servers ignore it.
         """
         return

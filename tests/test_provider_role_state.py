@@ -29,6 +29,7 @@ from lilbee.providers.fleet.swap_manager import SwapManager, SwapState
 from lilbee.providers.roles import RoleState, WorkerRole
 from lilbee.providers.routing_provider import RoutingProvider
 from lilbee.providers.serving import UNKNOWN_ENGINE, UNKNOWN_VERSION
+from lilbee.providers.warm_progress import WarmLease, WarmPhase
 from tests._async_wait import wait_for_widget, wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost, await_chat, ready_services
 from tests.conftest import make_mock_services
@@ -79,6 +80,7 @@ def test_a_provider_without_servers_of_its_own_answers_from_readiness(
     provider = MagicMock()
     provider.role_ready.return_value = ready
     assert LLMProvider.role_state(provider, ROLE) is state
+    provider.role_ready.assert_called_once_with(ROLE)
 
 
 def test_a_remote_model_is_running(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -130,6 +132,30 @@ def test_a_built_local_engine_answers_for_its_role(monkeypatch: pytest.MonkeyPat
 )
 def test_the_fleet_reads_a_role_from_its_server(swap: MagicMock | None, state: RoleState) -> None:
     assert _fleet(swap).role_state(ROLE) is state
+
+
+def test_the_fleet_asks_its_server_about_the_role_in_question() -> None:
+    swap = _swap(ready=True)
+    _fleet(swap).role_state(ROLE)
+    swap.role_ready.assert_called_once_with(ROLE)
+
+
+def test_a_new_chat_model_keeps_the_report_of_a_load_that_is_running() -> None:
+    provider = _fleet()
+    lease = WarmLease()
+    provider._warm_tracker.begin(lease, NATIVE)
+    provider.reload_role(ROLE)
+    snapshot = provider._warm_tracker.snapshot()
+    assert snapshot is not None
+    assert snapshot.phase is WarmPhase.STARTING
+
+
+def test_a_new_model_of_another_role_keeps_the_failed_chat_load() -> None:
+    provider = _fleet()
+    with pytest.raises(RuntimeError), provider._lazy_warm_scope():
+        raise RuntimeError("no memory")
+    provider.reload_role(WorkerRole.EMBED)
+    assert provider.role_state(ROLE) is RoleState.FAILED
 
 
 def test_a_server_the_fleet_is_restarting_is_not_failed() -> None:
@@ -298,24 +324,24 @@ def test_a_first_request_that_fails_is_failed_until_the_model_changes(
     assert provider.role_state(ROLE) is RoleState.NOT_STARTED
 
 
-def test_fleet_work_that_ends_tells_of_each_role_left_without_a_server() -> None:
+@pytest.mark.parametrize("served", [False, True], ids=["no-server", "served"])
+def test_fleet_work_that_ends_tells_of_each_configured_role(served: bool) -> None:
     provider = _fleet()
     told: list[WorkerRole] = []
     provider.add_spawn_listener(on_spawned=told.append)
+    if served:
+        provider._clients[ROLE] = [MagicMock()]
     provider._run_fleet_work()
     assert told == [ROLE]
 
 
-@pytest.mark.parametrize("why", ["served", "shut-down"])
-def test_fleet_work_tells_nothing_of_a_served_role_or_after_shutdown(why: str) -> None:
+def test_fleet_work_tells_nothing_after_shutdown() -> None:
     provider = _fleet()
     told: list[WorkerRole] = []
     provider.add_spawn_listener(on_spawned=told.append)
-    if why == "served":
-        provider._clients[ROLE] = [MagicMock()]
-    else:
-        provider._shut_down = True
-    provider._tell_unserved_roles()
+    provider._shut_down = True
+    provider._tell_configured_roles()
+    provider._tell_answered(ROLE)
     assert told == []
 
 
@@ -358,12 +384,25 @@ def test_an_engine_of_this_process_answers_only_while_it_lives(
     assert not manager.answers()
 
 
-def test_a_first_request_that_loads_tells_the_listeners() -> None:
-    provider = _fleet()
+def test_a_request_that_fails_after_the_model_loaded_tells_the_listeners() -> None:
+    provider = _fleet(_swap())
+    swap = provider._swaps[SwapGroup.CHAT]
     told: list[WorkerRole] = []
     provider.add_spawn_listener(on_spawned=told.append)
-    with provider._lazy_warm_scope():
-        pass
+    with pytest.raises(RuntimeError), provider._lazy_warm_scope():
+        swap.role_ready.return_value = True
+        raise RuntimeError("bad request")
+    assert told == [ROLE]
+
+
+def test_a_warm_that_raises_still_tells_the_listeners(monkeypatch: pytest.MonkeyPatch) -> None:
+    provider = _fleet()
+    monkeypatch.setattr(provider, "_warm_chat_role", MagicMock(side_effect=RuntimeError("no")))
+    told: list[WorkerRole] = []
+    provider.add_spawn_listener(on_spawned=told.append)
+    provider._clients[ROLE] = [MagicMock()]
+    with pytest.raises(RuntimeError):
+        provider._preload_roles()
     assert told == [ROLE]
 
 
@@ -373,17 +412,6 @@ def test_a_switch_away_and_back_drops_the_failed_load() -> None:
         raise RuntimeError("no memory")
     provider.reload_role(ROLE)
     assert provider.role_state(ROLE) is RoleState.NOT_STARTED
-
-
-def test_a_lost_server_is_told_to_the_listeners(monkeypatch: pytest.MonkeyPatch) -> None:
-    provider = _fleet(_swap())
-    client = MagicMock(in_flight=0)
-    provider._clients[ROLE] = [client]
-    monkeypatch.setattr(provider, "_start_fleet_work", MagicMock())
-    told: list[WorkerRole] = []
-    provider.add_spawn_listener(on_spawned=told.append)
-    provider._replace_lost_fleet(RuntimeError("connection refused"), ROLE, [client])
-    assert told == [ROLE]
 
 
 def test_an_engine_folder_that_cannot_be_read_shows_unknown(
