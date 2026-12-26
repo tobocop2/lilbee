@@ -61,16 +61,14 @@ smoke_failed=0
 SMOKE_GATES="smoke-wheels smoke-pip-install"
 
 # A release candidate stays a pre-release, and has no PyPI, Docker or Flatpak leg.
+# The compat-cuda image is a second run of the Docker workflow, which a candidate lacks.
+# A tag of a form the script refuses has nothing to watch.
+stable=$(bash "$(dirname "$0")/release_channels.sh" stable "${TAG}") || exit 1
 candidate=0
-if bash "$(dirname "$0")/release_channels.sh" is-candidate "${TAG}"; then
+if [ "${stable}" = "stable=false" ]; then
   candidate=1
   LEGS=$(grep -vE '^publish(-docker|-flatpak)?\.yml\|' <<< "${LEGS}")
-fi
-
-# The compat-cuda image is a second run of the Docker workflow. A candidate and an
-# off-scheme rc tag get none.
-if [ "${candidate}" -eq 0 ] &&
-  [ "$(bash "$(dirname "$0")/release_channels.sh" off-scheme "${TAG}")" != "off_scheme=true" ]; then
+else
   LEGS+=$'\npublish-docker.yml|Publish Docker Image|yes|compat-cuda'
 fi
 

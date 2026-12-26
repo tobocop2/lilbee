@@ -175,30 +175,12 @@ summary() { cat "${FIXTURE}/summary.md"; }
   [ "$(dispatch_log)" = "dispatch publish-docker.yml variant=compat-cuda" ]
 }
 
-@test "an off-scheme rc tag is not dispatched a compat CUDA image it never had" {
+@test "a tag of another form has nothing to watch and dispatches nothing" {
   TAG="v0.6.90b999-rc1"
-  local i=1 file label
-  while IFS='|' read -r file label; do
-    make_leg "${file}" "${label}" "$((100 + i))" success
-    i=$((i + 1))
-  done <<'LEGS'
-publish.yml|Publish to PyPI
-publish-packages.yml|Publish Packages
-publish-cuda-packages.yml|Publish CUDA Packages
-publish-rocm-packages.yml|Publish ROCm Packages
-publish-compat-packages.yml|Publish compat packages
-publish-docker.yml|Publish Docker Image
-publish-flatpak.yml|Publish Flatpak
-verify-release.yml|Verify release
-publish-compat-cuda-packages.yml|Publish compat CUDA packages
-LEGS
-  echo "${TAG} built" > "${FIXTURE}/heads/900"
-  echo built > "${FIXTURE}/commits/${TAG}"
   run watch
-  [ "$status" -eq 0 ]
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"is not a release tag"* ]]
   [ ! -s "${FIXTURE}/actions.log" ]
-  run summary
-  [[ "$output" != *"compat-cuda)"* ]]
 }
 
 @test "every publisher the release dispatches is in the watch table" {

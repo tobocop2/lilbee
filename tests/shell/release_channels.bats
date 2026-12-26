@@ -16,7 +16,7 @@ packages() { bash "${SCRIPT}" packages "$@" | tr '\n' ' '; }
   for tag in v0.6.900rc1 0.6.900rc12; do
     bash "${SCRIPT}" is-candidate "${tag}"
   done
-  for tag in v0.6.900 v0.6.90b694 v0.6.90b420.dev731 v0.6.900rc1.post1 main; do
+  for tag in v0.6.900 v0.6.90b694; do
     run bash "${SCRIPT}" is-candidate "${tag}"
     [ "$status" -eq 1 ] || { echo "${tag}" >&2; return 1; }
   done
@@ -27,7 +27,7 @@ stable() { bash "${SCRIPT}" stable "$1"; }
 @test "only a release candidate is not a stable release" {
   [ "$(stable v0.6.900rc1)" = "stable=false" ]
   [ "$(stable v0.6.900rc12)" = "stable=false" ]
-  for tag in v0.6.900 v0.6.90b694 v0.6.90b420.dev731 v0.6.900rc1.post1; do
+  for tag in v0.6.900 v0.6.90b694; do
     [ "$(stable "${tag}")" = "stable=true" ] || { echo "${tag}" >&2; return 1; }
   done
 }
@@ -48,14 +48,75 @@ stable() { bash "${SCRIPT}" stable "$1"; }
   done
 }
 
-off_scheme() { bash "${SCRIPT}" off-scheme "$1"; }
+OTHER_FORMS="v0.6.900RC1 v0.6.900Rc1 v0.6.900rc v0.6.900-rc1 v0.6.900-rc.1 v0.6.900.dev1 v0.6.900.post1
+  v0.6.900a1 v0.6.900pre1 v0.6.900rc1.post1 v0.6.90b420.dev731 v0.6.900b v0.6 v0.6.900.1 vv0.6.900 v0.6.900rc1x xv0.6.900 main"
 
-@test "a tag that holds rc in any case and is not a candidate is off the scheme" {
-  for tag in v0.6.900rc1.post1 v0.6.900-rc1 v0.6.900RC1 v0.6.900Rc1 v0.6.900rc; do
-    [ "$(off_scheme "${tag}")" = "off_scheme=true" ] || { echo "${tag}" >&2; return 1; }
+@test "every command refuses a tag of another form and names the accepted forms" {
+  local tag command
+  for tag in ${OTHER_FORMS}; do
+    for command in is-candidate require-final stable packages; do
+      run bash "${SCRIPT}" "${command}" "${tag}" all
+      [ "$status" -eq 2 ] || { echo "${command} ${tag}: ${status} ${output}" >&2; return 1; }
+      [ "$output" = "'${tag}' is not a release tag. Use vX.Y.Z (final), vX.Y.ZbN (beta) or vX.Y.ZrcN (release candidate)." ] \
+        || { echo "${command} ${tag}: ${output}" >&2; return 1; }
+    done
   done
-  for tag in v0.6.900rc1 0.6.900rc12 v0.6.900 v0.6.90b694 v0.6.90b420.dev731; do
-    [ "$(off_scheme "${tag}")" = "off_scheme=false" ] || { echo "${tag}" >&2; return 1; }
+}
+
+@test "every command takes each form the release tools make" {
+  local tag
+  # make release bumps bN and rcN, and make promote stamps any of the three.
+  for tag in v0.6.900 v0.6.900b1 v0.6.90b694 v0.6.900rc1 v0.6.900rc12 0.6.900; do
+    bash "${REPO_ROOT}/scripts/release_version.sh" npm-version "${tag#v}" > /dev/null
+    bash "${SCRIPT}" stable "${tag}" > /dev/null || { echo "${tag}" >&2; return 1; }
+  done
+}
+
+# The tag push of a version pyproject names, as the candidate run resolves it.
+resolve_push() {  # version
+  printf '[project]\nversion = "%s"\n' "$1" > "${BATS_TEST_TMPDIR}/pyproject.toml"
+  bash "${REPO_ROOT}/scripts/compute_version_tag.sh" "${BATS_TEST_TMPDIR}/pyproject.toml" \
+    push "v$1" "refs/tags/v$1"
+}
+
+@test "a tag push of another form stops the candidate run at resolve" {
+  local tag
+  for tag in v0.6.900RC1 v0.6.900-rc.1 v0.6.900.dev1 v0.6.900.post1 v0.6.900a1 v0.6.900pre1; do
+    run resolve_push "${tag#v}"
+    [ "$status" -ne 0 ] || { echo "${tag}: ${output}" >&2; return 1; }
+    [[ "$output" == *"Use vX.Y.Z (final), vX.Y.ZbN (beta) or vX.Y.ZrcN"* ]] || { echo "${output}" >&2; return 1; }
+    [[ "$output" != *"tag="* ]]
+  done
+  # The form is checked before the version, so a mistyped tag gets the same message.
+  printf '[project]\nversion = "0.6.900rc1"\n' > "${BATS_TEST_TMPDIR}/pyproject.toml"
+  run bash "${REPO_ROOT}/scripts/compute_version_tag.sh" "${BATS_TEST_TMPDIR}/pyproject.toml" \
+    push v0.6.900-rc.1 refs/tags/v0.6.900-rc.1
+  [[ "$output" == *"is not a release tag"* ]]
+  run resolve_push 0.6.900rc1
+  [ "$status" -eq 0 ]
+}
+
+@test "a dry run of a development version reads no tag form" {
+  run yq -r '.jobs.resolve.steps[] | select(.id == "scheme") | .if' "${WF}/release-candidate.yml"
+  [ "$output" = "github.event_name == 'push'" ]
+  printf '[project]\nversion = "0.6.900.dev1"\n' > "${BATS_TEST_TMPDIR}/pyproject.toml"
+  run bash "${REPO_ROOT}/scripts/compute_version_tag.sh" "${BATS_TEST_TMPDIR}/pyproject.toml" \
+    workflow_dispatch ignored refs/heads/main
+  [ "$status" -eq 0 ]
+}
+
+@test "no job of the candidate run starts after resolve refused the tag" {
+  local job condition
+  for job in $(yq -r '.jobs | keys | .[] | select(. != "resolve")' "${WF}/release-candidate.yml"); do
+    # Every job needs another, so each chain of needs starts at resolve.
+    [ "$(yq -r ".jobs[\"${job}\"].needs | length" "${WF}/release-candidate.yml")" -gt 0 ]
+    condition=$(yq -r ".jobs[\"${job}\"].if // \"\"" "${WF}/release-candidate.yml")
+    # A status function drops the implicit success(), so the job must ask for a success itself.
+    case "${condition}" in
+      *"always()"* | *"cancelled()"* | *"failure()"*)
+        [[ "${condition}" =~ needs\.[a-z-]+\.result\ ==\ \'success\' ]] || { echo "${job}" >&2; return 1; }
+        ;;
+    esac
   done
 }
 
@@ -74,14 +135,12 @@ scheme_output() {  # file yq-path-to-steps tag
     "workflows/release-candidate.yml|.jobs.resolve.steps|\${{ steps.ver.outputs.tag }}" \
     "workflows/verify-release.yml|.jobs.resolve.steps|\${{ steps.tag.outputs.tag }}"; do
     IFS='|' read -r file steps tag <<< "${triple}"
-    [ "$(scheme_output "${file}" "${steps}" v0.6.900rc1.post1)" = $'off_scheme=true\nstable=true' ]
-    [ "$(scheme_output "${file}" "${steps}" v0.6.900rc1)" = $'off_scheme=false\nstable=false' ]
+    [ "$(scheme_output "${file}" "${steps}" v0.6.900)" = "stable=true" ]
+    [ "$(scheme_output "${file}" "${steps}" v0.6.900rc1)" = "stable=false" ]
     run yq -r "${steps}[] | select(.id == \"scheme\") | .env.TAG" "${REPO_ROOT}/.github/${file}"
     [ "$output" = "${tag}" ] || { echo "${file}: ${output}" >&2; return 1; }
   done
   for file in release-candidate verify-release; do
-    run yq -r '.jobs.resolve.outputs.off_scheme' "${WF}/${file}.yml"
-    [ "$output" = '${{ steps.scheme.outputs.off_scheme }}' ] || { echo "${file}: ${output}" >&2; return 1; }
     run yq -r '.jobs.resolve.outputs.stable' "${WF}/${file}.yml"
     [ "$output" = '${{ steps.scheme.outputs.stable }}' ] || { echo "${file}: ${output}" >&2; return 1; }
   done
@@ -186,15 +245,13 @@ variant_channels() {  # workflow tag
 }
 
 # Whether a job or step runs on a tag push, its own condition applied to the outputs.
-runs_for() {  # condition off_scheme stable
+runs_for() {  # condition stable
   local expr="$1"
   [ "${expr}" != "null" ] || return 0
   expr=${expr//"github.event_name"/"'push'"}
   expr=${expr//"startsWith(github.ref, 'refs/tags/v')"/"1 == 1"}
-  expr=${expr//"needs.resolve.outputs.off_scheme"/"'$2'"}
-  expr=${expr//"steps.scheme.outputs.off_scheme"/"'$2'"}
-  expr=${expr//"needs.resolve.outputs.stable"/"'$3'"}
-  expr=${expr//"steps.scheme.outputs.stable"/"'$3'"}
+  expr=${expr//"needs.resolve.outputs.stable"/"'$2'"}
+  expr=${expr//"steps.scheme.outputs.stable"/"'$2'"}
   eval "[[ ${expr} ]]"
 }
 
@@ -202,8 +259,7 @@ runs_for() {  # condition off_scheme stable
 # fan-out's steps included: "<workflow>[:<variant>]", sorted.
 dispatched() {  # tag
   local tag="$1" rc="${WF}/release-candidate.yml" action="${REPO_ROOT}/.github/actions/fanout-packaging/action.yml"
-  local off stable job step name i count log="${BATS_TEST_TMPDIR}/dispatch-$1"
-  off=$(bash "${SCRIPT}" off-scheme "${tag}") off=${off#off_scheme=}
+  local stable job step name i count log="${BATS_TEST_TMPDIR}/dispatch-$1"
   stable=$(bash "${SCRIPT}" stable "${tag}") stable=${stable#stable=}
   mkdir -p "${BATS_TEST_TMPDIR}/bin"
   printf '#!/usr/bin/env bash\nvariant=$(printf "%%s\\n" "$@" | sed -n "s/^variant=/:/p")\necho "$3${variant}" >> "%s"\n' \
@@ -211,13 +267,13 @@ dispatched() {  # tag
   chmod +x "${BATS_TEST_TMPDIR}/bin/gh"
   : > "${log}"
   for job in $(yq -r '.jobs | keys | .[] | select(test("^dispatch-"))' "${rc}"); do
-    runs_for "$(yq -r ".jobs[\"${job}\"].if" "${rc}")" "${off}" "${stable}" || continue
+    runs_for "$(yq -r ".jobs[\"${job}\"].if" "${rc}")" "${stable}" || continue
     if [ "${job}" = dispatch-fanout ]; then
       count=$(yq -r '.runs.steps | length' "${action}")
       for ((i = 0; i < count; i++)); do
         name=$(yq -r ".runs.steps[${i}].name" "${action}")
         [[ "${name}" == "Trigger "* ]] || continue
-        runs_for "$(yq -r ".runs.steps[${i}].if" "${action}")" "${off}" "${stable}" || continue
+        runs_for "$(yq -r ".runs.steps[${i}].if" "${action}")" "${stable}" || continue
         step=$(yq -r ".runs.steps[${i}].run" "${action}")
         step=${step//'${{ github.repository }}'/o/r}
         step=${step//'${{ inputs.tag }}'/${tag}}
@@ -245,10 +301,6 @@ EVERY_PUBLISHER="publish-compat-cuda-packages.yml publish-compat-packages.yml pu
   done
 }
 
-@test "an off-scheme rc tag dispatches PyPI and the packaging channels only" {
-  [ "$(dispatched v0.6.900rc1.post1)" = "publish-packages.yml publish.yml " ]
-}
-
 @test "the compat CUDA dispatch reads the channel decision of the candidate run" {
   run yq -r '.jobs["dispatch-compat-cuda"].steps[-1].env.STABLE' "${WF}/release-candidate.yml"
   [ "$output" = '${{ needs.resolve.outputs.stable }}' ]
@@ -259,7 +311,7 @@ EVERY_PUBLISHER="publish-compat-cuda-packages.yml publish-compat-packages.yml pu
   [ "$output" = "github.event_name == 'workflow_run' && !contains(needs.resolve.outputs.tag, 'rc')" ]
   run yq -r '.jobs["verify-channel-assets"].steps[-1].env.STABLE' "${WF}/verify-release.yml"
   [ "$output" = '${{ needs.resolve.outputs.stable }}' ]
-  for job in verify-cuda-bundles verify-openapi verify-executables verify-wheels; do
+  for job in verify-channel-assets verify-cuda-bundles verify-openapi verify-executables verify-wheels; do
     run yq -r ".jobs[\"${job}\"].if" "${WF}/verify-release.yml"
     [ "$output" = "null" ] || { echo "${job}: ${output}" >&2; return 1; }
   done
@@ -324,7 +376,7 @@ esac
 STUB
   chmod +x "${BATS_TEST_TMPDIR}/bin/gh"
   export PATH="${BATS_TEST_TMPDIR}/bin:${PATH}" GH_TOKEN=x GITHUB_REPOSITORY=o/r
-  export GITHUB_STEP_SUMMARY="${BATS_TEST_TMPDIR}/summary"
+  export GITHUB_STEP_SUMMARY="${BATS_TEST_TMPDIR}/summary" GITHUB_SHA=abc
 }
 
 # Run one workflow step's script, with the two expressions the guards use filled in.
@@ -375,4 +427,103 @@ create_step() {  # tag
   step_of workflows/verify-release.yml .jobs.promote.steps "Mark the release latest" v0.6.900
   run step_of workflows/publish.yml .jobs.guard.steps "Refuse if tag already has a non-prerelease published" v0.6.900
   [ "$status" -eq 1 ]
+}
+
+# Run a workflow's tag form step, with its tag.
+form_step() {  # workflow job tag
+  local step
+  step=$(yq -r ".jobs.$2.steps[] | select(.name == \"Refuse a tag that is not a release tag\") | .run" \
+    "${REPO_ROOT}/.github/workflows/$1")
+  (cd "${REPO_ROOT}" && TAG="$3" bash -eo pipefail -c "${step}")
+}
+
+@test "a manual attach refuses a tag of another form before it downloads a file" {
+  run form_step attach-release-artifacts.yml attach v0.6.900-rc.1
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"'v0.6.900-rc.1' is not a release tag"* ]]
+  form_step attach-release-artifacts.yml attach v0.6.900rc1
+  run yq -r '.jobs.attach.steps[1].name' "${REPO_ROOT}/.github/workflows/attach-release-artifacts.yml"
+  [ "$output" = "Refuse a tag that is not a release tag" ]
+}
+
+@test "a GPU build for a tag of another form stops before it plans a cell" {
+  local workflow="${REPO_ROOT}/.github/workflows/build-gpu-executables.yml"
+  run form_step build-gpu-executables.yml plan v0.6.900-rc.1
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"'v0.6.900-rc.1' is not a release tag"* ]]
+  form_step build-gpu-executables.yml plan v0.6.900
+  run yq -r '.jobs.plan.steps[1] | .name + " " + .if' "${workflow}"
+  [ "$output" = "Refuse a tag that is not a release tag inputs.tag != ''" ]
+  run yq -r '.jobs.build.needs' "${workflow}"
+  [ "$output" = plan ]
+}
+
+# Run the Flatpak action's build and installer steps against stubbed flatpak
+# tools, with /tmp moved under the test directory.
+flatpak_publish() {  # tag
+  local tree="${BATS_TEST_TMPDIR}/tree" step name
+  export RUNNER_TEMP="${BATS_TEST_TMPDIR}/runner" GNUPGHOME="${BATS_TEST_TMPDIR}" KEYID=k
+  mkdir -p "${tree}" "${BATS_TEST_TMPDIR}/bin" "${BATS_TEST_TMPDIR}/tmp"
+  cp -R "${REPO_ROOT}/scripts" "${REPO_ROOT}/packaging" "${tree}/"
+  for tool in flatpak flatpak-builder; do
+    printf '#!/usr/bin/env bash\necho "%s $*" >> "%s"\n' "${tool}" "${BATS_TEST_TMPDIR}/flatpak.log" \
+      > "${BATS_TEST_TMPDIR}/bin/${tool}"
+    chmod +x "${BATS_TEST_TMPDIR}/bin/${tool}"
+  done
+  echo key > "${BATS_TEST_TMPDIR}/key.gpg"
+  for name in "Render manifest and build into the OSTree repo" "Render the flatpakref installers"; do
+    step=$(yq -r ".runs.steps[] | select(.name == \"${name}\") | .run" \
+      "${REPO_ROOT}/.github/actions/publish-flatpak/action.yml")
+    [ -n "${step}" ] || return 2
+    step=${step//\/tmp\//${BATS_TEST_TMPDIR}/tmp/}
+    (cd "${tree}" && PATH="${BATS_TEST_TMPDIR}/bin:${PATH}" VERSION="${1#v}" \
+      MANIFEST=packaging/flatpak/io.github.tobocop2.lilbee.yml SHA_LINUX=ab SIZE_LINUX=1 \
+      ASSET=lilbee-linux-x86_64 APP_ID=io.github.tobocop2.lilbee REF=lilbee.flatpakref \
+      PUBKEY="${BATS_TEST_TMPDIR}/key.gpg" bash -eo pipefail -c "${step}") || return 1
+  done
+}
+
+@test "the Flatpak is built into the repository that the installer names" {
+  local published repo
+  flatpak_publish v0.6.900
+  # The pages site serves each folder of the clone, so the installer's URL names one.
+  published=$(sed -n 's|^Url=https://tobocop2.github.io/flatpak-lilbee/\(.*\)/$|\1|p' \
+    "${BATS_TEST_TMPDIR}/tmp/lilbee.flatpakref")
+  [ -n "${published}" ]
+  repo="${BATS_TEST_TMPDIR}/tmp/pages/${published}"
+  run sed -n 's/^flatpak-builder .* --repo=\([^ ]*\) .*/\1/p' "${BATS_TEST_TMPDIR}/flatpak.log"
+  [ "$output" = "${repo}" ] || { echo "built into ${output}, published ${repo}" >&2; return 1; }
+  grep -q "^flatpak build-update-repo .* ${repo}\$" "${BATS_TEST_TMPDIR}/flatpak.log"
+}
+
+@test "the published repository gets its empty folders back after the clone" {
+  local step folder pages="${BATS_TEST_TMPDIR}/tmp/pages"
+  mkdir -p "${BATS_TEST_TMPDIR}/bin"
+  # The clone brings the files git can track: the repository's config.
+  printf '#!/usr/bin/env bash\n[ "$1" = clone ] && mkdir -p "%s/repo" && touch "%s/repo/config"\nexit 0\n' \
+    "${pages}" "${pages}" > "${BATS_TEST_TMPDIR}/bin/git"
+  chmod +x "${BATS_TEST_TMPDIR}/bin/git"
+  step=$(yq -r '.runs.steps[] | select(.name == "Clone the pages repo") | .run' \
+    "${REPO_ROOT}/.github/actions/publish-flatpak/action.yml")
+  step=${step//\/tmp\//${BATS_TEST_TMPDIR}/tmp/}
+  PATH="${BATS_TEST_TMPDIR}/bin:${PATH}" PAGES_TOKEN=x bash -eo pipefail -c "${step}"
+  for folder in refs/remotes refs/mirrors tmp state extensions; do
+    [ -d "${pages}/repo/${folder}" ] || { echo "no ${folder}" >&2; return 1; }
+  done
+}
+
+@test "each Docker image is pushed under the names of its own flavor only" {
+  local pair tags
+  # "<step>=<tags>", V standing for the version of the release.
+  for pair in "default image=V latest " "CUDA image=V-cuda cuda " "ROCm image=V-rocm rocm " \
+    "compat CUDA image=V-compat-cuda compat-cuda "; do
+    tags=$(yq -r ".jobs.docker.steps[] | select(.name == \"Build & push ${pair%=*}\") | .with.tags" \
+      "${WF}/publish-docker.yml" \
+      | sed -e 's|^ghcr.io/${{ github.repository_owner }}/lilbee:||' -e 's|${{ steps.info.outputs.version }}|V|' -e '/^$/d' \
+      | tr '\n' ' ')
+    [ "${tags}" = "${pair#*=}" ] || { echo "${pair%=*}: ${tags}" >&2; return 1; }
+  done
+  run yq -r '[.jobs.docker.steps[] | select((.uses // "") == "docker/build-push-action*")] | length' \
+    "${WF}/publish-docker.yml"
+  [ "$output" = 4 ]
 }

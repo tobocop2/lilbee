@@ -28,10 +28,29 @@ detect() {  # tag
     bash "${REPO_ROOT}/scripts/detect_promotion.sh" "$@" >> "${FIXTURE}/outputs"
 }
 
-prerelease() {  # tag version repo [from]
+prerelease() {  # tag version repo commit [from]
   PATH="${FIXTURE}/bin:${PATH}" FIXTURE="${FIXTURE}" \
     bash "${REPO_ROOT}/scripts/create_prerelease.sh" "$@"
 }
+
+# A pre-release the run of <commit> made and filled, each asset naming the commit.
+released() {  # tag commit asset...
+  local tag="$1" commit="$2" name
+  shift 2
+  mkdir -p "${FIXTURE}/assets/${tag}"
+  : > "${FIXTURE}/releases/${tag}"
+  for name in "source-commit-${commit}.txt" "$@"; do
+    echo "${commit}" > "${FIXTURE}/assets/${tag}/${name}"
+  done
+}
+
+# A build cell's upload to the release.
+cell_uploads() {  # tag commit asset
+  echo "$2" > "${BATS_TEST_TMPDIR}/$3"
+  PATH="${FIXTURE}/bin:${PATH}" FIXTURE="${FIXTURE}" gh release upload "$1" "${BATS_TEST_TMPDIR}/$3" --clobber
+}
+
+assets_of() { ls "${FIXTURE}/assets/$1" | tr '\n' ' '; }  # tag
 
 @test "a push tag matching the version resolves tag and ref" {
   run compute push v1.2.3 refs/tags/v1.2.3
@@ -138,29 +157,128 @@ prerelease() {  # tag version repo [from]
   [ "$(cat "${FIXTURE}/outputs")" = "promoted_from=" ]
 }
 
-@test "an existing pre-release is left alone" {
-  : > "${FIXTURE}/releases/v1.2.3"
-  run prerelease v1.2.3 1.2.3 tobocop2/lilbee
+@test "a rerun for the same commit keeps the files of the first attempt" {
+  released v1.2.3 aaa lilbee-linux-x86_64 lilbee.whl
+  run prerelease v1.2.3 1.2.3 tobocop2/lilbee aaa
   [ "$status" -eq 0 ]
   [ ! -f "${FIXTURE}/created_notes" ]
   [ "$(cat "${FIXTURE}/actions.log")" = "view v1.2.3" ]
+  [ "$(assets_of v1.2.3)" = "lilbee-linux-x86_64 lilbee.whl source-commit-aaa.txt " ]
+}
+
+@test "a moved tag leaves no file of the older commit, even where a new cell fails" {
+  released v1.2.3 aaa lilbee-linux-x86_64 lilbee-macos-arm64
+  echo bbb > "${FIXTURE}/tag_commit"
+  run prerelease v1.2.3 1.2.3 tobocop2/lilbee bbb
+  [ "$status" -eq 0 ]
+  # The Linux cell of the new run uploads; the Mac cell fails and uploads nothing.
+  cell_uploads v1.2.3 bbb lilbee-linux-x86_64
+  old=$(grep -lx aaa "${FIXTURE}"/assets/v1.2.3/lilbee-* | wc -l | tr -d ' ')
+  echo "files of the older commit: ${old}" >&2
+  [ "${old}" = 0 ]
+  [ "$(assets_of v1.2.3)" = "lilbee-linux-x86_64 source-commit-bbb.txt " ]
+}
+
+@test "a pre-release with no record of its commit keeps every file and says so" {
+  released v1.2.3 aaa lilbee-linux-x86_64 SHA256SUMS
+  rm "${FIXTURE}/assets/v1.2.3/source-commit-aaa.txt"
+  echo bbb > "${FIXTURE}/tag_commit"
+  run prerelease v1.2.3 1.2.3 tobocop2/lilbee bbb
+  [ "$status" -eq 0 ]
+  [ "$output" = "create_prerelease: v1.2.3 records no commit, so files of an older commit can be left; a maintainer removes them by hand" ]
+  [ "$(assets_of v1.2.3)" = "SHA256SUMS lilbee-linux-x86_64 source-commit-bbb.txt " ]
+}
+
+@test "a delete that fails stops the run, and the next run removes the rest" {
+  released v1.2.3 aaa lilbee-linux-x86_64 zz-lilbee.whl
+  echo bbb > "${FIXTURE}/tag_commit"
+  mkdir -p "${FIXTURE}/delete_fails" && : > "${FIXTURE}/delete_fails/zz-lilbee.whl"
+  run prerelease v1.2.3 1.2.3 tobocop2/lilbee bbb
+  [ "$status" -eq 1 ]
+  [ "$(assets_of v1.2.3)" = "source-commit-aaa.txt zz-lilbee.whl " ]
+  rm "${FIXTURE}/delete_fails/zz-lilbee.whl"
+  run prerelease v1.2.3 1.2.3 tobocop2/lilbee bbb
+  [ "$status" -eq 0 ]
+  [ "$(assets_of v1.2.3)" = "source-commit-bbb.txt " ]
+}
+
+@test "an empty answer about the release is an error" {
+  released v1.2.3 aaa lilbee-linux-x86_64
+  : > "${FIXTURE}/empty_view"
+  run prerelease v1.2.3 1.2.3 tobocop2/lilbee aaa
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"gh gave no answer about the release v1.2.3"* ]]
+  [ "$(cat "${FIXTURE}/actions.log")" = "view v1.2.3" ]
+}
+
+@test "a final release is never emptied" {
+  released v1.2.3 aaa lilbee-linux-x86_64 SHA256SUMS
+  mkdir -p "${FIXTURE}/full" && : > "${FIXTURE}/full/v1.2.3"
+  echo bbb > "${FIXTURE}/tag_commit"
+  run prerelease v1.2.3 1.2.3 tobocop2/lilbee bbb
+  [ "$status" -eq 0 ]
+  [ "$(cat "${FIXTURE}/actions.log")" = "view v1.2.3" ]
+  [ "$(assets_of v1.2.3)" = "SHA256SUMS lilbee-linux-x86_64 source-commit-aaa.txt " ]
+}
+
+@test "a run of an older commit removes nothing and fails" {
+  released v1.2.3 bbb lilbee-linux-x86_64
+  echo bbb > "${FIXTURE}/tag_commit"
+  run prerelease v1.2.3 1.2.3 tobocop2/lilbee aaa
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"v1.2.3 is at bbb and this run built aaa"* ]]
+  [ "$(assets_of v1.2.3)" = "lilbee-linux-x86_64 source-commit-bbb.txt " ]
+}
+
+@test "a new pre-release records its commit" {
+  run prerelease v1.2.3 1.2.3 tobocop2/lilbee aaa
+  [ "$status" -eq 0 ]
+  [ "$(assets_of v1.2.3)" = "source-commit-aaa.txt " ]
+}
+
+@test "every step that creates the pre-release names the commit of its files" {
+  for pair in workflows/release-candidate.yml=.jobs.create-prerelease.steps \
+    workflows/release-candidate.yml=.jobs.attach-multigpu.steps \
+    actions/attach-prerelease/action.yml=.runs.steps; do
+    run yq -r "[.${pair#*=.}[] | .run // \"\" | select(test(\"create_prerelease\"))] | join(\",\")" \
+      "${REPO_ROOT}/.github/${pair%=*}"
+    [[ "$output" == *'create_prerelease.sh "$TAG" "$VERSION" '*' "$GITHUB_SHA"'* ]] \
+      || { echo "${pair}: ${output}" >&2; return 1; }
+  done
+}
+
+@test "a manual attach gives the release the commit of the run it takes the files from" {
+  local step
+  step=$(yq -r '.jobs.attach.steps[] | select(.name == "Create the pre-release if it is missing") | .run' \
+    "${REPO_ROOT}/.github/workflows/attach-release-artifacts.yml")
+  echo ccc > "${FIXTURE}/tag_commit"
+  (cd "${REPO_ROOT}" && PATH="${FIXTURE}/bin:${PATH}" FIXTURE="${FIXTURE}" TAG=v1.2.3 VERSION=1.2.3 \
+    GITHUB_REPOSITORY=o/r RUN_ID=7 bash -eo pipefail -c "${step}")
+  grep -qx 'api repos/o/r/actions/runs/7' "${FIXTURE}/actions.log"
+  [ "$(assets_of v1.2.3)" = "source-commit-ccc.txt " ]
+}
+
+@test "the multi-gpu wheels are attached only after the pre-release holds this commit" {
+  yq -r '.jobs.attach-multigpu.needs[]' "${CANDIDATE}" | grep -qx 'create-prerelease'
+  run yq -r '.jobs.attach-multigpu.if' "${CANDIDATE}"
+  [[ "$output" == *"&& needs.create-prerelease.result == 'success'"* ]]
 }
 
 @test "a promotion carries the source notes under a banner" {
   printf 'source notes\n' > "${FIXTURE}/release_body/v1.2.2"
-  run prerelease v1.2.3 1.2.3 tobocop2/lilbee v1.2.2
+  run prerelease v1.2.3 1.2.3 tobocop2/lilbee aaa v1.2.2
   [ "$status" -eq 0 ]
   [ "$(cat "${FIXTURE}/created_notes")" = "$(printf 'Promoted from [v1.2.2](https://github.com/tobocop2/lilbee/releases/tag/v1.2.2): the same source, released as 1.2.3.\n\nsource notes')" ]
 }
 
 @test "a promotion whose source notes are gone falls back to the default notes" {
-  run prerelease v1.2.3 1.2.3 tobocop2/lilbee v1.2.2
+  run prerelease v1.2.3 1.2.3 tobocop2/lilbee aaa v1.2.2
   [ "$status" -eq 0 ]
   grep -q 'Release candidate building' "${FIXTURE}/created_notes"
 }
 
 @test "a normal release gets the default notes" {
-  run prerelease v1.2.3 1.2.3 tobocop2/lilbee
+  run prerelease v1.2.3 1.2.3 tobocop2/lilbee aaa
   [ "$status" -eq 0 ]
   grep -q 'Release candidate building' "${FIXTURE}/created_notes"
 }
