@@ -254,6 +254,31 @@ class TestTheDeathPipe:
             bystander.wait(timeout=10)
 
     @_POSIX_ONLY
+    def test_a_watcher_for_a_reused_pid_replaces_the_old_one_without_a_signal(self, monkeypatch):
+        """A second bind of a pid releases the old watcher, so it does not signal that pid."""
+        monkeypatch.setattr(child_guard, "_death_pipe_write_fds", {})
+        real_popen = subprocess.Popen
+        watchers: list[subprocess.Popen[bytes]] = []
+
+        def _recording(argv, **kw):
+            watchers.append(real_popen(argv, **kw))
+            return watchers[-1]
+
+        engine = real_popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        monkeypatch.setattr(child_guard.subprocess, "Popen", _recording)
+        try:
+            child_guard._watch_via_death_pipe(engine.pid)
+            child_guard._watch_via_death_pipe(engine.pid)
+
+            watchers[0].wait(timeout=15)
+            with pytest.raises(subprocess.TimeoutExpired):
+                engine.wait(timeout=1)
+        finally:
+            child_guard.release_death_pipe(engine.pid)
+            engine.kill()
+            engine.wait(timeout=10)
+
+    @_POSIX_ONLY
     def test_a_release_after_the_watcher_died_closes_the_write_end(self, monkeypatch):
         read_fd, write_fd = os.pipe()
         os.close(read_fd)
@@ -280,7 +305,10 @@ class TestTheDeathPipe:
         assert held == {}
         popen.assert_not_called()
         assert [r.getMessage() for r in caplog.records] == [
-            "Could not bind the engine to this process; the next launch reaps it."
+            "Could not bind an engine program to this process, so it can outlive lilbee. "
+            "The next run that starts an engine in this folder stops a llama-swap that has "
+            "no record or does not answer, and keeps one that answers. No run stops a "
+            "leftover device probe or model check server."
         ]
 
     def test_release_death_pipe_closes_the_write_end_for_a_stopped_child(self, monkeypatch):
