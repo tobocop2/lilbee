@@ -48,13 +48,14 @@ from lilbee.providers.fleet.groups import SwapGroup
 from lilbee.providers.fleet.launch import CtxLimit, CtxStep, InstanceLaunch
 from lilbee.providers.fleet.provider import FleetProvider, _least_in_flight
 from lilbee.providers.fleet.rerank_pair import RerankPair
-from lilbee.providers.fleet.swap_manager import EngineLifetime, EngineReadiness
+from lilbee.providers.fleet.swap_manager import EngineLifetime, EngineReadiness, MemberModels
 from lilbee.providers.roles import RerankMode, WorkerRole
 from lilbee.providers.routing_provider import RoutingProvider
 from lilbee.providers.warm_progress import WarmLease
 from lilbee.providers.windowing import _CHARACTERS, _message_tokens, fit_chat_window
 from lilbee.retrieval.query.compaction import compaction_due
 from tests._async_wait import poll_until
+from tests._engine_users import as_other_process
 from tests._exit_probe import assert_probe_exits
 from tests._fleet_engines import engines_for_all_roles
 from tests._prior_run import request_keep_warm_in_prior_run
@@ -950,7 +951,8 @@ def test_a_first_build_records_both_the_refused_and_the_skipped_roles(
     p = FleetProvider()
     p._skipped_not_installed = {WorkerRole.CHAT: "stale"}
     p._refused_roles = {WorkerRole.RERANK: "stale"}
-    monkeypatch.setattr(p, "_plan_fleet", lambda _roles: prov_mod._PlannedFleet(plan, object(), {}))
+    planned = prov_mod._PlannedFleet(plan, object(), {}, prov_mod._peer_loads([]))
+    monkeypatch.setattr(p, "_plan_fleet", lambda _roles: planned)
     monkeypatch.setattr(p, "_spawn_planned", lambda _d, _planned: True)
     assert p._plan_and_spawn(tmp_path) is True
     assert p._skipped_not_installed == {WorkerRole.RERANK: "org/repo/missing-rerank.gguf"}
@@ -7888,7 +7890,7 @@ def test_a_shutdown_during_a_start_stuck_before_spawn_waits_only_for_the_work(
     monkeypatch, tmp_path: Path
 ) -> None:
     """A pending start keeps its hold, so the exit never waits on the build lock it holds."""
-    from lilbee.runtime.engine_lock import live_users_exist
+    from lilbee.runtime.engine_lock import EngineUser, live_users
 
     work_wait_s = 1.0
     monkeypatch.setattr(prov_mod, "_SHUTDOWN_WORK_WAIT_S", work_wait_s)
@@ -7919,7 +7921,9 @@ def test_a_shutdown_during_a_start_stuck_before_spawn_waits_only_for_the_work(
     assert elapsed < work_wait_s + 1.0, f"shutdown took {elapsed:.2f} s with a start pending"
     # The hold stays with the start until it returns.
     assert machine in p._engine_holds
-    assert live_users_exist(machine)
+    assert live_users(machine) == {EngineUser.LEAVING_INSTANCE}
+    # A reference keeps the hold alive, so only a release deletes its file.
+    hold = p._engine_holds[machine]
 
     release.set()
     builder.join(5)
@@ -7927,7 +7931,8 @@ def test_a_shutdown_during_a_start_stuck_before_spawn_waits_only_for_the_work(
     # The shutdown kills what the start had recorded; the cancelled start kills what came after.
     assert killed == [machine, machine]
     assert p._engine_holds == {}
-    assert not live_users_exist(machine)
+    assert not hold.path.exists()
+    assert not live_users(machine)
 
 
 def test_a_shutdown_kills_a_starting_engine_without_the_graceful_stop(
@@ -8472,8 +8477,31 @@ def test_the_slot_wait_keeps_waiting_on_an_in_use_engine_that_never_loaded(
     assert set(before) == {SwapGroup.CHAT}
     polls: list[float] = []
     monkeypatch.setattr(prov_mod.time, "sleep", polls.append)
-    prov_mod._await_slot_change(machine, before, time.monotonic() + 0.05)
+    prov_mod._await_slot_change(machine, before, time.monotonic() + 0.05, None)
     assert len(polls) > 1  # it ran to the deadline instead of returning on the first poll
+
+
+def test_an_engine_that_never_loaded_counts_all_its_launches_as_unloaded(
+    monkeypatch, tmp_path: Path
+) -> None:
+    machine = tmp_path / "machine-slot"
+    _engine_state_file(machine, "chat", pin="pin-a", model="m-chat", role="chat")
+    monkeypatch.setattr(prov_mod, "engine_readiness", lambda _s, *, now: EngineReadiness.FAILED)
+    models = MemberModels(ready=set(), starting=set())
+    monkeypatch.setattr(prov_mod, "member_models", lambda _state: models)
+    unloaded = prov_mod._peer_loads([machine]).unloaded
+    assert [launch.role for launch in unloaded] == [WorkerRole.CHAT]
+    models.ready.update(launch.model_id for launch in unloaded)
+    assert prov_mod._peer_loads([machine]) == ([], 0.0, False)
+
+
+def test_the_memory_refusal_names_the_sizes_the_cause_and_what_to_do() -> None:
+    short = planning_mod.RoomShortfall(needed=3 * 1024**3, free=0)
+    assert prov_mod._no_room_message(short) == (
+        "This model setup needs 3.0 GiB of memory beside the engine of another lilbee "
+        "instance in this program, and 0 MiB is free. Close the other instance, or use "
+        "the same models in both, then try again."
+    )
 
 
 def test_last_out_stops_the_engine(monkeypatch, tmp_path: Path) -> None:
@@ -9127,6 +9155,7 @@ def test_ladder_overflows_when_the_demand_exceeds_a_live_window(
     monkeypatch.setattr(cfg, "num_ctx", 16384, raising=False)
     _engine_state_file(machine, "chat", pin="pin-a", model="m-chat", role="chat", ctx=8192, slots=1)
     holder = hold_user_lock(machine, pid=999_888)
+    as_other_process(monkeypatch, lambda path: path == holder.path)
     monkeypatch.setattr(cfg, "data_root", tmp_path / "root", raising=False)
     p = FleetProvider()
     try:
@@ -9207,6 +9236,7 @@ def test_ladder_probes_each_group_once_per_pass(monkeypatch, tmp_path: Path) -> 
         prov_mod, "_configured_model_for", lambda role: "m-other" if role is WorkerRole.CHAT else ""
     )
     peer = hold_user_lock(machine, pid=555_555)
+    as_other_process(monkeypatch, lambda path: path == peer.path)
 
     p = FleetProvider()
     try:
@@ -9409,7 +9439,7 @@ def _rediscover_over_a_held_dir(monkeypatch, order: list[str]) -> tuple[FleetPro
     """
     p = FleetProvider()
     hold = MagicMock()
-    hold.release_and_check_last.side_effect = lambda: order.append("release")
+    hold.release.side_effect = lambda: order.append("release")
     p._engine_holds = {Path("/e1"): hold}
     p._swaps = {SwapGroup.CHAT: _FakeSwap()}
     with p._lock:
@@ -9430,7 +9460,7 @@ def _rediscover_over_a_held_dir(monkeypatch, order: list[str]) -> tuple[FleetPro
 
 
 def test_rediscover_releases_unused_holds_after_the_retry(monkeypatch) -> None:
-    # The ladder skips this process's own hold, so the holds stay through the
+    # The ladder skips this provider's own hold, so the holds stay through the
     # retry and only the dirs it left behind are released afterwards.
     order: list[str] = []
     p, _hold = _rediscover_over_a_held_dir(monkeypatch, order)
@@ -9572,10 +9602,17 @@ def test_a_transport_failure_after_a_rebuild_is_not_responding(monkeypatch) -> N
     assert caught.value.__cause__ is refused
 
 
-def test_a_failed_hold_release_after_a_rediscover_keeps_the_retry_result(monkeypatch) -> None:
-    order: list[str] = []
-    p, hold = _rediscover_over_a_held_dir(monkeypatch, order)
-    hold.release_and_check_last.side_effect = OSError("lock file gone")
+def test_a_failed_hold_release_after_a_rediscover_keeps_the_retry_result(
+    monkeypatch, tmp_path: Path, caplog
+) -> None:
+    from lilbee.runtime.engine_lock import hold_user_lock
+
+    p, _hold = _rediscover_over_a_held_dir(monkeypatch, [])
+    hold = hold_user_lock(tmp_path)
+    hold._lock.release()
+    fail = MagicMock(side_effect=OSError("lock file gone"))
+    monkeypatch.setattr(hold, "_lock", SimpleNamespace(is_locked=True, release=fail))
+    p._engine_holds = {Path("/e1"): hold}
     calls = {"n": 0}
 
     def _call() -> str:
@@ -9585,8 +9622,9 @@ def test_a_failed_hold_release_after_a_rediscover_keeps_the_retry_result(monkeyp
         return "ok"
 
     assert p._with_rediscover(_call) == "ok"
-    hold.release_and_check_last.assert_called_once()
+    fail.assert_called_once()
     assert p._dir_users == {}
+    assert f"Releasing the engine hold at {tmp_path} failed" in caplog.text
 
 
 def test_a_fleet_wait_error_from_the_rediscover_drop_ends_the_retry_uses(monkeypatch) -> None:
@@ -9603,7 +9641,7 @@ def test_a_fleet_wait_error_from_the_rediscover_drop_ends_the_retry_uses(monkeyp
         p._with_rediscover(_call)
     assert order == []  # the stop ends the wait before the drop
     assert p._dir_users == {Path("/e1"): 1}  # the group's own use; the retry's ended
-    hold.release_and_check_last.assert_not_called()
+    hold.release.assert_not_called()
 
 
 def test_rediscover_takes_the_config_file_before_the_drop_and_the_build(
