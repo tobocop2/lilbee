@@ -54,7 +54,12 @@ _death_pipe_write_fds: dict[int, int] = {}
 _DEATH_PIPE_WATCHER = Path(__file__).with_name("death_pipe_watch.sh")
 """The watcher script; it takes the pid as its argument, never as script text."""
 
-_UNBOUND = "Could not bind the engine to this process; the next launch reaps it."
+_UNBOUND = (
+    "Could not bind an engine program to this process, so it can outlive lilbee. The next run "
+    "that starts an engine in this folder stops a llama-swap that has no record or does not "
+    "answer, and keeps one that answers. No run stops a leftover device probe or model check "
+    "server."
+)
 
 
 def bind_lifetime_to_parent(parent_pid: int) -> None:

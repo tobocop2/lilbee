@@ -6,7 +6,6 @@ from unittest import mock
 
 import pytest
 from litestar import get
-from litestar.testing import create_test_client
 
 from lilbee.app.placement import _apply_to_running
 from lilbee.providers.base import ProviderError, ProviderErrorKind
@@ -14,6 +13,7 @@ from lilbee.server.app import _provider_error_response, create_app
 from lilbee.server.chat_completions_api.errors import classify_provider_error
 from lilbee.server.handlers.rag import _classify_stream_error
 from lilbee.server.routes import search as search_routes
+from tests._litestar_test_client import create_test_client
 
 _TEXT = "The engines are still starting after 60 s."
 _STARTING = ProviderError(_TEXT, kind=ProviderErrorKind.STARTING)
