@@ -1207,6 +1207,40 @@ class TestLifecycle:
         mgr.shutdown()
         assert released == [proc.pid]
 
+    def test_a_swap_found_dead_releases_its_watcher(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        proc = _FakeProc(poll_result=None)
+        _patch_spawn(monkeypatch, proc)
+        _patch_http(monkeypatch, lambda _url: _fake_response(status=200))
+        released: list[int] = []
+        monkeypatch.setattr(sm, "release_death_pipe", released.append)
+        mgr = SwapManager(tmp_path, _GROUP)
+        mgr.start([_launch(WorkerRole.CHAT)], engines=engines_for_all_roles(LLAMA))
+        assert mgr.is_live()
+        assert released == []
+        proc._poll_result = -9
+
+        assert not mgr.is_live()
+
+        assert released == [proc.pid]
+
+    def test_a_swap_that_exits_while_it_starts_releases_its_watcher_at_once(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        proc = _FakeProc(poll_result=1)
+        _patch_spawn(monkeypatch, proc)
+        _patch_http(monkeypatch, lambda _url: _fake_response(status=503))
+        events: list[str] = []
+        monkeypatch.setattr(sm, "release_death_pipe", lambda _pid: events.append("released"))
+        mgr = SwapManager(tmp_path, _GROUP)
+        monkeypatch.setattr(mgr, "shutdown", lambda: events.append("shutdown"))
+
+        with pytest.raises(ProviderError, match="exited before it was ready"):
+            mgr.start([_launch(WorkerRole.CHAT)], engines=engines_for_all_roles(LLAMA))
+
+        assert events == ["released", "shutdown"]
+
 
 class _FakeChild:
     """A stand-in psutil.Process that records the signals it receives."""

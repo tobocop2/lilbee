@@ -913,7 +913,7 @@ class SwapManager:
 
     def is_live(self) -> bool:
         """Whether the swap process is up and its proxy answers ``/running``."""
-        if self._proc is None or self._proc.poll() is not None:
+        if self._proc is None or self._exited():
             return False
         if self._port is None:
             return False
@@ -992,12 +992,20 @@ class SwapManager:
                 self._log_file.close()
             self._log_file = None
 
+    def _exited(self) -> bool:
+        """True when the spawned swap has exited; its watcher is then released."""
+        if self._proc is None or self._proc.poll() is None:
+            return False
+        # poll reaped the process, so the system can give its pid to another one.
+        release_death_pipe(self._proc.pid)
+        return True
+
     def _await_health(self) -> None:
         """Poll the proxy's /health until it answers, or fail with a clear error."""
         url = f"{self.endpoint()}{_HEALTH_PATH}"
         deadline = time.monotonic() + _BOOT_TIMEOUT_S
         while time.monotonic() < deadline:
-            if self._proc is not None and self._proc.poll() is not None:
+            if self._exited():
                 self._fail("The local model engine exited before it was ready.")
             with contextlib.suppress(httpx.HTTPError):
                 if _probe_client().get(url, timeout=_PROBE_TIMEOUT_S).status_code == httpx.codes.OK:
