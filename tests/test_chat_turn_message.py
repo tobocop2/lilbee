@@ -17,6 +17,11 @@ from lilbee.providers.fleet.client import (
     PromptTooLongError,
     StreamInterruptedError,
 )
+from lilbee.providers.fleet.engines import LLAMA
+from lilbee.providers.fleet.engines.base import EngineAdapter
+from lilbee.providers.fleet.engines.lemonade import LEMONADE
+from lilbee.providers.fleet.engines.openvino import OPENVINO
+from lilbee.providers.roles import WorkerRole
 from lilbee.providers.windowing import fit_chat_window, shorter_window
 from tests._chat_turn_rig import (
     MODEL,
@@ -172,6 +177,15 @@ def test_a_refusal_of_another_type_is_not_a_long_prompt(message: str) -> None:
 )
 def test_a_refusal_typed_as_a_long_prompt_is_one(error: dict[str, Any]) -> None:
     assert isinstance(_refusal(400, {"error": error}), PromptTooLongError)
+
+
+@pytest.mark.parametrize("adapter", [LLAMA, LEMONADE, OPENVINO], ids=lambda a: type(a).__name__)
+def test_an_engine_reads_the_type_or_code_of_an_overflow(adapter: EngineAdapter) -> None:
+    pattern = adapter.request_profile(WorkerRole.CHAT).context_overflow
+
+    assert pattern.search('{"type":"exceed_context_size_error"}')
+    assert pattern.search('{"code": "context_length_exceeded"}')
+    assert not pattern.search('{"message":"the context size is unknown"}')
 
 
 def _agent_chat(steps: int) -> list[dict[str, Any]]:
