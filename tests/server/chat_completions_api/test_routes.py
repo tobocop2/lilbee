@@ -55,6 +55,7 @@ def _installed_chat_model(ref: str = INSTALLED_REF) -> MagicMock:
     manifest = MagicMock()
     manifest.ref = ref
     manifest.task = "chat"
+    manifest.drafter = False
     manifest.downloaded_at = "2026-05-15T00:00:00+00:00"
     return manifest
 
@@ -211,6 +212,7 @@ class TestListModelsEndpoint:
         chat = _installed_chat_model("a/Model/a.gguf")
         embed = _installed_chat_model("b/Embed/e.gguf")
         embed.task = "embedding"
+        embed.drafter = False
         services_with_chat_model.registry.list_installed = MagicMock(return_value=[chat, embed])
         _populate_known_models(services_with_chat_model, [chat, embed])
         async with AsyncTestClient(_build_app()) as client:
@@ -1218,6 +1220,7 @@ class TestStreamingCompletion:
         embed_ref = "vendor/Embed-GGUF/embed-Q8.gguf"
         embed = _installed_chat_model(embed_ref)
         embed.task = "embedding"
+        embed.drafter = False
         installed = [_installed_chat_model(), embed]
         services_with_chat_model.registry.list_installed = MagicMock(return_value=installed)
         services_with_chat_model.registry.get_manifest = MagicMock(return_value=embed)

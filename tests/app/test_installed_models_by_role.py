@@ -33,6 +33,7 @@ def _manifest(ref: str, task: ModelTask) -> MagicMock:
     manifest = MagicMock()
     manifest.ref = ref
     manifest.task = task
+    manifest.drafter = False
     manifest.hf_repo = ref.split("#")[0]
     manifest.gguf_filename = "model.gguf"
     manifest.downloaded_at = "2026-05-15T00:00:00+00:00"

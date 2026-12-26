@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from lilbee.app.download_label import pull_wire_fields
 from lilbee.app.services import get_services
+from lilbee.catalog.content import drafter_refusal
 from lilbee.catalog.refs import canonical_ref, is_bare_hf_repo, model_format
 from lilbee.catalog.types import ModelCompat, ModelFormat, ModelSource, ModelTask
 from lilbee.core.config import cfg
@@ -83,13 +84,12 @@ class ModelEntry(BaseModel):
         # heavy: lilbee.catalog (>50ms; huggingface_hub) + lilbee.modelhub.model_manager (>50ms)
         from lilbee.catalog import clean_display_name
 
+        has_job = manifest and not manifest.drafter and manifest.task in tuple(ModelTask)
         return cls(
             name=ref,
             source=ModelSource.NATIVE,
-            # A task this lilbee does not know (a newer writer) lists with no task.
-            task=(
-                ModelTask(manifest.task) if manifest and manifest.task in tuple(ModelTask) else None
-            ),
+            # A drafter, or a task only a newer writer knows, lists with no task.
+            task=ModelTask(manifest.task) if manifest and has_job else None,
             size_gb=_bytes_to_gb(manifest.disk_size_bytes) if manifest else None,
             display_name=clean_display_name(manifest.hf_repo) if manifest else "",
         )
@@ -263,7 +263,9 @@ def adopt_embedder(ref: str) -> AdoptResult:
 def installed_chat_model_refs() -> list[str]:
     """Return sorted refs for every chat model whose format an installed engine loads."""
     registry = get_services().registry
-    chat_refs = (m.ref for m in registry.list_installed() if m.task == ModelTask.CHAT)
+    chat_refs = (
+        m.ref for m in registry.list_installed() if m.task == ModelTask.CHAT and not m.drafter
+    )
     return sorted(loadable_refs(chat_refs, WorkerRole.CHAT))
 
 
@@ -608,8 +610,8 @@ def _refuse_filled(field: str, persisted: Mapping[str, Any]) -> None:
         raise ValueError(f"{field} is already set")
 
 
-def _installed_model(ref: str) -> tuple[str, ModelTask] | None:
-    """The installed ref and task that *ref* names, or None when the registry has neither."""
+def _installed_model(ref: str) -> ModelManifest | None:
+    """The installed manifest that *ref* names, or None when its job is unknown or absent."""
     registry = ModelRegistry(cfg.models_dir)
     ref = registry.installed_ref(canonical_ref(ref))
     if is_bare_hf_repo(ref):
@@ -617,7 +619,7 @@ def _installed_model(ref: str) -> tuple[str, ModelTask] | None:
     manifest = registry.get_manifest(ref)
     if manifest is None or manifest.task not in tuple(ModelTask):
         return None
-    return ref, ModelTask(manifest.task)
+    return manifest
 
 
 def adopt_pulled_model(ref: str) -> RoleAdoption:
@@ -630,8 +632,10 @@ def adopt_pulled_model(ref: str) -> RoleAdoption:
     installed = _installed_model(ref)
     if installed is None:
         return RoleAdoption()
-    ref, task = installed
-    field = empty_model_field(task)
+    ref = installed.ref
+    if installed.drafter:
+        return RoleAdoption(notice=drafter_refusal(ref))
+    field = empty_model_field(ModelTask(installed.task))
     if field is None:
         return RoleAdoption()
     try:
