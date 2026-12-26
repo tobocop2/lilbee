@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
@@ -34,6 +33,7 @@ from lilbee.providers.fleet.engine_store import engines_root
 from lilbee.providers.fleet.engines.base import (
     PLAN_CARDS,
     PORT_SLOT,
+    TYPED_CONTEXT_OVERFLOW,
     EngineName,
     LaunchRequest,
     RequestProfile,
@@ -111,7 +111,7 @@ _PROFILE = RequestProfile(
     detokenize_path=None,
     apply_template_path="/apply-template",
     label="Lemonade",
-    context_overflow=re.compile("exceed_context_size|context size", re.IGNORECASE),
+    context_overflow=TYPED_CONTEXT_OVERFLOW,
     batch_overflow=None,
     unreadable_embedding_hint="Lemonade answers embeddings as lists of floats.",
     reasoning_field="reasoning_content",

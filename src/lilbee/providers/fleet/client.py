@@ -49,7 +49,6 @@ from lilbee.providers.base import (
     ToolCall,
     ToolCallDelta,
     WarmTimeoutError,
-    is_prompt_length_overflow,
 )
 from lilbee.providers.fleet.adapters import LLM_RERANK_CONCURRENCY
 from lilbee.providers.fleet.count_gate import ChatCountGate
@@ -908,6 +907,9 @@ class ChatDeadlineError(ProviderError):
     """
 
 
+_NO_ANSWER_MESSAGE = "The model server stopped before it answered. Send your message again."
+
+
 class StreamInterruptedError(ProviderError):
     """A chat stream broke after it had sent frames, so its answer is cut."""
 
@@ -1166,9 +1168,7 @@ class LlamaServerClient:
         # user-facing message so the chat route returns a clean context_length_exceeded
         # (400) instead of a generic internal_error -- a long conversation that fills
         # the window then reads as "too long", not "Internal server error".
-        if resp.status_code == self._profile.context_overflow_status and (
-            self._profile.context_overflow.search(body) or is_prompt_length_overflow(body)
-        ):
+        if self._is_context_overflow(resp):
             counted = _REFUSED_PROMPT_TOKENS.search(body)
             raise PromptTooLongError(
                 _CONTEXT_OVERFLOW_TEXT,
@@ -1405,6 +1405,7 @@ class LlamaServerClient:
         self, payload: dict[str, Any], timeout: Any = httpx.USE_CLIENT_DEFAULT
     ) -> Iterator[str]:
         started = False
+        ended = False
         bounded: httpx.Request | None = None
         try:
             with (
@@ -1421,6 +1422,8 @@ class LlamaServerClient:
                     if delta:
                         started = True
                         yield delta
+                    ended |= _closes_answer(line)
+                _raise_if_cut(started=started, ended=ended)
         except httpx.TransportError as exc:
             _raise_stream_failure(exc, started=started, bounded=bounded)
             raise
@@ -1594,6 +1597,7 @@ class LlamaServerClient:
         splitter = ThinkTagSplitter()
         parts: list[str] = []
         finish = FinishReason.STOP
+        ended = False
         bounded: httpx.Request | None = None
         try:
             async with http.stream("POST", _CHAT_PATH, json=payload) as resp:
@@ -1611,6 +1615,7 @@ class LlamaServerClient:
                         line, splitter, self._profile.reasoning_field, self._lift_reasoning
                     )
                     parts.append(text)
+                    ended |= reason is not None or _is_done_line(line)
                     if reason is not None:
                         finish = reason
                     if repeat_guard is not None and repeat_guard.feed(text):
@@ -1623,6 +1628,7 @@ class LlamaServerClient:
             _raise_stream_failure(exc, started=any(parts), bounded=bounded)
             raise
         parts.extend(item for item in splitter.finish() if isinstance(item, str))
+        _raise_if_cut(started=any(parts), ended=ended)
         return ChatResult(text="".join(parts), tool_calls=(), finish_reason=finish)
 
     def chat_tools(
@@ -3304,20 +3310,24 @@ def _llm_rerank_score(top_logprobs: list[dict[str, Any]]) -> float | None:
 
 def _parse_sse_deltas(line: str, reasoning_field: str) -> tuple[str, str]:
     """Extract the (reasoning, content) deltas from one OpenAI SSE line."""
-    if not line.startswith(_DATA_PREFIX):
+    choice = _sse_choice(line)
+    if choice is None:
         return "", ""
-    body = line[len(_DATA_PREFIX) :].strip()
+    delta = choice.get("delta") or {}
+    return str(delta.get(reasoning_field) or ""), str(delta.get("content") or "")
+
+
+def _sse_choice(line: str) -> dict[str, Any] | None:
+    """The first choice of one OpenAI SSE line, or None for a line that has none."""
+    body = _sse_data_body(line)
     if not body or body == _DONE_SENTINEL:
-        return "", ""
+        return None
     try:
         obj = json.loads(body)
     except json.JSONDecodeError:
-        return "", ""
+        return None
     choices = obj.get("choices") or []
-    if not choices:
-        return "", ""
-    delta = choices[0].get("delta") or {}
-    return str(delta.get(reasoning_field) or ""), str(delta.get("content") or "")
+    return choices[0] if choices else None
 
 
 def _message_parts(
@@ -3560,18 +3570,27 @@ def _raise_stream_failure(
 
 
 def _raise_if_cut(*, started: bool, ended: bool) -> None:
-    """Raise when a started stream's body ended with neither a finish frame nor ``[DONE]``.
+    """Raise when a stream's body ended with neither a finish frame nor ``[DONE]``.
 
     The engine died but its proxy closed the body cleanly, so no transport error
-    was raised. A stream with no frame at all is left to the caller's retry path.
+    was raised. A *started* stream has a cut answer; any other got no answer.
     """
-    if started and not ended:
+    if ended:
+        return
+    if started:
         raise StreamInterruptedError()
+    raise ProviderError(_NO_ANSWER_MESSAGE, kind=ProviderErrorKind.SERVER)
 
 
 def _is_done_line(line: str) -> bool:
     """Whether *line* is the SSE ``data: [DONE]`` sentinel that closes a stream."""
     return _sse_data_body(line) == _DONE_SENTINEL
+
+
+def _closes_answer(line: str) -> bool:
+    """Whether *line* is ``[DONE]`` or a frame with a finish reason."""
+    choice = _sse_choice(line)
+    return _is_done_line(line) or (choice is not None and choice.get("finish_reason") is not None)
 
 
 def _sse_data_body(line: str) -> str | None:

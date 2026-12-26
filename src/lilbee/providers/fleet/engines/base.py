@@ -121,6 +121,12 @@ class UpstreamCheck:
     """The user-facing error that the decoded reply shows, or None when it shows none."""
 
 
+TYPED_CONTEXT_OVERFLOW = re.compile(
+    r'"(?:type|code)"\s*:\s*"(?:exceed_context_size_error|context_length_exceeded)"'
+)
+"""A refusal whose JSON type or code says the prompt is too long; a message cannot match."""
+
+
 @dataclass(frozen=True)
 class RequestProfile:
     """The request fields and paths the client uses against an engine's server."""
