@@ -116,7 +116,8 @@ class RecordedHub:
             except OSError:
                 time.sleep(POLL_PAUSE)
         self._stop()
-        raise StepFailure(f"the Hub proxy did not start: {log.read_text(encoding='utf-8', errors='replace')[-500:]}")
+        output = log.read_text(encoding="utf-8", errors="replace")[-500:]
+        raise StepFailure(f"the Hub proxy did not start: {output}")
 
     def _stop(self) -> None:
         if self._process is None:
