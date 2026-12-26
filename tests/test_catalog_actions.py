@@ -1777,14 +1777,8 @@ async def test_grid_remount_does_not_steal_the_filter_focus() -> None:
         )
 
 
-async def test_focus_search_wins_against_an_already_queued_focus() -> None:
-    """A mount-path list focus landing after `/` must leave the filter alone.
-
-    _focus_list_item runs from call_after_refresh, so it can be scheduled
-    before the user presses `/` and still execute afterwards, taking the cursor
-    out of the field they just opened. Driven directly rather than through a
-    mount race so the path is reached by construction.
-    """
+async def test_placing_the_list_cursor_leaves_the_open_filter_focused() -> None:
+    """A list cursor placed while the filter is open must leave the filter focused."""
     from textual.widgets import Input
 
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
@@ -1793,8 +1787,6 @@ async def test_focus_search_wins_against_an_already_queued_focus() -> None:
         screen._grid_view = False
         await pilot.pause()
 
-        # The real sequence: `/` focuses the filter, then a mount-path callback
-        # that was already scheduled lands and tries to focus the list.
         # _focus_list_item no-ops on an empty list, so give it a row to focus:
         # without this the assertion below cannot fail.
         from lilbee.cli.tui.widgets.model_list import ModelListSection
@@ -1813,7 +1805,7 @@ async def test_focus_search_wins_against_an_already_queued_focus() -> None:
         await pilot.pause()
 
         assert isinstance(screen.focused, Input), (
-            f"a focus queued before `/` outlived it; cursor ended on {screen.focused}"
+            f"the list took the focus from the filter; cursor ended on {screen.focused}"
         )
 
 

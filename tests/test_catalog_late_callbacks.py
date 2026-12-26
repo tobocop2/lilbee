@@ -75,9 +75,9 @@ async def test_closing_before_the_first_tab_is_ready(monkeypatch: pytest.MonkeyP
     [
         (None, "6", "_focus_tab_cursor"),
         (None, "3", "_focus_tab_cursor"),
-        ("v", "s", "_focus_list_item"),
+        ("v", "6", "_focus_tab_cursor"),
     ],
-    ids=["library-tab", "task-tab", "list-sort"],
+    ids=["library-tab", "task-tab", "list-view-tab"],
 )
 async def test_closing_after_a_key_queued_a_cursor_move(
     monkeypatch: pytest.MonkeyPatch, view_key: str | None, key: str, callback: str

@@ -2144,9 +2144,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         self._sort_column = _SORT_CYCLE[(idx + 1) % len(_SORT_CYCLE)]
         self._sort_ascending = True
         self._refresh_list()
-        # mount_all is async; focus the first row after Textual's next
-        # refresh so the filter Input doesn't swallow the next `s` press.
-        self.call_after_refresh(self._focus_list_item, 0)
+        self._focus_list_item(0)
 
     def _select_row(self, row: CatalogRow) -> None:
         """Handle row selection: install, switch model, or open settings."""
@@ -2271,9 +2269,12 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
             self.call_after_refresh(self._focus_tab_cursor)
 
     def _focus_tab_cursor(self) -> None:
-        """Put the cursor on the first result, unless Discover is shown or the filter has focus."""
-        shown = self.query_one("#catalog-tabs", TabbedContent).active
-        if shown != TAB_DISCOVER and not self._search_focused:
+        """Give the shown tab its first cursor, unless its pane has the focus or the filter does."""
+        tabs = self.query_one("#catalog-tabs", TabbedContent)
+        if tabs.active == TAB_DISCOVER or self._search_focused:
+            return
+        # A key can move the cursor before this deferred step runs.
+        if not tabs.get_pane(tabs.active).has_focus_within:
             self._focus_first_result()
 
     def _populate_discover_rails(self) -> None:
@@ -2583,8 +2584,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         if target is None:
             return
         self._list_widget.highlighted = target
-        # Reached from call_after_refresh, so it can run after the user has opened
-        # the filter with `/`; taking the cursor back would strand them mid-keystroke.
+        # The filter keeps the focus while the user types in it.
         if self._search_focused:
             return
         self.set_focus(self._list_widget)
@@ -2727,7 +2727,8 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         if self._grid_view:
             grid = self._focused_grid() or self._first_grid_or_none()
             if grid is not None:
-                grid.focus()
+                # A queued focus lets the first cursor step run ahead of it.
+                self.set_focus(grid)
                 grid.action_cursor_down()
         else:
             self._nudge_list(1)
@@ -2738,7 +2739,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         if self._grid_view:
             grid = self._focused_grid() or self._first_grid_or_none()
             if grid is not None:
-                grid.focus()
+                self.set_focus(grid)
                 grid.action_cursor_up()
         else:
             self._nudge_list(-1)
