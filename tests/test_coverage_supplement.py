@@ -1883,7 +1883,6 @@ class TestModelBarVisionSidecarPicker:
             hf_repo="acme/chat-with-vision",
             gguf_filename="model-Q8_0.gguf",
             task=ModelTask.CHAT.value,
-            drafter=False,
         )
         registry = mock.MagicMock()
         registry.list_installed.return_value = [manifest]

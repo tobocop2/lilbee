@@ -122,7 +122,7 @@ async def test_list_view_count_line_says_how_many_rows_are_hidden(
         shown = await wait_until(
             pilot,
             lambda: (
-                "models · 1 hidden (no engine for mlx) · ctrl+r lists them  |  Press v"
+                "models · ctrl+r lists 1 hidden (no engine for mlx)  |  Press v"
                 in _screen_text(screen)
             ),
         )

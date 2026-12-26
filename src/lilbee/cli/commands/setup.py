@@ -146,7 +146,7 @@ def _installed_model(want: ModelTask, configured: str) -> _LegModel:
     from lilbee.providers.model_ref import parse_model_ref
 
     registry = ModelRegistry(cfg.models_dir)
-    manifests = [m for m in registry.list_installed() if m.task == want and not m.drafter]
+    manifests = [m for m in registry.list_installed() if m.task == want]
     remote = bool(configured) and parse_model_ref(configured).is_remote
     if configured and not remote:
         return _LegModel(resolve_model_path(configured, registry), configured, configured)

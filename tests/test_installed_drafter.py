@@ -2,24 +2,34 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from unittest import mock
 
 import pytest
 
-from lilbee.app.models import adopt_pulled_model, installed_chat_model_refs, list_models_data
+from lilbee.app.download_label import _pull_role, describe_download
+from lilbee.app.models import (
+    ManifestData,
+    adopt_pulled_model,
+    installed_chat_model_refs,
+    list_models_data,
+)
 from lilbee.catalog.types import ModelSource, ModelTask
 from lilbee.cli.commands.setup import _installed_model_path
 from lilbee.cli.tui.widgets.model_bar import _collect_native_models
 from lilbee.core.config import cfg
+from lilbee.modelhub.model_manager.core import ModelManager
 from lilbee.modelhub.model_manager.validation import _first_installed_local_ref
 from lilbee.modelhub.models import list_installed_models
-from lilbee.modelhub.registry import ModelRegistry
+from lilbee.modelhub.registry import ModelManifest, ModelRegistry
 from lilbee.modelhub.role_validator import validate_model_task_assignment
 from lilbee.providers import gguf_meta
-from lilbee.providers.base import ProviderError
+from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.engine_params import resolve_model_path
 from lilbee.server.chat_completions_api import routes
+from lilbee.server.chat_dispatch import dispatch
+from tests.conftest import make_hf_client
 from tests.test_providers import write_test_gguf
 
 _REPO = "LiquidAI/LFM3-1.7B-DFlash2-GGUF"
@@ -29,6 +39,10 @@ _REF = f"{_REPO}/{_NAME}"
 
 def _no_client():
     raise AssertionError("an installed model needs no Hub client")
+
+
+def _manager() -> ModelManager:
+    return ModelManager(cfg.models_dir, cfg, hf_client=make_hf_client())
 
 
 @pytest.fixture
@@ -51,14 +65,43 @@ def test_the_library_keeps_the_drafter(installed) -> None:
     (manifest,) = ModelRegistry(cfg.models_dir).list_installed()
 
     assert manifest.ref == _REF
-    assert manifest.drafter
+    assert manifest.task is None
+    assert [m.hf_repo for m in _manager().installed_entries()] == [_REPO]
 
 
-def test_the_drafter_mark_is_never_written(installed) -> None:
-    written = [p.read_text(encoding="utf-8") for p in cfg.models_dir.rglob("*.json")]
+def test_the_record_on_disk_keeps_the_job_of_the_pull(installed) -> None:
+    ModelRegistry(cfg.models_dir).list_installed()
 
-    assert written
-    assert not any('"drafter"' in text for text in written)
+    (written,) = [json.loads(p.read_text(encoding="utf-8")) for p in cfg.models_dir.rglob("*.json")]
+
+    assert written["task"] == ModelTask.CHAT
+
+
+def test_a_stored_record_with_no_job_is_a_chat_model_until_its_header_is_read() -> None:
+    manifest = ModelManifest(_REPO, _NAME, size_bytes=1, task=None, downloaded_at="2026-01-01")
+
+    assert manifest.task is ModelTask.CHAT
+
+
+def test_the_details_of_the_drafter_state_no_job(installed) -> None:
+    (manifest,) = ModelRegistry(cfg.models_dir).list_installed()
+
+    assert ManifestData.from_manifest(manifest).task is None
+
+
+def test_a_repeated_download_of_the_drafter_names_no_role(installed) -> None:
+    assert _pull_role(ModelRegistry(cfg.models_dir), _REF) is None
+    assert _REF in describe_download(_REF)
+
+
+def test_a_request_that_names_the_drafter_is_refused(installed, monkeypatch) -> None:
+    services = mock.MagicMock(registry=ModelRegistry(cfg.models_dir))
+    monkeypatch.setattr(dispatch, "get_services", lambda: services)
+
+    with pytest.raises(ProviderError) as raised:
+        dispatch._ensure_local_chat_model(_REF)
+
+    assert raised.value.kind is ProviderErrorKind.BAD_REQUEST
 
 
 def test_no_chat_choice_holds_the_drafter(installed) -> None:
@@ -91,7 +134,7 @@ def test_a_pull_does_not_set_the_drafter_and_says_why(installed) -> None:
     assert "only speeds up another model" in (adopted.notice or "")
 
 
-def test_the_drafter_mark_needs_no_parser_program(installed, monkeypatch) -> None:
+def test_the_missing_job_needs_no_parser_program(installed, monkeypatch) -> None:
     monkeypatch.setattr(gguf_meta, "read_gguf_metadata", lambda _path, *, install: None)
 
     assert installed_chat_model_refs() == []
@@ -109,7 +152,9 @@ def test_a_full_model_is_still_a_chat_choice(installed) -> None:
 
 
 def test_a_model_installed_with_the_wrong_job_is_repaired_when_read(installed) -> None:
-    installed.update(architecture="bert", pooling_type="1")
+    installed.update(architecture="gemma2", pooling_type="1")
+    # As long as "dflash": the registry drops a file whose size changed.
+    write_test_gguf(ModelRegistry(cfg.models_dir).resolve(_REF), arch="gemma2", fields={})
 
     (manifest,) = ModelRegistry(cfg.models_dir).list_installed()
 

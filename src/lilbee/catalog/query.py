@@ -13,6 +13,7 @@ from huggingface_hub.utils import HFValidationError, validate_repo_id
 
 from lilbee.catalog import runnable
 from lilbee.catalog.compat import LAYOUT_PROBE_WORKERS
+from lilbee.catalog.content import is_drafter_arch
 from lilbee.catalog.formatting import search_key
 from lilbee.catalog.hf_client import HfClient
 from lilbee.catalog.models import (
@@ -42,6 +43,7 @@ from lilbee.catalog.runnable import (
 from lilbee.catalog.types import (
     CatalogSize,
     CatalogSort,
+    HubReadError,
     ModelCompat,
     ModelFormat,
     ModelTask,
@@ -152,7 +154,12 @@ def get_catalog(
     scan = _HfScan(task, search, _scan_formats(offers, host, task), hf_client=hf_client)
     if not featured and wanted > 0:
         pick_repos = {m.hf_repo for m in all_picks}
-        remote = (m for m in scan.rows() if _row_key(m) not in local)
+        remote = _named_checked(
+            (m for m in scan.rows() if _row_key(m) not in local),
+            lambda m: scan.names(m) and _row_key(m) not in on_disk(),
+            refused,
+            hf_client=hf_client,
+        )
         rows = (
             m
             for m in _runnable_rows(remote, host, offers, refused, on_disk)
@@ -259,12 +266,39 @@ def _not_offered(
 ) -> runnable.Hidden | None:
     """Why a runnable row is not offered for download, or None; an installed row is offered."""
     if model.helper:
-        why = runnable.helper_model()
+        why = runnable.listed_helper(model.format)
     elif model.compat is ModelCompat.UNSUPPORTED:
         why = runnable.unsupported_arch()
     else:
         return None
     return None if _row_key(model) in on_disk() else why
+
+
+def _named_checked(
+    rows: Iterable[CatalogModel],
+    named: Callable[[CatalogModel], bool],
+    refused: list[tuple[CatalogModel, HiddenModel]],
+    *,
+    hf_client: HfClient,
+) -> Iterator[CatalogModel]:
+    """*rows*, where the file of a listed helper that is *named* decides in place of its record.
+
+    A named row that is a helper, or whose file cannot be read, goes to *refused*.
+    """
+    for row in rows:
+        if not (row.helper and row.format is ModelFormat.GGUF and named(row)):
+            yield row
+            continue
+        try:
+            arch = hf_client.weights_arch(row.hf_repo)
+        except HubReadError as exc:
+            why = runnable.unchecked_model(str(exc))
+        else:
+            if not is_drafter_arch(arch):
+                yield replace(row, architecture=arch, helper=False)
+                continue
+            why = runnable.helper_model()
+        refused.append((row, HiddenModel(row.hf_repo, why.reason.value, why.text)))
 
 
 class _HfScan:
@@ -294,6 +328,17 @@ class _HfScan:
             if model.hf_repo not in seen:
                 seen.add(model.hf_repo)
                 yield model
+
+    def names(self, row: CatalogModel) -> bool:
+        """True when the search is the full name of *row*, or its repo name and no other owner's."""
+        text, repo = repo_key(self._search), repo_key(row.hf_repo)
+        if text == repo:
+            return True
+        suffix = f"/{text}"
+        return repo.endswith(suffix) and not any(
+            other.endswith(suffix) and other != repo
+            for other in (repo_key(m.hf_repo) for m in self.rows())
+        )
 
     def _tag_rows(
         self, pipeline_tag: str, library: str | None, fmt: ModelFormat

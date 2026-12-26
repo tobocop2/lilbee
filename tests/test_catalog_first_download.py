@@ -74,9 +74,8 @@ async def test_first_chat_download_becomes_active_and_toasts() -> None:
                 await pilot.app.workers.wait_for_complete()
                 await pilot.pause()
             set_active.assert_called_once_with("chat_model", model.ref)
-            assert any(
-                msg.CHAT_READY_TOAST in str(c.args[0]) for c in notify.call_args_list if c.args
-            )
+            texts = [str(c.args[0]) for c in notify.call_args_list if c.args]
+            assert "Llama is ready to chat. Press c." in texts
     finally:
         cfg.chat_model = original or ""
 
@@ -106,7 +105,7 @@ async def test_a_first_model_that_does_not_start_is_named(
                 await pilot.app.workers.wait_for_complete()
                 await pilot.pause()
             texts = [str(c.args[0]) for c in notify.call_args_list if c.args]
-            assert msg.CHAT_READY_TOAST not in texts
+            assert msg.CHAT_READY_TOAST.format(name="Llama") not in texts
             assert msg.CHAT_START_FAILED.format(name="Llama", error=reason) in texts
     finally:
         cfg.chat_model = original or ""
@@ -143,7 +142,7 @@ async def test_a_second_pick_during_the_first_start_is_not_reported_for_it(engin
         cfg.chat_model = original or ""
 
 
-async def test_a_model_still_loading_is_not_reported_as_failed(engine) -> None:
+async def test_a_start_with_neither_ready_nor_an_error_says_so(engine) -> None:
     original = cfg.chat_model
     cfg.chat_model = ""
     engine.ready.return_value = False
@@ -157,7 +156,8 @@ async def test_a_model_still_loading_is_not_reported_as_failed(engine) -> None:
                 await pilot.app.workers.wait_for_complete()
                 await pilot.pause()
             texts = [str(c.args[0]) for c in notify.call_args_list if c.args]
-            assert msg.CHAT_READY_TOAST not in texts
+            assert msg.CHAT_START_UNKNOWN.format(name="Llama") in texts
+            assert msg.CHAT_READY_TOAST.format(name="Llama") not in texts
             assert not [t for t in texts if "did not start" in t]
     finally:
         cfg.chat_model = original or ""

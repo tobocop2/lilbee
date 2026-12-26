@@ -1,7 +1,7 @@
 """Content flags for catalog rows, derived from HuggingFace repo facts."""
 
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 
 # Tag stems marking a safety-stripped (abliterated/uncensored) model.
 # Surveyed 2026-09-12 over 200 trending text-generation GGUF repos: uncensored
@@ -38,22 +38,13 @@ def drafter_refusal(ref: str) -> str:
     )
 
 
-def is_helper_model(
-    hf_repo: str,
-    *,
-    arch: str,
-    model_type: str,
-    classes: Iterable[str],
-    weights_arch: Callable[[], str],
-) -> bool:
-    """True for a repo that holds only a drafter.
+def is_helper_model(hf_repo: str, *, arch: str, model_type: str, classes: Iterable[str]) -> bool:
+    """True for a repo that HuggingFace lists as a drafter.
 
-    The record's architecture decides. A drafter architecture counts only when
-    *weights_arch*, the header of the largest model file, is a drafter too. The
-    repo name counts only for a repo with no record.
+    The record's architecture decides. The repo name counts only for a repo with no record.
     """
     if arch:
-        return is_drafter_arch(arch) and is_drafter_arch(weights_arch())
+        return is_drafter_arch(arch)
     class_names = [name.lower() for name in classes]
     if model_type or class_names:
         return model_type.endswith(_HELPER_MODEL_TYPE_SUFFIX) or any(

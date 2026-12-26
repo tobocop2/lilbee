@@ -34,7 +34,6 @@ class TestResolveModelPath:
         model = tmp_path / "m.gguf"
         model.write_bytes(b"x")
         registry = MagicMock()
-        registry.get_manifest.return_value = None
         registry.resolve.side_effect = KeyError("not in registry")
         set_services(make_mock_services(registry=registry))
         try:
@@ -50,7 +49,6 @@ class TestResolveModelPath:
         # not absolute on Windows) and missing because we never create it.
         missing = tmp_path / "missing" / "model.gguf"
         registry = MagicMock()
-        registry.get_manifest.return_value = None
         registry.resolve.side_effect = KeyError("not in registry")
         set_services(make_mock_services(registry=registry))
         try:
@@ -70,7 +68,6 @@ class TestResolveModelPath:
         from tests.conftest import make_mock_services
 
         registry = MagicMock()
-        registry.get_manifest.return_value = None
         registry.resolve.side_effect = KeyError("not in registry")
         set_services(make_mock_services(registry=registry))
         try:

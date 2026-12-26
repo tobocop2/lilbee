@@ -171,9 +171,9 @@ class TestModelClassification:
         embed_ref = "nomic-ai/nomic-embed-text-v1.5-GGUF/nomic-Q4_K_M.gguf"
         vision_ref = "noctrex/LightOnOCR-2-1B-GGUF/lightonocr-Q4_K_M.gguf"
         mock_manifests = [
-            mock.MagicMock(ref=chat_ref, drafter=False, task="chat"),
-            mock.MagicMock(ref=embed_ref, drafter=False, task="embedding"),
-            mock.MagicMock(ref=vision_ref, drafter=False, task="vision"),
+            mock.MagicMock(ref=chat_ref, task="chat"),
+            mock.MagicMock(ref=embed_ref, task="embedding"),
+            mock.MagicMock(ref=vision_ref, task="vision"),
         ]
 
         from lilbee.cli.tui.widgets.model_bar import ModelOption

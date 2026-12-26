@@ -96,7 +96,6 @@ def test_a_retry_reads_again_after_a_failed_read() -> None:
     client = make_hf_client()
     with mock.patch(_HTTP_GET, side_effect=_offline):
         client.fetch_models(search="x")
-    client.forget_failed_reads()
     with mock.patch(_HTTP_GET, side_effect=_status(200)) as get:
         page = client.fetch_models(search="x")
 

@@ -7,14 +7,17 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import httpx2
 import pytest
+from huggingface_hub.errors import HfHubHTTPError
 
 from lilbee.app.services import get_services
 from lilbee.catalog import compat, download, hf_client
+from lilbee.catalog.content import is_drafter_arch
 from lilbee.catalog.header_probe import GgufHeader, local_header
 from lilbee.catalog.query import build_adhoc_entry
 from lilbee.catalog.refs import GGUF_GLOB
-from lilbee.catalog.types import ModelFormat
+from lilbee.catalog.types import READ_FAILURE_TEXT, HubReadError, ModelFormat, ReadFailure
 from lilbee.providers.fleet.engines import LLAMA
 
 pytestmark = pytest.mark.real_hf_client
@@ -23,8 +26,8 @@ _RECORDS = json.loads(
     (Path(__file__).parent / "fixtures" / "drafter_records.json").read_text(encoding="utf-8")
 )
 
-# The repos of the table that hold a model which answers on its own.
-_FULL = frozenset(
+# Full models that the Hub record lists as a drafter: a list hides them, their file does not.
+_FULL_LISTED_AS_DRAFTER = frozenset(
     {
         "aiohow/ERNIE-5.5-Flash-Preview-GGUF-MTP",
         "Harsha001/DeepSeek-V4.1-Flash-1017-Uncensored-GSQ-RCO-StrixHalo-GGUF",
@@ -33,6 +36,12 @@ _FULL = frozenset(
         "kingjones777/Muse-Glimmer-30B-ROCmFP4-Strix-Halo-DFlash-GGUF",
         "DmitryDB/Qwen4-35B-A3B-Cyber-MTP-GGUF",
         "ironbcc/gemma-4-26B-A4B-it-MTP-GGUF",
+    }
+)
+
+# Full models that the Hub record lists as one.
+_FULL = frozenset(
+    {
         "mradermacher/DFlash-Qwen3.5-27B-Uncensored-GGUF",
         "ManniX-ITA/JackOD-9B-Coder-MTP-DFlash-GGUF",
         "gsrunion/Qwen3.6-35B-A3B-ROCmFP4-STRIX_LEAN-DFLASH-GGUF",
@@ -47,6 +56,7 @@ class _Hub:
 
     def __init__(self, monkeypatch, record: str, header: str, files: dict[str, int]) -> None:
         self.reads = 0
+        self.probed: list[str] = []
         self.header = header
         info = SimpleNamespace(
             id="a/model-GGUF",
@@ -67,8 +77,8 @@ class _Hub:
         monkeypatch.setattr(hf_client.HfApi, "model_info", model_info)
         monkeypatch.setattr(compat, "probe_header", self.probe)
 
-    def probe(self, _url: str) -> GgufHeader:
-        self.reads += 1
+    def probe(self, url: str) -> GgufHeader:
+        self.probed.append(url)
         return GgufHeader(architecture=self.header)
 
     def helper(self) -> bool:
@@ -78,23 +88,56 @@ class _Hub:
 
 
 @pytest.mark.parametrize("repo", _RECORDS, ids=lambda r: r["repo"])
-def test_the_table_of_real_repos(monkeypatch, repo) -> None:
+def test_a_list_row_follows_the_record_and_reads_no_header(monkeypatch, repo) -> None:
     hub = _Hub(monkeypatch, repo["record"], repo["header"], repo["files"])
 
     assert hub.helper() is (repo["repo"] not in _FULL)
+    assert (hub.reads, hub.probed) == (1, [])
 
 
-def test_a_record_that_is_not_a_drafter_costs_no_extra_read(monkeypatch) -> None:
-    hub = _Hub(monkeypatch, "qwen35", "dflash", {"model-DFlash-Q8_0.gguf": 5})
+@pytest.mark.parametrize("repo", _RECORDS, ids=lambda r: r["repo"])
+def test_the_file_of_one_repo_says_what_it_holds(monkeypatch, repo) -> None:
+    hub = _Hub(monkeypatch, repo["record"], repo["header"], repo["files"])
 
-    assert not hub.helper()
-    assert hub.reads == 1
+    arch = get_services().hf_client.weights_arch("a/model-GGUF")
+
+    assert is_drafter_arch(arch) is (repo["repo"] not in _FULL | _FULL_LISTED_AS_DRAFTER)
+    assert len(hub.probed) == 1
 
 
-def test_a_drafter_record_with_an_unreadable_header_stays_offered(monkeypatch) -> None:
-    hub = _Hub(monkeypatch, "dflash", "", {"model-Q8_0.gguf": 5})
+def test_the_largest_weights_file_answers_and_a_projector_is_passed_over(monkeypatch) -> None:
+    files = {"mmproj-F16.gguf": 20, "mtp-draft.gguf": 1, "model-Q8_0.gguf": 9}
+    hub = _Hub(monkeypatch, "dflash", "llama", files)
 
-    assert not hub.helper()
+    assert get_services().hf_client.weights_arch("a/model-GGUF") == "llama"
+    assert [url.rsplit("/", 1)[-1] for url in hub.probed] == ["model-Q8_0.gguf"]
+
+
+@pytest.mark.parametrize("files", [{"model-Q8_0.gguf": 5}, {"mmproj-F16.gguf": 5}])
+def test_a_file_that_cannot_be_read_is_no_answer(monkeypatch, files) -> None:
+    _Hub(monkeypatch, "dflash", "", files)
+
+    with pytest.raises(HubReadError, match="could not be read"):
+        get_services().hf_client.weights_arch("a/model-GGUF")
+
+
+@pytest.mark.parametrize(
+    ("status", "failure"),
+    [(429, ReadFailure.REFUSED), (503, ReadFailure.UNREACHABLE), (None, ReadFailure.UNREACHABLE)],
+)
+def test_a_repo_that_cannot_be_read_is_no_answer(monkeypatch, status, failure) -> None:
+    def fail(_api, _repo, **_kwargs):
+        if status is None:
+            raise OSError("no route")
+        request = httpx2.Request("GET", "https://hub.test/api/models/a")
+        raise HfHubHTTPError("failed", response=httpx2.Response(status, request=request))
+
+    monkeypatch.setattr(hf_client.HfApi, "model_info", fail)
+
+    with pytest.raises(HubReadError) as raised:
+        get_services().hf_client.weights_arch("a/model-GGUF")
+
+    assert str(raised.value) == READ_FAILURE_TEXT[failure]
 
 
 @pytest.mark.parametrize(
@@ -163,59 +206,5 @@ def test_a_drafter_repo_pulled_by_name_still_resolves() -> None:
     assert _resolved(headers) == "LFM3-1.7B-DFlash2-Q4_K_M.gguf"
 
 
-def _drafter_row() -> dict[str, object]:
-    return {
-        "id": "a/model-GGUF",
-        "siblings": [{"rfilename": "model-Q8_0.gguf"}],
-        "gguf": {"architecture": "dflash"},
-    }
-
-
-def test_a_companion_that_is_no_model_is_passed_over(monkeypatch) -> None:
-    hub = _Hub(monkeypatch, "dflash", "", {"mmproj-F16.gguf": 9, "model-Q8_0.gguf": 5})
-    headers = iter([_arch("", "mmproj"), _arch("dflash")])
-    monkeypatch.setattr(compat, "probe_header", lambda _url: next(headers))
-
-    assert hub.helper()
-
-
-def test_the_weights_header_is_read_once_for_a_repo(monkeypatch) -> None:
-    hub = _Hub(monkeypatch, "dflash", "dflash", {"model-Q8_0.gguf": 5})
-    client = get_services().hf_client
-
-    rows = [client._catalog_row(_drafter_row(), ModelFormat.GGUF) for _ in range(2)]
-
-    assert [row.helper for row in rows if row is not None] == [True, True]
-    assert hub.reads == 2
-
-
-def test_a_drafter_record_stays_offered_when_the_sizes_cannot_be_read(monkeypatch) -> None:
-    def offline(_api, _repo, **_kwargs):
-        raise OSError("no route")
-
-    monkeypatch.setattr(hf_client.HfApi, "model_info", offline)
-
-    row = get_services().hf_client._catalog_row(_drafter_row(), ModelFormat.GGUF)
-
-    assert row is not None
-    assert not row.helper
-
-
-def test_a_drafter_record_of_a_repo_with_no_model_file_stays_offered(monkeypatch) -> None:
-    hub = _Hub(monkeypatch, "dflash", "dflash", {"model-Q8_0.gguf": 5})
-    monkeypatch.setattr(compat, "probe_header", lambda _url: _arch("", "imatrix"))
-
-    assert not hub.helper()
-
-
 def test_a_file_that_cannot_be_opened_states_no_architecture(tmp_path: Path) -> None:
     assert local_header(tmp_path / "gone.gguf") == GgufHeader()
-
-
-def test_the_largest_file_answers_for_the_weights(monkeypatch) -> None:
-    hub = _Hub(monkeypatch, "dflash", "", {"mtp-draft.gguf": 1, "model-Q8_0.gguf": 9})
-    monkeypatch.setattr(
-        compat, "probe_header", lambda url: _arch("llama" if "model-Q8_0" in url else "dflash")
-    )
-
-    assert not hub.helper()

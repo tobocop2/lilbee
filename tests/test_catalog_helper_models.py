@@ -10,8 +10,8 @@ from lilbee.catalog.content import is_drafter_arch, is_helper_model
 from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.picks import _serves_role, reset_picks
 from lilbee.catalog.query import get_catalog
-from lilbee.catalog.runnable import EngineOffer, EngineState
-from lilbee.catalog.types import ModelCompat, ModelTask
+from lilbee.catalog.runnable import EngineOffer, EngineState, listed_helper
+from lilbee.catalog.types import ModelCompat, ModelFormat, ModelTask
 from lilbee.providers.fleet.engines import LLAMA
 from tests.conftest import stub_hf_listing
 
@@ -25,6 +25,7 @@ _HELPERS = [
     ("google/gemma-4-31B-it-assistant", "", "", ("Gemma4UnifiedAssistantForCausalLM",)),
     ("someone/Qwen3-8B-DFlash", "", "", ()),
     ("someone/tiny-draft-model", "", "", ()),
+    ("peasantsmith/GLM-5.3-Flash-Maya-GGUF", "dflash", "", ()),
 ]
 
 _NORMAL = [
@@ -37,14 +38,8 @@ _NORMAL = [
 ]
 
 
-def _no_header() -> str:
-    raise AssertionError("no header is read")
-
-
 def _marked(repo: str, arch: str, model_type: str, classes: tuple[str, ...]) -> bool:
-    return is_helper_model(
-        repo, arch=arch, model_type=model_type, classes=classes, weights_arch=_no_header
-    )
+    return is_helper_model(repo, arch=arch, model_type=model_type, classes=classes)
 
 
 @pytest.mark.parametrize(("repo", "arch", "model_type", "classes"), _HELPERS)
@@ -101,7 +96,7 @@ def _listing(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-@pytest.mark.parametrize("search", ["", "helper"])
+@pytest.mark.parametrize("search", ["", "help"])
 def test_the_catalog_hides_a_helper_in_browse_and_search(monkeypatch, search) -> None:
     _listing(monkeypatch)
 
@@ -109,7 +104,7 @@ def test_the_catalog_hides_a_helper_in_browse_and_search(monkeypatch, search) ->
 
     assert "b/helper" not in [m.hf_repo for m in result.models]
     assert [(h.hf_repo, h.reason) for h in result.hidden] == [("b/helper", "helper_model")]
-    assert "cannot answer alone" in result.hidden[0].text
+    assert result.hidden[0].text == listed_helper(ModelFormat.GGUF).text
 
 
 class _Installed:

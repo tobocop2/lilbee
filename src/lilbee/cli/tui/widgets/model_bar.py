@@ -89,11 +89,11 @@ def classify_installed_models_full() -> dict[ModelTask, list[ModelOption]]:
 
 
 def _lookup_bucket(
-    buckets: dict[ModelTask, list[ModelOption]], task: str, ref: str
+    buckets: dict[ModelTask, list[ModelOption]], task: ModelTask | None, ref: str
 ) -> list[ModelOption] | None:
     """Return the bucket for *task*, or None if it is not a known ModelTask."""
     try:
-        key = ModelTask(task)
+        key = ModelTask(task or "")
     except ValueError:
         log.debug("dropping %r with unknown task %r", ref, task)
         return None
@@ -125,7 +125,7 @@ def _collect_native_models(buckets: dict[ModelTask, list[ModelOption]], seen: se
 
     for manifest in manifests:
         ref = manifest.ref
-        if _is_mmproj(manifest.gguf_filename) or manifest.drafter or ref in seen:
+        if _is_mmproj(manifest.gguf_filename) or ref in seen:
             continue
         task = manifest.task
         label = _native_label(

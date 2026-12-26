@@ -839,9 +839,17 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         return self._engine_reads.list_sources if self._engine_reads is not None else {}
 
     def _hidden_matches(self) -> dict[str, str]:
-        """The hidden repos and reasons that match the search; every one with no search."""
+        """The hidden repos and reasons that match the search; every one with no search.
+
+        A repo that a search for its exact name offered is not hidden.
+        """
         needle = search_key(self._get_search_text())
-        return {r: t for r, t in self._hidden_texts.items() if needle in search_key(r)}
+        offered = {m.hf_repo for m in self._hf_models}
+        return {
+            r: t
+            for r, t in self._hidden_texts.items()
+            if needle in search_key(r) and r not in offered
+        }
 
     def _hidden_note(self) -> str:
         """The hidden-row count and reasons, worded as the server lists them; empty when none."""
@@ -870,7 +878,6 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         """Read HuggingFace again after a failed read."""
         if self._read_failure is None:
             return
-        get_services().hf_client.forget_failed_reads()
         self._read_failure = None
         query = self._get_search_text()
         if query:

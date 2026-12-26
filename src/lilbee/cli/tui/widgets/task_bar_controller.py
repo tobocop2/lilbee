@@ -687,7 +687,7 @@ class TaskBarController:
     def _announce_chat_start(self, ref: str, name: str) -> None:
         """Start the chat model *ref* and toast whether it serves; runs on a worker thread.
 
-        Nothing is said when another model was picked meanwhile, or while it still loads.
+        Nothing is said when another model was picked meanwhile.
         """
         ready, error = False, None
         try:
@@ -700,12 +700,12 @@ class TaskBarController:
             error = str(exc)
         if cfg.chat_model != ref:
             return
-        if ready:
-            call_from_thread(self.app, self.app.notify, msg.CHAT_READY_TOAST)
-        if error is None:
+        if error is not None:
+            text = msg.CHAT_START_FAILED.format(name=name, error=error)
+            call_from_thread(self.app, self.app.notify, text, severity="error", markup=False)
             return
-        text = msg.CHAT_START_FAILED.format(name=name, error=error)
-        call_from_thread(self.app, self.app.notify, text, severity="error", markup=False)
+        text = (msg.CHAT_READY_TOAST if ready else msg.CHAT_START_UNKNOWN).format(name=name)
+        call_from_thread(self.app, self.app.notify, text, markup=False)
 
     def reload_wiki_screens(self) -> None:
         """Rescan open wiki and drafts screens after a task rewrote pages or drafts on disk."""

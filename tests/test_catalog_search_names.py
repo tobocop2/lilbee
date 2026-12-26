@@ -12,8 +12,8 @@ from lilbee.app.services import get_services
 from lilbee.catalog import query as _query
 from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.query import get_catalog
-from lilbee.catalog.runnable import EngineOffer, EngineState
-from lilbee.catalog.types import KeyStatus, ModelCompat, ModelTask
+from lilbee.catalog.runnable import EngineOffer, EngineState, listed_helper
+from lilbee.catalog.types import KeyStatus, ModelCompat, ModelFormat, ModelTask
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.screens.catalog import CatalogScreen
 from lilbee.cli.tui.screens.catalog_utils import (
@@ -143,14 +143,13 @@ async def test_a_search_with_no_rows_says_why_and_the_key_lists_the_hidden(
         await open_filter(pilot)
         await pilot.press(*"zebra")
         note = msg.CATALOG_NO_MATCH.format(query="zebra")
-        hidden = "1 hidden (It only speeds up another model and cannot answer alone.)"
+        hidden = f"ctrl+r lists 1 hidden ({listed_helper(ModelFormat.GGUF).text})"
         shown = await wait_until(
             pilot,
             lambda: note in _screen_text(screen) and hidden in _screen_text(screen),
             timeout=_SCREEN_TIMEOUT,
         )
         assert shown, _screen_text(screen)
-        assert "ctrl+r lists them" in _screen_text(screen)
 
         await pilot.press("ctrl+r")
         await pilot.pause()
@@ -158,6 +157,15 @@ async def test_a_search_with_no_rows_says_why_and_the_key_lists_the_hidden(
         (toast,) = [n for n in pilot.app._notifications if n.title == msg.CATALOG_HIDDEN_TITLE]
         assert toast.message.startswith("a/zebra-helper-GGUF: ")
         assert "other-helper" not in toast.message
+
+
+def test_a_repo_that_an_exact_name_search_offered_is_not_counted_as_hidden() -> None:
+    screen = CatalogScreen()
+    screen._get_search_text = lambda: ""  # type: ignore[method-assign]
+    screen._hidden_texts = {"a/checked-GGUF": "why", "a/other-GGUF": "why"}
+    screen._hf_models = [_row("a/checked-GGUF")]
+
+    assert screen._hidden_matches() == {"a/other-GGUF": "why"}
 
 
 async def test_the_hidden_list_is_cut_and_says_how_many_are_left(monkeypatch) -> None:

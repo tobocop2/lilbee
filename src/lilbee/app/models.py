@@ -85,12 +85,12 @@ class ModelEntry(BaseModel):
         # heavy: lilbee.catalog (>50ms; huggingface_hub) + lilbee.modelhub.model_manager (>50ms)
         from lilbee.catalog import clean_display_name
 
-        has_job = manifest and not manifest.drafter and manifest.task in tuple(ModelTask)
+        has_job = manifest and manifest.task in tuple(ModelTask)
         return cls(
             name=ref,
             source=ModelSource.NATIVE,
             # A drafter, or a task only a newer writer knows, lists with no task.
-            task=ModelTask(manifest.task) if manifest and has_job else None,
+            task=manifest.task if manifest and has_job else None,
             size_gb=_bytes_to_gb(manifest.disk_size_bytes) if manifest else None,
             display_name=clean_display_name(manifest.hf_repo) if manifest else "",
         )
@@ -149,7 +149,7 @@ class CatalogEntryData(BaseModel):
 class ManifestData(BaseModel):
     ref: str
     display_name: str
-    task: ModelTask
+    task: ModelTask | None
     size_gb: float
     size_bytes: int
     hf_repo: str
@@ -261,9 +261,7 @@ def adopt_embedder(ref: str) -> AdoptResult:
 def installed_chat_model_refs() -> list[str]:
     """Return sorted refs for every chat model whose format an installed engine loads."""
     registry = get_services().registry
-    chat_refs = (
-        m.ref for m in registry.list_installed() if m.task == ModelTask.CHAT and not m.drafter
-    )
+    chat_refs = (m.ref for m in registry.list_installed() if m.task == ModelTask.CHAT)
     return sorted(loadable_refs(chat_refs, WorkerRole.CHAT))
 
 
@@ -615,7 +613,7 @@ def _installed_model(ref: str) -> ModelManifest | None:
     if is_bare_hf_repo(ref):
         ref = registry.installed_ref_for_repo(ref) or ref
     manifest = registry.get_manifest(ref)
-    if manifest is None or manifest.task not in tuple(ModelTask):
+    if manifest is None or manifest.task not in (None, *ModelTask):
         return None
     return manifest
 
@@ -631,7 +629,7 @@ def adopt_pulled_model(ref: str) -> RoleAdoption:
     if installed is None:
         return RoleAdoption()
     ref = installed.ref
-    if installed.drafter:
+    if installed.task is None:
         return RoleAdoption(notice=drafter_refusal(ref))
     field = empty_model_field(ModelTask(installed.task))
     if field is None:

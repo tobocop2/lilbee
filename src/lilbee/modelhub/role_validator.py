@@ -62,7 +62,7 @@ def _resolve_installed_task(registry: ModelRegistry, ref: str) -> ModelTask | No
     manifest = registry.get_manifest(ref)
     if manifest is None:
         return None
-    if manifest.drafter:
+    if manifest.task is None:
         raise ValueError(drafter_refusal(ref))
     if manifest.task not in tuple(ModelTask):
         raise ValueError(

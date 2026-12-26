@@ -66,7 +66,8 @@ def _installed_entry(manifest: ModelManifest) -> CatalogModel:
         description="",
         featured=False,
         downloads=0,
-        task=ModelTask(manifest.task),
+        # A drafter has no job; its row sits with the chat models.
+        task=ModelTask(manifest.task or ModelTask.CHAT),
         # A manifest records no parameter count, so the name is its only source.
         params=parse_param_count(clean_display_name(manifest.hf_repo)),
         compat=ModelCompat.SUPPORTED,
@@ -171,7 +172,7 @@ class ModelManager:
         """
         rows: dict[tuple[str, ModelFormat], ModelManifest] = {}
         for manifest in self._native_snapshot().manifests:
-            if manifest.task in set(ModelTask):
+            if manifest.task in (None, *ModelTask):
                 rows.setdefault((repo_key(manifest.hf_repo), manifest.format), manifest)
         return [_installed_entry(m) for m in rows.values()]
 
