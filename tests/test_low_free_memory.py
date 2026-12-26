@@ -70,9 +70,7 @@ def _engine(
         backend=backend,
         cpu_only=cpu_only,
     )
-    monkeypatch.setattr(
-        planning.model_cache, "free_system_memory", lambda: int(free_gib * GIB)
-    )
+    monkeypatch.setattr(planning.model_cache, "free_system_memory", lambda: int(free_gib * GIB))
     return engine
 
 
@@ -191,37 +189,42 @@ class TestEverySurfaceShowsTheSameRow:
     def test_the_roles(self) -> None:
         assert [short.notice for short in app_placement.low_memory_roles()] == [NOTICE]
 
-    @pytest.mark.parametrize("failure", [None, "out of memory"])
     @pytest.mark.parametrize("log_on_terminal", [False, True])
-    def test_the_lines_after_the_engine_load(
-        self, monkeypatch: pytest.MonkeyPatch, log_on_terminal: bool, failure: str | None
+    def test_the_lines_of_a_cold_start(
+        self,
+        started_short: mock.MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+        log_on_terminal: bool,
     ) -> None:
         monkeypatch.setattr(log_routing, "warnings_reach_terminal", lambda: log_on_terminal)
-        monkeypatch.setattr(helpers, "_chat_warm_error", lambda _role: failure)
-        monkeypatch.setattr(app_placement, "size_unknown_notices", lambda _role: [])
+        monkeypatch.setattr(app_placement, "peek_services", lambda: started_short)
+        started_short.provider.role_ready.return_value = False
         printed: list[str] = []
         monkeypatch.setattr(
             PlainConsole, "print", lambda _self, line, **_kw: printed.append(str(line))
         )
-        helpers.announce_ready(PlainConsole(), WorkerRole.CHAT)
-        assert printed[0] == (failure or "chat engine ready.")
+        helpers.announce_cold_start(WorkerRole.CHAT, CHAT_REF)
         assert printed[1:] == ([] if log_on_terminal else [NOTICE])
+        listeners = started_short.provider.add_low_memory_listener.call_args_list
+        assert len(listeners) == int(not log_on_terminal)
+        for call in listeners:
+            call.args[0](
+                WorkerRole.RERANK, LowFreeMemory(CHAT_GIB * GIB, 18 * GIB, "org/repo/rank.gguf")
+            )
+            assert printed[-1].startswith("Running the rerank model org/repo/rank.gguf ")
 
-    def test_the_chat_load_names_a_short_role_that_is_not_chat(
+    def test_a_role_that_is_already_up_still_says_it_started_short(
         self, started_short: mock.MagicMock, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        started_short.provider.low_memory.return_value = {
-            WorkerRole.RERANK: LowFreeMemory(CHAT_GIB * GIB, 18 * GIB, "org/repo/rank.gguf")
-        }
         monkeypatch.setattr(log_routing, "warnings_reach_terminal", lambda: False)
-        monkeypatch.setattr(helpers, "_chat_warm_error", lambda _role: None)
-        monkeypatch.setattr(app_placement, "size_unknown_notices", lambda _role: [])
+        monkeypatch.setattr(app_placement, "peek_services", lambda: started_short)
+        started_short.provider.role_ready.return_value = True
         printed: list[str] = []
         monkeypatch.setattr(
             PlainConsole, "print", lambda _self, line, **_kw: printed.append(str(line))
         )
-        helpers.announce_ready(PlainConsole(), WorkerRole.CHAT)
-        assert printed[1].startswith("Running the rerank model org/repo/rank.gguf ")
+        assert helpers.announce_cold_start(WorkerRole.CHAT, CHAT_REF) is None
+        assert printed == [NOTICE]
 
 
 def test_no_running_engine_gives_no_notice(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -36,7 +36,6 @@ from lilbee.providers.base import (
     ProviderError,
     ProviderErrorKind,
 )
-from lilbee.providers.fleet.placement import LowFreeMemory
 from lilbee.providers.fleet import count_gate as count_gate_mod
 from lilbee.providers.fleet import planning as planning_mod
 from lilbee.providers.fleet import provider as prov_mod
@@ -47,6 +46,7 @@ from lilbee.providers.fleet.engines.llama import LlamaCppAdapter
 from lilbee.providers.fleet.engines.tei import TEI
 from lilbee.providers.fleet.groups import SwapGroup
 from lilbee.providers.fleet.launch import CtxLimit, CtxStep, InstanceLaunch
+from lilbee.providers.fleet.placement import LowFreeMemory
 from lilbee.providers.fleet.provider import FleetProvider, _least_in_flight
 from lilbee.providers.fleet.rerank_pair import RerankPair
 from lilbee.providers.fleet.swap_manager import EngineLifetime, EngineReadiness
@@ -11516,6 +11516,42 @@ class TestAStartReadsTheFreeMemory:
 
     def _short(self, wanted: int, free: int, model: str = "model-chat"):
         return {WorkerRole.CHAT: LowFreeMemory(wanted * _LOW_GIB, free * _LOW_GIB, model)}
+
+    def test_a_listener_hears_of_a_short_start_before_the_server_loads(
+        self, monkeypatch, tmp_path: Path
+    ) -> None:
+        p, swap, _plan, _free = self._fleet(monkeypatch, tmp_path, free_gib=3)
+        heard: list[tuple[WorkerRole, LowFreeMemory, bool]] = []
+        p.add_low_memory_listener(
+            lambda role, short: heard.append((role, short, bool(swap.started)))
+        )
+        p._ensure_fleet(list(WorkerRole))
+        assert heard == [(WorkerRole.CHAT, self._short(4, 3)[WorkerRole.CHAT], False)]
+
+    def test_the_routing_provider_registers_on_the_local_engine(self, monkeypatch) -> None:
+        local = MagicMock()
+        routing = RoutingProvider()
+        monkeypatch.setattr(routing, "_get_local", lambda: local)
+        listener = MagicMock()
+        routing.add_low_memory_listener(listener)
+        local.add_low_memory_listener.assert_called_once_with(listener)
+
+    def test_a_start_that_fails_records_nothing(self, monkeypatch, tmp_path: Path) -> None:
+        p, swap, _plan, _free = self._fleet(monkeypatch, tmp_path, free_gib=3)
+        monkeypatch.setattr(swap, "start", MagicMock(side_effect=RuntimeError("no room")))
+        with pytest.raises(RuntimeError, match="no room"):
+            p._ensure_fleet(list(WorkerRole))
+        assert p.low_memory() == {}
+
+    @pytest.mark.parametrize("stop", ["_drop_swap_refs", "shutdown"])
+    def test_a_server_that_is_dropped_leaves_no_record(
+        self, monkeypatch, tmp_path: Path, stop: str
+    ) -> None:
+        p, _swap, _plan, _free = self._fleet(monkeypatch, tmp_path, free_gib=3)
+        p._ensure_fleet(list(WorkerRole))
+        assert p.low_memory() == self._short(4, 3)
+        getattr(p, stop)()
+        assert p.low_memory() == {}
 
     def test_a_start_past_the_free_memory_still_starts_and_says_so(
         self, monkeypatch, tmp_path: Path

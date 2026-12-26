@@ -30,12 +30,8 @@ def engines_for_all_roles(engine: EngineAdapter) -> dict[WorkerRole, EngineAdapt
 
 def start_engine(plan: planning.FleetPlan, monkeypatch, free_gib: float) -> None:
     """Run the free memory check of a start of *plan* with *free_gib* GiB free."""
-    monkeypatch.setattr(
-        planning.model_cache, "free_system_memory", lambda: int(free_gib * GIB)
-    )
-    planning.warn_low_free_memory(
-        plan, plan.launches, {launch.role for launch in plan.launches}
-    )
+    monkeypatch.setattr(planning.model_cache, "free_system_memory", lambda: int(free_gib * GIB))
+    planning.warn_low_free_memory(plan, plan.launches, {launch.role for launch in plan.launches})
 
 
 def model_file(role: WorkerRole) -> str:

@@ -228,9 +228,7 @@ async def test_a_chat_model_past_the_free_memory_toasts_once_during_the_wait(_wa
             mock.patch("lilbee.app.placement.size_unknown_notices", return_value=[]),
             mock.patch(
                 "lilbee.app.placement.low_memory_roles",
-                side_effect=itertools.cycle(
-                    [(_short(),), (_short(f"{_LOW_NOTICE} Again.", 17),)]
-                ),
+                side_effect=itertools.cycle([(_short(),), (_short(f"{_LOW_NOTICE} Again.", 17),)]),
             ),
         ):
             for _ in range(2):

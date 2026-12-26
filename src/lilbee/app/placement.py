@@ -23,6 +23,7 @@ from lilbee.providers.fleet.model_memory import (
     tight_memory_text,
     unknown_size_text,
 )
+from lilbee.providers.fleet.placement import LowFreeMemory
 from lilbee.providers.fleet.placement_spec import (
     PlacementError,
     PlacementSpec,
@@ -433,6 +434,11 @@ def _with_held(view: PlacementView) -> PlacementView:
     held = services.provider.held_by_role()
     roles = tuple(replace(role_view, held=held.get(role_view.role)) for role_view in view.roles)
     return replace(view, roles=roles, low_memory=_started_short(services))
+
+
+def low_memory_notice(role: WorkerRole, short: LowFreeMemory) -> str:
+    """The sentence for a *role* that starts past the free memory."""
+    return _low_memory_role(role, short.model, short.wanted, short.free).notice
 
 
 def _started_short(services: Services) -> tuple[LowMemoryRole, ...]:

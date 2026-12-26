@@ -1894,9 +1894,10 @@ Both are writable at runtime through `/settings`, `lilbee settings set`, and MCP
 
 **If a model needs more memory than is free:** lilbee starts it and warns you.
 The warning names the model, what the start needs and what is free. Close other
-programs or use a smaller model if it swaps or runs slowly. `lilbee ask`,
-`lilbee chat` and the terminal app show the warning when the engine loads, and
-the server writes it to its log. On a running server, `GET /api/placement` and
+programs or use a smaller model if it swaps or runs slowly. `lilbee ask` shows
+the warning before the model loads, and the terminal app shows it while the
+engine loads. The server writes it to its log. On a running server,
+`GET /api/placement` and
 the MCP placement tools list each such role in `low_memory`.
 
 **If a model is refused for memory it looks like it should have:** run

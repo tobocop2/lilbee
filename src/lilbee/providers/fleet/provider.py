@@ -21,9 +21,10 @@ import re
 import sys
 import threading
 import time
-from collections.abc import Hashable, Iterator, Sequence
+from collections.abc import Collection, Hashable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Generic, Literal, NamedTuple, NoReturn, TypeVar, overload
 
 import httpx
@@ -1846,6 +1847,11 @@ def _prompt_budget(ctx: int, options: Mapping[str, Any] | None) -> int:
 class FleetProvider:
     """Routes every role to the managed llama-server fleet (a fleet-of-one on one box)."""
 
+    # Roles whose running server was started past the memory free at that time.
+    # Replaced whole and never changed in place.
+    _low_memory: Mapping[WorkerRole, LowFreeMemory] = MappingProxyType({})
+    _low_memory_listeners: tuple[Callable[[WorkerRole, LowFreeMemory], None], ...] = ()
+
     def __init__(
         self,
         *,
@@ -1971,8 +1977,6 @@ class FleetProvider:
         # Launches the last plan refused for an unusable window (role -> reason);
         # read by the warm finalizer and _require_clients.
         self._refused_roles: dict[WorkerRole, str] = {}
-        # Roles whose running server was started past the memory free at that time.
-        self._low_memory: dict[WorkerRole, LowFreeMemory] = {}
         # Why the last acquisition left this process without a fleet because the
         # private dir has a live user; shown before any generic no-server line.
         self._engine_refusal: str | None = None
@@ -2824,7 +2828,7 @@ class FleetProvider:
                 return False
         by_group = _launches_by_group(planned.plan)
         launches = planned.plan.launches
-        self._note_low_memory(planned.plan, launches, launches)
+        short = self._warn_low_memory(planned.plan, launches, launches)
         started: dict[SwapGroup, SwapManager] = {}
         try:
             lifetime = _engine_lifetime(data_dir)
@@ -2850,20 +2854,32 @@ class FleetProvider:
             for group, swap in started.items():
                 self._adopt_group(group, swap, list(by_group[group]))
                 self._set_group_dir(group, data_dir)
+            self._low_memory = {**self._low_memory, **short}
         return True
 
-    def _note_low_memory(
+    def _warn_low_memory(
         self,
         plan: planning.FleetPlan,
         starting: Sequence[InstanceLaunch],
         new: Sequence[InstanceLaunch],
-    ) -> None:
-        """Read the free memory before the servers of *new* load, and keep what is short."""
+    ) -> dict[WorkerRole, LowFreeMemory]:
+        """Read the free memory before the servers of *new* load, and tell the listeners."""
         short = planning.warn_low_free_memory(plan, starting, {launch.role for launch in new})
+        for listener in self._low_memory_listeners:
+            for role, found in short.items():
+                listener(role, found)
+        return short
+
+    def add_low_memory_listener(
+        self, listener: Callable[[WorkerRole, LowFreeMemory], None]
+    ) -> None:
+        """Add a callback for each start past the free memory."""
         with self._lock:
-            for launch in new:
-                self._low_memory.pop(launch.role, None)
-            self._low_memory.update(short)
+            self._low_memory_listeners = (*self._low_memory_listeners, listener)
+
+    def _forget_low_memory(self, roles: Collection[WorkerRole]) -> None:
+        """Drop what was recorded for *roles*. Caller holds ``self._lock``."""
+        self._low_memory = {r: s for r, s in self._low_memory.items() if r not in roles}
 
     def low_memory(self) -> dict[WorkerRole, LowFreeMemory]:
         """Each running role that was started past the memory free at that time."""
@@ -2965,8 +2981,7 @@ class FleetProvider:
         swap = self._swaps.pop(group, None)
         self._reload_failed = False
         self._launches.pop(group, None)
-        for role in [r for r, g in self._role_group.items() if g is group]:
-            self._low_memory.pop(role, None)
+        self._forget_low_memory([r for r, g in self._role_group.items() if g is group])
         # Prune the dir map with the group: a stale entry outliving its group makes
         # _reload_dir see two dirs and pick one arbitrarily, splitting the provider.
         engine_dir = self._group_dirs.pop(group, None)
@@ -3586,6 +3601,7 @@ class FleetProvider:
             self._role_group = {}
             self._group_dirs = {}
             self._clients = {}
+            self._low_memory = {}
             # No group is left to have failed: the next build records its own result.
             self._reload_failed = False
             if close_all:
@@ -5064,36 +5080,56 @@ class FleetProvider:
                     stopped.append(self._hold_and_use(reload_dir))
                     # Start phase: spawn the changed groups present in the new plan.
                     to_start = sorted(changed & set(new), key=lambda g: g.value)
-                    spawned: list[InstanceLaunch] = []
-                    for index, group in enumerate(to_start):
-                        with self._lock:
-                            if self._shut_down:
-                                # A shutdown during the drain: a server started now has no owner.
-                                return []
-                        group_launches = list(new[group])
-                        try:
-                            if group in running or not self._bind_live_peer(
-                                reload_dir, group, group_launches
-                            ):
-                                spawned += group_launches
-                                self._note_low_memory(plan, spawned, group_launches)
-                                self._start_reloaded_group(
-                                    reload_dir,
-                                    group,
-                                    group_launches,
-                                    engines=engines,
-                                    origin=origin,
-                                    peers=_peer_launches(new, group),
-                                )
-                        except Exception as exc:
-                            self._record_failed_starts(to_start[index:], new, exc)
-                            raise
-                        restarted.extend(_by_role(group_launches))
+                    started = self._start_changed_groups(
+                        reload_dir, to_start, plan, running, engines=engines, origin=origin
+                    )
+                    if started is None:
+                        return []
+                    restarted.extend(started)
                     self._restamp_kept(running - changed, origin)
                     return restarted
                 finally:
                     for use in stopped:
                         use.end()
+
+    def _start_changed_groups(
+        self,
+        reload_dir: Path,
+        to_start: list[SwapGroup],
+        plan: planning.FleetPlan,
+        running: set[SwapGroup],
+        *,
+        engines: Mapping[WorkerRole, EngineAdapter],
+        origin: PlanOrigin,
+    ) -> list[WorkerRole] | None:
+        """Start or join each group of *to_start*; ``None`` when a shutdown ends it."""
+        new = _launches_by_group(plan)
+        roles: list[WorkerRole] = []
+        spawned: list[InstanceLaunch] = []
+        for index, group in enumerate(to_start):
+            with self._lock:
+                if self._shut_down:
+                    # A shutdown during the drain: a server started now has no owner.
+                    return None
+            group_launches = list(new[group])
+            try:
+                if group in running or not self._bind_live_peer(reload_dir, group, group_launches):
+                    spawned += group_launches
+                    short = self._warn_low_memory(plan, spawned, group_launches)
+                    self._start_reloaded_group(
+                        reload_dir,
+                        group,
+                        group_launches,
+                        engines=engines,
+                        origin=origin,
+                        peers=_peer_launches(new, group),
+                        short=short,
+                    )
+            except Exception as exc:
+                self._record_failed_starts(to_start[index:], new, exc)
+                raise
+            roles.extend(_by_role(group_launches))
+        return roles
 
     def _stop_groups(
         self,
@@ -5150,6 +5186,7 @@ class FleetProvider:
         engines: Mapping[WorkerRole, EngineAdapter],
         origin: PlanOrigin,
         peers: list[InstanceLaunch],
+        short: Mapping[WorkerRole, LowFreeMemory],
     ) -> None:
         """Start *group* in *reload_dir* with its own server and adopt it."""
         swap = SwapManager(reload_dir, group)
@@ -5169,6 +5206,7 @@ class FleetProvider:
         with self._lock:
             self._adopt_group(group, swap, launches)
             self._set_group_dir(group, reload_dir)
+            self._low_memory = {**self._low_memory, **short}
 
     def _record_failed_starts(
         self,

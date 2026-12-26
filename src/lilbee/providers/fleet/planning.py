@@ -5333,7 +5333,7 @@ class FleetPlan:
     # The computer memory one server of each role commits, and the roles a start warns
     # about: the ones that load into system memory or a GPU that shares it.
     shared_bytes: dict[WorkerRole, int] = field(default_factory=dict, repr=False)
-    warnable: frozenset[WorkerRole] = frozenset()
+    warnable: frozenset[WorkerRole] = field(default=frozenset(), repr=False)
 
     @property
     def co_tenants(self) -> frozenset[WorkerRole]:
@@ -5766,9 +5766,7 @@ def _committed_bytes(
     """What one server of each role commits of the computer memory; none if no role warns."""
     if not unified and not cpu:
         return {}
-    in_system = {
-        i.role for i in placement.instances if i.runs_on in (RunsOn.OWN_GPU, RunsOn.CPU)
-    }
+    in_system = {i.role for i in placement.instances if i.runs_on in (RunsOn.OWN_GPU, RunsOn.CPU)}
     return {
         m.role: m.est_vram_bytes
         if m.role not in cpu and (unified or m.role in in_system)
@@ -5797,13 +5795,14 @@ def warn_low_free_memory(
     held = 0
     group_end: int | None = None
     short: dict[WorkerRole, LowFreeMemory] = {}
-    for role, servers in count.items():
+    # A role that does not warn still takes its memory, so it is counted first.
+    for role in sorted(count, key=plan.warnable.__contains__):
         if role in plan.co_tenants:
             if group_end is None:
                 group_end = held + slot
             held = group_end
         else:
-            held += plan.shared_bytes[role] * servers
+            held += plan.shared_bytes[role] * count[role]
         if free and held > free and role in new and role in plan.warnable:
             short[role] = LowFreeMemory(wanted=held, free=free, model=models[role])
             _warn_low_free_memory(role, models[role], held, free, action="Running")

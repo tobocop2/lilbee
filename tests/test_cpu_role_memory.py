@@ -39,7 +39,7 @@ from lilbee.providers.fleet.placement_spec import (
     TargetRefusedError,
 )
 from lilbee.providers.fleet.readback import check_launch
-from lilbee.providers.roles import EngineBackend, RoleTarget, RunsOn, WorkerRole
+from lilbee.providers.roles import EngineBackend, RoleTarget, WorkerRole
 from lilbee.server import auth as auth_mod
 from lilbee.server.chat_completions_api.routes import completions_router
 from lilbee.server.routes.placement import placement_preview_route, placement_route
@@ -306,9 +306,7 @@ class TestTheChargeGoesToSystemMemory:
         monkeypatch.setattr(planning, "total_system_memory", lambda: 8 * GIB)
         spec = PlacementSpec.from_json('{"embed": {"target": "cpu"}}')
         inputs = [ModelPlacementInput(WorkerRole.EMBED, 0, est_ram_bytes=9 * GIB)]
-        refused = planning._cpu_roles_past_memory(
-            spec, inputs, _instances(inputs), unified=False
-        )
+        refused = planning._cpu_roles_past_memory(spec, inputs, _instances(inputs), unified=False)
         assert list(refused) == [WorkerRole.EMBED]
 
     def test_replicas_multiply_the_charge(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -993,9 +991,7 @@ def _pool(
         if role in started
         for _ in range(count.get(role, 1))
     ]
-    monkeypatch.setattr(
-        planning.model_cache, "free_system_memory", lambda: int(free_gib * GIB)
-    )
+    monkeypatch.setattr(planning.model_cache, "free_system_memory", lambda: int(free_gib * GIB))
     return Placement(instances=(), unplaceable_roles=()), inputs, starting
 
 
@@ -1023,9 +1019,7 @@ class TestAnAutoPlacedRoleWarnsAtLowFreeMemory:
             monkeypatch, [(WorkerRole.EMBED, 2), (WorkerRole.RERANK, 2)], free_gib=3
         )
         found = _found(placed, inputs, starting)
-        assert _wanted(found) == {
-            WorkerRole.RERANK: (4 * GIB, 3 * GIB)
-        }
+        assert _wanted(found) == {WorkerRole.RERANK: (4 * GIB, 3 * GIB)}
 
     def test_a_plan_that_fits_the_free_memory_lists_nothing(self, monkeypatch) -> None:
         placed, inputs, starting = _pool(
@@ -1042,9 +1036,7 @@ class TestAnAutoPlacedRoleWarnsAtLowFreeMemory:
             monkeypatch, [(WorkerRole.EMBED, 1)], free_gib=2, counts={WorkerRole.EMBED: 3}
         )
         found = _found(placed, inputs, starting)
-        assert _wanted(found) == {
-            WorkerRole.EMBED: (3 * GIB, 2 * GIB)
-        }
+        assert _wanted(found) == {WorkerRole.EMBED: (3 * GIB, 2 * GIB)}
 
     def test_a_role_that_does_not_launch_holds_nothing(self, monkeypatch) -> None:
         placed, inputs, starting = _pool(
@@ -1067,9 +1059,7 @@ class TestAnAutoPlacedRoleWarnsAtLowFreeMemory:
         )
         inputs[1] = ModelPlacementInput(WorkerRole.RERANK, 1 * GIB + 1)
         found = _found(placed, inputs, starting)
-        assert _wanted(found) == {
-            WorkerRole.RERANK: (3 * GIB + 1, 3 * GIB)
-        }
+        assert _wanted(found) == {WorkerRole.RERANK: (3 * GIB + 1, 3 * GIB)}
 
     def test_a_swap_member_that_does_not_launch_does_not_move_the_group_end(
         self, monkeypatch
@@ -1088,9 +1078,7 @@ class TestAnAutoPlacedRoleWarnsAtLowFreeMemory:
             swap_classes=(frozenset({WorkerRole.EMBED}), frozenset({WorkerRole.VISION})),
         )
         found = _found(placed, inputs, starting)
-        assert _wanted(found) == {
-            WorkerRole.VISION: (4 * GIB, 3 * GIB)
-        }
+        assert _wanted(found) == {WorkerRole.VISION: (4 * GIB, 3 * GIB)}
 
     def test_a_swap_group_is_charged_its_largest_member_and_each_member_is_listed(
         self, monkeypatch
@@ -1182,7 +1170,7 @@ class TestTheLaunchWarnsAboutAnAutoCpuRole:
         assert set(_launched(plan)) == {WorkerRole.CHAT, WorkerRole.EMBED}
         warned = [r.getMessage() for r in caplog.records if "is free" in r.getMessage()]
         assert len(warned) == 1
-        assert warned[0].startswith("Running the embed model org/repo/embed.gguf brings this plan")
+        assert warned[0].startswith("Running the chat model org/repo/chat.gguf brings this plan")
         assert "only 1.5 GiB is free" in warned[0]
 
     @pytest.mark.parametrize("spec", [None, AUTO_BOTH])
@@ -1201,7 +1189,7 @@ class TestTheLaunchWarnsAboutAnAutoCpuRole:
         assert set(_launched(plan)) == {WorkerRole.CHAT, WorkerRole.EMBED}
         warned = [r.getMessage() for r in caplog.records if "is free" in r.getMessage()]
         assert len(warned) == 1
-        assert warned[0].startswith("Running the embed model")
+        assert warned[0].startswith("Running the chat model")
 
     def test_a_plan_that_fits_the_free_memory_does_not_warn(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture

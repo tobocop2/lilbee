@@ -34,6 +34,7 @@ from lilbee.runtime.lock import LibraryUnlockableError
 
 if TYPE_CHECKING:
     from lilbee.cli.sync import SyncStatus
+    from lilbee.providers.fleet.placement import LowFreeMemory
 
 log = logging.getLogger(__name__)
 
@@ -79,9 +80,10 @@ def announce_cold_start(role: object, model: str) -> PlainConsole | None:
 
     if cfg.json_mode or not isinstance(role, WorkerRole):
         return None
-    if get_services().provider.role_ready(role):
-        return None
     err = PlainConsole(stderr=True)
+    if get_services().provider.role_ready(role):
+        _follow_low_memory(err)
+        return None
     err.print(
         Text.assemble(
             (f"Starting {role.value} engine (loading ", theme.MUTED),
@@ -90,7 +92,29 @@ def announce_cold_start(role: object, model: str) -> PlainConsole | None:
         ),
         soft_wrap=True,
     )
+    _follow_low_memory(err)
     return err
+
+
+def _follow_low_memory(err: PlainConsole) -> None:
+    """Print each start past the free memory before it loads, unless the log does."""
+    from lilbee.app.placement import low_memory_notice, low_memory_roles
+    from lilbee.app.services import get_services
+    from lilbee.cli.log_routing import warnings_reach_terminal
+    from lilbee.providers.roles import WorkerRole
+
+    if warnings_reach_terminal():
+        return
+
+    def say(notice: str) -> None:
+        err.print(notice, style=theme.WARNING, soft_wrap=True)
+
+    def on_short(role: WorkerRole, short: LowFreeMemory) -> None:
+        say(low_memory_notice(role, short))
+
+    for running in low_memory_roles():
+        say(running.notice)
+    get_services().provider.add_low_memory_listener(on_short)
 
 
 def announce_ready(err: PlainConsole | None, role: object) -> None:
@@ -110,26 +134,13 @@ def announce_ready(err: PlainConsole | None, role: object) -> None:
     failure = _chat_warm_error(role)
     if failure is not None:
         err.print(failure, style=theme.ERROR, soft_wrap=True)
-        _announce_low_memory(err)
         return
     err.print(f"{role.value} engine ready.", style=theme.MUTED)
     notices = size_unknown_notices(role)
-    _announce_low_memory(err)
     if warnings_reach_terminal():
         return  # the log already printed the sentences
     for notice in notices:
         err.print(notice, style=theme.WARNING, soft_wrap=True)
-
-
-def _announce_low_memory(err: PlainConsole) -> None:
-    """Print each role that started short of memory, unless the log prints on the terminal."""
-    from lilbee.app.placement import low_memory_roles
-    from lilbee.cli.log_routing import warnings_reach_terminal
-
-    if warnings_reach_terminal():
-        return  # the launch log printed the sentences
-    for short in low_memory_roles():
-        err.print(short.notice, style=theme.WARNING, soft_wrap=True)
 
 
 def announce_retrieval_query(query: str) -> None:
