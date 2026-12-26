@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
+from functools import partial
 from threading import Event
 from unittest.mock import MagicMock
 
@@ -492,6 +493,51 @@ async def test_library_grid_keeps_the_focused_section_when_one_appears_above(
         assert isinstance(screen.focused, ModelGrid)
         assert screen.focused.name == "Cloud"
         assert screen.focused.highlighted == 1
+
+
+@pytest.mark.parametrize(
+    "list_view, keys", [(False, ("j", "right")), (True, ("j", "j"))], ids=["grid", "list"]
+)
+async def test_library_keeps_a_cursor_moved_before_the_tab_places_its_own(
+    cloud, monkeypatch: pytest.MonkeyPatch, list_view, keys
+) -> None:
+    """The tab places its first cursor after a refresh, so keys can reach the pane first."""
+    held: list[CatalogScreen] = []
+    place_first_cursor = CatalogScreen._focus_tab_cursor
+    monkeypatch.setattr(CatalogScreen, "_focus_tab_cursor", lambda screen: held.append(screen))
+    async with _library(list_view=list_view) as (pilot, screen):
+        assert await wait_until(pilot, lambda: bool(held), timeout=10.0)
+        assert screen.focused is None
+        await pilot.press(keys[0])
+        first = _cursor_ref(screen, list_view=list_view)
+        await pilot.press(keys[1])
+        moved = _cursor_ref(screen, list_view=list_view)
+        assert moved != first
+        place_first_cursor(screen)
+        await pilot.pause()
+        assert _cursor_ref(screen, list_view=list_view) == moved
+
+
+async def test_list_sort_places_its_cursor_before_the_next_key(
+    manager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _App().run_test(size=(120, 40)) as pilot:
+        assert await wait_until(pilot, lambda: isinstance(pilot.app.screen, CatalogScreen))
+        screen = pilot.app.screen
+        assert await wait_until(pilot, lambda: bool(screen._hf_models), timeout=10.0)
+        await pilot.app.workers.wait_for_complete()
+        await pilot.press("v")
+        await pilot.pause()
+        ml = screen.query_one(f"#list-{TAB_CHAT}", ModelList)
+        later: list[Callable[[], object]] = []
+        monkeypatch.setattr(
+            screen, "call_after_refresh", lambda call, *args: later.append(partial(call, *args))
+        )
+        await pilot.press("s", "j")
+        for call in later:
+            call()
+        await pilot.pause()
+        assert ml.highlighted == ml.selectable_index(0, 1)
 
 
 @asynccontextmanager

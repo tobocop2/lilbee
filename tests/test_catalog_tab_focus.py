@@ -82,6 +82,23 @@ async def test_previous_tab_key_onto_a_visited_tab_focuses_its_first_card() -> N
         assert screen.focused in screen._grid_for_tab("chat").query(ModelGrid)
 
 
+async def test_a_tab_picked_on_the_focused_strip_gets_its_first_card() -> None:
+    """The tab strip holds the focus, and it is outside the shown pane."""
+    async with _CatalogHost().run_test(size=(120, 40)) as pilot:
+        screen = await _open_chat(pilot)
+        # Embed is built already, so no grid rebuild places a cursor on the way back.
+        await _switch_to(pilot, screen, "3", "embed")
+        await wait_until(pilot, lambda: _first_card_is_focused(screen))
+        await _switch_to(pilot, screen, "2", "chat")
+        await wait_until(pilot, lambda: _first_card_is_focused(screen))
+        strip = screen.query_one("#catalog-tabs", TabbedContent).query_one(Tabs)
+        strip.focus()
+        assert await wait_until(pilot, lambda: screen.focused is strip)
+        await _switch_to(pilot, screen, "right", "embed")
+        assert await wait_until(pilot, lambda: _first_card_is_focused(screen))
+        assert screen.focused in screen._grid_for_tab("embed").query(ModelGrid)
+
+
 async def test_d_on_the_library_tab_asks_to_confirm() -> None:
     async with _CatalogHost().run_test(size=(120, 40)) as pilot:
         screen = await _open_chat(pilot)
