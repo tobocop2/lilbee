@@ -48,7 +48,7 @@ The asset `source-commit-<sha>.txt` records the commit of the files of a pre-rel
 
 `scripts/release_channels.sh` decides this. The candidate run starts no PyPI, Docker or Flatpak publisher. The PyPI, Docker and Flatpak workflows refuse a candidate that a person names, and so does `scripts/publish_npm.sh`. `publish-packages.yml` with `channels: all` runs the snap job only, and a run that names another channel fails. The CUDA, ROCm and compat package workflows run their snap job only. `verify-release.yml` waits for the snaps and no Flatpak installer. `release_watch.sh` watches the legs a candidate has and expects it to stay a pre-release.
 
-A tag that holds `rc` in any case and is not `X.Y.ZrcN` is off the scheme. The release tools do not make one. For a hand-pushed one, the release candidate run and the fan-out start no Docker, Flatpak or vendor publisher.
+A release tag is `X.Y.Z`, `X.Y.ZbN` or `X.Y.ZrcN`, with or without a leading `v`. `scripts/release_channels.sh` refuses every other form, so a mistyped tag stops the release candidate run before a build or a publish, and each publisher that a person names refuses it too.
 
 `release-candidate.yml` can also be dispatched manually against a branch/SHA — same build + QA, no pre-release attach, never publishes. That's a dry run.
 

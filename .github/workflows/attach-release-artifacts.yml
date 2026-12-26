@@ -33,6 +33,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Refuse a tag that is not a release tag
+        env:
+          TAG: ${{ inputs.tag }}
+        run: bash scripts/release_channels.sh stable "$TAG"
+
       - name: Download binaries from the run
         uses: actions/download-artifact@v8
         with:

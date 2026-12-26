@@ -43,7 +43,6 @@ jobs:
       tag: ${{ steps.ver.outputs.tag }}
       ref: ${{ steps.ver.outputs.ref }}
       promoted_from: ${{ steps.promo.outputs.promoted_from }}
-      off_scheme: ${{ steps.scheme.outputs.off_scheme }}
       stable: ${{ steps.scheme.outputs.stable }}
     steps:
       - uses: actions/checkout@v7
@@ -77,12 +76,12 @@ jobs:
 
       - name: Read the scheme of the tag
         id: scheme
+        # A dry run has no tag, and its version can be a development one.
+        if: github.event_name == 'push'
         shell: bash
         env:
           TAG: ${{ steps.ver.outputs.tag }}
-        run: |
-          bash scripts/release_channels.sh off-scheme "$TAG" >> "$GITHUB_OUTPUT"
-          bash scripts/release_channels.sh stable "$TAG" >> "$GITHUB_OUTPUT"
+        run: bash scripts/release_channels.sh stable "$TAG" >> "$GITHUB_OUTPUT"
 
   # Fast fail-first gate: lock consistency, lint, and formatting in a few
   # minutes, so a trivial breakage never burns hours of the executable matrix
@@ -375,9 +374,7 @@ jobs:
   # Auto-dispatch the CUDA packaging fan-out once cu125 is on the release.
   dispatch-cuda:
     needs: [resolve, attach-prerelease, build-cuda, smoke-pip-install]
-    if: >-
-      github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-      && needs.resolve.outputs.off_scheme != 'true'
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -393,9 +390,7 @@ jobs:
   # waits its full 180 minutes for it before refusing to promote the tag.
   dispatch-rocm:
     needs: [resolve, attach-prerelease, build-cuda, smoke-pip-install]
-    if: >-
-      github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-      && needs.resolve.outputs.off_scheme != 'true'
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -410,9 +405,7 @@ jobs:
   # on the release. Fire-and-forget: a compat failure never blocks the release.
   dispatch-compat:
     needs: [resolve, attach-prerelease, build-binaries, smoke-pip-install]
-    if: >-
-      github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-      && needs.resolve.outputs.off_scheme != 'true'
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -430,9 +423,7 @@ jobs:
   # build attaches the Linux binary.
   dispatch-compat-cuda:
     needs: [resolve, attach-prerelease, build-cuda, smoke-pip-install]
-    if: >-
-      github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-      && needs.resolve.outputs.off_scheme != 'true'
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       actions: write
