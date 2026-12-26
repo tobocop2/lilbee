@@ -82,7 +82,8 @@ async def test_previous_tab_key_onto_a_visited_tab_focuses_its_first_card() -> N
         assert screen.focused in screen._grid_for_tab("chat").query(ModelGrid)
 
 
-async def test_a_tab_picked_on_the_focused_strip_gets_its_first_card() -> None:
+@pytest.mark.parametrize("by_click", [False, True], ids=["key-on-strip", "click"])
+async def test_a_tab_picked_from_the_strip_gets_its_first_card(by_click: bool) -> None:
     """The tab strip holds the focus, and it is outside the shown pane."""
     async with _CatalogHost().run_test(size=(120, 40)) as pilot:
         screen = await _open_chat(pilot)
@@ -91,10 +92,15 @@ async def test_a_tab_picked_on_the_focused_strip_gets_its_first_card() -> None:
         await wait_until(pilot, lambda: _first_card_is_focused(screen))
         await _switch_to(pilot, screen, "2", "chat")
         await wait_until(pilot, lambda: _first_card_is_focused(screen))
-        strip = screen.query_one("#catalog-tabs", TabbedContent).query_one(Tabs)
-        strip.focus()
-        assert await wait_until(pilot, lambda: screen.focused is strip)
-        await _switch_to(pilot, screen, "right", "embed")
+        tabs = screen.query_one("#catalog-tabs", TabbedContent)
+        if by_click:
+            await pilot.click(tabs.get_tab("embed"))
+            assert await wait_until(pilot, lambda: tabs.active == "embed")
+        else:
+            strip = tabs.query_one(Tabs)
+            strip.focus()
+            assert await wait_until(pilot, lambda: screen.focused is strip)
+            await _switch_to(pilot, screen, "right", "embed")
         assert await wait_until(pilot, lambda: _first_card_is_focused(screen))
         assert screen.focused in screen._grid_for_tab("embed").query(ModelGrid)
 

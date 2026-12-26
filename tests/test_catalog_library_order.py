@@ -529,15 +529,59 @@ async def test_list_sort_places_its_cursor_before_the_next_key(
         await pilot.press("v")
         await pilot.pause()
         ml = screen.query_one(f"#list-{TAB_CHAT}", ModelList)
+
+        def names() -> list[str]:
+            rows = (ml.row_at(option.id) for option in ml.options if not option.disabled)
+            return [row.name for row in rows if row is not None]
+
+        await pilot.press("j", "j")
+        unsorted = names()
+        assert ml.highlighted != ml.selectable_index(0)
         later: list[Callable[[], object]] = []
         monkeypatch.setattr(
             screen, "call_after_refresh", lambda call, *args: later.append(partial(call, *args))
         )
-        await pilot.press("s", "j")
+        await pilot.press("s")
+        assert names() != unsorted
+        assert ml.highlighted == ml.selectable_index(0)
+        await pilot.press("j")
         for call in later:
             call()
         await pilot.pause()
         assert ml.highlighted == ml.selectable_index(0, 1)
+
+
+@pytest.mark.parametrize(
+    "move, key",
+    [(CatalogScreen.action_cursor_down, "j"), (CatalogScreen.action_cursor_up, "k")],
+    ids=["down", "up"],
+)
+async def test_library_grid_cursor_key_focuses_the_grid_at_once(
+    cloud, monkeypatch: pytest.MonkeyPatch, move, key
+) -> None:
+    """The first cursor step can run before a queued focus lands."""
+    held: list[CatalogScreen] = []
+    place_first_cursor = CatalogScreen._focus_tab_cursor
+    monkeypatch.setattr(CatalogScreen, "_focus_tab_cursor", lambda screen: held.append(screen))
+    seen: list[tuple[object, ModelGrid, int | None, int | None]] = []
+
+    def two_moves_then_the_first_cursor(screen: CatalogScreen) -> None:
+        move(screen)
+        move(screen)
+        grid = screen._first_grid_or_none()
+        assert grid is not None
+        focused, moved = screen.focused, grid.highlighted
+        place_first_cursor(screen)
+        seen.append((focused, grid, moved, grid.highlighted))
+
+    monkeypatch.setattr(CatalogScreen, move.__name__, two_moves_then_the_first_cursor)
+    async with _library(list_view=False) as (pilot, screen):
+        assert await wait_until(pilot, lambda: bool(held), timeout=10.0)
+        assert screen.focused is None
+        await pilot.press(key)
+        [(focused, grid, moved, after)] = seen
+        assert after == moved
+        assert focused is grid
 
 
 @asynccontextmanager
