@@ -16,6 +16,10 @@ covers = [
 LILBEE_ENGINE_DIR = "{data}/engines"
 LILBEE_MODELS_DIR = "{data}/models"
 
+[scenario.setup]
+# This scenario pulls model weights, which no recording holds.
+hub = "live"
+
 [[scenario.steps]]
 kind = "cli"
 argv = ["--json", "engine", "list"]
@@ -68,6 +72,10 @@ title = "The placement commands name the Metal card and place a model on it"
 frame = 3
 host = "macos-m3"
 covers = ["cli:placement show", "cli:placement preview", "cli-opt:placement preview:--spec"]
+
+[scenario.setup]
+# This scenario pulls model weights, which no recording holds.
+hub = "live"
 
 [[scenario.steps]]
 kind = "cli"
@@ -123,6 +131,8 @@ covers = [
 ]
 # The fixture holds a saved chat; its export becomes the document that no sync has read yet.
 [scenario.setup]
+# This scenario pulls model weights, which no recording holds.
+hub = "live"
 data = "fixture:harbor-inbox-chat"
 
 [[scenario.steps]]

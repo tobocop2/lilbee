@@ -31,6 +31,8 @@ covers = [
 ]
 
 [scenario.setup]
+# This scenario pulls model weights, which no recording holds.
+hub = "live"
 data = "fixture:harbor-inbox"
 files = ["lighthouse-log.pdf"]
 
@@ -319,6 +321,8 @@ covers = [
 ]
 
 [scenario.setup]
+# This scenario pulls model weights, which no recording holds.
+hub = "live"
 data = "fixture:harbor-inbox"
 
 [[scenario.steps]]
@@ -405,6 +409,8 @@ covers = [
 ]
 
 [scenario.setup]
+# This scenario pulls model weights, which no recording holds.
+hub = "live"
 data = "fixture:harbor-inbox"
 
 [[scenario.steps]]
@@ -464,6 +470,8 @@ covers = [
 ]
 
 [scenario.setup]
+# This scenario pulls model weights, which no recording holds.
+hub = "live"
 data = "fixture:harbor-inbox"
 env = { HOME = "{data}/home", XDG_DATA_HOME = "{data}/xdg" }
 
@@ -615,6 +623,8 @@ covers = [
 ]
 
 [scenario.setup]
+# This scenario pulls model weights, which no recording holds.
+hub = "live"
 data = "fixture:harbor-inbox"
 env = { HOME = "{data}/home", XDG_DATA_HOME = "{data}/xdg-data", XDG_CONFIG_HOME = "{data}/xdg-config" }
 
@@ -655,6 +665,8 @@ covers = [
 ]
 
 [scenario.setup]
+# This scenario pulls model weights, which no recording holds.
+hub = "live"
 data = "clean"
 env = { HOME = "{data}/home", XDG_DATA_HOME = "{data}/xdg-data", XDG_CONFIG_HOME = "{data}/xdg-config" }
 
