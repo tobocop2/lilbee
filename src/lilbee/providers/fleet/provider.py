@@ -107,6 +107,7 @@ from lilbee.providers.reload_keys import FLEET_RELOAD_KEYS
 from lilbee.providers.roles import (
     MODEL_FIELD_TO_ROLE,
     ChatModelAdopt,
+    RoleState,
     WorkerRole,
     chat_model_kept_message,
     chat_switch_refused_message,
@@ -2232,8 +2233,20 @@ class FleetProvider:
             finally:
                 with self._lock:
                     self._reload_done.notify_all()
+        self._tell_unserved_roles()
         if failure is not None:
             raise failure
+
+    def _tell_unserved_roles(self) -> None:
+        """Tell the spawn listeners of each local role the ended work leaves with no server."""
+        with self._lock:
+            if self._shut_down:
+                return
+            listeners = tuple(self._on_spawned)
+            unserved = [role for role in WorkerRole if not self._clients.get(role)]
+        for role in unserved:
+            if _configured_model_for(role):
+                _tell_listeners(listeners, role)
 
     def _end_fleet_work(self, failure: BaseException | None) -> None:
         """Clear the field, and after a failure the dead groups; caller holds ``_lock``."""
@@ -3256,6 +3269,50 @@ class FleetProvider:
             swap = self._swap_for(role)
         return swap is not None and swap.role_ready(role)
 
+    def role_state(self, role: WorkerRole) -> RoleState:
+        """Where *role* stands, from the fleet records and its server; it starts nothing."""
+        configured = _configured_model_for(role)
+        warm = self._warm_tracker.snapshot() if role is WorkerRole.CHAT else None
+        with self._lock:
+            swap = self._swap_for(role)
+            owed = role in self._reload_owed
+            # A server still up for the previous model does not serve this role yet.
+            current = all(
+                canonical_ref(launch.model) == canonical_ref(configured)
+                for launch in self._role_launches(role)
+            )
+            recorded = self._has_failure_record(role) or (
+                warm is not None and warm.phase is WarmPhase.ERROR and warm.model_ref == configured
+            )
+        if current and swap is not None and swap.role_ready(role):
+            return RoleState.RUNNING
+        if recorded or (swap is not None and not owed and not swap.answers()):
+            return RoleState.FAILED
+        return RoleState.NOT_STARTED
+
+    def _has_failure_record(self, role: WorkerRole) -> bool:
+        """Whether a start, a load or a request failed for *role*. Caller holds ``_lock``."""
+        return (
+            self._engine_refusal is not None
+            or role in self._failed_starts
+            or role in self._warm_errors
+            or role in self._refused_roles
+            or role in self._skipped_not_installed
+            # A switch that did not load leaves the previous chat model served.
+            or (role is WorkerRole.CHAT and self._after_write.kept is not None)
+        )
+
+    def _forget_failures(self, role: WorkerRole) -> None:
+        """Drop what was recorded against the model *role* had before."""
+        with self._lock:
+            self._failed_starts.pop(role, None)
+            self._warm_errors.pop(role, None)
+            self._refused_roles.pop(role, None)
+            self._skipped_not_installed.pop(role, None)
+        warm = self._warm_tracker.snapshot()
+        if role is WorkerRole.CHAT and warm is not None and warm.phase is WarmPhase.ERROR:
+            self._warm_tracker.clear()
+
     def max_concurrent_chats(self) -> int:
         """The chat server's batching-slot capacity, so the gate admits that many.
 
@@ -3535,7 +3592,9 @@ class FleetProvider:
             self._drop_swap_refs()
             self._reload_owed = frozenset(WorkerRole)
             self._build_wanted = True
-            return self._start_fleet_work()
+            work = self._start_fleet_work()
+        self._tell_unserved_roles()
+        return work
 
     def _drop_swap_refs(self, *, close_all: bool = False) -> None:
         """Clear every group's swap/clients and the chat capacity so the next call rebuilds.
@@ -4726,10 +4785,14 @@ class FleetProvider:
 
     def _settle_lazy_warm(self, error: str | None, answered: list[LlamaServerClient]) -> None:
         """Stamp the end of a warm that ran to its end, then read the replicas that answered."""
+        with self._lock:
+            listeners = tuple(self._on_spawned)
         if error is not None and not self.role_ready(WorkerRole.CHAT):
             self._warm_tracker.fail(error)
+            _tell_listeners(listeners, WorkerRole.CHAT)
             return
         self._warm_tracker.ready()
+        _tell_listeners(listeners, WorkerRole.CHAT)
         with self._lock:
             chat = list(self._clients.get(WorkerRole.CHAT, ()))
         loaded = [client for client in chat if client in answered]
@@ -4812,6 +4875,7 @@ class FleetProvider:
         """
         if role is WorkerRole.VISION:
             planning.revoke_vision_on_request()
+        self._forget_failures(role)
         self._dispatch_reload(wait=wait, chat_model_write=role is WorkerRole.CHAT)
 
     def replan_fleet(self, *, wait: bool = False) -> None:
@@ -5022,6 +5086,11 @@ class FleetProvider:
                     # Every planned role that has no server is in a changed group, so
                     # this pass starts it again and records its own failures.
                     self._failed_starts = {}
+                    self._warm_errors = {
+                        role: error
+                        for role, error in self._warm_errors.copy().items()
+                        if role not in self._reload_owed
+                    }
                     busy = [
                         client
                         for client in self._take_out_of_dispatch(changed, drained, owned)

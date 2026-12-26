@@ -24,10 +24,10 @@ from lilbee.providers.base import (
 )
 from lilbee.providers.factory import create_sdk_provider
 from lilbee.providers.fleet.binary import EngineSource
-from lilbee.providers.fleet.engines.choice import EngineAssignment, EngineName
+from lilbee.providers.fleet.engines.choice import EngineAssignment, EngineName, NoEngineError
 from lilbee.providers.fleet.engines.llama_build import server_build
 from lilbee.providers.model_ref import ProviderModelRef, parse_model_ref
-from lilbee.providers.roles import ROLE_REGISTRY, ChatModelAdopt, WorkerRole
+from lilbee.providers.roles import ROLE_REGISTRY, ChatModelAdopt, RoleState, WorkerRole
 from lilbee.providers.serving import (
     ServingEngine,
     log_name,
@@ -476,6 +476,20 @@ class RoutingProvider(LLMProvider):
         if self._local is None:
             return False
         return self._local.role_ready(role)
+
+    def role_state(self, role: WorkerRole) -> RoleState:
+        """Where *role* stands, without building the local engine."""
+        try:
+            if self._role_routes_remote(role):
+                return RoleState.REMOTE
+            resolve_engines(active_config()).for_role(role)
+        except NoEngineError:
+            return RoleState.NO_ENGINE
+        except ValueError:  # the config rejects the model ref
+            return RoleState.FAILED
+        if self._local is None:
+            return RoleState.NOT_STARTED
+        return self._local.role_state(role)
 
     @staticmethod
     def _role_routes_remote(role: WorkerRole) -> bool:

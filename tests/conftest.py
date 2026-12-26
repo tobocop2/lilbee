@@ -1455,6 +1455,7 @@ def _default_provider_mock():
     care about the chat output override the return value explicitly.
     """
     from lilbee.providers.base import ChatResult, FinishReason, LLMProvider, byte_token_estimate
+    from lilbee.providers.roles import RoleState
 
     provider = MagicMock(spec=LLMProvider)
     provider.chat.return_value = ChatResult(text="", tool_calls=(), finish_reason=FinishReason.STOP)
@@ -1462,6 +1463,7 @@ def _default_provider_mock():
     # role_ready feeds HealthResponse.chat_ready (a bool); default to warm so the
     # mock validates. Cold-start tests override this explicitly.
     provider.role_ready.return_value = True
+    provider.role_state.return_value = RoleState.RUNNING
     # Chat admission + context advertising read these; default to single-flight
     # with an unknown window so the gate and the /v1/models shape stay valid.
     provider.max_concurrent_chats.return_value = 1

@@ -109,9 +109,10 @@ def _serving(engine: str, version: str) -> list[ServingStatus]:
     return [ServingStatus(role=WorkerRole.CHAT, model="m", engine=engine, version=version)]
 
 
-def test_the_status_engine_row_names_the_engine_with_its_mark(monkeypatch) -> None:
-    monkeypatch.setattr(status_screen, "serving_roles", lambda: _serving("tei", "1.9"))
-    content = status_screen._build_config_content()
+def test_the_status_engine_row_names_the_engine_with_its_mark() -> None:
+    content = status_screen._build_config_content(
+        status_screen._Runtime(serving=_serving("tei", "1.9"))
+    )
     row = "Chat engine".ljust(status_screen._KV_LABEL_WIDTH) + f"{marks.MARK} tei 1.9"
     assert row in content.plain
     assert "$engine-tei" in {str(span.style) for span in content.spans}

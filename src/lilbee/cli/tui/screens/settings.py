@@ -350,6 +350,10 @@ class SettingsScreen(MountWhenAttached, Screen[None]):
         A field whose save on blur has not run yet keeps its text too: that save
         must find what the user typed, not cfg's value.
         """
+        if key in model_field_to_picker_scope():
+            for button in row.query(f"#{MODEL_PICKER_BUTTON_PREFIX}{key}").results(Button):
+                button.label = model_picker_label(key)
+            return
         editor = row.query(f"#{EDITOR_ID_PREFIX}{key}")
         if editor and not editor.first().has_focus_within and key not in self._saves_pending:
             self._show_editor_value(key, editor.first(), getattr(cfg, key))
@@ -830,22 +834,14 @@ class SettingsScreen(MountWhenAttached, Screen[None]):
         apply_model_pick(self, key=key, ref=ref, on_done=lambda: self._after_model_pick(key))
 
     def _after_model_pick(self, key: str) -> None:
-        """Refresh the picker button after a swap.
+        """Refresh the help row after a swap.
 
         The role reload is owned by ``apply_model_pick`` (it runs off the event
-        loop in a worker), so this on_done only repaints the label. Reloading
+        loop in a worker), so this on_done only repaints the row. Reloading
         here too would double the fleet restart AND block the UI on the main
         thread, which is the freeze this path is meant to avoid.
         """
-        self._refresh_picker_button(key)
         self._refresh_help(key, SETTINGS_MAP[key])
-
-    def _refresh_picker_button(self, key: str) -> None:
-        try:
-            button = self.query_one(f"#{MODEL_PICKER_BUTTON_PREFIX}{key}", Button)
-            button.label = model_picker_label(key)
-        except Exception:
-            log.debug("Failed to refresh model picker label for %s", key, exc_info=True)
 
     def action_reset_all(self) -> None:
         """Bound to Ctrl+Shift+R; opens the destructive-confirm dialog."""

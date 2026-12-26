@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, ClassVar
 
 from textual import work
 from textual.content import Content
+from textual.screen import Screen
 from textual.timer import Timer
 from textual.widgets import Static
 
@@ -219,8 +220,18 @@ class GpuFleetPanel(Static):
 
     def on_mount(self) -> None:
         self._timer = self.set_interval(_TICK_INTERVAL_S, self._request_stats)
+        self.app.screen_change_signal.subscribe(self, self._follow_screen)
         # Populate immediately instead of waiting one full interval
         self._request_stats()
+
+    def _follow_screen(self, _current: Screen) -> None:
+        """Probe only while the panel's screen is on view; a kept screen stays mounted."""
+        if timer := self._timer:
+            if self.screen.is_current:
+                timer.resume()
+                self._request_stats()
+            else:
+                timer.pause()
 
     def on_unmount(self) -> None:
         if self._timer is not None:

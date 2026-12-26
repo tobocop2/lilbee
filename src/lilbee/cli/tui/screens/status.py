@@ -26,6 +26,7 @@ from lilbee.app.services import get_services
 from lilbee.app.settings import SCANNED_PAGES_LABEL, scanned_pages_state
 from lilbee.app.status import (
     STATUS_SKIPPED_LIMIT,
+    ServingStatus,
     chat_ctx_display,
     held_out_sources,
     provider_chat_context,
@@ -41,6 +42,8 @@ from lilbee.core.text import strip_control_characters
 from lilbee.data.store import DOCUMENTS_PAGE_DEFAULT, FailedPage, SourceRecord
 from lilbee.data.types import SkippedSource, failed_page_messages
 from lilbee.modelhub.model_info import ModelArchInfo, get_model_architecture
+from lilbee.providers.fleet.launch import CtxStep
+from lilbee.providers.roles import RoleState, WorkerRole
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +56,8 @@ _DOCS_PAGE_SIZE = DOCUMENTS_PAGE_DEFAULT
 _DOCS_SCROLL_PREFETCH_RATIO = 0.85
 _WORKER_FETCH_SOURCES = "status_fetch_sources"
 _WORKER_FETCH_DOCS_PAGE = "status_fetch_docs_page"
+_WORKER_FETCH_ARCH = "status_fetch_arch"
+_WORKER_FETCH_RUNTIME = "status_fetch_runtime"
 # The first read and every page share a group, so a new first read cancels a page in flight.
 _WORKER_GROUP_DOCS = "status_docs"
 
@@ -82,11 +87,46 @@ class _DocsPage:
     load_failed: bool = False
 
 
-def _model_pill(name: str) -> Content:
-    """Return a green 'loaded' pill if name is set, red 'not set' otherwise."""
-    if name:
-        return pill("loaded", "$success", "$text")
-    return pill("not set", "$error", "$text")
+@dataclass(frozen=True)
+class _Runtime:
+    """What the provider and the engines say about the configured roles."""
+
+    states: dict[WorkerRole, RoleState] = field(default_factory=dict)
+    serving: list[ServingStatus] = field(default_factory=list)
+    chat_ctx: tuple[int, tuple[CtxStep, ...]] | None = None
+
+
+# The pill of each role state: its text and its color.
+_STATE_PILLS = {
+    RoleState.RUNNING: (msg.STATUS_ROLE_RUNNING, "$success"),
+    RoleState.NOT_STARTED: (msg.STATUS_ROLE_NOT_STARTED, "$warning"),
+    RoleState.FAILED: (msg.STATUS_ROLE_FAILED, "$error"),
+    RoleState.NO_ENGINE: (msg.STATUS_ROLE_NO_ENGINE, "$error"),
+    RoleState.REMOTE: (msg.STATUS_ROLE_REMOTE, "$accent"),
+}
+
+
+def _model_pill(name: str, state: RoleState | None) -> Content | None:
+    """The pill of a role: not set with no model, none until its state is read."""
+    if not name:
+        return pill(msg.STATUS_ROLE_NOT_SET, "$error", "$text")
+    if state is None:
+        return None
+    text, color = _STATE_PILLS[state]
+    return pill(text, color, "$text")
+
+
+def _read_runtime() -> _Runtime:
+    """Ask the provider where each configured role stands. It may wait on a server."""
+    provider = get_services().provider
+    serving = serving_roles()
+    states: dict[WorkerRole, RoleState] = {}
+    for served in serving:
+        try:
+            states[served.role] = provider.role_state(served.role)
+        except Exception:
+            log.debug("Failed to read the %s role for status", served.role, exc_info=True)
+    return _Runtime(states, serving, provider_chat_context())
 
 
 # Label-column width used across the status sections so keys line up
@@ -122,27 +162,32 @@ def _data_dir_pill() -> Content:
     return pill("missing", "$error", "$text")
 
 
-def _build_config_content() -> Content:
+def _model_line(label: str, model: str, state: RoleState | None) -> Content:
+    return _kv_line(label, model or "(disabled)", _model_pill(model, state))
+
+
+def _engine_line(served: ServingStatus, state: RoleState | None) -> Content:
+    """The engine of one role, or how to get one when the model has none."""
+    value: str | Content = msg.STATUS_NO_ENGINE_HINT
+    if state is not RoleState.NO_ENGINE:
+        value = Content.assemble(engine_mark(served.engine), f" {served.version}")
+    return _kv_line(f"{served.role.value.capitalize()} engine", value)
+
+
+def _build_config_content(runtime: _Runtime) -> Content:
     """Build the configuration section content."""
+    states = runtime.states
     lines = [
         _kv_line("Data dir", _collapse_home(cfg.data_dir), _data_dir_pill()),
-        _kv_line("Chat model", cfg.chat_model or "(disabled)", _model_pill(cfg.chat_model)),
-        _kv_line(
-            "Embed model", cfg.embedding_model or "(disabled)", _model_pill(cfg.embedding_model)
-        ),
-        _kv_line("Vision model", cfg.vision_model or "(disabled)", _model_pill(cfg.vision_model)),
-        _kv_line("Reranker", cfg.reranker_model or "(disabled)", _model_pill(cfg.reranker_model)),
+        _model_line("Chat model", cfg.chat_model, states.get(WorkerRole.CHAT)),
+        _model_line("Embed model", cfg.embedding_model, states.get(WorkerRole.EMBED)),
+        _model_line("Vision model", cfg.vision_model, states.get(WorkerRole.VISION)),
+        _model_line("Reranker", cfg.reranker_model, states.get(WorkerRole.RERANK)),
         _kv_line(SCANNED_PAGES_LABEL, scanned_pages_state()),
-        *(
-            _kv_line(
-                f"{served.role.value.capitalize()} engine",
-                Content.assemble(engine_mark(served.engine), f" {served.version}"),
-            )
-            for served in serving_roles()
-        ),
+        *(_engine_line(served, states.get(served.role)) for served in runtime.serving),
     ]
-    if (served_ctx := provider_chat_context()) is not None:
-        lines.append(_kv_line("Chat context", chat_ctx_display(*served_ctx)))
+    if runtime.chat_ctx is not None:
+        lines.append(_kv_line("Chat context", chat_ctx_display(*runtime.chat_ctx)))
     return Content("\n").join(lines)
 
 
@@ -202,6 +247,7 @@ class StatusScreen(MountWhenAttached, Screen[None]):
     def __init__(self) -> None:
         super().__init__()
         self._sections_mounted: bool = False
+        self._runtime = _Runtime()
         self._pending_docs: _DocsResult | None = None
         self._pending_arch: ModelArchInfo | None = None
         self._docs_loaded: int = 0
@@ -250,10 +296,32 @@ class StatusScreen(MountWhenAttached, Screen[None]):
         self._load_config()
         self.call_after_refresh(self._mount_remaining_sections)
         self._fetch_sources_worker()
-        self._fetch_arch_worker()
         # A sync adds and removes sources, so the table and the count read the store
         # again at the end of each task.
         self.app.task_bar.subscribe_work_end(self._refresh_sources)
+        self.app.settings_changed_signal.subscribe(self, self._on_settings_changed)
+        self.app.role_settled_signal.subscribe(self, self._on_role_settled)
+
+    def on_screen_resume(self) -> None:
+        """Show the settings as they are now, with what another process wrote."""
+        self.app.adopt_external_settings()
+        self._refresh_configuration()
+
+    def _on_settings_changed(self, _change: tuple[str, object]) -> None:
+        """Repaint a visible screen; a hidden one repaints when it resumes."""
+        if self.app.screen is self:
+            self._refresh_configuration()
+
+    def _on_role_settled(self, _role: WorkerRole) -> None:
+        """Read the roles again after a server started, failed or stopped."""
+        if self.app.screen is self:
+            self._fetch_runtime_worker()
+
+    def _refresh_configuration(self) -> None:
+        """Repaint the configuration and read the roles and the model details again."""
+        self._load_config()
+        self._fetch_runtime_worker()
+        self._fetch_arch_worker()
 
     def on_unmount(self) -> None:
         self.app.task_bar.unsubscribe_work_end(self._refresh_sources)
@@ -387,7 +455,27 @@ class StatusScreen(MountWhenAttached, Screen[None]):
             log.debug("Failed to read a page of sources for status screen", exc_info=True)
             return _DocsPage(sources=[], load_failed=True)
 
-    @work(thread=True, name="status_fetch_arch", exit_on_error=False)
+    @work(
+        thread=True,
+        name=_WORKER_FETCH_RUNTIME,
+        group=_WORKER_FETCH_RUNTIME,
+        exclusive=True,
+        exit_on_error=False,
+    )
+    def _fetch_runtime_worker(self) -> _Runtime:
+        try:
+            return _read_runtime()
+        except Exception:
+            log.debug("Failed to read the roles for status", exc_info=True)
+            return _Runtime()
+
+    @work(
+        thread=True,
+        name=_WORKER_FETCH_ARCH,
+        group=_WORKER_FETCH_ARCH,
+        exclusive=True,
+        exit_on_error=False,
+    )
     def _fetch_arch_worker(self) -> ModelArchInfo:
         try:
             return get_model_architecture()
@@ -408,7 +496,12 @@ class StatusScreen(MountWhenAttached, Screen[None]):
                 self._apply_docs(docs)
             else:
                 self._pending_docs = docs
-        elif event.worker.name == "status_fetch_arch":
+        elif event.worker.name == _WORKER_FETCH_RUNTIME:
+            runtime = event.worker.result
+            if isinstance(runtime, _Runtime):
+                self._runtime = runtime
+                self._load_config()
+        elif event.worker.name == _WORKER_FETCH_ARCH:
             arch = event.worker.result
             if isinstance(arch, ModelArchInfo):
                 if self._sections_mounted:
@@ -474,7 +567,7 @@ class StatusScreen(MountWhenAttached, Screen[None]):
 
     def _load_config(self) -> None:
         """Populate the configuration section."""
-        self.query_one("#config-info", Static).update(_build_config_content())
+        self.query_one("#config-info", Static).update(_build_config_content(self._runtime))
 
     def _load_documents(self, docs: _DocsResult) -> None:
         """Fill the table with the first page of sources and arm the paging."""

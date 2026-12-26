@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from lilbee.core.health_warnings import HealthWarning
 from lilbee.core.vectors import Vector
 from lilbee.providers.fleet.redact import redact_output
-from lilbee.providers.roles import WorkerRole
+from lilbee.providers.roles import RoleState, WorkerRole
 from lilbee.runtime.cancellation import CancelSignal
 
 if TYPE_CHECKING:
@@ -742,6 +742,10 @@ class LLMProvider(Protocol):
         """
         del role
         return True
+
+    def role_state(self, role: WorkerRole) -> RoleState:
+        """Where *role* stands now, without starting one. It may wait on a server."""
+        return RoleState.RUNNING if self.role_ready(role) else RoleState.NOT_STARTED
 
     def max_concurrent_chats(self) -> int:
         """Upper bound on simultaneous chat generations this provider can serve.

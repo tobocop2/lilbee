@@ -11,6 +11,7 @@ from __future__ import annotations
 from unittest.mock import patch
 
 import pytest
+from textual.screen import Screen
 
 from lilbee.cli.tui.screens.task_center import TaskCenter
 from lilbee.cli.tui.task_queue import TaskType
@@ -402,6 +403,26 @@ async def test_poll_swallows_row_remove_exception() -> None:
             # Poll should catch the exception and still drop the row from _rows.
             screen._refresh_rows()
         assert tid not in screen._rows
+
+
+@pytest.mark.asyncio
+async def test_a_kept_task_center_does_not_tick_while_it_is_hidden() -> None:
+    app = LilbeeAppHost()
+    async with app.run_test(size=(120, 40)) as pilot:
+        center = TaskCenter()
+        app.install_screen(center, name="kept-tasks")
+        await app.push_screen(Screen())
+        await app.switch_screen("kept-tasks")
+        await pilot.pause()
+        assert center._tick_timer is not None
+
+        await app.switch_screen(Screen())
+        await pilot.pause()
+        assert center._tick_timer is None
+
+        await app.switch_screen("kept-tasks")
+        await pilot.pause()
+        assert center._tick_timer is not None
 
 
 def test_shrink_hf_download_chunk_size_missing_module() -> None:

@@ -82,6 +82,12 @@ class TaskCenter(MountWhenAttached, Screen[None]):
         Binding("i", "task_detail", msg.TASK_CENTER_DETAILS, show=False),
     ]
 
+    def __init__(self) -> None:
+        super().__init__()
+        self._tick: int = 0
+        self._rows: dict[str, TaskRow] = {}
+        self._tick_timer: Timer | None = None
+
     def compose(self) -> ComposeResult:
         from lilbee.cli.tui.widgets.bottom_bars import BottomBars
         from lilbee.cli.tui.widgets.status_bar import ViewTabs
@@ -106,16 +112,12 @@ class TaskCenter(MountWhenAttached, Screen[None]):
         self.app.go_back()
 
     def on_mount(self) -> None:
-        self._tick: int = 0
-        self._rows: dict[str, TaskRow] = {}
-        self._tick_timer: Timer | None = None
         self._refresh_rows()
         self._focus_initial_row()
 
-    def on_show(self) -> None:
-        # Subscribe + tick only while visible; install_screen keeps this
-        # instance alive across switch_view, so anchoring either on
-        # on_mount would fire into a detached DOM after navigating away.
+    def on_screen_resume(self) -> None:
+        # Subscribe + tick only while this is the current screen; switch_view keeps
+        # the instance alive and sends it no Show or Hide.
         # The queue calls this under the controller lock, so it must not call the controller.
         self.app.task_bar.queue.subscribe(self._on_queue_change)
         # A worker's exit is not a queue change; the row leaves "cancelling" on this call.
@@ -124,7 +126,7 @@ class TaskCenter(MountWhenAttached, Screen[None]):
             self._tick_timer = self.set_interval(_TICK_INTERVAL_SECONDS, self._advance_tick)
         self._refresh_rows()
 
-    def on_hide(self) -> None:
+    def on_screen_suspend(self) -> None:
         with contextlib.suppress(Exception):
             self.app.task_bar.queue.unsubscribe(self._on_queue_change)
         with contextlib.suppress(Exception):
@@ -234,7 +236,7 @@ class TaskCenter(MountWhenAttached, Screen[None]):
 
     def _advance_tick(self) -> None:
         """Bump the spinner frame and re-render counts + active row pulse."""
-        # The on_hide path stops this timer, but Textual sometimes drains
+        # The suspend handler stops this timer, but Textual sometimes drains
         # one final tick after the screen leaves the top of the stack and
         # before stop() takes effect (or while the stack is being torn
         # down on app shutdown, which makes ``self.app.screen`` itself

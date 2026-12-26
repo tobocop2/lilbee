@@ -441,6 +441,21 @@ def test_a_reload_stops_the_old_engine_after_a_running_chat_is_answered(
     assert swaps[-1].engine.requests == 0
 
 
+def test_a_replan_drops_the_load_errors_of_the_roles_it_restarts_only(
+    engine_fleet: tuple[FleetProvider, list[_EngineSwap]],
+) -> None:
+    provider, _swaps = engine_fleet
+    provider._warm_errors = {WorkerRole.CHAT: "no memory", WorkerRole.EMBED: "no memory"}
+    old_client = provider._clients[WorkerRole.CHAT][0]
+
+    cfg.chat_model = _OTHER_CHAT_REF
+    provider.replan_fleet()
+    assert poll_until(lambda: old_client not in provider._clients.get(WorkerRole.CHAT, []))
+    _join_fleet_threads()
+
+    assert set(provider._warm_errors) == {WorkerRole.EMBED}
+
+
 def test_a_reload_with_no_time_left_asks_each_client_for_no_wait(
     engine_fleet: tuple[FleetProvider, list[_EngineSwap]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
