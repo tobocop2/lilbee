@@ -155,7 +155,7 @@ jobs:
           VERSION: ${{ needs.resolve.outputs.version }}
           REPO: ${{ github.repository }}
           PROMOTED_FROM: ${{ needs.resolve.outputs.promoted_from }}
-        run: scripts/create_prerelease.sh "$TAG" "$VERSION" "$REPO" "$PROMOTED_FROM"
+        run: scripts/create_prerelease.sh "$TAG" "$VERSION" "$REPO" "$GITHUB_SHA" "$PROMOTED_FROM"
 
   build-binaries:
     needs: [resolve, create-prerelease]
@@ -463,8 +463,11 @@ jobs:
     secrets: inherit
 
   attach-multigpu:
-    needs: [resolve, build-multigpu]
-    if: always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [resolve, create-prerelease, build-multigpu]
+    # always() keeps the wheels that built when a multi-gpu cell failed.
+    if: >-
+      always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+      && needs.create-prerelease.result == 'success'
     continue-on-error: true
     runs-on: ubuntu-latest
     permissions:
@@ -513,7 +516,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.resolve.outputs.tag }}
           VERSION: ${{ needs.resolve.outputs.version }}
-        run: bash scripts/create_prerelease.sh "$TAG" "$VERSION" "$GITHUB_REPOSITORY"
+        run: bash scripts/create_prerelease.sh "$TAG" "$VERSION" "$GITHUB_REPOSITORY" "$GITHUB_SHA"
 
       - name: Attach multi-gpu wheels to the release
         uses: softprops/action-gh-release@v3

@@ -44,6 +44,8 @@ A release candidate is built and verified like a beta. It goes to the GitHub pre
 
 Every release, final versions too, stays a pre-release until `verify-release.yml` or `make release-promote` marks it latest. The attach steps do not send the flag.
 
+The asset `source-commit-<sha>.txt` records the commit of the files of a pre-release. If the tag moves, the run of the new commit removes every asset before a build attaches one, and the pre-release holds only the record until the first build finishes. A file is removed only when a record names another commit: a pre-release with no record keeps every file, the run says so, and a maintainer removes old files by hand. A publisher of the old run that ends late can still add its file. A rerun for the same commit keeps the files. A release that is not a pre-release is not touched. The run of an older commit fails and removes nothing.
+
 `scripts/release_channels.sh` decides this. The candidate run starts no PyPI, Docker or Flatpak publisher. The PyPI, Docker and Flatpak workflows refuse a candidate that a person names, and so does `scripts/publish_npm.sh`. `publish-packages.yml` with `channels: all` runs the snap job only, and a run that names another channel fails. The CUDA, ROCm and compat package workflows run their snap job only. `verify-release.yml` waits for the snaps and no Flatpak installer. `release_watch.sh` watches the legs a candidate has and expects it to stay a pre-release.
 
 A tag that holds `rc` in any case and is not `X.Y.ZrcN` is off the scheme. The release tools do not make one. For a hand-pushed one, the release candidate run and the fan-out start no Docker, Flatpak or vendor publisher.

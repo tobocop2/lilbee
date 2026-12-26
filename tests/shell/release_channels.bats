@@ -324,7 +324,7 @@ esac
 STUB
   chmod +x "${BATS_TEST_TMPDIR}/bin/gh"
   export PATH="${BATS_TEST_TMPDIR}/bin:${PATH}" GH_TOKEN=x GITHUB_REPOSITORY=o/r
-  export GITHUB_STEP_SUMMARY="${BATS_TEST_TMPDIR}/summary"
+  export GITHUB_STEP_SUMMARY="${BATS_TEST_TMPDIR}/summary" GITHUB_SHA=abc
 }
 
 # Run one workflow step's script, with the two expressions the guards use filled in.

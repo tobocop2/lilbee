@@ -2,29 +2,42 @@
 # Stand-in for the gh CLI, driven by files under $FIXTURE. Only the calls
 # scripts/create_prerelease.sh makes are implemented; anything else is a loud
 # failure so a new call site cannot pass a test silently.
+#
+# releases/<tag> marks a release, full/<tag> one that is not a pre-release,
+# assets/<tag>/<name> is an asset, and tag_commit is the commit the tag names.
 set -uo pipefail
 
 log() { echo "$*" >> "${FIXTURE}/actions.log"; }
 
 sub="$1"; shift
+if [ "${sub}" = "api" ]; then
+  log "api $1"
+  cat "${FIXTURE}/tag_commit"
+  exit
+fi
 [ "${sub}" = "release" ] || { echo "stub gh: unhandled ${sub}" >&2; exit 1; }
 op="$1"; shift
+tag="$1"; shift
 
 case "${op}" in
   view)
-    tag="$1"
     log "view ${tag}"
-    if [ "$#" -gt 3 ]; then
-      # Body fetch: $FIXTURE/release_body/<tag> holds the source notes.
-      [ -f "${FIXTURE}/release_body/${tag}" ] || exit 1
-      cat "${FIXTURE}/release_body/${tag}"
-    else
-      # Existence probe: $FIXTURE/releases/<tag> marks an existing release.
-      [ -f "${FIXTURE}/releases/${tag}" ]
-    fi
+    case "$*" in
+      *isPrerelease,assets*)
+        [ -f "${FIXTURE}/releases/${tag}" ] || exit 1
+        [ ! -f "${FIXTURE}/empty_view" ] || exit 0
+        if [ -f "${FIXTURE}/full/${tag}" ]; then echo false; else echo true; fi
+        if [ -d "${FIXTURE}/assets/${tag}" ]; then ls "${FIXTURE}/assets/${tag}"; fi
+        ;;
+      *body*)
+        # $FIXTURE/release_body/<tag> holds the source notes.
+        [ -f "${FIXTURE}/release_body/${tag}" ] || exit 1
+        cat "${FIXTURE}/release_body/${tag}"
+        ;;
+      *) echo "stub gh: unhandled view $*" >&2; exit 1 ;;
+    esac
     ;;
   create)
-    tag="$1"; shift
     notes_file=""
     prev=""
     for arg in "$@"; do
@@ -32,7 +45,18 @@ case "${op}" in
       prev="${arg}"
     done
     log "create ${tag}"
+    : > "${FIXTURE}/releases/${tag}"
     cp "${notes_file}" "${FIXTURE}/created_notes"
+    ;;
+  upload)
+    log "upload ${tag} $(basename "$1")"
+    mkdir -p "${FIXTURE}/assets/${tag}"
+    cp "$1" "${FIXTURE}/assets/${tag}/"
+    ;;
+  delete-asset)
+    log "delete ${tag} $1"
+    [ ! -f "${FIXTURE}/delete_fails/$1" ] || exit 1
+    rm "${FIXTURE}/assets/${tag}/$1"
     ;;
   *) echo "stub gh: unhandled release ${op}" >&2; exit 1 ;;
 esac
