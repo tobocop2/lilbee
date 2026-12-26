@@ -7575,9 +7575,23 @@ class TestRoomShortfall:
     _CARD = "CUDA0"
 
     @staticmethod
-    def _launch(size: int, cards: dict[str, int] | None = None, swap_class: str = ""):
-        return SimpleNamespace(
-            est_vram_bytes=size, est_vram_by_device=cards or {}, swap_class=swap_class
+    def _launch(
+        size: int,
+        cards: dict[str, int] | None = None,
+        swap_class: str = "",
+        host: int = 0,
+        host_cache: int = 0,
+    ) -> InstanceLaunch:
+        return InstanceLaunch(
+            role=WorkerRole.CHAT,
+            argv=[],
+            env_overrides={},
+            model="m",
+            est_vram_bytes=size,
+            est_vram_by_device=cards or {},
+            swap_class=swap_class,
+            est_host_bytes=host,
+            est_host_cache_bytes=host_cache,
         )
 
     @staticmethod
@@ -7594,6 +7608,26 @@ class TestRoomShortfall:
         assert self._short([self._launch(500, {self._CARD: 500})]) is None
         short = self._short([self._launch(501, {self._CARD: 501})])
         assert short == planning_mod.RoomShortfall(needed=501, free=500)
+
+    def test_the_host_bytes_of_a_launch_on_a_card_need_system_memory(self, monkeypatch):
+        card = FleetDevice("CUDA", 0, "gpu", 1000, 500)
+        launch = self._launch(500, {self._CARD: 500}, host=300, host_cache=9000)
+        self._probe(monkeypatch, card, free_system=300)
+        assert self._short([launch]) is None
+        self._probe(monkeypatch, card, free_system=299)
+        assert self._short([launch]) == planning_mod.RoomShortfall(needed=300, free=299)
+
+    def test_the_host_bytes_that_the_other_engine_still_loads_take_their_room(self, monkeypatch):
+        self._probe(monkeypatch, FleetDevice("CUDA", 0, "gpu", 1000, 500), free_system=500)
+        other = [self._launch(1, {self._CARD: 1}, host=300)]
+        assert self._short([self._launch(200)], other) is None
+        short = self._short([self._launch(201)], other)
+        assert short == planning_mod.RoomShortfall(needed=201, free=200)
+
+    def test_shared_memory_is_charged_once(self, monkeypatch):
+        shared = FleetDevice("Metal", 0, "gpu", 1000, 5000, unified=True)
+        self._probe(monkeypatch, shared, free_system=700)
+        assert self._short([self._launch(700, {"Metal0": 700}, host=300)]) is None
 
     def test_the_models_that_the_other_engine_still_loads_take_their_room(self, monkeypatch):
         self._probe(monkeypatch, FleetDevice("CUDA", 0, "gpu", 1000, 500))

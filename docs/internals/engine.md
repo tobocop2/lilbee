@@ -641,20 +641,31 @@ under a cross-process build lock:
    folder serves at most two model setups at a time. A third setup is refused,
    and the error names the other instances. The second engine starts only when
    its estimated memory fits in the memory that is free, less the models that
-   the first engine has not loaded yet. If it does not fit, the second instance
-   is refused and the first keeps its engine. A card or a system memory that
-   reads 0 bytes free is full, so the check refuses. A card that the device
-   probe does not list has no reading, so the check skips it. This check does
-   not run for other processes, and it does not run again when a setting
-   changes.
+   the first engine has not loaded yet. For a launch on a card, the check also
+   counts its host bytes on the system memory, but not its prompt cache, whose
+   estimate is an upper limit. One lock of the process covers the memory
+   reading, the check and the record of the new engine, so two instances with
+   two data folders never pass the check on the same free memory. If the setup
+   needs more than the free memory, it is refused at once. If it fits only
+   without the models that the first engine still loads, the second instance
+   gives back its locks, waits for that load, and plans again. All waits of one
+   start together take at most one start limit, the longest of the engines
+   that still have a model to load. If it still does not fit, the second
+   instance is refused and the first keeps its engine. A card or a system
+   memory that reads 0 bytes free is full, so the check refuses. A card that
+   the device probe does not list has no reading, so the check skips it. This
+   check does not run for other processes, and it does not run again when a
+   setting changes.
 
 Lifetime is kernel-refcounted membership: each provider holds a user lock the
 OS releases on any death. A process with two library instances holds two locks,
-so one instance never stops or replaces the engine of the other. Only an
-instance that shuts down gives way: another instance of the same process can
-replace its engine at once. The engine belongs to that set of users, not to
-the process that built it: it ends when no user lock and no keep-warm opt-in
-is left, judged under the build lock. The last clean exit applies that rule
+so the start of one instance never stops or replaces the engine of the other.
+Two instances with one model setup share an engine. A setting change in the
+instance that built it restarts the changed models for both. An instance that
+shuts down gives way: another instance of the same process can replace its
+engine at once. The engine belongs to that set of users, not to the process
+that built it: it ends when no user lock and no keep-warm opt-in is left,
+judged under the build lock. The last clean exit applies that rule
 itself. For deaths with no exit hook, one engine reaper per engine dir
 (`providers/fleet/engine_reaper.py`, a detached `python -m` process holding
 `engine-reaper.lock`) polls the user locks once a second and applies the same

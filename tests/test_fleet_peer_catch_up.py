@@ -443,12 +443,12 @@ def test_the_slot_wait_ends_when_only_the_callers_own_hold_is_left(
         lambda *_a, may_wait, **_kw: prov_mod._SlotOwed({}) if may_wait else True,
     )
     slot = tmp_path / "slot"
-    peer._take_user_lock(slot)
+    use = peer._hold_and_use(slot)
     try:
         demand = prov_mod._EngineDemand(set(), 0, {}, {})
         assert peer._acquire_in_dir(slot, "pin", demand, overflow_dir=None, wait_until=30.0)
     finally:
-        peer._drop_user_lock(slot)
+        use.end()
     assert clock == [0.5]  # one poll, not the whole wait
 
 

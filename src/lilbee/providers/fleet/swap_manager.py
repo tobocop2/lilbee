@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import lru_cache, partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, BinaryIO
+from typing import TYPE_CHECKING, Any, BinaryIO, NamedTuple
 
 import httpx
 import psutil
@@ -1327,11 +1327,12 @@ def ready_model_ids(payload: Any) -> set[str]:
 
     Raises KeyError, TypeError or AttributeError for a body of another shape.
     """
-    return {
-        entry[_KEY_MODEL]
-        for entry in payload[_KEY_RUNNING]
-        if entry.get(_KEY_STATE) == _STATE_READY
-    }
+    return _models_in_state(payload[_KEY_RUNNING], _STATE_READY)
+
+
+def _models_in_state(listing: list[dict], wanted: str) -> set[str]:
+    """The model ids that the ``running`` entries *listing* give in the state *wanted*."""
+    return {entry[_KEY_MODEL] for entry in listing if entry.get(_KEY_STATE) == wanted}
 
 
 def _running_listing(base_url: str) -> list[dict] | None:
@@ -1362,10 +1363,20 @@ def _running_endpoint_answers(base_url: str) -> bool:
     return _running_listing(base_url) is not None
 
 
-def loaded_model_ids(state: SwapState) -> set[str]:
-    """The model ids that the engine behind *state* has loaded; empty when it does not answer."""
-    listing = _running_listing(f"http://{_HOST}:{state.proxy_port}")
-    return ready_model_ids({_KEY_RUNNING: listing or []})
+class MemberModels(NamedTuple):
+    """The model ids of one engine that are loaded, and those that load now."""
+
+    ready: set[str]
+    starting: set[str]
+
+
+def member_models(state: SwapState) -> MemberModels:
+    """One read of the engine behind *state*; both sets are empty when it does not answer."""
+    listing = _running_listing(f"http://{_HOST}:{state.proxy_port}") or []
+    return MemberModels(
+        ready=_models_in_state(listing, _STATE_READY),
+        starting=_models_in_state(listing, _STATE_STARTING),
+    )
 
 
 def state_is_healthy(state: SwapState) -> bool:
@@ -1375,8 +1386,8 @@ def state_is_healthy(state: SwapState) -> bool:
     return _running_endpoint_answers(f"http://{_HOST}:{state.proxy_port}")
 
 
-def _bind_deadline_s(state: SwapState) -> float:
-    """Seconds after spawn at which a record that never loaded is called failed.
+def start_limit_s(state: SwapState) -> float:
+    """Longest the engine behind *state* takes to start and load a model.
 
     The slowest member's cold-load ceiling (llama-swap's own health-check timeout)
     plus the window the builder gets to bring the proxy up before it warms.
@@ -1416,7 +1427,7 @@ def _unloaded_readiness(state: SwapState, now: float) -> EngineReadiness:
     if state.ready_at is not None:
         return EngineReadiness.IDLE
     age = _engine_age_s(state, now)
-    if age is None or age < _bind_deadline_s(state):
+    if age is None or age < start_limit_s(state):
         return EngineReadiness.IDLE
     return EngineReadiness.FAILED
 
