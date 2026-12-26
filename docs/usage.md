@@ -1506,6 +1506,10 @@ help text, and a column per surface saying whether the TUI, MCP, HTTP API, or
 CLI can change it. It is generated from lilbee's own configuration fields, so it
 never drifts from the code.
 
+To use a Hugging Face mirror, set `HF_ENDPOINT` to its address before you start
+lilbee. The model catalog, the model downloads and `lilbee self-check` then use
+the mirror, and your Hugging Face token, if you have one, goes to the mirror too.
+
 ## Optional extras
 
 Extras exist only on a `pip` or `uv` install. If you installed a bundled build
