@@ -282,10 +282,13 @@ def test_the_handler_force_quit_writes_to_fd_2_and_takes_no_lock(monkeypatch):
     monkeypatch.setattr(services_mod.os, "_exit", exits.append)
     monkeypatch.setattr(services_mod, "_write_exit_note", _no_lock_taking_call)
     monkeypatch.setattr(services_mod, "_flush_logs", _no_lock_taking_call)
+    monkeypatch.setattr(services_mod, "_EXIT_FLUSH_S", 10.0)
     services_mod._lifecycle._signalled = True
+    began = time.monotonic()
 
     services_mod._lifecycle._on_hard_exit(signal.SIGINT, None)
 
+    assert time.monotonic() - began < 8  # it does not wait out the bound
     assert writes == [(2, services_mod._FORCE_QUIT_NOTE.encode())]
     assert exits == [services_mod.INTERRUPTED_EXIT_STATUS]
 
@@ -383,6 +386,118 @@ def test_the_handler_force_quit_exits_when_fd_2_is_gone(monkeypatch):
     services_mod._force_quit_from_handler(128 + signal.SIGTERM)
 
     assert exits == [128 + signal.SIGTERM]
+
+
+def test_a_force_quit_writes_its_note_before_the_end(monkeypatch):
+    steps: list[object] = []
+    monkeypatch.setattr(
+        services_mod._thread, "start_new_thread", lambda speak, args: speak(*args)
+    )  # coverage does not trace a bare thread
+    monkeypatch.setattr(services_mod.os, "write", lambda fd, data: steps.append((fd, data)))
+    monkeypatch.setattr(services_mod.os, "_exit", steps.append)
+
+    services_mod._force_quit_from_handler(128 + signal.SIGTERM)
+
+    assert steps == [(2, services_mod._FORCE_QUIT_NOTE.encode()), 128 + signal.SIGTERM]
+
+
+def test_a_force_quit_does_not_wait_for_a_stderr_that_nobody_reads(monkeypatch):
+    release = threading.Event()
+    written: list[bool] = []
+    exits: list[tuple[int, bool]] = []
+
+    def hang(_fd: int, data: bytes) -> int:
+        release.wait(5)
+        written.append(True)
+        return len(data)
+
+    monkeypatch.setattr(services_mod, "_EXIT_FLUSH_S", 0.2)
+    monkeypatch.setattr(services_mod.os, "write", hang)
+    monkeypatch.setattr(services_mod.os, "_exit", lambda code: exits.append((code, bool(written))))
+
+    services_mod._force_quit_from_handler(128 + signal.SIGTERM)
+    release.set()
+
+    assert exits == [(128 + signal.SIGTERM, False)]
+    assert _until(lambda: written == [True])
+
+
+def test_a_force_quit_ends_the_process_when_no_thread_can_start(monkeypatch):
+    exits: list[int] = []
+    bare = MagicMock()
+    bare.start_new_thread.side_effect = RuntimeError("can't start new thread")
+    monkeypatch.setattr(services_mod, "_thread", bare)
+    monkeypatch.setattr(services_mod.os, "_exit", exits.append)
+
+    services_mod._force_quit_from_handler(128 + signal.SIGTERM)
+
+    assert exits == [128 + signal.SIGTERM]
+
+
+_FULL_STDERR_CHILD = """
+import asyncio
+import os
+import queue
+import sys
+
+from lilbee.app import services
+
+services._EXIT_LIMIT_S = 3.0
+services._EXIT_FLUSH_S = 0.5
+
+
+def fill_stderr() -> None:
+    _reader, writer = os.pipe()
+    os.set_blocking(writer, False)
+    for size in (65536, 1):
+        try:
+            while True:
+                os.write(writer, b"x" * size)
+        except BlockingIOError:
+            pass
+    os.set_blocking(writer, True)
+    os.dup2(writer, 2)
+
+
+async def main() -> None:
+    with services.loop_takes_signals(asyncio.get_running_loop()):
+        fill_stderr()
+        print("ready", flush=True)
+        full = queue.Queue(maxsize=1)
+        full.put(None)
+        full.put(None)
+
+
+services.install_engine_lifecycle_hooks()
+asyncio.run(main())
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows ends a process on a sent SIGTERM")
+@pytest.mark.parametrize(
+    "names",
+    [("SIGTERM",), ("SIGTERM", "SIGTERM"), ("SIGTERM", "SIGHUP")],
+    ids=["one", "terminate-twice", "terminate-then-hangup"],
+)
+def test_a_full_stderr_and_a_blocked_main_thread_do_not_hold_the_end(tmp_path, names):
+    """A client that starts ``lilbee mcp`` and never reads its stderr reaches this state."""
+    script = tmp_path / "full_stderr.py"
+    script.write_text(_FULL_STDERR_CHILD, encoding="utf-8")
+    child = subprocess.Popen(
+        [sys.executable, str(script)], env=clean_env(tmp_path), stdout=subprocess.PIPE
+    )
+    try:
+        assert child.stdout is not None
+        assert child.stdout.readline() == b"ready\n"
+        for name in names:
+            child.send_signal(signal.Signals[name])
+            time.sleep(0.5)
+        status = child.wait(timeout=20)
+    finally:
+        child.kill()
+        child.communicate()
+
+    assert status == 128 + signal.Signals[names[-1]]
 
 
 def test_a_ctrl_c_after_the_server_hook_is_gone_joins_the_stop_without_raising():
@@ -1660,22 +1775,21 @@ _LOOPS = [
 ]
 
 
-def _record_loop_signals(monkeypatch) -> list[int]:
-    """Record every signal that reaches the stop as a loop callback.
+def _record_watched_signals(monkeypatch) -> list[int]:
+    """Record every signal that reaches the stop through the watch's thread.
 
-    The plain SIGINT handler is the same function, so only this record shows that a
-    loop callback, not the plain handler, took a press.
+    The plain handler records a signal through the same function on the main thread, so
+    only this record shows that the watch, not the plain handler, took a press.
     """
     taken: list[int] = []
-    on_loop_signal = services_mod._lifecycle.on_loop_signal
+    record = services_mod._lifecycle._record
 
-    def recording_loop_signal(signum: int) -> None:
-        taken.append(signum)
-        on_loop_signal(signum)
+    def recording(signum: int) -> None:
+        if threading.current_thread() in _limit_threads():
+            taken.append(signum)
+        record(signum)
 
-    monkeypatch.setattr(
-        type(services_mod._lifecycle), "on_loop_signal", staticmethod(recording_loop_signal)
-    )
+    monkeypatch.setattr(type(services_mod._lifecycle), "_record", staticmethod(recording))
     return taken
 
 
@@ -1683,7 +1797,7 @@ def _record_loop_signals(monkeypatch) -> list[int]:
 def test_a_ctrl_c_inside_a_catch_all_step_still_ends_the_loop(monkeypatch, loop_factory):
     """A press that lands in a step whose library swallows every exception still stops the loop."""
     provider = _install_stub_services()
-    loop_signals = _record_loop_signals(monkeypatch)
+    watched = _record_watched_signals(monkeypatch)
     swallowed: list[BaseException] = []
 
     async def serve() -> None:
@@ -1704,7 +1818,7 @@ def test_a_ctrl_c_inside_a_catch_all_step_still_ends_the_loop(monkeypatch, loop_
 
     assert swallowed == []
     assert raised.value.code == 128 + signal.SIGINT
-    assert loop_signals == [signal.SIGINT]
+    assert watched == [signal.SIGINT]
     assert waited < 10  # the stop ended the loop; it did not sleep out the 30 s
     provider.shutdown.assert_called_once()
 
@@ -1713,7 +1827,7 @@ def test_a_ctrl_c_inside_a_catch_all_step_still_ends_the_loop(monkeypatch, loop_
 def test_a_signal_on_another_thread_ends_an_idle_loop_with_its_status(monkeypatch, loop_factory):
     """The loop takes the signal as a callback, so it ends the loop wherever the signal lands."""
     provider = _install_stub_services()
-    loop_signals = _record_loop_signals(monkeypatch)
+    watched = _record_watched_signals(monkeypatch)
     previous = signal.getsignal(signal.SIGINT)
     ready = threading.Event()
     sender = threading.Thread(target=_signal_once_the_loop_runs, args=(ready,))
@@ -1743,7 +1857,7 @@ def test_a_signal_on_another_thread_ends_an_idle_loop_with_its_status(monkeypatc
         sender.join(timeout=5)
 
     assert raised.value.code == 128 + signal.SIGINT
-    assert loop_signals == [signal.SIGINT]
+    assert watched == [signal.SIGINT]
     assert waited < 10  # the signal woke the idle loop; it did not sleep out the 30 s
     assert after == interrupt_handler
     provider.shutdown.assert_called_once()
@@ -1755,7 +1869,7 @@ def test_a_second_ctrl_c_in_a_loop_owned_loop_force_quits(monkeypatch, loop_fact
     provider = _install_stub_services()
     forced: list[int] = []
     monkeypatch.setattr(services_mod, "_force_quit_from_handler", forced.append)
-    loop_signals = _record_loop_signals(monkeypatch)
+    watched = _record_watched_signals(monkeypatch)
     # A registered server hook takes the first press, so the callback does not raise.
     set_server_exit_hook(lambda _status: None)
     previous = signal.getsignal(signal.SIGINT)
@@ -1775,7 +1889,7 @@ def test_a_second_ctrl_c_in_a_loop_owned_loop_force_quits(monkeypatch, loop_fact
             await until(lambda: forced)
             assert first_press_forced == []
             # A real force quit ends the process here; the recorded one lets both callbacks run.
-            await until(lambda: len(loop_signals) == 2)
+            await until(lambda: len(watched) == 2)
 
     try:
         stop_on_interrupt()
@@ -1788,7 +1902,7 @@ def test_a_second_ctrl_c_in_a_loop_owned_loop_force_quits(monkeypatch, loop_fact
         set_server_exit_hook(None)
 
     assert forced == [128 + signal.SIGINT]
-    assert loop_signals == [signal.SIGINT, signal.SIGINT]
+    assert watched == [signal.SIGINT, signal.SIGINT]
     provider.shutdown.assert_called_once()
 
 
@@ -1987,7 +2101,7 @@ def _record_exits(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int]]:
 
 
 def _limit_threads() -> list[threading.Thread]:
-    return [thread for thread in threading.enumerate() if thread.name == "exit-limit"]
+    return [thread for thread in threading.enumerate() if thread.name == "stop-watch"]
 
 
 @_POSIX_LOOP
@@ -2074,32 +2188,20 @@ def test_the_exit_limit_ends_a_process_whose_log_flush_hangs(monkeypatch):
 def test_the_count_and_the_flush_of_the_exit_limit_take_30_seconds(monkeypatch):
     """docs/usage.md promises the 30 seconds, so this test holds the real values."""
     ends: list[int] = []
-    limit = services_mod._ExitLimit()
-    limit.count_down(128 + signal.SIGTERM)
-    limit._ended = MagicMock()
-    limit._ended.wait.return_value = False
-    flush = MagicMock()
-    monkeypatch.setattr(services_mod.threading, "Thread", MagicMock(return_value=flush))
+    watch = MagicMock()
+    monkeypatch.setattr(services_mod, "StopWatch", watch)
+    services_mod._lifecycle.make_watch(MagicMock(), None)
+    (_loop, _signals, actions, count_s, _terminal) = watch.call_args.args
+    bare = MagicMock()
+    monkeypatch.setattr(services_mod, "_thread", bare)
     monkeypatch.setattr(services_mod.os, "_exit", ends.append)
+    monkeypatch.setattr(services_mod._lifecycle, "_limit_status", 128 + signal.SIGTERM)
 
-    limit._run()
+    actions.end_process()
 
-    (count_s,) = limit._ended.wait.call_args.args
-    (flush_s,) = flush.join.call_args.args
+    flush_s = bare.allocate_lock.return_value.acquire.call_args.kwargs["timeout"]
     assert count_s + flush_s == 30.0
     assert ends == [128 + signal.SIGTERM]
-
-
-def test_a_second_count_does_not_end_the_exit_limit(monkeypatch):
-    ends = _record_exits(monkeypatch)
-    limit = services_mod._ExitLimit()
-    limit.start()
-
-    limit.count_down(128 + signal.SIGTERM)
-    limit.count_down(128 + signal.SIGINT)
-
-    assert _until(lambda: len(ends) == 2)
-    assert ends == [("flush", 128 + signal.SIGTERM), ("end", 128 + signal.SIGTERM)]
 
 
 @pytest.mark.parametrize("loop_factory", _LOOPS)
@@ -2291,36 +2393,121 @@ def test_a_signal_that_the_loop_ends_before_still_exits_with_its_status(monkeypa
     provider.shutdown.assert_called_once()
 
 
-def test_two_signals_that_python_reports_as_one_still_force_quit(monkeypatch):
-    """Python runs one handler for two signals in one C call, and the loop runs two callbacks."""
+def test_a_signal_at_the_end_of_the_block_ends_the_program_there():
+    """The loop runs no callback before the block ends, so the end of the block raises."""
+    _install_stub_services()
+    install_engine_lifecycle_hooks()
+    went_on: list[bool] = []
+
+    async def serve() -> None:
+        with loop_takes_signals(asyncio.get_running_loop()):
+            signal.raise_signal(signal.SIGTERM)
+        went_on.append(True)
+
+    with pytest.raises(SystemExit) as raised, asyncio.Runner() as runner:
+        runner.run(serve())
+    _join_teardown()
+
+    assert raised.value.code == 128 + signal.SIGTERM
+    assert went_on == []
+
+
+@_POSIX_LOOP
+def test_a_second_hangup_in_a_loop_joins_the_stop_of_the_first(monkeypatch):
+    provider = _install_stub_services()
+    forced: list[int] = []
+    monkeypatch.setattr(services_mod, "_force_quit_from_handler", forced.append)
+    install_engine_lifecycle_hooks()
+    watched = _record_watched_signals(monkeypatch)
+
+    async def serve() -> None:
+        with loop_takes_signals(asyncio.get_running_loop()):
+            signal.raise_signal(signal.SIGHUP)
+            signal.raise_signal(signal.SIGHUP)
+
+    with pytest.raises(SystemExit) as raised, asyncio.Runner() as runner:
+        runner.run(serve())
+    # The loop has ended, so the plain handler takes this one.
+    signal.raise_signal(signal.SIGHUP)
+    _join_teardown()
+
+    assert raised.value.code == 128 + signal.SIGHUP
+    assert watched == [signal.SIGHUP, signal.SIGHUP]
+    assert forced == []
+    provider.shutdown.assert_called_once()
+
+
+@_POSIX_LOOP
+def test_a_second_hangup_with_no_loop_watch_still_force_quits(monkeypatch):
+    """``serve`` keeps its own exit."""
     _install_stub_services()
     forced: list[int] = []
     monkeypatch.setattr(services_mod, "_force_quit_from_handler", forced.append)
     install_engine_lifecycle_hooks()
-    lifecycle = services_mod._lifecycle
 
-    lifecycle.on_signal_in_loop(signal.SIGTERM, None)
     with pytest.raises(SystemExit):
-        lifecycle.on_loop_signal(signal.SIGTERM)
-    after_one = list(forced)
-    lifecycle.on_loop_signal(signal.SIGTERM)
+        signal.raise_signal(signal.SIGHUP)
+    signal.raise_signal(signal.SIGHUP)
     _join_teardown()
 
-    assert after_one == []
-    assert forced == [128 + signal.SIGTERM]
+    assert forced == [128 + signal.SIGHUP]
 
 
-def test_a_signal_that_only_the_loop_saw_stops_the_process():
-    """A signal between the loop's handler and the plain one reaches only the callback."""
+@_POSIX_LOOP
+def test_a_lost_terminal_ends_the_loop_and_the_hangup_after_it_joins(monkeypatch, caplog):
+    """The loss is no signal, so the first real hangup does not count as a second one."""
     provider = _install_stub_services()
+    forced: list[int] = []
+    monkeypatch.setattr(services_mod, "_force_quit_from_handler", forced.append)
     install_engine_lifecycle_hooks()
+    master, slave = os.openpty()
 
-    with pytest.raises(SystemExit) as raised:
-        services_mod._lifecycle.on_loop_signal(signal.SIGTERM)
-    _join_teardown()
+    async def serve() -> None:
+        with loop_takes_signals(asyncio.get_running_loop(), terminal=slave):
+            os.close(master)
+            await asyncio.sleep(10)
 
-    assert raised.value.code == 128 + signal.SIGTERM
+    try:
+        with caplog.at_level(logging.INFO, logger="lilbee.app.services"):
+            with pytest.raises(SystemExit) as raised, asyncio.Runner() as runner:
+                runner.run(serve())
+            signal.raise_signal(signal.SIGHUP)
+            _join_teardown()
+    finally:
+        os.close(slave)
+
+    assert raised.value.code == 128 + signal.SIGHUP
+    assert exit_status_after_stop(0) == 128 + signal.SIGHUP
+    assert forced == []
+    assert [rec.getMessage() for rec in caplog.records if "stopping" in rec.getMessage()] == [
+        "The terminal is gone; stopping the engine fleet before exit"
+    ]
     provider.shutdown.assert_called_once()
+
+
+@_POSIX_LOOP
+def test_the_exit_limit_of_a_lost_terminal_has_the_status_of_a_hangup(monkeypatch):
+    """A terminate after the loss joins the stop and leaves its limit alone."""
+    _install_stub_services()
+    ends = _record_exits(monkeypatch)
+    install_engine_lifecycle_hooks()
+    master, slave = os.openpty()
+
+    async def serve() -> None:
+        with loop_takes_signals(asyncio.get_running_loop(), terminal=slave):
+            os.close(master)
+            await asyncio.sleep(10)
+
+    try:
+        with pytest.raises(SystemExit), asyncio.Runner() as runner:
+            runner.run(serve())
+        signal.raise_signal(signal.SIGTERM)
+        _join_teardown()
+        assert _until(lambda: len(ends) == 2)
+    finally:
+        os.close(slave)
+
+    assert ends == [("flush", 128 + signal.SIGHUP), ("end", 128 + signal.SIGHUP)]
 
 
 def test_the_thread_seam_lists_the_running_threads():
