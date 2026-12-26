@@ -817,12 +817,31 @@ def delete_tree(path: Path) -> bool:
     else:
         shutil.rmtree(path, onerror=hook)  # pragma: no cover - Python 3.11
     if os.path.lexists(path):
-        if os.access(path.parent, os.W_OK):
-            log.warning(_STAYS, path)
-        else:
-            log.warning(_READ_ONLY, path.parent, path)
+        _warn_stays(path)
         return False
     return True
+
+
+def _warn_stays(path: Path) -> None:
+    """Log that *path* stays, and name the folder to make writable."""
+    if os.access(path.parent, os.W_OK):
+        log.warning(_STAYS, path)
+    else:
+        log.warning(_READ_ONLY, path.parent, path)
+
+
+def _retire(aside: Path) -> Path | None:
+    """Give a set-aside build a trash name before its delete; None when it stays whole.
+
+    No start restores a trash name, so a delete that stops part way cannot come back.
+    """
+    trash = aside.with_name(scratch_name(_TRASH_PREFIX))
+    try:
+        aside.rename(trash)
+    except OSError:
+        _warn_stays(aside)
+        return None
+    return trash
 
 
 def _clean_up(folder: Path) -> None:
@@ -880,10 +899,10 @@ def _move_aside(build: Path, retry: str) -> Path:
 
 
 def _restore_aside(aside: Path) -> bool:
-    """Give a complete build that was moved aside its name back.
+    """Give a build that was moved aside its name back.
 
-    False when a build has the name or a part of the folder is gone. A read that fails does
-    not prove a part is gone, so that folder gets its name back.
+    False when a build has the name, or the folder has no record or no server it can run.
+    A read that fails proves neither, so that folder gets its name back.
     """
     build = aside.with_name(aside.name[len(_ASIDE_PREFIX) + _SCRATCH_ID_CHARS + 1 :])
     if os.path.lexists(build):
@@ -1151,7 +1170,9 @@ class EngineStore:
         except OSError:
             aside.rename(final)
             raise
-        _clean_up(aside)
+        trash = _retire(aside)
+        if trash is not None:
+            _clean_up(trash)
 
     def _inside_root(self, path: Path) -> Path:
         """*path* when it is a real entry under the engines root, else StorePathError."""
@@ -1270,7 +1291,7 @@ class EngineStore:
     def sweep(self) -> list[Path]:
         """Remove stage, trash, download and aged partial folders that no live install holds.
 
-        A complete build that a stopped replace left aside gets its name back first.
+        A build that a stopped replace left aside gets its name back first.
 
         Never raises. The engine lock says who is live: an installer holds it from its stage
         folder to the rename, and a download holds a lock named for its folder. A folder whose
@@ -1323,18 +1344,18 @@ class EngineStore:
         return [scratch] if gone else []
 
     def _sweep_engine(self, engine: Path) -> list[Path]:
-        """Restore a complete build left aside, then delete the stage, trash and aside
-        entries of one engine folder; a link is unlinked."""
+        """Restore a build left aside, then delete the stage, trash and aside entries of
+        one engine folder; a link is unlinked."""
         try:
             with file_lock(self.root / LOCK_DIR / engine.name, _NO_WAIT_S):
-                leftovers = []
+                leftovers: list[Path | None] = []
                 for entry in _entries(engine, engine.name):
                     child = engine / entry.name
-                    if entry.name.startswith(_ASIDE_PREFIX) and _restore_aside(child):
-                        continue
-                    if entry.name.startswith((STAGE_PREFIX, _TRASH_PREFIX, _ASIDE_PREFIX)):
+                    if entry.name.startswith((STAGE_PREFIX, _TRASH_PREFIX)):
                         leftovers.append(child)
-                return [child for child in leftovers if delete_tree(child)]
+                    elif entry.name.startswith(_ASIDE_PREFIX) and not _restore_aside(child):
+                        leftovers.append(_retire(child))
+                return [child for child in leftovers if child is not None and delete_tree(child)]
         except FileLockUnavailableError:
             return []
 

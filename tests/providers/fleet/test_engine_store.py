@@ -1448,7 +1448,7 @@ def test_a_replace_that_cannot_delete_the_old_build_installs_the_new_one(
     real = engine_store.delete_tree
 
     def delete_unless_old(path: Path) -> bool:
-        if path.name.startswith(".old-"):
+        if path.name.startswith(".trash-"):
             raise OSError("cannot delete")
         return real(path)
 
@@ -1657,6 +1657,95 @@ def test_the_next_start_restores_a_set_aside_build_it_cannot_read(
         assert names(store.root / "fx") == ["1-cpu"]
     finally:
         (store.root / "fx" / "1-cpu" / RECORD_NAME).chmod(0o644)
+
+
+_LIBRARY = "bin/liba.so"
+
+
+def _stop_in_the_delete_of_the_old_build(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Delete the library of the old build, then stop the process."""
+    real = engine_store.delete_tree
+
+    def delete(path: Path) -> bool:
+        if not path.name.startswith((".old-", ".trash-")):
+            return real(path)
+        (path / _LIBRARY).unlink()
+        raise _Stopped()
+
+    monkeypatch.setattr(engine_store, "delete_tree", delete)
+
+
+@pytest.fixture
+def two_packs(store: EngineStore, tmp_path: Path) -> tuple[Path, str]:
+    """Install a build with a library, then make a second pack of the same version."""
+    old = tmp_path / "old.tar.gz"
+    store.install_from_archive(pin(make_pack(old, extra=[program(_LIBRARY, "old")])), old)
+    new = tmp_path / "new.tar.gz"
+    return new, make_pack(new, extra=[program(_LIBRARY, "new")])
+
+
+def test_a_replace_that_stops_in_its_delete_leaves_no_build_to_restore(
+    store: EngineStore, two_packs: tuple[Path, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path, sha = two_packs
+    with monkeypatch.context() as patched:
+        _stop_in_the_delete_of_the_old_build(patched)
+        with pytest.raises(_Stopped):
+            store.install_from_archive(pin(sha), path)
+
+    store.remove("fx", "1", "cpu", in_use=lambda *_name: False)
+    store.sweep()
+
+    assert names(store.root / "fx") == []
+
+
+def test_a_start_that_stops_in_the_delete_of_an_old_build_leaves_no_build_to_restore(
+    store: EngineStore,
+    two_packs: tuple[Path, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path, sha = two_packs
+    old = tmp_path / "old-build"
+    shutil.copytree(store.root / "fx" / "1-cpu", old)
+    store.install_from_archive(pin(sha), path)
+    old.rename(store.root / "fx" / ".old-0123abcd-1-cpu")
+    with monkeypatch.context() as patched:
+        _stop_in_the_delete_of_the_old_build(patched)
+        with pytest.raises(_Stopped):
+            store.sweep()
+
+    store.remove("fx", "1", "cpu", in_use=lambda *_name: False)
+    store.sweep()
+
+    assert names(store.root / "fx") == []
+
+
+def test_an_old_build_that_cannot_take_a_trash_name_stays_whole(
+    store: EngineStore,
+    two_packs: tuple[Path, str],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    path, sha = two_packs
+    real = Path.rename
+
+    def rename(source: Path, target: Path) -> Path:
+        if Path(target).name.startswith(".trash-"):
+            raise PermissionError("held")
+        return real(source, target)
+
+    monkeypatch.setattr(Path, "rename", rename)
+    with caplog.at_level("WARNING"):
+        store.install_from_archive(pin(sha), path)
+        swept = store.sweep()
+
+    [aside] = [p for p in (store.root / "fx").iterdir() if p.name.startswith(".old-")]
+    assert swept == []
+    assert (aside / _LIBRARY).read_text(encoding="utf-8") == "old"
+    assert [b.sha256 for b in store.installed()] == [sha]
+    stays = f"lilbee cannot delete {aside}. Correct its permissions; the next start removes it."
+    assert caplog.messages == [stays, stays]
 
 
 def rewrite_record(build: Path, binary: str) -> None:
