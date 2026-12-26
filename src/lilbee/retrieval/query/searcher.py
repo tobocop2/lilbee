@@ -8,6 +8,7 @@ import re
 from collections.abc import Callable, Generator
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import copy_context
+from dataclasses import replace
 from enum import StrEnum
 from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
@@ -87,6 +88,7 @@ from lilbee.retrieval.query.intent import (
     IntentKind,
     QueryIntent,
     RequestIntent,
+    confirms,
     contains_reference,
     document_references,
     intent_prompt,
@@ -94,6 +96,7 @@ from lilbee.retrieval.query.intent import (
     matches_stored_title,
     matches_title,
     parse_llm_intent,
+    total_sources_checks,
 )
 from lilbee.retrieval.query.memory import format_memory_block, memory_to_chunk
 from lilbee.retrieval.query.neighbors import NeighborCache, expand_neighbors
@@ -1750,9 +1753,31 @@ class Searcher:
             log.debug("Intent classification failed; searching as topical", exc_info=True)
             return QueryIntent()
         parsed = parse_llm_intent(response.text, now)
-        if parsed.aggregate is not None:
-            log.info("LLM intent route: %s for %r", parsed.aggregate.kind.value, question)
+        aggregate = parsed.aggregate
+        if (
+            aggregate is not None
+            and aggregate.kind is IntentKind.TOTAL_SOURCES
+            and not self._confirms_total_sources(question)
+        ):
+            return replace(parsed, aggregate=None)
+        if aggregate is not None:
+            log.info("LLM intent route: %s for %r", aggregate.kind.value, question)
         return parsed
+
+    def _confirms_total_sources(self, question: str) -> bool:
+        """Whether both yes/no calls confirm a whole-library count; a failed call does not."""
+        # A model that reasons anyway needs the classification's room to reach its answer.
+        options = self._repeatable_options(INTENT_CLASSIFY_MAX_TOKENS, temperature=0.0)
+        try:
+            return all(
+                confirms(
+                    self._provider.chat(messages, stream=False, options=options, internal=True).text
+                )
+                for messages in total_sources_checks(question)
+            )
+        except Exception:
+            log.debug("Count confirmation failed; searching as topical", exc_info=True)
+            return False
 
     def skip_retrieval(self) -> bool:
         """Whether this turn should bypass RAG: chat-only mode or no embedder."""
