@@ -460,7 +460,8 @@ to run at any time.
 A stop signal, such as `kill` or the hangup of a closed terminal, makes the TUI,
 `lilbee mcp` and `lilbee acp` stop the engine and exit within 30 seconds. On
 Linux and macOS the TUI also exits when its terminal is gone and no signal
-arrives. A second signal ends lilbee at once, but repeated hangups count as one.
+arrives. A second signal ends lilbee at once, or within 2 seconds if nothing reads
+its error output. Repeated hangups count as one.
 If an engine needs longer to stop, lilbee exits first and the engine ends about a
 second later. If the exit cuts a sync, the next sync does the rest.
 

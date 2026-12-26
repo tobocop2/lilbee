@@ -34,6 +34,7 @@ from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import StrEnum
+from functools import partial
 from typing import TYPE_CHECKING, Any, NoReturn, TypeVar
 
 from lilbee.runtime.add_registry import AddRegistry
@@ -973,13 +974,8 @@ class _EngineLifecycle:
 
     def _end_at_the_limit(self) -> None:
         """End the process with the status of the event that began the stop."""
-        # The flush can wait for a log lock that the blocked thread holds, so it gets a bound.
-        flush = threading.Thread(
-            target=_exit_now, args=(self._limit_status, _LIMIT_NOTE), name="exit-flush", daemon=True
-        )
-        flush.start()
-        flush.join(_EXIT_FLUSH_S)
-        os._exit(self._limit_status)
+        # The flush can wait for a log lock that the blocked thread holds.
+        _end_within_bound(self._limit_status, partial(_exit_now, self._limit_status, _LIMIT_NOTE))
 
     def stop_for_parent_death(self) -> None:
         """Run the SIGTERM handler on the main thread, unless a signal already started the stop.
@@ -1016,7 +1012,7 @@ class _EngineLifecycle:
     def _record(self, signum: int) -> None:
         """Queue the stop and keep the exit that it owes; a handler or the watch may run it.
 
-        It starts no thread, takes no lock and logs nothing: a signal can land
+        It takes no lock of another thread and logs nothing: a signal can land
         while the main thread holds one of threading's own locks. A second
         routed signal ends the process at once: the exit after the first one
         joins the executor threads, and a stuck worker never ends that join.
@@ -1080,7 +1076,7 @@ _EXIT_LIMIT_S = 30.0
 """Seconds from a signal that a loop took to the end of the process, whatever it waits for."""
 
 _EXIT_FLUSH_S = 2.0
-"""Seconds of the limit kept for the note and the log flush."""
+"""Seconds that the note and the log flush of an end may take; the limit keeps them back."""
 
 _LIMIT_NOTE = "lilbee: the stop took too long; exiting now.\n"
 
@@ -1129,13 +1125,39 @@ def _kill_worker_processes() -> None:
             worker.kill()
 
 
-def _force_quit_from_handler(status: int) -> None:
-    """End the process with *status* from a signal handler: a bare write of the note to fd 2."""
-    _kill_worker_processes()
-    exit_removals.remove_all()
+def _end_within_bound(status: int, last_words: Callable[[], None]) -> None:
+    """End the process with *status* after *last_words*, or after the bound if they hang.
+
+    A signal handler may run it: ``threading.Thread`` takes a lock that the interrupted
+    thread can hold, and a bare thread takes none.
+    """
+    done = _thread.allocate_lock()
+    done.acquire()
+
+    def speak() -> None:
+        try:
+            last_words()
+        finally:
+            done.release()
+
+    # No thread starts while the interpreter shuts down.
+    with suppress(RuntimeError):
+        _thread.start_new_thread(speak, ())
+        done.acquire(timeout=_EXIT_FLUSH_S)
+    os._exit(status)
+
+
+def _write_force_quit_note() -> None:
+    """Write the note to fd 2 with no lock; stderr may already be gone."""
     with suppress(OSError):
         os.write(2, _FORCE_QUIT_NOTE_BYTES)
-    os._exit(status)
+
+
+def _force_quit_from_handler(status: int) -> None:
+    """End the process with *status* from a signal handler; a full stderr does not hold it."""
+    _kill_worker_processes()
+    exit_removals.remove_all()
+    _end_within_bound(status, _write_force_quit_note)
 
 
 def force_quit_from_handler() -> None:

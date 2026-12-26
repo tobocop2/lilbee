@@ -385,6 +385,105 @@ def test_the_handler_force_quit_exits_when_fd_2_is_gone(monkeypatch):
     assert exits == [128 + signal.SIGTERM]
 
 
+def test_a_force_quit_does_not_wait_for_a_stderr_that_nobody_reads(monkeypatch):
+    release = threading.Event()
+    written: list[bool] = []
+    exits: list[tuple[int, bool]] = []
+
+    def hang(_fd: int, data: bytes) -> int:
+        release.wait(5)
+        written.append(True)
+        return len(data)
+
+    monkeypatch.setattr(services_mod, "_EXIT_FLUSH_S", 0.2)
+    monkeypatch.setattr(services_mod.os, "write", hang)
+    monkeypatch.setattr(services_mod.os, "_exit", lambda code: exits.append((code, bool(written))))
+
+    services_mod._force_quit_from_handler(128 + signal.SIGTERM)
+    release.set()
+
+    assert exits == [(128 + signal.SIGTERM, False)]
+    assert _until(lambda: written == [True])
+
+
+def test_a_force_quit_ends_the_process_when_no_thread_can_start(monkeypatch):
+    exits: list[int] = []
+    bare = MagicMock()
+    bare.start_new_thread.side_effect = RuntimeError("can't start new thread")
+    monkeypatch.setattr(services_mod, "_thread", bare)
+    monkeypatch.setattr(services_mod.os, "_exit", exits.append)
+
+    services_mod._force_quit_from_handler(128 + signal.SIGTERM)
+
+    assert exits == [128 + signal.SIGTERM]
+
+
+_FULL_STDERR_CHILD = """
+import asyncio
+import os
+import queue
+import sys
+
+from lilbee.app import services
+
+services._EXIT_LIMIT_S = 3.0
+services._EXIT_FLUSH_S = 0.5
+
+
+def fill_stderr() -> None:
+    _reader, writer = os.pipe()
+    os.set_blocking(writer, False)
+    for size in (65536, 1):
+        try:
+            while True:
+                os.write(writer, b"x" * size)
+        except BlockingIOError:
+            pass
+    os.set_blocking(writer, True)
+    os.dup2(writer, 2)
+
+
+async def main() -> None:
+    with services.loop_takes_signals(asyncio.get_running_loop()):
+        fill_stderr()
+        print("ready", flush=True)
+        full = queue.Queue(maxsize=1)
+        full.put(None)
+        full.put(None)
+
+
+services.install_engine_lifecycle_hooks()
+asyncio.run(main())
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows ends a process on a sent SIGTERM")
+@pytest.mark.parametrize(
+    "names",
+    [("SIGTERM",), ("SIGTERM", "SIGTERM"), ("SIGTERM", "SIGHUP")],
+    ids=["one", "terminate-twice", "terminate-then-hangup"],
+)
+def test_a_full_stderr_and_a_blocked_main_thread_do_not_hold_the_end(tmp_path, names):
+    """A client that starts ``lilbee mcp`` and never reads its stderr reaches this state."""
+    script = tmp_path / "full_stderr.py"
+    script.write_text(_FULL_STDERR_CHILD, encoding="utf-8")
+    child = subprocess.Popen(
+        [sys.executable, str(script)], env=clean_env(tmp_path), stdout=subprocess.PIPE
+    )
+    try:
+        assert child.stdout is not None
+        assert child.stdout.readline() == b"ready\n"
+        for name in names:
+            child.send_signal(signal.Signals[name])
+            time.sleep(0.5)
+        status = child.wait(timeout=20)
+    finally:
+        child.kill()
+        child.communicate()
+
+    assert status == 128 + signal.Signals[names[-1]]
+
+
 def test_a_ctrl_c_after_the_server_hook_is_gone_joins_the_stop_without_raising():
     """A stuck lifespan leaves the hook cleared; the press must not raise into the loop."""
     provider = _install_stub_services()
@@ -2077,14 +2176,14 @@ def test_the_count_and_the_flush_of_the_exit_limit_take_30_seconds(monkeypatch):
     monkeypatch.setattr(services_mod, "StopWatch", watch)
     services_mod._lifecycle.make_watch(MagicMock(), None)
     (_loop, _signals, actions, count_s, _terminal) = watch.call_args.args
-    flush = MagicMock()
-    monkeypatch.setattr(services_mod.threading, "Thread", MagicMock(return_value=flush))
+    bare = MagicMock()
+    monkeypatch.setattr(services_mod, "_thread", bare)
     monkeypatch.setattr(services_mod.os, "_exit", ends.append)
     monkeypatch.setattr(services_mod._lifecycle, "_limit_status", 128 + signal.SIGTERM)
 
     actions.end_process()
 
-    (flush_s,) = flush.join.call_args.args
+    flush_s = bare.allocate_lock.return_value.acquire.call_args.kwargs["timeout"]
     assert count_s + flush_s == 30.0
     assert ends == [128 + signal.SIGTERM]
 
@@ -2353,14 +2452,11 @@ def test_a_lost_terminal_ends_the_loop_and_the_hangup_after_it_joins(monkeypatch
             await asyncio.sleep(10)
 
     try:
-        with (
-            caplog.at_level(logging.INFO, logger="lilbee.app.services"),
-            pytest.raises(SystemExit) as raised,
-            asyncio.Runner() as runner,
-        ):
-            runner.run(serve())
-        signal.raise_signal(signal.SIGHUP)
-        _join_teardown()
+        with caplog.at_level(logging.INFO, logger="lilbee.app.services"):
+            with pytest.raises(SystemExit) as raised, asyncio.Runner() as runner:
+                runner.run(serve())
+            signal.raise_signal(signal.SIGHUP)
+            _join_teardown()
     finally:
         os.close(slave)
 
