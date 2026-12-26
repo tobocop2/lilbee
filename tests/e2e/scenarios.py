@@ -28,7 +28,7 @@ FIXTURE_DIR = HERE / "fixtures" / "data"
 ISSUE_REF = re.compile(r"#[1-9]\d*")
 ENGINE_CELL_RECIPE = "engine-cell"
 RECIPES = frozenset({ENGINE_CELL_RECIPE})
-SETUP_KEYS = frozenset({"data", "config", "env", "files", "chat"})
+SETUP_KEYS = frozenset({"data", "config", "env", "files", "chat", "hub"})
 SCENARIO_KEYS = frozenset(
     {
         "id",
@@ -50,7 +50,17 @@ CLI_STEP_KEYS = frozenset(
 )
 WATCH_KEYS = frozenset({"argv", "contains"})
 TUI_STEP_KEYS = frozenset(
-    {"kind", "argv", "keys", "wait_for", "wait_gone", "timeout", "size", "expect", "known_gap"}
+    {
+        "kind",
+        "argv",
+        "keys",
+        "wait_for",
+        "wait_gone",
+        "timeout",
+        "size",
+        "expect",
+        "known_gap",
+    }
 )
 SERVE_STEP_KEYS = frozenset({"kind", "port", "timeout", "args", "expect"})
 SERVE_EXPECT_KEYS = frozenset({"log_contains"})
@@ -87,6 +97,14 @@ class StepKind(StrEnum):
     SERVE = "serve"
     HTTP = "http"
     WRITE = "write"
+
+
+class HubSource(StrEnum):
+    """Where the Hub requests of a scenario go."""
+
+    RECORDED = "recorded"
+    # The real Hub: a scenario that pulls model weights, which no recording holds.
+    LIVE = "live"
 
 
 class JsonOp(StrEnum):
@@ -192,6 +210,7 @@ class Setup:
     files: tuple[str, ...] = ()
     # Start the scripted chat server and point the chat model at it.
     chat: ChatMode | None = None
+    hub: HubSource = HubSource.RECORDED
 
 
 @dataclass(frozen=True)
@@ -446,12 +465,17 @@ def _setup(raw: dict[str, Any], where: str) -> Setup:
         chat = ChatMode(raw["chat"]) if "chat" in raw else None
     except ValueError as exc:
         raise ScenarioError(f"{where}: chat must be cited or uncited") from exc
+    try:
+        hub = HubSource(raw.get("hub", HubSource.RECORDED))
+    except ValueError as exc:
+        raise ScenarioError(f"{where}: hub must be recorded or live") from exc
     return Setup(
         data=data,
         config=dict(raw.get("config", {})),
         env={str(k): str(v) for k, v in raw.get("env", {}).items()},
         files=files,
         chat=chat,
+        hub=hub,
     )
 
 

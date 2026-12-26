@@ -9,8 +9,15 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import restore_real_home
-from tests.e2e.driver import CellSkipped, Install, StepFailure, run_scenario
-from tests.e2e.scenarios import Scenario, load_scenarios
+from tests.e2e.driver import (
+    CellSkipped,
+    Install,
+    StepFailure,
+    run_scenario,
+    scenario_folder_name,
+)
+from tests.e2e.hub import RecordedHub
+from tests.e2e.scenarios import HubSource, Scenario, load_scenarios
 
 INSTALL_ENV = "LILBEE_E2E_INSTALL"
 FROZEN_ENV = "LILBEE_E2E_FROZEN"
@@ -31,6 +38,19 @@ def _install() -> Install:
     pytest.skip(f"set {INSTALL_ENV} to source or frozen to run the scenarios")
 
 
+def _run(scenario: Scenario, install: Install, out: Path) -> None:
+    """Run one scenario, against the recorded Hub unless it needs the real one."""
+    # An engine cell pulls its models, so it takes the real Hub.
+    if scenario.recipe is not None or scenario.setup.hub is HubSource.LIVE:
+        run_scenario(scenario, install, out)
+        return
+    with RecordedHub(out / "hub" / scenario_folder_name(scenario)) as hub:
+        try:
+            run_scenario(scenario, install, out, process_extra=hub.env)
+        finally:
+            hub.check()
+
+
 @pytest.mark.timeout(SCENARIO_TIMEOUT)
 @pytest.mark.parametrize(
     "scenario",
@@ -41,11 +61,11 @@ def test_scenario(scenario: Scenario, tmp_path: Path, monkeypatch: pytest.Monkey
     # The suite points HOME at a scratch folder. An engine cell needs the real one: engines and
     # models are installed once for the machine, and the product reads them from there.
     restore_real_home(monkeypatch)
-    # The suite also sets offline mode for the Hugging Face client; a model pull needs the network.
+    # The suite also sets offline mode for the Hugging Face client; a scenario needs its requests.
     monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
     out = Path(os.environ.get(OUT_ENV, str(tmp_path)))
     try:
-        run_scenario(scenario, _install(), out)
+        _run(scenario, _install(), out)
     except CellSkipped as skipped:
         pytest.skip(str(skipped))
     except StepFailure as failure:

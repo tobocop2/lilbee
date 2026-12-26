@@ -540,6 +540,7 @@ class Run:
         data: Path | None = None,
         fixtures: Path = FIXTURE_DIR,
         corpus: Path = CORPUS_DIR,
+        process_extra: dict[str, str] | None = None,
     ) -> None:
         self.scenario = scenario
         self.install = install
@@ -561,7 +562,8 @@ class Run:
                     self.chat.stop()
                 raise
         self.data = data
-        env = {key: expand_env_value(value, data) for key, value in setup.env.items()}
+        scenario_env = {key: expand_env_value(value, data) for key, value in setup.env.items()}
+        env = {**(process_extra or {}), **scenario_env}
         self.cli = Cli(install, self.data, env)
         self.tui = open_terminal(
             install.executable,
@@ -945,8 +947,12 @@ def run_scenario(
     out: Path,
     fixtures: Path = FIXTURE_DIR,
     corpus: Path = CORPUS_DIR,
+    process_extra: dict[str, str] | None = None,
 ) -> None:
-    """Run every step of a scenario; raise a failure that names the evidence folder."""
+    """Run every step of a scenario; raise a failure that names the evidence folder.
+
+    `process_extra` is added to the environment of every lilbee process; the scenario's own wins.
+    """
     if scenario.host == HostKind.WINDOWS_NVIDIA and not runs_windows_cells():
         raise NotSupportedYet(
             f"{scenario.id}: the {HostKind.WINDOWS_NVIDIA} cells run on a Windows host"
@@ -965,6 +971,7 @@ def run_scenario(
         scenario.setup,
         fixtures=fixtures,
         corpus=corpus,
+        process_extra=process_extra,
     )
     try:
         run.run_steps(scenario.steps)

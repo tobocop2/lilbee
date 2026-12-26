@@ -14,6 +14,7 @@ from tests.e2e import scenarios
 from tests.e2e.engine_matrix import HostKind
 from tests.e2e.scenarios import (
     FileCheck,
+    HubSource,
     JsonOp,
     Scenario,
     ScenarioError,
@@ -323,6 +324,13 @@ def test_a_terminal_step_reads_the_exit_status_and_the_open_issue_it_shows() -> 
         SOURCE,
     )
     assert (plain.steps[0].exit_rc, plain.steps[0].known_gap) == (None, "#1")
+
+
+def test_a_setup_takes_the_recorded_hub_unless_it_names_the_live_one() -> None:
+    assert parse_scenario(_raw(), SOURCE).setup.hub is HubSource.RECORDED
+    assert parse_scenario(_raw(setup={"hub": "live"}), SOURCE).setup.hub is HubSource.LIVE
+    with pytest.raises(ScenarioError, match="hub must be recorded or live"):
+        parse_scenario(_raw(setup={"hub": "offline"}), SOURCE)
 
 
 def test_a_step_that_waits_for_a_text_to_leave_needs_keys_and_the_text() -> None:

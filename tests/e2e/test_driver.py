@@ -682,6 +682,15 @@ def test_a_known_gap_step_passes_while_it_fails_and_fails_once_it_passes(tmp_pat
         run_scenario(_scenario(shows, fixed, end), install, tmp_path / "fixed")
 
 
+@needs_tmux
+def test_the_extra_environment_reaches_the_program_and_the_scenario_wins(tmp_path: Path) -> None:
+    install = Install(Target.SOURCE, Path(sys.executable))
+    program = "import os; print(os.environ['A'], os.environ['B']); input()"
+    step = Step(kind=StepKind.TUI, argv=("-c", program), wait_for="extra scenario", timeout=20)
+    scenario = replace(_scenario(step), setup=Setup(env={"B": "scenario"}))
+    run_scenario(scenario, install, tmp_path, process_extra={"A": "extra", "B": "extra"})
+
+
 def test_the_json_ops_filled_and_includes() -> None:
     doc = {"answer": "text", "empty": "", "none": [], "rows": [{"a": 1, "b": 2}, {"a": 3}]}
     assert json_problem(doc, JsonCheck("answer", JsonOp.FILLED)) is None

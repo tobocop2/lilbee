@@ -1,0 +1,131 @@
+"""The recorded Hugging Face Hub of the scenarios: a mitmproxy that answers from a folder.
+
+Only the Hub's hosts are intercepted; every other host is passed through. A request with no
+recorded answer is refused and fails the scenario with its URL.
+
+A run with ``LILBEE_E2E_HUB_RECORD=1`` and no Hugging Face token records each request that
+the folder lacks. To record every answer again, delete ``tests/e2e/fixtures/hub`` first, then
+change the model names that the scenarios expect to the ones that the new answers list.
+"""
+
+from __future__ import annotations
+
+import os
+import socket
+import subprocess
+import time
+from pathlib import Path
+from types import TracebackType
+
+import certifi
+
+from tests.e2e.hub_store import DIR_ENV, FAILURES_ENV, HUB_HOSTS
+from tests.e2e.scenarios import FIXTURE_DIR, HERE
+from tests.e2e.terminal import POLL_PAUSE, StepFailure
+
+HUB_DIR = FIXTURE_DIR.parent / "hub"
+ADDON = HERE / "hub_addon.py"
+# `uv tool run` keeps the proxy and its dependencies out of the project's lock.
+PROXY_COMMAND = ("uv", "tool", "run", "--from", "mitmproxy==12.3.2", "mitmdump")
+START_TIMEOUT = 300.0
+STOP_TIMEOUT = 30.0
+LOOPBACK = "127.0.0.1"
+CA_NAME = "mitmproxy-ca-cert.pem"
+
+
+def _free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind((LOOPBACK, 0))
+        return probe.getsockname()[1]
+
+
+class RecordedHub:
+    """A proxy for the run of one scenario; `env` sends lilbee's Hub requests to it."""
+
+    def __init__(self, work: Path, folder: Path = HUB_DIR) -> None:
+        self._work = work
+        self._folder = folder
+        self._failures = work / "hub-failures.txt"
+        self._process: subprocess.Popen[bytes] | None = None
+        self.env: dict[str, str] = {}
+
+    def __enter__(self) -> RecordedHub:
+        self._work.mkdir(parents=True, exist_ok=True)
+        self._failures.write_text("", encoding="utf-8")
+        port = _free_port()
+        confdir = self._work / "proxy"
+        command = [
+            *PROXY_COMMAND,
+            "--listen-host",
+            LOOPBACK,
+            "--listen-port",
+            str(port),
+            "--set",
+            f"confdir={confdir}",
+            "--set",
+            "connection_strategy=lazy",
+            "--allow-hosts",
+            HUB_HOSTS,
+            "--scripts",
+            str(ADDON),
+        ]
+        env = {
+            **os.environ,
+            DIR_ENV: str(self._folder),
+            FAILURES_ENV: str(self._failures),
+        }
+        log = self._work / "hub-proxy.log"
+        with log.open("wb") as sink:
+            self._process = subprocess.Popen(command, env=env, stdout=sink, stderr=sink)
+        self._wait_for(port, log)
+        bundle = self._work / "ca-bundle.pem"
+        authority = (confdir / CA_NAME).read_bytes()
+        bundle.write_bytes(Path(certifi.where()).read_bytes() + authority)
+        proxy = f"http://{LOOPBACK}:{port}"
+        local = f"{LOOPBACK},localhost"
+        self.env = {
+            "HTTPS_PROXY": proxy,
+            "https_proxy": proxy,
+            "NO_PROXY": local,
+            "no_proxy": local,
+            "SSL_CERT_FILE": str(bundle),
+            # The other transfer protocol of the Hub client does not go through the proxy.
+            "HF_HUB_DISABLE_XET": "1",
+        }
+        return self
+
+    def _wait_for(self, port: int, log: Path) -> None:
+        assert self._process is not None
+        deadline = time.monotonic() + START_TIMEOUT
+        while self._process.poll() is None and time.monotonic() < deadline:
+            try:
+                socket.create_connection((LOOPBACK, port), timeout=1).close()
+                return
+            except OSError:
+                time.sleep(POLL_PAUSE)
+        self._stop()
+        raise StepFailure(f"the Hub proxy did not start: {log.read_text(errors='replace')[-500:]}")
+
+    def _stop(self) -> None:
+        if self._process is None:
+            return
+        self._process.terminate()
+        try:
+            self._process.wait(timeout=STOP_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            self._process.kill()
+            self._process.wait()
+
+    def __exit__(
+        self,
+        kind: type[BaseException] | None,
+        error: BaseException | None,
+        trace: TracebackType | None,
+    ) -> None:
+        self._stop()
+
+    def check(self) -> None:
+        """Fail when a request had no recorded answer, or an answer was not recorded."""
+        lines = sorted(set(self._failures.read_text(encoding="utf-8").splitlines()))
+        if lines:
+            raise StepFailure("the recorded Hub: " + "; ".join(lines))
