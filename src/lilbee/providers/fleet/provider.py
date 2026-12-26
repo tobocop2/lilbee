@@ -272,7 +272,6 @@ class _LazyWarmScope:
 
     def __init__(self, provider: FleetProvider) -> None:
         self._provider = provider
-        self._asked = _configured_model_for(WorkerRole.CHAT)
         self._lease = WarmLease()
         self._answered: list[LlamaServerClient] = []
         self._token: contextvars.Token[list[LlamaServerClient] | None] | None = None
@@ -292,8 +291,6 @@ class _LazyWarmScope:
             stopped = exc is not None and self._provider._request_stopped(exc)
             if self._lease.held and not stopped:
                 self._provider._settle_lazy_warm(None if exc is None else str(exc), self._answered)
-            if exc is None:
-                self._provider._load_answered(WorkerRole.CHAT, self._asked)
         finally:
             self._end()
 
@@ -2898,6 +2895,7 @@ class FleetProvider:
                     load=functools.partial(load_role, role),
                     # One gate for each client, so a new launch or model has the whole limit.
                     count_gate=ChatCountGate(functools.partial(self.role_ready, role)),
+                    on_answer=functools.partial(self._load_answered, role, launch.model),
                 )
                 for launch in role_launches
             ]
@@ -3264,16 +3262,18 @@ class FleetProvider:
     def role_state(self, role: WorkerRole) -> RoleState:
         """Where *role* stands, from the fleet records and its server; it starts nothing."""
         configured = _configured_model_for(role)
-        warm = self._warm_tracker.snapshot() if role is WorkerRole.CHAT else None
+        warm = self._warm_tracker.failure() if role is WorkerRole.CHAT else None
         with self._lock:
             swap = self._swap_for(role)
             owed = role in self._reload_owed
             # A server still up for the previous model does not serve this role yet.
             current = self._serves_configured(role)
             recorded = self._has_failure_record(role) or (
-                warm is not None and warm.phase is WarmPhase.ERROR and warm.model_ref == configured
+                warm is not None and warm.model_ref == configured
             )
         if current and swap is not None and swap.role_ready(role):
+            if recorded:
+                self._load_answered(role, configured)
             return RoleState.RUNNING
         if recorded or (swap is not None and not owed and not swap.answers()):
             return RoleState.FAILED
@@ -4187,12 +4187,10 @@ class FleetProvider:
 
     @contextmanager
     def _load_recorded(self, role: WorkerRole) -> Iterator[None]:
-        """Record a request that fails before *role* loaded; an answer drops the record."""
+        """Record a request that fails before *role* loaded."""
         asked = _configured_model_for(role)
         try:
             yield
-        except NotImplementedError:
-            raise  # the engine has no such route, so it got no request
         except BaseException as exc:
             if not self._request_stopped(exc) and not self.role_ready(role):
                 with self._lock:
@@ -4200,18 +4198,20 @@ class FleetProvider:
                     if _configured_model_for(role) == asked:
                         self._warm_errors[role] = str(exc)
             raise
-        self._load_answered(role, asked)
 
     def _request_stopped(self, exc: BaseException) -> bool:
-        """Whether a shutdown, a cancel or an interrupt ended the request that raised *exc*."""
-        # Only the type of the error tells a cancel or an interrupt from a failure.
-        stopped = isinstance(exc, TaskCancelledError) or not isinstance(exc, Exception)
+        """Whether *exc* says nothing of the load: a shutdown, a cancel or a missing route."""
+        # Only the type of the error tells these ends from a failure; the engine got no
+        # request for a route that it does not have.
+        no_result = (TaskCancelledError, NotImplementedError)
+        stopped = isinstance(exc, no_result) or not isinstance(exc, Exception)
         return stopped or self._shut_down
 
-    def _load_answered(self, role: WorkerRole, asked: str) -> None:
-        """Drop the load failure of *role* once its configured model, *asked*, answered."""
+    def _load_answered(self, role: WorkerRole, model: str) -> None:
+        """Drop the load failure of *role* if *model*, which runs, is its configured model."""
         with self._lock:
-            if _configured_model_for(role) == asked and self._serves_configured(role):
+            configured = canonical_ref(_configured_model_for(role))
+            if canonical_ref(model) == configured and self._serves_configured(role):
                 self._forget_load_failure(role)
 
     def embed(self, texts: list[str]) -> list[Vector]:
@@ -4818,6 +4818,8 @@ class FleetProvider:
         if error is not None and not self.role_ready(WorkerRole.CHAT):
             self._warm_tracker.fail(error)
             return
+        if error is None and self._warm_tracker.failure() is not None:
+            return  # an answer drops the failure, so no engine answered
         self._warm_tracker.ready()
         with self._lock:
             chat = list(self._clients.get(WorkerRole.CHAT, ()))

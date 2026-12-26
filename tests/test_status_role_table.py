@@ -23,6 +23,7 @@ from lilbee.cli.tui.screens.settings import SettingsScreen
 from lilbee.cli.tui.screens.status import StatusScreen
 from lilbee.core.config import cfg
 from lilbee.data.store import SourceSummary
+from lilbee.modelhub.model_info import ModelArchInfo
 from lilbee.providers.fleet import provider as prov_mod
 from lilbee.providers.fleet.engines.choice import EngineAssignment
 from lilbee.providers.fleet.groups import SwapGroup
@@ -95,6 +96,7 @@ class Engines:
         if self.broken:
             raise RuntimeError("the model did not load")
         self.loaded.add(role)
+        self.provider._load_answered(role, MODELS[role])  # as the real client reports it
         return answer
 
     def _warm(self, role: WorkerRole, _client: object) -> None:
@@ -407,6 +409,29 @@ async def test_a_probe_slower_than_the_interval_still_shows(engines: Engines) ->
         engines.probe_s = 1.5 * INTERVAL_S
         engines.loaded.update(ROLES)
         await _shows(pilot, app, _all(RUN))
+
+
+async def test_a_slow_read_of_the_model_details_does_not_stop_the_role_reads(
+    engines: Engines, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = threading.Event()
+
+    def slow() -> ModelArchInfo:
+        release.wait(WAIT_S * 2)
+        return ModelArchInfo()
+
+    monkeypatch.setattr(status, "get_model_architecture", slow)
+    await asyncio.to_thread(engines.build)
+    app = _StatusApp()
+    async with app.run_test(size=(160, 50)) as pilot:
+        try:
+            await _open(pilot, app, engines)
+            engines.loaded.update(ROLES)
+            await _shows(pilot, app, _all(RUN))
+            details = [w for w in app.screen.workers if w.name == status._WORKER_FETCH_ARCH]
+            assert any(worker.is_running for worker in details)
+        finally:
+            release.set()
 
 
 async def test_an_open_screen_reads_again_and_repaints_only_a_change(
