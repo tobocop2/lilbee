@@ -3,7 +3,11 @@
 Only the Hub's hosts are intercepted; every other host is passed through. A request with no
 recorded answer is refused and fails the scenario with its URL.
 
-A run with ``LILBEE_E2E_HUB_RECORD=1`` and no Hugging Face token records each request that
+Each scenario has its own empty Hugging Face folder and no token, so a request that a cached
+file would hide reaches the proxy. A file download is never recorded: a scenario that downloads
+takes the live Hub.
+
+A run with ``LILBEE_E2E_HUB_RECORD=1`` records each request that
 the folder lacks. To record every answer again, delete ``tests/e2e/fixtures/hub`` first, then
 change the model names that the scenarios expect to the ones that the new answers list.
 """
@@ -13,6 +17,7 @@ from __future__ import annotations
 import os
 import socket
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 from types import TracebackType
@@ -30,6 +35,8 @@ PROXY_COMMAND = ("uv", "tool", "run", "--from", "mitmproxy==12.3.2", "mitmdump")
 START_TIMEOUT = 300.0
 STOP_TIMEOUT = 30.0
 LOOPBACK = "127.0.0.1"
+# Each of these can carry a Hugging Face token into a run; an empty value is no token.
+TOKEN_ENV = ("LILBEE_HF_TOKEN", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN")
 CA_NAME = "mitmproxy-ca-cert.pem"
 
 
@@ -83,7 +90,12 @@ class RecordedHub:
         bundle.write_bytes(Path(certifi.where()).read_bytes() + authority)
         proxy = f"http://{LOOPBACK}:{port}"
         local = f"{LOOPBACK},localhost"
+        home = Path(tempfile.mkdtemp(prefix="hf-home-", dir=self._work))
         self.env = {
+            **dict.fromkeys(TOKEN_ENV, ""),
+            "HF_HOME": str(home),
+            "HF_HUB_CACHE": str(home / "hub"),
+            "HF_TOKEN_PATH": str(home / "token"),
             "HTTPS_PROXY": proxy,
             "https_proxy": proxy,
             "NO_PROXY": local,
@@ -124,8 +136,15 @@ class RecordedHub:
     ) -> None:
         self._stop()
 
-    def check(self) -> None:
-        """Fail when a request had no recorded answer, or an answer was not recorded."""
+    def check(self, failure: StepFailure | None = None) -> None:
+        """Fail when a request had no recorded answer, or an answer was not recorded.
+
+        The message starts with `failure`, the failure of the scenario, when there is one.
+        """
         lines = sorted(set(self._failures.read_text(encoding="utf-8").splitlines()))
-        if lines:
-            raise StepFailure("the recorded Hub: " + "; ".join(lines))
+        if not lines:
+            return
+        message = "the recorded Hub: " + "; ".join(lines)
+        if failure is not None:
+            message = f"{failure}; {message}"
+        raise StepFailure(message) from failure

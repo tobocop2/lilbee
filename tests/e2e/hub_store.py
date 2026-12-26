@@ -12,7 +12,7 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
 # What the run tells the proxy: the folder, where to list failures, and whether to record.
 DIR_ENV = "LILBEE_E2E_HUB_DIR"
@@ -20,10 +20,9 @@ FAILURES_ENV = "LILBEE_E2E_HUB_FAILURES"
 RECORD_ENV = "LILBEE_E2E_HUB_RECORD"
 # The hosts whose requests the proxy answers from the folder, as a regular expression.
 HUB_HOSTS = r"(^|\.)(huggingface\.co|hf\.co)(:443)?$"
-# A file host signs each URL; the signature differs between runs and carries the recorder's address.
+# The file downloads of the Hub: its file hosts, and the resolve path of a repository.
 FILE_HOST = re.compile(r"(^|\.)hf\.co$")
-# An answer larger than this is a model download, which no file in the repository holds.
-MAX_BODY = 8 * 1024 * 1024
+RESOLVE_PATH = "/resolve/"
 # Fields of a model that lilbee does not read and that hold most of a listing's bytes.
 UNREAD_FIELDS = frozenset({"chat_template", "chat_template_jinja", "tokenizer_config"})
 # The one field of a model card that lilbee reads.
@@ -55,17 +54,15 @@ class Answer:
     body: bytes
 
 
-def stable_url(url: str) -> str:
-    """The URL without the signature that a file host adds."""
+def request_key(method: str, url: str) -> str:
+    """What names a request: its method and its URL."""
+    return f"{method} {url}"
+
+
+def is_file_download(url: str) -> bool:
+    """True for a URL that returns the bytes of a repository file, not an answer about it."""
     parts = urlsplit(url)
-    if not FILE_HOST.search(parts.hostname or ""):
-        return url
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
-
-
-def request_key(method: str, url: str, range_header: str = "") -> str:
-    """What names a request: its method, its stable URL and the byte range it asks for."""
-    return " ".join(part for part in (method, stable_url(url), range_header) if part)
+    return bool(FILE_HOST.search(parts.hostname or "")) or RESOLVE_PATH in parts.path
 
 
 def answer_path(folder: Path, key: str) -> Path:
@@ -100,15 +97,13 @@ def trimmed(body: bytes, content_type: str) -> bytes:
 
 
 def save(folder: Path, key: str, answer: Answer) -> None:
-    """Write one answer; a rate limit, a server error or a download is refused."""
+    """Write one answer; a file download, a rate limit or a server error is refused."""
+    if is_file_download(key.split(" ")[1]):
+        raise Unrecordable(f"{key} is a file download")
     if answer.status == 429 or answer.status >= 500:
         raise Unrecordable(f"the Hub answered {answer.status} to {key}")
     headers = {k.lower(): v for k, v in answer.headers.items() if k.lower() in KEPT_HEADERS}
-    if "location" in headers:
-        headers["location"] = stable_url(headers["location"])
     body = trimmed(answer.body, headers.get("content-type", ""))
-    if len(body) > MAX_BODY:
-        raise Unrecordable(f"{key} is a download of {len(body)} bytes")
     document = {
         "key": key,
         "status": answer.status,

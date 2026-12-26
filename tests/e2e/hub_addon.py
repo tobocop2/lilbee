@@ -18,10 +18,7 @@ REPLAYED = "replayed"
 
 
 def _key(flow: http.HTTPFlow) -> str:
-    request = flow.request
-    return hub_store.request_key(
-        request.method, request.pretty_url, request.headers.get("range", "")
-    )
+    return hub_store.request_key(flow.request.method, flow.request.pretty_url)
 
 
 def _report(line: str) -> None:

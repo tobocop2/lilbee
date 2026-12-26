@@ -116,7 +116,7 @@ screen_contains = ["Filter models"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["literal:qwen"]
-wait_for = "Qwen4 35B"
+wait_for = "Qwen2.5 1.5B"
 [scenario.steps.expect]
 screen_contains = ["Qwen4 35B", "qwen"]
 screen_not_contains = ["NemoChonk Nano 95B"]

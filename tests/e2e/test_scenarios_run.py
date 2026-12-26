@@ -47,8 +47,10 @@ def _run(scenario: Scenario, install: Install, out: Path) -> None:
     with RecordedHub(out / "hub" / scenario_folder_name(scenario)) as hub:
         try:
             run_scenario(scenario, install, out, process_extra=hub.env)
-        finally:
-            hub.check()
+        except StepFailure as failure:
+            hub.check(failure)
+            raise
+        hub.check()
 
 
 @pytest.mark.timeout(SCENARIO_TIMEOUT)

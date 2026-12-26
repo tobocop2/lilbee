@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import importlib.util
 import sys
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
 from typing import Any, ClassVar
 
 import pytest
@@ -14,7 +16,8 @@ from tests.e2e.scenarios import HubSource, Scenario, Setup, load_scenarios
 from tests.e2e.terminal import StepFailure
 
 LISTING = "https://huggingface.co/api/models?search=GGUF&limit=2"
-SIGNED = "https://cas.gcp.cdn.hf.co/blob/ab?X-Amz-Signature=one&xip=abc"
+FILE_URL = "https://cas.gcp.cdn.hf.co/blob/ab?X-Amz-Signature=one"
+RESOLVE_URL = "https://huggingface.co/a/b/resolve/main/m.gguf"
 
 # A stand-in for mitmdump: it writes the certificate and takes the port.
 FAKE_PROXY = """
@@ -44,20 +47,8 @@ def test_a_recorded_answer_is_read_back_with_only_the_kept_headers(tmp_path: Pat
     assert hub_store.load(tmp_path, hub_store.request_key("GET", LISTING + "&cursor=x")) is None
 
 
-def test_a_range_request_is_not_the_request_for_the_whole_file() -> None:
-    whole = hub_store.request_key("GET", LISTING)
-    assert hub_store.request_key("GET", LISTING, "bytes=0-9") != whole
-    assert hub_store.request_key("HEAD", LISTING) != whole
-
-
-def test_the_signature_of_a_file_host_is_neither_kept_nor_part_of_the_key(tmp_path: Path) -> None:
-    again = SIGNED.replace("Signature=one", "Signature=two")
-    assert hub_store.request_key("GET", SIGNED) == hub_store.request_key("GET", again)
-    assert hub_store.stable_url(LISTING) == LISTING
-    hub_store.save(tmp_path, "GET x", _answer(302, b"", location=SIGNED))
-    read = hub_store.load(tmp_path, "GET x")
-    assert read is not None
-    assert read.headers["location"] == "https://cas.gcp.cdn.hf.co/blob/ab"
+def test_a_head_request_is_not_the_get_request() -> None:
+    assert hub_store.request_key("HEAD", LISTING) != hub_store.request_key("GET", LISTING)
 
 
 def test_a_recorded_json_answer_drops_the_fields_that_lilbee_does_not_read(tmp_path: Path) -> None:
@@ -77,13 +68,6 @@ def test_a_recorded_json_answer_drops_the_fields_that_lilbee_does_not_read(tmp_p
     assert hub_store.trimmed(body, "text/plain") == body
 
 
-def test_a_listing_is_measured_without_the_unread_fields(tmp_path: Path) -> None:
-    row = {"id": "a/b", "chat_template": "x" * (hub_store.MAX_BODY + 1)}
-    body = hub_store.json.dumps([row]).encode("utf-8")
-    hub_store.save(tmp_path, "GET x", _answer(body=body, **{"content-type": "application/json"}))
-    assert hub_store.load(tmp_path, "GET x") is not None
-
-
 @pytest.mark.parametrize("status", [429, 500, 503])
 def test_a_rate_limit_or_a_server_error_is_not_recorded(tmp_path: Path, status: int) -> None:
     with pytest.raises(hub_store.Unrecordable, match=f"answered {status}"):
@@ -91,10 +75,15 @@ def test_a_rate_limit_or_a_server_error_is_not_recorded(tmp_path: Path, status: 
     assert hub_store.load(tmp_path, "GET x") is None
 
 
-def test_a_model_download_is_not_recorded(tmp_path: Path) -> None:
-    with pytest.raises(hub_store.Unrecordable, match="is a download"):
-        hub_store.save(tmp_path, "GET x", _answer(body=b"0" * (hub_store.MAX_BODY + 1)))
-    assert hub_store.load(tmp_path, "GET x") is None
+@pytest.mark.parametrize("url", [FILE_URL, RESOLVE_URL])
+@pytest.mark.parametrize("status", [200, 206, 302, 403])
+def test_a_file_download_of_any_size_is_not_recorded(
+    tmp_path: Path, url: str, status: int
+) -> None:
+    key = hub_store.request_key("GET", url)
+    with pytest.raises(hub_store.Unrecordable, match="is a file download"):
+        hub_store.save(tmp_path, key, _answer(status, b"x"))
+    assert hub_store.load(tmp_path, key) is None
 
 
 def test_the_hub_starts_its_proxy_and_gives_the_environment_that_reaches_it(
@@ -103,13 +92,23 @@ def test_the_hub_starts_its_proxy_and_gives_the_environment_that_reaches_it(
     fake = tmp_path / "fake_proxy.py"
     fake.write_text(FAKE_PROXY, encoding="utf-8")
     monkeypatch.setattr(hub, "PROXY_COMMAND", (sys.executable, str(fake)))
+    monkeypatch.setenv("HF_TOKEN", "from-the-shell")
     with hub.RecordedHub(tmp_path / "work") as recorded:
         env = recorded.env
         recorded.check()
+    with hub.RecordedHub(tmp_path / "work") as again:
+        second = again.env
     assert env["HTTPS_PROXY"].startswith("http://127.0.0.1:")
     assert env["NO_PROXY"] == "127.0.0.1,localhost"
     assert Path(env["SSL_CERT_FILE"]).read_bytes().endswith(b"THE-AUTHORITY")
     assert env["HF_HUB_DISABLE_XET"] == "1"
+    assert [env[name] for name in hub.TOKEN_ENV] == ["", "", ""]
+    home = Path(env["HF_HOME"])
+    assert home.parent == tmp_path / "work"
+    assert not list(home.iterdir())
+    assert second["HF_HOME"] != env["HF_HOME"]
+    assert env["HF_HUB_CACHE"] == str(home / "hub")
+    assert env["HF_TOKEN_PATH"] == str(home / "token")
 
 
 def test_a_proxy_that_ends_at_start_fails_the_run_with_its_output(
@@ -127,6 +126,10 @@ def test_a_request_with_no_recorded_answer_fails_the_check_with_its_url(tmp_path
     with pytest.raises(StepFailure) as failure:
         recorded.check()
     assert str(failure.value) == f"the recorded Hub: no recorded answer: GET {LISTING}"
+    with pytest.raises(StepFailure) as both:
+        recorded.check(StepFailure("step 3 failed"))
+    lost = f"the recorded Hub: no recorded answer: GET {LISTING}"
+    assert str(both.value) == f"step 3 failed; {lost}"
 
 
 class _Hub:
@@ -144,7 +147,7 @@ class _Hub:
     def __exit__(self, *args: object) -> None:
         return None
 
-    def check(self) -> None:
+    def check(self, failure: StepFailure | None = None) -> None:
         self.checked.append(self.work)
 
 
@@ -169,6 +172,117 @@ def test_a_scenario_run_uses_the_recorded_hub_unless_it_is_live(
     assert len(_Hub.checked) == (1 if env else 0)
 
 
+def test_a_scenario_failure_reaches_the_hub_check_and_stays_the_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    broken = StepFailure("step 3 failed")
+    seen: list[StepFailure | None] = []
+
+    class Checking(_Hub):
+        def check(self, failure: StepFailure | None = None) -> None:
+            seen.append(failure)
+
+    def run(*args: Any, **kwargs: Any) -> None:
+        raise broken
+
+    monkeypatch.setattr(test_scenarios_run, "RecordedHub", Checking)
+    monkeypatch.setattr(test_scenarios_run, "run_scenario", run)
+    scenario = Scenario(id="unit:hub", source=tmp_path, setup=Setup())
+    with pytest.raises(StepFailure) as failure:
+        test_scenarios_run._run(scenario, Install.source(), tmp_path)
+    assert failure.value is broken
+    assert seen == [broken]
+
+
+class _Response:
+    def __init__(self, status_code: int, content: bytes, headers: dict[str, str]) -> None:
+        self.status_code = status_code
+        self.content = content
+        self.headers = headers
+
+    @classmethod
+    def make(cls, status: int, content: bytes, headers: dict[str, str]) -> _Response:
+        return cls(status, content, headers)
+
+
+def _addon(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record: bool) -> ModuleType:
+    """The proxy addon, loaded beside stand-ins for the modules that the proxy gives it."""
+    proxy_package = ModuleType("mitmproxy")
+    proxy_package.__dict__["http"] = SimpleNamespace(Response=_Response, HTTPFlow=object)
+    monkeypatch.setitem(sys.modules, "mitmproxy", proxy_package)
+    monkeypatch.setitem(sys.modules, "hub_store", hub_store)
+    monkeypatch.setenv(hub_store.DIR_ENV, str(tmp_path / "answers"))
+    monkeypatch.setenv(hub_store.FAILURES_ENV, str(tmp_path / "failures.txt"))
+    monkeypatch.setenv(hub_store.RECORD_ENV, "1" if record else "")
+    spec = importlib.util.spec_from_file_location("hub_addon_under_test", hub.ADDON)
+    assert spec is not None
+    assert spec.loader is not None
+    addon = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(addon)
+    return addon
+
+
+def _flow(url: str, method: str = "GET", response: _Response | None = None) -> Any:
+    request = SimpleNamespace(method=method, pretty_url=url)
+    return SimpleNamespace(request=request, response=response, metadata={})
+
+
+def test_a_replay_refuses_an_unknown_request_with_its_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    addon = _addon(tmp_path, monkeypatch, record=False)
+    flow = _flow(LISTING)
+    addon.request(flow)
+    assert flow.response.status_code == 404
+    failures = (tmp_path / "failures.txt").read_text(encoding="utf-8")
+    assert failures == f"no recorded answer: GET {LISTING}\n"
+
+
+@pytest.mark.parametrize(("method", "body"), [("GET", b"[1]"), ("HEAD", b"")])
+def test_a_recorded_request_is_answered_from_the_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, method: str, body: bytes
+) -> None:
+    addon = _addon(tmp_path, monkeypatch, record=True)
+    hub_store.save(tmp_path / "answers", f"{method} {LISTING}", _answer(body=b"[1]"))
+    flow = _flow(LISTING, method)
+    addon.request(flow)
+    assert (flow.response.status_code, flow.response.content) == (200, body)
+    saved = hub_store.answer_path(tmp_path / "answers", f"{method} {LISTING}")
+    before = saved.read_bytes()
+    flow.response.content = b"changed"
+    addon.response(flow)
+    assert saved.read_bytes() == before
+
+
+def test_a_recording_run_sends_an_unknown_request_on_and_saves_the_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    addon = _addon(tmp_path, monkeypatch, record=True)
+    flow = _flow(LISTING)
+    addon.request(flow)
+    assert flow.response is None
+    flow.response = _Response(200, b"[2]", {})
+    addon.response(flow)
+    read = hub_store.load(tmp_path / "answers", f"GET {LISTING}")
+    assert read is not None
+    assert read.body == b"[2]"
+
+
+def test_a_replay_saves_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    addon = _addon(tmp_path, monkeypatch, record=False)
+    addon.response(_flow(LISTING, response=_Response(200, b"[2]", {})))
+    assert hub_store.load(tmp_path / "answers", f"GET {LISTING}") is None
+
+
+def test_a_recording_run_reports_an_answer_that_it_cannot_keep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    addon = _addon(tmp_path, monkeypatch, record=True)
+    addon.response(_flow(RESOLVE_URL, response=_Response(200, b"x", {})))
+    failures = (tmp_path / "failures.txt").read_text(encoding="utf-8")
+    assert failures == f"not recorded: GET {RESOLVE_URL} is a file download\n"
+
+
 def test_every_recorded_answer_names_its_own_file() -> None:
     files = sorted(hub.HUB_DIR.glob("*.json.gz"))
     assert files
@@ -179,7 +293,21 @@ def test_every_recorded_answer_names_its_own_file() -> None:
 
 def test_only_scenarios_that_pull_weights_take_the_live_hub() -> None:
     live = {s.id for s in load_scenarios() if s.setup.hub is HubSource.LIVE}
-    assert live
-    # Its Enter queues a real download.
-    terminal = {name for name in live if name.startswith("tui-")}
-    assert terminal == {"tui-catalog-toggle:card-enter"}
+    assert live == {
+        "cli-mac:keep-awake",
+        "cli-mac:metal-placement",
+        "cli-mac:mlx",
+        "cli-models:chat",
+        "cli-models:knowledge-base",
+        "cli-models:model-browse",
+        "cli-models:wiki-pages",
+        "cli-options:chat-data-dir",
+        "cli-options:chat-global",
+        "cli-options:chat-model",
+        "cli-options:engine-remove",
+        "cli-options:models",
+        "cli-options:pull-unsupported",
+        "failure:cancelled-download",
+        "failure:first-run",
+        "tui-catalog-toggle:card-enter",
+    }

@@ -616,6 +616,8 @@ frame = 3
 covers = ["cli:wiki generate", "cli:wiki synthesize"]
 
 [scenario.setup]
+# This scenario pulls model weights, which no recording holds.
+hub = "live"
 data = "fixture:harbor-corpus"
 chat = "cited"
 
