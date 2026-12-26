@@ -35,6 +35,7 @@ _CLEARING = (
 _PERMANENT = (
     ProviderErrorKind.MISSING_LIBRARY,
     ProviderErrorKind.CPU_UNSUPPORTED,
+    ProviderErrorKind.GPU_START_FAILED,
     ProviderErrorKind.MODEL_FILE_BROKEN,
     ProviderErrorKind.UNSUPPORTED_ARCHITECTURE,
 )

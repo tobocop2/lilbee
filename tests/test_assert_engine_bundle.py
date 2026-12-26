@@ -13,6 +13,13 @@ import pytest
 import yaml
 
 from tests._elf_fixture import elf_file as _elf
+from tests._macho_fixture import (
+    CORE_GRAPHICS,
+    LC_LOAD_WEAK_DYLIB,
+    METAL,
+    macho_file,
+    metal_library,
+)
 from tests._pe_fixture import pe_file as _pe
 from tests._workflow_steps import commands, steps
 
@@ -51,11 +58,16 @@ _LINUX_VARIANTS = ("libggml-cpu-x64.so", "libggml-cpu-haswell.so", "libggml-cpu-
 _WINDOWS_VARIANTS = ("ggml-cpu-x64.dll", "ggml-cpu-haswell.dll")
 
 
+def _content(entry: str) -> bytes:
+    """The bytes of a bundled file: a Metal backend is read, every other file is not."""
+    return metal_library() if entry.startswith("libggml-metal") else b"x"
+
+
 def _wheel(tmp_path: Path, name: str, bin_files: tuple[str, ...]) -> Path:
     path = tmp_path / name
     with zipfile.ZipFile(path, "w") as zf:
         for entry in (*bin_files, *_tools("win_amd64" in name)):
-            zf.writestr(f"lilbee_engine_llama_cpp/bin/{entry}", b"x")
+            zf.writestr(f"lilbee_engine_llama_cpp/bin/{entry}", _content(entry))
     return path
 
 
@@ -720,7 +732,7 @@ def _bin_dir(tmp_path: Path, bin_files: tuple[str, ...]) -> Path:
     server = "llama-server.exe" if windows else "llama-server"
     for entry in dict.fromkeys((*bin_files, server, *_tools(windows))):
         (root / entry).parent.mkdir(parents=True, exist_ok=True)
-        (root / entry).write_bytes(b"x")
+        (root / entry).write_bytes(_content(entry))
     return root
 
 
@@ -1694,7 +1706,7 @@ def _raw_wheel(
     path = tmp_path / f"lilbee_engine_llama_cpp-1.0-1.{tag}.whl"
     with zipfile.ZipFile(path, "w") as zf:
         for entry in (*base, *tools):
-            data = b"" if entry == empty else b"x"
+            data = b"" if entry == empty else _content(entry)
             zf.writestr(f"lilbee_engine_llama_cpp/bin/{entry}", data)
     return path
 
@@ -1832,3 +1844,99 @@ def test_the_engine_tools_are_the_ones_the_build_fetches() -> None:
     sys.modules[name] = module
     spec.loader.exec_module(module)
     assert tuple(tool.name for tool in module.TOOL_RELEASES) == acb.ENGINE_TOOLS
+
+
+def _no_core_graphics(name: str, file: str) -> str:
+    return (
+        f"{name}: {file} does not load CoreGraphics, so the engine finds no GPU on macOS 14 "
+        "and does not start"
+    )
+
+
+_METAL_WHEEL = "lilbee_engine_llama_cpp-1.0-1.metal-py3-none-macosx_11_0_arm64.whl"
+
+
+def _metal_wheel(tmp_path: Path, library: bytes, name: str = _METAL_WHEEL) -> Path:
+    path = tmp_path / name
+    with zipfile.ZipFile(path, "w") as zf:
+        for entry in ("llama-server", *_tools(False)):
+            zf.writestr(f"lilbee_engine_llama_cpp/bin/{entry}", b"x")
+        zf.writestr("lilbee_engine_llama_cpp/bin/libggml-metal.0.dylib", library)
+    return path
+
+
+@pytest.mark.parametrize("name", [_METAL_WHEEL, _METAL_WHEEL.replace("-1.metal", "")])
+def test_a_metal_library_without_core_graphics_is_rejected(tmp_path: Path, name: str) -> None:
+    wheel = _metal_wheel(tmp_path, macho_file(METAL), name)
+    assert acb.check(wheel) == [_no_core_graphics(name, "libggml-metal.0.dylib")]
+
+
+@pytest.mark.parametrize(
+    "library",
+    [metal_library(), macho_file(CORE_GRAPHICS, command=LC_LOAD_WEAK_DYLIB)],
+    ids=["load", "weak"],
+)
+def test_a_metal_library_that_loads_core_graphics_passes(tmp_path: Path, library: bytes) -> None:
+    assert acb.check(_metal_wheel(tmp_path, library)) == []
+
+
+@pytest.mark.parametrize(
+    "look_alike",
+    [
+        "@rpath/CoreGraphics.framework/CoreGraphics",
+        "/usr/lib/libCoreGraphics.dylib",
+        "/System/Library/Frameworks/CoreGraphicsKit.framework/CoreGraphicsKit",
+    ],
+)
+def test_a_library_named_like_core_graphics_does_not_count(tmp_path: Path, look_alike: str) -> None:
+    wheel = _metal_wheel(tmp_path, macho_file(METAL, look_alike))
+    assert acb.check(wheel) == [_no_core_graphics(_METAL_WHEEL, "libggml-metal.0.dylib")]
+
+
+def test_each_metal_library_is_checked_on_its_own(tmp_path: Path) -> None:
+    (tmp_path / "libggml-metal.0.dylib").write_bytes(metal_library())
+    (tmp_path / "libggml-metal.1.dylib").write_bytes(macho_file(METAL))
+    problems = acb.check(tmp_path, runner_os="macOS")
+    assert [p for p in problems if "CoreGraphics" in p] == [
+        _no_core_graphics(str(tmp_path), "libggml-metal.1.dylib")
+    ]
+
+
+def test_a_metal_executable_without_core_graphics_is_rejected(tmp_path: Path) -> None:
+    root = _bin_dir(tmp_path, ("llama-server", "libggml-metal.dylib"))
+    (root / "libggml-metal.dylib").write_bytes(macho_file(METAL))
+    assert acb.check(root, "metal", "macOS") == [
+        _no_core_graphics(str(root), "libggml-metal.dylib")
+    ]
+
+
+def test_a_metal_library_that_is_not_a_macho_stops_the_check(tmp_path: Path) -> None:
+    wheel = _metal_wheel(tmp_path, b"x")
+    with pytest.raises(ValueError, match=r"libggml-metal\.0\.dylib is not a 64-bit Mach-O"):
+        acb.check(wheel)
+
+
+def test_metal_only_passes_a_folder_whose_library_loads_core_graphics(tmp_path: Path) -> None:
+    (tmp_path / "libggml-metal.dylib").write_bytes(metal_library())
+    assert acb.main(["--metal-only", str(tmp_path)]) == 0
+
+
+def test_metal_only_rejects_a_folder_without_the_load(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "libggml-metal.dylib").write_bytes(macho_file(METAL))
+    assert acb.main(["--metal-only", str(tmp_path)]) == 1
+    assert _no_core_graphics(str(tmp_path), "libggml-metal.dylib") in capsys.readouterr().err
+
+
+def test_metal_only_rejects_a_folder_with_no_metal_library(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "libggml.dylib").write_bytes(metal_library())
+    assert acb.main(["--metal-only", str(tmp_path)]) == 1
+    assert f"{tmp_path}: holds no libggml-metal library" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("folders", [[], ["no-such-folder"]])
+def test_metal_only_needs_a_folder(folders: list[str]) -> None:
+    assert acb.main(["--metal-only", *folders]) == 2

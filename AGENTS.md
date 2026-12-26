@@ -472,6 +472,9 @@ closure. These rules exist because each one shipped a broken artifact once.
   every cell, not just CUDA: cmake caches an unknown `-D` instead of failing, which is
   how the published rocm wheel shipped as a CPU build. A new flavor needs its library
   name added there or the gate asserts nothing for it.
+- **A Metal library loads CoreGraphics.** macOS 14 gives no GPU to a process without it.
+  `cmake_args.sh` links it as a needed framework, and `assert_engine_bundle.py` refuses a
+  wheel, an executable or an engine pack whose Metal library does not load it.
 - **The engine wheel and the executable carry llama-swap and gguf-parser.**
   `assert_engine_bundle.py` fails a bundle that lacks one or holds an empty one, and an
   executable folder without llama-server, because lilbee downloads a missing one on first

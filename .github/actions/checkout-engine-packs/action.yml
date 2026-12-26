@@ -12,7 +12,7 @@ runs:
       with:
         repository: tobocop2/lilbee-engine-packs
         # The engine-packs commit that built the published packs.
-        ref: e7f7de3938f908ac8ad4ab68d6f29a4546bce460
+        ref: 1360eef11f2533a8a0c71ed54b35278783be4a4e
         path: engine-packs
 
     - name: Name the workflow and the cells file for the tests

@@ -141,6 +141,9 @@ check_backend() {  # bindir
     bash "${tools}/qa/assert_rocm_bundle_loads.sh" "${bindir}"
   fi
   if [ "${BACKEND}" = openvino ]; then check_openvino "${bindir}"; fi
+  if [ "${BACKEND}" = metal ]; then
+    python "${tools}/qa/assert_engine_bundle.py" --metal-only "${bindir}" || refuse "the Metal library cannot use the GPU of macOS 14"
+  fi
   if [ "${BACKEND}" = cuda ]; then
     packed licenses/NOTICE-NVIDIA-CUDA "pack lacks the NVIDIA notice"
     packed licenses/THIRD-PARTY/llama.cpp/_deps/cccl/LICENSE "pack lacks the CCCL licence"
@@ -219,7 +222,7 @@ main() {
   cd /
   "${exe}" --version
   check_memory_flag "${exe}"
-  case "${BACKEND}" in cuda | vulkan | rocm | openvino) "${exe}" --list-devices ;; esac
+  case "${BACKEND}" in cuda | vulkan | rocm | openvino | metal) "${exe}" --list-devices ;; esac
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then

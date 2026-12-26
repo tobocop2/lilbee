@@ -100,3 +100,55 @@ class TestAMissingEngineProgram:
             "ggml_backend_cuda_buffer_type_alloc_buffer: cudaMalloc failed: out of memory"
         )
         assert classify_upstream_death(tail) is ProviderErrorKind.CAPACITY
+
+
+# The fatal lines of the engine on macOS 14, where Metal hands the process no device.
+_NO_COMMAND_QUEUE_LOG = (
+    "E ggml_metal_init: error: failed to create command queue\n"
+    "E ggml_backend_metal_device_init_backend: error: failed to allocate context\n"
+    "E llama_init_from_model: failed to initialize the context: failed to initialize  backend\n"
+    "E common_fit_params: encountered an error while trying to fit params to free device "
+    "memory: failed to create llama_context from model\n"
+    "E srv    load_model: failed to create_context with model '/models/blobs/2e8040ce'\n"
+    "E srv  server_run_i: exiting due to model loading error\n"
+)
+
+
+class TestAGpuThatDidNotStart:
+    def test_no_command_queue_is_a_gpu_start_failure(self) -> None:
+        kind = classify_upstream_death(_NO_COMMAND_QUEUE_LOG)
+        assert kind is ProviderErrorKind.GPU_START_FAILED
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "ggml_backend_metal_device_init_backend: error: failed to allocate context",
+            "ggml_backend_sycl_device_init: error: failed to allocate context",
+            "ggml_backend_openvino_init: failed to allocate runtime context",
+        ],
+    )
+    def test_a_context_that_was_not_made_is_not_out_of_memory(self, line: str) -> None:
+        assert classify_upstream_death(line) is None
+
+
+class TestEachEngineAllocationFailureIsOutOfMemory:
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "ggml_metal_buffer_type_alloc_buffer: failed to allocate Metal buffer of 8 bytes",
+            "ggml_metal_buffer_init: error: failed to allocate buffer, size =  4096.00 MiB",
+            "ggml_gallocr_reserve_n: failed to allocate Vulkan0 buffer of size 1024",
+            "llama_init_from_model: failed to allocate compute pp buffers",
+            "llama_init_from_model: failed to allocate output buffer of size 3.00 MiB",
+            "ggml_aligned_malloc: failed to allocate 2048.00 MB",
+            "ggml_opencl: failed to allocate 512.00 MiB (err=-4). ",
+            "ggml_openvino: failed to allocate 4096 bytes",
+            "llama_model_load: error loading model: failed to allocate buffer for kv cache",
+            "failed to allocate a 1048576-byte staging buffer",
+            "ggml_backend_sched_alloc_splits: failed to allocate graph",
+            "mtmd_context: failed to allocate the encoder state",
+            "srv  alloc: failed to allocate memory for prompt cache state: bad_alloc",
+        ],
+    )
+    def test_the_line_counts(self, line: str) -> None:
+        assert classify_upstream_death(line) is ProviderErrorKind.CAPACITY
