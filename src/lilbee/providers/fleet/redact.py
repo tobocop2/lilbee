@@ -183,7 +183,8 @@ SHAPES: tuple[Shape, ...] = (
         "cookie",
         re.compile(rf"{_LEAD}(?:Set-)?Cookie\b(?:{_Q})?[ \t]*:[ \t]*[^\r\n]+", re.IGNORECASE),
     ),
-    Shape("hf-token", re.compile(rf"{_LEAD}hf_[A-Za-z0-9]{{8,}}", re.IGNORECASE)),
+    # "hf_" matches in lower case only, so HF_ENDPOINT stays readable.
+    Shape("hf-token", re.compile(rf"(?i:{_LEAD})hf_[A-Za-z0-9]{{8,}}")),
     Shape("github-token", re.compile(rf"{_LEAD}gh[pousr]_[A-Za-z0-9]{{20,}}", re.IGNORECASE)),
     Shape("openai-key", re.compile(rf"{_LEAD}sk-[A-Za-z0-9_-]{{16,}}", re.IGNORECASE)),
     Shape("aws-key-id", re.compile(rf"{_LEAD}AKIA[0-9A-Z]{{16}}", re.IGNORECASE)),

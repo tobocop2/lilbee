@@ -313,7 +313,11 @@ async def _open_picker(
         lambda _app, name, then: installs.append((name, then)),
     )
     screen._install_model(model)
-    assert await wait_until(pilot, lambda: isinstance(app.screen, FormatPicker))  # type: ignore[arg-type]
+    # The footer mounts its hint after the picker is already the active screen.
+    assert await wait_until(
+        pilot,  # type: ignore[arg-type]
+        lambda: isinstance(app.screen, FormatPicker) and bool(app.screen.query("#format-hint")),
+    )
     return screen, started, installs
 
 

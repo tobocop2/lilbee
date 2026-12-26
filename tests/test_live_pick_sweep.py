@@ -22,7 +22,7 @@ class _Host:
 
     def __call__(self, method: str, url: str, **kwargs: object) -> httpx.Response:
         self.calls.append((method, url, kwargs))
-        status, body = self.answers[url.removeprefix(f"{live.HF_API_URL}/")]
+        status, body = self.answers[url.removeprefix(f"{live.hf_models_url()}/")]
         return httpx.Response(status, json=body, request=httpx.Request(method, url))
 
 
@@ -41,7 +41,7 @@ def test_the_sweep_asks_the_retrying_client_once_per_pick(
 ) -> None:
     host = _install(monkeypatch, {"o/a": (200, _WITH_GGUF), "o/b": (200, _WITH_GGUF)})
     live.test_every_pick_has_a_gguf(_picks("o/a", "o/b"))
-    assert [(m, u.removeprefix(f"{live.HF_API_URL}/")) for m, u, _ in host.calls] == [
+    assert [(m, u.removeprefix(f"{live.hf_models_url()}/")) for m, u, _ in host.calls] == [
         ("GET", "o/a"),
         ("GET", "o/b"),
     ]
