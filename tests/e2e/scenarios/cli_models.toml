@@ -310,6 +310,8 @@ covers = [
 ]
 
 [scenario.setup]
+# This scenario pulls model weights, which no recording holds.
+hub = "live"
 data = "fixture:harbor-wiki"
 
 [[scenario.steps]]
@@ -440,6 +442,8 @@ frame = 3
 covers = ["cli:wiki update", "cli:wiki index"]
 
 [scenario.setup]
+# This scenario pulls model weights, which no recording holds.
+hub = "live"
 data = "fixture:harbor-corpus"
 
 [[scenario.steps]]

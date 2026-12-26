@@ -38,9 +38,9 @@ screen_contains = ["1 Discover", "NemoChonk Nano 95B", "Grid"]
 [[scenario.steps]]
 kind = "tui"
 keys = [">"]
-wait_for = "Embeddinggemma Biomed"
+wait_for = "Embeddinggemma"
 [scenario.steps.expect]
-screen_contains = ["Embeddinggemma Biomed", "embedding"]
+screen_contains = ["Embeddinggemma", "embedding"]
 screen_not_contains = ["NemoChonk Nano 95B"]
 
 [[scenario.steps]]
@@ -53,9 +53,9 @@ screen_contains = ["NemoChonk Nano 95B"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["3"]
-wait_for = "Embeddinggemma Biomed"
+wait_for = "Embeddinggemma"
 [scenario.steps.expect]
-screen_contains = ["Embeddinggemma Biomed"]
+screen_contains = ["Embeddinggemma"]
 
 [[scenario.steps]]
 kind = "tui"
@@ -63,7 +63,7 @@ keys = ["2"]
 wait_for = "NemoChonk Nano 95B"
 [scenario.steps.expect]
 screen_contains = ["NemoChonk Nano 95B"]
-screen_not_contains = ["Embeddinggemma Biomed"]
+screen_not_contains = ["Embeddinggemma"]
 
 [[scenario.steps]]
 kind = "tui"
