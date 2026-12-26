@@ -141,7 +141,9 @@ async def test_library_order_holds_from_first_render_to_filter(manager, list_vie
         assert names(screen) == _ORDER
         # "l" drops only Echo: the other names or backends contain it.
         kept = [name for name in _ORDER if name != "Echo"]
-        await pilot.press("slash", "l")
+        await pilot.press("slash")
+        assert await wait_until(pilot, lambda: screen._search_focused, timeout=10.0)
+        await pilot.press("l")
         assert await wait_until(pilot, lambda: names(screen) == kept, timeout=10.0), (
             names(screen),
             screen._get_search_text(),
@@ -372,14 +374,18 @@ async def test_library_shows_a_model_once_when_a_search_and_a_page_both_return_i
         tabs = screen.query_one("#catalog-tabs", TabbedContent)
         assert await wait_until(pilot, lambda: tabs.active == TAB_CHAT, timeout=10.0)
         # "h" is in "charlie", "echo" and "alpha".
-        await pilot.press("slash", "h")
+        await pilot.press("slash")
+        assert await wait_until(pilot, lambda: screen._search_focused, timeout=10.0)
+        await pilot.press("h")
         assert await wait_until(pilot, searching.is_set, timeout=10.0)
         page.set()
         assert await wait_until(pilot, lambda: bool(screen._hf_models), timeout=10.0)
         hits.set()
         await pilot.app.workers.wait_for_complete()
         await pilot.pause()
-        await pilot.press("escape", "v")
+        await pilot.press("escape")
+        assert await wait_until(pilot, lambda: not screen._search_focused, timeout=10.0)
+        await pilot.press("v")
         await pilot.app.workers.wait_for_complete()
         await pilot.pause()
         ml = screen.query_one(f"#list-{TAB_CHAT}", ModelList)

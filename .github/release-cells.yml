@@ -30,16 +30,15 @@
   backend: metal
   macos_floor: "15.0"
 # Intel Mac: built natively on macos-15-intel, GitHub's Intel image
-# (Nuitka can't cross-compile arch from the arm64 runner). Required: the
-# default Homebrew formula carries an Intel url, and Homebrew refuses to
-# load a formula that has no url for the host architecture, so a release
-# without this asset breaks `brew install lilbee` on every Intel Mac.
+# (Nuitka can't cross-compile arch from the arm64 runner).
 # xberg 1.5.4 ships macosx_15_0 wheels only, so this asset needs macOS 15.
 # Older Intel Macs use the compat asset that oldmac-cells.yml builds. The
 # engine picks its CPU variant at runtime (see cmake_args.sh).
+# Soft: a release without it still publishes, but the Homebrew job stops and the tap keeps the old version.
 - os: macos-15-intel
   asset_name: lilbee-macos-x86_64
   backend: cpu
+  soft: true
   macos_floor: "15.0"
 # The compat Mac builds (lilbee-compat-macos-x86_64 and -arm64) are in
 # oldmac-cells.yml, built by build-oldmac-executables.yml.

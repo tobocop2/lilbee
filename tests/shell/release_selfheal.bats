@@ -146,6 +146,29 @@ summary() { cat "${FIXTURE}/summary.md"; }
   grep -q "^rerun 900" "${FIXTURE}/actions.log"
 }
 
+@test "a cell no runner picked up is rerun" {
+  echo failure > "${FIXTURE}/conclusions/900"
+  rc_jobs "smoke-wheels (macos-latest):cancelled:norunner"
+  run heal
+  [ "$status" -eq 0 ]
+  grep -q "^rerun 900" "${FIXTURE}/actions.log"
+  [[ "$(cat "${FIXTURE}/summary.md")" == *"smoke-wheels (macos-latest)"* ]]
+}
+
+@test "a cell no runner picked up does not stop the heal of a timed-out cell" {
+  rc_jobs "build-binaries (ubuntu):cancelled:timeout" "smoke-wheels (macos-latest):cancelled:norunner"
+  run heal
+  [ "$status" -eq 0 ]
+  grep -q "^rerun 900" "${FIXTURE}/actions.log"
+}
+
+@test "a cell no runner picked up beside a cell a person cancelled heals nothing" {
+  rc_jobs "smoke-wheels (macos-latest):cancelled:norunner" "build-openapi:cancelled:user"
+  run heal
+  [ "$status" -eq 0 ]
+  [ ! -s "${FIXTURE}/actions.log" ]
+}
+
 @test "a time-out cell with no steps beside a failed cell heals both" {
   rc_jobs "build-binaries (ubuntu):failure" "build-binaries (macos):cancelled:timeout0"
   run heal

@@ -100,6 +100,8 @@ jobs:
         with:
           key: oldmac-${{ matrix.os }}-${{ matrix.backend }}${{ matrix.march && format('-{0}', matrix.march) || '' }}
           max-size: '2G'
+          # Homebrew has no ccache bottle for Intel; its source build outlasts the job limit.
+          install: ${{ matrix.os == 'macos-15-intel' && 'binary' || 'detect' }}
           save: ${{ github.ref_type != 'tag' }}
 
       # Nuitka overrides ccache-action's config with its own CCACHE_DIR unless one is exported.

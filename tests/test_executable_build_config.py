@@ -273,6 +273,15 @@ def test_a_smoke_script_change_runs_the_windows_cell() -> None:
     assert _windows_cell_runs(["tools/qa/artifact_smoke.sh"])
 
 
+@pytest.mark.parametrize(
+    "changed",
+    [".github/actions/nuitka-object-cache/action.yml", "scripts/restore_nuitka_cache.sh"],
+)
+def test_a_cache_restore_change_runs_the_windows_cell(changed: str) -> None:
+    # Only the Windows cells restore the Nuitka cache.
+    assert _windows_cell_runs([changed])
+
+
 def test_a_wheel_build_change_runs_the_windows_cell() -> None:
     # Positive control for the planted-input pins: the filter's `dir/**` form,
     # the only glob form the filter uses.
@@ -751,3 +760,39 @@ def test_each_container_build_installs_the_zstd_that_the_build_script_runs() -> 
             if line.strip().startswith("dnf install ")
         ]
         assert any("zstd" in words for words in installs), name
+
+
+@pytest.mark.parametrize(
+    ("workflow", "cells_file"),
+    [
+        ("release.yml", "release-cells.yml"),
+        ("build-oldmac-executables.yml", "oldmac-cells.yml"),
+    ],
+)
+def test_an_intel_mac_cell_takes_the_prebuilt_ccache(workflow: str, cells_file: str) -> None:
+    cells = yaml.safe_load((_ROOT / ".github" / cells_file).read_text(encoding="utf-8"))
+    steps = _load(_WORKFLOWS / workflow)["jobs"]["build"]["steps"]
+    ccache = [s for s in steps if s.get("uses", "").startswith("hendrikmuhs/ccache-action@")]
+
+    assert any(cell["os"] == "macos-15-intel" for cell in cells)
+    assert [s["with"].get("install") for s in ccache] == [
+        "${{ matrix.os == 'macos-15-intel' && 'binary' || 'detect' }}"
+    ]
+
+
+_INTEL_LIMIT = re.compile(r"\$\{\{ matrix\.os == 'macos-15-intel' && (\d+) \|\| 360 \}\}")
+_SHARED_LONG_STEPS = ("Bundle llama-server", "Build executable", "Smoke test")
+# What the steps without a limit take together, with room to spare.
+_INTEL_OTHER_STEPS_MINUTES = 15
+
+
+def test_a_slow_intel_build_fails_before_the_job_limit() -> None:
+    job = _load(_WORKFLOWS / "release.yml")["jobs"]["build"]
+    steps = {step.get("name"): step for step in job["steps"]}
+    limits = [steps["Install dependencies (Intel Mac)"].get("timeout-minutes")]
+    for name in _SHARED_LONG_STEPS:
+        shared = _INTEL_LIMIT.fullmatch(str(steps[name].get("timeout-minutes")))
+        assert shared is not None, f"{name} has no limit for the Intel cell alone"
+        limits.append(int(shared.group(1)))
+
+    assert sum(limits) + _INTEL_OTHER_STEPS_MINUTES < job["timeout-minutes"]

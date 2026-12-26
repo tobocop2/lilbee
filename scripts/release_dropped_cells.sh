@@ -7,10 +7,10 @@
 # timeout-minutes drops out with conclusion `cancelled`, and so does every cell
 # of a run a person cancelled. The runner records a person's cancel in the
 # job's annotations ("The run was canceled by @user." or "...canceled
-# forcefully by @user."), and the time limit it exceeded in another. A cancelled
-# cell with no steps and no time-limit annotation never started, so only a
-# cancel of the run took it out: it counts as a person's cancel. A cell with
-# no steps can still carry the time-limit annotation, and that cell is dropped. A run with
+# forcefully by @user."), and the time limit it exceeded in another. A cell that
+# no hosted runner picked up says so, and it is dropped too. A cancelled cell
+# with no steps and neither of those two annotations never started, so only a
+# cancel of the run took it out: it counts as a person's cancel. A run with
 # any person-cancelled cell prints nothing: `gh run rerun --failed` reruns every
 # cancelled cell, so one failed cell would otherwise bring the cancelled ones
 # back. An unrecognized annotation heals nothing, which is the behavior a
@@ -28,6 +28,7 @@ REPO="${REPO:-tobocop2/lilbee}"
 
 TIME_LIMIT_ANNOTATION="The job has exceeded the maximum execution time"
 CANCEL_ANNOTATION="The run was canceled"
+NO_RUNNER_ANNOTATION="The job was not acquired by Runner"
 
 annotations() {  # job-id -> the annotation messages, one per line
   local messages
@@ -53,7 +54,7 @@ while IFS=$'\t' read -r conclusion job_id steps name <&3; do
       notes=$(annotations "${job_id}") || exit 1
       if grep -q "^${CANCEL_ANNOTATION}" <<< "${notes}"; then
         cancelled_by_person=true
-      elif grep -q "^${TIME_LIMIT_ANNOTATION}" <<< "${notes}"; then
+      elif grep -qE "^(${TIME_LIMIT_ANNOTATION}|${NO_RUNNER_ANNOTATION})" <<< "${notes}"; then
         dropped="${dropped}${name}"$'\n'
       elif [ "${steps}" -eq 0 ]; then
         cancelled_by_person=true

@@ -22,7 +22,7 @@ STUB
 
 # Write the release-candidate job list the stubbed `gh api .../jobs` serves,
 # plus the check-run annotations each of those jobs carries.
-rc_jobs() {  # name:conclusion[:timeout|:user|:force|:stopped|:queued|:timeout0] ...
+rc_jobs() {  # name:conclusion[:timeout|:user|:force|:stopped|:queued|:timeout0|:norunner] ...
   local jobs="" entry name rest conclusion kind steps id=1000
   mkdir -p "${FIXTURE}/annotations"
   rm -f "${FIXTURE}/annotations"/*
@@ -37,11 +37,16 @@ rc_jobs() {  # name:conclusion[:timeout|:user|:force|:stopped|:queued|:timeout0]
     steps='[{"name":"Set up job"}]'
     [ "${kind}" = "queued" ] && steps='[]'
     [ "${kind}" = "timeout0" ] && steps='[]'
+    [ "${kind}" = "norunner" ] && steps='[]'
     jobs="${jobs}${jobs:+,}{\"id\":${id},\"name\":\"${name}\",\"conclusion\":\"${conclusion}\",\"steps\":${steps}}"
     case "${kind}" in
       queued) : > "${FIXTURE}/annotations/${id}" ;;
       timeout|timeout0)
         printf 'The job has exceeded the maximum execution time of 5h0m0s\nThe operation was canceled.\n' \
+          > "${FIXTURE}/annotations/${id}"
+        ;;
+      norunner)
+        printf 'The job was not acquired by Runner of type hosted even after multiple attempts\n' \
           > "${FIXTURE}/annotations/${id}"
         ;;
       user) printf 'The run was canceled by @someone.\n' > "${FIXTURE}/annotations/${id}" ;;
