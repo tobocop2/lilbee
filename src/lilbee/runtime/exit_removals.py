@@ -12,9 +12,9 @@ class ExitRemovals:
 
     ``os._exit`` skips ``finally`` blocks and atexit, so a write that is still running on
     another thread cannot remove its own temporary file. The exits of the app services (the
-    Ctrl-C force quit, the straggler exit and the open-library exit) and the serve exit
-    deadline call :meth:`remove_all` first. It takes no lock and starts no thread, so a signal
-    handler may run it.
+    Ctrl-C force quit, the straggler exit, the open-library exit and the exit limit) and the
+    serve exit deadline call :meth:`remove_all` first. It takes no lock and starts no thread,
+    so a signal handler may run it.
     """
 
     def __init__(self) -> None:
