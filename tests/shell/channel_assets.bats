@@ -19,7 +19,7 @@ blockers() {  # asset... ; RC_RUN_ID comes from the caller
 }
 
 publisher_run() {  # workflow-file run-name-prefix status conclusion
-  printf '[{"databaseId":55,"status":"%s","conclusion":"%s","displayTitle":"%s v1.0.0"}]\n' \
+  printf '[{"databaseId":55,"status":"%s","conclusion":"%s","displayTitle":"%s v1.0.0","event":"workflow_dispatch"}]\n' \
     "$3" "$4" "$2" > "${FIXTURE}/runs/$1.json"
 }
 
@@ -90,8 +90,43 @@ COUNTER
   [ -z "$output" ]
 }
 
+@test "a run of a pull request with the title of a publisher does not count" {
+  printf '[{"databaseId":55,"status":"completed","conclusion":"failure","displayTitle":"Publish Flatpak v1.0.0","event":"pull_request"}]\n' \
+    > "${FIXTURE}/runs/publish-flatpak.yml.json"
+  run blockers lilbee.flatpakref
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
+
+@test "the publisher runs are listed by the dispatch event" {
+  publisher_run publish-flatpak.yml "Publish Flatpak" completed failure
+  count_run_lists
+  run blockers lilbee.flatpakref
+  grep -q -- "--event workflow_dispatch " "${FIXTURE}/run_list.log"
+}
+
+# Evaluates the condition of the resolve job for one event, with jq operators.
+resolve_runs() {  # event_name run-event conclusion head-branch
+  local condition
+  condition=$(yq -r '.jobs.resolve.if' "${REPO_ROOT}/.github/workflows/verify-release.yml" \
+    | sed -E -e 's/&&/and/g' -e 's/\|\|/or/g' \
+      -e "s/startsWith\(([^,]+), ('[^']*')\)/(\1 | startswith(\2))/g" \
+      -e "s/'/\"/g" -e 's/github\./$github./g')
+  jq -n --arg name "$1" --arg event "$2" --arg conclusion "$3" --arg branch "$4" \
+    '{event_name: $name, event: {workflow_run: {event: $event, conclusion: $conclusion,
+      head_branch: $branch}}} as $github | '"${condition}"
+}
+
+@test "a candidate run starts the verification only when a push started it" {
+  [ "$(resolve_runs workflow_dispatch "" "" "")" = true ]
+  [ "$(resolve_runs workflow_run push success v1.0.0)" = true ]
+  [ "$(resolve_runs workflow_run pull_request success v1.0.0)" = false ]
+  [ "$(resolve_runs workflow_run push failure v1.0.0)" = false ]
+  [ "$(resolve_runs workflow_run push success main)" = false ]
+}
+
 @test "a publisher run for another tag does not count" {
-  printf '[{"databaseId":55,"status":"completed","conclusion":"failure","displayTitle":"Publish Flatpak v0.9.9"}]\n' \
+  printf '[{"databaseId":55,"status":"completed","conclusion":"failure","displayTitle":"Publish Flatpak v0.9.9","event":"workflow_dispatch"}]\n' \
     > "${FIXTURE}/runs/publish-flatpak.yml.json"
   run blockers lilbee.flatpakref
   [ "$status" -eq 0 ]

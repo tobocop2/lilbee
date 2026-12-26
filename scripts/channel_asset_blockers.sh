@@ -55,9 +55,11 @@ for asset in "$@"; do
   # first asset of a workflow stores it in a variable named for the workflow.
   cache="run_of_${workflow//[^A-Za-z0-9]/_}"
   if [ -z "${!cache+set}" ]; then
-    run=$(gh run list --repo "${REPO}" --workflow="${workflow}" --limit 30 \
-      --json databaseId,status,conclusion,displayTitle \
-      | jq -c --arg title "${prefix} ${TAG}" '[.[] | select(.displayTitle == $title)] | first // empty')
+    # A publisher starts by dispatch; only dispatched runs count.
+    run=$(gh run list --repo "${REPO}" --workflow="${workflow}" --event workflow_dispatch --limit 30 \
+      --json databaseId,status,conclusion,displayTitle,event \
+      | jq -c --arg title "${prefix} ${TAG}" \
+        '[.[] | select(.displayTitle == $title and .event == "workflow_dispatch")] | first // empty')
     printf -v "${cache}" '%s' "${run}"
   fi
   run="${!cache}"

@@ -354,6 +354,45 @@ STUB
   [[ "$output" == *"REFUSING to promote v0.6.90b694:"* ]]
 }
 
+# Promotes v1.2.3 when the only green verify run has the event <event>.
+promote_with_verify_run() {  # event
+  mkdir -p "${BATS_TEST_TMPDIR}/bin"
+  cat > "${BATS_TEST_TMPDIR}/bin/gh" <<'STUB'
+#!/bin/sh
+# "run list" applies its own -q filter, as gh does; every other call is logged.
+if [ "$1 $2" = "run list" ]; then
+  while [ "$1" != "-q" ]; do shift; done
+  printf '[{"displayTitle":"Verify release v1.2.3","conclusion":"success","event":"%s"}]\n' "${VERIFY_EVENT}" | jq -r "$2"
+  exit
+fi
+echo "$*" >> "${BATS_TEST_TMPDIR}/gh.log"
+[ "$1 $2" != "release view" ] || echo "Promoted from v1.2.3rc1"
+STUB
+  # The recipe runs the release scripts through bash; the stub keeps them off the network.
+  printf '#!/bin/sh\nexit 0\n' > "${BATS_TEST_TMPDIR}/bin/bash"
+  chmod +x "${BATS_TEST_TMPDIR}/bin/gh" "${BATS_TEST_TMPDIR}/bin/bash"
+  cd "${REPO_ROOT}"
+  VERIFY_EVENT="$1" PATH="${BATS_TEST_TMPDIR}/bin:${PATH}" run make release-promote TAG=v1.2.3
+}
+
+@test "a manual promotion counts a verification that the candidate run started" {
+  promote_with_verify_run workflow_run
+  [ "$status" -eq 0 ]
+  grep -q '^release edit v1.2.3 .*--latest' "${BATS_TEST_TMPDIR}/gh.log"
+}
+
+@test "a manual promotion counts a dispatched verification" {
+  promote_with_verify_run workflow_dispatch
+  [ "$status" -eq 0 ]
+  grep -q '^release edit v1.2.3 .*--latest' "${BATS_TEST_TMPDIR}/gh.log"
+}
+
+@test "a manual promotion does not count a verify run of a pull request" {
+  promote_with_verify_run pull_request
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"REFUSING to promote v1.2.3:"* ]]
+}
+
 # A gh that keeps each release's pre-release flag in a file.
 release_state_gh() {
   mkdir -p "${BATS_TEST_TMPDIR}/bin" "${BATS_TEST_TMPDIR}/releases"
