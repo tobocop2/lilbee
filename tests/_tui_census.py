@@ -34,8 +34,10 @@ from textual.widgets import (
     TextArea,
 )
 from textual.widgets._toggle_button import ToggleButton
+from textual.worker import Worker
 
 from lilbee.cli.tui.app import LilbeeApp
+from lilbee.cli.tui.screens import status as status_screen
 from lilbee.cli.tui.widgets.task_bar import TaskBar
 from lilbee.core.config import cfg
 from tests._async_wait import wait_until
@@ -260,6 +262,15 @@ def _task_ids(app: App[Any]) -> set[str]:
     return {task.task_id for task in (*queue.queued_tasks, *queue.active_tasks, *queue.history)}
 
 
+def _is_noise(message: Any) -> bool:
+    """True for a message that no control sent: the framework's own, or the timed role read."""
+    kind = type(message)
+    if kind is Worker.StateChanged:
+        # Status reads the roles on its own timer, so the read falls in any window.
+        return bool(message.worker.name == status_screen._WORKER_FETCH_RUNTIME)
+    return kind.__module__.startswith(NOISE_MODULES) or kind.__name__ in FOCUS_NOISE
+
+
 class Recorder:
     """Records the effects of one input: messages, the screen stack, visible state, focus, tasks."""
 
@@ -279,9 +290,8 @@ class Recorder:
         effects = self.effects
 
         def post(pump: MessagePump, message: Any) -> Any:
-            kind = type(message)
-            if not kind.__module__.startswith(NOISE_MODULES) and kind.__name__ not in FOCUS_NOISE:
-                effects.add(f"msg:{kind.__qualname__}")
+            if not _is_noise(message):
+                effects.add(f"msg:{type(message).__qualname__}")
             return real_post(pump, message)
 
         MessagePump.post_message = post  # type: ignore[method-assign]
