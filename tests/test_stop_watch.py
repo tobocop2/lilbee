@@ -244,8 +244,8 @@ def test_a_stop_that_fails_still_ends_at_the_limit(loop, signals):
         for count in range(1, signals + 1):
             signal.raise_signal(signal.SIGTERM)
             assert _until(lambda count=count: len(tried) == count)
-
-    assert _until(lambda: ends == ["end"])
+        # Inside the block: a main thread that is blocked never leaves it.
+        assert _until(lambda: ends == ["end"])
 
 
 def test_the_handler_and_the_wakeup_return_after_the_block(loop):
