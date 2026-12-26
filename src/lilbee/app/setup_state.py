@@ -6,27 +6,28 @@ import logging
 
 from lilbee.core.config import cfg
 from lilbee.providers.model_ref import parse_model_ref
+from lilbee.providers.roles import WorkerRole
 
 log = logging.getLogger(__name__)
 
 
 def chat_ready() -> bool:
     """True when the chat ref resolves to something usable now."""
-    return _role_ready(cfg.chat_model)
+    return _role_ready(cfg.chat_model, WorkerRole.CHAT)
 
 
 def embedding_ready() -> bool:
     """True when the embedding ref resolves to something usable now."""
-    return _role_ready(cfg.embedding_model)
+    return _role_ready(cfg.embedding_model, WorkerRole.EMBED)
 
 
-def _role_ready(model: str) -> bool:
+def _role_ready(model: str, role: WorkerRole) -> bool:
     """Whether *model* can serve. Empty means unconfigured: not ready, not an error.
 
     Remote-prefixed refs (ollama/lm_studio/API) are validated against current
     state instead of probed on disk: an ``ollama/`` ref whose providers extra is
     missing or whose server is down is unusable. Does disk reads and, for
-    local-server refs, an HTTP probe, so callers run it off the UI thread.
+    refs of a model server, an HTTP probe, so callers run it off the UI thread.
     """
     from lilbee.modelhub.model_manager import ValidationResult, validate_persisted_model
     from lilbee.providers.base import ProviderError
@@ -35,7 +36,7 @@ def _role_ready(model: str) -> bool:
     if not model:
         return False
     if parse_model_ref(model).is_remote:
-        if validate_persisted_model(model) != ValidationResult.OK:
+        if validate_persisted_model(model, role) != ValidationResult.OK:
             log.debug("role_ready: remote model %r not usable", model)
             return False
         return True

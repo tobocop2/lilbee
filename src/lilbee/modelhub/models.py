@@ -18,6 +18,11 @@ from lilbee.catalog.runnable import session_host
 from lilbee.catalog.types import ModelTask
 from lilbee.core.config.model import cfg
 from lilbee.modelhub.registry import ModelRegistry
+from lilbee.providers.added_servers import (
+    added_server_ref,
+    server_refusal,
+    unadded_server_hint,
+)
 from lilbee.providers.fleet.engines.choice import (
     choose_engine,
     installed_engines,
@@ -166,6 +171,7 @@ def display_model_picker(
     return recommended
 
 
+_CHAT_SERVER_REFUSAL = "Chat model '{model}' cannot answer: {reason}."
 NO_CHAT_MODEL_GUIDANCE = (
     "No chat model is installed. Run 'lilbee model pull <model>' to install one, "
     "or run 'lilbee' in a terminal to pick from the model catalog."
@@ -305,12 +311,19 @@ def ensure_chat_model(
     # a chat model let a pulled vision/reranker model, or any remote model the
     # local servers report, short-circuit the bootstrap, leaving cfg.chat_model
     # pointing at an unpulled default. list_installed_models() classifies by task.
-    if list_installed_models():
+    if list_installed_models() or _added_server_chats():
         return None
 
     _refuse_a_model_with_no_engine()
+    hint = unadded_server_hint(cfg.chat_model)
+    refusal = None
+    if hint is not None:
+        reason = f"it isn't installed and {hint}"
+        refusal = _CHAT_SERVER_REFUSAL.format(model=cfg.chat_model, reason=reason)
     if not sys.stdin.isatty():
-        raise RuntimeError(NO_CHAT_MODEL_GUIDANCE)
+        raise RuntimeError(refusal or NO_CHAT_MODEL_GUIDANCE)
+    if refusal is not None:
+        PlainConsole(stderr=True).print(refusal, soft_wrap=True)
 
     ram_gb = get_system_ram_gb()
     free_gb = get_free_disk_gb(cfg.data_dir)
@@ -318,6 +331,20 @@ def ensure_chat_model(
     return validate_disk_and_pull(
         model_info, free_gb, describe=describe, report_no_engine=report_no_engine
     )
+
+
+def _added_server_chats() -> bool:
+    """Whether the chat ref is of an added server that can answer.
+
+    Raises ``RuntimeError`` with the reason when an added server cannot.
+    """
+    ref = added_server_ref(cfg.chat_model)
+    if ref is None:
+        return False
+    reason = server_refusal(ref, WorkerRole.CHAT)
+    if reason is not None:
+        raise RuntimeError(_CHAT_SERVER_REFUSAL.format(model=cfg.chat_model, reason=reason))
+    return True
 
 
 def _remote_chat_model_names() -> list[str]:

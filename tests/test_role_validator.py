@@ -222,7 +222,7 @@ class TestRecoveredModelWithProjector:
         from lilbee.catalog.types import ModelTask
         from lilbee.server.handlers import models as handlers
 
-        monkeypatch.setattr(handlers, "_require_model_available", lambda model: model)
+        monkeypatch.setattr(handlers, "_require_model_available", lambda model, role: model)
         assert handlers._require_model_for_task(recovered_vlm, ModelTask.VISION) == recovered_vlm
 
     def test_a_chat_model_without_a_projector_is_still_rejected_for_vision(self) -> None:
