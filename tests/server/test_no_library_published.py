@@ -137,6 +137,7 @@ def test_a_falsy_opt_value_is_not_published() -> None:
     app = Litestar(
         route_handlers=[Router("/nested", route_handlers=[free]), waits, plain],
         plugins=[NoLibrarySchemaPlugin()],
+        logging_config=None,
     )
     paths = app.openapi_schema.to_schema()["paths"]
     assert paths["/nested/free"]["get"][NO_LIBRARY_EXTENSION] is True
@@ -214,7 +215,9 @@ def test_the_added_options_handler_follows_a_route_with_a_published_handler() ->
     async def declared_options() -> str:
         return "options"
 
-    app = Litestar(route_handlers=[free, mixed_get, mixed_post, declared_options])
+    app = Litestar(
+        route_handlers=[free, mixed_get, mixed_post, declared_options], logging_config=None
+    )
     app_mod._pass_added_options_handlers(app)
     options = {
         http_route.path: http_route.route_handler_map["OPTIONS"][0].opt.get(NO_LIBRARY_KEY)
