@@ -919,6 +919,10 @@ class SwapManager:
             return False
         return self._proxy_answers()
 
+    def answers(self) -> bool:
+        """Whether the engine serves: a live process of this manager, or the bound one answers."""
+        return self._proxy_answers() if self._bound else self.is_live()
+
     @property
     def running(self) -> bool:
         """Whether this manager currently has a spawned llama-swap process."""

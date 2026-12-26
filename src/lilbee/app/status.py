@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Sequence
 from pathlib import Path
@@ -18,8 +19,15 @@ from lilbee.data.types import PartialFile, SkippedSource
 from lilbee.providers.fleet.launch import CtxStep, ctx_steps_text
 from lilbee.providers.fleet.swap_manager import recorded_chat_launch
 from lilbee.providers.roles import WorkerRole
-from lilbee.providers.serving import role_serving
+from lilbee.providers.serving import (
+    UNKNOWN_ENGINE,
+    UNKNOWN_VERSION,
+    ServingEngine,
+    role_serving,
+)
 from lilbee.runtime.engine_lock import machine_engine_dir
+
+log = logging.getLogger(__name__)
 
 LILBEE_LABEL_MAX_LEN = 40
 """Hard cap on the compact-label width. The leaf gets its own internal
@@ -199,7 +207,11 @@ def serving_roles() -> list[ServingStatus]:
     for role, model in configured:
         if not model:
             continue
-        served = role_serving(role, model)
+        try:
+            served = role_serving(role, model)
+        except OSError:
+            log.warning("Cannot read the engine of the %s role", role.value, exc_info=True)
+            served = ServingEngine(UNKNOWN_ENGINE, UNKNOWN_VERSION)
         rows.append(
             ServingStatus(role=role, model=model, engine=served.engine, version=served.version)
         )

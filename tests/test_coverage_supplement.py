@@ -456,6 +456,17 @@ class TestStatusArchWorkerError:
             result = screen._fetch_arch_worker.__wrapped__(screen)  # type: ignore[attr-defined]
         assert isinstance(result, ModelArchInfo)
 
+    def test_runtime_worker_swallows_error(self) -> None:
+        from lilbee.cli.tui.screens.status import StatusScreen
+
+        screen = StatusScreen.__new__(StatusScreen)
+        with mock.patch(
+            "lilbee.cli.tui.screens.status.get_services",
+            side_effect=RuntimeError("no services"),
+        ):
+            result = screen._fetch_runtime_worker.__wrapped__(screen)  # type: ignore[attr-defined]
+        assert (result.states, result.serving) == ({}, [])
+
 
 class TestTaskBarSpawningRoles:
     """``mark_role_spawning`` / ``mark_role_spawned`` route worker spawn

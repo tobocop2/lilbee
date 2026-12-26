@@ -175,6 +175,7 @@ def ready_services():
     from lilbee.data.store import Store
     from lilbee.data.store.types import SourceSummary
     from lilbee.providers.base import ProviderError
+    from lilbee.providers.roles import RoleState
 
     services = MagicMock()
     # An engine's binary is a path or an error; a bare mock is neither, and the device count
@@ -183,6 +184,7 @@ def ready_services():
         "no engine installed"
     )
     services.provider.role_ready.return_value = True
+    services.provider.role_state.return_value = RoleState.RUNNING
     services.provider.warm_progress.return_value = None
     services.provider.warm_pending.return_value = False
     services.store = create_autospec(Store, instance=True)

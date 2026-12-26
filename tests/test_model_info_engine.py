@@ -69,6 +69,14 @@ def test_an_mlx_folder_reports_the_mlx_engine_as_its_handler(
     assert (info.chat_arch, info.active_handler) == ("unknown", "mlx-lm")
 
 
+def test_an_mlx_folder_reports_the_type_in_its_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "config.json").write_text(json.dumps({"model_type": "qwen2"}), encoding="utf-8")
+    _serve_chat_with(monkeypatch, MLX, tmp_path)
+    assert model_info.get_model_architecture().chat_arch == "qwen2"
+
+
 def test_an_mlx_folder_without_a_window_still_reports_the_mlx_engine(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

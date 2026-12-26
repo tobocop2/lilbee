@@ -186,6 +186,14 @@ class ServicesBuilt(Message):
     """The services container was built; widgets that read its readiness repaint."""
 
 
+class RoleSettled(Message):
+    """A load or a fleet step ended for one role."""
+
+    def __init__(self, role: WorkerRole) -> None:
+        super().__init__()
+        self.role = role
+
+
 class LibraryUpgradeReported(Message):
     """A library upgrade event, posted from the thread that opens the library."""
 
@@ -318,6 +326,7 @@ class LilbeeApp(App[None]):
         # A download or a delete changed the installed models.
         self.models_changed_signal: Signal[None] = Signal(self, "models_changed")
         self.settings_changed_signal: Signal[tuple[str, object]] = Signal(self, "settings_changed")
+        self.role_settled_signal: Signal[WorkerRole] = Signal(self, "role_settled")
         # The TUI runs until the user closes it and takes every key, a provider switch too.
         self._config_follower = follow_config_long_running(frozenset(), keeper="the TUI")
         self._config_follower.report_to(self._show_taken_settings_from_thread)
@@ -637,7 +646,13 @@ class LilbeeApp(App[None]):
         self.call_from_thread(self.task_bar.mark_role_spawning, role.value)
 
     def _on_worker_spawned(self, role: WorkerRole) -> None:
-        self.call_from_thread(self.task_bar.mark_role_spawned, role.value)
+        # Posted, not called: a thread ending fleet work must not wait on the app.
+        post_from_thread(self, RoleSettled(role))
+
+    def on_role_settled(self, message: RoleSettled) -> None:
+        """Clear the spawn hint of the role and let open screens read it again."""
+        self.task_bar.mark_role_spawned(message.role.value)
+        self.role_settled_signal.publish(message.role)
 
     def canonicalize_persisted_models(self) -> None:
         """Swap stale persisted refs to a working fallback, persist, and log once.

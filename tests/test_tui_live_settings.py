@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Awaitable, Callable, Iterator
 from typing import Any
 from unittest.mock import patch
@@ -256,3 +257,52 @@ async def test_an_open_status_screen_takes_a_value_another_process_wrote() -> No
         persistent_settings.update_values(cfg.data_root, {"chat_model": NEW})
         app.post_message(events.AppFocus())
         assert await wait_until(pilot, lambda: NEW in read()[0], timeout=WAIT_S), read()
+
+
+SLOW_READS = [
+    ("get_model_architecture", "#arch-info", lambda m: ModelArchInfo(chat_arch=f"read-{m}")),
+    ("provider_chat_context", "#config-info", lambda m: (1111 if m == OLD else 2222, ())),
+]
+
+
+@pytest.mark.parametrize(
+    ("reader", "shown_in", "answer"), SLOW_READS, ids=["model-details", "roles"]
+)
+async def test_a_slow_read_of_the_old_model_does_not_overwrite_the_new_one(
+    monkeypatch: pytest.MonkeyPatch,
+    reader: str,
+    shown_in: str,
+    answer: Callable[[str], Any],
+) -> None:
+    hold, started, release, finished = (threading.Event() for _ in range(4))
+
+    def slow_read() -> Any:
+        model = cfg.chat_model
+        if model == OLD and hold.is_set() and not started.is_set():
+            started.set()
+            release.wait(WAIT_S)
+            finished.set()
+        return answer(model)
+
+    monkeypatch.setattr(f"lilbee.cli.tui.screens.status.{reader}", slow_read)
+    app = LilbeeAppHost()
+    async with app.run_test(size=SIZE) as pilot:
+        await _start(app)
+        screen = await _view(app, pilot, "Status", StatusScreen)
+
+        def shown() -> str:
+            found = screen.query(shown_in).results(Static)
+            return "".join(str(part.render()) for part in found)
+
+        new_text = f"read-{NEW}" if shown_in == "#arch-info" else "2222 tokens"
+        hold.set()
+        app.settings_changed_signal.publish(("chat_model", OLD))
+        assert await wait_until(pilot, started.is_set, timeout=WAIT_S)
+        persistent_settings.update_values(cfg.data_root, {"chat_model": NEW})
+        app.post_message(events.AppFocus())
+        assert await wait_until(pilot, lambda: new_text in shown(), timeout=WAIT_S), shown()
+        release.set()
+        assert await wait_until(pilot, finished.is_set, timeout=WAIT_S)
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert new_text in shown(), shown()

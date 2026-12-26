@@ -1025,6 +1025,13 @@ ENGINE_REMOVE_EMBED_MESSAGE = (
     "Without it the vectors can become unusable by the index. Continue?"
 )
 SETTINGS_ENGINES_TAB = "Engines"
+STATUS_ROLE_RUNNING = "running"
+STATUS_ROLE_NOT_STARTED = "not started"
+STATUS_ROLE_FAILED = "failed"
+STATUS_ROLE_NO_ENGINE = "no engine"
+STATUS_ROLE_REMOTE = "remote"
+STATUS_ROLE_NOT_SET = "not set"
+STATUS_NO_ENGINE_HINT = f"none. Type /settings and open the {SETTINGS_ENGINES_TAB} tab."
 ENGINES_TABLE_TITLE = "Engines"
 ENGINES_PREFERRED_LABEL = "Preferred engine"
 ENGINES_HINT = "Press Enter on a row to install or remove that engine."

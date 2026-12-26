@@ -298,8 +298,9 @@ class TestTuiStatusLine:
         with (
             patch.object(screen, "provider_chat_context", return_value=(32768, (TRAINED,))),
             patch.object(screen, "serving_roles", return_value=[]),
+            patch.object(screen, "get_services"),
         ):
-            plain = screen._build_config_content().plain
+            plain = screen._build_config_content(screen._read_runtime()).plain
         assert f"32768 tokens. {TRAINED_TEXT}" in plain
 
     def test_the_config_section_shows_no_line_without_an_engine(self) -> None:
@@ -308,8 +309,10 @@ class TestTuiStatusLine:
         with (
             patch.object(screen, "provider_chat_context", return_value=None),
             patch.object(screen, "serving_roles", return_value=[]),
+            patch.object(screen, "get_services"),
         ):
-            assert "Chat context" not in screen._build_config_content().plain
+            content = screen._build_config_content(screen._read_runtime())
+        assert "Chat context" not in content.plain
 
 
 class TestLauncherWarning:
