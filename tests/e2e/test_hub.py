@@ -26,7 +26,7 @@ args = sys.argv[1:]
 port = int(args[args.index("--listen-port") + 1])
 confdir = next(a for a in args if a.startswith("confdir=")).split("=", 1)[1]
 import pathlib
-pathlib.Path(confdir).mkdir(parents=True)
+pathlib.Path(confdir).mkdir(parents=True, exist_ok=True)
 pathlib.Path(confdir, "mitmproxy-ca-cert.pem").write_bytes(b"THE-AUTHORITY")
 server = socket.create_server(("127.0.0.1", port))
 while True:
@@ -77,9 +77,7 @@ def test_a_rate_limit_or_a_server_error_is_not_recorded(tmp_path: Path, status: 
 
 @pytest.mark.parametrize("url", [FILE_URL, RESOLVE_URL])
 @pytest.mark.parametrize("status", [200, 206, 302, 403])
-def test_a_file_download_of_any_size_is_not_recorded(
-    tmp_path: Path, url: str, status: int
-) -> None:
+def test_a_file_download_of_any_size_is_not_recorded(tmp_path: Path, url: str, status: int) -> None:
     key = hub_store.request_key("GET", url)
     with pytest.raises(hub_store.Unrecordable, match="is a file download"):
         hub_store.save(tmp_path, key, _answer(status, b"x"))
@@ -122,7 +120,9 @@ def test_a_proxy_that_ends_at_start_fails_the_run_with_its_output(
 
 def test_a_request_with_no_recorded_answer_fails_the_check_with_its_url(tmp_path: Path) -> None:
     recorded = hub.RecordedHub(tmp_path)
-    (tmp_path / "hub-failures.txt").write_text(f"no recorded answer: GET {LISTING}\n" * 2)
+    (tmp_path / "hub-failures.txt").write_text(
+        f"no recorded answer: GET {LISTING}\n" * 2, encoding="utf-8"
+    )
     with pytest.raises(StepFailure) as failure:
         recorded.check()
     assert str(failure.value) == f"the recorded Hub: no recorded answer: GET {LISTING}"
