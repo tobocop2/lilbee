@@ -48,6 +48,7 @@ from lilbee.retrieval.query.formatting import (
     source_refs,
     unique_sources,
 )
+from lilbee.retrieval.query.intent import _CONFIRM_MESSAGE_QUESTION, _CONFIRM_TURNS_QUESTION
 from lilbee.retrieval.query.searcher import (
     _CONTEXT_TEMPLATE_TOKENS,
     _PER_SOURCE_TOKENS,
@@ -99,11 +100,8 @@ def _is_intent_call(call) -> bool:
     return call.args[0][0]["content"].startswith(_INTENT_PROMPT_HEAD)
 
 
-_CONFIRM_PROMPT_HEAD = "Does this question ask how many documents"
-
-
 def _is_confirm(messages) -> bool:
-    return messages[0]["content"].startswith(_CONFIRM_PROMPT_HEAD)
+    return messages[0]["content"].startswith((_CONFIRM_TURNS_QUESTION, _CONFIRM_MESSAGE_QUESTION))
 
 
 def _calls_beyond_intent(mock_svc) -> list:
@@ -3269,8 +3267,15 @@ class TestWholeLibraryCountIsConfirmed:
 
     @pytest.mark.parametrize(
         "confirmations",
-        [("no",), ("yes", "no"), ("", "yes"), ("yesterday",)],
-        ids=["first", "second", "empty", "another-word"],
+        [
+            ("no", "yes"),
+            ("yes", "no"),
+            ("", "yes"),
+            ("yesterday", "yes"),
+            ("Answer: no", "yes"),
+            ("The answer is yes", "yes"),
+        ],
+        ids=["first", "second", "empty", "another-word", "labelled-no", "a-sentence"],
     )
     @pytest.mark.parametrize(
         "question",
@@ -3282,7 +3287,9 @@ class TestWholeLibraryCountIsConfirmed:
         self._script(mock_svc, *confirmations)
         assert get_services().searcher.route_direct_answer(question) is None
 
-    @pytest.mark.parametrize("reply", ["yes", "Yes.", " **YES**"])
+    @pytest.mark.parametrize(
+        "reply", ["yes", "Yes.", " **YES**", "Answer: yes", "answer:yes", "**Answer:** Yes"]
+    )
     def test_two_yes_replies_give_the_count(self, mock_svc, reply):
         self._script(mock_svc, reply, reply)
         answer = get_services().searcher.route_direct_answer("how many documents are there?")

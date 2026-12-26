@@ -249,7 +249,14 @@ NO_RECORD_TYPES = "none"
 # A small model names the whole-library count for questions about the content, so
 # that route stands only when two yes/no calls agree. The examples cover several
 # languages and give the model the shape of the answer.
-_CONFIRM_QUESTION = "Does this question ask how many documents the library holds?"
+_CONFIRM_TURNS_QUESTION = (
+    "Does this question ask for the size of the library itself, counted in documents "
+    "or files, and not for something written inside a document?"
+)
+_CONFIRM_MESSAGE_QUESTION = (
+    "Does this question ask how many documents or files are kept, rather than about "
+    "what one of them says?"
+)
 
 _CONFIRM_EXAMPLES = (
     ("How many files have I added here?", "yes"),
@@ -267,7 +274,10 @@ _CONFIRM_EXAMPLES = (
     ("Summarize the lease.", "no"),
 )
 
-_CONFIRM_REPLY_RE = re.compile(r"\W*yes\b", re.IGNORECASE)
+# The one-message check ends with this label, and a model can repeat it.
+_ANSWER_LABEL = "Answer:"
+
+_CONFIRM_REPLY_RE = re.compile(rf"\W*(?:{_ANSWER_LABEL}\W*)?yes\b", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -309,19 +319,24 @@ def intent_prompt(question: str, now: datetime | None, type_names: list[str]) ->
 def total_sources_checks(question: str) -> tuple[list[ChatMessage], list[ChatMessage]]:
     """The two yes/no conversations that must both confirm a whole-library count.
 
-    The first gives the examples as chat turns, the second in one message. A model
-    that guesses in one shape rarely guesses the same way in the other.
+    The first gives the examples as chat turns, the second in one message, and each
+    words the question its own way. A model that guesses in one rarely guesses the
+    same way in the other.
     """
-    ask = f"{_CONFIRM_QUESTION} Answer yes or no."
+    ask = f"{_CONFIRM_TURNS_QUESTION} Answer yes or no."
     turns: list[ChatMessage] = []
     for index, (example, answer) in enumerate(_CONFIRM_EXAMPLES):
         head = f"{ask}\n" if index == 0 else ""
         turns.append({"role": "user", "content": f"{head}Question: {example}"})
         turns.append({"role": "assistant", "content": answer})
     turns.append({"role": "user", "content": f"Question: {question}"})
-    examples = "\n".join(f"Question: {q}\nAnswer: {a}" for q, a in _CONFIRM_EXAMPLES)
+    examples = "\n".join(f"Question: {q}\n{_ANSWER_LABEL} {a}" for q, a in _CONFIRM_EXAMPLES)
+    ask = f"{_CONFIRM_MESSAGE_QUESTION} Answer yes or no."
     single: list[ChatMessage] = [
-        {"role": "user", "content": f"{ask}\n\n{examples}\nQuestion: {question}\nAnswer:"}
+        {
+            "role": "user",
+            "content": f"{ask}\n\n{examples}\nQuestion: {question}\n{_ANSWER_LABEL}",
+        }
     ]
     return turns, single
 
