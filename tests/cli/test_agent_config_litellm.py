@@ -46,6 +46,7 @@ def _fake_registry(refs_and_tasks: list[tuple[str, str]]) -> MagicMock:
         m = MagicMock()
         m.ref = ref
         m.task = task
+        m.drafter = False
         manifests.append(m)
     registry = MagicMock()
     registry.list_installed.return_value = manifests

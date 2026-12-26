@@ -34,6 +34,7 @@ def _manifest(ref: str, task: str) -> MagicMock:
     manifest = MagicMock()
     manifest.ref = ref
     manifest.task = task
+    manifest.drafter = False
     return manifest
 
 

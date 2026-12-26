@@ -25,8 +25,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from lilbee.catalog.content import is_drafter_arch
 from lilbee.catalog.download import cached_file_path
 from lilbee.catalog.formats import select_files, with_whole_sets
+from lilbee.catalog.header_probe import local_header
 from lilbee.catalog.query import reclassify_by_name
 from lilbee.catalog.refs import (
     DEFAULT_MMPROJ_PATTERN,
@@ -63,6 +65,9 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 _HASH_CHUNK_SIZE = 8192  # bytes read per iteration when hashing
+# llama.cpp pooling types a GGUF header states: none marks a decoder, rank a reranker.
+_NO_POOLING = 0
+_RANK_POOLING = 4
 _REPO_SEGMENT_RE = re.compile(r"^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$")
 # A GGUF filename, optionally under repo subdirectories (unsloth stores quants
 # in e.g. ``Q4_K_M/Model-...-00001-of-00003.gguf``). Path separators are allowed;
@@ -153,6 +158,7 @@ class ModelManifest:
     total_size_bytes: int | None = None
     shard_blobs: list[str] = field(default_factory=list)
     format: ModelFormat = ModelFormat.GGUF
+    drafter: bool = False  # read from the GGUF header, never written
 
     def __post_init__(self) -> None:
         self.format = ModelFormat(self.format)
@@ -931,6 +937,7 @@ class ModelRegistry:
         path = self._manifest_path(manifest.hf_repo, manifest.gguf_filename, manifest.format)
         path.parent.mkdir(parents=True, exist_ok=True)
         fields = asdict(manifest)
+        del fields["drafter"]
         if manifest.format == ModelFormat.GGUF:
             del fields["format"]
         data = json.dumps(fields, indent=2)
@@ -947,6 +954,18 @@ class ModelRegistry:
                 Path(tmp_path).unlink(missing_ok=True)
             raise
 
+    def _apply_header(self, manifest: ModelManifest) -> ModelManifest:
+        """Set the job and the drafter mark that the installed GGUF header states."""
+        if manifest.format is not ModelFormat.GGUF:
+            return manifest
+        path = self._manifest_backing_file(manifest)
+        if path is None:
+            return manifest
+        manifest.drafter = is_drafter_arch(local_header(path).architecture)
+        meta = gguf_meta.read_gguf_metadata(path, install=False) or {}
+        manifest.task = _header_task(meta, manifest.task)
+        return manifest
+
     def _load_manifest_file(self, path: Path) -> ModelManifest | None:
         if not path.exists():
             return None
@@ -955,7 +974,7 @@ class ModelRegistry:
             if isinstance(data, dict) and _is_unknown_format(data.get("format", ModelFormat.GGUF)):
                 log.warning("Manifest uses a newer format than this lilbee reads: %s", path)
                 return None
-            return ModelManifest(**data)
+            return self._apply_header(ModelManifest(**data))
         # UnicodeDecodeError is a ValueError, not a JSONDecodeError.
         except (ValueError, TypeError, KeyError):
             log.warning("Corrupt manifest: %s", path)
@@ -1123,6 +1142,16 @@ def _unused_blobs(
     return unused
 
 
+def _header_task(meta: dict[str, str], declared: ModelTask) -> ModelTask:
+    """The job of a GGUF: a pooling type marks an embedder or reranker, else *declared*."""
+    if declared != ModelTask.CHAT:
+        return declared
+    pooling = int(meta.get("pooling_type", _NO_POOLING))
+    if pooling == _NO_POOLING:
+        return declared
+    return ModelTask.RERANK if pooling == _RANK_POOLING else ModelTask.EMBEDDING
+
+
 def register_downloaded_model(entry: CatalogModel, file_path: Path) -> None:
     """Write a registry manifest for a freshly downloaded GGUF.
 
@@ -1132,6 +1161,7 @@ def register_downloaded_model(entry: CatalogModel, file_path: Path) -> None:
     """
     registry = ModelRegistry(cfg.models_dir)
     gguf_filename = _repo_relative_gguf_name(file_path)
+    task = entry.task
     if entry.format == ModelFormat.GGUF:
         total_size, shard_blobs = _shard_accounting(file_path)
     else:
@@ -1140,7 +1170,7 @@ def register_downloaded_model(entry: CatalogModel, file_path: Path) -> None:
         hf_repo=entry.hf_repo,
         gguf_filename=gguf_filename,
         size_bytes=file_path.stat().st_size,
-        task=entry.task,
+        task=task,
         downloaded_at=datetime.now(UTC).isoformat(),
         total_size_bytes=total_size,
         shard_blobs=shard_blobs,

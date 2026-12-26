@@ -125,7 +125,7 @@ def _collect_native_models(buckets: dict[ModelTask, list[ModelOption]], seen: se
 
     for manifest in manifests:
         ref = manifest.ref
-        if _is_mmproj(manifest.gguf_filename) or ref in seen:
+        if _is_mmproj(manifest.gguf_filename) or manifest.drafter or ref in seen:
             continue
         task = manifest.task
         label = _native_label(

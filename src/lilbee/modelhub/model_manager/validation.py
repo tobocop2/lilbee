@@ -187,6 +187,7 @@ def _best_installed_local_ref(want: ModelTask) -> str | None:
         manifest
         for manifest in registry.list_installed()
         if manifest.task == want
+        and not manifest.drafter
         and install_state(manifest.ref, registry) is InstallState.REGISTERED
         and has_engine(cfg, manifest.ref, TASK_ROLE[want])
     ]
