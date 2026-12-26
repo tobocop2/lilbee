@@ -44,6 +44,11 @@ NON_MODEL_GGUF_TYPES = frozenset({"mmproj", "adapter"})
 
 _PROBE_TIMEOUT_S = 10.0
 
+BAD_HUB_ADDRESS = (
+    "HF_ENDPOINT is not a valid web address. "
+    "Set it to a form such as https://huggingface.co, or unset it."
+)
+
 
 class ExpertLayout(StrEnum):
     """Whether a model routes tokens through experts, as its GGUF header says."""
@@ -74,6 +79,15 @@ def header_layout(header: GgufHeader) -> ExpertLayout:
     return ExpertLayout.SPARSE if header.expert_count > 0 else ExpertLayout.DENSE
 
 
+def is_web_address(url: str) -> bool:
+    """True when *url* parses as an http or https address with a host."""
+    try:
+        parsed = httpx.URL(url)
+        return parsed.scheme in ("http", "https") and bool(parsed.host)
+    except (httpx.InvalidURL, ValueError):
+        return False
+
+
 def probe_header(blob_url: str) -> GgufHeader:
     """Read a GGUF blob's identifying header fields, empty on any failure."""
     try:
@@ -86,12 +100,9 @@ def probe_header(blob_url: str) -> GgufHeader:
             resp = httpx.get(
                 blob_url, headers=headers, timeout=_PROBE_TIMEOUT_S, follow_redirects=True
             )
-        except (httpx.InvalidURL, ValueError):
+        except (httpx.InvalidURL, httpx.UnsupportedProtocol, ValueError):
             # The blob URL is built from HF_ENDPOINT, the user's own setting.
-            log.warning(
-                "Cannot read the model header: HF_ENDPOINT is not a valid web address. "
-                "Set it to a form such as https://huggingface.co, or unset it."
-            )
+            log.warning("Cannot read the model header: %s", BAD_HUB_ADDRESS)
             return GgufHeader()
         if resp.status_code >= HTTPStatus.BAD_REQUEST:
             return GgufHeader()

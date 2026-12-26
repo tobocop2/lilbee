@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import functools
+import http.client
 import importlib
 import json
 import shutil
@@ -19,6 +20,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 import typer
 from rich.text import Text
 
+from lilbee.catalog.header_probe import BAD_HUB_ADDRESS, is_web_address
 from lilbee.cli import theme
 from lilbee.cli.app import (
     MAX_TOKENS_FLAG,
@@ -63,9 +65,9 @@ def _download_tls_context() -> ssl.SSLContext:
 
 
 def _download_self_check_model(repo: str, filename: str) -> Path:
-    """Fetch a GGUF from the HuggingFace CDN via urllib (stdlib only).
+    """Fetch a GGUF from the Hub or its mirror via urllib (stdlib only).
 
-    Avoids huggingface_hub / httpx entirely. Inside the Nuitka --onefile
+    Avoids the HTTP clients of huggingface_hub and httpx. Inside the Nuitka --onefile
     binary, huggingface_hub's retry path has re-entered a closed httpx client
     after transient DNS failures on macOS runners. urllib is synchronous,
     lives in the stdlib, and has no long-lived client to close.
@@ -73,22 +75,29 @@ def _download_self_check_model(repo: str, filename: str) -> Path:
     import tempfile
     import urllib.request
 
-    url = f"https://huggingface.co/{repo}/resolve/main/{filename}"
+    from huggingface_hub import hf_hub_url
+
+    url = hf_hub_url(repo, filename)
+    if not is_web_address(url):
+        raise RuntimeError(BAD_HUB_ADDRESS)
     context = _download_tls_context()
     dest_dir = Path(tempfile.mkdtemp(prefix="lilbee-self-check-"))
     dest = dest_dir / filename
-    console.print(f"Downloading {url}", soft_wrap=True)
+    console.print(f"Downloading {redact_output(url)}", soft_wrap=True)
     last_exc: BaseException | None = None
     # Any exit other than a successful return drops the temp dir, so a failed
     # download never leaves an empty/partial dir behind.
     try:
         for attempt in range(3):
             try:
-                with urllib.request.urlopen(  # noqa: S310  literal https url
+                with urllib.request.urlopen(  # noqa: S310  http or https, checked above
                     url, timeout=120, context=context
                 ) as response:
                     dest.write_bytes(response.read())
                 return dest
+            except http.client.InvalidURL:
+                # urllib cannot read a user and password in the address.
+                raise RuntimeError(BAD_HUB_ADDRESS) from None
             except (OSError, urllib.error.URLError) as exc:
                 last_exc = exc
                 failure = redact_output(repr(exc))

@@ -10,7 +10,7 @@ import pytest
 from huggingface_hub.utils import http_backoff
 
 from lilbee.app.services import get_services
-from lilbee.catalog.hf_client import DEFAULT_TIMEOUT, HF_API_URL, hf_headers
+from lilbee.catalog.hf_client import DEFAULT_TIMEOUT, hf_headers, hf_models_url
 from lilbee.catalog.picks import get_picks, reset_picks
 from lilbee.catalog.query import reclassify_by_name, size_bucket
 from lilbee.catalog.types import CatalogSize, ModelTask
@@ -38,7 +38,7 @@ def repo_gguf_files(hf_repo: str) -> list[str]:
     """The .gguf files HuggingFace lists for *hf_repo*; a missing repo raises."""
     resp = http_backoff(
         "GET",
-        f"{HF_API_URL}/{hf_repo}",
+        f"{hf_models_url()}/{hf_repo}",
         max_retries=_MAX_RETRIES,
         timeout=DEFAULT_TIMEOUT,
         headers=hf_headers(),
