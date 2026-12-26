@@ -523,6 +523,18 @@ def screen_problems(step: Step, screen: str) -> list[str]:
     return problems
 
 
+def other_case(step: Step, screen: str) -> str:
+    """Why a known-gap step can never pass: the screen holds its text in another case."""
+    folded = screen.casefold()
+    for text in (step.wait_for, *step.screen_contains):
+        if text and text not in screen and text.casefold() in folded:
+            return (
+                f"known gap {step.known_gap} waits for {text!r}, "
+                "which the screen shows in another case"
+            )
+    return ""
+
+
 class Run:
     """The state of one run of steps: data folder, evidence folder, the TUI and the server.
 
@@ -693,6 +705,9 @@ class Run:
             self.tui_step(index, step)
         except StepFailure as gap:
             self.write(index, "known_gap", f"{step.known_gap}: {gap}")
+            unmatchable = other_case(step, self.tui.screen())
+            if unmatchable:
+                raise self.fail(index, [unmatchable]) from gap
             return
         raise self.fail(index, [f"known gap {step.known_gap} is fixed: remove known_gap"])
 

@@ -682,6 +682,20 @@ def test_a_known_gap_step_passes_while_it_fails_and_fails_once_it_passes(tmp_pat
         run_scenario(_scenario(shows, fixed, end), install, tmp_path / "fixed")
 
 
+@needs_tmux
+def test_a_known_gap_step_whose_text_shows_in_another_case_fails(tmp_path: Path) -> None:
+    install = Install(Target.SOURCE, Path(CAT))
+    shows = Step(kind=StepKind.TUI, keys=("literal:Cancelled", "Enter"), wait_for="Cancelled")
+    gap = Step(kind=StepKind.TUI, wait_for="cancelled", timeout=1, known_gap="#1")
+    end = Step(kind=StepKind.TUI, keys=("C-d",), exited=True, timeout=10)
+    message = "known gap #1 waits for 'cancelled', which the screen shows in another case"
+    with pytest.raises(StepFailure, match=message):
+        run_scenario(_scenario(shows, gap, end), install, tmp_path / "case")
+    in_the_check = replace(gap, wait_for="", keys=("Enter",), screen_contains=("CANCELLED",))
+    with pytest.raises(StepFailure, match="waits for 'CANCELLED'"):
+        run_scenario(_scenario(shows, in_the_check, end), install, tmp_path / "checked")
+
+
 CARD_PROGRAM = (
     "import time\n"
     "print('grid', flush=True)\n"
