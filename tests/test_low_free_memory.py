@@ -81,10 +81,11 @@ def _launch(
 ) -> tuple[set[WorkerRole], list[str]]:
     with caplog.at_level("WARNING"):
         plan = planning.plan_all_launches(engines=engines_for_all_roles(engine))
-        planning.warn_low_free_memory(
+        short = planning.warn_low_free_memory(
             plan, plan.launches, {launch.role for launch in plan.launches}
         )
     warned = [r.getMessage() for r in caplog.records if "is free" in r.getMessage()]
+    assert len(short) == len(warned)
     return {launch.role for launch in plan.launches}, warned
 
 
@@ -143,6 +144,17 @@ def test_a_setting_made_by_hand_warns_and_still_starts(
     assert warned == [NOTICE]
 
 
+def test_only_a_role_that_starts_is_reported(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    engine = _engine(monkeypatch, tmp_path, "unified memory", 4)
+    plan = planning.plan_all_launches(engines=engines_for_all_roles(engine))
+    assert planning.warn_low_free_memory(plan, plan.launches, {WorkerRole.EMBED}) == {}
+    assert set(planning.warn_low_free_memory(plan, plan.launches, {WorkerRole.CHAT})) == {
+        WorkerRole.CHAT
+    }
+
+
 @pytest.fixture
 def started_short(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> mock.MagicMock:
     """A Mac whose running 24 GiB chat model started with 18 GiB free."""
@@ -176,8 +188,8 @@ class TestEverySurfaceShowsTheSameRow:
     def test_the_mcp_tool(self) -> None:
         assert get_placement_tool()["low_memory"] == [_ROW]
 
-    def test_the_notices(self) -> None:
-        assert app_placement.low_memory_notices() == [NOTICE]
+    def test_the_roles(self) -> None:
+        assert [short.notice for short in app_placement.low_memory_roles()] == [NOTICE]
 
     @pytest.mark.parametrize("failure", [None, "out of memory"])
     @pytest.mark.parametrize("log_on_terminal", [False, True])
@@ -195,7 +207,23 @@ class TestEverySurfaceShowsTheSameRow:
         assert printed[0] == (failure or "chat engine ready.")
         assert printed[1:] == ([] if log_on_terminal else [NOTICE])
 
+    def test_the_chat_load_names_a_short_role_that_is_not_chat(
+        self, started_short: mock.MagicMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        started_short.provider.low_memory.return_value = {
+            WorkerRole.RERANK: LowFreeMemory(CHAT_GIB * GIB, 18 * GIB, "org/repo/rank.gguf")
+        }
+        monkeypatch.setattr(log_routing, "warnings_reach_terminal", lambda: False)
+        monkeypatch.setattr(helpers, "_chat_warm_error", lambda _role: None)
+        monkeypatch.setattr(app_placement, "size_unknown_notices", lambda _role: [])
+        printed: list[str] = []
+        monkeypatch.setattr(
+            PlainConsole, "print", lambda _self, line, **_kw: printed.append(str(line))
+        )
+        helpers.announce_ready(PlainConsole(), WorkerRole.CHAT)
+        assert printed[1].startswith("Running the rerank model org/repo/rank.gguf ")
+
 
 def test_no_running_engine_gives_no_notice(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(app_placement, "peek_services", lambda: None)
-    assert app_placement.low_memory_notices() == []
+    assert app_placement.low_memory_roles() == ()

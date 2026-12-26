@@ -576,7 +576,7 @@ class ChatScreen(Screen[None]):
         # The warm tip is worth one toast per session, on the first prompt that
         # has to wait out a cold engine load.
         self._warm_tip_shown: bool = False
-        self._low_memory_told: set[str] = set()
+        self._low_memory_told: set[tuple[WorkerRole, str]] = set()
         # The latest turn's question; a context boundary mounts above it, never
         # after it. Outlives its turn: the next send overwrites it and a reset
         # clears it.
@@ -2387,13 +2387,13 @@ class ChatScreen(Screen[None]):
         return False
 
     def _tell_low_memory(self) -> None:
-        """Toast each new low-memory sentence, of any role. Worker thread."""
-        from lilbee.app.placement import low_memory_notices
+        """Toast each role and model short of memory once. Worker thread."""
+        from lilbee.app.placement import low_memory_roles
 
-        for notice in low_memory_notices():
-            if notice not in self._low_memory_told:
-                self._low_memory_told.add(notice)
-                call_from_thread(self, self.notify, notice, severity="warning")
+        for short in low_memory_roles():
+            if (short.role, short.model) not in self._low_memory_told:
+                self._low_memory_told.add((short.role, short.model))
+                call_from_thread(self, self.notify, short.notice, severity="warning")
 
     def _show_warm_tip_once(self) -> None:
         """Toast the keep-warm tip on the session's first cold-engine wait. Worker thread."""

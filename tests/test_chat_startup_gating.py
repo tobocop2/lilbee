@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 from unittest import mock
 
 import pytest
 from textual.app import ComposeResult
 
 from conftest import TEST_EMBED_REF, TEST_LOCAL_REF, make_mock_services
+from lilbee.app.placement import LowMemoryRole
 from lilbee.app.services import set_services
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.screens.chat import _engine_status_text, _Turn
@@ -196,7 +198,11 @@ async def test_a_chat_model_of_known_size_toasts_nothing_when_it_is_ready(_warmi
         assert [n for n in posted_toasts() if n.severity == "warning"] == []
 
 
-_LOW_NOTICE = "Running the chat model a/b brings this plan to 24.0 GiB in system memory."
+_LOW_NOTICE = "Running the rerank model a/b brings this plan to 24.0 GiB in system memory."
+
+
+def _short(notice: str = _LOW_NOTICE, free_gib: int = 18) -> LowMemoryRole:
+    return LowMemoryRole(WorkerRole.RERANK, "a/b", 24 << 30, free_gib << 30, notice)
 
 
 def _warning_toasts() -> list[str]:
@@ -220,7 +226,12 @@ async def test_a_chat_model_past_the_free_memory_toasts_once_during_the_wait(_wa
             mock.patch("lilbee.app.placement.chat_engine_ready", return_value=False),
             mock.patch("lilbee.app.placement.wait_chat_ready", side_effect=_wait),
             mock.patch("lilbee.app.placement.size_unknown_notices", return_value=[]),
-            mock.patch("lilbee.app.placement.low_memory_notices", return_value=[_LOW_NOTICE]),
+            mock.patch(
+                "lilbee.app.placement.low_memory_roles",
+                side_effect=itertools.cycle(
+                    [(_short(),), (_short(f"{_LOW_NOTICE} Again.", 17),)]
+                ),
+            ),
         ):
             for _ in range(2):
                 assert await asyncio.to_thread(screen._await_chat_engine, _turn(mock.MagicMock()))
@@ -244,7 +255,7 @@ async def test_the_boot_load_and_a_model_swap_toast_the_free_memory_warning(
         with (
             mock.patch("lilbee.app.placement.request_engine_warm"),
             mock.patch("lilbee.app.placement.wait_chat_ready", return_value=True),
-            mock.patch("lilbee.app.placement.low_memory_notices", return_value=[_LOW_NOTICE]),
+            mock.patch("lilbee.app.placement.low_memory_roles", return_value=(_short(),)),
         ):
             getattr(screen, path)()
             await wait_until(pilot, lambda: _LOW_NOTICE in _warning_toasts())

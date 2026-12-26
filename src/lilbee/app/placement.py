@@ -546,12 +546,10 @@ def size_unknown_notices(role: WorkerRole) -> list[str]:
     return notices
 
 
-def low_memory_notices() -> list[str]:
-    """The sentences for the roles that started past the free memory; builds nothing."""
+def low_memory_roles() -> tuple[LowMemoryRole, ...]:
+    """The roles that started past the free memory; builds nothing."""
     services = peek_services()
-    if services is None:
-        return []
-    return [short.notice for short in _started_short(services)]
+    return () if services is None else _started_short(services)
 
 
 def _readable_placement(role: WorkerRole) -> PlacementView | None:

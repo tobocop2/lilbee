@@ -123,13 +123,13 @@ def announce_ready(err: PlainConsole | None, role: object) -> None:
 
 def _announce_low_memory(err: PlainConsole) -> None:
     """Print each role that started short of memory, unless the log prints on the terminal."""
-    from lilbee.app.placement import low_memory_notices
+    from lilbee.app.placement import low_memory_roles
     from lilbee.cli.log_routing import warnings_reach_terminal
 
     if warnings_reach_terminal():
         return  # the launch log printed the sentences
-    for notice in low_memory_notices():
-        err.print(notice, style=theme.WARNING, soft_wrap=True)
+    for short in low_memory_roles():
+        err.print(short.notice, style=theme.WARNING, soft_wrap=True)
 
 
 def announce_retrieval_query(query: str) -> None:
