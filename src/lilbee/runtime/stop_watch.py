@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import select
 import signal
@@ -13,8 +14,11 @@ import time
 from collections.abc import Callable, Collection, Iterator
 from contextlib import ExitStack, closing, contextmanager, suppress
 from dataclasses import dataclass
+from functools import partial
 
 from lilbee.runtime.asyncio_loop import restore_wakeup_fd, saved_wakeup_fd
+
+log = logging.getLogger(__name__)
 
 _READ_BYTES = 4096
 # No signal has the number 0, so this byte only wakes the thread.
@@ -35,27 +39,71 @@ class StopActions:
     """End the process at the limit. Runs on the watch's thread."""
 
 
+class _SocketEvents:
+    """Waits for the wakeup socket alone."""
+
+    def __init__(self, reader: socket.socket, terminal: int | None = None) -> None:
+        del terminal
+        self._reader = reader
+
+    def wait(self, timeout: float | None) -> bool:
+        """Wait for the socket; no terminal is watched, so none is lost."""
+        self._reader.settimeout(timeout)
+        try:
+            with suppress(TimeoutError):
+                self._reader.recv(1, socket.MSG_PEEK)
+        finally:
+            self._reader.setblocking(False)
+        return False
+
+    def close(self) -> None:
+        """Nothing to close: the socket has its own owner."""
+
+
 if sys.platform == "win32":  # pragma: windows only - the Windows CI lanes measure it
-
-    class _Events:
-        """Waits for the wakeup socket; Windows sends a close event for a lost console."""
-
-        def __init__(self, reader: socket.socket, terminal: int | None) -> None:
-            del terminal
-            self._reader = reader
-
-        def wait(self, timeout: float | None) -> bool:
-            """Wait for the socket; no terminal is watched, so none is lost."""
-            select.select([self._reader], [], [], timeout)
-            return False
-
-        def close(self) -> None:
-            """Nothing to close: the socket has its own owner."""
+    # Windows sends a close event for a lost console.
+    _Events = _SocketEvents
 
 else:  # pragma: posix only - Windows takes the branch above
+
+    class _PollHangups:
+        """Reports hung up descriptors through poll."""
+
+        def __init__(self) -> None:
+            self._poll = select.poll()
+            self._terminals: set[int] = set()
+
+        def add_reader(self, fd: int) -> None:
+            """Wake a wait while *fd* has input or is hung up."""
+            self._poll.register(fd, select.POLLIN)
+
+        def add_terminal(self, fd: int) -> None:
+            """Wake a wait when *fd* is hung up; its input wakes none."""
+            self._poll.register(fd, select.POLLHUP)
+            self._terminals.add(fd)
+
+        def remove(self, fd: int) -> None:
+            """Stop the watch of *fd*."""
+            self._terminals.discard(fd)
+            self._poll.unregister(fd)
+
+        def wait(self, timeout: float | None) -> set[int]:
+            """Wait for an event; return the hung up descriptors."""
+            hung_up = set()
+            for fd, event in self._poll.poll(None if timeout is None else timeout * 1000):
+                if event & select.POLLHUP:
+                    hung_up.add(fd)
+                elif fd in self._terminals:
+                    # An error alone is no hangup, and it would wake each later wait at once.
+                    self.remove(fd)
+            return hung_up
+
+        def close(self) -> None:
+            """Nothing to close: a poll object holds no descriptor."""
+
     if sys.platform == "darwin":  # pragma: no cover - macOS alone runs it
 
-        class _Hangups:
+        class _KqueueHangups:
             """Reports descriptors at end of file through a kqueue."""
 
             def __init__(self) -> None:
@@ -86,39 +134,14 @@ else:  # pragma: posix only - Windows takes the branch above
                 """Close the kqueue."""
                 self._queue.close()
 
+        _Hangups = _KqueueHangups
     else:  # pragma: no cover - macOS takes the branch above
-
-        class _Hangups:
-            """Reports hung up descriptors through poll."""
-
-            def __init__(self) -> None:
-                self._poll = select.poll()
-
-            def add_reader(self, fd: int) -> None:
-                """Wake a wait while *fd* has input or is hung up."""
-                self._poll.register(fd, select.POLLIN)
-
-            def add_terminal(self, fd: int) -> None:
-                """Wake a wait when *fd* is hung up; its input wakes none."""
-                self._poll.register(fd, select.POLLHUP)
-
-            def remove(self, fd: int) -> None:
-                """Stop the watch of *fd*."""
-                self._poll.unregister(fd)
-
-            def wait(self, timeout: float | None) -> set[int]:
-                """Wait for an event; return the hung up descriptors."""
-                events = self._poll.poll(None if timeout is None else timeout * 1000)
-                return {fd for fd, event in events if event & select.POLLHUP}
-
-            def close(self) -> None:
-                """Nothing to close: a poll object holds no descriptor."""
+        _Hangups = _PollHangups
 
     def _is_hung_up(fd: int) -> bool:
-        """Whether *fd* is hung up now; an invalid descriptor is not."""
+        """Whether *fd* is hung up now; raises OSError when the look itself fails."""
         with closing(_Hangups()) as hangups:
-            with suppress(OSError):
-                hangups.add_terminal(fd)
+            hangups.add_terminal(fd)
             return fd in hangups.wait(0)
 
     class _Events:
@@ -145,8 +168,12 @@ else:  # pragma: posix only - Windows takes the branch above
             if self._terminal is None or self._copy not in hung_up:
                 return False
             self._drop_copy()
-            if _is_hung_up(self._terminal):
-                return True
+            try:
+                if _is_hung_up(self._terminal):
+                    return True
+            except OSError:
+                # No loss is proved, and a watch of the same terminal would wake at once again.
+                return False
             # The descriptor names another terminal now, so the watch follows it.
             self._watch_terminal()
             return False
@@ -185,13 +212,14 @@ class StopWatch:
         self._actions = actions
         self._limit_s = limit_s
         self._handled: int | None = None
+        self._missed: int | None = None
         self._deadline: float | None = None
         self._ended = threading.Event()
         self._cancelled = threading.Event()
         self._reader, self._writer = socket.socketpair()
         self._reader.setblocking(False)
         self._writer.setblocking(False)
-        self._events = _Events(self._reader, terminal)
+        self._events: _Events | _SocketEvents = _Events(self._reader, terminal)
         self._thread = threading.Thread(target=self._run, name="stop-watch", daemon=True)
 
     @contextmanager
@@ -206,7 +234,8 @@ class StopWatch:
                 signal.signal(sig, self._handle)
             undo.callback(restore_wakeup_fd, woken_by)
             signal.set_wakeup_fd(self._writer.fileno())
-            # A signal before the line above wrote no byte, so the thread looks for it now.
+            # A signal before the line above wrote no byte, so the thread takes it from here.
+            self._missed = self._handled
             with suppress(BlockingIOError):
                 self._writer.send(_WAKE)
             yield
@@ -219,6 +248,8 @@ class StopWatch:
 
     def _end(self) -> None:
         """End the watch after the signals already written; a limit that counts goes on."""
+        # A signal after the wakeup went back wrote no byte.
+        self._missed = self._handled
         self._writer.close()
         self._ended.wait()
         if self._deadline is None:
@@ -233,6 +264,8 @@ class StopWatch:
     def _run(self) -> None:
         try:
             self._take_events()
+        except Exception as fault:
+            self._go_on_after(fault)
         finally:
             self._ended.set()
         left = self._seconds_left()
@@ -240,6 +273,21 @@ class StopWatch:
             self._actions.end_process()
         self._events.close()
         self._reader.close()
+
+    def _go_on_after(self, fault: Exception) -> None:
+        """Take the signals from the socket alone; a second fault starts the limit."""
+        # This thread writes no log: a full stderr would hold it.
+        with suppress(RuntimeError):
+            self._loop.call_soon_threadsafe(
+                partial(log.error, "The watch of the terminal failed", exc_info=fault)
+            )
+        with suppress(OSError):
+            self._events.close()
+        self._events = _SocketEvents(self._reader)
+        try:
+            self._take_events()
+        except Exception:
+            self._start_limit()
 
     def _seconds_left(self) -> float | None:
         """Seconds to the limit, at least 0; None when no stop has begun."""
@@ -255,11 +303,11 @@ class StopWatch:
             for signum in written or b"":
                 if signum in self._signals:
                     self._stop_for(signum)
-            if self._handled is not None and self._deadline is None:
-                self._stop_for(self._handled)
+            if written is not None and (written == b"" or _WAKE in written):
+                self._take_missed()
             if lost and self._deadline is None:  # pragma: posix only - no terminal on Windows
-                self._actions.lose_terminal()
                 self._start_limit()
+                self._actions.lose_terminal()
             if written == b"":
                 return
             # The loop can sleep through a signal that another thread took: wake it for each.
@@ -273,9 +321,15 @@ class StopWatch:
         except BlockingIOError:
             return None
 
+    def _take_missed(self) -> None:
+        """Take the signal that wrote no byte, unless a stop began: a byte came before it then."""
+        if self._missed is not None and self._deadline is None:
+            self._stop_for(self._missed)
+
     def _stop_for(self, signum: int) -> None:
-        self._actions.record(signum)
+        """Start the limit first, so that it counts even if the stop itself fails."""
         self._start_limit()
+        self._actions.record(signum)
 
     def _start_limit(self) -> None:
         """Start the count of the limit; a later event does not start it again."""

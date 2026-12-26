@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import errno
+import logging
 import os
 import signal
 import sys
@@ -160,6 +162,76 @@ def test_a_signal_after_the_wakeup_is_given_back_is_recorded(loop, monkeypatch):
 
     assert events.seen == [signal.SIGTERM]
     watch.cancel()
+
+
+def test_a_signal_that_lands_after_a_read_counts_once(loop, monkeypatch):
+    """Another signal wakes the thread; the handler of the first runs before its byte is read."""
+    events = _Events()
+    watch = _watch(loop, events)
+    batches = [b"\x1c", bytes([signal.SIGTERM]), b""]
+
+    def read() -> bytes:
+        batch = batches.pop(0)
+        if batch == b"\x1c":
+            watch._handle(signal.SIGTERM, None)
+        return batch
+
+    monkeypatch.setattr(watch, "_read", read)
+    watch._writer.send(b"\x1c")  # never read, so no wait blocks
+
+    watch._take_events()
+
+    assert events.seen == [signal.SIGTERM]
+    assert batches == []
+    watch._events.close()
+    watch._reader.close()
+    watch._writer.close()
+
+
+@_POSIX
+def test_a_fault_of_the_wait_leaves_the_signals_and_the_limit_working(loop, monkeypatch, caplog):
+    def fail(self: object, timeout: float | None) -> bool:
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    monkeypatch.setattr(stop_watch._Events, "wait", fail)
+    events = _Events()
+    watch = _watch(loop, events, limit_s=0.5)
+
+    with watch.running():
+        signal.raise_signal(signal.SIGTERM)
+        assert events.until(signal.SIGTERM)
+        assert events.until(signal.SIGTERM, "end")
+    with caplog.at_level(logging.ERROR, logger="lilbee.runtime.stop_watch"):
+        loop.run_until_complete(asyncio.sleep(0))
+
+    (record,) = caplog.records
+    assert record.getMessage() == "The watch of the terminal failed"
+    assert "Too many open files" in str(record.exc_info)
+
+
+def test_a_stop_that_fails_twice_still_ends_at_the_limit(loop):
+    ends: list[str] = []
+    tried: list[int] = []
+
+    def fail(signum: int) -> None:
+        tried.append(signum)
+        raise RuntimeError("no stop")
+
+    actions = StopActions(
+        record=fail,
+        lose_terminal=lambda: None,
+        raise_exit=lambda: None,
+        end_process=lambda: ends.append("end"),
+    )
+    watch = StopWatch(loop, (signal.SIGTERM,), actions, 1.0)
+
+    with watch.running():
+        signal.raise_signal(signal.SIGTERM)
+        assert _until(lambda: len(tried) == 1)
+        signal.raise_signal(signal.SIGTERM)
+        assert _until(lambda: len(tried) == 2)
+
+    assert _until(lambda: ends == ["end"])
 
 
 def test_the_handler_and_the_wakeup_return_after_the_block(loop):
@@ -337,6 +409,64 @@ def test_a_closed_descriptor_is_no_loss(loop):
         assert not _until(lambda: bool(events.seen), 0.3)
 
     assert _threads() == []
+
+
+@_POSIX
+def test_a_failed_second_look_is_no_loss_and_leaves_the_signals_working(
+    loop, terminal, monkeypatch
+):
+    master, slave = terminal
+    events = _Events()
+    watch = _watch(loop, events, terminal=slave)
+    looks: list[int] = []
+
+    def fail(fd: int) -> bool:
+        looks.append(fd)
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    monkeypatch.setattr(stop_watch, "_is_hung_up", fail)
+
+    with watch.running():
+        os.close(master)
+        assert not _until(lambda: bool(events.seen), 0.3)
+        signal.raise_signal(signal.SIGTERM)
+        assert events.until(signal.SIGTERM)
+    watch.cancel()
+
+    assert looks == [slave]
+
+
+@_POSIX
+def test_poll_reports_a_hangup_and_forgets_a_removed_descriptor():
+    hangups = stop_watch._PollHangups()
+    reader, writer = os.pipe()
+    hangups.add_reader(reader)
+
+    os.write(writer, b"x")
+    assert hangups.wait(5) == set()
+    os.close(writer)
+    assert hangups.wait(5) == {reader}
+    hangups.remove(reader)
+    assert hangups.wait(0) == set()
+
+    hangups.close()
+    os.close(reader)
+
+
+@_POSIX
+def test_a_terminal_in_error_does_not_wake_every_wait():
+    """A closed descriptor reports an error and no hangup."""
+    hangups = stop_watch._PollHangups()
+    reader, writer = os.pipe()
+    hangups.add_terminal(reader)
+    os.close(reader)
+    os.close(writer)
+
+    assert hangups.wait(5) == set()
+    began = time.monotonic()
+    assert hangups.wait(0.3) == set()
+
+    assert time.monotonic() - began > 0.25
 
 
 @_POSIX
