@@ -11601,6 +11601,31 @@ class TestAStartReadsTheFreeMemory:
         p._reload_pass(force=frozenset({WorkerRole.CHAT}))
         assert p.low_memory() == {}
 
+    def test_a_reload_of_two_servers_says_each_role_once(self, monkeypatch, tmp_path: Path) -> None:
+        both = (WorkerRole.CHAT, WorkerRole.EMBED)
+        launches = tuple(_fake_launch(role) for role in both)
+        free = [16]
+        _install_engine(monkeypatch, tmp_path, launches=[])
+        monkeypatch.setattr(
+            planning_mod,
+            "plan_all_launches",
+            lambda *, engines, roles=None: planning_mod.FleetPlan(
+                launches,
+                shared_bytes=dict.fromkeys(both, 4 * _LOW_GIB),
+                warnable=frozenset(both),
+            ),
+        )
+        monkeypatch.setattr(
+            planning_mod.model_cache, "free_system_memory", lambda: free[0] * _LOW_GIB
+        )
+        p = FleetProvider()
+        p._ensure_fleet(list(WorkerRole))
+        heard: list[WorkerRole] = []
+        p.add_low_memory_listener(lambda role, _short: heard.append(role))
+        free[0] = 1
+        p._reload_pass(force=frozenset(both))
+        assert sorted(heard) == sorted(both)
+
     def test_a_server_that_another_process_runs_costs_no_memory(
         self, monkeypatch, tmp_path: Path
     ) -> None:

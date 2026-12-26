@@ -580,6 +580,19 @@ def test_weights_past_computer_memory_cannot_load_on_an_engines_own_gpu(
     assert said == "too-big"
 
 
+def test_on_a_card_only_the_cpu_role_is_in_the_start_warning(tmp_path, monkeypatch) -> None:
+    engines, _under = _setup(tmp_path, monkeypatch, COMPUTERS["nvidia"], WorkerRole.CHAT, "llama")
+    monkeypatch.setattr(planning.model_cache, "free_system_memory", lambda: 1 << 20)
+    monkeypatch.setattr(cfg, "placement", _spec(WorkerRole.CHAT, "cpu", "auto").to_json())
+    planning.capture_plan_probe(engines)
+    plan = planning.plan_all_launches(engines=engines)
+    short = planning.warn_low_free_memory(
+        plan, plan.launches, {launch.role for launch in plan.launches}
+    )
+    assert {launch.role for launch in plan.launches} == {WorkerRole.CHAT, WorkerRole.EMBED}
+    assert set(short) == {WorkerRole.CHAT}
+
+
 def test_a_role_named_cpu_and_its_companion_are_both_in_the_start_warning(
     tmp_path, monkeypatch
 ) -> None:

@@ -239,25 +239,45 @@ async def test_a_chat_model_past_the_free_memory_toasts_once_during_the_wait(_wa
         assert [n.message for n in warnings] == [_LOW_NOTICE]
 
 
-@pytest.mark.parametrize("path", ["_await_first_engine_load", "_reload_chat_model_worker"])
-async def test_the_boot_load_and_a_model_swap_toast_the_free_memory_warning(
-    _warming_services, path
+@pytest.mark.parametrize("says_progress", [True, False])
+@pytest.mark.parametrize(
+    "path", ["_await_chat_engine", "_await_first_engine_load", "_reload_chat_model_worker"]
+)
+async def test_each_engine_wait_toasts_the_free_memory_warning(
+    _warming_services, monkeypatch, path, says_progress
 ):
-    """The first load of the app and a model swap toast the same warning."""
+    """A wait toasts while the model loads, and after it when the load reported nothing."""
     from tests._async_wait import wait_until
 
     app = _ChatHost()
+    # Without this the screen starts its own wait at mount, which also toasts.
+    monkeypatch.setattr("lilbee.app.placement.chat_warm_in_flight", lambda: False)
     async with app.run_test(size=(80, 24), notifications=True) as pilot:
         await pilot.pause()
         screen = app.screen
+        seen_at_wait: list[bool] = []
+
+        def _wait(*, on_progress, **_kwargs):
+            if says_progress:
+                on_progress(WarmProgress(phase=WarmPhase.LOADING_ENGINE))
+                seen_at_wait.append(_LOW_NOTICE in _warning_toasts())
+            return True
+
         with (
+            mock.patch("lilbee.app.placement.chat_engine_ready", return_value=False),
             mock.patch("lilbee.app.placement.request_engine_warm"),
-            mock.patch("lilbee.app.placement.wait_chat_ready", return_value=True),
+            mock.patch("lilbee.app.placement.wait_chat_ready", side_effect=_wait),
+            mock.patch("lilbee.app.placement.size_unknown_notices", return_value=[]),
             mock.patch("lilbee.app.placement.low_memory_roles", return_value=(_short(),)),
         ):
-            getattr(screen, path)()
+            if path == "_await_chat_engine":
+                turn = _turn(mock.MagicMock())
+                assert await asyncio.to_thread(screen._await_chat_engine, turn)
+            else:
+                getattr(screen, path)()
             await wait_until(pilot, lambda: _LOW_NOTICE in _warning_toasts())
-        assert _LOW_NOTICE in _warning_toasts()
+        assert _warning_toasts() == [_LOW_NOTICE]
+        assert seen_at_wait == ([True] if says_progress else [])
 
 
 async def test_await_engine_cancelled_wait_stays_silent(_warming_services):
