@@ -21,7 +21,7 @@ import re
 import sys
 import threading
 import time
-from collections.abc import Hashable, Iterator
+from collections.abc import Hashable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Generic, Literal, NamedTuple, NoReturn, TypeVar, overload
@@ -85,6 +85,7 @@ from lilbee.providers.fleet.gpu_backends.process_memory import HeldMemory
 from lilbee.providers.fleet.groups import SwapGroup, group_for
 from lilbee.providers.fleet.ingest_warmth import ingest_keep_warm
 from lilbee.providers.fleet.launch import MEASURED_STATE_KEYS, CtxStep, InstanceLaunch
+from lilbee.providers.fleet.placement import LowFreeMemory
 from lilbee.providers.fleet.readback import engine_log_of
 from lilbee.providers.fleet.repeat_guard import RepeatedLineGuard
 from lilbee.providers.fleet.swap_config import cold_load_timeout_s
@@ -1970,6 +1971,8 @@ class FleetProvider:
         # Launches the last plan refused for an unusable window (role -> reason);
         # read by the warm finalizer and _require_clients.
         self._refused_roles: dict[WorkerRole, str] = {}
+        # Roles whose running server was started past the memory free at that time.
+        self._low_memory: dict[WorkerRole, LowFreeMemory] = {}
         # Why the last acquisition left this process without a fleet because the
         # private dir has a live user; shown before any generic no-server line.
         self._engine_refusal: str | None = None
@@ -2820,6 +2823,8 @@ class FleetProvider:
                 # A shutdown ran while this start planned: spawn nothing for it.
                 return False
         by_group = _launches_by_group(planned.plan)
+        launches = planned.plan.launches
+        self._note_low_memory(planned.plan, launches, launches)
         started: dict[SwapGroup, SwapManager] = {}
         try:
             lifetime = _engine_lifetime(data_dir)
@@ -2846,6 +2851,24 @@ class FleetProvider:
                 self._adopt_group(group, swap, list(by_group[group]))
                 self._set_group_dir(group, data_dir)
         return True
+
+    def _note_low_memory(
+        self,
+        plan: planning.FleetPlan,
+        starting: Sequence[InstanceLaunch],
+        new: Sequence[InstanceLaunch],
+    ) -> None:
+        """Read the free memory before the servers of *new* load, and keep what is short."""
+        short = planning.warn_low_free_memory(plan, starting, {launch.role for launch in new})
+        with self._lock:
+            for launch in new:
+                self._low_memory.pop(launch.role, None)
+            self._low_memory.update(short)
+
+    def low_memory(self) -> dict[WorkerRole, LowFreeMemory]:
+        """Each running role that was started past the memory free at that time."""
+        with self._lock:
+            return dict(self._low_memory)
 
     def _adopt_group(
         self, group: SwapGroup, swap: SwapManager, launches: list[InstanceLaunch]
@@ -2942,6 +2965,8 @@ class FleetProvider:
         swap = self._swaps.pop(group, None)
         self._reload_failed = False
         self._launches.pop(group, None)
+        for role in [r for r, g in self._role_group.items() if g is group]:
+            self._low_memory.pop(role, None)
         # Prune the dir map with the group: a stale entry outliving its group makes
         # _reload_dir see two dirs and pick one arbitrarily, splitting the provider.
         engine_dir = self._group_dirs.pop(group, None)
@@ -5039,6 +5064,7 @@ class FleetProvider:
                     stopped.append(self._hold_and_use(reload_dir))
                     # Start phase: spawn the changed groups present in the new plan.
                     to_start = sorted(changed & set(new), key=lambda g: g.value)
+                    spawned: list[InstanceLaunch] = []
                     for index, group in enumerate(to_start):
                         with self._lock:
                             if self._shut_down:
@@ -5049,6 +5075,8 @@ class FleetProvider:
                             if group in running or not self._bind_live_peer(
                                 reload_dir, group, group_launches
                             ):
+                                spawned += group_launches
+                                self._note_low_memory(plan, spawned, group_launches)
                                 self._start_reloaded_group(
                                     reload_dir,
                                     group,

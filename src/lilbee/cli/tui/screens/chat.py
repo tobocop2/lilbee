@@ -662,8 +662,11 @@ class ChatScreen(Screen[None]):
         from lilbee.app.placement import chat_warm_error, wait_chat_ready
 
         worker = _get_worker()
+        wait_chat_ready(
+            on_progress=lambda _snapshot: self._tell_low_memory(),
+            should_abort=lambda: worker.is_cancelled or chat_warm_error() is not None,
+        )
         self._tell_low_memory()
-        wait_chat_ready(should_abort=lambda: worker.is_cancelled or chat_warm_error() is not None)
         if worker.is_cancelled:
             return
         failed = chat_warm_error() is not None
@@ -2348,10 +2351,10 @@ class ChatScreen(Screen[None]):
         # so the prompt waits out a fresh load instead of bouncing.
         request_engine_warm()
         self._show_warm_tip_once()
-        self._tell_low_memory()
         widget = turn.widget
 
         def _paint(snapshot: WarmProgress) -> None:
+            self._tell_low_memory()
             with contextlib.suppress(Exception):
                 call_from_thread(self, widget.set_thinking_status, _engine_status_text(snapshot))
 
@@ -2360,7 +2363,11 @@ class ChatScreen(Screen[None]):
         # for many seconds, and a bare scanner reads as a hang.
         with contextlib.suppress(Exception):
             call_from_thread(self, widget.set_thinking_status, msg.ENGINE_WARMING)
-        if wait_chat_ready(on_progress=_paint, should_abort=lambda: self._turn_stopped(turn)):
+        ready = wait_chat_ready(
+            on_progress=_paint, should_abort=lambda: self._turn_stopped(turn)
+        )
+        self._tell_low_memory()
+        if ready:
             with contextlib.suppress(Exception):
                 call_from_thread(self, widget.set_thinking_status, "")
             for notice in size_unknown_notices(WorkerRole.CHAT):
@@ -2380,10 +2387,10 @@ class ChatScreen(Screen[None]):
         return False
 
     def _tell_low_memory(self) -> None:
-        """Toast each new low-memory sentence of the chat model. Worker thread."""
+        """Toast each new low-memory sentence, of any role. Worker thread."""
         from lilbee.app.placement import low_memory_notices
 
-        for notice in low_memory_notices(WorkerRole.CHAT):
+        for notice in low_memory_notices():
             if notice not in self._low_memory_told:
                 self._low_memory_told.add(notice)
                 call_from_thread(self, self.notify, notice, severity="warning")
@@ -3000,9 +3007,12 @@ class ChatScreen(Screen[None]):
         worker = _get_worker()
         try:
             get_services().reload_role(WorkerRole.CHAT, wait=True)
-            self._tell_low_memory()
             request_engine_warm()
-            ready = wait_chat_ready(should_abort=lambda: worker.is_cancelled)
+            ready = wait_chat_ready(
+                on_progress=lambda _snapshot: self._tell_low_memory(),
+                should_abort=lambda: worker.is_cancelled,
+            )
+            self._tell_low_memory()
         except Exception as exc:  # any reload failure becomes a toast, never a crash
             call_from_thread(self, self._on_model_swap_failed, str(exc))
             return

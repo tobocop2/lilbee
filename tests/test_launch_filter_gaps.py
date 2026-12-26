@@ -17,6 +17,7 @@ from tests._fleet_engines import (
     cards_of,
     engines_for_all_roles,
     prepare_host,
+    start_engine,
 )
 from tests.test_cpu_role_memory import _unified_card
 
@@ -62,23 +63,23 @@ def test_every_role_with_no_layer_on_the_card_gets_the_low_free_finding(
     monkeypatch.setattr(cfg, "n_gpu_layers", 0)
     with caplog.at_level("WARNING"):
         plan = planning.plan_all_launches(engines=snapshot_free)
+        start_engine(plan, monkeypatch, SNAPSHOT_FREE_GIB)
 
     assert {launch.role for launch in plan.launches} == {CHAT, EMBED}
     assert _warned_roles(caplog) == ["chat", "embed"]
     assert "only 512 MiB is free" in caplog.text
 
 
-def test_the_free_figure_of_the_finding_is_the_one_in_the_plan_snapshot(
+def test_the_free_figure_of_the_finding_is_read_at_the_start_not_from_the_snapshot(
     snapshot_free, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The live read says 64 GiB are free; only the snapshot's figure makes the plan short."""
+    """The plan snapshot says 0.5 GiB are free; the start reads 64 GiB."""
     monkeypatch.setattr(cfg, "n_gpu_layers", 0)
     with caplog.at_level("WARNING"):
-        planning.plan_all_launches(engines=snapshot_free)
+        plan = planning.plan_all_launches(engines=snapshot_free)
+        start_engine(plan, monkeypatch, 64)
 
-    running = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Running the")]
-    assert len(running) == 2
-    assert all("only 512 MiB is free" in message for message in running)
+    assert _warned_roles(caplog) == []
 
 
 def test_a_role_with_every_layer_on_a_shared_memory_card_gets_the_finding(
@@ -86,7 +87,8 @@ def test_a_role_with_every_layer_on_a_shared_memory_card_gets_the_finding(
 ) -> None:
     monkeypatch.setattr(cfg, "n_gpu_layers", None)
     with caplog.at_level("WARNING"):
-        planning.plan_all_launches(engines=snapshot_free)
+        plan = planning.plan_all_launches(engines=snapshot_free)
+        start_engine(plan, monkeypatch, SNAPSHOT_FREE_GIB)
 
     assert _warned_roles(caplog) == ["chat", "embed"]
 

@@ -15,6 +15,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, cast
 
+from lilbee.catalog.header_probe import SPLIT_GGUF_NAME
 from lilbee.core.config.enums import KV_CACHE_TYPE_BYTES, KvCacheType
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.adapters import (
@@ -395,21 +396,37 @@ def _run_parser(argv: list[str], path_str: str) -> str:
         f"Could not size the model '{path_str}': the memory estimator failed to run.",
         kind=ProviderErrorKind.SERVER,
     )
-    model_path, parser = Path(path_str), Path(argv[0])
+    files, parser = _files_read(argv, Path(path_str)), Path(argv[0])
     sizing = _FLAG_RAW not in argv
-    if parser_run_failed(model_path, parser, sizing=sizing):
+    if parser_run_failed(files, parser, sizing=sizing):
         raise failed
     try:
         stdout, returncode = run_bounded(
             argv, timeout_s=_PARSE_TIMEOUT_S, kill_wait_s=_PARSE_KILL_WAIT_S, label="gguf-parser"
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        remember_failed_run(model_path, parser, sizing=sizing)
+        remember_failed_run(files, parser, sizing=sizing)
         raise failed from exc
     if returncode != 0:
-        remember_failed_run(model_path, parser, sizing=sizing)
+        remember_failed_run(files, parser, sizing=sizing)
         raise failed
     return stdout
+
+
+def _files_read(argv: list[str], model_path: Path) -> list[Path]:
+    """The files a run of *argv* reads: the model, its other split parts, the projector."""
+    files = [model_path]
+    split = SPLIT_GGUF_NAME.fullmatch(model_path.name)
+    if split is not None and model_path.parent.is_dir():
+        parts = (SPLIT_GGUF_NAME.fullmatch(p.name) for p in model_path.parent.iterdir())
+        files += sorted(
+            model_path.parent / part.string
+            for part in parts
+            if part is not None and part["prefix"] == split["prefix"]
+        )
+    if _FLAG_MMPROJ in argv:
+        files.append(Path(argv[argv.index(_FLAG_MMPROJ) + 1]))
+    return files
 
 
 def repacked_weight_bytes(model_path: Path, skip: tuple[str, ...] = ()) -> int:

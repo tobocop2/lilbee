@@ -21,6 +21,7 @@ from tests._fleet_engines import (
     engines_for_all_roles,
     model_file,
     prepare_host,
+    start_engine,
 )
 
 GIB = 1 << 30
@@ -231,6 +232,7 @@ class TestMovedRoleKeepsItsLowFreeMemoryWarning:
         )
         with caplog.at_level("WARNING"):
             plan = planning.plan_all_launches(engines=engines_for_all_roles(engine))
+            start_engine(plan, monkeypatch, 1.5)
         assert {launch.role for launch in plan.launches} == {WorkerRole.CHAT, WorkerRole.EMBED}
         warned = [r.getMessage() for r in caplog.records if "is free" in r.getMessage()]
         assert len(warned) == 1

@@ -4488,25 +4488,16 @@ def _resolve_placement(
         )
         cpu_present = _cpu_roles(placement).intersection(model_refs)
         if cpu_present:
-            past_memory, low_free = _cpu_roles_past_memory(
+            past_memory = _cpu_roles_past_memory(
                 placement,
                 inputs,
                 _launching_instances(placed, inputs, model_refs, devices, engines=engines),
-                free=_plan_free_system_memory(engines[min(cpu_present, key=lambda r: r.value)]),
                 unified=unified_budget is not None,
                 swap_classes=placed.swap_classes,
             )
             if past_memory:
                 raise TargetRefusedError(past_memory)
-            placed = replace(placed, low_free_memory=low_free)
-        return _with_shared_memory_findings(
-            placed,
-            inputs,
-            model_refs,
-            devices,
-            engines=engines,
-            unified_budget=unified_budget,
-        )
+        return placed
     placed = _auto_placement(
         inputs,
         auto_cards,
@@ -4518,14 +4509,7 @@ def _resolve_placement(
         unpinnable=unpinnable,
         refuse_oversize=_is_mixed(engines),
     )
-    return _with_shared_memory_findings(
-        _with_run_locations(placed, inputs, devices, engines),
-        inputs,
-        model_refs,
-        devices,
-        engines=engines,
-        unified_budget=unified_budget,
-    )
+    return _with_run_locations(placed, inputs, devices, engines)
 
 
 def _hidden_choice(devices: Sequence[FleetDevice]) -> IcdChoice | None:
@@ -4636,13 +4620,6 @@ def _cpu_roles(spec: PlacementSpec | None) -> frozenset[WorkerRole]:
     )
 
 
-def _low_free(held: int, need: int, free: int) -> LowFreeMemory | None:
-    """The finding when *need* bytes beyond *held* pass the *free* memory, which is 0 if unread."""
-    if need > 0 and free and held + need > free:
-        return LowFreeMemory(wanted=held + need, free=free)
-    return None
-
-
 def _with_run_locations(
     placed: Placement,
     inputs: Sequence[ModelPlacementInput],
@@ -4672,55 +4649,6 @@ def _with_run_locations(
             runs_on = RunsOn.OWN_GPU if inst.role in own_gpu else RunsOn.SHARED_POOL
             instances.append(replace(inst, runs_on=runs_on))
     return replace(placed, instances=tuple(instances), role_refusals=refusals)
-
-
-def _with_shared_memory_findings(
-    placed: Placement,
-    inputs: list[ModelPlacementInput],
-    model_refs: Mapping[WorkerRole, str],
-    devices: list[FleetDevice],
-    *,
-    engines: Mapping[WorkerRole, EngineAdapter],
-    unified_budget: int | None,
-) -> Placement:
-    """*placed* with the low free memory finding of each role that loads into shared memory.
-
-    Only the shared memory pool puts a role in system memory without a spec, on the CPU or
-    on a shared-memory GPU. The pool is admitted against total memory, so the free figure is
-    read here, and only when some role launches. A role whose spec names the CPU holds no
-    pool bytes, so the finding of its own bound stays.
-    """
-    if unified_budget is None:
-        return placed
-    launching = _launching_instances(placed, inputs, model_refs, devices, engines=engines)
-    if not launching:
-        return placed
-    free = _plan_free_system_memory(snapshot_engine(engines))
-    count = Counter(inst.role for inst in launching)
-    slot = max(
-        (
-            sum(m.est_vram_bytes for m in inputs if m.role in members and count[m.role])
-            for members in placed.swap_classes
-        ),
-        default=0,
-    )
-    held = 0
-    group_end: int | None = None
-    low_free = dict(placed.low_free_memory)
-    for inp in inputs:
-        if not count[inp.role]:
-            continue
-        if inp.role in placed.co_tenants:
-            if group_end is None:
-                group_end = held + slot
-            held, need = group_end, slot
-        else:
-            need = inp.est_vram_bytes * count[inp.role]
-            held += need
-        short = _low_free(held - need, need, free)
-        if short is not None:
-            low_free[inp.role] = short
-    return replace(placed, low_free_memory=low_free)
 
 
 def _launching_instances(
@@ -4763,26 +4691,22 @@ def _cpu_roles_past_memory(
     inputs: Sequence[ModelPlacementInput],
     launching: Sequence[InstancePlan],
     *,
-    free: int,
     unified: bool,
     swap_classes: tuple[frozenset[WorkerRole], ...] = (),
-) -> tuple[dict[WorkerRole, str], dict[WorkerRole, LowFreeMemory]]:
-    """The reason for each CPU role that system memory cannot hold, and each that is tight.
+) -> dict[WorkerRole, str]:
+    """The reason for each CPU role that system memory cannot hold.
 
     The bound is total system memory less what the card roles in *launching* commit:
     their host bytes, or on a card that shares system memory their whole footprint,
     which already holds the host bytes. A swap group commits its largest class, the
     members of one class added up, since one class is resident at a time. The CPU roles
     are taken in order and the first past the total is refused, with no fallback to a
-    card. A CPU role that is not in *launching* adds no charge for the next one. A CPU
-    role that fits the total but not the *free* memory left after the roles admitted
-    before it is admitted and listed as tight; nothing here logs, so a plan repeated or
-    only viewed warns nobody.
+    card. A CPU role that is not in *launching* adds no charge for the next one.
     """
     cpu = _cpu_roles(placement)
     sized = cpu.intersection(i.role for i in inputs)
     if not sized:
-        return {}, {}
+        return {}
     try:
         total = total_system_memory()
     except RuntimeError:
@@ -4790,7 +4714,7 @@ def _cpu_roles_past_memory(
             role: f"{role.value}: the system memory of this machine cannot be read, so the CPU "
             "cannot be sized. Choose a GPU."
             for role in sorted(sized, key=lambda r: r.value)
-        }, {}
+        }
     by_role = {i.role: i for i in inputs}
     starts = {inst.role for inst in launching}
     # The engine's own GPU shares system memory, and a role moved to the CPU loads there.
@@ -4807,7 +4731,6 @@ def _cpu_roles_past_memory(
     held = sum(commit(role) for role in card_roles if role not in class_roles(swap_classes))
     held += max(swapped, default=0)
     refused: dict[WorkerRole, str] = {}
-    tight: dict[WorkerRole, LowFreeMemory] = {}
     for inp in inputs:
         if inp.role not in sized:
             continue
@@ -4819,11 +4742,8 @@ def _cpu_roles_past_memory(
                 "Choose a smaller model or a GPU."
             )
         elif inp.role in starts:
-            short = _low_free(held, need, free)
-            if short is not None:
-                tight[inp.role] = short
             held += need
-    return refused, tight
+    return refused
 
 
 def _targets_gpu(placement: PlacementSpec, role: WorkerRole) -> bool:
@@ -5237,8 +5157,6 @@ class ResolvedPlacement:
     hidden: IcdChoice | None = None
     # Roles placed on the unknown-size reserve because no figure for the model was found.
     size_unknown_roles: tuple[WorkerRole, ...] = ()
-    # Roles that fit the machine but not the memory free now.
-    low_free_memory: dict[WorkerRole, LowFreeMemory] = field(default_factory=dict)
     # What the planner charged one instance of each role, in bytes: its card memory, or its
     # system memory for a CPU role. The figure the launch and fit checks read.
     charged_bytes: dict[WorkerRole, int] = field(default_factory=dict)
@@ -5384,11 +5302,6 @@ def _resolved_placement_plan(
         unanswered_engine=EngineName(engine.name) if reading.unanswered else None,
         hidden=_hidden_choice(devices),
         size_unknown_roles=tuple(inp.role for inp in inputs if not inp.size_known),
-        low_free_memory={
-            role: short
-            for role, short in resolved.low_free_memory.items()
-            if role not in unlaunched
-        },
         charged_bytes={
             inp.role: inp.est_ram_bytes if inp.role in cpu_roles else inp.est_vram_bytes
             for inp in inputs
@@ -5417,6 +5330,10 @@ class FleetPlan:
     # Configured roles whose engine mapping has no engine (role -> ref); the plan
     # warns for each. Left out of the repr so a one-engine plan reads as it always did.
     skipped_no_engine: dict[WorkerRole, str] = field(default_factory=dict, repr=False)
+    # The computer memory one server of each role commits, and the roles a start warns
+    # about: the ones that load into system memory or a GPU that shares it.
+    shared_bytes: dict[WorkerRole, int] = field(default_factory=dict, repr=False)
+    warnable: frozenset[WorkerRole] = frozenset()
 
     @property
     def co_tenants(self) -> frozenset[WorkerRole]:
@@ -5599,15 +5516,13 @@ def _log_placement_findings(
     """Warn about a role that loads over its estimate and about roles that share a card.
 
     With one engine a GPU role is never refused: one whose estimate exceeds the free
-    VRAM still loads on demand, with a warning carrying the shortfall. A role that
+    VRAM still loads on demand, with a warning carrying the shortfall. A CPU role that
     fits the machine but not its free memory warns here, once, from the settled plan.
     """
     for role, shortfall in placement.tight_roles.items():
         log.warning(
             "%s", tight_memory_text(f"the {role.value} model {model_refs[role]}", shortfall)
         )
-    for role, short in placement.low_free_memory.items():
-        _warn_low_free_memory(role, model_refs[role], short.wanted, short.free, action="Running")
     if placement.swap_classes:
         log.info("%s", swap_summary(placement.swap_classes))
 
@@ -5829,12 +5744,70 @@ def _planned_launches(
         log.warning(reason)
     launched = {launch.role for launch in launches}
     _warn_spilled_roles(placement, launched, model_refs, engines, devices)
+    cpu = _cpu_roles(spec if spec_applied else None)
+    unified = unified_budget is not None
     return FleetPlan(
         launches=tuple(launches),
         swap_classes=placement.swap_classes,
         skipped_not_installed=skipped_not_installed,
         refused_roles={**unplaceable, **refused_roles, **unlaunched},
+        shared_bytes=_committed_bytes(inputs, placement, cpu, unified=unified),
+        warnable=frozenset(i.role for i in inputs) if unified else cpu,
     )
+
+
+def _committed_bytes(
+    inputs: Sequence[ModelPlacementInput],
+    placement: Placement,
+    cpu: frozenset[WorkerRole],
+    *,
+    unified: bool,
+) -> dict[WorkerRole, int]:
+    """What one server of each role commits of the computer memory; none if no role warns."""
+    if not unified and not cpu:
+        return {}
+    in_system = {
+        i.role for i in placement.instances if i.runs_on in (RunsOn.OWN_GPU, RunsOn.CPU)
+    }
+    return {
+        m.role: m.est_vram_bytes
+        if m.role not in cpu and (unified or m.role in in_system)
+        else m.est_ram_bytes
+        for m in inputs
+    }
+
+
+def warn_low_free_memory(
+    plan: FleetPlan, starting: Sequence[InstanceLaunch], new: Collection[WorkerRole]
+) -> dict[WorkerRole, LowFreeMemory]:
+    """Warn for each role in *new* that brings *starting* past the memory free now.
+
+    *starting* lists every server that this start loads, so what already runs is in
+    neither side of the comparison. A swap group holds its largest class.
+    """
+    count = Counter(launch.role for launch in starting if plan.shared_bytes.get(launch.role))
+    if not plan.warnable.intersection(count, new):
+        return {}
+    free = model_cache.free_system_memory()
+    models = {launch.role: launch.model for launch in starting}
+    slot = max(
+        (sum(plan.shared_bytes[r] for r in members if count[r]) for members in plan.swap_classes),
+        default=0,
+    )
+    held = 0
+    group_end: int | None = None
+    short: dict[WorkerRole, LowFreeMemory] = {}
+    for role, servers in count.items():
+        if role in plan.co_tenants:
+            if group_end is None:
+                group_end = held + slot
+            held = group_end
+        else:
+            held += plan.shared_bytes[role] * servers
+        if free and held > free and role in new and role in plan.warnable:
+            short[role] = LowFreeMemory(wanted=held, free=free, model=models[role])
+            _warn_low_free_memory(role, models[role], held, free, action="Running")
+    return short
 
 
 def _launches_and_refusals(

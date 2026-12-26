@@ -18,6 +18,7 @@ from lilbee.runtime.cancellation import CancelSignal
 
 if TYPE_CHECKING:
     from lilbee.providers.fleet.gpu_backends.process_memory import HeldMemory
+    from lilbee.providers.fleet.placement import LowFreeMemory
     from lilbee.providers.fleet.launch import CtxStep
     from lilbee.providers.warm_progress import WarmProgress
 
@@ -798,6 +799,10 @@ class LLMProvider(Protocol):
         A role with no engine has no entry; a role whose engine gave no reading maps to
         ``None``. Default: no entries, since a remote provider runs no local engine.
         """
+        return {}
+
+    def low_memory(self) -> dict[WorkerRole, LowFreeMemory]:
+        """Each local role started past the memory free at that time. Default: none."""
         return {}
 
     def chat_prefill_progress(self) -> tuple[int, int] | None:

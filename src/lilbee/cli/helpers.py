@@ -34,7 +34,6 @@ from lilbee.runtime.lock import LibraryUnlockableError
 
 if TYPE_CHECKING:
     from lilbee.cli.sync import SyncStatus
-    from lilbee.providers.roles import WorkerRole
 
 log = logging.getLogger(__name__)
 
@@ -91,19 +90,7 @@ def announce_cold_start(role: object, model: str) -> PlainConsole | None:
         ),
         soft_wrap=True,
     )
-    _announce_low_memory(err, role)
     return err
-
-
-def _announce_low_memory(err: PlainConsole, role: WorkerRole) -> None:
-    """Print each low-memory sentence before the load, unless the log prints on the terminal."""
-    from lilbee.app.placement import low_memory_notices
-    from lilbee.cli.log_routing import warnings_reach_terminal
-
-    if warnings_reach_terminal():
-        return  # the launch log prints the sentences
-    for notice in low_memory_notices(role):
-        err.print(notice, style=theme.WARNING, soft_wrap=True)
 
 
 def announce_ready(err: PlainConsole | None, role: object) -> None:
@@ -123,12 +110,25 @@ def announce_ready(err: PlainConsole | None, role: object) -> None:
     failure = _chat_warm_error(role)
     if failure is not None:
         err.print(failure, style=theme.ERROR, soft_wrap=True)
+        _announce_low_memory(err)
         return
     err.print(f"{role.value} engine ready.", style=theme.MUTED)
     notices = size_unknown_notices(role)
+    _announce_low_memory(err)
     if warnings_reach_terminal():
         return  # the log already printed the sentences
     for notice in notices:
+        err.print(notice, style=theme.WARNING, soft_wrap=True)
+
+
+def _announce_low_memory(err: PlainConsole) -> None:
+    """Print each role that started short of memory, unless the log prints on the terminal."""
+    from lilbee.app.placement import low_memory_notices
+    from lilbee.cli.log_routing import warnings_reach_terminal
+
+    if warnings_reach_terminal():
+        return  # the launch log printed the sentences
+    for notice in low_memory_notices():
         err.print(notice, style=theme.WARNING, soft_wrap=True)
 
 
