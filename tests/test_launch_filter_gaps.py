@@ -81,14 +81,14 @@ def test_the_free_figure_of_the_finding_is_the_one_in_the_plan_snapshot(
     assert all("only 512 MiB is free" in message for message in running)
 
 
-def test_a_role_with_every_layer_on_the_card_gets_no_finding(
+def test_a_role_with_every_layer_on_a_shared_memory_card_gets_the_finding(
     snapshot_free, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setattr(cfg, "n_gpu_layers", None)
     with caplog.at_level("WARNING"):
         planning.plan_all_launches(engines=snapshot_free)
 
-    assert _warned_roles(caplog) == []
+    assert _warned_roles(caplog) == ["chat", "embed"]
 
 
 CHAT_GIB = 30

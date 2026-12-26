@@ -302,6 +302,9 @@ class TestPlacementFromSpecWithAuto:
 
         monkeypatch.setattr(planning, "plan_placement", fake_plan)
         monkeypatch.setattr(planning, "_peak_estimator", lambda refs, engines, devices: _peak)
+        monkeypatch.setattr(
+            planning, "_with_shared_memory_findings", lambda placed, *a, **k: placed
+        )
         spec = PlacementSpec.from_json('{"chat": {"devices": [0]}, "embed": {"target": "auto"}}')
         inputs = [
             ModelPlacementInput(WorkerRole.CHAT, 30 * GIB),
