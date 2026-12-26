@@ -227,7 +227,7 @@ def test_a_failed_download_keeps_a_secret_out_of_the_library_error(
         _download()
 
     out = capsys.readouterr().out.replace("\n", "")
-    assert "Downloading http://127.0.0.1:9/?token=[redacted]" in out
+    assert "Downloading http://127.0.0.1:9/?[redacted]&at=" in out
     assert _SECRET not in out
     assert _SECRET not in str(raised.value)
 
