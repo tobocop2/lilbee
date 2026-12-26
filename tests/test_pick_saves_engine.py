@@ -654,7 +654,8 @@ def test_the_rest_pull_that_saves_an_engine_warns_of_no_missing_engine(
     monkeypatch.setattr("lilbee.app.models.get_services", lambda: services)
     monkeypatch.setattr("lilbee.server.handlers.models.get_services", lambda: services)
     monkeypatch.setattr("lilbee.catalog.download_model", lambda *_a, **_k: None)
-    monkeypatch.setattr(appmodels, "_installed_model", lambda _ref: (EMBEDDER, ModelTask.EMBEDDING))
+    installed = SimpleNamespace(ref=EMBEDDER, task=ModelTask.EMBEDDING)
+    monkeypatch.setattr(appmodels, "_installed_model", lambda _ref: installed)
     monkeypatch.setattr(
         "lilbee.server.handlers.models.ensure_vision_projector", lambda *_a, **_k: None
     )

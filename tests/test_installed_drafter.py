@@ -20,7 +20,7 @@ from lilbee.cli.commands.setup import _installed_model_path
 from lilbee.cli.tui.widgets.model_bar import _collect_native_models
 from lilbee.core.config import cfg
 from lilbee.modelhub.model_manager.core import ModelManager
-from lilbee.modelhub.model_manager.validation import _first_installed_local_ref
+from lilbee.modelhub.model_manager.validation import _best_installed_local_ref
 from lilbee.modelhub.models import list_installed_models
 from lilbee.modelhub.registry import ModelManifest, ModelRegistry
 from lilbee.modelhub.role_validator import validate_model_task_assignment
@@ -107,7 +107,7 @@ def test_a_request_that_names_the_drafter_is_refused(installed, monkeypatch) -> 
 def test_no_chat_choice_holds_the_drafter(installed) -> None:
     assert installed_chat_model_refs() == []
     assert _REF not in list_installed_models()
-    assert _first_installed_local_ref(ModelTask.CHAT) is None
+    assert _best_installed_local_ref(ModelTask.CHAT) is None
 
 
 def test_the_installed_listing_gives_the_drafter_no_job(installed) -> None:
@@ -148,6 +148,7 @@ def test_a_full_model_is_still_a_chat_choice(installed) -> None:
     installed["architecture"] = "gemma4"
 
     assert installed_chat_model_refs() == [_REF]
+    assert _best_installed_local_ref(ModelTask.CHAT) == _REF
     assert validate_model_task_assignment("chat_model", _REF, hf_client_for=_no_client) == _REF
 
 
