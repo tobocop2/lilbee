@@ -17,7 +17,7 @@ from textual.widgets import TabbedContent
 from lilbee import mcp_server
 from lilbee.app.services import get_services, set_services
 from lilbee.catalog.formatting import parse_param_count
-from lilbee.catalog.hf_client import HF_API_URL
+from lilbee.catalog.hf_client import hf_models_url
 from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.query import get_catalog
 from lilbee.catalog.runnable import EngineOffer, EngineState, Hidden, HiddenReason
@@ -150,10 +150,10 @@ def _serve(monkeypatch: pytest.MonkeyPatch, *payloads: dict[str, object]) -> lis
 
     def _listing(url: str, **_kwargs: object) -> httpx.Response:
         request = httpx.Request("GET", url)
-        if url == HF_API_URL:
+        if url == hf_models_url():
             return httpx.Response(200, json=list(payloads), request=request)
         # A plain GET of one repo: the Hub redirects another spelling, which is not followed.
-        repo = url.removeprefix(f"{HF_API_URL}/")
+        repo = url.removeprefix(f"{hf_models_url()}/")
         exact = [p for p in payloads if p["id"] == repo]
         if exact:
             return httpx.Response(200, json=exact[0], request=request)

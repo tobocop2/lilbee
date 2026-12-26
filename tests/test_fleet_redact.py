@@ -68,10 +68,35 @@ def test_a_url_password_with_an_at_sign_keeps_the_host() -> None:
         pytest.param("https://models.example/m.gguf?download=true&rev=main", id="query"),
         pytest.param("Authorization: required for this model", id="authorization-word"),
         pytest.param("cookie jar is empty", id="cookie-word"),
+        pytest.param("Set HF_ENDPOINT, or unset HF_ENDPOINT.", id="hub-address-setting"),
     ],
 )
 def test_ordinary_diagnostic_text_is_unchanged(text: str) -> None:
     assert redact_output(text) == text
+
+
+_HF_TOKEN_SAMPLE = "hf_AbCdEf123456"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param(f"X-Custom: {_HF_TOKEN_SAMPLE}", id="header"),
+        pytest.param(f"GET https://hub.example/u/{_HF_TOKEN_SAMPLE}/m", id="address"),
+        pytest.param(f"UPLOAD_ARG={_HF_TOKEN_SAMPLE}", id="environment-line"),
+        pytest.param(f'{{"value": "{_HF_TOKEN_SAMPLE}"}}', id="json"),
+        pytest.param(
+            "Traceback (most recent call last):\n"
+            '  File "x.py", line 1, in <module>\n'
+            f"ValueError: cannot use {_HF_TOKEN_SAMPLE}",
+            id="traceback",
+        ),
+        pytest.param(rf"first line\n{_HF_TOKEN_SAMPLE}", id="escaped-newline"),
+        pytest.param(rf"first line\T{_HF_TOKEN_SAMPLE}", id="escaped-tab-upper"),
+    ],
+)
+def test_a_hub_token_is_hidden_wherever_it_stands(text: str) -> None:
+    assert redact_output(text) == text.replace(_HF_TOKEN_SAMPLE, REDACTED)
 
 
 _SHAPE_SAMPLES: list[tuple[str, str, str]] = [
