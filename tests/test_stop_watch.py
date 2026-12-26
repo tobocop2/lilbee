@@ -437,6 +437,25 @@ def test_a_failed_second_look_is_no_loss_and_leaves_the_signals_working(
 
 
 @_POSIX
+def test_a_terminal_that_the_system_revoked_is_lost(loop, terminal, monkeypatch):
+    """macOS revokes it when the session leader ends; a look at it then finds no such file."""
+    master, slave = terminal
+    events = _Events()
+    watch = _watch(loop, events, terminal=slave)
+
+    class Revoked(stop_watch._PollHangups):
+        def add_terminal(self, fd: int) -> None:
+            raise OSError(errno.ENOENT, "No such file or directory")
+
+    monkeypatch.setattr(stop_watch, "_Hangups", Revoked)
+
+    with watch.running():
+        os.close(master)
+        assert events.until("lost")
+    watch.cancel()
+
+
+@_POSIX
 def test_poll_reports_a_hangup_and_forgets_a_removed_descriptor():
     hangups = stop_watch._PollHangups()
     reader, writer = os.pipe()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import logging
 import os
 import select
@@ -171,9 +172,10 @@ else:  # pragma: posix only - Windows takes the branch above
             try:
                 if _is_hung_up(self._terminal):
                     return True
-            except OSError:
-                # No loss is proved, and a watch of the same terminal would wake at once again.
-                return False
+            except OSError as error:
+                # macOS revokes the terminal of a session leader that ends: the look finds none.
+                # Another error proves no loss, and a new watch could wake each wait at once.
+                return error.errno == errno.ENOENT
             # The descriptor names another terminal now, so the watch follows it.
             self._watch_terminal()
             return False
