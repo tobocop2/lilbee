@@ -1667,7 +1667,11 @@ def test_adopt_group_logs_the_embed_window_warning(monkeypatch) -> None:
         "plan_all_launches",
         lambda *, engines, roles=None: planning_mod.FleetPlan((launch,)),
     )
-    monkeypatch.setattr(planning_mod, "warn_when_embed_window_below_chunk", seen.append)
+    monkeypatch.setattr(
+        planning_mod,
+        "warn_when_embed_window_below_chunk",
+        lambda launch, **_: seen.append(launch),
+    )
     FleetProvider()._ensure_fleet(list(WorkerRole))
     assert seen == [launch]
 
@@ -6400,6 +6404,17 @@ class TestRoutingProviderEmbedCap:
         assert routing.embed_token_cap() == 504
         assert [w.code for w in routing.health_warnings()] == [WarningCode.PLACEMENT_DIVERGED]
 
+    @pytest.mark.parametrize(
+        ("embedding_model", "window"),
+        [("org/repo/e.gguf", 512), ("openai/text-embedding-3-small", None), ("", None)],
+    )
+    def test_the_training_window_comes_from_a_local_embedder_only(
+        self, monkeypatch, embedding_model, window
+    ) -> None:
+        routing = self._routing_over_a_capped_engine(monkeypatch, embedding_model)
+        routing._local.embed_train_window.return_value = 512
+        assert routing.embed_train_window() == window
+
     @pytest.mark.parametrize("known_only", [False, True])
     def test_passes_known_only_to_the_local_engine(self, monkeypatch, known_only) -> None:
         routing = self._routing_over_a_capped_engine(monkeypatch, "org/repo/e.gguf")
@@ -11084,7 +11099,11 @@ class TestAdoptGroupPins:
         swap = _install_engine(monkeypatch, tmp_path, launches=[launch])
         seen: list[object] = []
         monkeypatch.setattr(planning_mod, "warn_when_chat_downsized", lambda _launch: None)
-        monkeypatch.setattr(planning_mod, "warn_when_embed_window_below_chunk", seen.append)
+        monkeypatch.setattr(
+            planning_mod,
+            "warn_when_embed_window_below_chunk",
+            lambda launch, **_: seen.append(launch),
+        )
         p = FleetProvider()
         with p._lock:
             p._adopt_group(SwapGroup.CHAT, swap, [launch])

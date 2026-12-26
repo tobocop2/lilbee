@@ -546,7 +546,12 @@ def _engine_refuses_on_the_write(monkeypatch: pytest.MonkeyPatch) -> list[str]:
             getattr(provider, name).side_effect = refusing(name)
         provider.max_concurrent_chats.return_value = 1
         provider.supports_rerank.return_value = False
-        for name in ("vision_slot_capacity", "served_chat_ctx", "served_chat_slots"):
+        for name in (
+            "vision_slot_capacity",
+            "served_chat_ctx",
+            "served_chat_slots",
+            "embed_train_window",
+        ):
             getattr(provider, name).return_value = None
         provider.served_chat_ctx_steps.return_value = ()
         return provider

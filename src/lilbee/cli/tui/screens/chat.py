@@ -43,6 +43,7 @@ from lilbee.app import placement
 from lilbee.app.analyze import hide_tip
 from lilbee.app.ingest import (
     LIBRARY_REFUSALS,
+    SYNC_REFUSALS,
     AddRollback,
     RegisterResult,
     forget_unfinished_on_cancel,
@@ -1117,9 +1118,12 @@ class ChatScreen(Screen[None]):
         if not reg_result.reached_corpus:
             return
         try:
-            with forget_unfinished_on_cancel(
-                paths, reg_result, reporter, reporter.cancelled_by_user
-            ) as rollback:
+            with (
+                forget_unfinished_on_cancel(
+                    paths, reg_result, reporter, reporter.cancelled_by_user
+                ) as rollback,
+                self._toast_sync_refusal(),
+            ):
                 self._sync_added(reg_result.registered, reporter, ocr, ocr_timeout)
         except asyncio.CancelledError as exc:
             raise TaskCancelledError(rollback.message(msg.SYNC_CANCELLED_RESUME)) from exc
@@ -1147,6 +1151,21 @@ class ChatScreen(Screen[None]):
             call_from_thread(self, self.notify, text)
         if not reg_result.reached_corpus:
             call_from_thread(self, self.notify, msg.CMD_ADD_NOTHING, severity="warning")
+
+    @contextlib.contextmanager
+    def _toast_sync_refusal(self) -> Iterator[None]:
+        """Show on this screen why a whole sync was refused, then let the task fail."""
+        try:
+            yield
+        except SYNC_REFUSALS as exc:
+            call_from_thread(
+                self,
+                self.notify,
+                str(exc),
+                severity="error",
+                timeout=_SYNC_FAILED_TOAST_SECONDS,
+            )
+            raise
 
     def _notify_unreadable_folders(self, result: SyncResult) -> None:
         """Warn once per folder the sync could not open, worded as the CLI summary is."""
@@ -3141,7 +3160,7 @@ class ChatScreen(Screen[None]):
         reporter.update(0, msg.SYNC_STATUS_SYNCING, indeterminate=True)
         on_progress = build_sync_progress_callback(reporter)
         try:
-            with temporary_ocr_config(ocr, ocr_timeout):
+            with self._toast_sync_refusal(), temporary_ocr_config(ocr, ocr_timeout):
                 result = asyncio_loop.run(
                     sync(
                         quiet=True,

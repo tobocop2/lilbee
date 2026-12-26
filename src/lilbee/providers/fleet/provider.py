@@ -2906,7 +2906,7 @@ class FleetProvider:
             # An engine that reports its own window serves it, not the planned cap, so its
             # warning comes from the health route once the engine is up.
             if role is WorkerRole.EMBED and profile.input_limit_path is None:
-                planning.warn_when_embed_window_below_chunk(role_launches[0])
+                planning.warn_when_embed_window_below_chunk(role_launches[0], engine=engine)
             self._retire_clients(old_clients, old_dir)
         self._reload_done.notify_all()
 
@@ -3311,6 +3311,14 @@ class FleetProvider:
             return None
         return planning.planned_embed_token_cap(active_config().embedding_model, engine=engine)
 
+    def embed_train_window(self) -> int | None:
+        """The embedding model's window from its metadata; None when it cannot be read."""
+        try:
+            engine = self._engines()[WorkerRole.EMBED]
+        except (ProviderError, KeyError):
+            return None
+        return planning.embed_model_window(active_config().embedding_model, engine=engine)
+
     def reload_notice(self) -> str | None:
         """What is true of the engines while a write is applied or after work failed, else None."""
         with self._lock:
@@ -3327,7 +3335,9 @@ class FleetProvider:
         warnings: list[HealthWarning] = []
         cap = self.embed_token_cap()
         if cap is not None:
-            warning = engine_params.embed_window_warning(cap)
+            config = active_config()
+            size = engine_params.chunk_size_for(self.embed_train_window(), config)
+            warning = engine_params.embed_window_warning(cap, size)
             if warning is not None:
                 warnings.append(warning)
         with self._lock:

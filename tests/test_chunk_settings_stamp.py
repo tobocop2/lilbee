@@ -291,3 +291,29 @@ def test_the_sync_summary_names_the_drift_and_the_remedy():
         "run `lilbee rebuild`"
     ) in text
     assert not any("Rebuild advised" in line for line in _summary(SyncResult()))
+
+
+def test_the_record_holds_the_fitted_chunk_size(monkeypatch, tmp_path) -> None:
+    from lilbee.core.config import cfg
+    from tests.conftest import make_mock_services
+
+    monkeypatch.setattr(cfg, "data_root", tmp_path)
+    monkeypatch.setattr(cfg, "chunk_size", 512)
+    services = make_mock_services()
+    services.provider.embed_train_window.return_value = 512
+    set_services(services)
+    try:
+        assert reindex_values()["chunk_size"] == 384
+    finally:
+        set_services(None)
+
+
+def test_the_size_lookup_builds_no_services(monkeypatch, tmp_path) -> None:
+    from lilbee.app.services import peek_services
+    from lilbee.core.config import cfg
+
+    monkeypatch.setattr(cfg, "data_root", tmp_path)
+    monkeypatch.setattr(cfg, "chunk_size", 512)
+    set_services(None)
+    assert reindex_values()["chunk_size"] == 512
+    assert peek_services() is None

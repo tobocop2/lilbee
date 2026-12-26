@@ -13,6 +13,7 @@ from lilbee.app.settings import chunk_drift, scanned_pages_state
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import KvCacheType, OcrMode
 from lilbee.core.system import LOCAL_ROOT_DIRNAME, default_data_dir
+from lilbee.data.extract.chunk import chunk_tokens
 from lilbee.data.store import HeldOut
 from lilbee.data.types import PartialFile, SkippedSource
 from lilbee.providers.fleet.launch import CtxStep, ctx_steps_text
@@ -102,6 +103,8 @@ class StatusConfig(BaseModel):
     vision_model: str = ""
     reranker_model: str = ""
     ocr: OcrMode = OcrMode.AUTO
+    chunk_size: int | None = None
+    """The chunk size in force, in tokens: the set one, else one that fits the embedder."""
     num_ctx: int | None = None
     num_ctx_max: int | None = None
     chat_n_ctx_target: int | None = None
@@ -280,6 +283,7 @@ def gather_status() -> StatusResult:
             vision_model=cfg.vision_model,
             reranker_model=cfg.reranker_model,
             ocr=cfg.ocr,
+            chunk_size=chunk_tokens(),
             num_ctx=cfg.num_ctx,
             num_ctx_max=cfg.num_ctx_max,
             chat_n_ctx_target=cfg.chat_n_ctx_target,

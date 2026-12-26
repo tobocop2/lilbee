@@ -175,6 +175,7 @@ def render_status_result(status: StatusResult) -> Generator[RenderableType, None
     yield _label_line("Database", status.config.data_dir)
     yield _label_line("Chat model", status.config.chat_model)
     yield _label_line("Embeddings", status.config.embedding_model)
+    yield _label_line("Chunk size", f"{status.config.chunk_size} tokens")
     if status.index is not None:
         yield from _index_lines(status.index)
     vision = status.config.vision_model or "(disabled)"

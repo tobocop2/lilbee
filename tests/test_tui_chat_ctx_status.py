@@ -37,6 +37,7 @@ def _services(monkeypatch):
     provider.served_chat_slots.return_value = 1
     provider.served_chat_ctx_steps.return_value = _STEPS
     provider.chat_prefill_progress.return_value = None
+    provider.embed_train_window.return_value = None
     provider.max_concurrent_chats.return_value = 1
     store = MagicMock()
     store.source_summary.return_value = SourceSummary(0, 0, {}, [])

@@ -8107,11 +8107,15 @@ async def test_a_tui_sync_whose_embed_engine_cannot_warm_fails_on_the_plain_refu
             except Exception as exc:
                 captured["exc"] = exc
 
-        with patch("lilbee.data.ingest.sync", new=refused_sync):
+        with (
+            patch("lilbee.data.ingest.sync", new=refused_sync),
+            patch.object(app.screen, "notify") as notify,
+        ):
             thread = threading.Thread(target=_run_worker)
             thread.start()
-            thread.join(timeout=5)
+            await asyncio.to_thread(thread.join, 5)
 
+        assert notify.call_args.args == (str(refusal),)
         assert captured["exc"] is refusal
         assert str(captured["exc"]) == (
             "nomic-ai/nomic-embed-text-v1.5#safetensors cannot embed chunks of 8064 tokens on "

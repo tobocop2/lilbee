@@ -2609,7 +2609,9 @@ class TestEmbedReindexRequired:
         monkeypatch.setattr(appset.cfg, "embedding_model", "acme/built-GGUF/built.gguf")
         monkeypatch.setattr(appset.cfg, "embedding_dim", 4)
         store = Store(appset.cfg)
-        set_services(mock.MagicMock(store=store))
+        services = mock.MagicMock(store=store)
+        services.provider.embed_train_window.return_value = None
+        set_services(services)
         yield store
 
     @staticmethod

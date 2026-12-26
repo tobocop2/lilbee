@@ -146,6 +146,39 @@ class TestDoAddCancelCleanup:
         assert "corpus" not in cfg.linked_roots
         assert (source / "a.txt").exists()  # source bytes never touched
 
+    def test_a_refused_sync_is_shown_on_this_screen_on_each_try(self, isolated_documents, tmp_path):
+        from unittest.mock import MagicMock, patch
+
+        from lilbee.cli.tui.screens.chat import ChatScreen
+        from lilbee.data.extract.chunk import EmbedWindowError
+
+        screen = ChatScreen.__new__(ChatScreen)
+        reporter = MagicMock()
+        reporter.is_set.return_value = False
+        toasts: list[tuple[str, str]] = []
+        screen.notify = lambda text, **kw: toasts.append((text, kw.get("severity", "")))
+        source = tmp_path / "corpus"
+        source.mkdir()
+        (source / "a.txt").write_text("contents", encoding="utf-8")
+
+        def _run(coro):
+            coro.close()
+            raise EmbedWindowError("Set chunk_size to 384 or lower.")
+
+        with (
+            patch("lilbee.runtime.asyncio_loop.run", side_effect=_run),
+            patch(
+                "lilbee.cli.tui.screens.chat.call_from_thread",
+                side_effect=lambda _screen, fn, *a, **kw: fn(*a, **kw),
+            ),
+        ):
+            for _ in range(2):
+                with pytest.raises(EmbedWindowError):
+                    screen._do_add([source], reporter)
+
+        refusals = [t for t in toasts if t[1] == "error"]
+        assert refusals == [("Set chunk_size to 384 or lower.", "error")] * 2
+
     def test_relocated_result_notifies(self, isolated_documents, tmp_path):
         # A successful sync that relocated a source notifies the user with the
         # relocated count (chat.py relocated branch).

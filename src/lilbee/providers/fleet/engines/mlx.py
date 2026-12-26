@@ -48,7 +48,7 @@ from lilbee.providers.fleet.memory_types import (
 )
 from lilbee.providers.fleet.model_memory import estimate_memory
 from lilbee.providers.fleet.proc import run_bounded
-from lilbee.providers.folder_embed_width import read_folder_config, read_generation_config
+from lilbee.providers.folder_embed_width import folder_model_meta, read_generation_config
 from lilbee.providers.roles import EngineBackend, RerankMode, RoleTarget, WorkerRole
 
 _VERSION = MLX_LM_VERSION
@@ -80,7 +80,6 @@ _PROMPT_CACHE_BYTES = 1024**3
 
 Not measured on a Mac yet.
 """
-_WINDOW_KEY = "max_position_embeddings"
 _SAMPLING_FLAGS = {
     "temperature": "--temp",
     "top_p": "--top-p",
@@ -357,16 +356,7 @@ class MlxAdapter:
         return False
 
     def model_meta(self, path: Path) -> dict[str, str] | None:
-        """The window of the model, from the ``config.json`` in its folder, or ``None``.
-
-        A vision-language model keeps the value under ``text_config``.
-        """
-        config = read_folder_config(path)
-        for section in (config, config.get("text_config")):
-            window = section.get(_WINDOW_KEY) if isinstance(section, dict) else None
-            if isinstance(window, int) and not isinstance(window, bool) and window > 0:
-                return {"context_length": str(window)}
-        return None
+        return folder_model_meta(path)
 
     def assert_loadable(self, repo: str, filename: str, token: HfToken) -> None:
         return None

@@ -519,6 +519,11 @@ class RoutingProvider(LLMProvider):
         local = self._local_embedder()
         return None if local is None else local.embed_token_cap(known_only=known_only)
 
+    def embed_train_window(self) -> int | None:
+        """The local embedding model's own window; None for a remote or unset embedder."""
+        local = self._local_embedder()
+        return None if local is None else local.embed_train_window()
+
     def health_warnings(self) -> list[HealthWarning]:
         """Engine fallbacks, an outdated engine, and the local engine's degradations."""
         engines = resolve_engines(active_config())
