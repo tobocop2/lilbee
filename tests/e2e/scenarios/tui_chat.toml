@@ -343,10 +343,10 @@ screen_contains = ["Press / for commands, or just ask."]
 [[scenario.steps]]
 kind = "tui"
 keys = ["literal:/models", "Enter"]
-wait_for = "1 Discover"
+wait_for = "NemoChonk Nano 95B"
 timeout = 60
 [scenario.steps.expect]
-screen_contains = ["1 Discover", "Voltron"]
+screen_contains = ["1 Discover", "NemoChonk Nano 95B"]
 
 [[scenario.steps]]
 kind = "tui"

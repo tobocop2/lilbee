@@ -86,6 +86,8 @@ title = "Enter on a Catalog card queues its download"
 frame = 3
 covers = ["tui-key:ModelGrid:enter:select"]
 [scenario.setup]
+# This scenario pulls model weights, which no recording holds.
+hub = "live"
 data = "fixture:harbor-inbox-chat"
 chat = "cited"
 

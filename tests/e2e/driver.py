@@ -523,6 +523,18 @@ def screen_problems(step: Step, screen: str) -> list[str]:
     return problems
 
 
+def other_case(step: Step, screen: str) -> str:
+    """Why a known-gap step can never pass: the screen holds its text in another case."""
+    folded = screen.casefold()
+    for text in (step.wait_for, *step.screen_contains):
+        if text and text not in screen and text.casefold() in folded:
+            return (
+                f"known gap {step.known_gap} waits for {text!r}, "
+                "which the screen shows in another case"
+            )
+    return ""
+
+
 class Run:
     """The state of one run of steps: data folder, evidence folder, the TUI and the server.
 
@@ -540,6 +552,7 @@ class Run:
         data: Path | None = None,
         fixtures: Path = FIXTURE_DIR,
         corpus: Path = CORPUS_DIR,
+        process_extra: dict[str, str] | None = None,
     ) -> None:
         self.scenario = scenario
         self.install = install
@@ -561,7 +574,8 @@ class Run:
                     self.chat.stop()
                 raise
         self.data = data
-        env = {key: expand_env_value(value, data) for key, value in setup.env.items()}
+        scenario_env = {key: expand_env_value(value, data) for key, value in setup.env.items()}
+        env = {**(process_extra or {}), **scenario_env}
         self.cli = Cli(install, self.data, env)
         self.tui = open_terminal(
             install.executable,
@@ -691,6 +705,9 @@ class Run:
             self.tui_step(index, step)
         except StepFailure as gap:
             self.write(index, "known_gap", f"{step.known_gap}: {gap}")
+            unmatchable = other_case(step, self.tui.screen())
+            if unmatchable:
+                raise self.fail(index, [unmatchable]) from gap
             return
         raise self.fail(index, [f"known gap {step.known_gap} is fixed: remove known_gap"])
 
@@ -718,6 +735,8 @@ class Run:
                 self.check_exit_status(index, step.exit_rc)
             return
         try:
+            if step.until_gone:
+                self.tui.wait_gone(step.until_gone, step.timeout)
             screen = (
                 self.tui.wait_for(step.wait_for, step.timeout, seen)
                 if step.wait_for
@@ -945,8 +964,12 @@ def run_scenario(
     out: Path,
     fixtures: Path = FIXTURE_DIR,
     corpus: Path = CORPUS_DIR,
+    process_extra: dict[str, str] | None = None,
 ) -> None:
-    """Run every step of a scenario; raise a failure that names the evidence folder."""
+    """Run every step of a scenario; raise a failure that names the evidence folder.
+
+    `process_extra` is added to the environment of every lilbee process; the scenario's own wins.
+    """
     if scenario.host == HostKind.WINDOWS_NVIDIA and not runs_windows_cells():
         raise NotSupportedYet(
             f"{scenario.id}: the {HostKind.WINDOWS_NVIDIA} cells run on a Windows host"
@@ -965,6 +988,7 @@ def run_scenario(
         scenario.setup,
         fixtures=fixtures,
         corpus=corpus,
+        process_extra=process_extra,
     )
     try:
         run.run_steps(scenario.steps)

@@ -30,54 +30,54 @@ screen_contains = ["Catalog"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape", "m"]
-wait_for = "1 Discover"
+wait_for = "NemoChonk Nano 95B"
 timeout = 60
 [scenario.steps.expect]
-screen_contains = ["1 Discover", "Voltron", "Grid"]
+screen_contains = ["1 Discover", "NemoChonk Nano 95B", "Grid"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = [">"]
-wait_for = "Embeddinggemma Biomed"
+wait_for = "Embeddinggemma"
 [scenario.steps.expect]
-screen_contains = ["Embeddinggemma Biomed", "embedding"]
-screen_not_contains = ["Voltron"]
+screen_contains = ["Embeddinggemma", "embedding"]
+screen_not_contains = ["NemoChonk Nano 95B"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["<"]
-wait_for = "Voltron"
+wait_for = "NemoChonk Nano 95B"
 [scenario.steps.expect]
-screen_contains = ["Voltron"]
+screen_contains = ["NemoChonk Nano 95B"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["3"]
-wait_for = "Embeddinggemma Biomed"
+wait_for = "Embeddinggemma"
 [scenario.steps.expect]
-screen_contains = ["Embeddinggemma Biomed"]
+screen_contains = ["Embeddinggemma"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["2"]
-wait_for = "Voltron"
+wait_for = "NemoChonk Nano 95B"
 [scenario.steps.expect]
-screen_contains = ["Voltron"]
-screen_not_contains = ["Embeddinggemma Biomed"]
+screen_contains = ["NemoChonk Nano 95B"]
+screen_not_contains = ["Embeddinggemma"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["v"]
 wait_for = "Sort: Name (asc)"
 [scenario.steps.expect]
-screen_contains = ["Sort: Name (asc)", "Bienenelfe", "chat · Q4_K_M · 39.3 GB"]
+screen_contains = ["Sort: Name (asc)", "Diplodocus Preview", "chat · Q4_K_M · ~4.7 GB"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["s"]
 wait_for = "Sort: Downloads (asc)"
 [scenario.steps.expect]
-screen_contains = ["Sort: Downloads (asc)", "Voltron"]
+screen_contains = ["Sort: Downloads (asc)", "NemoChonk Nano 95B"]
 
 [[scenario.steps]]
 kind = "tui"
@@ -116,10 +116,10 @@ screen_contains = ["Filter models"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["literal:qwen"]
-wait_for = "Qwen4 35B"
+wait_for = "Qwen2.5 1.5B"
 [scenario.steps.expect]
 screen_contains = ["Qwen4 35B", "qwen"]
-screen_not_contains = ["Voltron"]
+screen_not_contains = ["NemoChonk Nano 95B"]
 
 [[scenario.steps]]
 kind = "tui"

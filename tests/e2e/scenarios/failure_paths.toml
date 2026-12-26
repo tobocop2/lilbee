@@ -14,6 +14,8 @@ covers = [
   "cli:ask", "cli:status",
 ]
 [scenario.setup]
+# This scenario pulls model weights, which no recording holds.
+hub = "live"
 data = "fixture:harbor-inbox"
 files = ["lighthouse-log.pdf"]
 [scenario.setup.env]
@@ -142,6 +144,8 @@ title = "A pull that does not fit the models folder says how much space it needs
 frame = 4
 covers = ["cli:model pull", "cli:model list", "cli:status"]
 [scenario.setup]
+# The pull asks the Hub for the weight file, which no recording holds.
+hub = "live"
 data = "fixture:harbor-inbox"
 [scenario.setup.env]
 HOME = "{data}/home"
@@ -170,6 +174,8 @@ title = "Ctrl-C in the middle of a pull ends it with no model installed, and the
 frame = 4
 covers = ["cli:model pull", "cli:model list"]
 [scenario.setup]
+# This scenario pulls model weights, which no recording holds.
+hub = "live"
 data = "clean"
 [scenario.setup.env]
 HOME = "{data}/home"
@@ -190,10 +196,9 @@ expect = { exited = true, exit_rc = 130 }
 
 [[scenario.steps]]
 kind = "tui"
-wait_for = "cancelled"
+wait_for = "Cancelled the pull of"
 timeout = 5
-known_gap = "#2360"
-expect = { screen_contains = ["cancelled"] }
+expect = { screen_contains = ["Cancelled the pull of"] }
 
 [[scenario.steps]]
 kind = "cli"

@@ -28,7 +28,7 @@ FIXTURE_DIR = HERE / "fixtures" / "data"
 ISSUE_REF = re.compile(r"#[1-9]\d*")
 ENGINE_CELL_RECIPE = "engine-cell"
 RECIPES = frozenset({ENGINE_CELL_RECIPE})
-SETUP_KEYS = frozenset({"data", "config", "env", "files", "chat"})
+SETUP_KEYS = frozenset({"data", "config", "env", "files", "chat", "hub"})
 SCENARIO_KEYS = frozenset(
     {
         "id",
@@ -50,7 +50,18 @@ CLI_STEP_KEYS = frozenset(
 )
 WATCH_KEYS = frozenset({"argv", "contains"})
 TUI_STEP_KEYS = frozenset(
-    {"kind", "argv", "keys", "wait_for", "wait_gone", "timeout", "size", "expect", "known_gap"}
+    {
+        "kind",
+        "argv",
+        "keys",
+        "wait_for",
+        "wait_gone",
+        "until_gone",
+        "timeout",
+        "size",
+        "expect",
+        "known_gap",
+    }
 )
 SERVE_STEP_KEYS = frozenset({"kind", "port", "timeout", "args", "expect"})
 SERVE_EXPECT_KEYS = frozenset({"log_contains"})
@@ -87,6 +98,14 @@ class StepKind(StrEnum):
     SERVE = "serve"
     HTTP = "http"
     WRITE = "write"
+
+
+class HubSource(StrEnum):
+    """Where the Hub requests of a scenario go."""
+
+    RECORDED = "recorded"
+    # The real Hub: a scenario that pulls model weights, which no recording holds.
+    LIVE = "live"
 
 
 class JsonOp(StrEnum):
@@ -171,6 +190,8 @@ class Step:
     wait_for: str = ""
     # Send the keys only once `wait_for` is off the screen: an earlier notice holds the same text.
     wait_gone: bool = False
+    # After the keys, wait until this text leaves the screen, as a closed card does.
+    until_gone: str = ""
     timeout: float = DEFAULT_TIMEOUT
     size: tuple[int, int] = DEFAULT_SIZE
     screen_contains: tuple[str, ...] = ()
@@ -192,6 +213,7 @@ class Setup:
     files: tuple[str, ...] = ()
     # Start the scripted chat server and point the chat model at it.
     chat: ChatMode | None = None
+    hub: HubSource = HubSource.RECORDED
 
 
 @dataclass(frozen=True)
@@ -353,12 +375,16 @@ def _tui_step(raw: dict[str, Any], where: str) -> Step:
     wait_gone = bool(raw.get("wait_gone", False))
     if wait_gone and not (keys and wait_for):
         raise ScenarioError(f"{where}: wait_gone needs keys and wait_for")
+    until_gone = str(raw.get("until_gone", ""))
+    if until_gone and (not keys or wait_for):
+        raise ScenarioError(f"{where}: until_gone needs keys and no wait_for")
     return Step(
         kind=StepKind.TUI,
         argv=_strings(raw.get("argv", []), f"{where}.argv"),
         keys=keys,
         wait_for=wait_for,
         wait_gone=wait_gone,
+        until_gone=until_gone,
         timeout=float(raw.get("timeout", DEFAULT_TIMEOUT)),
         size=_size(raw["size"], where) if "size" in raw else DEFAULT_SIZE,
         screen_contains=_strings(expect.get("screen_contains", []), f"{where}.expect"),
@@ -446,12 +472,17 @@ def _setup(raw: dict[str, Any], where: str) -> Setup:
         chat = ChatMode(raw["chat"]) if "chat" in raw else None
     except ValueError as exc:
         raise ScenarioError(f"{where}: chat must be cited or uncited") from exc
+    try:
+        hub = HubSource(raw.get("hub", HubSource.RECORDED))
+    except ValueError as exc:
+        raise ScenarioError(f"{where}: hub must be recorded or live") from exc
     return Setup(
         data=data,
         config=dict(raw.get("config", {})),
         env={str(k): str(v) for k, v in raw.get("env", {}).items()},
         files=files,
         chat=chat,
+        hub=hub,
     )
 
 
