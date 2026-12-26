@@ -69,11 +69,7 @@ def test_the_status_command_prints_the_size() -> None:
 def test_the_status_screen_shows_the_fitted_size(small_embedder) -> None:
     from lilbee.cli.tui.screens import status as screen
 
-    with (
-        patch.object(screen, "provider_chat_context", return_value=None),
-        patch.object(screen, "serving_roles", return_value=[]),
-    ):
-        plain = screen._build_config_content().plain
+    plain = screen._build_config_content(screen._Runtime()).plain
     assert "384 tokens" in plain
 
 
