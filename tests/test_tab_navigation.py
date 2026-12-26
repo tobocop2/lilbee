@@ -31,6 +31,7 @@ from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import await_chat
 from tests._lilbee_app_test_host import ready_services as _ready_services
 from tests._settings_test_app import populate_every_pane
+from tests.conftest import make_hf_client
 
 
 @pytest.fixture(autouse=True)
@@ -65,6 +66,7 @@ def _mock_services() -> Any:
     from lilbee.app.services import set_services
 
     mock_svc = mock.MagicMock()
+    mock_svc.hf_client = make_hf_client()
     mock_svc.provider.list_models.return_value = []
     mock_svc.searcher._embedder.embedding_available.return_value = True
     set_services(mock_svc)
