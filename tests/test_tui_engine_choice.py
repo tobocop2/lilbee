@@ -777,7 +777,7 @@ def _offer_openvino_for_download(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         engine_service,
         "engine_options",
-        lambda _model: [
+        lambda _model, role=None: [
             engine_service.EngineOption("auto", auto_now="llama.cpp"),
             engine_service.EngineOption("llama.cpp", bundled=True, backend="metal"),
             engine_service.EngineOption(
@@ -902,7 +902,7 @@ def _offer_engines_with_no_download(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         engine_service,
         "engine_options",
-        lambda _model: [
+        lambda _model, role=None: [
             engine_service.EngineOption("auto", auto_now="llama.cpp"),
             engine_service.EngineOption("llama.cpp", bundled=True, backend="metal"),
             engine_service.EngineOption("mlx", bundled=True, backend="metal"),

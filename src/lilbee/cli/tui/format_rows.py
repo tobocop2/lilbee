@@ -15,6 +15,7 @@ from lilbee.app import engine_service
 from lilbee.app.engine_service import EngineOption
 from lilbee.catalog.compat import LayoutProbes
 from lilbee.catalog.models import CatalogModel
+from lilbee.catalog.runnable import TASK_ROLE
 from lilbee.catalog.types import ModelFormat, ModelTask
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.engine_mark import engine_mark, format_size
@@ -84,7 +85,10 @@ def format_rows(
     rows: list[FormatRow] = []
     reads = engine_service.read_engines()
     for fmt in ordered:
-        engine, missing = engine_service.format_engine(replace(model, format=fmt).pull_ref, reads)
+        row_model = replace(model, format=fmt)
+        declared = engine_service.pull_declared(row_model)
+        role = TASK_ROLE.get(model.task) if model.task in _ENCODER_TASKS else None
+        engine, missing = engine_service.format_engine(row_model.pull_ref, reads, role, declared)
         size = _size_bytes(model, fmt, engine)
         fit = None
         if size is not None and budget is not None:

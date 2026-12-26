@@ -8,6 +8,7 @@ from unittest.mock import patch
 from textual.app import ComposeResult
 from textual.widgets import Static
 
+from lilbee.app import engine_service
 from lilbee.app.settings import SettingsUpdateResult
 from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.types import ModelCompat, ModelFormat, ModelTask
@@ -69,7 +70,10 @@ async def test_first_download_of_another_format_adopts_the_pull_reference() -> N
         async with _App().run_test(size=(120, 40)) as pilot:
             model = replace(_chat_model(), format=ModelFormat.SAFETENSORS)
 
-            with patch.object(LilbeeApp, "set_active_model") as set_active:
+            with (
+                patch.object(LilbeeApp, "set_active_model") as set_active,
+                patch.object(engine_service, "engine_to_install", return_value=None),
+            ):
                 pilot.app.task_bar._adopt_download(model)
                 await pilot.pause()
             # The bare repo would resolve to the GGUF file the user did not download.

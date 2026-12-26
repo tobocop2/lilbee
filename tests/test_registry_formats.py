@@ -9,14 +9,16 @@ from unittest import mock
 import pytest
 
 from conftest import make_hf_client
+from lilbee.app import engine_choice
+from lilbee.catalog import runnable
 from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.types import ModelFormat, ModelSource, ModelTask
 from lilbee.core.config.model import cfg
 from lilbee.modelhub.model_manager import ModelManager
-from lilbee.modelhub.model_manager.validation import _first_installed_local_ref
+from lilbee.modelhub.model_manager.validation import _best_installed_local_ref
 from lilbee.modelhub.registry import ModelManifest, ModelRegistry, register_downloaded_model
-from lilbee.providers.fleet.engines import choice
 from lilbee.providers.fleet.engines.base import EngineName
+from lilbee.providers.fleet.host_caps import collect
 
 _REV = "0" * 40
 _GGUF = "m-Q4_K_M.gguf"
@@ -385,8 +387,13 @@ class TestSubstituteNeedsAnEngine:
     def test_an_mlx_model_is_no_substitute_without_an_mlx_engine(self, repo: Path) -> None:
         _install(repo, ModelFormat.MLX)
         with mock.patch.object(cfg, "models_dir", repo):
-            with mock.patch.object(choice, "installed_engines", lambda: {}):
-                assert _first_installed_local_ref(ModelTask.CHAT) is None
+            with mock.patch.object(engine_choice, "installed_engines", lambda: {}):
+                assert _best_installed_local_ref(ModelTask.CHAT) is None
             engines = {EngineName.MLX: frozenset({ModelFormat.MLX})}
-            with mock.patch.object(choice, "installed_engines", lambda: engines):
-                assert _first_installed_local_ref(ModelTask.CHAT) == "org/repo#mlx"
+            mac = collect(system="Darwin", machine="arm64", cpu_info={"flags": []}, nvidia=None)
+            with (
+                mock.patch.object(runnable, "session_host", lambda: mac),
+                mock.patch.object(engine_choice, "installed_engines", lambda: engines),
+                mock.patch.object(cfg, "engine_choices", '{"org/repo#mlx": "mlx"}'),
+            ):
+                assert _best_installed_local_ref(ModelTask.CHAT) == "org/repo#mlx"

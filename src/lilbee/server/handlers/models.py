@@ -14,7 +14,7 @@ from pydantic import BaseModel
 from lilbee.app import engine_service
 from lilbee.app.download_label import pull_wire_fields
 from lilbee.app.models import (
-    adopt_pulled_model,
+    adopted_pull,
     ensure_vision_projector,
     join_warnings,
     list_models_data,
@@ -726,19 +726,19 @@ async def models_pull(
                     on_bytes=_on_bytes,
                     on_notice=notices.append,
                     allow_unsupported=allow_unsupported,
+                    report_no_engine=False,
                     cancel=sse.cancel,
                 )
                 warning = join_warnings(
                     *notices,
                     ensure_vision_projector(model, warn_unreadable=True, cancel=sse.cancel),
                 )
-            adopted = adopt_pulled_model(model)
+            adopted = adopted_pull(model, src, warning)
             done: dict[str, str | None] = {**wire}
             if adopted.role_set is not None:
                 done["role_set"] = adopted.role_set
-            warning = join_warnings(warning, adopted.notice)
-            if warning is not None:
-                done["warning"] = warning
+            if adopted.notice is not None:
+                done["warning"] = adopted.notice
             sse.loop.call_soon_threadsafe(sse.queue.put_nowait, sse_done(done))
         except TaskCancelledError:
             log.info("Model pull for %s aborted: client disconnected", model)

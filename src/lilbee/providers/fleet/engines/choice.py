@@ -120,6 +120,16 @@ def refuses_format_for_role(name: str, role: WorkerRole, fmt: str) -> bool:
     )
 
 
+def offers_role(name: str, role: WorkerRole, fmt: str) -> bool:
+    """True when a user can choose *name* to serve *role* with a model of *fmt*.
+
+    A gated role counts: an explicit choice can enable it after its canary passes.
+    """
+    return (_serves(name, role) or gates(name, role)) and not refuses_format_for_role(
+        name, role, fmt
+    )
+
+
 def _serves(name: str, role: WorkerRole | None) -> bool:
     """False only for a shipped adapter that does not serve *role*."""
     adapter = shipped_adapter(name)

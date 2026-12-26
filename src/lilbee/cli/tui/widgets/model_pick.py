@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from functools import partial
 from typing import TYPE_CHECKING, cast
 
+from lilbee.app import engine_service
 from lilbee.app.services import get_services
 from lilbee.app.settings import (
     UpdateReceipt,
@@ -16,6 +18,7 @@ from lilbee.app.settings import (
 from lilbee.app.settings_map import SETTINGS_MAP
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.app import apply_active_model
+from lilbee.cli.tui.engine_install_flow import confirm_and_install
 from lilbee.cli.tui.thread_safe import call_from_thread
 from lilbee.core.config import cfg
 from lilbee.providers.roles import MODEL_FIELD_TO_ROLE
@@ -81,6 +84,11 @@ def apply_model_pick(
     defn = SETTINGS_MAP.get(key)
     if not ref and (defn is None or not defn.nullable):
         return
+    retry = partial(
+        apply_model_pick, host, key=key, ref=ref, on_done=on_done, reload_worker=reload_worker
+    )
+    if offer_missing_engine(cast("LilbeeApp", host.app), key, ref, retry):
+        return
     if key == "embedding_model" and ref != cfg.embedding_model:
         try:
             ask = index_has_chunks() and embed_pick_needs_rebuild(ref)
@@ -91,6 +99,16 @@ def apply_model_pick(
             _ask_embed_swap(host.app, key, ref, on_done, reload_worker)
             return
     _swap(host.app, key, ref, on_done, reload_worker, asked=False)
+
+
+def offer_missing_engine(app: LilbeeApp, key: str, ref: str, then: Callable[[], object]) -> bool:
+    """Ask to download the engine that *ref* needs; True when asked, and *then* runs after it."""
+    role = MODEL_FIELD_TO_ROLE.get(key)
+    missing = None if role is None else engine_service.engine_to_install(ref, role)
+    if missing is None:
+        return False
+    confirm_and_install(app, missing, then, failure_hint=msg.ENGINE_PICK_NOT_SAVED)
+    return True
 
 
 def _ask_embed_swap(
