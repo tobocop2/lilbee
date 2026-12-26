@@ -2,13 +2,14 @@
 
 import contextlib
 from pathlib import Path
+from typing import Any, ClassVar
 from unittest import mock
 
 import numpy as np
 import pytest
 
 from lilbee.app.status import STATUS_RECENT_LIMIT
-from lilbee.core.config import Config, cfg
+from lilbee.core.config import Config, active_config, cfg
 from lilbee.core.health_warnings import HealthWarning, WarningCode
 from lilbee.data.store import DOCUMENTS_PAGE_DEFAULT, DOCUMENTS_PAGE_MAX, ChunkType, SearchScope
 from lilbee.providers.base import ChatResult, FinishReason
@@ -751,3 +752,90 @@ class TestMemory:
 
         bee = Lilbee(tmp_path / "mem")
         assert bee.forget("does-not-exist") is False
+
+
+class TestInstanceChunkSizing:
+    """An instance splits with the token counts of its own embedding model."""
+
+    NARROW = "org/narrow-GGUF/narrow.gguf"
+    WIDE = "org/wide-GGUF/wide.gguf"
+    TOKENS_PER_WORD: ClassVar[dict[str, int]] = {NARROW: 1, WIDE: 4}
+
+    @pytest.fixture(autouse=True)
+    def _count_by_model(self):
+        """Each model counts its own number of tokens for one word."""
+        from lilbee.providers.factory import create_provider
+
+        def count(text: str) -> int:
+            return self.TOKENS_PER_WORD[active_config().embedding_model] * len(text.split())
+
+        provider = create_provider(cfg)
+        provider.count_tokens.side_effect = count
+        provider.list_models.return_value = [self.NARROW, self.WIDE]
+
+    def _chunks(self, root: Path, model: str, process_model: str) -> list[str]:
+        from lilbee import Lilbee
+        from lilbee.data.store import SourceType
+
+        cfg.embedding_model = process_model
+        bee = Lilbee(config=_library_config(root, embedding_model=model, chunk_size=64))
+        words = " ".join(f"word{i}" for i in range(400))
+        _write_doc(bee.config.documents_dir, "notes.txt", words)
+        assert bee.sync().added == ["notes.txt"]
+        rows = bee.store.get_chunks_by_source("notes.txt", SourceType.DOCUMENT)
+        return [row.chunk for row in sorted(rows, key=lambda row: row.chunk_index)]
+
+    @pytest.mark.parametrize("process_model", [NARROW, WIDE])
+    def test_two_instances_make_the_chunks_each_one_makes_alone(self, tmp_path, process_model):
+        narrow = self._chunks(tmp_path / "narrow", self.NARROW, process_model)
+        wide = self._chunks(tmp_path / "wide", self.WIDE, process_model)
+
+        assert narrow == self._chunks(tmp_path / "narrow-alone", self.NARROW, self.NARROW)
+        assert wide == self._chunks(tmp_path / "wide-alone", self.WIDE, self.WIDE)
+        assert len(wide) > 2 * len(narrow)
+
+    def _synced_on(self, root: Path, provider) -> tuple[Any, set[str]]:
+        """A synced instance on *provider*, with the tokenizer names its sync added."""
+        import xberg
+
+        from lilbee import Lilbee
+
+        before = set(xberg.list_tokenizer_backends())
+        cfg.embedding_model = self.NARROW
+        bee = Lilbee(config=_library_config(root, embedding_model=self.NARROW), provider=provider)
+        _write_doc(bee.config.documents_dir, "notes.txt", "word " * 100)
+        assert bee.sync().added == ["notes.txt"]
+        added = set(xberg.list_tokenizer_backends()) - before
+        assert added
+        return bee, added
+
+    def test_close_unregisters_the_instance_backends_on_a_shared_provider(self, tmp_path):
+        import xberg
+
+        from lilbee.providers.factory import create_provider
+
+        provider = create_provider(cfg)
+        first, first_names = self._synced_on(tmp_path / "first", provider)
+        second, second_names = self._synced_on(tmp_path / "second", provider)
+
+        first.close()
+
+        registered = set(xberg.list_tokenizer_backends())
+        assert not first_names & registered
+        assert second_names <= registered
+        second.close()
+        assert not second_names & set(xberg.list_tokenizer_backends())
+
+    def test_a_close_whose_shutdown_raises_unregisters_the_backends(self, tmp_path):
+        import xberg
+
+        from lilbee.providers.factory import create_provider
+
+        provider = create_provider(cfg)
+        bee, names = self._synced_on(tmp_path / "bee", provider)
+        provider.shutdown.side_effect = RuntimeError("the engine did not stop")
+
+        with pytest.raises(RuntimeError, match="did not stop"):
+            bee.close()
+
+        assert not names & set(xberg.list_tokenizer_backends())

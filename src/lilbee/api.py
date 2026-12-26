@@ -46,6 +46,7 @@ from lilbee.core.config import (
     validate_ocr_options,
 )
 from lilbee.core.system import canonical_data_root
+from lilbee.data.extract.backends import release_instance_backends
 from lilbee.data.store import (
     DOCUMENTS_PAGE_DEFAULT,
     DOCUMENTS_PAGE_MAX,
@@ -320,6 +321,9 @@ class Lilbee:
         if self._closed:
             return
         self._closed = True
-        with config_scope(self._config):
-            self._services.provider.shutdown()
+        try:
+            with config_scope(self._config):
+                self._services.provider.shutdown()
+        finally:
+            release_instance_backends(self._services.serial)
         self._services.store.close()
