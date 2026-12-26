@@ -604,5 +604,5 @@ def test_a_role_named_cpu_keeps_the_figures_of_its_own_bound(tmp_path, monkeypat
     monkeypatch.setattr(planning, "_warn_low_free_memory", warn)
     planning.capture_plan_probe(engines)
     planning.plan_all_launches(engines=engines)
-    assert warned == bounds[-1]
-    assert list(warned) == [WorkerRole.CHAT]
+    assert {role: warned[role] for role in bounds[-1]} == bounds[-1]
+    assert set(warned) == {WorkerRole.CHAT, WorkerRole.EMBED}

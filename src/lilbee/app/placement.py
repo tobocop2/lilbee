@@ -18,7 +18,11 @@ from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.engines.base import EngineAdapter, EngineName
 from lilbee.providers.fleet.gpu_backends.process_memory import HeldMemory
 from lilbee.providers.fleet.groups import class_roles
-from lilbee.providers.fleet.model_memory import tight_memory_text, unknown_size_text
+from lilbee.providers.fleet.model_memory import (
+    low_free_memory_text,
+    tight_memory_text,
+    unknown_size_text,
+)
 from lilbee.providers.fleet.placement_spec import (
     PlacementError,
     PlacementSpec,
@@ -136,6 +140,17 @@ class SizeUnknownRole:
 
 
 @dataclass(frozen=True)
+class LowMemoryRole:
+    """A placed role that brings the plan past the memory free now, with what to do."""
+
+    role: WorkerRole
+    model: str
+    needed_bytes: int
+    free_bytes: int
+    notice: str
+
+
+@dataclass(frozen=True)
 class TightRole:
     """A placed role whose estimate exceeds the memory on the card it landed on."""
 
@@ -195,6 +210,8 @@ class PlacementView:
     hidden_note: str | None = None
     # Roles placed on the unknown-size reserve, so a surface can say the figure is a guess.
     size_unknown: tuple[SizeUnknownRole, ...] = ()
+    # Roles that fit this machine but not the memory free now; they still load.
+    low_memory: tuple[LowMemoryRole, ...] = ()
     # True for a dry run: nothing is saved, so no surface offers to clear a placement.
     previewed: bool = False
 
@@ -225,6 +242,20 @@ def _tight_role(role: WorkerRole, model: str, shortfall_bytes: int) -> TightRole
         model=model,
         shortfall_bytes=shortfall_bytes,
         notice=tight_memory_text(subject, shortfall_bytes),
+    )
+
+
+def _low_memory_role(
+    role: WorkerRole, model: str, needed_bytes: int, free_bytes: int
+) -> LowMemoryRole:
+    """A low-memory role with the sentence that names the need, the free memory and the fix."""
+    subject = f"Running the {role.value} model {model}"
+    return LowMemoryRole(
+        role=role,
+        model=model,
+        needed_bytes=needed_bytes,
+        free_bytes=free_bytes,
+        notice=low_free_memory_text(subject, needed_bytes, free_bytes),
     )
 
 
@@ -317,6 +348,10 @@ def _view(
                 notice=unknown_size_text(f"the {role.value} model {resolved.model_refs[role]}"),
             )
             for role in sorted(resolved.size_unknown_roles, key=lambda r: r.value)
+        ),
+        low_memory=tuple(
+            _low_memory_role(role, resolved.model_refs.get(role, ""), short.wanted, short.free)
+            for role, short in sorted(resolved.low_free_memory.items(), key=lambda kv: kv[0].value)
         ),
     )
 
@@ -498,14 +533,29 @@ def size_unknown_notices(role: WorkerRole) -> list[str]:
     Each sentence is logged once per call, so a surface that asks for the role it
     just started logs the fact once.
     """
-    try:
-        view = _read_placement(_planning_engines())
-    except PLACEMENT_READ_ERRORS as exc:
-        log.debug("No size notice for the %s model: the placement could not be read: %s", role, exc)
+    view = _readable_placement(role)
+    if view is None:
         return []
     notices = [unknown.notice for unknown in view.size_unknown if unknown.role is role]
     _log_size_unknown(notices)
     return notices
+
+
+def low_memory_notices(role: WorkerRole) -> list[str]:
+    """The sentences that say *role* needs more memory than is free now; none if unreadable."""
+    view = _readable_placement(role)
+    if view is None:
+        return []
+    return [short.notice for short in view.low_memory if short.role is role]
+
+
+def _readable_placement(role: WorkerRole) -> PlacementView | None:
+    """The placement for a notice about *role*, or ``None`` when it cannot be read."""
+    try:
+        return _read_placement(_planning_engines())
+    except PLACEMENT_READ_ERRORS as exc:
+        log.debug("No notice for the %s model: the placement could not be read: %s", role, exc)
+        return None
 
 
 def preview_placement(spec: PlacementSpec | None = None) -> PlacementView:

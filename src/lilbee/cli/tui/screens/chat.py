@@ -576,6 +576,7 @@ class ChatScreen(Screen[None]):
         # The warm tip is worth one toast per session, on the first prompt that
         # has to wait out a cold engine load.
         self._warm_tip_shown: bool = False
+        self._low_memory_told: set[str] = set()
         # The latest turn's question; a context boundary mounts above it, never
         # after it. Outlives its turn: the next send overwrites it and a reset
         # clears it.
@@ -661,6 +662,7 @@ class ChatScreen(Screen[None]):
         from lilbee.app.placement import chat_warm_error, wait_chat_ready
 
         worker = _get_worker()
+        self._tell_low_memory()
         wait_chat_ready(should_abort=lambda: worker.is_cancelled or chat_warm_error() is not None)
         if worker.is_cancelled:
             return
@@ -2346,6 +2348,7 @@ class ChatScreen(Screen[None]):
         # so the prompt waits out a fresh load instead of bouncing.
         request_engine_warm()
         self._show_warm_tip_once()
+        self._tell_low_memory()
         widget = turn.widget
 
         def _paint(snapshot: WarmProgress) -> None:
@@ -2375,6 +2378,15 @@ class ChatScreen(Screen[None]):
         with contextlib.suppress(Exception):
             call_from_thread(self, widget.append_content, text)
         return False
+
+    def _tell_low_memory(self) -> None:
+        """Toast each new low-memory sentence of the chat model. Worker thread."""
+        from lilbee.app.placement import low_memory_notices
+
+        for notice in low_memory_notices(WorkerRole.CHAT):
+            if notice not in self._low_memory_told:
+                self._low_memory_told.add(notice)
+                call_from_thread(self, self.notify, notice, severity="warning")
 
     def _show_warm_tip_once(self) -> None:
         """Toast the keep-warm tip on the session's first cold-engine wait. Worker thread."""
@@ -2988,6 +3000,7 @@ class ChatScreen(Screen[None]):
         worker = _get_worker()
         try:
             get_services().reload_role(WorkerRole.CHAT, wait=True)
+            self._tell_low_memory()
             request_engine_warm()
             ready = wait_chat_ready(should_abort=lambda: worker.is_cancelled)
         except Exception as exc:  # any reload failure becomes a toast, never a crash
