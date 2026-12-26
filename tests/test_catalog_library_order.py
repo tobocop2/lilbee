@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
+from functools import partial
 from threading import Event
 from unittest.mock import MagicMock
 
@@ -492,6 +493,95 @@ async def test_library_grid_keeps_the_focused_section_when_one_appears_above(
         assert isinstance(screen.focused, ModelGrid)
         assert screen.focused.name == "Cloud"
         assert screen.focused.highlighted == 1
+
+
+@pytest.mark.parametrize(
+    "list_view, keys", [(False, ("j", "right")), (True, ("j", "j"))], ids=["grid", "list"]
+)
+async def test_library_keeps_a_cursor_moved_before_the_tab_places_its_own(
+    cloud, monkeypatch: pytest.MonkeyPatch, list_view, keys
+) -> None:
+    """The tab places its first cursor after a refresh, so keys can reach the pane first."""
+    held: list[CatalogScreen] = []
+    place_first_cursor = CatalogScreen._focus_tab_cursor
+    monkeypatch.setattr(CatalogScreen, "_focus_tab_cursor", lambda screen: held.append(screen))
+    async with _library(list_view=list_view) as (pilot, screen):
+        assert await wait_until(pilot, lambda: bool(held), timeout=10.0)
+        assert screen.focused is None
+        await pilot.press(keys[0])
+        first = _cursor_ref(screen, list_view=list_view)
+        await pilot.press(keys[1])
+        moved = _cursor_ref(screen, list_view=list_view)
+        assert moved != first
+        place_first_cursor(screen)
+        await pilot.pause()
+        assert _cursor_ref(screen, list_view=list_view) == moved
+
+
+async def test_list_sort_places_its_cursor_before_the_next_key(
+    manager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _App().run_test(size=(120, 40)) as pilot:
+        assert await wait_until(pilot, lambda: isinstance(pilot.app.screen, CatalogScreen))
+        screen = pilot.app.screen
+        assert await wait_until(pilot, lambda: bool(screen._hf_models), timeout=10.0)
+        await pilot.app.workers.wait_for_complete()
+        await pilot.press("v")
+        await pilot.pause()
+        ml = screen.query_one(f"#list-{TAB_CHAT}", ModelList)
+
+        def names() -> list[str]:
+            rows = (ml.row_at(option.id) for option in ml.options if not option.disabled)
+            return [row.name for row in rows if row is not None]
+
+        await pilot.press("j", "j")
+        unsorted = names()
+        assert ml.highlighted != ml.selectable_index(0)
+        later: list[Callable[[], object]] = []
+        monkeypatch.setattr(
+            screen, "call_after_refresh", lambda call, *args: later.append(partial(call, *args))
+        )
+        await pilot.press("s")
+        assert names() != unsorted
+        assert ml.highlighted == ml.selectable_index(0)
+        await pilot.press("j")
+        for call in later:
+            call()
+        await pilot.pause()
+        assert ml.highlighted == ml.selectable_index(0, 1)
+
+
+@pytest.mark.parametrize(
+    "move, key",
+    [(CatalogScreen.action_cursor_down, "j"), (CatalogScreen.action_cursor_up, "k")],
+    ids=["down", "up"],
+)
+async def test_library_grid_cursor_key_focuses_the_grid_at_once(
+    cloud, monkeypatch: pytest.MonkeyPatch, move, key
+) -> None:
+    """The first cursor step can run before a queued focus lands."""
+    held: list[CatalogScreen] = []
+    place_first_cursor = CatalogScreen._focus_tab_cursor
+    monkeypatch.setattr(CatalogScreen, "_focus_tab_cursor", lambda screen: held.append(screen))
+    seen: list[tuple[object, ModelGrid, int | None, int | None]] = []
+
+    def two_moves_then_the_first_cursor(screen: CatalogScreen) -> None:
+        move(screen)
+        move(screen)
+        grid = screen._first_grid_or_none()
+        assert grid is not None
+        focused, moved = screen.focused, grid.highlighted
+        place_first_cursor(screen)
+        seen.append((focused, grid, moved, grid.highlighted))
+
+    monkeypatch.setattr(CatalogScreen, move.__name__, two_moves_then_the_first_cursor)
+    async with _library(list_view=False) as (pilot, screen):
+        assert await wait_until(pilot, lambda: bool(held), timeout=10.0)
+        assert screen.focused is None
+        await pilot.press(key)
+        [(focused, grid, moved, after)] = seen
+        assert after == moved
+        assert focused is grid
 
 
 @asynccontextmanager
