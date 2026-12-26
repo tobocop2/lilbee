@@ -11,7 +11,8 @@ from textual.app import ComposeResult
 from textual.widgets import Static
 
 from conftest import make_hf_client
-from lilbee.app import engine_choice
+from lilbee.app import engine_choice, engine_service
+from lilbee.app.engine_service import EngineOption
 from lilbee.catalog import runnable
 from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.types import ModelFormat, ModelSource, ModelTask
@@ -200,9 +201,23 @@ async def _install(model: CatalogModel) -> tuple[mock.MagicMock, mock.MagicMock]
         return enqueue, notify
 
 
-async def test_the_catalog_enqueues_a_model_with_no_engine_installed() -> None:
+async def test_the_catalog_offers_the_engine_of_a_model_that_has_none_installed() -> None:
     model = _entry(SAFETENSORS_REF, ModelFormat.SAFETENSORS)
-    enqueue, notify = await _install(model)
+    missing = EngineOption("tei", installed=False, download_bytes=1)
+    with (
+        mock.patch.object(engine_service, "engine_to_install", return_value=missing),
+        mock.patch("lilbee.cli.tui.screens.catalog.confirm_and_install") as offer,
+    ):
+        enqueue, notify = await _install(model)
+    assert offer.call_args.args[1] is missing
+    enqueue.assert_not_called()
+    notify.assert_not_called()
+
+
+async def test_the_catalog_enqueues_a_model_that_no_download_can_give_an_engine() -> None:
+    model = _entry(SAFETENSORS_REF, ModelFormat.SAFETENSORS)
+    with mock.patch.object(engine_service, "engine_to_install", return_value=None):
+        enqueue, notify = await _install(model)
     enqueue.assert_called_once_with(model)
     notify.assert_not_called()
 

@@ -765,6 +765,8 @@ def _download_target(
             on_retry=_on_retry,
             allow_unsupported=allow_unsupported,
             cancel=reporter,
+            # A download that fills a role reports the engine of that role after the save.
+            report_no_engine=empty_model_field(model.task) is None,
         )
         if result.warning is not None:
             reporter.warn(result.warning)

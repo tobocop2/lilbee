@@ -57,6 +57,12 @@ def test_an_engine_that_does_not_serve_the_role_is_not_offered(
     assert (chat[0].auto_now, embed[0].auto_now) == ("llama.cpp", None)
 
 
+@pytest.mark.parametrize("role", [WorkerRole.EMBED, WorkerRole.RERANK])
+def test_an_engine_gated_for_a_role_is_still_offered_for_it(role: WorkerRole) -> None:
+    formats = choice.ADAPTERS[EngineName.OPENVINO].formats
+    assert any(choice.offers_role(EngineName.OPENVINO, role, fmt) for fmt in formats)
+
+
 def test_the_first_row_is_auto_and_names_the_engine_auto_picks() -> None:
     first = engine_service.engine_options(GGUF)[0]
     assert (first.name, first.auto_now) == ("auto", "llama.cpp")

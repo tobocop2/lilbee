@@ -1,10 +1,7 @@
-"""Picking a model that only an unchosen engine loads is refused with the engine and its command."""
+"""The per-run model flag refuses a model that only an unchosen engine loads."""
 
 from __future__ import annotations
 
-from pathlib import Path
-from types import SimpleNamespace
-from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -12,11 +9,9 @@ import typer
 
 from lilbee.app import engine_choice
 from lilbee.app import models as app_models
-from lilbee.app import settings as appset
 from lilbee.app.engine_choice import pick_refusal
 from lilbee.catalog import runnable
 from lilbee.cli.app import apply_overrides, chat_model_overridden, clear_overrides
-from lilbee.cli.tui.app import LilbeeApp
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import EngineSetting
 from lilbee.modelhub.role_validator import validate_model_task_assignment
@@ -57,12 +52,12 @@ def test_the_pick_names_the_engine_and_the_command_that_selects_it(
     )
 
 
-def test_the_role_write_refuses_the_pick_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_role_check_accepts_the_pick(monkeypatch: pytest.MonkeyPatch) -> None:
     _host(monkeypatch, LINUX, EngineName.LLAMA, EngineName.OVMS)
-    with pytest.raises(ValueError, match="Run lilbee engine prefer ovms"):
-        validate_model_task_assignment(
-            "chat_model", OPENVINO_REF, hf_client_for=lambda: pytest.fail("no lookup")
-        )
+    accepted = validate_model_task_assignment(
+        "chat_model", OPENVINO_REF, hf_client_for=lambda: pytest.fail("no lookup")
+    )
+    assert accepted == OPENVINO_REF
 
 
 def test_a_preferred_engine_lets_the_pick_through(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -135,45 +130,17 @@ def test_a_non_chat_pick_that_only_ovms_loads_is_refused(
     assert "Run lilbee engine prefer ovms" in refusal
 
 
-def test_the_settings_update_refuses_the_pick_and_keeps_the_role(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    _host(monkeypatch, LINUX, EngineName.LLAMA, EngineName.OVMS)
-    monkeypatch.setattr(cfg, "data_root", tmp_path)
-    before = cfg.chat_model
-    with pytest.raises(ValueError, match="Run lilbee engine prefer ovms"):
-        appset.apply_settings_update({"chat_model": OPENVINO_REF})
-    assert cfg.chat_model == before
-    assert not (tmp_path / "config.toml").exists()
-
-
-def test_the_tui_toasts_the_refusal_and_keeps_the_role(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    _host(monkeypatch, LINUX, EngineName.LLAMA, EngineName.OVMS)
-    monkeypatch.setattr(cfg, "data_root", tmp_path)
-    toasts: list[str] = []
-    host = SimpleNamespace(
-        _reject_if_downloading=lambda value: False,
-        notify=lambda message, severity: toasts.append(message),
-    )
-    set_active_model: Any = LilbeeApp.set_active_model
-    before = cfg.chat_model
-    assert set_active_model(host, "chat_model", OPENVINO_REF) is None
-    assert "Run lilbee engine prefer ovms" in toasts[0]
-    assert cfg.chat_model == before
-
-
-def test_use_embedder_refuses_the_pick_before_it_downloads(
+def test_use_embedder_downloads_a_pick_that_only_an_opt_in_engine_runs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _host(monkeypatch, LINUX, EngineName.LLAMA, EngineName.OVMS)
     with (
-        patch.object(app_models, "pull_model_data") as pull,
-        pytest.raises(ValueError, match="Run lilbee engine prefer ovms"),
+        patch.object(app_models, "pull_model_data", side_effect=RuntimeError("pulled")),
+        patch.object(app_models, "get_services") as services,
+        pytest.raises(RuntimeError, match="pulled"),
     ):
+        services.return_value.model_manager.is_installed.return_value = False
         app_models.adopt_embedder(OPENVINO_REF)
-    pull.assert_not_called()
 
 
 def test_the_model_flag_refuses_the_pick_and_keeps_the_role(

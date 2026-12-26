@@ -83,6 +83,7 @@ MODEL_UNUSABLE_NO_FALLBACK = (
 )
 MODEL_REGISTRY_UNREADABLE = "Could not read the installed models: {error}"
 MODEL_ADOPTED_LOG = "{label} model: using installed '{effective}'."
+ENGINE_PICK_NOT_SAVED = "The model was not chosen. Pick it again to retry."
 FIRST_START_CHOSE = "Using {choices}. Change it in Settings."
 FIRST_START_CHOICE = "{name} for {label}"
 FIRST_START_SEPARATOR = " and "

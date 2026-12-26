@@ -1946,7 +1946,7 @@ async def model_pull(
 
         try:
             result = await asyncio.to_thread(
-                pull_model_data,
+                functools.partial(pull_model_data, report_no_engine=False),
                 model,
                 src,
                 on_update=on_update,

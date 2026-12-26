@@ -215,7 +215,9 @@ def test_embedding_model_change_derives_embedding_dim(monkeypatch):
 
     _install_recording_provider()
     try:
-        monkeypatch.setattr(settings_mod, "_embedder_dim", lambda _ref, _registry=None: 4096)
+        monkeypatch.setattr(
+            settings_mod, "_embedder_dim", lambda _ref, _registry=None, _config=None: 4096
+        )
         apply_settings_update({"embedding_model": "Qwen/Qwen3-Embedding-8B-GGUF/x.gguf"})
         assert cfg.embedding_dim == 4096
     finally:
@@ -229,7 +231,9 @@ def test_embedding_model_change_leaves_dim_when_unreadable(monkeypatch):
     _install_recording_provider()
     cfg.embedding_dim = 768
     try:
-        monkeypatch.setattr(settings_mod, "_embedder_dim", lambda _ref, _registry=None: None)
+        monkeypatch.setattr(
+            settings_mod, "_embedder_dim", lambda _ref, _registry=None, _config=None: None
+        )
         apply_settings_update({"embedding_model": "some/unreadable.gguf"})
         assert cfg.embedding_dim == 768
     finally:
@@ -330,7 +334,7 @@ def test_reconcile_embedding_dim_pins_native_width(monkeypatch):
 
     cfg.embedding_model = "Qwen/Qwen3-Embedding-8B-GGUF/x.gguf"
     cfg.embedding_dim = 768
-    monkeypatch.setattr(settings_mod, "_embedder_dim", lambda _ref, _reg=None: 4096)
+    monkeypatch.setattr(settings_mod, "_embedder_dim", lambda _ref, _reg=None, _config=None: 4096)
     settings_mod.reconcile_embedding_dim()
     assert cfg.embedding_dim == 4096
 
@@ -341,11 +345,11 @@ def test_reconcile_embedding_dim_leaves_dim_when_unreadable_or_matching(monkeypa
 
     cfg.embedding_model = "ollama/test-embed-model:v1"
     cfg.embedding_dim = 768
-    monkeypatch.setattr(settings_mod, "_embedder_dim", lambda _ref, _reg=None: None)
+    monkeypatch.setattr(settings_mod, "_embedder_dim", lambda _ref, _reg=None, _config=None: None)
     settings_mod.reconcile_embedding_dim()
     assert cfg.embedding_dim == 768  # unreadable -> untouched
 
-    monkeypatch.setattr(settings_mod, "_embedder_dim", lambda _ref, _reg=None: 768)
+    monkeypatch.setattr(settings_mod, "_embedder_dim", lambda _ref, _reg=None, _config=None: 768)
     settings_mod.reconcile_embedding_dim()
     assert cfg.embedding_dim == 768  # already matches -> untouched
 

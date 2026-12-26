@@ -160,10 +160,10 @@ class TestRestoreSettingsKeepsNewerWrites:
         monkeypatch.setattr(appset.cfg, "embedding_dim", 768)
         monkeypatch.setattr(appset, "_pin_legacy_store_meta", lambda: None)
         monkeypatch.setattr(appset, "_coerce_value", lambda key, value: value)
-        monkeypatch.setattr(appset, "_embedder_dim", lambda ref, registry=None: 1024)
+        monkeypatch.setattr(appset, "_embedder_dim", lambda ref, registry=None, _config=None: 1024)
         monkeypatch.setattr(appset, "_run_deferred_provider_reset", lambda *a, **k: None)
         receipt = appset.apply_settings_update({"embedding_model": "new/Embed-GGUF"}).receipt
-        monkeypatch.setattr(appset, "_embedder_dim", lambda ref, registry=None: 1536)
+        monkeypatch.setattr(appset, "_embedder_dim", lambda ref, registry=None, _config=None: 1536)
         appset.apply_settings_update({"embedding_model": "later/Embed-GGUF"})
         appset.restore_settings(receipt)
         assert (appset.cfg.embedding_model, appset.cfg.embedding_dim) == ("later/Embed-GGUF", 1536)
@@ -175,7 +175,7 @@ class TestRestoreSettingsKeepsNewerWrites:
         monkeypatch.setattr(appset.cfg, "embedding_dim", 768)
         monkeypatch.setattr(appset, "_pin_legacy_store_meta", lambda: None)
         monkeypatch.setattr(appset, "_coerce_value", lambda key, value: value)
-        monkeypatch.setattr(appset, "_embedder_dim", lambda ref, registry=None: 1024)
+        monkeypatch.setattr(appset, "_embedder_dim", lambda ref, registry=None, _config=None: 1024)
         monkeypatch.setattr(appset, "_run_deferred_provider_reset", lambda *a, **k: None)
         receipt = appset.apply_settings_update({"embedding_model": "new/Embed-GGUF"}).receipt
         appset.apply_settings_update({"embedding_model": "later/Embed-GGUF"})
@@ -201,7 +201,9 @@ class TestRestoreSettingsKeepsNewerWrites:
         monkeypatch.setattr(appset, "_pin_legacy_store_meta", lambda: None)
         monkeypatch.setattr(appset, "_coerce_value", lambda key, value: value)
         monkeypatch.setattr(
-            appset, "_embedder_dim", lambda ref, registry=None: 1024 if "new" in ref else 768
+            appset,
+            "_embedder_dim",
+            lambda ref, registry=None, _config=None: 1024 if "new" in ref else 768,
         )
         monkeypatch.setattr(appset, "_run_deferred_provider_reset", lambda *a, **k: None)
         seen: list[tuple[str, int]] = []
@@ -221,7 +223,7 @@ class TestRestoreSettingsKeepsNewerWrites:
         monkeypatch.setattr(appset.cfg, "embedding_dim", 768)
         monkeypatch.setattr(appset, "_pin_legacy_store_meta", lambda: None)
         monkeypatch.setattr(appset, "_coerce_value", lambda key, value: value)
-        monkeypatch.setattr(appset, "_embedder_dim", lambda ref, registry=None: 1024)
+        monkeypatch.setattr(appset, "_embedder_dim", lambda ref, registry=None, _config=None: 1024)
         monkeypatch.setattr(appset, "_run_deferred_provider_reset", lambda *a, **k: None)
         receipt = appset.apply_settings_update({"embedding_model": "new/Embed-GGUF"}).receipt
         appset.restore_settings(receipt)
@@ -2823,7 +2825,9 @@ class TestResolverIsTheOnlyWriter:
             monkeypatch.setenv("LILBEE_EMBEDDING_MODEL", env_model)
         cfg.embedding_model = "acme/a-GGUF/a.gguf"
         cfg.embedding_dim = 768
-        monkeypatch.setattr(appset, "_embedder_dim", lambda ref, registry=None: widths[ref])
+        monkeypatch.setattr(
+            appset, "_embedder_dim", lambda ref, registry=None, _config=None: widths[ref]
+        )
         monkeypatch.setattr(appset, "_pin_legacy_store_meta", lambda: None)
         monkeypatch.setattr(appset, "_invalidate_caches", lambda keys: None)
         monkeypatch.setattr(appset, "_embed_reindex_required", lambda: False)
@@ -3105,7 +3109,7 @@ class TestResetRemovesTheUserValue:
             calls.append(settings.load(root).get("embedding_model", "<gone>"))
 
         monkeypatch.setattr(appset, "_pin_legacy_store_meta", pin)
-        monkeypatch.setattr(appset, "_embedder_dim", lambda ref, registry=None: None)
+        monkeypatch.setattr(appset, "_embedder_dim", lambda ref, registry=None, _config=None: None)
         monkeypatch.setattr(appset, "_invalidate_caches", lambda keys: None)
         monkeypatch.setattr(appset, "_embed_reindex_required", lambda: True)
         result = appset.reset_settings(["embedding_model"])

@@ -11,6 +11,7 @@ import pytest
 from typer.testing import CliRunner
 
 from conftest import make_hf_client
+from lilbee.app import engine_service
 from lilbee.app import services as svc_mod
 from lilbee.cli import app
 from lilbee.core.config import cfg
@@ -89,19 +90,20 @@ def test_a_pull_with_no_engine_chosen_downloads_and_warns_naming_prefer_only(
     assert "engine use" not in out
 
 
-def test_use_embedder_with_no_engine_chosen_downloads_and_warns_on_stdout(
+def test_use_embedder_with_no_engine_chosen_downloads_and_saves_the_engine(
     downloads: list[str],
 ) -> None:
     code, out = _stdout(["use-embedder", REF])
     assert (code, downloads) == (0, [REF])
-    assert f"Now embedding with {REF}. Warning: {ROLE_NOTICE}" in out
-    assert out.count("No engine is chosen") == 1
+    assert f"Now embedding with {REF}." in out
+    assert "No engine is chosen" not in out
+    assert engine_service.saved_engine(REF) == "tei"
 
 
-def test_use_embedder_json_carries_the_warning(downloads: list[str]) -> None:
+def test_use_embedder_json_carries_no_engine_warning(downloads: list[str]) -> None:
     result = runner.invoke(app, ["--json", "use-embedder", REF])
     assert (result.exit_code, downloads) == (0, [REF])
-    assert json.loads(result.stdout)["warning"] == ROLE_NOTICE
+    assert json.loads(result.stdout)["warning"] is None
 
 
 def test_the_environment_variable_does_not_choose_the_engine_for_a_pull(

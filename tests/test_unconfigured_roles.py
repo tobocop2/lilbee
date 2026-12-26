@@ -51,17 +51,25 @@ class TestCanonicalizeUnconfigured:
         assert not caplog.records
 
     async def test_empty_role_adopts_an_installed_model_quietly(self, caplog) -> None:
-        """Models pulled before the TUI ever ran become active with an INFO, no toast."""
+        """Models pulled before the TUI ever ran become active with one plain message."""
         from lilbee.cli.tui.app import LilbeeApp
 
         snapshot = cfg.chat_model
         app = LilbeeApp()
         notifications: list[tuple] = []
+        severities: list[object] = []
+
+        def notify(*args: object, **kwargs: object) -> None:
+            notifications.append(args)
+            severities.append(kwargs.get("severity"))
+
+        def run_notify(_app: object, fn: object, *args: object, **kwargs: object) -> None:
+            if fn == app.notify:
+                app.notify(*args, **kwargs)
+
         try:
             with (
-                mock.patch.object(
-                    LilbeeApp, "notify", side_effect=lambda *a, **k: notifications.append(a)
-                ),
+                mock.patch.object(LilbeeApp, "notify", side_effect=notify),
                 mock.patch(
                     "lilbee.modelhub.model_manager.canonicalize_chat_model",
                     return_value=self._canon("", "installed/chat-GGUF/chat.gguf"),
@@ -73,14 +81,13 @@ class TestCanonicalizeUnconfigured:
                 mock.patch(
                     "lilbee.cli.tui.app.apply_settings_update",
                 ) as apply_update,
-                mock.patch(
-                    "lilbee.cli.tui.app.call_from_thread", side_effect=lambda a, fn, *args: None
-                ),
+                mock.patch("lilbee.cli.tui.app.call_from_thread", side_effect=run_notify),
                 caplog.at_level(logging.INFO, logger="lilbee.cli.tui.app"),
             ):
                 app.canonicalize_persisted_models()
             apply_update.assert_called_once_with({"chat_model": "installed/chat-GGUF/chat.gguf"})
-            assert not notifications, "adopting into an empty role is expected, not a warning"
+            assert len(notifications) == 1, "one message says what the first start chose"
+            assert severities == [None], "adopting into an empty role is expected, not a warning"
             infos = [r for r in caplog.records if r.levelno == logging.INFO]
             assert any("installed/chat-GGUF/chat.gguf" in r.getMessage() for r in infos)
             assert not any(r.levelno >= logging.WARNING for r in caplog.records)

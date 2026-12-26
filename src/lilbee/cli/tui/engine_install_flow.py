@@ -47,8 +47,13 @@ def confirm_text(option: EngineOption, use_for_model: bool = True) -> str:
     return sized.format(engine=option.name, size=format_size(option.download_bytes))
 
 
-def install_then(app: LilbeeApp, name: str, then: Callable[[], object]) -> None:
-    """Install the engine *name* as a task; run *then* on the UI thread when the task ends well."""
+def install_then(
+    app: LilbeeApp, name: str, then: Callable[[], object], failure_hint: str | None = None
+) -> None:
+    """Install the engine *name* as a task; run *then* on the UI thread when the task ends well.
+
+    A failed task reports the refusal, then *failure_hint*.
+    """
 
     def target(reporter: ProgressReporter) -> None:
         def on_update(progress: DownloadProgress) -> None:
@@ -57,7 +62,12 @@ def install_then(app: LilbeeApp, name: str, then: Callable[[], object]) -> None:
         def on_retry(text: str) -> None:
             call_from_thread(app, app.notify, text, severity="warning")
 
-        engine_service.install(name, on_update=on_update, on_retry=on_retry, cancel=reporter)
+        try:
+            engine_service.install(name, on_update=on_update, on_retry=on_retry, cancel=reporter)
+        except engine_service.EngineRefusedError as exc:
+            if failure_hint is None:
+                raise
+            raise engine_service.EngineRefusedError(f"{exc} {failure_hint}") from exc
 
     app.task_bar.start_task(
         msg.ENGINE_TASK_NAME.format(engine=name),
@@ -151,12 +161,13 @@ def confirm_and_install(
     option: EngineOption,
     then: Callable[[], object],
     use_for_model: bool = True,
+    failure_hint: str | None = None,
 ) -> None:
     """Ask to download the engine of *option*; on yes, install it as a task, then run *then*."""
 
     def answered(yes: bool | None) -> None:
         if yes:
-            install_then(app, option.name, then)
+            install_then(app, option.name, then, failure_hint)
 
     app.push_screen(
         ConfirmDialog(
