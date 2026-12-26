@@ -199,7 +199,7 @@ path_group() {
 # GitHub runs none of these on a pull request that could show the race, so the option is pinned.
 @test "every step that evaluates the flake in full does so on one core" {
   local steps
-  steps="$(grep -rhE '(run:| ) *nix (flake check|eval) ' "${REPO_ROOT}/.github" | grep -v -- '--no-build')"
+  steps="$(grep -rhE '(run:| ) *nix (flake check|eval)($|[^[:alnum:]_-])' "${REPO_ROOT}/.github" | grep -vE -- '--no-build|^ *(- )?name:|^ *#')"
   [ "$(grep -c . <<< "${steps}")" -eq 3 ]
   [ "$(grep -c -- '--option eval-cores 1 ' <<< "${steps}")" -eq 3 ]
 }
