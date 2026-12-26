@@ -34,7 +34,7 @@ from lilbee.catalog.models import (
     estimate_size_gb,
 )
 from lilbee.catalog.refs import GGUF_GLOB, gguf_files_by_size, rank_gguf_candidates
-from lilbee.catalog.types import ModelFormat
+from lilbee.catalog.types import ModelFormat, ReadFailure
 from lilbee.providers.base import is_header_safe
 
 if TYPE_CHECKING:
@@ -176,8 +176,6 @@ _BYTES_PER_GIB = 1024**3
 
 # Query parameter carrying the listing position in the ``Link rel=next`` URL.
 _HF_CURSOR_PARAM = "cursor"
-
-_EMPTY_HF_PAGE = HfPage(models=[])
 
 
 # A resolved token: the token text, None when the library may look for one, or False
@@ -376,6 +374,15 @@ def _weights_gb(counts: dict[str, int]) -> float:
     return round(weights / _BYTES_PER_GIB, 1) if weights is not None else 0.0
 
 
+_REFUSED_STATUSES = frozenset(
+    {HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN, HTTPStatus.TOO_MANY_REQUESTS}
+)
+
+
+def _failed_page(failure: ReadFailure) -> HfPage:
+    return HfPage(models=[], next_cursor=None, failure=failure)
+
+
 def _resolve_sibling_gguf(filenames: Iterable[str]) -> str:
     """Best-guess GGUF filename among a repo's file names, or ``GGUF_GLOB``.
 
@@ -468,8 +475,8 @@ class HfClient:
         *cursor* names the page to fetch (None is the first). The returned page
         carries the next page's cursor from the ``Link: <...>; rel="next"``
         response header (RFC 5988), the pagination the HuggingFace API documents.
-        A failed read (HTTP error, network error, bad JSON) gives an empty page, and the
-        empty page is cached too, so a browse in the same window makes no request.
+        A failed read (HTTP error, network error, bad JSON) gives an empty page that names
+        the failure. It is cached too, so a browse in the same window makes no request.
         """
         search_value = _hf_search_value(search, fmt)
         cache_key = f"{pipeline_tag}:{sort}:{limit}:{cursor}:{library}:{search_value}:{fmt}"
@@ -496,7 +503,8 @@ class HfClient:
         if cursor:
             params = params.add(_HF_CURSOR_PARAM, cursor)
         read = self._read_listing(params)
-        page = _EMPTY_HF_PAGE if read is None else self._parse_page(*read, fmt)
+        # A failed read is a reason, not a response to parse.
+        page = _failed_page(read) if isinstance(read, ReadFailure) else self._parse_page(*read, fmt)
         with self._cache_lock:
             self._cache[cache_key] = (now, page)
             if len(self._cache) > self.CACHE_MAX_ENTRIES:
@@ -504,21 +512,28 @@ class HfClient:
                 del self._cache[oldest_key]
         return page
 
+    def forget_failed_reads(self) -> None:
+        """Drop the cached pages of failed reads, so the next browse reads again."""
+        with self._cache_lock:
+            for key in [k for k, (_, page) in self._cache.items() if page.failure]:
+                del self._cache[key]
+
     def _read_listing(
         self, params: httpx.QueryParams
-    ) -> tuple[httpx.Response, list[dict[str, Any]]] | None:
-        """The listing response and its decoded rows, or None when the read failed."""
+    ) -> tuple[httpx.Response, list[dict[str, Any]]] | ReadFailure:
+        """The listing response and its decoded rows, or why the read failed."""
         try:
             resp = httpx.get(
                 HF_API_URL, params=params, timeout=DEFAULT_TIMEOUT, headers=hf_headers()
             )
             if resp.status_code >= HTTPStatus.BAD_REQUEST:
                 log.warning("HuggingFace API returned HTTP %d", resp.status_code)
-                return None
+                refused = resp.status_code in _REFUSED_STATUSES
+                return ReadFailure.REFUSED if refused else ReadFailure.UNREACHABLE
             return resp, _decode_rows(resp.content)
         except (httpx.HTTPError, ValueError) as exc:
             self._log_fetch_failure(exc)
-            return None
+            return ReadFailure.UNREACHABLE
 
     def _parse_page(
         self, resp: httpx.Response, data: list[dict[str, Any]], fmt: ModelFormat

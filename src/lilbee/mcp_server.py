@@ -1821,7 +1821,12 @@ def catalog_browse(
     ``sort``: featured/downloads/name/size_asc/size_desc."""
     from lilbee.catalog.compat import LayoutProbes
     from lilbee.catalog.query import get_catalog
-    from lilbee.catalog.types import CatalogSize, CatalogSort, ModelTask
+    from lilbee.catalog.types import (
+        READ_FAILURE_TEXT,
+        CatalogSize,
+        CatalogSort,
+        ModelTask,
+    )
 
     try:
         parsed_task = ModelTask(task) if task else None
@@ -1850,6 +1855,8 @@ def catalog_browse(
         )
     except ValueError as exc:
         return _error(str(exc))
+    if result.read_failure and not result.models:
+        return _error(READ_FAILURE_TEXT[result.read_failure])
     return {
         "command": "catalog_browse",
         "total": result.total,

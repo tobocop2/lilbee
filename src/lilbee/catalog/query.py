@@ -13,6 +13,7 @@ from huggingface_hub.utils import HFValidationError, validate_repo_id
 
 from lilbee.catalog import runnable
 from lilbee.catalog.compat import LAYOUT_PROBE_WORKERS
+from lilbee.catalog.formatting import search_key
 from lilbee.catalog.hf_client import HfClient
 from lilbee.catalog.models import (
     PARAMS_PER_BILLION,
@@ -38,16 +39,23 @@ from lilbee.catalog.runnable import (
     explain,
     runnable_formats,
 )
-from lilbee.catalog.types import CatalogSize, CatalogSort, ModelCompat, ModelFormat, ModelTask
+from lilbee.catalog.types import (
+    CatalogSize,
+    CatalogSort,
+    ModelCompat,
+    ModelFormat,
+    ModelTask,
+    ReadFailure,
+)
 from lilbee.providers.fleet.host_caps import HostCaps
 
 
 def _search_blob(m: CatalogModel) -> str:
-    """Lowercased join of searchable fields on a catalog row.
+    """The searchable fields of a catalog row, as a search compares them.
 
     Null char joins the fields so a search term never straddles them.
     """
-    return f"{m.display_name}\0{m.hf_repo}\0{m.description}".lower()
+    return search_key(f"{m.display_name}\0{m.hf_repo}\0{m.description}")
 
 
 # Upper bound in billions of parameters for each bucket below HUGE, which takes
@@ -162,6 +170,7 @@ def get_catalog(
         models=leading[offset : offset + limit] + _sort_models(hf_page, sort),
         has_more=len(leading) + len(hf_matches) > offset + limit,
         truncated=scan.truncated,
+        read_failure=scan.failure,
         hidden=tuple({h.hf_repo: h for m, h in hidden_rows if id(m) in shown}.values()),
     )
 
@@ -274,6 +283,7 @@ class _HfScan:
         self._formats = formats
         self._search = search
         self.truncated = False
+        self.failure: ReadFailure | None = None
 
     def rows(self) -> Iterator[CatalogModel]:
         """Rows across the task's pipeline tags, most downloaded first, deduped."""
@@ -300,6 +310,7 @@ class _HfScan:
                 fmt=fmt,
             )
             yield from page.models
+            self.failure = self.failure or page.failure
             if page.next_cursor is None:
                 return
             cursor = page.next_cursor
@@ -407,10 +418,10 @@ def _row_filter(
     featured: bool | None,
 ) -> Callable[[CatalogModel], bool]:
     """Row predicate that passes a row only when it passes every requested filter."""
-    search_lower = search.lower()
+    needle = search_key(search)
     checks: list[Callable[[CatalogModel], bool]] = [
         lambda m: task is None or m.task == task,
-        lambda m: not search_lower or search_lower in _search_blob(m),
+        lambda m: not needle or needle in _search_blob(m),
         lambda m: size is None or size_bucket(m.params) == size,
         lambda m: featured is None or m.featured == featured,
     ]

@@ -15,6 +15,7 @@ covers = [
   "tui-key:ModelInfoModal:q:dismiss(None)", "tui-key:ModelInfoModal:i:dismiss(None)",
   "tui-key:CatalogScreen:slash:focus_search", "tui-key:CatalogScreen:ctrl+b:toggle_drawer",
   "tui-key:CatalogScreen:q:go_back",
+  "tui-key:CatalogScreen:ctrl+r:show_hidden", "tui-key:CatalogScreen:ctrl+y:retry_read",
 ]
 [scenario.setup]
 data = "fixture:harbor-inbox-chat"
@@ -120,6 +121,14 @@ wait_for = "Qwen4 35B"
 [scenario.steps.expect]
 screen_contains = ["Qwen4 35B", "qwen"]
 screen_not_contains = ["Voltron"]
+
+# The read worked, so ctrl+y changes nothing, and ctrl+r says that no match is hidden.
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-y", "C-r"]
+wait_for = "No model is hidden here."
+[scenario.steps.expect]
+screen_contains = ["No model is hidden here.", "Qwen4 35B"]
 
 [[scenario.steps]]
 kind = "tui"
