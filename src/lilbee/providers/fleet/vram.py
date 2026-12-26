@@ -25,7 +25,11 @@ from lilbee.providers.fleet.adapters import (
 )
 from lilbee.providers.fleet.binary import resolve_gguf_parser
 from lilbee.providers.fleet.proc import run_bounded
-from lilbee.providers.gguf_meta import starts_with_gguf_magic
+from lilbee.providers.gguf_meta import (
+    parser_run_failed,
+    remember_failed_run,
+    starts_with_gguf_magic,
+)
 
 # gguf-parser CLI flags (the batch flags are shared with the llama-server argv builder).
 _FLAG_PATH = "--path"
@@ -379,7 +383,8 @@ def _run_parser(argv: list[str], path_str: str) -> str:
     """Run gguf-parser, returning its JSON stdout or a user-facing error.
 
     Every spawn in this module comes through here, so a file that is not a GGUF (a saved
-    login page, a truncated download) is named as such and no parser runs.
+    login page, a truncated download) is named as such and no parser runs. A failed run
+    is remembered for the file, so it is not repeated.
     """
     if not starts_with_gguf_magic(Path(path_str)):
         raise ProviderError(
@@ -390,13 +395,19 @@ def _run_parser(argv: list[str], path_str: str) -> str:
         f"Could not size the model '{path_str}': the memory estimator failed to run.",
         kind=ProviderErrorKind.SERVER,
     )
+    model_path, parser = Path(path_str), Path(argv[0])
+    sizing = _FLAG_RAW not in argv
+    if parser_run_failed(model_path, parser, sizing=sizing):
+        raise failed
     try:
         stdout, returncode = run_bounded(
             argv, timeout_s=_PARSE_TIMEOUT_S, kill_wait_s=_PARSE_KILL_WAIT_S, label="gguf-parser"
         )
     except (OSError, subprocess.SubprocessError) as exc:
+        remember_failed_run(model_path, parser, sizing=sizing)
         raise failed from exc
     if returncode != 0:
+        remember_failed_run(model_path, parser, sizing=sizing)
         raise failed
     return stdout
 
