@@ -93,6 +93,7 @@ from lilbee.providers.fleet.swap_manager import (
     EngineReadiness,
     PlanOrigin,
     SwapManager,
+    release_exited_watchers,
     SwapState,
     engine_readiness,
     engine_record_exists,
@@ -3563,6 +3564,7 @@ class FleetProvider:
             self._clients = {}
             # No group is left to have failed: the next build records its own result.
             self._reload_failed = False
+        release_exited_watchers()
             if close_all:
                 doomed = live + self._retiring_clients
                 self._retiring_clients = []

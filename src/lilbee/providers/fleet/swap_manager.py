@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import lru_cache, partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, BinaryIO
+from typing import TYPE_CHECKING, Any, BinaryIO, ClassVar
 
 import httpx
 import psutil
@@ -353,6 +353,10 @@ class SwapManager:
     or model change) never touches another group's loaded servers.
     """
 
+    _watching: ClassVar[set[SwapManager]] = set()
+    """The managers that hold a watcher. The set keeps a dropped one, so the process number
+    of its dead engine stays taken until the watcher is released."""
+
     def __init__(self, data_dir: Path, group: SwapGroup) -> None:
         self._data_dir = data_dir
         self._group = group
@@ -533,7 +537,9 @@ class SwapManager:
             )
         finally:
             holds.close()
-        self._watched = [self._proc.pid] if bind_lifetime else []
+        if bind_lifetime:
+            self._watched = [self._proc.pid]
+            self._watching.add(self)
         self._started_mono = time.monotonic()
         self._started_boot = boot_identity()
         self._write_state()
@@ -987,6 +993,8 @@ class SwapManager:
         self._proc = None
         self._port = None
         self._close_log()
+        # The stop above also ends an older engine of this config, one a provider dropped.
+        release_exited_watchers()
 
     def _close_log(self) -> None:
         """Close the captured llama-swap log handle, if one is open."""
@@ -1000,6 +1008,7 @@ class SwapManager:
         # pop is one step, so two threads cannot both release the pid.
         with contextlib.suppress(IndexError):
             release_death_pipe(self._watched.pop())
+        self._watching.discard(self)
 
     def _exited(self) -> bool:
         """True when the spawned swap has exited; its watcher is then released."""
@@ -1496,6 +1505,12 @@ def engine_record_exists(data_dir: Path) -> bool:
     return any(data_dir.glob(_STATE_FILE_GLOB))
 
 
+def release_exited_watchers() -> None:
+    """Release the watcher of each exited engine, also of one whose manager was dropped."""
+    for swap in list(SwapManager._watching):
+        swap._exited()
+
+
 def stop_engine(data_dir: Path) -> list[str]:
     """Stop every engine the dir's state files record, regardless of liveness.
 
@@ -1544,6 +1559,7 @@ def _stop_recorded_engines(data_dir: Path, stop: Callable[[SwapState], bool]) ->
             if group is not None:
                 stopped.append(group)
         state_path.unlink(missing_ok=True)
+    release_exited_watchers()
     return stopped
 
 
@@ -1666,6 +1682,7 @@ def reap_stale(data_dir: Path) -> bool:
             continue
         stopped = _stop_recorded_engine(state) or stopped
         state_path.unlink(missing_ok=True)
+    release_exited_watchers()
     return stopped
 
 
