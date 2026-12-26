@@ -1,5 +1,5 @@
 name: Publish Flatpak
-description: "Build the Flatpak from the release binary, smoke-test it, push the signed OSTree repos to the flatpak-lilbee Pages repo, and attach a .flatpakref installer to the release."
+description: "Build the Flatpak from the release binary, smoke-test it, push the signed OSTree repo to the flatpak-lilbee Pages repo, and attach a .flatpakref installer to the release."
 
 inputs:
   pages-token:
@@ -41,21 +41,6 @@ inputs:
 runs:
   using: composite
   steps:
-    # <repository directory>/<branch>. A normal install reads repo/, a tester adds
-    # repo-beta/. The first target is the one the installer on the release names.
-    - name: Resolve the target repositories
-      id: repos
-      shell: bash
-      env:
-        TAG: ${{ inputs.tag }}
-      run: |
-        set -euo pipefail
-        channels=$(bash scripts/release_channels.sh pointers "$TAG")
-        targets=()
-        case "$channels" in *stable=true*) targets+=(repo/master) ;; esac
-        case "$channels" in *test=true*) targets+=(repo-beta/beta) ;; esac
-        echo "targets=${targets[*]}" >> "$GITHUB_OUTPUT"
-
     - name: Install flatpak-builder and runtimes
       shell: bash
       run: |
@@ -102,14 +87,12 @@ runs:
         # git can't track empty directories, so OSTree's empty-but-required dirs are
         # dropped on the round-trip through the pages repo. Restore them or build-update-repo
         # aborts with "Listing refs: opendir(refs/remotes): No such file or directory".
-        for repo in /tmp/pages/repo /tmp/pages/repo-beta; do
-          if [ -f "$repo/config" ]; then
-            mkdir -p "$repo/refs/remotes" "$repo/refs/mirrors" \
-              "$repo/tmp" "$repo/state" "$repo/extensions"
-          fi
-        done
+        if [ -f /tmp/pages/repo/config ]; then
+          mkdir -p /tmp/pages/repo/refs/remotes /tmp/pages/repo/refs/mirrors \
+            /tmp/pages/repo/tmp /tmp/pages/repo/state /tmp/pages/repo/extensions
+        fi
 
-    - name: Render manifest and build into the OSTree repos
+    - name: Render manifest and build into the OSTree repo
       shell: bash
       env:
         VERSION: ${{ inputs.version }}
@@ -119,7 +102,6 @@ runs:
         ASSET: ${{ inputs.asset-name }}
         GNUPGHOME: ${{ steps.gpg.outputs.gnupghome }}
         KEYID: ${{ steps.gpg.outputs.keyid }}
-        TARGETS: ${{ steps.repos.outputs.targets }}
       run: |
         set -euo pipefail
         bash packaging/tools/render_flatpak_manifest.sh \
@@ -127,15 +109,11 @@ runs:
         # flatpak-builder refuses a build dir on another filesystem than its
         # state dir (.flatpak-builder in the workspace), and on some runners
         # /tmp is a separate mount. RUNNER_TEMP sits beside the workspace.
-        for target in $TARGETS; do
-          repo="/tmp/pages/${target%/*}"
-          flatpak-builder --user --force-clean --disable-rofiles-fuse \
-            --default-branch="${target#*/}" \
-            --repo="$repo" --gpg-sign="$KEYID" --gpg-homedir="$GNUPGHOME" \
-            "$RUNNER_TEMP/flatpak-build" "$MANIFEST"
-          flatpak build-update-repo --generate-static-deltas --prune --prune-depth=2 \
-            --gpg-sign="$KEYID" --gpg-homedir="$GNUPGHOME" "$repo"
-        done
+        flatpak-builder --user --force-clean --disable-rofiles-fuse \
+          --repo=/tmp/pages/repo --gpg-sign="$KEYID" --gpg-homedir="$GNUPGHOME" \
+          "$RUNNER_TEMP/flatpak-build" "$MANIFEST"
+        flatpak build-update-repo --generate-static-deltas --prune --prune-depth=2 \
+          --gpg-sign="$KEYID" --gpg-homedir="$GNUPGHOME" /tmp/pages/repo
 
     # Not `flatpak build-bundle`: a bundle carries the payload, and every channel
     # keeps its binary out of the repo as extra-data, whose pointer build-bundle
@@ -147,25 +125,18 @@ runs:
         APP_ID: ${{ inputs.app-id }}
         REF: ${{ inputs.ref-name }}
         PUBKEY: ${{ steps.gpg.outputs.pubkey }}
-        TARGETS: ${{ steps.repos.outputs.targets }}
       run: |
         set -euo pipefail
-        target=${TARGETS%% *}
-        repo=${target%/*}
-        branch=${target#*/}
-        remote=lilbee
-        if [ "$branch" = beta ]; then remote=lilbee-beta; fi
         render() {
           python3 packaging/tools/render_flatpakref.py \
-            "packaging/flatpak/${APP_ID}.metainfo.xml" --gpg-key-file "$PUBKEY" \
-            --branch "$branch" "$@"
+            "packaging/flatpak/${APP_ID}.metainfo.xml" --gpg-key-file "$PUBKEY" "$@"
         }
-        render --repo-url "https://tobocop2.github.io/flatpak-lilbee/${repo}/" \
-          --remote-name "$remote" > "/tmp/${REF}"
+        render --repo-url https://tobocop2.github.io/flatpak-lilbee/repo/ \
+          --remote-name lilbee > "/tmp/${REF}"
         # The same installer aimed at the repo this run just built, so the smoke
         # test exercises the file being shipped rather than a hand-added remote.
-        render --repo-url "file:///tmp/pages/${repo}" \
-          --remote-name "${remote}-local" > /tmp/local.flatpakref
+        render --repo-url file:///tmp/pages/repo \
+          --remote-name lilbee-local > /tmp/local.flatpakref
 
     - name: Smoke test the flatpakref install
       shell: bash
