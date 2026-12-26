@@ -160,7 +160,6 @@ path_group() {
     "npm-launcher=needs.changes.outputs.code == 'true'" \
     "claude-plugin=needs.changes.outputs.code == 'true'" \
     "fuzz-smoke=needs.changes.outputs.code == 'true'" \
-    "test=needs.changes.outputs.code == 'true'" \
     "test-shard=needs.changes.outputs.code == 'true'" \
     "coverage=\${{ !cancelled() && needs.changes.outputs.code == 'true' }}" \
     "integration=needs.changes.outputs.code == 'true'" \
@@ -195,11 +194,23 @@ path_group() {
   local in_shard="$output"
   run yq -r '.jobs.coverage.steps[] | select(.env.SHARD_COUNT != null) | .env.SHARD_COUNT' "${CI}"
   [ "$output" = "${in_shard}" ]
-  [ "$in_shard" = "\${{ matrix.os == 'windows-latest' && 4 || 2 }}" ]
+  [ "$in_shard" = "\${{ matrix.os == 'windows-latest' && 4 || matrix.os == 'macos-latest' && 2 || 3 }}" ]
   run yq -r '.jobs["test-shard"].strategy.matrix.shard | join(",")' "${CI}"
   [ "$output" = "1,2,3,4" ]
-  run yq -r '.jobs["test-shard"].strategy.matrix.exclude[] | .os + ":" + (.shard | tostring)' "${CI}"
-  [ "$output" = $'macos-latest:3\nmacos-latest:4' ]
+  run yq -r '.jobs["test-shard"].strategy.matrix.exclude[] | select(.shard != null) | .os + ":" + (.shard | tostring)' "${CI}"
+  [ "$output" = $'ubuntu-latest:4\nmacos-latest:3\nmacos-latest:4' ]
+}
+
+@test "the shard job and the coverage job run the same Python versions on each OS" {
+  local job
+  for job in test-shard coverage; do
+    run yq -r ".jobs[\"${job}\"].strategy.matrix.os | join(\",\")" "${CI}"
+    [ "$output" = "ubuntu-latest,windows-latest,macos-latest" ]
+    run yq -r ".jobs[\"${job}\"].strategy.matrix[\"python-version\"] | join(\",\")" "${CI}"
+    [ "$output" = "3.11,3.12,3.13" ]
+    run yq -r ".jobs[\"${job}\"].strategy.matrix.exclude[] | select(.shard == null) | .os + \":\" + .[\"python-version\"]" "${CI}"
+    [ "$output" = $'macos-latest:3.11\nwindows-latest:3.11' ]
+  done
 }
 
 @test "a draft integration pull request fails the gate and says why" {

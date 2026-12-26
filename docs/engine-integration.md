@@ -341,7 +341,7 @@ A new recording adds no job and no runner. The file is one more parameter of the
 | Job | Cells | Runs the recordings | Limit for each cell |
 |---|---|---|---|
 | `integration` in `ci.yml` | 9 (ubuntu, macos, windows, each with Python 3.11, 3.12, 3.13) | yes, through `make test-integration` | 120 minutes |
-| `test` in `ci.yml` | 7 (the same 9, less macos and windows on 3.11) | the recording-strict test only; the replay skips without the extra | 120 minutes |
+| `test-shard` in `ci.yml` | 21 shards of 7 pairs of OS and Python (the same 9, less macos and windows on 3.11) | the recording-strict test only; the replay skips without the extra | 90 minutes |
 
 A recording is a file of captured replies. Replay starts no engine, loads no model and needs no GPU. The cost of a new recording is one more replay in each of the 9 `integration` cells.
 

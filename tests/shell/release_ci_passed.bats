@@ -38,7 +38,7 @@ passed() {
 
 @test "a successful run that linted and tested the commit passes" {
   runs 7:success
-  jobs 7 changes:success lint:success "test (ubuntu-latest, 3.12)":success ci-result:success
+  jobs 7 changes:success lint:success "test-shard (ubuntu-latest, 3.12, 1)":success ci-result:success
   run passed
   [ "$status" -eq 0 ]
   [ "${lines[-1]}" = "ci_passed=true" ]
@@ -46,7 +46,7 @@ passed() {
 
 @test "a successful run that skipped every job does not pass" {
   runs 7:success
-  jobs 7 changes:success lint:skipped "test":skipped ci-result:success
+  jobs 7 changes:success lint:skipped "test-shard":skipped ci-result:success
   run passed
   [ "$status" -eq 0 ]
   [ "${lines[-1]}" = "ci_passed=false" ]
@@ -62,7 +62,7 @@ passed() {
 
 @test "a failed run does not pass" {
   runs 7:failure
-  jobs 7 lint:success "test (ubuntu-latest, 3.12)":failure
+  jobs 7 lint:success "test-shard (ubuntu-latest, 3.12, 1)":failure
   run passed
   [ "${lines[-1]}" = "ci_passed=false" ]
 }
