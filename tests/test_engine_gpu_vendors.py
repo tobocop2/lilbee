@@ -19,9 +19,10 @@ from lilbee.providers.fleet import gpu_select, planning
 from lilbee.providers.fleet.devices import FleetDevice
 from lilbee.providers.fleet.engines.base import MemoryEstimate, MemoryKind
 from lilbee.providers.fleet.engines.llama import LLAMA
-from lilbee.providers.fleet.engines.openvino import OPENVINO, OpenvinoAdapter, parse_devices
+from lilbee.providers.fleet.engines.openvino import OPENVINO, OpenvinoAdapter
 from lilbee.providers.fleet.engines.ovms import OVMS
 from lilbee.providers.fleet.gpu_select import PCIVendorID, VkDeviceType, VulkanDevice
+from lilbee.providers.fleet.openvino_listing import parse_devices
 from lilbee.providers.fleet.placement import RolePlacement
 from lilbee.providers.fleet.placement_spec import PlacementSpec, TargetRefusedError
 from lilbee.providers.roles import RoleTarget, RunsOn, WorkerRole

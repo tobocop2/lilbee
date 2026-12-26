@@ -178,11 +178,12 @@ class TestEngineCapIsPlanned:
         ceiling: int | None = None,
     ) -> InstanceLaunch:
         from lilbee.providers.fleet.engines import openvino as ov
+        from lilbee.providers.fleet.openvino_listing import ListedDevice
         from lilbee.providers.roles import RoleTarget
 
         model = tmp_path / "m.gguf"
         model.write_bytes(b"x" * 1000)
-        listing = (ov.ListedDevice("NPU", "x"),)
+        listing = (ListedDevice("NPU", "x"),)
         monkeypatch.setattr(type(ov.OPENVINO), "_listed", staticmethod(lambda _b: listing))
         monkeypatch.setattr(type(ov.OPENVINO), "binary", lambda _self: Path("/bin/true"))
         monkeypatch.setattr(

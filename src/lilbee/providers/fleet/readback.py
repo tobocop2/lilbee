@@ -138,7 +138,11 @@ _BUILD_RE = re.compile(r"build\s+(?P<build>\d+)\s+\((?P<commit>[0-9a-f]+)\)")
 _OFFLOADED_RE = re.compile(r"\boffloaded (?P<done>\d+)/(?P<total>\d+) layers\b")
 # "llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090)" names the label.
 # The engine opens the device even when no layer goes on it, so this names, and never proves.
-_USING_DEVICE_RE = re.compile(r"\busing device (?P<label>\S+)")
+_USING_DEVICE_RE = re.compile(r"(?<!OpenVINO: )\busing device (?P<label>\S+)")
+# "OpenVINO: using device CPU" names the device an OpenVINO build runs on. Its layer count is
+# of that device, and its CPU is listed as OPENVINO0, so the line outranks both.
+_OPENVINO_DEVICE_RE = re.compile(r"\bOpenVINO: using device (?P<device>\S+)")
+_OPENVINO_CPU = "CPU"
 # "Layers 0-27: cuda[0] (23 GB)" is a placement line that names kind and index.
 _PLACED_LAYERS_RE = re.compile(r"\bLayers \d+-\d+: (?P<kind>[A-Za-z]+)\[(?P<index>\d+)\]")
 # "Starting ... model on Cuda(CudaDevice(DeviceId(1)))" names the device kind. The number is a
@@ -169,6 +173,8 @@ class DeviceEvidence:
     devices: tuple[str, ...] = ()
     layers: tuple[int, int] | None = None
     line: str = ""
+    device_named: bool = False
+    """True when the log names the device, so no other reading overrides it."""
 
 
 def logged_devices(text: str) -> list[str]:
@@ -234,9 +240,22 @@ def _buffer_evidence(text: str) -> DeviceEvidence:
     return DeviceEvidence(DeviceUse.UNKNOWN)
 
 
+def _named_cpu_evidence(text: str) -> DeviceEvidence | None:
+    """The evidence of a log that names the CPU as the device, or None."""
+    named = list(_OPENVINO_DEVICE_RE.finditer(text))
+    if not named or named[-1]["device"] != _OPENVINO_CPU:
+        return None
+    return DeviceEvidence(DeviceUse.CPU, line=_line_at(text, named[-1]), device_named=True)
+
+
 def log_evidence(text: str) -> DeviceEvidence:
-    """What an engine's own output says about the device: layers, placement, then weights."""
-    return _layer_evidence(text) or _placement_evidence(text) or _buffer_evidence(text)
+    """What an engine's own output says about the device: its name, layers, placement, weights."""
+    return (
+        _named_cpu_evidence(text)
+        or _layer_evidence(text)
+        or _placement_evidence(text)
+        or _buffer_evidence(text)
+    )
 
 
 def memory_evidence(payload: object) -> DeviceEvidence:
@@ -251,8 +270,8 @@ def memory_evidence(payload: object) -> DeviceEvidence:
 
 
 def merge_evidence(logged: DeviceEvidence, served: DeviceEvidence) -> DeviceEvidence:
-    """A layer count wins; otherwise the served weight bytes win over the log."""
-    if logged.layers is not None or served.use is DeviceUse.UNKNOWN:
+    """A named device or a layer count wins; otherwise the served weights win."""
+    if logged.device_named or logged.layers is not None or served.use is DeviceUse.UNKNOWN:
         return logged
     return served
 

@@ -41,6 +41,7 @@ class EngineBackend(StrEnum):
     ROCM = "rocm"
     METAL = "metal"
     SYCL = "sycl"
+    OPENVINO = "openvino"
     VULKAN = "vulkan"
     CPU = "cpu"
     UNKNOWN = "unknown"
