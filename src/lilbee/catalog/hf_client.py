@@ -514,7 +514,13 @@ class HfClient:
             log.warning("Cannot list models: %s", BAD_HUB_ADDRESS)
             return None
         try:
-            resp = httpx.get(url, params=params, timeout=DEFAULT_TIMEOUT, headers=hf_headers())
+            resp = httpx.get(
+                url,
+                params=params,
+                timeout=DEFAULT_TIMEOUT,
+                headers=hf_headers(),
+                follow_redirects=True,
+            )
             if resp.status_code >= HTTPStatus.BAD_REQUEST:
                 log.warning("HuggingFace API returned HTTP %d", resp.status_code)
                 return None

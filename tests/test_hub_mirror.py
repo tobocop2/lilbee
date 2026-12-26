@@ -7,7 +7,9 @@ import json
 import logging
 import tempfile
 import threading
+import urllib.request
 from collections.abc import Iterator
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
@@ -21,24 +23,52 @@ from lilbee.cli.commands import setup
 from lilbee.core.config import cfg
 
 _TOKEN = "hf_invented_mirror_token"
+_SECRET = "invented-secret"
 _LISTED = [{"id": "acme/tiny-GGUF", "siblings": [{"rfilename": "tiny-Q4_K_M.gguf"}]}]
 _WEIGHTS = b"GGUF-bytes"
-_BAD_ADDRESSES = ["http://xn--", "http://localhost:abc", "mirror.example.com", "ftp://host"]
+_BAD_ADDRESSES = ["http://xn--", "mirror.example.com", "ftp://host"]
 
 
-class _Mirror(http.server.BaseHTTPRequestHandler):
-    seen: list[tuple[str, str | None]]
+@dataclass
+class _Server:
+    """A loopback Hub; ``seen`` holds (path, Authorization) pairs."""
+
+    address: str = ""
+    redirect_to: str = ""
+    seen: list[tuple[str, str | None]] = field(default_factory=list)
+
+
+class _Handler(http.server.BaseHTTPRequestHandler):
+    hub: _Server
 
     def log_message(self, *args: object) -> None:
         pass
 
     def do_GET(self) -> None:
-        self.seen.append((self.path.split("?")[0], self.headers.get("Authorization")))
-        body = json.dumps(_LISTED).encode() if self.path.startswith("/api/") else _WEIGHTS
+        path = self.path.split("?")[0]
+        self.hub.seen.append((path, self.headers.get("Authorization")))
+        if self.hub.redirect_to and path == "/api/models":
+            self.send_response(302)
+            self.send_header("Location", self.hub.redirect_to)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        body = json.dumps(_LISTED).encode() if path.startswith("/api/") else _WEIGHTS
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+
+def _serve() -> Iterator[_Server]:
+    hub = _Server()
+    handler = type("Handler", (_Handler,), {"hub": hub})
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    hub.address = f"http://127.0.0.1:{server.server_port}"
+    yield hub
+    server.shutdown()
+    server.server_close()
 
 
 def _point_hub_at(monkeypatch: pytest.MonkeyPatch, address: str) -> None:
@@ -52,41 +82,71 @@ def _point_hub_at(monkeypatch: pytest.MonkeyPatch, address: str) -> None:
 
 
 @pytest.fixture
-def mirror(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[tuple[str, str | None]]]:
-    """A loopback mirror the Hub library points at; yields (path, Authorization) pairs."""
-    seen: list[tuple[str, str | None]] = []
-    handler = type("Handler", (_Mirror,), {"seen": seen})
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+def mirror(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Server]:
+    """A loopback mirror the Hub library points at."""
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
     monkeypatch.setenv("HF_TOKEN", _TOKEN)
     monkeypatch.delenv("LILBEE_HF_TOKEN", raising=False)
-    _point_hub_at(monkeypatch, f"http://127.0.0.1:{server.server_port}")
-    yield seen
-    server.shutdown()
-    server.server_close()
+    for hub in _serve():
+        _point_hub_at(monkeypatch, hub.address)
+        yield hub
+
+
+@pytest.fixture
+def other_host() -> Iterator[_Server]:
+    """A second loopback server, a different origin from the mirror."""
+    yield from _serve()
+
+
+@pytest.fixture
+def downloads(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """The folder that receives the self-check's temp folders."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    return tmp_path
+
+
+def _download() -> Path:
+    return setup._download_self_check_model("acme/tiny-GGUF", "tiny.gguf")
 
 
 @pytest.mark.real_hf_client
-def test_the_listing_reads_the_mirror_and_sends_the_token_there(
-    mirror: list[tuple[str, str | None]],
-) -> None:
+def test_the_listing_reads_the_mirror_and_sends_the_token_there(mirror: _Server) -> None:
     page = make_hf_client(cfg).fetch_models()
 
     assert [m.hf_repo for m in page.models] == ["acme/tiny-GGUF"]
-    assert mirror == [("/api/models", f"Bearer {_TOKEN}")]
+    assert mirror.seen == [("/api/models", f"Bearer {_TOKEN}")]
+
+
+@pytest.mark.real_hf_client
+def test_the_listing_follows_a_redirect_on_the_mirror(mirror: _Server) -> None:
+    mirror.redirect_to = f"{mirror.address}/api/moved"
+
+    page = make_hf_client(cfg).fetch_models()
+
+    assert [m.hf_repo for m in page.models] == ["acme/tiny-GGUF"]
+    assert mirror.seen[-1] == ("/api/moved", f"Bearer {_TOKEN}")
+
+
+@pytest.mark.real_hf_client
+def test_a_redirect_to_another_host_gets_no_token(mirror: _Server, other_host: _Server) -> None:
+    mirror.redirect_to = f"{other_host.address}/api/moved"
+
+    page = make_hf_client(cfg).fetch_models()
+
+    assert [m.hf_repo for m in page.models] == ["acme/tiny-GGUF"]
+    assert other_host.seen == [("/api/moved", None)]
 
 
 def test_the_self_check_downloads_from_the_mirror_without_a_token(
-    mirror: list[tuple[str, str | None]], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    mirror: _Server, downloads: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
-
-    path = setup._download_self_check_model("acme/tiny-GGUF", "tiny.gguf")
+    path = _download()
 
     assert path.read_bytes() == _WEIGHTS
-    assert mirror == [("/acme/tiny-GGUF/resolve/main/tiny.gguf", None)]
+    assert mirror.seen == [("/acme/tiny-GGUF/resolve/main/tiny.gguf", None)]
+    printed = capsys.readouterr().out.replace("\n", "")
+    assert printed == f"Downloading {mirror.address}/acme/tiny-GGUF/resolve/main/tiny.gguf"
 
 
 @pytest.mark.real_hf_client
@@ -108,32 +168,82 @@ def test_a_listing_from_a_bad_address_is_named_and_sends_nothing(
 
 @pytest.mark.parametrize("address", _BAD_ADDRESSES)
 def test_a_self_check_from_a_bad_address_is_named_and_leaves_no_folder(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, address: str
+    monkeypatch: pytest.MonkeyPatch, downloads: Path, address: str
 ) -> None:
     _point_hub_at(monkeypatch, address)
-    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
 
     with pytest.raises(RuntimeError, match="HF_ENDPOINT is not a valid web address"):
-        setup._download_self_check_model("acme/tiny-GGUF", "tiny.gguf")
+        _download()
 
-    assert list(tmp_path.iterdir()) == []
+    assert list(downloads.iterdir()) == []
 
 
-def test_a_self_check_from_an_address_with_a_password_names_it_without_the_password(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    "address",
+    [
+        f"http://{_SECRET}@127.0.0.1:9",
+        f"http://:{_SECRET}@127.0.0.1:9",
+        f"http://user:{_SECRET}@127.0.0.1:9",
+        f"http://user:{_SECRET}@localhost",
+        f"http://us?er:{_SECRET}@localhost",
+    ],
+)
+def test_a_self_check_refuses_an_address_with_a_user_part_and_prints_none_of_it(
+    monkeypatch: pytest.MonkeyPatch,
+    downloads: Path,
+    capsys: pytest.CaptureFixture[str],
+    address: str,
 ) -> None:
-    # With no port, the client reads the password as the port and refuses it.
-    _point_hub_at(monkeypatch, "http://user:invented-secret@localhost")
-    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
-    monkeypatch.setenv("no_proxy", "*")
+    _point_hub_at(monkeypatch, address)
+    opened: list[object] = []
+
+    def record(url: str, **kwargs: object) -> None:
+        opened.append(url)
+        raise OSError("no request expected")
+
+    monkeypatch.setattr(urllib.request, "urlopen", record)
 
     with pytest.raises(RuntimeError) as raised:
-        setup._download_self_check_model("acme/tiny-GGUF", "tiny.gguf")
+        _download()
+
+    assert "user name or a password" in str(raised.value)
+    assert _SECRET not in str(raised.value)
+    assert _SECRET not in capsys.readouterr().out
+    assert opened == []
+    assert list(downloads.iterdir()) == []
+
+
+def test_a_failed_download_keeps_a_secret_out_of_the_library_error(
+    monkeypatch: pytest.MonkeyPatch, downloads: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _point_hub_at(monkeypatch, f"http://127.0.0.1:9/?token={_SECRET}&at=")
+
+    def refuse(url: str, **kwargs: object) -> None:
+        raise OSError(f"cannot open {url}")
+
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+
+    with pytest.raises(RuntimeError, match="failed after 3 attempts") as raised:
+        _download()
+
+    out = capsys.readouterr().out.replace("\n", "")
+    assert "Downloading http://127.0.0.1:9/?token=[redacted]" in out
+    assert _SECRET not in out
+    assert _SECRET not in str(raised.value)
+
+
+def test_a_self_check_from_an_address_the_client_refuses_is_named(
+    mirror: _Server, monkeypatch: pytest.MonkeyPatch, downloads: Path
+) -> None:
+    _point_hub_at(monkeypatch, f"{mirror.address}/a path")
+
+    with pytest.raises(RuntimeError) as raised:
+        _download()
 
     assert str(raised.value) == BAD_HUB_ADDRESS
     assert raised.value.__suppress_context__
-    assert "invented-secret" not in capsys.readouterr().out
-    assert list(tmp_path.iterdir()) == []
+    assert mirror.seen == []
+    assert list(downloads.iterdir()) == []
 
 
 def test_a_header_read_from_an_address_with_no_scheme_is_named(

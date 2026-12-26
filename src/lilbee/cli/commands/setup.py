@@ -18,6 +18,7 @@ from types import FrameType
 from typing import TYPE_CHECKING, Any, TypeVar
 
 import typer
+from huggingface_hub import constants, hf_hub_url
 from rich.text import Text
 
 from lilbee.catalog.header_probe import BAD_HUB_ADDRESS, is_web_address
@@ -55,6 +56,10 @@ _SELF_CHECK_CHAT_FILE = "Qwen3-0.6B-Q8_0.gguf"
 _SELF_CHECK_EMBED_REPO = "nomic-ai/nomic-embed-text-v1.5-GGUF"
 _SELF_CHECK_EMBED_FILE = "nomic-embed-text-v1.5.Q4_K_M.gguf"
 _SELF_CHECK_MAX_TOKENS = 64
+_HUB_ADDRESS_HAS_LOGIN = (
+    "The self-check cannot use an HF_ENDPOINT that holds a user name or a password. "
+    "Remove that part, or unset HF_ENDPOINT."
+)
 
 
 def _download_tls_context() -> ssl.SSLContext:
@@ -75,9 +80,10 @@ def _download_self_check_model(repo: str, filename: str) -> Path:
     import tempfile
     import urllib.request
 
-    from huggingface_hub import hf_hub_url
-
     url = hf_hub_url(repo, filename)
+    # Checked before anything prints: a user name or a password must never reach the output.
+    if "@" in constants.ENDPOINT:
+        raise RuntimeError(_HUB_ADDRESS_HAS_LOGIN)
     if not is_web_address(url):
         raise RuntimeError(BAD_HUB_ADDRESS)
     context = _download_tls_context()
@@ -96,13 +102,14 @@ def _download_self_check_model(repo: str, filename: str) -> Path:
                     dest.write_bytes(response.read())
                 return dest
             except http.client.InvalidURL:
-                # urllib cannot read a user and password in the address.
+                # urllib refuses a space or a control character in the address.
                 raise RuntimeError(BAD_HUB_ADDRESS) from None
             except (OSError, urllib.error.URLError) as exc:
                 last_exc = exc
                 failure = redact_output(repr(exc))
                 console.print(f"download attempt {attempt + 1} failed: {failure}", soft_wrap=True)
-        raise RuntimeError(f"GGUF download failed after 3 attempts: {last_exc!r}")
+        failure = redact_output(repr(last_exc))
+        raise RuntimeError(f"GGUF download failed after 3 attempts: {failure}")
     except BaseException:
         shutil.rmtree(dest_dir, ignore_errors=True)
         raise
