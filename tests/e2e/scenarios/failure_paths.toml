@@ -144,6 +144,8 @@ title = "A pull that does not fit the models folder says how much space it needs
 frame = 4
 covers = ["cli:model pull", "cli:model list", "cli:status"]
 [scenario.setup]
+# The pull asks the Hub for the weight file, which no recording holds.
+hub = "live"
 data = "fixture:harbor-inbox"
 [scenario.setup.env]
 HOME = "{data}/home"

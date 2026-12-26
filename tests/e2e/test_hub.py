@@ -311,5 +311,6 @@ def test_only_scenarios_that_pull_weights_take_the_live_hub() -> None:
         "cli-options:pull-unsupported",
         "failure:cancelled-download",
         "failure:first-run",
+        "failure:full-disk",
         "tui-catalog-toggle:card-enter",
     }
