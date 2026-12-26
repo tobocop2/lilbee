@@ -40,24 +40,11 @@ Thick arrow = the publish path; dotted = triggered/side paths. Timings, what-wai
 
 `make release VERSION=0.6.900rc1` starts a release candidate. After that, `make release` bumps `rc1` to `rc2`. `make promote FROM=v0.6.900rc2 TO=0.6.900` releases the candidate as the final version.
 
-A release candidate is built and verified like a beta. A tester can install it. `pip` and `uv` with the pre-release option take a candidate that is newer than the latest release:
-
-| Channel | What a release candidate does |
-|---|---|
-| GitHub release | stays a pre-release, so the latest flag, the install script and the update notice stay on the last normal release |
-| PyPI | publishes a pre-release. Until a final version is on PyPI, everybody who follows the install page gets the candidate, as they get a beta today |
-| npm | publishes `X.Y.Z-rc.N` under the `rc` tag, so `latest` does not move |
-| Docker | pushes `:X.Y.ZrcN` and `:rc` (flavors `:rc-cuda`, `:rc-rocm`, `:rc-compat-cuda`), never `:latest` or a flavor tag |
-| Flatpak | publishes to the `repo-beta/` repository, branch `beta`, never to `repo/` |
-| Snap | the snaps are on the pre-release, to sideload. lilbee is not in the Snap Store, so there is no candidate channel |
-| Homebrew, AUR, Nix, Scoop | nothing, in every flavor |
-| MCP Registry | does not list it |
+A release candidate is built and verified like a beta. It goes to the GitHub pre-release, with the executables, the wheels and the snaps, and to no other channel. The pre-release does not move the latest flag, so the install script and the update notice stay on the last normal release. A tester gets the candidate with `LILBEE_RELEASE=vX.Y.ZrcN` and the install script.
 
 Every release, final versions too, stays a pre-release until `verify-release.yml` or `make release-promote` marks it latest. The attach steps do not send the flag.
 
-A final release also moves the Docker `rc` tags and the Flatpak beta repository, so a tester gets it with the next `docker pull` or `flatpak update`. A beta leaves both where they are.
-
-`scripts/release_channels.sh` decides this. `publish-packages.yml` with `channels: all` shows Homebrew, AUR, Nix and Scoop as skipped for a candidate, and a run that names one of them fails. The CUDA, ROCm and compat package workflows run their snap job only. `release_watch.sh` watches every leg and expects the candidate to stay a pre-release.
+`scripts/release_channels.sh` decides this. The candidate run starts no PyPI, Docker or Flatpak publisher. The PyPI, Docker and Flatpak workflows refuse a candidate that a person names, and so does `scripts/publish_npm.sh`. `publish-packages.yml` with `channels: all` runs the snap job only, and a run that names another channel fails. The CUDA, ROCm and compat package workflows run their snap job only. `verify-release.yml` waits for the snaps and no Flatpak installer. `release_watch.sh` watches the legs a candidate has and expects it to stay a pre-release.
 
 A tag that holds `rc` in any case and is not `X.Y.ZrcN` is off the scheme. The release tools do not make one. For a hand-pushed one, the release candidate run and the fan-out start no Docker, Flatpak or vendor publisher.
 

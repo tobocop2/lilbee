@@ -41,17 +41,17 @@ lilbee               # start the terminal app and pick your models
 
 ## Test a release candidate
 
-A release candidate (`X.Y.ZrcN`) is for testers. `pip` and `uv` with the pre-release option, as on this page, take a candidate that is newer than the latest release.
+A release candidate (`X.Y.ZrcN`) is for testers. It is on [its GitHub pre-release](https://github.com/tobocop2/lilbee/releases) only. Name it to the install script:
 
-| How         | Command |
-| ----------- | ------- |
-| **Docker**  | `docker pull ghcr.io/tobocop2/lilbee:rc`. The vendor builds are `:rc-cuda`, `:rc-rocm` and `:rc-compat-cuda`. |
-| **Flatpak** | `flatpak install --from https://github.com/tobocop2/lilbee/releases/download/vX.Y.ZrcN/lilbee.flatpakref`. It adds the `lilbee-beta` remote. |
-| **Snap**    | `curl -LO https://github.com/tobocop2/lilbee/releases/download/vX.Y.ZrcN/lilbee-linux-x86_64.snap && sudo snap install ./lilbee-linux-x86_64.snap --dangerous --classic` |
-| **pip**     | `pip install --pre lilbee==X.Y.ZrcN` |
-| **npm**     | `npm install -g lilbee@rc` |
+```bash
+curl -fsSL https://lilbee.sh/install.sh | LILBEE_RELEASE=vX.Y.ZrcN sh
+```
 
-Each release candidate page also has the Flatpak installers and snaps of the other builds. When the final version is out, `docker pull` and `flatpak update` bring it to the same tag and remote. A sideloaded snap does not update itself, so install the final snap with the command under [Every channel](#every-channel). A `pip` tester gets the final with `pip install -U lilbee`. An `npm` tester gets it with `npm install -g lilbee@latest`.
+```powershell
+$env:LILBEE_RELEASE = "vX.Y.ZrcN"; irm https://lilbee.sh/install.ps1 | iex
+```
+
+A candidate does not update itself. When the final version is out, install it with the command under [Every channel](#every-channel).
 
 ## NVIDIA (CUDA)
 

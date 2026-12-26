@@ -86,7 +86,7 @@ git push --atomic origin main "$tag"
 
 echo "release: pushed ${tag}. The pipeline takes it from here: it builds, publishes"
 if "${here}/release_channels.sh" is-candidate "$tag"; then
-  echo "release: PyPI, npm and a GitHub pre-release, and retries a leg that flakes."
+  echo "release: a GitHub pre-release only, and retries a leg that flakes."
 else
   echo "release: every channel, retries a leg that flakes, and promotes the tag itself."
 fi

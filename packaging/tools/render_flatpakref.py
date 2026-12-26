@@ -9,6 +9,8 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+# build-update-repo publishes app/<id>/<arch>/master; no manifest sets a branch.
+_BRANCH = "master"
 _RUNTIME_REPO = "https://dl.flathub.org/repo/flathub.flatpakrepo"
 
 
@@ -19,13 +21,11 @@ def _text(component: ET.Element, path: str, what: str) -> str:
     return found.text.strip()
 
 
-def _render(
-    metainfo: Path, repo_url: str, gpg_key: bytes, remote_name: str, branch: str
-) -> str:
+def _render(metainfo: Path, repo_url: str, gpg_key: bytes, remote_name: str) -> str:
     component = ET.parse(metainfo).getroot()  # noqa: S314  repo-committed metainfo
     fields = {
         "Name": _text(component, "id", "id"),
-        "Branch": branch,
+        "Branch": _BRANCH,
         "Url": repo_url,
         "Title": _text(component, "name", "name"),
         "Comment": _text(component, "summary", "summary"),
@@ -45,7 +45,6 @@ def main() -> None:
     parser.add_argument("--repo-url", required=True)
     parser.add_argument("--gpg-key-file", required=True, type=Path, help="gpg --export output.")
     parser.add_argument("--remote-name", required=True)
-    parser.add_argument("--branch", required=True, help="The OSTree branch to install.")
     args = parser.parse_args()
 
     if not args.gpg_key_file.is_file():
@@ -53,8 +52,7 @@ def main() -> None:
     gpg_key = args.gpg_key_file.read_bytes()
     if not gpg_key:
         sys.exit(f"empty gpg key file: {args.gpg_key_file}")
-    rendered = _render(args.metainfo, args.repo_url, gpg_key, args.remote_name, args.branch)
-    sys.stdout.write(rendered)
+    sys.stdout.write(_render(args.metainfo, args.repo_url, gpg_key, args.remote_name))
 
 
 if __name__ == "__main__":
