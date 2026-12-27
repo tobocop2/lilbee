@@ -49,7 +49,7 @@ from lilbee.providers.fleet.engines.base import (
     RerankShape,
     ServerProcess,
 )
-from lilbee.providers.fleet.engines.host_gate import PASS, HostGate
+from lilbee.providers.fleet.engines.host_gate import PASS, HostGate, nvidia_gap
 from lilbee.providers.fleet.gpu_select import PCIVendorID
 from lilbee.providers.fleet.host_caps import HostArch, HostCaps, HostOS
 from lilbee.providers.fleet.launch import InstanceLaunch
@@ -175,9 +175,11 @@ def rocm_needs_libnuma(host: HostCaps) -> bool:
 
 
 def cuda_pack_gap(host: HostCaps) -> str:
-    """Why the CUDA pack cannot serve the NVIDIA card of *host*; empty when it can."""
-    if (host.os, host.arch) not in _CUDA_HOSTS or not host.nvidia_known or not host.gpus:
+    """Why the CUDA pack cannot serve the NVIDIA card of *host*; empty when it can or has none."""
+    if (host.os, host.arch) not in _CUDA_HOSTS:
         return ""
+    if not host.gpus:
+        return nvidia_gap(host)
     if has_usable_cuda(host, _CUDA_DRIVER_FLOOR, _CUDA_MIN_COMPUTE):
         return ""
     card = max(host.gpus, key=lambda gpu: gpu.compute)
@@ -189,12 +191,14 @@ def cuda_pack_gap(host: HostCaps) -> str:
             f"The NVIDIA GPU {card.name} has compute capability {compute}, and the llama.cpp "
             f"CUDA build supports {need} or newer. lilbee installs the CPU build."
         )
-    # A host that knows its GPUs knows the driver's CUDA version too (host_caps.collect).
-    driver_cuda = host.nvidia_driver_cuda or (0, 0)
-    driver = f"{driver_cuda[0]}.{driver_cuda[1]}"
+    if host.nvidia_driver_cuda is None:
+        found = f"lilbee could not read the CUDA version of the NVIDIA driver for {card.name}"
+    else:
+        driver = f"{host.nvidia_driver_cuda[0]}.{host.nvidia_driver_cuda[1]}"
+        found = f"The NVIDIA driver for {card.name} offers CUDA {driver}"
     return (
-        f"The NVIDIA driver for {card.name} offers CUDA {driver}, and the llama.cpp CUDA "
-        f"build needs CUDA {floor}. Update the driver. lilbee installs the CPU build."
+        f"{found}, and the llama.cpp CUDA build needs CUDA {floor}. Update the driver. "
+        "lilbee installs the CPU build."
     )
 
 

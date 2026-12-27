@@ -213,14 +213,16 @@ def test_a_driver_older_than_the_pack_needs_is_named_with_the_missing_build() ->
         pytest.param(_nvidia("Linux", "x86_64", cards=()), id="no-card"),
         pytest.param(_nvidia("Linux", "aarch64", cards=((3, 7),)), id="no-cuda-pack-for-host"),
         pytest.param(_nvidia("Darwin", "arm64", cards=((3, 7),)), id="metal"),
-        pytest.param(
-            collect(system="Linux", machine="x86_64", cpu_info={}, nvidia=UNREADABLE),
-            id="driver-unreadable",
-        ),
     ],
 )
 def test_a_host_the_cuda_pack_serves_or_never_had_has_no_gap(host: HostCaps) -> None:
     assert cuda_pack_gap(host) == ""
+
+
+def test_a_driver_that_cannot_be_read_is_named_as_the_reason_for_the_cpu_build() -> None:
+    host = collect(system="Linux", machine="x86_64", cpu_info={}, nvidia=UNREADABLE)
+    gap = cuda_pack_gap(host)
+    assert gap == "The NVIDIA driver answers could not be read, so lilbee installs the CPU build."
 
 
 def test_the_first_use_warning_names_an_nvidia_card_the_pack_cannot_use(

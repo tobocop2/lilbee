@@ -608,10 +608,10 @@ def test_installing_the_cpu_pack_on_an_unserved_gpu_host_names_the_vendor(
 
 @pytest.mark.parametrize(
     "vendors",
-    [frozenset(), frozenset({0x10DE}), frozenset({0x1AF4})],
-    ids=["none", "nvidia", "other"],
+    [frozenset(), frozenset({0x1AF4})],
+    ids=["none", "other"],
 )
-def test_a_host_with_no_amd_or_intel_gpu_installs_the_cpu_pack_silently(
+def test_a_host_with_no_known_gpu_installs_the_cpu_pack_silently(
     vendors: frozenset[int],
     fetched: list[str],
     monkeypatch: pytest.MonkeyPatch,
