@@ -114,7 +114,10 @@ def _list_names(screen: CatalogScreen) -> list[str]:
 
 
 @asynccontextmanager
-async def _library(*, list_view: bool) -> AsyncIterator[tuple[Pilot, CatalogScreen]]:
+async def _library(
+    *, list_view: bool, rows_landed: Event | None = None
+) -> AsyncIterator[tuple[Pilot, CatalogScreen]]:
+    """The Library tab; *rows_landed* is set once the local rows are on the screen."""
     async with _App().run_test(size=(120, 40)) as pilot:
         assert await wait_until(pilot, lambda: isinstance(pilot.app.screen, CatalogScreen))
         screen = pilot.app.screen
@@ -124,6 +127,8 @@ async def _library(*, list_view: bool) -> AsyncIterator[tuple[Pilot, CatalogScre
             lambda: bool(screen._hf_models and screen._remote_models) and tabs.active == TAB_CHAT,
             timeout=10.0,
         )
+        if rows_landed is not None:
+            rows_landed.set()
         await pilot.app.workers.wait_for_complete()
         await pilot.pause()
         if list_view:
@@ -506,7 +511,15 @@ async def test_library_keeps_a_cursor_moved_before_the_tab_places_its_own(
     held: list[CatalogScreen] = []
     place_first_cursor = CatalogScreen._focus_tab_cursor
     monkeypatch.setattr(CatalogScreen, "_focus_tab_cursor", lambda screen: held.append(screen))
-    async with _library(list_view=list_view) as (pilot, screen):
+    # A cloud listing that lands first makes the tab build its sections and focus one.
+    rows_landed = Event()
+
+    def _discover() -> list[ApiModelGroup]:
+        rows_landed.wait(timeout=60.0)
+        return cloud[0]
+
+    monkeypatch.setattr("lilbee.modelhub.model_manager.discover_api_model_groups", _discover)
+    async with _library(list_view=list_view, rows_landed=rows_landed) as (pilot, screen):
         assert await wait_until(pilot, lambda: bool(held), timeout=10.0)
         assert screen.focused is None
         await pilot.press(keys[0])
