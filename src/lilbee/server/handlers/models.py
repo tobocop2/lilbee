@@ -16,6 +16,7 @@ from lilbee.app.download_label import pull_wire_fields
 from lilbee.app.models import (
     adopted_pull,
     ensure_vision_projector,
+    installed_by_pull,
     join_warnings,
     list_models_data,
     repeat_pull_result,
@@ -728,10 +729,12 @@ async def models_pull(
                 on_bytes=_on_bytes,
                 cancel=sse.cancel,
             )
+            pulled = model
             if installed is not None:
                 warning = installed.warning
             else:
                 notices: list[str] = []
+                swaps: list[str] = []
                 manager.pull(
                     model,
                     src,
@@ -740,12 +743,14 @@ async def models_pull(
                     allow_unsupported=allow_unsupported,
                     report_no_engine=False,
                     cancel=sse.cancel,
+                    on_swap=swaps.append,
                 )
+                pulled = installed_by_pull(model, swaps)
                 warning = join_warnings(
                     *notices,
-                    ensure_vision_projector(model, warn_unreadable=True, cancel=sse.cancel),
+                    ensure_vision_projector(pulled, warn_unreadable=True, cancel=sse.cancel),
                 )
-            adopted = adopted_pull(model, src, warning)
+            adopted = adopted_pull(pulled, src, warning)
             done: dict[str, str | None] = {**wire}
             if adopted.role_set is not None:
                 done["role_set"] = adopted.role_set

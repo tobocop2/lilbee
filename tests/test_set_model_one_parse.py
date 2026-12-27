@@ -245,7 +245,7 @@ class TestAdoptEmbedder:
         services = SimpleNamespace(model_manager=manager)
         monkeypatch.setattr(app_models, "get_services", lambda: services)
         update = SimpleNamespace(reindex_required=False, warnings=("No engine.",))
-        pulled = SimpleNamespace(warning="Slow.")
+        pulled = SimpleNamespace(model="org/repo/f.gguf#gguf", warning="Slow.")
         with (
             patch("lilbee.app.settings.apply_settings_update", return_value=update),
             patch.object(app_models, "pull_model_data", return_value=pulled),

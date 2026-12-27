@@ -5076,6 +5076,7 @@ class TestModelsPull:
             allow_unsupported=False,
             report_no_engine=True,
             cancel=None,
+            on_swap=None,
         ):
             if on_bytes:
                 on_bytes(500, 1000)
@@ -5284,6 +5285,7 @@ class TestModelsPull:
             allow_unsupported=False,
             report_no_engine=True,
             cancel=None,
+            on_swap=None,
         ):
             on_bytes(100, 1000)
             barrier.wait(timeout=2)
@@ -6727,6 +6729,7 @@ class TestModelPullProgressCancel:
             allow_unsupported=False,
             report_no_engine=True,
             cancel=None,
+            on_swap=None,
         ):
             progress_called.set()
             try:

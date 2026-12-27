@@ -312,7 +312,7 @@ def _pull_interactive_progress(ref: str, src: ModelSource, *, allow_unsupported:
     if final.status == PullStatus.ALREADY_INSTALLED:
         console.print(Text(f"{ref} is already installed."), soft_wrap=True)
     else:
-        console.print(Text.assemble("Pulled ", (ref, theme.ACCENT), "."), soft_wrap=True)
+        console.print(Text.assemble("Pulled ", (final.model, theme.ACCENT), "."), soft_wrap=True)
     if final.role_set is not None:
         role = final.role_set.removesuffix("_model")
         console.print(Text(f"Set as the {role} model."), soft_wrap=True)

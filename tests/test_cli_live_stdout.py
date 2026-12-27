@@ -416,7 +416,7 @@ def test_default_pull_console_leaves_a_stdout_print_on_stdout(capsys, stderr_ter
 def test_pull_progress_leaves_a_stdout_print_on_stdout(capsys, stderr_terminal):
     def pull(*_args, **_kwargs):
         print(MARKER)
-        return mock.Mock(status="done", warning=None)
+        return mock.Mock(status="done", model="org/repo", warning=None)
 
     with mock.patch.object(model_cli, "_run_pull", pull):
         model_cli._pull_interactive_progress("org/repo", mock.Mock(), allow_unsupported=False)

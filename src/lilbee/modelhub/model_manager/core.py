@@ -21,6 +21,7 @@ from lilbee.catalog.refs import (
     REPO_ID_HINT,
     WILDCARD,
     canonical_ref,
+    format_native_gguf_ref,
     hub_spelling,
     model_format,
     repo_key,
@@ -265,6 +266,7 @@ class ModelManager:
         allow_unsupported: bool = False,
         report_no_engine: bool = True,
         cancel: CancelSignal | None = None,
+        on_swap: Callable[[str], None] | None = None,
     ) -> Path | None:
         """Download a native GGUF model and return its path.
 
@@ -279,6 +281,7 @@ class ModelManager:
         *on_notice* receives the sentence that says the model's size is unknown,
         and after the download the sentence that says no engine loads the model,
         unless *report_no_engine* is False.
+        *on_swap* receives the ref the pull installs when that is not the file *model* names.
         *on_retry* hears each failed attempt while the download runs. A *cancel*
         signal makes the download cancellable mid-transfer; see
         :func:`~lilbee.catalog.download_model`.
@@ -303,6 +306,7 @@ class ModelManager:
                 on_retry=on_retry,
                 cancel=cancel,
                 allow_unsupported=allow_unsupported,
+                on_swap=on_swap,
             )
         finally:
             self._invalidate_installed_cache()
@@ -444,6 +448,7 @@ class ModelManager:
         on_retry: "RetryCallback | None" = None,
         cancel: CancelSignal | None = None,
         allow_unsupported: bool = False,
+        on_swap: Callable[[str], None] | None = None,
     ) -> Path:
         """Download a featured or ad-hoc HuggingFace model to the native GGUF directory."""
         # heavy: lilbee.catalog (>50ms; huggingface_hub fanout)
@@ -454,7 +459,16 @@ class ModelManager:
         if entry is None:
             raise _pull_refusal(model)
         entry = self._hub_entry(entry)
+        named = entry.gguf_filename
         entry = self._resolved_entry(entry, engine, verify=not allow_unsupported)
+        swapped = WILDCARD not in named and entry.gguf_filename != named
+        if swapped and on_notice is not None:
+            on_notice(
+                f"{named} is not a full model. lilbee pulls {entry.gguf_filename} "
+                f"from {entry.hf_repo} instead."
+            )
+        if swapped and on_swap is not None:
+            on_swap(format_native_gguf_ref(entry.hf_repo, entry.gguf_filename))
         notice = self._log_memory_need(entry, engine)
         if notice is not None and on_notice is not None:
             on_notice(notice)

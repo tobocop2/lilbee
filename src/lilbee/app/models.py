@@ -244,11 +244,10 @@ def adopt_embedder(ref: str) -> AdoptResult:
     installed = manager.is_installed(ref, ModelSource.NATIVE)
     already_active = cfg.embedding_model == ref and installed
     # The settings update reports the no-engine notice of the role; the pull stays silent on it.
-    pulled = (
-        None
-        if installed
-        else pull_model_data(ref, ModelSource.NATIVE, report_no_engine=False).warning
-    )
+    pulled = None
+    if not installed:
+        result_of_pull = pull_model_data(ref, ModelSource.NATIVE, report_no_engine=False)
+        ref, pulled = result_of_pull.model, result_of_pull.warning
     result = apply_settings_update({"embedding_model": ref})
     return AdoptResult(
         model=ref,
@@ -513,6 +512,11 @@ def repeat_pull_result(
     )
 
 
+def installed_by_pull(ref: str, swaps: list[str]) -> str:
+    """The ref a pull of *ref* installed, given what :meth:`ModelManager.pull` swapped."""
+    return swaps[-1] if swaps else ref
+
+
 def pull_model_data(
     ref: str,
     source: ModelSource,
@@ -551,6 +555,7 @@ def pull_model_data(
 
     bytes_cb = make_download_callback(on_update) if on_update is not None else None
     notices: list[str] = []
+    swaps: list[str] = []
     path = manager.pull(
         ref,
         source,
@@ -560,7 +565,9 @@ def pull_model_data(
         allow_unsupported=allow_unsupported,
         report_no_engine=report_no_engine,
         cancel=cancel,
+        on_swap=swaps.append,
     )
+    ref = installed_by_pull(ref, swaps)
     result = PullResult(
         model=ref,
         source=source.value,

@@ -140,6 +140,7 @@ class _FakeManager:
         allow_unsupported=False,
         report_no_engine=True,
         cancel=None,
+        on_swap=None,
     ):
         self.pull_calls.append((model, source))
         if self.pull_notice is not None and on_notice is not None:

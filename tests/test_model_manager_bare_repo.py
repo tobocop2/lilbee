@@ -1,16 +1,19 @@
-"""A bare repo ref names no file, so the arch guard judges the file the pull resolves."""
+"""A pull judges and reports the file it installs, whatever the ref names."""
 
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from pathlib import Path
 from unittest import mock
+from unittest.mock import MagicMock
 
 import pytest
 from litestar.exceptions import HTTPException
 from typer.testing import CliRunner
 
-from conftest import make_hf_client
+from conftest import make_hf_client, make_mock_services
+from lilbee.app.models import RoleAdoption
 from lilbee.app.services import set_services
 from lilbee.catalog import compat
 from lilbee.catalog.compat import UnsupportedArchError
@@ -233,3 +236,100 @@ async def test_the_mcp_error_names_the_ref_the_caller_typed(refused_bare_repo: N
     assert result["ok"] is False
     assert result["error"]["arch"] == "lumina2"
     assert result["error"]["ref"] == REPO
+
+
+@pytest.mark.parametrize(
+    ("named", "header"),
+    [
+        ("mtp-head-Q8_0.gguf", GgufHeader(architecture="gemma4_mtp", file_type="model")),
+        ("mmproj-w-f16.gguf", GgufHeader(architecture="clip", file_type="mmproj")),
+    ],
+)
+def test_pull_of_a_helper_file_says_which_file_it_fetches_instead(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    downloads: list[str],
+    named: str,
+    header: GgufHeader,
+) -> None:
+    _repo_holds(monkeypatch, {named: header, "w-Q4_K_M.gguf": _model("llama")})
+    notices: list[str] = []
+
+    _manager(tmp_path).pull(
+        f"{REPO}/{named}", ModelSource.NATIVE, on_notice=notices.append, allow_unsupported=True
+    )
+
+    assert downloads == ["w-Q4_K_M.gguf"]
+    assert notices == [_swap_notice(named)]
+
+
+def _swap_notice(named: str) -> str:
+    return f"{named} is not a full model. lilbee pulls w-Q4_K_M.gguf from {REPO} instead."
+
+
+@pytest.fixture
+def helper_pull(monkeypatch: pytest.MonkeyPatch, downloads: list[str]) -> Iterator[str]:
+    """A repo with a model and a projector; yields the ref of the projector."""
+    header = GgufHeader(architecture="clip", file_type="mmproj")
+    files = {"mmproj-w-f16.gguf": header, "w-Q4_K_M.gguf": _model("llama")}
+    _repo_holds(monkeypatch, files)
+    set_services(make_mock_services(model_manager=_manager(cfg.models_dir.parent)))
+    projector = MagicMock(return_value=None)
+    monkeypatch.setattr("lilbee.app.models.ensure_vision_projector", projector)
+    monkeypatch.setattr("lilbee.server.handlers.models.ensure_vision_projector", projector)
+    adopted: list[str] = []
+
+    def _adopt(ref: str) -> RoleAdoption:
+        adopted.append(ref)
+        return RoleAdoption(role_set="chat_model")
+
+    monkeypatch.setattr("lilbee.app.models.adopt_pulled_model", _adopt)
+    yield f"{REPO}/mmproj-w-f16.gguf"
+    assert [c.args[0] for c in projector.call_args_list] == [_FULL]
+    assert adopted in ([], [_FULL])
+    set_services(None)
+
+
+_FULL = f"{REPO}/w-Q4_K_M.gguf"
+
+
+def test_the_cli_reports_the_model_a_helper_pull_installed(helper_pull: str) -> None:
+    result = CliRunner().invoke(root_app, ["--json", "model", "pull", helper_pull])
+
+    done = json.loads(result.stdout.strip().splitlines()[-1])
+    assert (done["model"], done["role_set"]) == (_FULL, "chat_model")
+    assert done["warning"] == _swap_notice("mmproj-w-f16.gguf")
+
+
+def test_the_command_line_names_the_model_a_helper_pull_installed(helper_pull: str) -> None:
+    result = CliRunner().invoke(root_app, ["model", "pull", helper_pull])
+
+    assert result.exit_code == 0, result.output
+    assert f"Pulled {_FULL}." in " ".join(result.output.split())
+
+
+async def test_mcp_reports_the_model_a_helper_pull_installed(helper_pull: str) -> None:
+    result = await model_pull(model=helper_pull)
+
+    assert (result["model"], result["role_set"]) == (_FULL, "chat_model")
+
+
+async def test_http_sets_the_role_of_the_model_a_helper_pull_installed(helper_pull: str) -> None:
+    events = [chunk async for chunk in handlers.models_pull(helper_pull, source="native")]
+
+    done = json.loads(events[-1].split("data: ", 1)[1])
+    assert done["role_set"] == "chat_model"
+    assert done["warning"] == _swap_notice("mmproj-w-f16.gguf")
+
+
+@pytest.mark.parametrize("ref", [REPO, f"{REPO}/w-Q4_K_M.gguf"])
+def test_pull_of_a_full_model_or_a_bare_repo_says_nothing_about_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, downloads: list[str], ref: str
+) -> None:
+    _repo_holds(monkeypatch, {"w-Q4_K_M.gguf": _model("llama")})
+    notices: list[str] = []
+
+    _manager(tmp_path).pull(ref, ModelSource.NATIVE, on_notice=notices.append)
+
+    assert downloads == ["w-Q4_K_M.gguf"]
+    assert notices == []
