@@ -57,3 +57,31 @@ rc_jobs() {  # name:conclusion[:timeout|:user|:force|:stopped|:queued|:timeout0|
   done
   printf '{"jobs":[%s]}\n' "${jobs}" > "${FIXTURE}/rc_jobs.json"
 }
+
+# Put a gh in <dir> that logs each call to $CALLS and answers `pr list` from $PRS, a JSON
+# array of {number, headRefName, isCrossRepository}, through the caller's own --jq filter.
+stub_gh_prs() {  # dir
+  mkdir -p "$1"
+  cat > "$1/gh" <<'STUB'
+#!/usr/bin/env bash
+set -o pipefail
+echo "gh $*" >> "${CALLS}"
+[ "$1 $2" = "pr list" ] || exit 0
+shift 2
+head="" expr=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --head) head="$2"; shift 2 ;;
+    --jq) expr="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+jq --arg head "${head}" 'map(select($head == "" or .headRefName == $head))' "${PRS}" | jq -r "${expr}"
+STUB
+  chmod +x "$1/gh"
+}
+
+# One entry of $PRS. A pull request of a fork is "true".
+pr_entry() {  # number branch fork
+  printf '{"number": %s, "headRefName": "%s", "isCrossRepository": %s}' "$1" "$2" "$3"
+}

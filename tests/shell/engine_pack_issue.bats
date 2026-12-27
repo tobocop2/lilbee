@@ -41,8 +41,41 @@ steps() {  # pack commit tag-suffix
 
 # holds <title> <body>: one open issue of that title with that body.
 holds() {
-  jq -n --arg title "$1" '[{number: 4, title: $title}]' > "${ISSUES}"
+  jq -n --arg title "$1" '[{number: 4, title: $title, author: {login: "app/github-actions"}}]' > "${ISSUES}"
   jq -n --arg body "$2" '{body: $body, comments: []}' > "${VIEW}"
+}
+
+# An issue or a comment of <login>.
+by() {  # login json
+  jq -c --arg login "$1" '. + {author: {login: $login}}' <<<"$2"
+}
+
+@test "an issue of another account with the title gets no comment, and a new one opens" {
+  by someone '{"number": 4, "title": "Engine pack failed: TEI"}' | jq -s . > "${ISSUES}"
+  echo '{"body": "r", "comments": []}' > "${VIEW}"
+  run bash "${REPO_ROOT}/scripts/engine_pack_issue.sh" TEI what p c f r
+  [ "$status" -eq 0 ]
+  grep -qxF "title: Engine pack failed: TEI, what" "${GH_LOG}"
+  run grep -E '^issue (view|comment)' "${GH_LOG}"
+  [ "$status" -eq 1 ]
+}
+
+@test "a comment of another account does not stop the report" {
+  holds "Engine pack failed: TEI" "first"
+  by someone '{"body": "r"}' | jq -s '{body: "first", comments: .}' > "${VIEW}"
+  run bash "${REPO_ROOT}/scripts/engine_pack_issue.sh" TEI what p c f r
+  [ "$status" -eq 0 ]
+  grep -qxF "issue comment 4" "${GH_LOG}"
+}
+
+@test "an issue and a comment of the repository owner count" {
+  by tobocop2 '{"number": 4, "title": "Engine pack failed: TEI"}' | jq -s . > "${ISSUES}"
+  by tobocop2 '{"body": "r"}' | jq -s '{body: "first", comments: .}' > "${VIEW}"
+  run bash "${REPO_ROOT}/scripts/engine_pack_issue.sh" TEI what p c f r
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"#4 already says this"* ]]
+  run grep -E '^issue (create|comment)' "${GH_LOG}"
+  [ "$status" -eq 1 ]
 }
 
 apply() {
@@ -136,7 +169,7 @@ skipped ${PACK}: the pins name another version
 
 @test "the second of two matching issues can hold the raw message" {
   jq -n --arg engine "Engine pack failed: llama.cpp, not in the pack list" --arg tag "Engine pack failed: ${TAG}" \
-    '[{number: 4, title: $engine}, {number: 5, title: $tag}]' > "${ISSUES}"
+    '[{number: 4, title: $engine}, {number: 5, title: $tag}] | map(.author = {login: "app/github-actions"})' > "${ISSUES}"
   jq -n '{body: "another failure", comments: []}' > "${VIEW}.4"
   jq -n --arg body "${FORMAT_RAW}" '{body: $body, comments: []}' > "${VIEW}.5"
   format_failure
@@ -161,7 +194,7 @@ skipped ${PACK}: the pins name another version
 @test "a raw message of wide characters, above the argument limit in bytes, is compared" {
   # 45000 characters are under the cap, and their 135000 bytes are above the limit of one argument.
   printf '€%.0s' $(seq 45000) > "${BATS_TEST_TMPDIR}/raw"
-  echo '[{"number": 4, "title": "Engine pack failed: TEI"}]' > "${ISSUES}"
+  by app/github-actions '{"number": 4, "title": "Engine pack failed: TEI"}' | jq -s . > "${ISSUES}"
   jq -n --rawfile body "${BATS_TEST_TMPDIR}/raw" '{body: $body, comments: []}' > "${VIEW}"
   LC_ALL=C.UTF-8 run bash "${REPO_ROOT}/scripts/engine_pack_issue.sh" TEI what p c f - < "${BATS_TEST_TMPDIR}/raw"
   [ "$status" -eq 0 ]

@@ -160,9 +160,11 @@ smoke_checks_passed() {
 find_run() {  # workflow-file  run-title -> the newest matching run as JSON, or empty
   # An API error must not read as "this leg never ran": that path issues a real
   # dispatch and would publish a duplicate. --arg, so the title cannot alter the filter.
+  # A leg starts by dispatch or workflow_run; only those runs count.
   gh run list --workflow="$1" --repo "${REPO}" --limit 30 \
-    --json databaseId,status,conclusion,displayTitle \
-    | jq -c --arg title "$2" '[.[] | select(.displayTitle == $title)] | first'
+    --json databaseId,status,conclusion,displayTitle,event \
+    | jq -c --arg title "$2" '[.[] | select(.displayTitle == $title
+        and (.event == "workflow_dispatch" or .event == "workflow_run"))] | first'
 }
 
 # publish.yml refuses when the version is already live on PyPI. That is the goal

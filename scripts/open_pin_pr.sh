@@ -26,7 +26,7 @@ if [ -d tools/wheel-build/tool-notices ]; then git add -- tools/wheel-build/tool
 git commit -am "${title}"
 git push -f origin "${branch}"
 
-pr=$(gh pr list --head "${branch}" --state open --json number --jq '.[0].number // empty')
+pr=$(bash "$(dirname "$0")/own_pr.sh" "${branch}")
 if [ -z "${pr}" ]; then
   gh pr create --base main --head "${branch}" --title "${title}" --body-file "${body}" --reviewer tobocop2
   if [ "${CI_PUSH_AFTER_OPEN:-false}" = "true" ]; then

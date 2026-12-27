@@ -19,6 +19,11 @@ setup() {
   echo '[]' > "${ISSUES}"
 }
 
+# The open issues, each one of the Actions bot.
+issues() {  # json
+  jq -c 'map(.author = {login: "app/github-actions"})' <<<"$1" > "${ISSUES}"
+}
+
 start() {
   printf '%s\n' "$@" > "${OUTPUT}"
   run bash "${REPO_ROOT}/scripts/start_pack_builds.sh" 0123456789abcdef "${OUTPUT}"
@@ -62,7 +67,7 @@ start() {
 }
 
 @test "an open issue of the same title gets a comment, not a second issue" {
-  echo '[{"number": 3, "title": "Engine pack failed: TEI (old)"}, {"number": 4, "title": "Engine pack failed: TEI"}]' > "${ISSUES}"
+  issues '[{"number": 3, "title": "Engine pack failed: TEI (old)"}, {"number": 4, "title": "Engine pack failed: TEI"}]'
   echo '{"body": "first", "comments": []}' > "${VIEW}"
   run bash "${REPO_ROOT}/scripts/engine_pack_issue.sh" TEI what p c f second
   [ "$status" -eq 0 ]
@@ -72,9 +77,9 @@ start() {
 }
 
 @test "a message that the issue already holds is not posted again" {
-  echo '[{"number": 4, "title": "Engine pack failed: TEI"}]' > "${ISSUES}"
+  issues '[{"number": 4, "title": "Engine pack failed: TEI"}]'
   local view
-  for view in '{"body": "same", "comments": []}' '{"body": "first", "comments": [{"body": "same"}]}'; do
+  for view in '{"body": "same", "comments": []}' '{"body": "first", "comments": [{"author": {"login": "github-actions"}, "body": "same"}]}'; do
     echo "${view}" > "${VIEW}"
     run bash "${REPO_ROOT}/scripts/engine_pack_issue.sh" TEI what p c f same
     [ "$status" -eq 0 ]
@@ -94,7 +99,7 @@ start() {
 }
 
 @test "an unpublished pack with an open issue gets a comment on it" {
-  echo '[{"number": 4, "title": "Engine pack failed: TEI"}]' > "${ISSUES}"
+  issues '[{"number": 4, "title": "Engine pack failed: TEI"}]'
   echo '{"body": "first", "comments": []}' > "${VIEW}"
   MISSING='TEI: 3.0.0' run bash "${REPO_ROOT}/scripts/report_unpublished_packs.sh"
   [ "$status" -eq 0 ]

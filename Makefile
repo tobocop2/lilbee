@@ -184,7 +184,7 @@ release-promote:  ## Manual promote: rewrite notes as headings and mark a releas
 	@tag="$(TAG)"; \
 	[ -n "$$tag" ] || tag=$$(gh release list --repo tobocop2/lilbee --limit 30 --json tagName -q "first(.[].tagName | select(startswith(\"v\") and (contains(\"rc\") | not)))"); \
 	bash scripts/release_channels.sh require-final "$$tag" "The latest flag" || exit 1; \
-	verified=$$(gh run list --repo tobocop2/lilbee --workflow=verify-release.yml --limit 50 --json displayTitle,conclusion -q "[.[] | select(.displayTitle == \"Verify release $$tag\" and .conclusion == \"success\")] | length"); \
+	verified=$$(gh run list --repo tobocop2/lilbee --workflow=verify-release.yml --limit 50 --json displayTitle,conclusion,event -q "[.[] | select(.displayTitle == \"Verify release $$tag\" and .conclusion == \"success\" and (.event == \"workflow_dispatch\" or .event == \"workflow_run\"))] | length"); \
 	if [ "$$verified" = "0" ]; then \
 	  echo "REFUSING to promote $$tag: no green 'Verify release' run for it."; \
 	  echo "The verify-release workflow must pass against the release assets first:"; \
