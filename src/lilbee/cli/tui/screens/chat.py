@@ -1684,10 +1684,13 @@ class ChatScreen(Screen[None]):
             call_from_thread(self, self.notify, msg.CHAT_LOGIN_UNSENDABLE, severity="error")
             return
         try:
-            from huggingface_hub import login
+            from huggingface_hub import constants, login
 
             login(token=token, add_to_git_credential=False)
-            call_from_thread(self, self.notify, msg.CHAT_LOGGED_IN)
+            if constants.HF_HUB_DISABLE_IMPLICIT_TOKEN:
+                call_from_thread(self, self.notify, msg.LOGIN_SWITCH_NOTE, severity="warning")
+            else:
+                call_from_thread(self, self.notify, msg.CHAT_LOGGED_IN)
         except Exception as exc:
             # No exc_info and no str(exc): the library's text can echo the token.
             log.warning("HuggingFace login failed: %s", type(exc).__name__)

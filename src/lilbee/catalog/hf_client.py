@@ -196,8 +196,9 @@ HfToken = str | Literal[False] | None
 def hf_token() -> HfToken:
     """Resolve the HuggingFace token in priority order: env > cfg > hub cache.
 
-    A token that cannot travel in a header resolves to False, which the library reads as
-    anonymous. None means no token was found.
+    HF_HUB_DISABLE_IMPLICIT_TOKEN leaves out the hub cache. A token that cannot travel
+    in a header resolves to False, which the library reads as anonymous. None means no
+    token was found.
     """
     # circular: a module-level cfg import makes Config()'s model-ref validator
     # circular (config -> model_ref -> catalog -> here -> config).
@@ -209,6 +210,8 @@ def hf_token() -> HfToken:
         token, source = os.environ[env_name], f"the {env_name} environment variable"
     elif cfg.hf_token:
         token, source = cfg.hf_token, "the hf_token setting"
+    elif constants.HF_HUB_DISABLE_IMPLICIT_TOKEN:
+        return None
     else:
         try:
             from huggingface_hub import get_token
@@ -330,6 +333,7 @@ def read_parameter_count(repo: str, *, token: HfToken = None) -> dict[str, int]:
     Returns an empty dict when the repo has no figures or the Hub cannot be read, so the
     caller reaches the unknown-size reserve instead of an error.
     """
+    token = hf_token() if token is None else token
     try:
         info = HfApi().model_info(
             repo, expand=["safetensors"], token=token, timeout=DEFAULT_TIMEOUT
@@ -345,6 +349,7 @@ def read_parameter_count(repo: str, *, token: HfToken = None) -> dict[str, int]:
 
 def read_model_config(repo: str, *, token: HfToken = None) -> dict[str, Any] | None:
     """The ``config.json`` of a Hub repo, or None when it is missing, unreadable or no mapping."""
+    token = hf_token() if token is None else token
     try:
         resp = get_session().get(
             hf_hub_url(repo, _CONFIG_FILE),

@@ -700,6 +700,8 @@ def login(open_browser: bool | None = _login_open_option) -> None:
 
     if get_token():
         typer.echo("Already logged in to HuggingFace.")
+        if constants.HF_HUB_DISABLE_IMPLICIT_TOKEN:
+            typer.echo(msg.LOGIN_SWITCH_NOTE)
         if not typer.confirm("Log in again?", default=False):
             return
 
@@ -724,7 +726,10 @@ def login(open_browser: bool | None = _login_open_option) -> None:
         # No chained exception and no str(exc): the library's text can echo the token.
         typer.echo(msg.CHAT_LOGIN_FAILED, err=True)
         raise typer.Exit(1) from None
-    typer.echo("Logged in! Gated models (Mistral, Llama, etc.) are now accessible.")
+    if constants.HF_HUB_DISABLE_IMPLICIT_TOKEN:
+        typer.echo(f"Logged in. {msg.LOGIN_SWITCH_NOTE}")
+    else:
+        typer.echo("Logged in! Gated models (Mistral, Llama, etc.) are now accessible.")
 
 
 setup_app = typer.Typer(help="One-time setup for optional runtime components.")
