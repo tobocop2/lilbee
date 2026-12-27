@@ -19,6 +19,7 @@ from lilbee.providers.base import ChatResult, FinishReason, ProviderError, Provi
 from lilbee.providers.fleet import planning
 from lilbee.providers.fleet.provider import FleetProvider, _ChatTrial
 from lilbee.providers.roles import WorkerRole, chat_switch_refused_message
+from lilbee.runtime.cancellation import TaskCancelledError
 from tests._async_wait import poll_until
 from tests.test_fleet_provider import _counting_client, _fake_launch, _provider_with_clients
 
@@ -298,9 +299,9 @@ def test_the_wait_for_the_lock_and_the_running_requests_share_one_limit(monkeypa
     untils: list[float] = []
     drain = fleet.p._drain_clients
 
-    def _recorded_drain(clients: list[object], until: float) -> None:
+    def _recorded_drain(clients: list[object], until: float, cancel: object = None) -> None:
         untils.append(until)
-        drain(clients, until)
+        drain(clients, until, cancel)
 
     monkeypatch.setattr(fleet.p, "_drain_clients", _recorded_drain)
     started = time.monotonic()
@@ -459,6 +460,76 @@ def test_a_switch_waits_for_an_in_flight_stream(monkeypatch) -> None:
     asked.join(_JOIN_S)
     assert fleet.served() == B
     assert fleet.clients[A].in_flight == 0
+
+
+def _stopped_switch(fleet: _Fleet, stop: threading.Event) -> tuple[threading.Thread, list[str]]:
+    """A request for the B model on its own thread, and how it ended."""
+    ended: list[str] = []
+
+    def ask() -> None:
+        try:
+            ended.append(fleet.p.chat(MESSAGES, model=B, cancel=stop).text)
+        except TaskCancelledError:
+            ended.append("stopped")
+
+    asker = threading.Thread(target=ask)
+    asker.start()
+    return asker, ended
+
+
+def test_a_stop_during_the_wait_for_a_running_stream_switches_nothing(monkeypatch) -> None:
+    fleet = _Fleet(monkeypatch)
+    resume, waits, stop = threading.Event(), threading.Event(), threading.Event()
+
+    def _frames(*_args: object, **_kwargs: object) -> Generator[str]:
+        yield "one"
+        resume.wait(_JOIN_S)
+        yield "two"
+
+    fleet.clients[A].chat_stream_items.side_effect = _frames
+    drain = fleet.p._drain_clients
+
+    def _noted_drain(*args: object, **kwargs: object) -> None:
+        waits.set()
+        drain(*args, **kwargs)
+
+    monkeypatch.setattr(fleet.p, "_drain_clients", _noted_drain)
+    stream = fleet.p.chat(MESSAGES, model=A, stream=True)
+    asker, ended = _stopped_switch(fleet, stop)
+    assert waits.wait(_JOIN_S)
+    stop.set()
+    asker.join(_JOIN_S)
+    assert ended == ["stopped"]
+    # The stopped switch gives its lock back while the other stream still runs.
+    assert poll_until(lambda: fleet.p._chat_switch.acquire(blocking=False), timeout=_JOIN_S)
+    fleet.p._chat_switch.release()
+    resume.set()
+    assert list(stream) == ["one", "two"]
+    assert fleet.reloads == []
+    assert fleet.served() == A
+
+
+def test_a_stop_during_the_load_ends_the_request_and_the_model_still_loads(monkeypatch) -> None:
+    fleet = _Fleet(monkeypatch)
+    loads, go_on, stop = threading.Event(), threading.Event(), threading.Event()
+    real_pass = fleet.reload_pass
+
+    def _slow_pass() -> None:
+        loads.set()
+        assert go_on.wait(_JOIN_S)
+        real_pass()
+
+    fleet.reload_pass = _slow_pass
+    asker, ended = _stopped_switch(fleet, stop)
+    assert loads.wait(_JOIN_S)
+    stop.set()
+    asker.join(_JOIN_S)
+    assert ended == ["stopped"]
+    go_on.set()
+    assert poll_until(lambda: fleet.served() == B, timeout=_JOIN_S)
+    assert fleet.reloads == [B]
+    assert fleet.p.chat(MESSAGES, model=B).text == B
+    assert fleet.clients[B].chat_result.call_count == 1
 
 
 def test_a_request_that_names_no_model_waits_while_a_switch_waits(monkeypatch) -> None:

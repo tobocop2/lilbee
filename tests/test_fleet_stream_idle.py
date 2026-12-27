@@ -347,7 +347,7 @@ def test_a_later_slow_request_on_the_same_connection_is_not_cut() -> None:
     """The bound ends with its stream: the pooled connection keeps the client timeout."""
     with _serve(_Script(end=True, answer_wait_s=_IDLE_S * 3)) as (server, client):
         assert "w0" in list(client.chat_stream_items(_MESSAGES))
-        assert client.chat(_MESSAGES) == "ok"
+        assert client.chat_result(_MESSAGES, cancel=threading.Event()).text == "ok"
     assert len(server.peers) == 2
     assert len(set(server.peers)) == 1
 
@@ -409,52 +409,32 @@ def test_silence_after_a_first_frame_without_content_is_the_silence_error(site: 
         _SITES[site](client)
 
 
-def test_a_slow_reader_of_a_silent_prefill_stream_is_not_cut(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_a_slow_reader_of_a_silent_prefill_stream_is_not_cut() -> None:
     """The bound runs only while the client waits for a line, not while the caller holds one.
 
     The caller holds the second frame past the bound. The fake server then still has frames to
-    send, so a bound that ran during the hold has shut the socket.
+    send, so a bound that ran during the hold has cut the stream.
     """
-    shutdowns: list[httpx.Response] = []
-    real = fleet_client._shut_down_socket
-
-    def record(resp: httpx.Response) -> bool:
-        shutdowns.append(resp)
-        return real(resp)
-
-    monkeypatch.setattr(fleet_client, "_shut_down_socket", record)
     script = _Script(frames=8, gap_s=_IDLE_S * 0.3, end=True)
     with _serve(script, silent_prefill=True) as (_server, client):
         stream = client.chat_stream_items(_MESSAGES)
         assert [next(stream), next(stream)] == ["w0", "w1"]
         time.sleep(_IDLE_S * 1.5)
         assert "w7" in list(stream)
-    assert shutdowns == []
 
 
-def test_a_bound_never_fires_after_its_stream_ends(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_bound_never_fires_after_its_stream_ends() -> None:
     """The next request on the pooled connection is not cut by the bound of the one before."""
-    shutdowns: list[httpx.Response] = []
-    real = fleet_client._shut_down_socket
-
-    def record(resp: httpx.Response) -> bool:
-        shutdowns.append(resp)
-        return real(resp)
-
-    monkeypatch.setattr(fleet_client, "_shut_down_socket", record)
     with _serve(_Script(end=True), silent_prefill=True) as (server, client):
         assert "w0" in list(client.chat_stream_items(_MESSAGES))
         time.sleep(_IDLE_S * 3)
         assert "w0" in list(client.chat_stream_items(_MESSAGES))
         time.sleep(_IDLE_S * 3)
-    assert shutdowns == []
     assert len(server.peers) == 2
     assert len(set(server.peers)) == 1
 
 
-def test_a_silent_prefill_stream_starts_one_thread_for_all_its_lines() -> None:
+def test_a_silent_prefill_stream_starts_no_thread_for_its_lines() -> None:
     started: list[int] = []
     real = threading.Thread.start
 
@@ -467,7 +447,7 @@ def test_a_silent_prefill_stream_starts_one_thread_for_all_its_lines() -> None:
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(threading.Thread, "start", count)
             assert "w49" in list(client.chat_stream_items(_MESSAGES))
-    assert len(started) == 1
+    assert started == []
 
 
 def test_a_connection_lost_after_the_first_frame_of_a_silent_prefill_is_a_cut_answer() -> None:
@@ -477,78 +457,3 @@ def test_a_connection_lost_after_the_first_frame_of_a_silent_prefill_is_a_cut_an
         with pytest.raises(StreamInterruptedError) as caught:
             list(stream)
     assert not isinstance(caught.value.__cause__, fleet_client.StreamSilentError)
-
-
-@pytest.fixture
-def watchdog_threads(monkeypatch: pytest.MonkeyPatch) -> list[threading.Thread]:
-    """Every watchdog thread the test starts, kept by identity when the watchdog is armed.
-
-    The thread body then sleeps 50 ms after its loop, so a stop that does not join leaves
-    the thread alive when the stream returns, in every ending.
-    """
-    seen: list[threading.Thread] = []
-    watchdog = fleet_client._SilenceWatchdog
-    real_arm, real_run = watchdog.arm, watchdog._run
-
-    def arm(self: fleet_client._SilenceWatchdog) -> None:
-        real_arm(self)
-        if self._thread is not None and self._thread not in seen:
-            seen.append(self._thread)
-
-    def run(self: fleet_client._SilenceWatchdog) -> None:
-        real_run(self)
-        time.sleep(0.05)
-
-    monkeypatch.setattr(watchdog, "arm", arm)
-    monkeypatch.setattr(watchdog, "_run", run)
-    return seen
-
-
-def _end_normally(client: LlamaServerClient, threads: list[threading.Thread]) -> None:
-    assert "w2" in list(client.chat_stream_items(_MESSAGES))
-
-
-def _end_cut(client: LlamaServerClient, threads: list[threading.Thread]) -> None:
-    with pytest.raises(StreamInterruptedError):
-        list(client.chat_stream_items(_MESSAGES))
-
-
-def _end_by_caller_error(client: LlamaServerClient, threads: list[threading.Thread]) -> None:
-    stream = client.chat_stream_items(_MESSAGES)
-    assert [next(stream), next(stream)] == ["w0", "w1"]
-    assert threads[-1].is_alive()
-    with pytest.raises(RuntimeError):
-        stream.throw(RuntimeError("the caller failed"))
-
-
-def _end_by_close(client: LlamaServerClient, threads: list[threading.Thread]) -> None:
-    stream = client.chat_stream_items(_MESSAGES)
-    assert [next(stream), next(stream)] == ["w0", "w1"]
-    assert threads[-1].is_alive()
-    stream.close()
-
-
-@pytest.mark.parametrize(
-    ("script", "end"),
-    [
-        pytest.param(_Script(frames=3, end=True), _end_normally, id="normal-end"),
-        pytest.param(_Script(frames=3), _end_cut, id="cut-by-silence"),
-        pytest.param(_Script(frames=3), _end_by_caller_error, id="caller-error"),
-        pytest.param(_Script(frames=3), _end_by_close, id="close"),
-    ],
-)
-def test_no_watchdog_thread_outlives_its_stream(
-    script: _Script,
-    end: Callable[[LlamaServerClient, list[threading.Thread]], None],
-    watchdog_threads: list[threading.Thread],
-) -> None:
-    """The stream joins its watchdog before it returns: the thread it started is not alive.
-
-    Each pass starts one watchdog and the test holds that thread object, so a renamed target
-    cannot hide it. The thread ends 50 ms late, so a missing join shows in every ending.
-    """
-    with _serve(script, silent_prefill=True) as (_server, client):
-        for number in range(1, 6):
-            end(client, watchdog_threads)
-            assert len(watchdog_threads) == number
-            assert not watchdog_threads[-1].is_alive()

@@ -514,7 +514,7 @@ class TestRoutingProvider:
 
         cfg.chat_model = "vendor/Model-GGUF/model-Q4_K_M.gguf"
         assert rp.count_chat_text_tokens("some text") == 17
-        mock_llama.count_chat_text_tokens.assert_called_once_with("some text")
+        mock_llama.count_chat_text_tokens.assert_called_once_with("some text", None)
         mock_sdk.count_chat_text_tokens.assert_not_called()
 
     def test_count_chat_text_tokens_for_remote_ref_is_none(self) -> None:
@@ -4208,26 +4208,23 @@ class TestChatWithToolsRouting:
 
 
 class TestRoutingLifecycleForwarding:
-    def test_cancel_and_reload_forward_to_local_when_present(self) -> None:
+    def test_reload_forwards_to_local_when_present(self) -> None:
         from lilbee.providers.roles import WorkerRole
         from lilbee.providers.routing_provider import RoutingProvider
 
         rp = RoutingProvider()
         local = mock.MagicMock()
         rp._local = local
-        rp.cancel_inference()
-        local.cancel_inference.assert_called_once_with()
         rp.reload_role(WorkerRole.EMBED)
         local.reload_role.assert_called_once_with(WorkerRole.EMBED, wait=False)
         rp.replan_fleet(wait=True)
         local.replan_fleet.assert_called_once_with(wait=True)
 
-    def test_cancel_and_reload_are_noop_without_local(self) -> None:
+    def test_reload_is_a_noop_without_local(self) -> None:
         from lilbee.providers.roles import WorkerRole
         from lilbee.providers.routing_provider import RoutingProvider
 
         rp = RoutingProvider()  # _local is None
-        rp.cancel_inference()  # must not raise
         rp.reload_role(WorkerRole.CHAT)  # must not raise
         rp.replan_fleet()  # must not raise
 

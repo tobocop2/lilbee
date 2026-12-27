@@ -11,7 +11,7 @@ import logging
 from collections.abc import AsyncGenerator
 from typing import Annotated, NoReturn
 
-from litestar import get, post
+from litestar import Request, get, post
 from litestar.background_tasks import BackgroundTask
 from litestar.exceptions import HTTPException, ValidationException
 from litestar.params import FromQuery, QueryParameter
@@ -38,6 +38,7 @@ from lilbee.server.chat_dispatch.dispatch import (
     ModelDoesNotSupportToolsError,
     ModelNotFoundError,
 )
+from lilbee.server.disconnect import until_client_leaves
 from lilbee.server.handlers.sse import SSE_MEDIA_TYPE, sse_error
 from lilbee.server.models import (
     AskRequest,
@@ -94,10 +95,10 @@ def _raise_chat_http_error(exc: Exception) -> NoReturn:
     """Translate a chat/RAG failure into the Litestar HTTP envelope.
 
     ValueError is a 422 validation error; a typed dispatch error or a
-    kind-mapped ProviderError carries its own status; anything else is a
-    503 carrying the failure message.
+    kind-mapped ProviderError carries its own status; an ``HTTPException``
+    keeps its own; anything else is a 503 carrying the failure message.
     """
-    if isinstance(exc, ServicesStoppingError):
+    if isinstance(exc, (ServicesStoppingError, HTTPException)):
         raise exc
     if isinstance(exc, ValueError):
         raise ValidationException(str(exc)) from exc
@@ -235,15 +236,19 @@ async def search_route(
 
 
 @post("/api/ask", status_code=200)
-async def ask_route(data: AskRequest) -> AskResponse:
+async def ask_route(request: Request, data: AskRequest) -> AskResponse:
     """One-shot RAG question returning an answer with source chunks."""
     await _acquire_chat_lock_or_raise()
     try:
-        return await handlers.ask(
-            question=data.question,
-            top_k=data.top_k,
-            options=data.options,
-            chunk_type=data.chunk_type,
+        return await until_client_leaves(
+            request,
+            lambda left: handlers.ask(
+                question=data.question,
+                top_k=data.top_k,
+                options=data.options,
+                chunk_type=data.chunk_type,
+                cancel=left,
+            ),
         )
     except EmbeddingModelMismatchError as exc:
         raise _embedding_mismatch_http(exc) from exc
@@ -272,7 +277,7 @@ async def ask_stream_route(data: AskRequest) -> Stream:
 
 
 @post("/api/chat", status_code=200)
-async def chat_route(data: ChatRequest) -> AskResponse:
+async def chat_route(request: Request, data: ChatRequest) -> AskResponse:
     """RAG chat with conversation history, returning an answer with sources.
 
     If the session cannot save the turn's notes, the answer still returns, and
@@ -283,14 +288,18 @@ async def chat_route(data: ChatRequest) -> AskResponse:
         ChatMessageDict(role=m.role, content=m.content) for m in data.history
     ]
     try:
-        return await handlers.chat(
-            question=data.question,
-            history=history,
-            top_k=data.top_k,
-            options=data.options,
-            chunk_type=data.chunk_type,
-            summary=data.summary,
-            session_id=data.session_id,
+        return await until_client_leaves(
+            request,
+            lambda left: handlers.chat(
+                question=data.question,
+                history=history,
+                top_k=data.top_k,
+                options=data.options,
+                chunk_type=data.chunk_type,
+                summary=data.summary,
+                session_id=data.session_id,
+                cancel=left,
+            ),
         )
     except EmbeddingModelMismatchError as exc:
         raise _embedding_mismatch_http(exc) from exc

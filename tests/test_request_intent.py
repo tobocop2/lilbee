@@ -85,7 +85,7 @@ def rewritten(svc, monkeypatch):
     """The searcher, set to condense every question with history, so the typed arm runs."""
     searcher = get_services().searcher
     monkeypatch.setattr(cfg, "history_rewrite", True)
-    monkeypatch.setattr(searcher, "_condense_question", lambda q, h: "condensed question")
+    monkeypatch.setattr(searcher, "_condense_question", lambda q, h, cancel: "condensed question")
     return searcher
 
 
@@ -266,9 +266,10 @@ class TestTheTypedArmReceivesTheRetrievalDepth:
         calls = _spy(monkeypatch, rewritten, "_search_typed_arm")
         intent = rewritten.begin_intent(QUESTION)
         rewritten.build_rag_context(QUESTION, top_k=7, history=HISTORY, intent=intent)
-        [((typed_question, depth, scope, passed_intent), kwargs)] = calls
+        [((typed_question, depth, scope, passed_intent, cancel), kwargs)] = calls
         assert (typed_question, depth, scope) == (QUESTION, 7, None)
         assert passed_intent is intent
+        assert cancel is None
         assert kwargs == {}
 
 

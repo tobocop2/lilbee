@@ -23,7 +23,7 @@ _KANJI_FIT_BY_COUNT = 20
 _KANJI_FIT_BY_BOUND = 6
 
 
-def _kanji_count(text: str) -> int:
+def _kanji_count(text: str, cancel: object = None) -> int:
     """One token per kanji; digits, spaces and line breaks cost nothing."""
     return text.count("京")
 
@@ -235,7 +235,7 @@ class TestStreamResponseDispatch:
 
     def test_the_chat_screen_prune_keeps_the_bound_fit_with_no_engine_count(self, monkeypatch):
         turns = _kanji_turns()
-        screen, sent = self._send_through_the_prune(monkeypatch, turns, lambda text: None)
+        screen, sent = self._send_through_the_prune(monkeypatch, turns, lambda text, cancel: None)
         assert sent == turns[-_KANJI_FIT_BY_BOUND:]
         assert screen._history == [*sent, _PRUNE_QUESTION]
 

@@ -276,33 +276,33 @@ def test_a_gateway_error_that_stays_ends_the_turn_with_that_error(clock: _Clock,
 
 
 _SENDS = [
-    pytest.param(lambda c: c.chat_result(_GOOD), id="plain"),
-    pytest.param(lambda c: list(c.chat_stream_items(_GOOD)), id="stream"),
-    pytest.param(lambda c: c.chat_tools(_GOOD, tools=[_TOOL]), id="tools"),
+    pytest.param(lambda c, **kw: c.chat_result(_GOOD, **kw), id="plain"),
+    pytest.param(lambda c, **kw: list(c.chat_stream_items(_GOOD, **kw)), id="stream"),
+    pytest.param(lambda c, **kw: c.chat_tools(_GOOD, tools=[_TOOL], **kw), id="tools"),
 ]
 
 
-@pytest.mark.parametrize("end", ["abort_streams", "close"])
+@pytest.mark.parametrize("end", ["stop", "close"])
 @pytest.mark.parametrize("send", _SENDS)
 def test_a_stop_ends_the_wait_for_the_next_send(
     clock: _Clock,
     monkeypatch: pytest.MonkeyPatch,
-    send: Callable[[LlamaServerClient], Any],
+    send: Callable[..., Any],
     end: str,
 ) -> None:
     engine = _CrashedEngine(clock, float("inf"))
     client = _client(engine)
-    ends = {"abort_streams": client.abort_streams, "close": client.close}
+    cancel = threading.Event()
+    ends = {"stop": cancel.set, "close": client.close}
     started = clock.now
     # The user stops the turn, or the fleet shuts down, during the wait for the second send.
-    monkeypatch.setattr(clock, "sleep", lambda _seconds: ends[end]())
+    monkeypatch.setattr(client_mod.time, "sleep", lambda _seconds: ends[end]())
 
     with pytest.raises(TaskCancelledError):
-        send(client)
+        send(client, cancel=cancel)
 
     assert engine.refused.count("completions") == 1
     assert clock.now == started
-    assert client._waiting_sends == set()
 
 
 @pytest.mark.parametrize("send", _SENDS)

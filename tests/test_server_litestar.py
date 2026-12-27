@@ -319,7 +319,7 @@ class TestAskRoute:
         assert resp.status_code == 200
         assert resp.json()["answer"] == "42"
         mock_ask.assert_awaited_once_with(
-            question="meaning?", top_k=0, options=None, chunk_type=None
+            question="meaning?", top_k=0, options=None, chunk_type=None, cancel=mock.ANY
         )
 
     @mock.patch(
@@ -330,7 +330,9 @@ class TestAskRoute:
     def test_forwards_top_k(self, mock_ask, client):
         resp = client.post("/api/ask", json={"question": "q", "top_k": 10})
         assert resp.status_code == 200
-        mock_ask.assert_awaited_once_with(question="q", top_k=10, options=None, chunk_type=None)
+        mock_ask.assert_awaited_once_with(
+            question="q", top_k=10, options=None, chunk_type=None, cancel=mock.ANY
+        )
 
     @mock.patch(
         "lilbee.server.handlers.ask",
@@ -463,6 +465,7 @@ class TestChatRoute:
             chunk_type=None,
             summary="",
             session_id=None,
+            cancel=mock.ANY,
         )
 
     @mock.patch(
@@ -480,6 +483,7 @@ class TestChatRoute:
             chunk_type=None,
             summary="",
             session_id=None,
+            cancel=mock.ANY,
         )
 
     @mock.patch("lilbee.server.handlers.chat", new_callable=AsyncMock)

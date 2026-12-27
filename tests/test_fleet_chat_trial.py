@@ -263,9 +263,9 @@ def test_a_settings_write_before_the_trial_starts_refuses_the_switch(
     planned = _plans(monkeypatch, {})
     wait_idle = provider._wait_chat_idle
 
-    def _write_lands_first(wanted: str, deadline: float) -> None:
+    def _write_lands_first(wanted: str, deadline: float, cancel: object) -> None:
         settings.write(_WRITTEN_REF)
-        wait_idle(wanted, deadline)
+        wait_idle(wanted, deadline, cancel)
 
     monkeypatch.setattr(provider, "_wait_chat_idle", _write_lands_first)
 

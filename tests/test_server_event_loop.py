@@ -327,7 +327,7 @@ class TestChatStreamWarmsBeforeRetrieval:
         release = threading.Event()
         retrieval_waited: list[bool] = []
 
-        def retrieve(question: str, intent=None) -> str:
+        def retrieve(question: str, intent=None, cancel=None) -> str:
             # The notice must reach the client while retrieval is still to run.
             retrieval_waited.append(release.wait(timeout=5))
             return "canned"
@@ -774,7 +774,7 @@ class TestCompactionTriggerCount:
         threads: list[int] = []
         monkeypatch.setattr(cfg, "chat_compaction", True)
         monkeypatch.setattr(cfg, "chat_n_ctx_target", 2048)
-        services.provider.count_chat_text_tokens.side_effect = lambda text: (
+        services.provider.count_chat_text_tokens.side_effect = lambda text, cancel=None: (
             threads.append(threading.get_ident()) or 1
         )
         # Within the history share in bytes, so only the trigger counts it.

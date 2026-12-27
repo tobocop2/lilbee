@@ -758,7 +758,7 @@ def test_count_chat_text_tokens_routes_to_chat_server() -> None:
     chat.count_chat_text_tokens.return_value = 13
     p = _provider_with_clients({WorkerRole.CHAT: [chat], WorkerRole.EMBED: [embed]})
     assert p.count_chat_text_tokens("hello") == 13
-    chat.count_chat_text_tokens.assert_called_once_with("hello")
+    chat.count_chat_text_tokens.assert_called_once_with("hello", None)
     embed.count_chat_text_tokens.assert_not_called()
 
 
@@ -787,7 +787,7 @@ def test_count_chat_prompt_tokens_routes_to_chat_server() -> None:
     p = _provider_with_clients({WorkerRole.CHAT: [chat], WorkerRole.EMBED: [embed]})
     assert p.count_chat_prompt_tokens(_COUNT_MESSAGES) == 21
     chat.count_chat_prompt_tokens.assert_called_once_with(
-        _COUNT_MESSAGES, tools=None, tool_choice=None, options=None
+        _COUNT_MESSAGES, tools=None, tool_choice=None, options=None, cancel=None
     )
     embed.count_chat_prompt_tokens.assert_not_called()
 
@@ -808,6 +808,7 @@ def test_count_chat_prompt_tokens_translates_options_as_chat_does() -> None:
         tools=tools,
         tool_choice="auto",
         options={"chat_template_kwargs": {"enable_thinking": False}},
+        cancel=None,
     )
 
 
@@ -3354,6 +3355,7 @@ def test_chat_forwards_the_whole_request_to_the_reserved_client() -> None:
         tool_choice="auto",
         options={"temperature": 0.2},
         with_defaults=True,
+        cancel=None,
     )
 
 
@@ -3373,6 +3375,7 @@ def test_chat_stream_forwards_the_whole_request_to_the_reserved_client() -> None
         tool_choice="auto",
         options={"temperature": 0.2},
         with_defaults=True,
+        cancel=None,
     )
 
 
@@ -3391,6 +3394,7 @@ def test_chat_with_tools_forwards_the_whole_request_to_the_reserved_client() -> 
         tool_choice="auto",
         options={"temperature": 0.2},
         with_defaults=True,
+        cancel=None,
     )
 
 
@@ -3420,7 +3424,7 @@ def test_chat_fits_the_context_to_the_configured_model(monkeypatch, invoke) -> N
     monkeypatch.setattr(p, "_fit_chat_context", _fit)
     invoke(p)
     assert seen == [
-        (_CHAT_MESSAGES, _CHAT_TOOLS, {"temperature": 0.2}, "org/repo/configured.gguf", None)
+        (_CHAT_MESSAGES, _CHAT_TOOLS, {"temperature": 0.2}, "org/repo/configured.gguf", None, None)
     ]
 
 
@@ -4125,7 +4129,7 @@ def test_chat_token_counts_hold_the_reservation_for_the_call() -> None:
     client = _counting_client()
     seen: list[int] = []
 
-    def _text_tokens(_text: str) -> int:
+    def _text_tokens(_text: str, _cancel: object) -> int:
         seen.append(client.in_flight)
         return 3
 
@@ -5240,19 +5244,6 @@ def test_warm_up_blocking_logs_a_failure_without_a_traceback(monkeypatch, caplog
     assert warnings and all(r.exc_info is None for r in warnings)
 
 
-def test_cancel_inference_severs_chat_and_retiring_streams() -> None:
-    """The cancel reaches every chat replica, including a client a reload
-    already retired: the swap's settings write can retire the busy client
-    before the cancel lands."""
-    active, retired, embed = _fake_client(), _fake_client(), _fake_client()
-    p = _provider_with_clients({WorkerRole.CHAT: [active], WorkerRole.EMBED: [embed]})
-    p._retiring_clients = [retired]
-    p.cancel_inference()
-    active.abort_streams.assert_called_once_with()
-    retired.abort_streams.assert_called_once_with()
-    embed.abort_streams.assert_not_called()
-
-
 def test_warm_up_blocking_stamps_error_with_the_real_reason(monkeypatch) -> None:
     """A warm that dies before the chat warm begins still surfaces its reason.
 
@@ -6076,10 +6067,6 @@ def test_routing_provider_local_engine_is_fleet() -> None:
 
 
 class TestLifecycleMethods:
-    def test_cancel_inference_is_noop(self) -> None:
-        # llama-server stops on client disconnect; cancel has nothing to flip.
-        assert _provider_with_clients({}).cancel_inference() is None
-
     def test_reload_role_noop_when_swap_not_up(self, monkeypatch) -> None:
         spawned = {"thread": False}
         monkeypatch.setattr("threading.Thread", lambda *a, **k: spawned.__setitem__("thread", True))
