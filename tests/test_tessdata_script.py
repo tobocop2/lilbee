@@ -1,19 +1,19 @@
 """The fetch of the Tesseract language file that CI caches between runs."""
 
 import os
-import shutil
 import subprocess
 import sys
 from importlib.metadata import version
-from pathlib import Path
 
 import pytest
 from scripts import tessdata
 
-from tests.conftest import fill_run_tessdata, run_cache
+from tests.conftest import fill_run_tessdata
 
 # Nothing listens here, so a download that starts fails at once.
 _NO_NETWORK = "http://127.0.0.1:9"
+# Stands for the language file where no test loads it, so no machine needs the real one.
+_STAND_IN = b"stand-in language file"
 
 
 @pytest.fixture
@@ -29,32 +29,38 @@ def clean_env(monkeypatch):
     return monkeypatch
 
 
-@pytest.fixture
-def filled_folder(tessdata_ready, tmp_path_factory, tmp_path) -> Path:
-    """A folder that holds the real language file, as a restored CI cache does."""
-    folder = tmp_path / "restored"
-    target = tessdata.language_file(folder)
-    target.parent.mkdir(parents=True)
-    shutil.copy2(tessdata.language_file(run_cache(tmp_path_factory) / "xberg-cache"), target)
-    return folder
-
-
 def test_version_names_the_library_that_pins_the_file(capsys):
     tessdata.main(["version"])
     assert capsys.readouterr().out == f"version={version('xberg')}\n"
 
 
-def test_fetch_uses_a_restored_file_without_a_download(filled_folder, clean_env):
-    before = tessdata.language_file(filled_folder).read_bytes()
-    tessdata.main(["fetch", str(filled_folder)])
-    assert tessdata.language_file(filled_folder).read_bytes() == before
+def test_fetch_points_the_call_at_the_folder_and_nowhere_else(clean_env, tmp_path):
+    folder = tmp_path / "cache"
+    seen = []
+
+    def library() -> None:
+        names = ("XBERG_CACHE_DIR", "XBERG_TESSDATA_SYSTEM_PATHS", "TESSDATA_PREFIX")
+        seen.append(tuple(os.environ.get(name) for name in names))
+        tessdata.language_file(folder).parent.mkdir(parents=True)
+        tessdata.language_file(folder).write_bytes(_STAND_IN)
+
+    clean_env.setenv("TESSDATA_PREFIX", str(tmp_path / "elsewhere"))
+    clean_env.setattr(tessdata, "ocr_english", library)
+
+    tessdata.main(["fetch", str(folder)])
+
+    # The cache folder is the only place left, so a Tesseract of the machine cannot stand in.
+    assert seen == [(str(folder.resolve()), "0", None)]
 
 
-def test_fetch_keeps_nothing_but_the_language_file(filled_folder, clean_env):
-    # A new process, as in CI: the library picks its result cache folder once per process.
-    subprocess.run([sys.executable, tessdata.__file__, "fetch", str(filled_folder)], check=True)
-    kept = [path for path in filled_folder.rglob("*") if path.is_file()]
-    assert kept == [tessdata.language_file(filled_folder)]
+def test_the_call_reads_english_and_stores_no_result():
+    configs = []
+    tessdata.ocr_english(lambda *args, config, **kwargs: configs.append(config))
+    [config] = configs
+    assert (config.ocr.backend, config.ocr.language) == ("tesseract", ["eng"])
+    assert config.force_ocr
+    # A stored result would be saved in the CI cache beside the language file.
+    assert not config.use_cache
 
 
 def test_fetch_without_the_file_and_without_network_names_the_file(clean_env, tmp_path):
@@ -63,33 +69,37 @@ def test_fetch_without_the_file_and_without_network_names_the_file(clean_env, tm
     assert not tessdata.language_file(tmp_path / "empty").exists()
 
 
-def test_fetch_takes_no_file_from_elsewhere_on_the_machine(filled_folder, clean_env, tmp_path):
-    clean_env.setenv("TESSDATA_PREFIX", str(tessdata.language_file(filled_folder).parent))
-    with pytest.raises(SystemExit, match="language file 'eng' is not usable"):
-        tessdata.main(["fetch", str(tmp_path / "empty")])
-
-
 def test_fetch_fails_when_the_call_leaves_the_folder_empty(clean_env, tmp_path):
-    system_paths = []
-    clean_env.setattr(
-        tessdata,
-        "ocr_english",
-        lambda: system_paths.append(os.environ["XBERG_TESSDATA_SYSTEM_PATHS"]),
-    )
+    clean_env.setattr(tessdata, "ocr_english", lambda: None)
     with pytest.raises(SystemExit, match="language file 'eng' is missing"):
         tessdata.main(["fetch", str(tmp_path / "empty")])
-    # Off, so that a Tesseract of the machine cannot stand in for the download.
-    assert system_paths == ["0"]
 
 
-def test_the_run_takes_the_file_from_the_named_folder(filled_folder, clean_env, tmp_path):
-    clean_env.setenv(tessdata.TEST_CACHE_ENV, str(filled_folder))
-    clean_env.setenv("XBERG_TESSDATA_SYSTEM_PATHS", "0")
+def test_the_script_runs_as_a_command():
+    result = subprocess.run(
+        [sys.executable, tessdata.__file__, "version"],
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+    )
+    assert result.stdout.strip() == f"version={version('xberg')}"
+
+
+def test_the_run_takes_the_file_from_the_named_folder(clean_env, tmp_path):
+    restored = tmp_path / "restored"
+    tessdata.language_file(restored).parent.mkdir(parents=True)
+    tessdata.language_file(restored).write_bytes(_STAND_IN)
+    calls = []
+    clean_env.setattr(
+        tessdata, "ocr_english", lambda extract: calls.append(os.environ["XBERG_CACHE_DIR"])
+    )
+    clean_env.setenv(tessdata.TEST_CACHE_ENV, str(restored))
     shared = tmp_path / "run"
     shared.mkdir()
 
     folder = fill_run_tessdata(shared)
 
-    source = tessdata.language_file(filled_folder).read_bytes()
-    assert (folder / "eng.traineddata").read_bytes() == source
+    assert (folder / "eng.traineddata").read_bytes() == _STAND_IN
     assert folder.is_relative_to(shared)
+    # The library reads the folder that was filled.
+    assert calls == [str(folder.parent)]
