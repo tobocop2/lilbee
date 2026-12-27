@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import os
+import shutil
 from fnmatch import fnmatchcase
 from pathlib import Path
 
 import pytest
 from _pytest.mark.structures import ParameterSet
 
+from lilbee.core.system import canonical_models_dir
 from tests.conftest import restore_real_home
 from tests.e2e.driver import (
     CellSkipped,
@@ -25,6 +27,8 @@ FROZEN_ENV = "LILBEE_E2E_FROZEN"
 SCENARIO_ENV = "LILBEE_E2E_SCENARIO"
 OUT_ENV = "LILBEE_E2E_OUT"
 SCENARIO_TIMEOUT = 5400
+# Stand-ins for the models a recorded scenario lists as installed: manifests and 4-byte blobs.
+MACHINE_MODELS = Path(__file__).parent / "fixtures" / "machine-models"
 
 pytestmark = pytest.mark.e2e
 
@@ -79,9 +83,11 @@ def _run(scenario: Scenario, install: Install, out: Path) -> None:
 )
 def test_scenario(scenario: Scenario, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # The suite points HOME at a scratch folder. An engine cell and a live-Hub scenario need the
-    # real one, where engines and models are installed once for the machine. A recorded scenario
-    # keeps the scratch one, so the models of the machine are not in it.
-    if not uses_recorded_hub(scenario):
+    # real one, where engines and models are installed once for the machine.
+    if uses_recorded_hub(scenario):
+        # The installed models are part of what the recordings answer, so no machine gives its own.
+        shutil.copytree(MACHINE_MODELS, canonical_models_dir(), dirs_exist_ok=True)
+    else:
         restore_real_home(monkeypatch)
     # The suite also sets offline mode for the Hugging Face client; a scenario needs its requests.
     monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)

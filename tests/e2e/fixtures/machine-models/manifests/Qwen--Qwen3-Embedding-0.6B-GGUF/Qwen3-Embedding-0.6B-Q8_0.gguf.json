@@ -1,0 +1,10 @@
+{
+  "hf_repo": "Qwen/Qwen3-Embedding-0.6B-GGUF",
+  "gguf_filename": "Qwen3-Embedding-0.6B-Q8_0.gguf",
+  "size_bytes": 4,
+  "task": "embedding",
+  "downloaded_at": "2026-12-05T14:38:12+00:00",
+  "blob": "3333333333333333333333333333333333333333333333333333333333333333",
+  "total_size_bytes": null,
+  "shard_blobs": []
+}
