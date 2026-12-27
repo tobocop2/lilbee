@@ -24,7 +24,10 @@ from lilbee.providers.base import SERVER_STOPPING_MESSAGE, ProviderError, Provid
 from lilbee.retrieval.query import ChatMessage as ChatMessageDict
 from lilbee.runtime.progress import SseErrorCode
 from lilbee.server import handlers
-from lilbee.server.chat_completions_api.errors import classify_provider_error
+from lilbee.server.chat_completions_api.errors import (
+    classify_provider_error,
+    response_message,
+)
 from lilbee.server.chat_dispatch.concurrency import (
     ChatBusyError,
     ChatSlotGuard,
@@ -98,9 +101,15 @@ def _raise_chat_http_error(exc: Exception) -> NoReturn:
         raise exc
     if isinstance(exc, ValueError):
         raise ValidationException(str(exc)) from exc
-    headers = retry_after_headers(exc.kind) if isinstance(exc, ProviderError) else {}
+    headers: dict[str, str] = {}
+    detail = str(exc)
+    if isinstance(exc, ProviderError):
+        headers = retry_after_headers(exc.kind)
+        detail = response_message(exc)
+    else:
+        log.warning("Chat request failed", exc_info=exc)
     raise HTTPException(
-        status_code=_api_chat_error_status(exc), detail=str(exc), headers=headers
+        status_code=_api_chat_error_status(exc), detail=detail, headers=headers
     ) from exc
 
 

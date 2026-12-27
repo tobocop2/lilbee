@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import pytest
 
-from lilbee.providers.base import ProviderError, ProviderErrorKind
-from lilbee.server.chat_completions_api.errors import (
-    _BACKEND_FAILURE_MESSAGE,
+from lilbee.providers.base import (
     _INFRASTRUCTURE_KINDS,
-    _PROVIDER_KIND_CLASSIFICATIONS,
+    BACKEND_FAILURE_MESSAGE,
+    ProviderError,
+    ProviderErrorKind,
 )
+from lilbee.server.chat_completions_api.errors import _PROVIDER_KIND_CLASSIFICATIONS
 from lilbee.server.handlers.rag import _classify_stream_error
 
 _ENGINE_STDERR = (
@@ -36,7 +37,7 @@ def test_a_backend_failure_never_reaches_an_sse_client_verbatim(kind) -> None:
     _code, message = _classify_stream_error(ProviderError(_ENGINE_STDERR, kind=kind))
     assert "cudaMalloc" not in message
     assert "20001" not in message
-    assert message == _BACKEND_FAILURE_MESSAGE
+    assert message == BACKEND_FAILURE_MESSAGE
 
 
 def test_a_caller_facing_kind_still_says_what_happened() -> None:

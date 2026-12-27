@@ -79,7 +79,9 @@ class _Fleet:
             client = self.clients.setdefault(model, _client_for(model))
             client.healthy = model != BROKEN
             if model == BROKEN:
-                p._warm_errors[WorkerRole.CHAT] = "unknown model architecture: 'nope'"
+                p._warm_errors[WorkerRole.CHAT] = ProviderError(
+                    "unknown model architecture: 'nope'"
+                )
             p._clients[WorkerRole.CHAT] = [client]
             p._launches[self.group] = (_fake_launch(WorkerRole.CHAT, model=model),)
 
@@ -733,3 +735,29 @@ def test_a_library_write_that_does_not_load_keeps_the_model_from_before(monkeypa
     assert f"The chat model '{A}' keeps running" in notice
     assert str(own.chat_model) == TOO_BIG
     assert str(published_config().chat_model) == A
+
+
+@pytest.mark.parametrize("model", [TOO_BIG, BROKEN])
+def test_a_refused_switch_tells_a_client_both_models(monkeypatch, model: str) -> None:
+    fleet = _Fleet(monkeypatch)
+    with pytest.raises(ProviderError) as caught:
+        fleet.p.chat(MESSAGES, model=model)
+
+    assert caught.value.client_message == str(caught.value)
+    assert model in caught.value.client_message and A in caught.value.client_message
+
+
+def test_a_switch_that_a_newer_choice_replaced_tells_a_client_so(monkeypatch) -> None:
+    fleet = _Fleet(monkeypatch)
+
+    def _replaced(*_args: object) -> None:
+        fleet.p._chat_trial = None
+        raise ProviderError("the load of the other model failed", public_message="the load failed")
+
+    monkeypatch.setattr(fleet.p, "_load_chat_trial", _replaced)
+    with pytest.raises(ProviderError) as caught:
+        fleet.p.chat(MESSAGES, model=B)
+
+    assert caught.value.client_message == chat_switch_refused_message(
+        B, A, "another chat model started in its place; try again"
+    )

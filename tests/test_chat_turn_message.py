@@ -24,7 +24,6 @@ from lilbee.providers.fleet.engines.openvino import OPENVINO
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.windowing import fit_chat_window, shorter_window
 from tests._chat_turn_rig import (
-    MODEL,
     SURFACES,
     OneEngineProvider,
     chat_client,
@@ -35,37 +34,6 @@ from tests._chat_turn_rig import (
 _SHOWS_ERROR = re.compile("error|stopped|disconnected|not responding", re.IGNORECASE)
 _MESSAGES = [{"role": "user", "content": "Where are the seedlings?"}]
 _NO_ANSWER = "stopped before it answered"
-
-
-@pytest.fixture
-def turn_env(tmp_path, monkeypatch):
-    """A chat-only library whose routes know the served model."""
-    from lilbee.app import placement
-    from lilbee.server import auth
-
-    cfg.data_dir = tmp_path / "data"
-    cfg.documents_dir = tmp_path / "documents"
-    cfg.chat_mode = "chat"
-    cfg.chat_model = MODEL
-    cfg.sessions_enabled = False
-    cfg.memory_enabled = False
-    # A request waits for the library to open; a busy host passes the server's own limit.
-    monkeypatch.setattr("lilbee.server.app._UPGRADE_WAIT_SECONDS", 120.0)
-    monkeypatch.setattr(placement, "chat_engine_ready", lambda: True)
-    monkeypatch.setattr("lilbee.mcp_server._ask_refusal", lambda: None)
-    for module in (
-        "chat_dispatch.dispatch",
-        "chat_completions_api.routes",
-        "anthropic_api.routes",
-    ):
-        monkeypatch.setattr(f"lilbee.server.{module}.preflight_chat_request", lambda _req: "m")
-    monkeypatch.setattr("lilbee.server.handlers.rag._chat_warming_events", lambda: [])
-    # The model of a request is the served one, so no request switches it.
-    monkeypatch.setattr(OneEngineProvider, "_switch_chat_model", lambda *_args: None)
-    monkeypatch.setattr(OneEngineProvider, "_chat_serves", lambda *_args: True)
-    monkeypatch.setattr(auth.session_manager, "token", "t" * 43)
-    yield
-    set_services(None)
 
 
 @pytest.mark.parametrize("surface", SURFACES)

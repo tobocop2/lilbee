@@ -88,7 +88,6 @@ def test_L4_context_length_exceeded_code_is_a_context_overflow() -> None:
     assert error.kind is ProviderErrorKind.CONTEXT_OVERFLOW
 
 
-@pytest.mark.xfail(strict=True, raises=_FAILS_AS_STATED, reason="L5, owner item 1180")
 def test_L5_stream_with_only_an_error_frame_raises() -> None:
     """A stream whose single data frame is an error object ends in an error, not an empty answer."""
     with FakeEngine(PROFILES["mistralrs_cuda"].behaviour) as engine:

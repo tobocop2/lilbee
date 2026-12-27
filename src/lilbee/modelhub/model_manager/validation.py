@@ -29,18 +29,23 @@ from lilbee.modelhub.model_manager.discovery import (
 from lilbee.modelhub.model_manager.types import ValidationResult
 from lilbee.modelhub.registry import ModelRegistry
 from lilbee.providers import availability
+from lilbee.providers.added_servers import (
+    REASON_PROVIDERS_MISSING,
+    server_refusal,
+    unadded_server_hint,
+)
 from lilbee.providers.key_check import provider_key_status
 from lilbee.providers.local_servers import LocalServerSpec
 from lilbee.providers.local_servers.config_urls import base_url_for
 from lilbee.providers.local_servers.registry import local_server_for_key
 from lilbee.providers.model_ref import ProviderModelRef, format_remote_ref, parse_model_ref
+from lilbee.providers.roles import WorkerRole
 from lilbee.providers.sdk_backend import PROVIDER_API_KEY_FIELD
 from lilbee.runtime.hardware import FitBudget, FitLevel, compute_fit, fit_budget
 
 log = logging.getLogger(__name__)
 
 # User-facing reasons a persisted ref is unusable, shared across surfaces.
-REASON_PROVIDERS_MISSING = "the providers extra isn't installed"
 REASON_SERVER_UNREACHABLE = "the model server at {base_url} isn't reachable"
 REASON_NO_API_KEY = "no API key is configured for {provider}"
 REASON_INVALID_API_KEY = "{provider} rejected the configured API key"
@@ -89,7 +94,9 @@ def _classify_local_server_ref(spec: LocalServerSpec) -> tuple[ValidationResult,
     return ValidationResult.OK, None
 
 
-def _classify_uninstalled_ref(parsed: ProviderModelRef) -> tuple[ValidationResult, str | None]:
+def _classify_uninstalled_ref(
+    parsed: ProviderModelRef, role: WorkerRole
+) -> tuple[ValidationResult, str | None]:
     """Classify a parsed ref that is not installed locally, by provider kind."""
     provider = (parsed.provider or "").lower()
     spec = local_server_for_key(provider)
@@ -100,15 +107,21 @@ def _classify_uninstalled_ref(parsed: ProviderModelRef) -> tuple[ValidationResul
         return status, reason and reason.format(provider=provider)
     if not parsed.is_remote:
         # A native GGUF ref that no longer resolves to a file on disk.
-        return ValidationResult.NOT_INSTALLED, REASON_NOT_INSTALLED
-    return ValidationResult.UNKNOWN, REASON_UNAVAILABLE
+        hint = unadded_server_hint(parsed.raw)
+        reason = REASON_NOT_INSTALLED if hint is None else f"{REASON_NOT_INSTALLED} and {hint}"
+        return ValidationResult.NOT_INSTALLED, reason
+    # Every other remote ref names an added server.
+    refusal = server_refusal(parsed, role)
+    return ValidationResult.OK if refusal is None else ValidationResult.UNKNOWN, refusal
 
 
-def _classify_ref(ref: str) -> tuple[ValidationResult, str | None]:
+def _classify_ref(
+    ref: str, role: WorkerRole = WorkerRole.CHAT
+) -> tuple[ValidationResult, str | None]:
     """Classify a persisted ref, returning its status and a human-readable reason.
 
-    Reads cfg, the local registry, and (for ollama/lm_studio refs) probes
-    the configured model server. Never mutates persisted state. Raises
+    Reads cfg, the local registry, and (for a ref of a model server) probes
+    that server. Never mutates persisted state. Raises
     ``OSError`` when the registry cannot be read: that is unknown, not absent.
     """
     if not ref:
@@ -119,12 +132,12 @@ def _classify_ref(ref: str) -> tuple[ValidationResult, str | None]:
         parsed = parse_model_ref(ref)
     except Exception:
         return ValidationResult.UNKNOWN, REASON_UNAVAILABLE
-    return _classify_uninstalled_ref(parsed)
+    return _classify_uninstalled_ref(parsed, role)
 
 
-def validate_persisted_model(ref: str) -> ValidationResult:
-    """Classify a persisted chat/embedding ref against current state."""
-    status, _reason = _classify_ref(ref)
+def validate_persisted_model(ref: str, role: WorkerRole = WorkerRole.CHAT) -> ValidationResult:
+    """Classify a persisted ref of *role* against current state."""
+    status, _reason = _classify_ref(ref, role)
     return status
 
 
@@ -191,7 +204,7 @@ def _canonicalize(original: str, *, allow_api: bool, want_task: ModelTask) -> Ca
     have no embedding equivalent. The local fallback is restricted to
     installed models whose task is ``want_task``.
     """
-    status, reason = _classify_ref(original)
+    status, reason = _classify_ref(original, TASK_ROLE[want_task])
     if status == ValidationResult.OK:
         return CanonicalRef(original=original, effective=original, status=status)
     candidates: list[str | None] = []

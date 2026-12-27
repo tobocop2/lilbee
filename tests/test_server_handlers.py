@@ -6387,14 +6387,13 @@ class TestClassifyStreamError:
         engine's own output, so the code is the client's signal and the detail
         goes to the log, matching the completions surface.
         """
-        from lilbee.providers.base import ProviderError, ProviderErrorKind
-        from lilbee.server.chat_completions_api.errors import _BACKEND_FAILURE_MESSAGE
+        from lilbee.providers.base import BACKEND_FAILURE_MESSAGE, ProviderError, ProviderErrorKind
         from lilbee.server.handlers.rag import _classify_stream_error
 
         exc = ProviderError("backend unreachable.", kind=ProviderErrorKind.CONNECTION)
         code, msg = _classify_stream_error(exc)
         assert code == "connection"
-        assert msg == _BACKEND_FAILURE_MESSAGE
+        assert msg == BACKEND_FAILURE_MESSAGE
 
     def test_rate_limit_provider_error_keeps_kind_code(self):
         """A RATE_LIMIT ProviderError keeps "rate_limit", not the /v1 429 mapping."""
