@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from huggingface_hub import DeleteCacheStrategy
 
 from lilbee.catalog.transfers import note_transfer
 from lilbee.catalog.types import ModelFormat
@@ -443,6 +444,27 @@ class TestProjector:
 
 
 class TestRecord:
+    def test_a_link_put_back_that_it_does_not_name_gets_no_line(
+        self, own: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        content = _weights("q4")
+        projector = _entry(own, _MMPROJ, _weights("proj"))
+        entry = _older(own, _Q4, content)
+        note_transfer(own, projector)
+        record = own / "manifests" / "org--model-GGUF" / "transfers"
+        before = record.read_text(encoding="utf-8").splitlines()
+        # The blobs stay after every link is gone, so both links come back in any order.
+        monkeypatch.setattr(DeleteCacheStrategy, "execute", lambda _strategy: None)
+
+        with pytest.raises(ModelRemoveError):
+            ModelRegistry(own).remove(_REF)
+
+        assert entry.is_symlink() and projector.is_symlink()
+        added = record.read_text(encoding="utf-8").splitlines()[len(before) :]
+        names = [line.partition(" ")[2] for line in added]
+        ours = [projector, _blob(own, _weights("proj"))]
+        assert names == [path.relative_to(_repo_dir(own)).as_posix() for path in ours]
+
     @both_layouts
     def test_a_recorded_file_that_changed_stays(self, own: Path, layout: str) -> None:
         entry = _older(own, _Q4, _weights("q4"), layout=layout)
