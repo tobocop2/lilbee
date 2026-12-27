@@ -241,7 +241,10 @@ def search(
 
     err = announce_cold_start(WorkerRole.EMBED, str(cfg.embedding_model))
     try:
-        uses_embedder = get_services().embedder.embedding_available()
+        services = get_services()
+        uses_embedder = services.embedder.embedding_available() and (
+            services.searcher.retrieval_embeds(query)
+        )
         with notice_while_embed_engine_loads(uses_embedder=uses_embedder):
             report = get_services().searcher.search_report(
                 query,
@@ -325,7 +328,9 @@ def _prepare_ask(*, no_sync: bool) -> None:
         raise RuntimeError(SEARCH_NEEDS_EMBEDDER)
 
 
-def _answer(question: str, chunk_type: ChunkType | None) -> None:
+def _answer(
+    question: str, chunk_type: ChunkType | None, answer_started: Callable[[], None]
+) -> None:
     """Ask *question* and print the answer, as JSON or as a stream."""
     if cfg.json_mode:
         result = get_services().searcher.ask_raw(question, chunk_type=chunk_type)
@@ -350,6 +355,7 @@ def _answer(question: str, chunk_type: ChunkType | None) -> None:
     def _on_first_token() -> None:
         nonlocal first
         if first:
+            answer_started()
             announce_ready(err, WorkerRole.CHAT)
             first = False
 
@@ -391,9 +397,10 @@ def ask(
     try:
         _prepare_ask(no_sync=no_sync)
         chunk_type = scope_to_chunk_type(scope)
-        uses_embedder = not get_services().searcher.skip_retrieval()
-        with notice_while_embed_engine_loads(uses_embedder=uses_embedder):
-            _answer(question, chunk_type)
+        searcher = get_services().searcher
+        uses_embedder = not searcher.skip_retrieval() and searcher.retrieval_embeds(question)
+        with notice_while_embed_engine_loads(uses_embedder=uses_embedder) as answer_started:
+            _answer(question, chunk_type, answer_started)
     except EmbeddingModelMismatchError as exc:
         _exit_embedding_mismatch(exc)
     except (RuntimeError, ProviderError) as exc:

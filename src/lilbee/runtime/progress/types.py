@@ -257,6 +257,10 @@ ENGINE_LOAD_NOTICE_S = 5.0
 ENGINE_LOAD_MESSAGE = (
     "Loading the embedding model. This can take several minutes on a slow computer."
 )
+CHAT_LOAD_MESSAGE = "Loading the chat model. This can take several minutes on a slow computer."
+ANY_ENGINE_LOAD_MESSAGE = (
+    "An engine is still loading. This can take several minutes on a slow computer."
+)
 
 
 class EngineLoadEvent(BaseModel):

@@ -1083,3 +1083,17 @@ class TestFrozenDispatch:
 
     def test_a_clean_engine_exit_ends_the_frozen_process_with_code_0(self, tmp_path: Path) -> None:
         assert _run_frozen_gate(tmp_path, "raise SystemExit(0)") == 0
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS counts no reads per process")
+def test_the_bytes_that_a_process_reads_are_counted(tmp_path: Path) -> None:
+    weights = tmp_path / "weights"
+    weights.write_bytes(b"x" * 8_000_000)
+    process = psutil.Process()
+    before = launch_gate._read_bytes(process)
+
+    weights.read_bytes()
+
+    after = launch_gate._read_bytes(process)
+    assert before is not None and after is not None
+    assert after - before >= 8_000_000
