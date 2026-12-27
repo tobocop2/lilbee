@@ -620,8 +620,10 @@ class LilbeeApp(App[None]):
 
         event = message.event
         self.task_bar.show_library_upgrade(event)
-        if isinstance(self.screen, StartupGate):
-            self.screen.show_library_upgrade(event)
+        # The whole stack: a gate under another screen still redraws the time until told to stop.
+        for screen in self.screen_stack:
+            if isinstance(screen, StartupGate):
+                screen.show_library_upgrade(event)
         if event.phase is UpgradePhase.DONE:
             self.notify(event.text, timeout=_UPGRADE_DONE_TOAST_S)
         elif event.phase is UpgradePhase.FAILED:
