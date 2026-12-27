@@ -97,6 +97,7 @@ from lilbee.providers.fleet.placement import (
     card_budget,
     card_refusal,
     dropped_pins_sentence,
+    look_alike_card_reason,
     lost_card_reason,
     no_gpu_reason,
     placement_from_spec,
@@ -2806,7 +2807,7 @@ def _launch_for(
 ) -> InstanceLaunch:
     """The launch for one instance that has the machine to itself, caches sized.
 
-    Raises :class:`CardNotListedError` when the engine lists a planned card as another card.
+    Raises :class:`CardNotListedError` when the engine cannot be shown to list a planned card.
     """
     draft = _draft_launch(
         plan,
@@ -2879,7 +2880,7 @@ def _draft_launch(
 ) -> _LaunchDraft:
     """Build the launch draft (argv + device-pinning env) for one planned instance.
 
-    Raises :class:`CardNotListedError` when the engine lists a planned card as another card.
+    Raises :class:`CardNotListedError` when the engine cannot be shown to list a planned card.
     """
     planned = tuple(by_index[i] for i in plan.devices)
     chosen = _in_engine_reading(planned, engine, plan.role)
@@ -4010,7 +4011,33 @@ def _same_card(old: FleetDevice, new: FleetDevice) -> bool:
         return old.uuid == new.uuid
     if old.pci and new.pci:
         return old.pci == new.pci
-    return old.name == new.name and abs(old.total_bytes - new.total_bytes) <= _SAME_CARD_WINDOW
+    return _reads_alike(old, new.name, new.total_bytes)
+
+
+def _reads_alike(card: FleetDevice, name: str, total_bytes: int) -> bool:
+    """Whether a card of *name* and *total_bytes* reads like *card*."""
+    return card.name == name and abs(card.total_bytes - total_bytes) <= _SAME_CARD_WINDOW
+
+
+def _told_apart(
+    card: FleetDevice,
+    hit: FleetDevice,
+    planned: Sequence[FleetDevice],
+    listed: Sequence[FleetDevice],
+) -> bool:
+    """Whether *hit* of the *listed* cards cannot stand for a card outside *planned*.
+
+    A role that takes every card reading like *card* can have their free figures exchanged.
+    """
+    if (card.uuid and hit.uuid) or (card.pci and hit.pci):
+        return True
+    if (card.from_loader, card.backend, card.index) == (hit.from_loader, hit.backend, hit.index):
+        return True
+    held = sum(_reads_alike(card, other.name, other.total_bytes) for other in planned)
+    if sum(_reads_alike(card, other.name, other.total_bytes) for other in listed) > held:
+        return False
+    host = vulkan_adapters_of(None)
+    return sum(_reads_alike(card, other.device_name, other.vram_bytes) for other in host) <= held
 
 
 def _matched(old: tuple[FleetDevice, ...], new: Sequence[FleetDevice]) -> list[FleetDevice | None]:
@@ -4119,7 +4146,7 @@ def _no_device_pin(engine: EngineAdapter) -> tuple[str, ...]:
 
 
 class CardNotListedError(ProviderError):
-    """A role was planned on a card that its engine lists as another card, or not at all."""
+    """A role was planned on a card that its engine cannot be shown to list."""
 
 
 def _in_engine_reading(
@@ -4129,7 +4156,8 @@ def _in_engine_reading(
 
     An engine that lists no card reads none of its own, so the cards stay as given. Raises
     :class:`CardNotListedError`, worded as the refusal of *role*, when it lists some cards
-    but not one of these: its pin would name another card. Every launch passes through here.
+    but not one of these, or nothing tells one of these from a card outside *devices* that
+    reads like it: its pin could name another card. Every launch passes through here.
     """
     probe = _current_plan_probe(engine)
     if probe is None or not probe.devices:
@@ -4139,7 +4167,15 @@ def _in_engine_reading(
     if unseen:
         listed = [d.index for d in probe.devices]
         raise CardNotListedError(unseen_card_reason(role, engine.name, unseen, listed))
-    return tuple(hit for hit in hits if hit is not None)
+    paired = tuple(hit for hit in hits if hit is not None)
+    alike = [
+        card.index
+        for card, hit in zip(devices, paired, strict=True)
+        if not _told_apart(card, hit, devices, probe.devices)
+    ]
+    if alike:
+        raise CardNotListedError(look_alike_card_reason(role, engine.name, alike))
+    return paired
 
 
 def _reserved_by_engine_index(

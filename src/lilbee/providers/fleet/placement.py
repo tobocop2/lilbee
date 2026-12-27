@@ -1522,6 +1522,16 @@ def unseen_card_reason(
     )
 
 
+def look_alike_card_reason(role: WorkerRole, engine: str, alike: Sequence[int]) -> str:
+    """The sentence for *role* on the *alike* devices that nothing tells from another card."""
+    return (
+        f"{role.value} is placed on {_device_phrase(alike)}, but this computer has cards "
+        f"that lilbee cannot tell apart, so it does not know which card the {engine} engine "
+        f"would use. Set the {role.value} target to cpu, or use llama.cpp with a GGUF model "
+        "for every role."
+    )
+
+
 def no_gpu_reason(role: WorkerRole, engine: str) -> str:
     """The sentence for *role* on an *engine* that has no GPU it can use."""
     return (
