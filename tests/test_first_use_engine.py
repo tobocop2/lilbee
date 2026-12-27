@@ -27,7 +27,12 @@ from lilbee.cli.tui import engine_commands
 from lilbee.core.config import Config, cfg
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet import binary as binary_mod
-from lilbee.providers.fleet import engine_manifest, first_use, tool_install
+from lilbee.providers.fleet import (
+    engine_diagnostics,
+    engine_manifest,
+    first_use,
+    tool_install,
+)
 from lilbee.providers.fleet.binary import (
     EngineTool,
     resolve_engine_tool,
@@ -1169,3 +1174,60 @@ def test_a_pack_with_no_published_digest_is_not_named(
     monkeypatch.setattr(engine_manifest, "MANIFESTS", {})
     assert _llama_differs() == [False]
     assert engine_service.engine_list().notice is None
+
+
+@pytest.mark.parametrize(
+    ("release", "package_step"),
+    [
+        ({"ID": "arch"}, " Install the package libxml2-legacy (sudo pacman -S libxml2-legacy)."),
+        ({"ID": "ubuntu", "ID_LIKE": "debian"}, ""),
+        (None, ""),
+    ],
+    ids=["arch", "ubuntu", "no-release-file"],
+)
+def test_the_llama_cpp_install_names_a_missing_library(
+    release: dict[str, str] | None,
+    package_step: str,
+    fetched,
+    released,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def os_release() -> dict[str, str]:
+        if release is None:
+            raise OSError("no os-release file")
+        return release
+
+    monkeypatch.setattr(engine_diagnostics.platform, "freedesktop_os_release", os_release)
+    monkeypatch.setattr(
+        engine_diagnostics,
+        "ldd_output",
+        lambda _binary, _env: "\tlibxml2.so.2 => not found\n",
+    )
+
+    result = CliRunner().invoke(cli_app, ["engine", "install", "llama.cpp"])
+
+    assert result.exit_code == 0, result.output
+    sentence = "This computer does not have the library libxml2.so.2, which the engine needs."
+    assert f"{sentence}{package_step}" in " ".join(result.output.split())
+
+
+def test_the_libraries_are_read_on_linux_only(
+    fetched, released, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built = engine_service.install(EngineName.LLAMA.value)
+    windows = collect(system="Windows", machine="AMD64", cpu_info={}, nvidia=None)
+    monkeypatch.setattr(runnable, "session_host", lambda: windows)
+    monkeypatch.setattr(
+        engine_diagnostics, "ldd_output", lambda _binary, _env: "\tmsys.dll => not found\n"
+    )
+
+    assert engine_service._missing_library_note(LLAMA, built) == built
+
+
+def test_an_install_with_every_library_adds_no_note(
+    fetched, released, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        engine_diagnostics, "ldd_output", lambda _binary, _env: "\tlibc.so.6 => /l (0x1)\n"
+    )
+    assert engine_service.install(EngineName.LLAMA.value).note == ""

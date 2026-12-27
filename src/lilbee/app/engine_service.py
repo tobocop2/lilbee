@@ -46,6 +46,7 @@ from lilbee.providers.fleet.binary import (
     packs_supply_server,
     wheel_supplies_server,
 )
+from lilbee.providers.fleet.engine_diagnostics import library_package_step, missing_libraries
 from lilbee.providers.fleet.engine_manifest import UnsupportedOsError, cell_key, host_cell
 from lilbee.providers.fleet.engine_store import (
     BuildStamp,
@@ -86,6 +87,7 @@ from lilbee.providers.fleet.engines.host_gate import PASS, HostGate
 from lilbee.providers.fleet.engines.llama import LLAMA, pack_backend
 from lilbee.providers.fleet.engines.llama_build import ServerBuild, server_build
 from lilbee.providers.fleet.engines.proof import experimental_clause, experimental_devices
+from lilbee.providers.fleet.host_caps import HostOS
 from lilbee.providers.fleet.placement_spec import PlacementSpec
 from lilbee.providers.fleet.tool_install import TOOL_REFUSALS, TOOLS, install_tool
 from lilbee.providers.model_ref import routes_to_native_model
@@ -1099,6 +1101,33 @@ def install(
         raise EngineInstallRefusedError(str(exc)) from exc
 
 
+def _missing_library_note(adapter: EngineAdapter, built: InstalledBuild) -> InstalledBuild:
+    """*built* with a note that names each library its server cannot load on this computer."""
+    # Only the Linux ldd reads the libraries the loader takes; an ldd elsewhere does not.
+    if runnable.session_host().os is not HostOS.LINUX:
+        return built
+    wanted = (built.engine, built.version, built.backend)
+    server = next(
+        (
+            found.binary
+            for found in EngineStore(engines_root(cfg.models_dir)).installed()
+            if (found.engine, found.version, found.backend) == wanted
+        ),
+        None,
+    )
+    if server is None:
+        return built
+    missing = missing_libraries(server, {**os.environ, **adapter.runtime_env(server)})
+    if not missing:
+        return built
+    noun = "library" if len(missing) == 1 else "libraries"
+    sentence = (
+        f"This computer does not have the {noun} {', '.join(missing)}, which the engine needs."
+        f"{library_package_step(missing)}"
+    )
+    return replace(built, note=f"{built.note} {sentence}".lstrip())
+
+
 def _install_adapter(
     adapter: EngineAdapter,
     name: str,
@@ -1113,7 +1142,7 @@ def _install_adapter(
             raise EngineRefusedError(_no_pack_reason(name))
         pack = _install_llama_pack(archive, on_update, on_retry, cancel)
         _install_tools(name, pack, on_update, on_retry, cancel)
-        return pack
+        return _missing_library_note(adapter, pack)
     host = refresh_session_host()
     gate = choice.install_answer(adapter, host)
     if not gate.ok:
@@ -1154,7 +1183,7 @@ def _install_adapter(
         raise EngineRefusedError(f"Engine {name} was not installed: {exc}") from exc
     built = InstalledBuild(lock.engine, lock.version, lock.backend, gate.reason)
     _install_tools(name, built, on_update, on_retry, cancel)
-    return built
+    return _missing_library_note(adapter, built)
 
 
 def _install_tools(

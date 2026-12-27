@@ -5992,7 +5992,11 @@ def test_a_missing_library_is_named_without_a_package_hint(monkeypatch, library:
     from pathlib import Path
 
     from lilbee.providers.base import ProviderErrorKind
+    from lilbee.providers.fleet import engine_diagnostics
 
+    monkeypatch.setattr(
+        engine_diagnostics.platform, "freedesktop_os_release", lambda: {"ID": "arch"}
+    )
     _log_stream_returning(monkeypatch, [_LOADER_LINE.format(lib=library)])
     client = _unprobed_client()
     client.engine_log = Path("/logs/embed-0.log")
@@ -6000,6 +6004,26 @@ def test_a_missing_library_is_named_without_a_package_hint(monkeypatch, library:
         client._raise_for_status(_premature_exit_response())
     assert excinfo.value.kind is ProviderErrorKind.MISSING_LIBRARY
     assert str(excinfo.value) == f"The engine needs the library {library}."
+
+
+@pytest.mark.parametrize(
+    ("library", "package"), [("libxml2.so.2", "libxml2-legacy"), ("libdrm.so.2", "libdrm")]
+)
+def test_a_missing_library_is_named_with_its_arch_package_at_launch(
+    monkeypatch, library: str, package: str
+) -> None:
+    from lilbee.providers.fleet import engine_diagnostics
+
+    monkeypatch.setattr(
+        engine_diagnostics.platform, "freedesktop_os_release", lambda: {"ID": "arch"}
+    )
+    _log_stream_returning(monkeypatch, [_LOADER_LINE.format(lib=library)])
+    with pytest.raises(ProviderError) as excinfo:
+        _raise_for_status(_premature_exit_response())
+    assert str(excinfo.value) == (
+        f"The engine needs the library {library}. "
+        f"Install the package {package} (sudo pacman -S {package})."
+    )
 
 
 def test_a_missing_library_is_named_when_the_client_has_no_engine_log(monkeypatch) -> None:
