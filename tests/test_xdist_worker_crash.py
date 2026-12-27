@@ -343,7 +343,7 @@ def test_a_marker_selection_is_not_run_against_the_toy_suite() -> None:
     assert _line_pytest_args(line) == ["-n", "4"]
 
 
-def _toy_run(target: str,tmp_path: Path, *, start_cost_s: float = 0.0) -> tuple[str, int]:
+def _toy_run(target: str, tmp_path: Path, *, start_cost_s: float = 0.0) -> tuple[str, int]:
     """Run the target's pytest arguments against the toy suite, whose one test kills its worker.
 
     The worker count is replaced: the last `-n` on the command line wins.
