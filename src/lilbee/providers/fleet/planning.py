@@ -1018,6 +1018,11 @@ def probed_devices(engine: EngineAdapter) -> tuple[FleetDevice, ...]:
         return ()
 
 
+def known_devices() -> tuple[FleetDevice, ...]:
+    """Devices an earlier read or the fleet plan listed; never probes and never waits."""
+    return _read_device_cache.last_devices() or _plan_probe_store.any_devices()
+
+
 def engine_backend(engine: EngineAdapter) -> EngineBackend:
     """The backend the engine selected, UNKNOWN when it could not be asked.
 
@@ -3449,6 +3454,11 @@ class _ReadDeviceCache:
                 self._at = time.monotonic()
             return self._reading
 
+    def last_devices(self) -> tuple[FleetDevice, ...]:
+        """The devices of the last reading, however old; takes no lock, so never waits."""
+        reading = self._reading
+        return () if reading is None else tuple(reading.devices)
+
     def remember(self, binary: Path, reading: DeviceReading) -> None:
         """Keep *reading*, just taken from *binary*, as the answer inside the TTL."""
         identity = engine_binary_identity(binary)
@@ -3575,6 +3585,11 @@ class _PlanProbeStore:
         """The engine's own snapshot, else any engine's: the clean figures belong to the host."""
         with self._lock:
             return self._probes.get(name) or next(iter(self._probes.values()), None)
+
+    def any_devices(self) -> tuple[FleetDevice, ...]:
+        """The devices of any snapshot, whatever binary it answers for."""
+        with self._lock:
+            return next((probe.devices for probe in self._probes.values()), ())
 
     def captured(self) -> bool:
         with self._lock:

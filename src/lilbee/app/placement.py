@@ -15,6 +15,7 @@ from lilbee.core import settings
 from lilbee.core.config import cfg
 from lilbee.core.security import FileLockUnavailableError
 from lilbee.providers.base import ProviderError, ProviderErrorKind
+from lilbee.providers.fleet.devices import FleetDevice
 from lilbee.providers.fleet.engines.base import EngineAdapter, EngineName
 from lilbee.providers.fleet.gpu_backends.process_memory import HeldMemory
 from lilbee.providers.fleet.groups import class_roles
@@ -32,6 +33,7 @@ from lilbee.providers.fleet.placement_spec import (
 from lilbee.providers.fleet.planning import (
     ResolvedPlacement,
     clear_read_device_cache,
+    known_devices,
     resolve_placement_plan,
 )
 from lilbee.providers.model_ref import parse_model_ref
@@ -260,6 +262,17 @@ def _low_memory_role(
     )
 
 
+def _gpu_info(device: FleetDevice) -> GpuInfo:
+    return GpuInfo(
+        index=device.index,
+        backend=device.backend,
+        label=f"{device.backend}{device.index}",
+        name=device.name,
+        total_bytes=device.total_bytes,
+        free_bytes=device.free_bytes,
+    )
+
+
 def _view(
     resolved: ResolvedPlacement,
     engines: Mapping[WorkerRole, EngineAdapter],
@@ -275,17 +288,7 @@ def _view(
     refused_roles = resolved.unlaunched_roles or resolved.unplaceable_reasons
     if refused_roles and (refusal_kind is None or refusal_kind.is_waiting):
         refusal_kind = PlacementRefusal.REFUSED
-    gpus = tuple(
-        GpuInfo(
-            index=d.index,
-            backend=d.backend,
-            label=f"{d.backend}{d.index}",
-            name=d.name,
-            total_bytes=d.total_bytes,
-            free_bytes=d.free_bytes,
-        )
-        for d in resolved.devices
-    )
+    gpus = tuple(_gpu_info(d) for d in resolved.devices)
     by_role: dict[WorkerRole, RolePlacementView] = {}
     for plan in resolved.instances:
         existing = by_role.get(plan.role)
@@ -424,6 +427,11 @@ def get_placement() -> PlacementView:
     if not reading.adapters:
         return _no_engine_view(reading)
     return _with_held(_logged_placement(reading))
+
+
+def known_gpus() -> tuple[GpuInfo, ...]:
+    """The GPUs already read, memory unknown (0), for a first paint that must not wait."""
+    return tuple(replace(_gpu_info(d), total_bytes=0, free_bytes=0) for d in known_devices())
 
 
 def _with_held(view: PlacementView) -> PlacementView:

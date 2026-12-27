@@ -890,3 +890,56 @@ async def test_a_bracketed_model_badge_renders_as_written(monkeypatch: pytest.Mo
         await pilot.pause()
         rendered = str(p.render())
     assert "chat - odd[/x] [red]m" in rendered
+
+
+@pytest.mark.asyncio
+async def test_panel_shows_new_cards_at_once_and_drops_a_sample_of_an_earlier_list(
+    monkeypatch,
+) -> None:
+    """set_devices paints the rows; a sample of another card list does not replace them."""
+    from lilbee.cli.tui.widgets import gpu_fleet_panel as gfp
+    from lilbee.cli.tui.widgets.gpu_fleet_panel import GpuFleetPanel
+    from lilbee.providers.fleet.gpu_stats import GpuStat
+
+    monkeypatch.setattr(gfp, "probe_gpu_stats", lambda devices: {})
+
+    class _App(LilbeeAppHost):
+        def compose(self):  # type: ignore[no-untyped-def]
+            yield GpuFleetPanel()
+
+    app = _App()
+    async with app.run_test(size=(120, 30)) as pilot:
+        await pilot.pause()
+        panel = app.screen.query_one(GpuFleetPanel)
+        panel.set_devices([GpuStat(0, None, 0, 0)], labels={0: "CUDA0"})  # type: ignore[list-item]
+        removed = {0: GpuStat(0, None, 0, 0), 1: GpuStat(1, None, 0, 0)}
+        for earlier in ({}, removed):
+            panel._apply_stats(earlier, {0: "CUDA0", 1: "CUDA1"}, {}, None)
+        rendered = str(panel.render())
+        assert "CUDA0" in rendered
+        assert "CUDA1" not in rendered
+        assert "0.0/" not in rendered
+
+
+@pytest.mark.asyncio
+async def test_panel_shows_the_cards_at_once_after_a_failed_probe(monkeypatch) -> None:
+    """The same card list replaces the failure message without a sample."""
+    from lilbee.cli.tui.widgets import gpu_fleet_panel as gfp
+    from lilbee.cli.tui.widgets.gpu_fleet_panel import GpuFleetPanel
+    from lilbee.providers.fleet.gpu_stats import GpuStat
+
+    monkeypatch.setattr(gfp, "probe_gpu_stats", lambda devices: {})
+
+    class _App(LilbeeAppHost):
+        def compose(self):  # type: ignore[no-untyped-def]
+            yield GpuFleetPanel()
+
+    app = _App()
+    async with app.run_test(size=(120, 30)) as pilot:
+        await pilot.pause()
+        panel = app.screen.query_one(GpuFleetPanel)
+        cards = [GpuStat(0, None, 0, 0)]
+        panel.set_devices(cards, labels={0: "CUDA0"})  # type: ignore[arg-type]
+        panel.set_probe_failed("no answer")
+        panel.set_devices(cards, labels={0: "CUDA0"})  # type: ignore[arg-type]
+        assert "CUDA0" in str(panel.render())

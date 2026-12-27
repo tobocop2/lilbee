@@ -29,6 +29,7 @@ from lilbee.app import engine_service
 from lilbee.app.placement import (
     PlacementRefusal,
     get_placement,
+    known_gpus,
     preview_placement,
     set_placement,
     wait_chat_ready,
@@ -457,6 +458,7 @@ class FleetBody(MountWhenAttached, Widget):
     def on_mount(self) -> None:
         self._paint_engines()
         self.app.settings_changed_signal.subscribe(self, self._on_settings_changed)
+        self._paint_known_cards()
         self._load_worker()
 
     def _on_settings_changed(self, payload: tuple[str, object]) -> None:
@@ -514,6 +516,12 @@ class FleetBody(MountWhenAttached, Widget):
     ) -> None:
         if option is not None:
             choose_for_model(self.app, view.model, option, role=view.role)
+
+    def _paint_known_cards(self) -> None:
+        """Show the cards already read while the placement loads."""
+        if gpus := known_gpus():
+            panel = self.query_one(_FLEET_PANEL_ID, GpuFleetPanel)
+            panel.set_devices(gpus, labels={g.index: g.label for g in gpus})
 
     @work(thread=True, exit_on_error=False)
     def _load_worker(self) -> None:
