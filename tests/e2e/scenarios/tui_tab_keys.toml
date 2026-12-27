@@ -1,0 +1,165 @@
+# The tab number keys, as the bytes a terminal sends for them: alt and a number with the kitty
+# keyboard protocol, and the Option character without it.
+
+[[scenario]]
+id = "tui-tab-keys:numbers"
+title = "Every tab opens on its number, with and without the kitty keyboard protocol"
+frame = 2
+covers = [
+  "tui-key:LilbeeApp:alt+2:jump_view(2)",
+  "tui-key:LilbeeApp:trade_mark_sign:jump_view(2)",
+  "tui-key:LilbeeApp:alt+3:jump_view(3)",
+  "tui-key:LilbeeApp:pound_sign:jump_view(3)",
+  "tui-key:LilbeeApp:alt+4:jump_view(4)",
+  "tui-key:LilbeeApp:cent_sign:jump_view(4)",
+  "tui-key:LilbeeApp:alt+5:jump_view(5)",
+  "tui-key:LilbeeApp:infinity:jump_view(5)",
+  "tui-key:LilbeeApp:alt+6:jump_view(6)",
+  "tui-key:LilbeeApp:section_sign:jump_view(6)",
+  "tui-key:LilbeeApp:alt+7:jump_view(7)",
+  "tui-key:LilbeeApp:pilcrow_sign:jump_view(7)",
+  "tui-key:LilbeeApp:alt+8:jump_view(8)",
+  "tui-key:LilbeeApp:bullet:jump_view(8)",
+  "tui-key:LilbeeApp:alt+1:jump_view(1)",
+  "tui-key:LilbeeApp:inverted_exclamation_mark:jump_view(1)",
+]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+config = { wiki = true }
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+size = [100, 30]
+[scenario.steps.expect]
+screen_contains = ["1 Chat", "6 Wiki", "8 Sessions"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:\u001b[50;3u"]
+wait_for = "1 Discover"
+timeout = 60
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:\u001b[51;3u"]
+wait_for = "Configuration"
+timeout = 60
+[scenario.steps.expect]
+screen_contains = ["Configuration"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:\u001b[52;3u"]
+wait_for = "Manage profiles"
+timeout = 60
+[scenario.steps.expect]
+screen_contains = ["Manage profiles"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:\u001b[53;3u"]
+wait_for = "Background Tasks"
+timeout = 60
+[scenario.steps.expect]
+screen_contains = ["Background Tasks"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:\u001b[54;3u"]
+wait_for = "Wiki"
+timeout = 60
+[scenario.steps.expect]
+screen_contains = ["Wiki"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:\u001b[55;3u"]
+wait_for = "Placement"
+timeout = 60
+[scenario.steps.expect]
+screen_contains = ["Placement"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:\u001b[56;3u"]
+wait_for = "Filter conversations"
+timeout = 60
+[scenario.steps.expect]
+screen_contains = ["Filter conversations"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:\u001b[49;3u"]
+wait_for = "NORMAL"
+timeout = 60
+[scenario.steps.expect]
+screen_contains = ["NORMAL"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "literal:\u2122"]
+wait_for = "1 Discover"
+timeout = 60
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "literal:\u00a3"]
+wait_for = "Configuration"
+timeout = 60
+[scenario.steps.expect]
+screen_contains = ["Configuration"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "literal:\u00a2"]
+wait_for = "Manage profiles"
+timeout = 60
+[scenario.steps.expect]
+screen_contains = ["Manage profiles"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "literal:\u221e"]
+wait_for = "Background Tasks"
+timeout = 60
+[scenario.steps.expect]
+screen_contains = ["Background Tasks"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "literal:\u00a7"]
+wait_for = "Wiki"
+timeout = 60
+[scenario.steps.expect]
+screen_contains = ["Wiki"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "literal:\u00b6"]
+wait_for = "Placement"
+timeout = 60
+[scenario.steps.expect]
+screen_contains = ["Placement"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "literal:\u2022"]
+wait_for = "Filter conversations"
+timeout = 60
+[scenario.steps.expect]
+screen_contains = ["Filter conversations"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "literal:\u00a1"]
+wait_for = "NORMAL"
+timeout = 60
+[scenario.steps.expect]
+screen_contains = ["NORMAL"]

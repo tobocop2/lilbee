@@ -100,7 +100,7 @@ _JUMP_KEYS = tuple(f"alt+{number}" for number in range(1, len(msg.ALL_NAV_VIEWS)
 _OPTION_CHARACTERS = "¡™£¢∞§¶•"
 
 
-def _jump_bindings(group: Binding.Group) -> list[Binding]:
+def _jump_bindings() -> list[Binding]:
     """Bindings for each tab number, with the footer showing the first of them for all."""
     # priority=True so a focused text field gets no digit from the key. The characters have
     # no priority, so a text field types them.
@@ -115,7 +115,6 @@ def _jump_bindings(group: Binding.Group) -> list[Binding]:
             msg.NAV_JUMP_DESCRIPTION,
             show=number == 1,
             key_display=msg.NAV_JUMP_KEYS,
-            group=group,
             priority=True,
         )
         for number, key in enumerate(_JUMP_KEYS, start=1)
@@ -269,7 +268,7 @@ class LilbeeApp(App[None]):
         # something the tab strip cannot, and nothing else on screen says so.
         Binding("ctrl+g", "toggle_fleet", "Fleet", show=True, priority=True),
         Binding("ctrl+o", "toggle_sessions", "Sessions", show=True, priority=True),
-        *_jump_bindings(_NAV_GROUP),
+        *_jump_bindings(),
         # priority=True so a focused TextArea cannot swallow the bracket
         # under stress (multi-key send-keys etc.); type literal brackets
         # via Shift+[ / Shift+] which produce { / } and bypass these.
