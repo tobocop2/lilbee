@@ -120,27 +120,26 @@ def _follow_low_memory(err: PlainConsole) -> None:
     get_services().provider.add_low_memory_listener(on_short)
 
 
-def wait_for_embed_engine() -> None:
-    """Start a cold embedding engine before a query, and say on stderr when it takes long."""
+@contextlib.contextmanager
+def notice_while_embed_engine_loads(*, uses_embedder: bool) -> Iterator[None]:
+    """Say on stderr when the query inside runs long while the embedding engine still loads."""
     from lilbee.app.services import get_services
-    from lilbee.data.extract.chunk import count_embed_tokens
-    from lilbee.providers.base import ProviderError
     from lilbee.providers.roles import WorkerRole
 
-    if get_services().provider.role_ready(WorkerRole.EMBED):
+    provider = get_services().provider
+    if not uses_embedder or provider.role_ready(WorkerRole.EMBED):
+        yield
         return
-    notice = threading.Timer(
-        ENGINE_LOAD_NOTICE_S,
-        PlainConsole(stderr=True).print,
-        args=(ENGINE_LOAD_MESSAGE,),
-        kwargs={"style": theme.MUTED, "soft_wrap": True},
-    )
+
+    def say() -> None:
+        if not provider.role_ready(WorkerRole.EMBED):
+            PlainConsole(stderr=True).print(ENGINE_LOAD_MESSAGE, style=theme.MUTED, soft_wrap=True)
+
+    notice = threading.Timer(ENGINE_LOAD_NOTICE_S, say)
     notice.daemon = True
     notice.start()
     try:
-        # The query that follows meets the same failure and reports it or falls back.
-        with contextlib.suppress(ProviderError):
-            count_embed_tokens("\n")
+        yield
     finally:
         notice.cancel()
         notice.join()

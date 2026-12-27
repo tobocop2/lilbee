@@ -10,6 +10,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import httpx
 import pytest
@@ -21,17 +22,19 @@ from lilbee.cli import helpers
 from lilbee.cli.commands import search_chat
 from lilbee.core.config import cfg
 from lilbee.data.ingest import pipeline
-from lilbee.providers.base import EngineStalledError, WarmTimeoutError
+from lilbee.providers.base import EngineStalledError, LLMProvider, WarmTimeoutError
 from lilbee.providers.fleet import client as client_mod
 from lilbee.providers.fleet import launch_gate
 from lilbee.providers.fleet.client import LlamaServerClient
 from lilbee.providers.fleet.engines.tei import TEI
 from lilbee.providers.fleet.launch_gate import STALL_MARKER
 from lilbee.providers.roles import WorkerRole
+from lilbee.retrieval.embedder import Embedder
 from lilbee.runtime.cancellation import stop_waits_on, wait_abandoned
 from lilbee.runtime.progress import EngineLoadEvent, EventType, SyncDoneEvent
 from lilbee.server.handlers.ingest import sync_stream
 from tests._starting_engine import StartingEngine
+from tests.conftest import make_mock_services
 
 _MODEL = "m"
 
@@ -405,58 +408,55 @@ class TestAClosedSyncStreamDuringTheLoad:
 
 class TestTheNoticeOfAQuery:
     @staticmethod
-    def _cold_engine(monkeypatch: pytest.MonkeyPatch, count: Callable[[str], int]) -> None:
-        provider = SimpleNamespace(role_ready=lambda _role: False)
-        services = SimpleNamespace(provider=provider)
-        set_services(services)
-        monkeypatch.setattr("lilbee.data.extract.chunk.count_embed_tokens", count)
+    def _engine(monkeypatch: pytest.MonkeyPatch, ready: list[bool]) -> None:
+        provider = SimpleNamespace(role_ready=lambda _role: ready[0])
+        set_services(SimpleNamespace(provider=provider))
+        monkeypatch.setattr(helpers, "ENGINE_LOAD_NOTICE_S", 0.01)
 
     def test_a_slow_load_is_said_on_stderr(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        said = threading.Event()
+        self._engine(monkeypatch, [False])
 
-        def count(_text: str) -> int:
-            said.wait(0.5)
-            return 1
-
-        monkeypatch.setattr(helpers, "ENGINE_LOAD_NOTICE_S", 0.01)
-        self._cold_engine(monkeypatch, count)
-
-        helpers.wait_for_embed_engine()
+        with helpers.notice_while_embed_engine_loads(uses_embedder=True):
+            time.sleep(0.2)
 
         shown = capsys.readouterr()
         assert " ".join(shown.err.split()) == _MESSAGE
         assert shown.out == ""
 
-    def test_a_quick_load_says_nothing(
+    def test_a_quick_query_says_nothing(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        counted: list[str] = []
-        self._cold_engine(monkeypatch, lambda text: counted.append(text) or 1)
+        self._engine(monkeypatch, [False])
+        monkeypatch.setattr(helpers, "ENGINE_LOAD_NOTICE_S", 60.0)
 
-        helpers.wait_for_embed_engine()
+        with helpers.notice_while_embed_engine_loads(uses_embedder=True):
+            pass
 
-        assert counted == ["\n"]
         assert capsys.readouterr().err == ""
 
-    def test_a_failed_load_is_left_to_the_query(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        def count(_text: str) -> int:
-            raise WarmTimeoutError("slow", wait_s=1.0)
+    def test_an_engine_that_loaded_in_time_gets_no_notice(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        ready = [False]
+        self._engine(monkeypatch, ready)
 
-        self._cold_engine(monkeypatch, count)
+        with helpers.notice_while_embed_engine_loads(uses_embedder=True):
+            ready[0] = True
+            time.sleep(0.2)
 
-        helpers.wait_for_embed_engine()
+        assert capsys.readouterr().err == ""
 
-    def test_a_ready_engine_gets_no_request(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        services = SimpleNamespace(provider=SimpleNamespace(role_ready=lambda _role: True))
-        set_services(services)
-        monkeypatch.setattr(
-            "lilbee.data.extract.chunk.count_embed_tokens",
-            lambda _text: pytest.fail("counted"),
-        )
+    @pytest.mark.parametrize(("ready", "uses_embedder"), [(True, True), (False, False)])
+    def test_a_query_with_nothing_to_load_starts_no_timer(
+        self, monkeypatch: pytest.MonkeyPatch, ready: bool, uses_embedder: bool
+    ) -> None:
+        self._engine(monkeypatch, [ready])
+        monkeypatch.setattr(helpers.threading, "Timer", lambda *_a, **_k: pytest.fail("timer"))
 
-        helpers.wait_for_embed_engine()
+        with helpers.notice_while_embed_engine_loads(uses_embedder=uses_embedder):
+            pass
 
 
 _ANSWER = SimpleNamespace(
@@ -475,19 +475,24 @@ class TestAQueryCommandSaysTheModelLoads:
         self, monkeypatch: pytest.MonkeyPatch, command: str
     ) -> None:
         said = threading.Event()
+
+        def slow(answer: object) -> object:
+            said.wait(0.5)
+            return answer
+
         searcher = SimpleNamespace(
-            search_report=lambda *_args, **_kwargs: SimpleNamespace(rows=[], degraded=[]),
-            ask_raw=lambda *_args, **_kwargs: _ANSWER,
+            search_report=lambda *_args, **_kwargs: slow(SimpleNamespace(rows=[], degraded=[])),
+            ask_raw=lambda *_args, **_kwargs: slow(_ANSWER),
+            skip_retrieval=lambda: False,
         )
         services = SimpleNamespace(
-            searcher=searcher, provider=SimpleNamespace(role_ready=lambda _role: False)
+            searcher=searcher,
+            embedder=SimpleNamespace(embedding_available=lambda: True),
+            provider=SimpleNamespace(role_ready=lambda _role: False),
         )
         set_services(services)
         monkeypatch.setattr(search_chat, "_prepare_ask", lambda **_kwargs: None)
         monkeypatch.setattr(helpers, "ENGINE_LOAD_NOTICE_S", 0.01)
-        monkeypatch.setattr(
-            "lilbee.data.extract.chunk.count_embed_tokens", lambda _text: said.wait(0.5)
-        )
         monkeypatch.setattr(cfg, "json_mode", False)
 
         result = CliRunner().invoke(cli_app, ["--json", command, "Where is nectar?"])
@@ -495,3 +500,32 @@ class TestAQueryCommandSaysTheModelLoads:
         assert result.exit_code == 0, result.output
         assert json.loads(result.stdout)["command"] == command
         assert " ".join(result.stderr.split()) == _MESSAGE
+
+
+class TestAStalledEngineIsStartedOnceByAQuery:
+    @pytest.mark.parametrize("command", ["search", "ask"])
+    def test_the_command_asks_the_engine_once_and_reports_the_stall(
+        self, monkeypatch: pytest.MonkeyPatch, command: str
+    ) -> None:
+        requests: list[str] = []
+
+        def stalled(*_args: object, **_kwargs: object) -> object:
+            requests.append(command)
+            raise EngineStalledError("The engine stopped making progress.", wait_s=1.0)
+
+        monkeypatch.setattr(Embedder, "embedding_available", lambda _self: True)
+        monkeypatch.setattr(cfg, "json_mode", False)
+        provider = MagicMock(spec=LLMProvider)
+        provider.embed_token_cap.return_value = None
+        provider.chat.return_value = SimpleNamespace(text="", content="")
+        provider.role_ready.return_value = False
+        provider.count_tokens.side_effect = stalled
+        provider.embed.side_effect = stalled
+        set_services(make_mock_services(provider=provider, embedder=Embedder(cfg, provider)))
+        monkeypatch.setattr(search_chat, "_prepare_ask", lambda **_kwargs: None)
+
+        result = CliRunner().invoke(cli_app, ["--json", command, "Where is nectar?"])
+
+        assert result.exit_code == 1, f"{result.output}{result.exception!r}"
+        assert "stopped making progress" in json.loads(result.stdout)["error"]
+        assert len(requests) == 1
