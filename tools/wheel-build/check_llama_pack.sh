@@ -42,8 +42,17 @@ unresolved() {  # server
   if grep 'not found' <<< "${libs}"; then refuse "llama-server has an unresolved library"; fi
 }
 
+# The engine loads the best of these modules that the CPU of the host runs.
+X86_CPU_VARIANTS="x64 sse42 sandybridge ivybridge piledriver haswell skylakex cannonlake cascadelake icelake"
+X86_CPU_VARIANTS="${X86_CPU_VARIANTS} cooperlake zen4 alderlake sapphirerapids"
+
 cpu_libraries() {  # bindir
-  test "$(find "$1" \( -name 'libggml-cpu-*.so' -o -name 'ggml-cpu-*.dll' \) | wc -l)" -ge 2
+  local bindir="$1" variant name prefix=libggml-cpu- suffix=.so
+  if [ "${os}" = Windows ]; then prefix=ggml-cpu- suffix=.dll; fi
+  for variant in ${X86_CPU_VARIANTS}; do
+    name="${prefix}${variant}${suffix}"
+    test -f "${bindir}/${name}" || refuse "pack lacks the CPU library ${name}"
+  done
 }
 
 check_files() {  # bindir
@@ -93,7 +102,6 @@ bundled_licences() {  # bindir
 check_openvino() {  # bindir
   local bindir="$1" plugin version year minor patch suffix found
   test -f "${bindir}/libggml-openvino.so" || refuse "pack lacks the OpenVINO backend library libggml-openvino.so"
-  cpu_libraries "${bindir}"
   for plugin in intel_cpu intel_gpu intel_npu auto hetero; do
     test -f "${bindir}/libopenvino_${plugin}_plugin.so" || refuse "pack lacks the OpenVINO ${plugin} plugin"
   done
@@ -111,18 +119,17 @@ check_openvino() {  # bindir
 
 check_backend() {  # bindir
   local bindir="$1" lic dll
+  # The macOS pack is arm64, which has one CPU library. Every other pack is x86.
+  if [ "${os}" != macOS ]; then cpu_libraries "${bindir}"; fi
   if [ "${BACKEND}" = cpu ] && [ "${os}" = Linux ]; then
-    cpu_libraries "${bindir}"
     unresolved "${bindir}/llama-server"
     bash "${tools}/wheel-build/check_glibc_floor.sh" "${bindir}"
   fi
   if [ "${BACKEND}" = vulkan ]; then
     if [ "${os}" = Windows ]; then
       test -f "${bindir}/ggml-vulkan.dll"
-      cpu_libraries "${bindir}"
     else
       test -f "${bindir}/libggml-vulkan.so"
-      cpu_libraries "${bindir}"
       if find "${bindir}" -name 'libvulkan*' | grep .; then refuse "the Vulkan loader must stay with the host"; fi
       unresolved "${bindir}/llama-server"
       bash "${tools}/wheel-build/check_glibc_floor.sh" "${bindir}"
@@ -131,7 +138,6 @@ check_backend() {  # bindir
   if [ "${BACKEND}" = rocm ]; then
     test -f "${bindir}/libggml-hip.so"
     test -d "${bindir}/rocblas/library"
-    cpu_libraries "${bindir}"
     for lic in hsa-rocr comgr hip-runtime-amd rocblas hipblas hipblaslt rocm-llvm roctracer rocprofiler-register; do
       packed "licenses/LICENSE-ROCm-${lic}" "pack lacks the ${lic} licence"
     done
@@ -156,7 +162,6 @@ check_backend() {  # bindir
       # The NVIDIA files must match the toolkit's files byte for byte (EULA 2.3).
       (cd "${bindir}" && sha256sum -c "${root}/cuda-libs.sha256")
       test -f "${bindir}/libggml-cuda.so"
-      cpu_libraries "${bindir}"
       unresolved "${bindir}/llama-server"
     fi
   fi

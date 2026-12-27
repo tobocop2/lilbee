@@ -37,6 +37,23 @@ tool() {  # name line...
   ! grep -q '^go ' "${CMAKE_LOG}"
 }
 
+@test "the Windows dispatch build takes its CPU libraries from a clang build of ggml" {
+  tool uname 'if [ "${1-}" = -m ]; then echo x86_64; else echo MINGW64_NT-10.0; fi'
+  tool cmake 'case "$1" in' \
+    '-S) echo "$*" >> "${CMAKE_LOG}" ;;' \
+    '--build) echo "$*" >> "${CMAKE_LOG}"; mkdir -p "$2/bin"; by="${2##*/}"' \
+    '  if [ "${by}" = cpu-build ]; then for v in x64 zen4; do echo "${by}" > "$2/bin/ggml-cpu-${v}.dll"; done' \
+    '  else printf "#!/bin/sh\nexit 0\n" > "$2/bin/llama-server"; chmod +x "$2/bin/llama-server"; echo "${by}" > "$2/bin/ggml-cpu-x64.dll"; fi ;;' \
+    'esac'
+  export BACKEND=cpu RUNNER_OS=Windows
+  ENGINE_SERVER_ONLY=1 run bash "${ROOT}/tools/wheel-build/build_llama_server.sh"
+  [ "$status" -eq 0 ]
+  [ "$(cat "${PKG_BIN}/ggml-cpu-x64.dll")" = cpu-build ]
+  [ "$(cat "${PKG_BIN}/ggml-cpu-zen4.dll")" = cpu-build ]
+  grep -q -- "cpu-build -G Ninja .*-DCMAKE_TOOLCHAIN_FILE=.*/cmake/x64-windows-llvm.cmake .*-DGGML_OPENMP=OFF" "${CMAKE_LOG}"
+  grep -q -- "cpu-build --target ggml " "${CMAKE_LOG}"
+}
+
 @test "the server-only build on Windows leaves the Visual C++ runtime to the pack recipe" {
   tool uname 'if [ "${1-}" = -m ]; then echo x86_64; else echo MINGW64_NT-10.0; fi'
   printf '%s\n' 'echo "runtime-bundled" >> "${CMAKE_LOG}"' > "${ROOT}/tools/wheel-build/bundle_windows_runtime.sh"

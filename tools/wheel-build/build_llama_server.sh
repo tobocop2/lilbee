@@ -151,6 +151,22 @@ while IFS= read -r -d '' lib; do
 done < <(find "${src}/server-build" \( -name CMakeFiles -o -name CMakeScratch -o -path '*vulkan-shaders-gen-prefix*' \) -prune -o \
   \( -type f -o -type l \) \( -name '*.so' -o -name '*.so.*' -o -name '*.dylib' -o -name '*.dll' \) -print0)
 
+# MSVC leaves five x86 CPU variants out of GGML_CPU_ALL_VARIANTS, so clang builds the CPU modules of a Windows
+# dispatch build. It needs the GNU-like driver (clang-cl counts as MSVC) and, as on Linux, no OpenMP runtime.
+case "$(uname -s)" in
+  MINGW* | MSYS* | CYGWIN*)
+    if [[ "${CMAKE_ARGS}" == *"-DGGML_CPU_ALL_VARIANTS=ON"* ]]; then
+      cmake -S "${llama_src}" -B "${src}/cpu-build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_TOOLCHAIN_FILE="${llama_src}/cmake/x64-windows-llvm.cmake" -DBUILD_SHARED_LIBS=ON \
+        -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_OPENMP=OFF \
+        -DLLAMA_BUILD_COMMON=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_TOOLS=OFF \
+        -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF
+      cmake --build "${src}/cpu-build" --target ggml -j "${build_jobs}"
+      cp "${src}/cpu-build/bin/"ggml-cpu-*.dll "${pkg_bin_dir}/"
+    fi
+    ;;
+esac
+
 # cmake ignores an unknown -D, and a variant-less fallback would carry the build
 # host's AVX2. Verify the dispatch modules actually exist on every dispatch cell.
 if [[ "${CMAKE_ARGS}" == *"-DGGML_CPU_ALL_VARIANTS=ON"* ]]; then
