@@ -447,9 +447,10 @@ class TestRecord:
     def test_a_recorded_file_that_changed_stays(self, own: Path, layout: str) -> None:
         entry = _older(own, _Q4, _weights("q4"), layout=layout)
         note_transfer(own, entry)
-        entry.unlink()
-        _entry(own, _Q4, _weights("q4"), layout=layout)
-        os.utime(entry, ns=(1, 1), follow_symlinks=False)
+        recorded = entry.lstat().st_mtime_ns
+        while entry.lstat().st_mtime_ns == recorded:
+            entry.unlink()
+            _entry(own, _Q4, _weights("q4"), layout=layout)
 
         removed, gone = _remove(own)
 
