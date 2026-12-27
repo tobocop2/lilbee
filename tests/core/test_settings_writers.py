@@ -17,11 +17,13 @@ def test_eight_processes_writing_keys_lose_none(tmp_path: Path) -> None:
         subprocess.Popen(
             [sys.executable, "-c", WRITE.format(root=str(tmp_path), key=f"x{i}", value=i)],
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
             stdin=subprocess.DEVNULL,
         )
         for i in range(WRITERS)
     ]
-    assert [process.wait(timeout=120) for process in processes] == [0] * WRITERS
+    errors = [process.communicate(timeout=120)[1] for process in processes]
+    codes = [process.returncode for process in processes]
+    assert codes == [0] * WRITERS, b"\n".join(errors).decode(errors="replace")
     written = tomllib.loads((tmp_path / "config.toml").read_text(encoding="utf-8"))
     assert written == {f"x{i}": i for i in range(WRITERS)}

@@ -862,23 +862,30 @@ async def _open_settings(pilot, app) -> TabbedContent:
     return app.screen.query_one("#settings-tabs", TabbedContent)
 
 
+# Walking every pane in one test takes too long on a busy host, so each case takes
+# every _PANE_SHARDS-th step of the walk.
+_PANE_SHARDS = 3
+
+
 class TestPaneKeyboardAccess:
-    async def test_greater_than_walks_every_tab_then_reaches_presets_then_wraps(self):
+    @pytest.mark.parametrize("shard", range(_PANE_SHARDS))
+    async def test_greater_than_walks_every_tab_then_reaches_presets_then_wraps(self, shard):
         app = _ChatApp()
         async with app.run_test(size=(120, 40)) as pilot:
             tabs = await _open_settings(pilot, app)
             groups = list(app.screen._pane_groups)
             pane_ids = list(app.screen._pane_ids)
             assert len(groups) > 1 and tabs.active == pane_ids[0]
-            seen = [tabs.active]
-            for _ in pane_ids[1:]:
-                await pilot.press(">")
-                assert await wait_until(pilot, lambda: tabs.active != seen[-1])
-                seen.append(tabs.active)
             # Engines sits right after the first group, Models; Presets is last.
-            assert seen[1:] == [groups[0], ENGINES_PANE_ID, *groups[1:], PRESETS_PANE_ID]
-            await pilot.press(">")
-            assert await wait_until(pilot, lambda: tabs.active == pane_ids[0])
+            assert pane_ids[1:] == [groups[0], ENGINES_PANE_ID, *groups[1:], PRESETS_PANE_ID]
+            for step in range(len(pane_ids))[shard::_PANE_SHARDS]:
+                start, after = pane_ids[step], pane_ids[(step + 1) % len(pane_ids)]
+                tabs.active = start
+                assert await wait_until(pilot, lambda start=start: tabs.active == start)
+                await pilot.press(">")
+                assert await wait_until(pilot, lambda after=after: tabs.active == after), (
+                    f"> from {start} left {tabs.active}, not {after}"
+                )
 
     async def test_less_than_from_the_first_tab_reaches_presets(self):
         app = _ChatApp()

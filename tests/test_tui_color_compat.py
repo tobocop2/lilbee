@@ -368,30 +368,39 @@ def _screen_kwargs(cls_name: str) -> dict:
     }.get(cls_name, {})
 
 
+# Filling every settings pane in one test takes too long on a busy host, so each settings
+# case fills every _SETTINGS_SHARDS-th pane.
+_SETTINGS_SHARDS = 4
+
 # Every screen and modal the TUI can put on the stack. Chat is pushed explicitly
 # like the rest: the test host skips the on_mount that installs it, so relying on
 # the default screen audits a bare Screen with no widgets on it at all.
 _SCREENS = [
-    pytest.param("lilbee.cli.tui.screens.chat", "ChatScreen", id="chat"),
-    pytest.param("lilbee.cli.tui.screens.catalog", "CatalogScreen", id="catalog"),
-    pytest.param("lilbee.cli.tui.screens.settings", "SettingsScreen", id="settings"),
-    pytest.param("lilbee.cli.tui.screens.task_center", "TaskCenter", id="tasks"),
-    pytest.param("lilbee.cli.tui.screens.fleet", "FleetScreen", id="fleet"),
-    pytest.param("lilbee.cli.tui.screens.sessions", "SessionsScreen", id="sessions"),
-    pytest.param("lilbee.cli.tui.screens.memories", "MemoriesScreen", id="memories"),
-    pytest.param("lilbee.cli.tui.screens.status", "StatusScreen", id="status"),
-    pytest.param("lilbee.cli.tui.screens.wiki", "WikiScreen", id="wiki"),
-    pytest.param("lilbee.cli.tui.screens.wiki_drafts", "WikiDraftsScreen", id="wiki-drafts"),
-    pytest.param("lilbee.cli.tui.screens.startup_gate", "StartupGate", id="startup-gate"),
-    pytest.param("lilbee.cli.tui.screens.command_palette", "LilbeeCommandPalette", id="palette"),
-    pytest.param("lilbee.cli.tui.widgets.confirm_dialog", "ConfirmDialog", id="confirm"),
-    pytest.param("lilbee.cli.tui.widgets.notice_dialog", "NoticeDialog", id="notice"),
-    pytest.param("lilbee.cli.tui.widgets.crawl_dialog", "CrawlDialog", id="crawl"),
-    pytest.param(
-        "lilbee.cli.tui.widgets.slash_command_catalog", "SlashCommandCatalog", id="slash-catalog"
+    pytest.param("lilbee.cli.tui.screens.chat", "ChatScreen", 0, id="chat"),
+    pytest.param("lilbee.cli.tui.screens.catalog", "CatalogScreen", 0, id="catalog"),
+    *(
+        pytest.param(
+            "lilbee.cli.tui.screens.settings", "SettingsScreen", shard, id=f"settings-{shard}"
+        )
+        for shard in range(_SETTINGS_SHARDS)
     ),
-    pytest.param("lilbee.cli.tui.screens.model_info", "ModelInfoModal", id="model-info"),
-    pytest.param("lilbee.cli.tui.screens.model_picker", "ModelPickerModal", id="model-picker"),
+    pytest.param("lilbee.cli.tui.screens.task_center", "TaskCenter", 0, id="tasks"),
+    pytest.param("lilbee.cli.tui.screens.fleet", "FleetScreen", 0, id="fleet"),
+    pytest.param("lilbee.cli.tui.screens.sessions", "SessionsScreen", 0, id="sessions"),
+    pytest.param("lilbee.cli.tui.screens.memories", "MemoriesScreen", 0, id="memories"),
+    pytest.param("lilbee.cli.tui.screens.status", "StatusScreen", 0, id="status"),
+    pytest.param("lilbee.cli.tui.screens.wiki", "WikiScreen", 0, id="wiki"),
+    pytest.param("lilbee.cli.tui.screens.wiki_drafts", "WikiDraftsScreen", 0, id="wiki-drafts"),
+    pytest.param("lilbee.cli.tui.screens.startup_gate", "StartupGate", 0, id="startup-gate"),
+    pytest.param("lilbee.cli.tui.screens.command_palette", "LilbeeCommandPalette", 0, id="palette"),
+    pytest.param("lilbee.cli.tui.widgets.confirm_dialog", "ConfirmDialog", 0, id="confirm"),
+    pytest.param("lilbee.cli.tui.widgets.notice_dialog", "NoticeDialog", 0, id="notice"),
+    pytest.param("lilbee.cli.tui.widgets.crawl_dialog", "CrawlDialog", 0, id="crawl"),
+    pytest.param(
+        "lilbee.cli.tui.widgets.slash_command_catalog", "SlashCommandCatalog", 0, id="slash-catalog"
+    ),
+    pytest.param("lilbee.cli.tui.screens.model_info", "ModelInfoModal", 0, id="model-info"),
+    pytest.param("lilbee.cli.tui.screens.model_picker", "ModelPickerModal", 0, id="model-picker"),
 ]
 
 
@@ -432,8 +441,8 @@ class TestNoPartialBlockBorders:
         ]
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(("module", "cls_name"), _SCREENS)
-    async def test_screen_has_no_partial_block_border(self, module: str, cls_name: str):
+    @pytest.mark.parametrize(("module", "cls_name", "shard"), _SCREENS)
+    async def test_screen_has_no_partial_block_border(self, module: str, cls_name: str, shard: int):
         """Every tab is activated, not just the one the screen opens on.
 
         Textual defers a TabPane's content until the pane is active, so auditing
@@ -471,6 +480,9 @@ class TestNoPartialBlockBorders:
 
                     tabbed = list(app.screen.query(TabbedContent))
                     panes = [pane.id for pane in app.screen.query(TabPane)]
+                    if cls_name == "SettingsScreen":
+                        assert len(panes) >= _SETTINGS_SHARDS
+                        panes = panes[shard::_SETTINGS_SHARDS]
                     for pane_id in panes:
                         tabbed[0].active = pane_id
                         pane = app.screen.query_one(f"#{pane_id}", TabPane)

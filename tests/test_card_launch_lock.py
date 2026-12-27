@@ -40,6 +40,7 @@ CAPACITY = 14704  # MiB free on the T4 of the measured race
 MARGIN = 1024  # the engine's own fit margin
 FIT_TO_ALLOC_S = 0.4  # the window between the fit read and the allocation
 LOAD_S = 0.3  # allocation to healthy
+PEER_WAIT_S = 20.0  # bounds a hang when the other card's load never starts
 START_BUDGET_S = 60.0
 CHAT = (8111, 2500)  # (need MiB, floor MiB the fit may shrink to)
 EMBED_648 = (8034, 2000)
@@ -62,15 +63,18 @@ ap.add_argument("--margin", type=int, required=True)
 ap.add_argument("--fit-delay", type=float, required=True)
 ap.add_argument("--load-delay", type=float, required=True)
 ap.add_argument("--crash", action="store_true")
+ap.add_argument("--peer")  # the card file of a load that must be under way before this one ends
+ap.add_argument("--peer-wait", type=float)
 a = ap.parse_args()
 
 
-def txn(fn):
-    with open(a.card + ".lock", "a+") as lk:
+def txn(fn, card=None):
+    card = card or a.card
+    with open(card + ".lock", "a+") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
-        state = json.load(open(a.card))
+        state = json.load(open(card))
         out = fn(state)
-        json.dump(state, open(a.card, "w"))
+        json.dump(state, open(card, "w"))
         return out
 
 
@@ -126,6 +130,18 @@ class SharedPortServer(HTTPServer):
     allow_reuse_port = True
 
 
+def peer_is_loading():
+    return txn(lambda s: any(e["what"] == "fit" for e in s["events"]), a.peer)
+
+
+if a.peer:
+    give_up = time.monotonic() + a.peer_wait
+    while not peer_is_loading():
+        if time.monotonic() > give_up:
+            print("fake engine: the load on the other card never started", flush=True)
+            sys.exit(4)
+        time.sleep(0.02)
+
 server = SharedPortServer(("127.0.0.1", a.port), Handler)
 txn(lambda s: event(s, "ready"))
 
@@ -154,6 +170,7 @@ class _Spec:
     devices: str | None
     crash: bool = False
     card: str | None = None  # the fake card this launch allocates on, when it pins none
+    peer: str | None = None  # the card whose load must start before this one is healthy
 
 
 @pytest.fixture(autouse=True)
@@ -176,7 +193,7 @@ def procs() -> Iterator[list[subprocess.Popen[str]]]:
             proc.wait()
 
 
-def _launch(spec: _Spec, card: Path, engine: Path) -> InstanceLaunch:
+def _launch(spec: _Spec, card: Path, engine: Path, peer: Path) -> InstanceLaunch:
     argv = [
         sys.executable,
         str(engine),
@@ -197,6 +214,8 @@ def _launch(spec: _Spec, card: Path, engine: Path) -> InstanceLaunch:
     ]
     if spec.crash:
         argv.append("--crash")
+    if spec.peer is not None:
+        argv += ["--peer", str(peer), "--peer-wait", str(PEER_WAIT_S)]
     env = {} if spec.devices is None else {"CUDA_VISIBLE_DEVICES": spec.devices}
     return InstanceLaunch(
         role=spec.role,
@@ -263,7 +282,8 @@ def _start_together(
                     json.dumps({"capacity": CAPACITY, "held": {}, "events": []}), encoding="utf-8"
                 )
             port = ports.enter_context(reserved_port())
-            jobs.append((_launch(spec, cards[key], engine), port))
+            peer = tmp_path / f"card-{spec.peer}.json"
+            jobs.append((_launch(spec, cards[key], engine, peer), port))
         loads: list[_Load | None] = [None] * len(jobs)
         barrier = threading.Barrier(len(jobs))
 
@@ -350,18 +370,17 @@ def test_a_launch_that_exits_at_start_leaves_the_card_to_the_next_launch(
 def test_launches_on_two_cards_load_at_the_same_time(
     tmp_path: Path, procs: list[subprocess.Popen[str]]
 ) -> None:
+    # Neither engine turns healthy before the other has read its card, so a gate that
+    # starts the two loads one after the other fails the first one.
     loads = _start_together(
-        [_Spec(WorkerRole.CHAT, CHAT, "0"), _Spec(WorkerRole.EMBED, EMBED_648, "1")],
+        [
+            _Spec(WorkerRole.CHAT, CHAT, "0", peer="1"),
+            _Spec(WorkerRole.EMBED, EMBED_648, "1", peer="0"),
+        ],
         tmp_path,
         procs,
     )
     assert _failures(loads) == []
-    fit_to_ready = {}
-    for card in ("0", "1"):
-        times = {event["what"]: event["t"] for event in _events(tmp_path, card)}
-        fit_to_ready[card] = (times["fit"], times["ready"])
-    (first_fit, first_ready), (second_fit, second_ready) = fit_to_ready.values()
-    assert min(first_ready, second_ready) - max(first_fit, second_fit) >= FIT_TO_ALLOC_S / 2
 
 
 def test_two_launches_that_pin_no_card_both_answer_health(

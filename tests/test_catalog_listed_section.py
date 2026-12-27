@@ -345,10 +345,10 @@ async def test_the_grid_keeps_the_other_rows_above_the_whole_list(
         assert {r.listed_by for r in listed.rows} == {EngineName.LEMONADE}
         await pilot.press("n")
         await pilot.app.workers.wait_for_complete()
-        await pilot.pause()
-        assert _headings(screen)[-1] == last
         # The count of the other rows leaves the listed rows out.
-        assert msg.CATALOG_GRID_ALL_LOADED.format(count=HUB_ROWS) in _texts(screen)
+        loaded = msg.CATALOG_GRID_ALL_LOADED.format(count=HUB_ROWS)
+        assert await wait_until(pilot, lambda: loaded in _texts(screen), timeout=30.0)
+        assert _headings(screen)[-1] == last
 
 
 async def test_the_list_keeps_the_section_last_when_more_rows_arrive(

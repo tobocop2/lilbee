@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import threading
 from collections.abc import Callable, Iterator
@@ -30,6 +31,8 @@ from tests._lilbee_app_test_host import LilbeeAppHost
 
 SIZES = [(80, 24), (120, 40)]
 WAIT = 5.0
+# A wait on a gate event ends when the event comes; this only bounds a hang.
+HANG_BOUND = 30.0
 
 
 class _Host(LilbeeAppHost):
@@ -392,8 +395,15 @@ class _Gate:
 
     def hold(self) -> None:
         self.entered.set()
-        self.release.wait(timeout=5)
+        # Bounded so a read that moved onto the event loop fails the test and does not hang it.
+        self.release.wait(HANG_BOUND)
         self.done.set()
+
+    def __enter__(self) -> _Gate:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.release.set()
 
 
 async def test_a_slow_older_page_open_never_overwrites_a_newer_one(tmp_path: Path) -> None:
@@ -407,18 +417,18 @@ async def test_a_slow_older_page_open_never_overwrites_a_newer_one(tmp_path: Pat
         return real(root, slug)
 
     app = _Host()
-    with patch.object(browse, "read_page", read):
+    with patch.object(browse, "read_page", read), gate:
         async with app.run_test(size=(120, 40)) as pilot:
             screen = await _open_wiki(app)
             assert await wait_until(pilot, lambda: _shows(screen, "Test Document"), timeout=WAIT)
             screen._display_page("summaries/test-doc")
-            assert await wait_until(pilot, gate.entered.is_set, timeout=WAIT)
+            assert await asyncio.to_thread(gate.entered.wait, HANG_BOUND)
             screen._display_page("synthesis/some-synthesis")
             assert await wait_until(
                 pilot, lambda: _header_shows(screen, "Some Synthesis"), timeout=WAIT
             )
             gate.release.set()
-            assert await wait_until(pilot, gate.done.is_set, timeout=WAIT)
+            assert await asyncio.to_thread(gate.done.wait, HANG_BOUND)
             assert not await comes(pilot, lambda: _header_shows(screen, "Test Document"))
             assert _header_shows(screen, "Some Synthesis")
 
@@ -438,17 +448,17 @@ async def test_a_slow_older_stub_open_never_asks_after_a_newer_open(tmp_path: Pa
         return [s._message for s in app.screen_stack if isinstance(s, ConfirmDialog)]
 
     app = _Host()
-    with patch.object(wiki_mod, "_describe_sources", describe):
+    with patch.object(wiki_mod, "_describe_sources", describe), gate:
         async with app.run_test(size=(120, 40)) as pilot:
             screen = await _open_wiki(app)
             screen._open_stub(old)
-            assert await wait_until(pilot, gate.entered.is_set, timeout=WAIT)
+            assert await asyncio.to_thread(gate.entered.wait, HANG_BOUND)
             screen._open_stub(new)
             assert await wait_until(
                 pilot, lambda: any("Gears" in text for text in asked()), timeout=WAIT
             )
             gate.release.set()
-            assert await wait_until(pilot, gate.done.is_set, timeout=WAIT)
+            assert await asyncio.to_thread(gate.done.wait, HANG_BOUND)
             assert not await comes(pilot, lambda: any("Torque" in text for text in asked()))
             assert "Torque" not in screen.query_one("#wiki-content", Markdown).source
 
@@ -471,15 +481,19 @@ async def test_a_slow_older_wipe_offer_never_asks_after_a_newer_one(tmp_path: Pa
     def titles() -> list[str]:
         return [s._title for s in app.screen_stack if isinstance(s, ConfirmDialog)]
 
-    with patch.object(wiki_mod, "get_services", lambda: services):
+    with patch.object(wiki_mod, "get_services", lambda: services), gate:
         async with app.run_test(size=(120, 40)) as pilot:
             await _open_wiki(app)
             wiki_mod.confirm_wiki_wipe(app, title="Stale", message="m1")
-            assert await wait_until(pilot, gate.entered.is_set, timeout=WAIT)
+            assert await asyncio.to_thread(gate.entered.wait, HANG_BOUND)
             wiki_mod.confirm_wiki_wipe(app, title="Fresh", message="m2")
-            assert await wait_until(pilot, lambda: titles() == ["Fresh"], timeout=WAIT)
+            # The older offer is cancelled and its read still holds; wait for the newer one.
+            newer = [worker for worker in app.workers if not worker.is_cancelled]
+            if newer:
+                await app.workers.wait_for_complete(newer)
+            assert await wait_until(pilot, lambda: titles() == ["Fresh"])
             gate.release.set()
-            assert await wait_until(pilot, gate.done.is_set, timeout=WAIT)
+            assert await asyncio.to_thread(gate.done.wait, HANG_BOUND)
             assert not await comes(pilot, lambda: "Stale" in titles())
             assert titles() == ["Fresh"]
 
@@ -501,6 +515,7 @@ async def test_a_slow_older_diff_never_overwrites_a_newer_one(tmp_path: Path) ->
         patch.object(drafts_mod, "list_drafts", lambda _root: [old, new]),
         patch.object(drafts_mod, "diff_draft", diff),
         patch.object(drafts_mod, "get_services", lambda: services),
+        gate,
     ):
         async with app.run_test(size=(120, 40)) as pilot:
             screen = WikiDraftsScreen()
@@ -509,11 +524,11 @@ async def test_a_slow_older_diff_never_overwrites_a_newer_one(tmp_path: Path) ->
             assert await wait_until(pilot, lambda: table.row_count == 2, timeout=WAIT)
             shown = screen.query_one("#wiki-drafts-diff", Static)
             screen._display_diff(old.slug)
-            assert await wait_until(pilot, gate.entered.is_set, timeout=WAIT)
+            assert await asyncio.to_thread(gate.entered.wait, HANG_BOUND)
             screen._display_diff(new.slug)
             assert await wait_until(pilot, lambda: "+new diff" in str(shown.render()), timeout=WAIT)
             gate.release.set()
-            assert await wait_until(pilot, gate.done.is_set, timeout=WAIT)
+            assert await asyncio.to_thread(gate.done.wait, HANG_BOUND)
             assert not await comes(pilot, lambda: "+old diff" in str(shown.render()))
             assert "+new diff" in str(shown.render())
 
@@ -532,15 +547,15 @@ async def test_a_slow_older_drafts_reload_never_overwrites_a_newer_one(tmp_path:
         return [old]
 
     app = _Host()
-    with patch.object(drafts_mod, "list_drafts", scan):
+    with patch.object(drafts_mod, "list_drafts", scan), gate:
         async with app.run_test(size=(120, 40)) as pilot:
             screen = WikiDraftsScreen()
             await app.push_screen(screen)
-            assert await wait_until(pilot, gate.entered.is_set, timeout=WAIT)
+            assert await asyncio.to_thread(gate.entered.wait, HANG_BOUND)
             screen.reload()
             assert await wait_until(pilot, lambda: _row_keys(screen) == [new.slug], timeout=WAIT)
             gate.release.set()
-            assert await wait_until(pilot, gate.done.is_set, timeout=WAIT)
+            assert await asyncio.to_thread(gate.done.wait, HANG_BOUND)
             assert not await comes(pilot, lambda: old.slug in _row_keys(screen))
             assert _row_keys(screen) == [new.slug]
 
