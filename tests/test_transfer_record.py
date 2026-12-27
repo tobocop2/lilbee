@@ -17,6 +17,7 @@ from tests.test_model_file_owner import (  # noqa: F401
     PROJECTOR,
     bytes_left,
     hub,
+    linked_paths,
     pull,
     remove,
 )
@@ -38,7 +39,7 @@ def test_a_record_that_cannot_be_read_or_written_keeps_every_file():
     retries: list[tuple] = []
     pull(on_retry=lambda *heard: retries.append(heard))
     assert retries == []
-    assert remove().kept_files == (PROJECTOR, MODEL)
+    assert remove().kept_files == tuple(sorted(linked_paths(PROJECTOR) + linked_paths(MODEL)))
     assert bytes_left() == set(CONTENT.values())
 
 

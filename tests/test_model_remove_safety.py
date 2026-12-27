@@ -7,7 +7,9 @@ import json
 import logging
 import os
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -65,6 +67,14 @@ def _install(root: Path, filename: str, content: bytes, *, repo: str = _REPO) ->
     ref = f"{repo}/{filename}"
     ModelRegistry(root).resolve(ref)
     return ref
+
+
+def _linked_paths(link: Path, content: bytes) -> list[str]:
+    """A seeded snapshot link, the repo blob entry behind it and the shared-store file."""
+    root, repo_dir = link.parents[3], link.parents[2]
+    xet = hashlib.sha256(b"xet" + content).hexdigest()
+    entry = repo_dir / "blobs" / hashlib.sha256(content).hexdigest()
+    return [str(root / "blobs" / xet[:2] / xet), str(entry), str(link)]
 
 
 def _copy(root: Path, filename: str, content: bytes, *, rev: str = _REV) -> Path:
@@ -426,7 +436,7 @@ class TestOddFolders:
         revision.symlink_to(outside)
         note_transfer(root, revision / _Q4)
 
-        assert ModelRegistry(root).remove(ref).kept_files == (_Q4,)
+        assert ModelRegistry(root).remove(ref).kept_files == (str(revision / _Q4),)
 
         assert (outside / _Q4).read_bytes() == _weights("outside")
 
@@ -528,12 +538,13 @@ class TestGapsOfTheMutationRun:
 
     def test_the_kept_files_of_every_revision_are_named(self, root: Path) -> None:
         ref = _install(root, _Q4, _weights("q4", 1000))
-        _seed_shared_store(root, _MMPROJ, _weights("proj"), repo=_REPO)
-        _seed_shared_store(root, "mmproj-two.gguf", _weights("two"), repo=_REPO, rev=_REV2)
+        one = _seed_shared_store(root, _MMPROJ, _weights("proj"), repo=_REPO)
+        two = _seed_shared_store(root, "mmproj-two.gguf", _weights("two"), repo=_REPO, rev=_REV2)
 
         removed = ModelRegistry(root).remove(ref)
 
-        assert removed == RemovedModel(1000, (_MMPROJ, "mmproj-two.gguf"))
+        kept = _linked_paths(one, _weights("proj")) + _linked_paths(two, _weights("two"))
+        assert removed == RemovedModel(1000, tuple(sorted(kept)))
 
     def test_the_library_log_is_open_again_after_a_removal(self, root: Path) -> None:
         library = logging.getLogger(cache_delete._LIBRARY_DELETE_LOGGER)
@@ -735,19 +746,20 @@ class TestKeptFilesAreNamed:
         from lilbee.cli.app import app
 
         root, ref = installed
-        _seed_shared_store(root, _MMPROJ, _weights("proj", 500), repo=_REPO)
+        kept = _seed_shared_store(root, _MMPROJ, _weights("proj", 500), repo=_REPO)
 
         result = CliRunner().invoke(app, ["model", "rm", ref, "--yes"])
 
         assert result.exit_code == 0, result.output
+        paths = "\n".join(_linked_paths(kept, _weights("proj", 500)))
         said = "".join(result.output.split())
-        assert "".join(msg.CMD_REMOVE_KEPT_FILES.format(names=_MMPROJ).split()) in said
+        assert "".join(msg.CMD_REMOVE_KEPT_FILES.format(paths=paths).split()) in said
 
     async def test_the_terminal_app_names_it(self, installed: tuple[Path, str]) -> None:
         from tests.test_tui_screens import ChatTestApp
 
         root, ref = installed
-        _seed_shared_store(root, _MMPROJ, _weights("proj", 500), repo=_REPO)
+        kept = _seed_shared_store(root, _MMPROJ, _weights("proj", 500), repo=_REPO)
         app = ChatTestApp()
         async with app.run_test(size=(120, 40)) as pilot:
             with patch.object(app.screen, "notify") as notify:
@@ -758,8 +770,207 @@ class TestKeptFilesAreNamed:
 
         assert [c.args[0] for c in notify.call_args_list] == [
             msg.CMD_REMOVE_SUCCESS.format(name=ref),
-            msg.CMD_REMOVE_KEPT_FILES.format(names=_MMPROJ),
+            msg.CMD_REMOVE_KEPT_FILES.format(
+                paths="\n".join(_linked_paths(kept, _weights("proj", 500)))
+            ),
         ]
+
+
+def _nested_name(content: bytes) -> str:
+    """The blob name lilbee 0.6.90 recorded for bytes of the shared store."""
+    xet = hashlib.sha256(b"xet" + content).hexdigest()
+    return f"{xet[:2]}/{xet}"
+
+
+def _earlier_record(root: Path, filename: str, name: str, **changes: Any) -> None:
+    record = replace(_record(_REPO, filename), size_bytes=4096, blob=name, **changes)
+    ModelRegistry(root)._write_manifest(record)
+
+
+def _earlier_version_model(root: Path) -> tuple[str, Path, tuple[str, ...]]:
+    """A model as lilbee 0.6.90 leaves it: its own nested copy and no download record.
+
+    Returns the ref, the copy and the full paths that a removal keeps.
+    """
+    content = _weights("q4")
+    link = _seed_shared_store(root, _Q4, content, repo=_REPO, rev=_REV)
+    copy = _repo_dir(root) / "blobs" / _nested_name(content)
+    copy.parent.mkdir()
+    copy.write_bytes(content)
+    _earlier_record(root, _Q4, _nested_name(content))
+    return f"{_REPO}/{_Q4}", copy, tuple(_linked_paths(link, content))
+
+
+class TestModelOfAnEarlierVersion:
+    """A removal deletes the copy lilbee made; each surface prints where the rest is."""
+
+    def test_the_copy_goes_and_the_rest_stays(
+        self, root: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        ref, copy, kept = _earlier_version_model(root)
+        before = _files(root)
+
+        assert ModelRegistry(root).remove(ref) == RemovedModel(4096, kept)
+
+        gone = set(before) - set(_files(root))
+        assert gone == {copy.relative_to(root).as_posix(), f"manifests/org--model-GGUF/{_Q4}.json"}
+        assert not copy.parent.exists()
+        assert "outside models_dir" not in caplog.text
+
+    def test_a_copy_of_a_shard_goes_too(self, root: Path) -> None:
+        ref, copy, _ = _earlier_version_model(root)
+        shard = _repo_dir(root) / "blobs" / _nested_name(b"shard")
+        shard.parent.mkdir(exist_ok=True)
+        shard.write_bytes(b"12345")
+        _earlier_record(root, _Q4, _nested_name(_weights("q4")), shard_blobs=[_nested_name(b"shard")])
+
+        removed = ModelRegistry(root).remove(ref)
+
+        assert removed is not None and removed.freed_bytes == 4096 + 5
+        assert not shard.exists() and not copy.exists()
+
+    def test_a_model_found_in_the_cache_keeps_every_file(self, root: Path) -> None:
+        content = _weights("q4")
+        link = _seed_shared_store(root, _Q4, content)
+        _earlier_record(root, _Q4, _nested_name(content))
+        before = set(_files(root))
+
+        removed = ModelRegistry(root).remove(f"{_REPO}/{_Q4}")
+
+        assert removed == RemovedModel(0, tuple(_linked_paths(link, content)))
+        assert before - set(_files(root)) == {f"manifests/org--model-GGUF/{_Q4}.json"}
+
+    def test_a_copy_that_another_model_names_stays(self, root: Path) -> None:
+        ref, copy, _ = _earlier_version_model(root)
+        _download(root, _Q8, _weights("q8"))
+        _earlier_record(root, _Q8, _nested_name(_weights("q4")))
+
+        ModelRegistry(root).remove(ref)
+
+        assert copy.read_bytes() == _weights("q4")
+
+    def test_a_link_at_the_nested_path_stays(self, root: Path) -> None:
+        ref, copy, _ = _earlier_version_model(root)
+        target = _repo_dir(root) / "blobs" / "theirs"
+        copy.replace(target)
+        copy.symlink_to(os.path.join("..", "theirs"))
+
+        removed = ModelRegistry(root).remove(ref)
+
+        assert copy.is_symlink() and target.is_file()
+        assert removed is not None and {str(copy), str(target)} <= set(removed.kept_files)
+
+    def test_a_folder_that_leaves_the_blobs_folder_keeps_its_file(
+        self, root: Path, tmp_path: Path
+    ) -> None:
+        ref, copy, _ = _earlier_version_model(root)
+        outside = tmp_path / "elsewhere"
+        copy.parent.rename(outside)
+        copy.parent.symlink_to(outside)
+
+        removed = ModelRegistry(root).remove(ref)
+
+        assert (outside / copy.name).read_bytes() == _weights("q4")
+        assert removed is not None and str(copy) in removed.kept_files
+
+    def test_a_folder_at_the_nested_path_stays(self, root: Path) -> None:
+        ref, copy, _ = _earlier_version_model(root)
+        copy.unlink()
+        copy.mkdir()
+
+        ModelRegistry(root).remove(ref)
+
+        assert copy.is_dir()
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            f"ab/{'c' * 64}",
+            f"ab/ab{'c' * 10}",
+            f"ab/ab{'z' * 62}",
+            f"cd/ab/ab{'c' * 62}",
+        ],
+        ids=["other-prefix", "short", "not-hex", "deeper"],
+    )
+    def test_a_file_of_another_name_form_stays(self, root: Path, name: str) -> None:
+        ref, _, _ = _earlier_version_model(root)
+        other = _repo_dir(root) / "blobs" / name
+        other.parent.mkdir(parents=True, exist_ok=True)
+        other.write_bytes(b"theirs")
+        _earlier_record(root, _Q4, name)
+
+        ModelRegistry(root).remove(ref)
+
+        assert other.read_bytes() == b"theirs"
+
+    def test_a_copy_that_the_model_does_not_name_stays(self, root: Path) -> None:
+        name = _nested_name(b"theirs")
+        other = _repo_dir(root) / "blobs" / name
+        other.parent.mkdir(parents=True)
+        other.write_bytes(b"theirs")
+        link = _repo_dir(root) / "snapshots" / _REV / _Q4
+        link.parent.mkdir(parents=True)
+        link.symlink_to(os.path.relpath(other, link.parent))
+        note_transfer(root, link)
+        ModelRegistry(root)._write_manifest(_record(_REPO, _Q4))
+
+        ModelRegistry(root).remove(f"{_REPO}/{_Q4}")
+
+        assert other.read_bytes() == b"theirs"
+
+    def test_the_command_line(self, root: Path) -> None:
+        from typer.testing import CliRunner
+
+        from lilbee.cli.app import app
+
+        ref, _, kept = _earlier_version_model(root)
+
+        result = CliRunner().invoke(app, ["model", "rm", ref, "--yes"])
+
+        assert result.exit_code == 0, result.output
+        notice = msg.CMD_REMOVE_KEPT_FILES.format(paths="\n".join(kept))
+        assert "".join(notice.split()) in "".join(result.output.split())
+
+    def test_json(self, root: Path) -> None:
+        from typer.testing import CliRunner
+
+        from lilbee.cli.app import app
+
+        ref, _, kept = _earlier_version_model(root)
+
+        result = CliRunner().invoke(app, ["--json", "model", "rm", ref, "--yes"])
+
+        assert json.loads(result.output)["kept_files"] == list(kept)
+
+    def test_mcp(self, root: Path) -> None:
+        from lilbee.mcp_server import model_rm
+
+        ref, _, kept = _earlier_version_model(root)
+
+        assert model_rm(ref)["kept_files"] == list(kept)
+
+    async def test_http(self, root: Path) -> None:
+        from lilbee.server.handlers.models import models_delete
+
+        ref, _, kept = _earlier_version_model(root)
+
+        assert (await models_delete(ref, source="native")).kept_files == list(kept)
+
+    async def test_terminal_app(self, root: Path) -> None:
+        from tests.test_tui_screens import ChatTestApp
+
+        ref, _, kept = _earlier_version_model(root)
+        app = ChatTestApp()
+        async with app.run_test(size=(120, 40)) as pilot:
+            with patch.object(app.screen, "notify") as notify:
+                app.screen._handle_slash(f"/remove {ref}")
+                while app.screen.workers:
+                    await pilot.pause()
+                await pilot.pause()
+
+        assert notify.call_args_list[-1].args[0] == msg.CMD_REMOVE_KEPT_FILES.format(
+            paths="\n".join(kept)
+        )
 
 
 class TestDownloadInProgress:

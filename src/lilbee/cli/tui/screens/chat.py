@@ -1710,8 +1710,8 @@ class ChatScreen(Screen[None]):
             if removed:
                 call_from_thread(self, self.notify, msg.CMD_REMOVE_SUCCESS.format(name=name))
                 if removed.kept_files:
-                    names = ", ".join(removed.kept_files)
-                    notice = msg.CMD_REMOVE_KEPT_FILES.format(names=names)
+                    paths = "\n".join(removed.kept_files)
+                    notice = msg.CMD_REMOVE_KEPT_FILES.format(paths=paths)
                     call_from_thread(self, self.notify, notice, severity="warning")
                 call_from_thread(self, self.app.models_changed_signal.publish, None)
             else:

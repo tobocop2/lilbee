@@ -54,7 +54,7 @@ class DeletionPlan:
     repo_dir: Path
     entries: tuple[Path, ...]
     blobs: tuple[Path, ...]
-    # Files of the model that the plan leaves: no record matches them.
+    # Full paths of the model files that the plan leaves: no record matches them.
     unrecorded: tuple[str, ...] = ()
 
     def execute(self, ref: str) -> int:
@@ -80,14 +80,14 @@ class DeletionPlan:
         return sum(size for path, size in payloads.items() if not os.path.lexists(path))
 
 
-def _payload(entry: Path) -> Path:
-    """The file that holds the bytes of *entry*."""
-    path = entry
+def link_chain(entry: Path) -> list[Path]:
+    """*entry* and each path it links through; the last one holds the bytes."""
+    chain = [entry]
     for _ in range(_MAX_LINK_HOPS):
-        if not path.is_symlink():
+        if not chain[-1].is_symlink():
             break
-        path = Path(os.path.normpath(path.parent / _plain_target(path)))
-    return path
+        chain.append(Path(os.path.normpath(chain[-1].parent / _plain_target(chain[-1]))))
+    return chain
 
 
 def _plain_target(link: Path) -> str:
@@ -106,7 +106,7 @@ def _payloads(entries: Iterable[Path]) -> dict[Path, int]:
     """Size of every file that holds bytes of *entries*, keyed by its path."""
     sizes: dict[Path, int] = {}
     for entry in entries:
-        path = _payload(entry)
+        path = link_chain(entry)[-1]
         if path.is_file():
             sizes[path] = path.stat().st_size
     return sizes
@@ -179,7 +179,7 @@ def _orphaned(root: Path, payloads: dict[Path, int]) -> list[Path]:
     ]
     if not left:
         return []
-    linked = {_payload(link) for link in root.glob("*/blobs/*") if link.is_symlink()}
+    linked = {link_chain(link)[-1] for link in root.glob("*/blobs/*") if link.is_symlink()}
     return [p for p in left if p not in linked]
 
 

@@ -12149,7 +12149,7 @@ async def test_catalog_run_delete_success():
             screen._active_tab_id_cache = "chat"
             screen._refresh_view = lambda: None  # type: ignore[method-assign]
             mock_mgr = MagicMock()
-            mock_mgr.remove.return_value = RemovedModel(0, ("mmproj-model-f16.gguf",))
+            mock_mgr.remove.return_value = RemovedModel(0, ("/m/a.gguf", "/m/b.gguf"))
             with (
                 patch(
                     "lilbee.cli.tui.screens.catalog.get_services",
@@ -12162,7 +12162,7 @@ async def test_catalog_run_delete_success():
                 while screen.workers:
                     await _pilot.pause()
                 mock_mgr.remove.assert_called_once_with("test:latest")
-            kept = msg.CMD_REMOVE_KEPT_FILES.format(names="mmproj-model-f16.gguf")
+            kept = msg.CMD_REMOVE_KEPT_FILES.format(paths="/m/a.gguf\n/m/b.gguf")
             assert kept in [c.args[0] for c in notify.call_args_list]
 
 

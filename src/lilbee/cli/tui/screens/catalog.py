@@ -2578,8 +2578,8 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
             if removed:
                 call_from_thread(self, self.notify, msg.CATALOG_DELETED.format(name=model_name))
                 if removed.kept_files:
-                    names = ", ".join(removed.kept_files)
-                    notice = msg.CMD_REMOVE_KEPT_FILES.format(names=names)
+                    paths = "\n".join(removed.kept_files)
+                    notice = msg.CMD_REMOVE_KEPT_FILES.format(paths=paths)
                     call_from_thread(self, self.notify, notice, severity="warning")
                 # On the app: the user can leave the catalog while the delete runs.
                 call_from_thread(app, app.models_changed_signal.publish, None)

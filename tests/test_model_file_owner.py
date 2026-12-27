@@ -99,6 +99,21 @@ def remove():
     return ModelRegistry(cfg.models_dir).remove(f"{REPO}/{MODEL}")
 
 
+def repo_dir() -> Path:
+    return cfg.models_dir.resolve() / "models--org--model-GGUF"
+
+
+def snapshot_path(name: str) -> str:
+    """The full path a removal names for a file of the main revision."""
+    return str(repo_dir() / "snapshots" / MAIN / name)
+
+
+def linked_paths(name: str) -> tuple[str, str]:
+    """The repo blob of *name* and the snapshot link to it, both named by a removal."""
+    digest = hashlib.sha256(CONTENT[name]).hexdigest()
+    return str(repo_dir() / "blobs" / digest), snapshot_path(name)
+
+
 def bytes_left() -> set[bytes]:
     snapshots = cfg.models_dir.glob("models--*/blobs/*")
     return {p.read_bytes() for p in snapshots if p.is_file()}
@@ -121,7 +136,7 @@ def test_a_file_another_program_downloaded_first_stays_and_is_named(name):
     pull()
     removed = remove()
     assert theirs.read_bytes() == CONTENT[name]
-    assert removed.kept_files == (name,)
+    assert removed.kept_files == linked_paths(name)
     assert bytes_left() == {CONTENT[name]}
 
 
@@ -141,7 +156,7 @@ def test_a_retry_that_finds_the_file_of_another_program_leaves_it(name, hub):
     pull(on_retry=lambda *_: theirs.append(other_program(name)))
     removed = remove()
     assert [path.read_bytes() for path in theirs] == [CONTENT[name]]
-    assert removed.kept_files == (name,)
+    assert removed.kept_files == linked_paths(name)
 
 
 @both
@@ -193,7 +208,7 @@ def test_a_models_folder_behind_a_link_takes_a_pull_and_a_removal(hub, layout):
 def test_a_file_of_another_program_stays_behind_a_link_too(name):
     theirs = other_program(name)
     pull()
-    assert remove().kept_files == (name,)
+    assert remove().kept_files == linked_paths(name)
     assert theirs.read_bytes() == CONTENT[name]
 
 
@@ -231,7 +246,7 @@ def test_a_projector_fetched_again_goes_unless_another_program_brought_it(theirs
     if theirs_first:
         other_program(PROJECTOR)
     refetch()
-    assert remove().kept_files == ((PROJECTOR,) if theirs_first else ())
+    assert remove().kept_files == (linked_paths(PROJECTOR) if theirs_first else ())
     assert bytes_left() == ({CONTENT[PROJECTOR]} if theirs_first else set())
 
 
@@ -243,7 +258,7 @@ def test_without_links_only_the_files_of_lilbee_go(name):
     removed = remove()
     left = {p for p in cfg.models_dir.rglob("*.gguf") if p.is_file()}
     assert left == {theirs}
-    assert removed.kept_files == (name,)
+    assert removed.kept_files == (snapshot_path(name),)
     assert bytes_left() == set()
 
 
@@ -252,7 +267,7 @@ def test_a_model_found_in_the_cache_stays():
     ModelRegistry(cfg.models_dir).resolve(f"{REPO}/{MODEL}")
     removed = remove()
     assert theirs.read_bytes() == CONTENT[MODEL]
-    assert removed.kept_files == (MODEL,)
+    assert removed.kept_files == linked_paths(MODEL)
 
 
 def test_bytes_of_another_program_that_lost_their_link_stay_and_are_named():
@@ -262,5 +277,5 @@ def test_bytes_of_another_program_that_lost_their_link_stay_and_are_named():
     removed = remove()
     digest = hashlib.sha256(CONTENT[MODEL]).hexdigest()
     assert bytes_left() == {CONTENT[MODEL]}
-    assert removed.kept_files == (f"blobs/{digest}",)
+    assert removed.kept_files == (str(repo_dir() / "blobs" / digest),)
     assert removed.freed_bytes == 0

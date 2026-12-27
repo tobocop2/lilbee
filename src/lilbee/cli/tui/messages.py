@@ -312,7 +312,8 @@ CMD_REMOVE_NOT_FOUND = "{name} is not installed"
 CMD_REMOVE_SUCCESS = "Removed {name}"
 CMD_REMOVE_FAILED = "Failed to remove {name}: {error}"
 CMD_REMOVE_KEPT_FILES = (
-    "Kept {names}: lilbee deletes only unchanged files that it downloaded into the models folder."
+    "Kept each file that lilbee has no download record for, or that changed since the download. "
+    "Delete a file below if no other program uses it:\n{paths}"
 )
 PRESET_USAGE = (
     "Use /preset list, /preset add NAME URL --roles ROLES, /preset edit NAME, "

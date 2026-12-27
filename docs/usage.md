@@ -751,8 +751,11 @@ lilbee --json init [path]                      # create a .lilbee/ in a director
 ```
 
 `model rm` deletes the files that lilbee downloaded for the model, even when
-another program uses them from the same model cache. It keeps a file that lilbee did
-not download, or that changed since, and `kept_files` in the output names it.
+another program uses them from the same model cache. It keeps a file with no download
+record, or that changed since the download, and prints its full path (`kept_files` in
+JSON output). Of a model that version 0.6.90 downloaded, the command deletes the copy
+that lilbee made and prints where the other files are. Delete a kept file if no other
+program uses it.
 
 `add` is the most common entry point: files, directories, and URLs all go
 through it, and indexing happens in the same call. Long ops take seconds to

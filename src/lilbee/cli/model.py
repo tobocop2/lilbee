@@ -369,7 +369,9 @@ def rm_cmd(
     """Remove an installed model and the files that lilbee downloaded for it.
 
     A file that lilbee downloaded goes even when another program uses it. A file
-    that lilbee did not download, or that changed since, stays, and the command names it.
+    with no download record, or that changed since, stays, and the command prints its
+    path. Of a model that version 0.6.90 downloaded, the command deletes the copy that
+    lilbee made and prints where the other files are.
     """
     _apply_catalog_overrides(data_dir=data_dir, use_global=use_global)
     src = _parse_source_or_bad_param(source)
@@ -393,7 +395,7 @@ def rm_cmd(
     suffix = f" ({data.freed_gb:.2f} GB freed)" if data.freed_gb else ""
     console.print(Text.assemble("Removed ", (ref, theme.ACCENT), suffix, "."), soft_wrap=True)
     if data.kept_files:
-        notice = CMD_REMOVE_KEPT_FILES.format(names=", ".join(data.kept_files))
+        notice = CMD_REMOVE_KEPT_FILES.format(paths="\n".join(data.kept_files))
         console.print(Text(notice, style=theme.WARNING), soft_wrap=True)
 
 

@@ -49,7 +49,7 @@ from lilbee.catalog.xdna import read_checkpoint, read_task, ticket_path, ticket_
 from lilbee.core.config.model import cfg
 from lilbee.core.file_replace import replace_past_sharing_refusal
 from lilbee.core.security import validate_path_within
-from lilbee.modelhub.cache_delete import DeletionPlan, removal_refusal
+from lilbee.modelhub.cache_delete import DeletionPlan, link_chain, removal_refusal
 from lilbee.providers import gguf_meta
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet.engines.choice import loadable_refs
@@ -175,7 +175,7 @@ class ModelManifest:
 
 @dataclass(frozen=True)
 class RemovedModel:
-    """What removing one model gave back to the file system."""
+    """What removing one model gave back, and the full path of each file it left."""
 
     freed_bytes: int
     kept_files: tuple[str, ...] = ()
@@ -818,17 +818,26 @@ class ModelRegistry:
         """
         doomed: list[Path] = []
         kept: list[Path] = []
-        unrecorded: set[str] = set()
+        unrecorded: set[Path] = set()
         for listing in _snapshot_listings(repo_dir):
             owned = _owned_names(manifest, siblings, listing)
             doomed += [listing[name] for name in owned if listing[name] in ours]
-            unrecorded |= {name for name in owned if listing[name] not in ours}
+            unrecorded |= {listing[name] for name in owned if listing[name] not in ours}
             kept += [p for name, p in listing.items() if name not in owned or p not in ours]
         blobs = _unused_blobs(manifest, siblings, repo_dir, doomed, kept)
         linked = {repo_blob_entry(p) for p in doomed if p.is_symlink()}
-        freed = [blob for blob in blobs if blob in ours or blob in linked]
-        unrecorded |= {blob.relative_to(repo_dir).as_posix() for blob in blobs if blob not in freed}
-        left = tuple(sorted(unrecorded))
+        flat = repo_dir / "blobs"
+        named = {flat / d for d in [manifest.blob, *manifest.shard_blobs] if d is not None}
+        freed = [
+            blob
+            for blob in blobs
+            if (blob.parent == flat and (blob in ours or blob in linked))
+            or (blob in named and _is_own_copy(flat, blob))
+        ]
+        unrecorded |= set(blobs) - set(freed)
+        # A link alone does not show where the bytes are, so each path behind it is named.
+        behind = {path for entry in unrecorded for path in link_chain(entry)}
+        left = tuple(sorted(str(path) for path in behind if os.path.lexists(path)))
         return DeletionPlan(repo_dir.parent, repo_dir, tuple(doomed), tuple(freed), left)
 
     def list_installed(self) -> list[ModelManifest]:
@@ -1098,6 +1107,21 @@ def _is_projector(name: str) -> bool:
     return fnmatch.fnmatch(Path(name).name, DEFAULT_MMPROJ_PATTERN)
 
 
+def _is_own_copy(blobs_dir: Path, blob: Path) -> bool:
+    """True for a ``<xx>/<hash>`` copy that lilbee 0.6.90 wrote into *blobs_dir*.
+
+    The cache library writes no file there, so such a file needs no download record.
+    """
+    return (
+        blob.parent.parent == blobs_dir
+        and blob.parent.name == blob.name[:2]
+        and _SHA256_HEX.fullmatch(blob.name) is not None
+        and not blob.is_symlink()
+        and blob.is_file()
+        and blob.resolve().is_relative_to(blobs_dir)
+    )
+
+
 def _unused_blobs(
     manifest: ModelManifest,
     siblings: list[ModelManifest],
@@ -1116,7 +1140,7 @@ def _unused_blobs(
     linked = [repo_blob_entry(p) for p in doomed if p.is_symlink()]
     unused = []
     for blob in dict.fromkeys([*linked, *named(manifest)]):
-        if blob.parent != blobs_dir or blob.name == "..":
+        if blobs_dir not in Path(os.path.normpath(blob)).parents:
             log.warning("Refusing to remove blob outside models_dir: %s", blob)
         elif blob not in used and os.path.lexists(blob):
             unused.append(blob)
