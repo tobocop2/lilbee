@@ -25,6 +25,10 @@ _REFUSED_SCHEME = "refused-hub"
 REFUSED_ENDPOINT = f"{_REFUSED_SCHEME}://hub"
 _ADDRESS_HEAD_RE = re.compile(r"\s*(?:[a-z][a-z0-9+.-]*:)?//", re.IGNORECASE)
 _AUTHORITY_END_RE = re.compile(r"[/?#]")
+_HOST_RE = re.compile(r"\[[^\]]*\]|\[[0-9a-fA-F:.]*|[^:]*")
+# Trailing space is part of the value that the message shows back.
+_PORT_RE = re.compile(r"(?::0*(?P<port>[0-9]{0,5}))?\s*")
+_MAX_PORT = 65535
 _HIDDEN = "***"
 
 
@@ -95,7 +99,16 @@ def _shown_address(value: str) -> str:
     # An '@' further on can end a login that holds '/', '?' or '#': no part is safe to show.
     if "@" in rest[len(authority) :]:
         return head.group() + _HIDDEN
-    return head.group() + authority.rpartition("@")[2]
+    return head.group() + _shown_host(authority.rpartition("@")[2])
+
+
+def _shown_host(host_port: str) -> str:
+    """*host_port*, with anything that is no port number hidden: a password can stand there."""
+    name = _HOST_RE.findall(host_port)[0]
+    tail = _PORT_RE.fullmatch(host_port, len(name))
+    if tail and int(tail["port"] or 0) <= _MAX_PORT:
+        return host_port
+    return f"{name}:{_HIDDEN}"
 
 
 def _stand_ins(names: Iterable[str]) -> dict[str, str | None]:

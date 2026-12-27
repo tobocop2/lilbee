@@ -4,6 +4,8 @@
 
 lilbee now reaches its own engines when your computer has a proxy set. Before, with `http_proxy` set and no `no_proxy` entry for your computer, lilbee sent requests for its own engines to the proxy, so `lilbee add` and `lilbee ask` could wait without end, and `lilbee launch` did not find a running `lilbee serve`. Those requests now stay on your computer. Downloads from Hugging Face and requests to a model server of your own, such as Ollama, use the proxy as before.
 
+When `HF_ENDPOINT` holds a login with no host, such as `http://name:password`, lilbee no longer prints the password in its message, unless the password is a number that can be a port.
+
 Removing a model by its repository name alone, such as `lilbee model rm org/model-GGUF`, now removes the installed model of that repository, in any format. Before, it removed nothing. With several installed models, lilbee removes none and names them. With `#gguf` after the name, only the GGUF models count.
 
 When you pull a file that is not a full model, such as a draft head or a vision projector, lilbee still fetches the full model of that repository, and now says which file it fetches and why.

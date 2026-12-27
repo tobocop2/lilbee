@@ -30,6 +30,7 @@ from lilbee.providers.fleet.gpu_env import gpu_environ
 
 _ENDPOINT = "HF_ENDPOINT"
 _PORT = "http://localhost:99999"
+_SHOWN = {_PORT: "http://localhost:***"}
 _REFUSAL = f"{_ENDPOINT} is set to 'http://x:99999'. Set it to a web address, or unset it."
 _BAD_VALUES = [
     (_ENDPOINT, _PORT),
@@ -77,7 +78,8 @@ def test_a_pull_names_the_setting_and_the_value_in_one_line(
     out = done.stdout + done.stderr
     assert done.returncode != 0
     assert "Traceback" not in out
-    assert any(f"{name} is set to {value!r}" in line for line in out.splitlines()), out
+    shown = _SHOWN.get(value, value)
+    assert any(f"{name} is set to {shown!r}" in line for line in out.splitlines()), out
 
 
 def test_a_login_in_the_address_is_not_printed(tmp_path: Path) -> None:
@@ -91,26 +93,51 @@ def test_a_login_in_the_address_is_not_printed(tmp_path: Path) -> None:
     )
 
     out = done.stdout + done.stderr
-    assert "'http://host:99999'" in out
+    assert "'http://host:***'" in out
     assert "invented-secret" not in out
+
+
+@pytest.mark.parametrize("password", ["invented-secret", "73019284"])
+def test_a_password_in_the_place_of_the_port_is_not_printed(tmp_path: Path, password: str) -> None:
+    done = _lilbee(
+        tmp_path, _ENDPOINT, f"http://someone:{password}", "model", "pull", "acme/tiny-GGUF"
+    )
+
+    out = done.stdout + done.stderr
+    assert "'http://someone:***'" in out
+    assert password not in out
 
 
 @pytest.mark.parametrize(
     ("address", "shown"),
     [
-        ("http://someone:S3cretPw@host:99999", "http://host:99999"),
-        ("http://someone:x@S3cretPw@host:99999", "http://host:99999"),
-        ("http://S3cretPw@host:99999", "http://host:99999"),
-        ("//someone:S3cretPw@host:99999", "//host:99999"),
+        ("http://someone:S3cretPw@host:8001", "http://host:8001"),
+        ("http://someone:x@S3cretPw@host:8001", "http://host:8001"),
+        ("http://S3cretPw@host:8001", "http://host:8001"),
+        ("//someone:S3cretPw@host:8001", "//host:8001"),
         ("http://someone:S3cretPw/x@host:8001", "http://***"),
         ("http://someone:x/S3cretPw@host:8001", "http://***"),
         ("http://someone:x#S3cretPw@host:8001", "http://***"),
         ("http://someone:x?S3cretPw@host:8001", "http://***"),
-        ("http://host:99999/?token=S3cretPw", "http://host:99999"),
-        ("http://host:99999/S3cretPw", "http://host:99999"),
-        ("http://host:99999#S3cretPw", "http://host:99999"),
-        ("someone:S3cretPw@http://host:99999", "***"),
-        ("someone:S3cretPw@host:99999", "***"),
+        ("http://host:8001/?token=S3cretPw", "http://host:8001"),
+        ("http://host:8001/S3cretPw", "http://host:8001"),
+        ("http://host:8001#S3cretPw", "http://host:8001"),
+        ("someone:S3cretPw@http://host:8001", "***"),
+        ("someone:S3cretPw@host:8001", "***"),
+        ("http://someone:S3cretPw", "http://someone:***"),
+        ("http://someone:pa:S3cretPw", "http://someone:***"),
+        ("http://[::1]:S3cretPw", "http://[::1]:***"),
+        ("http://[S3cretPw", "http://[:***"),
+        ("http://[::1", "http://[::1"),
+        ("http://localhost:8001\n", "http://localhost:8001\n"),
+        ("http://[::1]:65535", "http://[::1]:65535"),
+        ("http://host:008001", "http://host:008001"),
+        ("http://host:", "http://host:"),
+        # A number above the highest port is no port, so it can be a password.
+        ("http://someone:65536", "http://someone:***"),
+        ("http://someone:73019284", "http://someone:***"),
+        ("http://someone:73019284/", "http://someone:***"),
+        ("http:// someone:73019284", "http:// someone:***"),
     ],
 )
 def test_the_refusal_shows_only_scheme_host_and_port(
