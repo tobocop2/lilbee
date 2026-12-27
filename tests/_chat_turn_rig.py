@@ -16,6 +16,7 @@ import acp.schema
 import uvicorn
 
 from lilbee.acp_server import LilbeeAgent
+from lilbee.core.config import cfg
 from lilbee.providers.fleet.client import LlamaServerClient
 from lilbee.providers.fleet.engines import LLAMA
 from lilbee.providers.fleet.provider import FleetProvider
@@ -40,8 +41,9 @@ def stream_frame(delta: dict[str, Any], finish: str | None = None) -> str:
 class _Handler(BaseHTTPRequestHandler):
     """Renders and counts every prompt; a chat ends with the server's frames and no more.
 
-    A stream closes cleanly after the frames. A whole answer never comes: the
-    connection shuts, as when the engine process dies.
+    A stream closes cleanly after the frames. A whole answer comes only when the
+    server holds one; otherwise the connection shuts, as when the engine process dies.
+    The model list answers 404 unless the server holds one.
     """
 
     protocol_version = "HTTP/1.1"
@@ -51,23 +53,36 @@ class _Handler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self) -> None:
-        self.send_error(404)
+        listed = self.server.listed
+        if listed is None or not self.path.endswith("/models"):
+            self.send_error(404)
+            return
+        self._json({"object": "list", "data": [{"id": n, "object": "model"} for n in listed]})
 
     def do_POST(self) -> None:
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
-        if self.path.endswith("/apply-template"):
+        if self.server.refusal is not None and self.path.endswith("/chat/completions"):
+            self._json_bytes(self.server.refusal[0], self.server.refusal[1].encode())
+        elif self.path.endswith("/apply-template"):
             self._json({"prompt": json.dumps(body["messages"])})
         elif self.path.endswith("/tokenize"):
             self._json({"tokens": [0] * 50})
         elif self.path.endswith("/chat/completions") and body.get("stream"):
             self._stream()
+        elif self.path.endswith("/chat/completions") and self.server.whole is not None:
+            message = {"role": "assistant", "content": self.server.whole}
+            choice = {"index": 0, "message": message, "finish_reason": "stop"}
+            reply = {"id": "a", "object": "chat.completion", "created": 1, "model": "m"}
+            self._json({**reply, "choices": [choice]})
         else:
             self.close_connection = True
             self.connection.shutdown(socket.SHUT_RDWR)
 
     def _json(self, body: dict[str, Any]) -> None:
-        data = json.dumps(body).encode()
-        self.send_response(200)
+        self._json_bytes(200, json.dumps(body).encode())
+
+    def _json_bytes(self, status: int, data: bytes) -> None:
+        self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -84,13 +99,28 @@ class _Handler(BaseHTTPRequestHandler):
 
 class _Server(QuietHTTPServer):
     frames: tuple[str, ...]
+    listed: tuple[str, ...] | None
+    whole: str | None
+    refusal: tuple[int, str] | None
 
 
 @contextlib.contextmanager
-def engine(*frames: str) -> Iterator[str]:
-    """The URL of a loopback engine whose chat streams hold only *frames*."""
+def engine(
+    *frames: str,
+    listed: tuple[str, ...] | None = None,
+    whole: str | None = None,
+    refusal: tuple[int, str] | None = None,
+) -> Iterator[str]:
+    """The URL of a loopback engine whose chat streams hold only *frames*.
+
+    *listed* is the model list it answers with, *whole* its non-stream answer and
+    *refusal* the status and body it gives every chat request.
+    """
     server = _Server(("127.0.0.1", 0), _Handler)
     server.frames = frames
+    server.listed = listed
+    server.whole = whole
+    server.refusal = refusal
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -157,7 +187,8 @@ class HttpTurn:
     def _body(self, text: str) -> dict[str, Any]:
         if self._path.startswith("/v1/"):
             messages = [*HISTORY, {"role": "user", "content": text}]
-            return {"model": MODEL, "messages": messages, "max_tokens": 64, "stream": self._stream}
+            body = {"model": cfg.chat_model, "messages": messages, "stream": self._stream}
+            return {**body, "max_tokens": 64}
         return {"question": text, "history": HISTORY}
 
     async def start(self, text: str) -> None:

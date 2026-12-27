@@ -118,6 +118,6 @@ class TestManifestLabel:
     ) -> None:
         from lilbee.server.handlers import models as handlers
 
-        monkeypatch.setattr(handlers, "_require_model_available", lambda model: model)
+        monkeypatch.setattr(handlers, "_require_model_available", lambda model, role: model)
         got = handlers._require_model_for_task(smolvlm_stored_as_chat, ModelTask.VISION)
         assert got == smolvlm_stored_as_chat

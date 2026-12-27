@@ -199,6 +199,7 @@ def test_d1_health_is_never_read_from_an_upstream_that_is_not_running() -> None:
         "Lemonade did not report the device of the model: Lemonade is not running the model."
         " Check that the Lemonade server is running, then restart lilbee."
     )
+    assert caught.value.client_message == str(caught.value)
     assert HEALTH not in asked
 
 

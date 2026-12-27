@@ -133,9 +133,11 @@ from lilbee.data.store import (
     SearchScope,
     scope_to_chunk_type,
 )
+from lilbee.providers.added_servers import added_server_ref
 from lilbee.providers.base import is_header_safe
 from lilbee.providers.fleet.devices import DLL_MISSING_LEAD
 from lilbee.providers.roles import WorkerRole
+from lilbee.providers.server_registry import route_for
 from lilbee.providers.warm_progress import WarmPhase, WarmProgress
 from lilbee.retrieval.embedder import is_model_available
 from lilbee.retrieval.query import ChatMessage
@@ -264,6 +266,13 @@ def _engine_status_text(snapshot: WarmProgress) -> str:
 
 
 _SETTING_TYPE_HINTS: dict[type, str] = {int: "a whole number", float: "a number"}
+
+
+def _served_by_added_server(model_ref: str) -> bool:
+    """Whether an added server with the chat role is what *model_ref* names; no request."""
+    ref = added_server_ref(model_ref)
+    route = None if ref is None else route_for(ref.provider)
+    return route is not None and WorkerRole.CHAT in route.roles
 
 
 def _stream_error_text(exc: Exception) -> str:
@@ -2230,7 +2239,7 @@ class ChatScreen(Screen[None]):
         """
         if not model_ref or model_ref == cfg.chat_model:
             return
-        if get_services().registry.is_installed(model_ref):
+        if get_services().registry.is_installed(model_ref) or _served_by_added_server(model_ref):
             apply_active_model(self.app, "chat_model", model_ref)
         else:
             self.notify(
@@ -2524,26 +2533,29 @@ class ChatScreen(Screen[None]):
                 call_from_thread(self, widget.append_content, "".join(content_buf))
                 content_buf.clear()
 
-        for token in stream:
-            if self._turn_stopped(turn):
-                break
-            try:
-                if isinstance(token, RetrievalNotice):
-                    self._show_retrieval_notice(widget, token)
-                    continue
-                if isinstance(token, AnswerSources):
-                    # Shown under the answer, saved beside it: never part of its text.
-                    turn.source_refs = token.refs()
-                    # The links resolve here, on the worker: a wiki source reads the store.
-                    urls = source_file_urls(turn.source_refs)
-                    call_from_thread(self, widget.show_sources, turn.source_refs, urls)
-                    continue
-                self._buffer_token(token, reason_buf, content_buf, response_parts)
-                self._maybe_flush(flush, timings)
-            except Exception:
-                break  # App shutting down (Ctrl-C) -- stop streaming
-        with contextlib.suppress(Exception):
-            flush()
+        try:
+            for token in stream:
+                if self._turn_stopped(turn):
+                    break
+                try:
+                    if isinstance(token, RetrievalNotice):
+                        self._show_retrieval_notice(widget, token)
+                        continue
+                    if isinstance(token, AnswerSources):
+                        # Shown under the answer, saved beside it: never part of its text.
+                        turn.source_refs = token.refs()
+                        # The links resolve here, on the worker: a wiki source reads the store.
+                        urls = source_file_urls(turn.source_refs)
+                        call_from_thread(self, widget.show_sources, turn.source_refs, urls)
+                        continue
+                    self._buffer_token(token, reason_buf, content_buf, response_parts)
+                    self._maybe_flush(flush, timings)
+                except Exception:
+                    break  # App shutting down (Ctrl-C) -- stop streaming
+        finally:
+            # A stream that raises still shows the text that came before the error.
+            with contextlib.suppress(Exception):
+                flush()
 
     def _show_retrieval_notice(self, widget: Any, notice: RetrievalNotice) -> None:
         """Show the rewritten query in the status row and a toast for each failed search step."""

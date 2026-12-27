@@ -539,9 +539,9 @@ class TestChatRoute:
         cannot tell from a real answer (bb-0yf0)."""
         from lilbee.providers.base import ProviderError, ProviderErrorKind
 
+        reason = "The GPU device probe (llama-server --list-devices) did not respond within 60s"
         mock_chat.side_effect = ProviderError(
-            "The GPU device probe (llama-server --list-devices) did not respond within 60s",
-            kind=ProviderErrorKind.SERVER,
+            reason, kind=ProviderErrorKind.SERVER, public_message=reason
         )
         resp = client.post("/api/chat", json={"question": "q", "history": []})
         assert resp.status_code == 503

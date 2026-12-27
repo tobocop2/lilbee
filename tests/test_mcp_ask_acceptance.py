@@ -165,7 +165,10 @@ def test_row_provider_error_is_an_error_reply(svc):
         "engine fell over", kind=ProviderErrorKind.SERVER
     )
     reply = _call(question="q")
-    assert "engine fell over" in reply["error"]
+    # A server failure's own text can hold engine output: a client gets the general words.
+    assert reply == {
+        "error": "The model backend is unavailable. Check the server logs for details."
+    }
 
 
 def test_row_chat_busy_is_an_error_not_a_hang(svc, monkeypatch):

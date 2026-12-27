@@ -30,15 +30,27 @@ class SdkLibrary:
     """Top-level import name."""
     create_backend: Callable[[], LlmSdkBackend]
     """Builds a new backend over the library."""
+    list_models: Callable[[str, str | None], list[str] | None]
+    """The model ids a server at a base URL lists; None when it gives no list."""
 
 
 def sdk_library() -> SdkLibrary:
     """Return the client library's names and backend builder, importing nothing heavy."""
     # heavy: setup.py imports this module at CLI startup; the backend package
     # defers its backend module and the library to create_backend
-    from lilbee.providers.backends.liter_llm import SDK_DIST, SDK_MODULE, create_sdk_backend
+    from lilbee.providers.backends.liter_llm import (
+        SDK_DIST,
+        SDK_MODULE,
+        create_sdk_backend,
+        list_server_models,
+    )
 
-    return SdkLibrary(dist=SDK_DIST, module=SDK_MODULE, create_backend=create_sdk_backend)
+    return SdkLibrary(
+        dist=SDK_DIST,
+        module=SDK_MODULE,
+        create_backend=create_sdk_backend,
+        list_models=list_server_models,
+    )
 
 
 def create_sdk_provider() -> SdkLLMProvider:

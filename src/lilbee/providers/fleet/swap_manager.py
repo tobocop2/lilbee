@@ -1067,9 +1067,8 @@ class SwapManager:
         """Tear down and raise a user-facing engine-start error carrying the boot log."""
         self.shutdown()
         tail = self._boot_log_tail()
-        if tail:
-            message = f"{message} Engine log ({self._log_path}):\n{tail}"
-        raise ProviderError(message, kind=ProviderErrorKind.SERVER)
+        full = f"{message} Engine log ({self._log_path}):\n{tail}" if tail else message
+        raise ProviderError(full, kind=ProviderErrorKind.SERVER, public_message=message)
 
 
 # Linux publishes the range here; every other platform is asked via sysctl.

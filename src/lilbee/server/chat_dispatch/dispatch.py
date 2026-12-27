@@ -14,8 +14,14 @@ from enum import StrEnum
 from typing import Any, Literal, TypeVar
 
 from lilbee.app.services import get_services
+from lilbee.catalog.refs import canonical_ref
 from lilbee.catalog.types import ModelTask
 from lilbee.core.config import cfg
+from lilbee.providers.added_servers import (
+    added_server_ref,
+    server_refusal,
+    unadded_server_hint,
+)
 from lilbee.providers.base import (
     IMAGE_TOKEN_ESTIMATE,
     VISION_CAPABILITY,
@@ -78,10 +84,15 @@ log = logging.getLogger(__name__)
 class ModelNotFoundError(Exception):
     """Raised when the requested model is not installed or reachable."""
 
-    def __init__(self, model: str) -> None:
+    def __init__(self, model: str, reason: str | None = None) -> None:
         self.model = model
+        if reason is not None:
+            super().__init__(f"Model '{model}' cannot answer: {reason}.")
+            return
+        hint = unadded_server_hint(model)
+        missing = "is not installed" if hint is None else f"is not installed and {hint}"
         super().__init__(
-            f"Model '{model}' is not installed. Run 'lilbee model list' to see "
+            f"Model '{model}' {missing}. Run 'lilbee model list' to see "
             f"installed models, or 'lilbee model pull {model}' to download it."
         )
 
@@ -417,11 +428,18 @@ class _StreamState:
 def _resolve_canonical_model(model: str) -> str:
     """Return the canonical ref for *model*, or raise ``ModelNotFoundError``.
 
-    Consults the cached union of native + remote + frontier refs on
+    A ref of an added server is asked of that server. Any other ref is
+    looked up in the cached union of native + remote + frontier refs on
     Services, so an Ollama-managed model resolves the same way a locally
     installed GGUF does. A bare ``name:tag`` matches the corresponding
     ``ollama/<name:tag>`` entry when one exists in the discovered set.
     """
+    server_ref = added_server_ref(canonical_ref(model))
+    if server_ref is not None:
+        reason = server_refusal(server_ref, WorkerRole.CHAT)
+        if reason is not None:
+            raise ModelNotFoundError(model, reason)
+        return server_ref.raw
     canonical = get_services().known_models.resolve(model)
     if canonical is None:
         raise ModelNotFoundError(model)
