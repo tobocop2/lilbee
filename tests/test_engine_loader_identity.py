@@ -178,7 +178,7 @@ def test_one_listed_card_at_another_bus_address_is_refused(
 
 
 @pytest.mark.parametrize("side", ["listing", "loader"])
-def test_two_equal_cards_of_one_vendor_read_are_matched_by_their_index(
+def test_two_equal_cards_of_one_vendor_read_are_refused(
     monkeypatch: pytest.MonkeyPatch, side: str
 ) -> None:
     """A Vulkan listing prints no bus address for a repeated name."""
@@ -189,8 +189,27 @@ def test_two_equal_cards_of_one_vendor_read_are_matched_by_their_index(
     loader = _loader_reads(monkeypatch, *adapters, vendors=INTEL)
     listed = tuple(_listed(i, name=INTEL_NAME, backend="Vulkan") for i in (0, 1))
     engine_cards, planned = (listed, loader) if side == "listing" else (loader, listed)
-    assert _read(monkeypatch, engine_cards, (planned[0],)) == (engine_cards[0],)
-    assert _read(monkeypatch, engine_cards, (planned[1],)) == (engine_cards[1],)
+    for card in planned:
+        with pytest.raises(planning.CardNotListedError, match="cannot tell apart"):
+            _read(monkeypatch, engine_cards, (card,))
+
+
+def test_two_cards_of_one_name_and_two_sizes_are_not_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The loader numbers the two cards in the other order than the listing does."""
+    big, small = 16 * GIB, 8 * GIB
+    adapters = (
+        replace(loader_card(i, size, name=INTEL_NAME), vendor_id=PCIVendorID.INTEL)
+        for i, size in enumerate((big, small))
+    )
+    loader = _loader_reads(monkeypatch, *adapters, vendors=INTEL)
+    listed = tuple(
+        _listed(i, name=INTEL_NAME, backend="Vulkan", total=size)
+        for i, size in enumerate((small, big))
+    )
+    assert _read(monkeypatch, listed, loader) == (listed[1], listed[0])
+    assert _read(monkeypatch, loader, listed) == (loader[1], loader[0])
 
 
 @pytest.mark.parametrize(
