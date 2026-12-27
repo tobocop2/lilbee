@@ -389,8 +389,12 @@ def _refused(tool: EngineTool, exc: Exception) -> ProviderError:
         if tool is EngineTool.LLAMA_SERVER
         else ProviderErrorKind.UNKNOWN
     )
-    # The install command fails the same way in offline mode; the refusal text has the way out.
-    advice = "" if refused_by_offline_mode(exc) else f" {engine_install_hint()}"
+    # circular: first_use -> engines.llama -> binary
+    from lilbee.providers.fleet.first_use import NoEngineForComputerError
+
+    # Each of these refusals has the way out in its own text.
+    complete = refused_by_offline_mode(exc) or isinstance(exc, NoEngineForComputerError)
+    advice = "" if complete else f" {engine_install_hint()}"
     return ProviderError(f"{tool.value} binary not found. {exc}{advice}", kind=kind)
 
 

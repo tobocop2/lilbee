@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from lilbee._frozen import is_frozen
+from lilbee.providers.fleet.host_caps import HostArch, HostOS
 
 _INSTALL_COMMAND = (
     "To download the engine, run 'lilbee engine install'. "
@@ -19,6 +20,24 @@ _BRING_YOUR_OWN = (
     "To bring your own engine, set LILBEE_LLAMA_SERVER_PATH to a llama-server binary "
     "and put llama-swap / gguf-parser on PATH."
 )
+# No llama.cpp pack and no lilbee executable is built for these computers.
+_NO_ENGINE_COMPUTERS = frozenset({(HostOS.WINDOWS, HostArch.ARM64), (HostOS.LINUX, HostArch.ARM64)})
+_NO_ENGINE = (
+    "lilbee has no engine for this computer. To use lilbee here, use a model server on "
+    "another computer or a hosted provider: install lilbee[providers], then set "
+    "LILBEE_OLLAMA_BASE_URL to your Ollama server and choose its models, or set the API key "
+    "of your provider and choose its models. Or set LILBEE_LLAMA_SERVER_PATH to a "
+    "llama-server that you built, with llama-swap and gguf-parser on PATH."
+)
+
+
+def no_engine_for_computer() -> str | None:
+    """The message for a computer lilbee builds no engine for, else ``None``."""
+    # circular: runnable -> providers -> binary -> engine_install
+    from lilbee.catalog.runnable import session_host
+
+    host = session_host()
+    return _NO_ENGINE if (host.os, host.arch) in _NO_ENGINE_COMPUTERS else None
 
 
 def engine_install_hint(bundled: bool | None = None) -> str:
@@ -26,6 +45,9 @@ def engine_install_hint(bundled: bool | None = None) -> str:
 
     *bundled* defaults to whether this lilbee is a frozen, self-contained build.
     """
+    no_engine = no_engine_for_computer()
+    if no_engine is not None:
+        return no_engine
     bundled = is_frozen() if bundled is None else bundled
     if bundled:
         return f"{_BUNDLED_FORMS} {_BRING_YOUR_OWN}"

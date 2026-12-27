@@ -655,7 +655,7 @@ def test_a_host_with_no_pack_is_refused_before_any_warning(
     _host_with_vendors(monkeypatch, frozenset({0x1002}), machine="aarch64")
     with (
         caplog.at_level("WARNING", logger=first_use.__name__),
-        pytest.raises(first_use.PackNotPublishedError, match="not published yet"),
+        pytest.raises(first_use.PackNotPublishedError, match="has no engine for this"),
     ):
         first_use.install_pack()
     assert caplog.records == []
@@ -1345,3 +1345,27 @@ def test_a_wrong_file_in_the_packs_folder_is_named_with_the_step_that_removes_it
     assert f"The file {wrong} is the {engine} {version} pack for {cell}." in text
     assert f"This computer takes the llama.cpp pack for linux-x86_64-cuda: download {name}" in text
     assert text.endswith(f"Or remove it from {folder} to download it.")
+
+
+@pytest.mark.parametrize(("system", "machine"), [("Windows", "ARM64"), ("Linux", "aarch64")])
+def test_a_computer_with_no_engine_is_told_so_and_what_works(
+    system: str, machine: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = collect(system=system, machine=machine, cpu_info={}, nvidia=None)
+    monkeypatch.setattr(runnable, "session_host", lambda: host)
+    monkeypatch.setattr(engine_service, "refresh_session_host", lambda: host)
+
+    with pytest.raises(engine_service.EngineRefusedError) as refused:
+        engine_service.install(EngineName.LLAMA.value)
+    with pytest.raises(ProviderError) as launched:
+        resolve_llama_server()
+
+    text = str(refused.value)
+    assert text.startswith("lilbee has no engine for this computer.")
+    assert "a model server on another computer or a hosted provider" in text
+    assert "LILBEE_OLLAMA_BASE_URL" in text
+    assert str(launched.value) == f"llama-server binary not found. {text}"
+    for bundled in (True, False):
+        assert engine_install_hint(bundled) == text
+    for useless in ("brew", "npm", "lilbee engine install", "not published yet"):
+        assert useless not in str(launched.value)
