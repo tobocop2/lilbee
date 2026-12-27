@@ -1066,6 +1066,8 @@ class TestTuiShowsTheUpgrade:
                 await asyncio.to_thread(
                     app._announce_library_upgrade, EventType.LIBRARY_UPGRADE, event
                 )
+            # The app handles the events later; a popped gate never gets the finished one.
+            shown = await wait_until(pilot, lambda: _FINISHED in _gate_text(gate), timeout=10)
             app.pop_screen()
             toasted = await wait_until(
                 pilot, lambda: any(n.message == f"{_FINISHED} 3.0 s." for n in posted_toasts())
@@ -1073,9 +1075,35 @@ class TestTuiShowsTheUpgrade:
             await pilot.pause()
             finished = [n for n in posted_toasts() if n.message == f"{_FINISHED} 3.0 s."]
 
-            assert toasted
+            assert (shown, toasted) == (True, True)
             assert len(finished) == 1
             assert gate._upgrade_timer is None
+
+    async def test_a_gate_under_the_command_palette_gets_the_finished_line(self):
+        from lilbee.cli.tui.screens.startup_gate import StartupGate
+        from tests._async_wait import wait_until
+        from tests._lilbee_app_test_host import LilbeeAppHost
+
+        app = LilbeeAppHost()
+        async with app.run_test(size=(80, 24)) as pilot:
+            gate = StartupGate()
+            with mock.patch.object(StartupGate, "_retire_splash"):
+                await app.push_screen(gate)
+            await asyncio.to_thread(
+                app._announce_library_upgrade, EventType.LIBRARY_UPGRADE, _table(1)
+            )
+            ticking = await wait_until(pilot, lambda: gate._upgrade_timer is not None)
+            await pilot.press("ctrl+p")
+            covered = await wait_until(pilot, lambda: app.screen is not gate)
+            await asyncio.to_thread(
+                app._announce_library_upgrade, EventType.LIBRARY_UPGRADE, _done()
+            )
+            stopped = await wait_until(pilot, lambda: gate._upgrade_timer is None, timeout=10)
+            await pilot.press("escape")
+            uncovered = await wait_until(pilot, lambda: app.screen is gate)
+
+            assert (ticking, covered, stopped, uncovered) == (True, True, True, True)
+            assert " ".join(_gate_text(gate).split()).startswith(_FINISHED)
 
     async def test_a_failed_upgrade_is_an_error_toast_and_the_gate_says_it_stopped(self):
         from lilbee.cli.tui.screens.startup_gate import StartupGate
