@@ -32,7 +32,7 @@ apply() {
 }
 
 @test "the same failure adds no comment" {
-  echo '[{"number": 4, "title": "Engine pack failed: TEI"}]' > "${ISSUES}"
+  echo '[{"number": 4, "title": "Engine pack failed: TEI", "author": {"login": "app/github-actions"}}]' > "${ISSUES}"
   echo '{"body": "A published engine pack batch did not reach the pack list. engine-packs-9: bad", "comments": []}' > "${VIEW}"
   export TOOL_STATUS=1 TOOL_OUTPUT=$'failed TEI: engine-packs-9: bad\nfix f\nraw bad\n'
   apply

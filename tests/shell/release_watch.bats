@@ -62,7 +62,7 @@ LEGS
 }
 
 make_leg() {  # file  label  run-id  conclusion
-  printf '[{"databaseId":%d,"status":"completed","conclusion":"%s","displayTitle":"%s %s"}]\n' \
+  printf '[{"databaseId":%d,"status":"completed","conclusion":"%s","displayTitle":"%s %s","event":"workflow_dispatch"}]\n' \
     "$3" "$4" "$2" "${TAG}" > "${FIXTURE}/runs/$1.json"
   echo 1 > "${FIXTURE}/attempts/$3"
 }
@@ -70,7 +70,7 @@ make_leg() {  # file  label  run-id  conclusion
 # The compat-cuda image is a second run of the Docker workflow, titled with its variant.
 add_compat_cuda_image_run() {
   jq -c --arg title "Publish Docker Image ${TAG} (compat-cuda)" \
-    '. + [{databaseId: 110, status: "completed", conclusion: "success", displayTitle: $title}]' \
+    '. + [{databaseId: 110, status: "completed", conclusion: "success", displayTitle: $title, event: "workflow_dispatch"}]' \
     "${FIXTURE}/runs/publish-docker.yml.json" > "${FIXTURE}/t"
   mv "${FIXTURE}/t" "${FIXTURE}/runs/publish-docker.yml.json"
   echo 1 > "${FIXTURE}/attempts/110"
@@ -116,6 +116,23 @@ summary() { cat "${FIXTURE}/summary.md"; }
   [ ! -s "${FIXTURE}/actions.log" ]
   run summary
   [[ "$output" == *"Every channel published"* ]]
+}
+
+@test "a run of a pull request with the title of a leg is not taken for the leg" {
+  jq -c '[.[0] + {databaseId: 666, conclusion: "failure", event: "pull_request"}] + .' \
+    "${FIXTURE}/runs/publish-docker.yml.json" > "${FIXTURE}/t"
+  mv "${FIXTURE}/t" "${FIXTURE}/runs/publish-docker.yml.json"
+  run watch
+  [ "$status" -eq 0 ]
+  [ ! -s "${FIXTURE}/actions.log" ]
+}
+
+@test "a verification that the candidate run started is taken for its leg" {
+  jq -c 'map(.event = "workflow_run")' "${FIXTURE}/runs/verify-release.yml.json" > "${FIXTURE}/t"
+  mv "${FIXTURE}/t" "${FIXTURE}/runs/verify-release.yml.json"
+  run watch
+  [ "$status" -eq 0 ]
+  [ ! -s "${FIXTURE}/actions.log" ]
 }
 
 @test "a leg that failed on its first attempt is rerun and heals" {

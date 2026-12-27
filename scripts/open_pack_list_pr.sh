@@ -24,12 +24,12 @@ if [ "$(git branch --show-current)" = "${sync_branch}" ]; then
   git config user.email "engine-pin-sync@users.noreply.github.com"
   git commit -m "${title}" -- "${records[@]}"
   git push origin "${sync_branch}"
-  pr=$(gh pr list --head "${sync_branch}" --state open --json number --jq '.[0].number // empty')
+  pr=$(bash "$(dirname "$0")/own_pr.sh" "${sync_branch}")
   gh pr comment "${pr}" --body-file "${body}"
   exit 0
 fi
 
-pr=$(gh pr list --head "${list_branch}" --state open --json number --jq '.[0].number // empty')
+pr=$(bash "$(dirname "$0")/own_pr.sh" "${list_branch}")
 if [ -n "${pr}" ]; then
   git fetch origin "${list_branch}"
   if git diff --quiet FETCH_HEAD -- "${records[@]}"; then

@@ -18,7 +18,16 @@ setup() {
   GH_REPLY="success https://example.test/run/1" run bash "${SCRIPT}"
   [ "${status}" -eq 0 ]
   [[ "${output}" == *"succeeded: https://example.test/run/1"* ]]
-  [ "$(cat "${ASKED}")" = "repos/tobocop2/llama.cpp/actions/workflows/sync-upstream.yml/runs?status=completed&per_page=1" ]
+  [ "$(cat "${ASKED}")" = "repos/tobocop2/llama.cpp/actions/workflows/sync-upstream.yml/runs?status=completed&per_page=100" ]
+}
+
+@test "a newer run of a pull request does not hide a failed sync" {
+  printf '%s\n' '{"workflow_runs": [{"event": "pull_request", "conclusion": "success", "html_url": "pr"},' \
+    '{"event": "schedule", "conclusion": "failure", "html_url": "sync"}]}' > "${BATS_TEST_TMPDIR}/runs.json"
+  printf '#!/bin/sh\njq -r "$4" "%s"\n' "${BATS_TEST_TMPDIR}/runs.json" > "${STUBS}/gh"
+  run bash "${SCRIPT}"
+  [ "${status}" -eq 1 ]
+  [[ "${output}" == *"ended 'failure'"*"sync"* ]]
 }
 
 @test "a failed last sync fails and names the run" {

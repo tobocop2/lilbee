@@ -56,6 +56,15 @@ step_env() {  # workflow job step-name variable
   "${git[@]}" commit -qam bump
   "${git[@]}" checkout -q main
   "${git[@]}" remote add origin "${WORK}"
+  cp "${REPO_ROOT}/scripts/own_pr.sh" "${WORK}/scripts/"
+
+  load helpers
+  export PRS="${BATS_TEST_TMPDIR}/prs.json"
+  stub_gh_prs "${BIN}"
+  echo "[$(pr_entry 9 chore/engine-pack-sync true)]" > "${PRS}"
+  run_step "${WATCH}" watch "Take the pins of the pack pull request" "${WORK}"
+  [ "$status" -eq 0 ]
+  [ "$(cat "${WORK}/engines/tei.env")" = "A=1" ]
 
   stub gh
   run_step "${WATCH}" watch "Take the pins of the pack pull request" "${WORK}"
@@ -73,7 +82,7 @@ step_env() {  # workflow job step-name variable
   local git=(git -C "${WORK}" -c user.name=t -c user.email=t@example.invalid)
   git init -q -b main "${WORK}"
   mkdir "${WORK}/engines"
-  cp "${REPO_ROOT}"/scripts/{report_unpublished_packs,engine_pack_issue,engine_pack_names}.sh "${WORK}/scripts/"
+  cp "${REPO_ROOT}"/scripts/{report_unpublished_packs,own_pr,engine_pack_issue,engine_pack_names}.sh "${WORK}/scripts/"
   echo 'A=1' | tee "${WORK}/engine-versions.env" > "${WORK}/engines/tei.env"
   "${git[@]}" add engine-versions.env engines scripts
   "${git[@]}" commit -qm main

@@ -104,6 +104,7 @@ scripts/*
 !scripts/report_unpublished_packs.sh
 !scripts/apply_pack_manifests.sh
 !scripts/open_pack_list_pr.sh
+!scripts/own_pr.sh
 !scripts/check_shards.py
 !scripts/show_hang_dumps.sh
 !scripts/qa/

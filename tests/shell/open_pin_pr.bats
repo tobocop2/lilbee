@@ -110,6 +110,19 @@ commits_past_main() {
   [ "$(commits_past_main)" = 1 ]
 }
 
+@test "a pull request of a fork on the branch is not refreshed" {
+  load helpers
+  export CALLS="${GH_LOG}" PRS="${BATS_TEST_TMPDIR}/prs.json"
+  stub_gh_prs "${BIN}"
+  echo "[$(pr_entry 9 chore/pins true)]" > "${PRS}"
+  echo 'TEI_TAG=v2' > tei.env
+  run bash "${SCRIPT}" chore/pins "Bump" "${BATS_TEST_TMPDIR}/body.md"
+  [ "$status" -eq 0 ]
+  grep -qF -- "gh pr create --base main --head chore/pins" "${GH_LOG}"
+  run grep -qE "gh pr (edit|comment)" "${GH_LOG}"
+  [ "$status" -eq 1 ]
+}
+
 @test "a missing argument is refused" {
   run bash "${SCRIPT}" chore/pins
   [ "$status" -ne 0 ]
