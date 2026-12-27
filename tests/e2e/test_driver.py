@@ -70,6 +70,9 @@ from tests.e2e.scripted_chat import LOG_NAME, ChatMode, ScriptedChat
 from tests.e2e.terminal import runs_windows_cells
 
 needs_tmux = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
+needs_terminal = pytest.mark.skipif(
+    not runs_windows_cells() and shutil.which("tmux") is None, reason="tmux is not installed"
+)
 CAT = shutil.which("cat") or "cat"
 
 
@@ -660,6 +663,7 @@ def test_a_tui_step_that_fails_a_guard_or_a_wait_or_an_exit_is_a_failure(tmp_pat
     run_scenario(_scenario(settle), install, tmp_path)
 
 
+@needs_terminal
 def test_an_exited_tui_step_checks_the_exit_status_of_the_program(tmp_path: Path) -> None:
     install = Install(Target.SOURCE, Path(sys.executable))
     argv = ("-c", "input(); raise SystemExit(130)")
@@ -698,6 +702,7 @@ def test_a_known_gap_step_whose_text_shows_in_another_case_fails(tmp_path: Path)
         run_scenario(_scenario(shows, in_the_check, end), install, tmp_path / "checked")
 
 
+@needs_terminal
 def test_a_step_after_an_exit_starts_the_program_again(tmp_path: Path) -> None:
     install = Install(Target.SOURCE, Path(sys.executable))
     argv = ("-c", "while (line := input()) != 'q': print(line)")
