@@ -638,8 +638,6 @@ class TestSelfCheckCommand:
         libraries: list[str],
         exit_code: int,
     ) -> None:
-        monkeypatch.setattr(device_use.sys, "platform", "darwin")
-        monkeypatch.setattr(device_use.platform, "machine", lambda: "arm64")
         monkeypatch.setattr(cfg, "n_gpu_layers", None)
         monkeypatch.setattr(cfg, "placement", "")
         bundle = tmp_path / "bin"
@@ -648,9 +646,16 @@ class TestSelfCheckCommand:
             (bundle / library).write_bytes(b"")
         launch = _launch(server_binary=str(bundle / "llama-server"))
         manager = TestSwapManager()._manager(tmp_path, launch, _OFFLOAD_NONE)
-        report = manager.device_report(WorkerRole.CHAT)
+        # Only the report is read as on a Mac; the command runs on the real platform.
+        with monkeypatch.context() as mac:
+            mac.setattr(device_use.sys, "platform", "darwin")
+            mac.setattr(device_use.platform, "machine", lambda: "arm64")
+            report = manager.device_report(WorkerRole.CHAT)
         result = self._run(tmp_path, report, report)
         assert result.exit_code == exit_code, result.output
+        if exit_code:
+            assert "Chat device: runs on the CPU" in result.output
+            assert "SELF-CHECK FAILED" in result.output
 
     def test_the_json_of_a_pass_names_each_device(self, tmp_path: Path) -> None:
         unknown = DeviceReport(DeviceEvidence(DeviceUse.UNKNOWN), None)

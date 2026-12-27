@@ -822,7 +822,9 @@ class TestModelOfAnEarlierVersion:
         shard = _repo_dir(root) / "blobs" / _nested_name(b"shard")
         shard.parent.mkdir(exist_ok=True)
         shard.write_bytes(b"12345")
-        _earlier_record(root, _Q4, _nested_name(_weights("q4")), shard_blobs=[_nested_name(b"shard")])
+        _earlier_record(
+            root, _Q4, _nested_name(_weights("q4")), shard_blobs=[_nested_name(b"shard")]
+        )
 
         removed = ModelRegistry(root).remove(ref)
 
