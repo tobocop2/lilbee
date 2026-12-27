@@ -23,7 +23,7 @@ _GRANDCHILD_EXIT_WAIT_S = 5.0
 _GRANDCHILD_POLL_S = 0.05
 _GRANDCHILD_SLEEP_S = 600
 _CHILD_START_LIMIT_S = 5.0
-# Coverage flags and the suite's own test paths and marker selection are irrelevant to the toy suite.
+# The toy suite needs no coverage flag, test path or marker selection of the real suite.
 _DROPPED_WORD_PREFIXES = ("--cov", "tests/")
 _SELECTION_FLAG = "-m"
 _RULE_LINE = re.compile(r"^([A-Za-z][\w.-]*):(?!=)")
