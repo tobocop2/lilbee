@@ -11,6 +11,7 @@ from lilbee.runtime.progress.types import (
     CrawlPageFailedEvent,
     CrawlStartEvent,
     EmbedEvent,
+    EngineLoadEvent,
     EventType,
     ExtractEvent,
     FileDoneEvent,
@@ -37,6 +38,7 @@ ProgressEvent = (
     | EmbedEvent
     | SyncDoneEvent
     | SyncWaitEvent
+    | EngineLoadEvent
     | CrawlStartEvent
     | CrawlPageEvent
     | CrawlPageFailedEvent

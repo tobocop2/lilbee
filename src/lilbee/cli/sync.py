@@ -19,6 +19,7 @@ from lilbee.runtime.console import PlainConsole
 from lilbee.runtime.progress import (
     ConceptEvent,
     EmbedEvent,
+    EngineLoadEvent,
     EventType,
     ExtractEvent,
     FileStartEvent,
@@ -93,6 +94,12 @@ def _print_wait(con: PlainConsole, data: ProgressEvent) -> None:
     con.print(data.message, style=theme.MUTED, soft_wrap=True)
 
 
+def _print_engine_load(con: PlainConsole, data: ProgressEvent) -> None:
+    if not isinstance(data, EngineLoadEvent):
+        raise TypeError(f"Expected EngineLoadEvent, got {type(data).__name__}")
+    con.print(data.message, style=theme.MUTED, soft_wrap=True)
+
+
 def _print_concepts(con: PlainConsole, data: ProgressEvent) -> None:
     if not isinstance(data, ConceptEvent):
         raise TypeError(f"Expected ConceptEvent, got {type(data).__name__}")
@@ -105,6 +112,7 @@ def _sync_progress_printer(con: PlainConsole) -> DetailedProgressCallback:
         EventType.FILE_START: _print_file_start,
         EventType.CONCEPT_PROGRESS: _print_concepts,
         EventType.SYNC_WAIT: _print_wait,
+        EventType.ENGINE_LOAD: _print_engine_load,
         EventType.SYNC_DONE: _print_done,
     }
 
@@ -237,6 +245,12 @@ def _tesseract_status(data: ProgressEvent) -> str:
     return f"⟳ {data.status_text}"
 
 
+_NOTICE_EVENTS: dict[EventType, type[SyncWaitEvent] | type[EngineLoadEvent]] = {
+    EventType.SYNC_WAIT: SyncWaitEvent,
+    EventType.ENGINE_LOAD: EngineLoadEvent,
+}
+
+
 def _chat_status_line(event_type: EventType, data: ProgressEvent) -> str | None:
     """The status line an event sets in chat mode, or None for an event that sets none."""
     if event_type == EventType.FILE_START:
@@ -253,11 +267,13 @@ def _chat_status_line(event_type: EventType, data: ProgressEvent) -> str | None:
         if not isinstance(data, ConceptEvent):
             raise TypeError(f"Expected ConceptEvent, got {type(data).__name__}")
         return f"⟳ {data.status_text}"
-    if event_type == EventType.SYNC_WAIT:
-        if not isinstance(data, SyncWaitEvent):
-            raise TypeError(f"Expected SyncWaitEvent, got {type(data).__name__}")
-        return f"⟳ {data.message}"
-    return None
+    notice = _NOTICE_EVENTS.get(event_type)
+    if notice is None:
+        return None
+    # The callback type is the union of every event, so the payload is checked here.
+    if not isinstance(data, notice):
+        raise TypeError(f"Expected {notice.__name__}, got {type(data).__name__}")
+    return f"⟳ {data.message}"
 
 
 def _chat_sync_callback(status: SyncStatus) -> DetailedProgressCallback:

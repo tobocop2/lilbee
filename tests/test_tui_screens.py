@@ -8122,11 +8122,15 @@ async def test_a_tui_sync_whose_embed_engine_cannot_warm_fails_on_the_plain_refu
             except Exception as exc:
                 captured["exc"] = exc
 
-        with patch("lilbee.data.ingest.sync", new=refused_sync):
+        with (
+            patch("lilbee.data.ingest.sync", new=refused_sync),
+            patch.object(app.screen, "notify") as notify,
+        ):
             thread = threading.Thread(target=_run_worker)
             thread.start()
-            thread.join(timeout=5)
+            await asyncio.to_thread(thread.join, 5)
 
+        assert notify.call_args.args == (str(refusal),)
         assert captured["exc"] is refusal
         assert str(captured["exc"]) == (
             "nomic-ai/nomic-embed-text-v1.5#safetensors cannot embed chunks of 8064 tokens on "
@@ -16272,3 +16276,25 @@ def test_set_echo_names_an_empty_list_setting(monkeypatch):
     monkeypatch.setattr(cfg, "force_ocr_pages", [])
     shown = _set_echo("force_ocr_pages", [], secret=False, show_stored=True)
     assert shown == msg.CMD_SET_EMPTY_LIST
+
+
+async def test_a_cancelled_sync_stops_waiting_for_a_starting_engine(monkeypatch):
+    """The real sync, cancelled from the task bar while the embedding engine still starts."""
+    from lilbee.data.ingest import pipeline
+    from tests._starting_engine import StartingEngine
+
+    engine = StartingEngine()
+    cfg.documents_dir.mkdir(parents=True, exist_ok=True)
+    (cfg.documents_dir / "a.txt").write_text("Bees store nectar in wax cells.", encoding="utf-8")
+    monkeypatch.setattr(pipeline, "_require_embedding_model", engine.check)
+    monkeypatch.setattr(pipeline, "plan_fanout", list)
+    app = ChatTestApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        app.screen.run_sync()
+        assert await pump_until(pilot, engine.resent.is_set, timeout_s=_SYNC_ENTRY_WAIT_S)
+
+        app.task_bar.cancel_task(app.task_bar.queue.active_task.task_id)
+        row = await _wait_for_dataset_task(app, TaskType.SYNC)
+
+        assert row.status is TaskStatus.CANCELLED
+        assert await asyncio.to_thread(engine.sends_no_more)

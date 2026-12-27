@@ -61,6 +61,7 @@ from lilbee.cli.app import clear_overrides
 from lilbee.core import profile_files
 from lilbee.core.config import cfg
 from lilbee.core.config.defaults import ENV_PREFIX
+from lilbee.core.config.model import forget_set_fields
 from lilbee.core.profile_files import profile_folders
 from lilbee.core.system import canonical_models_dir, default_data_dir
 from lilbee.data.extract import xberg as _xberg_extract
@@ -1453,6 +1454,8 @@ def _isolate_cfg(tmp_path, request):
     clear_overrides()
     for name in type(cfg).model_fields:
         setattr(cfg, name, getattr(snapshot, name))
+    # A restored value is not one the next test's caller set.
+    forget_set_fields(cfg.model_fields_set - snapshot.model_fields_set)
 
 
 @pytest.fixture
@@ -1491,6 +1494,7 @@ def _default_provider_mock():
     provider.chat_write_refusal.return_value = None
     # The chunker bounds its budget to the embed cap; None keeps the configured budget.
     provider.embed_token_cap.return_value = None
+    provider.embed_train_window.return_value = None
     # No count is reused: a test that changes the answer of count_tokens sees it.
     provider.embed_count_key.return_value = None
     # Four characters to a token, as the chunker assumed before it counted tokens; the

@@ -16,6 +16,7 @@ from lilbee.catalog.models import (
     CatalogModel,
     estimate_min_ram_gb,
 )
+from lilbee.catalog.query import reclassify_by_name
 from lilbee.catalog.refs import (
     REPO_ID_HINT,
     WILDCARD,
@@ -65,7 +66,8 @@ def _installed_entry(manifest: ModelManifest) -> CatalogModel:
         description="",
         featured=False,
         downloads=0,
-        task=ModelTask(manifest.task),
+        # A drafter has no job; its row sits with the chat models.
+        task=ModelTask(manifest.task or ModelTask.CHAT),
         # A manifest records no parameter count, so the name is its only source.
         params=parse_param_count(clean_display_name(manifest.hf_repo)),
         compat=ModelCompat.SUPPORTED,
@@ -170,7 +172,7 @@ class ModelManager:
         """
         rows: dict[tuple[str, ModelFormat], ModelManifest] = {}
         for manifest in self._native_snapshot().manifests:
-            if manifest.task in set(ModelTask):
+            if manifest.task in (None, *ModelTask):
                 rows.setdefault((repo_key(manifest.hf_repo), manifest.format), manifest)
         return [_installed_entry(m) for m in rows.values()]
 
@@ -417,15 +419,20 @@ class ModelManager:
             return repo_ref
         return f"{entry.hf_repo}/{entry.gguf_filename}"
 
-    def _pull_repo(self, entry: CatalogModel) -> str:
-        """The repo id a pull of *entry* writes: the installed spelling, else that of the Hub."""
+    def _hub_entry(self, entry: CatalogModel) -> CatalogModel:
+        """*entry* as a pull writes it: the installed or Hub spelling, and the job the Hub gives."""
         if entry.format is ModelFormat.XDNA:
-            return entry.hf_repo
-        installed = self._registry.repo_spelling(entry.hf_repo)
-        if installed is not None:
-            return installed
-        hub = self._hf_client.fetch_model(entry.hf_repo, entry.format)
-        return entry.hf_repo if hub is None else hub_spelling(entry.hf_repo, hub.hf_repo)
+            return entry
+        repo = self._registry.repo_spelling(entry.hf_repo)
+        # The header of an installed GGUF repo states its job, so the Hub is not asked.
+        ask = repo is None or entry.format is ModelFormat.SAFETENSORS
+        hub = self._hf_client.fetch_model(entry.hf_repo, entry.format) if ask else None
+        if repo is None:
+            repo = entry.hf_repo if hub is None else hub_spelling(entry.hf_repo, hub.hf_repo)
+        # An embedder or reranker cannot chat. A vision repo can, so its projector decides.
+        if hub is not None and hub.task in (ModelTask.EMBEDDING, ModelTask.RERANK):
+            return replace(entry, hf_repo=repo, task=ModelTask(reclassify_by_name(repo, hub.task)))
+        return replace(entry, hf_repo=repo)
 
     def _pull_native(
         self,
@@ -446,7 +453,7 @@ class ModelManager:
         entry = resolve_pull_target(model, hf_client=self._hf_client)
         if entry is None:
             raise _pull_refusal(model)
-        entry = replace(entry, hf_repo=self._pull_repo(entry))
+        entry = self._hub_entry(entry)
         entry = self._resolved_entry(entry, engine, verify=not allow_unsupported)
         notice = self._log_memory_need(entry, engine)
         if notice is not None and on_notice is not None:

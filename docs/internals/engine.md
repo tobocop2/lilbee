@@ -508,19 +508,26 @@ chooses one.
   restarting server are retried with backoff. Each
   server runs in its own process group and claims
   its port at spawn (no racy batch allocation). Readiness is `/health` (200 only once
-  the model loads); the cold-load health timeout scales with the slowest member's
-  weights at a conservative disk rate (a ten-minute floor, two minutes for the embedder,
-  whose small weights load in seconds), so a multi-hundred-GB model
-  on a slow volume isn't killed mid-load. The plan times a short read of each model file
-  (at most 64 MiB or one second). When half the measured rate is below the conservative
-  rate (a sample under 300 MiB/s), the wait scales at that half, floored at 10 MiB/s and
-  capped at one hour; the conservative wait stays the floor. The rate is recorded on the launch in the state file,
+  the model loads). Each launch runs under the launch gate, which watches the engine's
+  process tree while it loads. An engine that uses no CPU time, reads nothing and does not grow in memory
+  for its stall window is killed, and the error says that it stopped making progress. A pause
+  of the gate itself, such as a frozen container, starts the window again. macOS counts no
+  reads per process, so only CPU time and memory count there. Work in a process outside the
+  engine's tree is not seen. The
+  stall window scales with the model's weights at a conservative disk rate (ten minutes at
+  the least, two minutes for the embedder, whose small weights load in seconds). The plan
+  times a short read of each model file (at most 64 MiB or one second). When half the
+  measured rate is below the conservative rate (a sample under 300 MiB/s), the window
+  scales at that half, floored at 10 MiB/s and capped at one hour; the conservative wait
+  stays the floor. An engine that makes progress has the start ceiling, one hour or its
+  stall window when that is longer. The first request of a launch is sent again while the
+  engine is still starting. The rate is recorded on the launch in the state file,
   so the client timeouts and the bind deadline of every lilbee follow the same wait. Each owner lilbee writes one state file per swap group
   (named with the group and its pid, written atomically so a concurrent scan never reads a torn
   file) recording that group's llama-swap pid, process group, and create time, the
   member servers' ports, plus the owner's pid and create time, and `ready_at` once the builder sees a load succeed. A
   later lilbee binds an answering engine only when `/running` lists a member ready or starting, or the record has
-  `ready_at`, or the record is younger than the slowest member's cold-load ceiling plus 30 s, or another lilbee holds
+  `ready_at`, or the record is younger than the slowest member's start ceiling plus 30 s, or another lilbee holds
   the engine (a holder that never warmed leaves no proof of a load); an older record that never loaded and has no
   holder is rebuilt. A record holds the system monotonic clock reading at spawn (`started_mono`) and the identity of the boot
   (`started_boot`: the Linux boot id, the macOS `kern.bootsessionuuid`, or the Windows boot counter), compared by

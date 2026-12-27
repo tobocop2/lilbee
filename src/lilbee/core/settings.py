@@ -20,14 +20,21 @@ from lilbee.core.config import resolve as resolve_mod
 from lilbee.core.config.defaults import SKIP_TOML_ENV
 from lilbee.core.config.enums import SettingSource
 from lilbee.core.config.load_warnings import warn_on_load
-from lilbee.core.config.model import overlay_source, refusal_sentence, toml_value
+from lilbee.core.config.model import (
+    forget_set_fields,
+    overlay_source,
+    refusal_sentence,
+    toml_value,
+)
 from lilbee.core.config.resolve import (
     PROFILE_NAME_KEY,
     PROFILE_TABLE,
     PROFILE_VALUES_KEY,
     ROOT_DERIVED_FIELDS,
     Resolved,
+    builtin_value,
     read_layers,
+    resolve,
     resolve_all,
     sanitize_soft_fields,
 )
@@ -384,13 +391,21 @@ def _stamp_of(path: Path) -> tuple[int, int, int] | None:
     return stat.st_mtime_ns, stat.st_size, stat.st_ino
 
 
+class PersistedValues(dict[str, Any]):
+    """The value an overlay sets on each key; ``set_keys`` names the ones a layer sets."""
+
+    def __init__(self, values: Mapping[str, Any], set_keys: Iterable[str]) -> None:
+        super().__init__(values)
+        self.set_keys = frozenset(set_keys)
+
+
 @dataclass(frozen=True)
 class OverlayReading:
     """What one overlay read from a root's config.toml: the file's stamp and the values it set."""
 
     root: Path
     stamp: tuple[int, int, int] | None
-    values: Mapping[str, Any]
+    values: PersistedValues
 
 
 class _LastOverlay:
@@ -413,6 +428,19 @@ class _LastOverlay:
 _last_overlay = _LastOverlay()
 
 
+def forget_reset_fields(keys: Iterable[str]) -> None:
+    """Stop counting each of *keys* as set when no layer sets it and cfg holds the built-in."""
+    layers = read_layers(cfg.data_root)
+    forget_set_fields(
+        {
+            key
+            for key in keys
+            if resolve(key, layers).source is SettingSource.BUILT_IN
+            and getattr(cfg, key) == builtin_value(key)
+        }
+    )
+
+
 def overlay_persisted_settings(root: Path) -> None:
     """Set every overlayable key on cfg to its resolved value under ``root``.
 
@@ -428,7 +456,9 @@ def overlay_persisted_settings(root: Path) -> None:
     stamp, values = read_persisted(root)
     for key, value in (values or {}).items():
         setattr(cfg, key, value)
-    _last_overlay.record(OverlayReading(root, stamp, values or {}))
+    forget_reset_fields(values or {})
+    reading = values if values is not None else PersistedValues({}, ())
+    _last_overlay.record(OverlayReading(root, stamp, reading))
 
 
 def last_overlay(root: Path) -> OverlayReading | None:
@@ -436,7 +466,7 @@ def last_overlay(root: Path) -> OverlayReading | None:
     return _last_overlay.of(root)
 
 
-def persisted_values(root: Path) -> dict[str, Any] | None:
+def persisted_values(root: Path) -> PersistedValues | None:
     """The value the overlay of *root* sets on each key, as cfg holds it.
 
     A key the overlay leaves alone is absent: a value Config refuses, a root-derived
@@ -468,13 +498,17 @@ def persisted_values(root: Path) -> dict[str, Any] | None:
         if not (key in HELD_AT_BUILT_IN and resolved[key].source is SettingSource.BUILT_IN)
     ]
     trial = cfg.model_copy()
-    return {key: getattr(trial, key) for key in _assign_resolved(trial, resolved, keys, root)}
+    assigned = _assign_resolved(trial, resolved, keys, root)
+    return PersistedValues(
+        {key: getattr(trial, key) for key in assigned},
+        (key for key in assigned if resolved[key].source is not SettingSource.BUILT_IN),
+    )
 
 
 SETTLE_NS = 1_000_000_000  # a file changed less than this long ago may be mid-rewrite
 
 
-def read_persisted(root: Path) -> tuple[tuple[int, int, int] | None, dict[str, Any] | None]:
+def read_persisted(root: Path) -> tuple[tuple[int, int, int] | None, PersistedValues | None]:
     """The stamp of *root*'s config.toml and ``persisted_values``, from one locked read.
 
     The read holds the lock a writer takes, so it never sees a write by lilbee in
@@ -497,7 +531,7 @@ def _now_ns() -> int:
 
 def read_settled(
     root: Path, last_stamp: tuple[int, int, int] | None
-) -> tuple[tuple[int, int, int] | None, dict[str, Any] | None]:
+) -> tuple[tuple[int, int, int] | None, PersistedValues | None]:
     """``read_persisted``, but an in-place write under ``SETTLE_NS`` old is not taken.
 
     An editor can truncate the file and write it back a moment later, and the empty
@@ -544,7 +578,7 @@ def settle_remaining_s(root: Path, last_stamp: tuple[int, int, int] | None) -> f
 
 def _stable_reading(
     root: Path,
-) -> tuple[tuple[int, int, int] | None, dict[str, Any] | None]:
+) -> tuple[tuple[int, int, int] | None, PersistedValues | None]:
     """``persisted_values`` of *root* and its stamp; both None when the stamp moved during it."""
     stamp = overlay_stamp(root)
     values = persisted_values(root)

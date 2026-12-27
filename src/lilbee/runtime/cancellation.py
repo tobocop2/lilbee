@@ -11,6 +11,7 @@ import signal
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Protocol
 
 INTERRUPTED_EXIT_STATUS = 128 + signal.SIGINT
@@ -155,3 +156,22 @@ def sigint_cancel() -> Iterator[SignalFlag]:
         if token.is_set():
             left_behind = set(straggler_threads()) - threads_before
         signal.signal(signal.SIGINT, _on_sigint_after if left_behind else previous)
+
+
+_WAIT_STOP: ContextVar[CancelSignal | None] = ContextVar("lilbee_wait_stop", default=None)
+
+
+@contextmanager
+def stop_waits_on(signal_: CancelSignal) -> Iterator[None]:
+    """Give work started here *signal_*, so its long waits end when it is set."""
+    token = _WAIT_STOP.set(signal_)
+    try:
+        yield
+    finally:
+        _WAIT_STOP.reset(token)
+
+
+def wait_abandoned() -> bool:
+    """Whether the caller of this work no longer waits for it."""
+    signal_ = _WAIT_STOP.get()
+    return signal_ is not None and signal_.is_set()

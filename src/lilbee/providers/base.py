@@ -299,6 +299,10 @@ class WarmTimeoutError(ProviderError):
         self.wait_s = wait_s
 
 
+class EngineStalledError(WarmTimeoutError):
+    """An engine that was stopped because its load made no progress."""
+
+
 # The 400 message of a server that refuses a prompt longer than its window.
 _PROMPT_LENGTH_OVERFLOW = re.compile(r"Prompt sequence length is greater than \d+")
 
@@ -847,6 +851,14 @@ class LLMProvider(Protocol):
         returns a cap bounds every input by that token count itself and reports
         each cut input through ``providers.truncation.note_cut_to_limit``. With
         *known_only* the provider sends no request and reports only a cap it knows.
+        """
+        return None
+
+    def embed_train_window(self) -> int | None:
+        """Tokens the embedding model reads per input by its own files, or None when unknown.
+
+        Read from the model's metadata, so every process gets one answer with no engine
+        running. Default ``None``: a remote embedder has no model files here.
         """
         return None
 

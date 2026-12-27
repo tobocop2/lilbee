@@ -1673,7 +1673,11 @@ def test_adopt_group_logs_the_embed_window_warning(monkeypatch) -> None:
         "plan_all_launches",
         lambda *, engines, roles=None: planning_mod.FleetPlan((launch,)),
     )
-    monkeypatch.setattr(planning_mod, "warn_when_embed_window_below_chunk", seen.append)
+    monkeypatch.setattr(
+        planning_mod,
+        "warn_when_embed_window_below_chunk",
+        lambda launch, **_: seen.append(launch),
+    )
     FleetProvider()._ensure_fleet(list(WorkerRole))
     assert seen == [launch]
 
@@ -4803,28 +4807,29 @@ def test_giant_embedder_client_timeout_covers_its_cold_load(monkeypatch) -> None
 
 def test_giant_model_client_timeout_covers_its_cold_load(monkeypatch) -> None:
     # A split-GGUF giant loads longer than the fixed floor; the client request
-    # timeout must ride out the cold load llama-swap itself is willing to wait
-    # for, or the first chat marks the replica unhealthy mid-load.
+    # timeout must ride out the cold-load window, or the first chat marks the
+    # replica unhealthy mid-load.
     from lilbee.providers.fleet import swap_config as swap_config_mod
 
     launch = _fake_launch(WorkerRole.CHAT, weights_bytes=300 * _GB)
     kwargs = _captured_client_kwargs(monkeypatch, launch)
-    health_timeout = swap_config_mod.health_check_timeout_s([launch])
-    assert health_timeout > prov_mod._REQUEST_TIMEOUT_FLOOR_S
-    assert kwargs["timeout"] >= health_timeout
-    assert kwargs["timeout"] == health_timeout + prov_mod._REQUEST_TIMEOUT_GENERATION_MARGIN_S
+    window = swap_config_mod.cold_load_timeout_s(launch.weights_bytes, launch.role, 0)
+    assert window > prov_mod._REQUEST_TIMEOUT_FLOOR_S
+    assert kwargs["timeout"] == window + prov_mod._REQUEST_TIMEOUT_GENERATION_MARGIN_S
 
 
 def test_a_slow_volume_client_timeout_covers_the_stretched_cold_load(monkeypatch) -> None:
-    # 20 GB on a 25 MiB/s volume: llama-swap waits past its 600 s floor, so the
-    # client must wait as long, or it gives up on a load llama-swap still allows.
+    # 20 GB on a 25 MiB/s volume: the cold-load window passes its 600 s floor, so
+    # the client must wait as long, or it gives up on a load that is still allowed.
     from lilbee.providers.fleet import swap_config as swap_config_mod
 
     launch = _fake_launch(WorkerRole.CHAT, weights_bytes=20 * _GB, read_bytes_per_s=25 * 1024**2)
     kwargs = _captured_client_kwargs(monkeypatch, launch)
-    health_timeout = swap_config_mod.health_check_timeout_s([launch])
-    assert health_timeout > 600
-    assert kwargs["timeout"] == health_timeout + prov_mod._REQUEST_TIMEOUT_GENERATION_MARGIN_S
+    window = swap_config_mod.cold_load_timeout_s(
+        launch.weights_bytes, launch.role, launch.read_bytes_per_s
+    )
+    assert window > 600
+    assert kwargs["timeout"] == window + prov_mod._REQUEST_TIMEOUT_GENERATION_MARGIN_S
 
 
 def test_a_stalled_reading_caps_the_client_timeout(monkeypatch) -> None:
@@ -6406,6 +6411,17 @@ class TestRoutingProviderEmbedCap:
         routing = self._routing_over_a_capped_engine(monkeypatch, "org/repo/e.gguf")
         assert routing.embed_token_cap() == 504
         assert [w.code for w in routing.health_warnings()] == [WarningCode.PLACEMENT_DIVERGED]
+
+    @pytest.mark.parametrize(
+        ("embedding_model", "window"),
+        [("org/repo/e.gguf", 512), ("openai/text-embedding-3-small", None), ("", None)],
+    )
+    def test_the_training_window_comes_from_a_local_embedder_only(
+        self, monkeypatch, embedding_model, window
+    ) -> None:
+        routing = self._routing_over_a_capped_engine(monkeypatch, embedding_model)
+        routing._local.embed_train_window.return_value = 512
+        assert routing.embed_train_window() == window
 
     @pytest.mark.parametrize("known_only", [False, True])
     def test_passes_known_only_to_the_local_engine(self, monkeypatch, known_only) -> None:
@@ -11127,7 +11143,11 @@ class TestAdoptGroupPins:
         swap = _install_engine(monkeypatch, tmp_path, launches=[launch])
         seen: list[object] = []
         monkeypatch.setattr(planning_mod, "warn_when_chat_downsized", lambda _launch: None)
-        monkeypatch.setattr(planning_mod, "warn_when_embed_window_below_chunk", seen.append)
+        monkeypatch.setattr(
+            planning_mod,
+            "warn_when_embed_window_below_chunk",
+            lambda launch, **_: seen.append(launch),
+        )
         p = FleetProvider()
         with p._lock:
             p._adopt_group(SwapGroup.CHAT, swap, [launch])

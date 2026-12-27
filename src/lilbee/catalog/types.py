@@ -87,6 +87,23 @@ class CatalogSort(StrEnum):
     SIZE_DESC = "size_desc"
 
 
+class ReadFailure(StrEnum):
+    """Why a HuggingFace listing read gave no page."""
+
+    UNREACHABLE = "unreachable"
+    REFUSED = "refused"
+
+
+READ_FAILURE_TEXT = {
+    ReadFailure.UNREACHABLE: "HuggingFace could not be reached. Check the network and try again.",
+    ReadFailure.REFUSED: "HuggingFace refused the request. Wait, then try again.",
+}
+
+
+class HubReadError(RuntimeError):
+    """A catalog page has no rows because the HuggingFace read failed."""
+
+
 class ModelCompat(StrEnum):
     """Whether an engine that can run here lists a model's architecture."""
 

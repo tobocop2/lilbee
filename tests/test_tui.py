@@ -911,6 +911,7 @@ class TestStatusScreenAsync:
         mock_svc = mock.MagicMock()
         mock_svc.store = Store(cfg.model_copy(update={"lancedb_dir": tmp_path / "status_lancedb"}))
         mock_svc.provider.role_state.return_value = RoleState.RUNNING
+        mock_svc.provider.embed_train_window.return_value = None
         set_services(mock_svc)
         try:
             app = LilbeeApp()
@@ -950,6 +951,7 @@ class TestStatusScreenAsync:
         mock_svc = mock.MagicMock()
         mock_svc.store = store
         mock_svc.provider.role_state.return_value = RoleState.RUNNING
+        mock_svc.provider.embed_train_window.return_value = None
         set_services(mock_svc)
         real_mount = StatusScreen._mount_remaining_sections
 

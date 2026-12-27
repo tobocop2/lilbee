@@ -21,6 +21,7 @@ class EventType(StrEnum):
     PLAN_PROGRESS = "plan_progress"
     SYNC_DONE = "sync_done"
     SYNC_WAIT = "sync_wait"
+    ENGINE_LOAD = "engine_load"
     EMBED = "embed"
     EXTRACT = "extract"
     OCR_START = "ocr_start"
@@ -249,6 +250,23 @@ class SyncWaitEvent(BaseModel):
     message: str
     holder: str | None = None
     pid: int | None = None
+
+
+# A wait for the embedding engine that lasts longer than this is announced.
+ENGINE_LOAD_NOTICE_S = 5.0
+ENGINE_LOAD_MESSAGE = (
+    "Loading the embedding model. This can take several minutes on a slow computer."
+)
+CHAT_LOAD_MESSAGE = "Loading the chat model. This can take several minutes on a slow computer."
+ANY_ENGINE_LOAD_MESSAGE = (
+    "An engine is still loading. This can take several minutes on a slow computer."
+)
+
+
+class EngineLoadEvent(BaseModel):
+    """Emitted when a sync starts to wait for the embedding engine to load."""
+
+    message: str
 
 
 class SetupStartEvent(BaseModel):

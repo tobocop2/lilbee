@@ -20,6 +20,7 @@ from lilbee.core import settings as persistent_settings
 from lilbee.core.config import CONFIG_FILE_NAME, cfg
 from lilbee.core.config.enums import LlmProvider, OcrMode
 from lilbee.core.toml_read import load_toml
+from lilbee.providers import engine_params
 from tests.conftest import make_mock_services
 
 
@@ -324,3 +325,50 @@ def test_the_engine_retry_in_serve_takes_a_key_the_library_was_built_with(client
     assert follower is not None
     follower.take_now()
     assert cfg.chunk_size == start * 2
+
+
+def _start_with_chunk_size_in_the_file(written: bool) -> app_settings.ConfigReading:
+    """A running process's reading of a config.toml that does or does not set the default size."""
+    if written:
+        _write_from_another_process("chunk_size", 512)
+    persistent_settings.overlay_persisted_settings(cfg.data_root)
+    return app_settings.start_config_reading()
+
+
+def _change_chunk_size_from_another_process(written: bool) -> None:
+    """Add the default chunk_size to config.toml, or remove it."""
+    if written:
+        _write_from_another_process("chunk_size", 512, tick=2)
+        return
+    persistent_settings.delete_values(cfg.data_root, ["chunk_size"])
+    stamp = _MTIME_NS + 2_000_000_000
+    os.utime(cfg.data_root / CONFIG_FILE_NAME, ns=(stamp, stamp))
+
+
+@pytest.mark.parametrize(("written", "size"), [(True, 512), (False, 384)])
+def test_a_default_chunk_size_another_process_writes_or_removes_is_followed(written, size):
+    start = _start_with_chunk_size_in_the_file(not written)
+    _change_chunk_size_from_another_process(written)
+    app_settings.adopt_external_changes(start)
+    assert engine_params.chunk_size_for(512, cfg) == size
+
+
+def test_a_default_chunk_size_this_process_saved_is_not_taken_again():
+    start = _start_with_chunk_size_in_the_file(False)
+    app_settings.apply_settings_update({"chunk_size": 512})
+    _, result = app_settings.adopt_external_changes(start)
+    assert result is None
+
+
+@pytest.mark.parametrize("written", [True, False])
+@pytest.mark.parametrize(("window", "rebuild"), [(512, True), (8192, False)])
+def test_a_follow_asks_for_a_rebuild_only_when_the_size_in_use_moves(
+    monkeypatch, written, window, rebuild
+):
+    svc_mod.get_services().provider.embed_train_window.return_value = window
+    monkeypatch.setattr(app_settings, "index_has_chunks", lambda: True)
+    start = _start_with_chunk_size_in_the_file(not written)
+    _change_chunk_size_from_another_process(written)
+    _, result = app_settings.adopt_external_changes(start)
+    assert result is not None
+    assert result.reindex_required is rebuild
