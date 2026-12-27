@@ -3343,7 +3343,7 @@ class ChatScreen(Screen[None]):
         )
 
     def _tab_into_fleet_or_next(self) -> None:
-        """Jump Tab into the open Fleet drawer's first toggle so the placement
+        """Jump Tab into the open Fleet drawer's first shown toggle so the placement
         editor is reachable without tabbing past every widget; once focus is
         inside the drawer, Tab cycles within it as usual."""
         drawer = first_direct_child(self.screen, FleetDrawer)
@@ -3352,9 +3352,10 @@ class ChatScreen(Screen[None]):
             return
         focused = self.screen.focused
         inside = focused is not None and drawer in focused.ancestors_with_self
-        toggles = drawer.query(".dev-toggle")
+        # A toggle of a card on another page is hidden, and set_focus would still take it.
+        toggles = [toggle for toggle in drawer.query(".dev-toggle") if toggle.display]
         if not inside and toggles:
-            self.set_focus(toggles.first())
+            self.set_focus(toggles[0])
             return
         self.screen.focus_next()
 

@@ -1651,6 +1651,23 @@ async def test_a_page_change_by_key_keeps_the_focus(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_preview_from_a_card_of_the_second_page_focuses_apply(monkeypatch):
+    """The preview goes back to the first page, which hides the card that had the focus."""
+    _record_calls(monkeypatch, _make_big_view(10))
+
+    app = FleetTestApp()
+    async with app.run_test(size=(160, 44)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#pg-next", FleetPill).press()
+        await pilot.pause()
+        app.screen.set_focus(app.screen.query_one("#dev-chat-8", FleetPill))
+        await _press_keys(app, pilot, "ctrl+r")
+        assert _shown_cards(app) == list(range(8))
+        apply = app.screen.query_one("#cmd-apply", FleetPill)
+        assert await wait_until(pilot, lambda: app.focused is apply)
+
+
+@pytest.mark.asyncio
 async def test_a_card_pressed_on_the_page_that_is_leaving_is_kept(monkeypatch):
     """A press queued behind a page change still acts on the card it was made on."""
     monkeypatch.setattr(
