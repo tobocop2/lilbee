@@ -14,6 +14,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock
 
 import httpx
@@ -725,7 +726,7 @@ def _nothing_fits_beside_the_live_fleet(monkeypatch: pytest.MonkeyPatch) -> None
     """The plan of the missing roles alone places nothing, as on a card the live groups fill."""
     real = planning_mod.plan_all_launches
 
-    def plan(*, engines, roles=None):
+    def plan(*, engines, roles=None, reading=None):
         if roles is not None and set(roles) != set(WorkerRole):
             return planning_mod.FleetPlan(launches=())
         return real(engines=engines, roles=roles)
@@ -935,9 +936,9 @@ def test_a_shutdown_while_the_missing_group_plans_starts_nothing(
     joiner = _process(monkeypatch)
     real = planning_mod.plan_all_launches
 
-    def plan_then_shut_down(*, engines, roles=None):
+    def plan_then_shut_down(*, engines, roles=None, reading=None):
         joiner._shut_down = True
-        return real(engines=engines, roles=roles)
+        return real(engines=engines, roles=roles, reading=reading)
 
     monkeypatch.setattr(planning_mod, "plan_all_launches", plan_then_shut_down)
     assert joiner._acquire_engine(box.root) is False
@@ -950,7 +951,7 @@ def _plan_with_chat_in_a_shared_group(monkeypatch: pytest.MonkeyPatch) -> None:
     """The plan of chat alone puts it in the co-tenant group, as a plan of a tight card does."""
     real = planning_mod.plan_all_launches
 
-    def plan(*, engines, roles=None):
+    def plan(*, engines, roles=None, reading=None):
         planned = real(engines=engines, roles=roles)
         if roles is not None and set(roles) == {WorkerRole.CHAT}:
             return dataclasses.replace(planned, swap_classes=(frozenset({WorkerRole.CHAT}),))
@@ -1018,8 +1019,8 @@ def test_the_missing_roles_are_planned_alone_against_the_memory_read_now(
     real = planning_mod.plan_all_launches
     seen: list[tuple[frozenset[WorkerRole], int, planning_mod.FleetPlan]] = []
 
-    def spy(*, engines, roles=None):
-        plan = real(engines=engines, roles=roles)
+    def spy(*, engines, roles=None, reading=None):
+        plan = real(engines=engines, roles=roles, reading=reading)
         snapshot = planning_mod._plan_probe_store.get(LLAMA.name)
         assert snapshot is not None
         seen.append((frozenset(roles or ()), snapshot.devices[0].free_bytes, plan))
@@ -1276,12 +1277,17 @@ def test_two_providers_that_start_together_build_one_engine(
     assert box.stopped == [_SLOT]
 
 
-def _room(monkeypatch: pytest.MonkeyPatch, free: int) -> None:
-    """The next plan reads *free* bytes on the one card."""
+def _card_reads(monkeypatch: pytest.MonkeyPatch, free: int) -> None:
+    """The one card has *free* bytes from now on; a stored plan reading stays."""
     card = FleetDevice("CUDA", 0, "gpu", 24 * 1024**3, free)
     probe = DeviceProbe([card], "Available devices:\n", spoke_protocol=True)
     monkeypatch.setattr(llama_mod, "probe_devices", lambda _binary: probe)
     planning_mod.clear_read_device_cache()
+
+
+def _room(monkeypatch: pytest.MonkeyPatch, free: int) -> None:
+    """The next plan reads *free* bytes on the one card."""
+    _card_reads(monkeypatch, free)
     planning_mod.clear_plan_probe()
 
 
@@ -1322,6 +1328,98 @@ def test_a_second_provider_that_does_not_fit_beside_the_first_is_refused(
         with pytest.raises(ProviderError, match="of another lilbee instance in this program"):
             second._require_clients(WorkerRole.EMBED)
     second.shutdown()
+    first.shutdown()
+
+
+def _before_the_plan(monkeypatch: pytest.MonkeyPatch, event: Callable[[], None]) -> None:
+    real = planning_mod.plan_all_launches
+
+    def plan(**kwargs: Any) -> planning_mod.FleetPlan:
+        event()
+        return real(**kwargs)
+
+    monkeypatch.setattr(planning_mod, "plan_all_launches", plan)
+
+
+def _during_the_plan(monkeypatch: pytest.MonkeyPatch, event: Callable[[], None]) -> None:
+    real = planning_mod._plan_devices
+
+    def devices(*args: Any) -> list[FleetDevice]:
+        found = real(*args)
+        event()
+        return found
+
+    monkeypatch.setattr(planning_mod, "_plan_devices", devices)
+
+
+def _after_the_plan(monkeypatch: pytest.MonkeyPatch, event: Callable[[], None]) -> None:
+    real = planning_mod.plan_all_launches
+
+    def plan(**kwargs: Any) -> planning_mod.FleetPlan:
+        planned = real(**kwargs)
+        event()
+        return planned
+
+    monkeypatch.setattr(planning_mod, "plan_all_launches", plan)
+
+
+@pytest.mark.parametrize("at", [_before_the_plan, _during_the_plan, _after_the_plan])
+@pytest.mark.parametrize("change", ["close", "reload"])
+@pytest.mark.parametrize("lacks", [1, 0], ids=["does-not-fit", "fits"])
+def test_a_start_is_judged_on_the_memory_it_read_whatever_another_instance_does(
+    real_planner,
+    box: _Box,
+    monkeypatch,
+    at: Callable[[pytest.MonkeyPatch, Callable[[], None]], None],
+    change: str,
+    lacks: int,
+) -> None:
+    """A close or a reload of a third instance changes neither the plan nor the verdict."""
+    first, third = _process(monkeypatch), _process(monkeypatch)
+    assert first._acquire_engine(box.root) is True
+    assert third._acquire_engine(box.root) is True
+    first_need = _need_of_the_plan()
+    monkeypatch.setattr(cfg, "chat_model", _OTHER_CHAT_REF)
+    room = first_need + _need_of_the_plan() - lacks
+    _room(monkeypatch, room)
+    second = _process(monkeypatch)
+    ended: list[bool] = []
+
+    def close() -> None:
+        # On its own thread, so a close that waits for the start shows as not ended.
+        closer = threading.Thread(target=third.shutdown, daemon=True)
+        closer.start()
+        closer.join(10)
+        ended.append(not closer.is_alive())
+
+    def reload() -> None:
+        # The new reading says the opposite of the one the start holds.
+        _room(monkeypatch, 24 * 1024**3 if lacks else 0)
+        planning_mod.capture_plan_probe(engines_for_all_roles(LLAMA))
+        _card_reads(monkeypatch, room)
+        ended.append(True)
+
+    planned_on: set[int] = set()
+    real_devices = planning_mod._plan_devices
+
+    def devices(*args: Any) -> list[FleetDevice]:
+        found = real_devices(*args)
+        # The look for a running engine plans too, on no reading of its own.
+        current = planning_mod._plan_pass.get()
+        if current is not None and current.reading:
+            planned_on.update(card.free_bytes for card in found)
+        return found
+
+    monkeypatch.setattr(planning_mod, "_plan_devices", devices)
+    at(monkeypatch, {"close": close, "reload": reload}[change])
+    assert second._acquire_engine(box.root) is not bool(lacks)
+    assert set(ended) == {True}
+    assert planned_on == {room}
+    assert bool(box.records[_PRIVATE]) is not bool(lacks)
+    if lacks:
+        assert "of another lilbee instance in this program" in str(second._engine_refusal)
+    second.shutdown()
+    third.shutdown()
     first.shutdown()
 
 
@@ -1587,9 +1685,10 @@ def test_a_load_that_ends_during_the_plan_makes_the_second_provider_plan_again(
     read_memory = planning_mod.capture_plan_probe
     wait_for_loads = second._await_peer_loads
 
-    def load_ends_after_the_reading(engines: object) -> None:
-        read_memory(engines)
+    def load_ends_after_the_reading(engines: object) -> object:
+        reading = read_memory(engines)
         box.loaded = _slot_models(box)
+        return reading
 
     def next_reading_has_the_load(until: float) -> bool:
         _room(monkeypatch, left * need)
