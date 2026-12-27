@@ -91,6 +91,10 @@ fi
 # replaces that setting. The x86-64-v2 baseline needs SSE4.2 and nothing newer.
 export RUSTFLAGS="-C target-cpu=x86-64-v2"
 
+# shellcheck source=tools/wheel-build/pack_compiler_cache.sh
+. "${WORK}/tools/wheel-build/pack_compiler_cache.sh"
+use_compiler_cache
+
 build_log=/tmp/cargo-build.log
 (cd "${src}" && cargo build -vv --release --locked --bin text-embeddings-router --no-default-features \
   --features "${features}" --jobs "${jobs}") 2>&1 | tee "${build_log}"

@@ -123,6 +123,10 @@ REPO
   *) echo "unknown BACKEND ${BACKEND}" >&2; exit 1 ;;
 esac
 
+# shellcheck source=tools/wheel-build/pack_compiler_cache.sh
+. "${script_dir}/pack_compiler_cache.sh"
+use_compiler_cache
+
 src=/tmp/llama.cpp
 git clone -q --depth 1 --branch "${UPSTREAM_TAG}" "https://github.com/${UPSTREAM_REPO}.git" "${src}"
 

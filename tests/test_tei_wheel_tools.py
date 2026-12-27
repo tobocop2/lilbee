@@ -1192,7 +1192,7 @@ def _run_build(
     script = re.sub(_IMAGE_ROOTS, lambda m: f"{tmp_path}{m.group(0)}", script)
     work = tmp_path / "work"
     (work / "tools/wheel-build").mkdir(parents=True)
-    for name in ("pack_common.sh", *_LINUX_TOOL_FILES):
+    for name in ("pack_common.sh", "pack_compiler_cache.sh", *_LINUX_TOOL_FILES):
         shutil.copy(_TOOLS / name, work / "tools/wheel-build" / name)
     subprocess.run(
         [
