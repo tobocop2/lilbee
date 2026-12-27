@@ -69,8 +69,17 @@ def test_the_status_command_prints_the_size() -> None:
 def test_the_status_screen_shows_the_fitted_size(small_embedder) -> None:
     from lilbee.cli.tui.screens import status as screen
 
-    plain = screen._build_config_content(screen._Runtime()).plain
-    assert "384 tokens" in plain
+    with patch.object(screen, "serving_roles", return_value=[]):
+        runtime = screen._read_runtime()
+    assert "384 tokens" in screen._build_config_content(runtime).plain
+
+
+def test_the_status_screen_paints_without_asking_for_the_window(small_embedder) -> None:
+    from lilbee.cli.tui.screens import status as screen
+
+    with patch.object(screen, "chunk_tokens", side_effect=AssertionError("asked")):
+        plain = screen._build_config_content(screen._Runtime()).plain
+    assert "Chunk size" not in plain
 
 
 def test_the_chunk_head_has_room_beside_a_fitted_chunk(small_embedder, monkeypatch) -> None:

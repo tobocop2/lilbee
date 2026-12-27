@@ -97,6 +97,7 @@ class _Runtime:
     states: dict[WorkerRole, RoleState] = field(default_factory=dict)
     serving: list[ServingStatus] = field(default_factory=list)
     chat_ctx: tuple[int, tuple[CtxStep, ...]] | None = None
+    chunk_tokens: int | None = None
 
 
 # The pill of each role state: its text and its color.
@@ -129,7 +130,7 @@ def _read_runtime() -> _Runtime:
             states[served.role] = provider.role_state(served.role)
         except Exception:
             log.debug("Failed to read the %s role for status", served.role, exc_info=True)
-    return _Runtime(states, serving, provider_chat_context())
+    return _Runtime(states, serving, provider_chat_context(), chunk_tokens())
 
 
 # Label-column width used across the status sections so keys line up
@@ -184,12 +185,13 @@ def _build_config_content(runtime: _Runtime) -> Content:
         _kv_line("Data dir", _collapse_home(cfg.data_dir), _data_dir_pill()),
         _model_line("Chat model", cfg.chat_model, states.get(WorkerRole.CHAT)),
         _model_line("Embed model", cfg.embedding_model, states.get(WorkerRole.EMBED)),
-        _kv_line("Chunk size", f"{chunk_tokens()} tokens"),
         _model_line("Vision model", cfg.vision_model, states.get(WorkerRole.VISION)),
         _model_line("Reranker", cfg.reranker_model, states.get(WorkerRole.RERANK)),
         _kv_line(SCANNED_PAGES_LABEL, scanned_pages_state()),
         *(_engine_line(served, states.get(served.role)) for served in runtime.serving),
     ]
+    if runtime.chunk_tokens is not None:
+        lines.insert(3, _kv_line("Chunk size", f"{runtime.chunk_tokens} tokens"))
     if runtime.chat_ctx is not None:
         lines.append(_kv_line("Chat context", chat_ctx_display(*runtime.chat_ctx)))
     return Content("\n").join(lines)
