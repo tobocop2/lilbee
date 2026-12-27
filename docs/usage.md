@@ -756,9 +756,10 @@ record, or that changed since the download, and prints its full path (`kept_file
 JSON output). Delete a kept file if no other program uses it.
 
 Version 0.6.90 kept no download record. If its model is in the default models folder of
-lilbee, `model rm` deletes the files that the model uses. If the models folder is another
-one, or a link to another place, the command deletes only the copy that lilbee made and
-prints where the other files are.
+lilbee, `model rm` deletes what version 0.6.90 deleted. On Linux and macOS a second copy
+can stay in the shared `blobs` folder of the models folder, and the command prints its
+path. If the models folder is another one, or a link to another place, the command deletes
+only the copy that lilbee made and prints where the other files are.
 
 `add` is the most common entry point: files, directories, and URLs all go
 through it, and indexing happens in the same call. Long ops take seconds to
