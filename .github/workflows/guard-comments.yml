@@ -1,0 +1,29 @@
+name: Guard comments
+
+# Both events run the workflow file of the default branch. The job checks out
+# no code, so do not add a checkout step to it.
+on:
+  issues:
+    types: [opened, edited]
+  issue_comment:
+    types: [created, edited]
+
+permissions: {}
+
+# Runs can overlap: each reads the text as it is, and a second run changes nothing.
+# A concurrency group would let another run cancel one that waits.
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write         # edit a comment, close an issue, add a label
+      pull-requests: write  # the same for a comment on a pull request
+    steps:
+      # The commit after v1.57.1.
+      - uses: xberg-io/actions/guard-comments@27d3e558ada563a54fc958b0ce3a55dc95e1b8b1
+        with:
+          # The install commands of README.md and docs/install.md.
+          allowed-addresses: |
+            https://lilbee.sh/install.sh
+            https://lilbee.sh/install.ps1
