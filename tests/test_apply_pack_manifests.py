@@ -365,19 +365,19 @@ def test_of_two_git_versions_the_one_released_later_is_kept(lane: Lane) -> None:
 
 NEW_BATCH = "publish a new batch as the build steps below say"
 BATCH_FIX = (
-    "fix In tobocop2/lilbee-engine-packs, raise the build number of each affected cell in "
-    f"cells.yml and {NEW_BATCH}. Then delete the bad release if "
-    "src/lilbee/providers/fleet/engine_packs.json of tobocop2/lilbee holds none of its packs."
+    "fix Raise the build number of each affected cell in engines/cells.yml, as its header says, "
+    f"and {NEW_BATCH}. Then delete the bad release of tobocop2/lilbee-engine-packs if "
+    "src/lilbee/providers/fleet/engine_packs.json holds none of its packs."
 )
 UNKNOWN_FIX = (
     "fix If the release is right, make lilbee read it in tools/pack_manifest.py. If it is wrong, "
-    "raise the build number of each affected cell in cells.yml of tobocop2/lilbee-engine-packs "
+    "raise the build number of each affected cell in engines/cells.yml, as its header says, "
     f"and {NEW_BATCH}."
 )
 NEWER_FIX = "fix Make lilbee read format 3 in tools/pack_manifest.py. The release needs no change."
 OLDER_FIX = (
     "fix This release is older than lilbee, which reads format 2 only. If lilbee needs its packs, "
-    f"raise their build numbers in cells.yml of tobocop2/lilbee-engine-packs and {NEW_BATCH}. "
+    f"raise their build numbers in engines/cells.yml, as its header says, and {NEW_BATCH}. "
     "If not, keep the release, because an installed lilbee can use it, and keep this issue open. "
     "Until the release is deleted or lilbee reads format 1, the daily job stays red, and it "
     "opens the issue again after a close."

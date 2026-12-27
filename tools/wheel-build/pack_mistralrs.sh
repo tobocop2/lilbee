@@ -3,7 +3,7 @@
 #
 #   OUT=/path/to/out BACKEND=cpu ... bash tools/wheel-build/pack_mistralrs.sh
 #
-# The engine-packs repository sets the variables from its cells file (scripts/pack.sh):
+# The engine-packs repository sets the variables from engines/cells.yml and engine-pins.json (scripts/pack.sh):
 #   MISTRALRS_REPO, MISTRALRS_TAG   the upstream release
 #   ASSET                           the archive of that release for this cell
 #   BACKEND, PLATFORM               the backend and the platform tag of the pack

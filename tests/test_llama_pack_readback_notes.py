@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from tests._pack_workflow import pack_cells, pack_pins
+from tests._pack_cells import pack_cells, pack_pins
 
 _ROOT = Path(__file__).resolve().parents[1]
 _PAGE = _ROOT / "docs/engines/install.md"

@@ -1,18 +1,15 @@
-"""The build workflow of the engine-packs repository, for the tests that read it."""
+"""The engine pack cells of engines/cells.yml, and the shipped record they build."""
 
 from __future__ import annotations
 
 import json
-import os
 from importlib import resources
 from pathlib import Path
 from typing import Any, cast
 
-import pytest
 import yaml
 
-WORKFLOW_ENV = "ENGINE_PACKS_WORKFLOW"
-CELLS_ENV = "ENGINE_PACKS_CELLS"
+CELLS_FILE = Path(__file__).resolve().parents[1] / "engines" / "cells.yml"
 Cell = tuple[str, str, str, int]  # name, backend, platform, build number
 
 
@@ -106,34 +103,17 @@ def record_after_publish(
     return after
 
 
-def pack_workflow() -> Path:
-    """The path in ENGINE_PACKS_WORKFLOW; fail when CI is set and it is empty, else skip."""
-    path = os.environ.get(WORKFLOW_ENV)
-    if path:
-        return Path(path)
-    message = f"{WORKFLOW_ENV} names the build workflow of the engine-packs repository"
-    if os.environ.get("CI"):
-        pytest.fail(message, pytrace=False)
-    pytest.skip(message)
-
-
 def _pack_engine(engine: str) -> dict[str, Any]:
-    """The entry of one engine in ENGINE_PACKS_CELLS; fail in CI if unset, else skip."""
-    path = os.environ.get(CELLS_ENV)
-    if not path:
-        message = f"{CELLS_ENV} names the cells file of the engine-packs repository"
-        if os.environ.get("CI"):
-            pytest.fail(message, pytrace=False)
-        pytest.skip(message)
-    engines = yaml.safe_load(Path(path).read_text(encoding="utf-8"))["engines"]
+    """The entry of one engine in engines/cells.yml."""
+    engines = yaml.safe_load(CELLS_FILE.read_text(encoding="utf-8"))["engines"]
     return cast(dict[str, Any], engines[engine])
 
 
 def pack_cells(engine: str) -> list[dict[str, Any]]:
-    """The cells of one engine in ENGINE_PACKS_CELLS; fail in CI if unset, else skip."""
+    """The cells of one engine, in file order."""
     return cast(list[dict[str, Any]], _pack_engine(engine)["cells"])
 
 
 def pack_pins(engine: str) -> dict[str, str]:
-    """The pins of one engine in ENGINE_PACKS_CELLS, if any; fail in CI if unset, else skip."""
+    """The pins of one engine that the cells file holds, if any."""
     return cast(dict[str, str], _pack_engine(engine).get("pins", {}))

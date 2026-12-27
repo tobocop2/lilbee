@@ -3,7 +3,7 @@
 #
 #   OUT=/path/to/out BACKEND=cpu ... bash tools/wheel-build/pack_llama.sh
 #
-# The engine-packs repository sets the variables from its cells file (scripts/pack.sh):
+# The engine-packs repository sets the variables from engines/cells.yml and engine-pins.json (scripts/pack.sh):
 #   UPSTREAM_REPO, UPSTREAM_TAG   the llama.cpp source; it must be the source pin of engine-versions.env
 #   PACK_VERSION, BUILD_NUMBER    the version and the build number of the pack
 #   BACKEND, PLATFORM             the backend and the platform tag of the pack

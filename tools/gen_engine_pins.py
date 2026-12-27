@@ -4,13 +4,16 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parents[1]
 _GENERATED = "src/lilbee/_generated/engine_pins.py"
+_PACK_PINS_FILE = "engine-pins.json"
 _BUILD_PIN = "packaging/engine-wheel/lilbee_engine_llama_cpp/pins.py"
 _INSTALL_DOC = "docs/engines/install.md"
 _NOTICES = "tools/wheel-build/tool-notices"
@@ -20,6 +23,8 @@ _NOTICE_LIST = "files.txt"
 _DOC_ARCHIVE = re.compile(r"llama-swap_\d+_linux_amd64\.tar\.gz")
 _DOC_FLM_TERMS = re.compile(r"(?<=/FastFlowLM/blob/)[^/]+(?=/TERMS\.md)")
 _DOC_OVMS = re.compile(r"\[\S+ release\]\(\S+/model_server/releases/tag/[^)]+\)")
+_LLAMA_RELEASE = re.compile(r"b\d+")
+Pins = Mapping[str, str]
 
 
 @dataclass(frozen=True)
@@ -77,21 +82,104 @@ GGUF_PARSER = ToolRelease(
 TOOL_RELEASES = (LLAMA_SWAP, GGUF_PARSER)
 
 
+def _llama_version(pins: Pins) -> str:
+    release = pins["LLAMA_PACK_TAG"]
+    if not _LLAMA_RELEASE.fullmatch(release):
+        raise SystemExit(f"LLAMA_PACK_TAG {release!r} is not a llama.cpp release tag")
+    return f"1.{release.removeprefix('b')}.1"
+
+
+def _tag_version(key: str) -> Callable[[Pins], str]:
+    return lambda pins: pins[key].removeprefix("v")
+
+
+_PACK_VERSIONS: dict[str, Callable[[Pins], str]] = {
+    "llama": _llama_version,
+    "mistralrs": _tag_version("MISTRALRS_TAG"),
+    "tei": _tag_version("TEI_TAG"),
+    "ik": lambda pins: f"0+git{pins['IK_LLAMA_COMMIT'][:12]}",
+    "mlx": lambda pins: pins["MLX_LM_VERSION"],
+    "ovms": lambda pins: pins["OVMS_VERSION"],
+    "lemonade": lambda pins: pins["LEMONADE_VERSION"],
+}
+
+
+def _llama_source(pins: Pins) -> dict[str, str]:
+    repo = pins["ENGINE_LLAMA_CPP_REPO"].removeprefix("https://github.com/").removesuffix(".git")
+    return {"UPSTREAM_REPO": repo, "UPSTREAM_TAG": pins["ENGINE_LLAMA_CPP_REF"]}
+
+
+def _mistralrs_source(pins: Pins) -> dict[str, str]:
+    return {"MISTRALRS_REPO": pins["MISTRALRS_REPO"], "MISTRALRS_TAG": pins["MISTRALRS_TAG"]}
+
+
+def _tei_source(pins: Pins) -> dict[str, str]:
+    return {
+        "TEI_REPO": f"https://github.com/{pins['TEI_REPO']}.git",
+        "TEI_TAG": pins["TEI_TAG"],
+        "WHEEL_VERSION": pack_version("tei", pins),
+    }
+
+
+def _ik_source(pins: Pins) -> dict[str, str]:
+    return {"UPSTREAM_REPO": pins["IK_LLAMA_REPO"], "UPSTREAM_COMMIT": pins["IK_LLAMA_COMMIT"]}
+
+
+# The source variables that a recipe reads; an engine that is not here reads its version only.
+_PACK_SOURCES: dict[str, Callable[[Pins], dict[str, str]]] = {
+    "llama": _llama_source,
+    "mistralrs": _mistralrs_source,
+    "tei": _tei_source,
+    "ik": _ik_source,
+}
+
+
+def _require(engine: str, values: dict[str, str]) -> dict[str, str]:
+    if empty := [key for key, value in values.items() if not value]:
+        raise SystemExit(f"the {engine} pack has no value for {', '.join(empty)}")
+    return values
+
+
+def pack_version(engine: str, pins: Pins) -> str:
+    """The version in the archive name of the pack of *engine*; an empty one fails."""
+    return _require(engine, {"PACK_VERSION": _PACK_VERSIONS[engine](pins)})["PACK_VERSION"]
+
+
+def pack_pins(engine: str, pins: Pins) -> dict[str, str]:
+    """The recipe variables of the pack of *engine*; an empty value fails."""
+    source = _PACK_SOURCES[engine](pins) if engine in _PACK_SOURCES else {}
+    return _require(engine, {**source, "PACK_VERSION": pack_version(engine, pins)})
+
+
+def render_pack_pins(pins: Pins) -> str:
+    """The text of the file that holds the pins of every engine pack."""
+    packs = {engine: pack_pins(engine, pins) for engine in _PACK_VERSIONS}
+    return json.dumps(packs, indent=2) + "\n"
+
+
 def pin_files(root: Path) -> list[Path]:
     """The files that hold the engine pins."""
     return [root / "engine-versions.env", *sorted((root / "engines").glob("*.env"))]
+
+
+def read_pin_file(path: Path) -> dict[str, str]:
+    """The ``KEY=value`` lines of one pin file."""
+    values: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        key, separator, value = line.partition("=")
+        if separator and not key.startswith("#"):
+            values[key] = value
+    return values
 
 
 def read_pins(root: Path) -> dict[str, str]:
     """Every ``KEY=value`` of the pin files; a key belongs to one file."""
     values: dict[str, str] = {}
     for path in pin_files(root):
-        for line in path.read_text(encoding="utf-8").splitlines():
-            key, separator, value = line.partition("=")
-            if separator and not key.startswith("#"):
-                if key in values:
-                    raise SystemExit(f"{key} is in two pin files")
-                values[key] = value
+        for key, value in read_pin_file(path).items():
+            if key in values:
+                raise SystemExit(f"{key} is in two pin files")
+            values[key] = value
     return values
 
 
@@ -99,15 +187,17 @@ def render(pins: dict[str, str]) -> str:
     """The generated module, laid out as ``ruff format`` leaves it."""
     names = {
         "IK_LLAMA_COMMIT": pins["IK_LLAMA_COMMIT"],
+        "IK_LLAMA_PACK_VERSION": pack_version("ik", pins),
         "LEMONADE_FLM_TAG": pins["LEMONADE_FLM_TAG"],
-        "LEMONADE_VERSION": pins["LEMONADE_VERSION"],
+        "LEMONADE_VERSION": pack_version("lemonade", pins),
         "LLAMA_PACK_TAG": pins["LLAMA_PACK_TAG"],
-        "MISTRALRS_VERSION": pins["MISTRALRS_TAG"].removeprefix("v"),
-        "MLX_LM_VERSION": pins["MLX_LM_VERSION"],
-        "OVMS_VERSION": pins["OVMS_VERSION"],
+        "LLAMA_PACK_VERSION": pack_version("llama", pins),
+        "MISTRALRS_VERSION": pack_version("mistralrs", pins),
+        "MLX_LM_VERSION": pack_version("mlx", pins),
+        "OVMS_VERSION": pack_version("ovms", pins),
         **{f"{tool.constant}_VERSION": pins[tool.version_key] for tool in TOOL_RELEASES},
         **{f"{tool.constant}_REPO": tool.repository(pins) for tool in TOOL_RELEASES},
-        "TEI_VERSION": pins["TEI_TAG"].removeprefix("v"),
+        "TEI_VERSION": pack_version("tei", pins),
     }
     lines = [
         '"""The engine versions that lilbee runs.',
@@ -170,6 +260,7 @@ def outputs(root: Path) -> dict[Path, str]:
     doc = root / _INSTALL_DOC
     return {
         root / _GENERATED: render(pins),
+        root / _PACK_PINS_FILE: render_pack_pins(pins),
         root / _BUILD_PIN: build_pin(pins),
         doc: install_doc(doc.read_text(encoding="utf-8"), pins),
     }

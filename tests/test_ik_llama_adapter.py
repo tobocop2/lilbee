@@ -3,21 +3,17 @@
 from __future__ import annotations
 
 import dataclasses
-import fnmatch
 import hashlib
 import io
 import json
-import os
 import re
-import shutil
 import subprocess
 import sys
 import tarfile
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import pytest
-import yaml
 from typer.testing import CliRunner
 
 from lilbee.app import engine_choice, engine_service
@@ -49,15 +45,13 @@ from lilbee.providers.fleet.host_caps import NO_NVIDIA_DRIVER, collect
 from lilbee.providers.fleet.memory_types import MemoryRequest
 from lilbee.providers.roles import RoleTarget, WorkerRole
 from tests._archives import PACK_SUFFIX, Member, make_pack
-from tests._pack_workflow import (
+from tests._pack_cells import (
     Cell,
     cells_below_the_record,
     pack_cells,
     pack_pins,
-    pack_workflow,
 )
 from tests._published import publish
-from tests._workflow_steps import commands, steps
 
 COMMIT = ik_llama.IK_LLAMA_COMMIT
 runner = CliRunner()
@@ -849,17 +843,12 @@ def test_the_build_script_strips_exactly_the_first_party_files() -> None:
     assert "strip" not in "\n".join(_cuda_blocks())
 
 
-# The ik cells of the packs repository build the wheels that the shipped table names.
+# The ik cells of engines/cells.yml build the wheels that the shipped table names.
 # tests/shell/pack_ik.bats tests the script that builds and checks one cell.
 
 _WHEEL_CHECK = _BUILD_SCRIPT.parent / "check_ik_pack.py"
 _THIRD = "licenses/THIRD-PARTY/ik_llama.cpp/"
 _GRANT = "Permission is hereby granted, free of charge, to any person obtaining a copy"
-
-
-def _workflow_job(name: str) -> dict[str, Any]:
-    parsed = yaml.safe_load(pack_workflow().read_text(encoding="utf-8"))
-    return cast(dict[str, Any], parsed["jobs"][name])
 
 
 def _ik_cells() -> dict[str, dict[str, Any]]:
@@ -893,25 +882,6 @@ def test_a_cell_builds_no_number_below_a_published_wheel_of_its_name() -> None:
     assert below == []
 
 
-def test_the_ik_job_runs_when_the_plan_gives_it_cells_and_its_wheels_are_published() -> None:
-    workflow = yaml.safe_load(pack_workflow().read_text(encoding="utf-8"))
-    assert "ik" in workflow[True]["workflow_dispatch"]["inputs"]["engine"]["options"]
-    assert _workflow_job("ik")["if"] == "needs.plan.outputs.ik != '[]'"
-    assert "ik" in _workflow_job("publish")["needs"]
-    (download,) = (
-        s for s in steps(pack_workflow(), "publish") if s.get("uses", "").startswith("actions/down")
-    )
-    (upload,) = (
-        s for s in steps(pack_workflow(), "ik") if s.get("uses", "").startswith("actions/upload")
-    )
-    assert fnmatch.fnmatch(upload["with"]["name"].replace("${{ matrix.cell }}", "x"), "*-pack-*")
-    assert download["with"]["pattern"] == "*-pack-*"
-
-
-def test_the_ik_job_gives_the_cuda_build_350_minutes() -> None:
-    assert _workflow_job("ik")["timeout-minutes"] == 350
-
-
 def test_the_platform_of_the_ik_cells_is_the_tag_of_the_shipped_names() -> None:
     platform = pack_pins("ik")["PLATFORM"]
     shipped = engine_manifest.MANIFESTS["ik_llama.cpp"][ik_llama.VERSION]
@@ -925,183 +895,6 @@ def test_the_pack_script_checks_the_wheel_against_this_adapter() -> None:
     adapter = Path(ik_llama.__file__).relative_to(_BUILD_SCRIPT.parents[2]).as_posix()
     script = (_BUILD_SCRIPT.parent / "pack_ik.sh").read_text(encoding="utf-8")
     assert f"ADAPTER={adapter}" in script.splitlines()
-
-
-_PUBLISH_STEP = "Create the release and upload the packs"
-# The fake answers the release list the way gh does: it serves one JSON file for each page, applies
-# the --jq filter that the step passes to each page with real jq, and serves page 1 only without
-# --paginate. API_FAIL makes the call fail at once (now) or after page 1 (after-first-page).
-_FAKE_GH = """#!/bin/bash
-case "$1" in
-  api)
-    echo "$@" > "${API_ARGS}"
-    shift
-    paginate=0
-    filter=
-    while [ $# -gt 0 ]; do
-      case "$1" in
-        --paginate) paginate=1 ;;
-        --jq) filter="$2"; shift ;;
-      esac
-      shift
-    done
-    [ "${API_FAIL}" = now ] && { echo "gh: HTTP 502" >&2; exit 1; }
-    for page in "${PAGES}"/*.json; do
-      if [ -n "${filter}" ]; then jq -r "${filter}" "${page}"; else cat "${page}"; fi
-      [ "${API_FAIL}" = after-first-page ] && { echo "gh: HTTP 502" >&2; exit 1; }
-      [ "${paginate}" = 1 ] || break
-    done ;;
-  release)
-    case "$2" in
-      view) exit 1 ;;
-      create) echo "$@" > "${CREATED}" ;;
-      *) exit 2 ;;
-    esac ;;
-  *) exit 2 ;;
-esac
-"""
-
-_Page = list[dict[str, Any]]
-
-
-def _release(*names: str, draft: bool = False) -> dict[str, Any]:
-    """A release of the GitHub API: the fields of a release that the filter of the step reads."""
-    return {
-        "tag_name": "engine-packs-1",
-        "draft": draft,
-        "assets": [{"name": name, "size": 1} for name in names],
-    }
-
-
-def _publish(
-    tmp_path: Path, built: list[str], pages: list[_Page], api_fail: str = ""
-) -> subprocess.CompletedProcess[str]:
-    """Run the script of the publish step with a gh that serves *pages* and records the create."""
-    (run,) = (s["run"] for s in steps(pack_workflow(), "publish") if s.get("name") == _PUBLISH_STEP)
-    assert commands(run) == "bash scripts/publish.sh packs ${SUFFIX} ${LILBEE_TAG} ${LILBEE_COMMIT}"
-    script = pack_workflow().parents[2] / "scripts" / "publish.sh"
-    (tmp_path / "bin").mkdir()
-    gh = tmp_path / "bin" / "gh"
-    gh.write_text(_FAKE_GH, encoding="utf-8")
-    gh.chmod(0o755)
-    (tmp_path / "pages").mkdir()
-    for number, page in enumerate(pages, 1):
-        (tmp_path / "pages" / f"{number}.json").write_text(json.dumps(page), encoding="utf-8")
-    (tmp_path / "packs").mkdir()
-    for name in built:
-        (tmp_path / "packs" / name).write_bytes(b"")
-    env = {
-        "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}",
-        "GITHUB_REPOSITORY": "owner/packs",
-        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md"),
-        "PAGES": str(tmp_path / "pages"),
-        "API_FAIL": api_fail,
-        "API_ARGS": str(tmp_path / "api-args.txt"),
-        "CREATED": str(tmp_path / "created.txt"),
-    }
-    return subprocess.run(
-        ["bash", str(script), "packs", "", "pin", "abc"],
-        cwd=tmp_path,
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=False,
-    )
-
-
-_PACK_3 = "ik_llama.cpp-0+gitabc-3-linux-x86_64-cpu.tar.gz"
-_PACK_4 = "ik_llama.cpp-0+gitabc-4-linux-x86_64-cpu.tar.gz"
-_OTHER = "llama.cpp-1-1-windows-x86_64-cpu.zip"
-_posix_only = pytest.mark.skipif(
-    sys.platform == "win32" or (shutil.which("jq") is None and not os.environ.get("CI")),
-    reason="the step is bash and the fake gh runs jq",
-)
-
-
-@_posix_only
-def test_publish_refuses_a_pack_whose_name_is_an_asset_of_any_release(tmp_path: Path) -> None:
-    done = _publish(tmp_path, [_PACK_3, _PACK_4], [[_release(_OTHER, _PACK_3)]])
-    assert done.returncode == 1
-    assert f"The file {_PACK_3} is already an asset of a release" in done.stdout
-    assert _PACK_4 not in done.stdout
-    assert not (tmp_path / "created.txt").exists()
-
-
-@_posix_only
-@pytest.mark.parametrize("built", [[_PACK_3, _PACK_4], [_PACK_4, _PACK_3]])
-def test_publish_refuses_a_clashing_pack_in_any_position(tmp_path: Path, built: list[str]) -> None:
-    done = _publish(tmp_path, built, [[_release(_PACK_3), _release(_PACK_3)]])
-    assert done.returncode == 1
-    assert done.stdout.count("is already an asset of a release") == 1
-    assert not (tmp_path / "created.txt").exists()
-
-
-_HOLDERS = {
-    "the newest release": [[_release(_PACK_3), _release()], [_release()], [_release()]],
-    "a later release of the first page": [[_release(), _release(_PACK_3)], [_release()]],
-    "a release of a later page": [
-        [_release()],
-        [_release(), _release()],
-        [_release(), _release(_PACK_3)],
-    ],
-    "a draft release": [[_release()], [_release(), _release(_PACK_3, draft=True)]],
-    "the only release, a draft": [[_release(_PACK_3, draft=True)]],
-}
-
-
-@_posix_only
-@pytest.mark.parametrize("pages", _HOLDERS.values(), ids=_HOLDERS)
-def test_publish_refuses_a_name_that_any_release_on_any_page_holds(
-    tmp_path: Path, pages: list[_Page]
-) -> None:
-    done = _publish(tmp_path, [_PACK_4, _PACK_3], pages)
-    assert done.returncode == 1, done.stdout + done.stderr
-    assert f"The file {_PACK_3} is already an asset of a release" in done.stdout
-    assert not (tmp_path / "created.txt").exists()
-
-
-@_posix_only
-@pytest.mark.parametrize("api_fail", ["now", "after-first-page"])
-def test_publish_stops_before_any_create_when_the_release_list_fails(
-    tmp_path: Path, api_fail: str
-) -> None:
-    done = _publish(tmp_path, [_PACK_4], [[_release(_OTHER)], [_release(_PACK_3)]], api_fail)
-    assert done.returncode != 0
-    assert "HTTP 502" in done.stderr
-    assert not (tmp_path / "created.txt").exists()
-
-
-@_posix_only
-def test_publish_matches_the_whole_file_name_of_an_asset(tmp_path: Path) -> None:
-    longer = _release(f"old-{_PACK_4}", f"{_PACK_4}.sha256")
-    done = _publish(tmp_path, [_PACK_4], [[longer]])
-    assert done.returncode == 0, done.stdout + done.stderr
-    assert (tmp_path / "created.txt").exists()
-
-
-@_posix_only
-def test_publish_creates_the_release_for_names_that_no_release_holds(tmp_path: Path) -> None:
-    pages = [[_release(_PACK_3, "notes.txt")], [_release(_OTHER, draft=True)]]
-    done = _publish(tmp_path, [_PACK_4], pages)
-    assert done.returncode == 0, done.stdout + done.stderr
-    created = (tmp_path / "created.txt").read_text(encoding="utf-8")
-    assert f"packs/{_PACK_4}" in created
-
-
-@_posix_only
-def test_publish_reads_every_page_of_the_release_list(tmp_path: Path) -> None:
-    _publish(tmp_path, [_PACK_4], [[_release()]])
-    args = (tmp_path / "api-args.txt").read_text(encoding="utf-8")
-    assert "repos/owner/packs/releases" in args
-    assert "--paginate" in args
-
-
-@_posix_only
-def test_publish_with_no_release_yet_creates_the_release(tmp_path: Path) -> None:
-    done = _publish(tmp_path, [_PACK_4], [[]])
-    assert done.returncode == 0, done.stdout + done.stderr
-    assert (tmp_path / "created.txt").exists()
 
 
 _LIBGOMP_NOTICE = (

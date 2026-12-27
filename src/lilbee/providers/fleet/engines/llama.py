@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from lilbee._generated.engine_archs import ENGINE_LLAMA_CPP_REF, LLAMA_CPP_ARCHS
-from lilbee._generated.engine_pins import LLAMA_PACK_TAG
+from lilbee._generated.engine_pins import LLAMA_PACK_VERSION
 from lilbee.catalog.hf_client import HfToken
 from lilbee.catalog.types import ArchKey, ArchSet, ModelFormat
 from lilbee.providers.base import ProviderError
@@ -141,9 +141,7 @@ _ROCM_GFX = frozenset(
     }
 )
 _PACK_LICENCES = ["MIT"]
-# The pack build gives a pack the version 1.<N>.<release build> for the upstream tag b<N>.
-_UPSTREAM_TAG = LLAMA_PACK_TAG
-_PACK_VERSION = f"1.{_UPSTREAM_TAG.removeprefix('b')}.1"
+_PACK_VERSION = LLAMA_PACK_VERSION
 
 
 def has_usable_cuda(

@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from lilbee.providers.fleet.engines import lemonade
-from tests._pack_workflow import pack_cells, pack_pins
+from tests._pack_cells import pack_cells, pack_pins
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools" / "wheel-build"
 ADAPTER = Path(lemonade.__file__)

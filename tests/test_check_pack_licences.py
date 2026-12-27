@@ -4,14 +4,12 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import re
 import sys
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 import pytest
-import yaml
 
 from lilbee.catalog import runnable
 from lilbee.providers.fleet import host_caps
@@ -19,7 +17,7 @@ from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.choice import ADAPTERS
 from lilbee.providers.fleet.host_caps import HostCaps, HostOS
 from tests._archives import Kind, Member, program, write_archive
-from tests._pack_workflow import pack_cells, pack_workflow
+from tests._pack_cells import pack_cells
 
 _SCRIPT = Path(__file__).resolve().parents[1] / "tools" / "check_pack_licences.py"
 
@@ -340,16 +338,3 @@ def test_a_windows_ovms_pack_passes_the_check_on_a_linux_runner(
 def test_main_needs_a_check() -> None:
     with pytest.raises(SystemExit):
         cpl.main([])
-
-
-_CALL = re.compile(r"tools/check_pack_licences\.py (\w+) (\S+)")
-
-
-def test_the_pack_workflow_calls_each_check_of_this_tool() -> None:
-    workflow = yaml.safe_load(pack_workflow().read_text(encoding="utf-8"))
-    calls = {
-        job: [m.groups() for s in spec["steps"] for m in _CALL.finditer(s.get("run", ""))]
-        for job, spec in workflow["jobs"].items()
-    }
-    assert calls["plan"] == [("terms", "plan.json")]
-    assert calls["publish"] == [("archives", "packs")]
