@@ -153,6 +153,14 @@ class _PosixPty:
     def isalive(self) -> bool:
         return self._proc.poll() is None
 
+    @property
+    def exitstatus(self) -> int | None:
+        """The exit status, or 128 plus the signal number; None while the program runs."""
+        code = self._proc.poll()
+        if code is None or code >= 0:
+            return code
+        return 128 - code
+
     def terminate(self, force: bool = False) -> None:
         with contextlib.suppress(ProcessLookupError, OSError):
             self._proc.terminate()
@@ -181,21 +189,6 @@ else:
     # platform-conditional binding as a type alias without a Protocol the
     # winpty stub doesn't satisfy. Live with the assignment-misc silence.
     PtyProcess = _PosixPty  # type: ignore[misc,assignment]
-
-
-def _is_pid_alive(pid: int) -> bool:
-    """Non-blocking POSIX liveness via WNOHANG waitpid + kill(0)."""
-    try:
-        wpid, _ = os.waitpid(pid, os.WNOHANG)
-    except ChildProcessError:
-        return False
-    if wpid == pid:
-        return False
-    try:
-        os.kill(pid, 0)
-    except (ProcessLookupError, OSError):
-        return False
-    return True
 
 
 def _reap(pid: int) -> bool:
@@ -365,9 +358,11 @@ class TuiSession:
 
     def is_alive(self) -> bool:
         """Non-blocking liveness check."""
-        if sys.platform == "win32":
-            return _proc_isalive(self._proc)
-        return _is_pid_alive(self._proc.pid)
+        return _proc_isalive(self._proc)
+
+    def exit_status(self) -> int | None:
+        """The exit status of the ended program; None while it runs."""
+        return None if self.is_alive() else self._proc.exitstatus
 
     def close(self) -> None:
         """End the program and its children, stop the reader and release the PTY; safe to repeat."""

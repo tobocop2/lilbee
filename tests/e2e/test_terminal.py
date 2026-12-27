@@ -309,10 +309,34 @@ def test_a_text_that_stays_on_the_screen_fails_the_wait_for_it_to_leave(
         terminal.wait_gone("notice", 0.5)
 
 
-def test_the_pty_backend_names_that_it_reads_no_exit_status() -> None:
-    terminal = PtyTerminal(Path(sys.executable), terminal_env(Path("data"), {}), "status")
-    with pytest.raises(StepFailure, match="read on the tmux backend only"):
-        terminal.exit_status()
+@pytest.mark.parametrize("status", [0, 3])
+def test_a_terminal_reports_the_exit_status_of_the_program(make_terminal: Any, status: int) -> None:
+    terminal = make_terminal()
+    terminal.start((100, 30), ("-c", f"input(); raise SystemExit({status})"))
+    terminal.send(("Enter",))
+    assert terminal.has_exited(15) is True
+    assert terminal.exit_status() == status
+
+
+@pytest.mark.skipif(WINDOWS, reason="Windows has no signal that ends a program")
+def test_the_pty_backend_reports_a_signal_as_128_plus_its_number() -> None:
+    terminal = PtyTerminal(Path(sys.executable), terminal_env(Path("data"), {}), "signal")
+    try:
+        terminal.start((100, 30), ("-c", "import os; os.kill(os.getpid(), 9)"))
+        assert terminal.has_exited(15) is True
+        assert terminal.exit_status() == 137
+    finally:
+        terminal.quit()
+
+
+def test_a_running_program_of_the_pty_backend_has_no_exit_status() -> None:
+    terminal = PtyTerminal(Path(sys.executable), terminal_env(Path("data"), {}), "running")
+    try:
+        _start(terminal)
+        with pytest.raises(StepFailure, match="the program has no exit status"):
+            terminal.exit_status()
+    finally:
+        terminal.quit()
 
 
 def test_the_backend_values_are_what_cell_json_records() -> None:
