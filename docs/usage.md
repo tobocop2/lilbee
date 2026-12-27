@@ -762,6 +762,10 @@ lilbee --json reset --yes                      # factory reset (destructive, req
 lilbee --json init [path]                      # create a .lilbee/ in a directory
 ```
 
+For `model rm`, `<ref>` can be the repository name alone when one model of that
+repository is installed. With several, the command removes none and names them.
+Add `#gguf` to the name to count the GGUF models only.
+
 `model rm` deletes the files that lilbee downloaded for the model, even when
 another program uses them from the same model cache. It keeps a file with no download
 record, or that changed since the download, and prints its full path (`kept_files` in

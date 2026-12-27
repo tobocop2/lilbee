@@ -7167,12 +7167,11 @@ async def test_catalog_delete_accepts_bare_hf_repo_row():
 
                 # Resolver maps the bare repo to the single installed full ref.
                 full_ref = f"{repo}/{filename}"
-                assert screen._resolve_delete_ref(repo) == full_ref
+                assert screen._installed_file_ref(repo) == full_ref
 
 
-async def test_catalog_resolve_delete_ref_picks_one_quant():
-    """Multi-quant repos resolve to a single full ref so a D press
-    deletes one model, never the whole repo."""
+async def test_catalog_installed_file_ref_picks_one_quant():
+    """A multi-quant repo row resolves to the one full ref that it shows."""
     from lilbee.cli.tui.screens.catalog import CatalogScreen
 
     app = CatalogTestApp()
@@ -7192,14 +7191,14 @@ async def test_catalog_resolve_delete_ref_picks_one_quant():
             screen._installed_names = {repo, full_q4, full_q8}
 
             # Bare repo resolves to one of the installed quants, never both.
-            assert screen._resolve_delete_ref(repo) == full_q4
+            assert screen._installed_file_ref(repo) == full_q4
             # Full ref passes through unchanged.
-            assert screen._resolve_delete_ref(full_q8) == full_q8
+            assert screen._installed_file_ref(full_q8) == full_q8
             # Remote SDK names pass through unchanged.
-            assert screen._resolve_delete_ref("qwen3:0.6b") == "qwen3:0.6b"
+            assert screen._installed_file_ref("qwen3:0.6b") == "qwen3:0.6b"
 
 
-async def test_catalog_resolve_delete_ref_reads_a_gguf_suffixed_ref_as_the_plain_ref():
+async def test_catalog_installed_file_ref_reads_a_gguf_suffixed_ref_as_the_plain_ref():
     """A ``#gguf`` ref deletes the same installed file as the plain ref."""
     from lilbee.cli.tui.screens.catalog import CatalogScreen
 
@@ -7218,8 +7217,8 @@ async def test_catalog_resolve_delete_ref_reads_a_gguf_suffixed_ref_as_the_plain
             full_q4 = f"{repo}/Qwen3-0.6B-Q4_K_M.gguf"
             screen._installed_names = {repo, full_q4}
 
-            assert screen._resolve_delete_ref(f"{full_q4}#gguf") == full_q4
-            assert screen._resolve_delete_ref(f"{repo}#gguf") == full_q4
+            assert screen._installed_file_ref(f"{full_q4}#gguf") == full_q4
+            assert screen._installed_file_ref(f"{repo}#gguf") == full_q4
 
 
 async def test_catalog_delete_not_installed():
@@ -7325,7 +7324,7 @@ async def test_chat_slash_remove_leaves_an_unregistered_gguf(tmp_path):
     async with app.run_test(size=(120, 40)) as _pilot:
         with (
             patch(
-                "lilbee.cli.tui.screens.chat.get_services",
+                "lilbee.app.models.get_services",
                 return_value=MagicMock(
                     model_manager=ModelManager(models_dir, cfg, hf_client=make_hf_client(cfg))
                 ),
@@ -7351,7 +7350,7 @@ async def test_chat_slash_remove_success():
     app = ChatTestApp()
     async with app.run_test(size=(120, 40)) as _pilot:
         with (
-            patch("lilbee.cli.tui.screens.chat.get_services") as mock_mgr,
+            patch("lilbee.app.models.get_services") as mock_mgr,
             patch.object(app.screen, "notify") as mock_notify,
             patch.object(app.models_changed_signal, "publish") as publish,
         ):
@@ -7360,7 +7359,9 @@ async def test_chat_slash_remove_success():
             while app.screen.workers:
                 await _pilot.pause()
             await _pilot.pause()
-            mock_mgr.return_value.model_manager.remove.assert_called_once_with("some-model:latest")
+            mock_mgr.return_value.model_manager.remove.assert_called_once_with(
+                "some-model:latest", source=None
+            )
             publish.assert_called_once_with(None)
     assert mock_notify.call_args.args[0] == msg.CMD_REMOVE_SUCCESS.format(name="some-model:latest")
 
@@ -7372,15 +7373,17 @@ async def test_chat_slash_remove_reports_not_found_when_nothing_was_removed():
     app = ChatTestApp()
     async with app.run_test(size=(120, 40)) as _pilot:
         with (
-            patch("lilbee.cli.tui.screens.chat.get_services") as mock_mgr,
+            patch("lilbee.app.models.get_services") as mock_mgr,
             patch.object(app.screen, "notify") as mock_notify,
         ):
-            mock_mgr.return_value.model_manager.remove.return_value = False
+            mock_mgr.return_value.model_manager.remove.return_value = None
             app.screen._handle_slash("/remove some-model:latest")
             while app.screen.workers:
                 await _pilot.pause()
             await _pilot.pause()
-            mock_mgr.return_value.model_manager.remove.assert_called_once_with("some-model:latest")
+            mock_mgr.return_value.model_manager.remove.assert_called_once_with(
+                "some-model:latest", source=None
+            )
     expected = msg.CMD_REMOVE_NOT_FOUND.format(name="some-model:latest")
     assert mock_notify.call_args.args[0] == expected
 
@@ -7392,7 +7395,7 @@ async def test_chat_slash_remove_failed():
     app = ChatTestApp()
     async with app.run_test(size=(120, 40)) as _pilot:
         with (
-            patch("lilbee.cli.tui.screens.chat.get_services") as mock_mgr,
+            patch("lilbee.app.models.get_services") as mock_mgr,
             patch.object(app.screen, "notify") as mock_notify,
         ):
             mock_mgr.return_value.model_manager.remove.side_effect = RuntimeError("disk gone")
@@ -12141,7 +12144,7 @@ async def test_catalog_run_delete_success():
             mock_mgr.remove.return_value = RemovedModel(0, ("/m/a.gguf", "/m/b.gguf"))
             with (
                 patch(
-                    "lilbee.cli.tui.screens.catalog.get_services",
+                    "lilbee.app.models.get_services",
                     return_value=MagicMock(model_manager=mock_mgr),
                 ),
                 patch.object(screen, "notify") as notify,
@@ -12150,7 +12153,7 @@ async def test_catalog_run_delete_success():
                 await _pilot.pause()
                 while screen.workers:
                     await _pilot.pause()
-                mock_mgr.remove.assert_called_once_with("test:latest")
+                mock_mgr.remove.assert_called_once_with("test:latest", source=None)
             kept = msg.CMD_REMOVE_KEPT_FILES.format(paths="/m/a.gguf\n/m/b.gguf")
             assert kept in [c.args[0] for c in notify.call_args_list]
 
@@ -12169,10 +12172,10 @@ async def test_catalog_run_delete_failure():
             screen._active_tab_id_cache = "chat"
             screen._refresh_view = lambda: None  # type: ignore[method-assign]
             mock_mgr = MagicMock()
-            mock_mgr.remove.return_value = False
+            mock_mgr.remove.return_value = None
             with (
                 patch(
-                    "lilbee.cli.tui.screens.catalog.get_services",
+                    "lilbee.app.models.get_services",
                     return_value=MagicMock(model_manager=mock_mgr),
                 ),
                 patch.object(screen, "notify") as notify,
@@ -12181,7 +12184,7 @@ async def test_catalog_run_delete_failure():
                 await _pilot.pause()
                 while screen.workers:
                     await _pilot.pause()
-                mock_mgr.remove.assert_called_once_with("test:latest")
+                mock_mgr.remove.assert_called_once_with("test:latest", source=None)
             reason = msg.CMD_REMOVE_NOT_FOUND.format(name="test:latest")
             assert notify.call_args.args[0] == msg.CATALOG_DELETE_FAILED.format(error=reason)
 
@@ -12201,14 +12204,14 @@ async def test_catalog_run_delete_exception():
             mock_mgr = MagicMock()
             mock_mgr.remove.side_effect = OSError("disk full")
             with patch(
-                "lilbee.cli.tui.screens.catalog.get_services",
+                "lilbee.app.models.get_services",
                 return_value=MagicMock(model_manager=mock_mgr),
             ):
                 screen._run_delete("test:latest")
                 await _pilot.pause()
                 while screen.workers:
                     await _pilot.pause()
-                mock_mgr.remove.assert_called_once_with("test:latest")
+                mock_mgr.remove.assert_called_once_with("test:latest", source=None)
 
 
 async def test_chat_on_show_calls_dismiss():
@@ -13529,13 +13532,13 @@ async def test_chat_remove_model_exception():
         mock_mgr.is_installed.return_value = True
         mock_mgr.remove.side_effect = RuntimeError("disk error")
         with patch(
-            "lilbee.cli.tui.screens.chat.get_services",
+            "lilbee.app.models.get_services",
             return_value=MagicMock(model_manager=mock_mgr),
         ):
             app.screen._run_remove_model("test-model")
             while app.screen.workers:
                 await _pilot.pause()
-            mock_mgr.remove.assert_called_once_with("test-model")
+            mock_mgr.remove.assert_called_once_with("test-model", source=None)
 
 
 async def test_chat_cmd_crawl_invalid_url():

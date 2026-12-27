@@ -686,9 +686,8 @@ def remove_model_data(
     source: ModelSource | None = None,
 ) -> RemoveResult:
     """Remove *ref* and return a typed result with the space it freed."""
-    ref = canonical_ref(ref)
     try:
-        ref = ModelRegistry(cfg.models_dir).installed_ref(ref)
+        ref = ModelRegistry(cfg.models_dir).installed_removal_ref(ref)
     except OSError as exc:
         raise removal_refusal(ref, exc.filename, exc.strerror or str(exc)) from exc
     removed = get_services().model_manager.remove(ref, source=source)

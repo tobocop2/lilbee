@@ -15,7 +15,7 @@ from unittest.mock import patch
 import pytest
 from filelock import FileLock
 
-from lilbee.app.models import remove_model_data
+from lilbee.app.models import remove_model_data, show_model_data
 from lilbee.app.services import set_services
 from lilbee.catalog.formats import with_whole_sets
 from lilbee.catalog.transfers import note_transfer
@@ -24,6 +24,7 @@ from lilbee.cli.tui import messages as msg
 from lilbee.core.config import cfg
 from lilbee.modelhub import cache_delete
 from lilbee.modelhub.cache_delete import DeletionPlan, ModelRemoveError
+from lilbee.modelhub.model_manager import ModelNotFoundError
 from lilbee.modelhub.model_manager.core import ModelManager
 from lilbee.modelhub.registry import (
     ModelManifest,
@@ -32,6 +33,7 @@ from lilbee.modelhub.registry import (
     _same_folder,
     repo_to_dir,
 )
+from lilbee.modelhub.role_validator import validate_model_task_assignment
 from tests.conftest import make_hf_client, make_mock_services
 from tests.test_registry import _seed_shared_store
 
@@ -164,6 +166,66 @@ class TestSharedStore:
         assert before - _used(root) == 8192
         assert _payloads(root) == set()
         assert not _repo_dir(root).exists()
+
+
+class TestBareRepoName:
+    """A removal by the repository name alone, the form a pull accepts."""
+
+    @pytest.mark.parametrize("named", [_REPO, "Org/MODEL-gguf"])
+    def test_the_one_installed_model_of_the_repository_is_removed(
+        self, root: Path, named: str
+    ) -> None:
+        ref = _install(root, _Q4, _weights("q4", 8192))
+
+        removed = ModelRegistry(root).remove(named)
+
+        assert removed == RemovedModel(8192)
+        assert not ModelRegistry(root).is_installed(ref)
+
+    def test_several_installed_models_are_named_and_none_is_removed(self, root: Path) -> None:
+        first = _install(root, _Q4, _weights("q4"))
+        second = _install(root, _Q8, _weights("q8"))
+
+        with pytest.raises(ValueError, match=f"{_REPO} holds several models: {first}, {second}\\."):
+            ModelRegistry(root).remove(_REPO)
+
+        assert ModelRegistry(root).is_installed(first)
+        assert ModelRegistry(root).is_installed(second)
+
+
+class TestBareRepoNameAcrossFormats:
+    """A bare repository name counts the installed models of every format."""
+
+    @staticmethod
+    def _mlx(root: Path) -> str:
+        path = _copy(root, "model.safetensors", b"mlx weights")
+        note_transfer(root, path)
+        record = _record(_REPO, "model.safetensors", ModelFormat.MLX)
+        ModelRegistry(root).install(_REPO, "model.safetensors", path, record)
+        return f"{_REPO}#mlx"
+
+    def test_the_only_model_is_removed_in_any_format(self, root: Path) -> None:
+        ref = self._mlx(root)
+
+        assert ModelRegistry(root).remove(_REPO) is not None
+        assert not ModelRegistry(root).is_installed(ref)
+
+    def test_a_gguf_and_an_mlx_model_are_named_and_kept(self, root: Path) -> None:
+        mlx = self._mlx(root)
+        gguf = _install(root, _Q4, _weights("q4"))
+
+        with pytest.raises(ValueError, match=f"{_REPO} holds several models: {mlx}, {gguf}\\."):
+            ModelRegistry(root).remove(_REPO)
+
+        assert ModelRegistry(root).is_installed(mlx)
+        assert ModelRegistry(root).is_installed(gguf)
+
+    def test_a_record_with_no_file_does_not_count(self, root: Path) -> None:
+        ref = _install(root, _Q4, _weights("q4"))
+        ModelRegistry(root)._write_manifest(_record(_REPO, _Q8))
+
+        assert ModelRegistry(root).remove(_REPO) is not None
+        assert not ModelRegistry(root).is_installed(ref)
 
 
 class TestSharedWeights:
@@ -743,6 +805,263 @@ class TestEverySurface:
             msg.CMD_REMOVE_SUCCESS.format(name=ref)
         ]
         self._assert_gone(root)
+
+
+class TestEverySurfaceByRepoName:
+    """CLI, REST, MCP and the TUI take the repository name alone, by the same rule."""
+
+    def _two(self, root: Path) -> str:
+        first = f"{_REPO}/{_Q4}"
+        second = _install(root, _Q8, _weights("q8"))
+        return f"{_REPO} holds several models: {first}, {second}. Remove one by its full name."
+
+    def test_cli(self, installed: tuple[Path, str]) -> None:
+        from typer.testing import CliRunner
+
+        from lilbee.cli.app import app
+
+        _, ref = installed
+        result = CliRunner().invoke(app, ["model", "rm", _REPO, "--yes"])
+
+        assert result.exit_code == 0, result.output
+        assert ref in "".join(result.output.split())
+
+    def test_cli_refuses_several(self, installed: tuple[Path, str]) -> None:
+        from typer.testing import CliRunner
+
+        from lilbee.cli.app import app
+
+        root, _ = installed
+        refusal = self._two(root)
+        result = CliRunner().invoke(app, ["--json", "model", "rm", _REPO])
+
+        assert result.exit_code == 1
+        assert json.loads(result.output)["error"] == refusal
+
+    async def test_rest_refuses_several(self, installed: tuple[Path, str]) -> None:
+        from litestar.exceptions import HTTPException
+
+        from lilbee.server.handlers.models import models_delete
+
+        root, _ = installed
+        refusal = self._two(root)
+        with pytest.raises(HTTPException) as excinfo:
+            await models_delete(_REPO)
+
+        assert (excinfo.value.status_code, excinfo.value.detail) == (409, refusal)
+
+    def test_mcp_refuses_several(self, installed: tuple[Path, str]) -> None:
+        from lilbee.mcp_server import model_rm
+
+        root, _ = installed
+        refusal = self._two(root)
+
+        assert refusal in str(model_rm(_REPO))
+
+    async def test_terminal_app_refuses_several(self, installed: tuple[Path, str]) -> None:
+        from tests.test_tui_screens import ChatTestApp
+
+        root, ref = installed
+        refusal = self._two(root)
+        app = ChatTestApp()
+        async with app.run_test(size=(120, 40)) as pilot:
+            with patch.object(app.screen, "notify") as notify:
+                app.screen._handle_slash(f"/remove {_REPO}")
+                while app.screen.workers:
+                    await pilot.pause()
+                await pilot.pause()
+
+        assert [c.args[0] for c in notify.call_args_list] == [
+            msg.CMD_REMOVE_FAILED.format(name=_REPO, error=refusal)
+        ]
+        assert ModelRegistry(root).is_installed(ref)
+
+
+class TestTypedGgufByRepoName:
+    """A typed ``#gguf`` on a repository name counts the GGUF models only, on every surface."""
+
+    _NAMED = f"{_REPO}#gguf"
+
+    @pytest.fixture
+    def mlx_only(self) -> Iterator[tuple[Path, str]]:
+        root = cfg.models_dir
+        root.mkdir(parents=True, exist_ok=True)
+        ref = TestBareRepoNameAcrossFormats._mlx(root)
+        manager = ModelManager(root, cfg, hf_client=make_hf_client(cfg))
+        set_services(make_mock_services(model_manager=manager, registry=ModelRegistry(root)))
+        yield root, ref
+        set_services(None)
+
+    def test_cli(self, mlx_only: tuple[Path, str]) -> None:
+        from typer.testing import CliRunner
+
+        from lilbee.cli.app import app
+
+        root, ref = mlx_only
+        result = CliRunner().invoke(app, ["model", "rm", self._NAMED, "--yes"])
+
+        assert result.exit_code == 1, result.output
+        assert f"Not found: {self._NAMED}" in result.output
+        assert ModelRegistry(root).is_installed(ref)
+
+    def test_json(self, mlx_only: tuple[Path, str]) -> None:
+        from typer.testing import CliRunner
+
+        from lilbee.cli.app import app
+
+        root, ref = mlx_only
+        result = CliRunner().invoke(app, ["--json", "model", "rm", self._NAMED])
+
+        assert result.exit_code == 1, result.output
+        assert json.loads(result.output)["deleted"] is False
+        assert ModelRegistry(root).is_installed(ref)
+
+    async def test_rest(self, mlx_only: tuple[Path, str]) -> None:
+        from lilbee.server.handlers.models import models_delete
+
+        root, ref = mlx_only
+        response = await models_delete(self._NAMED)
+
+        assert (response.deleted, response.model) == (False, self._NAMED)
+        assert ModelRegistry(root).is_installed(ref)
+
+    def test_mcp(self, mlx_only: tuple[Path, str]) -> None:
+        from lilbee.mcp_server import model_rm
+
+        root, ref = mlx_only
+
+        assert model_rm(self._NAMED)["deleted"] is False
+        assert ModelRegistry(root).is_installed(ref)
+
+    async def test_terminal_app(self, mlx_only: tuple[Path, str]) -> None:
+        from tests.test_tui_screens import ChatTestApp
+
+        root, ref = mlx_only
+        app = ChatTestApp()
+        async with app.run_test(size=(120, 40)) as pilot:
+            with patch.object(app.screen, "notify") as notify:
+                app.screen._handle_slash(f"/remove {self._NAMED}")
+                while app.screen.workers:
+                    await pilot.pause()
+                await pilot.pause()
+
+        assert [c.args[0] for c in notify.call_args_list] == [
+            msg.CMD_REMOVE_NOT_FOUND.format(name=self._NAMED)
+        ]
+        assert ModelRegistry(root).is_installed(ref)
+
+    def test_the_gguf_model_goes_and_the_mlx_model_stays(self, root: Path) -> None:
+        mlx = TestBareRepoNameAcrossFormats._mlx(root)
+        gguf = _install(root, _Q4, _weights("q4"))
+
+        assert ModelRegistry(root).remove(self._NAMED) is not None
+
+        assert not ModelRegistry(root).is_installed(gguf)
+        assert ModelRegistry(root).is_installed(mlx)
+
+    def test_several_gguf_models_are_named_without_the_mlx_model(self, root: Path) -> None:
+        mlx = TestBareRepoNameAcrossFormats._mlx(root)
+        first = _install(root, _Q4, _weights("q4"))
+        second = _install(root, _Q8, _weights("q8"))
+
+        with pytest.raises(ValueError, match=f"holds several models: {first}, {second}\\."):
+            ModelRegistry(root).remove(self._NAMED)
+
+        assert ModelRegistry(root).is_installed(mlx)
+
+    def test_showing_it_does_not_show_the_mlx_model(self, mlx_only: tuple[Path, str]) -> None:
+        with pytest.raises(ModelNotFoundError, match="model not found"):
+            show_model_data(self._NAMED)
+
+    def test_a_role_does_not_take_the_mlx_model(self, mlx_only: tuple[Path, str]) -> None:
+        with pytest.raises(ValueError, match="is not installed"):
+            validate_model_task_assignment(
+                "chat_model",
+                self._NAMED,
+                hf_client_for=lambda: make_hf_client(cfg),
+                allow_bypass=False,
+            )
+
+
+class TestTerminalAppByRepoName:
+    """The catalog delete key and `/remove` follow the one removal rule."""
+
+    async def test_the_delete_key_removes_none_of_several(
+        self, installed: tuple[Path, str]
+    ) -> None:
+        from lilbee.cli.tui.screens.catalog import CatalogScreen
+        from tests.test_tui_screens import CatalogTestApp
+
+        root, first = installed
+        second = _install(root, _Q8, _weights("q8"))
+        app = CatalogTestApp()
+        async with app.run_test(size=(120, 40)) as pilot:
+            screen = CatalogScreen()
+            app.push_screen(screen)
+            await pilot.pause()
+            await screen.workers.wait_for_complete()
+            screen._installed_names = {_REPO, first, second}
+            with (
+                patch.object(screen, "_get_highlighted_model_name", return_value=_REPO),
+                patch.object(screen, "notify") as notify,
+            ):
+                screen.set_focus(None)
+                await pilot.press("d")
+                await pilot.press("d")
+                await screen.workers.wait_for_complete()
+                await pilot.pause()
+
+        said = [c.args[0] for c in notify.call_args_list]
+        refusal = f"{_REPO} holds several models: {first}, {second}. Remove one by its full name."
+        assert said[-1] == msg.CATALOG_DELETE_FAILED.format(error=refusal)
+        assert msg.CATALOG_DELETED.format(name=_REPO) not in said
+        assert ModelRegistry(root).is_installed(first)
+        assert ModelRegistry(root).is_installed(second)
+
+    async def test_the_delete_key_names_the_model_it_removed(
+        self, installed: tuple[Path, str]
+    ) -> None:
+        from lilbee.cli.tui.screens.catalog import CatalogScreen
+        from tests.test_tui_screens import CatalogTestApp
+
+        root, ref = installed
+        app = CatalogTestApp()
+        async with app.run_test(size=(120, 40)) as pilot:
+            screen = CatalogScreen()
+            app.push_screen(screen)
+            await pilot.pause()
+            await screen.workers.wait_for_complete()
+            screen._installed_names = {_REPO, ref}
+            with (
+                patch.object(screen, "_get_highlighted_model_name", return_value=_REPO),
+                patch.object(screen, "notify") as notify,
+            ):
+                screen.set_focus(None)
+                await pilot.press("d")
+                await pilot.press("d")
+                await screen.workers.wait_for_complete()
+                await pilot.pause()
+
+        assert msg.CATALOG_DELETED.format(name=ref) in [c.args[0] for c in notify.call_args_list]
+        assert not ModelRegistry(root).is_installed(ref)
+
+    async def test_the_remove_command_names_the_model_it_removed(
+        self, installed: tuple[Path, str]
+    ) -> None:
+        from tests.test_tui_screens import ChatTestApp
+
+        _, ref = installed
+        app = ChatTestApp()
+        async with app.run_test(size=(120, 40)) as pilot:
+            with patch.object(app.screen, "notify") as notify:
+                app.screen._handle_slash(f"/remove {_REPO}")
+                while app.screen.workers:
+                    await pilot.pause()
+                await pilot.pause()
+
+        assert [c.args[0] for c in notify.call_args_list] == [
+            msg.CMD_REMOVE_SUCCESS.format(name=ref)
+        ]
 
 
 class TestKeptFilesAreNamed:

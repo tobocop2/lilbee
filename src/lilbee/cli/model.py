@@ -394,7 +394,8 @@ def rm_cmd(
         console.print(Text(f"Not found: {ref}", style=theme.WARNING), soft_wrap=True)
         raise typer.Exit(1)
     suffix = f" ({data.freed_gb:.2f} GB freed)" if data.freed_gb else ""
-    console.print(Text.assemble("Removed ", (ref, theme.ACCENT), suffix, "."), soft_wrap=True)
+    removed = Text.assemble("Removed ", (data.model, theme.ACCENT), suffix, ".")
+    console.print(removed, soft_wrap=True)
     if data.kept_files:
         notice = CMD_REMOVE_KEPT_FILES.format(paths="\n".join(data.kept_files))
         console.print(Text(notice, style=theme.WARNING), soft_wrap=True)

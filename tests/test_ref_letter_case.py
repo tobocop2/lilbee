@@ -401,12 +401,12 @@ class TestCatalogScreen:
     ) -> None:
         assert _installed_name(name, {_CHAT_REF, _CHAT_REPO, "aurora:latest"}) == entry
 
-    def test_a_repo_deletes_the_file_of_its_own_spelling_first(self) -> None:
+    def test_a_repo_row_names_the_file_of_its_own_spelling_first(self) -> None:
         screen = CatalogScreen()
         screen._installed_names = {_CHAT_REPO, _CHAT_REF, _CHAT_TYPED, _EMBED_REPO, _EMBED_REF}
-        assert screen._resolve_delete_ref(_CHAT_REPO.lower()) == _CHAT_TYPED
-        assert screen._resolve_delete_ref(_CHAT_REPO) == _CHAT_REF
-        assert screen._resolve_delete_ref(_EMBED_REPO.lower()) == _EMBED_REF
+        assert screen._installed_file_ref(_CHAT_REPO.lower()) == _CHAT_TYPED
+        assert screen._installed_file_ref(_CHAT_REPO) == _CHAT_REF
+        assert screen._installed_file_ref(_EMBED_REPO.lower()) == _EMBED_REF
 
     def test_the_library_lists_two_spellings_once(self) -> None:
         screen = CatalogScreen()

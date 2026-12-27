@@ -4,6 +4,8 @@
 
 lilbee now reaches its own engines when your computer has a proxy set. Before, with `http_proxy` set and no `no_proxy` entry for your computer, lilbee sent requests for its own engines to the proxy, so `lilbee add` and `lilbee ask` could wait without end, and `lilbee launch` did not find a running `lilbee serve`. Those requests now stay on your computer. Downloads from Hugging Face and requests to a model server of your own, such as Ollama, use the proxy as before.
 
+Removing a model by its repository name alone, such as `lilbee model rm org/model-GGUF`, now removes the installed model of that repository, in any format. Before, it removed nothing. With several installed models, lilbee removes none and names them. With `#gguf` after the name, only the GGUF models count.
+
 When you pull a file that is not a full model, such as a draft head or a vision projector, lilbee still fetches the full model of that repository, and now says which file it fetches and why.
 
 You can now add files with the first recommended embedding model, `embeddinggemma-2`. Before, each file failed with "Embedding dimension mismatch: expected 512, got 768", because lilbee read the inner size of the model and not the length of its vectors. A file that failed before the update stays out of the index until you run `lilbee sync --retry-skipped` or add it again. A library that already works is not rebuilt. In Python, a `Lilbee` instance now takes the vector length from its embedding model, in place of `embedding_dim`. It keeps `embedding_dim` when you pass a provider of your own. If `gguf-parser` is not installed yet, the first run of your program also keeps `embedding_dim`: an add then fails when the model has another vector length, and works when you start the program again.

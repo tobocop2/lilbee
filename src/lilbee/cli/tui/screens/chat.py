@@ -57,6 +57,7 @@ from lilbee.app.ingest import (
     remove_documents_durably,
     temporary_ocr_config,
 )
+from lilbee.app.models import remove_model_data
 from lilbee.app.services import get_services, reset_store
 from lilbee.app.session_export import write_session_markdown
 from lilbee.app.session_sources import message_sources
@@ -1729,15 +1730,15 @@ class ChatScreen(Screen[None]):
 
     @work(thread=True)
     def _run_remove_model(self, name: str) -> None:
-        mgr = get_services().model_manager
         try:
             # The remove call is the only check: a pre-check would answer
             # "installed?" a second way and disagree with `lilbee model rm`.
-            removed = mgr.remove(name)
-            if removed:
-                call_from_thread(self, self.notify, msg.CMD_REMOVE_SUCCESS.format(name=name))
-                if removed.kept_files:
-                    paths = "\n".join(removed.kept_files)
+            result = remove_model_data(name)
+            if result.deleted:
+                removed_name = msg.CMD_REMOVE_SUCCESS.format(name=result.model)
+                call_from_thread(self, self.notify, removed_name)
+                if result.kept_files:
+                    paths = "\n".join(result.kept_files)
                     notice = msg.CMD_REMOVE_KEPT_FILES.format(paths=paths)
                     call_from_thread(self, self.notify, notice, severity="warning")
                 call_from_thread(self, self.app.models_changed_signal.publish, None)

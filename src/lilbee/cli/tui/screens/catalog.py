@@ -25,6 +25,7 @@ from textual.widgets import Footer, Input, Static, TabbedContent, TabPane
 from textual.worker import Worker, WorkerState
 
 from lilbee.app import engine_service
+from lilbee.app.models import remove_model_data
 from lilbee.app.services import get_services
 from lilbee.catalog import (
     CatalogModel,
@@ -1923,7 +1924,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         """The installed file name of an installed local row, or None for any other row."""
         if not isinstance(row, LocalCatalogRow) or not row.installed:
             return None
-        ref = self._resolve_delete_ref(row.ref)
+        ref = self._installed_file_ref(row.ref)
         return _installed_name(ref, self._installed_names)
 
     def action_select_tab(self, index: int) -> None:
@@ -2636,12 +2637,10 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
             return True
         return get_services().model_manager.is_installed(model_name, ModelSource.REMOTE)
 
-    def _resolve_delete_ref(self, identity: str) -> str:
-        """Pick the single registry ref that deleting *identity* maps to.
+    def _installed_file_ref(self, identity: str) -> str:
+        """The installed file ref that the row *identity* shows.
 
-        Featured / HF browse rows surface a bare hf_repo while the
-        registry deletes by ``<hf_repo>/<file>.gguf``. Bare repos
-        resolve to the lexicographically-first matching installed
+        A bare repo resolves to the lexicographically-first matching installed
         manifest; full refs and remote names pass through. A ``#gguf``
         qualifier reads as the plain ref.
         """
@@ -2668,13 +2667,12 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
     def _run_delete(self, model_name: str) -> None:
         """Remove a model in a background thread."""
         app = self.app
-        delete_ref = self._resolve_delete_ref(model_name)
         try:
-            removed = get_services().model_manager.remove(delete_ref)
-            if removed:
-                call_from_thread(self, self.notify, msg.CATALOG_DELETED.format(name=model_name))
-                if removed.kept_files:
-                    paths = "\n".join(removed.kept_files)
+            result = remove_model_data(model_name)
+            if result.deleted:
+                call_from_thread(self, self.notify, msg.CATALOG_DELETED.format(name=result.model))
+                if result.kept_files:
+                    paths = "\n".join(result.kept_files)
                     notice = msg.CMD_REMOVE_KEPT_FILES.format(paths=paths)
                     call_from_thread(self, self.notify, notice, severity="warning")
                 # On the app: the user can leave the catalog while the delete runs.

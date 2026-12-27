@@ -14,6 +14,7 @@ from textual.widgets import Static, TabbedContent
 
 from lilbee.app.services import set_services
 from lilbee.catalog.models import CatalogModel, CatalogResult, ModelFamily, ModelVariant
+from lilbee.catalog.refs import first_file_ref
 from lilbee.catalog.types import KeyStatus, ModelSource, ModelTask
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.screens.catalog import (
@@ -82,8 +83,8 @@ def manager(monkeypatch: pytest.MonkeyPatch) -> Iterator[MagicMock]:
     mm.list_native_identities.side_effect = lambda: list(identities)
     mm.is_installed.side_effect = lambda name, source: source is not ModelSource.REMOTE
 
-    def _remove(ref: str) -> RemovedModel:
-        identities.remove(ref)
+    def _remove(ref: str, source: ModelSource | None = None) -> RemovedModel:
+        identities.remove(first_file_ref(ref, identities) or ref)
         return RemovedModel(0)
 
     mm.remove.side_effect = _remove
@@ -167,7 +168,7 @@ async def test_library_order_holds_after_a_delete_refreshes_it(manager, list_vie
         assert await wait_until(pilot, lambda: names(screen) == _ORDER[1:], timeout=10.0), names(
             screen
         )
-        manager.remove.assert_called_once_with("test/alpha-GGUF")
+        manager.remove.assert_called_once_with("test/alpha-GGUF", source=None)
 
 
 def _cloud_group(*names: str) -> ApiModelGroup:
