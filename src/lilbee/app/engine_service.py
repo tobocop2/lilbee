@@ -1145,7 +1145,9 @@ def _install_adapter(
         return _missing_library_note(adapter, pack)
     host = refresh_session_host()
     gate = choice.install_answer(adapter, host)
-    if not gate.ok:
+    store = EngineStore(engines_root(cfg.models_dir))
+    # A refusal does not apply to a build that is installed; its reason stays in the note.
+    if not gate.ok and not choice.has_store_build(EngineName(adapter.name), adapter, store):
         if not gate.known:
             raise EngineRefusedError(gate.reason)
         raise EngineRefusedError(
@@ -1158,7 +1160,6 @@ def _install_adapter(
         raise EngineRefusedError(f"{exc}{hint}") from exc
     except choice.PinError as exc:
         raise EngineRefusedError(f"Engine {name} cannot be installed: {exc}.") from exc
-    store = EngineStore(engines_root(cfg.models_dir))
     try:
         cell = host_cell(lock, host)
         lock = lock.for_cell(cell)
