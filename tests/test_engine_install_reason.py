@@ -104,14 +104,15 @@ def test_a_tei_install_of_the_cpu_build_says_why_on_a_computer_with_a_card(
     [
         pytest.param(
             _host(cuda=12030),
-            "The NVIDIA driver offers CUDA 12.3, and the CUDA build needs CUDA 12.4. "
-            "Update the driver.",
+            f"The NVIDIA driver for {CARD} offers CUDA 12.3, and the ik_llama.cpp CUDA build "
+            "needs CUDA 12.4. Update the driver. lilbee installs the CPU build.",
             id="old-driver",
         ),
         pytest.param(
             _host(cuda=None),
-            "lilbee could not read the CUDA version of the NVIDIA driver, and the CUDA build "
-            "needs CUDA 12.4. Update the driver.",
+            f"lilbee could not read the CUDA version of the NVIDIA driver for {CARD}, and the "
+            "ik_llama.cpp CUDA build needs CUDA 12.4. Update the driver. "
+            "lilbee installs the CPU build.",
             id="driver-unread",
         ),
         pytest.param(UNREAD_CARDS, _UNREAD_CARDS, id="cards-unread"),
@@ -142,8 +143,32 @@ def test_an_unreadable_cpu_and_an_old_driver_are_both_named() -> None:
     host = collect(system="Linux", machine="x86_64", cpu_info={}, nvidia=nvidia)
     gate = IK_LLAMA.host_gate(host)
     assert (gate.ok, gate.known) == (True, False)
-    assert gate.reason.startswith(host.avx2.reason)
-    assert gate.reason.endswith("Update the driver.")
+    assert gate.reason == (
+        f"{host.avx2.reason} The NVIDIA driver for {CARD} offers CUDA 12.3, and the "
+        "ik_llama.cpp CUDA build needs CUDA 12.4. Update the driver. "
+        "lilbee installs the CPU build."
+    )
+
+
+_NO_IK_BUILD = "No ik_llama.cpp CUDA build exists for this computer. lilbee installs the CPU build."
+_CARDS = {"driver": "1", "cuda_driver": 12080, "gpus": [{"name": CARD, "cc": [8, 6]}]}
+_PROBE_FAILED = {"driver": "1", "cuda_driver": None, "gpus": None}
+
+
+@pytest.mark.parametrize(
+    ("system", "machine"), [("Windows", "AMD64"), ("Linux", "aarch64")], ids=["windows", "arm"]
+)
+@pytest.mark.parametrize(
+    ("nvidia", "reason"),
+    [(_PROBE_FAILED, _NO_IK_BUILD), (_CARDS, _NO_IK_BUILD), (None, "")],
+    ids=["probe-failed", "card", "no-card"],
+)
+def test_ik_llama_with_no_cuda_build_for_the_computer_says_so(
+    system: str, machine: str, nvidia: dict[str, Any] | None, reason: str
+) -> None:
+    cpu = {"flags": ["avx2", "asimd"]}
+    host = collect(system=system, machine=machine, cpu_info=cpu, nvidia=nvidia)
+    assert IK_LLAMA.host_gate(host).reason == reason
 
 
 async def test_a_cancel_during_the_tools_keeps_the_reason_in_the_note(
