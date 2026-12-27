@@ -579,8 +579,9 @@ async def test_an_engine_download_closes_the_picker_and_the_model_follows_the_in
     _offer_openvino_for_download(monkeypatch)
     release = threading.Event()
 
-    def install(_name: str, **_kw: Any) -> None:
+    def install(_name: str, **_kw: Any) -> engine_service.InstalledBuild:
         assert release.wait(30)
+        return engine_service.InstalledBuild("openvino", "1", "cpu")
 
     monkeypatch.setattr(engine_service, "install", install)
     app = _PickerApp()

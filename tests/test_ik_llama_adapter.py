@@ -691,8 +691,8 @@ def test_a_linux_host_with_a_turing_or_newer_card_and_the_driver_gets_the_cuda_b
         ),
         pytest.param(
             _nvidia_host(cuda=None),
-            "The NVIDIA driver offers CUDA 0.0, and the CUDA build needs CUDA 12.4. "
-            "Update the driver.",
+            "lilbee could not read the CUDA version of the NVIDIA driver, and the CUDA build "
+            "needs CUDA 12.4. Update the driver.",
             id="driver-unreadable",
         ),
         pytest.param(_nvidia_host(cards=()), "No NVIDIA GPU found.", id="no-card"),

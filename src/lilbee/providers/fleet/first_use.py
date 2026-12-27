@@ -176,7 +176,7 @@ def missing_library_warning() -> HealthWarning | None:
     )
 
 
-def _unserved_gpu_warning() -> HealthWarning | None:
+def unserved_gpu_warning() -> HealthWarning | None:
     """The warning for a GPU the CPU pack cannot use, or ``None`` when there is none."""
     host = runnable.session_host()
     if pack_backend(host) != "cpu":
@@ -209,7 +209,7 @@ def warn_if_gpu_unserved() -> None:
     Intel GPU does. The next search reports the held warning to its user. An install that
     leaves no GPU unserved clears a warning an earlier install held.
     """
-    warning = _unserved_gpu_warning()
+    warning = unserved_gpu_warning()
     if warning is not None:
         log.warning("%s", warning.line)
     _install_warnings.set(warning)

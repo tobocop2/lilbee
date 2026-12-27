@@ -32,7 +32,7 @@ from lilbee.providers.fleet.engines.base import (
     RequestProfile,
     ServerProcess,
 )
-from lilbee.providers.fleet.engines.host_gate import HostGate, gate_on
+from lilbee.providers.fleet.engines.host_gate import HostGate, cpu_build_gate, gate_on
 from lilbee.providers.fleet.engines.llama import LLAMA, has_usable_cuda
 from lilbee.providers.fleet.host_caps import HostArch, HostCaps, HostOS
 from lilbee.providers.fleet.launch import InstanceLaunch
@@ -117,9 +117,13 @@ class IkLlamaAdapter:
         """Pass on a CPU with AVX2 (x86) or NEON (ARM); an unreadable CPU stays selectable."""
         feature = host.neon if host.arch is HostArch.ARM64 else host.avx2
         gate = gate_on(feature)
-        if gate.ok:
+        if not gate.ok:
+            return HostGate(False, f"{gate.reason} {_REFUSAL_TAIL}")
+        pick = self.pick_build(host)
+        if pick.backend is IkBackend.CUDA:
             return gate
-        return HostGate(False, f"{gate.reason} {_REFUSAL_TAIL}")
+        fallback = cpu_build_gate(host, pick.reason).reason
+        return dataclasses.replace(gate, reason=" ".join(filter(None, (gate.reason, fallback))))
 
     def pick_build(self, host: HostCaps) -> BuildPick:
         """The CUDA build on a Linux x86_64 host with a card and driver that it serves, else CPU."""
@@ -136,11 +140,14 @@ class IkLlamaAdapter:
                 f"The NVIDIA GPU {card.name} has compute capability {_version(card.compute)}, "
                 f"and the CUDA build needs {_version(_CUDA_MIN_COMPUTE)} or newer.",
             )
-        driver = host.nvidia_driver_cuda or (0, 0)
+        if host.nvidia_driver_cuda is None:
+            offered = "lilbee could not read the CUDA version of the NVIDIA driver"
+        else:
+            offered = f"The NVIDIA driver offers CUDA {_version(host.nvidia_driver_cuda)}"
         return BuildPick(
             IkBackend.CPU,
-            f"The NVIDIA driver offers CUDA {_version(driver)}, "
-            f"and the CUDA build needs CUDA {_version(_CUDA_DRIVER_FLOOR)}. Update the driver.",
+            f"{offered}, and the CUDA build needs CUDA {_version(_CUDA_DRIVER_FLOOR)}. "
+            "Update the driver.",
         )
 
     def binary(self) -> Path:
