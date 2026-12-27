@@ -20,6 +20,7 @@ from textual.reactive import reactive
 from textual.strip import Strip
 from textual.widget import Widget
 
+from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.pill import pill
 from lilbee.cli.tui.screens.catalog_utils import (
     CatalogRow,
@@ -29,6 +30,7 @@ from lilbee.cli.tui.screens.catalog_utils import (
     row_key,
 )
 from lilbee.cli.tui.widgets.catalog_card_shared import (
+    INFO_MARK_WIDTH,
     _key_status_pill,
     _local_card_lines,
     _truncate_name,
@@ -114,6 +116,13 @@ class ModelGrid(Widget, can_focus=True):
             return self.grid
 
     @dataclass
+    class InfoRequested(Message):
+        """Posted when the info mark of a card is clicked."""
+
+        grid: ModelGrid
+        row: CatalogRow
+
+    @dataclass
     class LeaveUp(Message):
         grid: ModelGrid
 
@@ -145,12 +154,13 @@ class ModelGrid(Widget, can_focus=True):
         # A highlight assigned before layout (restore-after-remount, initial
         # focus) can't scroll into view yet; on_resize completes it.
         self._reveal_pending: bool = False
+        self._hovered: int | None = None
         # render_line is called once per terminal row, so each card is asked for
         # _CARD_HEIGHT times per repaint; cache the built lines so a card renders
         # once. Flushed on set_rows and highlight changes, and on a resize that
         # shifts the column count; col_width is part of the key, so a width change
         # at the same column count is served fresh without an explicit flush.
-        self._card_cache: dict[tuple[int, int, bool, str], _CardLines] = {}
+        self._card_cache: dict[tuple[int, int, bool, bool, str], _CardLines] = {}
 
     @property
     def rows(self) -> list[CatalogRow]:
@@ -172,6 +182,7 @@ class ModelGrid(Widget, can_focus=True):
         previous_index = self.highlighted
         previous_key = self.highlighted_key
         self._rows = list(rows)
+        self._hovered = None
         self._card_cache.clear()
         self.restore_highlight(previous_index, previous_key)
         self.refresh(layout=True)
@@ -367,6 +378,37 @@ class ModelGrid(Widget, can_focus=True):
             return None
         return index
 
+    def _on_info_mark(self, x: int, y: int, index: int) -> bool:
+        """Whether ``(x, y)`` is on the info mark of the card at *index*."""
+        if self._rows[index].kind != CatalogRowKind.LOCAL:
+            return False
+        col_width = max(1, self.size.width // self._cards_per_row)
+        body_width = max(3, col_width - _CARD_GUTTER) - 2
+        # The mark ends the first body line, one row and one column inside the border.
+        column = x - (index % self._cards_per_row) * col_width
+        return y % _ROW_HEIGHT == 1 and body_width - 1 <= column <= body_width
+
+    def _set_hovered(self, index: int | None) -> None:
+        if index != self._hovered:
+            self._hovered = index
+            self.refresh()
+
+    def on_mouse_move(self, event: events.MouseMove) -> None:
+        index = self._cell_at(event.x, event.y)
+        self._set_hovered(index)
+        on_mark = index is not None and self._on_info_mark(event.x, event.y, index)
+        self.tooltip = msg.CATALOG_INFO_TOOLTIP if on_mark else None
+
+    def on_leave(self) -> None:
+        self._set_hovered(None)
+
+    def on_mouse_scroll_down(self) -> None:
+        # The card under a still pointer changes, and no mouse move says which.
+        self._set_hovered(None)
+
+    def on_mouse_scroll_up(self) -> None:
+        self._set_hovered(None)
+
     def focus_on_click(self) -> bool:
         """Decline focus on mouse-down; on_click focuses without scrolling."""
         return False
@@ -376,11 +418,17 @@ class ModelGrid(Widget, can_focus=True):
 
         A single click must never install (auto-highlight-on-focus made that
         a one-mis-tap hazard). ``event.chain`` carries the click multiplicity,
-        so the double-click window follows the user's terminal settings.
+        so the double-click window follows the user's terminal settings. A click
+        on the info mark asks for the details and installs nothing.
         """
         index = self._cell_at(event.x, event.y)
         if index is None:
             self.focus(scroll_visible=False)
+            return
+        if self._on_info_mark(event.x, event.y, index):
+            self.highlighted = index
+            self.focus(scroll_visible=False)
+            self.post_message(self.InfoRequested(self, self._rows[index]))
             return
         if event.chain >= _DOUBLE_CLICK_CHAIN and index == self.highlighted:
             self.post_message(self.Selected(self, self._rows[index]))
@@ -392,11 +440,16 @@ class ModelGrid(Widget, can_focus=True):
         self, index: int, col_width: int, selected: bool, border_style: str
     ) -> _CardLines:
         """Build (and cache for this repaint) the card lines for one cell."""
-        key = (index, col_width, selected, border_style)
+        hovered = index == self._hovered
+        key = (index, col_width, selected, hovered, border_style)
         cached = self._card_cache.get(key)
         if cached is None:
             cached = _render_card_strip(
-                self._rows[index], selected=selected, width=col_width, border_style=border_style
+                self._rows[index],
+                selected=selected,
+                hovered=hovered,
+                width=col_width,
+                border_style=border_style,
             )
             self._card_cache[key] = cached
         return cached
@@ -426,7 +479,7 @@ class ModelGrid(Widget, can_focus=True):
 
 
 def _render_card_strip(
-    row: CatalogRow, *, selected: bool, width: int, border_style: str
+    row: CatalogRow, *, selected: bool, width: int, border_style: str, hovered: bool = False
 ) -> _CardLines:
     """Return the ``_CARD_HEIGHT`` content lines that make up one card slot.
 
@@ -441,7 +494,7 @@ def _render_card_strip(
     body = (
         _frontier_lines(row)
         if row.kind == CatalogRowKind.FRONTIER
-        else _local_lines(row, selected=selected, body_width=body_width)
+        else _local_lines(row, selected=selected or hovered, body_width=body_width)
     )
     # Gap between cards on the same row; theme-tinted so it reads as a card
     # separator, not as raw black.
@@ -494,7 +547,12 @@ def _local_lines(
 ) -> list[Content]:
     """Grid presentation of the shared card slots: every slot paints a line."""
     slots = _local_card_lines(row, selected=selected, body_width=body_width)
-    return [line if line is not None else Content("") for line in slots]
+    lines = [line if line is not None else Content("") for line in slots]
+    if selected:
+        mark = Content.styled(f" {msg.CATALOG_INFO_MARK}", "$primary")
+        name = _pad_line(lines[0], body_width - INFO_MARK_WIDTH)
+        lines[0] = Content.assemble(name, mark)
+    return lines
 
 
 def _frontier_lines(row: FrontierCatalogRow) -> list[Content]:

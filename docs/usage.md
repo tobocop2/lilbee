@@ -176,7 +176,9 @@ two sub-tabs:
   size, and any locally-running OpenAI-compatible backend that exposes models
   on its REST endpoint. Toggle between a card grid and a dense list view;
   both share the same search box. Pulling a model installs it; selecting an
-  installed model assigns it to the matching role.
+  installed model assigns it to the matching role. Press `i` to open the
+  details of the selected model, or click the `ⓘ` that shows on the card or
+  row under the mouse.
 - **Frontier.** Cloud chat models grouped by provider (Anthropic, Gemini,
   OpenAI, and so on). Only appears when at least one provider API key is
   configured, either via the Settings screen's API-Keys tab or the

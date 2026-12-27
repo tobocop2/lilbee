@@ -13,9 +13,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar, NamedTuple
 
-from textual import on
+from rich.cells import cell_len
+from rich.segment import Segment
+from rich.style import Style
+from textual import events, on
 from textual.content import Content
+from textual.geometry import Offset
 from textual.message import Message
+from textual.strip import Strip
 from textual.widgets import OptionList
 from textual.widgets.option_list import Option
 
@@ -46,6 +51,14 @@ from lilbee.runtime.hardware import FitChip
 
 _CSS_FILE = Path(__file__).parent / "model_list.tcss"
 
+# Set on a list whose local rows show the info mark; the tcss keeps room for it.
+_INFO_CLASS = "-info-mark"
+# Columns of the right padding that take the mark and its click.
+_INFO_MARK_HIT = 3
+# The hint starts at the indent of a row's second line, inside the left padding.
+_HINT_COLUMN = 4
+_HINT_STYLE = Style(dim=True, italic=True)
+
 
 class ModelListSection(NamedTuple):
     """One contiguous block of rows under an optional heading."""
@@ -66,14 +79,23 @@ class ModelList(ClampedOptionList):
 
         row: CatalogRow
 
-    def __init__(self, *, id: str | None = None) -> None:
-        super().__init__(id=id)
+    @dataclass
+    class InfoRequested(Message):
+        """Posted when the info mark of a row is clicked."""
+
+        row: CatalogRow
+
+    def __init__(self, *, id: str | None = None, info_mark: bool = False) -> None:
+        super().__init__(id=id, classes=_INFO_CLASS if info_mark else None)
         self._row_by_option_id: dict[str, CatalogRow] = {}
+        self._info_mark = info_mark
+        self._hovered: int | None = None
 
     def set_rows(self, sections: list[ModelListSection]) -> None:
         """Replace the contents from *sections*; a cursor on a row stays on that row."""
         previous = self.highlighted_row()
         self._row_by_option_id.clear()
+        self._hovered = None
         self.clear_options()
         options = self._build_options(sections, start_idx=0)
         if options:
@@ -144,6 +166,83 @@ class ModelList(ClampedOptionList):
                 idx += 1
         return options
 
+    def _info_row(self, index: int) -> LocalCatalogRow | None:
+        """The row at option *index* that has details to show, or None."""
+        option_id = self.get_option_at_index(index).id
+        row = self.row_at(option_id) if option_id is not None else None
+        if row is None or row.kind != CatalogRowKind.LOCAL or not self._info_mark:
+            return None
+        return row
+
+    def _option_line(self, offset: Offset) -> tuple[int, int] | None:
+        """The option index and the line within it at *offset* of the content region."""
+        line = self.scroll_offset.y + offset.y
+        # OptionList draws from this table, so the pointer maps to what is on screen.
+        return self._lines[line] if 0 <= line < len(self._lines) else None
+
+    def _on_info_mark(self, offset: Offset, line: int) -> bool:
+        width = self.scrollable_content_region.width
+        return line == 0 and offset.x >= width - _INFO_MARK_HIT
+
+    def _set_hovered(self, index: int | None) -> None:
+        if index != self._hovered:
+            self._hovered = index
+            self.refresh()
+
+    def on_mouse_move(self, event: events.MouseMove) -> None:
+        offset = event.get_content_offset(self)
+        found = None if offset is None else self._option_line(offset)
+        self._set_hovered(None if found is None else found[0])
+        on_mark = (
+            offset is not None
+            and found is not None
+            and self._info_row(found[0]) is not None
+            and self._on_info_mark(offset, found[1])
+        )
+        self.tooltip = msg.CATALOG_INFO_TOOLTIP if on_mark else None
+
+    def on_leave(self) -> None:
+        self._set_hovered(None)
+
+    def on_mouse_scroll_down(self) -> None:
+        # The row under a still pointer changes, and no mouse move says which.
+        self._set_hovered(None)
+
+    def on_mouse_scroll_up(self) -> None:
+        self._set_hovered(None)
+
+    def on_click(self, event: events.Click) -> None:
+        """A click on the info mark asks for the details and activates nothing."""
+        offset = event.get_content_offset(self)
+        found = None if offset is None else self._option_line(offset)
+        if offset is None or found is None or not self._on_info_mark(offset, found[1]):
+            return
+        row = self._info_row(found[0])
+        if row is None:
+            return
+        event.prevent_default()
+        self.highlighted = found[0]
+        self.post_message(self.InfoRequested(row))
+
+    def render_line(self, y: int) -> Strip:
+        strip = super().render_line(y)
+        found = self._option_line(Offset(0, y))
+        if found is None:
+            return strip
+        index, line = found
+        if index not in (self.highlighted, self._hovered):
+            return strip
+        row = self._info_row(index)
+        if row is None:
+            return strip
+        if line == 0:
+            return _overlay(strip, strip.cell_length - 2, msg.CATALOG_INFO_MARK, Style())
+        # The blank last line of the row takes the hint.
+        if line == self._heights[index] - 1:
+            hint = msg.CATALOG_INSTALLED_INFO_HINT if row.installed else msg.CATALOG_INFO_HINT
+            return _overlay(strip, _HINT_COLUMN, hint, _HINT_STYLE)
+        return strip
+
     @on(OptionList.OptionSelected)
     def _on_option_selected(self, event: OptionList.OptionSelected) -> None:
         if event.option.id is None:
@@ -153,6 +252,16 @@ class ModelList(ClampedOptionList):
             return
         event.stop()
         self.post_message(self.Selected(row))
+
+
+def _overlay(strip: Strip, x: int, text: str, style: Style) -> Strip:
+    """*strip* with *text* written over it from column *x*, in the colors already there."""
+    end = x + cell_len(text)
+    if x < 0 or end > strip.cell_length:
+        return strip
+    under = next(iter(strip.crop(x, x + 1)), Segment(" "))
+    written = Strip([Segment(text, (under.style or Style()) + style)])
+    return Strip.join([strip.crop(0, x), written, strip.crop(end)])
 
 
 def section_title(heading: str, note: str) -> Content:

@@ -6531,9 +6531,9 @@ class TestModelGridCardRendering:
             _vgrid_row("phi-3"), selected=True, width=40, border_style=_dummy_border_style()
         )
         # The hint slot is the last line; rendered text contains the
-        # SETUP_CARD_HINT copy when the local card is highlighted-but-not-installed.
+        # CATALOG_INFO_HINT copy when the local card is highlighted-but-not-installed.
         rendered = "\n".join(str(line) for line in out.lines)
-        assert "Enter to install" in rendered
+        assert "↵ install · i info" in rendered
 
     def test_installed_row_renders_status_pill(self) -> None:
         from lilbee.cli.tui.widgets.model_grid import _render_card_strip

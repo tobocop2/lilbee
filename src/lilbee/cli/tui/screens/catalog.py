@@ -384,14 +384,13 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         # preference, not a way around the catalog.
         Binding("v", "toggle_view", "Grid/List", show=False),
         Binding("slash", "focus_search", "Search", show=True),
-        # `d` / `i` are bound but help-panel only, like everything here that is not
-        # search: the footer carries the keys that move between views plus the
-        # one verb this screen is for. Both stay discoverable via F2 (command
-        # palette) and `?` (help overlay).
+        # `d` is bound but help-panel only, like everything here that is not search
+        # and info: the footer carries the keys that move between views plus the two
+        # verbs this screen is for. It stays discoverable via F2 and `?`.
+        Binding("i", "show_info", "Info", show=True),
         Binding("d", "delete_model", "Delete", show=False),
         Binding("backspace", "delete_model", "Delete", show=False),
         Binding("x", "delete_model", "Delete", show=False),
-        Binding("i", "show_info", "Info", show=False),
         Binding("j", "cursor_down", "Nav", show=False, group=_SCROLL_GROUP),
         Binding("k", "cursor_up", "Nav", show=False, group=_SCROLL_GROUP),
         # Arrows move the card cursor too (auto-scrolls into view) so
@@ -643,27 +642,27 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
                     yield VerticalScroll(
                         id=f"{_GRID_ID_PREFIX}{TAB_CHAT}", classes="catalog-grid-pane"
                     )
-                    yield ModelList(id=f"{_LIST_ID_PREFIX}{TAB_CHAT}")
+                    yield ModelList(id=f"{_LIST_ID_PREFIX}{TAB_CHAT}", info_mark=True)
                 with _CatalogPane(f"3 {msg.CATALOG_TAB_EMBED}", id=TAB_EMBED):
                     yield VerticalScroll(
                         id=f"{_GRID_ID_PREFIX}{TAB_EMBED}", classes="catalog-grid-pane"
                     )
-                    yield ModelList(id=f"{_LIST_ID_PREFIX}{TAB_EMBED}")
+                    yield ModelList(id=f"{_LIST_ID_PREFIX}{TAB_EMBED}", info_mark=True)
                 with _CatalogPane(f"4 {msg.CATALOG_TAB_VISION}", id=TAB_VISION):
                     yield VerticalScroll(
                         id=f"{_GRID_ID_PREFIX}{TAB_VISION}", classes="catalog-grid-pane"
                     )
-                    yield ModelList(id=f"{_LIST_ID_PREFIX}{TAB_VISION}")
+                    yield ModelList(id=f"{_LIST_ID_PREFIX}{TAB_VISION}", info_mark=True)
                 with _CatalogPane(f"5 {msg.CATALOG_TAB_RERANK}", id=TAB_RERANK):
                     yield VerticalScroll(
                         id=f"{_GRID_ID_PREFIX}{TAB_RERANK}", classes="catalog-grid-pane"
                     )
-                    yield ModelList(id=f"{_LIST_ID_PREFIX}{TAB_RERANK}")
+                    yield ModelList(id=f"{_LIST_ID_PREFIX}{TAB_RERANK}", info_mark=True)
                 with _CatalogPane(f"6 {msg.CATALOG_TAB_LIBRARY}", id=TAB_LIBRARY):
                     yield VerticalScroll(
                         id=f"{_GRID_ID_PREFIX}{TAB_LIBRARY}", classes="catalog-grid-pane"
                     )
-                    yield ModelList(id=f"{_LIST_ID_PREFIX}{TAB_LIBRARY}")
+                    yield ModelList(id=f"{_LIST_ID_PREFIX}{TAB_LIBRARY}", info_mark=True)
             yield CatalogDetailDrawer(id="catalog-detail-drawer", classes="-collapsed")
         with BottomBars():
             yield TaskBar()
@@ -2083,6 +2082,14 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         """Handle model selection from the catalog grid view."""
         self._select_row(event.row)
 
+    @on(ModelGrid.InfoRequested)
+    def _on_grid_info_requested(self, event: ModelGrid.InfoRequested) -> None:
+        self._open_info(event.row)
+
+    @on(ModelList.InfoRequested)
+    def _on_list_info_requested(self, event: ModelList.InfoRequested) -> None:
+        self._open_info(event.row)
+
     @on(ModelList.Selected)
     def _on_model_list_selected(self, event: ModelList.Selected) -> None:
         """Handle model selection from any ModelList (Local list view or Frontier tab)."""
@@ -2589,6 +2596,10 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         if row is None:
             self.notify(msg.CATALOG_SELECT_FOR_INFO, severity="warning")
             return
+        self._open_info(row)
+
+    def _open_info(self, row: CatalogRow) -> None:
+        """Open the details of *row*; a cloud row has none."""
         if row.kind != CatalogRowKind.LOCAL:
             self.notify(msg.CATALOG_FRONTIER_NO_INFO, severity="warning")
             return

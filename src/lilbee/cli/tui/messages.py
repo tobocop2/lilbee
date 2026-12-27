@@ -797,8 +797,10 @@ WIKI_TYPE_HEADINGS: dict[str, str] = {
     kind.value: label for kind, label in _WIKI_TYPE_HEADINGS.items()
 }
 APP_QUIT_AGAIN_HINT = "Answer cancelled. Press Ctrl+C again to quit."
-SETUP_CARD_HINT = "↵ Enter to install"
-INSTALLED_CARD_HINT = "D / ⌫ to delete"
+CATALOG_INFO_MARK = "ⓘ"
+CATALOG_INFO_HINT = "↵ install · i info"
+CATALOG_INSTALLED_INFO_HINT = "D / ⌫ delete · i info"
+CATALOG_INFO_TOOLTIP = "Model details (i)"
 
 # Architecture compatibility pill labels (catalog row).
 # SUPPORTED renders nothing to keep the row visually quiet for the common case.
