@@ -35,6 +35,10 @@ _Q = r"\\{0,8}[\"']"
 # The start of a word, or the text right after an escaped newline or tab.
 _LEAD = r"(?:(?<!\w)|(?<=\\[nrt]))"
 _HEX40 = r"[0-9a-f]{40}"
+# One character of a URL user name; a quote or a comma ends the URL in the text around it.
+_USERINFO = r"[^/\s:?#\[\"'`<>,\\]"
+# A run of them before the first @, so a long run of @ costs linear time.
+_USER = r"[^/\s:?#\[\"'`<>,\\@]*"
 # Words that mark a name as sensitive; a value after such a name must also look like a credential.
 _SENSITIVE_WORDS = r"(?:auth|token|secret|key|cookie|sig|passw|pwd|credential|session|sid|code)"
 # A name that always marks its value as a secret, whatever the value looks like.
@@ -190,9 +194,16 @@ SHAPES: tuple[Shape, ...] = (
     Shape("aws-key-id", re.compile(rf"{_LEAD}AKIA[0-9A-Z]{{16}}", re.IGNORECASE)),
     Shape("slack-token", re.compile(rf"{_LEAD}xox[abprs]-[\w-]{{8,}}", re.IGNORECASE)),
     Shape("jwt", re.compile(rf"{_LEAD}eyJ[\w-]+\.[\w-]+\.[\w-]+", re.IGNORECASE)),
+    # "user:password" (the user may be empty or hold an @) for every scheme, and a user name
+    # alone for http and https, where it is often a token.
     Shape(
-        "url-password",
-        re.compile(r"(?<=://)[^/\s:@]+:[^/\s]+(?=@[^@\s/]+(?:[/\s]|$))"),
+        "url-credential",
+        re.compile(
+            r"(?<=://)(?:[^/\s:@]+:"
+            rf"|{_USER}@{_USER}:"
+            r"|:)[^/\s]+(?=@[^@\s/]+(?:[/\s]|$))"
+            rf"|(?:(?<=(?i:http)://)|(?<=(?i:https)://)){_USERINFO}+:?(?=@)"
+        ),
     ),
     Shape(
         "query-named-secret",

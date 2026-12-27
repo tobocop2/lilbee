@@ -283,10 +283,11 @@ def _offer_tei_for_download(
     def _format_engine(*_args: Any, **_kwargs: Any) -> tuple[str, engine_service.EngineOption]:
         return str(engine), None if engine in engines else option
 
-    def _install(name: str, **_kwargs: Any) -> None:
+    def _install(name: str, **_kwargs: Any) -> engine_service.InstalledBuild:
         if fails:
             raise engine_service.EngineRefusedError("The download failed.")
         engines.add(EngineName(name))
+        return engine_service.InstalledBuild(name, "1", "cpu")
 
     monkeypatch.setattr(engine_service, "format_engine", _format_engine)
     monkeypatch.setattr(engine_service, "install", _install)

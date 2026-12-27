@@ -105,7 +105,7 @@ def _install_blocking(name: str, sse: SseStream) -> None:
     except service.ToolCancelledError as exc:
         if sse.stopped_by_user:
             note = "The engine is installed. A tool that it needs is not. Install again."
-            built = replace(exc.built, note=note)
+            built = replace(exc.built, note=" ".join(filter(None, (exc.built.note, note))))
             sse.put_threadsafe(sse_done(installed_response(built).model_dump()))
         else:
             log.info("Engine install of %s aborted: client disconnected", name)

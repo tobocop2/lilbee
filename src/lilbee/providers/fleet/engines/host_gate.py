@@ -47,6 +47,18 @@ PLATFORM_UNREAD = HostGate(
 )
 
 
+def cpu_build_gate(host: HostCaps, reason: str, *, build_exists: bool = True) -> HostGate:
+    """A pass that says why the CPU build installs on a computer that has, or may have, a card."""
+    if host.gpus:
+        return HostGate(True, reason)
+    if host.nvidia_known:
+        return PASS
+    if not build_exists:
+        return HostGate(True, reason)
+    cause = f"{host.nvidia_reason[0].upper()}{host.nvidia_reason[1:]}"
+    return HostGate(True, f"{cause}, so lilbee installs the CPU build.")
+
+
 def npu_gate(host: HostCaps, vendor: NpuVendor, generation: str | None = None) -> HostGate:
     """Whether *host* has an NPU of *vendor*, and of *generation* when one is named.
 

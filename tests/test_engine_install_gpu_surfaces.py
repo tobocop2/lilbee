@@ -93,24 +93,24 @@ def _on_host(
     return fetched
 
 
-def _cli() -> str:
+def _cli() -> tuple[str, str]:
     result = CliRunner().invoke(cli_app, ["--json", "engine", "install", ENGINE])
     assert result.exit_code == 0, result.output
-    built = json.loads(result.stdout.strip().splitlines()[-1])["installed"]
-    return str(built).rsplit("(", 1)[1].rstrip(")")
+    reply = json.loads(result.stdout.strip().splitlines()[-1])
+    return str(reply["installed"]).rsplit("(", 1)[1].rstrip(")"), str(reply["note"])
 
 
-def _rest() -> str:
+def _rest() -> tuple[str, str]:
     with create_test_client([routes.engine_install_route], debug=False) as client:
         res = client.post("/api/engines/install", json={"engine": ENGINE})
     assert res.status_code == 200, res.text
-    return str(res.json()["backend"])
+    return str(res.json()["backend"]), str(res.json()["note"])
 
 
-def _mcp() -> str:
+def _mcp() -> tuple[str, str]:
     body = mcp_server.engine_install_tool(ENGINE)
     assert "error" not in body, body
-    return str(body["backend"])
+    return str(body["backend"]), str(body["note"])
 
 
 SURFACES = [
@@ -129,7 +129,7 @@ SURFACES = [
 )
 @pytest.mark.parametrize("surface", SURFACES)
 def test_a_gpu_host_installs_its_gpu_pack_on_every_surface(
-    surface: Callable[[], str],
+    surface: Callable[[], tuple[str, str]],
     host: HostCaps,
     backend: str,
     tmp_path: Path,
@@ -138,20 +138,35 @@ def test_a_gpu_host_installs_its_gpu_pack_on_every_surface(
 ) -> None:
     fetched = _on_host(host, f"linux-x86_64-{backend}", tmp_path, monkeypatch)
     with caplog.at_level(logging.WARNING, logger=first_use.__name__):
-        assert surface() == backend
+        assert surface() == (backend, "")
     assert fetched == [f"linux-x86_64-{backend}"]
     assert caplog.records == []
 
 
 @pytest.mark.parametrize("surface", SURFACES)
 def test_a_rocm_card_without_the_libraries_installs_the_cpu_pack_and_the_warning_names_both(
-    surface: Callable[[], str],
+    surface: Callable[[], tuple[str, str]],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     fetched = _on_host(ROCM_HOST_NO_LIBRARIES, "linux-x86_64-cpu", tmp_path, monkeypatch)
     with caplog.at_level(logging.WARNING, logger=first_use.__name__):
-        assert surface() == "cpu"
+        assert surface() == ("cpu", f"{NUMA_WARNING} {LOADER_ADVICE}")
     assert fetched == ["linux-x86_64-cpu"]
     assert caplog.messages == [f"{NUMA_WARNING} {LOADER_ADVICE}"]
+
+
+@pytest.mark.parametrize("surface", SURFACES)
+def test_an_old_nvidia_driver_installs_the_cpu_pack_and_the_reply_says_why(
+    surface: Callable[[], tuple[str, str]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    card = {"name": "RTX 3090", "cc": [8, 6]}
+    host = _linux(nvidia={"driver": "470.0", "cuda_driver": 11040, "gpus": [card]})
+    _on_host(host, "linux-x86_64-cpu", tmp_path, monkeypatch)
+    backend, note = surface()
+    assert backend == "cpu"
+    assert note.startswith("The NVIDIA driver for RTX 3090 offers CUDA 11.4")
+    assert note.endswith("Update the driver. lilbee installs the CPU build.")

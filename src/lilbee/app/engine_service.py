@@ -1216,7 +1216,9 @@ def _install_llama_pack(
         raise EngineRefusedError(str(exc)) from exc
     except UNREADABLE_ARCHIVE as exc:
         raise EngineRefusedError(f"Engine {EngineName.LLAMA} was not installed: {exc}") from exc
-    return InstalledBuild(lock.engine, lock.version, lock.backend, "")
+    warning = first_use.unserved_gpu_warning()
+    note = "" if warning is None else warning.line
+    return InstalledBuild(lock.engine, lock.version, lock.backend, note)
 
 
 def http_refused_message() -> str:

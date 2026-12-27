@@ -661,38 +661,39 @@ def test_a_linux_host_with_a_turing_or_newer_card_and_the_driver_gets_the_cuda_b
     [
         pytest.param(
             _nvidia_host(cards=((7, 0),)),
-            "The NVIDIA GPU card0 has compute capability 7.0, "
-            "and the CUDA build needs 7.5 or newer.",
+            "The NVIDIA GPU card0 has compute capability 7.0, and the ik_llama.cpp "
+            "CUDA build needs 7.5 or newer. lilbee installs the CPU build.",
             id="volta",
         ),
         pytest.param(
             _nvidia_host(cards=((6, 1),)),
-            "The NVIDIA GPU card0 has compute capability 6.1, "
-            "and the CUDA build needs 7.5 or newer.",
+            "The NVIDIA GPU card0 has compute capability 6.1, and the ik_llama.cpp "
+            "CUDA build needs 7.5 or newer. lilbee installs the CPU build.",
             id="pascal",
         ),
         pytest.param(
             _nvidia_host(cards=((6, 1), (7, 0))),
-            "The NVIDIA GPU card1 has compute capability 7.0, "
-            "and the CUDA build needs 7.5 or newer.",
+            "The NVIDIA GPU card1 has compute capability 7.0, and the ik_llama.cpp "
+            "CUDA build needs 7.5 or newer. lilbee installs the CPU build.",
             id="best-of-two-old-cards",
         ),
         pytest.param(
             _nvidia_host(cuda=12030),
-            "The NVIDIA driver offers CUDA 12.3, and the CUDA build needs CUDA 12.4. "
-            "Update the driver.",
+            "The NVIDIA driver for card0 offers CUDA 12.3, and the ik_llama.cpp CUDA build "
+            "needs CUDA 12.4. Update the driver. lilbee installs the CPU build.",
             id="driver",
         ),
         pytest.param(
             _nvidia_host(cards=((7, 5),), cuda=12030),
-            "The NVIDIA driver offers CUDA 12.3, and the CUDA build needs CUDA 12.4. "
-            "Update the driver.",
+            "The NVIDIA driver for card0 offers CUDA 12.3, and the ik_llama.cpp CUDA build "
+            "needs CUDA 12.4. Update the driver. lilbee installs the CPU build.",
             id="driver-with-the-oldest-served-card",
         ),
         pytest.param(
             _nvidia_host(cuda=None),
-            "The NVIDIA driver offers CUDA 0.0, and the CUDA build needs CUDA 12.4. "
-            "Update the driver.",
+            "lilbee could not read the CUDA version of the NVIDIA driver for card0, and the "
+            "ik_llama.cpp CUDA build needs CUDA 12.4. Update the driver. "
+            "lilbee installs the CPU build.",
             id="driver-unreadable",
         ),
         pytest.param(_nvidia_host(cards=()), "No NVIDIA GPU found.", id="no-card"),
@@ -703,16 +704,18 @@ def test_a_linux_host_with_a_turing_or_newer_card_and_the_driver_gets_the_cuda_b
         ),
         pytest.param(
             _nvidia_host("Linux", "aarch64"),
-            "No CUDA build exists for this computer.",
+            "No ik_llama.cpp CUDA build exists for this computer. lilbee installs the CPU build.",
             id="linux-arm64",
         ),
         pytest.param(
             _nvidia_host("Windows", "AMD64"),
-            "No CUDA build exists for this computer.",
+            "No ik_llama.cpp CUDA build exists for this computer. lilbee installs the CPU build.",
             id="windows",
         ),
         pytest.param(
-            _nvidia_host("Darwin", "arm64"), "No CUDA build exists for this computer.", id="macos"
+            _nvidia_host("Darwin", "arm64"),
+            "No ik_llama.cpp CUDA build exists for this computer. lilbee installs the CPU build.",
+            id="macos",
         ),
     ],
 )

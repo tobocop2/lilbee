@@ -35,7 +35,12 @@ from lilbee.providers.fleet.engines.base import (
     ServerProcess,
 )
 from lilbee.providers.fleet.engines.cuda_cells import cuda_cell
-from lilbee.providers.fleet.engines.host_gate import PASS, PLATFORM_UNREAD, HostGate
+from lilbee.providers.fleet.engines.host_gate import (
+    PASS,
+    PLATFORM_UNREAD,
+    HostGate,
+    cpu_build_gate,
+)
 from lilbee.providers.fleet.engines.llama import has_usable_cuda
 from lilbee.providers.fleet.gpu_env import CUDA_VISIBLE_VAR
 from lilbee.providers.fleet.host_caps import HostArch, HostCaps, HostOS
@@ -132,19 +137,25 @@ def _gpu_pick(host: HostCaps) -> BuildPick:
     """The CUDA build for the newest GPU, else the CPU build with the reason."""
     if not host.gpus:
         return BuildPick(_CPU, host.nvidia_reason or "no NVIDIA GPU")
-    best = max(gpu.compute for gpu in host.gpus)
+    card = max(host.gpus, key=lambda gpu: gpu.compute)
+    best = card.compute
+    found = ".".join(map(str, best))
     if best < _MIN_COMPUTE:
-        found = ".".join(map(str, best))
         needed = ".".join(map(str, _MIN_COMPUTE))
         return BuildPick(
-            _CPU, f"CUDA builds need compute capability {needed} or newer; found {found}"
+            _CPU,
+            f"The NVIDIA GPU {card.name} has compute capability {found}, and the TEI CUDA "
+            f"build needs {needed} or newer. lilbee installs the CPU build.",
         )
     if not has_usable_cuda(host, _CUDA_DRIVER_FLOOR, _MIN_COMPUTE):
         return BuildPick(_CPU, _driver_reason(host))
     cell = cuda_cell(_CUDA_CELLS, best)
     if cell is None:
-        found = ".".join(map(str, best))
-        return BuildPick(_CPU, f"No CUDA build covers compute capability {found}")
+        return BuildPick(
+            _CPU,
+            f"The NVIDIA GPU {card.name} has compute capability {found}, and no TEI CUDA "
+            "build covers it. lilbee installs the CPU build.",
+        )
     return BuildPick(f"{_CUDA_PREFIX}{cell}")
 
 
@@ -217,7 +228,9 @@ class TeiAdapter:
         if host.os is None or host.arch is None:
             return PLATFORM_UNREAD
         pick = self.pick_build(host)
-        return PASS if pick.backend is not None else HostGate(False, pick.reason)
+        if pick.backend is None:
+            return HostGate(False, pick.reason)
+        return cpu_build_gate(host, pick.reason) if pick.backend == _CPU else PASS
 
     def binary(self) -> Path:
         from lilbee.catalog.runnable import session_host
