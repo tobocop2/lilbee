@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Iterable
 from pathlib import Path
 
 log = logging.getLogger(__name__)
@@ -35,22 +36,21 @@ def note_transfer(models_dir: Path, path: Path) -> None:
 
 def transferred_files(repo_dir: Path) -> set[Path]:
     """The entries of *repo_dir* that lilbee wrote and that nothing has replaced since."""
-    try:
-        text = _record_path(repo_dir).read_text(encoding="utf-8", errors="replace")
-    except FileNotFoundError:
-        return set()
-    except OSError:
-        log.warning("Could not read the download record of %s", repo_dir, exc_info=True)
-        return set()
-    lines = set(text.splitlines())
-    names = {line.partition(" ")[2] for line in lines}
-    entries = (p for p in repo_dir.rglob("*") if p.relative_to(repo_dir).as_posix() in names)
-    return {p for p in entries if _record_line(repo_dir, p) in lines}
+    lines = _record_lines(repo_dir) or set()
+    return {p for p in _named_entries(repo_dir, lines) if _record_line(repo_dir, p) in lines}
+
+
+def is_recorded(repo_dir: Path, paths: Iterable[Path]) -> bool:
+    """True when the record names one of *paths*, changed since or not, or cannot be read."""
+    lines = _record_lines(repo_dir)
+    if lines is None:
+        return True
+    return not _names(lines).isdisjoint(p.relative_to(repo_dir).as_posix() for p in paths)
 
 
 def drop_spent_record(repo_dir: Path) -> None:
-    """Delete the record of *repo_dir* once it describes no entry that is left."""
-    if transferred_files(repo_dir):
+    """Delete the record of *repo_dir* once it names no entry that is left."""
+    if _named_entries(repo_dir, _record_lines(repo_dir) or set()):
         return
     try:
         _record_path(repo_dir).unlink(missing_ok=True)
@@ -64,6 +64,28 @@ def _repo_dir(models_dir: Path, path: Path) -> Path:
         if folder.parent.samefile(models_dir):
             return folder
     raise ValueError(f"{path} is not in {models_dir}")
+
+
+def _record_lines(repo_dir: Path) -> set[str] | None:
+    """The lines of the record: none without a record, and None when it cannot be read."""
+    try:
+        text = _record_path(repo_dir).read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return set()
+    except OSError:
+        log.warning("Could not read the download record of %s", repo_dir, exc_info=True)
+        return None
+    return set(text.splitlines())
+
+
+def _names(lines: set[str]) -> set[str]:
+    return {line.partition(" ")[2] for line in lines}
+
+
+def _named_entries(repo_dir: Path, lines: set[str]) -> list[Path]:
+    """The entries of *repo_dir* that *lines* name, changed since or not."""
+    names = _names(lines)
+    return [p for p in repo_dir.rglob("*") if p.relative_to(repo_dir).as_posix() in names]
 
 
 def _record_path(repo_dir: Path) -> Path:

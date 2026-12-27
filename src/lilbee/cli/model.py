@@ -370,8 +370,8 @@ def rm_cmd(
 
     A file that lilbee downloaded goes even when another program uses it. A file
     with no download record, or that changed since, stays, and the command prints its
-    path. Of a model that version 0.6.90 downloaded, the command deletes the copy that
-    lilbee made and prints where the other files are.
+    path. Version 0.6.90 kept no record. Its models go from the default models folder of
+    lilbee. From another folder, only the copy that lilbee made goes.
     """
     _apply_catalog_overrides(data_dir=data_dir, use_global=use_global)
     src = _parse_source_or_bad_param(source)

@@ -18,7 +18,7 @@ from filelock import FileLock
 
 from lilbee.catalog.download import extended_path
 from lilbee.catalog.formats import WEIGHT_SUFFIXES
-from lilbee.catalog.transfers import note_transfer
+from lilbee.catalog.transfers import is_recorded, note_transfer
 
 log = logging.getLogger(__name__)
 
@@ -74,7 +74,7 @@ class DeletionPlan:
             left += _orphaned(self.root, payloads)
             stuck = (left[0], None) if left else None
         if stuck is not None:
-            _restore(self.root, links)
+            _restore(self.root, self.repo_dir, links)
             raise _refusal(ref, *stuck)
         _prune(self.repo_dir)
         return sum(size for path, size in payloads.items() if not os.path.lexists(path))
@@ -183,13 +183,14 @@ def _orphaned(root: Path, payloads: dict[Path, int]) -> list[Path]:
     return [p for p in left if p not in linked]
 
 
-def _restore(root: Path, links: dict[Path, str]) -> None:
-    """Put back each dropped link and record it: the new link has a new write time."""
+def _restore(root: Path, repo_dir: Path, links: dict[Path, str]) -> None:
+    """Put back each dropped link; one that the record names gets its new write time there."""
     for path, target in links.items():
         if not os.path.lexists(path):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.symlink_to(target)
-            note_transfer(root, path)
+            if is_recorded(repo_dir, [path]):
+                note_transfer(root, path)
 
 
 def _prune(repo_dir: Path) -> None:
