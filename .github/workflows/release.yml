@@ -100,6 +100,7 @@ jobs:
           version: "latest"
       - run: uv python install 3.12
       - run: uv sync
+      - uses: ./.github/actions/tessdata-cache
       - run: make test-ci
         env:
           LILBEE_DATA: ${{ runner.temp }}/lilbee

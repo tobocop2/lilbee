@@ -106,6 +106,7 @@ scripts/*
 !scripts/open_pack_list_pr.sh
 !scripts/own_pr.sh
 !scripts/check_shards.py
+!scripts/tessdata.py
 !scripts/show_hang_dumps.sh
 !scripts/qa/
 scripts/qa/*

@@ -57,6 +57,7 @@ jobs:
               - 'packaging/engine-mlx/**'
               - 'scripts/check_style_rules.py'
               - 'scripts/check_shards.py'
+              - 'scripts/tessdata.py'
               - 'tools/qa/**'
               - 'packages/lilbee/**'
               - 'server.json'
@@ -315,6 +316,9 @@ jobs:
 
       - name: Install dependencies
         run: uv sync --locked --extra providers
+
+      - name: Cache the Tesseract language file
+        uses: ./.github/actions/tessdata-cache
 
       - name: Run one shard of the unit tests
         # Windows measures with .coveragerc-windows, which omits the two POSIX-only modules.

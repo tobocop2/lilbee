@@ -1,0 +1,46 @@
+name: Tesseract language file
+description: >-
+  Restore the English language file for the text recognition tests from the
+  Actions cache. When the cache has none, download it with retries and save it.
+  Sets LILBEE_TEST_TESSDATA_DIR. Run it after the dependency sync.
+
+inputs:
+  working-directory:
+    description: "Folder of the checkout whose synced environment runs the tests."
+    required: false
+    default: "."
+
+runs:
+  using: composite
+  steps:
+    # The library version pins the language file, so it keys the cache.
+    - name: Read the pinned version of the language file
+      id: library
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: uv run --no-sync python scripts/tessdata.py version >> "${GITHUB_OUTPUT}"
+
+    - name: Restore the Tesseract language file
+      id: cache
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ runner.temp }}/tessdata-cache
+        key: tessdata-eng-${{ runner.os }}-${{ steps.library.outputs.version }}
+
+    # On a cache hit this downloads nothing and only proves that the file works.
+    - name: Fetch the Tesseract language file
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        CACHE_DIR: ${{ runner.temp }}/tessdata-cache
+      run: |
+        bash scripts/ci_retry.sh 4 uv run --no-sync python scripts/tessdata.py fetch "${CACHE_DIR}"
+        echo "LILBEE_TEST_TESSDATA_DIR=${CACHE_DIR}" >> "${GITHUB_ENV}"
+
+    # A failed fetch stops the action before this step, so only a verified file is saved.
+    - name: Save the Tesseract language file
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: ${{ runner.temp }}/tessdata-cache
+        key: tessdata-eng-${{ runner.os }}-${{ steps.library.outputs.version }}
