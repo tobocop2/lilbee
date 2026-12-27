@@ -1003,19 +1003,24 @@ def _concatenates_pooling(ref: str, config: Config) -> bool:
 
 
 def _embedder_dim(
-    ref: str, registry: ModelRegistry | None = None, config: Config | None = None
+    ref: str,
+    registry: ModelRegistry | None = None,
+    config: Config | None = None,
+    *,
+    install: bool = True,
 ) -> int | None:
     """The embedder's output width, read from the model itself.
 
-    A model folder gives it from its config files; a GGUF file from its header
-    (``<arch>.embedding_length``). None when the model can't be resolved or
-    carries no width. Cheap: no load. *registry* is forwarded to resolve the
-    model without ``get_services()`` (callers running inside its construction).
+    A model folder gives it from its config files; a GGUF file from its header.
+    None when the model can't be resolved or carries no width. Cheap: no load.
+    *registry* is forwarded to resolve the model without ``get_services()``
+    (callers running inside its construction). With *install* False a missing
+    header parser is not downloaded, and a header not read before gives None.
     """
     from lilbee.providers.base import ProviderError
     from lilbee.providers.engine_params import resolve_model_path
     from lilbee.providers.folder_embed_width import folder_embedding_width
-    from lilbee.providers.gguf_meta import read_gguf_metadata
+    from lilbee.providers.gguf_meta import gguf_embedding_width, read_gguf_metadata
 
     try:
         # resolve_model_path raises ProviderError for a non-native (ollama/SDK) ref,
@@ -1024,31 +1029,27 @@ def _embedder_dim(
         if path.is_dir():
             two_modes = _concatenates_pooling(ref, config or cfg)
             return folder_embedding_width(path, concatenates_pooling=two_modes)
-        meta = read_gguf_metadata(path)
+        return gguf_embedding_width(read_gguf_metadata(path, install=install))
     except (ProviderError, ValueError, OSError, RuntimeError, TypeError):
         return None
-    raw = meta.get("embedding_length") if meta else None
-    if not raw:
-        return None
-    try:
-        dim = int(raw)
-    except (TypeError, ValueError):
-        return None
-    return dim if dim > 0 else None
 
 
 def reconcile_embedding_dim(
-    registry: ModelRegistry | None = None, config: Config | None = None
+    registry: ModelRegistry | None = None,
+    config: Config | None = None,
+    *,
+    install: bool = True,
 ) -> None:
     """Pin the embedding dim of *config* (default cfg) to the width of its embedder.
 
     The width comes from the model itself; a model that gives none (a non-native ref) takes
     the width of an index that the same model built. No-op when neither names a width.
+    With *install* False a missing header parser is not downloaded.
     """
     from lilbee.data.store.lance_helpers import persisted_embedding_width
 
     target = cfg if config is None else config
-    dim = _embedder_dim(target.embedding_model, registry, target)
+    dim = _embedder_dim(target.embedding_model, registry, target, install=install)
     if dim is None:
         dim = persisted_embedding_width(target.lancedb_dir, target.embedding_model)
     if dim is not None and dim != target.embedding_dim:
