@@ -95,10 +95,10 @@ screen_contains = ["Filter conversations"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["literal:\u001b[49;3u"]
-wait_for = "NORMAL"
+wait_for = "Press / for commands"
 timeout = 60
 [scenario.steps.expect]
-screen_contains = ["NORMAL"]
+screen_contains = ["Press / for commands"]
 
 [[scenario.steps]]
 kind = "tui"
@@ -159,7 +159,7 @@ screen_contains = ["Filter conversations"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape", "literal:\u00a1"]
-wait_for = "NORMAL"
+wait_for = "Press / for commands"
 timeout = 60
 [scenario.steps.expect]
-screen_contains = ["NORMAL"]
+screen_contains = ["Press / for commands"]
