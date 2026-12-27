@@ -1279,14 +1279,11 @@ class EngineStore:
             try:
                 binary = unpack_pack(lock, archive, stage, _release_name(lock))
                 self._swap_in(lock, stage, binary)
-            except (UnsafeArchiveError, LicenceRefusedError):
-                # A refused pack leaves no engine folder behind.
-                _clean_up(stage)
-                with suppress(OSError):
-                    final.parent.rmdir()
-                raise
             finally:
                 _clean_up(stage)
+                # A failed install leaves no empty engine folder behind.
+                with suppress(OSError):
+                    final.parent.rmdir()
         return final
 
     def _swap_in(self, lock: PinLock, stage: Path, binary: str) -> None:
