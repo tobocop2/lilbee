@@ -255,6 +255,22 @@ def _refuse_unlink(monkeypatch: pytest.MonkeyPatch, target: Path) -> None:
     monkeypatch.setattr(Path, "unlink", unlink)
 
 
+class _WatchedGuard(engine_lock.DeferringLock):
+    """The lock around the steps on user files; it notes whether *watched* finds it taken."""
+
+    def __init__(self, watched: threading.Thread) -> None:
+        super().__init__(10)
+        self._watched = watched
+        self.asked = threading.Event()
+        self.found_taken: list[bool] = []
+
+    def __enter__(self) -> None:
+        if threading.current_thread() is self._watched:
+            self.found_taken.append(self._lock.locked())
+            self.asked.set()
+        super().__enter__()
+
+
 class TestUserLocks:
     def test_sole_holder_is_last_out(self, tmp_path: Path):
         hold = hold_user_lock(tmp_path)
@@ -326,6 +342,8 @@ class TestUserLocks:
         real = engine_lock._user_file_lock
         holds: list = []
         holder = threading.Thread(target=lambda: holds.append(hold_user_lock(tmp_path)))
+        guard = _WatchedGuard(holder)
+        monkeypatch.setattr(engine_lock._HOLDS, "guard", guard)
 
         class _Probe:
             """The probe's lock; the hold is taken between its check and its acquire."""
@@ -337,7 +355,7 @@ class TestUserLocks:
             def is_locked(self) -> bool:
                 held = self._lock.is_locked
                 holder.start()
-                holder.join(0.2)
+                guard.asked.wait(10)
                 return held
 
             def acquire(self, timeout: float) -> None:
@@ -354,6 +372,7 @@ class TestUserLocks:
         live_users_exist(tmp_path)
         holder.join(10)
         monkeypatch.setattr(engine_lock, "_user_file_lock", real)
+        assert guard.found_taken == [True]
         assert path.exists()
         assert live_users_exist(tmp_path) is True
         assert holds.pop().release_and_check_last() is True
@@ -364,20 +383,22 @@ class TestUserLocks:
         hold = hold_user_lock(tmp_path)
         lock = hold._lock
         answers: list[bool] = []
-        waited: list[bool] = []
         prober = threading.Thread(target=lambda: answers.append(live_users_exist(tmp_path)))
+        guard = _WatchedGuard(prober)
+        monkeypatch.setattr(engine_lock._HOLDS, "guard", guard)
 
         def release_then_probe() -> None:
             lock.release()
+            # On Windows filelock deletes the file here, unless another handle has it open.
+            hold.path.touch()
             prober.start()
-            prober.join(0.2)
-            waited.append(prober.is_alive())
+            guard.asked.wait(10)
 
         slow = types.SimpleNamespace(is_locked=True, release=release_then_probe)
         monkeypatch.setattr(hold, "_lock", slow)
         assert hold.release_and_check_last() is True
         prober.join(10)
-        assert waited == [True]
+        assert guard.found_taken == [True]
         assert answers == [False]
         assert not hold.path.exists()
 
