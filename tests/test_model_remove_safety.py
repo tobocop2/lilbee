@@ -71,7 +71,8 @@ def _install(root: Path, filename: str, content: bytes, *, repo: str = _REPO) ->
 
 def _linked_paths(link: Path, content: bytes) -> list[str]:
     """A seeded snapshot link, the repo blob entry behind it and the shared-store file."""
-    root, repo_dir = link.parents[3], link.parents[2]
+    repo_dir = next(p for p in link.parents if p.name == "snapshots").parent
+    root = repo_dir.parent
     xet = hashlib.sha256(b"xet" + content).hexdigest()
     entry = repo_dir / "blobs" / hashlib.sha256(content).hexdigest()
     return [str(root / "blobs" / xet[:2] / xet), str(entry), str(link)]
@@ -394,7 +395,10 @@ class TestLinksOutsideTheModelsFolder:
         folder.symlink_to(moved)
         before = _files(moved)
 
-        assert ModelRegistry(root).remove(ref) == RemovedModel(0, (_Q4,))
+        link = _repo_dir(root) / "snapshots" / _REV / _Q4
+        kept = tuple(_linked_paths(link, _weights("q4")))
+
+        assert ModelRegistry(root).remove(ref) == RemovedModel(0, kept)
 
         assert _files(moved) == before
 
@@ -474,12 +478,12 @@ class TestRecordWithoutTheFolder:
         assert not _repo_dir(root).exists()
 
     def test_a_file_lilbee_did_not_download_stays_and_is_named(self, root: Path) -> None:
-        _seed_shared_store(root, f"Q4/{_Q4}", _weights("q4", 900), repo=_REPO)
+        link = _seed_shared_store(root, f"Q4/{_Q4}", _weights("q4", 900), repo=_REPO)
         ModelRegistry(root)._write_manifest(_record(_REPO, _Q4))
 
         removed = ModelRegistry(root).remove(f"{_REPO}/{_Q4}")
 
-        assert removed == RemovedModel(0, (f"Q4/{_Q4}",))
+        assert removed == RemovedModel(0, tuple(_linked_paths(link, _weights("q4", 900))))
         assert _payloads(root) == {_weights("q4", 900)}
 
 
@@ -833,7 +837,7 @@ class TestModelOfAnEarlierVersion:
 
     def test_a_model_found_in_the_cache_keeps_every_file(self, root: Path) -> None:
         content = _weights("q4")
-        link = _seed_shared_store(root, _Q4, content)
+        link = _seed_shared_store(root, _Q4, content, repo=_REPO)
         _earlier_record(root, _Q4, _nested_name(content))
         before = set(_files(root))
 
@@ -879,10 +883,11 @@ class TestModelOfAnEarlierVersion:
         ref, copy, _ = _earlier_version_model(root)
         copy.unlink()
         copy.mkdir()
+        (copy / "inner").write_bytes(b"theirs")
 
         ModelRegistry(root).remove(ref)
 
-        assert copy.is_dir()
+        assert (copy / "inner").read_bytes() == b"theirs"
 
     @pytest.mark.parametrize(
         "name",
