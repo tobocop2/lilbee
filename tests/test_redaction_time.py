@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import sys
 import time
+import timeit
 from collections.abc import Callable
 
 import pytest
@@ -17,13 +19,20 @@ _GROWTH = 8
 _MAX_RATIO = 3 * _GROWTH
 
 
-def _timed(text: str, runs: int = 3) -> float:
-    best = float("inf")
-    for _ in range(runs):
-        started = time.perf_counter()
-        redact_output(text)
-        best = min(best, time.perf_counter() - started)
-    return best
+# Thread CPU time leaves out the time the host holds the thread off its core. Windows
+# counts it in 15.6 ms ticks, too coarse for these calls, so it keeps the wall clock.
+_TIMER = time.perf_counter if sys.platform == "win32" else time.thread_time
+
+
+def _one_time(text: str) -> float:
+    return timeit.timeit(lambda: redact_output(text), number=1, timer=_TIMER)
+
+
+def _best_times(small: str, large: str, runs: int = 5) -> tuple[float, float]:
+    """The least time of each text, with the runs of the two taking turns."""
+    pairs = [(_one_time(small), _one_time(large)) for _ in range(runs)]
+    smalls, larges = zip(*pairs, strict=True)
+    return min(smalls), min(larges)
 
 
 _BUILDERS: dict[str, Callable[[int], str]] = {
@@ -44,7 +53,8 @@ def test_the_time_grows_in_proportion_to_the_text(name: str) -> None:
     build = _BUILDERS[name]
     small, large = build(_SIZE), build(_SIZE * _GROWTH)
     assert len(large) >= _GROWTH * len(small) * 0.9
-    ratio = _timed(large) / max(_timed(small), 1e-4)
+    small_time, large_time = _best_times(small, large)
+    ratio = large_time / max(small_time, 1e-4)
     assert ratio < _MAX_RATIO
 
 

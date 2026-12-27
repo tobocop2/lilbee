@@ -1369,7 +1369,8 @@ def test_chat_abortable_waits_for_another_device_check_only_until_cancelled() ->
 
 _HUNG_PROBE_SCRIPT = textwrap.dedent(
     """
-    import http.server, os, signal, threading, time
+    import http.server, os, signal, threading
+    from lilbee.providers.fleet import client as client_module
     from lilbee.providers.fleet.client import LlamaServerClient
     from lilbee.providers.fleet.engines import LLAMA
     from lilbee.providers.roles import WorkerRole
@@ -1377,11 +1378,13 @@ _HUNG_PROBE_SCRIPT = textwrap.dedent(
     class Hang(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
             self.rfile.read(int(self.headers["Content-Length"]))
-            time.sleep(8)
+            threading.Event().wait()
 
         def log_message(self, *_args):
             pass
 
+    # The probe never times out here, so a process that waits for it never ends.
+    client_module._ALTERNATION_PROBE_TIMEOUT_S = 3600.0
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Hang)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -1390,6 +1393,8 @@ _HUNG_PROBE_SCRIPT = textwrap.dedent(
         "m",
         profile=LLAMA.request_profile(WorkerRole.CHAT),
     )
+    # A shell can start the test run with SIGINT ignored, and the child inherits that.
+    signal.signal(signal.SIGINT, signal.default_int_handler)
     threading.Timer(1.0, lambda: os.kill(os.getpid(), signal.SIGINT)).start()
     messages = [
         {"role": "user", "content": "a"},
@@ -1406,22 +1411,20 @@ _HUNG_PROBE_SCRIPT = textwrap.dedent(
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the test sends SIGINT to a child process")
 def test_a_ctrl_c_during_a_hung_probe_does_not_hold_the_process_open(tmp_path) -> None:
-    """The process ends soon after Ctrl-C while the template probe still waits for its reply."""
+    """The process ends after Ctrl-C while the template probe still waits for its reply."""
     script = tmp_path / "hung_probe.py"
     script.write_text(_HUNG_PROBE_SCRIPT, encoding="utf-8")
-    started = time.monotonic()
     done = subprocess.run(
         [sys.executable, "-I", str(script)],
         capture_output=True,
         text=True,
         encoding="utf-8",
-        timeout=60,
+        # Under the test's own limit, so a process that stays open fails here.
+        timeout=30,
         env={**os.environ, "PYTHONUNBUFFERED": "1"},
         stdin=subprocess.DEVNULL,
     )
-    elapsed = time.monotonic() - started
     assert done.stdout.strip() == "interrupted", done.stderr[-500:]
-    assert elapsed < 5.0
 
 
 def test_chat_abortable_reshapes_a_conversation_after_the_probe() -> None:

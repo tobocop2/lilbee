@@ -235,6 +235,29 @@ none_left_with() {
   done
 }
 
+@test "the leftover check waits for a process that is slow to exit" {
+  : > "${BATS_TEST_TMPDIR}/looks"
+  live_with() {
+    echo >> "${BATS_TEST_TMPDIR}/looks"
+    if [ "$(wc -l < "${BATS_TEST_TMPDIR}/looks")" -lt 3 ]; then echo 1; else echo 0; fi
+  }
+  none_left_with marker
+  [ "$(wc -l < "${BATS_TEST_TMPDIR}/looks")" -eq 3 ]
+}
+
+@test "the leftover check fails for a process that outlives its bound" {
+  live_with() { echo 1; }
+  # A plain variable as the clock: each wait adds one second and real time adds none.
+  unset SECONDS
+  SECONDS=0
+  waits=0
+  sleep() { SECONDS=$((SECONDS + 1)); waits=$((waits + 1)); }
+  rc=0
+  none_left_with marker || rc=$?
+  [ "${rc}" -eq 1 ]
+  [ "${waits}" -eq 10 ]
+}
+
 @test "the watchdog leaves no process behind when the command finishes" {
   load_watchdog
   watchdog_timeout 31.37 sh -c 'sleep 0.1; true'

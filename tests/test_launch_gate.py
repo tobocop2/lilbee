@@ -258,7 +258,23 @@ class TestTakeLocks:
         taken, retried = threading.Event(), threading.Event()
         real_sleep = time.sleep
 
+        def look() -> None:
+            host = FileLock(_HOST["lock"])
+            try:
+                host.acquire(timeout=0)
+            except LockTimeout:
+                seen["host free while waiting"] = False
+                return
+            seen["host free while waiting"] = True
+            seen["other card free while waiting"] = not _lock_is_held(free)
+            host.release()
+
         def note_retry(seconds: float) -> None:
+            # The gate's first retry sleep: the one moment it is known to hold what it keeps.
+            if not retried.is_set():
+                looker = threading.Thread(target=look)
+                looker.start()
+                looker.join()
             retried.set()
             real_sleep(seconds)
 
@@ -268,15 +284,6 @@ class TestTakeLocks:
             with FileLock(busy):
                 taken.set()
                 seen["waiting"] = retried.wait(timeout=30)
-                host = FileLock(_HOST["lock"])
-                try:
-                    host.acquire(timeout=10)
-                except LockTimeout:
-                    seen["host free while waiting"] = False
-                    return
-                seen["host free while waiting"] = True
-                seen["other card free while waiting"] = not _lock_is_held(free)
-                host.release()
 
         thread = threading.Thread(target=hold_until_seen)
         thread.start()
