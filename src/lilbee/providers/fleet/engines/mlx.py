@@ -105,10 +105,12 @@ _METAL_LABEL = "MTL"
 
 def _device_error(reason: str) -> ProviderError:
     """The error for a device read that did not answer, naming the engine and the repair."""
+    lead = "The mlx engine did not report its GPU"
+    fix = "Run `lilbee engine list`. Then run `lilbee engine install` to repair the engine."
     return ProviderError(
-        f"The mlx engine did not report its GPU ({reason}). "
-        "Run `lilbee engine list`. Then run `lilbee engine install` to repair the engine.",
+        f"{lead} ({reason}). {fix}",
         kind=ProviderErrorKind.SERVER,
+        public_message=f"{lead}. {fix}",
     )
 
 

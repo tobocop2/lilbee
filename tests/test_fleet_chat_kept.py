@@ -152,6 +152,31 @@ def test_a_written_model_that_fails_to_load_leaves_the_model_before_served(
     assert provider.chat(_QUESTION).text == "the answer"
 
 
+def test_the_notice_to_a_client_leaves_the_engine_output_out(
+    engine_fleet: _Fleet, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    provider, _swaps = engine_fleet
+    _install(monkeypatch, tmp_path, _WRITTEN_REF)
+    server = _Server(provider, monkeypatch, tmp_path)
+    _fail_the_load_of(monkeypatch, provider, _WRITTEN_REF)
+    failing = provider._preload_roles
+
+    def preload(roles: frozenset[WorkerRole] | None = None) -> None:
+        failing(roles)
+        if WorkerRole.CHAT in provider._warm_errors:
+            provider._warm_errors[WorkerRole.CHAT] = ProviderError(
+                "Log: /opt/planted.log", public_message="The engine stopped."
+            )
+
+    monkeypatch.setattr(provider, "_preload_roles", preload)
+
+    _switch_with_a_write_of(provider, server, monkeypatch, _WRITTEN_REF)
+
+    (warnings,) = server.warnings()
+    (notice,) = warnings
+    assert "The engine stopped" in notice and "planted.log" not in notice
+
+
 def test_a_written_model_that_loads_gets_no_notice(
     engine_fleet: _Fleet, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

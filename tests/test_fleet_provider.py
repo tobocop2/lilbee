@@ -7471,11 +7471,11 @@ class TestChatLoadFailureMessage:
 
     def test_failure_message_carries_the_engine_error(self) -> None:
         p = FleetProvider()
-        p._warm_errors[WorkerRole.CHAT] = "unknown model architecture: qwen35moe"
-        assert "unknown model architecture: qwen35moe" in p._chat_load_failure()
+        p._warm_errors[WorkerRole.CHAT] = ProviderError("unknown model architecture: qwen35moe")
+        assert "unknown model architecture: qwen35moe" in str(p._chat_load_failure())
 
     def test_failure_message_falls_back_when_the_engine_said_nothing(self) -> None:
-        assert "did not finish loading" in FleetProvider()._chat_load_failure()
+        assert "did not finish loading" in str(FleetProvider()._chat_load_failure())
 
 
 class TestWarmErrorsClearedOnTeardown:
@@ -7483,10 +7483,10 @@ class TestWarmErrorsClearedOnTeardown:
         # The errors describe servers that no longer exist; a rebuilt fleet must not
         # inherit them.
         p = FleetProvider()
-        p._warm_errors[WorkerRole.CHAT] = "unknown model architecture: qwen35moe"
+        p._warm_errors[WorkerRole.CHAT] = ProviderError("unknown model architecture: qwen35moe")
         p._drop_swap_refs()
         assert p._warm_errors == {}
-        assert "did not finish loading" in p._chat_load_failure()
+        assert "did not finish loading" in str(p._chat_load_failure())
 
 
 class TestLaunchStateRoundTrip:
@@ -10284,7 +10284,7 @@ class TestAReplicaThatCannotLoadLeavesTheRoutingPool:
         fleet = self._fleet()
 
         assert fleet._warm_role_clients(WorkerRole.EMBED, clients) is False
-        assert "no device could allocate" in fleet._warm_errors[WorkerRole.EMBED]
+        assert "no device could allocate" in str(fleet._warm_errors[WorkerRole.EMBED])
         for client in clients:
             client.mark_unhealthy.assert_called_once()
 

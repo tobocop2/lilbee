@@ -79,7 +79,9 @@ class _Fleet:
             client = self.clients.setdefault(model, _client_for(model))
             client.healthy = model != BROKEN
             if model == BROKEN:
-                p._warm_errors[WorkerRole.CHAT] = "unknown model architecture: 'nope'"
+                p._warm_errors[WorkerRole.CHAT] = ProviderError(
+                    "unknown model architecture: 'nope'"
+                )
             p._clients[WorkerRole.CHAT] = [client]
             p._launches[self.group] = (_fake_launch(WorkerRole.CHAT, model=model),)
 

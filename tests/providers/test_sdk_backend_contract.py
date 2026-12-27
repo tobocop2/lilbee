@@ -409,11 +409,10 @@ class TestCompleteStream:
         sdk.stream_chunks = [fakes.chunk(None), fakes.chunk("ok")]
         assert [c.content for c in backend.complete_stream(_completion_request())] == ["ok"]
 
-    def test_an_empty_stream_yields_nothing(
-        self, backend: LlmSdkBackend, sdk: fakes.FakeSdk
-    ) -> None:
+    def test_an_empty_stream_is_an_error(self, backend: LlmSdkBackend, sdk: fakes.FakeSdk) -> None:
         sdk.stream_chunks = []
-        assert list(backend.complete_stream(_completion_request())) == []
+        with pytest.raises(ProviderError, match="stopped before it answered"):
+            backend.complete_stream(_completion_request())
 
 
 class TestRequestFields:

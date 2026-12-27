@@ -176,7 +176,7 @@ def test_a_page_with_no_free_slot_records_the_reason_the_user_reads(
     )
     with pytest.raises(ProviderError, match="free vision slot"):
         engines._send(VISION)
-    assert "free vision slot" in engines.provider._warm_errors[VISION]
+    assert "free vision slot" in str(engines.provider._warm_errors[VISION])
 
 
 def _real_client(

@@ -99,6 +99,14 @@ _PRESET_NOT_FOUND = (
 # than it accepts in one embedding request. {reason} is the reason text of the reply.
 _HTTP_UNPROCESSABLE = 422
 _REASON_LIMIT = 200
+_PUBLIC_PRESET_NOT_FOUND = (
+    "The server for {model} answered 404 to the {role} request. "
+    "Check the base URL and the route prefix of the server."
+)
+_PUBLIC_UNPROCESSABLE = "The server for {model} refused the request with HTTP 422."
+_PUBLIC_UNREADABLE = "lilbee could not read the reply of the server for {model}."
+_PUBLIC_SCHEMA = "The server for {model} refused the JSON schema."
+_PUBLIC_FAILED = "The request to the server for {model} failed."
 _UNPROCESSABLE_MESSAGE = (
     'The server for {model} refused the request with HTTP 422: "{reason}". '
     "Check the request limits of the server."
@@ -261,7 +269,10 @@ def _schema_refusal(exc: Exception, model: str) -> StructuredOutputRefusedError 
     if exc.status not in _SCHEMA_REFUSAL_STATUSES or not _SCHEMA_REFUSAL.search(exc.message):
         return None
     reason = _reason(exc.message) or "no reason given"
-    return StructuredOutputRefusedError(f"{model} refused the JSON schema: {reason}")
+    return StructuredOutputRefusedError(
+        f"{model} refused the JSON schema: {reason}",
+        public_message=_PUBLIC_SCHEMA.format(model=model),
+    )
 
 
 def _provider_error(
@@ -282,15 +293,22 @@ def _provider_error(
         return refusal
     if kind is ProviderErrorKind.NOT_FOUND and preset is not None:
         message = _PRESET_NOT_FOUND.format(model=model, role=preset.role, url=preset.base_url)
+        public = _PUBLIC_PRESET_NOT_FOUND.format(model=model, role=preset.role)
         if preset.wire is not None:
-            message = f"{message} {_rerank_wire_hint(preset.wire)}"
-        return ProviderError(message, kind=kind)
+            hint = _rerank_wire_hint(preset.wire)
+            message, public = f"{message} {hint}", f"{public} {hint}"
+        return ProviderError(message, kind=kind, public_message=public)
     unprocessable = _unprocessable_message(kind, exc, model)
     if unprocessable is not None:
-        return ProviderError(unprocessable, kind=kind)
+        public = _PUBLIC_UNPROCESSABLE.format(model=model)
+        return ProviderError(unprocessable, kind=kind, public_message=public)
     unreadable = _serialization_message(exc, model)
     if unreadable is not None:
-        return ProviderError(unreadable, kind=kind)
+        public = _PUBLIC_UNREADABLE.format(model=model)
+        return ProviderError(unreadable, kind=kind, public_message=public)
     template = _TYPE_MESSAGES.get(type(exc).__name__) or _KIND_MESSAGES.get(kind)
-    message = template.format(model=model) if template is not None else f"{fallback}: {exc}"
-    return ProviderError(message, kind=kind)
+    if template is None:
+        public = _PUBLIC_FAILED.format(model=model)
+        return ProviderError(f"{fallback}: {exc}", kind=kind, public_message=public)
+    message = template.format(model=model)
+    return ProviderError(message, kind=kind, public_message=message)

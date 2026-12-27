@@ -45,6 +45,8 @@ def test_a_chat_after_a_restart_that_did_not_start_hears_the_exact_failed_start_
 
     assert isinstance(heard, ProviderError)
     assert str(heard) == _FAILED_START_TEXT
+    assert heard.public_message is not None
+    assert _START_REFUSED not in heard.public_message
     assert heard.kind is ProviderErrorKind.SERVER
 
 

@@ -97,25 +97,6 @@ _PROVIDER_KIND_CLASSIFICATIONS: dict[ProviderErrorKind, tuple[int, CompletionsEr
 }
 
 
-# Kinds describing the backend, not the caller's request. Their text is built
-# at the fleet boundary and carries up to 600 bytes of upstream body plus the
-# dead server's stderr (loopback ports, engine paths), so it is logged rather
-# than returned. The client-input kinds stay pass-through.
-_INFRASTRUCTURE_KINDS = frozenset(
-    {
-        ProviderErrorKind.CONNECTION,
-        ProviderErrorKind.SERVER,
-        ProviderErrorKind.CAPACITY,
-        ProviderErrorKind.PORT_CONFLICT,
-        ProviderErrorKind.CPU_UNSUPPORTED,
-        ProviderErrorKind.GPU_START_FAILED,
-        ProviderErrorKind.MISSING_LIBRARY,
-    }
-)
-
-_BACKEND_FAILURE_MESSAGE = "The model backend is unavailable. Check the server logs for details."
-
-
 def classify_provider_error(exc: BaseException) -> ClassifiedError | None:
     """Map a typed dispatch/provider failure to ``(status, code, message)``, or None.
 
@@ -130,13 +111,28 @@ def classify_provider_error(exc: BaseException) -> ClassifiedError | None:
     if isinstance(exc, ConfigReadError):
         return ClassifiedError(503, CompletionsErrorCode.INTERNAL_ERROR, str(exc))
     if isinstance(exc, ProviderError):
-        mapped = _PROVIDER_KIND_CLASSIFICATIONS.get(exc.kind)
-        if mapped is not None:
-            status, code = mapped
-            if exc.kind in _INFRASTRUCTURE_KINDS:
-                log.warning("Chat backend failure (%s)", exc.kind, exc_info=exc)
-                message = _BACKEND_FAILURE_MESSAGE
-            else:
-                message = name_routes(str(exc))
-            return ClassifiedError(status, code, message, retry_after_headers(exc.kind))
+        return _classify_provider_kind(exc)
     return None
+
+
+def response_message(exc: ProviderError) -> str:
+    """The words of *exc* that a client may get; the whole failure goes to the log."""
+    log.warning("Chat backend failure (%s)", exc.kind, exc_info=exc)
+    return exc.client_message
+
+
+def reply_text(exc: BaseException) -> str:
+    """The text of *exc* in a tool or stream reply that otherwise shows the error itself."""
+    if isinstance(exc, ProviderError) and exc.public_message is not None:
+        return response_message(exc)
+    return str(exc)
+
+
+def _classify_provider_kind(exc: ProviderError) -> ClassifiedError | None:
+    """The classification of a provider failure; None when a response has no reason to give."""
+    mapped = _PROVIDER_KIND_CLASSIFICATIONS.get(exc.kind)
+    if mapped is None and exc.public_message is None:
+        return None
+    status, code = mapped or (500, CompletionsErrorCode.INTERNAL_ERROR)
+    message = name_routes(response_message(exc))
+    return ClassifiedError(status, code, message, retry_after_headers(exc.kind))
