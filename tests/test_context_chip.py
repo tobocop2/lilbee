@@ -272,9 +272,13 @@ async def test_the_screen_compacts_by_the_engine_count() -> None:
         screen._history = [
             {"role": "user" if i % 2 == 0 else "assistant", "content": "x" * 200} for i in range(8)
         ]
-        await asyncio.to_thread(screen._compact_history, None, screen._conversation_generation)
+        stop = threading.Event()
+        await asyncio.to_thread(
+            screen._compact_history, None, screen._conversation_generation, stop
+        )
         await pilot.pause()
         services.searcher.summarize_history.assert_called_once()
+        assert services.searcher.summarize_history.call_args.kwargs["cancel"] is stop
         assert len(screen._history) == 4
 
 
@@ -306,7 +310,7 @@ async def test_the_chip_counts_the_summary() -> None:
 
 async def test_the_screen_compaction_counts_the_summary() -> None:
     services = make_mock_services()
-    services.provider.count_chat_text_tokens.side_effect = lambda text: (
+    services.provider.count_chat_text_tokens.side_effect = lambda text, cancel=None: (
         2000 if "earlier-notes" in text else 10
     )
     services.searcher.summarize_history = MagicMock(

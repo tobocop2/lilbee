@@ -225,7 +225,7 @@ class TestFleetFollowsTheInstanceConfig:
         monkeypatch.setattr(cfg, "chat_model", process_chat)
         planned: list[tuple[str | None, str | None]] = []
 
-        def plan_all_launches(*, engines, roles=None):
+        def plan_all_launches(*, engines, roles=None, reading=None):
             planned.append(
                 (
                     planning._local_model_ref(WorkerRole.CHAT),
@@ -235,7 +235,7 @@ class TestFleetFollowsTheInstanceConfig:
             return planning.FleetPlan(launches=())
 
         monkeypatch.setattr(planning, "plan_all_launches", plan_all_launches)
-        monkeypatch.setattr(planning, "capture_plan_probe", lambda _engines: None)
+        monkeypatch.setattr(planning, "capture_plan_probe", lambda _engines: {})
         fleet = FleetProvider()
         bee = Lilbee(
             config=_library_config(

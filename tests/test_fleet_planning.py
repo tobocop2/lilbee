@@ -6605,6 +6605,18 @@ class TestTheOneEngineBackendAnswer:
 
         assert planning_mod.engine_backend(engine=LLAMA) is EngineBackend.CUDA
 
+    @pytest.mark.parametrize(
+        ("binary", "held"), [(_ENGINE_ID, True), ("/bin/llama-server@999-2", False)]
+    )
+    def test_a_start_holds_a_reading_only_of_the_binary_it_starts(
+        self, monkeypatch, binary: str, held: bool
+    ) -> None:
+        _pin_snapshot(monkeypatch)
+        reading = dict(planning_mod._plan_probe_store._probes)
+        monkeypatch.setattr(planning_mod, "_engine_identity", lambda engine: binary)
+        probe = planning_mod._held_probe(LLAMA, reading)
+        assert probe == (reading[LLAMA.name] if held else None)
+
     def test_a_wedged_probe_claims_nothing(self, monkeypatch) -> None:
         from lilbee.providers.base import ProviderError
 
@@ -6864,6 +6876,36 @@ class TestSnapshotEngineWithMixedReadings:
         self._devices(monkeypatch, {id(LLAMA): [_card(40 * _GB)], id(FAKE): [_card(8 * _GB)]})
         engines = {WorkerRole.CHAT: LLAMA, WorkerRole.EMBED: FAKE}
         assert planning_mod.snapshot_engine(engines) is FAKE
+
+    def test_a_plan_picks_its_engine_on_the_reading_it_got(self, monkeypatch) -> None:
+        """A later reading that turns the two engines around changes no choice."""
+        from tests.conformance.fake_adapter import FAKE
+
+        monkeypatch.setattr(
+            "lilbee.providers.fleet.engines.llama.resolve_llama_server",
+            lambda: Path("/bin/llama-server"),
+        )
+        free = {LLAMA.name: 40 * _GB, FAKE.name: 8 * _GB}
+
+        def _probe(engine):
+            devices = [_card(free[engine.name])]
+            return planning_mod.DeviceReading(devices, planning_mod.EngineBackend.CUDA)
+
+        monkeypatch.setattr(planning_mod, "_probe_engine_devices", _probe)
+        chosen: list = []
+
+        def _launches(*args):
+            chosen.append(args[-1])
+            return planning_mod.FleetPlan(launches=())
+
+        monkeypatch.setattr(planning_mod, "_planned_launches", _launches)
+        engines = {WorkerRole.CHAT: LLAMA, WorkerRole.EMBED: FAKE}
+        reading = planning_mod.capture_plan_probe(engines)
+        free.update({LLAMA.name: 8 * _GB, FAKE.name: 40 * _GB})
+        planning_mod.capture_plan_probe(engines)
+        planning_mod.plan_all_launches(engines=engines, reading=reading)
+        planning_mod.plan_all_launches(engines=engines)
+        assert chosen == [FAKE, LLAMA]
 
     def test_no_engine_with_a_gpu_gives_a_cpu_plan(self, monkeypatch) -> None:
         from tests.conformance.fake_adapter import FAKE
@@ -7630,7 +7672,9 @@ class TestRoomShortfall:
         probes[LLAMA.name] = replace(probes[LLAMA.name], free_system=free_system)
 
     def _short(self, launches, unloaded=()):
-        return planning_mod.room_shortfall(launches, unloaded, {WorkerRole.EMBED: LLAMA})
+        return planning_mod.room_shortfall(
+            launches, unloaded, planning_mod._plan_probe_store._probes
+        )
 
     def test_a_card_holds_what_exactly_fits_and_no_more(self, monkeypatch):
         self._probe(monkeypatch, FleetDevice("CUDA", 0, "gpu", 1000, 500), free_system=1)

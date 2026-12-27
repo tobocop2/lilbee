@@ -2601,18 +2601,6 @@ async def test_cancel_stream_writes_a_note_into_the_bubble():
         assert screen.streaming is False
 
 
-async def test_cancel_stream_severs_the_inference_transport():
-    """The cancel reaches the provider so a blocked SSE read unblocks."""
-    app = ChatTestApp()
-    async with app.run_test(size=(120, 40)) as _pilot:
-        screen = app.screen
-        _live_turn(screen)
-        services = MagicMock()
-        with patch("lilbee.cli.tui.screens.chat.get_services", return_value=services):
-            screen.action_cancel_stream()
-        services.cancel_inference.assert_called_once_with()
-
-
 async def test_apply_model_change_ignores_reentry_while_swapping():
     """A second swap while one is loading is ignored, not a duplicate worker.
 
@@ -2837,10 +2825,8 @@ async def test_command_palette_runs_cancel_mid_answer_too():
     async with app.run_test(size=(120, 40)) as _pilot:
         screen = app.screen
         turn = _live_turn(screen)
-        with patch("lilbee.cli.tui.screens.chat.get_services") as mock_services:
-            screen.run_command("/cancel")
+        screen.run_command("/cancel")
         assert turn.stop.is_set()
-        mock_services.return_value.cancel_inference.assert_called_once_with()
 
 
 async def test_command_palette_still_refuses_an_unsafe_command_mid_answer():
@@ -2868,11 +2854,9 @@ async def test_slash_cancel_typed_mid_answer_stops_the_stream():
         turn = _live_turn(screen)
         inp = screen.query_one("#chat-input", ChatInput)
         inp.value = "/cancel"
-        with patch("lilbee.cli.tui.screens.chat.get_services") as mock_services:
-            await pilot.press("enter")
-            await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
         assert turn.stop.is_set()
-        mock_services.return_value.cancel_inference.assert_called_once_with()
 
 
 async def test_chat_vim_j_k_scrolls_in_normal_mode():
@@ -12806,33 +12790,17 @@ async def test_app_action_quit_when_streaming():
         assert any("Ctrl+C" in str(c.args[0]) for c in mock_notify.call_args_list)
 
 
-async def test_app_action_quit_sets_the_stop_before_it_severs_the_stream():
-    """A live turn sees its stop flag before the engine call is cut."""
-    from lilbee.app.services import get_services
+async def test_app_action_quit_sets_the_stop_of_the_live_turn():
+    """The first Ctrl+C during an answer reaches the turn's own model requests."""
     from lilbee.cli.tui.app import LilbeeApp
-    from lilbee.cli.tui.screens.chat import ChatScreen
 
     app = LilbeeApp()
     async with app.run_test(size=(120, 40)) as pilot:
         await await_chat(app, pilot)
         await pilot.pause()
-        screen = app.screen
-        assert isinstance(screen, ChatScreen)
-        screen.streaming = True
-        turn = MagicMock()
-        stop_seen_at_sever: list[bool] = []
-        services = get_services()
-        screen._turn = turn
-        with (
-            patch.object(
-                type(services),
-                "cancel_inference",
-                lambda _self: stop_seen_at_sever.append(turn.stop.set.called),
-            ),
-            patch.object(app, "notify"),
-        ):
-            await app.action_quit()
-        assert stop_seen_at_sever == [True]
+        turn = _live_turn(app.screen)
+        await app.action_quit()
+        assert turn.stop.is_set()
 
 
 async def test_app_action_quit_ignores_background_tasks():
@@ -12853,56 +12821,6 @@ async def test_app_action_quit_ignores_background_tasks():
             await app.action_quit()
         mock_exit.assert_called_once()
         mock_cancel.assert_not_called()
-
-
-async def test_action_quit_calls_cancel_inference_before_exit():
-    """Ctrl+C calls ``Services.cancel_inference()`` before ``exit`` so subprocess
-    workers unblock first.
-
-    Cancel routes through Services so pool-mode (subprocess abort flag)
-    AND fallback-mode (in-process Event) both fire. Tested through the
-    LilbeeApp action so the full quit path is covered.
-    """
-    from lilbee.cli.tui.app import LilbeeApp
-
-    app = LilbeeApp()
-    async with app.run_test(size=(120, 40)) as pilot:
-        await await_chat(app, pilot)
-        await pilot.pause()
-        parent = MagicMock()
-
-        from lilbee.app.services import get_services, set_services
-        from tests.conftest import make_mock_services
-
-        # Build a stub Services whose cancel_inference is a MagicMock so we
-        # can observe ordering without trying to mutate the real frozen
-        # dataclass field. Services itself is frozen; the methods are
-        # not, but bound-method patching needs a fresh container.
-        original_services = get_services()
-        stub = make_mock_services(provider=original_services.provider)
-        # Replace the method with our mock at the class level temporarily.
-        from lilbee.app import services as services_mod
-
-        cancel_calls: list[str] = []
-
-        def _stub_cancel(self):
-            parent.cancel_inference()
-            cancel_calls.append("called")
-
-        with (
-            patch.object(services_mod.Services, "cancel_inference", _stub_cancel),
-            patch.object(app, "exit", parent.exit),
-        ):
-            set_services(stub)
-            try:
-                await pilot.press("ctrl+c")
-                await pilot.pause()
-            finally:
-                set_services(original_services)
-            call_names = [c[0] for c in parent.mock_calls]
-            assert "cancel_inference" in call_names
-            # cancel_inference must come no later than exit in the call order.
-            assert call_names.index("cancel_inference") <= call_names.index("exit")
 
 
 async def test_no_force_quit_attribute():

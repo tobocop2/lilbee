@@ -664,7 +664,7 @@ class TestErrorPaths:
     ):
         from lilbee.providers.base import ProviderError, ProviderErrorKind
 
-        def _overflow(_req, canonical_model):
+        def _overflow(_req, canonical_model, cancel):
             raise ProviderError("context overflow", kind=ProviderErrorKind.CONTEXT_OVERFLOW)
 
         monkeypatch.setattr("lilbee.server.anthropic_api.routes.dispatch_chat", _overflow)
@@ -697,7 +697,7 @@ class TestErrorPaths:
     async def test_unclassified_dispatch_error_is_500(
         self, services_with_chat_model, _auth_token, monkeypatch
     ):
-        def _boom(_req, canonical_model):
+        def _boom(_req, canonical_model, cancel):
             raise RuntimeError("boom")
 
         monkeypatch.setattr("lilbee.server.anthropic_api.routes.dispatch_chat", _boom)

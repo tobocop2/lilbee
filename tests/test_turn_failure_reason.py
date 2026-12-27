@@ -22,6 +22,7 @@ from lilbee.providers.fleet.swap_manager import SwapManager
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.warm_progress import WarmLease
 from lilbee.retrieval.reasoning import StreamToken
+from lilbee.runtime.cancellation import CancelSignal
 from lilbee.server.app import create_app
 from lilbee.server.auth import session_manager
 from lilbee.server.chat_completions_api.errors import response_message
@@ -293,8 +294,10 @@ def _load_on_the_request(monkeypatch) -> None:
         loading.append(None)
         self._warm_role_clients(WorkerRole.CHAT, self._clients[WorkerRole.CHAT])
 
-    def switch(self: OneEngineProvider, wanted: str, deadline: float) -> object:
-        return self._try_chat_model(wanted, MODEL, 0, deadline)
+    def switch(
+        self: OneEngineProvider, wanted: str, deadline: float, cancel: CancelSignal | None = None
+    ) -> object:
+        return self._try_chat_model(wanted, MODEL, 0, deadline, cancel)
 
     stubs = {
         "_chat_serves": lambda *_a: bool(loading),

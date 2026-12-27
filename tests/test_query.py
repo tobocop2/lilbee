@@ -3424,7 +3424,7 @@ class TestSearchContextIntegration:
         mock_svc.store.bm25_probe.return_value = []  # don't skip expansion
         captured: dict[str, object] = {}
 
-        def fake_hyde(question, top_k, chunk_type=None):
+        def fake_hyde(question, top_k, chunk_type=None, cancel=None):
             captured["chunk_type"] = chunk_type
             return []
 

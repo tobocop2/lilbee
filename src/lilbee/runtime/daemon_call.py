@@ -6,9 +6,14 @@ daemon flag, so a worker stuck in a network read holds the process open.
 
 from __future__ import annotations
 
+import concurrent.futures
+import contextvars
+import functools
 import threading
 from collections.abc import Callable
 from typing import Generic, TypeVar, cast
+
+from lilbee.runtime.cancellation import STOP_POLL_S, CancelSignal, stop_if_set
 
 T = TypeVar("T")
 
@@ -54,3 +59,42 @@ class DaemonCall(Generic[T]):
         if self._error is not None:
             raise self._error
         return cast(T, self._value)
+
+
+def call_unless_stopped(
+    fn: Callable[[], T],
+    cancel: CancelSignal | None,
+    *,
+    name: str,
+    dispose: Callable[[T], object] | None = None,
+) -> T:
+    """The value of *fn*, run in the caller's context on a daemon thread when *cancel* is given.
+
+    A set *cancel* raises ``TaskCancelledError`` here and leaves *fn* to end by itself.
+    *dispose* then takes the value that *fn* still returns.
+    """
+    if cancel is None:
+        return fn()
+    stop_if_set(cancel)
+    outcome: concurrent.futures.Future[T] = concurrent.futures.Future()
+
+    def work() -> None:
+        try:
+            value = fn()
+        except BaseException as exc:  # re-raised to the waiting caller by result()
+            outcome.set_exception(exc)
+        else:
+            outcome.set_result(value)
+
+    def drop(late: concurrent.futures.Future[T]) -> None:
+        if dispose is not None and late.exception() is None:
+            dispose(late.result())
+
+    DaemonCall(functools.partial(contextvars.copy_context().run, work), name=name)
+    try:
+        while not concurrent.futures.wait([outcome], STOP_POLL_S).done:
+            stop_if_set(cancel)
+    except BaseException:
+        outcome.add_done_callback(drop)
+        raise
+    return outcome.result()

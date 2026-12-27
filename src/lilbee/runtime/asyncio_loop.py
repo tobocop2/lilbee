@@ -1,8 +1,8 @@
-"""Process-lifetime background asyncio loop for TUI workers.
+"""Process-lifetime background asyncio loops, each on a daemon thread.
 
-One loop on a daemon thread. Every @work(thread=True) worker and every provider
-backend call (chat, stream, embed, rerank) runs its coroutines here, from the
-TUI, the CLI and the server alike.
+The background loop runs the coroutines of the TUI's worker threads, such as a sync.
+The request loop runs each request to a provider, and each request to an engine that a
+stop can end, from the TUI, the CLI and the server alike.
 """
 
 from __future__ import annotations
@@ -22,7 +22,13 @@ import time
 from collections.abc import Awaitable, Callable, Coroutine, Iterator
 from typing import Any, TypeVar
 
-from lilbee.runtime.cancellation import SignalFlag
+from lilbee.runtime.cancellation import (
+    STOP_POLL_S,
+    CancelSignal,
+    SignalFlag,
+    TaskCancelledError,
+    stop_if_set,
+)
 
 T = TypeVar("T")
 
@@ -41,12 +47,6 @@ _WAKEUP_READ_BYTES = 4096
 def is_executor_shutdown(exc: BaseException) -> bool:
     """True if ``exc`` is the concurrent.futures shutdown-race ``RuntimeError``."""
     return isinstance(exc, RuntimeError) and _EXECUTOR_SHUTDOWN_MSG in str(exc)
-
-
-_loop: asyncio.AbstractEventLoop | None = None
-_thread: threading.Thread | None = None
-_lock = threading.Lock()
-_atexit_registered = False
 
 
 def _serve(made: concurrent.futures.Future[asyncio.AbstractEventLoop]) -> None:
@@ -76,44 +76,95 @@ def _serve(made: concurrent.futures.Future[asyncio.AbstractEventLoop]) -> None:
         loop.close()
 
 
-def get_loop() -> asyncio.AbstractEventLoop:
-    """Return the background loop, starting it on a daemon thread if needed."""
-    global _loop, _thread, _atexit_registered
-    with _lock:
-        if _loop is not None and not _loop.is_closed():
-            return _loop
-        made: concurrent.futures.Future[asyncio.AbstractEventLoop] = concurrent.futures.Future()
-        thread = threading.Thread(
-            target=_serve,
-            args=(made,),
-            name="lilbee-bg-loop",
-            daemon=True,
-        )
-        thread.start()
-        loop = made.result()
-        _loop = loop
-        _thread = thread
-        if not _atexit_registered:
-            # Register once per process; shutdown is idempotent, so restarting
-            # the loop later doesn't need a second registration.
-            atexit.register(shutdown)
-            _atexit_registered = True
-        return loop
+class BackgroundLoop:
+    """One asyncio loop on a daemon thread of its own, started on first use."""
+
+    def __init__(self, thread_name: str) -> None:
+        self._thread_name = thread_name
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._thread: threading.Thread | None = None
+        self._lock = threading.Lock()
+        self._atexit_registered = False
+
+    def get(self) -> asyncio.AbstractEventLoop:
+        """Return the loop, starting it on its daemon thread if needed."""
+        with self._lock:
+            if self._loop is not None and not self._loop.is_closed():
+                return self._loop
+            made: concurrent.futures.Future[asyncio.AbstractEventLoop] = concurrent.futures.Future()
+            thread = threading.Thread(
+                target=_serve,
+                args=(made,),
+                name=self._thread_name,
+                daemon=True,
+            )
+            thread.start()
+            loop = made.result()
+            self._loop = loop
+            self._thread = thread
+            if not self._atexit_registered:
+                # Register once per loop object; the module's shutdown ends both loops in
+                # order and is idempotent, so a restart needs no second registration.
+                atexit.register(shutdown)
+                self._atexit_registered = True
+            return loop
+
+    def run(self, coro: Coroutine[Any, Any, T], cancel: CancelSignal | None = None) -> T:
+        """Submit *coro* to the loop from any other thread; block for its result.
+
+        Exceptions raised inside *coro* propagate unchanged, including
+        asyncio.CancelledError. A set *cancel* ends *coro* alone and raises
+        ``TaskCancelledError``. On the loop's own thread the wait could never end, so
+        the call raises ``RuntimeError``.
+        """
+        if cancel is not None and cancel.is_set():
+            coro.close()
+            raise TaskCancelledError
+        if threading.current_thread() is self._thread:
+            coro.close()
+            raise RuntimeError("The background loop cannot wait for itself; await the work there.")
+        future = asyncio.run_coroutine_threadsafe(coro, self.get())
+        poll_s = None if cancel is None else STOP_POLL_S
+        try:
+            while not concurrent.futures.wait([future], poll_s).done:
+                stop_if_set(cancel)
+            return future.result()
+        except concurrent.futures.CancelledError as exc:
+            # run_coroutine_threadsafe re-raises cancellation as the concurrent
+            # flavour; rewrap so `except asyncio.CancelledError` still matches.
+            raise asyncio.CancelledError(*exc.args) from None
+        finally:
+            future.cancel()
+
+    def shutdown(self, drain_budget_s: float = _DRAIN_BUDGET_S) -> None:
+        """Cancel pending tasks, stop the loop, and wait *drain_budget_s* in all. Idempotent.
+
+        The drain and the join of the loop thread share the one budget. A loop thread that a
+        coroutine blocks outlives it as a daemon, and closes the loop when it stops.
+        """
+        deadline = time.monotonic() + drain_budget_s
+        with self._lock:
+            loop, self._loop = self._loop, None
+            thread, self._thread = self._thread, None
+        # get sets the loop and its thread together, so one is None only when both are.
+        if loop is None or thread is None or loop.is_closed():
+            return
+        # Best-effort drain; always stop the loop even if drain raised.
+        with contextlib.suppress(Exception):
+            asyncio.run_coroutine_threadsafe(_drain(loop), loop).result(timeout=drain_budget_s)
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=max(0.0, deadline - time.monotonic()))
 
 
-def run(coro: Coroutine[Any, Any, T]) -> T:
-    """Submit *coro* to the background loop from any thread; block for result.
+_work_loop = BackgroundLoop("lilbee-bg-loop")
+request_loop = BackgroundLoop("lilbee-request-loop")
+"""Carries the requests to a provider, and those to an engine that a stop can end.
 
-    Exceptions raised inside *coro* propagate unchanged, including
-    asyncio.CancelledError.
-    """
-    loop = get_loop()
-    try:
-        return asyncio.run_coroutine_threadsafe(coro, loop).result()
-    except concurrent.futures.CancelledError as exc:
-        # run_coroutine_threadsafe re-raises cancellation as the concurrent
-        # flavour; rewrap so `except asyncio.CancelledError` still matches.
-        raise asyncio.CancelledError(*exc.args) from None
+Only async I/O runs on it, never a blocking call. So a coroutine of the background loop
+that waits for a request on its own thread never holds up that request.
+"""
+get_loop = _work_loop.get
+run = _work_loop.run
 
 
 @contextlib.contextmanager
@@ -451,24 +502,13 @@ def hold_exit(stop: SystemExit) -> bool:
 
 
 def shutdown(drain_budget_s: float = _DRAIN_BUDGET_S) -> None:
-    """Cancel pending tasks, stop the loop, and wait *drain_budget_s* in all. Idempotent.
+    """Shut both loops down within *drain_budget_s* in all. Idempotent.
 
-    The drain and the join of the loop thread share the one budget. A loop thread that a
-    coroutine blocks outlives it as a daemon, and closes the loop when it stops.
+    The requests end first, so a coroutine that blocks on one is free for its own cancel.
     """
-    global _loop, _thread
     deadline = time.monotonic() + drain_budget_s
-    with _lock:
-        loop, _loop = _loop, None
-        thread, _thread = _thread, None
-    # get_loop sets the loop and its thread together, so one is None only when both are.
-    if loop is None or thread is None or loop.is_closed():
-        return
-    # Best-effort drain; always stop the loop even if drain raised.
-    with contextlib.suppress(Exception):
-        asyncio.run_coroutine_threadsafe(_drain(loop), loop).result(timeout=drain_budget_s)
-    loop.call_soon_threadsafe(loop.stop)
-    thread.join(timeout=max(0.0, deadline - time.monotonic()))
+    request_loop.shutdown(drain_budget_s)
+    _work_loop.shutdown(max(0.0, deadline - time.monotonic()))
 
 
 async def _drain(loop: asyncio.AbstractEventLoop) -> None:

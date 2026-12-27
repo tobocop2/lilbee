@@ -157,7 +157,7 @@ class OneEngineProvider(FleetProvider):
 
 
 class HttpTurn:
-    """A chat turn over a real connection to the server."""
+    """A chat turn over a real connection to the server; the stop closes the connection."""
 
     def __init__(self, path: str, stream: bool) -> None:
         self._path = path
@@ -175,11 +175,10 @@ class HttpTurn:
         thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
         thread.start()
         try:
-            assert await _until(lambda: server.started)
+            assert await until(lambda: server.started)
             yield
         finally:
-            if self._sock is not None:
-                self._sock.close()
+            await self.stop()
             server.should_exit = True
             await asyncio.to_thread(thread.join, 15)
             listener.close()
@@ -201,6 +200,10 @@ class HttpTurn:
         self._sock = socket.create_connection(self._address, timeout=30)
         await asyncio.to_thread(self._sock.sendall, head.encode() + data)
 
+    async def stop(self) -> None:
+        if self._sock is not None:
+            self._sock.close()
+
     async def answer(self) -> str:
         return await asyncio.to_thread(self._read)
 
@@ -213,13 +216,18 @@ class HttpTurn:
 
 
 class TaskTurn:
-    """A chat turn that a protocol library runs as a task."""
+    """A chat turn that a protocol library runs as a task; the stop cancels the task."""
 
     _task: asyncio.Task[Any]
+
+    async def stop(self) -> None:
+        self._task.cancel()
 
     async def answer(self) -> str:
         done, _ = await asyncio.wait({self._task}, timeout=30)
         assert done, "the turn never ended"
+        if self._task.cancelled():
+            return "cancelled"
         error = self._task.exception()
         return f"error: {error}" if error else self._text()
 
@@ -260,15 +268,21 @@ class AcpTurn(TaskTurn):
         yield
 
     async def start(self, text: str) -> None:
+        self._client.texts.clear()
         block = acp.schema.TextContentBlock(type="text", text=text)
         self._task = asyncio.create_task(self._agent.prompt([block], self._session))
+        # A stop reaches only a prompt that has begun.
+        await asyncio.sleep(0)
+
+    async def stop(self) -> None:
+        await self._agent.cancel(self._session)
 
     def _text(self) -> str:
         return "".join(self._client.texts)
 
 
 class TuiTurn:
-    """A chat turn in the terminal app."""
+    """A chat turn in the terminal app; the stop is the app's own cancel action."""
 
     @contextlib.asynccontextmanager
     async def ready(self) -> Any:
@@ -285,8 +299,14 @@ class TuiTurn:
         self._screen._send_message(text)
         self._turn = self._screen._turn
 
+    async def stop(self) -> None:
+        self._screen.action_cancel_stream()
+
+    def over(self) -> bool:
+        return self._screen._turn is None
+
     async def answer(self) -> str:
-        assert await _until(lambda: self._screen._turn is None), "the turn never ended"
+        assert await until(self.over), "the turn never ended"
         return "".join(self._turn.widget._content_parts)
 
 
@@ -305,7 +325,7 @@ SURFACES: dict[str, Callable[[], Any]] = {
 }
 
 
-async def _until(ready: Callable[[], Any], limit: float = 30.0) -> bool:
+async def until(ready: Callable[[], Any], limit: float = 30.0) -> bool:
     """Whether *ready* holds within *limit* seconds."""
     end = time.monotonic() + limit
     while not ready():

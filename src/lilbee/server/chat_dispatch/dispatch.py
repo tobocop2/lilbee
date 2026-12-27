@@ -7,6 +7,7 @@ import contextvars
 import functools
 import json
 import logging
+import threading
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -42,6 +43,7 @@ from lilbee.providers.roles import (
     configured_model_message,
     not_a_chat_model_message,
 )
+from lilbee.runtime.cancellation import CancelSignal
 from lilbee.server.chat_dispatch.canonical import (
     IMAGES_DROPPED_REASON,
     CanonicalChatRequest,
@@ -212,7 +214,10 @@ def _canonical_usage(usage: TokenUsage) -> CanonicalUsage:
 
 
 def dispatch_chat(
-    req: CanonicalChatRequest, *, canonical_model: str | None = None
+    req: CanonicalChatRequest,
+    *,
+    canonical_model: str | None = None,
+    cancel: CancelSignal | None = None,
 ) -> CanonicalResponse:
     """Run a non-streaming chat request through the provider and return canonical output.
 
@@ -223,7 +228,9 @@ def dispatch_chat(
     if canonical_model is None:
         canonical_model = preflight_chat_request(req)
         req = admit_images(req, canonical_model)
-    result = get_services().provider.chat(**_provider_chat_kwargs(req, canonical_model))
+    result = get_services().provider.chat(
+        cancel=cancel, **_provider_chat_kwargs(req, canonical_model)
+    )
     return CanonicalResponse(
         id=_new_message_id(),
         model=canonical_model,
@@ -248,11 +255,16 @@ async def dispatch_chat_stream(
     if canonical_model is None:
         canonical_model = await asyncio.to_thread(preflight_chat_request, req)
         req = await asyncio.to_thread(admit_images, req, canonical_model)
-    stream = await asyncio.to_thread(
-        lambda: get_services().provider.chat(
-            stream=True, **_provider_chat_kwargs(req, canonical_model)
+    ended = threading.Event()
+    try:
+        stream = await asyncio.to_thread(
+            lambda: get_services().provider.chat(
+                stream=True, cancel=ended, **_provider_chat_kwargs(req, canonical_model)
+            )
         )
-    )
+    except asyncio.CancelledError:
+        ended.set()
+        raise
     reader = ThreadPoolExecutor(max_workers=1, thread_name_prefix=_STREAM_READER_PREFIX)
     try:
         yield MessageStart(id=_new_message_id(), model=canonical_model)
@@ -264,7 +276,8 @@ async def dispatch_chat_stream(
             yield event
         yield MessageStop()
     finally:
-        # The reader runs close after any read in flight, which has no time bound.
+        ended.set()
+        # The set event ends any read in flight; the reader then runs close.
         # The shield keeps a cancel of this wait from dropping the queued close.
         closing = reader.submit(contextvars.copy_context().run, stream.close)
         reader.shutdown(wait=False)

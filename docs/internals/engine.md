@@ -655,7 +655,9 @@ under a cross-process build lock:
    counts its host bytes on the system memory, but not its prompt cache, whose
    estimate is an upper limit. One lock of the process covers the memory
    reading, the check and the record of the new engine, so two instances with
-   two data folders never pass the check on the same free memory. If the setup
+   two data folders never pass the check on the same free memory. The start
+   holds the reading that it planned with, so the close of another instance or a
+   reload during the start does not change the check. If the setup
    needs more than the free memory, it is refused at once. If it fits only
    without the models that the first engine still loads, the second instance
    gives back its locks, waits for that load, and plans again. All waits of one
@@ -879,3 +881,28 @@ this rule: it refuses a prompt that it cannot count.
 A refusal raises a `CONTEXT_OVERFLOW` `ProviderError`, which the
 chat-completions route maps to a clean 400 `context_length_exceeded`
 rather than a 500 from the server.
+
+### Stopping one chat request
+
+Each chat request carries a stop of its own, the `cancel` argument. The TUI, the
+MCP `ask` tool and every chat route make one for each turn and pass it down to the
+model calls of that turn: the intent, the rewrite of the question, the summary, the
+token counts and the answer. A route sets it when the client leaves.
+
+`RequestTransport` runs each HTTP request that has a stop as one asyncio task on the
+request loop. That loop has a thread of its own and runs no other work, so a coroutine
+on the background loop can wait there for a request. A stream always has a stop. Any
+other request without one, such as an embedding, goes out on the thread of its caller.
+The caller waits for the task and looks at the stop every 0.1 seconds. A set stop
+cancels that task, which closes its connection while it connects, waits for the
+headers or reads the body. The engine then ends the generation. The engine client
+keeps no list of running requests, so a stop cannot reach another request.
+
+A request to a remote model goes through the provider SDK. A stop ends the turn at once
+and closes the connection of a whole answer, and of a stream that has started. The SDK
+has no way to cancel a stream that still waits for the response headers. That connection
+stays open until the server answers or the SDK's request limit of 600 seconds ends it.
+
+The wait for an engine start, the embedding of the question and the rerank belong to
+no single request. A stopped turn leaves them, and they end by themselves. A chat
+model that a stopped request asked for goes on to load.

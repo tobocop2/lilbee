@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import difflib
+import functools
 import heapq
 import logging
 import os
@@ -2310,7 +2311,7 @@ class ChatScreen(Screen[None]):
                 return
             if not self._admit_turn_from_thread(turn):
                 return
-            self._compact_history(turn.session_id, turn.generation)
+            self._compact_history(turn.session_id, turn.generation, turn.stop)
             if self._turn_stopped(turn):
                 return
             with self._history_lock:
@@ -2321,10 +2322,15 @@ class ChatScreen(Screen[None]):
                 recent,
                 summary,
                 max_tokens=self._history_budget(),
-                count=get_services().provider.count_chat_text_tokens,
+                count=functools.partial(
+                    get_services().provider.count_chat_text_tokens, cancel=turn.stop
+                ),
             )
             stream = get_services().searcher.ask_stream(
-                turn.question, history=history_snapshot, chunk_type=chunk_type
+                turn.question,
+                history=history_snapshot,
+                chunk_type=chunk_type,
+                cancel=turn.stop,
             )
             self._consume_stream(stream, turn, response_parts)
         except EmbeddingModelMismatchError as exc:
@@ -2332,7 +2338,7 @@ class ChatScreen(Screen[None]):
                 call_from_thread(self, self._on_embedding_mismatch, exc, turn.question, turn.widget)
         except Exception as exc:
             log.debug("Stream error", exc_info=True)
-            # A stop severs the transport, which surfaces here as a stream error;
+            # A stop ends the model request, which surfaces here as an error;
             # the turn's end already says it was cancelled.
             if not self._turn_stopped(turn):
                 with contextlib.suppress(Exception):
@@ -2679,7 +2685,9 @@ class ChatScreen(Screen[None]):
         """Token budget for everything this conversation carries into the prompt."""
         return history_budget(cfg.chat_n_ctx_target)
 
-    def _compact_history(self, session_id: str | None, generation: int) -> None:
+    def _compact_history(
+        self, session_id: str | None, generation: int, cancel: CancelSignal | None = None
+    ) -> None:
         """Fold turns that no longer fit into the rolling summary. Worker thread only.
 
         Runs before a prompt is built rather than after a turn lands, so the
@@ -2704,7 +2712,9 @@ class ChatScreen(Screen[None]):
             dropped = overflow(
                 history,
                 max_tokens=max(1, budget - reserved),
-                count=get_services().provider.count_chat_text_tokens,
+                count=functools.partial(
+                    get_services().provider.count_chat_text_tokens, cancel=cancel
+                ),
             )
             if not dropped:
                 return
@@ -2715,7 +2725,7 @@ class ChatScreen(Screen[None]):
             call_from_thread(self, self._on_history_trimmed, len(dropped))
             return
         # Compaction on: fire early, clear deep (see COMPACT_TRIGGER_FRACTION).
-        count = get_services().provider.count_chat_text_tokens
+        count = functools.partial(get_services().provider.count_chat_text_tokens, cancel=cancel)
         if not compaction_due(history, summary, max_tokens=budget, count=count):
             return
         dropped = foldable(history)
@@ -2729,7 +2739,7 @@ class ChatScreen(Screen[None]):
         # indistinguishable from a hang, so say what is happening first.
         call_from_thread(self, self._set_compacting, True)
         try:
-            result = get_services().searcher.summarize_history(dropped, summary)
+            result = get_services().searcher.summarize_history(dropped, summary, cancel=cancel)
         finally:
             call_from_thread(self, self._set_compacting, False)
         with self._history_lock:
@@ -2924,18 +2934,16 @@ class ChatScreen(Screen[None]):
         self._stop_turn()
 
     def _stop_turn(self) -> None:
-        """Ask the live turn to stop and sever its inference call.
+        """Set the stop of the live turn, which ends its model requests and no other one.
 
         The body sees the stop at the engine wait, before and after the fold,
-        between tokens and in its error branch; ``cancel_inference`` severs the
-        stream's transport to unblock a reader stuck in a socket read. The turn
-        stays busy until its worker ends it.
+        between tokens and in its error branch. The turn stays busy until its
+        worker ends it.
         """
         turn = self._turn
         if turn is None:
             return
         turn.stop.set()
-        get_services().cancel_inference()
         self.stopping = True
 
     def apply_model_change(self) -> None:

@@ -105,7 +105,7 @@ class Rig:
         self.asked: list[tuple[str, list]] = []
         searcher = mock.MagicMock()
 
-        def ask_stream(question, history=None, chunk_type=None):
+        def ask_stream(question, history=None, chunk_type=None, cancel=None):
             self.asked.append((question, [dict(m) for m in (history or [])]))
             yield SimpleNamespace(content="the answer", is_reasoning=False)
 

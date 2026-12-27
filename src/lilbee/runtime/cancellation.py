@@ -14,6 +14,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Protocol
 
+STOP_POLL_S = 0.1
+"""How often a wait looks at its cancel, in seconds."""
 INTERRUPTED_EXIT_STATUS = 128 + signal.SIGINT
 """The status a shell reports for a command that Ctrl+C ended."""
 
@@ -30,6 +32,12 @@ class CancelSignal(Protocol):
     """
 
     def is_set(self) -> bool: ...
+
+
+def stop_if_set(cancel: CancelSignal | None) -> None:
+    """Raise ``TaskCancelledError`` once *cancel* is set."""
+    if cancel is not None and cancel.is_set():
+        raise TaskCancelledError
 
 
 class SignalFlag:
