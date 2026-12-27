@@ -42,7 +42,12 @@ from lilbee.providers.fleet.build_use import (
     removing,
 )
 from lilbee.providers.fleet.engine_crates import MPL_CRATE_CHECKSUMS, MPL_PYPI_CHECKSUMS
-from lilbee.providers.fleet.engine_record import PACKAGES_URL, PACKS_RELEASES_URL
+from lilbee.providers.fleet.engine_record import (
+    PACKAGES_URL,
+    PACKS_RELEASES_URL,
+    parse_rows,
+    read_record,
+)
 from lilbee.providers.fleet.wheel_server import holds_library, repeated_entries
 from lilbee.runtime.cancellation import CancelSignal
 
@@ -458,17 +463,40 @@ def require_pinned_digest(
             f"The file for {subject} does not match its pin, so lilbee did not install it. "
             "Run the install again. If this happens again, report it."
         )
-    text = (
+    raise ChecksumError(
         f"The file {source} for {subject} does not match its pin, so lilbee did not install "
         f"it. Copy {source.name} again from {releases} and run the install again."
+        f"{_remove_step(source)}"
     )
-    if source.parent.name == PACK_DIR:
-        text += f" Or remove it from {source.parent} to download it."
-    raise ChecksumError(text)
+
+
+def _remove_step(source: Path) -> str:
+    """The sentence that says how to drop a wrong file of the packs folder, else empty."""
+    if source.parent.name != PACK_DIR:
+        return ""
+    return f" Or remove it from {source.parent} to download it."
+
+
+def _require_pack_of_this_build(lock: PinLock, digest: str, source: Path) -> None:
+    """Raise ``ChecksumError`` naming the build when *source* is the pack of another one."""
+    if digest.lower() == lock.sha256.lower():
+        return
+    other = next((r for r in parse_rows(read_record()) if r.sha256 == digest.lower()), None)
+    cell = next(iter(lock.platforms), None)
+    if other is None or cell is None:
+        return
+    raise ChecksumError(
+        f"The file {source} is the {other.engine} {other.version} pack for {other.key}. "
+        f"This computer takes the {lock.engine} pack for {cell}: download "
+        f"{_release_name(lock)} from {PACKS_RELEASES_URL} and run the install again."
+        f"{_remove_step(source)}"
+    )
 
 
 def _require_pinned(lock: PinLock, digest: str, source: Path | None) -> None:
     subject = f"engine {lock.engine} {lock.version} ({lock.backend})"
+    if source is not None:
+        _require_pack_of_this_build(lock, digest, source)
     require_pinned_digest(subject, digest, lock.sha256, source, PACKS_RELEASES_URL)
 
 
