@@ -29,6 +29,9 @@ OUT_ENV = "LILBEE_E2E_OUT"
 SCENARIO_TIMEOUT = 5400
 # Stand-ins for the models a recorded scenario lists as installed: manifests and 4-byte blobs.
 MACHINE_MODELS = Path(__file__).parent / "fixtures" / "machine-models"
+MACHINE_VARIABLES = frozenset(
+    {"HF_HOME", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "XDG_CACHE_HOME", "XDG_CONFIG_HOME"}
+)
 
 pytestmark = pytest.mark.e2e
 
@@ -51,6 +54,23 @@ def _param(scenario: Scenario) -> ParameterSet:
     """The pytest parameter of a scenario; `-m recorded_hub` selects by what the scenario is."""
     marks = [pytest.mark.recorded_hub] if uses_recorded_hub(scenario) else []
     return pytest.param(scenario, marks=marks, id=scenario.id)
+
+
+def _points_at_the_machine(name: str) -> bool:
+    """True for a variable that gives lilbee the models, caches or settings of this machine."""
+    if name.startswith("LILBEE_"):
+        return not name.startswith(("LILBEE_E2E_", "LILBEE_SKIP_"))
+    return name in MACHINE_VARIABLES
+
+
+def isolate_machine(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give a recorded scenario the same installed models on every machine.
+
+    Call it under the scratch home of the suite: it writes into that home's models folder.
+    """
+    for name in [name for name in os.environ if _points_at_the_machine(name)]:
+        monkeypatch.delenv(name)
+    shutil.copytree(MACHINE_MODELS, canonical_models_dir(), dirs_exist_ok=True)
 
 
 def _install() -> Install:
@@ -85,8 +105,7 @@ def test_scenario(scenario: Scenario, tmp_path: Path, monkeypatch: pytest.Monkey
     # The suite points HOME at a scratch folder. An engine cell and a live-Hub scenario need the
     # real one, where engines and models are installed once for the machine.
     if uses_recorded_hub(scenario):
-        # The installed models are part of what the recordings answer, so no machine gives its own.
-        shutil.copytree(MACHINE_MODELS, canonical_models_dir(), dirs_exist_ok=True)
+        isolate_machine(monkeypatch)
     else:
         restore_real_home(monkeypatch)
     # The suite also sets offline mode for the Hugging Face client; a scenario needs its requests.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -10,6 +11,9 @@ from typing import Any, ClassVar
 
 import pytest
 
+from lilbee.core.system import canonical_models_dir
+from lilbee.modelhub.registry import ModelRegistry
+from tests import conftest
 from tests.e2e import hub, hub_store, test_scenarios_run
 from tests.e2e.driver import Install
 from tests.e2e.scenarios import HubSource, Scenario, Setup, load_scenarios
@@ -348,3 +352,39 @@ def test_the_recorded_hub_mark_follows_what_a_scenario_is() -> None:
     cells = [s.id for s in by_id.values() if s.recipe is not None]
     assert cells
     assert not any(marked(cell) for cell in cells)
+
+
+@pytest.mark.parametrize(
+    ("scenario_id", "isolated"), [("tui-pickers:model-bar-and-picker", True), ("live", False)]
+)
+def test_only_a_recorded_scenario_runs_on_the_stand_in_machine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario_id: str, isolated: bool
+) -> None:
+    scenarios = {s.id: s for s in load_scenarios()}
+    scenarios["live"] = Scenario("unit:live", tmp_path, setup=Setup(hub=HubSource.LIVE))
+    for name in ("HF_HOME", "LILBEE_MODELS_DIR", "LILBEE_E2E_OUT"):
+        monkeypatch.setenv(name, str(tmp_path / name))
+    seen: dict[str, Any] = {}
+
+    def capture(scenario: Scenario, install: Install, out: Path) -> None:
+        seen["environ"] = dict(os.environ)
+        registry = ModelRegistry(canonical_models_dir())
+        seen["installed"] = sorted(manifest.hf_repo for manifest in registry.list_installed())
+
+    monkeypatch.setattr(test_scenarios_run, "_run", capture)
+    monkeypatch.setattr(test_scenarios_run, "_install", Install.source)
+    # Under the scratch home, so the live branch changes the variables back to the real ones.
+    scratch_home = os.environ["HOME"]
+    real_home = str(tmp_path / "real-home")
+    monkeypatch.setitem(conftest.REAL_HOME_ENVIRONMENT, "HOME", real_home)
+    monkeypatch.setitem(conftest.REAL_HOME_ENVIRONMENT, "XDG_DATA_HOME", real_home)
+
+    test_scenarios_run.test_scenario(scenarios[scenario_id], tmp_path, monkeypatch)
+
+    environ = seen["environ"]
+    assert environ["LILBEE_E2E_OUT"] == str(tmp_path / "LILBEE_E2E_OUT")
+    assert environ["HOME"] == (scratch_home if isolated else real_home)
+    assert ("HF_HOME" in environ) is not isolated
+    assert ("LILBEE_MODELS_DIR" in environ) is not isolated
+    stand_ins = ["Qwen/Qwen3-0.6B-GGUF", "Qwen/Qwen3-4B-GGUF", "Qwen/Qwen3-Embedding-0.6B-GGUF"]
+    assert seen["installed"] == (stand_ins if isolated else [])
