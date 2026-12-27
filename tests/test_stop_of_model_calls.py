@@ -145,6 +145,26 @@ def test_a_stop_in_a_step_before_the_answer_ends_the_whole_turn(step: str, monke
     assert (outcome, chat.stops) == ("TaskCancelledError", asked)
 
 
+def test_a_stop_in_the_count_check_ends_the_whole_turn(monkeypatch) -> None:
+    services = make_mock_services()
+    chat = _StoppedChat()
+
+    def classify_then_park(*args: Any, **kwargs: Any) -> Any:
+        services.provider.chat.side_effect = chat
+        return SimpleNamespace(text='{"kind": "total_sources"}')
+
+    services.provider.chat.side_effect = classify_then_park
+    _only(monkeypatch, **_STEPS["intent"])
+    asked: list[object] = []
+
+    def ask(stop: threading.Event) -> object:
+        asked.append(stop)
+        return services.searcher.ask_raw(_QUESTION, cancel=stop)
+
+    outcome = _outcome_after_stop(ask, chat.began)
+    assert (outcome, chat.stops) == ("TaskCancelledError", asked)
+
+
 def test_a_stop_during_the_summary_drops_no_turn(monkeypatch) -> None:
     services = make_mock_services()
     chat = _StoppedChat()

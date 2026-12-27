@@ -1846,7 +1846,7 @@ class Searcher:
         if (
             aggregate is not None
             and aggregate.kind is IntentKind.TOTAL_SOURCES
-            and not self._confirms_total_sources(question)
+            and not self._confirms_total_sources(question, cancel)
         ):
             return replace(parsed, aggregate=None)
         if aggregate is not None:
@@ -1857,17 +1857,21 @@ class Searcher:
         """Whether retrieval for *question* asks the embedding model. ``term:`` does not."""
         return self._parse_structured_query(question).mode is not QueryMode.TERM
 
-    def _confirms_total_sources(self, question: str) -> bool:
+    def _confirms_total_sources(self, question: str, cancel: CancelSignal | None = None) -> bool:
         """Whether both yes/no calls confirm a whole-library count; a failed call does not."""
         # A model that reasons anyway needs the classification's room to reach its answer.
         options = self._repeatable_options(INTENT_CLASSIFY_MAX_TOKENS, temperature=0.0)
         try:
             return all(
                 confirms(
-                    self._provider.chat(messages, stream=False, options=options, internal=True).text
+                    self._provider.chat(
+                        messages, stream=False, options=options, internal=True, cancel=cancel
+                    ).text
                 )
                 for messages in total_sources_checks(question)
             )
+        except TaskCancelledError:
+            raise
         except Exception:
             log.debug("Count confirmation failed; searching as topical", exc_info=True)
             return False
