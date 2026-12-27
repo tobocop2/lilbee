@@ -37,6 +37,17 @@ _HEX40 = "0123456789abcdef0123456789abcdef01234567"
         pytest.param("GET /v1?client_secret=abcd1234ef", "abcd1234ef", id="query-client-secret"),
         pytest.param("fetch https://user:p@ss@host.example/m failed", "ss@host", id="url-at"),
         pytest.param("fetch https://user:hunter2pass@host.example/m", "hunter2pass", id="url"),
+        pytest.param("fetch https://tokabc123@host.example/m", "tokabc123", id="url-user-only"),
+        pytest.param("fetch https://tokabc123:@host.example/m", "tokabc123", id="url-empty-pw"),
+        pytest.param("fetch https://:hunter2pass@host.example/m", "hunter2pass", id="url-pw-only"),
+        pytest.param("fetch https://tokabc123@host.example?a=b@c", "tokabc123", id="url-query-at"),
+        pytest.param("fetch https://me@corp.io@host.example/m", "me@corp.io", id="url-user-at"),
+        pytest.param(
+            "fetch https://me@corp.io:hunter2pass@host.example/m",
+            "hunter2pass",
+            id="url-email-user",
+        ),
+        pytest.param("clone https://tokabc123@[::1]:8080/r.git", "tokabc123", id="url-ipv6"),
     ],
 )
 def test_each_secret_shape_is_hidden(text: str, secret: str) -> None:
@@ -48,6 +59,11 @@ def test_each_secret_shape_is_hidden(text: str, secret: str) -> None:
 def test_a_url_password_with_an_at_sign_keeps_the_host() -> None:
     shown = redact_output("fetch https://user:p@ss@host.example/m failed")
     assert shown == "fetch https://[redacted]@host.example/m failed"
+
+
+def test_one_part_url_credentials_on_two_lines_are_both_hidden() -> None:
+    shown = redact_output("a https://tokabc123@one.example\nb https://:hunter2pass@two.example")
+    assert shown == "a https://[redacted]@one.example\nb https://[redacted]@two.example"
 
 
 @pytest.mark.parametrize(
@@ -115,7 +131,7 @@ _SHAPE_SAMPLES: list[tuple[str, str, str]] = [
     ("aws-key-id", "id AKIAABCDEFGHIJKLMNOP", "AKIAABCDEFGHIJKLMNOP"),
     ("slack-token", "xoxb-1234567890-abcdefghijk", "abcdefghijk"),
     ("jwt", "jwt eyJhbGciOi.eyJzdWIiOi.sigpart12", "sigpart12"),
-    ("url-password", "GET https://user:hunter2pass@host.example/m", "hunter2pass"),
+    ("url-credential", "GEThttps://user:hunter2pass@host.example/m", "hunter2pass"),
     ("query-named-secret", "GET /v1/models?key=AIzaSyD4mple9876", "AIzaSyD4mple9876"),
     ("query-sensitive-name", "GET /o?X-Goog-Signature=0f1e2d3c4b5a6978", "0f1e2d3c4b5a6978"),
     ("named-secret", "password=hunter2", "hunter2"),
@@ -188,6 +204,17 @@ def test_a_shape_inside_a_json_string_is_hidden() -> None:
         pytest.param('{"detail": "Authorization: required"}', id="prose-in-json"),
         pytest.param("sort_key=name&limit=20", id="short-query-values"),
         pytest.param("max_tokens = 4096 session ended", id="token-count-prose"),
+        pytest.param("GET https://host.example/users/a@b.io", id="url-at-in-path"),
+        pytest.param("GET https://host.example?mail=a@b.io", id="url-at-in-query"),
+        pytest.param("GET https://host.example#a@b.io", id="url-at-in-fragment"),
+        pytest.param("GET https://host.example:8080?mail=a@b.io", id="url-port-query-at"),
+        pytest.param("GET https://host.example:8080/a@b.io", id="url-port-path-at"),
+        pytest.param("GET http://[::1]:8080/a@b.io", id="url-ipv6-path-at"),
+        pytest.param("GET http://[::1]?mail=a@b.io", id="url-ipv6-query-at"),
+        pytest.param("GET https://host.example?x=a:b@c.io", id="url-colon-in-query"),
+        pytest.param('["https://host.example","a@b.io"]', id="url-then-mail-in-json"),
+        pytest.param("GET https://:@host.example/m", id="url-empty-userinfo"),
+        pytest.param("mail a@b.io about https://host.example", id="mail-beside-url"),
     ],
 )
 def test_ordinary_text_next_to_a_shape_name_is_unchanged(text: str) -> None:

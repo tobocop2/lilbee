@@ -190,9 +190,16 @@ SHAPES: tuple[Shape, ...] = (
     Shape("aws-key-id", re.compile(rf"{_LEAD}AKIA[0-9A-Z]{{16}}", re.IGNORECASE)),
     Shape("slack-token", re.compile(rf"{_LEAD}xox[abprs]-[\w-]{{8,}}", re.IGNORECASE)),
     Shape("jwt", re.compile(rf"{_LEAD}eyJ[\w-]+\.[\w-]+\.[\w-]+", re.IGNORECASE)),
+    # The part before the @ of the host: "user:password" (the user may be empty), or a user
+    # name alone. A port before "?" or "#" is not a password.
     Shape(
-        "url-password",
-        re.compile(r"(?<=://)[^/\s:@]+:[^/\s]+(?=@[^@\s/]+(?:[/\s]|$))"),
+        "url-credential",
+        re.compile(
+            r"(?<=://)(?:"
+            r"[^/\s:?#\[]*:(?!\d{1,5}[?#])[^/\s]+(?=@[^@\s/]+(?:[/\s]|$))"
+            r"|[^/\s:?#\[\"'<>,\\]+:?(?=@[^@\s/?#]*(?:[/\s?#]|$))"
+            r")"
+        ),
     ),
     Shape(
         "query-named-secret",
