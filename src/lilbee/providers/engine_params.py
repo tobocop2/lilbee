@@ -12,6 +12,8 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from lilbee.catalog.content import drafter_refusal
+
 if TYPE_CHECKING:
     from lilbee.modelhub.registry import ModelRegistry
     from lilbee.providers.fleet.engines import EngineAdapter
@@ -156,9 +158,14 @@ def resolve_model_path(model: str, registry: ModelRegistry | None = None) -> Pat
 
         registry = get_services().registry
     try:
-        return registry.resolve(model)
+        path = registry.resolve(model)
     except (KeyError, ValueError):
         pass
+    else:
+        manifest = registry.get_manifest(model)
+        if manifest is not None and manifest.task is None:
+            raise ProviderError(drafter_refusal(manifest.ref), kind=ProviderErrorKind.NOT_FOUND)
+        return path
 
     if is_loose_model_file(model):
         return Path(model)

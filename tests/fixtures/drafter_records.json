@@ -1,0 +1,425 @@
+[
+ {
+  "repo": "aiohow/ERNIE-5.5-Flash-Preview-GGUF-MTP",
+  "record": "dflash",
+  "header": "ernie5_5",
+  "files": {
+   "ERNIE-5.5-Q3_K_M-mtp.gguf": 141558748864,
+   "ernie-5.5-dflash-draft-f16-v3.gguf": 43270495872
+  }
+ },
+ {
+  "repo": "Harsha001/DeepSeek-V4.1-Flash-1017-Uncensored-GSQ-RCO-StrixHalo-GGUF",
+  "record": "dflash",
+  "header": "deepseek41",
+  "files": {
+   "IQ1_S_ROCMIQ-E312/DeepSeek-V4.1-Flash-1017-Uncensored-StrixHalo-IQ1_S_ROCMIQ-E312-00004-of-00004.gguf": 110595290592,
+   "IQ1_S_ROCMIQ-E312/DeepSeek-V4.1-Flash-1017-Uncensored-StrixHalo-IQ1_S_ROCMIQ-E312-00001-of-00004.gguf": 43501888352,
+   "IQ1_S_ROCMIQ-E312/DeepSeek-V4.1-Flash-1017-Uncensored-StrixHalo-IQ1_S_ROCMIQ-E312-00002-of-00004.gguf": 43451174592,
+   "DStrix/DeepSeek-V4.1-Flash-1017-DStrix-Q8_0_ROCMFPX.gguf": 14706302656,
+   "DStrix/DeepSeek-V4.1-Flash-1017-DStrix-Q4_0_STRIX.gguf": 8336203456,
+   "DStrix/DeepSeek-V4.1-Flash-1017-DStrix-IQ2_XXS_ROCMIQ.gguf": 4761868288
+  }
+ },
+ {
+  "repo": "peasantsmith/GLM-5.3-Flash-Maya-GGUF",
+  "record": "dflash",
+  "header": "glm5-next",
+  "files": {
+   "Maya-L/GLM-5.3-Flash-Maya-L-IQ3_S-00002-of-00004.gguf": 47957222464,
+   "Maya-S-v2-IQ2_XXS/GLM-5.3-Flash-Maya-S-v2-IQ2_XXS-00001-of-00003.gguf": 47835993056,
+   "Maya-M/GLM-5.3-Flash-Maya-M-IQ2_S-00002-of-00003.gguf": 47820244896,
+   "DFlash2/GLM-5.3-Flash-DFlash2-Q4_K_M.gguf": 687590912,
+   "vision/GLM-5.3-Flash-vocab.gguf": 9426880,
+   "refusal-directions/GLM-5.3-Flash-refusal-direction.gguf": 16928
+  }
+ },
+ {
+  "repo": "DmitryDB/GLM-5.3-Flash-apex-flash-1-abliterated-Maya-GGUF",
+  "record": "dflash",
+  "header": "glm5-next",
+  "files": {
+   "GLM-5.3-Flash-apex-flash-1-abliterated-Maya-S-v2/GLM-5.3-Flash-apex-flash-1-abliterated-Maya-S-v2-00002-of-00003.gguf": 47952743072,
+   "GLM-5.3-Flash-apex-flash-1-abliterated-Maya-L/GLM-5.3-Flash-apex-flash-1-abliterated-Maya-L-00003-of-00004.gguf": 47765630400,
+   "GLM-5.3-Flash-apex-flash-1-abliterated-Maya-S24/GLM-5.3-Flash-apex-flash-1-abliterated-Maya-S24-00001-of-00002.gguf": 47763477472,
+   "data/GLM-5.3-Flash-DFlash2/GLM-5.3-Flash-DFlash2-Q4_K_M.gguf": 697017248,
+   "data/vision/GLM-5.3-Flash-vocab.gguf": 9426880,
+   "data/refusal-directions/GLM-5.3-Flash-refusal-direction.gguf": 16928
+  }
+ },
+ {
+  "repo": "kingjones777/Muse-Glimmer-30B-ROCmFP4-Strix-Halo-DFlash-GGUF",
+  "record": "dflash",
+  "header": "muse-glimmer",
+  "files": {
+   "muse-glimmer-30B-Q8_0_ROCMFPX_AGENT.gguf": 29235965312,
+   "muse-glimmer-30B-Q8_0_ROCMFPX.gguf": 28826594688,
+   "muse-glimmer-30B-ROCmFP4-BASE.gguf": 18117264192,
+   "Muse-Glimmer-30B-DFlash2-Q4_K.gguf": 1560540320,
+   "dflash-ROCmFP4-STRIX.gguf": 1491030080,
+   "mmproj-kquant.gguf": 1400328928
+  }
+ },
+ {
+  "repo": "DmitryDB/Qwen4-35B-A3B-Cyber-MTP-GGUF",
+  "record": "dflash",
+  "header": "qwen4exp",
+  "files": {
+   "Qwen4-35B-A3B-Cyber-MTP-Q6_K.gguf": 42113798944,
+   "Qwen4-35B-A3B-Cyber-MTP-Q5_K_M.gguf": 38548640544,
+   "Qwen4-35B-A3B-Cyber-MTP-Q4_K_M.gguf": 35193197344,
+   "mmproj-Qwen4-35B-A3B-BF16.gguf": 902822592,
+   "dflash-Qwen4-35B-A3B-Q8_0.gguf": 431124544,
+   "Qwen4-35B-A3B-Cyber-imatrix.gguf": 389436512
+  }
+ },
+ {
+  "repo": "ironbcc/gemma-4-26B-A4B-it-MTP-GGUF",
+  "record": "gemma4-assistant",
+  "header": "gemma4",
+  "files": {
+   "gemma-4-26B-A4B-it-Q8_0.gguf": 26859854592,
+   "gemma-4-26B-A4B-it-assistant-F16.gguf": 855228512,
+   "gemma-4-26B-A4B-it-assistant-Q2_K.gguf": 291213408,
+   "gemma-4-26B-A4B-it-assistant-Q4_K_M.gguf": 325451872,
+   "gemma-4-26B-A4B-it-assistant-Q8_0.gguf": 461766752
+  }
+ },
+ {
+  "repo": "mradermacher/DFlash-Qwen3.5-27B-Uncensored-GGUF",
+  "record": "qwen35",
+  "header": "qwen35",
+  "files": {
+   "DFlash-Qwen3.5-27B-Uncensored.Q8_0.gguf": 28595763584,
+   "DFlash-Qwen3.5-27B-Uncensored.Q6_K.gguf": 22082529664,
+   "DFlash-Qwen3.5-27B-Uncensored.Q5_K_M.gguf": 19231099264,
+   "DFlash-Qwen3.5-27B-Uncensored.Q2_K.gguf": 10711665024,
+   "DFlash-Qwen3.5-27B-Uncensored.mmproj-f16.gguf": 927607744,
+   "DFlash-Qwen3.5-27B-Uncensored.mmproj-Q8_0.gguf": 629247808
+  }
+ },
+ {
+  "repo": "ManniX-ITA/JackOD-9B-Coder-MTP-DFlash-GGUF",
+  "record": "qwen35",
+  "header": "qwen35",
+  "files": {
+   "JackOD-9B-Coder-MTP-DFlash-Q8_0.gguf": 9527501536,
+   "JackOD-9B-Coder-MTP-DFlash-Q6_K_L.gguf": 7851926528,
+   "JackOD-9B-Coder-MTP-DFlash-Q6_K.gguf": 7359259648,
+   "JackOD-9B-Coder-MTP-DFlash-IQ2_S.gguf": 3427968000,
+   "JackOD-9B-Coder-MTP-DFlash-IQ2_XS.gguf": 3285345280,
+   "Qwen3.5-9B-DFlash.Q8_0.gguf": 1383768224
+  }
+ },
+ {
+  "repo": "gsrunion/Qwen3.6-35B-A3B-ROCmFP4-STRIX_LEAN-DFLASH-GGUF",
+  "record": "qwen35moe",
+  "header": "qwen35moe",
+  "files": {
+   "Qwen3.6-35B-A3B-STRIX_LEAN-DFLASH.gguf": 19818808704
+  }
+ },
+ {
+  "repo": "Soulfate24/Ornith-1.5-9B-MTP-DFlash-Paretrix-GGUF",
+  "record": "qwen35",
+  "header": "qwen35",
+  "files": {
+   "mtp/model-mtp-Paretrix-Fidelity-48pc.gguf": 8779572352,
+   "model-Paretrix-Fidelity-48pc.gguf": 8610732224,
+   "mtp/model-mtp-Paretrix-Precision-42pc.gguf": 7743235200,
+   "mmproj-Paretrix-Balanced.gguf": 661830752,
+   "mtp-Paretrix-Balanced.gguf": 179782656,
+   "imatrix.gguf": 8752640
+  }
+ },
+ {
+  "repo": "Soulfate24/Nanbeige4.3-3B-DFlash2-Paretrix-GGUF",
+  "record": "nanbeige",
+  "header": "nanbeige",
+  "files": {
+   "model-Paretrix-Fidelity-48pc.gguf": 4007195712,
+   "model-Paretrix-Precision-42pc.gguf": 3643685952,
+   "model-Paretrix-Quality-36pc.gguf": 3222711360,
+   "model-Paretrix-Pico-24pc.gguf": 2389677120,
+   "dflash-Paretrix-Balanced.gguf": 604300416,
+   "imatrix.gguf": 5754016
+  }
+ },
+ {
+  "repo": "LiquidAI/LFM3-1.7B-DFlash2-GGUF",
+  "record": "dflash",
+  "header": "dflash",
+  "files": {
+   "LFM3-1.7B-DFlash2-BF16.gguf": 686045568,
+   "LFM3-1.7B-DFlash2-Q4_0.gguf": 231948000,
+   "LFM3-1.7B-DFlash2-Q4_K_M.gguf": 206208736,
+   "LFM3-1.7B-DFlash2-Q8_0.gguf": 368525024
+  }
+ },
+ {
+  "repo": "ensky0/gemma-4-E4B-it-qat-q4_0-gguf-assistant",
+  "record": "gemma4-assistant",
+  "header": "gemma4-assistant",
+  "files": {
+   "gemma-4-E4B-it-qat-q4_0-assistant.gguf": 76979872
+  }
+ },
+ {
+  "repo": "xbill9/gemma-4-31B-it-qat-assistant-q4_0-exact-gguf",
+  "record": "gemma4-assistant",
+  "header": "gemma4-assistant",
+  "files": {
+   "gemma-4-31B-it-qat-assistant-q4_0-exact.gguf": 279956288
+  }
+ },
+ {
+  "repo": "nerun/Nemotron-3.5-Bolt-E4B-MTP-Drafter-GGUF",
+  "record": "gemma4-assistant",
+  "header": "gemma4-assistant",
+  "files": {
+   "Nemotron-3.5-Bolt-E4B-MTP-BF16.gguf": 171787904,
+   "Nemotron-3.5-Bolt-E4B-MTP-F16.gguf": 171787808,
+   "Nemotron-3.5-Bolt-E4B-MTP-F32.gguf": 327763488,
+   "Nemotron-3.5-Bolt-E4B-MTP-Q8_0.gguf": 98674208
+  }
+ },
+ {
+  "repo": "TULLUS/GPT-OSS-20B-P-EAGLE-GGUF",
+  "record": "eagle3",
+  "header": "eagle3",
+  "files": {
+   "GPT-OSS-20B-P-EAGLE-BF16.gguf": 3613773664,
+   "GPT-OSS-20B-P-EAGLE-Q4_K_M.gguf": 1464936512,
+   "GPT-OSS-20B-P-EAGLE-Q6_K.gguf": 1875301952
+  }
+ },
+ {
+  "repo": "oneiron-dev/Nanbeige4.3-3B-DFlash2-GGUF",
+  "record": "dflash",
+  "header": "dflash",
+  "files": {
+   "nanbeige4.3-3b-ne425-Q4_0_D2-full166k-C4-Q4_0.gguf": 941018432,
+   "nanbeige4.3-3b-ne425-Q4_0_D2-full166k-C4bal-Q4_0.gguf": 941018432,
+   "nanbeige4.3-3b-stock-Q4_0_D2-full166k-C4-Q4_0.gguf": 941018432,
+   "nanbeige4.3-3b-dflash2-Q4_0_D2.gguf": 652592352,
+   "nanbeige4.3-3b-ne425-Q4_0_D2.gguf": 652592352,
+   "nanbeige4.3-3b-dflash2-Q4_0-mix.gguf": 549987552
+  }
+ },
+ {
+  "repo": "z-lab/Qwen3.8-27B-DFlash2-GGUF",
+  "record": "dflash",
+  "header": "dflash",
+  "files": {
+   "Qwen3.8-27B-DFlash2-BF16.gguf": 3860293216,
+   "Qwen3.8-27B-DFlash2-Q4_K_M.gguf": 1143006816,
+   "Qwen3.8-27B-DFlash2-Q8_0.gguf": 2056414816
+  }
+ },
+ {
+  "repo": "maternion/Inkling-2-Mini-DFlash2-GGUF",
+  "record": "dflash",
+  "header": "dflash",
+  "files": {
+   "Inkling-2-Mini-DFlash2-Draft-BF16.gguf": 1001164896,
+   "Inkling-2-Mini-DFlash2-Draft-Q4_K_M.gguf": 299939232,
+   "Inkling-2-Mini-DFlash2-Draft-Q5_K_M.gguf": 357164064,
+   "Inkling-2-Mini-DFlash2-Draft-Q6_K.gguf": 417965472,
+   "Inkling-2-Mini-DFlash2-Draft-Q8_0.gguf": 537695136
+  }
+ },
+ {
+  "repo": "oneiron-dev/Qwen3.5-9B-DFlash2-GGUF",
+  "record": "dflash",
+  "header": "dflash",
+  "files": {
+   "qwen3.5-9b-dflash2-Q4_K_M.gguf": 867165920,
+   "qwen3.5-9b-dflash2-Q8_0.gguf": 1574233824,
+   "qwen3.5-9b-dflash2-d2t131k-Q4_0-mix.gguf": 1231349568,
+   "qwen3.5-9b-dflash2-d2t131k-Q4_K_M.gguf": 1170204480,
+   "qwen3.5-9b-dflash2-d2t98k-Q8_0.gguf": 1801512768
+  }
+ },
+ {
+  "repo": "gufo-org/Inkling-2-Mini-DFlash2-GGUF",
+  "record": "dflash",
+  "header": "dflash",
+  "files": {
+   "Inkling-2-Mini-DFlash2-BF16.gguf": 1002144224,
+   "Inkling-2-Mini-DFlash2-Q4_K_M.gguf": 300207584
+  }
+ },
+ {
+  "repo": "prakharprasad/Muse-Glimmer-1.5-30B-DFlash2-Q2_K_S-MIX-GGUF",
+  "record": "dflash",
+  "header": "dflash",
+  "files": {
+   "dflash-Muse-Glimmer-1.5-30B-Q2_K_S-MIX.gguf": 930578688
+  }
+ },
+ {
+  "repo": "oneiron-dev/gemma-4-26B-A4B-it-DFlash2-GGUF",
+  "record": "dflash",
+  "header": "dflash",
+  "files": {
+   "gemma-4-26B-A4B-it-dflash2-Q4_0_D2-d2t98k-Q4_0.gguf": 724085440,
+   "gemma-4-26B-A4B-it-dflash2-Q4_0_D2-d2t98k-Q8_0.gguf": 862497472,
+   "gemma-4-26B-A4B-it-dflash2-Q4_0_D2.gguf": 567585408
+  }
+ },
+ {
+  "repo": "oneiron-dev/Qwen3.5-2B-DFlash2-GGUF",
+  "record": "dflash",
+  "header": "dflash",
+  "files": {
+   "qwen3.5-2b-dflash2-Q4_0-mix.gguf": 278534080,
+   "qwen3.5-2b-dflash2-Q4_K_M.gguf": 217536448,
+   "qwen3.5-2b-dflash2-Q8_0.gguf": 387585984,
+   "qwen3.5-2b-dflash2-d2t98k-Q4_0-mix.gguf": 392566816,
+   "qwen3.5-2b-dflash2-d2t98k-Q8_0.gguf": 501618720
+  }
+ },
+ {
+  "repo": "ggufvault/gemma-4-12B-it-assistant-i1-GGUF",
+  "record": "gemma4-assistant",
+  "header": "gemma4-assistant",
+  "files": {
+   "gemma-4-12B-it-assistant.i1-IQ3_M.gguf": 370186496,
+   "gemma-4-12B-it-assistant.i1-IQ4_NL.gguf": 387907840,
+   "gemma-4-12B-it-assistant.i1-IQ4_XS.gguf": 383082752
+  }
+ },
+ {
+  "repo": "AtomicChat/Qwen3.5-9B-DFlash-GGUF",
+  "record": "dflash",
+  "header": "dflash",
+  "files": {
+   "Qwen3.5-9B-DFlash.Q8_0.gguf": 1383768224
+  }
+ },
+ {
+  "repo": "AtomicChat/gemma-4-E4B-it-assistant-GGUF",
+  "record": "gemma4-assistant",
+  "header": "gemma4-assistant",
+  "files": {
+   "gemma-4-E4B-it-assistant.F16.gguf": 171766880,
+   "gemma-4-E4B-it-assistant.Q4_K_M.gguf": 77231200,
+   "gemma-4-E4B-it-assistant.Q4_K_S.gguf": 76960864,
+   "gemma-4-E4B-it-assistant.Q5_K_M.gguf": 78460000,
+   "gemma-4-E4B-it-assistant.Q8_0.gguf": 98653280
+  }
+ },
+ {
+  "repo": "ponzles/Qwen4-35B-A3B-DFlash2-Q2_KX-GGUF",
+  "record": "dflash",
+  "header": "dflash",
+  "files": {
+   "Qwen4-35B-A3B-DFlash2-Q2_KX.gguf": 164513920
+  }
+ },
+ {
+  "repo": "incoai/Flint-DFlash2-GGUF",
+  "record": "dflash",
+  "header": "dflash",
+  "files": {
+   "Flint-DFlash2-BF16.gguf": 810770112,
+   "Flint-DFlash2-Q4_K_M.gguf": 239808192,
+   "Flint-DFlash2-Q5_K_M.gguf": 286445248,
+   "Flint-DFlash2-Q6_K.gguf": 335997120,
+   "Flint-DFlash2-Q8_0.gguf": 433467072
+  }
+ },
+ {
+  "repo": "oneiron-dev/gemma-4-E2B-it-DFlash2-GGUF",
+  "record": "dflash",
+  "header": "dflash",
+  "files": {
+   "gemma-4-e2b-it-dflash2-Q4_K_M.gguf": 203043776,
+   "gemma-4-e2b-it-dflash2-Q8_0.gguf": 359252928
+  }
+ },
+ {
+  "repo": "Anbeeld/gemma4-12B-it-DFlash-GGUF",
+  "record": "dflash",
+  "header": "dflash",
+  "files": {
+   "gemma4-12B-it-DFlash-bf16.gguf": 1470874592,
+   "gemma4-12B-it-DFlash-Q8_0.gguf": 788890592,
+   "gemma4-12B-it-DFlash-Q6_K.gguf": 612711392,
+   "gemma4-12B-it-DFlash-Q4_K_M.gguf": 442399712,
+   "gemma4-12B-it-DFlash-Q3_K_M.gguf": 362174432,
+   "gemma4-12B-it-DFlash-Q2_K.gguf": 282240992
+  }
+ },
+ {
+  "repo": "Alittlehammmer/Qwen3.6-27B-DFlash-GGUF-llama.cpp",
+  "record": "dflash",
+  "header": "dflash",
+  "files": {
+   "Qwen3.6-27B-DFlash-BF16.gguf": 3471497440,
+   "Qwen3.6-27B-DFlash-Q4_K_M.gguf": 1033066720,
+   "Qwen3.6-27B-DFlash-Q5_K.gguf": 1225742560,
+   "Qwen3.6-27B-DFlash-Q6_K.gguf": 1430460640,
+   "Qwen3.6-27B-DFlash-Q8_0.gguf": 1849481440
+  }
+ },
+ {
+  "repo": "Anbeeld/Muse-Glimmer-30B-DFlash2-GGUF",
+  "record": "dflash",
+  "header": "dflash",
+  "files": {
+   "Muse-Glimmer-30B-DFlash2-bf16.gguf": 5558092736,
+   "Muse-Glimmer-30B-DFlash2-Q8_0.gguf": 2959518656,
+   "Muse-Glimmer-30B-DFlash2-Q6_K.gguf": 2288220352,
+   "Muse-Glimmer-30B-DFlash2-Q4_K_M.gguf": 1645657024,
+   "Muse-Glimmer-30B-DFlash2-Q3_K_M.gguf": 1318074048,
+   "Muse-Glimmer-30B-DFlash2-Q2_K.gguf": 1013292480
+  }
+ },
+ {
+  "repo": "williamliao/gemma-4-31B-it-EAGLE3-Speculator-GGUF",
+  "record": "eagle3",
+  "header": "eagle3",
+  "files": {
+   "gemma-4-31B-it-speculator.eagle3-F16.gguf": 4476952096,
+   "gemma-4-31B-it-speculator.eagle3-Q4_K_M.gguf": 1349593120,
+   "gemma-4-31B-it-speculator.eagle3-Q8_0.gguf": 2381602336
+  }
+ },
+ {
+  "repo": "ggufvault/gemma-4-31B-it-assistant-GGUF",
+  "record": "gemma4-assistant",
+  "header": "gemma4-assistant",
+  "files": {
+   "gemma-4-31B-it-assistant-Q4_K_M.gguf": 418480320,
+   "gemma-4-31B-it-assistant-Q5_K_M.gguf": 441516224,
+   "gemma-4-31B-it-assistant-Q6_K.gguf": 465991872,
+   "gemma-4-31B-it-assistant-Q8_0.gguf": 514687168
+  }
+ },
+ {
+  "repo": "Alittlehammmer/gemma-4-26B-A4B-it-DFlash-GGUF-llama.cpp",
+  "record": "dflash",
+  "header": "dflash",
+  "files": {
+   "gemma-4-26B-A4B-it-DFlash-BF16.gguf": 874184672,
+   "gemma-4-26B-A4B-it-DFlash-Q4_K_M.gguf": 266221536,
+   "gemma-4-26B-A4B-it-DFlash-Q5_K.gguf": 315242464,
+   "gemma-4-26B-A4B-it-DFlash-Q6_K.gguf": 367327200,
+   "gemma-4-26B-A4B-it-DFlash-Q8_0.gguf": 471384032
+  }
+ },
+ {
+  "repo": "williamliao/gemma-4-26B-A4B-it-DFlash-GGUF",
+  "record": "dflash",
+  "header": "dflash",
+  "files": {
+   "gemma-4-26B-A4B-it-DFlash-F16.gguf": 875233344,
+   "gemma-4-26B-A4B-it-DFlash-IQ4_XS.gguf": 246431808,
+   "gemma-4-26B-A4B-it-DFlash-Q4_K_M.gguf": 267270208,
+   "gemma-4-26B-A4B-it-DFlash-Q5_K_M.gguf": 316291136,
+   "gemma-4-26B-A4B-it-DFlash-Q6_K.gguf": 368375872,
+   "gemma-4-26B-A4B-it-DFlash-Q8_0.gguf": 472432704
+  }
+ }
+]

@@ -53,6 +53,11 @@ def _prettify_word(word: str) -> str:
     return word
 
 
+def search_key(value: str) -> str:
+    """*value* as a search compares it: lowercase, with hyphens and underscores as spaces."""
+    return value.lower().replace("-", " ").replace("_", " ")
+
+
 def clean_display_name(repo_id: str) -> str:
     """Derive a human-friendly display name from a HuggingFace repo ID.
 

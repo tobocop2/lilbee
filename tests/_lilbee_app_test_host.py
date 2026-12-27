@@ -176,8 +176,10 @@ def ready_services():
     from lilbee.data.store.types import SourceSummary
     from lilbee.providers.base import ProviderError
     from lilbee.providers.roles import RoleState
+    from tests.conftest import make_hf_client
 
     services = MagicMock()
+    services.hf_client = make_hf_client()
     # An engine's binary is a path or an error; a bare mock is neither, and the device count
     # reads the file. No installed engine sizes the host as GPU-less, as on a bare machine.
     services.engines.for_role.return_value.adapter.binary.side_effect = ProviderError(

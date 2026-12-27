@@ -18,15 +18,18 @@ import httpx
 import pytest
 from huggingface_hub import constants
 
+from _gguf_fixture import make_minimal_gguf
 from conftest import clean_env, make_hf_client
-from lilbee.catalog import header_probe, hf_client
+from lilbee.catalog import compat, header_probe, hf_client
 from lilbee.catalog.header_probe import BAD_HUB_ADDRESS
+from lilbee.catalog.types import HubReadError, ModelFormat, ReadFailure
 from lilbee.cli.commands import setup
 from lilbee.core.config import cfg
 
 _TOKEN = "hf_invented_mirror_token"
 _SECRET = "invented-secret"
 _LISTED = [{"id": "acme/tiny-GGUF", "siblings": [{"rfilename": "tiny-Q4_K_M.gguf"}]}]
+_RECORD_PATH = "/api/models/acme/tiny-GGUF"
 _WEIGHTS = b"GGUF-bytes"
 _BAD_ADDRESSES = ["http://xn--", "mirror.example.com", "ftp://host"]
 
@@ -37,6 +40,7 @@ class _Server:
 
     address: str = ""
     redirect_to: str = ""
+    weights: bytes = _WEIGHTS
     seen: list[tuple[str, str | None]] = field(default_factory=list)
 
 
@@ -55,7 +59,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        body = json.dumps(_LISTED).encode() if path.startswith("/api/") else _WEIGHTS
+        if path == _RECORD_PATH:
+            body = json.dumps(_LISTED[0]).encode()
+        elif path.startswith("/api/"):
+            body = json.dumps(_LISTED).encode()
+        else:
+            body = self.hub.weights
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -90,6 +99,7 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Server]:
     monkeypatch.setenv("no_proxy", "127.0.0.1")
     monkeypatch.setenv("HF_TOKEN", _TOKEN)
     monkeypatch.delenv("LILBEE_HF_TOKEN", raising=False)
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", False)
     for hub in _serve():
         _point_hub_at(monkeypatch, hub.address)
         yield hub
@@ -131,6 +141,40 @@ def test_the_listing_follows_a_redirect_on_the_mirror(mirror: _Server) -> None:
 
 
 @pytest.mark.real_hf_client
+def test_the_check_of_a_full_name_reads_the_record_and_the_header_on_the_mirror(
+    mirror: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(compat, "probe_header", header_probe.probe_header)
+    mirror.weights = make_minimal_gguf("qwen35")
+
+    assert make_hf_client(cfg).weights_arch("acme/tiny-GGUF") == "qwen35"
+    assert mirror.seen == [
+        (_RECORD_PATH, f"Bearer {_TOKEN}"),
+        ("/acme/tiny-GGUF/resolve/main/tiny-Q4_K_M.gguf", None),
+    ]
+
+
+@pytest.mark.real_hf_client
+@pytest.mark.parametrize("address", _BAD_ADDRESSES)
+def test_the_check_of_a_full_name_at_a_bad_address_fails_with_a_reason(
+    address: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", False)
+    _point_hub_at(monkeypatch, address)
+
+    with pytest.raises(HubReadError):
+        make_hf_client(cfg).weights_arch("acme/tiny-GGUF")
+
+
+@pytest.mark.real_hf_client
+def test_a_pull_reads_the_job_of_the_repo_on_the_mirror(mirror: _Server) -> None:
+    row = make_hf_client(cfg).fetch_model("acme/tiny-GGUF", ModelFormat.GGUF)
+
+    assert row is not None
+    assert mirror.seen == [(_RECORD_PATH, f"Bearer {_TOKEN}")]
+
+
+@pytest.mark.real_hf_client
 def test_a_redirect_to_another_host_gets_no_token(mirror: _Server, other_host: _Server) -> None:
     mirror.redirect_to = f"{other_host.address}/api/moved"
 
@@ -164,6 +208,7 @@ def test_a_listing_from_a_bad_address_is_named_and_sends_nothing(
         page = make_hf_client(cfg).fetch_models()
 
     assert page.models == []
+    assert page.failure is ReadFailure.UNREACHABLE
     assert sent == []
     assert [r.getMessage() for r in caplog.records] == [f"Cannot list models: {BAD_HUB_ADDRESS}"]
 
