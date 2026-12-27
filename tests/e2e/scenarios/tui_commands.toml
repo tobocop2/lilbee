@@ -114,7 +114,7 @@ screen_contains = ["1 Discover", "Grid · List"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
-wait_for = "Press / for commands"
+wait_for = "Press / for commands, or just ask."
 [scenario.steps.expect]
 screen_contains = ["Press / for commands, or just ask."]
 screen_not_contains = ["1 Discover"]

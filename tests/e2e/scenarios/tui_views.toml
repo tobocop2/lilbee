@@ -110,6 +110,6 @@ screen_contains = ["Manage profiles"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["q"]
-wait_for = "Press / for commands"
+wait_for = "Press / for commands, or just ask."
 [scenario.steps.expect]
 screen_contains = ["Press / for commands, or just ask."]
