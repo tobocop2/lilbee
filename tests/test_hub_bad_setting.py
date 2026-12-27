@@ -82,6 +82,28 @@ def test_a_pull_names_the_setting_and_the_value_in_one_line(
     assert any(f"{name} is set to {shown!r}" in line for line in out.splitlines()), out
 
 
+@pytest.mark.parametrize(
+    ("name", "value", "shown"),
+    [
+        (_ENDPOINT, "", "''"),
+        (_ENDPOINT, "abc", "'***'"),
+        (_ENDPOINT, "localhost:8001", "'***'"),
+        ("HF_HUB_ETAG_TIMEOUT", "-5", "'-5'"),
+        ("HF_HUB_DOWNLOAD_TIMEOUT", "-5", "'-5'"),
+        ("HF_HUB_ETAG_TIMEOUT", "1" * 20, repr("1" * 20)),
+    ],
+)
+def test_a_pull_names_a_setting_that_loads_and_cannot_be_used(
+    tmp_path: Path, name: str, value: str, shown: str
+) -> None:
+    done = _lilbee(tmp_path, name, value, "model", "pull", "acme/tiny-GGUF")
+
+    out = done.stdout + done.stderr
+    assert done.returncode != 0
+    assert "Traceback" not in out
+    assert any(f"{name} is set to {shown}" in line for line in out.splitlines()), out
+
+
 def test_a_login_in_the_address_is_not_printed(tmp_path: Path) -> None:
     done = _lilbee(
         tmp_path,
@@ -227,7 +249,8 @@ def test_the_refusal_states_what_the_setting_must_hold(
     _loads.load()
 
     assert _loads.refusal == (
-        "HF_HUB_ETAG_TIMEOUT is set to 'abc'. Set it to a whole number of seconds, or unset it."
+        "HF_HUB_ETAG_TIMEOUT is set to 'abc'. "
+        "Set it to a whole number of seconds, such as 10, or unset it."
     )
     _loads._refuse_requests.assert_called_once_with()
 
@@ -299,14 +322,36 @@ def test_a_trial_replaces_the_variables_and_puts_them_back(
 
 @pytest.mark.parametrize(
     ("address", "taken"),
-    [("https://mirror.example.com", True), ("http://localhost:8001\n", False)],
+    [
+        ("https://mirror.example.com", True),
+        (REFUSED_ENDPOINT, True),
+        ("http://localhost:8001\n", False),
+        ("", False),
+        ("abc", False),
+        ("localhost:8001", False),
+        ("ftp://mirror.example.com", False),
+        ("http://", False),
+    ],
 )
-def test_an_address_the_client_refuses_fails_the_load(
+def test_an_address_no_request_can_use_fails_the_load(
     monkeypatch: pytest.MonkeyPatch, address: str, taken: bool
 ) -> None:
     monkeypatch.setattr(constants, "ENDPOINT", address)
 
-    assert hub_module._client_takes_address() is taken
+    assert hub_module._can_use_settings() is taken
+
+
+@pytest.mark.parametrize("name", ["HF_HUB_ETAG_TIMEOUT", "HF_HUB_DOWNLOAD_TIMEOUT"])
+@pytest.mark.parametrize(
+    ("seconds", "usable"), [(10, True), (1, True), (-5, False), (10**20, False)]
+)
+def test_a_timeout_no_request_can_use_fails_the_load(
+    monkeypatch: pytest.MonkeyPatch, name: str, seconds: int, usable: bool
+) -> None:
+    monkeypatch.setattr(constants, "ENDPOINT", "https://mirror.example.com")
+    monkeypatch.setattr(constants, name, seconds)
+
+    assert hub_module._can_use_settings() is usable
 
 
 def test_the_address_is_in_the_environment_for_every_import(
@@ -316,7 +361,7 @@ def test_the_address_is_in_the_environment_for_every_import(
     monkeypatch.setattr(hub_load, "refused_names", frozenset())
     monkeypatch.setattr(hub_module._HubLoad, "_refuse_requests", MagicMock())
     monkeypatch.setattr(hub_module, "_forget", MagicMock())
-    monkeypatch.setattr(hub_module, "_client_takes_address", lambda: True)
+    monkeypatch.setattr(hub_module, "_can_use_settings", lambda: True)
     monkeypatch.setenv(_ENDPOINT, _PORT)
     monkeypatch.setenv("HF_HUB_ETAG_TIMEOUT", "abc")
     seen: list[str | None] = []

@@ -6,6 +6,7 @@ import importlib
 import os
 import re
 import sys
+import threading
 from collections.abc import Iterable, Mapping, MutableMapping
 from typing import Any
 
@@ -14,7 +15,8 @@ _LIBRARY = "huggingface_hub"
 _LOADED_AT_START = f"{_LIBRARY}.utils._http"
 _ENDPOINT = "HF_ENDPOINT"
 _WEB_ADDRESS = "a web address such as https://huggingface.co"
-_SECONDS = "a whole number of seconds"
+_SECONDS = "a whole number of seconds, such as 10"
+_WEB_SCHEMES = ("http", "https")
 _EXPECTED = {
     _ENDPOINT: _WEB_ADDRESS,
     "HF_HUB_ETAG_TIMEOUT": _SECONDS,
@@ -57,7 +59,7 @@ class _HubLoad:
             return
         name = bad[0]
         value = os.environ[name]
-        shown = _shown_address(value) if name == _ENDPOINT else value
+        shown = _shown_address(value) if name == _ENDPOINT and value.strip() else value
         self.refusal = f"{name} is set to {shown!r}. Set it to {_EXPECTED[name]}, or unset it."
         self.refused_names = frozenset(bad)
         self._refuse_requests()
@@ -130,7 +132,7 @@ def _trial(overrides: Mapping[str, str | None]) -> bool:
 
 
 def _loads_with(overrides: Mapping[str, str | None]) -> bool:
-    """Whether the library loads under *overrides* and its client takes the address.
+    """Whether the library loads under *overrides* and can use what it loaded.
 
     The environment is as before on return.
     """
@@ -141,7 +143,7 @@ def _loads_with(overrides: Mapping[str, str | None]) -> bool:
         os.environ.pop(name, None)
     try:
         importlib.import_module(_LOADED_AT_START)
-        return _client_takes_address()
+        return _can_use_settings()
     except ValueError:
         return False
     finally:
@@ -150,17 +152,20 @@ def _loads_with(overrides: Mapping[str, str | None]) -> bool:
             os.environ.pop(name, None)
 
 
-def _client_takes_address() -> bool:
-    """Whether the library's HTTP client can read the address the library loaded."""
+def _can_use_settings() -> bool:
+    """Whether a request can be made with the address and the timeouts the library loaded."""
     # heavy: loaded only when a setting is present, after the library that needs it
     import httpx2
     from huggingface_hub import constants
 
     try:
-        httpx2.URL(constants.ENDPOINT)
+        address = httpx2.URL(constants.ENDPOINT)
     except httpx2.InvalidURL:
         return False
-    return True
+    timeouts = (constants.HF_HUB_ETAG_TIMEOUT, constants.HF_HUB_DOWNLOAD_TIMEOUT)
+    if not all(0 < seconds <= threading.TIMEOUT_MAX for seconds in timeouts):
+        return False
+    return address.scheme in (*_WEB_SCHEMES, _REFUSED_SCHEME) and bool(address.host)
 
 
 hub_load = _HubLoad()
