@@ -12,6 +12,7 @@ from lilbee.catalog.download_progress import ProgressCallback
 from lilbee.core.config import active_config
 from lilbee.core.health_warnings import HealthWarning, WarningCode
 from lilbee.core.security import FileLockUnavailableError, file_lock
+from lilbee.providers.fleet.engine_install import no_engine_for_computer
 from lilbee.providers.fleet.engine_manifest import UnsupportedOsError, cell_key, host_cell
 from lilbee.providers.fleet.engine_store import (
     ChecksumError,
@@ -52,6 +53,10 @@ _VULKAN_LOADER_ADVICE = {
 
 class PackNotPublishedError(Exception):
     """No pack of the llama.cpp engine is listed for this computer."""
+
+
+class NoEngineForComputerError(PackNotPublishedError):
+    """lilbee builds no engine for this computer; the message holds the way to use it."""
 
 
 INSTALL_REFUSALS = (
@@ -131,6 +136,8 @@ def pack_lock() -> tuple[PinLock, str]:
     """
     pin = LLAMA.pack_pin()
     if not pin["platforms"]:
+        if (no_engine := no_engine_for_computer()) is not None:
+            raise NoEngineForComputerError(no_engine)
         cell = cell_key(runnable.session_host(), pin["backend"]) or "this computer"
         raise PackNotPublishedError(
             f"The llama.cpp pack {pin['version']} for {cell} is not published yet."

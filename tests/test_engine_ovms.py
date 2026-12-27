@@ -14,7 +14,7 @@ from lilbee.catalog.types import ModelFormat
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import KvCacheType
 from lilbee.providers.base import ProviderError, ProviderErrorKind
-from lilbee.providers.fleet import host_caps, planning
+from lilbee.providers.fleet import engine_diagnostics, host_caps, planning
 from lilbee.providers.fleet.engine_record import PACKAGES_URL
 from lilbee.providers.fleet.engines import choice, ovms, proof
 from lilbee.providers.fleet.engines.base import (
@@ -29,6 +29,8 @@ from lilbee.providers.fleet.host_caps import HostCaps
 from lilbee.providers.fleet.memory_types import MemoryRequest
 from lilbee.providers.fleet.model_memory import UNKNOWN_SIZE_RESERVE_BYTES
 from lilbee.providers.roles import RoleTarget, WorkerRole
+from tests._archives import Member, make_pack
+from tests._published import publish, row_for
 
 BINARY = Path("/engines/bin/ovms")
 MODEL = Path("/models/bge-base-en-v1.5-int8-ov")
@@ -660,3 +662,48 @@ def test_an_installed_vision_ir_folder_is_placeable(
     ref = "org/vision#openvino"
     assert planning._role_weights_bytes(WorkerRole.VISION, ref) == 3 * 110
     assert planning.role_model_placeable(WorkerRole.VISION, ref, 0, engine=OVMS)
+
+
+def _ldd_without(monkeypatch: pytest.MonkeyPatch, program: str, *libraries: str) -> list[str]:
+    """``ldd`` reports *libraries* as missing for *program*; returns each call's search path."""
+    searched: list[str] = []
+
+    def ldd(binary: Path, env: dict[str, str]) -> str:
+        if binary.name != program:
+            return "\tlibc.so.6 => /usr/lib/libc.so.6 (0x1)\n"
+        searched.append(env.get("LD_LIBRARY_PATH", ""))
+        missing = "".join(f"\t{library} => not found\n" for library in libraries)
+        return f"{missing}\tlibc.so.6 => /usr/lib/libc.so.6 (0x1)\n"
+
+    monkeypatch.setattr(engine_diagnostics, "ldd_output", ldd)
+    return searched
+
+
+def test_an_install_names_the_library_the_engine_lacks_and_its_arch_package(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = _host()
+    monkeypatch.setattr(runnable, "session_host", lambda: host)
+    monkeypatch.setattr(engine_service, "refresh_session_host", lambda: host)
+    monkeypatch.setattr(engine_service, "install_tool", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(cfg, "models_dir", tmp_path / "models")
+    monkeypatch.setattr(
+        engine_diagnostics.platform,
+        "freedesktop_os_release",
+        lambda: {"ID": "manjaro", "ID_LIKE": "arch"},
+    )
+    row = row_for(EngineName.OVMS)
+    libraries = [Member(f"lib/lib{name}.so", "lib") for name in OVMS.pack_libraries(host.os)]
+    pack = tmp_path / "ovms.tar.gz"
+    publish(monkeypatch, EngineName.OVMS, make_pack(pack, tool="ovms", extra=libraries, row=row))
+    lacked = ("libssl.so.3", "libxml2.so.2", "libcrypto.so.3")
+    searched = _ldd_without(monkeypatch, "ovms", *lacked)
+
+    built = engine_service.install("ovms", pack)
+
+    assert built.note.endswith(
+        "This computer does not have the libraries libssl.so.3, libxml2.so.2, libcrypto.so.3, "
+        "which the engine needs. Install the packages openssl-3, libxml2-legacy "
+        "(sudo pacman -S openssl-3 libxml2-legacy)."
+    )
+    assert searched and searched[0].split(os.pathsep)[0].endswith("lib")

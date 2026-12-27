@@ -24,6 +24,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from lilbee.catalog.download import (
     OfflineDownloadError,
     RetryCallback,
+    disk_shortfall,
     download_url,
     offline_switches_set,
     pack_shortfall,
@@ -42,7 +43,12 @@ from lilbee.providers.fleet.build_use import (
     removing,
 )
 from lilbee.providers.fleet.engine_crates import MPL_CRATE_CHECKSUMS, MPL_PYPI_CHECKSUMS
-from lilbee.providers.fleet.engine_record import PACKAGES_URL, PACKS_RELEASES_URL
+from lilbee.providers.fleet.engine_record import (
+    PACKAGES_URL,
+    PACKS_RELEASES_URL,
+    parse_rows,
+    read_record,
+)
 from lilbee.providers.fleet.wheel_server import holds_library, repeated_entries
 from lilbee.runtime.cancellation import CancelSignal
 
@@ -458,17 +464,40 @@ def require_pinned_digest(
             f"The file for {subject} does not match its pin, so lilbee did not install it. "
             "Run the install again. If this happens again, report it."
         )
-    text = (
+    raise ChecksumError(
         f"The file {source} for {subject} does not match its pin, so lilbee did not install "
         f"it. Copy {source.name} again from {releases} and run the install again."
+        f"{_remove_step(source)}"
     )
-    if source.parent.name == PACK_DIR:
-        text += f" Or remove it from {source.parent} to download it."
-    raise ChecksumError(text)
+
+
+def _remove_step(source: Path) -> str:
+    """The sentence that says how to drop a wrong file of the packs folder, else empty."""
+    if source.parent.name != PACK_DIR:
+        return ""
+    return f" Or remove it from {source.parent} to download it."
+
+
+def _require_pack_of_this_build(lock: PinLock, digest: str, source: Path) -> None:
+    """Raise ``ChecksumError`` naming the build when *source* is the pack of another one."""
+    if digest.lower() == lock.sha256.lower():
+        return
+    other = next((r for r in parse_rows(read_record()) if r.sha256 == digest.lower()), None)
+    cell = next(iter(lock.platforms), None)
+    if other is None or cell is None:
+        return
+    raise ChecksumError(
+        f"The file {source} is the {other.engine} {other.version} pack for {other.key}. "
+        f"This computer takes the {lock.engine} pack for {cell}: download "
+        f"{_release_name(lock)} from {PACKS_RELEASES_URL} and run the install again."
+        f"{_remove_step(source)}"
+    )
 
 
 def _require_pinned(lock: PinLock, digest: str, source: Path | None) -> None:
     subject = f"engine {lock.engine} {lock.version} ({lock.backend})"
+    if source is not None:
+        _require_pack_of_this_build(lock, digest, source)
     require_pinned_digest(subject, digest, lock.sha256, source, PACKS_RELEASES_URL)
 
 
@@ -508,7 +537,10 @@ def unpack_pack(lock: PinLock, archive: Path, dest: Path, release_name: str | No
     runs this function too, so it refuses each pack that the install refuses.
     """
     try:
-        server = _check_members(lock, archive, release_name)
+        server, unpacked = _check_members(lock, archive, release_name)
+        subject = f"engine {lock.engine} {lock.version} ({lock.backend})"
+        if shortfall := disk_shortfall(dest, subject, unpacked):
+            raise EngineDiskError(shortfall)
         engine_archive.unpack(archive, dest)
     except engine_archive.DAMAGED_ARCHIVE as exc:
         raise UnsafeArchiveError(
@@ -518,17 +550,19 @@ def unpack_pack(lock: PinLock, archive: Path, dest: Path, release_name: str | No
     return server
 
 
-def _check_members(lock: PinLock, archive: Path, release_name: str | None) -> str:
-    """Refuse *archive* for what its members state; return the member that is the server."""
+def _check_members(lock: PinLock, archive: Path, release_name: str | None) -> tuple[str, int]:
+    """Refuse *archive* for what its members state; return its server and unpacked size."""
     modes: dict[str, int] = {}
     names: list[str] = []
     notices: list[tuple[str, str]] = []
     copyleft: list[str] = []
     document = b""
+    unpacked = 0
     for member in engine_archive.members(archive):
         _refuse_member(lock, member)
         names.append(member.name)
         modes[member.name] = member.mode
+        unpacked += member.size
         if member.name == PACK_FILE:
             document = member.read()
         if notice := _notice_name(member.name):
@@ -545,7 +579,7 @@ def _check_members(lock: PinLock, archive: Path, release_name: str | None) -> st
     _refuse_unlisted_licence(lock, expression)
     if release_name is not None:
         _refuse_other_pack(lock, stated, release_name)
-    return _server_of(lock, modes)
+    return _server_of(lock, modes), unpacked
 
 
 def _pack_statement(lock: PinLock, document: bytes) -> Mapping[str, object]:
@@ -1251,14 +1285,11 @@ class EngineStore:
             try:
                 binary = unpack_pack(lock, archive, stage, _release_name(lock))
                 self._swap_in(lock, stage, binary)
-            except (UnsafeArchiveError, LicenceRefusedError):
-                # A refused pack leaves no engine folder behind.
-                _clean_up(stage)
-                with suppress(OSError):
-                    final.parent.rmdir()
-                raise
             finally:
                 _clean_up(stage)
+                # A failed install leaves no empty engine folder behind.
+                with suppress(OSError):
+                    final.parent.rmdir()
         return final
 
     def _swap_in(self, lock: PinLock, stage: Path, binary: str) -> None:

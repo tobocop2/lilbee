@@ -103,6 +103,18 @@ The `openvino` engine installs the OpenVINO pack of llama.cpp. Its Intel NPU tar
 A computer with no pack for its platform gets the no-pack text. Nothing is
 installed, and llama.cpp stays in use.
 
+lilbee builds no engine for Windows on ARM64 or Linux on ARM64. On these computers,
+use a model server on another computer or a hosted provider, or set
+`LILBEE_LLAMA_SERVER_PATH` to a `llama-server` that you build. The install and the
+launch errors say the same.
+
+On Linux, the install reads the libraries of the server program and names each one that
+the computer does not have. On an Arch system it also names the package that holds each
+library that lilbee knows.
+
+The install needs room for the unpacked files. If the volume has too little, lilbee
+unpacks nothing and says how much it needs.
+
 If the install refuses an engine it knows, for example because no pack of the
 engine is published, the REST route answers 422 with the code
 `engine_install_refused`. The MCP tool returns the same `code`, and
@@ -189,7 +201,8 @@ lilbee engine install <engine>
 If the pack file does not match the pin of this lilbee version, lilbee installs nothing and names the file. Copy the file again from the address that the message names, or remove it from the `packs` folder to download it. A router archive in the `packs` folder and a pack file given with `--archive` follow the same rule.
 
 To install from a pack file in another place, add `--archive`. This works only with a
-pack file whose digest matches the pin of the engine:
+pack file whose digest matches the pin of the engine. If the file is the pack of
+another build, lilbee names that build and the pack that this computer takes:
 
 ```bash
 lilbee engine install <engine> --archive /path/to/pack.tar.gz

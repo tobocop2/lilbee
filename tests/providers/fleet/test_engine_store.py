@@ -25,10 +25,11 @@ from unittest import mock
 
 import pytest
 
+from lilbee.catalog import download
 from lilbee.core import file_replace
 from lilbee.core.security import FileLockUnavailableError, file_lock
 from lilbee.providers.base import ProviderError
-from lilbee.providers.fleet import build_use, engine_store
+from lilbee.providers.fleet import build_use, engine_archive, engine_store
 from lilbee.providers.fleet.build_use import BuildHolds, builds_run_by
 from lilbee.providers.fleet.engine_store import (
     LOCK_DIR,
@@ -1187,7 +1188,7 @@ def test_failure_while_unpacking_leaves_nothing_listed(
     ):
         store.install_from_archive(pin(sha), path)
     assert store.installed() == []
-    assert names(store.root / "fx") == []
+    assert not (store.root / "fx").exists()
 
 
 def test_failure_before_the_record_leaves_nothing_listed(
@@ -1200,7 +1201,7 @@ def test_failure_before_the_record_leaves_nothing_listed(
     ):
         store.install_from_archive(pin(sha), path)
     assert store.installed() == []
-    assert names(store.root / "fx") == []
+    assert not (store.root / "fx").exists()
 
 
 def test_failure_at_the_rename_leaves_nothing_listed(
@@ -1213,7 +1214,7 @@ def test_failure_at_the_rename_leaves_nothing_listed(
     ):
         store.install_from_archive(pin(sha), path)
     assert store.installed() == []
-    assert names(store.root / "fx") == []
+    assert not (store.root / "fx").exists()
 
 
 def test_killed_after_unpack_is_not_listed_and_a_retry_installs(
@@ -3635,3 +3636,35 @@ def test_ensure_with_a_complete_build_does_not_read_a_copied_pack(
     fetch = mock.Mock()
     assert store.ensure(lock, fetch) == build
     fetch.assert_not_called()
+
+
+def test_a_failed_unpack_leaves_no_engine_folder(
+    store: EngineStore, wheel: tuple[Path, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(*_args: object) -> str:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(engine_store, "unpack_pack", full)
+
+    with pytest.raises(OSError, match="No space left"):
+        store.install_from_archive(pin(wheel[1]), wheel[0])
+
+    assert_no_build_or_copy(store.root)
+
+
+@pytest.mark.parametrize("name", ["fx.tar.gz", "fx.zip"])
+def test_an_install_without_room_for_the_unpacked_files_is_refused_first(
+    store: EngineStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    path = tmp_path / name
+    sha = make_fx(path)
+    monkeypatch.setattr(download, "_free_bytes", lambda _path: 1)
+    unpacked: list[object] = []
+    monkeypatch.setattr(engine_archive, "unpack", lambda *args: unpacked.append(args))
+
+    with pytest.raises(engine_store.EngineDiskError) as refused:
+        store.install_from_archive(pin(sha), path)
+
+    assert str(refused.value).startswith("Not enough disk space for engine fx 1 (cpu): needs ")
+    assert unpacked == []
+    assert_no_build_or_copy(store.root)

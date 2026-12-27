@@ -52,6 +52,7 @@ from lilbee.providers.base import (
 )
 from lilbee.providers.fleet.adapters import LLM_RERANK_CONCURRENCY
 from lilbee.providers.fleet.count_gate import ChatCountGate
+from lilbee.providers.fleet.engine_diagnostics import library_package_step
 from lilbee.providers.fleet.engine_install import engine_install_hint
 from lilbee.providers.fleet.engines.base import RequestProfile, UpstreamCheck
 from lilbee.providers.fleet.launch_gate import STALL_MARKER
@@ -411,7 +412,8 @@ def _fixed_death_message(kind: ProviderErrorKind, model: str | None, tail: str =
 
 def _missing_library_message(library: str) -> str:
     """The plain line that names a missing library."""
-    return f"The engine needs the library {redact_output(library)}."
+    step = library_package_step([library])
+    return f"The engine needs the library {redact_output(library)}.{step}"
 
 
 def _upstream_death_message(

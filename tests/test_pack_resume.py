@@ -108,6 +108,8 @@ class Arena:
     name: str
     filename: str
     server_path: str
+    after_fetch: str
+    """How an install ends when its download fits and leaves 1 MiB free."""
 
     def __init__(self, server: PackServer, monkeypatch: pytest.MonkeyPatch, data: Path) -> None:
         self.server = server
@@ -170,6 +172,7 @@ class Arena:
 
 class EngineArena(Arena):
     name = "engine"
+    after_fetch = "disk"  # the unpacked pack is larger than what is left
     filename = ENGINE_FILE
     server_path = f"/{ENGINE_FILE}"
 
@@ -227,6 +230,7 @@ class EngineArena(Arena):
 
 class RouterArena(Arena):
     name = "router"
+    after_fetch = "ok"
     filename = ROUTER_FILE
 
     def __init__(self, server: PackServer, monkeypatch: pytest.MonkeyPatch, data: Path) -> None:
@@ -347,8 +351,11 @@ def test_P5_the_space_check_counts_only_the_bytes_still_to_fetch(arena: Arena) -
     remaining = arena.size - kept
     assert remaining + MIB < arena.size
     arena.free_space(remaining + MIB)
+    before = arena.server.mark()
     outcome = arena.install()
-    assert outcome.kind == "ok", f"{remaining + MIB} bytes free, {remaining} to fetch: {outcome}"
+    case = f"{remaining + MIB} bytes free, {remaining} to fetch: {outcome}"
+    assert arena.server.sent - before == remaining, case
+    assert outcome.kind == arena.after_fetch, case
 
 
 def test_P6_a_short_partial_does_not_lower_the_need_below_the_remainder(arena: Arena) -> None:
