@@ -169,6 +169,9 @@ def _child_run(
         f"--timeout={_TEST_TIMEOUT_S}",
         "--rootdir",
         str(tmp_path),
+        # Stops pytest from listing each parent folder, which other tests change.
+        "--confcutdir",
+        str(tmp_path),
         "-c",
         os.devnull,
         str(test_file),

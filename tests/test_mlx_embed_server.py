@@ -639,7 +639,8 @@ def test_one_sigterm_stops_the_server(inherited: str) -> None:
         try:
             _wait_for_health(port)
             proc.send_signal(signal.SIGTERM)
-            assert proc.wait(timeout=10) == -signal.SIGTERM
+            # The exit is the event; the limit only bounds a server that ignores the signal.
+            assert proc.wait(timeout=30) == -signal.SIGTERM
         finally:
             if proc.poll() is None:
                 proc.kill()

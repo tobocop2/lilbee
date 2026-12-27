@@ -394,6 +394,20 @@ _SCREENS = [
     pytest.param("lilbee.cli.tui.screens.model_picker", "ModelPickerModal", id="model-picker"),
 ]
 
+# Filling every settings pane in one test takes too long on a busy host, so the settings
+# screen is several cases, each with every _SETTINGS_SHARDS-th pane.
+_SETTINGS_SHARDS = 4
+_PANE_SHARES = {
+    "SettingsScreen": [
+        (f"-{shard}", slice(shard, None, _SETTINGS_SHARDS)) for shard in range(_SETTINGS_SHARDS)
+    ]
+}
+_SCREEN_CASES = [
+    pytest.param(*screen.values, share, id=f"{screen.id}{suffix}")
+    for screen in _SCREENS
+    for suffix, share in _PANE_SHARES.get(screen.values[1], [("", slice(None))])
+]
+
 
 class TestNoPartialBlockBorders:
     """Borders must be box-drawing, which tiles in every font.
@@ -432,8 +446,10 @@ class TestNoPartialBlockBorders:
         ]
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(("module", "cls_name"), _SCREENS)
-    async def test_screen_has_no_partial_block_border(self, module: str, cls_name: str):
+    @pytest.mark.parametrize(("module", "cls_name", "share"), _SCREEN_CASES)
+    async def test_screen_has_no_partial_block_border(
+        self, module: str, cls_name: str, share: slice
+    ):
         """Every tab is activated, not just the one the screen opens on.
 
         Textual defers a TabPane's content until the pane is active, so auditing
@@ -471,6 +487,9 @@ class TestNoPartialBlockBorders:
 
                     tabbed = list(app.screen.query(TabbedContent))
                     panes = [pane.id for pane in app.screen.query(TabPane)]
+                    if cls_name == "SettingsScreen":
+                        assert len(panes) >= _SETTINGS_SHARDS
+                    panes = panes[share]
                     for pane_id in panes:
                         tabbed[0].active = pane_id
                         pane = app.screen.query_one(f"#{pane_id}", TabPane)

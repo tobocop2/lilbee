@@ -482,6 +482,8 @@ class TestRecorderWithAnEngineLog:
             raise record_presets.psutil.AccessDenied()
 
         monkeypatch.setattr(record_presets.psutil, "net_connections", denied)
+        # No process of the host is read: its size must not set the time of the test.
+        monkeypatch.setattr(record_presets.psutil, "process_iter", lambda: [])
         with pytest.raises(SystemExit, match="process table is not readable"):
             record_presets.require_engine_output("http://127.0.0.1:5801", tmp_path / "e.log")
 
@@ -495,6 +497,9 @@ class TestRecorderWithAnEngineLog:
 
         log = _log(tmp_path, _TEI_CUDA_LOG)
         monkeypatch.setattr(record_presets.psutil, "net_connections", denied)
+        # The engine listens in this process, so this is the only process to ask.
+        own = record_presets.psutil.Process()
+        monkeypatch.setattr(record_presets.psutil, "process_iter", lambda: [own])
         with _engine(None) as url:
             record_presets.require_engine_output(url, Path(log))
 
