@@ -284,6 +284,18 @@ def _write_foreign_rpm(bin_dir: pathlib.Path) -> None:
     stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
 
 
+def _write_foreign_dpkg(bin_dir: pathlib.Path) -> None:
+    """A dpkg installed on an rpm system: its database is empty, so it owns no file."""
+    stub = bin_dir / "dpkg"
+    stub.write_text(
+        "#!/usr/bin/env bash\n"
+        'echo "dpkg-query: no path found matching pattern ${!#}" >&2\n'
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+
+
 def _link_real_tools(stub_dir: pathlib.Path) -> None:
     stub_dir.mkdir(parents=True, exist_ok=True)
     for tool in _REAL_TOOLS:
@@ -338,6 +350,7 @@ def _run(
     rm_fails: bool = False,
     dpkg: bool = False,
     foreign_rpm: bool = False,
+    foreign_dpkg: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     stub_dir = tmp_path / "stub"
     _write_stub_readelf(stub_dir, _NEEDED if needed is None else needed)
@@ -345,6 +358,8 @@ def _run(
     (_write_stub_dpkg if dpkg else _write_stub_rpm)(stub_dir, rocm_tree)
     if foreign_rpm:
         _write_foreign_rpm(stub_dir)
+    if foreign_dpkg:
+        _write_foreign_dpkg(stub_dir)
     if with_patchelf:
         _write_stub_patchelf(stub_dir, tmp_path / "patchelf.log")
     _link_real_tools(stub_dir)
@@ -827,6 +842,14 @@ def test_a_dpkg_image_names_each_licence_without_the_version_suffix(bin_dir, roc
 def test_a_dpkg_image_that_also_has_rpm_asks_dpkg(bin_dir, rocm_tree, tmp_path):
     """The Ubuntu runner carries rpm, and its ROCm packages are dpkg packages."""
     result = _run(bin_dir, rocm_tree, tmp_path, dpkg=True, foreign_rpm=True)
+    assert result.returncode == 0, result.stderr
+    written = sorted(path.name for path in (tmp_path / "notices").iterdir())
+    assert written == [f"LICENSE-ROCm-{package}" for package in _NOTICE_PACKAGES]
+
+
+def test_an_rpm_image_that_also_has_dpkg_asks_rpm(bin_dir, rocm_tree, tmp_path):
+    """A Fedora or AlmaLinux image can carry dpkg, and its ROCm packages are rpm packages."""
+    result = _run(bin_dir, rocm_tree, tmp_path, foreign_dpkg=True)
     assert result.returncode == 0, result.stderr
     written = sorted(path.name for path in (tmp_path / "notices").iterdir())
     assert written == [f"LICENSE-ROCm-{package}" for package in _NOTICE_PACKAGES]

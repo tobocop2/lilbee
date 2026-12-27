@@ -129,13 +129,22 @@ jobs:
           bash tools/wheel-build/install_gpu_toolkit.sh
           df -h /
 
+      - name: Read the CUDA packages (Windows)
+        id: cuda-packages
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          . ./engine-versions.env
+          echo "list=${ENGINE_CUDA_WINDOWS_PACKAGES}" >> "$GITHUB_OUTPUT"
+
       - name: Install CUDA Toolkit (Windows)
         if: runner.os == 'Windows'
         uses: Jimver/cuda-toolkit@v0.2.36
         with:
           cuda: ${{ matrix.cuda }}
           method: network
-          sub-packages: '["nvcc","cudart","cublas","cublas_dev","nvml_dev","thrust","visual_studio_integration"]'
+          sub-packages: ${{ steps.cuda-packages.outputs.list }}
 
       - name: Set up ccache (Linux)
         if: runner.os == 'Linux'

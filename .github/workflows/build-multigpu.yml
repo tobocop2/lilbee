@@ -161,13 +161,22 @@ jobs:
         shell: bash
         run: bash tools/wheel-build/install_gpu_toolkit.sh
 
+      - name: Read the CUDA packages (Windows)
+        id: cuda-packages
+        if: steps.engine.outputs.needs-build == 'true' && startsWith(matrix.backend, 'cu') && runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          . ./engine-versions.env
+          echo "list=${ENGINE_CUDA_WINDOWS_PACKAGES}" >> "$GITHUB_OUTPUT"
+
       - name: Install CUDA Toolkit (Windows)
         if: steps.engine.outputs.needs-build == 'true' && startsWith(matrix.backend, 'cu') && runner.os == 'Windows'
         uses: Jimver/cuda-toolkit@v0.2.36
         with:
           cuda: ${{ matrix.cuda }}
           method: network
-          sub-packages: '["nvcc","cudart","cublas","cublas_dev","nvml_dev","thrust","visual_studio_integration"]'
+          sub-packages: ${{ steps.cuda-packages.outputs.list }}
 
       # The SDK tarball is the slow part of the Linux vulkan toolchain; the
       # unpack into /opt is cheap. Keyed on engine-versions.env, which pins it.
