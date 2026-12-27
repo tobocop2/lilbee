@@ -8,6 +8,7 @@ exercised.
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 from dataclasses import replace
 
@@ -1512,53 +1513,163 @@ def _make_big_view(n: int):  # type: ignore[no-untyped-def]
     )
 
 
-async def _wait_for(pilot, selector: str) -> None:  # type: ignore[no-untyped-def]
-    """Pause until ``selector`` exists on the screen."""
-    from textual.css.query import NoMatches
+def _shown_cards(app, role: str = "chat") -> list[int]:  # type: ignore[no-untyped-def]
+    """The card of each toggle of *role* that the editor shows, one entry per toggle."""
+    toggles = app.screen.query(".dev-toggle").results(FleetPill)
+    prefix = f"dev-{role}-"
+    return sorted(int(t.id.removeprefix(prefix)) for t in toggles if t.display and prefix in t.id)
 
-    for _ in range(100):
-        await pilot.pause()
-        try:
-            pilot.app.screen.query_one(selector, FleetPill)
-            return
-        except NoMatches:
-            continue
-    raise AssertionError(f"{selector} never appeared")  # pragma: no cover
+
+def _shown_headers(app) -> list[str]:  # type: ignore[no-untyped-def]
+    """The card numbers that the header row shows."""
+    return [str(c.render()) for c in app.screen.query(".gpu-hdr").results(Label) if c.display]
+
+
+def _page_text(app) -> str:  # type: ignore[no-untyped-def]
+    return str(app.screen.query_one(".pg-info", Label).render())
+
+
+async def _until_page(app, page: int) -> None:  # type: ignore[no-untyped-def]
+    """Yield until the press of a pager is handled.
+
+    ``pilot.pause()`` would wait for a pill that a test holds.
+    """
+    body = app.screen.query_one(FleetBody)
+    async with asyncio.timeout(10):
+        while body._page != page:
+            await asyncio.sleep(0)
 
 
 @pytest.mark.asyncio
 async def test_placement_grid_paginates_large_fleet(monkeypatch):
     """A fleet past one page shows a pager; pg-next/pg-prev move the visible page."""
-    from textual.css.query import NoMatches
-
-    from lilbee.cli.tui.widgets import fleet_body as fbm
-
-    monkeypatch.setattr(fbm, "get_placement", lambda: _make_big_view(10))
+    monkeypatch.setattr(
+        "lilbee.cli.tui.widgets.fleet_body.get_placement", lambda: _make_big_view(10)
+    )
 
     app = FleetTestApp()
     async with app.run_test(size=(160, 44)) as pilot:
         await pilot.pause()
-        # page 1 shows GPUs 0-7; 8-9 are on page 2
-        app.screen.query_one("#dev-chat-0", FleetPill)
-        with pytest.raises(NoMatches):
-            app.screen.query_one("#dev-chat-9", FleetPill)
-        # advance to page 2
+        first_page = [str(i) for i in range(8)]
+        assert _shown_cards(app) == _shown_cards(app, "embed") == list(range(8))
+        assert _shown_headers(app) == first_page
+        assert _page_text(app) == "GPUs 0-7  ·  page 1/2"
+        # advance to page 2, which has fewer cards than page 1
         app.screen.query_one("#pg-next", FleetPill).press()
-        await _wait_for(pilot, "#dev-chat-9")
-        app.screen.query_one("#dev-chat-8", FleetPill)
-        # The controls of page 1 leave after the ones of page 2 arrive.
-        assert await wait_until(
-            pilot,
-            lambda: not app.screen.query("#dev-chat-0") and len(app.screen.query("#pg-prev")) == 1,
-        )
+        await pilot.pause()
+        assert _shown_cards(app) == _shown_cards(app, "embed") == [8, 9]
+        assert _shown_headers(app) == ["8", "9"]
+        assert _page_text(app) == "GPUs 8-9  ·  page 2/2"
         # back to page 1
         app.screen.query_one("#pg-prev", FleetPill).press()
-        await _wait_for(pilot, "#dev-chat-0")
+        await pilot.pause()
+        assert _shown_cards(app) == list(range(8))
+        assert _shown_headers(app) == first_page
+
+
+@pytest.mark.asyncio
+async def test_a_page_change_never_shows_the_cards_of_both_pages(monkeypatch):
+    """The screen holds one page as soon as the pager press is handled."""
+    monkeypatch.setattr(
+        "lilbee.cli.tui.widgets.fleet_body.get_placement", lambda: _make_big_view(10)
+    )
+    release = asyncio.Event()
+
+    app = FleetTestApp()
+    async with app.run_test(size=(160, 44)) as pilot:
+        await pilot.pause()
+        # A card pill that handles nothing until release, so a removal of its row cannot end.
+        app.screen.query_one("#dev-chat-0", FleetPill).call_later(release.wait)
+        app.screen.query_one("#pg-next", FleetPill).press()
+        try:
+            await _until_page(app, 1)
+            shown = _shown_cards(app), _shown_headers(app)
+        finally:
+            release.set()
+        assert shown == ([8, 9], ["8", "9"])
+
+
+@pytest.mark.asyncio
+async def test_a_plus_pressed_during_a_page_change_is_counted(monkeypatch):
+    """The plus that the screen holds right after a page change takes the press."""
+    applied = _record_calls(monkeypatch, _make_big_view(10))
+    release = asyncio.Event()
+
+    app = FleetTestApp()
+    async with app.run_test(size=(170, 50)) as pilot:
+        await pilot.pause()
+        # The plus handles nothing until release, so a removal of it queues before its press.
+        app.screen.query_one("#rep-embed-inc", FleetPill).call_later(release.wait)
+        app.screen.query_one("#pg-next", FleetPill).press()
+        try:
+            await _until_page(app, 1)
+            app.screen.query("#rep-embed-inc").first(FleetPill).press()
+        finally:
+            release.set()
+        assert await wait_until(pilot, lambda: _shown_count(app, "embed") == "x11")
+        await _press_keys(app, pilot, "ctrl+s")
+
+    assert json.loads(applied[-1])["embed"]["replicas"] == 11
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("turns", range(10))
+async def test_the_count_shown_after_a_page_change_is_the_applied_one(monkeypatch, turns):
+    """A plus any number of loop turns after a page change shows the count that Apply sends."""
+    applied = _record_calls(monkeypatch, _make_big_view(10))
+
+    app = FleetTestApp()
+    async with app.run_test(size=(170, 50)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#pg-next", FleetPill).press()
+        for _ in range(turns):
+            await asyncio.sleep(0)
+        app.screen.query("#rep-embed-inc").first(FleetPill).press()
+        await pilot.pause()
+        shown = _shown_count(app, "embed")
+        await _press_keys(app, pilot, "ctrl+s")
+
+    assert shown == "x11"
+    assert applied[-1] is not None
+    assert json.loads(applied[-1])["embed"]["replicas"] == 11
+
+
+@pytest.mark.asyncio
+async def test_a_page_change_by_key_keeps_the_focus(monkeypatch):
+    monkeypatch.setattr(
+        "lilbee.cli.tui.widgets.fleet_body.get_placement", lambda: _make_big_view(10)
+    )
+
+    app = FleetTestApp()
+    async with app.run_test(size=(160, 44)) as pilot:
+        await pilot.pause()
+        pager = app.screen.query_one("#pg-next", FleetPill)
+        await press_widget(pilot, pager)
+        await pilot.pause()
+        assert _shown_cards(app) == [8, 9]
+        assert app.focused is pager
+
+
+@pytest.mark.asyncio
+async def test_a_preview_from_a_card_of_the_second_page_focuses_apply(monkeypatch):
+    """The preview goes back to the first page, which hides the card that had the focus."""
+    _record_calls(monkeypatch, _make_big_view(10))
+
+    app = FleetTestApp()
+    async with app.run_test(size=(160, 44)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#pg-next", FleetPill).press()
+        await pilot.pause()
+        app.screen.set_focus(app.screen.query_one("#dev-chat-8", FleetPill))
+        await _press_keys(app, pilot, "ctrl+r")
+        assert _shown_cards(app) == list(range(8))
+        apply = app.screen.query_one("#cmd-apply", FleetPill)
+        assert await wait_until(pilot, lambda: app.focused is apply)
 
 
 @pytest.mark.asyncio
 async def test_a_card_pressed_on_the_page_that_is_leaving_is_kept(monkeypatch):
-    """A press queued behind a page change finds no rows of the new page yet."""
+    """A press queued behind a page change still acts on the card it was made on."""
     monkeypatch.setattr(
         "lilbee.cli.tui.widgets.fleet_body.get_placement", lambda: _make_big_view(10)
     )
@@ -1569,10 +1680,10 @@ async def test_a_card_pressed_on_the_page_that_is_leaving_is_kept(monkeypatch):
         card = app.screen.query_one("#dev-chat-0", FleetPill)
         app.screen.query_one("#pg-next", FleetPill).press()
         card.press()
-        await _wait_for(pilot, "#dev-chat-9")
-        assert await wait_until(pilot, lambda: len(app.screen.query("#pg-prev")) == 1)
+        await pilot.pause()
+        assert _shown_cards(app) == [8, 9]
         app.screen.query_one("#pg-prev", FleetPill).press()
-        await _wait_for(pilot, "#dev-chat-0")
+        await pilot.pause()
         assert not app.screen.query_one("#dev-chat-0", FleetPill).has_class("on")
 
 
@@ -2670,8 +2781,6 @@ _RERANK_PIN = '{"rerank": {"devices": [0]}}'
 @pytest.mark.parametrize("saved", [_VISION_PIN, _VISION_CPU, _RERANK_PIN])
 @pytest.mark.parametrize("keys", [("ctrl+s",), ("ctrl+r", "ctrl+s")], ids=["apply", "preview"])
 async def test_a_saved_entry_with_no_row_stays_in_each_sent_spec(monkeypatch, saved, keys):
-    import json
-
     calls = _record_calls(monkeypatch, _card_view(2, spec_json=saved))
 
     app = FleetTestApp()

@@ -540,6 +540,49 @@ async def test_normal_tab_focuses_drawer_and_enter_toggles(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_tab_from_chat_enters_the_drawer_on_a_card_of_its_page(monkeypatch) -> None:
+    """On the second page, Tab focuses the first card that the page shows."""
+    from unittest import mock
+
+    from lilbee.app.services import set_services
+    from lilbee.cli.tui.app import LilbeeApp
+    from lilbee.cli.tui.widgets import fleet_body as fbm
+    from lilbee.cli.tui.widgets import gpu_fleet_panel as gfp
+    from lilbee.cli.tui.widgets.fleet_body import FleetPill
+    from tests._async_wait import wait_until
+    from tests.test_tui_fleet import _make_big_view
+
+    monkeypatch.setattr(fbm, "get_placement", lambda: _make_big_view(10))
+    monkeypatch.setattr(gfp, "probe_gpu_stats", lambda devices: {})
+    svc = mock.MagicMock()
+    svc.provider.list_models.return_value = []
+    svc.searcher._embedder.embedding_available.return_value = True
+    set_services(svc)
+    try:
+        cs = "lilbee.cli.tui.screens.chat.ChatScreen"
+        with (
+            mock.patch("lilbee.cli.tui.app.chat_ready", return_value=True),
+            mock.patch("lilbee.cli.tui.app.embedding_ready", return_value=True),
+            mock.patch(f"{cs}._embedding_ready", return_value=True),
+        ):
+            app = LilbeeApp()
+            async with app.run_test(size=(140, 40)) as pilot:
+                await await_chat(app, pilot)
+                await pilot.pause()
+                await pilot.press("ctrl+g")
+                assert await wait_until(pilot, lambda: bool(app.screen.query("#pg-next")))
+                app.screen.query_one("#pg-next", FleetPill).press()
+                await pilot.pause()
+                await pilot.press("escape")
+                await pilot.pause()
+                await pilot.press("tab")
+                await pilot.pause()
+                assert app.focused is app.screen.query_one("#dev-chat-8", FleetPill)
+    finally:
+        set_services(None)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("insert_mode", [True, False], ids=["insert", "normal"])
 async def test_chat_screen_leaves_the_focus_to_the_drawer_after_apply(
     monkeypatch, insert_mode: bool
