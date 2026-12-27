@@ -229,8 +229,26 @@ class ProviderError(Exception):
         public_message: str | None = None,
     ) -> None:
         self.kind = kind
-        self.public_message = public_message
+        self._public_message = public_message
         super().__init__(redact_output(message))
+
+    @property
+    def public_message(self) -> str | None:
+        """lilbee's own words for a client; None when the text of the error is safe.
+
+        An error raised ``from`` a ProviderError keeps its own words around the client
+        words of that cause, so wrapping never shows what the cause hides.
+        """
+        if self._public_message is not None:
+            return self._public_message
+        cause = self.__cause__
+        if not isinstance(cause, ProviderError):
+            return None
+        hidden, shown = str(cause).rstrip("."), cause.client_message
+        if shown.rstrip(".") == hidden:
+            return None
+        text = str(self)
+        return text.replace(hidden, shown.rstrip(".")) if hidden and hidden in text else shown
 
     @property
     def client_message(self) -> str:

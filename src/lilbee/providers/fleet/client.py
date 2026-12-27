@@ -2421,6 +2421,7 @@ class LlamaServerClient:
             raise ProviderError(
                 f"{self._profile.label} has no such route (HTTP 404): {shown}",
                 kind=ProviderErrorKind.NOT_FOUND,
+                public_message=f"{self._profile.label} has no such route (HTTP 404).",
             )
         try:
             self._raise_for_status(resp)
@@ -2918,10 +2919,8 @@ class LlamaServerClient:
         label = self._profile.label
         try:
             if self._model not in self._ready_upstreams():
-                raise ProviderError(
-                    f"{label} is not running the model.",
-                    kind=ProviderErrorKind.SERVER,
-                )
+                stopped = f"{label} is not running the model."
+                raise ProviderError(stopped, kind=ProviderErrorKind.SERVER, public_message=stopped)
             route = self._native_route(check.path)
             resp = self._http.get(route, timeout=_UPSTREAM_CHECK_TIMEOUT_S)
             self._raise_for_side_route(resp)
