@@ -523,7 +523,8 @@ async def test_a_slow_older_diff_never_overwrites_a_newer_one(tmp_path: Path) ->
             table = screen.query_one("#wiki-drafts-table", DataTable)
             assert await wait_until(pilot, lambda: table.row_count == 2, timeout=WAIT)
             shown = screen.query_one("#wiki-drafts-diff", Static)
-            screen._display_diff(old.slug)
+            # The table highlights its first row by itself, which starts the older read. A
+            # second request from here can run before that highlight and then be replaced by it.
             assert await asyncio.to_thread(gate.entered.wait, HANG_BOUND)
             screen._display_diff(new.slug)
             assert await wait_until(pilot, lambda: "+new diff" in str(shown.render()), timeout=WAIT)
