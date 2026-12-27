@@ -27,7 +27,7 @@ runs:
         path: ${{ runner.temp }}/tessdata-cache
         key: tessdata-eng-${{ runner.os }}-${{ steps.library.outputs.version }}
 
-    # On a cache hit this downloads nothing and only proves that the file works.
+    # On a cache hit this downloads nothing and only checks that the file loads, not its SHA-256.
     - name: Fetch the Tesseract language file
       shell: bash
       working-directory: ${{ inputs.working-directory }}
