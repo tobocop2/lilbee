@@ -191,3 +191,91 @@ async def test_a_cancel_during_the_tools_keeps_the_reason_in_the_note(
     assert body["note"] == (
         "Update the driver. The engine is installed. A tool that it needs is not. Install again."
     )
+
+
+_AMD = 0x1002
+_INTEL = 0x8086
+_NVIDIA = 0x10DE
+_NO_DRIVER = (
+    "lilbee found no usable NVIDIA driver for the NVIDIA GPU of this computer, "
+    "so lilbee installs the CPU build."
+)
+
+
+def _no_build(engine: str, vendor: str) -> str:
+    return (
+        f"{engine} has no build for the {vendor} GPU of this computer, "
+        "so lilbee installs the CPU build."
+    )
+
+
+def _gpus_only(*vendors: int, amd_gfx: tuple[str, ...] = (), system: str = "Linux") -> HostCaps:
+    return collect(
+        system=system,
+        machine="x86_64",
+        cpu_info={"flags": ["avx2"]},
+        nvidia=None,
+        display_vendors=vendors,
+        amd_gfx=amd_gfx,
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "tool", "licence", "label"),
+    [
+        pytest.param(EngineName.TEI, "text-embeddings-router", "Apache-2.0", "TEI", id="tei"),
+        pytest.param(EngineName.IK_LLAMA, "llama-server", "MIT", "ik_llama.cpp", id="ik"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("host", "vendor"),
+    [
+        pytest.param(_gpus_only(_AMD), "AMD", id="amd"),
+        pytest.param(_gpus_only(_INTEL), "Intel", id="intel"),
+        pytest.param(_gpus_only(_INTEL, _AMD), "AMD", id="both"),
+        pytest.param(_gpus_only(amd_gfx=("gfx942",)), "AMD", id="amd-compute-card"),
+    ],
+)
+def test_a_cpu_build_on_an_amd_or_intel_gpu_names_the_engine_and_the_gpu(
+    name: EngineName,
+    tool: str,
+    licence: str,
+    label: str,
+    host: HostCaps,
+    vendor: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    built = _install(name, tool, licence, host, tmp_path, monkeypatch)
+    assert (built.backend, built.note) == ("cpu", _no_build(label, vendor))
+
+
+@pytest.mark.parametrize(
+    ("adapter", "label"),
+    [pytest.param(TEI, "TEI", id="tei"), pytest.param(IK_LLAMA, "ik_llama.cpp", id="ik")],
+)
+@pytest.mark.parametrize(
+    ("vendor_id", "vendor"),
+    [pytest.param(_AMD, "AMD", id="amd"), pytest.param(_INTEL, "Intel", id="intel")],
+)
+def test_a_failed_nvidia_probe_beside_another_gpu_names_that_gpu(
+    adapter: Any, label: str, vendor_id: int, vendor: str
+) -> None:
+    host = collect(
+        system="Linux",
+        machine="x86_64",
+        cpu_info={"flags": ["avx2"]},
+        nvidia={"driver": "1", "cuda_driver": None, "gpus": None},
+        display_vendors=(vendor_id,),
+    )
+    assert adapter.host_gate(host).reason == _no_build(label, vendor)
+
+
+@pytest.mark.parametrize("adapter", [TEI, IK_LLAMA], ids=["tei", "ik"])
+def test_an_nvidia_gpu_with_no_driver_is_named(adapter: Any) -> None:
+    assert adapter.host_gate(_gpus_only(_NVIDIA)).reason == _NO_DRIVER
+
+
+def test_ik_llama_with_no_cuda_build_names_the_nvidia_gpu_it_cannot_use() -> None:
+    gate = IK_LLAMA.host_gate(_gpus_only(_NVIDIA, system="Windows"))
+    assert gate.reason == _no_build("ik_llama.cpp", "NVIDIA")

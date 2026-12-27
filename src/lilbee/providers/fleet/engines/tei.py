@@ -231,7 +231,9 @@ class TeiAdapter:
         pick = self.pick_build(host)
         if pick.backend is None:
             return HostGate(False, pick.reason)
-        return cpu_build_gate(host, pick.reason) if pick.backend == _CPU else PASS
+        if pick.backend != _CPU:
+            return PASS
+        return cpu_build_gate(host, pick.reason, engine="TEI")
 
     def binary(self) -> Path:
         from lilbee.catalog.runnable import session_host

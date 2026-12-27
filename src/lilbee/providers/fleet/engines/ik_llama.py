@@ -128,7 +128,9 @@ class IkLlamaAdapter:
         if pick.backend is IkBackend.CUDA:
             return gate
         exists = _has_cuda_build(host)
-        fallback = cpu_build_gate(host, pick.reason, build_exists=exists).reason
+        fallback = cpu_build_gate(
+            host, pick.reason, engine=self.name.value, build_exists=exists
+        ).reason
         return dataclasses.replace(gate, reason=" ".join(filter(None, (gate.reason, fallback))))
 
     def pick_build(self, host: HostCaps) -> BuildPick:

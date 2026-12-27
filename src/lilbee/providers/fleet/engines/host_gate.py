@@ -80,16 +80,26 @@ def nvidia_gap(host: HostCaps) -> str:
     return ""
 
 
-def cpu_build_gate(host: HostCaps, reason: str, *, build_exists: bool = True) -> HostGate:
-    """A pass that says why the CPU build installs on a computer that has, or may have, a card."""
-    if host.gpus:
+def cpu_build_gate(
+    host: HostCaps, reason: str, *, engine: str, build_exists: bool = True
+) -> HostGate:
+    """A pass that says why the CPU build installs on a computer that has, or may have, a GPU.
+
+    *reason* stands for a computer with an NVIDIA card, and *engine* names the engine for a
+    GPU it has no build for.
+    """
+    if host.gpus or not (build_exists or host.nvidia_known):
         return HostGate(True, reason)
-    if host.nvidia_known:
+    if build_exists and (gap := nvidia_gap(host)):
+        return HostGate(True, gap)
+    vendors = gpu_vendor_names(host)
+    if not vendors:
         return PASS
-    if not build_exists:
-        return HostGate(True, reason)
-    cause = f"{host.nvidia_reason[0].upper()}{host.nvidia_reason[1:]}"
-    return HostGate(True, f"{cause}, so lilbee installs the CPU build.")
+    return HostGate(
+        True,
+        f"{engine} has no build for the {vendors[0]} GPU of this computer, "
+        "so lilbee installs the CPU build.",
+    )
 
 
 def npu_gate(host: HostCaps, vendor: NpuVendor, generation: str | None = None) -> HostGate:
