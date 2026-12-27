@@ -2541,7 +2541,7 @@ def test_raise_for_status_surfaces_upstream_tail_on_premature_exit(monkeypatch, 
                 yield "live chatter\n"
             raise AssertionError("must stop reading once the chunk cap is reached")
 
-    def _fake_stream(method: str, url: str, timeout: float) -> _FakeStream:
+    def _fake_stream(method: str, url: str, timeout: float, trust_env: bool) -> _FakeStream:
         seen["url"] = url
         return _FakeStream()
 
@@ -2677,7 +2677,9 @@ def test_raise_for_status_unsupported_architecture_says_so_and_the_log_keeps_the
         def iter_text(self):
             yield _LOAD_FAILURE_TAIL
 
-    monkeypatch.setattr(client_mod.httpx, "stream", lambda method, url, timeout: _Stream())
+    monkeypatch.setattr(
+        client_mod.httpx, "stream", lambda method, url, timeout, trust_env: _Stream()
+    )
     with caplog.at_level("WARNING"), pytest.raises(ProviderError) as excinfo:
         _raise_for_status(_premature_exit_response())
     assert str(excinfo.value) == (
@@ -2848,7 +2850,7 @@ def test_raise_for_status_premature_exit_survives_log_fetch_failure(monkeypatch)
     # A dead log stream must not mask the original ProviderError.
     import lilbee.providers.fleet.client as client_mod
 
-    def _refuse(method: str, url: str, timeout: float) -> object:
+    def _refuse(method: str, url: str, timeout: float, trust_env: bool) -> object:
         raise httpx.ConnectError("refused")
 
     monkeypatch.setattr(client_mod.httpx, "stream", _refuse)
@@ -5984,7 +5986,9 @@ def _log_stream_returning(monkeypatch, chunks: list[str]) -> None:
         def iter_text(self):
             yield from chunks
 
-    monkeypatch.setattr(client_mod.httpx, "stream", lambda method, url, timeout: _FakeStream())
+    monkeypatch.setattr(
+        client_mod.httpx, "stream", lambda method, url, timeout, trust_env: _FakeStream()
+    )
 
 
 @pytest.mark.parametrize("library", ["libfoo.so.3", "libgomp.so.1"])

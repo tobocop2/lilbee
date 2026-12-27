@@ -761,7 +761,12 @@ class TestAsk:
 
         monkeypatch.setattr(canary_serve.httpx, "post", _post)
         assert canary_serve._post("http://h:1", "/p", {"a": 1}) == {"ok": 1}
-        assert sent == {"url": "http://h:1/p", "json": {"a": 1}, "timeout": 600.0}
+        assert sent == {
+            "url": "http://h:1/p",
+            "json": {"a": 1},
+            "timeout": 600.0,
+            "trust_env": False,
+        }
 
     def test_each_embed_request_names_the_text_and_the_placeholder_model(
         self, monkeypatch: pytest.MonkeyPatch

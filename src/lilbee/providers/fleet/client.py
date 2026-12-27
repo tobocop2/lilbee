@@ -804,7 +804,7 @@ def _fetch_log_tail(url: str) -> str:
     chunks: list[str] = []
     with (
         contextlib.suppress(httpx.HTTPError),
-        httpx.stream("GET", url, timeout=_UPSTREAM_LOG_TIMEOUT_S) as stream,
+        httpx.stream("GET", url, timeout=_UPSTREAM_LOG_TIMEOUT_S, trust_env=False) as stream,
     ):
         for taken, chunk in enumerate(stream.iter_text(), start=1):
             # Bounded by chunk count, not by the tail size. llama-swap replays a
@@ -1636,6 +1636,7 @@ class LlamaServerClient:
             timeout=self._timeout,
             verify=_LOOPBACK_SSL_CONTEXT,
             transport=self._async_transport,
+            trust_env=False,
         )
 
     async def _post_until_closed(self, path: str, body: Mapping[str, Any]) -> None:
