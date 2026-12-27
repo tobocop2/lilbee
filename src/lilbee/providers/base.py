@@ -299,6 +299,10 @@ class WarmTimeoutError(ProviderError):
         self.wait_s = wait_s
 
 
+class EngineStalledError(WarmTimeoutError):
+    """An engine that was stopped because its load made no progress."""
+
+
 # The 400 message of a server that refuses a prompt longer than its window.
 _PROMPT_LENGTH_OVERFLOW = re.compile(r"Prompt sequence length is greater than \d+")
 

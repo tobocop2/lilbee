@@ -447,17 +447,22 @@ def run_sync_with_signal_cancel(
 
 
 def _wait_shown_on_stderr(chain: DetailedProgressCallback) -> DetailedProgressCallback:
-    """Wrap *chain* so the notice of a sync that waits for another prints to stderr.
+    """Wrap *chain* so a notice that the sync waits prints to stderr.
 
     stderr keeps stdout to the one JSON document in JSON mode.
     """
     from lilbee.runtime.console import PlainConsole
-    from lilbee.runtime.progress import EventType, ProgressEvent, SyncWaitEvent
+    from lilbee.runtime.progress import (
+        EngineLoadEvent,
+        EventType,
+        ProgressEvent,
+        SyncWaitEvent,
+    )
 
     err = PlainConsole(stderr=True)
 
     def _callback(event_type: EventType, data: ProgressEvent) -> None:
-        if event_type == EventType.SYNC_WAIT and isinstance(data, SyncWaitEvent):
+        if isinstance(data, SyncWaitEvent | EngineLoadEvent):
             err.print(data.message, style=theme.MUTED, soft_wrap=True)
         chain(event_type, data)
 

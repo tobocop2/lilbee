@@ -1754,6 +1754,10 @@ class Searcher:
             log.info("LLM intent route: %s for %r", parsed.aggregate.kind.value, question)
         return parsed
 
+    def retrieval_embeds(self, question: str) -> bool:
+        """Whether retrieval for *question* asks the embedding model. ``term:`` does not."""
+        return self._parse_structured_query(question).mode is not QueryMode.TERM
+
     def skip_retrieval(self) -> bool:
         """Whether this turn should bypass RAG: chat-only mode or no embedder."""
         return (

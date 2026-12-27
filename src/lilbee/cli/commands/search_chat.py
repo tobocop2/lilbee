@@ -41,6 +41,7 @@ from lilbee.cli.helpers import (
     auto_sync,
     is_interactive_terminal,
     json_output,
+    notice_while_embed_engine_loads,
     print_prefixed,
 )
 from lilbee.cli.log_routing import route_diagnostics_to_log_file
@@ -48,6 +49,7 @@ from lilbee.core.config import cfg
 from lilbee.core.health_warnings import warnings_payload
 from lilbee.core.text import strip_control_characters
 from lilbee.data.store import (
+    ChunkType,
     EmbeddingEngineChangedError,
     EmbeddingModelMismatchError,
     SearchScope,
@@ -239,11 +241,16 @@ def search(
 
     err = announce_cold_start(WorkerRole.EMBED, str(cfg.embedding_model))
     try:
-        report = get_services().searcher.search_report(
-            query,
-            top_k=min(top_k or cfg.top_k, _MAX_TOP_K),
-            chunk_type=scope_to_chunk_type(scope),
+        services = get_services()
+        uses_embedder = services.embedder.embedding_available() and (
+            services.searcher.retrieval_embeds(query)
         )
+        with notice_while_embed_engine_loads(uses_embedder=uses_embedder):
+            report = get_services().searcher.search_report(
+                query,
+                top_k=min(top_k or cfg.top_k, _MAX_TOP_K),
+                chunk_type=scope_to_chunk_type(scope),
+            )
         announce_ready(err, WorkerRole.EMBED)
     except EmbeddingModelMismatchError as exc:
         _exit_embedding_mismatch(exc)
@@ -321,6 +328,40 @@ def _prepare_ask(*, no_sync: bool) -> None:
         raise RuntimeError(SEARCH_NEEDS_EMBEDDER)
 
 
+def _answer(
+    question: str, chunk_type: ChunkType | None, answer_started: Callable[[], None]
+) -> None:
+    """Ask *question* and print the answer, as JSON or as a stream."""
+    if cfg.json_mode:
+        result = get_services().searcher.ask_raw(question, chunk_type=chunk_type)
+        json_output(
+            {
+                "command": "ask",
+                "question": question,
+                "answer": result.answer,
+                "sources": clean_results(result.sources, result.sources),
+                "cited_sources": clean_results(result.cited_sources, result.sources),
+                "retrieval_query": result.retrieval_query,
+                "dropped_sources": clean_results(result.dropped_sources, result.sources),
+                "warnings": warnings_payload(result.degraded),
+            }
+        )
+        return
+
+    err = announce_cold_start(WorkerRole.CHAT, str(cfg.chat_model))
+    stream = get_services().searcher.ask_stream(question, chunk_type=chunk_type)
+    first = True
+
+    def _on_first_token() -> None:
+        nonlocal first
+        if first:
+            answer_started()
+            announce_ready(err, WorkerRole.CHAT)
+            first = False
+
+    _print_answer_stream(stream, on_first_token=_on_first_token)
+
+
 def ask(
     ctx: typer.Context,
     question: str = typer.Argument(..., help="Question to ask"),
@@ -356,34 +397,10 @@ def ask(
     try:
         _prepare_ask(no_sync=no_sync)
         chunk_type = scope_to_chunk_type(scope)
-
-        if cfg.json_mode:
-            result = get_services().searcher.ask_raw(question, chunk_type=chunk_type)
-            json_output(
-                {
-                    "command": "ask",
-                    "question": question,
-                    "answer": result.answer,
-                    "sources": clean_results(result.sources, result.sources),
-                    "cited_sources": clean_results(result.cited_sources, result.sources),
-                    "retrieval_query": result.retrieval_query,
-                    "dropped_sources": clean_results(result.dropped_sources, result.sources),
-                    "warnings": warnings_payload(result.degraded),
-                }
-            )
-            return
-
-        err = announce_cold_start(WorkerRole.CHAT, str(cfg.chat_model))
-        stream = get_services().searcher.ask_stream(question, chunk_type=chunk_type)
-        first = True
-
-        def _on_first_token() -> None:
-            nonlocal first
-            if first:
-                announce_ready(err, WorkerRole.CHAT)
-                first = False
-
-        _print_answer_stream(stream, on_first_token=_on_first_token)
+        searcher = get_services().searcher
+        uses_embedder = not searcher.skip_retrieval() and searcher.retrieval_embeds(question)
+        with notice_while_embed_engine_loads(uses_embedder=uses_embedder) as answer_started:
+            _answer(question, chunk_type, answer_started)
     except EmbeddingModelMismatchError as exc:
         _exit_embedding_mismatch(exc)
     except (RuntimeError, ProviderError) as exc:

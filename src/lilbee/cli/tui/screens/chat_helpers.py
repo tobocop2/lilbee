@@ -356,6 +356,12 @@ def _show_concepts(reporter: ProgressReporter, data: ConceptEvent) -> None:
     reporter.update(int(data.done * 100 / data.total), data.status_text, indeterminate=False)
 
 
+_WAIT_NOTICES = {
+    EventType.SYNC_WAIT: msg.SYNC_WAITING,
+    EventType.ENGINE_LOAD: msg.SYNC_ENGINE_LOAD,
+}
+
+
 def build_add_progress_callback(reporter: ProgressReporter) -> DetailedProgressCallback:
     """Build the on_progress callback used by /add.
 
@@ -393,15 +399,15 @@ def build_add_progress_callback(reporter: ProgressReporter) -> DetailedProgressC
             embed_tick(data)
         elif event_type == EventType.CONCEPT_PROGRESS and isinstance(data, ConceptEvent):
             _show_concepts(reporter, data)
-        elif event_type == EventType.SYNC_WAIT:
-            _show_sync_wait(reporter)
+        elif notice := _WAIT_NOTICES.get(event_type):
+            _show_wait(reporter, notice)
 
     return on_progress
 
 
-def _show_sync_wait(reporter: ProgressReporter) -> None:
-    """Show on the task bar that this sync waits for another; the sync logs the full notice."""
-    reporter.update(0, msg.SYNC_WAITING, indeterminate=True)
+def _show_wait(reporter: ProgressReporter, notice: str) -> None:
+    """Show on the task bar what the sync waits for; the sync logs the full notice."""
+    reporter.update(0, notice, indeterminate=True)
 
 
 def build_sync_progress_callback(
@@ -443,8 +449,8 @@ def build_sync_progress_callback(
             embed_tick(data)
         elif event_type == EventType.CONCEPT_PROGRESS and isinstance(data, ConceptEvent):
             _show_concepts(reporter, data)
-        elif event_type == EventType.SYNC_WAIT:
-            _show_sync_wait(reporter)
+        elif notice := _WAIT_NOTICES.get(event_type):
+            _show_wait(reporter, notice)
         elif event_type == EventType.SYNC_DONE and isinstance(data, SyncDoneEvent):
             total = data.added + data.updated + data.removed
             reporter.update(100, msg.SYNC_STATUS_DONE.format(count=total), indeterminate=False)

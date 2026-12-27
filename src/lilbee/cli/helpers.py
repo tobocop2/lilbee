@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import sys
+import threading
 from collections.abc import Callable, Generator, Iterable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -31,6 +33,11 @@ from lilbee.providers.fleet.redact import redact_output
 from lilbee.runtime.asyncio_loop import run_main
 from lilbee.runtime.console import PlainConsole, styled
 from lilbee.runtime.lock import LibraryUnlockableError
+from lilbee.runtime.progress import (
+    ANY_ENGINE_LOAD_MESSAGE,
+    CHAT_LOAD_MESSAGE,
+    ENGINE_LOAD_NOTICE_S,
+)
 
 if TYPE_CHECKING:
     from lilbee.cli.sync import SyncStatus
@@ -115,6 +122,42 @@ def _follow_low_memory(err: PlainConsole) -> None:
     for running in low_memory_roles():
         say(running.notice)
     get_services().provider.add_low_memory_listener(on_short)
+
+
+@contextlib.contextmanager
+def notice_while_embed_engine_loads(*, uses_embedder: bool) -> Iterator[Callable[[], None]]:
+    """Say on stderr when the query inside runs long and the embedding engine is not ready.
+
+    The caller calls the yielded function when output starts, so no notice follows it.
+    """
+    from lilbee.app.services import get_services
+    from lilbee.providers.roles import WorkerRole
+    from lilbee.providers.warm_progress import is_active_warm
+
+    provider = get_services().provider
+    if not uses_embedder or provider.role_ready(WorkerRole.EMBED):
+        yield lambda: None
+        return
+
+    def say() -> None:
+        if provider.role_ready(WorkerRole.EMBED):
+            return
+        chat_loads = is_active_warm(provider.warm_progress())
+        message = CHAT_LOAD_MESSAGE if chat_loads else ANY_ENGINE_LOAD_MESSAGE
+        PlainConsole(stderr=True).print(message, style=theme.MUTED, soft_wrap=True)
+
+    notice = threading.Timer(ENGINE_LOAD_NOTICE_S, say)
+    notice.daemon = True
+    notice.start()
+
+    def stop() -> None:
+        notice.cancel()
+        notice.join()
+
+    try:
+        yield stop
+    finally:
+        stop()
 
 
 def announce_ready(err: PlainConsole | None, role: object) -> None:

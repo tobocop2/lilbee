@@ -872,7 +872,7 @@ def _readiness_state(
 
 
 class TestEngineReadiness:
-    _deadline = sm.health_check_timeout_s([_launch(WorkerRole.CHAT)]) + sm._BOOT_TIMEOUT_S
+    _deadline = sm.cold_load_wait_s([_launch(WorkerRole.CHAT)]) + sm._BOOT_TIMEOUT_S
 
     def _listing(self, monkeypatch: pytest.MonkeyPatch, *states: str) -> None:
         running = {"running": [{"model": f"m{i}", "state": s} for i, s in enumerate(states)]}
@@ -987,7 +987,7 @@ class TestEngineReadiness:
         state = sm.SwapState(
             pid=1, pgid=None, created_at=0.0, proxy_port=4100, launches=(heavy.to_state(),)
         )
-        slow = sm.health_check_timeout_s([heavy]) + sm._BOOT_TIMEOUT_S
+        slow = sm.cold_load_wait_s([heavy]) + sm._BOOT_TIMEOUT_S
         assert slow > self._deadline
         assert sm.engine_readiness(state, now=slow - 1) is sm.EngineReadiness.IDLE
         assert sm.engine_readiness(state, now=slow) is sm.EngineReadiness.FAILED
@@ -995,7 +995,7 @@ class TestEngineReadiness:
     def test_the_deadline_follows_the_recorded_read_rate(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # A record from a slow volume is not called failed while llama-swap still waits.
+        # A record from a slow volume is not called failed before its own load wait.
         self._listing(monkeypatch)
         slow_volume = InstanceLaunch(
             role=WorkerRole.CHAT,
@@ -1039,7 +1039,7 @@ class TestEngineReadiness:
         state = sm.SwapState(
             pid=1, pgid=None, created_at=0.0, proxy_port=4100, launches=({"role": "chat"},)
         )
-        ceiling = sm.health_check_timeout_s([]) + sm._BOOT_TIMEOUT_S
+        ceiling = sm.cold_load_wait_s([]) + sm._BOOT_TIMEOUT_S
         assert sm.engine_readiness(state, now=ceiling - 1) is sm.EngineReadiness.IDLE
         assert sm.engine_readiness(state, now=ceiling) is sm.EngineReadiness.FAILED
 
@@ -3957,7 +3957,7 @@ class TestLaunchGate:
             tmp_path, monkeypatch, _pinned_launch(WorkerRole.EMBED, "0"), peers=[chat]
         )
         config = json.loads(mgr._config_path.read_text(encoding="utf-8"))
-        assert config["healthCheckTimeout"] == 120 + 600
+        assert config["healthCheckTimeout"] == 2 * 3600
 
     def test_the_wait_for_peers_is_recorded_so_a_binder_does_not_call_the_engine_failed_early(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -3968,9 +3968,9 @@ class TestLaunchGate:
         )
         state = sm._load_state(_own_state_path(tmp_path / "private"))
         assert state is not None
-        assert state.peer_wait_s == 600
+        assert state.peer_wait_s == 3600
         alone = dataclasses.replace(state, peer_wait_s=0)
-        assert sm.start_limit_s(state) - sm.start_limit_s(alone) == 600
+        assert sm.start_limit_s(state) - sm.start_limit_s(alone) == 3600
         mgr.shutdown()
 
     def test_a_start_without_peers_records_no_wait(

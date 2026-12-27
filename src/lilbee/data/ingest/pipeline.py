@@ -127,12 +127,17 @@ from lilbee.data.types import (
     _IngestResult,
     failed_page_messages,
 )
-from lilbee.providers.base import ProviderError, ProviderErrorKind, WarmTimeoutError
+from lilbee.providers.base import (
+    EngineStalledError,
+    ProviderError,
+    ProviderErrorKind,
+    WarmTimeoutError,
+)
 from lilbee.providers.fleet.gpu_stats import DeviceLike
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.truncation import cut_inputs_in_scope, one_truncation_warning
 from lilbee.runtime.asyncio_loop import is_executor_shutdown
-from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
+from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError, stop_waits_on
 from lilbee.runtime.console import PlainConsole, ProgressDisplay, live_progress
 from lilbee.runtime.cpu import available_cpu_count, cpu_quota
 from lilbee.runtime.lock import (
@@ -143,11 +148,14 @@ from lilbee.runtime.lock import (
     sync_wait_message,
 )
 from lilbee.runtime.progress import (
+    ENGINE_LOAD_MESSAGE,
+    ENGINE_LOAD_NOTICE_S,
     BatchProgressEvent,
     BatchStatus,
     ConceptEvent,
     DetailedProgressCallback,
     EmbedEvent,
+    EngineLoadEvent,
     EventType,
     ExtractEvent,
     FileDoneEvent,
@@ -1120,6 +1128,8 @@ _ENGINE_SILENT = "the model engine failed without a message"
 _RETRY_REASON_LIMIT = 200
 # The text a rebuild embeds once to prove the embedder answers before it drops an index.
 _REBUILD_PROBE = "lilbee"
+# How often the wait for that check reads the cancel.
+_CHECK_POLL_S = 0.2
 # The chunk settings in force when the running sync started. Each sync sets it before
 # it chunks, and the ingest threads copy it, so the index records the settings the
 # sync cut with, not the ones a settings change made current before the write.
@@ -1542,6 +1552,34 @@ def _scan_corpus(
     return _ScannedCorpus(scan, existing_sources, ignored, refused, moves)
 
 
+async def _await_embedding_model(
+    on_progress: DetailedProgressCallback, cancel: CancelSignal | None
+) -> None:
+    """Require the embedding model, and report a check that waits for the engine to load.
+
+    A cancel ends the wait, and tells the check in its thread to stop waiting too.
+    """
+    stop = _StreamStop(cancel)
+    with stop_waits_on(stop):
+        check = ingest_thread_future(_require_embedding_model)
+    # An abandoned check still ends with an error that nothing else reads.
+    check.add_done_callback(lambda done: done.cancelled() or done.exception())
+    loop = asyncio.get_running_loop()
+    notice_at: float | None = loop.time() + ENGINE_LOAD_NOTICE_S
+    poll_s = min(_CHECK_POLL_S, ENGINE_LOAD_NOTICE_S)
+    try:
+        while not stop.is_set() and not (await asyncio.wait([check], timeout=poll_s))[0]:
+            if notice_at is not None and loop.time() >= notice_at:
+                notice_at = None
+                on_progress(EventType.ENGINE_LOAD, EngineLoadEvent(message=ENGINE_LOAD_MESSAGE))
+        # The check gives up on a cancel too; its error must not replace the cancel.
+        if stop.is_set():
+            raise asyncio.CancelledError
+        await check
+    finally:
+        stop.close()
+
+
 def _require_embedding_model() -> None:
     """Refuse ingest without an embedding model, or with a window smaller than one chunk.
 
@@ -1566,6 +1604,8 @@ def _require_embedding_model() -> None:
     # read sends no request, since any request starts the same slow launch again.
     try:
         count_embed_tokens("\n")
+    except EngineStalledError:
+        raise
     except WarmTimeoutError as exc:
         check_embed_window(known_only=True)
         config = active_config()
@@ -1951,7 +1991,7 @@ async def _sync(
             from lilbee.providers.fleet.ingest_warmth import keep_fleet_warm
 
             with keep_fleet_warm():
-                await to_ingest_thread(_require_embedding_model)
+                await _await_embedding_model(on_progress, cancel)
                 await ingest_stream(
                     _chain_plan_batches(first, plan_batches),
                     added,
