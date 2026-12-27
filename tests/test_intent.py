@@ -550,3 +550,15 @@ class TestCountTermMentions:
 
     def test_count_chunks(self, store):
         assert store.count_chunks() == 4
+
+
+def test_the_two_count_checks_end_with_the_question_and_share_the_examples() -> None:
+    from lilbee.retrieval.query.intent import total_sources_checks
+
+    turns, single = total_sources_checks("How long does the glaze dry?")
+    assert turns[-1] == {"role": "user", "content": "Question: How long does the glaze dry?"}
+    assert [m["role"] for m in turns[:2]] == ["user", "assistant"]
+    assert len(single) == 1
+    assert single[0]["content"].endswith("Question: How long does the glaze dry?\nAnswer:")
+    for message in turns[1:-1:2]:
+        assert message["content"] in {"yes", "no"}

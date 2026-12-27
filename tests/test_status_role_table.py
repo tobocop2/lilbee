@@ -80,6 +80,7 @@ class Engines:
         self.clients = {role: self._client(role) for role in ROLES}
         monkeypatch.setattr(self.provider, "_acquire_engine", self._acquire)
         monkeypatch.setattr(self.provider, "_read_reports", lambda role, clients: None)
+        monkeypatch.setattr(self.provider, "embed_train_window", lambda: None)
         monkeypatch.setattr(self.provider, "_prewarm_chat_weights", lambda: None)
         monkeypatch.setattr(self.provider, "_serve_vision_on_request", lambda: None)
         monkeypatch.setattr(prov_mod, "_warm_role", self._warm)

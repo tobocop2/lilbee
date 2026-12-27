@@ -1192,7 +1192,10 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         int,
         nullable=False,
         group=SettingGroup.INGEST,
-        help_text="Document chunk size in tokens (changes invalidate the index)",
+        help_text=(
+            "Document chunk size in tokens (changes invalidate the index). "
+            "Unset, it shrinks to fit a small embedding model"
+        ),
     ),
     "chunk_overlap": SettingDef(
         int,

@@ -12,10 +12,9 @@ from typing import Any
 
 from tree_sitter_language_pack import ProcessConfig, detect_language, process
 
-from lilbee.core.config import cfg
 from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN
 
-from .chunk import chunk_text, count_embed_tokens, token_budget
+from .chunk import chunk_text, chunk_tokens, count_embed_tokens, token_budget
 
 log = logging.getLogger(__name__)
 
@@ -179,9 +178,9 @@ def chunk_code(file_path: Path, source_name: str | None = None) -> list[CodeChun
     try:
         config = ProcessConfig(
             lang,
-            # tree-sitter's chunk_max_size is bytes; cfg.chunk_size is tokens,
+            # tree-sitter's chunk_max_size is bytes; the chunk size is tokens,
             # so convert with the same char budget the text path uses.
-            chunk_max_size=cfg.chunk_size * PROSE_CHARS_PER_TOKEN,
+            chunk_max_size=chunk_tokens() * PROSE_CHARS_PER_TOKEN,
         )
         # The first parse of a language downloads its parser.
         result = process(source_text, config)

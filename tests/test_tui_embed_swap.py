@@ -159,6 +159,7 @@ def services() -> Iterator[mock.MagicMock]:
     fake = mock.MagicMock()
     fake.hf_client = make_hf_client()
     fake.store.has_chunks.return_value = True
+    fake.provider.embed_train_window.return_value = None
     _index_built_by(fake, _OLD)
     set_services(fake)
     with mock.patch("lilbee.cli.tui.widgets.model_pick.get_services", return_value=fake):
