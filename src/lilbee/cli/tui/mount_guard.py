@@ -1,9 +1,9 @@
 """Skip a node's deferred work when its children do not exist.
 
-Once the app is exiting, Textual mounts none of the children a compose
-yields but still sends Mount. It also runs a ``call_after_refresh`` callback
-after the screen of the node is closed. A handler that queries the children
-then raises ``NoMatches``, and the app stops with a traceback.
+Once the app exits or shuts down, or the node is being removed, Textual leaves
+a compose unfinished but still sends Mount. It also runs a ``call_after_refresh``
+callback after the screen of the node is closed. A handler that queries the
+children then raises ``NoMatches``, and the app stops with a traceback.
 """
 
 from __future__ import annotations
@@ -39,17 +39,22 @@ class CallWhileOpen(MessagePump):
 
 
 class MountWhenAttached(MessagePump):
-    """Deliver Mount and ScreenResume only while the node is attached to a running app.
+    """Deliver Mount and ScreenResume only to a node that stays in a running app.
 
-    ``is_attached`` is False once the app exits, so the mount and resume handlers
-    of a subclass, and the work they schedule, run only when its children exist.
+    The mount and resume handlers of a subclass, and the work they schedule, then
+    run only when its children exist.
     """
 
     async def on_event(self, event: events.Event) -> None:
         # Both events arrive through the one message hook, so their types pick them out.
-        if isinstance(event, (events.Mount, events.ScreenResume)) and not self.is_attached:
+        if isinstance(event, (events.Mount, events.ScreenResume)) and not self._stays():
             return
         await super().on_event(event)
+
+    def _stays(self) -> bool:
+        # A shutdown with no exit() stops the app, and a removal marks the subtree as pruning.
+        # Every subclass is a widget.
+        return self.is_attached and self.app.is_running and not cast(Widget, self)._pruning
 
 
 class GuardedSelect(MountWhenAttached, Select[_T]):
