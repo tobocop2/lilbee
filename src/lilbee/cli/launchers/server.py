@@ -106,6 +106,7 @@ def _probe_health(port: int) -> dict[str, object] | None:
             f"http://{LOOPBACK}:{port}{_HEALTH_PATH}",
             timeout=_HEALTH_PROBE_TIMEOUT_S,
             headers={"Authorization": f"Bearer {token}"},
+            trust_env=False,
         )
     except httpx.HTTPError:
         return None

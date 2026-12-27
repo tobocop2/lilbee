@@ -13,6 +13,8 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from lilbee.cli.launchers import server as launcher
+from lilbee.cli.launchers.warm_render import render_warm
 from lilbee.providers.base import WorkerRole
 from lilbee.providers.fleet.client import LlamaServerClient, _fetch_log_tail
 from lilbee.providers.fleet.engines import canary_serve
@@ -104,6 +106,20 @@ def test_the_canary_health_wait_skips_the_proxy(
 
 def test_a_canary_request_skips_the_proxy(engine: _Engine) -> None:
     assert canary_serve._post(engine.url, "/v1/embeddings", {}) == {"ok": True}
+
+
+def test_the_server_health_check_skips_the_proxy(
+    engine: _Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(launcher, "_session_token", lambda: "token")
+
+    assert launcher._probe_health(engine.port) == {"ok": True}
+
+
+def test_the_warm_stream_skips_the_proxy(engine: _Engine) -> None:
+    # False: the stream opened and ended with no ready event. None would mean it never opened.
+    assert render_warm(engine.url, 5.0) is False
+    assert engine.paths == ["/api/warm/stream"]
 
 
 def test_the_launch_gate_health_check_skips_the_proxy(
