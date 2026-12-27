@@ -21,7 +21,7 @@ from lilbee.cli.tui.screens.catalog import (
     _shown_children,
     _shown_sections,
 )
-from lilbee.cli.tui.screens.catalog_grouping import sort_installed
+from lilbee.cli.tui.screens.catalog_grouping import PICKS_SECTION_HEADING, sort_installed
 from lilbee.cli.tui.screens.catalog_utils import (
     TAB_CHAT,
     TAB_LIBRARY,
@@ -675,14 +675,29 @@ async def test_library_rows_that_land_in_list_view_focus_no_grid(manager, monkey
         assert not isinstance(screen.focused, ModelGrid)
 
 
+def _cursor_heading(screen: CatalogScreen) -> str | None:
+    """The heading of the focused grid that has a highlighted card."""
+    grid = screen.focused
+    if not isinstance(grid, ModelGrid) or grid.highlighted is None:
+        return None
+    return grid.name
+
+
 async def test_library_refresh_leaves_another_tab_on_screen(cloud) -> None:
     async with _library(list_view=False) as (pilot, screen):
         tabs = screen.query_one("#catalog-tabs", TabbedContent)
         await pilot.press("2")
         assert await wait_until(pilot, lambda: tabs.active == TAB_CHAT, timeout=10.0)
+        # The tab takes its cursor after the key press, and "j" leaves the one-card grid by
+        # a message and a queued focus.
+        assert await wait_until(
+            pilot, lambda: _cursor_heading(screen) == PICKS_SECTION_HEADING, timeout=10.0
+        )
         await pilot.press("j")
+        assert await wait_until(
+            pilot, lambda: _cursor_heading(screen) == msg.HEADING_INSTALLED, timeout=10.0
+        )
         focused = screen.focused
-        assert isinstance(focused, ModelGrid)
         cloud[0] = []
         await _refresh_cloud(pilot, cloud)
         assert "gpt-4o" not in _grid_rows(screen)
