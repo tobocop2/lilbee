@@ -1,4 +1,4 @@
-.PHONY: setup mutation-pr coverage-gate lint license-check lint-shell test-shell format format-check typecheck test test-ci test-ci-split test-ci-serial test-workflows test-integration test-presets imports-check fuzz-smoke engine-archs engine-pins docs-settings docs-formats check clean install demo demo-prep demo-publish build release promote release-promote docs docs-api docs-site site site-serve site-tar dns-setup qa-pod-volume qa-pod-up qa-pod-logs qa-pod-down
+.PHONY: setup mutation-pr coverage-gate lint license-check lint-shell test-shell format format-check typecheck test test-ci test-ci-split test-ci-serial test-workflows test-integration test-presets test-e2e-recorded imports-check fuzz-smoke engine-archs engine-pins docs-settings docs-formats check clean install demo demo-prep demo-publish build release promote release-promote docs docs-api docs-site site site-serve site-tar dns-setup qa-pod-volume qa-pod-up qa-pod-logs qa-pod-down
 
 lint: lint-shell
 	uv run ruff check src/ tests/ tools/qa/ scripts/qa/ tools/readme_media.py tools/gen_settings_reference.py tools/gen_formats_table.py tools/pack_manifest.py tools/write_pack_manifest.py tools/apply_pack_manifests.py tools/gen_engine_pins.py tools/bump_engine_pins.py tools/fetch_engine_tools.py tools/wheel-build/collect_npm_licences.py tools/unpublished_packs.py tools/build_wheel_indexes.py tools/check_pack_licences.py tools/wheel-build/metal_floor.py tools/wheel-build/llama_cuda_notice.py tools/wheel-build/pack_archive.py hatch_build.py scripts/mutation_pr.py scripts/check_shards.py scripts/tessdata.py
@@ -140,6 +140,11 @@ test-integration:
 # It is offline and takes about a minute, so the local gate runs it by name.
 test-presets:
 	uv run pytest tests/integration/test_preset_fixtures.py -v $(XDIST)
+
+# The scenarios that replay recorded Hub answers, against this checkout. They need tmux and a
+# UTF-8 locale. LILBEE_E2E_SCENARIO narrows the run; LILBEE_E2E_HUB_RECORD=1 records what is missing.
+test-e2e-recorded:
+	LILBEE_E2E_INSTALL=source uv run pytest tests/e2e/test_scenarios_run.py -m recorded_hub -v -rs $(XDIST)
 
 fuzz-smoke:  ## Seeded adversarial TUI fuzz, fixed seeds (deterministic, CI-sized)
 	uv run python scripts/qa/tui_fuzz.py smoke

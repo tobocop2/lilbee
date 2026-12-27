@@ -43,6 +43,7 @@ uv sync --extra providers     # Install dependencies; make check needs the provi
 make check                    # Run all checks: lint, license-check, format, typecheck, test, test-presets (same as CI)
 make test                     # Tests with coverage
 make test-presets             # Preset fixture replay
+make test-e2e-recorded        # End-to-end scenarios against recorded Hub answers (needs tmux)
 make lint                     # Ruff linting
 make license-check            # Fail on a GPL or AGPL package in uv.lock (needs the network and Python 3.12)
 make typecheck                # Mypy

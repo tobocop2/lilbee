@@ -32,8 +32,8 @@ def request(flow: http.HTTPFlow) -> None:
     if answer is None:
         if RECORD:
             return
-        _report(f"no recorded answer: {flow.request.method} {flow.request.pretty_url}")
-        flow.response = http.Response.make(404, b"", {"x-error-message": "no recorded answer"})
+        _report(f"{hub_store.NO_ANSWER}: {flow.request.method} {flow.request.pretty_url}")
+        flow.response = http.Response.make(404, b"", {"x-error-message": hub_store.NO_ANSWER})
         return
     body = b"" if flow.request.method == "HEAD" else answer.body
     flow.metadata[REPLAYED] = True

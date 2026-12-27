@@ -260,6 +260,7 @@ markers = [
     "no_mutation_copy: skip under a mutation run, where the tests run in a copy of the tree that lacks the files, signals or time the test needs",
     "fleet_warm_up: the test runs a real fleet warm-up thread and joins it itself",
     "e2e: drives an installed lilbee end to end; runs only when LILBEE_E2E_INSTALL is set",
+    "recorded_hub: an end-to-end scenario that replays recorded Hub answers",
 ]
 
 [tool.coverage.run]

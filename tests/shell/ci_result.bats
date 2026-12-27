@@ -107,7 +107,7 @@ job_needs() {
 @test "ci-result decides with this script and requires the path filter to succeed" {
   run yq -r '.jobs["ci-result"].steps[] | select(.run != null) | .run' "${CI}"
   expected=$(printf '%s ' 'bash scripts/ci_result.sh changes' \
-    "\${{ needs.changes.outputs.code == 'true' && 'test-shard coverage npm-launcher claude-plugin fuzz-smoke integration' || '' }}" \
+    "\${{ needs.changes.outputs.code == 'true' && 'test-shard coverage npm-launcher claude-plugin fuzz-smoke integration e2e-recorded' || '' }}" \
     "\${{ (needs.changes.outputs.code == 'true' || needs.changes.outputs.workflows == 'true') && 'lint shell' || '' }}" \
     "\${{ needs.changes.outputs.workflows == 'true' && needs.changes.outputs.code != 'true' && 'workflow-tests' || '' }}" \
     "\${{ needs.changes.outputs.flake == 'true' && 'flake' || '' }}" \
@@ -172,6 +172,7 @@ path_group() {
     "claude-plugin=needs.changes.outputs.code == 'true'" \
     "fuzz-smoke=needs.changes.outputs.code == 'true'" \
     "workflow-tests=needs.changes.outputs.workflows == 'true' && needs.changes.outputs.code != 'true'" \
+    "e2e-recorded=needs.changes.outputs.code == 'true'" \
     "test-shard=needs.changes.outputs.code == 'true'" \
     "coverage=\${{ !cancelled() && needs.changes.outputs.code == 'true' }}" \
     "integration=needs.changes.outputs.code == 'true'" \
@@ -190,11 +191,11 @@ path_group() {
   [ "$output" = "${cancel}" ]
 }
 
-@test "a skipped shard job or coverage job fails the gate" {
+@test "a skipped shard, coverage or recorded scenario job fails the gate" {
   local job
-  for job in test-shard coverage; do
-    NEEDS_JSON="$(needs changes:success test-shard:success coverage:success "${job}:skipped")" \
-      run bash "${SCRIPT}" changes test-shard coverage
+  for job in test-shard coverage e2e-recorded; do
+    NEEDS_JSON="$(needs changes:success test-shard:success coverage:success e2e-recorded:success "${job}:skipped")" \
+      run bash "${SCRIPT}" changes test-shard coverage e2e-recorded
     [ "$status" -eq 1 ]
     [[ "$output" == *"${job}"* ]]
   done
@@ -216,6 +217,16 @@ path_group() {
   [[ "$output" == *$'else\n  make test-ci SHARDS="${SHARD_COUNT}" SHARD=${{ matrix.shard }}\nfi'* ]]
   run yq -r "${step} | .env.LILBEE_TEST_STALL_SUDO" "${CI}"
   [ "$output" = "\${{ runner.os == 'Linux' && '1' || '' }}" ]
+}
+
+@test "the recorded scenario job installs tmux, sets a UTF-8 locale and runs the make target" {
+  local job='.jobs["e2e-recorded"].steps[]'
+  run yq -r "${job} | select(.name == \"Install tmux\") | .run" "${CI}"
+  [[ "$output" == *"apt-get install -y tmux"* ]]
+  run yq -r "${job} | select(.name == \"Run the recorded scenarios\") | .run + \"|\" + .env.LANG" "${CI}"
+  [ "$output" = "make test-e2e-recorded|C.UTF-8" ]
+  run grep -A1 '^test-e2e-recorded:' "${REPO_ROOT}/Makefile"
+  [[ "$output" == *"LILBEE_E2E_INSTALL=source"*"-m recorded_hub"* ]]
 }
 
 # GitHub runs none of these on a pull request that could show the race, so the option is pinned.

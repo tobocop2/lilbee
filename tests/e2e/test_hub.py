@@ -99,10 +99,10 @@ def test_the_hub_starts_its_proxy_and_gives_the_environment_that_reaches_it(
     fake.write_text(FAKE_PROXY, encoding="utf-8")
     monkeypatch.setattr(hub, "PROXY_COMMAND", (sys.executable, str(fake)))
     monkeypatch.setenv("HF_TOKEN", "from-the-shell")
-    with hub.RecordedHub(tmp_path / "work") as recorded:
+    with hub.RecordedHub("unit:hub", tmp_path / "work") as recorded:
         env = recorded.env
         recorded.check()
-    with hub.RecordedHub(tmp_path / "work") as again:
+    with hub.RecordedHub("unit:hub", tmp_path / "work") as again:
         second = again.env
     assert env["HTTPS_PROXY"].startswith("http://127.0.0.1:")
     assert env["NO_PROXY"] == "127.0.0.1,localhost"
@@ -123,20 +123,23 @@ def test_a_proxy_that_ends_at_start_fails_the_run_with_its_output(
     broken = (sys.executable, "-c", "print('no proxy here'); raise SystemExit(1)")
     monkeypatch.setattr(hub, "PROXY_COMMAND", broken)
     with pytest.raises(StepFailure, match="did not start: no proxy here"):
-        hub.RecordedHub(tmp_path / "work").__enter__()
+        hub.RecordedHub("unit:hub", tmp_path / "work").__enter__()
 
 
 def test_a_request_with_no_recorded_answer_fails_the_check_with_its_url(tmp_path: Path) -> None:
-    recorded = hub.RecordedHub(tmp_path)
+    recorded = hub.RecordedHub("unit:hub", tmp_path)
     (tmp_path / "hub-failures.txt").write_text(
         f"no recorded answer: GET {LISTING}\n" * 2, encoding="utf-8"
     )
     with pytest.raises(StepFailure) as failure:
         recorded.check()
-    assert str(failure.value) == f"the recorded Hub: no recorded answer: GET {LISTING}"
+    lost = (
+        f"the recorded Hub of unit:hub: no recorded answer: GET {LISTING}; to record it, run: "
+        "make test-e2e-recorded LILBEE_E2E_HUB_RECORD=1 LILBEE_E2E_SCENARIO=unit:hub"
+    )
+    assert str(failure.value) == lost
     with pytest.raises(StepFailure) as both:
         recorded.check(StepFailure("step 3 failed"))
-    lost = f"the recorded Hub: no recorded answer: GET {LISTING}"
     assert str(both.value) == f"step 3 failed; {lost}"
 
 
@@ -146,7 +149,7 @@ class _Hub:
     env: ClassVar[dict[str, str]] = {"HTTPS_PROXY": "http://proxy"}
     checked: ClassVar[list[Path]] = []
 
-    def __init__(self, work: Path) -> None:
+    def __init__(self, scenario_id: str, work: Path) -> None:
         self.work = work
 
     def __enter__(self) -> _Hub:
@@ -323,3 +326,25 @@ def test_only_scenarios_that_pull_weights_take_the_live_hub() -> None:
         "new-user:empty-library-to-answer",
         "tui-catalog-toggle:card-enter",
     }
+
+
+def test_an_answer_that_was_not_kept_gives_no_record_command(tmp_path: Path) -> None:
+    recorded = hub.RecordedHub("unit:hub", tmp_path)
+    (tmp_path / "hub-failures.txt").write_text(f"not recorded: GET {LISTING}", encoding="utf-8")
+    with pytest.raises(StepFailure) as failure:
+        recorded.check()
+    assert str(failure.value) == f"the recorded Hub of unit:hub: not recorded: GET {LISTING}"
+
+
+def test_the_recorded_hub_mark_follows_what_a_scenario_is() -> None:
+    by_id = {s.id: s for s in load_scenarios()}
+
+    def marked(scenario_id: str) -> bool:
+        param = test_scenarios_run._param(by_id[scenario_id])
+        return any(m.name == "recorded_hub" for m in param.marks)
+
+    assert marked("cli-options:validation")
+    assert not marked("cli-models:chat")
+    cells = [s.id for s in by_id.values() if s.recipe is not None]
+    assert cells
+    assert not any(marked(cell) for cell in cells)
