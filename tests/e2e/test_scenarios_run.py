@@ -20,11 +20,11 @@ from tests.e2e.driver import (
     scenario_folder_name,
 )
 from tests.e2e.hub import RecordedHub
+from tests.e2e.hub_store import SCENARIO_ENV
 from tests.e2e.scenarios import HubSource, Scenario, ScenarioError, load_scenarios
 
 INSTALL_ENV = "LILBEE_E2E_INSTALL"
 FROZEN_ENV = "LILBEE_E2E_FROZEN"
-SCENARIO_ENV = "LILBEE_E2E_SCENARIO"
 OUT_ENV = "LILBEE_E2E_OUT"
 SCENARIO_TIMEOUT = 5400
 # Stand-ins for the models a recorded scenario lists as installed: manifests and 4-byte blobs.

@@ -25,7 +25,14 @@ from types import TracebackType
 
 import certifi
 
-from tests.e2e.hub_store import DIR_ENV, FAILURES_ENV, HUB_HOSTS, NO_ANSWER, RECORD_ENV
+from tests.e2e.hub_store import (
+    DIR_ENV,
+    FAILURES_ENV,
+    HUB_HOSTS,
+    NO_ANSWER,
+    RECORD_ENV,
+    SCENARIO_ENV,
+)
 from tests.e2e.scenarios import FIXTURE_DIR, HERE
 from tests.e2e.terminal import POLL_PAUSE, StepFailure
 
@@ -153,7 +160,7 @@ class RecordedHub:
         if any(line.startswith(NO_ANSWER) for line in lines):
             message += (
                 f"; to record it, run: make {RECORD_TARGET} {RECORD_ENV}=1 "
-                f"LILBEE_E2E_SCENARIO={self._scenario_id}"
+                f"{SCENARIO_ENV}={self._scenario_id}"
             )
         if failure is not None:
             message = f"{failure}; {message}"

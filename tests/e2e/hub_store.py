@@ -18,6 +18,8 @@ from urllib.parse import urlsplit
 DIR_ENV = "LILBEE_E2E_HUB_DIR"
 FAILURES_ENV = "LILBEE_E2E_HUB_FAILURES"
 RECORD_ENV = "LILBEE_E2E_HUB_RECORD"
+# Narrows a run to the scenarios whose ids match it.
+SCENARIO_ENV = "LILBEE_E2E_SCENARIO"
 # How the failure line of a request with no recorded answer starts.
 NO_ANSWER = "no recorded answer"
 # The hosts whose requests the proxy answers from the folder, as a regular expression.
