@@ -312,5 +312,6 @@ def test_only_scenarios_that_pull_weights_take_the_live_hub() -> None:
         "failure:cancelled-download",
         "failure:first-run",
         "failure:full-disk",
+        "new-user:empty-library-to-answer",
         "tui-catalog-toggle:card-enter",
     }

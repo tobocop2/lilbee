@@ -52,6 +52,7 @@ WATCH_KEYS = frozenset({"argv", "contains"})
 TUI_STEP_KEYS = frozenset(
     {
         "kind",
+        "name",
         "argv",
         "keys",
         "wait_for",
@@ -186,6 +187,8 @@ class Step:
     route: str = ""
     body: dict[str, Any] | None = None
     status: int = 200
+    # What the step does, said in its failure.
+    name: str = ""
     keys: tuple[str, ...] = ()
     wait_for: str = ""
     # Send the keys only once `wait_for` is off the screen: an earlier notice holds the same text.
@@ -380,6 +383,7 @@ def _tui_step(raw: dict[str, Any], where: str) -> Step:
         raise ScenarioError(f"{where}: until_gone needs keys and no wait_for")
     return Step(
         kind=StepKind.TUI,
+        name=str(raw.get("name", "")),
         argv=_strings(raw.get("argv", []), f"{where}.argv"),
         keys=keys,
         wait_for=wait_for,

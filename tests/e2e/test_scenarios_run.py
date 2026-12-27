@@ -17,16 +17,23 @@ from tests.e2e.driver import (
     scenario_folder_name,
 )
 from tests.e2e.hub import RecordedHub
-from tests.e2e.scenarios import HubSource, Scenario, load_scenarios
+from tests.e2e.scenarios import HubSource, Scenario, ScenarioError, load_scenarios
 
 INSTALL_ENV = "LILBEE_E2E_INSTALL"
 FROZEN_ENV = "LILBEE_E2E_FROZEN"
 SCENARIO_ENV = "LILBEE_E2E_SCENARIO"
 OUT_ENV = "LILBEE_E2E_OUT"
 SCENARIO_TIMEOUT = 5400
-WANTED = os.environ.get(SCENARIO_ENV, "*")
 
 pytestmark = pytest.mark.e2e
+
+
+def _selected(scenarios: tuple[Scenario, ...], wanted: str | None) -> list[Scenario]:
+    """The scenarios a selection names; a named selection that matches none is an error."""
+    selected = [s for s in scenarios if fnmatchcase(s.id, wanted or "*")]
+    if wanted and not selected:
+        raise ScenarioError(f"{SCENARIO_ENV}={wanted!r} matches no scenario")
+    return selected
 
 
 def _install() -> Install:
@@ -34,7 +41,8 @@ def _install() -> Install:
     if kind == "source":
         return Install.source()
     if kind == "frozen":
-        return Install.frozen(Path(os.environ[FROZEN_ENV]))
+        # Resolved: the driver starts the executable from the data folder.
+        return Install.frozen(Path(os.environ[FROZEN_ENV]).resolve())
     pytest.skip(f"set {INSTALL_ENV} to source or frozen to run the scenarios")
 
 
@@ -56,7 +64,7 @@ def _run(scenario: Scenario, install: Install, out: Path) -> None:
 @pytest.mark.timeout(SCENARIO_TIMEOUT)
 @pytest.mark.parametrize(
     "scenario",
-    [s for s in load_scenarios() if fnmatchcase(s.id, WANTED)],
+    _selected(load_scenarios(), os.environ.get(SCENARIO_ENV)),
     ids=lambda s: s.id,
 )
 def test_scenario(scenario: Scenario, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

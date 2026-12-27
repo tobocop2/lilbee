@@ -339,6 +339,15 @@ def test_the_terminal_environment_keeps_the_windows_variables_that_a_process_nee
     )
 
 
+def test_the_terminal_environment_passes_the_hub_token_only_when_one_is_set(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("HF_TOKEN", "hf_unit")
+    assert tui_env(tmp_path)["HF_TOKEN"] == "hf_unit"
+    monkeypatch.delenv("HF_TOKEN")
+    assert "HF_TOKEN" not in tui_env(tmp_path)
+
+
 @needs_tmux
 def test_a_wait_text_that_was_already_on_the_screen_does_not_end_the_wait(tmp_path: Path) -> None:
     install = Install(Target.SOURCE, Path(CAT))
@@ -694,6 +703,58 @@ def test_a_known_gap_step_whose_text_shows_in_another_case_fails(tmp_path: Path)
     in_the_check = replace(gap, wait_for="", keys=("Enter",), screen_contains=("CANCELLED",))
     with pytest.raises(StepFailure, match="waits for 'CANCELLED'"):
         run_scenario(_scenario(shows, in_the_check, end), install, tmp_path / "checked")
+
+
+@needs_tmux
+def test_a_step_after_an_exit_starts_the_program_again(tmp_path: Path) -> None:
+    install = Install(Target.SOURCE, Path(CAT))
+    typed = Step(kind=StepKind.TUI, keys=("literal:before", "Enter"), wait_for="before")
+    end = Step(kind=StepKind.TUI, keys=("C-d",), exited=True, timeout=10)
+    again = Step(
+        kind=StepKind.TUI,
+        keys=("literal:after", "Enter"),
+        wait_for="after",
+        screen_not_contains=("before",),
+        timeout=10,
+    )
+    run_scenario(_scenario(typed, end, again), install, tmp_path)
+    shown = (tmp_path / "unit_driver" / "3.screen.txt").read_text(encoding="utf-8")
+    assert "after" in shown
+
+
+@needs_tmux
+def test_a_failed_step_names_itself_and_keeps_the_last_screen(tmp_path: Path) -> None:
+    install = Install(Target.SOURCE, Path(CAT))
+    missing = Step(
+        kind=StepKind.TUI, name="add-pdf", keys=("literal:x",), wait_for="never", timeout=1
+    )
+    with pytest.raises(StepFailure, match=r"step 1 \(add-pdf\): 'never' is not on the screen"):
+        run_scenario(_scenario(missing), install, tmp_path / "wait")
+    stays = Step(kind=StepKind.TUI, name="quit", keys=("literal:shown",), exited=True, timeout=1)
+    with pytest.raises(StepFailure, match=r"step 1 \(quit\): the TUI is still running"):
+        run_scenario(_scenario(stays), install, tmp_path / "exit")
+    kept = (tmp_path / "exit" / "unit_driver" / "1.screen.txt").read_text(encoding="utf-8")
+    assert "shown" in kept
+
+
+@needs_tmux
+def test_a_key_of_a_tui_step_names_the_corpus_folder(tmp_path: Path) -> None:
+    install = Install(Target.SOURCE, Path(CAT))
+    corpus = tmp_path / "docs"
+    corpus.mkdir()
+    step = Step(
+        kind=StepKind.TUI,
+        keys=("literal:typed {corpus}/a.pdf", "Enter"),
+        wait_for="typed",
+        timeout=10,
+    )
+    run_scenario(_scenario(step), install, tmp_path / "out", corpus=corpus)
+    evidence = tmp_path / "out" / "unit_driver"
+    sent = (evidence / "1.cmd").read_text(encoding="utf-8")
+    assert sent == f"literal:typed {corpus}/a.pdf Enter"
+    # A long path wraps at the screen width.
+    screen = (evidence / "1.screen.txt").read_text(encoding="utf-8").replace("\n", "")
+    assert f"{corpus}/a.pdf" in screen
 
 
 CARD_PROGRAM = (

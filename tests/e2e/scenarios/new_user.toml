@@ -1,0 +1,255 @@
+# A new user's first run, with real engines and the models that the app recommends first.
+# The picks are live: the run takes the first card of the Chat tab and of the Embed tab.
+# Every navigation key of this run is in this file.
+
+[[scenario]]
+id = "new-user:empty-library-to-answer"
+title = "A new user installs the first picks, chats, adds a PDF, and gets an answer that names it"
+frame = 3
+covers = ["tui-slash:/add", "tui-slash:/settings"]
+[scenario.setup]
+hub = "live"
+[scenario.setup.env]
+# The first run starts with no model: the folder also holds the Hugging Face cache.
+LILBEE_MODELS_DIR = "{data}/models"
+
+[[scenario.steps]]
+kind = "tui"
+name = "first-start"
+wait_for = "Enter to install"
+timeout = 180
+size = [120, 40]
+[scenario.steps.expect]
+screen_contains = ["Pick a model to start chatting."]
+
+[[scenario.steps]]
+kind = "tui"
+name = "install-first-chat-pick"
+keys = ["Enter"]
+wait_for = "installed"
+timeout = 900
+
+[[scenario.steps]]
+kind = "tui"
+name = "open-embed-tab"
+keys = [">"]
+wait_for = "pick   embedding"
+timeout = 60
+[scenario.steps.expect]
+screen_contains = ["Enter to install"]
+
+[[scenario.steps]]
+kind = "tui"
+name = "install-first-embedding-pick"
+keys = ["Enter"]
+wait_for = "installed"
+timeout = 900
+
+[[scenario.steps]]
+kind = "tui"
+name = "open-chat"
+keys = ["c"]
+wait_for = "Press / for commands"
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+name = "choose-chat-mode"
+keys = ["Escape", "F6", "End", "Enter"]
+[scenario.steps.expect]
+screen_contains = ["NORMAL"]
+
+[[scenario.steps]]
+kind = "tui"
+name = "back-to-input"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+name = "chat-without-documents"
+keys = ["literal:What is two plus two? Reply with the number only.", "Enter"]
+wait_for = "│    4"
+timeout = 900
+
+[[scenario.steps]]
+kind = "tui"
+name = "choose-search-mode"
+keys = ["Escape", "F6", "End", "Left", "Enter"]
+[scenario.steps.expect]
+screen_contains = ["NORMAL"]
+
+[[scenario.steps]]
+kind = "tui"
+name = "back-to-input"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+name = "add-pdf"
+keys = ["literal:/add {corpus}/lighthouse-log.pdf", "Enter"]
+timeout = 60
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+name = "add-pdf-is-indexed"
+keys = ["Escape", "t"]
+wait_for = "Add lighthouse-log.pdf  add   done"
+timeout = 300
+
+[[scenario.steps]]
+kind = "tui"
+name = "close-tasks"
+keys = ["q"]
+wait_for = "What is two plus two?"
+[scenario.steps.expect]
+screen_contains = ["NORMAL"]
+
+[[scenario.steps]]
+kind = "tui"
+name = "back-to-input-from-normal"
+keys = ["i"]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+name = "search-ask"
+keys = ["literal:How many ships did the Marlowe lighthouse keeper log?", "Enter"]
+wait_for = "lighthouse-log.pdf, page 1"
+timeout = 900
+[scenario.steps.expect]
+screen_contains = ["182", "Sources:"]
+
+[[scenario.steps]]
+kind = "tui"
+name = "settings-profile"
+keys = ["literal:/settings", "Enter"]
+wait_for = "Settings for ingest, OCR, chunking and search."
+[scenario.steps.expect]
+screen_contains = ["Profile"]
+
+[[scenario.steps]]
+kind = "tui"
+name = "settings-models"
+keys = [">"]
+wait_for = "chat_model"
+
+[[scenario.steps]]
+kind = "tui"
+name = "settings-engines"
+keys = [">"]
+wait_for = "Preferred engine"
+
+[[scenario.steps]]
+kind = "tui"
+name = "settings-ingest"
+keys = [">"]
+wait_for = "Scanned pages:"
+
+[[scenario.steps]]
+kind = "tui"
+name = "settings-ocr-tuning"
+keys = [">"]
+wait_for = "▶ Advanced"
+[scenario.steps.expect]
+screen_not_contains = ["Scanned pages:"]
+
+[[scenario.steps]]
+kind = "tui"
+name = "settings-local-servers"
+keys = [">"]
+wait_for = "ollama_base_url"
+
+[[scenario.steps]]
+kind = "tui"
+name = "settings-generation"
+keys = [">"]
+wait_for = "temperature"
+
+[[scenario.steps]]
+kind = "tui"
+name = "settings-retrieval"
+keys = [">"]
+wait_for = "Number of chunks returned by search"
+
+[[scenario.steps]]
+kind = "tui"
+name = "settings-display"
+keys = [">"]
+wait_for = "show_reasoning"
+
+[[scenario.steps]]
+kind = "tui"
+name = "settings-memory"
+keys = [">"]
+wait_for = "memory_enabled"
+
+[[scenario.steps]]
+kind = "tui"
+name = "settings-crawling"
+keys = [">"]
+wait_for = "crawl_max_depth"
+
+[[scenario.steps]]
+kind = "tui"
+name = "settings-api-keys"
+keys = [">"]
+wait_for = "openrouter_api_key"
+
+[[scenario.steps]]
+kind = "tui"
+name = "settings-system"
+keys = [">"]
+wait_for = "hf_token"
+
+[[scenario.steps]]
+kind = "tui"
+name = "settings-presets"
+keys = [">"]
+wait_for = "No server presets."
+
+[[scenario.steps]]
+kind = "tui"
+name = "settings-last-page-wraps"
+keys = [">"]
+wait_for = "Settings for ingest, OCR, chunking and search."
+
+[[scenario.steps]]
+kind = "tui"
+name = "close-settings"
+keys = ["Escape"]
+wait_for = "lighthouse-log.pdf, page 1"
+
+[[scenario.steps]]
+kind = "tui"
+name = "quit"
+keys = ["C-c"]
+timeout = 120
+[scenario.steps.expect]
+exited = true
+exit_rc = 0
+
+[[scenario.steps]]
+kind = "tui"
+name = "restart"
+wait_for = "Press / for commands"
+timeout = 180
+size = [120, 40]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+name = "ask-after-restart"
+keys = ["literal:How many ships did the Marlowe lighthouse keeper log?", "Enter"]
+wait_for = "lighthouse-log.pdf, page 1"
+timeout = 900
+[scenario.steps.expect]
+screen_contains = ["182", "Sources:"]
