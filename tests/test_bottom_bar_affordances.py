@@ -100,7 +100,7 @@ async def test_a_long_project_label_ends_in_an_ellipsis_instead_of_the_screen_ed
 ) -> None:
     from textual.widgets import Static
 
-    label = "/home/detox27_gmail_com/projects/x"
+    label = "/home/detox27_gmail_com/projects/a-long-project-folder-name"
     app = LilbeeApp()
     async with app.run_test(size=(120, 36)) as pilot:
         await await_chat(app, pilot)
@@ -170,16 +170,23 @@ async def test_a_tab_label_keeps_one_space_each_side_when_the_screen_is_narrow(
         await await_chat(app, pilot)
         tabs = [tab for tab in app.screen.query_one(ViewTabs).query(ViewTab) if tab.display]
         assert tabs
-        assert [tab.region.width for tab in tabs] == [len(tab.view_name) + 2 for tab in tabs]
+        # A rail, the label and, on the open tab, one space after it.
+
+        def expected() -> list[int]:
+            return [len(str(tab.render())) + (2 if tab.has_class("-active") else 1) for tab in tabs]
+
+        assert await wait_until(pilot, lambda: [tab.region.width for tab in tabs] == expected())
         await pilot.resize_terminal(140, 24)
         assert await wait_until(
-            pilot, lambda: all(tab.region.width == len(tab.view_name) + 4 for tab in tabs)
+            pilot, lambda: all(tab.region.width == len(str(tab.render())) + 3 for tab in tabs)
         )
 
 
-@pytest.mark.parametrize(("width", "pad"), [(80, 2), (100, 2), (119, 2), (120, 4), (140, 4)])
+@pytest.mark.parametrize(
+    ("width", "pad", "open_pad"), [(100, 1, 2), (119, 1, 2), (120, 3, 3), (140, 3, 3)]
+)
 async def test_a_tab_is_its_label_plus_the_padding_of_its_width_band(
-    _patch_chat_setup, width: int, pad: int
+    _patch_chat_setup, width: int, pad: int, open_pad: int
 ) -> None:
     from lilbee.cli.tui.widgets.status_bar import ViewTab
 
@@ -188,10 +195,14 @@ async def test_a_tab_is_its_label_plus_the_padding_of_its_width_band(
         await await_chat(app, pilot)
         tabs = [tab for tab in app.screen.query_one(ViewTabs).query(ViewTab) if tab.display]
         assert tabs
-        assert await wait_until(
-            pilot, lambda: all(tab.region.width == len(tab.view_name) + pad for tab in tabs)
-        )
-        assert [tab.region.width for tab in tabs] == [len(tab.view_name) + pad for tab in tabs]
+
+        def expected() -> list[int]:
+            return [
+                len(str(tab.render())) + (open_pad if tab.has_class("-active") else pad)
+                for tab in tabs
+            ]
+
+        assert await wait_until(pilot, lambda: [tab.region.width for tab in tabs] == expected())
 
 
 def _chat_role_views(engine: str | None) -> list[RoleView]:

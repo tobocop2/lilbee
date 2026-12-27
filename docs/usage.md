@@ -84,6 +84,18 @@ contrast and layering are the same either way.
   `COLORTERM` from Terminal.app tells the remote to send color the terminal
   will render as garbage. Left alone, SSH from Terminal.app is already correct.
 
+### Tabs
+
+The strip at the top has one tab for each screen. The open tab is a raised block
+with a stripe on its left. Each tab shows a number, and `Alt` with that number
+opens it. `[` and `]` move to the tab before and after. A click opens a tab too.
+The Tasks tab shows the number of tasks that run.
+
+On macOS, `Alt` is the Option key. A terminal with the kitty keyboard protocol
+(kitty, Ghostty) opens a tab from a text field too. Other terminals, on macOS and
+Linux, type a symbol in a text field. Press `Esc` to leave the field first. On some keyboard layouts a plain key types one of these symbols, for example `£` on a UK keyboard, `§` on a German one and `¡` on a Spanish one. Outside a text field that key opens a tab. On a terminal with fewer than 30 rows, the raised
+edge of the tabs is not drawn.
+
 ### First run
 
 A fresh install opens on the model catalog. Each card carries a fit chip that
