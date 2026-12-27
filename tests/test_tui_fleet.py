@@ -1590,6 +1590,51 @@ async def test_a_page_change_never_shows_the_cards_of_both_pages(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_plus_pressed_during_a_page_change_is_counted(monkeypatch):
+    """The plus that the screen holds right after a page change takes the press."""
+    applied = _record_calls(monkeypatch, _make_big_view(10))
+    release = asyncio.Event()
+
+    app = FleetTestApp()
+    async with app.run_test(size=(170, 50)) as pilot:
+        await pilot.pause()
+        # The plus handles nothing until release, so a removal of it queues before its press.
+        app.screen.query_one("#rep-embed-inc", FleetPill).call_later(release.wait)
+        app.screen.query_one("#pg-next", FleetPill).press()
+        try:
+            await _until_page(app, 1)
+            app.screen.query("#rep-embed-inc").first(FleetPill).press()
+        finally:
+            release.set()
+        assert await wait_until(pilot, lambda: _shown_count(app, "embed") == "x11")
+        await _press_keys(app, pilot, "ctrl+s")
+
+    assert json.loads(applied[-1])["embed"]["replicas"] == 11
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("turns", range(10))
+async def test_the_count_shown_after_a_page_change_is_the_applied_one(monkeypatch, turns):
+    """A plus any number of loop turns after a page change shows the count that Apply sends."""
+    applied = _record_calls(monkeypatch, _make_big_view(10))
+
+    app = FleetTestApp()
+    async with app.run_test(size=(170, 50)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#pg-next", FleetPill).press()
+        for _ in range(turns):
+            await asyncio.sleep(0)
+        app.screen.query("#rep-embed-inc").first(FleetPill).press()
+        await pilot.pause()
+        shown = _shown_count(app, "embed")
+        await _press_keys(app, pilot, "ctrl+s")
+
+    assert shown == "x11"
+    assert applied[-1] is not None
+    assert json.loads(applied[-1])["embed"]["replicas"] == 11
+
+
+@pytest.mark.asyncio
 async def test_a_page_change_by_key_keeps_the_focus(monkeypatch):
     monkeypatch.setattr(
         "lilbee.cli.tui.widgets.fleet_body.get_placement", lambda: _make_big_view(10)
