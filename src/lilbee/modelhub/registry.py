@@ -876,8 +876,9 @@ class ModelRegistry:
         # Without its blob a link is dead. With it, only the entry that 0.6.90 deleted goes.
         gone = {p for p in links if p in picks or repo_blob_entry(p) in free}
         for shard, pick in zip(shards, picks, strict=True):
-            plain = pick is not None and pick in reached and _is_plain(pick)
-            if plain and _holds_shard(manifest, shard, repo_dir, pick):
+            if pick is None or pick not in reached or not _is_plain(pick):
+                continue
+            if _holds_shard(manifest, shard, repo_dir, pick):
                 gone.add(pick)
         projectors = [p for p in reached if p.name not in _shard_basenames(manifest)]
         for path in projectors:
