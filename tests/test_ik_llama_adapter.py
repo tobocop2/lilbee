@@ -51,7 +51,7 @@ from tests._pack_cells import (
     pack_cells,
     pack_pins,
 )
-from tests._published import publish
+from tests._published import publish, row_for
 
 COMMIT = ik_llama.IK_LLAMA_COMMIT
 runner = CliRunner()
@@ -69,7 +69,9 @@ def _host(system: str, machine: str, flags: list[str] | None) -> Any:
 
 def _make_wheel(path: Path, *, libraries: bool = True) -> str:
     names = ("bin/libggml.so", "bin/libllama.so") if libraries else ()
-    return make_pack(path, tool="llama-server", extra=[Member(name, "x") for name in names])
+    members = [Member(name, "x") for name in names]
+    row = row_for(EngineName.IK_LLAMA)
+    return make_pack(path, tool="llama-server", extra=members, row=row)
 
 
 @pytest.fixture(autouse=True)
@@ -126,7 +128,7 @@ def test_the_pin_expects_no_shared_library() -> None:
 def test_the_static_server_only_pack_installs_from_the_pin(tmp_path: Path) -> None:
     wheel = tmp_path / "ik.tar.gz"
     sha = _make_wheel(wheel, libraries=False)
-    lock = choice.pin_lock({**IK_LLAMA.pin_record(), "sha256": sha})
+    lock = choice.pin_lock({**IK_LLAMA.pin_record(), "sha256": sha, "licenses": ["MIT"]})
     root = EngineStore(engines_root(cfg.models_dir)).install_from_archive(lock, wheel)
     assert lock.libraries == ()
     assert (root / "bin" / "llama-server").is_file()
@@ -135,7 +137,9 @@ def test_the_static_server_only_pack_installs_from_the_pin(tmp_path: Path) -> No
 def test_the_llama_cpp_pin_refuses_the_one_ggml_library_layout(tmp_path: Path) -> None:
     wheel = tmp_path / "ik.tar.gz"
     sha = _make_wheel(wheel)
-    lock = choice.pin_lock({**LLAMA.pin_record(), "backend": "cpu", "sha256": sha})
+    lock = choice.pin_lock(
+        {**LLAMA.pin_record(), "backend": "cpu", "sha256": sha, "licenses": ["MIT"]}
+    )
     with pytest.raises(UnsafeArchiveError, match="no library file for 'ggml-base'"):
         EngineStore(engines_root(cfg.models_dir)).install_from_archive(lock, wheel)
 

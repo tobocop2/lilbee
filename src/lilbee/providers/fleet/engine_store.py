@@ -15,7 +15,7 @@ import sys
 import time
 import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import partial
@@ -33,6 +33,7 @@ from lilbee.core.file_replace import replace_past_sharing_refusal
 from lilbee.core.security import FileLockUnavailableError, file_lock
 from lilbee.providers.fleet import engine_archive
 from lilbee.providers.fleet.build_use import (
+    IN_USE_NAME,
     BuildInUseError,
     build_in_use,
     build_label,
@@ -41,7 +42,7 @@ from lilbee.providers.fleet.build_use import (
     removing,
 )
 from lilbee.providers.fleet.engine_crates import MPL_CRATE_CHECKSUMS, MPL_PYPI_CHECKSUMS
-from lilbee.providers.fleet.engine_record import PACKAGES_URL
+from lilbee.providers.fleet.engine_record import PACKAGES_URL, PACKS_RELEASES_URL
 from lilbee.providers.fleet.wheel_server import holds_library, repeated_entries
 from lilbee.runtime.cancellation import CancelSignal
 
@@ -218,6 +219,7 @@ _LICENCE_JOINER = re.compile(r"\s+(?:OR|AND)\s+")
 PACK_DIR = "packs"
 PACK_FILE = "pack.json"
 _PACK_SUFFIX = ".zip" if sys.platform == "win32" else ".tar.gz"
+_NAME_PART_MAX_BYTES = 255
 _PROGRAM_MODE = 0o755
 _FILE_MODE = 0o644
 # One entry per build folder; a stage folder is a dot folder, so an install in progress adds none.
@@ -438,8 +440,12 @@ def file_digest(path: Path) -> str:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
-def require_pinned_digest(subject: str, digest: str, pinned: str, source: Path | None) -> None:
+def require_pinned_digest(
+    subject: str, digest: str, pinned: str, source: Path | None, releases: str
+) -> None:
     """Refuse a file whose *digest* is not *pinned*; *source* is the file the user copied, or None.
+
+    *releases* is the address that publishes the file.
 
     A file the user copied is read again on every run, so the text tells the user to copy it
     again. A download is made again on every run, so the text tells the user to run the
@@ -454,8 +460,7 @@ def require_pinned_digest(subject: str, digest: str, pinned: str, source: Path |
         )
     text = (
         f"The file {source} for {subject} does not match its pin, so lilbee did not install "
-        f"it. Copy {source.name} again from the lilbee release that matches this version "
-        "and run the install again."
+        f"it. Copy {source.name} again from {releases} and run the install again."
     )
     if source.parent.name == PACK_DIR:
         text += f" Or remove it from {source.parent} to download it."
@@ -463,9 +468,8 @@ def require_pinned_digest(subject: str, digest: str, pinned: str, source: Path |
 
 
 def _require_pinned(lock: PinLock, digest: str, source: Path | None) -> None:
-    require_pinned_digest(
-        f"engine {lock.engine} {lock.version} ({lock.backend})", digest, lock.sha256, source
-    )
+    subject = f"engine {lock.engine} {lock.version} ({lock.backend})"
+    require_pinned_digest(subject, digest, lock.sha256, source, PACKS_RELEASES_URL)
 
 
 def _relative_path(name: str) -> bool:
@@ -496,11 +500,26 @@ def _refuse_member(lock: PinLock, member: engine_archive.ArchiveMember) -> None:
     raise UnsafeArchiveError(f"The pack for engine {lock.engine} {lock.version} {fault}.")
 
 
-def check_archive(lock: PinLock, archive: Path) -> str:
-    """Refuse *archive* as the install does, and return the member that is the engine server.
+def unpack_pack(lock: PinLock, archive: Path, dest: Path, release_name: str | None) -> str:
+    """Check *archive*, unpack it into *dest* and return the member that is the engine server.
 
-    The pack release runs the same check before it ships an archive.
+    Nothing is written before every member passes. *release_name* is the file name that
+    ``pack.json`` must describe, or None for a pin that names no release file. The pack release
+    runs this function too, so it refuses each pack that the install refuses.
     """
+    try:
+        server = _check_members(lock, archive, release_name)
+        engine_archive.unpack(archive, dest)
+    except engine_archive.DAMAGED_ARCHIVE as exc:
+        raise UnsafeArchiveError(
+            f"The pack for engine {lock.engine} {lock.version} is damaged and cannot be "
+            f"unpacked ({exc}). Download it again. If this happens again, report it."
+        ) from exc
+    return server
+
+
+def _check_members(lock: PinLock, archive: Path, release_name: str | None) -> str:
+    """Refuse *archive* for what its members state; return the member that is the server."""
     modes: dict[str, int] = {}
     names: list[str] = []
     notices: list[tuple[str, str]] = []
@@ -517,26 +536,94 @@ def check_archive(lock: PinLock, archive: Path) -> str:
         if _is_copyleft_file(member.name, member.read):
             copyleft.append(member.name)
     _refuse_repeated_entries(lock, names)
-    expression = _declared_licence(lock, document)
+    _refuse_unusable_names(lock, names)
+    stated = _pack_statement(lock, document)
+    licence = stated.get("license")
+    expression = licence if isinstance(licence, str) else ""
     _refuse_copyleft_files(lock, copyleft, _licence_terms(expression))
     _check_declared_licence(lock, expression, _verified_notices(notices))
+    _refuse_unlisted_licence(lock, expression)
+    if release_name is not None:
+        _refuse_other_pack(lock, stated, release_name)
     return _server_of(lock, modes)
 
 
-def _declared_licence(lock: PinLock, document: bytes) -> str:
-    """The licence expression of ``pack.json``; empty for a pack that states none."""
+def _pack_statement(lock: PinLock, document: bytes) -> Mapping[str, object]:
+    """What ``pack.json`` states; empty for a pack that has none or holds no object."""
     if not document:
-        return ""
+        return {}
     try:
         stated = json.loads(document)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise LicenceRefusedError(
             f"The pack for engine {lock.engine} {lock.version} holds a {PACK_FILE} that is "
             "not JSON, so lilbee cannot tell its licence."
         ) from exc
     # pack.json is untrusted JSON: any shape parses.
-    expression = stated.get("license") if isinstance(stated, dict) else None
-    return expression if isinstance(expression, str) else ""
+    return stated if isinstance(stated, dict) else {}
+
+
+def _refuse_unlisted_licence(lock: PinLock, expression: str) -> None:
+    """Refuse a pack whose licence differs from the licence that the pin lists."""
+    if lock.licences and expression not in lock.licences:
+        listed = " or ".join(repr(licence) for licence in lock.licences)
+        raise LicenceRefusedError(
+            f"The pack for engine {lock.engine} {lock.version} declares the licence "
+            f"{expression!r}, but lilbee lists {listed} for it. Download the pack again. "
+            "If this happens again, report it."
+        )
+
+
+def _refuse_other_pack(lock: PinLock, stated: Mapping[str, object], release_name: str) -> None:
+    """Refuse a pack whose ``pack.json`` describes a different release file."""
+    fields = ("engine", "version", "build", "platform", "backend")
+    suffix = "zip" if str(stated.get("platform")).startswith("windows-") else "tar.gz"
+    if f"{'-'.join(str(stated.get(f)) for f in fields)}.{suffix}" != release_name:
+        raise UnsafeArchiveError(
+            f"The pack for engine {lock.engine} {lock.version} holds a {PACK_FILE} that does "
+            f"not describe {release_name}. Download the pack again. If this happens again, "
+            "report it."
+        )
+
+
+def _name_fault(name: str) -> str | None:
+    """Why no system can take *name*, or None."""
+    parts = name.split("/")
+    try:
+        longest = max(len(part.encode("utf-8")) for part in parts)
+    except UnicodeEncodeError:
+        return f"holds {name!r}, a name that is not valid text"
+    if longest > _NAME_PART_MAX_BYTES:
+        return f"holds {name!r}, a name longer than {_NAME_PART_MAX_BYTES} bytes"
+    keys = [engine_archive.name_key(part) for part in parts]
+    if not all(keys):
+        return f"holds {name!r}, a name that Windows cannot use"
+    reserved = {engine_archive.name_key(RECORD_NAME), engine_archive.name_key(IN_USE_NAME)}
+    if len(keys) > 1 and keys[0] in reserved:
+        return f"holds {name!r}, below a name that lilbee uses for its own file"
+    return None
+
+
+def _refuse_unusable_names(lock: PinLock, names: list[str]) -> None:
+    """Refuse a name that cannot be written, and two names that are one file on some system."""
+    files: dict[tuple[str, ...], str] = {}
+    folders: dict[tuple[str, ...], str] = {}
+    for name in names:
+        fault = _name_fault(name)
+        if fault is None:
+            key = tuple(engine_archive.name_key(part) for part in name.split("/"))
+            parents = [key[:depth] for depth in range(1, len(key))]
+            clashes = (files.get(key), folders.get(key), *(files.get(p) for p in parents))
+            other = next((clash for clash in clashes if clash is not None), None)
+            if other is None:
+                files[key] = name
+                folders.update(dict.fromkeys(parents, name))
+                continue
+            fault = f"holds {other!r} and {name!r}, which cannot both exist on macOS or Windows"
+        raise UnsafeArchiveError(
+            f"The pack for engine {lock.engine} {lock.version} {fault}. Use a pack from "
+            f"{PACKS_RELEASES_URL}, or report this one."
+        )
 
 
 def _utf16_without_mark(data: bytes) -> str | None:
@@ -682,6 +769,12 @@ def _binary_usable(binary: Path, directory: Path) -> bool:
     if not binary.resolve().is_relative_to(directory.resolve()):
         return False
     return stat.S_ISREG(mode) and (sys.platform == "win32" or bool(mode & stat.S_IXUSR))
+
+
+def _release_name(lock: PinLock) -> str | None:
+    """The file name of the release asset that *lock* pins, or None when it names none."""
+    urls = (asset.url for asset in lock.platforms.values() if asset.sha256 == lock.sha256)
+    return next((url.rsplit("/", 1)[-1] for url in urls), None)
 
 
 def scratch_name(prefix: str) -> str:
@@ -1053,7 +1146,8 @@ class EngineStore:
 
     def pack_path(self, lock: PinLock) -> Path:
         """Where a hand-copied pack of *lock* is looked up."""
-        name = f"{lock.engine}-{lock.version}-{lock.backend}{_PACK_SUFFIX}"
+        fallback = f"{lock.engine}-{lock.version}-{lock.backend}{_PACK_SUFFIX}"
+        name = _release_name(lock) or fallback
         return self.root / PACK_DIR / name
 
     def complete_build(self, lock: PinLock) -> Path | None:
@@ -1142,12 +1236,11 @@ class EngineStore:
     def _install_private(
         self, lock: PinLock, archive: Path, digest: str, source: Path | None
     ) -> Path:
-        """Install the private file *archive* once *digest* and the archive check match the pin.
+        """Install the private file *archive* once *digest* and the pack checks match the pin.
 
         *source* is the file the user copied, or None for a download.
         """
         _require_pinned(lock, digest, source)
-        binary = check_archive(lock, archive)
         final = self.build_dir(lock)
         with file_lock(self.root / LOCK_DIR / lock.engine, _LOCK_TIMEOUT_S):
             if self._build_from_pin(lock) is not None:
@@ -1156,8 +1249,14 @@ class EngineStore:
             stage = final.parent / scratch_name(STAGE_PREFIX)
             final.parent.mkdir(parents=True, exist_ok=True)
             try:
-                engine_archive.unpack(archive, stage)
+                binary = unpack_pack(lock, archive, stage, _release_name(lock))
                 self._swap_in(lock, stage, binary)
+            except (UnsafeArchiveError, LicenceRefusedError):
+                # A refused pack leaves no engine folder behind.
+                _clean_up(stage)
+                with suppress(OSError):
+                    final.parent.rmdir()
+                raise
             finally:
                 _clean_up(stage)
         return final
@@ -1538,7 +1637,6 @@ __all__ = [
     "StorePathError",
     "UnsafeArchiveError",
     "UnsupportedPlatformError",
-    "check_archive",
     "delete_tree",
     "discard_build",
     "engines_root",
@@ -1548,4 +1646,5 @@ __all__ = [
     "prune_engines",
     "require_pinned_digest",
     "sweep_engines",
+    "unpack_pack",
 ]

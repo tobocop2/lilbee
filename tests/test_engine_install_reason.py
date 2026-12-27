@@ -20,7 +20,7 @@ from lilbee.providers.fleet.host_caps import HostCaps, collect
 from lilbee.server.handlers import engines as handlers
 from lilbee.server.handlers.sse import SseStream
 from tests._archives import make_pack
-from tests._published import publish
+from tests._published import publish, row_for
 
 CARD = "NVIDIA GeForce RTX 3090"
 _UNREAD_CARDS = "The NVIDIA driver answers could not be read, so lilbee installs the CPU build."
@@ -61,7 +61,8 @@ def _install(
     mp.setattr(runnable, "session_host", lambda: host)
     mp.setattr(engine_service, "refresh_session_host", lambda: host)
     wheel = tmp_path / "pack.tar.gz"
-    publish(mp, name, make_pack(wheel, tool=tool, licence=licence))
+    sha = make_pack(wheel, tool=tool, licence=licence, row=row_for(name))
+    publish(mp, name, sha, licence=licence)
     return engine_service.install(name.value, wheel)
 
 

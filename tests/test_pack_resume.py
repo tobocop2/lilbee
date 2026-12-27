@@ -40,14 +40,14 @@ from lilbee.providers.fleet.engines.base import EngineName
 from tests._archives import Member, make_pack
 from tests._pack_server import PackServer, pack_server
 from tests.conftest import make_mock_services
-from tests.test_engine_install import ENGINE, StandIn
+from tests.test_engine_install import ENGINE, RELEASE, ROW, StandIn
 from tests.test_engine_service import GGUF_ENGINE
 
 MIB = 1024 * 1024
 THIRTY_DAYS = 30 * 24 * 3600
 
 PAD_BYTES = 8 * 1024 * 1024
-ENGINE_FILE = "fx.whl"
+ENGINE_FILE = RELEASE
 ROUTER_FILE = "llama-swap_accept_linux_amd64.tar.gz"
 MIT_TEXT = "MIT License\n\nCopyright (c) 2024 Benson Wong\n"
 
@@ -82,7 +82,7 @@ def _wheel_bytes(seed: int) -> bytes:
     """A pack archive of about ``PAD_BYTES``; its bytes follow *seed*."""
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "pack.tar.gz"
-        make_pack(path, extra=[Member("pad.bin", _padded(seed))])
+        make_pack(path, extra=[Member("pad.bin", _padded(seed))], row=ROW)
         return path.read_bytes()
 
 
@@ -171,7 +171,7 @@ class Arena:
 class EngineArena(Arena):
     name = "engine"
     filename = ENGINE_FILE
-    server_path = "/fx.whl"
+    server_path = f"/{ENGINE_FILE}"
 
     def __init__(self, server: PackServer, monkeypatch: pytest.MonkeyPatch, data: Path) -> None:
         super().__init__(server, monkeypatch, data)

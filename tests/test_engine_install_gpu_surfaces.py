@@ -18,13 +18,13 @@ from lilbee.cli import app as cli_app
 from lilbee.core.config import Config, cfg
 from lilbee.core.config.enums import EngineSetting
 from lilbee.providers.fleet import binary as binary_mod
-from lilbee.providers.fleet import engine_manifest, first_use
+from lilbee.providers.fleet import first_use
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.llama import _PACK_VERSION
 from lilbee.providers.fleet.host_caps import HostCaps, collect
 from lilbee.server.routes import engines as routes
 from tests._litestar_test_client import create_test_client
-from tests._published import pack_row, render_table
+from tests._published import pack_row, publish_table
 from tests.test_first_use_engine import make_pack
 
 AMD = 0x1002
@@ -75,9 +75,8 @@ def _on_host(
     """Make *host* the computer, publish a pack for *cell*, and return the cells fetched."""
     wheel = tmp_path / "pack" / "llama.whl"
     wheel.parent.mkdir()
-    sha = make_pack(wheel)
-    table = render_table([(pack_row(EngineName.LLAMA, _PACK_VERSION, cell), sha, 1)])
-    monkeypatch.setattr(engine_manifest, "MANIFESTS", table)
+    sha = make_pack(wheel, cell)
+    publish_table(monkeypatch, pack_row(EngineName.LLAMA, _PACK_VERSION, cell), sha)
     monkeypatch.setattr(runnable, "session_host", lambda: host)
     monkeypatch.setattr(engine_service, "refresh_session_host", lambda: host)
     fetched: list[str] = []

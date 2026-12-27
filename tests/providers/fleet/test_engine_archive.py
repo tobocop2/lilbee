@@ -134,7 +134,7 @@ def test_a_tar_member_with_no_content_reads_as_empty(tmp_path: Path) -> None:
 def test_a_file_that_is_no_archive_raises_a_listed_error(tmp_path: Path, content: bytes) -> None:
     path = tmp_path / "fx.bin"
     path.write_bytes(content)
-    with pytest.raises(engine_archive.UNREADABLE_ARCHIVE):
+    with pytest.raises(engine_archive.DAMAGED_ARCHIVE):
         list(engine_archive.members(path))
 
 
@@ -167,5 +167,5 @@ def test_a_plain_tar_that_starts_with_the_gzip_bytes_is_unreadable(tmp_path: Pat
     with tarfile.open(path, "w", format=tarfile.GNU_FORMAT) as tar:
         tar.addfile(tarfile.TarInfo("\x1f\udc8b"))
     assert path.read_bytes().startswith(b"\x1f\x8b")
-    with pytest.raises(engine_archive.UNREADABLE_ARCHIVE):
+    with pytest.raises(engine_archive.DAMAGED_ARCHIVE):
         list(engine_archive.members(path))

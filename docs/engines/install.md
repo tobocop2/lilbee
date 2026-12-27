@@ -179,13 +179,14 @@ with `pip uninstall lilbee-engine-llama-cpp`, then run `lilbee engine install`.
 ### Install from a local pack
 
 To install with no network, copy the pack into the `packs` folder of the engines
-folder. Name the file `<engine>-<version>-<backend>.tar.gz`, or `.zip` on Windows. Then run:
+folder. Keep the file name that the pack has in its
+[release](https://github.com/tobocop2/lilbee-engine-packs/releases). Then run:
 
 ```bash
 lilbee engine install <engine>
 ```
 
-If the pack file does not match the pin of this lilbee version, lilbee installs nothing and names the file. Copy the pack file again from the lilbee release that matches this version, or remove it from the `packs` folder to download it. A router archive in the `packs` folder and a pack file given with `--archive` follow the same rule.
+If the pack file does not match the pin of this lilbee version, lilbee installs nothing and names the file. Copy the file again from the address that the message names, or remove it from the `packs` folder to download it. A router archive in the `packs` folder and a pack file given with `--archive` follow the same rule.
 
 To install from a pack file in another place, add `--archive`. This works only with a
 pack file whose digest matches the pin of the engine:

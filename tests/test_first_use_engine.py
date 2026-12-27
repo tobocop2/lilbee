@@ -46,20 +46,21 @@ from lilbee.runtime.cancellation import TaskCancelledError
 from lilbee.server.routes import engines as engine_routes
 from tests._archives import PACK_SUFFIX, Kind, Member, program
 from tests._archives import make_pack as make_archive
-from tests._published import pack_row, render_table
+from tests._published import pack_row, publish_table
 from tests.cli.test_engine_builds import install as install_fx
 from tests.cli.test_engine_builds import record_fx
 
 CELL = "linux-x86_64-cpu"
+RELEASE = pack_row(EngineName.LLAMA, _PACK_VERSION, CELL)["url"].rsplit("/", 1)[1]
 NAMED = f"The llama.cpp pack {_PACK_VERSION} for linux-x86_64-cpu is not published yet."
 
 
-def make_pack(path: Path) -> str:
+def make_pack(path: Path, cell: str = CELL, library: str = "lib") -> str:
     """A llama.cpp pack with the three tools and the base library; returns its sha256."""
     others = [program(f"bin/{tool}") for tool in ("llama-swap", "gguf-parser")]
-    return make_archive(
-        path, tool="llama-server", extra=[*others, Member("lib/libggml-base.so", "lib")]
-    )
+    extra = [*others, Member("lib/libggml-base.so", library)]
+    row = pack_row(EngineName.LLAMA, _PACK_VERSION, cell)
+    return make_archive(path, tool="llama-server", extra=extra, row=row)
 
 
 @pytest.fixture(autouse=True)
@@ -80,9 +81,7 @@ def _isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 
 def publish(monkeypatch: pytest.MonkeyPatch, sha: str) -> None:
-    file = pack_row(EngineName.LLAMA, _PACK_VERSION, CELL)
-    table = render_table([(file, sha, 1)])
-    monkeypatch.setattr(engine_manifest, "MANIFESTS", table)
+    publish_table(monkeypatch, pack_row(EngineName.LLAMA, _PACK_VERSION, CELL), sha)
 
 
 @pytest.fixture
@@ -274,9 +273,7 @@ def test_a_failed_download_names_the_pack_to_copy(
         raise OSError("no network")
 
     monkeypatch.setattr(first_use, "fetch_frozen", offline)
-    with pytest.raises(
-        ProviderError, match=re.escape(f"Copy llama.cpp-{_PACK_VERSION}-cpu{PACK_SUFFIX}")
-    ) as caught:
+    with pytest.raises(ProviderError, match=re.escape(f"Copy {RELEASE}")) as caught:
         resolve_llama_server()
     assert str(caught.value).endswith(engine_install_hint())
 
@@ -296,7 +293,7 @@ def test_a_lazy_install_that_offline_mode_refuses_names_it_and_drops_the_install
         resolve_llama_server()
     text = str(caught.value)
     assert "because offline mode is on (HF_HUB_OFFLINE is set). Unset HF_HUB_OFFLINE" in text
-    assert f"Or copy llama.cpp-{_PACK_VERSION}-cpu{PACK_SUFFIX} into " in text
+    assert f"Or copy {RELEASE} into " in text
     assert text.endswith("and run the install again.")
     assert "lilbee engine install" not in text
 
@@ -489,9 +486,7 @@ def test_a_host_older_than_the_floor_of_the_pack_gets_the_floor_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     file = pack_row(EngineName.LLAMA, _PACK_VERSION, CELL, "2.28")
-    monkeypatch.setattr(
-        engine_manifest, "MANIFESTS", render_table([(file, make_pack(tmp_path / "w.whl"), 1)])
-    )
+    publish_table(monkeypatch, file, make_pack(tmp_path / "w.whl"))
     monkeypatch.setattr(engine_manifest, "host_os_version", lambda _os: "2.17")
     with pytest.raises(ProviderError, match=r"needs glibc 2\.28 or later"):
         resolve_llama_server()
@@ -701,7 +696,7 @@ def test_a_wheel_that_is_not_a_zip_is_refused_by_name(
     broken = tmp_path / "broken.whl"
     broken.write_bytes(b"not a zip")
     publish(monkeypatch, hashlib.sha256(broken.read_bytes()).hexdigest())
-    with pytest.raises(engine_service.EngineRefusedError, match="was not installed"):
+    with pytest.raises(engine_service.EngineRefusedError, match="cannot be unpacked"):
         engine_service.install(EngineName.LLAMA.value, broken)
 
 
@@ -1048,10 +1043,7 @@ def test_the_install_checks_the_wheel_against_the_digest_of_the_host_cell(
 def _publish_new_pack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
     """Publish a pack of the same version with other bytes; the fake download now serves it."""
     wheel = tmp_path / "pack" / "llama.whl"
-    others = [program(f"bin/{tool}") for tool in ("llama-swap", "gguf-parser")]
-    sha = make_archive(
-        wheel, tool="llama-server", extra=[*others, Member("lib/libggml-base.so", "newer lib")]
-    )
+    sha = make_pack(wheel, library="newer lib")
     publish(monkeypatch, sha)
     return sha
 

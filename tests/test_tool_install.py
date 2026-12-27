@@ -27,6 +27,7 @@ import pytest
 from lilbee._generated.engine_pins import (
     GGUF_PARSER_REPO,
     GGUF_PARSER_VERSION,
+    ROUTER_REPO,
     ROUTER_VERSION,
 )
 from lilbee.app import engine_service
@@ -680,8 +681,8 @@ class TestInstall:
             install_router()
         assert str(caught.value) == (
             f"The file {pack} for the llama-swap router {ROUTER_VERSION} does not match its "
-            f"pin, so lilbee did not install it. Copy {pack.name} again from the lilbee "
-            "release that matches this version and run the install again. "
+            f"pin, so lilbee did not install it. Copy {pack.name} again from "
+            f"{ROUTER_REPO}/releases/tag/{ROUTER_VERSION} and run the install again. "
             f"Or remove it from {pack.parent} to download it."
         )
         assert installed_router() is None

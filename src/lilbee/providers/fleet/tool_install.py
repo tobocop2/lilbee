@@ -338,9 +338,9 @@ def _install_release(
                 pinned, asset, stage, held, on_progress, on_retry, cancel
             )
             try:
-                require_pinned_digest(
-                    f"{pinned.label} {pinned.version}", digest, asset.sha256, source
-                )
+                releases = f"{pinned.repository}/releases/tag/{pinned.version}"
+                subject = f"{pinned.label} {pinned.version}"
+                require_pinned_digest(subject, digest, asset.sha256, source, releases)
                 _unpack(asset, archive, stage)
             finally:
                 _discard(held, "partial download")

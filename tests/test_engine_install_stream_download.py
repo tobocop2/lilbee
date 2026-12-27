@@ -35,6 +35,8 @@ from tests.conftest import make_mock_services
 from tests.server.conftest import parse_sse_events
 from tests.test_engine_install import (  # noqa: F401
     ENGINE,
+    RELEASE,
+    ROW,
     VERSION,
     StandIn,
     _builds,
@@ -52,7 +54,8 @@ WAIT = 10.0
 
 def _padded_pack(path: Path, size: int) -> str:
     """A pack with one executable and *size* bytes that do not compress; its sha256."""
-    return make_pack(path, extra=[Member("pad.bin", random.Random(0).randbytes(size))])
+    pad = Member("pad.bin", random.Random(0).randbytes(size))
+    return make_pack(path, extra=[pad], row=ROW)
 
 
 @pytest.fixture(autouse=True)
@@ -72,9 +75,9 @@ def slow_pack(
     monkeypatch.setattr(hub_constants, "DOWNLOAD_CHUNK_SIZE", PIECE)
     pack = tmp_path / "slow.tar.gz"
     sha = _padded_pack(pack, PACK_BYTES)
-    release.files["/fx.tar.gz"] = pack.read_bytes()
+    release.files[f"/{RELEASE}"] = pack.read_bytes()
     release.pace = PIECE_SECONDS
-    cells = _cell(f"{release.url}/fx.tar.gz", sha, size=pack.stat().st_size)
+    cells = _cell(f"{release.url}/{RELEASE}", sha, size=pack.stat().st_size)
     monkeypatch.setitem(choice.ADAPTERS, ENGINE, StandIn(sha, cells=cells))  # type: ignore[arg-type]
     return release
 

@@ -46,7 +46,6 @@ from lilbee.providers.fleet.binary import (
     packs_supply_server,
     wheel_supplies_server,
 )
-from lilbee.providers.fleet.engine_archive import UNREADABLE_ARCHIVE
 from lilbee.providers.fleet.engine_manifest import UnsupportedOsError, cell_key, host_cell
 from lilbee.providers.fleet.engine_store import (
     BuildStamp,
@@ -1151,7 +1150,7 @@ def _install_adapter(
             store.install_from_archive(lock, archive)
     except _STORE_REFUSALS as exc:
         raise EngineRefusedError(str(exc)) from exc
-    except UNREADABLE_ARCHIVE as exc:
+    except OSError as exc:
         raise EngineRefusedError(f"Engine {name} was not installed: {exc}") from exc
     built = InstalledBuild(lock.engine, lock.version, lock.backend, gate.reason)
     _install_tools(name, built, on_update, on_retry, cancel)
@@ -1214,8 +1213,6 @@ def _install_llama_pack(
         )
     except first_use.INSTALL_REFUSALS as exc:
         raise EngineRefusedError(str(exc)) from exc
-    except UNREADABLE_ARCHIVE as exc:
-        raise EngineRefusedError(f"Engine {EngineName.LLAMA} was not installed: {exc}") from exc
     warning = first_use.unserved_gpu_warning()
     note = "" if warning is None else warning.line
     return InstalledBuild(lock.engine, lock.version, lock.backend, note)

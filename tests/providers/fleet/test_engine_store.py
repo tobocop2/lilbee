@@ -149,7 +149,7 @@ _CHILD = textwrap.dedent(
 
     root, wheel, sha, marks, children = sys.argv[1:]
     marks, children, me = Path(marks), int(children), os.getpid()
-    real_unpack, real_check = es.engine_archive.unpack, es.check_archive
+    real_unpack, real_check = es.engine_archive.unpack, es._require_pinned
     real_lock, real_complete = es.file_lock, es.EngineStore.complete_build
     lock_path = Path(root) / es.LOCK_DIR / "fx"
 
@@ -169,9 +169,9 @@ _CHILD = textwrap.dedent(
         except FileLockUnavailableError:
             return True
 
-    def check(lock, wheel):
+    def check(*args):
         mark("tried")
-        return real_check(lock, wheel)
+        return real_check(*args)
 
     def file_lock(path, timeout):
         mark("lockwait")
@@ -205,7 +205,7 @@ _CHILD = textwrap.dedent(
             raise TimeoutError("the other installers never reached the install")
         real_unpack(w, s)
 
-    es.engine_archive.unpack, es.check_archive, es.file_lock = unpack, check, file_lock
+    es.engine_archive.unpack, es._require_pinned, es.file_lock = unpack, check, file_lock
     es.EngineStore.complete_build = complete_build
     pin = es.PinLock("fx", "1", "cpu", {}, ("MIT",), sha, "server")
     es.EngineStore(Path(root)).install_from_archive(pin, Path(wheel))
@@ -329,7 +329,8 @@ def test_gate_refuses_and_leaves_nothing(
     path = tmp_path / "w.tar.gz"
     sha = make_fx(path, licence)
     store = EngineStore(tmp_path / "engines")
-    lock = pin(sha if good else "0" * 64)
+    # The pin lists the licence of its pack, as a pack list row does.
+    lock = pin(sha if good else "0" * 64, licences=(licence if expect == "installed" else "MIT",))
     if expect == "installed":
         store.install_from_archive(lock, path)
         assert len(store.installed()) == 1
@@ -339,16 +340,16 @@ def test_gate_refuses_and_leaves_nothing(
     with pytest.raises(refusal) as caught:
         store.install_from_archive(lock, path)
     if permitted and not good:
-        assert f"Copy {path.name} again from the lilbee release" in str(caught.value)
+        assert f"Copy {path.name} again from https://" in str(caught.value)
     assert_no_build_or_copy(store.root)
 
 
 def test_an_upper_case_pin_accepts_the_lower_case_digest_of_the_same_file() -> None:
     digest = hashlib.sha256(b"wheel").hexdigest()
 
-    engine_store.require_pinned_digest("engine x", digest, digest.upper(), None)
+    engine_store.require_pinned_digest("engine x", digest, digest.upper(), None, "there")
     with pytest.raises(ChecksumError):
-        engine_store.require_pinned_digest("engine x", digest, "0" * 64, None)
+        engine_store.require_pinned_digest("engine x", digest, "0" * 64, None, "there")
 
 
 def test_checksum_error_for_a_copied_wheel_names_the_file_and_says_to_copy_it_again(
@@ -357,8 +358,8 @@ def test_checksum_error_for_a_copied_wheel_names_the_file_and_says_to_copy_it_ag
     path = wheel[0]
     want = (
         f"The file {path} for engine fx 1 (cpu) does not match its pin, so lilbee did not "
-        f"install it. Copy {path.name} again from the lilbee release that matches this "
-        "version and run the install again."
+        f"install it. Copy {path.name} again from "
+        "https://github.com/tobocop2/lilbee-engine-packs/releases and run the install again."
     )
     with pytest.raises(ChecksumError) as caught:
         store.install_from_archive(pin("0" * 64), path)
@@ -658,7 +659,7 @@ def _cuda_pack(
 def test_a_cuda_wheel_with_its_notice_installs(store: EngineStore, tmp_path: Path) -> None:
     path = tmp_path / "c.tar.gz"
     sha = _cuda_pack(path, notice=True)
-    store.install_from_archive(pin(sha), path)
+    store.install_from_archive(pin(sha, licences=(_CUDA_EXPRESSION,)), path)
     assert len(store.installed()) == 1
 
 
@@ -683,7 +684,7 @@ def test_a_cuda_wheel_notice_with_a_stray_byte_still_installs(
 ) -> None:
     path = tmp_path / "c.tar.gz"
     sha = _cuda_pack(path, notice=True, notice_text=b"notice \xff")
-    store.install_from_archive(pin(sha), path)
+    store.install_from_archive(pin(sha, licences=(_CUDA_EXPRESSION,)), path)
     assert len(store.installed()) == 1
 
 
@@ -697,7 +698,7 @@ def test_a_vc_runtime_wheel_with_its_notice_installs(store: EngineStore, tmp_pat
     sha = _cuda_pack(
         path, notice=True, licence=_VC_EXPRESSION, notice_path=_VC_NOTICE, notice_text=_VC_TEXT
     )
-    store.install_from_archive(pin(sha), path)
+    store.install_from_archive(pin(sha, licences=(_VC_EXPRESSION,)), path)
     assert len(store.installed()) == 1
 
 
@@ -749,7 +750,7 @@ def test_an_mpl_wheel_needs_its_source_pointer(store: EngineStore, tmp_path: Pat
         notice_path=_MPL_NOTICE,
         notice_text=pointer,
     )
-    store.install_from_archive(pin(sha), accepted)
+    store.install_from_archive(pin(sha, licences=("MIT AND MPL-2.0",)), accepted)
     assert len(store.installed()) == 1
 
 
@@ -766,7 +767,7 @@ def test_an_openssl_wheel_needs_its_notice(store: EngineStore, tmp_path: Path) -
         notice_path="licenses/NOTICE-OpenSSL",
         notice_text=_OPENSSL_TEXT,
     )
-    store.install_from_archive(pin(sha), accepted)
+    store.install_from_archive(pin(sha, licences=("MIT AND OpenSSL",)), accepted)
     assert len(store.installed()) == 1
 
 
@@ -774,7 +775,7 @@ def test_a_wheel_with_two_notices_passes_both_terms(store: EngineStore, tmp_path
     path = tmp_path / "b.tar.gz"
     licence = f"{_CUDA_EXPRESSION} AND LicenseRef-Microsoft-VC-Runtime"
     sha = _cuda_pack(path, notice=True, licence=licence, extras=((_VC_NOTICE, _VC_TEXT),))
-    store.install_from_archive(pin(sha), path)
+    store.install_from_archive(pin(sha, licences=(licence,)), path)
     assert len(store.installed()) == 1
 
 
@@ -831,7 +832,8 @@ def test_the_mistral_cuda_pin_record_installs_a_cuda_pack(
     assert record["licenses"][0].endswith(" AND LicenseRef-NVIDIA-CUDA-EULA")
     path = tmp_path / "m.tar.gz"
     sha = _cuda_pack(path, notice=True, tool=str(record["tool"]))
-    lock = pin_lock({**record, "sha256": sha})
+    # The pack of this cell is not published, so the pin lists the licence of the fixture.
+    lock = pin_lock({**record, "sha256": sha, "licenses": [_CUDA_EXPRESSION]})
     store.install_from_archive(lock, path)
     assert len(store.installed()) == 1
 
@@ -1016,7 +1018,7 @@ def test_the_real_nvidia_cuda_notice_names_the_gpl_and_still_installs(
     assert b"GNU Lesser General Public License" in notice
     path = tmp_path / "c.tar.gz"
     sha = _cuda_pack(path, notice=True, notice_text=notice)
-    store.install_from_archive(pin(sha), path)
+    store.install_from_archive(pin(sha, licences=(_CUDA_EXPRESSION,)), path)
     assert len(store.installed()) == 1
 
 
@@ -3297,13 +3299,13 @@ def test_the_wheel_is_copied_one_mebibyte_at_a_time(
     assert digest == hashlib.sha256(payload).hexdigest()
 
 
-def test_the_public_archive_check_refuses_what_the_install_refuses(tmp_path: Path) -> None:
+def test_the_public_unpack_refuses_what_the_install_refuses(tmp_path: Path) -> None:
     good, bad = tmp_path / "good.tar.gz", tmp_path / "bad.tar.gz"
     lock = pin(make_fx(good))
-    assert engine_store.check_archive(lock, good) == "bin/server"
+    assert engine_store.unpack_pack(lock, good, tmp_path / "good", None) == "bin/server"
     make_fx(bad, licence="GPL-3.0-only")
     with pytest.raises(LicenceRefusedError, match=re.escape("GPL-3.0-only")):
-        engine_store.check_archive(lock, bad)
+        engine_store.unpack_pack(lock, bad, tmp_path / "bad", None)
 
 
 _GPL2_TEXT = "GNU GENERAL PUBLIC LICENSE\nVersion 2, June 1991\n"
@@ -3416,7 +3418,7 @@ def test_the_intel_ipp_term_passes_with_its_notice_and_fails_with_another_text(
     sha = _cuda_pack(
         good, notice=True, licence=f"MIT AND {term}", notice_path=notice, notice_text=_IPP_TEXT
     )
-    store.install_from_archive(pin(sha), good)
+    store.install_from_archive(pin(sha, licences=(f"MIT AND {term}",)), good)
     assert len(store.installed()) == 1
     bad = tmp_path / "bad.tar.gz"
     sha = _cuda_pack(
@@ -3443,7 +3445,7 @@ def test_the_libgomp_term_passes_with_the_exception_text_and_fails_without_it(
     sha = _cuda_pack(
         good, notice=True, licence=f"MIT AND {term}", notice_path=notice, notice_text=_LIBGOMP_TEXT
     )
-    store.install_from_archive(pin(sha), good)
+    store.install_from_archive(pin(sha, licences=(f"MIT AND {term}",)), good)
     assert len(store.installed()) == 1
     bad = tmp_path / "bad.tar.gz"
     sha = _cuda_pack(
@@ -3606,7 +3608,7 @@ def test_a_windows_server_installs_without_the_execute_bit(
 ) -> None:
     path = tmp_path / "w.tar.gz"
     sha = write_archive(path, [program("bin/server.exe", mode=0o644), pack_json()])
-    assert engine_store.check_archive(pin(sha), path) == "bin/server.exe"
+    assert engine_store.unpack_pack(pin(sha), path, tmp_path / "out", None) == "bin/server.exe"
     build = store.install_from_archive(pin(sha), path)
     assert (build / "bin" / "server.exe").is_file()
 

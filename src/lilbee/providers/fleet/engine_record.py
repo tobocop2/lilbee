@@ -10,7 +10,8 @@ from typing import Any, Literal
 from packaging.version import Version
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-PACKAGES_URL = "https://github.com/tobocop2/lilbee-engine-packs/releases/download/"
+PACKS_RELEASES_URL = "https://github.com/tobocop2/lilbee-engine-packs/releases"
+PACKAGES_URL = f"{PACKS_RELEASES_URL}/download/"
 RECORD_FILE = "engine_packs.json"
 _URL = r"^https://[A-Za-z0-9.-]+(:\d+)?/([A-Za-z0-9][A-Za-z0-9._-]*/)+[A-Za-z0-9._+-]+$"
 _VERSION = r"^[A-Za-z0-9][A-Za-z0-9._+-]*$"

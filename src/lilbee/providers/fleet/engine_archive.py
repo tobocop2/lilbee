@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import gzip
 import stat
 import tarfile
+import unicodedata
 import zipfile
 import zlib
 from collections.abc import Callable, Iterator
@@ -13,17 +15,25 @@ from pathlib import Path
 
 _GZIP_MAGIC = b"\x1f\x8b"
 
-# What the two readers raise for a file that is not a usable archive. RuntimeError and
-# NotImplementedError are an encrypted zip member and a compression method that is missing.
-UNREADABLE_ARCHIVE = (
-    OSError,
+# What the two readers raise for a damaged archive. RuntimeError covers an encrypted zip member
+# and a compression method that is missing. ValueError covers a name that cannot be decoded.
+DAMAGED_ARCHIVE = (
     EOFError,
     RuntimeError,
-    NotImplementedError,
+    ValueError,
+    gzip.BadGzipFile,
     tarfile.TarError,
     zipfile.BadZipFile,
     zlib.error,
 )
+
+_WINDOWS_REWRITES = str.maketrans(dict.fromkeys('<>:"|?*', "_"))
+
+
+def name_key(part: str) -> str:
+    """One part of a member name as macOS and Windows compare it; equal keys name one file."""
+    folded = unicodedata.normalize("NFC", unicodedata.normalize("NFC", part).casefold())
+    return folded.translate(_WINDOWS_REWRITES).rstrip(". ")
 
 
 @dataclass(frozen=True)
