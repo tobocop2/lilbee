@@ -660,17 +660,10 @@ def test_a_tui_step_that_fails_a_guard_or_a_wait_or_an_exit_is_a_failure(tmp_pat
     run_scenario(_scenario(settle), install, tmp_path)
 
 
-def _exits_with(tmp_path: Path, status: int) -> Install:
-    program = tmp_path / "exit-with"
-    program.write_text(f"#!/bin/sh\nread line\nexit {status}\n", encoding="utf-8")
-    program.chmod(0o755)
-    return Install(Target.SOURCE, program)
-
-
-@needs_tmux
 def test_an_exited_tui_step_checks_the_exit_status_of_the_program(tmp_path: Path) -> None:
-    install = _exits_with(tmp_path, 130)
-    end = Step(kind=StepKind.TUI, keys=("Enter",), exited=True, exit_rc=130, timeout=10)
+    install = Install(Target.SOURCE, Path(sys.executable))
+    argv = ("-c", "input(); raise SystemExit(130)")
+    end = Step(kind=StepKind.TUI, argv=argv, keys=("Enter",), exited=True, exit_rc=130, timeout=10)
     run_scenario(_scenario(end), install, tmp_path / "ok")
     wrong = replace(end, exit_rc=0)
     with pytest.raises(StepFailure, match="step 1: exit status is 130, expected 0"):
@@ -705,13 +698,14 @@ def test_a_known_gap_step_whose_text_shows_in_another_case_fails(tmp_path: Path)
         run_scenario(_scenario(shows, in_the_check, end), install, tmp_path / "checked")
 
 
-@needs_tmux
 def test_a_step_after_an_exit_starts_the_program_again(tmp_path: Path) -> None:
-    install = Install(Target.SOURCE, Path(CAT))
-    typed = Step(kind=StepKind.TUI, keys=("literal:before", "Enter"), wait_for="before")
-    end = Step(kind=StepKind.TUI, keys=("C-d",), exited=True, timeout=10)
+    install = Install(Target.SOURCE, Path(sys.executable))
+    argv = ("-c", "while (line := input()) != 'q': print(line)")
+    typed = Step(kind=StepKind.TUI, argv=argv, keys=("literal:before", "Enter"), wait_for="before")
+    end = Step(kind=StepKind.TUI, keys=("literal:q", "Enter"), exited=True, exit_rc=0, timeout=10)
     again = Step(
         kind=StepKind.TUI,
+        argv=argv,
         keys=("literal:after", "Enter"),
         wait_for="after",
         screen_not_contains=("before",),
