@@ -529,6 +529,12 @@ def _refuse_member(lock: PinLock, member: engine_archive.ArchiveMember) -> None:
     raise UnsafeArchiveError(f"The pack for engine {lock.engine} {lock.version} {fault}.")
 
 
+def require_unpack_space(dest: Path, subject: str, size: int) -> None:
+    """Raise ``EngineDiskError`` when the disk of *dest* cannot take *size* unpacked bytes."""
+    if shortfall := disk_shortfall(dest, subject, size):
+        raise EngineDiskError(shortfall)
+
+
 def unpack_pack(lock: PinLock, archive: Path, dest: Path, release_name: str | None) -> str:
     """Check *archive*, unpack it into *dest* and return the member that is the engine server.
 
@@ -539,8 +545,7 @@ def unpack_pack(lock: PinLock, archive: Path, dest: Path, release_name: str | No
     try:
         server, unpacked = _check_members(lock, archive, release_name)
         subject = f"engine {lock.engine} {lock.version} ({lock.backend})"
-        if shortfall := disk_shortfall(dest, subject, unpacked):
-            raise EngineDiskError(shortfall)
+        require_unpack_space(dest, subject, unpacked)
         engine_archive.unpack(archive, dest)
     except engine_archive.DAMAGED_ARCHIVE as exc:
         raise UnsafeArchiveError(

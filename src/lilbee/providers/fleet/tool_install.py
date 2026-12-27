@@ -28,6 +28,7 @@ from lilbee.catalog.download_progress import ProgressCallback
 from lilbee.core.config import active_config
 from lilbee.core.file_replace import replace_past_sharing_refusal
 from lilbee.core.security import FileLockUnavailableError, file_lock
+from lilbee.providers.fleet import engine_archive
 from lilbee.providers.fleet.binary import EngineTool
 from lilbee.providers.fleet.build_use import make_in_use_file
 from lilbee.providers.fleet.engine_store import (
@@ -46,6 +47,7 @@ from lilbee.providers.fleet.engine_store import (
     missing_pack_text,
     partial_folder,
     require_pinned_digest,
+    require_unpack_space,
     scratch_name,
 )
 from lilbee.providers.fleet.first_use import RefusedInstalls
@@ -234,20 +236,23 @@ _UNPACKERS: Mapping[ArchiveKind, Callable[[Path, tuple[str, ...], Path], None]] 
 }
 
 
-def _unpack_archive(asset: ToolAsset, archive: Path, stage: Path) -> None:
+def _unpack_archive(asset: ToolAsset, archive: Path, stage: Path, subject: str) -> None:
     """Write the tool and its licence notice from *archive* into *stage*."""
-    _UNPACKERS[asset.archive](archive, (asset.binary, LICENCE_FILE), stage)
+    names = (asset.binary, LICENCE_FILE)
+    size = sum(member.size for member in engine_archive.members(archive) if member.name in names)
+    require_unpack_space(stage, subject, size)
+    _UNPACKERS[asset.archive](archive, names, stage)
     if _LICENCE_MARK not in (stage / LICENCE_FILE).read_text(encoding="utf-8", errors="replace"):
         raise ToolArchiveError(f"The archive holds no {_LICENCE_MARK} notice.")
 
 
-def _unpack(asset: ToolAsset, archive: Path, stage: Path) -> None:
+def _unpack(asset: ToolAsset, archive: Path, stage: Path, subject: str) -> None:
     """Write the tool from the checked *archive* into *stage*, ready to run."""
     binary = stage / asset.binary
     if asset.archive is ArchiveKind.BARE:
         archive.replace(binary)
     else:
-        _unpack_archive(asset, archive, stage)
+        _unpack_archive(asset, archive, stage, subject)
     binary.chmod(binary.stat().st_mode | stat.S_IXUSR)
 
 
@@ -341,7 +346,7 @@ def _install_release(
                 releases = f"{pinned.repository}/releases/tag/{pinned.version}"
                 subject = f"{pinned.label} {pinned.version}"
                 require_pinned_digest(subject, digest, asset.sha256, source, releases)
-                _unpack(asset, archive, stage)
+                _unpack(asset, archive, stage, subject)
             finally:
                 _discard(held, "partial download")
         archive.unlink(missing_ok=True)
