@@ -357,7 +357,7 @@ def test_a_terminal_step_reads_the_exit_status_and_the_open_issue_it_shows() -> 
     assert (plain.steps[0].exit_rc, plain.steps[0].known_gap) == (None, "#1")
 
 
-def test_a_step_that_waits_for_the_screen_to_drop_a_text_takes_keys_and_no_wait_text() -> None:
+def test_a_step_that_waits_for_the_screen_to_drop_a_text_takes_keys() -> None:
     step = {
         "kind": "tui",
         "keys": ["Escape"],
@@ -367,8 +367,10 @@ def test_a_step_that_waits_for_the_screen_to_drop_a_text_takes_keys_and_no_wait_
     covers = ["tui-screen:S"]
     scenario = parse_scenario(_raw(covers=covers, steps=[step]), SOURCE)
     assert scenario.steps[0].until_gone == "close line"
-    for wrong in ({**step, "wait_for": "x"}, {"kind": "tui", "wait_for": "x", "until_gone": "y"}):
-        with pytest.raises(ScenarioError, match="until_gone needs keys and no wait_for"):
+    waited = parse_scenario(_raw(covers=covers, steps=[{**step, "wait_for": "grid"}]), SOURCE)
+    assert (waited.steps[0].wait_for, waited.steps[0].until_gone) == ("grid", "close line")
+    for wrong in ({"kind": "tui", "wait_for": "x", "until_gone": "y"},):
+        with pytest.raises(ScenarioError, match="until_gone needs keys"):
             parse_scenario(_raw(covers=covers, steps=[wrong]), SOURCE)
 
 

@@ -39,6 +39,7 @@ screen_contains = ["Catalog"]
 kind = "tui"
 keys = ["Escape", "m"]
 wait_for = "1 Discover"
+until_gone = "loading"
 timeout = 60
 [scenario.steps.expect]
 screen_contains = ["1 Discover"]

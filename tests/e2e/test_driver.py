@@ -793,6 +793,33 @@ def test_a_step_waits_for_a_text_to_leave_the_screen_after_its_keys(tmp_path: Pa
         run_scenario(steps("pass"), install, tmp_path / "stays")
 
 
+# Shows its tabs with a loading mark after Enter, and the list two seconds later.
+LOADING_PROGRAM = (
+    "import time\n"
+    "print('ready')\n"
+    "input()\n"
+    "print('\\x1b[2J\\x1b[Htabs loading', flush=True)\n"
+    "time.sleep(2)\n"
+    "print('\\x1b[2J\\x1b[Htabs listed', flush=True)\n"
+    "input()\n"
+)
+
+
+@needs_tmux
+def test_a_step_waits_for_its_text_and_then_for_the_loading_mark_to_leave(tmp_path: Path) -> None:
+    install = Install(Target.SOURCE, Path(sys.executable))
+    start = Step(kind=StepKind.TUI, argv=("-c", LOADING_PROGRAM), wait_for="ready", timeout=20)
+    open_list = Step(
+        kind=StepKind.TUI,
+        keys=("Enter",),
+        wait_for="tabs",
+        until_gone="loading",
+        screen_contains=("tabs listed",),
+        timeout=20,
+    )
+    run_scenario(_scenario(start, open_list), install, tmp_path)
+
+
 @needs_tmux
 def test_the_extra_environment_reaches_the_program_and_the_scenario_wins(tmp_path: Path) -> None:
     install = Install(Target.SOURCE, Path(sys.executable))

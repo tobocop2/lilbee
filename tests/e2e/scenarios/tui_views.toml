@@ -19,7 +19,8 @@ chat = "cited"
 
 [[scenario.steps]]
 kind = "tui"
-wait_for = "Sessions"
+# The notice of the first start: waiting for it here keeps it off the screens of later steps.
+wait_for = "Using Qwen3"
 timeout = 90
 size = [100, 24]
 [scenario.steps.expect]

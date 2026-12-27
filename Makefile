@@ -141,10 +141,11 @@ test-integration:
 test-presets:
 	uv run pytest tests/integration/test_preset_fixtures.py -v $(XDIST)
 
-# The scenarios that replay recorded Hub answers, against this checkout. They need tmux and a
-# UTF-8 locale. LILBEE_E2E_SCENARIO narrows the run; LILBEE_E2E_HUB_RECORD=1 records what is missing.
+# The scenarios that replay recorded Hub answers, against this checkout. They need tmux, a UTF-8
+# locale and the llama.cpp engine in the venv or on PATH. LILBEE_E2E_SCENARIO narrows the run;
+# LILBEE_E2E_HUB_RECORD=1 records what is missing.
 test-e2e-recorded:
-	LILBEE_E2E_INSTALL=source uv run pytest tests/e2e/test_scenarios_run.py -m recorded_hub -v -rs $(XDIST)
+	LILBEE_E2E_INSTALL=source uv run pytest tests/e2e/test_scenarios_run.py -m recorded_hub -v -rs --durations=15 $(XDIST)
 
 fuzz-smoke:  ## Seeded adversarial TUI fuzz, fixed seeds (deterministic, CI-sized)
 	uv run python scripts/qa/tui_fuzz.py smoke

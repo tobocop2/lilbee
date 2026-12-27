@@ -219,8 +219,10 @@ path_group() {
   [ "$output" = "\${{ runner.os == 'Linux' && '1' || '' }}" ]
 }
 
-@test "the recorded scenario job installs tmux, sets a UTF-8 locale and runs the make target" {
+@test "the recorded scenario job installs the engine and tmux and runs the make target in UTF-8" {
   local job='.jobs["e2e-recorded"].steps[]'
+  run yq -r "${job} | select(.uses == \"./.github/actions/bundle-llama-server\") | .with.backend" "${CI}"
+  [ "$output" = "cpu" ]
   run yq -r "${job} | select(.name == \"Install tmux\") | .run" "${CI}"
   [[ "$output" == *"apt-get install -y tmux"* ]]
   run yq -r "${job} | select(.name == \"Run the recorded scenarios\") | .run + \"|\" + .env.LANG" "${CI}"

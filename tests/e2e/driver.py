@@ -747,13 +747,13 @@ class Run:
             self.tui_started = False
             return
         try:
+            screen = (
+                self.tui.wait_for(step.wait_for, step.timeout, seen) if step.wait_for else ""
+            )
             if step.until_gone:
                 self.tui.wait_gone(step.until_gone, step.timeout)
-            screen = (
-                self.tui.wait_for(step.wait_for, step.timeout, seen)
-                if step.wait_for
-                else self.tui.settled_screen(step.timeout)
-            )
+            if step.until_gone or not step.wait_for:
+                screen = self.tui.settled_screen(step.timeout)
         except StepFailure as exc:
             self.write(index, "screen.txt", str(exc))
             raise self.fail(index, [str(exc).splitlines()[0]]) from exc
