@@ -172,8 +172,10 @@ async def test_each_main_tab_shows_its_number() -> None:
         app.settings_changed_signal.publish(("wiki", True))
         assert await wait_until(
             pilot,
-            lambda: [str(t.render()) for t in _tabs(screen, ".view-tab")]
-            == [f"{i} {name}" for i, name in enumerate(msg.get_nav_views(), start=1)],
+            lambda: (
+                [str(t.render()) for t in _tabs(screen, ".view-tab")]
+                == [f"{i} {name}" for i, name in enumerate(msg.get_nav_views(), start=1)]
+            ),
         )
         assert str(screen.query_one("#view-tab-fleet", ViewTab).render()) == "7 Fleet"
 
@@ -194,7 +196,7 @@ async def test_the_number_key_opens_the_tab() -> None:
         await open_surface(pilot, app)
         for number, view in ((2, msg.CATALOG_VIEW), (1, msg.DEFAULT_VIEW), (4, "Settings")):
             await pilot.press(f"alt+{number}")
-            assert await wait_until(pilot, lambda: app.active_view == view)
+            assert await wait_until(pilot, lambda view=view: app.active_view == view)
             await settle(pilot)
 
 
@@ -241,9 +243,7 @@ async def test_the_number_key_opens_the_tab_from_the_terminal_bytes(sequence: st
 
 
 @pytest.mark.parametrize(("sequence", "typed"), [(_KITTY_ALT_4, ""), ("\x1b4", "¢")])
-async def test_the_number_key_writes_no_number_into_a_text_field(
-    sequence: str, typed: str
-) -> None:
+async def test_the_number_key_writes_no_number_into_a_text_field(sequence: str, typed: str) -> None:
     cfg.wiki = False
     app = SurfaceApp(CatalogScreen)
     async with app.run_test(size=TALL) as pilot:

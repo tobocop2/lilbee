@@ -4129,6 +4129,7 @@ class LilbeeAppHostViewTabs:
             )
             assert active[0].view_name == app.active_view
 
+
 class TestPill:
     def test_pill_from_string(self) -> None:
         from lilbee.cli.tui.pill import pill
