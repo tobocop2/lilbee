@@ -14,6 +14,7 @@ from lilbee.cli.tui.app import LilbeeApp
 from lilbee.cli.tui.widgets.context_chip import ContextChip
 from lilbee.core.config import cfg
 from lilbee.retrieval.query.compaction import CompactionResult
+from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import await_chat
 from tests.conftest import make_mock_services
 
@@ -381,8 +382,10 @@ async def test_a_chat_model_change_makes_the_chip_measure_again() -> None:
         # The engine has no count of the new model yet.
         services.provider.count_chat_text_tokens.return_value = None
         app.publish_settings(["chat_model"])
+        # The signal reaches the screen later. The chip shows the value before the worker
+        # ends, and the next measure cancels a worker that has not ended.
+        assert await wait_until(pilot, lambda: chip.estimated, timeout=10.0)
         await app.workers.wait_for_complete()
-        await pilot.pause()
         assert chip.estimated
         assert chip.usage == pytest.approx(750 / 1024)
         # The swap ends and the new model counts.
