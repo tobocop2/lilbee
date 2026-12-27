@@ -40,6 +40,7 @@ from textual.widgets import Footer, Markdown, Select, Static
 from textual.worker import NoActiveWorker
 from textual.worker import get_current_worker as _get_worker
 
+from lilbee._hub_load import hub_load
 from lilbee.app import placement
 from lilbee.app.analyze import hide_tip
 from lilbee.app.ingest import (
@@ -1665,6 +1666,9 @@ class ChatScreen(Screen[None]):
         self.insert_slash_command(name)
 
     def _cmd_login(self, args: str) -> None:
+        if hub_load.refusal:
+            self.notify(hub_load.refusal, severity="error", markup=False)
+            return
         token = args.strip()
         if not token:
             import webbrowser

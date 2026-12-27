@@ -1534,6 +1534,11 @@ To use a Hugging Face mirror, set `HF_ENDPOINT` to its address before you start
 lilbee. The model catalog, the model downloads and `lilbee self-check` then use
 the mirror, and your Hugging Face token, if you have one, goes to the mirror too.
 
+If the Hugging Face library cannot read the value of `HF_ENDPOINT`,
+`HF_HUB_ETAG_TIMEOUT` or `HF_HUB_DOWNLOAD_TIMEOUT`, lilbee names the setting
+when a command needs Hugging Face, and no request goes to another server.
+Commands that do not need Hugging Face work.
+
 ## Optional extras
 
 Extras exist only on a `pip` or `uv` install. If you installed a bundled build

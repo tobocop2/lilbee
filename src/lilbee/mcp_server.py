@@ -1840,10 +1840,10 @@ def catalog_browse(
     from lilbee.catalog.compat import LayoutProbes
     from lilbee.catalog.query import get_catalog
     from lilbee.catalog.types import (
-        READ_FAILURE_TEXT,
         CatalogSize,
         CatalogSort,
         ModelTask,
+        read_failure_text,
     )
 
     try:
@@ -1874,7 +1874,7 @@ def catalog_browse(
     except ValueError as exc:
         return _failure(exc)
     if result.read_failure and not result.models:
-        return _error(READ_FAILURE_TEXT[result.read_failure])
+        return _error(read_failure_text(result.read_failure))
     return {
         "command": "catalog_browse",
         "total": result.total,

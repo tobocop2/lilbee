@@ -23,7 +23,8 @@ import typer
 from huggingface_hub import constants, hf_hub_url
 from rich.text import Text
 
-from lilbee.catalog.header_probe import BAD_HUB_ADDRESS, is_web_address
+from lilbee._hub_load import hub_load
+from lilbee.catalog.header_probe import BAD_HUB_ADDRESS, hub_address_problem, is_web_address
 from lilbee.cli import theme
 from lilbee.cli.app import (
     MAX_TOKENS_FLAG,
@@ -105,7 +106,7 @@ def _download_self_check_model(repo: str, filename: str) -> Path:
     if "@" in constants.ENDPOINT:
         raise RuntimeError(_HUB_ADDRESS_HAS_LOGIN)
     if not is_web_address(url):
-        raise RuntimeError(BAD_HUB_ADDRESS)
+        raise RuntimeError(hub_address_problem())
     context = _download_tls_context()
     dest_dir = Path(tempfile.mkdtemp(prefix="lilbee-self-check-"))
     dest = dest_dir / filename
@@ -692,6 +693,10 @@ def login(open_browser: bool | None = _login_open_option) -> None:
 
     from huggingface_hub import get_token
     from huggingface_hub import login as hf_login
+
+    if hub_load.refusal:
+        typer.echo(hub_load.refusal, err=True)
+        raise typer.Exit(1)
 
     if get_token():
         typer.echo("Already logged in to HuggingFace.")

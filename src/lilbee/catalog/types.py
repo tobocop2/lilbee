@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
+from lilbee._hub_load import hub_load
+
 
 class ModelTask(StrEnum):
     """Task classification for models."""
@@ -92,12 +94,20 @@ class ReadFailure(StrEnum):
 
     UNREACHABLE = "unreachable"
     REFUSED = "refused"
+    BAD_SETTING = "bad_setting"
 
 
 READ_FAILURE_TEXT = {
     ReadFailure.UNREACHABLE: "HuggingFace could not be reached. Check the network and try again.",
     ReadFailure.REFUSED: "HuggingFace refused the request. Wait, then try again.",
 }
+
+
+def read_failure_text(failure: ReadFailure) -> str:
+    """The sentence every surface shows for *failure*."""
+    if failure is ReadFailure.BAD_SETTING:
+        return hub_load.refusal
+    return READ_FAILURE_TEXT[failure]
 
 
 class HubReadError(RuntimeError):

@@ -17,6 +17,7 @@ from collections.abc import Mapping, MutableMapping, Sequence
 from types import MappingProxyType
 from typing import Protocol, TypeVar
 
+from lilbee._hub_load import hub_load
 from lilbee.runtime.shard_process import shard_process
 
 log = logging.getLogger(__name__)
@@ -213,6 +214,8 @@ def gpu_environ() -> dict[str, str]:
     pin can replace it rather than be blocked.
     """
     env = dict(os.environ)
+    # An engine must not get a refused value, nor fall back to another address.
+    hub_load.apply_to(env)
     env.update(shard_process.visible_devices)
     _clear_empty_visible_device_vars(env)
     _apply_gpu_devices_pin(env)

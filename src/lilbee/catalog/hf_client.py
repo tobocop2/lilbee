@@ -22,10 +22,11 @@ from huggingface_hub import HfApi, constants, hf_hub_url
 from huggingface_hub.errors import HfHubHTTPError
 from huggingface_hub.utils import build_hf_headers, get_session, hf_raise_for_status
 
+from lilbee._hub_load import HubSettingError, hub_load
 from lilbee.catalog.compat import file_header
 from lilbee.catalog.content import is_helper_model, is_safety_stripped
 from lilbee.catalog.formats import formats_from_tags, hf_listing_params, select_files
-from lilbee.catalog.header_probe import BAD_HUB_ADDRESS, ExpertLayout, is_web_address
+from lilbee.catalog.header_probe import ExpertLayout, hub_address_problem, is_web_address
 from lilbee.catalog.models import (
     CatalogModel,
     HfGgufMeta,
@@ -40,7 +41,12 @@ from lilbee.catalog.refs import (
     largest_gguf,
     rank_gguf_candidates,
 )
-from lilbee.catalog.types import READ_FAILURE_TEXT, HubReadError, ModelFormat, ReadFailure
+from lilbee.catalog.types import (
+    HubReadError,
+    ModelFormat,
+    ReadFailure,
+    read_failure_text,
+)
 from lilbee.providers.base import is_header_safe
 
 if TYPE_CHECKING:
@@ -527,8 +533,8 @@ class HfClient:
         """The listing response and its decoded rows, or why the read failed."""
         url = hf_models_url()
         if not is_web_address(url):
-            log.warning("Cannot list models: %s", BAD_HUB_ADDRESS)
-            return ReadFailure.UNREACHABLE
+            log.warning("Cannot list models: %s", hub_address_problem())
+            return ReadFailure.BAD_SETTING if hub_load.refusal else ReadFailure.UNREACHABLE
         try:
             resp = httpx.get(
                 url,
@@ -598,7 +604,10 @@ class HfClient:
             # isinstance: only an answered request carries a status
             if isinstance(exc, HfHubHTTPError):
                 failure = _status_failure(exc.response.status_code)
-            raise HubReadError(READ_FAILURE_TEXT[failure]) from exc
+            # isinstance: a refused setting stops the request before it leaves
+            elif isinstance(exc, HubSettingError):
+                failure = ReadFailure.BAD_SETTING
+            raise HubReadError(read_failure_text(failure)) from exc
         name = largest_gguf(
             (s.rfilename, s.size or 0)
             for s in info.siblings or []

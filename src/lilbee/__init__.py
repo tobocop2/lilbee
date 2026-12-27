@@ -50,6 +50,12 @@ def _install_thread_only_tqdm_lock() -> None:
 _install_thread_only_tqdm_lock()
 
 
+# Before the first import of the library below, so a refused setting never stops the start.
+from lilbee._hub_load import hub_load  # noqa: E402
+
+hub_load.load()
+
+
 def _shrink_hf_download_chunk_size() -> None:
     """Shrink huggingface_hub's 10MB download chunk to 200KB.
 

@@ -56,7 +56,14 @@ from lilbee.catalog.refs import (
     repo_key,
 )
 from lilbee.catalog.runnable import TASK_ROLE, hidden_summary
-from lilbee.catalog.types import ModelCompat, ModelFormat, ModelSource, ModelTask, ReadFailure
+from lilbee.catalog.types import (
+    ModelCompat,
+    ModelFormat,
+    ModelSource,
+    ModelTask,
+    ReadFailure,
+    read_failure_text,
+)
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.app import LilbeeApp
 from lilbee.cli.tui.engine_install_flow import confirm_and_install, install_then
@@ -134,6 +141,12 @@ _READ_FAILURE_NOTES: dict[ReadFailure, str] = {
     ReadFailure.UNREACHABLE: msg.CATALOG_HUB_UNREACHABLE,
     ReadFailure.REFUSED: msg.CATALOG_HUB_REFUSED,
 }
+
+
+def _read_failure_note(failure: ReadFailure) -> str:
+    """The catalog line for *failure*; a refused setting offers no retry."""
+    return _READ_FAILURE_NOTES.get(failure) or read_failure_text(failure)
+
 
 # Which config model-role field a selected model is assigned to, keyed by its task.
 # Remote/frontier rows surface into their matching task tab, so selecting one must
@@ -862,7 +875,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         if self._search_in_flight or self._loading_more:
             return ""
         if self._read_failure is not None:
-            return _READ_FAILURE_NOTES[self._read_failure]
+            return _read_failure_note(self._read_failure)
         if not search:
             return ""
         tab = self._active_tab_id()

@@ -10,6 +10,7 @@ from litestar.testing import create_test_client
 from textual.app import ComposeResult
 from textual.widgets import Footer
 
+from lilbee._hub_load import hub_load
 from lilbee.catalog import query as _query
 from lilbee.catalog.query import get_catalog
 from lilbee.catalog.runnable import EngineOffer, EngineState
@@ -90,6 +91,29 @@ def test_the_mcp_catalog_answers_a_dead_hub_with_an_error() -> None:
         answer = catalog_browse(search="zebra")
 
     assert answer == {"error": READ_FAILURE_TEXT[ReadFailure.UNREACHABLE]}
+
+
+_REFUSAL = "HF_ENDPOINT is set to 'http://[::1'. Set it to a web address, or unset it."
+
+
+@pytest.fixture
+def refused_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The process state after a load that refused a setting."""
+    monkeypatch.setattr(hub_load, "refusal", _REFUSAL)
+    monkeypatch.setattr("huggingface_hub.constants.ENDPOINT", "refused-hub://hub")
+
+
+@pytest.mark.usefixtures("refused_setting")
+async def test_the_rest_catalog_names_the_refused_setting() -> None:
+    with pytest.raises(HubReadError) as raised:
+        await models_catalog(search="zebra", source="native")
+
+    assert str(raised.value) == _REFUSAL
+
+
+@pytest.mark.usefixtures("refused_setting")
+def test_the_mcp_catalog_names_the_refused_setting() -> None:
+    assert catalog_browse(search="zebra") == {"error": _REFUSAL}
 
 
 def test_a_retry_reads_again_after_a_failed_read() -> None:
@@ -178,3 +202,13 @@ async def test_a_search_with_no_match_says_so_on_the_library_tab() -> None:
             text = msg.CATALOG_NO_MATCH.format(query="zebra")
 
             assert await wait_until(pilot, lambda: screen._no_match_note() == text, timeout=30.0)
+
+
+@pytest.mark.usefixtures("refused_setting")
+async def test_the_screen_shows_the_refused_setting() -> None:
+    async with _App().run_test(size=(200, 45)) as pilot:
+        screen = CatalogScreen()
+        await pilot.app.push_screen(screen)
+        await pilot.press("2")
+
+        assert await wait_until(pilot, lambda: screen._no_match_note() == _REFUSAL, timeout=30.0)
