@@ -56,6 +56,7 @@ screen_not_contains = ["scripted-writer (LM Studio)"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+until_gone = "Pick a chat model"
 [scenario.steps.expect]
 screen_contains = ["Press / for commands, or just ask."]
 screen_not_contains = ["Pick a chat model"]

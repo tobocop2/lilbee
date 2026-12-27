@@ -747,13 +747,7 @@ class Run:
             self.tui_started = False
             return
         try:
-            screen = (
-                self.tui.wait_for(step.wait_for, step.timeout, seen) if step.wait_for else ""
-            )
-            if step.until_gone:
-                self.tui.wait_gone(step.until_gone, step.timeout)
-            if step.until_gone or not step.wait_for:
-                screen = self.tui.settled_screen(step.timeout)
+            screen = self.screen_after_keys(step, seen)
         except StepFailure as exc:
             self.write(index, "screen.txt", str(exc))
             raise self.fail(index, [str(exc).splitlines()[0]]) from exc
@@ -763,6 +757,15 @@ class Run:
         self.write(index, "result.json", json.dumps({"problems": problems}))
         if problems:
             raise self.fail(index, problems)
+
+    def screen_after_keys(self, step: Step, seen: int) -> str:
+        """The settled screen once a step's `wait_for` shows and its `until_gone` has left."""
+        screen = self.tui.wait_for(step.wait_for, step.timeout, seen) if step.wait_for else ""
+        if step.until_gone:
+            self.tui.wait_gone(step.until_gone, step.timeout)
+        if step.wait_for and not step.until_gone:
+            return screen
+        return self.tui.settled_screen(step.timeout)
 
     def close(self) -> None:
         """Stop the server, the scripted chat and the TUI if they run."""

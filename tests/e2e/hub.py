@@ -8,8 +8,9 @@ file would hide reaches the proxy. A file download is never recorded: a scenario
 takes the live Hub.
 
 A run with ``LILBEE_E2E_HUB_RECORD=1`` records each request that the folder lacks:
-``make test-e2e-recorded LILBEE_E2E_HUB_RECORD=1``. To record every answer again, delete ``tests/e2e/fixtures/hub`` first, then
-change the model names that the scenarios expect to the ones that the new answers list.
+``make test-e2e-recorded LILBEE_E2E_HUB_RECORD=1``. To record every answer again, delete
+``tests/e2e/fixtures/hub`` first, then change the model names that the scenarios expect to the
+ones that the new answers list.
 """
 
 from __future__ import annotations

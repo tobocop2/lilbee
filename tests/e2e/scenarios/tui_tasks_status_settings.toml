@@ -39,9 +39,11 @@ screen_contains = ["Press t for Tasks"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["t"]
-wait_for = "Background Tasks"
+# The view opens while the sync still runs, so wait for its end.
+wait_for = "1 done"
+timeout = 60
 [scenario.steps.expect]
-screen_contains = ["Sync documents", "1 done"]
+screen_contains = ["Background Tasks", "Sync documents", "1 done"]
 
 [[scenario.steps]]
 kind = "tui"
