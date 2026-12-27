@@ -23,7 +23,12 @@ from lilbee.cli import helpers
 from lilbee.cli.commands import search_chat
 from lilbee.core.config import cfg
 from lilbee.data.ingest import pipeline
-from lilbee.providers.base import EngineStalledError, LLMProvider, WarmTimeoutError
+from lilbee.providers.base import (
+    EngineStalledError,
+    LLMProvider,
+    ProviderError,
+    WarmTimeoutError,
+)
 from lilbee.providers.fleet import client as client_mod
 from lilbee.providers.fleet import launch_gate
 from lilbee.providers.fleet.client import LlamaServerClient
@@ -172,6 +177,35 @@ def _premature_exit(monkeypatch: pytest.MonkeyPatch, tail: str) -> LlamaServerCl
             502, text='{"error": "upstream command exited prematurely"}'
         )
     )
+
+
+class TestALoadThatFailsWhileARequestWaits:
+    def test_the_reason_a_client_gets_is_short_and_names_no_path(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setattr(client_mod, "_upstream_failure_tail", lambda _resp: "error: bad file")
+        sent: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/running":
+                return _running("starting")
+            sent.append(request.url.path)
+            if len(sent) == 1:
+                raise httpx.ReadTimeout("timed out", request=request)
+            return httpx.Response(502, text='{"error": "upstream command exited prematurely"}')
+
+        client = _client(handler)
+        client.engine_log = tmp_path / "engine.log"
+
+        with pytest.raises(ProviderError) as raised:
+            client.count_tokens("hi")
+
+        assert len(sent) == 2
+        assert str(client.engine_log) in str(raised.value)
+        public = raised.value.public_message
+        assert public is not None
+        assert str(tmp_path) not in public
+        assert "HTTP 502" in public
 
 
 class TestAStalledEngine:
