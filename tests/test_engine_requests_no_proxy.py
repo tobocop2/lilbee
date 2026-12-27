@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import urllib.request
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -16,6 +17,7 @@ from lilbee.providers.base import WorkerRole
 from lilbee.providers.fleet.client import LlamaServerClient, _fetch_log_tail
 from lilbee.providers.fleet.engines import canary_serve
 from lilbee.providers.fleet.engines.llama import LLAMA
+from lilbee.providers.fleet.launch_gate import engine_is_healthy
 
 _DEAD_PROXY = "http://127.0.0.1:1"
 _PROXY_VARS = ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
@@ -102,3 +104,13 @@ def test_the_canary_health_wait_skips_the_proxy(
 
 def test_a_canary_request_skips_the_proxy(engine: _Engine) -> None:
     assert canary_serve._post(engine.url, "/v1/embeddings", {}) == {"ok": True}
+
+
+def test_the_launch_gate_health_check_skips_the_proxy(
+    engine: _Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # urllib keeps the opener that the first caller built; drop it so this run reads the proxy.
+    monkeypatch.setattr(urllib.request, "_opener", None)
+
+    assert engine_is_healthy(engine.port, "/health") is True
+    assert engine.paths == ["/health"]

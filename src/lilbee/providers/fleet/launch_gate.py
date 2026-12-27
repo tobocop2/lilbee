@@ -66,6 +66,7 @@ _SAMPLE_S = 1.0
 # A longer gap between two samples is a paused host, and the stall window starts again.
 _PAUSE_S = 10.0
 _HEALTH_HOST = "127.0.0.1"
+_NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 _POLL_S = 0.1
 _RETRY_S = 0.05
 _REQUEST_TIMEOUT_S = 2.0
@@ -157,7 +158,7 @@ def engine_is_healthy(port: int, health_path: str) -> bool:
     """Whether the engine on *port* answers *health_path* with HTTP 200."""
     url = f"http://{_HEALTH_HOST}:{port}{health_path}"
     try:
-        with urllib.request.urlopen(url, timeout=_REQUEST_TIMEOUT_S) as response:  # noqa: S310
+        with _NO_PROXY_OPENER.open(url, timeout=_REQUEST_TIMEOUT_S) as response:
             return bool(response.status == _HEALTHY_STATUS)
     except (OSError, http.client.HTTPException):
         return False
