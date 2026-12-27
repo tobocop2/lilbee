@@ -24,6 +24,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from lilbee.catalog.download import (
     OfflineDownloadError,
     RetryCallback,
+    disk_shortfall,
     download_url,
     offline_switches_set,
     pack_shortfall,
@@ -536,7 +537,10 @@ def unpack_pack(lock: PinLock, archive: Path, dest: Path, release_name: str | No
     runs this function too, so it refuses each pack that the install refuses.
     """
     try:
-        server = _check_members(lock, archive, release_name)
+        server, unpacked = _check_members(lock, archive, release_name)
+        subject = f"engine {lock.engine} {lock.version} ({lock.backend})"
+        if shortfall := disk_shortfall(dest, subject, unpacked):
+            raise EngineDiskError(shortfall)
         engine_archive.unpack(archive, dest)
     except engine_archive.DAMAGED_ARCHIVE as exc:
         raise UnsafeArchiveError(
@@ -546,17 +550,19 @@ def unpack_pack(lock: PinLock, archive: Path, dest: Path, release_name: str | No
     return server
 
 
-def _check_members(lock: PinLock, archive: Path, release_name: str | None) -> str:
-    """Refuse *archive* for what its members state; return the member that is the server."""
+def _check_members(lock: PinLock, archive: Path, release_name: str | None) -> tuple[str, int]:
+    """Refuse *archive* for what its members state; return its server and unpacked size."""
     modes: dict[str, int] = {}
     names: list[str] = []
     notices: list[tuple[str, str]] = []
     copyleft: list[str] = []
     document = b""
+    unpacked = 0
     for member in engine_archive.members(archive):
         _refuse_member(lock, member)
         names.append(member.name)
         modes[member.name] = member.mode
+        unpacked += member.size
         if member.name == PACK_FILE:
             document = member.read()
         if notice := _notice_name(member.name):
@@ -573,7 +579,7 @@ def _check_members(lock: PinLock, archive: Path, release_name: str | None) -> st
     _refuse_unlisted_licence(lock, expression)
     if release_name is not None:
         _refuse_other_pack(lock, stated, release_name)
-    return _server_of(lock, modes)
+    return _server_of(lock, modes), unpacked
 
 
 def _pack_statement(lock: PinLock, document: bytes) -> Mapping[str, object]:

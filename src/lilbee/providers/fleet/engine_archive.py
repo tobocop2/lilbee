@@ -43,6 +43,7 @@ class ArchiveMember:
     name: str
     regular: bool
     mode: int
+    size: int
     read: Callable[[], bytes]
     """The bytes of a regular member; call it before the next member is taken."""
 
@@ -63,7 +64,8 @@ def members(archive: Path) -> Iterator[ArchiveMember]:
         with tarfile.open(archive, "r:gz") as tar:
             for info in tar:
                 read = cache(partial(_tar_bytes, tar, info))
-                yield ArchiveMember(info.name, info.isreg(), stat.S_IMODE(info.mode), read)
+                mode = stat.S_IMODE(info.mode)
+                yield ArchiveMember(info.name, info.isreg(), mode, info.size, read)
         return
     with zipfile.ZipFile(archive) as packed:
         for entry in packed.infolist():
@@ -73,6 +75,7 @@ def members(archive: Path) -> Iterator[ArchiveMember]:
                 entry.orig_filename,
                 stat.S_ISREG(mode) and not entry.is_dir(),
                 stat.S_IMODE(mode),
+                entry.file_size,
                 cache(partial(packed.read, entry)),
             )
 
