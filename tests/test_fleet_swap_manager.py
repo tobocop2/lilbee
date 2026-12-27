@@ -2511,6 +2511,17 @@ def test_running_reflects_the_spawned_process(
     assert mgr.running is False
 
 
+def test_a_llama_swap_that_exits_on_its_own_is_not_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_spawn(monkeypatch, _FakeProc(poll_result=None))
+    _patch_http(monkeypatch, lambda _url: _fake_response(status=200))
+    mgr = SwapManager(tmp_path, _GROUP)
+    mgr.start([_launch(WorkerRole.CHAT)], engines=engines_for_all_roles(LLAMA))
+    mgr._proc = _FakeProc(poll_result=-9)  # type: ignore[assignment]
+    assert mgr.running is False
+
+
 class TestIsLive:
     def test_true_when_proc_alive_and_running_answers(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -2777,6 +2788,28 @@ class TestBindToLiveEngine:
         assert mgr.bind(state) is True
         assert mgr.endpoint() == "http://127.0.0.1:4100"
         assert mgr.bound is True
+
+    @pytest.mark.parametrize(
+        ("read_at_bind", "read_later", "running"),
+        [(True, True, True), (True, False, False), (False, False, True)],
+        ids=["alive", "gone", "process-cannot-be-read"],
+    )
+    def test_a_bound_engine_runs_until_the_process_it_saw_at_the_bind_is_gone(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        read_at_bind: bool,
+        read_later: bool,
+        running: bool,
+    ) -> None:
+        state = sm._load_state(self._live_state(tmp_path))
+        assert state is not None
+        _patch_http(monkeypatch, lambda _url: _fake_response(status=200))
+        mgr = SwapManager(tmp_path, _GROUP)
+        monkeypatch.setattr(sm, "_is_live_llama_swap", lambda _record: read_at_bind)
+        assert mgr.bind(state) is True
+        monkeypatch.setattr(sm, "_is_live_llama_swap", lambda _record: read_later)
+        assert mgr.running is running
 
     def test_bind_refuses_a_state_without_a_proxy_port(self, tmp_path: Path) -> None:
         mgr = SwapManager(tmp_path, _GROUP)

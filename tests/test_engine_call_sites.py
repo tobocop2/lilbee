@@ -1284,7 +1284,9 @@ class TestProviderCallersAskTheRoleEngine:
         chat = planning.build_single_role_launch(WorkerRole.CHAT, model_file, engine=spy)
         rerank = planning.build_single_role_launch(WorkerRole.RERANK, model_file, engine=spy)
         provider = FleetProvider()
-        swap = SimpleNamespace(endpoint=lambda: "http://127.0.0.1:1", log_path=tmp_path / "log")
+        swap = SimpleNamespace(
+            endpoint=lambda: "http://127.0.0.1:1", log_path=tmp_path / "log", running=True
+        )
         with provider._lock:
             provider._adopt_group("chat", swap, [chat])  # type: ignore[arg-type]
             provider._adopt_group("rerank", swap, [rerank])  # type: ignore[arg-type]

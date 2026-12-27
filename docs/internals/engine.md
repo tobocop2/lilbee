@@ -496,7 +496,9 @@ chooses one.
   per-role model change) never touches another group's loaded servers. A reload
   re-plans the whole fleet and diffs the fresh plan per group against the
   running launches, restarting only the groups whose launches changed; an
-  untouched 100GB chat model stays resident while the embedder moves. llama-swap
+  untouched 100GB chat model stays resident while the embedder moves. The next
+  request or warm-up of a role whose llama-swap process stopped on its own starts
+  the same reload, which stops the servers that process left behind. llama-swap
   answers 429 once a model has `concurrencyLimit` requests in flight and never
   queues them, so each model's config sets that limit to 1024, whatever the slots,
   the ingest pool or the other processes: one engine serves every lilbee process,
