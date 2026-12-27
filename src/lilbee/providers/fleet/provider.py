@@ -839,6 +839,8 @@ class _PlannedFleet(NamedTuple):
 
 
 def _live_cover(
+    reading: planning.PlanReading
+    """The devices and the free memory that the plan was sized for."""
     states: dict[SwapGroup, SwapState], pin: str, demand: _EngineDemand
 ) -> tuple[list[_Candidate], set[tuple[WorkerRole, str]]] | None:
     """The bindable live groups and the demanded pairs they cover; ``None`` when one is too small.
@@ -2940,14 +2942,14 @@ class FleetProvider:
             engines = self._engines()
             # Read before the memory, so a model that loads in between is charged.
             peers = _peer_loads(self._dirs_of_other_instances())
-            planning.capture_plan_probe(engines)
-            plan = planning.plan_all_launches(engines=engines, roles=roles)
+            reading = planning.capture_plan_probe(engines)
+            plan = planning.plan_all_launches(engines=engines, roles=roles, reading=reading)
         except ProviderError as exc:
             if exc.kind is not ProviderErrorKind.NOT_FOUND:
                 raise
             log.debug("Engine binary unavailable; no swap started")
             return None
-        return _PlannedFleet(plan, origin, engines, peers)
+        return _PlannedFleet(plan, origin, engines, peers, reading)
 
     def _spawn_planned(
         self,
@@ -3013,9 +3015,9 @@ class FleetProvider:
         dirs = self._dirs_of_other_instances()
         if not dirs:
             return None
-        launches, engines = planned.plan.launches, planned.engines
-        short = planning.room_shortfall(launches, planned.peers.unloaded, engines)
-        if short is None or planning.room_shortfall(launches, [], engines) is not None:
+        launches, reading = planned.plan.launches, planned.reading
+        short = planning.room_shortfall(launches, planned.peers.unloaded, reading)
+        if short is None or planning.room_shortfall(launches, [], reading) is not None:
             return short
         now = _peer_loads(dirs)
         if now.loading or now != planned.peers:

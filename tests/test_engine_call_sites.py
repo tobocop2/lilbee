@@ -1128,7 +1128,7 @@ class TestProvider:
         seen: dict[str, list[Any]] = {"probe": [], "plan": [], "refresh": [], "swap": []}
         launch = planning.build_single_role_launch(WorkerRole.EMBED, model_file, engine=spy)
         monkeypatch.setattr(EngineBook, "read", lambda self: BookReading(_mixed_book(spy), {}))
-        monkeypatch.setattr(planning, "snapshot_engine", lambda engines: spy)
+        monkeypatch.setattr(planning, "snapshot_engine", lambda *_args: spy)
 
         class _Swap:
             bound = False
@@ -1154,13 +1154,13 @@ class TestProvider:
         monkeypatch.setattr(prov_mod, "_engine_lifetime", lambda data_dir: None)
         monkeypatch.setattr(prov_mod, "_warm_ttl_seconds", lambda *args, **kwargs: 0)
         monkeypatch.setattr(
-            planning, "capture_plan_probe", lambda engine: seen["probe"].append(engine)
+            planning, "capture_plan_probe", lambda engine: seen["probe"].append(engine) or {}
         )
         monkeypatch.setattr(
             planning, "refresh_plan_devices", lambda engine: seen["refresh"].append(engine)
         )
 
-        def _plan(*, engines: Any, roles: Any = None) -> planning.FleetPlan:
+        def _plan(*, engines: Any, roles: Any = None, reading: Any = None) -> planning.FleetPlan:
             seen["plan"].append(engines)
             return planning.FleetPlan((launch,))
 
@@ -1207,7 +1207,7 @@ class TestProvider:
         monkeypatch.setattr(
             planning,
             "plan_all_launches",
-            lambda *, engines, roles=None: planning.FleetPlan(
+            lambda *, engines, roles=None, reading=None: planning.FleetPlan(
                 (launch,), skipped_no_engine={WorkerRole.CHAT: "org/repo#mlx"}
             ),
         )

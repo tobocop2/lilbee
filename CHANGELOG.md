@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+When a program opens several lilbee instances and one of them closes or reloads while another starts, the start still checks that its models fit in the free memory. Before, the check was skipped or used other figures, and a model that did not fit could load.
+
 lilbee now uses gguf-parser [v0.32.1](https://github.com/gpustack/gguf-parser-go/releases/tag/v0.32.1).
 
 `lilbee engine install lemonade` now installs Lemonade from a lilbee pack, on Linux x86_64 and Windows x86_64.

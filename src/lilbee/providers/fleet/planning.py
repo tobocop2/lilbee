@@ -3517,6 +3517,8 @@ class _PlanProbe:
 # Re-reads a plan snapshot against the hardware, or answers ``None`` when the
 # probe could not run.
 _Restate: TypeAlias = "Callable[[_PlanProbe], _PlanProbe | None]"
+PlanReading: TypeAlias = "Mapping[str, _PlanProbe]"
+"""The devices and the free memory that one start read, by engine name."""
 
 
 class _PlanProbeStore:
@@ -3801,6 +3803,7 @@ class _PlanPass:
 
     snapshot_engine: EngineAdapter
     identities: dict[str, str]
+    reading: PlanReading
     targets: dict[str, frozenset[RoleTarget]] = field(default_factory=dict)
 
 
@@ -3813,8 +3816,12 @@ _plan_pass: contextvars.ContextVar[_PlanPass | None] = contextvars.ContextVar(
 
 
 @contextmanager
-def _one_engine_per_pass(*, engine: EngineAdapter) -> Iterator[None]:
+def _one_engine_per_pass(
+    *, engine: EngineAdapter, reading: PlanReading | None = None
+) -> Iterator[None]:
     """Fix the snapshot engine of this planning pass, and one binary per engine in it.
+
+    The pass plans on *reading* while it answers for that binary, else on the stored snapshot.
 
     Re-entrant: a nested pass keeps the outer one's choice, so a pass that calls
     another still plans against one engine. A snapshot that is stale when the
@@ -3823,7 +3830,9 @@ def _one_engine_per_pass(*, engine: EngineAdapter) -> Iterator[None]:
     if _plan_pass.get() is not None:
         yield
         return
-    token = _plan_pass.set(_PlanPass(engine, {engine.name: _engine_identity(engine)}))
+    token = _plan_pass.set(
+        _PlanPass(engine, {engine.name: _engine_identity(engine)}, reading or {})
+    )
     try:
         yield
     finally:
@@ -3872,8 +3881,11 @@ def _probe_engine_devices_and_identity(engine: EngineAdapter) -> tuple[str, Devi
     return _engine_identity(engine), _probe_engine_devices(engine)
 
 
-def capture_plan_probe(engines: Mapping[WorkerRole, EngineAdapter]) -> None:
-    """Snapshot each engine's devices, and the memory once, for planning; only on a clean box."""
+def capture_plan_probe(engines: Mapping[WorkerRole, EngineAdapter]) -> PlanReading:
+    """Snapshot each engine's devices, and the memory once, for planning; only on a clean box.
+
+    The caller holds the returned reading, which a close of another instance cannot clear.
+    """
     distinct = distinct_engines(engines)
     free_system = model_cache.free_system_memory()
     probes: dict[str, _PlanProbe] = {}
@@ -3893,6 +3905,7 @@ def capture_plan_probe(engines: Mapping[WorkerRole, EngineAdapter]) -> None:
             backend=reading.backend,
         )
     _plan_probe_store.capture(probes)
+    return probes
 
 
 # How far two totals for one card may sit apart; the engine's listing runs a few
@@ -4017,6 +4030,13 @@ def _carried_free(old: FleetDevice | None, new: FleetDevice) -> int:
     return min(new.free_bytes if old is None else old.free_bytes, new.total_bytes)
 
 
+def _held_probe(engine: EngineAdapter, reading: PlanReading) -> _PlanProbe | None:
+    """What *reading* holds for *engine*, or None when its binary changed since."""
+    probe = reading.get(engine.name)
+    current = probe is not None and probe.engine == _pass_engine_identity(engine)
+    return probe if current else None
+
+
 def _current_plan_probe(engine: EngineAdapter) -> _PlanProbe | None:
     """The engine's own plan snapshot, restated first when its binary changed.
 
@@ -4024,6 +4044,10 @@ def _current_plan_probe(engine: EngineAdapter) -> _PlanProbe | None:
     installed or upgraded under a running serve re-probes on the next plan read.
     An engine with no snapshot yet reads the host once and keeps its clean figures.
     """
+    current = _plan_pass.get()
+    held = None if current is None else _held_probe(engine, current.reading)
+    if held is not None:
+        return held
     if not _plan_probe_store.captured():
         return None
     identity = _pass_engine_identity(engine)
@@ -4313,17 +4337,15 @@ class RoomShortfall(NamedTuple):
 def room_shortfall(
     launches: Iterable[InstanceLaunch],
     unloaded: Iterable[InstanceLaunch],
-    engines: Mapping[WorkerRole, EngineAdapter],
+    reading: PlanReading,
 ) -> RoomShortfall | None:
     """The first memory pool that cannot hold *launches* once *unloaded* load too, or None.
 
-    A pool is one dedicated card or the system memory, with the free memory of the plan
-    snapshot. A pool that the snapshot does not hold has no reading and is not checked; one
-    that reads 0 bytes free is full. *unloaded* are launches of a running engine that hold
-    no memory yet.
+    A pool is one dedicated card or the system memory, with the free memory of *reading*.
+    A pool that *reading* does not hold is not checked; one that reads 0 bytes free is
+    full. *unloaded* are launches of a running engine that hold no memory yet.
     """
-    read = [_current_plan_probe(engine) for engine in distinct_engines(engines)]
-    probes = [probe for probe in read if probe is not None]
+    probes = list(reading.values())
     devices = [device for probe in probes for device in probe.devices]
     room = {device_label(device): device.free_bytes for device in devices if not device.unified}
     if probes:
@@ -6053,14 +6075,17 @@ def _engine_read_error(engine: EngineAdapter, exc: Exception) -> ProviderError:
     )
 
 
-def snapshot_engine(engines: Mapping[WorkerRole, EngineAdapter]) -> EngineAdapter:
+def snapshot_engine(
+    engines: Mapping[WorkerRole, EngineAdapter], reading: PlanReading | None = None
+) -> EngineAdapter:
     """The engine whose device snapshot the plan reads: the one that sees least free memory.
 
     The devices belong to the host, so engines that disagree are planned against
     the tightest reading rather than overcommitting on the generous one. An
     engine that reports no device (CPU only) does not take part; when none
     reports a device the plan is a CPU plan. Inside a planning pass the answer is
-    the pass's own choice, so one plan chooses once.
+    the pass's own choice, so one plan chooses once. *reading* is the snapshot of
+    the caller; ``None`` compares the stored ones.
     """
     current = _plan_pass.get()
     if current is not None:
@@ -6071,7 +6096,8 @@ def snapshot_engine(engines: Mapping[WorkerRole, EngineAdapter]) -> EngineAdapte
     free_by_engine: list[tuple[int, EngineAdapter]] = []
     for engine in distinct:
         try:
-            devices = _plan_devices(engine.binary(), engine)
+            held = _held_probe(engine, reading or {})
+            devices = held.devices if held else _plan_devices(engine.binary(), engine)
         except (ProviderError, OSError, RuntimeError) as exc:
             raise _engine_read_error(engine, exc) from exc
         if devices:
@@ -6087,9 +6113,12 @@ def plan_all_launches(
     *,
     engines: Mapping[WorkerRole, EngineAdapter],
     roles: Collection[WorkerRole] | None = None,
+    reading: PlanReading | None = None,
 ) -> FleetPlan:
     """Probe devices and plan launches for the configured roles, each on its own engine.
 
+    *reading* is the snapshot that the caller took for this plan; ``None`` plans on the
+    stored one.
     *roles* narrows the plan to the roles a caller asked for; ``None`` plans every
     configured role. A role outside *roles* is not sized, booked, refused or skipped.
     Writes no environment: the probe child carries the Vulkan loader safety and any
@@ -6097,8 +6126,8 @@ def plan_all_launches(
     """
     if roles is not None and not roles:
         raise ProviderError("No role was asked for, so there is nothing to plan.")
-    host_engine = snapshot_engine(engines)
-    with _one_engine_per_pass(engine=host_engine):
+    host_engine = snapshot_engine(engines, reading)
+    with _one_engine_per_pass(engine=host_engine, reading=reading):
         devices = _plan_devices(host_engine.binary(), host_engine)
         by_index = {d.index: d for d in devices}
         launched = tuple(

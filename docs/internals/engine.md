@@ -648,7 +648,9 @@ under a cross-process build lock:
    counts its host bytes on the system memory, but not its prompt cache, whose
    estimate is an upper limit. One lock of the process covers the memory
    reading, the check and the record of the new engine, so two instances with
-   two data folders never pass the check on the same free memory. If the setup
+   two data folders never pass the check on the same free memory. The start
+   holds the reading that it planned with, so the close of another instance or a
+   reload during the start does not change the check. If the setup
    needs more than the free memory, it is refused at once. If it fits only
    without the models that the first engine still loads, the second instance
    gives back its locks, waits for that load, and plans again. All waits of one
