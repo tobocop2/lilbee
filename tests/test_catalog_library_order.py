@@ -194,6 +194,22 @@ def cloud(manager: MagicMock, monkeypatch: pytest.MonkeyPatch) -> list[list[ApiM
     return state
 
 
+@pytest.fixture
+def held_cloud(cloud: list[list[ApiModelGroup]], monkeypatch: pytest.MonkeyPatch) -> Event:
+    """Hold the cloud listing until the event is set, so the local rows land first.
+
+    A cloud listing that lands first makes the tab build its sections and focus one.
+    """
+    rows_landed = Event()
+
+    def _discover() -> list[ApiModelGroup]:
+        rows_landed.wait(timeout=60.0)
+        return cloud[0]
+
+    monkeypatch.setattr("lilbee.modelhub.model_manager.discover_api_model_groups", _discover)
+    return rows_landed
+
+
 def _grid_rows(screen: CatalogScreen) -> list[str]:
     """Every heading and row name of the Library grid, top to bottom."""
     shown: list[str] = []
@@ -505,21 +521,13 @@ async def test_library_grid_keeps_the_focused_section_when_one_appears_above(
     "list_view, keys", [(False, ("j", "right")), (True, ("j", "j"))], ids=["grid", "list"]
 )
 async def test_library_keeps_a_cursor_moved_before_the_tab_places_its_own(
-    cloud, monkeypatch: pytest.MonkeyPatch, list_view, keys
+    held_cloud, monkeypatch: pytest.MonkeyPatch, list_view, keys
 ) -> None:
     """The tab places its first cursor after a refresh, so keys can reach the pane first."""
     held: list[CatalogScreen] = []
     place_first_cursor = CatalogScreen._focus_tab_cursor
     monkeypatch.setattr(CatalogScreen, "_focus_tab_cursor", lambda screen: held.append(screen))
-    # A cloud listing that lands first makes the tab build its sections and focus one.
-    rows_landed = Event()
-
-    def _discover() -> list[ApiModelGroup]:
-        rows_landed.wait(timeout=60.0)
-        return cloud[0]
-
-    monkeypatch.setattr("lilbee.modelhub.model_manager.discover_api_model_groups", _discover)
-    async with _library(list_view=list_view, rows_landed=rows_landed) as (pilot, screen):
+    async with _library(list_view=list_view, rows_landed=held_cloud) as (pilot, screen):
         assert await wait_until(pilot, lambda: bool(held), timeout=10.0)
         assert screen.focused is None
         await pilot.press(keys[0])
@@ -571,7 +579,7 @@ async def test_list_sort_places_its_cursor_before_the_next_key(
     ids=["down", "up"],
 )
 async def test_library_grid_cursor_key_focuses_the_grid_at_once(
-    cloud, monkeypatch: pytest.MonkeyPatch, move, key
+    held_cloud, monkeypatch: pytest.MonkeyPatch, move, key
 ) -> None:
     """The first cursor step can run before a queued focus lands."""
     held: list[CatalogScreen] = []
@@ -589,7 +597,7 @@ async def test_library_grid_cursor_key_focuses_the_grid_at_once(
         seen.append((focused, grid, moved, grid.highlighted))
 
     monkeypatch.setattr(CatalogScreen, move.__name__, two_moves_then_the_first_cursor)
-    async with _library(list_view=False) as (pilot, screen):
+    async with _library(list_view=False, rows_landed=held_cloud) as (pilot, screen):
         assert await wait_until(pilot, lambda: bool(held), timeout=10.0)
         assert screen.focused is None
         await pilot.press(key)
