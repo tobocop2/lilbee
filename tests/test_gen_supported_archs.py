@@ -13,9 +13,8 @@ import pytest
 TOOL = Path(__file__).resolve().parents[1] / "tools" / "gen_supported_archs.py"
 
 
-@pytest.fixture(scope="module")
-def tool() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("gen_supported_archs", TOOL)
+def _load(path: Path) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(path.stem, path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
@@ -23,9 +22,26 @@ def tool() -> ModuleType:
     return module
 
 
+@pytest.fixture(scope="module")
+def tool() -> ModuleType:
+    # The tool imports the pin reader from the tools folder, as a script run does.
+    _load(TOOL.with_name("gen_engine_pins.py"))
+    return _load(TOOL)
+
+
 def _loader(*arms: str) -> str:
     body = "\n".join(arms)
     return f"fn from_causal_lm_name(name: &str) {{ match name {{\n{body}\nother => bail!() }} }}"
+
+
+def test_a_pin_is_read_from_its_pin_file(tool: ModuleType, tmp_path: Path) -> None:
+    path = tmp_path / "engine.env"
+    path.write_text(
+        "# REF=comment\nREPO=https://github.com/owner/name.git\nREF=v1\n", encoding="utf-8"
+    )
+    assert tool.pin(path, "REPO", "REF") == ("owner/name", "v1")
+    with pytest.raises(SystemExit, match="OTHER not found"):
+        tool.pin(path, "OTHER")
 
 
 def test_mistral_reads_every_name_of_a_match_arm(tool: ModuleType) -> None:

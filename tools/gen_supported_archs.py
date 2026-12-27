@@ -25,6 +25,8 @@ from pathlib import Path, PurePosixPath
 import httpx
 from jinja2 import Template
 
+from gen_engine_pins import read_pin_file
+
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _ENGINE_ENV = _REPO_ROOT / "engine-versions.env"
 _ENGINES_DIR = _REPO_ROOT / "engines"
@@ -128,19 +130,9 @@ def base_build(repo: str, ref: str, commit: str) -> str:
     return f"b{httpx.URL(last['url']).params['page']}"
 
 
-def read_env(path: Path) -> dict[str, str]:
-    """The ``KEY=value`` lines of a pin file."""
-    values: dict[str, str] = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
-        key, separator, value = line.partition("=")
-        if separator and not key.lstrip().startswith("#"):
-            values[key.strip()] = value.strip()
-    return values
-
-
 def pin(path: Path, *keys: str) -> tuple[str, ...]:
     """The values of *keys* in the pin file *path*; a repository URL reads as ``owner/name``."""
-    values = read_env(path)
+    values = read_pin_file(path)
     missing = [key for key in keys if key not in values]
     if missing:
         raise SystemExit(f"{missing[0]} not found in {path}")

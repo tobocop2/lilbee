@@ -46,7 +46,6 @@ from lilbee.providers.fleet.engine_store import (
 from lilbee.providers.fleet.engines.choice import PinError, pin_lock
 from lilbee.providers.fleet.host_caps import Feature, HostArch, HostCaps, HostOS
 from tests._archives import Kind, Member, make_pack, pack_json, program, write_archive
-from tests._pack_workflow import pack_workflow
 from tests._unreadable import POSIX_DENIES_READS
 
 
@@ -1143,8 +1142,7 @@ def test_a_pin_names_a_notice_term_and_the_archive_is_the_gate(
     assert store.installed() == []
 
 
-def test_the_windows_pack_workflow_writes_the_notice_the_check_reads() -> None:
-    workflow = pack_workflow().read_text(encoding="utf-8")
+def test_the_windows_pack_scripts_write_the_notice_the_check_reads() -> None:
     name = engine_store.NOTICE_RULES["LicenseRef-Microsoft-VC-Runtime"].file
     tools = Path(__file__).parents[3] / "tools" / "wheel-build"
     # pack_llama.sh writes the notice and check_llama_pack.sh checks it.
@@ -1164,7 +1162,6 @@ def test_the_windows_pack_workflow_writes_the_notice_the_check_reads() -> None:
     for place, (text, uses) in texts.items():
         assert text.count(name) == uses, place
         assert text.lower().count(name.lower()) == uses, place
-    assert workflow.lower().count(name.lower()) == workflow.count(name)
 
 
 @pytest.mark.parametrize("bad", ["../x", "a/b", ".hidden", "", "a b"])

@@ -1,0 +1,32 @@
+{
+  "llama": {
+    "UPSTREAM_REPO": "tobocop2/llama.cpp",
+    "UPSTREAM_TAG": "memory-20261222-111419",
+    "PACK_VERSION": "1.13614.1"
+  },
+  "mistralrs": {
+    "MISTRALRS_REPO": "EricLBuehler/mistral.rs",
+    "MISTRALRS_TAG": "v0.9.5",
+    "PACK_VERSION": "0.9.5"
+  },
+  "tei": {
+    "TEI_REPO": "https://github.com/huggingface/text-embeddings-inference.git",
+    "TEI_TAG": "v1.9.4",
+    "WHEEL_VERSION": "1.9.4",
+    "PACK_VERSION": "1.9.4"
+  },
+  "ik": {
+    "UPSTREAM_REPO": "ikawrakow/ik_llama.cpp",
+    "UPSTREAM_COMMIT": "acb18b1da8df7cbaf76203da4d7a28c0574883e7",
+    "PACK_VERSION": "0+gitacb18b1da8df"
+  },
+  "mlx": {
+    "PACK_VERSION": "0.32.2"
+  },
+  "ovms": {
+    "PACK_VERSION": "2026.4.1"
+  },
+  "lemonade": {
+    "PACK_VERSION": "2026.44.1"
+  }
+}

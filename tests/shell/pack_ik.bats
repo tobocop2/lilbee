@@ -28,6 +28,7 @@ setup() {
   export UPSTREAM_REPO=ikawrakow/ik_llama.cpp
   export UPSTREAM_COMMIT="$(sed -n 's/^IK_LLAMA_COMMIT=//p' "${REPO_ROOT}/engines/ik.env")"
   PIN=${UPSTREAM_COMMIT:0:12}
+  export PACK_VERSION=0+git${PIN}
   export BACKEND=cpu PLATFORM=manylinux_2_34_x86_64 BUILD_NUMBER=4 LICENSE_TERMS=MIT
   export MANYLINUX_IMAGE=quay.io/pypa/x@sha256:abc RUNNER_OS=Linux OUT="${BATS_TEST_TMPDIR}/packs-out"
   unset SOURCE_DATE_EPOCH PIP_CONSTRAINT LD_LIBRARY_PATH LICENSE_EXPRESSION LC_ALL
@@ -72,9 +73,15 @@ run_copy() {  # folder variable=value
   (cd "${OUT}" && sha256sum -c "${ARCHIVE}.sha256")
 }
 
+@test "the pack takes its version from PACK_VERSION" {
+  PACK_VERSION=9.9.9 run bash "${SCRIPT}"
+  [ "$status" -eq 0 ]
+  [ -f "${OUT}/ik_llama.cpp-9.9.9-4-linux-x86_64-cpu.tar.gz" ]
+}
+
 @test "every variable of the contract is required" {
   local name
-  for name in UPSTREAM_REPO UPSTREAM_COMMIT BACKEND PLATFORM BUILD_NUMBER LICENSE_TERMS MANYLINUX_IMAGE OUT; do
+  for name in UPSTREAM_REPO UPSTREAM_COMMIT PACK_VERSION BACKEND PLATFORM BUILD_NUMBER LICENSE_TERMS MANYLINUX_IMAGE OUT; do
     run env "${name}=" bash "${SCRIPT}"
     [ "$status" -eq 2 ]
     [[ "$output" == *"${name} is not set"* ]]

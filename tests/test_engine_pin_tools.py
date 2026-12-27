@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import json
 import shutil
 import subprocess
 import sys
@@ -19,6 +20,7 @@ _COPIES = (
     "src/lilbee/_generated/engine_pins.py",
     "packaging/engine-wheel/lilbee_engine_llama_cpp/pins.py",
     "docs/engines/install.md",
+    "engine-pins.json",
 )
 _NOTICE_PINS = "tools/wheel-build/tool-notices/pins.env"
 _API = "https://api.github.com/repos"
@@ -153,6 +155,91 @@ def test_every_copy_takes_the_values_of_the_pin_files(
         "ENGINE_LLAMA_SWAP_VERSION=v999\nENGINE_GGUF_PARSER_REF=v7.7.7\n", encoding="utf-8"
     )
     assert gen.main(["--check"]) == 0
+
+
+def test_the_pins_file_holds_the_recipe_variables_of_each_engine(tree: Path) -> None:
+    commit = "a1b2c3d4e5f6" + "0" * 28
+    _set(
+        tree,
+        ENGINE_LLAMA_CPP_REPO="https://github.com/fork/llama.cpp.git",
+        ENGINE_LLAMA_CPP_REF="memory-1",
+        LLAMA_PACK_TAG="b77",
+        MISTRALRS_REPO="org/mistral.rs",
+        MISTRALRS_TAG="v2.3.4",
+        TEI_REPO="org/tei",
+        TEI_TAG="v5.6.7",
+        IK_LLAMA_REPO="org/ik_llama.cpp",
+        IK_LLAMA_COMMIT=commit,
+        MLX_LM_VERSION="1.1.1",
+        OVMS_VERSION="2.2.2",
+        LEMONADE_VERSION="3.3.3",
+    )
+    assert gen.main([]) == 0
+    written = json.loads((tree / "engine-pins.json").read_text(encoding="utf-8"))
+    assert written == {
+        "llama": {
+            "UPSTREAM_REPO": "fork/llama.cpp",
+            "UPSTREAM_TAG": "memory-1",
+            "PACK_VERSION": "1.77.1",
+        },
+        "mistralrs": {
+            "MISTRALRS_REPO": "org/mistral.rs",
+            "MISTRALRS_TAG": "v2.3.4",
+            "PACK_VERSION": "2.3.4",
+        },
+        "tei": {
+            "TEI_REPO": "https://github.com/org/tei.git",
+            "TEI_TAG": "v5.6.7",
+            "WHEEL_VERSION": "5.6.7",
+            "PACK_VERSION": "5.6.7",
+        },
+        "ik": {
+            "UPSTREAM_REPO": "org/ik_llama.cpp",
+            "UPSTREAM_COMMIT": commit,
+            "PACK_VERSION": "0+gita1b2c3d4e5f6",
+        },
+        "mlx": {"PACK_VERSION": "1.1.1"},
+        "ovms": {"PACK_VERSION": "2.2.2"},
+        "lemonade": {"PACK_VERSION": "3.3.3"},
+    }
+    module = (tree / _COPIES[0]).read_text(encoding="utf-8")
+    assert 'LLAMA_PACK_VERSION = "1.77.1"' in module
+    assert 'IK_LLAMA_PACK_VERSION = "0+gita1b2c3d4e5f6"' in module
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "ENGINE_LLAMA_CPP_REF",
+        "LLAMA_PACK_TAG",
+        "MISTRALRS_TAG",
+        "TEI_TAG",
+        "IK_LLAMA_COMMIT",
+        "MLX_LM_VERSION",
+        "OVMS_VERSION",
+        "LEMONADE_VERSION",
+    ],
+)
+def test_a_stale_pins_file_is_named_by_the_check(
+    tree: Path, capsys: pytest.CaptureFixture[str], key: str
+) -> None:
+    moved = {"LLAMA_PACK_TAG": "b999999", "IK_LLAMA_COMMIT": "f" * 40}
+    _set(tree, **{key: moved.get(key, "v99.99.99")})
+    assert gen.main(["--check"]) == 1
+    assert "engine-pins.json is out of date" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("release", ["13614", "b13614-rc", ""])
+def test_a_llama_release_that_is_not_a_tag_is_refused(tree: Path, release: str) -> None:
+    _set(tree, LLAMA_PACK_TAG=release)
+    with pytest.raises(SystemExit, match="LLAMA_PACK_TAG"):
+        gen.main(["--check"])
+
+
+def test_an_empty_pack_value_is_refused(tree: Path) -> None:
+    _set(tree, MLX_LM_VERSION="")
+    with pytest.raises(SystemExit, match="the mlx pack has no value for PACK_VERSION"):
+        gen.main(["--check"])
 
 
 def test_a_key_in_two_pin_files_is_refused(tree: Path) -> None:

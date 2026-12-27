@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from lilbee.providers.fleet.engines import ovms
-from tests._pack_workflow import cells_below_the_record, pack_cells, pack_pins
+from tests._pack_cells import cells_below_the_record, pack_cells, pack_pins
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools" / "wheel-build"
 ADAPTER = Path(ovms.__file__)

@@ -3,7 +3,7 @@
 #
 #   OUT=/path/to/out BACKEND=cpu ... bash tools/wheel-build/pack_tei.sh
 #
-# The engine-packs repository sets the variables from its cells file (scripts/pack.sh):
+# The engine-packs repository sets the variables from engines/cells.yml and engine-pins.json (scripts/pack.sh):
 #   TEI_REPO, TEI_TAG          the router source
 #   RUSTC_VERSION              the Rust toolchain, which rust-toolchain.toml of the tag must name
 #   WHEEL_VERSION              the version of the pack

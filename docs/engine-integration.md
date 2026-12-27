@@ -349,11 +349,11 @@ A new engine build is a different cost. The matrix in `build-multigpu.yml` has 1
 
 Hardware with no CI runner (Intel NPU, Arc, Apple MLX) has no cell. A run on the project's own hardware can give a recording only if the engine answers `/memory` or its startup output names the device (`--engine-log`), because the recorder refuses a GPU backend without that evidence. Keep such a recording with its `.log` file next to the `.json` file. CI replays that file like any other.
 
-The engine pin sync in `engine-pin-sync.yml` runs weekly, with two jobs of a 30 minute limit each. It opens one pull request for the engines in the engine wheel and one for the engine packs. Each engine pin lives in `engine-versions.env` or in a file under `engines/`. A new pin file of an engine needs a rule in `tools/bump_engine_pins.py`. The sync starts the pack build of each engine that moved in `tobocop2/lilbee-engine-packs`, with the `ENGINE_PACKS_TOKEN` secret. `engine-pack-watch.yml` runs a day later. A held engine, a build that does not start and a version with no published archive each open the issue `Engine pack failed: <engine>`.
+The engine pin sync in `engine-pin-sync.yml` runs weekly, with two jobs of a 30 minute limit each. It opens one pull request for the engines in the engine wheel and one for the engine packs. Each engine pin lives in `engine-versions.env` or in a file under `engines/`. `make engine-pins` writes `engine-pins.json`, with the pins and the pack version of each engine, and `engines/cells.yml` lists each pack to build. Its header says where a new build number goes. A new pin file of an engine needs a rule in `tools/bump_engine_pins.py`. The sync starts the pack build of each engine that moved in `tobocop2/lilbee-engine-packs`, with the `ENGINE_PACKS_TOKEN` secret. `engine-pack-watch.yml` runs a day later. A held engine, a build that does not start and a version with no published archive each open the issue `Engine pack failed: <engine>`.
 
 ### CI cost of the OpenVINO pack
 
-The OpenVINO pack is the `linux-x86_64-openvino` cell of the pack build workflow in `tobocop2/lilbee-engine-packs`. One run of the pack builds one archive on one GitHub-hosted `ubuntu-22.04` runner. The workflow has no compile cache, so every run is a cold build.
+The OpenVINO pack is the `linux-x86_64-openvino` cell in `engines/cells.yml`, built by the pack build workflow in `tobocop2/lilbee-engine-packs`. One run of the pack builds one archive on one GitHub-hosted `ubuntu-22.04` runner. The workflow has no compile cache, so every run is a cold build.
 
 | Measure | Value |
 |---|---|
