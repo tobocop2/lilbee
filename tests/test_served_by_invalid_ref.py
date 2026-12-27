@@ -12,7 +12,7 @@ from lilbee import mcp_server
 from lilbee.app import services as svc_mod
 from lilbee.app.status import gather_status, serving_roles
 from lilbee.cli.helpers import render_status_result
-from lilbee.cli.tui.screens.status import _build_config_content
+from lilbee.cli.tui.screens.status import _build_config_content, _read_runtime
 from lilbee.core.config import cfg
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.serving import (
@@ -93,6 +93,6 @@ def test_the_cli_status_reads_a_rejected_ref_as_unknown() -> None:
 
 
 def test_the_tui_config_section_reads_a_rejected_ref_as_unknown() -> None:
-    plain = _build_config_content().plain
+    plain = _build_config_content(_read_runtime()).plain
     assert "Chat engine" in plain
     assert f"{UNKNOWN_ENGINE} {UNKNOWN_VERSION}" in plain

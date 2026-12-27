@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import subprocess
 import sys
 import threading
@@ -12,7 +13,9 @@ import numpy as np
 import pytest
 
 import lilbee.app.services as svc_mod
-from lilbee.core.config import cfg
+from lilbee.core.config import cfg, config_scope
+from lilbee.data.extract.backends import release_instance_backends
+from lilbee.data.extract.backends.embedding import provider_embedders
 from tests.conftest import make_mock_services
 
 _DIM = 8
@@ -310,3 +313,96 @@ provider_embedders.name_for(live)
 provider_embedders.name_for(live)
 print("gone" if old_name not in xberg.list_embedding_backends() else "left")
 """
+
+
+class TestEachLibraryInstanceEmbedsItsOwnBoundaries:
+    def test_boundary_embeds_read_the_instance_config(self, monkeypatch):
+        from lilbee.core.config import active_config, config_scope
+        from lilbee.data.extract.chunk import chunk_text
+
+        monkeypatch.setattr(cfg, "embedding_model", "org/process-GGUF/process.gguf")
+        own = cfg.model_copy(update={"embedding_model": "org/own-GGUF/own.gguf"})
+        seen: list[str] = []
+
+        def embed(texts: list[str]) -> list[np.ndarray]:
+            seen.append(active_config().embedding_model)
+            return [_vector(t) for t in texts]
+
+        provider = _provider()
+        provider.embed.side_effect = embed
+        services = make_mock_services(provider=provider)
+        with config_scope(own), svc_mod.services_scope(services):
+            assert chunk_text(_TEXT)
+
+        assert set(seen) == {"org/own-GGUF/own.gguf"}
+
+    def test_each_instance_registers_its_own_width_on_a_shared_provider(self, monkeypatch):
+        import xberg
+
+        from lilbee.core.config import config_scope
+        from lilbee.data.extract.backends.embedding import _ProviderEmbedders
+
+        register = MagicMock()
+        monkeypatch.setattr(xberg, "register_embedding_backend", register)
+        embedders, provider = _ProviderEmbedders(), _provider()
+        configs = [cfg.model_copy(update={"embedding_dim": width}) for width in (5, 9)]
+        names = []
+        for config in configs:
+            with config_scope(config):
+                names.append(embedders.name_for(provider))
+
+        assert len(set(names)) == 2
+        assert [c.args[0].dimensions() for c in register.call_args_list] == [5, 9]
+
+
+class TestALibraryInstanceLeavesWithItsBackends:
+    def _instance(self, services, config, provider) -> str:
+        with config_scope(config), svc_mod.services_scope(services):
+            return provider_embedders.name_for(provider)
+
+    def _registered(self) -> set[str]:
+        import xberg
+
+        return set(xberg.list_embedding_backends())
+
+    def test_two_instances_that_share_a_config_get_two_backends(self):
+        provider, config = _PlainProvider(), cfg.model_copy()
+        one, other = make_mock_services(), make_mock_services()
+
+        assert self._instance(one, config, provider) != self._instance(other, config, provider)
+
+    def test_an_instance_keeps_one_backend_however_often_it_is_named(self):
+        provider, config, services = _PlainProvider(), cfg.model_copy(), make_mock_services()
+        before = self._registered()
+
+        first = self._instance(services, config, provider)
+
+        assert self._instance(services, config, provider) == first
+        assert self._registered() - before == {first}
+
+    def test_releasing_an_instance_unregisters_its_backend_alone(self):
+        provider, config = _PlainProvider(), cfg.model_copy()
+        gone, kept = make_mock_services(), make_mock_services()
+        gone_name = self._instance(gone, config, provider)
+        kept_name = self._instance(kept, config, provider)
+
+        release_instance_backends(gone.serial)
+
+        assert gone_name not in self._registered()
+        assert kept_name in self._registered()
+        assert self._instance(gone, config, provider) != gone_name
+        release_instance_backends(gone.serial)
+        release_instance_backends(kept.serial)
+
+    def test_a_collected_instance_leaves_at_the_next_lookup(self):
+        provider, config, services = _PlainProvider(), cfg.model_copy(), make_mock_services()
+        name = self._instance(services, config, provider)
+        del services
+        gc.collect()
+
+        kept = make_mock_services()
+        self._instance(kept, config, provider)
+
+        assert name not in self._registered()
+        assert name not in provider_embedders._names[provider].values()
+        release_instance_backends(kept.serial)

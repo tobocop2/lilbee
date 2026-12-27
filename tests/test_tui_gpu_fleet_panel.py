@@ -7,12 +7,15 @@ subprocess is needed.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 
 import pytest
 from textual.app import ComposeResult
+from textual.screen import Screen
 
-from tests._lilbee_app_test_host import LilbeeAppHost
+from tests._async_wait import wait_until
+from tests._lilbee_app_test_host import LilbeeAppHost, ready_services
 
 GIB = 1024**3
 
@@ -825,6 +828,49 @@ async def test_update_fleet_panel_noop_when_panel_not_mounted(
         await pilot.pause()
         # Must not raise; NoMatches is caught and the method returns early.
         body._update_fleet_panel(view)
+
+
+@pytest.mark.asyncio
+async def test_a_kept_fleet_screen_reads_no_gpu_while_it_is_hidden(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import lilbee.cli.tui.widgets.gpu_fleet_panel as panel_mod
+    from lilbee.cli.tui.screens.fleet import FleetScreen
+    from lilbee.cli.tui.screens.task_center import TaskCenter
+    from lilbee.cli.tui.widgets import fleet_body as fbm
+    from tests.test_tui_fleet import _make_view
+
+    monkeypatch.setattr(fbm, "get_placement", lambda: _make_view())
+    reads = {"n": 0}
+
+    def _count(devices: object) -> dict:
+        reads["n"] += 1
+        return {}
+
+    monkeypatch.setattr(panel_mod, "probe_gpu_stats", _count)
+    monkeypatch.setattr(panel_mod, "_TICK_INTERVAL_S", 0.02)
+
+    app = LilbeeAppHost()
+    with ready_services():
+        async with app.run_test(size=(120, 40)) as pilot:
+            await app.push_screen(Screen())
+
+            async def view(name: str, screen: type[Screen]) -> None:
+                app.switch_view(name)
+                assert await wait_until(pilot, lambda: isinstance(app.screen, screen), timeout=5)
+                await pilot.pause()
+
+            await view("Fleet", FleetScreen)
+            assert await wait_until(pilot, lambda: reads["n"] > 2, timeout=5)
+
+            await view("Tasks", TaskCenter)
+            await app.workers.wait_for_complete()
+            hidden = reads["n"]
+            await asyncio.sleep(0.3)
+            assert reads["n"] == hidden
+
+            await view("Fleet", FleetScreen)
+            assert await wait_until(pilot, lambda: reads["n"] > hidden + 2, timeout=5)
 
 
 @pytest.mark.asyncio

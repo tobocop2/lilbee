@@ -83,6 +83,11 @@ MODEL_UNUSABLE_NO_FALLBACK = (
 )
 MODEL_REGISTRY_UNREADABLE = "Could not read the installed models: {error}"
 MODEL_ADOPTED_LOG = "{label} model: using installed '{effective}'."
+ENGINE_PICK_NOT_SAVED = "The model was not chosen. Pick it again to retry."
+ENGINE_PICK_NOT_DOWNLOADED = "The model was not downloaded."
+FIRST_START_CHOSE = "Using {choices}. Change it in Settings."
+FIRST_START_CHOICE = "{name} for {label}"
+FIRST_START_SEPARATOR = " and "
 CMD_CRAWL_SUCCESS = "Crawled {count} page(s) from {url}"
 CMD_CRAWL_PAGES_FAILED = "{count} page(s) failed; last: {reason}"
 SETUP_CHROMIUM_NAME = "Install Chromium browser"
@@ -305,7 +310,11 @@ SEARCHING_FOR = "Searching for: {query}"
 CMD_REMOVE_USAGE = "Usage: /remove <model_name>"
 CMD_REMOVE_NOT_FOUND = "{name} is not installed"
 CMD_REMOVE_SUCCESS = "Removed {name}"
-CMD_REMOVE_FAILED = "Failed to remove {name}"
+CMD_REMOVE_FAILED = "Failed to remove {name}: {error}"
+CMD_REMOVE_KEPT_FILES = (
+    "Kept each file that lilbee has no download record for, or that changed since the download. "
+    "Delete a file below if no other program uses it:\n{paths}"
+)
 PRESET_USAGE = (
     "Use /preset list, /preset add NAME URL --roles ROLES, /preset edit NAME, "
     "or /preset remove NAME."
@@ -1025,6 +1034,13 @@ ENGINE_REMOVE_EMBED_MESSAGE = (
     "Without it the vectors can become unusable by the index. Continue?"
 )
 SETTINGS_ENGINES_TAB = "Engines"
+STATUS_ROLE_RUNNING = "running"
+STATUS_ROLE_NOT_STARTED = "not started"
+STATUS_ROLE_FAILED = "failed"
+STATUS_ROLE_NO_ENGINE = "no engine"
+STATUS_ROLE_REMOTE = "remote"
+STATUS_ROLE_NOT_SET = "not set"
+STATUS_NO_ENGINE_HINT = f"none. Type /settings and open the {SETTINGS_ENGINES_TAB} tab."
 ENGINES_TABLE_TITLE = "Engines"
 ENGINES_PREFERRED_LABEL = "Preferred engine"
 ENGINES_HINT = "Press Enter on a row to install or remove that engine."

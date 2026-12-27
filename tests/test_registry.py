@@ -13,6 +13,8 @@ from unittest import mock
 import pytest
 
 from lilbee.catalog.refs import format_native_gguf_ref
+from lilbee.catalog.transfers import note_transfer
+from lilbee.catalog.types import ModelFormat
 from lilbee.modelhub.registry import (
     ModelManifest,
     ModelRegistry,
@@ -115,7 +117,7 @@ def _seed_hf_cache(
 
 
 def _seed_shared_store(
-    models_dir: Path, filename: str, content: bytes, *, repo: str = _REPO
+    models_dir: Path, filename: str, content: bytes, *, repo: str = _REPO, rev: str = _FAKE_REV
 ) -> Path:
     """Lay down the cache huggingface_hub 2.x writes for a Xet download; return the snapshot link.
 
@@ -132,12 +134,15 @@ def _seed_shared_store(
     cache = models_dir / f"models--{repo_to_dir(repo)}"
     entry = cache / "blobs" / etag
     entry.parent.mkdir(parents=True, exist_ok=True)
-    entry.symlink_to(Path("..") / ".." / "blobs" / xet_hash[:2] / xet_hash)
-    link = cache / "snapshots" / _FAKE_REV / filename
+    if not entry.is_symlink():
+        entry.symlink_to(Path("..") / ".." / "blobs" / xet_hash[:2] / xet_hash)
+    with store.with_name(f"{xet_hash}.refs").open("a", encoding="utf-8") as refs:
+        refs.write(f"{entry.relative_to(models_dir).as_posix()}\n")
+    link = cache / "snapshots" / rev / filename
     link.parent.mkdir(parents=True, exist_ok=True)
-    link.symlink_to(Path("..") / ".." / "blobs" / etag)
+    link.symlink_to(os.path.relpath(entry, link.parent))
     (cache / "refs").mkdir(parents=True, exist_ok=True)
-    (cache / "refs" / "main").write_text(_FAKE_REV, encoding="utf-8")
+    (cache / "refs" / "main").write_text(rev, encoding="utf-8")
     return link
 
 
@@ -807,26 +812,24 @@ class TestModelRegistryResolve:
         assert len(manifest.shard_blobs) == 2  # shards 2 and 3
         assert all(_SHA256_HEX_RE.fullmatch(d) for d in manifest.shard_blobs)
 
-    def test_recover_legacy_shard_blobs_finds_extra_shards(self, tmp_path: Path) -> None:
-        # A pre-accounting manifest (empty shard_blobs)
-        # still frees every shard because removal recovers them from the cache.
+    def test_every_part_goes_when_the_manifest_names_only_the_first(self, tmp_path: Path) -> None:
         registry = ModelRegistry(tmp_path)
         repo = "ggml-org/gpt-oss-120b-GGUF"
         ref = self._seed_split(tmp_path, repo)
+        folder = tmp_path / f"models--{repo_to_dir(repo)}"
+        for link in folder.glob("snapshots/*/*"):
+            note_transfer(tmp_path, link)
         registry.resolve(ref)
-        blobs = registry._recover_legacy_shard_blobs(ref)
-        assert len(blobs) == 2  # shards 2 and 3 (primary excluded)
-        assert all(_SHA256_HEX_RE.fullmatch(d) for d in blobs)
+        manifest = registry._read_manifest(repo, "m-mxfp4-00001-of-00003.gguf")
+        assert manifest is not None
+        manifest.shard_blobs, manifest.total_size_bytes = [], None
+        registry._write_manifest(manifest)
 
-    def test_recover_legacy_shard_blobs_empty_for_single_file(self, tmp_path: Path) -> None:
-        registry = ModelRegistry(tmp_path)
-        _seed_hf_cache(tmp_path)
-        assert registry._recover_legacy_shard_blobs(_REF) == []
+        removed = registry.remove(ref)
 
-    def test_recover_legacy_shard_blobs_empty_when_unresolvable(self, tmp_path: Path) -> None:
-        # Uninstalled ref: shard_paths raises, suppressed so removal never breaks.
-        registry = ModelRegistry(tmp_path)
-        assert registry._recover_legacy_shard_blobs(_REF) == []
+        assert removed is not None
+        assert removed.freed_bytes == sum(len(f"shard-{n}".encode()) for n in (1, 2, 3))
+        assert not folder.exists()
 
     def test_split_gguf_shards_present_but_snapshot_missing_raises_not_installed(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1192,7 +1195,7 @@ class TestModelRegistryResolve:
     def test_symlinkless_recovered_model_removes_cleanly(self, tmp_path: Path) -> None:
         """A cache-recovered model on a symlink-less cache can be removed."""
         registry = ModelRegistry(tmp_path)
-        _seed_hf_cache_symlinkless(tmp_path)
+        note_transfer(tmp_path, _seed_hf_cache_symlinkless(tmp_path))
         registry.resolve(_REF)
         assert registry.remove(_REF)
         assert not registry.is_installed(_REF)
@@ -1206,8 +1209,9 @@ class TestModelRegistryResolve:
         model's snapshot file, not the shared repo cache dir."""
         registry = ModelRegistry(tmp_path)
         other = "Qwen3-0.6B-Q8_0.gguf"
-        _seed_hf_cache_symlinkless(tmp_path)
-        _seed_hf_cache_symlinkless(tmp_path, filename=other, content=b"GGUF\x08")
+        note_transfer(tmp_path, _seed_hf_cache_symlinkless(tmp_path))
+        sibling = _seed_hf_cache_symlinkless(tmp_path, filename=other, content=b"GGUF\x08")
+        note_transfer(tmp_path, sibling)
         registry.resolve(_REF)
         registry.resolve(f"{_REPO}/{other}")
         assert registry.remove(_REF)
@@ -1327,7 +1331,7 @@ class TestModelRegistryRemove:
         src = _write_source(tmp_path)
         registry.install(_REPO, _FILENAME, src, _make_manifest())
         removed = registry.remove(_REF)
-        assert removed is True
+        assert removed
         assert registry.list_installed() == []
 
     def test_remove_deletes_cached_blob(self, tmp_path: Path) -> None:
@@ -1358,6 +1362,7 @@ class TestModelRegistryRemove:
         snapshot_dir = cache_path / "snapshots" / "deadbeef"
         snapshot_dir.mkdir(parents=True, exist_ok=True)
         (snapshot_dir / _FILENAME).write_text("symlink stand-in")
+        note_transfer(tmp_path, snapshot_dir / _FILENAME)
         registry.remove(_REF)
         assert not cache_path.exists()
 
@@ -1403,6 +1408,8 @@ class TestModelRegistryRemove:
         blobs = tmp_path / f"models--{repo_to_dir(_REPO)}" / "blobs"
         (blobs / "shard2digest").write_bytes(b"x" * 10)
         (blobs / "shard3digest").write_bytes(b"x" * 10)
+        note_transfer(tmp_path, blobs / "shard2digest")
+        note_transfer(tmp_path, blobs / "shard3digest")
         manifest = registry._read_manifest(_REPO, _FILENAME)
         assert manifest is not None
         manifest.shard_blobs = ["shard2digest", "shard3digest"]
@@ -1415,7 +1422,7 @@ class TestModelRegistryRemove:
 
     def test_remove_reads_manifests_once_for_multi_shard(self, tmp_path: Path) -> None:
         """Freeing N shard blobs must not re-walk the manifest tree per shard;
-        list_installed is read once and shared across the blob GC calls."""
+        the manifests are read once for all shards."""
         registry = ModelRegistry(tmp_path)
         sib = tmp_path / "sib.gguf"
         sib.write_bytes(b"GGUF" + b"\x09" * 30)
@@ -1425,13 +1432,15 @@ class TestModelRegistryRemove:
         blobs = tmp_path / f"models--{repo_to_dir(_REPO)}" / "blobs"
         (blobs / "shard2digest").write_bytes(b"x" * 10)
         (blobs / "shard3digest").write_bytes(b"x" * 10)
+        note_transfer(tmp_path, blobs / "shard2digest")
+        note_transfer(tmp_path, blobs / "shard3digest")
         manifest = registry._read_manifest(_REPO, _FILENAME)
         assert manifest is not None
         manifest.shard_blobs = ["shard2digest", "shard3digest"]
         registry._write_manifest(manifest)
 
-        # Primary + 2 shards = 3 blob GC calls, but only one manifest-tree walk.
-        with mock.patch.object(registry, "list_installed", wraps=registry.list_installed) as spy:
+        # One read of the sibling records, whatever the shard count.
+        with mock.patch.object(registry, "_repo_manifests", wraps=registry._repo_manifests) as spy:
             registry.remove(_REF)
         assert spy.call_count == 1
 
@@ -1450,6 +1459,8 @@ class TestModelRegistryRemove:
         blobs = tmp_path / f"models--{repo_to_dir(_REPO)}" / "blobs"
         (blobs / "shared").write_bytes(b"x" * 10)
         (blobs / "unique").write_bytes(b"y" * 10)
+        note_transfer(tmp_path, blobs / "shared")
+        note_transfer(tmp_path, blobs / "unique")
         manifest = registry._read_manifest(_REPO, _FILENAME)
         assert manifest is not None
         manifest.shard_blobs = ["shared", "unique"]  # remove() must iterate both
@@ -1469,12 +1480,12 @@ class TestModelRegistryRemove:
     def test_remove_missing(self, tmp_path: Path) -> None:
         registry = ModelRegistry(tmp_path)
         removed = registry.remove(_REF)
-        assert removed is False
+        assert removed is None
 
     def test_remove_invalid_ref(self, tmp_path: Path) -> None:
         registry = ModelRegistry(tmp_path)
         removed = registry.remove("not-a-ref")
-        assert removed is False
+        assert removed is None
 
     def test_remove_cleans_empty_repo_dir(self, tmp_path: Path) -> None:
         registry = ModelRegistry(tmp_path)
@@ -1699,58 +1710,60 @@ class TestModelRegistryGetManifest:
         assert registry.get_manifest("not-a-ref") is None
 
 
-class TestModelRegistryGCBlobPathGuard:
-    """``_gc_blob`` refuses to delete cache trees outside ``models_dir``.
-
-    A repo argument whose resolved path falls outside the registry's
-    ``_root`` (symlink trickery, ``..`` traversal) hits the
-    ``validate_path_within`` guard and the function logs + returns
-    instead of removing arbitrary directories.
-    """
+class TestRemovePathGuard:
+    """``remove`` deletes nothing that resolves outside ``models_dir``."""
 
     def test_refuses_path_outside_models_dir(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        import logging
-
         from lilbee.modelhub import registry as registry_mod
 
         registry = ModelRegistry(tmp_path)
-        with (
-            caplog.at_level(logging.WARNING, logger=registry_mod.__name__),
-            mock.patch(
-                "lilbee.modelhub.registry.validate_path_within",
-                side_effect=ValueError("outside root"),
-            ),
-        ):
-            registry._gc_blob(_REPO, "deadbeef")
-        assert any(
-            "Refusing to remove cache outside models_dir" in r.message for r in caplog.records
-        )
+        registry.install(_REPO, _FILENAME, _write_source(tmp_path), _make_manifest())
+        real = registry_mod.validate_path_within
+
+        def refuse_repo_folders(path: Path, root: Path) -> None:
+            if path.name.startswith("models--"):
+                raise ValueError("outside root")
+            real(path, root)
+
+        with mock.patch.object(registry_mod, "validate_path_within", refuse_repo_folders):
+            registry.remove(_REF)
+        assert "Refusing to remove cache outside models_dir" in caplog.text
 
     def test_refuses_blob_digest_with_traversal(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """A digest with ``..`` resolves outside the repo's blobs dir; the blob
-        path guard must refuse to unlink it. A sibling manifest keeps the repo
-        cache alive so the no-siblings rmtree branch isn't taken first."""
-        import logging
-
-        from lilbee.modelhub import registry as registry_mod
-
-        registry = ModelRegistry(tmp_path)
-        src = _write_source(tmp_path)
-        registry.install(_REPO, _FILENAME, src, _make_manifest())
-        # A file outside the registry root that a traversal digest would target.
-        victim = tmp_path.parent / "victim.bin"
+        models = tmp_path / "models"
+        models.mkdir()
+        registry = ModelRegistry(models)
+        registry.install(_REPO, _FILENAME, _write_source(tmp_path), _make_manifest())
+        victim = tmp_path / "victim.bin"
         victim.write_bytes(b"keep me")
-        traversal_digest = f"../../../{victim.name}"
-        with caplog.at_level(logging.WARNING, logger=registry_mod.__name__):
-            registry._gc_blob(_REPO, traversal_digest)
-        assert victim.exists()
-        assert any(
-            "Refusing to remove blob outside models_dir" in r.message for r in caplog.records
-        )
+        path = registry._manifest_path(_REPO, _FILENAME, ModelFormat.GGUF)
+        record = json.loads(path.read_text(encoding="utf-8"))
+        record["blob"] = f"../../../{victim.name}"
+        path.write_text(json.dumps(record), encoding="utf-8")
+
+        registry.remove(_REF)
+
+        assert victim.read_bytes() == b"keep me"
+        assert "Refusing to remove blob outside models_dir" in caplog.text
+
+    def test_a_blob_digest_that_is_the_parent_folder_is_refused(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        registry = ModelRegistry(tmp_path)
+        registry.install(_REPO, _FILENAME, _write_source(tmp_path), _make_manifest())
+        path = registry._manifest_path(_REPO, _FILENAME, ModelFormat.GGUF)
+        record = json.loads(path.read_text(encoding="utf-8"))
+        path.write_text(json.dumps({**record, "blob": ".."}), encoding="utf-8")
+
+        removed = registry.remove(_REF)
+
+        assert removed is not None
+        assert removed.kept_files == ()
+        assert "Refusing to remove blob outside models_dir" in caplog.text
 
 
 class TestShardAccounting:

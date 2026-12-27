@@ -344,11 +344,11 @@ async def test_the_grid_keeps_the_other_rows_above_the_whole_list(
         assert len(others.rows) == catalog_screen._HF_PAGE_SIZE
         assert {r.listed_by for r in listed.rows} == {EngineName.LEMONADE}
         await pilot.press("n")
-        await pilot.app.workers.wait_for_complete()
-        await pilot.pause()
-        assert _headings(screen)[-1] == last
         # The count of the other rows leaves the listed rows out.
-        assert msg.CATALOG_GRID_ALL_LOADED.format(count=HUB_ROWS) in _texts(screen)
+        all_loaded = msg.CATALOG_GRID_ALL_LOADED.format(count=HUB_ROWS)
+        painted = await wait_until(pilot, lambda: all_loaded in _texts(screen), timeout=5.0)
+        assert painted, _texts(screen)
+        assert _headings(screen)[-1] == last
 
 
 async def test_the_list_keeps_the_section_last_when_more_rows_arrive(
@@ -456,7 +456,12 @@ async def test_a_list_search_keeps_the_section_and_its_notes(
         screen = await _chat_tab(pilot)
         await pilot.press("v")
         await _search(pilot, screen)
-        await pilot.pause()
+        # The list's cache key ends in the search term that its rows were painted for.
+        tab = screen._active_tab_id()
+        painted = await wait_until(
+            pilot, lambda: screen._list_cache_keys[tab][-1] == WORD, timeout=5.0
+        )
+        assert painted, _listed_options(screen)
         options = screen._list_widget
         prompts = _listed_options(screen)
         at = next(i for i, p in enumerate(prompts) if p.startswith(HEADING))
@@ -477,8 +482,8 @@ async def test_the_list_filters_before_any_hub_search(monkeypatch: pytest.Monkey
     async with _App().run_test(size=(120, 40)) as pilot:
         screen = await _chat_tab(pilot)
         await pilot.press("v")
-        await pilot.app.workers.wait_for_complete()
-        assert _other_options(screen)
+        painted = await wait_until(pilot, lambda: bool(_other_options(screen)), timeout=5.0)
+        assert painted, _listed_options(screen)
         await _search(pilot, screen)
         filtered = await wait_until(pilot, lambda: not _other_options(screen), timeout=5.0)
         assert filtered, _listed_options(screen)

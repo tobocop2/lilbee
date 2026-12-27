@@ -25,6 +25,7 @@ from lilbee.cli.tui.engine_mark import engine_mark, format_size
 from lilbee.cli.tui.mount_guard import GuardedSelect, MountWhenAttached
 from lilbee.cli.tui.thread_safe import call_from_thread
 from lilbee.cli.tui.widgets.confirm_dialog import ConfirmDialog
+from lilbee.config_meta import MODEL_ROLE_FIELDS
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import EngineSetting
 
@@ -107,11 +108,9 @@ class EnginesPane(MountWhenAttached, VerticalScroll):
 
     def compose(self) -> ComposeResult:
         yield Static(msg.ENGINES_PREFERRED_LABEL, id="engines-preferred-label", markup=False)
-        yield GuardedSelect(
-            [(EngineSetting.AUTO.value, EngineSetting.AUTO.value)],
-            allow_blank=False,
-            id=PREFERRED_ID,
-        )
+        # The stored value is the one option until the engine list is read.
+        stored = cfg.preferred_engine.value
+        yield GuardedSelect([(stored, stored)], value=stored, allow_blank=False, id=PREFERRED_ID)
         yield Checkbox(
             msg.ENGINES_CHOOSE_ON_PICK_LABEL, value=cfg.choose_engine_on_pick, id=CHOOSE_ID
         )
@@ -126,7 +125,8 @@ class EnginesPane(MountWhenAttached, VerticalScroll):
         self.reload()
 
     def _on_settings_changed(self, payload: tuple[str, object]) -> None:
-        if payload[0] in ENGINE_SETTING_KEYS:
+        # The table names the roles each engine serves, so a model change moves them too.
+        if payload[0] in ENGINE_SETTING_KEYS | MODEL_ROLE_FIELDS:
             self.reload()
 
     @work(thread=True, exclusive=True, group="engines-load")

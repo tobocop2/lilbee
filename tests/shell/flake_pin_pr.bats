@@ -112,6 +112,17 @@ remote_branches() {
   [ "$output" = "0" ]
 }
 
+@test "a pull request of a fork is neither taken for the pin nor closed" {
+  echo '[{"number":41,"headRefName":"flake-pins/lilbee-2.0.0","isCrossRepository":true},{"number":40,"headRefName":"flake-pins/lilbee-1.9.0","isCrossRepository":true},{"number":38,"headRefName":"flake-pins/lilbee-1.8.0","isCrossRepository":false}]' \
+    > "${FIXTURE}/open_prs.json"
+  run pin sources.json 2.0.0
+  [ "$status" -eq 0 ]
+  grep -q '^pr create --base main --head flake-pins/lilbee-2.0.0 ' "${FIXTURE}/gh.log"
+  grep -q '^pr close 38 ' "${FIXTURE}/gh.log"
+  run grep -c -E '^pr close (40|41) ' "${FIXTURE}/gh.log"
+  [ "$output" = "0" ]
+}
+
 @test "an open pin pull request for a newer version is left open" {
   echo '[{"number":40,"headRefName":"flake-pins/lilbee-3.0.0"},{"number":38,"headRefName":"flake-pins/lilbee-1.9.0"}]' \
     > "${FIXTURE}/open_prs.json"

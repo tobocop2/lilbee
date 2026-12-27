@@ -446,10 +446,14 @@ async def test_one_slow_key_holds_the_input_after_it_for_the_limit_only(monkeypa
         screen, first, _second = await _two_inputs(app, pilot)
         loop = asyncio.get_running_loop()
         start = loop.time()
+        # The loop runs this before the limit ends: its time is earlier, whatever the clock step.
+        left_before_limit: list[int] = []
+        loop.call_at(start + 0.4, lambda: left_before_limit.append(screen.left))
         send_key_burst(app, "f7", *["escape"] * 20)
         try:
             await _until(lambda: screen.left == 20)
-            assert 0.5 <= loop.time() - start < 5
+            assert left_before_limit == [0]
+            assert loop.time() - start < 5
             send_key_burst(app, "escape")
             await _until(lambda: screen.left == 21)
         finally:

@@ -305,16 +305,15 @@ def probe_devices(binary: Path, *, timeout_s: float = _LIST_DEVICES_TIMEOUT_S) -
             kind=ProviderErrorKind.CPU_UNSUPPORTED,
         )
     if returncode < 0 and not answered:
-        raise ProviderError(
+        reason = (
             f"The GPU device probe ({binary.name} --list-devices) {_exit_phrase(returncode)} "
             "before it listed any device, so "
             "the engine cannot start. Something ended the probe: a GPU driver fault, "
             "the out-of-memory killer or a service manager. lilbee does not guess a GPU "
             "from the Vulkan loader of this computer here, because the engine would then fail the "
-            "same way.\n"
-            f"The probe reported: {_probe_tail(output)}",
-            kind=ProviderErrorKind.SERVER,
+            "same way."
         )
+        raise _probe_failure(reason, output)
     spoke = returncode == 0 and answered
     if not spoke and answered:
         # It knew the flag and started answering, then died. Blaming the flag
@@ -350,13 +349,12 @@ def require_clean_probe_exit(binary: Path, returncode: int, output: str) -> None
     """Raise a ``ProviderError`` naming the exit status or signal of a probe that did not exit 0."""
     if returncode == 0:
         return
-    raise ProviderError(
+    reason = (
         f"The device probe ({binary.name} --list-devices) {_exit_phrase(returncode)}, "
         "so its device list may be incomplete and the engine cannot be planned from it. "
-        "A GPU driver fault, the out-of-memory killer or a service manager can end the probe.\n"
-        f"The probe reported: {_probe_tail(output)}",
-        kind=ProviderErrorKind.SERVER,
+        "A GPU driver fault, the out-of-memory killer or a service manager can end the probe."
     )
+    raise _probe_failure(reason, output)
 
 
 def _exit_phrase(returncode: int) -> str:
@@ -418,14 +416,13 @@ def _run_list_devices(binary: Path, timeout_s: float) -> tuple[str, int]:
         # Whatever the probe managed to print before it wedged says more than any
         # fixed advice can, and the fixed advice named one vendor's tool at a host
         # that may have neither that vendor nor that tool.
-        raise ProviderError(
+        reason = (
             f"The GPU device probe ({binary.name} --list-devices) did not respond "
             f"within {timeout_s:.0f}s, so the engine cannot start. The GPU driver is "
             "most likely wedged; check that your vendor's tool responds (nvidia-smi, "
-            "rocm-smi, xpu-smi) and reboot the computer if it hangs.\n"
-            f"The probe reported: {_probe_tail(_decoded_output(exc.output))}",
-            kind=ProviderErrorKind.SERVER,
-        ) from None
+            "rocm-smi, xpu-smi) and reboot the computer if it hangs."
+        )
+        raise _probe_failure(reason, _decoded_output(exc.output)) from None
 
 
 def _decoded_output(output: object) -> str:
@@ -439,6 +436,15 @@ def _probe_tail(output: str) -> str:
     """The tail of what the probe printed, for a message that has to stay readable."""
     text = redact_output(output.strip())
     return text[-_PROBE_TAIL_CHARS:] if text else "(nothing)"
+
+
+def _probe_failure(reason: str, output: str) -> ProviderError:
+    """A failed probe: *reason* for a client, and what the probe printed beside it."""
+    return ProviderError(
+        f"{reason}\nThe probe reported: {_probe_tail(output)}",
+        kind=ProviderErrorKind.SERVER,
+        public_message=reason,
+    )
 
 
 def _parse_devices(text: str) -> list[FleetDevice]:

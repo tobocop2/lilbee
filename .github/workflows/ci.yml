@@ -315,7 +315,7 @@ jobs:
         run: bash scripts/ci_retry.sh 3 choco install make -y
 
       - name: Install dependencies
-        run: uv sync --locked
+        run: uv sync --locked --extra providers
 
       - name: Run one shard of the unit tests
         # Windows measures with .coveragerc-windows, which omits the two POSIX-only modules.

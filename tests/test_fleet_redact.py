@@ -37,6 +37,29 @@ _HEX40 = "0123456789abcdef0123456789abcdef01234567"
         pytest.param("GET /v1?client_secret=abcd1234ef", "abcd1234ef", id="query-client-secret"),
         pytest.param("fetch https://user:p@ss@host.example/m failed", "ss@host", id="url-at"),
         pytest.param("fetch https://user:hunter2pass@host.example/m", "hunter2pass", id="url"),
+        pytest.param("fetch https://tokabc123@host.example/m", "tokabc123", id="url-user-only"),
+        pytest.param("fetch https://tokabc123:@host.example/m", "tokabc123", id="url-empty-pw"),
+        pytest.param("fetch https://:hunter2pass@host.example/m", "hunter2pass", id="url-pw-only"),
+        pytest.param("fetch https://tokabc123@host.example?a=b@c", "tokabc123", id="url-query-at"),
+        pytest.param("fetch https://me@corp.io@host.example/m", "me@corp.io", id="url-user-at"),
+        pytest.param(
+            "fetch https://me@corp.io:hunter2pass@host.example/m",
+            "hunter2pass",
+            id="url-email-user",
+        ),
+        pytest.param("clone https://tokabc123@[::1]:8080/r.git", "tokabc123", id="url-ipv6"),
+        pytest.param('["https://tokabc123@h.example","a@b.io"]', "tokabc123", id="url-user-json"),
+        pytest.param("https://tokabc123@h.example,a@b.io", "tokabc123", id="url-user-comma"),
+        pytest.param('["https://:hunter2pw@h.example","a@b.io"]', "hunter2pw", id="url-pw-json"),
+        pytest.param("https://:hunter2pw@h.example,a@b.io", "hunter2pw", id="url-pw-comma"),
+        pytest.param("fetch http://tokabc123@host.example/m", "tokabc123", id="url-user-http"),
+        pytest.param("clone git+https://tokabc123@host.example/r", "tokabc123", id="url-user-git"),
+        pytest.param("fetch HTTPS://tokabc123@host.example/m", "tokabc123", id="url-user-upper"),
+        pytest.param("dial redis://:hunter2pw@host.example/0", "hunter2pw", id="url-pw-redis"),
+        pytest.param("fetch https://us?er:hunter2pw@h/m", "hunter2pw", id="url-query-in-user"),
+        pytest.param("fetch https://us#er:hunter2pw@h/m", "hunter2pw", id="url-hash-in-user"),
+        pytest.param("fetch https://us[1]:hunter2pw@h/m", "hunter2pw", id="url-bracket-in-user"),
+        pytest.param("fetch https://user:48151?x@h/m", "48151", id="url-digit-pw"),
     ],
 )
 def test_each_secret_shape_is_hidden(text: str, secret: str) -> None:
@@ -48,6 +71,11 @@ def test_each_secret_shape_is_hidden(text: str, secret: str) -> None:
 def test_a_url_password_with_an_at_sign_keeps_the_host() -> None:
     shown = redact_output("fetch https://user:p@ss@host.example/m failed")
     assert shown == "fetch https://[redacted]@host.example/m failed"
+
+
+def test_one_part_url_credentials_on_two_lines_are_both_hidden() -> None:
+    shown = redact_output("a https://tokabc123@one.example\nb https://:hunter2pass@two.example")
+    assert shown == "a https://[redacted]@one.example\nb https://[redacted]@two.example"
 
 
 @pytest.mark.parametrize(
@@ -68,10 +96,35 @@ def test_a_url_password_with_an_at_sign_keeps_the_host() -> None:
         pytest.param("https://models.example/m.gguf?download=true&rev=main", id="query"),
         pytest.param("Authorization: required for this model", id="authorization-word"),
         pytest.param("cookie jar is empty", id="cookie-word"),
+        pytest.param("Set HF_ENDPOINT, or unset HF_ENDPOINT.", id="hub-address-setting"),
     ],
 )
 def test_ordinary_diagnostic_text_is_unchanged(text: str) -> None:
     assert redact_output(text) == text
+
+
+_HF_TOKEN_SAMPLE = "hf_AbCdEf123456"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param(f"X-Custom: {_HF_TOKEN_SAMPLE}", id="header"),
+        pytest.param(f"GET https://hub.example/u/{_HF_TOKEN_SAMPLE}/m", id="address"),
+        pytest.param(f"UPLOAD_ARG={_HF_TOKEN_SAMPLE}", id="environment-line"),
+        pytest.param(f'{{"value": "{_HF_TOKEN_SAMPLE}"}}', id="json"),
+        pytest.param(
+            "Traceback (most recent call last):\n"
+            '  File "x.py", line 1, in <module>\n'
+            f"ValueError: cannot use {_HF_TOKEN_SAMPLE}",
+            id="traceback",
+        ),
+        pytest.param(rf"first line\n{_HF_TOKEN_SAMPLE}", id="escaped-newline"),
+        pytest.param(rf"first line\T{_HF_TOKEN_SAMPLE}", id="escaped-tab-upper"),
+    ],
+)
+def test_a_hub_token_is_hidden_wherever_it_stands(text: str) -> None:
+    assert redact_output(text) == text.replace(_HF_TOKEN_SAMPLE, REDACTED)
 
 
 _SHAPE_SAMPLES: list[tuple[str, str, str]] = [
@@ -90,7 +143,7 @@ _SHAPE_SAMPLES: list[tuple[str, str, str]] = [
     ("aws-key-id", "id AKIAABCDEFGHIJKLMNOP", "AKIAABCDEFGHIJKLMNOP"),
     ("slack-token", "xoxb-1234567890-abcdefghijk", "abcdefghijk"),
     ("jwt", "jwt eyJhbGciOi.eyJzdWIiOi.sigpart12", "sigpart12"),
-    ("url-password", "GET https://user:hunter2pass@host.example/m", "hunter2pass"),
+    ("url-credential", "GET https://user:hunter2pass@host.example/m", "hunter2pass"),
     ("query-named-secret", "GET /v1/models?key=AIzaSyD4mple9876", "AIzaSyD4mple9876"),
     ("query-sensitive-name", "GET /o?X-Goog-Signature=0f1e2d3c4b5a6978", "0f1e2d3c4b5a6978"),
     ("named-secret", "password=hunter2", "hunter2"),
@@ -163,6 +216,21 @@ def test_a_shape_inside_a_json_string_is_hidden() -> None:
         pytest.param('{"detail": "Authorization: required"}', id="prose-in-json"),
         pytest.param("sort_key=name&limit=20", id="short-query-values"),
         pytest.param("max_tokens = 4096 session ended", id="token-count-prose"),
+        pytest.param("GET https://host.example/users/a@b.io", id="url-at-in-path"),
+        pytest.param("GET https://host.example?mail=a@b.io", id="url-at-in-query"),
+        pytest.param("GET https://host.example#a@b.io", id="url-at-in-fragment"),
+        pytest.param("GET https://host.example:8080/a@b.io", id="url-port-path-at"),
+        pytest.param("GET http://[::1]:8080/a@b.io", id="url-ipv6-path-at"),
+        pytest.param('["https://host.example","a@b.io"]', id="url-then-mail-in-json"),
+        pytest.param("GET https://:@host.example/m", id="url-empty-userinfo"),
+        pytest.param("mail a@b.io about https://host.example", id="mail-beside-url"),
+        pytest.param("git clone ssh://git@host.example/r.git", id="ssh-user"),
+        pytest.param("pip install git+ssh://git@host.example/r.git", id="git-ssh-user"),
+        pytest.param("dial mongodb://admin@host.example/db", id="mongodb-user"),
+        pytest.param("get ftp://anonymous@host.example/f", id="ftp-user"),
+        pytest.param("pull docker://name@sha256:00", id="docker-digest"),
+        pytest.param("resolve pkg://name@1.2.3", id="pkg-version"),
+        pytest.param("open mailto:a@b.io", id="mailto"),
     ],
 )
 def test_ordinary_text_next_to_a_shape_name_is_unchanged(text: str) -> None:

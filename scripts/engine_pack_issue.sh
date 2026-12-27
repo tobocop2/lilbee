@@ -4,8 +4,8 @@
 # Usage: engine_pack_issue.sh <engine> <what> <problem> <cause> <fix> <raw> [<other-name>]
 # A <raw> of "-" is read from stdin, for a message above the size limit of one argument.
 # Opens "Engine pack failed: <engine>, <what>", or comments on the open issue of that engine or of
-# <other-name>. A raw message that the issue already holds is not posted again. Needs GH_TOKEN with
-# issues: write.
+# <other-name>. A raw message that the issue already holds is not posted again. Only the issues and
+# comments of the Actions bot and of the repository owner count. Needs GH_TOKEN with issues: write.
 
 set -euo pipefail
 
@@ -30,12 +30,16 @@ if [ -n "${GITHUB_RUN_ID:-}" ]; then
 fi
 message+=$'\n\n'"<details>"$'\n'"<summary>Raw message of the job</summary>"$'\n\n'"${fence}"$'\n'"${raw}"$'\n'"${fence}"$'\n\n'"</details>"
 
+# gh names the Actions bot "app/github-actions" on an issue and "github-actions" on a comment.
+trusted='["app/github-actions", "github-actions", "tobocop2"]'
+
 # The list, not the search: the search index lags and would let a second issue open.
-numbers=$(gh issue list --state open --limit 1000 --json number,title | jq -r '
+numbers=$(gh issue list --state open --limit 1000 --json number,title,author | jq -r --argjson trusted "${trusted}" '
   . as $issues
   | $ARGS.positional[] as $name
   | "Engine pack failed: \($name)" as $title
   | $issues[]
+  | select(.author.login | IN($trusted[]))
   | select(.title == $title or (.title | startswith($title + ", ")))
   | .number' --args "${engine}" ${other:+"${other}"})
 
@@ -44,8 +48,9 @@ for number in ${numbers}; do
   # The raw message is the same each day for one failure; the run link is not.
   # An assignment, not a pipe: an issue that cannot be read must end the run.
   view=$(gh issue view "${number}" --json body,comments)
-  if jq -e --rawfile raw <(printf '%s' "${raw}") \
-    '[.body, .comments[].body] | any(.[] | split("\n")[]; rtrimstr("\r") == $raw)' <<<"${view}" >/dev/null; then
+  if jq -e --rawfile raw <(printf '%s' "${raw}") --argjson trusted "${trusted}" \
+    '[.body, (.comments[] | select(.author.login | IN($trusted[])) | .body)]
+    | any(.[] | split("\n")[]; rtrimstr("\r") == $raw)' <<<"${view}" >/dev/null; then
     echo "#${number} already says this"
     exit 0
   fi

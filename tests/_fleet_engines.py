@@ -11,6 +11,12 @@ from lilbee.providers.fleet import planning
 from lilbee.providers.fleet.adapters import NO_SPEC_VALUES
 from lilbee.providers.fleet.devices import DeviceProbe, FleetDevice
 from lilbee.providers.fleet.engines.base import EngineAdapter, MemoryEstimate, MemoryKind
+from lilbee.providers.fleet.gpu_select import (
+    PCIVendorID,
+    VkDeviceType,
+    VulkanDevice,
+)
+from lilbee.providers.fleet.pci import PciAddress
 from lilbee.providers.roles import ROLE_REGISTRY, EngineBackend, WorkerRole
 from tests.conformance.fake_adapter import FakeAdapter
 
@@ -28,6 +34,12 @@ def engines_for_all_roles(engine: EngineAdapter) -> dict[WorkerRole, EngineAdapt
     return dict.fromkeys(ROLE_REGISTRY, engine)
 
 
+def start_engine(plan: planning.FleetPlan, monkeypatch, free_gib: float) -> None:
+    """Run the free memory check of a start of *plan* with *free_gib* GiB free."""
+    monkeypatch.setattr(planning.model_cache, "free_system_memory", lambda: int(free_gib * GIB))
+    planning.warn_low_free_memory(plan, plan.launches, {launch.role for launch in plan.launches})
+
+
 def model_file(role: WorkerRole) -> str:
     """The file name a role's model resolves to on the test host."""
     return f"{role.value}.gguf"
@@ -39,6 +51,28 @@ def cards_of(gib: tuple[int, ...], backend: str = "CUDA") -> list[FleetDevice]:
         FleetDevice(backend, index, f"gpu{index}", size * GIB, size * GIB)
         for index, size in enumerate(gib)
     ]
+
+
+def loader_card(
+    index: int,
+    vram: int,
+    *,
+    name: str = "NVIDIA GeForce RTX 3090",
+    free: int | None = None,
+    pci: PciAddress | None = None,
+    uuid: bytes = b"",
+) -> VulkanDevice:
+    """One discrete NVIDIA adapter as the Vulkan loader reports it."""
+    return VulkanDevice(
+        index=index,
+        device_type=VkDeviceType.DISCRETE_GPU,
+        device_name=name,
+        vendor_id=PCIVendorID.NVIDIA,
+        vram_bytes=vram,
+        free_bytes=free,
+        pci_address=pci,
+        device_uuid=uuid,
+    )
 
 
 @dataclass(frozen=True)

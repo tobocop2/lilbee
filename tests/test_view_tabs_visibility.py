@@ -10,6 +10,7 @@ from conftest import TEST_EMBED_REF, TEST_LOCAL_REF
 from lilbee.cli.tui.app import LilbeeApp
 from lilbee.cli.tui.widgets.status_bar import ViewTabs
 from lilbee.core.config import cfg
+from lilbee.providers.roles import RoleState
 from tests._lilbee_app_test_host import await_chat
 
 
@@ -41,6 +42,7 @@ def _mock_services(tmp_path):
     mock_svc = mock.MagicMock()
     mock_svc.store = Store(cfg.model_copy(update={"lancedb_dir": tmp_path / "status_lancedb"}))
     mock_svc.provider.list_models.return_value = []
+    mock_svc.provider.role_state.return_value = RoleState.RUNNING
     mock_svc.searcher._embedder.embedding_available.return_value = True
     set_services(mock_svc)
     try:

@@ -393,6 +393,29 @@ class TestCpuCause:
         assert cpu_cause(LLAMA, self._llama_launch(tmp_path)) is cause
 
     @pytest.mark.parametrize(
+        ("libraries", "cause"),
+        [
+            (["libggml-cpu.dylib"], CpuCause.CPU_BUILD),
+            (["libggml-cpu-apple_m1.so"], CpuCause.CPU_BUILD),
+            (["libggml-cpu.0.dylib", "libggml-base.0.dylib"], CpuCause.CPU_BUILD),
+            (["libggml-cpu.dylib", "libggml-metal.dylib"], None),
+            (["libggml-cpu.0.dylib", "libggml-metal.0.15.1.dylib"], None),
+            (["libggml-cpufoo.dylib", "libggml-cpu.dylib.bak"], None),
+        ],
+    )
+    def test_a_mac_bundle_with_no_metal_library_is_a_cpu_build(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        libraries: list[str],
+        cause: CpuCause | None,
+    ) -> None:
+        monkeypatch.setattr(device_use.sys, "platform", "darwin")
+        monkeypatch.setattr(device_use.platform, "machine", lambda: "arm64")
+        _installed(monkeypatch)
+        assert cpu_cause(LLAMA, self._llama_launch(tmp_path, *libraries)) is cause
+
+    @pytest.mark.parametrize(
         ("backend", "vendors", "cause"),
         [
             ("cpu", (PCIVendorID.NVIDIA,), CpuCause.CPU_BUILD),
@@ -568,7 +591,7 @@ class TestSelfCheckCommand:
         model = tmp_path / "m.gguf"
         model.write_bytes(b"m")
         with (
-            mock.patch.object(setup, "_self_check_chat", return_value=(" 4", chat)),
+            mock.patch.object(setup, "_self_check_chat", return_value=("Paris", chat)),
             mock.patch.object(setup, "_self_check_embed", return_value=(8, embed)),
         ):
             paths = ["--chat-model-path", str(model), "--embed-model-path", str(model)]
@@ -601,6 +624,39 @@ class TestSelfCheckCommand:
         assert "Warning:" in result.output
         assert "SELF-CHECK PASSED" in result.output
 
+    @pytest.mark.parametrize(
+        ("libraries", "exit_code"),
+        [
+            (["libggml-cpu.dylib"], 0),
+            (["libggml-cpu.dylib", "libggml-metal.dylib"], 1),
+        ],
+    )
+    def test_on_a_mac_a_cpu_run_fails_only_for_a_build_with_metal(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        libraries: list[str],
+        exit_code: int,
+    ) -> None:
+        monkeypatch.setattr(cfg, "n_gpu_layers", None)
+        monkeypatch.setattr(cfg, "placement", "")
+        bundle = tmp_path / "bin"
+        bundle.mkdir()
+        for library in libraries:
+            (bundle / library).write_bytes(b"")
+        launch = _launch(server_binary=str(bundle / "llama-server"))
+        manager = TestSwapManager()._manager(tmp_path, launch, _OFFLOAD_NONE)
+        # Only the report is read as on a Mac; the command runs on the real platform.
+        with monkeypatch.context() as mac:
+            mac.setattr(device_use.sys, "platform", "darwin")
+            mac.setattr(device_use.platform, "machine", lambda: "arm64")
+            report = manager.device_report(WorkerRole.CHAT)
+        result = self._run(tmp_path, report, report)
+        assert result.exit_code == exit_code, result.output
+        if exit_code:
+            assert "Chat device: runs on the CPU" in result.output
+            assert "SELF-CHECK FAILED" in result.output
+
     def test_the_json_of_a_pass_names_each_device(self, tmp_path: Path) -> None:
         unknown = DeviceReport(DeviceEvidence(DeviceUse.UNKNOWN), None)
         result = self._run(tmp_path, unknown, unknown, "--json")
@@ -616,7 +672,7 @@ class TestSelfCheckCommand:
         swap.start.side_effect = lambda launches, **_kw: started.extend(launches)
         monkeypatch.setattr(
             "lilbee.providers.fleet.planning.build_single_role_launch",
-            lambda role, path, *, engine: _launch(env_overrides={"A": "1"}),
+            lambda role, path, *, engine, model_ref: _launch(env_overrides={"A": "1"}),
         )
         monkeypatch.setattr("lilbee.providers.fleet.swap_manager.SwapManager", lambda *_a: swap)
         monkeypatch.setattr("lilbee.providers.fleet.client.LlamaServerClient", mock.MagicMock())

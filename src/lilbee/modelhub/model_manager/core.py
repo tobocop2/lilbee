@@ -27,9 +27,8 @@ from lilbee.catalog.refs import (
 from lilbee.catalog.refs import parse_model_ref as parse_catalog_ref
 from lilbee.catalog.types import DeclaredArch, ModelCompat, ModelFormat, ModelSource, ModelTask
 from lilbee.core.config import DEFAULT_HTTP_TIMEOUT
-from lilbee.core.security import validate_path_within
 from lilbee.modelhub.model_manager.types import ModelNotFoundError, ReadOnlySourceError
-from lilbee.modelhub.registry import ModelManifest, ModelRegistry
+from lilbee.modelhub.registry import ModelManifest, ModelRegistry, RemovedModel
 from lilbee.providers.local_servers import LOCAL_SERVERS, local_server_for_key
 from lilbee.providers.model_ref import parse_model_ref
 from lilbee.runtime.cancellation import CancelSignal
@@ -513,8 +512,8 @@ class ModelManager:
             return entry
         return replace(entry, gguf_filename=filename)
 
-    def remove(self, model: str, source: ModelSource | None = None) -> bool:
-        """Remove an installed native model. Returns True if removed.
+    def remove(self, model: str, source: ModelSource | None = None) -> RemovedModel | None:
+        """Remove an installed native model; None when nothing installed has that name.
 
         lilbee removes only native GGUF models it downloaded. Local servers
         (Ollama, LM Studio) are read-only: a model that lives on one is refused
@@ -530,21 +529,6 @@ class ModelManager:
                 f"Manage them in {where} instead."
             )
         try:
-            return self._remove_native(model)
+            return self._registry.remove(model)
         finally:
             self._invalidate_installed_cache()
-
-    def _remove_native(self, model: str) -> bool:
-        if self._registry.remove(model):
-            log.info("Removed native model %s from registry", model)
-            return True
-        try:
-            path = validate_path_within(self._models_dir / model, self._models_dir)
-        except ValueError:
-            log.warning("Path traversal blocked: %s escapes %s", model, self._models_dir)
-            return False
-        if path.is_file():
-            path.unlink()
-            log.info("Removed native model %s", model)
-            return True
-        return False

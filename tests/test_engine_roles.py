@@ -158,14 +158,17 @@ def test_self_check_server_reads_the_engine_of_the_role_it_checks(
 ) -> None:
     seen: list[str] = []
 
-    def _launch(r: WorkerRole, path: Path, *, engine: Any) -> None:
+    def _launch(r: WorkerRole, path: Path, *, engine: Any, model_ref: str | None) -> None:
         seen.append(_tag(engine))
         raise RuntimeError("stop")
 
-    monkeypatch.setattr(setup_cmd, "cfg", _config(mlx_role))
+    config = _config(mlx_role)
+    monkeypatch.setattr(setup_cmd, "cfg", config)
     monkeypatch.setattr("lilbee.providers.fleet.planning.build_single_role_launch", _launch)
     with pytest.raises(RuntimeError, match="stop"):
-        setup_cmd._self_check_server(role, Path("/x.gguf"))
+        setup_cmd._self_check_server(
+            role, Path("/x.gguf"), engine_ref=getattr(config, _FIELD[role])
+        )
     assert seen == [_expected(role, mlx_role)]
 
 
@@ -700,7 +703,7 @@ async def test_the_mcp_pull_of_a_format_nothing_loads_downloads_it_and_warns(
 
     result = await model_pull(MLX_REF, source="native")
     assert "error" not in result
-    assert _NO_MLX_TEXT in result["warning"]
+    assert result["warning"].count(_NO_MLX_TEXT) == 1
     assert pulls == ["download"]
 
 
@@ -746,20 +749,41 @@ def test_the_cli_pull_of_a_format_nothing_loads_downloads_it_and_warns(
 
     result = CliRunner().invoke(app, ["model", "pull", MLX_REF])
     assert result.exit_code == 0
-    assert f"Warning: {_NO_MLX_TEXT}" in " ".join(result.output.split())
+    output = " ".join(result.output.split())
+    assert f"Warning: {_NO_MLX_TEXT}" in output
+    assert output.count(_NO_MLX_TEXT) == 1
     assert pulls == ["download"]
 
 
 def test_the_task_bar_download_of_a_format_nothing_loads_downloads_it_and_warns(
-    pulls: list[str], no_mlx_engine: Path
+    pulls: list[str], no_mlx_engine: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from lilbee.cli.tui.widgets.task_bar_controller import _download_target
 
+    # A role that has a model is not filled, so the download itself says it.
+    monkeypatch.setattr(cfg, "chat_model", "acme/held-GGUF/held.gguf")
     warnings: list[str] = []
     reporter = SimpleNamespace(update=lambda *_a: None, warn=warnings.append)
-    _download_target(reporter, SimpleNamespace(pull_ref=MLX_REF, display_name="m"))  # type: ignore[arg-type]
+    _download_target(
+        reporter, SimpleNamespace(pull_ref=MLX_REF, display_name="m", task=ModelTask.CHAT)
+    )  # type: ignore[arg-type]
     assert pulls == ["download"]
     assert any(_NO_MLX_TEXT in w for w in warnings)
+
+
+def test_a_task_bar_download_that_fills_a_role_leaves_the_engine_notice_to_the_save(
+    pulls: list[str], no_mlx_engine: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lilbee.cli.tui.widgets.task_bar_controller import _download_target
+
+    monkeypatch.setattr(cfg, "chat_model", "")
+    warnings: list[str] = []
+    reporter = SimpleNamespace(update=lambda *_a: None, warn=warnings.append)
+    _download_target(
+        reporter, SimpleNamespace(pull_ref=MLX_REF, display_name="m", task=ModelTask.CHAT)
+    )  # type: ignore[arg-type]
+    assert pulls == ["download"]
+    assert not any(_NO_MLX_TEXT in w for w in warnings)
 
 
 def test_the_task_bar_download_of_a_gguf_nothing_loads_fails_with_the_text(
@@ -770,7 +794,10 @@ def test_the_task_bar_download_of_a_gguf_nothing_loads_fails_with_the_text(
 
     monkeypatch.setattr(engine_choice, "installed_engines", lambda: {})
     with pytest.raises(RuntimeError, match="No installed engine loads the gguf format"):
-        _download_target(SimpleNamespace(), SimpleNamespace(pull_ref=GGUF_REF, display_name="m"))  # type: ignore[arg-type]
+        _download_target(
+            SimpleNamespace(),
+            SimpleNamespace(pull_ref=GGUF_REF, display_name="m", task=ModelTask.CHAT),
+        )  # type: ignore[arg-type]
     assert pulls == []
 
 

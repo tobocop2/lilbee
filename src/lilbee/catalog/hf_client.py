@@ -18,12 +18,12 @@ import httpx
 import httpx2
 import msgspec
 from cachetools import TTLCache
-from huggingface_hub import HfApi, hf_hub_url
+from huggingface_hub import HfApi, constants, hf_hub_url
 from huggingface_hub.utils import build_hf_headers, get_session, hf_raise_for_status
 
 from lilbee.catalog.content import is_safety_stripped
 from lilbee.catalog.formats import formats_from_tags, hf_listing_params, select_files
-from lilbee.catalog.header_probe import ExpertLayout
+from lilbee.catalog.header_probe import BAD_HUB_ADDRESS, ExpertLayout, is_web_address
 from lilbee.catalog.models import (
     CatalogModel,
     HfGgufMeta,
@@ -151,8 +151,6 @@ def install_hf_log_filter() -> None:
 # huggingface_hub warning to the punch.
 install_hf_log_filter()
 
-HF_API_URL = "https://huggingface.co/api/models"
-
 DEFAULT_TIMEOUT = 30.0
 
 # Fields requested from the HF listing API via ``?expand=``. Without this
@@ -235,6 +233,11 @@ def hf_headers() -> dict[str, str]:
     if token:
         return {"Authorization": f"Bearer {token}"}
     return {}
+
+
+def hf_models_url() -> str:
+    """The model listing address of the configured Hub."""
+    return f"{constants.ENDPOINT}/api/models"
 
 
 def _next_cursor(resp: httpx.Response) -> str | None:
@@ -506,9 +509,17 @@ class HfClient:
         self, params: httpx.QueryParams
     ) -> tuple[httpx.Response, list[dict[str, Any]]] | None:
         """The listing response and its decoded rows, or None when the read failed."""
+        url = hf_models_url()
+        if not is_web_address(url):
+            log.warning("Cannot list models: %s", BAD_HUB_ADDRESS)
+            return None
         try:
             resp = httpx.get(
-                HF_API_URL, params=params, timeout=DEFAULT_TIMEOUT, headers=hf_headers()
+                url,
+                params=params,
+                timeout=DEFAULT_TIMEOUT,
+                headers=hf_headers(),
+                follow_redirects=True,
             )
             if resp.status_code >= HTTPStatus.BAD_REQUEST:
                 log.warning("HuggingFace API returned HTTP %d", resp.status_code)

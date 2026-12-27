@@ -38,6 +38,7 @@ from lilbee.providers.backends.liter_llm.events import (
     _usage,
 )
 from lilbee.providers.base import (
+    NO_ANSWER_MESSAGE,
     ClosableIterator,
     ProviderError,
     ProviderErrorKind,
@@ -268,6 +269,13 @@ class LiterLlmBackend:
                 preset=preset,
                 schema_requested=asks_for_schema(request.options),
             ) from exc
+        # The library drops an error line it does not read, which leaves no chunk at all.
+        if first is None:
+            raise ProviderError(
+                NO_ANSWER_MESSAGE,
+                kind=ProviderErrorKind.SERVER,
+                public_message=NO_ANSWER_MESSAGE,
+            )
         chunks = self._stream_chunks(stream, first, model, preset, request.role is WorkerRole.CHAT)
         return _OpenStream(chunks, stream)
 

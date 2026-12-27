@@ -558,6 +558,18 @@ class TestRoutingProvider:
 
         assert _Bare().estimate_chat_tokens("héllo", model="any/model") == len("héllo".encode())
 
+    def test_a_remote_provider_starts_nothing_short_of_memory(self) -> None:
+        """It lists no role and never calls a low memory listener."""
+        from lilbee.providers.sdk_llm_provider import SdkLLMProvider
+
+        provider = SdkLLMProvider(mock.MagicMock())
+        heard = mock.MagicMock()
+
+        provider.add_low_memory_listener(heard)
+
+        assert provider.low_memory() == {}
+        heard.assert_not_called()
+
     def test_local_ref_never_falls_through_to_sdk(self) -> None:
         """Local HF refs stay on the local engine even when the providers extra is installed.
 
@@ -1630,44 +1642,13 @@ class TestVulkanGpuSelect:
         monkeypatch.setattr(gpu_select.ctypes.util, "find_library", lambda _n: "/lib/libvulkan.so")
         assert gpu_select._load_vulkan_loader() is None
 
-    def test_enumerate_gpu_vram_returns_index_vram_pairs(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from lilbee.providers.fleet import gpu_select
-        from lilbee.providers.fleet.gpu_select import VkDeviceType, VulkanDevice
-
-        monkeypatch.setattr(
-            gpu_select,
-            "_enumerate_vulkan_devices",
-            lambda: [
-                VulkanDevice(
-                    index=0,
-                    device_type=VkDeviceType.DISCRETE_GPU,
-                    device_name="a",
-                    vendor_id=0,
-                    vram_bytes=24_000_000_000,
-                ),
-                VulkanDevice(
-                    index=1,
-                    device_type=VkDeviceType.DISCRETE_GPU,
-                    device_name="b",
-                    vendor_id=0,
-                    vram_bytes=8_000_000_000,
-                ),
-            ],
-        )
-        assert gpu_select.enumerate_gpu_vram() == [
-            (0, 24_000_000_000, 24_000_000_000),
-            (1, 8_000_000_000, 8_000_000_000),
-        ]
-
-    def test_enumerate_gpu_vram_none_when_probe_unavailable(
+    def test_the_adapter_list_is_empty_when_the_probe_is_unavailable(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from lilbee.providers.fleet import gpu_select
 
         monkeypatch.setattr(gpu_select, "_enumerate_vulkan_devices", lambda: None)
-        assert gpu_select.enumerate_gpu_vram() is None
+        assert gpu_select.vulkan_adapters_of(None) == []
 
     def test_device_local_vram_sums_device_local_heaps_only(self) -> None:
         from lilbee.providers.fleet.gpu_select import (
@@ -3354,6 +3335,7 @@ class TestHostedRequestKey:
         provider = SdkLLMProvider(LiterLlmBackend())
         fake = fakes.FakeSdk()
         fake.chat_result = fakes.text_response("hello")
+        fake.stream_chunks = [fakes.chunk("hello")]
         fake.embed_result = fakes.embedding_response([(0, [0.1, 0.2])])
         fake.rerank_result = fakes.rerank_response([(0, 0.5)])
         messages = [{"role": "user", "content": "hi"}]

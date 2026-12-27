@@ -15,6 +15,8 @@ covers = [
   "cli:memory list", "cli:memory recall", "cli:memory remove",
 ]
 [scenario.setup]
+# This scenario pulls model weights, which no recording holds.
+hub = "live"
 data = "fixture:harbor-inbox"
 files = ["lighthouse-log.pdf"]
 
@@ -308,6 +310,8 @@ covers = [
 ]
 
 [scenario.setup]
+# This scenario pulls model weights, which no recording holds.
+hub = "live"
 data = "fixture:harbor-wiki"
 
 [[scenario.steps]]
@@ -438,6 +442,8 @@ frame = 3
 covers = ["cli:wiki update", "cli:wiki index"]
 
 [scenario.setup]
+# This scenario pulls model weights, which no recording holds.
+hub = "live"
 data = "fixture:harbor-corpus"
 
 [[scenario.steps]]
@@ -484,6 +490,8 @@ title = "A question typed in the chat terminal gets an answer with its source, a
 frame = 3
 covers = ["cli:chat"]
 [scenario.setup]
+# This scenario pulls model weights, which no recording holds.
+hub = "live"
 data = "fixture:harbor-inbox"
 
 [[scenario.steps]]
@@ -556,6 +564,10 @@ title = "The model catalog opens in a terminal, lists the pulled model under Ins
 frame = 3
 covers = ["cli:model browse"]
 
+[scenario.setup]
+# This scenario pulls model weights, which no recording holds.
+hub = "live"
+
 [[scenario.steps]]
 kind = "cli"
 argv = ["model", "pull", "nomic-ai/nomic-embed-text-v1.5-GGUF"]
@@ -608,6 +620,8 @@ frame = 3
 covers = ["cli:wiki generate", "cli:wiki synthesize"]
 
 [scenario.setup]
+# This scenario pulls model weights, which no recording holds.
+hub = "live"
 data = "fixture:harbor-corpus"
 chat = "cited"
 

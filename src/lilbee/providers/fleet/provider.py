@@ -21,9 +21,10 @@ import re
 import sys
 import threading
 import time
-from collections.abc import Hashable, Iterator
+from collections.abc import Collection, Hashable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Generic, Literal, NamedTuple, NoReturn, TypeVar, overload
 
 import httpx
@@ -51,6 +52,7 @@ from lilbee.providers.base import (
     ProviderError,
     ProviderErrorKind,
     byte_token_estimate,
+    client_message_of,
     ocr_page_text,
     prompt_token_budget,
     reply_of,
@@ -85,6 +87,8 @@ from lilbee.providers.fleet.gpu_backends.process_memory import HeldMemory
 from lilbee.providers.fleet.groups import SwapGroup, group_for
 from lilbee.providers.fleet.ingest_warmth import ingest_keep_warm
 from lilbee.providers.fleet.launch import MEASURED_STATE_KEYS, CtxStep, InstanceLaunch
+from lilbee.providers.fleet.model_memory import memory_size_text
+from lilbee.providers.fleet.placement import LowFreeMemory
 from lilbee.providers.fleet.readback import engine_log_of
 from lilbee.providers.fleet.repeat_guard import RepeatedLineGuard
 from lilbee.providers.fleet.swap_config import cold_load_timeout_s
@@ -98,8 +102,11 @@ from lilbee.providers.fleet.swap_manager import (
     engine_record_exists,
     ensure_engine_reaper,
     kill_engine,
+    member_models,
     reap_stale,
     recorded_states,
+    release_exited_watchers,
+    start_limit_s,
     stop_engine,
 )
 from lilbee.providers.model_ref import parse_model_ref
@@ -107,6 +114,7 @@ from lilbee.providers.reload_keys import FLEET_RELOAD_KEYS
 from lilbee.providers.roles import (
     MODEL_FIELD_TO_ROLE,
     ChatModelAdopt,
+    RoleState,
     WorkerRole,
     chat_model_kept_message,
     chat_switch_refused_message,
@@ -129,11 +137,15 @@ from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 from lilbee.runtime.daemon_call import DaemonCall
 from lilbee.runtime.engine_lock import (
     ENGINE_DIR_ENV,
+    DeferringLock,
+    EngineUser,
     UserLockHold,
     build_lock,
+    dirs_of_other_instances,
     hold_user_lock,
     keep_warm_requested,
     kernel_arbitrates_locks,
+    live_users,
     live_users_exist,
     machine_engine_dir,
     private_engine_dir,
@@ -155,8 +167,15 @@ _ALL_ROLES = frozenset(WorkerRole)
 # How long a request waits for a reload that is restarting its role's server.
 _RELOAD_GAP_WAIT_S = _FLEET_WAIT_S
 
+# Longest a thread waits for the lock on the engine holds. A holder can wait once for the
+# user lock files, whose own limit is shorter.
+_HOLDS_LIMIT_S = 30.0
+
 # How often a reload drain looks at the shutdown latch.
 _DRAIN_POLL_S = 0.25
+# One instance at a time reads the memory, checks it and records its engine, so no start
+# misses the engine of another. Taken after the build lock, and never held across a load.
+_START_LOCK = threading.Lock()
 # A chat model under this many parameters repeats itself at the engine's default penalty
 # of 1.0; 1.1 is the value measured to cut that (a 1.5B and a 3.2B model gained, a 7B did not).
 _SMALL_MODEL_PARAMETER_LIMIT = 3_500_000_000
@@ -188,6 +207,18 @@ _ENGINES_IN_USE_MESSAGE = (
     "The shared and private engines are in use by other lilbee processes, so this "
     "process has no model server. Close the other lilbee processes, or set "
     f"{ENGINE_DIR_ENV} to a separate engine directory, then try again."
+)
+# The same when the live users, or some of them, are instances in this process. The variable
+# is no way out for those, because every instance in one process reads the same value.
+_ENGINES_IN_USE_BY_INSTANCES_MESSAGE = (
+    "The shared and private engines are in use by other lilbee instances in this program, "
+    "so this instance has no model server. Close one of the other instances, or give this "
+    "one its own data folder, then try again."
+)
+_ENGINES_IN_USE_BY_BOTH_MESSAGE = (
+    "The shared and private engines are in use by other lilbee processes and by other "
+    "lilbee instances in this program, so this instance has no model server. Close one of "
+    "them, or give this instance its own data folder, then try again."
 )
 # Tokens held back from the served context for the model's own generation when the
 # request does not cap it, plus a margin for chat-template overhead and estimate drift.
@@ -287,8 +318,9 @@ class _LazyWarmScope:
         self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: object
     ) -> None:
         try:
-            if self._lease.held and (exc is None or isinstance(exc, Exception)):
-                self._provider._settle_lazy_warm(None if exc is None else str(exc), self._answered)
+            stopped = exc is not None and self._provider._request_stopped(exc)
+            if self._lease.held and not stopped:
+                self._provider._settle_lazy_warm(exc, self._answered)
         finally:
             self._end()
 
@@ -704,18 +736,69 @@ def _held_write_message(writes: Mapping[str, object]) -> str:
 
 
 def _await_slot_change(
-    engine_dir: Path, before: dict[SwapGroup, SwapState], deadline: float
+    engine_dir: Path,
+    before: dict[SwapGroup, SwapState],
+    deadline: float,
+    own: UserLockHold | None,
 ) -> None:
     """Wait, holding no lock, until *engine_dir*'s fleet changes or loses its users.
 
-    The wait ends at *deadline* (a ``time.monotonic`` value) at the latest.
+    *own* is the caller's hold, which is no user to wait for. The wait ends at
+    *deadline* (a ``time.monotonic`` value) at the latest.
     """
     while time.monotonic() < deadline:
         time.sleep(_OWNER_CATCH_UP_POLL_S)
-        if not live_users_exist(engine_dir, exclude_self=True):
+        if not live_users_exist(engine_dir, own=own):
             return
         if _healthy_states(engine_dir, in_use=True) != before:
             return
+
+
+class _PeerLoads(NamedTuple):
+    """What the engines of other instances have not loaded, and how long a load can take."""
+
+    unloaded: list[InstanceLaunch]
+    limit_s: float
+    """The longest start limit of the engines with a model in *unloaded*; 0 with none."""
+    loading: bool
+    """Whether one of them loads a model now."""
+
+
+def _peer_loads(engine_dirs: Iterable[Path]) -> _PeerLoads:
+    """Read the running engines of *engine_dirs* once each."""
+    unloaded: list[InstanceLaunch] = []
+    limit_s = 0.0
+    loading = False
+    for engine_dir in engine_dirs:
+        for state in _healthy_states(engine_dir, in_use=True).values():
+            models = member_models(state)
+            launches = decoded_launches(state) or []
+            waiting = [launch for launch in launches if launch.model_id not in models.ready]
+            if waiting:
+                unloaded += waiting
+                limit_s = max(limit_s, start_limit_s(state))
+            loading = loading or bool(models.starting)
+    return _PeerLoads(unloaded, limit_s, loading)
+
+
+class _PeerLoadingError(Exception):
+    """A start does not fit by a memory reading during which another instance loads a model.
+
+    The memory of such a model is partly taken already, so the check counts it twice.
+    """
+
+    def __init__(self, short: planning.RoomShortfall, limit_s: float) -> None:
+        super().__init__(_no_room_message(short))
+        self.limit_s = limit_s
+
+
+def _no_room_message(short: planning.RoomShortfall) -> str:
+    """The refusal of a model setup that does not fit beside another instance's engine."""
+    return (
+        f"This model setup needs {memory_size_text(short.needed)} of memory beside the engine "
+        f"of another lilbee instance in this program, and {memory_size_text(short.free)} is "
+        "free. Close the other instance, or use the same models in both, then try again."
+    )
 
 
 def _bindable_group(
@@ -751,6 +834,8 @@ class _PlannedFleet(NamedTuple):
     plan: planning.FleetPlan
     origin: PlanOrigin
     engines: Mapping[WorkerRole, EngineAdapter]
+    peers: _PeerLoads
+    """The engines of the other instances, read before the memory."""
 
 
 def _live_cover(
@@ -1096,7 +1181,9 @@ def _raise_no_healthy_replica(cause: Exception) -> NoReturn:
     if isinstance(cause, ProviderError):
         raise cause
     message = str(cause) if isinstance(cause, StreamSilentError) else _NOT_RESPONDING_MESSAGE
-    raise ProviderError(message, kind=ProviderErrorKind.CONNECTION) from cause
+    raise ProviderError(
+        message, kind=ProviderErrorKind.CONNECTION, public_message=message
+    ) from cause
 
 
 def _restart_message(role: WorkerRole) -> str:
@@ -1845,6 +1932,11 @@ def _prompt_budget(ctx: int, options: Mapping[str, Any] | None) -> int:
 class FleetProvider:
     """Routes every role to the managed llama-server fleet (a fleet-of-one on one box)."""
 
+    # Roles whose running server was started past the memory free at that time.
+    # Replaced whole and never changed in place.
+    _low_memory: Mapping[WorkerRole, LowFreeMemory] = MappingProxyType({})
+    _low_memory_listeners: tuple[Callable[[WorkerRole, LowFreeMemory], None], ...] = ()
+
     def __init__(
         self,
         *,
@@ -1893,10 +1985,10 @@ class FleetProvider:
         # The users of each engine dir: a group bound there, a retired client with a
         # request in flight, a rediscover retry, a start, a reload pass, a settings
         # change or a shutdown. The last user to end releases the dir's hold. This
-        # lock guards the counts and the hold map and is taken last: a use ends on
-        # whatever thread ends it, a finalizer's included, so it never waits on the
-        # provider lock. Reentrant, as a finalizer can run on the thread that holds it.
-        self._holds_lock = threading.RLock()
+        # lock guards the counts and the hold map and is taken last. A use ends on
+        # whatever thread ends it, a finalizer's included, so its end never waits for
+        # this lock or the provider lock: it is deferred to the holder.
+        self._holds_lock = DeferringLock(_HOLDS_LIMIT_S)
         self._dir_users: dict[Path, int] = {}
         self._group_uses: dict[SwapGroup, _DirUse] = {}
         self._client_uses: dict[LlamaServerClient, _DirUse] = {}
@@ -1962,7 +2054,7 @@ class FleetProvider:
         self._warm_tracker = WarmProgressTracker()
         # The engine's own reason a role's model failed to warm, so the launcher and
         # the TUI report the real cause instead of a generic "did not load".
-        self._warm_errors: dict[WorkerRole, str] = {}
+        self._warm_errors: dict[WorkerRole, ProviderError] = {}
         # Configured roles the last plan left unplaced because their model isn't
         # installed (role -> ref). The warm finalizer reads it to fail a not-installed
         # chat with a named reason instead of clearing to a silent "not ready" retry.
@@ -2269,10 +2361,18 @@ class FleetProvider:
         # A build plans every role afresh, so no earlier failed start applies.
         self._failed_starts = {}
         self._engine_refusal = None
+        # One bound for the start: a wait on the slot leaves the private dir only the rest.
+        wait_until = time.monotonic() + _OWNER_CATCH_UP_WAIT_S
+        return self._past_peer_loads(
+            functools.partial(self._walk_ladder, config_root, pin, demand, wait_until)
+        )
+
+    def _walk_ladder(
+        self, config_root: Path, pin: str, demand: _EngineDemand, wait_until: float
+    ) -> bool:
+        """One pass over the machine slot and then the private dir; see ``_acquire_engine``."""
         machine_dir = machine_engine_dir()
         private = private_engine_dir(config_root)
-        # One bound for the attempt: a wait on the slot leaves the private dir only the rest.
-        wait_until = time.monotonic() + _OWNER_CATCH_UP_WAIT_S
         if kernel_arbitrates_locks(machine_dir):
             machine = self._acquire_in_dir(
                 machine_dir, pin, demand, overflow_dir=private, wait_until=wait_until
@@ -2319,19 +2419,43 @@ class FleetProvider:
         holds this provider's in-process build lock across the wait, so this process's
         other starts wait the same bound.
         """
-        outcome = self._acquire_in_dir_locked(
-            engine_dir,
-            pin,
-            demand,
-            overflow_dir=overflow_dir,
-            may_wait=time.monotonic() < wait_until,
+        attempt = functools.partial(
+            self._acquire_in_dir_locked, engine_dir, pin, demand, overflow_dir=overflow_dir
         )
+        outcome = attempt(may_wait=time.monotonic() < wait_until)
         if isinstance(outcome, _SlotOwed):
-            _await_slot_change(engine_dir, outcome.states, wait_until)
-            outcome = self._acquire_in_dir_locked(
-                engine_dir, pin, demand, overflow_dir=overflow_dir, may_wait=False
-            )
+            _await_slot_change(engine_dir, outcome.states, wait_until, self._own_hold(engine_dir))
+            outcome = attempt(may_wait=False)
         return None if isinstance(outcome, _SlotOwed) else outcome
+
+    def _past_peer_loads(self, attempt: Callable[[], bool]) -> bool:
+        """Run *attempt* again after each load of another instance that it has to wait for.
+
+        A new attempt plans on a new memory reading. The wait holds no build lock and no
+        start lock. The first wait sets the limit of all of them, and the start is refused
+        after it.
+        """
+        until: float | None = None
+        while True:
+            try:
+                return attempt()
+            except _PeerLoadingError as loading:
+                if until is None:
+                    until = time.monotonic() + loading.limit_s
+                if not self._await_peer_loads(until):
+                    self._engine_refusal = str(loading)
+                    return False
+
+    def _await_peer_loads(self, until: float) -> bool:
+        """Wait until no other instance loads a model; False at *until* or at a shutdown."""
+        while time.monotonic() < until:
+            with self._lock:
+                if self._shut_down:
+                    return False
+            if not _peer_loads(self._dirs_of_other_instances()).loading:
+                return True
+            time.sleep(_DRAIN_POLL_S)
+        return False
 
     def _acquire_in_dir_locked(
         self,
@@ -2365,9 +2489,9 @@ class FleetProvider:
         """
         wanted = demand.pairs
         with build_lock(engine_dir):
-            # This process's own hold is no reason to overflow: the ladder runs only
+            # This provider's own hold is no reason to overflow: the ladder runs only
             # when this provider serves no group, so the hold is all that is left.
-            in_use = live_users_exist(engine_dir, exclude_self=True)
+            in_use = live_users_exist(engine_dir, own=self._own_hold(engine_dir))
             # One probe pass serves the bind and the owed-rebuild check.
             states = _healthy_states(engine_dir, in_use=in_use) if wanted else {}
             if self._bind_held_dir(engine_dir, pin, demand, states):
@@ -2416,10 +2540,9 @@ class FleetProvider:
                     self._starting_dirs.discard(engine_dir)
                     cancelled = self._shut_down
                 if cancelled:
-                    # A cancelled start kills its own engine and drops its own hold,
-                    # which the shutdown left to it.
+                    # A cancelled start kills its own engine. The end of its use drops
+                    # the hold, which the shutdown left to it.
                     kill_engine(engine_dir)
-                    self._drop_user_lock(engine_dir)
             if cancelled or not spawned:
                 return False
             self._hold_membership(engine_dir)
@@ -2450,13 +2573,26 @@ class FleetProvider:
         """
         log.info("The engine at %s has a live user and cannot serve this setup", engine_dir)
         if overflow_dir is None:
-            self._engine_refusal = _ENGINES_IN_USE_MESSAGE
+            self._engine_refusal = self._engines_in_use_message(engine_dir)
             return False
         writes = self._held_writes() if self._held_writes is not None else {}
         if writes and _planned_on_the_file_now(states):
             self._engine_refusal = _held_write_message(writes)
             return False
         return None
+
+    def _engines_in_use_message(self, engine_dir: Path) -> str:
+        """The refusal text for the live users of *engine_dir* and of the machine slot."""
+        dirs = {engine_dir}
+        # A probe of a slot without kernel locks destroys a live user's lock.
+        if kernel_arbitrates_locks(machine_engine_dir()):
+            dirs.add(machine_engine_dir())
+        users = {user for path in dirs for user in live_users(path, own=self._own_hold(path))}
+        if EngineUser.INSTANCE not in users:
+            return _ENGINES_IN_USE_MESSAGE
+        if EngineUser.OTHER_PROCESS in users:
+            return _ENGINES_IN_USE_BY_BOTH_MESSAGE
+        return _ENGINES_IN_USE_BY_INSTANCES_MESSAGE
 
     def _bind_held_dir(
         self,
@@ -2595,18 +2731,19 @@ class FleetProvider:
         missing = {role for role, _model in demand.pairs - covered}
         if not missing or _serves_a_role_of(states, missing):
             return None
-        try:
-            planned = self._plan_fleet(missing)
-            if planned is None or missing - {launch.role for launch in planned.plan.launches}:
-                self._engine_refusal = _ENGINES_IN_USE_MESSAGE
-                return False
-            if _launches_by_group(planned.plan).keys() & states.keys():
-                return None
-            return self._start_beside_live(engine_dir, candidates, planned)
-        finally:
-            # The snapshot holds the resident groups' memory as used, and a later plan
-            # of every role would charge them a second time.
-            planning.clear_plan_probe()
+        with _START_LOCK:
+            try:
+                planned = self._plan_fleet(missing)
+                if planned is None or missing - {launch.role for launch in planned.plan.launches}:
+                    self._engine_refusal = self._engines_in_use_message(engine_dir)
+                    return False
+                if _launches_by_group(planned.plan).keys() & states.keys():
+                    return None
+                return self._start_beside_live(engine_dir, candidates, planned)
+            finally:
+                # The snapshot holds the resident groups' memory as used, and a later plan
+                # of every role would charge them a second time.
+                planning.clear_plan_probe()
 
     def _start_beside_live(
         self, engine_dir: Path, candidates: list[_Candidate], planned: _PlannedFleet
@@ -2650,7 +2787,7 @@ class FleetProvider:
         return next(iter(dirs)) if dirs else machine_engine_dir()
 
     def _hold_membership(self, engine_dir: Path) -> None:
-        """Record this process as a user of *engine_dir*'s engine.
+        """Record this provider as a user of *engine_dir*'s engine.
 
         The single point every acquisition passes through, bind and build alike,
         so it is also where this user's persistence opt-in is recorded against
@@ -2665,66 +2802,71 @@ class FleetProvider:
         if current.keep_engine_warm:
             request_keep_warm(engine_dir, current.data_root, current.engine_idle_ttl_minutes)
 
-    def _take_user_lock(self, engine_dir: Path) -> None:
-        """Hold *engine_dir*'s user lock, unless this process holds it already."""
+    def _own_hold(self, engine_dir: Path) -> UserLockHold | None:
+        """This provider's hold on *engine_dir*, or None."""
         with self._holds_lock:
-            if engine_dir not in self._engine_holds:
-                self._engine_holds[engine_dir] = hold_user_lock(engine_dir)
+            return self._engine_holds.get(engine_dir)
 
-    def _drop_user_lock(self, engine_dir: Path) -> None:
-        """Release *engine_dir*'s user lock whatever uses it: a cancelled start's own hold."""
+    def _take_user_lock(self, engine_dir: Path) -> None:
+        """Hold a user lock on *engine_dir*, unless this provider has one already."""
         with self._holds_lock:
-            hold = self._engine_holds.pop(engine_dir, None)
-            if hold is not None:
-                hold.release_and_check_last()
+            self._take_user_lock_locked(engine_dir)
+
+    def _take_user_lock_locked(self, engine_dir: Path) -> None:
+        """``_take_user_lock`` for a caller that has ``_holds_lock``."""
+        if engine_dir not in self._engine_holds:
+            self._engine_holds[engine_dir] = hold_user_lock(engine_dir)
 
     def _hold_and_use(self, engine_dir: Path) -> _DirUse:
         """Hold *engine_dir*'s user lock and count the caller as a user of the dir."""
         with self._holds_lock:
-            self._take_user_lock(engine_dir)
-            return self._use_dir(engine_dir)
+            self._take_user_lock_locked(engine_dir)
+            return self._use_dir_locked(engine_dir)
 
     def _use_dir(self, engine_dir: Path) -> _DirUse:
         """Count one more user of *engine_dir*; the returned use gives the count back."""
         with self._holds_lock:
-            self._dir_users[engine_dir] = self._dir_users.get(engine_dir, 0) + 1
+            return self._use_dir_locked(engine_dir)
+
+    def _use_dir_locked(self, engine_dir: Path) -> _DirUse:
+        """``_use_dir`` for a caller that has ``_holds_lock``."""
+        self._dir_users[engine_dir] = self._dir_users.get(engine_dir, 0) + 1
         return _DirUse(self, engine_dir)
 
     def _end_use(self, use: _DirUse) -> None:
         """Give *use*'s count back; the last user of the dir releases the dir's hold.
 
         This runs on the thread that ends the use, which can hold any lock of its
-        caller, or in a finalizer. So it takes only the hold lock, starts no thread
-        and stops no engine: a peer's stop runs under the dir's build lock, and
-        this process's last-user stop is the release step's. The count drops
-        before any file call, and the file is released inside the hold lock, so a
-        new user of the same dir takes it again only after the release.
+        caller, or in a finalizer. So it waits for no lock, starts no thread and stops
+        no engine: a peer's stop runs under the dir's build lock, and this process's
+        last-user stop is the release step's. While another step has the hold lock,
+        the thread of that step gives the count back when it releases the lock.
         """
-        with self._holds_lock:
-            if not use.live:
-                return
-            use.live = False
-            left = self._dir_users[use.engine_dir] - 1
-            if left:
-                self._dir_users[use.engine_dir] = left
-                return
-            del self._dir_users[use.engine_dir]
-            hold = self._engine_holds.pop(use.engine_dir, None)
-            if hold is None:
-                return
-            try:
-                hold.release_and_check_last()
-            except Exception:
-                # The process still ends with its lock released; the caller's own
-                # result or error must not be replaced by a failed release, and a
-                # caller that ends several uses in a loop must end every one.
-                log.warning("Releasing the engine hold at %s failed", use.engine_dir, exc_info=True)
+        self._holds_lock.defer(lambda: self._give_back(use))
+
+    def _give_back(self, use: _DirUse) -> None:
+        """Take *use* off its dir's count, once; caller has ``_holds_lock``.
+
+        The hold leaves the map before its file is released, so a new user of the same
+        dir takes a lock file of its own.
+        """
+        if not use.live:
+            return
+        use.live = False
+        left = self._dir_users[use.engine_dir] - 1
+        if left:
+            self._dir_users[use.engine_dir] = left
+            return
+        del self._dir_users[use.engine_dir]
+        hold = self._engine_holds.pop(use.engine_dir, None)
+        if hold is not None:
+            hold.release()
 
     @contextmanager
     def _dirs_held(self) -> Iterator[None]:
         """Count the block as a user of every dir held now, so none is released inside it."""
         with self._holds_lock:
-            uses = [self._use_dir(engine_dir) for engine_dir in list(self._engine_holds)]
+            uses = [self._use_dir_locked(engine_dir) for engine_dir in self._engine_holds]
         try:
             yield
         finally:
@@ -2772,20 +2914,22 @@ class FleetProvider:
         Caller holds the build lock. False when the engine binary is missing or
         nothing is installed/configured, so the provider serves nothing.
         """
-        planned = self._plan_fleet(self._asked())
-        # No plan (no engine binary) keeps the demand-time record from
-        # _acquire_engine instead of wiping it.
-        if planned is not None:
-            self._skipped_not_installed = dict(planned.plan.skipped_not_installed)
-            self._refused_roles = dict(planned.plan.refused_roles)
-        if planned is None or not planned.plan.launches:
-            # No engine binary, or no installed/configured model: serve nothing.
-            return False
-        return self._spawn_planned(data_dir, planned)
+        with _START_LOCK:
+            planned = self._plan_fleet(self._asked())
+            # No plan (no engine binary) keeps the demand-time record from
+            # _acquire_engine instead of wiping it.
+            if planned is not None:
+                self._skipped_not_installed = dict(planned.plan.skipped_not_installed)
+                self._refused_roles = dict(planned.plan.refused_roles)
+            if planned is None or not planned.plan.launches:
+                # No engine binary, or no installed/configured model: serve nothing.
+                return False
+            return self._spawn_planned(data_dir, planned)
 
     def _plan_fleet(self, roles: Collection[WorkerRole]) -> _PlannedFleet | None:
         """Plan *roles* against a fresh snapshot of the box; ``None`` without an engine binary.
 
+        Caller holds ``_START_LOCK`` until the engines of the plan are recorded.
         The snapshot is what every later reload sizes against. Capturing resolves the
         engine binary, and a binary-less host serves nothing instead of raising. Any
         other planning failure (a wedged GPU probe, an unusable CUDA runtime) raises,
@@ -2794,6 +2938,8 @@ class FleetProvider:
         try:
             origin = self._stamp_origin()
             engines = self._engines()
+            # Read before the memory, so a model that loads in between is charged.
+            peers = _peer_loads(self._dirs_of_other_instances())
             planning.capture_plan_probe(engines)
             plan = planning.plan_all_launches(engines=engines, roles=roles)
         except ProviderError as exc:
@@ -2801,7 +2947,7 @@ class FleetProvider:
                 raise
             log.debug("Engine binary unavailable; no swap started")
             return None
-        return _PlannedFleet(plan, origin, engines)
+        return _PlannedFleet(plan, origin, engines, peers)
 
     def _spawn_planned(
         self,
@@ -2812,14 +2958,21 @@ class FleetProvider:
     ) -> bool:
         """Start one swap per group of *planned* in *data_dir*; *live* load beside them.
 
-        False when a shutdown ran while the start planned. A group that fails to start
+        False when a shutdown ran while the start planned, and when the groups do not fit
+        beside the engine of another instance of this process. A group that fails to start
         stops the groups this call started, and the failure raises.
         """
         with self._lock:
             if self._shut_down:
                 # A shutdown ran while this start planned: spawn nothing for it.
                 return False
+        short = self._shortfall_beside_instances(planned)
+        if short is not None:
+            self._engine_refusal = _no_room_message(short)
+            return False
         by_group = _launches_by_group(planned.plan)
+        launches = planned.plan.launches
+        started_short = self._warn_low_memory(planned.plan, launches, launches)
         started: dict[SwapGroup, SwapManager] = {}
         try:
             lifetime = _engine_lifetime(data_dir)
@@ -2845,7 +2998,64 @@ class FleetProvider:
             for group, swap in started.items():
                 self._adopt_group(group, swap, list(by_group[group]))
                 self._set_group_dir(group, data_dir)
+            self._low_memory = {**self._low_memory, **started_short}
         return True
+
+    def _shortfall_beside_instances(self, planned: _PlannedFleet) -> planning.RoomShortfall | None:
+        """The memory *planned* lacks beside the engines of this process's other instances.
+
+        Another process can leave or unload at any moment, so an engine that one uses is
+        not counted, and neither is one with no other instance. Raises
+        ``_PeerLoadingError`` when the memory lacks only by the charge of engines that
+        loaded a model during the reading. No load gives memory back, so a plan that needs
+        more than the free memory is refused with no wait.
+        """
+        dirs = self._dirs_of_other_instances()
+        if not dirs:
+            return None
+        launches, engines = planned.plan.launches, planned.engines
+        short = planning.room_shortfall(launches, planned.peers.unloaded, engines)
+        if short is None or planning.room_shortfall(launches, [], engines) is not None:
+            return short
+        now = _peer_loads(dirs)
+        if now.loading or now != planned.peers:
+            raise _PeerLoadingError(short, max(now.limit_s, planned.peers.limit_s))
+        return short
+
+    def _dirs_of_other_instances(self) -> list[Path]:
+        """The engine dirs that only other instances of this process use."""
+        with self._holds_lock:
+            own = list(self._engine_holds.values())
+        return dirs_of_other_instances(own)
+
+    def _warn_low_memory(
+        self,
+        plan: planning.FleetPlan,
+        starting: Sequence[InstanceLaunch],
+        new: Sequence[InstanceLaunch],
+    ) -> dict[WorkerRole, LowFreeMemory]:
+        """Read the free memory before the servers of *new* load, and tell the listeners."""
+        short = planning.warn_low_free_memory(plan, starting, {launch.role for launch in new})
+        for listener in self._low_memory_listeners:
+            for role, found in short.items():
+                listener(role, found)
+        return short
+
+    def add_low_memory_listener(
+        self, listener: Callable[[WorkerRole, LowFreeMemory], None]
+    ) -> None:
+        """Add a callback for each start past the free memory."""
+        with self._lock:
+            self._low_memory_listeners = (*self._low_memory_listeners, listener)
+
+    def _forget_low_memory(self, roles: Collection[WorkerRole]) -> None:
+        """Drop what was recorded for *roles*. Caller holds ``self._lock``."""
+        self._low_memory = {r: s for r, s in self._low_memory.items() if r not in roles}
+
+    def low_memory(self) -> dict[WorkerRole, LowFreeMemory]:
+        """Each running role that was started past the memory free at that time."""
+        with self._lock:
+            return dict(self._low_memory)
 
     def _adopt_group(
         self, group: SwapGroup, swap: SwapManager, launches: list[InstanceLaunch]
@@ -2893,6 +3103,7 @@ class FleetProvider:
                     load=functools.partial(load_role, role),
                     # One gate for each client, so a new launch or model has the whole limit.
                     count_gate=ChatCountGate(functools.partial(self.role_ready, role)),
+                    on_answer=functools.partial(self._load_answered, role, launch.model),
                 )
                 for launch in role_launches
             ]
@@ -2942,6 +3153,7 @@ class FleetProvider:
         swap = self._swaps.pop(group, None)
         self._reload_failed = False
         self._launches.pop(group, None)
+        self._forget_low_memory([r for r, g in self._role_group.items() if g is group])
         # Prune the dir map with the group: a stale entry outliving its group makes
         # _reload_dir see two dirs and pick one arbitrarily, splitting the provider.
         engine_dir = self._group_dirs.pop(group, None)
@@ -3132,7 +3344,7 @@ class FleetProvider:
             log.info("Engine unreachable; rediscovering before one retry")
             # The holds stay through the retry: a stream on a retired client and a
             # second thread's rebuild both need the dir held, and the ladder does not
-            # count this process's own hold as a live user. The retry uses every dir
+            # count this provider's own hold as a live user. The retry uses every dir
             # held now, so a dir it did not bind again is released when it ends.
             with self._dirs_held():
                 # An owner that restarted its fleet for new settings wrote them first.
@@ -3228,7 +3440,11 @@ class FleetProvider:
             with self._lock:
                 if self._failed_starts.get(role) is not err:
                     raise
-            raise ProviderError(_failed_start_message(role, str(err)), kind=err.kind) from err
+            raise ProviderError(
+                _failed_start_message(role, str(err)),
+                kind=err.kind,
+                public_message=_failed_start_message(role, err.client_message),
+            ) from err
 
     def _force_restart(
         self, role: WorkerRole, *, stopped_answering: bool
@@ -3255,6 +3471,59 @@ class FleetProvider:
         with self._lock:
             swap = self._swap_for(role)
         return swap is not None and swap.role_ready(role)
+
+    def role_state(self, role: WorkerRole) -> RoleState:
+        """Where *role* stands, from the fleet records and its server; it starts nothing."""
+        configured = _configured_model_for(role)
+        warm = self._warm_tracker.failure() if role is WorkerRole.CHAT else None
+        with self._lock:
+            swap = self._swap_for(role)
+            owed = role in self._reload_owed
+            # A server still up for the previous model does not serve this role yet.
+            current = self._serves_configured(role)
+            recorded = self._has_failure_record(role) or (
+                warm is not None and warm.model_ref == configured
+            )
+        if current and swap is not None and swap.role_ready(role):
+            if recorded:
+                self._load_answered(role, configured)
+            return RoleState.RUNNING
+        if recorded or (swap is not None and not owed and not swap.answers()):
+            return RoleState.FAILED
+        return RoleState.NOT_STARTED
+
+    def _serves_configured(self, role: WorkerRole) -> bool:
+        """Whether each launch of *role* runs its configured model. Caller holds ``_lock``."""
+        configured = canonical_ref(_configured_model_for(role))
+        return all(
+            canonical_ref(launch.model) == configured for launch in self._role_launches(role)
+        )
+
+    def _has_failure_record(self, role: WorkerRole) -> bool:
+        """Whether a start, a load or a request failed for *role*. Caller holds ``_lock``."""
+        return (
+            self._engine_refusal is not None
+            or role in self._failed_starts
+            or role in self._warm_errors
+            or role in self._refused_roles
+            or role in self._skipped_not_installed
+            # A switch that did not load leaves the previous chat model served.
+            or (role is WorkerRole.CHAT and self._after_write.kept is not None)
+        )
+
+    def _forget_failures(self, role: WorkerRole) -> None:
+        """Drop what was recorded against the model *role* had before."""
+        with self._lock:
+            self._failed_starts.pop(role, None)
+            self._refused_roles.pop(role, None)
+            self._skipped_not_installed.pop(role, None)
+            self._forget_load_failure(role)
+
+    def _forget_load_failure(self, role: WorkerRole) -> None:
+        """Drop the record of a load of *role* that failed. Caller holds ``_lock``."""
+        self._warm_errors.pop(role, None)
+        if role is WorkerRole.CHAT:
+            self._warm_tracker.clear_failure()
 
     def max_concurrent_chats(self) -> int:
         """The chat server's batching-slot capacity, so the gate admits that many.
@@ -3395,6 +3664,9 @@ class FleetProvider:
         # The latch and the read are one lock hold, so the loop ends at its next step.
         with self._lock:
             self._shut_down = True
+            with self._holds_lock:
+                for hold in self._engine_holds.values():
+                    hold.leaving = True
             work = self._fleet_work
             # A started engine makes its pending start fail at once when it dies; an
             # engine whose start never finished holds no state worth a TERM grace.
@@ -3561,6 +3833,7 @@ class FleetProvider:
             self._role_group = {}
             self._group_dirs = {}
             self._clients = {}
+            self._low_memory = {}
             # No group is left to have failed: the next build records its own result.
             self._reload_failed = False
             if close_all:
@@ -3584,6 +3857,7 @@ class FleetProvider:
         # Full teardown: the next build starts from a clean box, so it must
         # re-snapshot memory rather than plan against this boot's probe.
         planning.clear_plan_probe()
+        release_exited_watchers()
         for client in doomed:
             client.close()
         for use in ended:
@@ -3674,9 +3948,12 @@ class FleetProvider:
                 replaced = self._chat_trial is not trial
             # An error of a model that a write put in place of the trial is not the asker's.
             reason = _SWITCH_NOT_APPLIED if replaced else str(exc)
+            shown = _SWITCH_NOT_APPLIED if replaced else exc.client_message
             kind = ProviderErrorKind.STARTING if replaced else exc.kind
             raise ProviderError(
-                chat_switch_refused_message(wanted, stays, reason), kind=kind
+                chat_switch_refused_message(wanted, stays, reason),
+                kind=kind,
+                public_message=chat_switch_refused_message(wanted, stays, shown),
             ) from exc
         finally:
             self._end_chat_trial(trial)
@@ -3713,13 +3990,13 @@ class FleetProvider:
         with self._lock:
             if reason is None or same or self._chat_writes != seen:
                 return
-            notice = chat_model_kept_message(written, before, reason)
+            notice = chat_model_kept_message(written, before, reason.client_message)
             self._after_write.kept = _KeptChat(before, notice)
             work = self._want_pass()
-        log.warning("%s", notice)
+        log.warning("%s", chat_model_kept_message(written, before, str(reason)))
         self._join_quietly(work)
 
-    def _chat_not_loaded(self, work: DaemonCall[None] | None) -> str | None:
+    def _chat_not_loaded(self, work: DaemonCall[None] | None) -> ProviderError | None:
         """Why no chat model answers once *work* and its load end; None when one answers.
 
         None also while the engines still start, when nothing is known yet.
@@ -3727,7 +4004,7 @@ class FleetProvider:
         try:
             self._await_chat_load(work)
         except ProviderError as exc:
-            return None if exc.kind is ProviderErrorKind.STARTING else str(exc)
+            return None if exc.kind is ProviderErrorKind.STARTING else exc
         with self._lock:
             loaded = self._chat_answers()
         return None if loaded else self._chat_load_failure()
@@ -3808,7 +4085,7 @@ class FleetProvider:
         if not served:
             raise ProviderError(_SWITCH_NOT_APPLIED, kind=ProviderErrorKind.STARTING)
         if not loaded:
-            raise ProviderError(self._chat_load_failure(), kind=ProviderErrorKind.BAD_REQUEST)
+            raise self._chat_load_failure()
 
     def _adopt_chat_trial(self, trial: _ChatTrial) -> None:
         """Name the loaded model of *trial* on the config, unless a write replaced the trial."""
@@ -4129,8 +4406,40 @@ class FleetProvider:
             role=WorkerRole.CHAT,
         )
 
+    @contextmanager
+    def _load_recorded(self, role: WorkerRole) -> Iterator[None]:
+        """Record a request that fails before *role* loaded."""
+        asked = _configured_model_for(role)
+        try:
+            yield
+        except BaseException as exc:
+            if not self._request_stopped(exc) and not self.role_ready(role):
+                with self._lock:
+                    # A switch ends the requests of the model before; the new one did not fail.
+                    if _configured_model_for(role) == asked:
+                        self._warm_errors[role] = ProviderError(
+                            str(exc), public_message=client_message_of(exc)
+                        )
+            raise
+
+    def _request_stopped(self, exc: BaseException) -> bool:
+        """Whether *exc* says nothing of the load: a shutdown, a cancel or a missing route."""
+        # Only the type of the error tells these ends from a failure; the engine got no
+        # request for a route that it does not have.
+        no_result = (TaskCancelledError, NotImplementedError)
+        stopped = isinstance(exc, no_result) or not isinstance(exc, Exception)
+        return stopped or self._shut_down
+
+    def _load_answered(self, role: WorkerRole, model: str) -> None:
+        """Drop the load failure of *role* if *model*, which runs, is its configured model."""
+        with self._lock:
+            configured = canonical_ref(_configured_model_for(role))
+            if canonical_ref(model) == configured and self._serves_configured(role):
+                self._forget_load_failure(role)
+
     def embed(self, texts: list[str]) -> list[Vector]:
-        return self._with_rediscover(lambda: self._embed_once(texts), role=WorkerRole.EMBED)
+        with self._load_recorded(WorkerRole.EMBED):
+            return self._with_rediscover(lambda: self._embed_once(texts), role=WorkerRole.EMBED)
 
     def _embed_once(self, texts: list[str]) -> list[Vector]:
         pool = self._live_pool(WorkerRole.EMBED)
@@ -4150,7 +4459,8 @@ class FleetProvider:
         Routes to the embed server's ``/tokenize`` so chunk sizing counts the same
         tokens the embedder consumes, with the same rediscovery retry as embedding.
         """
-        return self._with_rediscover(lambda: self._count_once(text), role=WorkerRole.EMBED)
+        with self._load_recorded(WorkerRole.EMBED):
+            return self._with_rediscover(lambda: self._count_once(text), role=WorkerRole.EMBED)
 
     def _count_once(self, text: str) -> int:
         pool = self._live_pool(WorkerRole.EMBED)
@@ -4219,12 +4529,13 @@ class FleetProvider:
         pool = self._live_vision_pool(deadline, cancel)
         effective = model or str(active_config().vision_model)
         messages = build_vision_messages(prompt or resolve_ocr_prompt(effective), png_bytes)
-        try:
-            return _ocr_dispatch(pool, messages, deadline, cancel)
-        except _PageBudgetExhausted:
-            raise ProviderError(
-                "Vision OCR timed out waiting for a free vision slot.",
-            ) from None
+        with self._load_recorded(WorkerRole.VISION):
+            try:
+                return _ocr_dispatch(pool, messages, deadline, cancel)
+            except _PageBudgetExhausted:
+                raise ProviderError(
+                    "Vision OCR timed out waiting for a free vision slot.",
+                ) from None
 
     def vision_slot_capacity(self) -> int | None:
         """Total fitted ``--parallel`` slots across the running vision replicas, else None."""
@@ -4307,9 +4618,10 @@ class FleetProvider:
     # single-image vision_ocr, which that backend calls.
 
     def rerank(self, query: str, candidates: list[str]) -> list[float]:
-        return self._with_rediscover(
-            lambda: self._rerank_once(query, candidates), role=WorkerRole.RERANK
-        )
+        with self._load_recorded(WorkerRole.RERANK):
+            return self._with_rediscover(
+                lambda: self._rerank_once(query, candidates), role=WorkerRole.RERANK
+            )
 
     def _rerank_once(self, query: str, candidates: list[str]) -> list[float]:
         pool = self._live_pool(WorkerRole.RERANK)
@@ -4493,11 +4805,11 @@ class FleetProvider:
                 # from.
                 log.warning("Engine warm-up failed: %s", exc)
                 log.debug("Engine warm-up failure detail.", exc_info=True)
-            self._fail_warm_unless_ready(str(exc))
+            self._fail_warm_unless_ready(exc)
         finally:
             lease.release()
 
-    def _fail_warm_unless_ready(self, message: str) -> None:
+    def _fail_warm_unless_ready(self, cause: BaseException) -> None:
         """Stamp the warm tracker ERROR unless the chat warm already finished.
 
         A failure in a later role's preload must not clobber a chat warm that
@@ -4507,7 +4819,7 @@ class FleetProvider:
         """
         snapshot = self._warm_tracker.snapshot()
         if snapshot is None or snapshot.phase is not WarmPhase.READY:
-            self._warm_tracker.fail(message)
+            self._warm_tracker.fail(str(cause), client_message_of(cause))
 
     def _finalize_warm_if_chat_never_ran(self) -> None:
         """Terminate the early STARTING stamp when no chat instance was placed.
@@ -4600,6 +4912,7 @@ class FleetProvider:
         on_spawning, on_spawned = listeners
         first_exc: Exception | None = None
         for role in chain:
+            warmed = False
             _tell_listeners(on_spawning, role)
             try:
                 if role is WorkerRole.CHAT:
@@ -4608,11 +4921,10 @@ class FleetProvider:
                     warmed = self._warm_role_clients(role, pools[role])
             except Exception as exc:
                 first_exc = first_exc or exc
-            else:
-                _tell_listeners(on_spawned, role)
-                if warmed:
-                    # A replica that failed its warm was marked unhealthy, so it is not read.
-                    self._read_reports(role, [client for client in pools[role] if client.healthy])
+            _tell_listeners(on_spawned, role)
+            if warmed:
+                # A replica that failed its warm was marked unhealthy, so it is not read.
+                self._read_reports(role, [client for client in pools[role] if client.healthy])
         if first_exc is not None:
             raise first_exc
 
@@ -4645,7 +4957,10 @@ class FleetProvider:
                 # carries its own cool-down, so a device that recovers rejoins
                 # without anything having to remember it was bad.
                 client.mark_unhealthy()
-                self._warm_errors[role] = str(exc)
+                # A new error holds no traceback, so no frame of the load stays alive.
+                self._warm_errors[role] = ProviderError(
+                    str(exc), public_message=client_message_of(exc)
+                )
                 log.warning(
                     "The %s model failed to load: %s",
                     role.value,
@@ -4699,7 +5014,8 @@ class FleetProvider:
                 if warmed:
                     self._warm_tracker.ready()
                 else:
-                    self._warm_tracker.fail(self._chat_load_failure())
+                    failure = self._chat_load_failure()
+                    self._warm_tracker.fail(str(failure), failure.client_message)
             finally:
                 lease.release()
         return warmed
@@ -4724,23 +5040,30 @@ class FleetProvider:
             return False
         return self._warm_tracker.claim(lease, str(active_config().chat_model))
 
-    def _settle_lazy_warm(self, error: str | None, answered: list[LlamaServerClient]) -> None:
+    def _settle_lazy_warm(
+        self, error: BaseException | None, answered: list[LlamaServerClient]
+    ) -> None:
         """Stamp the end of a warm that ran to its end, then read the replicas that answered."""
         if error is not None and not self.role_ready(WorkerRole.CHAT):
-            self._warm_tracker.fail(error)
+            self._warm_tracker.fail(str(error), client_message_of(error))
             return
+        if error is None and self._warm_tracker.failure() is not None:
+            return  # an answer drops the failure, so no engine answered
         self._warm_tracker.ready()
         with self._lock:
             chat = list(self._clients.get(WorkerRole.CHAT, ()))
         loaded = [client for client in chat if client in answered]
         self._read_reports(WorkerRole.CHAT, loaded)
 
-    def _chat_load_failure(self) -> str:
-        """The engine's own reason the chat model did not load, when it gave one."""
-        reason = self._warm_errors.get(WorkerRole.CHAT)
-        if not reason:
-            return "The chat model did not finish loading."
-        return f"The chat model did not load: {reason}"
+    def _chat_load_failure(self) -> ProviderError:
+        """Why the chat model did not load, with the engine's own reason when it gave one."""
+        cause = self._warm_errors.get(WorkerRole.CHAT)
+        if cause is None or not str(cause):
+            full = shown = "The chat model did not finish loading."
+        else:
+            lead = "The chat model did not load: "
+            full, shown = f"{lead}{cause}", f"{lead}{client_message_of(cause)}"
+        return ProviderError(full, kind=ProviderErrorKind.BAD_REQUEST, public_message=shown)
 
     def _prewarm_chat_weights(self) -> None:
         """Page the chat model's GGUF shards into the OS cache, reporting byte progress.
@@ -4812,6 +5135,7 @@ class FleetProvider:
         """
         if role is WorkerRole.VISION:
             planning.revoke_vision_on_request()
+        self._forget_failures(role)
         self._dispatch_reload(wait=wait, chat_model_write=role is WorkerRole.CHAT)
 
     def replan_fleet(self, *, wait: bool = False) -> None:
@@ -5022,6 +5346,11 @@ class FleetProvider:
                     # Every planned role that has no server is in a changed group, so
                     # this pass starts it again and records its own failures.
                     self._failed_starts = {}
+                    self._warm_errors = {
+                        role: error
+                        for role, error in self._warm_errors.copy().items()
+                        if role not in self._reload_owed
+                    }
                     busy = [
                         client
                         for client in self._take_out_of_dispatch(changed, drained, owned)
@@ -5039,33 +5368,56 @@ class FleetProvider:
                     stopped.append(self._hold_and_use(reload_dir))
                     # Start phase: spawn the changed groups present in the new plan.
                     to_start = sorted(changed & set(new), key=lambda g: g.value)
-                    for index, group in enumerate(to_start):
-                        with self._lock:
-                            if self._shut_down:
-                                # A shutdown during the drain: a server started now has no owner.
-                                return []
-                        group_launches = list(new[group])
-                        try:
-                            if group in running or not self._bind_live_peer(
-                                reload_dir, group, group_launches
-                            ):
-                                self._start_reloaded_group(
-                                    reload_dir,
-                                    group,
-                                    group_launches,
-                                    engines=engines,
-                                    origin=origin,
-                                    peers=_peer_launches(new, group),
-                                )
-                        except Exception as exc:
-                            self._record_failed_starts(to_start[index:], new, exc)
-                            raise
-                        restarted.extend(_by_role(group_launches))
+                    started = self._start_changed_groups(
+                        reload_dir, to_start, plan, running, engines=engines, origin=origin
+                    )
+                    if started is None:
+                        return []
+                    restarted.extend(started)
                     self._restamp_kept(running - changed, origin)
                     return restarted
                 finally:
                     for use in stopped:
                         use.end()
+
+    def _start_changed_groups(
+        self,
+        reload_dir: Path,
+        to_start: list[SwapGroup],
+        plan: planning.FleetPlan,
+        running: set[SwapGroup],
+        *,
+        engines: Mapping[WorkerRole, EngineAdapter],
+        origin: PlanOrigin,
+    ) -> list[WorkerRole] | None:
+        """Start or join each group of *to_start*; ``None`` when a shutdown ends it."""
+        new = _launches_by_group(plan)
+        roles: list[WorkerRole] = []
+        spawned: list[InstanceLaunch] = []
+        for index, group in enumerate(to_start):
+            with self._lock:
+                if self._shut_down:
+                    # A shutdown during the drain: a server started now has no owner.
+                    return None
+            group_launches = list(new[group])
+            try:
+                if group in running or not self._bind_live_peer(reload_dir, group, group_launches):
+                    spawned += group_launches
+                    short = self._warn_low_memory(plan, spawned, group_launches)
+                    self._start_reloaded_group(
+                        reload_dir,
+                        group,
+                        group_launches,
+                        engines=engines,
+                        origin=origin,
+                        peers=_peer_launches(new, group),
+                        short=short,
+                    )
+            except Exception as exc:
+                self._record_failed_starts(to_start[index:], new, exc)
+                raise
+            roles.extend(_by_role(group_launches))
+        return roles
 
     def _stop_groups(
         self,
@@ -5122,25 +5474,28 @@ class FleetProvider:
         engines: Mapping[WorkerRole, EngineAdapter],
         origin: PlanOrigin,
         peers: list[InstanceLaunch],
+        short: Mapping[WorkerRole, LowFreeMemory],
     ) -> None:
         """Start *group* in *reload_dir* with its own server and adopt it."""
         swap = SwapManager(reload_dir, group)
         lifetime = _engine_lifetime(reload_dir)
-        swap.start(
-            launches,
-            engines=engines,
-            ttl_seconds=_warm_ttl_seconds(
-                lifetime,
-                reload_dir,
-                hold_warm_for_session=self._hold_warm_for_session,
-            ),
-            lifetime=lifetime,
-            origin=origin,
-            peers=peers,
-        )
+        with _START_LOCK:
+            swap.start(
+                launches,
+                engines=engines,
+                ttl_seconds=_warm_ttl_seconds(
+                    lifetime,
+                    reload_dir,
+                    hold_warm_for_session=self._hold_warm_for_session,
+                ),
+                lifetime=lifetime,
+                origin=origin,
+                peers=peers,
+            )
         with self._lock:
             self._adopt_group(group, swap, launches)
             self._set_group_dir(group, reload_dir)
+            self._low_memory = {**self._low_memory, **short}
 
     def _record_failed_starts(
         self,

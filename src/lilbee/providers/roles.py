@@ -27,6 +27,19 @@ class WorkerRole(StrEnum):
     VISION = "vision"
 
 
+class RoleState(StrEnum):
+    """Where one role stands: its server is up, not up yet, failed, or has no engine.
+
+    A remote model has no server here, so it is only known as remote.
+    """
+
+    RUNNING = "running"
+    NOT_STARTED = "not_started"
+    FAILED = "failed"
+    NO_ENGINE = "no_engine"
+    REMOTE = "remote"
+
+
 class EngineBackend(StrEnum):
     """The compute backend the engine selected on this host.
 

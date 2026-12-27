@@ -161,13 +161,15 @@ _ACTION_FNS = [fn for fn, weight in _ACTIONS for _ in range(weight)]
 
 async def _fuzz_session(seed: int, steps: int, tmp: Path) -> Violation | None:
     from lilbee.cli.tui.app import LilbeeApp
+    from lilbee.providers.roles import RoleState
 
     rng = random.Random(seed)
     capture = _ErrorLogCapture()
     logging.getLogger("lilbee").addHandler(capture)
     trace: list[str] = []
     try:
-        with _isolated_env(tmp):
+        with _isolated_env(tmp) as services:
+            services.provider.role_state.return_value = RoleState.RUNNING
             app = LilbeeApp()
             async with app.run_test(size=(120, 40)) as pilot:
                 await _await_chat(app, pilot)

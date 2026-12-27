@@ -302,6 +302,8 @@ def mutate_value(
     key: str,
     fn: Callable[[Any], tuple[Any, T]],
     after_save: Callable[[T], None] | None = None,
+    *,
+    skip_unchanged: bool = False,
 ) -> T:
     """Read-modify-write a single key under the config lock, atomically.
 
@@ -313,12 +315,17 @@ def mutate_value(
 
     ``after_save`` receives the result once the file is written, still inside
     the lock, so a live value changes only when the write succeeded.
+
+    With *skip_unchanged*, a new value equal to the persisted one writes nothing;
+    *fn* must then leave its argument as it is.
     """
     with _config_write_lock(data_root):
         current = load(data_root)
-        new_value, result = fn(current.get(key))
-        current[key] = new_value
-        save(data_root, current)
+        held = current.get(key)
+        new_value, result = fn(held)
+        if not (skip_unchanged and new_value == held):
+            current[key] = new_value
+            save(data_root, current)
         if after_save is not None:
             after_save(result)
     return result

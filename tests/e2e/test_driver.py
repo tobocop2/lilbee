@@ -682,6 +682,66 @@ def test_a_known_gap_step_passes_while_it_fails_and_fails_once_it_passes(tmp_pat
         run_scenario(_scenario(shows, fixed, end), install, tmp_path / "fixed")
 
 
+@needs_tmux
+def test_a_known_gap_step_whose_text_shows_in_another_case_fails(tmp_path: Path) -> None:
+    install = Install(Target.SOURCE, Path(CAT))
+    shows = Step(kind=StepKind.TUI, keys=("literal:Cancelled", "Enter"), wait_for="Cancelled")
+    gap = Step(kind=StepKind.TUI, wait_for="cancelled", timeout=1, known_gap="#1")
+    end = Step(kind=StepKind.TUI, keys=("C-d",), exited=True, timeout=10)
+    message = "known gap #1 waits for 'cancelled', which the screen shows in another case"
+    with pytest.raises(StepFailure, match=message):
+        run_scenario(_scenario(shows, gap, end), install, tmp_path / "case")
+    in_the_check = replace(gap, wait_for="", keys=("Enter",), screen_contains=("CANCELLED",))
+    with pytest.raises(StepFailure, match="waits for 'CANCELLED'"):
+        run_scenario(_scenario(shows, in_the_check, end), install, tmp_path / "checked")
+
+
+CARD_PROGRAM = (
+    "import time\n"
+    "print('grid', flush=True)\n"
+    "print('close line', flush=True)\n"
+    "input()\n"
+    "time.sleep(2)\n"
+    "{clear}\n"
+    "input()\n"
+)
+
+
+@needs_tmux
+def test_a_step_waits_for_a_text_to_leave_the_screen_after_its_keys(tmp_path: Path) -> None:
+    install = Install(Target.SOURCE, Path(sys.executable))
+
+    def steps(clear: str) -> Scenario:
+        start = Step(
+            kind=StepKind.TUI,
+            argv=("-c", CARD_PROGRAM.format(clear=clear)),
+            wait_for="close line",
+            timeout=20,
+        )
+        close = Step(
+            kind=StepKind.TUI,
+            keys=("Enter",),
+            until_gone="close line",
+            screen_not_contains=("close line",),
+            timeout=8,
+        )
+        return _scenario(start, close)
+
+    closes = "print('\\x1b[2J\\x1b[H', end='', flush=True)"
+    run_scenario(steps(closes), install, tmp_path / "closes")
+    with pytest.raises(StepFailure, match="'close line' is still on the screen after 8 s"):
+        run_scenario(steps("pass"), install, tmp_path / "stays")
+
+
+@needs_tmux
+def test_the_extra_environment_reaches_the_program_and_the_scenario_wins(tmp_path: Path) -> None:
+    install = Install(Target.SOURCE, Path(sys.executable))
+    program = "import os; print(os.environ['A'], os.environ['B']); input()"
+    step = Step(kind=StepKind.TUI, argv=("-c", program), wait_for="extra scenario", timeout=20)
+    scenario = replace(_scenario(step), setup=Setup(env={"B": "scenario"}))
+    run_scenario(scenario, install, tmp_path, process_extra={"A": "extra", "B": "extra"})
+
+
 def test_the_json_ops_filled_and_includes() -> None:
     doc = {"answer": "text", "empty": "", "none": [], "rows": [{"a": 1, "b": 2}, {"a": 3}]}
     assert json_problem(doc, JsonCheck("answer", JsonOp.FILLED)) is None

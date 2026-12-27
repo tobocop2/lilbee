@@ -96,8 +96,9 @@ def _hold_the_install(monkeypatch: pytest.MonkeyPatch) -> threading.Event:
     _offer_openvino_for_download(monkeypatch)
     release = threading.Event()
 
-    def install(_name: str, **_kw: Any) -> None:
+    def install(_name: str, **_kw: Any) -> engine_service.InstalledBuild:
         assert release.wait(30)
+        return engine_service.InstalledBuild("openvino", "1", "cpu")
 
     monkeypatch.setattr(engine_service, "install", install)
     return release
@@ -323,10 +324,11 @@ async def test_the_newer_of_two_late_picks_wins(
     first, second = threading.Event(), threading.Event()
     installs: list[threading.Event] = []
 
-    def install(_name: str, **_kw: Any) -> None:
+    def install(_name: str, **_kw: Any) -> engine_service.InstalledBuild:
         gate = second if installs else first
         installs.append(gate)
         assert gate.wait(30)
+        return engine_service.InstalledBuild("openvino", "1", "cpu")
 
     monkeypatch.setattr(engine_service, "install", install)
     seen: list[str | None] = []

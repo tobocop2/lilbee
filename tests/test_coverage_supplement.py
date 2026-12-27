@@ -240,12 +240,12 @@ class TestCatalogVimNavListView:
                 screen.action_jump_bottom()
 
 
-class TestTaskCenterOnHide:
-    """`on_hide` unsubscribes from the queue. The contextlib.suppress
+class TestTaskCenterOnSuspend:
+    """`on_screen_suspend` unsubscribes from the queue. The contextlib.suppress
     catches when the queue is no longer accessible (test apps tearing
     down)."""
 
-    async def test_on_hide_unsubscribes_cleanly(self) -> None:
+    async def test_on_screen_suspend_unsubscribes_cleanly(self) -> None:
         from textual.app import ComposeResult
         from textual.widgets import Footer
 
@@ -267,10 +267,10 @@ class TestTaskCenterOnHide:
             await pilot.pause()
             screen = pilot.app.screen
             assert isinstance(screen, TaskCenter)
-            # on_hide is invoked when the screen is dismissed; calling it
+            # on_screen_suspend runs when the screen is left; calling it
             # directly exercises the unsubscribe path including the
             # contextlib.suppress block.
-            screen.on_hide()
+            screen.on_screen_suspend()
 
 
 class TestSettingsFeatureGating:
@@ -455,6 +455,17 @@ class TestStatusArchWorkerError:
             # Decorator wraps the method; access the underlying callable.
             result = screen._fetch_arch_worker.__wrapped__(screen)  # type: ignore[attr-defined]
         assert isinstance(result, ModelArchInfo)
+
+    def test_runtime_worker_swallows_error(self) -> None:
+        from lilbee.cli.tui.screens.status import StatusScreen
+
+        screen = StatusScreen.__new__(StatusScreen)
+        with mock.patch(
+            "lilbee.cli.tui.screens.status.get_services",
+            side_effect=RuntimeError("no services"),
+        ):
+            result = screen._fetch_runtime_worker.__wrapped__(screen)  # type: ignore[attr-defined]
+        assert (result.states, result.serving) == ({}, [])
 
 
 class TestTaskBarSpawningRoles:

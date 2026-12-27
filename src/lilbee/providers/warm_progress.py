@@ -14,7 +14,7 @@ import time
 import weakref
 from enum import StrEnum
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class WarmPhase(StrEnum):
@@ -42,7 +42,14 @@ class WarmProgress(BaseModel):
     bytes_total: int = 0
     detail: str | None = None
     error: str | None = None
+    client_error: str | None = Field(default=None, exclude=True)
     elapsed_s: float = 0.0
+
+    def for_client(self) -> WarmProgress:
+        """This snapshot with the reason a client may get."""
+        if self.client_error is None:
+            return self
+        return self.model_copy(update={"error": self.client_error})
 
 
 ACTIVE_WARM_PHASES = frozenset(
@@ -92,10 +99,13 @@ class WarmProgressTracker:
         self._snapshot: WarmProgress | None = None
         self._started_at: float | None = None
         self._lease: weakref.ref[WarmLease] | None = None
+        # The last load that failed; a claimed warm that ends with no result leaves it.
+        self._failure: WarmProgress | None = None
 
     def begin(self, lease: WarmLease, model_ref: str | None) -> None:
         """Mark the start of a cold load under *lease*."""
         with self._lock:
+            self._failure = None
             self._stamp(lease, model_ref)
 
     def claim(self, lease: WarmLease, model_ref: str | None) -> bool:
@@ -135,22 +145,36 @@ class WarmProgressTracker:
         """Mark the chat engine ready to serve."""
         self._advance(WarmPhase.READY)
 
-    def fail(self, message: str) -> None:
-        """Mark the load as failed with a user-facing reason."""
-        self._advance(WarmPhase.ERROR, error=message)
+    def fail(self, message: str, client_message: str | None = None) -> None:
+        """Mark the load as failed; *client_message* replaces *message* for a client."""
+        self._advance(WarmPhase.ERROR, error=message, client_error=client_message)
+
+    def failure(self) -> WarmProgress | None:
+        """The load that failed last, until ``ready``, ``begin`` or a clear drops it."""
+        with self._lock:
+            return self._failure
 
     def clear(self) -> None:
         """Drop any recorded warm state."""
         with self._lock:
+            self._failure = None
             self._snapshot = None
             self._started_at = None
+
+    def clear_failure(self) -> None:
+        """Drop the report of a load that failed; any other report stays."""
+        with self._lock:
+            self._failure = None
+            if self._snapshot is not None and self._snapshot.phase is WarmPhase.ERROR:
+                self._snapshot = None
+                self._started_at = None
 
     def snapshot(self) -> WarmProgress | None:
         """Return a copy of the current state with live ``elapsed_s``, or None."""
         with self._lock:
             held = self._snapshot
             if held is not None and is_active_warm(held) and not self._running():
-                held = None
+                held = self._failure
             started_at = self._started_at
         if held is None:
             return None
@@ -165,6 +189,7 @@ class WarmProgressTracker:
         bytes_total: int = 0,
         detail: str | None = None,
         error: str | None = None,
+        client_error: str | None = None,
     ) -> None:
         with self._lock:
             model_ref = self._snapshot.model_ref if self._snapshot is not None else None
@@ -175,4 +200,9 @@ class WarmProgressTracker:
                 bytes_total=bytes_total,
                 detail=detail,
                 error=error,
+                client_error=client_error,
             )
+            if phase is WarmPhase.ERROR:
+                self._failure = self._snapshot
+            elif phase is WarmPhase.READY:
+                self._failure = None

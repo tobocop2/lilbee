@@ -46,15 +46,17 @@ from lilbee.providers.fleet.engines.llama import LlamaCppAdapter
 from lilbee.providers.fleet.engines.tei import TEI
 from lilbee.providers.fleet.groups import SwapGroup
 from lilbee.providers.fleet.launch import CtxLimit, CtxStep, InstanceLaunch
+from lilbee.providers.fleet.placement import LowFreeMemory
 from lilbee.providers.fleet.provider import FleetProvider, _least_in_flight
 from lilbee.providers.fleet.rerank_pair import RerankPair
-from lilbee.providers.fleet.swap_manager import EngineLifetime, EngineReadiness
+from lilbee.providers.fleet.swap_manager import EngineLifetime, EngineReadiness, MemberModels
 from lilbee.providers.roles import RerankMode, WorkerRole
 from lilbee.providers.routing_provider import RoutingProvider
 from lilbee.providers.warm_progress import WarmLease
 from lilbee.providers.windowing import _CHARACTERS, _message_tokens, fit_chat_window
 from lilbee.retrieval.query.compaction import compaction_due
 from tests._async_wait import poll_until
+from tests._engine_users import as_other_process
 from tests._exit_probe import assert_probe_exits
 from tests._fleet_engines import engines_for_all_roles
 from tests._prior_run import request_keep_warm_in_prior_run
@@ -189,6 +191,9 @@ class _FakeSwap:
     def shutdown(self) -> None:
         self.shutdowns += 1
         self.running = False
+
+
+_LOW_GIB = 1 << 30
 
 
 @pytest.fixture(autouse=True)
@@ -950,7 +955,8 @@ def test_a_first_build_records_both_the_refused_and_the_skipped_roles(
     p = FleetProvider()
     p._skipped_not_installed = {WorkerRole.CHAT: "stale"}
     p._refused_roles = {WorkerRole.RERANK: "stale"}
-    monkeypatch.setattr(p, "_plan_fleet", lambda _roles: prov_mod._PlannedFleet(plan, object(), {}))
+    planned = prov_mod._PlannedFleet(plan, object(), {}, prov_mod._peer_loads([]))
+    monkeypatch.setattr(p, "_plan_fleet", lambda _roles: planned)
     monkeypatch.setattr(p, "_spawn_planned", lambda _d, _planned: True)
     assert p._plan_and_spawn(tmp_path) is True
     assert p._skipped_not_installed == {WorkerRole.RERANK: "org/repo/missing-rerank.gguf"}
@@ -1805,8 +1811,9 @@ def test_fit_chat_context_overflow_names_the_floor_size_when_only_a_tool_result_
         ],
     }
     result = {"role": "tool", "tool_call_id": "c0", "content": "ok"}
-    msgs = [system, {"role": "user", "content": "q"}, call, result]
-    floor_size = sum(_message_tokens(m, _CHARACTERS) for m in (system, call, result))
+    question = {"role": "user", "content": "q"}
+    msgs = [system, question, call, result]
+    floor_size = sum(_message_tokens(m, _CHARACTERS) for m in msgs)
 
     with pytest.raises(ProviderError) as excinfo:
         p._fit_chat_context(msgs, None, None, "m")
@@ -5767,7 +5774,7 @@ def test_preload_chain_gives_every_role_its_warm_attempt(monkeypatch) -> None:
     with pytest.raises(RuntimeError, match="warm broke"):
         p._preload_roles()
     chat.chat_abortable.assert_called_once()  # chat still warmed behind the failed embed
-    assert spawned == [WorkerRole.CHAT]  # a role whose warm failed is not reported loaded
+    assert spawned == [WorkerRole.EMBED, WorkerRole.CHAT]  # the failed warm is told too
 
 
 _HUNG_WARM_PROBE = """
@@ -7464,11 +7471,11 @@ class TestChatLoadFailureMessage:
 
     def test_failure_message_carries_the_engine_error(self) -> None:
         p = FleetProvider()
-        p._warm_errors[WorkerRole.CHAT] = "unknown model architecture: qwen35moe"
-        assert "unknown model architecture: qwen35moe" in p._chat_load_failure()
+        p._warm_errors[WorkerRole.CHAT] = ProviderError("unknown model architecture: qwen35moe")
+        assert "unknown model architecture: qwen35moe" in str(p._chat_load_failure())
 
     def test_failure_message_falls_back_when_the_engine_said_nothing(self) -> None:
-        assert "did not finish loading" in FleetProvider()._chat_load_failure()
+        assert "did not finish loading" in str(FleetProvider()._chat_load_failure())
 
 
 class TestWarmErrorsClearedOnTeardown:
@@ -7476,10 +7483,10 @@ class TestWarmErrorsClearedOnTeardown:
         # The errors describe servers that no longer exist; a rebuilt fleet must not
         # inherit them.
         p = FleetProvider()
-        p._warm_errors[WorkerRole.CHAT] = "unknown model architecture: qwen35moe"
+        p._warm_errors[WorkerRole.CHAT] = ProviderError("unknown model architecture: qwen35moe")
         p._drop_swap_refs()
         assert p._warm_errors == {}
-        assert "did not finish loading" in p._chat_load_failure()
+        assert "did not finish loading" in str(p._chat_load_failure())
 
 
 class TestLaunchStateRoundTrip:
@@ -7888,7 +7895,7 @@ def test_a_shutdown_during_a_start_stuck_before_spawn_waits_only_for_the_work(
     monkeypatch, tmp_path: Path
 ) -> None:
     """A pending start keeps its hold, so the exit never waits on the build lock it holds."""
-    from lilbee.runtime.engine_lock import live_users_exist
+    from lilbee.runtime.engine_lock import EngineUser, live_users
 
     work_wait_s = 1.0
     monkeypatch.setattr(prov_mod, "_SHUTDOWN_WORK_WAIT_S", work_wait_s)
@@ -7919,7 +7926,9 @@ def test_a_shutdown_during_a_start_stuck_before_spawn_waits_only_for_the_work(
     assert elapsed < work_wait_s + 1.0, f"shutdown took {elapsed:.2f} s with a start pending"
     # The hold stays with the start until it returns.
     assert machine in p._engine_holds
-    assert live_users_exist(machine)
+    assert live_users(machine) == {EngineUser.LEAVING_INSTANCE}
+    # A reference keeps the hold alive, so only a release deletes its file.
+    hold = p._engine_holds[machine]
 
     release.set()
     builder.join(5)
@@ -7927,7 +7936,8 @@ def test_a_shutdown_during_a_start_stuck_before_spawn_waits_only_for_the_work(
     # The shutdown kills what the start had recorded; the cancelled start kills what came after.
     assert killed == [machine, machine]
     assert p._engine_holds == {}
-    assert not live_users_exist(machine)
+    assert not hold.path.exists()
+    assert not live_users(machine)
 
 
 def test_a_shutdown_kills_a_starting_engine_without_the_graceful_stop(
@@ -8472,8 +8482,31 @@ def test_the_slot_wait_keeps_waiting_on_an_in_use_engine_that_never_loaded(
     assert set(before) == {SwapGroup.CHAT}
     polls: list[float] = []
     monkeypatch.setattr(prov_mod.time, "sleep", polls.append)
-    prov_mod._await_slot_change(machine, before, time.monotonic() + 0.05)
+    prov_mod._await_slot_change(machine, before, time.monotonic() + 0.05, None)
     assert len(polls) > 1  # it ran to the deadline instead of returning on the first poll
+
+
+def test_an_engine_that_never_loaded_counts_all_its_launches_as_unloaded(
+    monkeypatch, tmp_path: Path
+) -> None:
+    machine = tmp_path / "machine-slot"
+    _engine_state_file(machine, "chat", pin="pin-a", model="m-chat", role="chat")
+    monkeypatch.setattr(prov_mod, "engine_readiness", lambda _s, *, now: EngineReadiness.FAILED)
+    models = MemberModels(ready=set(), starting=set())
+    monkeypatch.setattr(prov_mod, "member_models", lambda _state: models)
+    unloaded = prov_mod._peer_loads([machine]).unloaded
+    assert [launch.role for launch in unloaded] == [WorkerRole.CHAT]
+    models.ready.update(launch.model_id for launch in unloaded)
+    assert prov_mod._peer_loads([machine]) == ([], 0.0, False)
+
+
+def test_the_memory_refusal_names_the_sizes_the_cause_and_what_to_do() -> None:
+    short = planning_mod.RoomShortfall(needed=3 * 1024**3, free=0)
+    assert prov_mod._no_room_message(short) == (
+        "This model setup needs 3.0 GiB of memory beside the engine of another lilbee "
+        "instance in this program, and 0 MiB is free. Close the other instance, or use "
+        "the same models in both, then try again."
+    )
 
 
 def test_last_out_stops_the_engine(monkeypatch, tmp_path: Path) -> None:
@@ -9127,6 +9160,7 @@ def test_ladder_overflows_when_the_demand_exceeds_a_live_window(
     monkeypatch.setattr(cfg, "num_ctx", 16384, raising=False)
     _engine_state_file(machine, "chat", pin="pin-a", model="m-chat", role="chat", ctx=8192, slots=1)
     holder = hold_user_lock(machine, pid=999_888)
+    as_other_process(monkeypatch, lambda path: path == holder.path)
     monkeypatch.setattr(cfg, "data_root", tmp_path / "root", raising=False)
     p = FleetProvider()
     try:
@@ -9207,6 +9241,7 @@ def test_ladder_probes_each_group_once_per_pass(monkeypatch, tmp_path: Path) -> 
         prov_mod, "_configured_model_for", lambda role: "m-other" if role is WorkerRole.CHAT else ""
     )
     peer = hold_user_lock(machine, pid=555_555)
+    as_other_process(monkeypatch, lambda path: path == peer.path)
 
     p = FleetProvider()
     try:
@@ -9409,7 +9444,7 @@ def _rediscover_over_a_held_dir(monkeypatch, order: list[str]) -> tuple[FleetPro
     """
     p = FleetProvider()
     hold = MagicMock()
-    hold.release_and_check_last.side_effect = lambda: order.append("release")
+    hold.release.side_effect = lambda: order.append("release")
     p._engine_holds = {Path("/e1"): hold}
     p._swaps = {SwapGroup.CHAT: _FakeSwap()}
     with p._lock:
@@ -9430,7 +9465,7 @@ def _rediscover_over_a_held_dir(monkeypatch, order: list[str]) -> tuple[FleetPro
 
 
 def test_rediscover_releases_unused_holds_after_the_retry(monkeypatch) -> None:
-    # The ladder skips this process's own hold, so the holds stay through the
+    # The ladder skips this provider's own hold, so the holds stay through the
     # retry and only the dirs it left behind are released afterwards.
     order: list[str] = []
     p, _hold = _rediscover_over_a_held_dir(monkeypatch, order)
@@ -9572,10 +9607,17 @@ def test_a_transport_failure_after_a_rebuild_is_not_responding(monkeypatch) -> N
     assert caught.value.__cause__ is refused
 
 
-def test_a_failed_hold_release_after_a_rediscover_keeps_the_retry_result(monkeypatch) -> None:
-    order: list[str] = []
-    p, hold = _rediscover_over_a_held_dir(monkeypatch, order)
-    hold.release_and_check_last.side_effect = OSError("lock file gone")
+def test_a_failed_hold_release_after_a_rediscover_keeps_the_retry_result(
+    monkeypatch, tmp_path: Path, caplog
+) -> None:
+    from lilbee.runtime.engine_lock import hold_user_lock
+
+    p, _hold = _rediscover_over_a_held_dir(monkeypatch, [])
+    hold = hold_user_lock(tmp_path)
+    hold._lock.release()
+    fail = MagicMock(side_effect=OSError("lock file gone"))
+    monkeypatch.setattr(hold, "_lock", SimpleNamespace(is_locked=True, release=fail))
+    p._engine_holds = {Path("/e1"): hold}
     calls = {"n": 0}
 
     def _call() -> str:
@@ -9585,8 +9627,9 @@ def test_a_failed_hold_release_after_a_rediscover_keeps_the_retry_result(monkeyp
         return "ok"
 
     assert p._with_rediscover(_call) == "ok"
-    hold.release_and_check_last.assert_called_once()
+    fail.assert_called_once()
     assert p._dir_users == {}
+    assert f"Releasing the engine hold at {tmp_path} failed" in caplog.text
 
 
 def test_a_fleet_wait_error_from_the_rediscover_drop_ends_the_retry_uses(monkeypatch) -> None:
@@ -9603,7 +9646,7 @@ def test_a_fleet_wait_error_from_the_rediscover_drop_ends_the_retry_uses(monkeyp
         p._with_rediscover(_call)
     assert order == []  # the stop ends the wait before the drop
     assert p._dir_users == {Path("/e1"): 1}  # the group's own use; the retry's ended
-    hold.release_and_check_last.assert_not_called()
+    hold.release.assert_not_called()
 
 
 def test_rediscover_takes_the_config_file_before_the_drop_and_the_build(
@@ -10241,7 +10284,7 @@ class TestAReplicaThatCannotLoadLeavesTheRoutingPool:
         fleet = self._fleet()
 
         assert fleet._warm_role_clients(WorkerRole.EMBED, clients) is False
-        assert "no device could allocate" in fleet._warm_errors[WorkerRole.EMBED]
+        assert "no device could allocate" in str(fleet._warm_errors[WorkerRole.EMBED])
         for client in clients:
             client.mark_unhealthy.assert_called_once()
 
@@ -11486,3 +11529,184 @@ def test_an_unreadable_embed_reply_is_not_stored_as_a_chunk_count(chunk_and_chat
     assert chunks.count_tokens("two words") == 3
     assert chunks.count_tokens("two words") == 3
     assert len(embed.timeouts) == 2
+
+
+class TestAStartReadsTheFreeMemory:
+    """Each server start compares what it loads with the memory free at that moment."""
+
+    def _fleet(self, monkeypatch, tmp_path: Path, *, free_gib: int, need_gib: int = 4):
+        """A provider whose chat server needs *need_gib* GiB with *free_gib* GiB free."""
+        plan = [(_fake_launch(WorkerRole.CHAT), need_gib)]
+        free = [free_gib]
+        swap = _install_engine(monkeypatch, tmp_path, launches=[])
+        monkeypatch.setattr(
+            planning_mod,
+            "plan_all_launches",
+            lambda *, engines, roles=None: planning_mod.FleetPlan(
+                (plan[0][0],),
+                shared_bytes={WorkerRole.CHAT: plan[0][1] * _LOW_GIB},
+                warnable=frozenset({WorkerRole.CHAT}),
+            ),
+        )
+        monkeypatch.setattr(
+            planning_mod.model_cache, "free_system_memory", lambda: free[0] * _LOW_GIB
+        )
+        return FleetProvider(), swap, plan, free
+
+    def _short(self, wanted: int, free: int, model: str = "model-chat"):
+        return {WorkerRole.CHAT: LowFreeMemory(wanted * _LOW_GIB, free * _LOW_GIB, model)}
+
+    def test_a_listener_hears_of_a_short_start_before_the_server_loads(
+        self, monkeypatch, tmp_path: Path
+    ) -> None:
+        p, swap, _plan, _free = self._fleet(monkeypatch, tmp_path, free_gib=3)
+        heard: list[tuple[WorkerRole, LowFreeMemory, bool]] = []
+        p.add_low_memory_listener(
+            lambda role, short: heard.append((role, short, bool(swap.started)))
+        )
+        p._ensure_fleet(list(WorkerRole))
+        assert heard == [(WorkerRole.CHAT, self._short(4, 3)[WorkerRole.CHAT], False)]
+
+    def test_the_routing_provider_registers_on_the_local_engine(self, monkeypatch) -> None:
+        local = MagicMock()
+        routing = RoutingProvider()
+        monkeypatch.setattr(routing, "_get_local", lambda: local)
+        listener = MagicMock()
+        routing.add_low_memory_listener(listener)
+        local.add_low_memory_listener.assert_called_once_with(listener)
+
+    def test_the_routing_provider_shows_what_the_local_engine_started_short(self) -> None:
+        routing = RoutingProvider()
+        assert routing.low_memory() == {}
+        routing._local = MagicMock()
+        routing._local.low_memory.return_value = self._short(4, 3)
+        assert routing.low_memory() == self._short(4, 3)
+
+    def test_a_start_that_fails_records_nothing(self, monkeypatch, tmp_path: Path) -> None:
+        p, swap, _plan, _free = self._fleet(monkeypatch, tmp_path, free_gib=3)
+        monkeypatch.setattr(swap, "start", MagicMock(side_effect=RuntimeError("no room")))
+        with pytest.raises(RuntimeError, match="no room"):
+            p._ensure_fleet(list(WorkerRole))
+        assert p.low_memory() == {}
+
+    @pytest.mark.parametrize("stop", ["_drop_swap_refs", "shutdown"])
+    def test_a_server_that_is_dropped_leaves_no_record(
+        self, monkeypatch, tmp_path: Path, stop: str
+    ) -> None:
+        p, _swap, _plan, _free = self._fleet(monkeypatch, tmp_path, free_gib=3)
+        p._ensure_fleet(list(WorkerRole))
+        assert p.low_memory() == self._short(4, 3)
+        getattr(p, stop)()
+        assert p.low_memory() == {}
+
+    def test_a_start_past_the_free_memory_still_starts_and_says_so(
+        self, monkeypatch, tmp_path: Path
+    ) -> None:
+        p, swap, _plan, _free = self._fleet(monkeypatch, tmp_path, free_gib=3)
+        p._ensure_fleet(list(WorkerRole))
+        assert swap.started
+        assert p.low_memory() == self._short(4, 3)
+
+    def test_enough_free_memory_says_nothing(self, monkeypatch, tmp_path: Path) -> None:
+        p, swap, _plan, _free = self._fleet(monkeypatch, tmp_path, free_gib=8)
+        p._ensure_fleet(list(WorkerRole))
+        assert swap.started
+        assert p.low_memory() == {}
+
+    def test_a_model_switch_reads_again_after_the_old_server_stops(
+        self, monkeypatch, tmp_path: Path
+    ) -> None:
+        p, swap, plan, _free = self._fleet(monkeypatch, tmp_path, free_gib=8)
+        p._ensure_fleet(list(WorkerRole))
+        stops_at_read: list[int] = []
+
+        def read() -> int:
+            stops_at_read.append(swap.shutdowns)
+            return 3 * _LOW_GIB
+
+        monkeypatch.setattr(planning_mod.model_cache, "free_system_memory", read)
+        plan[0] = (_fake_launch(WorkerRole.CHAT, model="big"), 6)
+        p._reload_pass(force=frozenset({WorkerRole.CHAT}))
+        assert stops_at_read == [1]
+        assert p.low_memory() == self._short(6, 3, "big")
+
+    def test_a_switch_to_a_model_that_fits_drops_the_warning(
+        self, monkeypatch, tmp_path: Path
+    ) -> None:
+        p, _swap, plan, free = self._fleet(monkeypatch, tmp_path, free_gib=3)
+        p._ensure_fleet(list(WorkerRole))
+        plan[0] = (_fake_launch(WorkerRole.CHAT, model="small"), 1)
+        free[0] = 8
+        p._reload_pass(force=frozenset({WorkerRole.CHAT}))
+        assert p.low_memory() == {}
+
+    def test_a_reload_of_two_servers_says_each_role_once(self, monkeypatch, tmp_path: Path) -> None:
+        both = (WorkerRole.CHAT, WorkerRole.EMBED)
+        launches = tuple(_fake_launch(role) for role in both)
+        free = [16]
+        _install_engine(monkeypatch, tmp_path, launches=[])
+        monkeypatch.setattr(
+            planning_mod,
+            "plan_all_launches",
+            lambda *, engines, roles=None: planning_mod.FleetPlan(
+                launches,
+                shared_bytes=dict.fromkeys(both, 4 * _LOW_GIB),
+                warnable=frozenset(both),
+            ),
+        )
+        monkeypatch.setattr(
+            planning_mod.model_cache, "free_system_memory", lambda: free[0] * _LOW_GIB
+        )
+        p = FleetProvider()
+        p._ensure_fleet(list(WorkerRole))
+        heard: list[WorkerRole] = []
+        p.add_low_memory_listener(lambda role, _short: heard.append(role))
+        free[0] = 1
+        p._reload_pass(force=frozenset(both))
+        assert sorted(heard) == sorted(both)
+
+    def test_a_reload_adds_up_two_servers_that_each_fit(self, monkeypatch, tmp_path: Path) -> None:
+        both = (WorkerRole.CHAT, WorkerRole.EMBED)
+        launches = tuple(_fake_launch(role) for role in both)
+        free = [16]
+        _install_engine(monkeypatch, tmp_path, launches=[])
+        monkeypatch.setattr(
+            planning_mod,
+            "plan_all_launches",
+            lambda *, engines, roles=None: planning_mod.FleetPlan(
+                launches,
+                shared_bytes=dict.fromkeys(both, 4 * _LOW_GIB),
+                warnable=frozenset(both),
+            ),
+        )
+        monkeypatch.setattr(
+            planning_mod.model_cache, "free_system_memory", lambda: free[0] * _LOW_GIB
+        )
+        p = FleetProvider()
+        p._ensure_fleet(list(WorkerRole))
+        needed: list[int] = []
+        p.add_low_memory_listener(lambda _role, short: needed.append(short.wanted // _LOW_GIB))
+        free[0] = 6
+        p._reload_pass(force=frozenset(both))
+        assert needed == [8]
+
+    def test_a_server_that_another_process_runs_costs_no_memory(
+        self, monkeypatch, tmp_path: Path
+    ) -> None:
+        p, swap, _plan, _free = self._fleet(monkeypatch, tmp_path, free_gib=1)
+        monkeypatch.setattr(p, "_bind_live_peer", lambda *_args: True)
+        monkeypatch.setattr(
+            planning_mod.model_cache, "free_system_memory", lambda: pytest.fail("free read")
+        )
+        p._reload_pass()
+        assert swap.started == []
+        assert p.low_memory() == {}
+
+
+def test_a_chat_load_failure_with_no_text_says_that_the_load_did_not_finish() -> None:
+    provider = FleetProvider()
+    try:
+        provider._warm_errors[WorkerRole.CHAT] = ProviderError("")
+        assert str(provider._chat_load_failure()) == "The chat model did not finish loading."
+    finally:
+        provider.shutdown()

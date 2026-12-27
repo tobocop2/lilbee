@@ -626,6 +626,23 @@ class TestBuildServices:
         new_store.close.assert_called_once_with()
         provider.shutdown.assert_not_called()
 
+    def test_a_build_that_fails_before_its_store_shuts_down_the_provider_it_created(
+        self, monkeypatch, tmp_path
+    ):
+        import lilbee.providers.factory as factory_mod
+        from lilbee.app import services as services_mod
+        from lilbee.app.services import build_services
+
+        self._a_build_that_fails_after_the_store(monkeypatch, tmp_path, MagicMock())
+        monkeypatch.setattr(services_mod, "_new_store", MagicMock(side_effect=OSError("no store")))
+        created = MagicMock()
+        monkeypatch.setattr(factory_mod, "create_provider", lambda *_a, **_k: created)
+
+        with pytest.raises(OSError, match="no store"):
+            build_services(cfg)
+
+        created.shutdown.assert_called_once_with()
+
     def test_a_failed_build_shuts_down_the_provider_it_created(self, monkeypatch, tmp_path):
         import lilbee.providers.factory as factory_mod
         from lilbee.app.services import build_services

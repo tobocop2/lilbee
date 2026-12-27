@@ -36,14 +36,14 @@ jobs:
     # for a green RC run that was triggered by a tag push.
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' &&
+      (github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.conclusion == 'success' &&
        startsWith(github.event.workflow_run.head_branch, 'v'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
-      off_scheme: ${{ steps.scheme.outputs.off_scheme }}
       stable: ${{ steps.scheme.outputs.stable }}
     steps:
       - id: tag
@@ -55,9 +55,7 @@ jobs:
       - id: scheme
         env:
           TAG: ${{ steps.tag.outputs.tag }}
-        run: |
-          bash scripts/release_channels.sh off-scheme "$TAG" >> "$GITHUB_OUTPUT"
-          bash scripts/release_channels.sh stable "$TAG" >> "$GITHUB_OUTPUT"
+        run: bash scripts/release_channels.sh stable "$TAG" >> "$GITHUB_OUTPUT"
       - name: Publish SHA256SUMS on the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -143,8 +141,6 @@ jobs:
   # incomplete release.
   verify-channel-assets:
     needs: [resolve]
-    # An off-scheme rc tag starts no Flatpak or vendor publisher.
-    if: needs.resolve.outputs.off_scheme != 'true'
     timeout-minutes: 210
     runs-on: ubuntu-latest
     steps:

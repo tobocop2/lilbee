@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextvars
 import functools
 import logging
+import operator
 import re
 import threading
 import time
@@ -14,7 +15,7 @@ from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING, TypeAlias
+from typing import TYPE_CHECKING, NamedTuple, TypeAlias
 
 from lilbee.catalog.header_probe import SPLIT_GGUF_NAME
 from lilbee.core.config import active_config
@@ -78,6 +79,7 @@ from lilbee.providers.fleet.memory_types import (
 from lilbee.providers.fleet.model_memory import (
     UNKNOWN_SIZE_RESERVE_BYTES,
     installed_folder_weight_bytes,
+    low_free_memory_text,
     memory_size_text,
     tight_memory_text,
     unknown_size_text,
@@ -108,6 +110,7 @@ from lilbee.providers.fleet.placement_spec import (
     TargetRefusedError,
 )
 from lilbee.providers.fleet.read_rate import measured_read_rate
+from lilbee.providers.fleet.readback import device_label
 from lilbee.providers.fleet.replicas import resolve_replica_count
 from lilbee.providers.fleet.rerank_pair import RerankPair, rerank_pair_from_meta
 from lilbee.providers.fleet.vram import fit_target_mib, usable_vram_fraction
@@ -138,6 +141,8 @@ _CHAT_SLOTS = 4
 _LOADED_BEFORE_CHAT = frozenset({WorkerRole.EMBED, WorkerRole.RERANK})
 # Stand-in in the launch log for a host whose devices could not be read.
 _NO_DEVICES = "none"
+# The memory pool of the host, beside the pools of the dedicated cards.
+_SYSTEM_POOL = "system"
 
 
 def log_engine_launch(
@@ -2167,16 +2172,8 @@ def _warn_low_free_memory(
 ) -> None:
     """Warn when *wanted* bytes exceed the *free* system memory; a zero *free* is unread."""
     if free and wanted > free:
-        log.warning(
-            "%s the %s model %s brings this plan to %s in system memory and "
-            "only %s is free. It will still load; close other programs if it swaps "
-            "or runs slowly.",
-            action,
-            role.value,
-            ref,
-            memory_size_text(wanted),
-            memory_size_text(free),
-        )
+        subject = f"{action} the {role.value} model {ref}"
+        log.warning("%s", low_free_memory_text(subject, wanted, free))
 
 
 def _warn_weights_exceed(role: WorkerRole, ref: str, weights: int, total_vram: int) -> None:
@@ -2574,8 +2571,6 @@ def _charge_by_device(
     proportions it launches with, which is what the planner decided and therefore
     what the engine's own report should be compared against.
     """
-    from lilbee.providers.fleet.readback import device_label
-
     if total <= 0 or not chosen:
         return {}
     if len(chosen) == 1:
@@ -3124,9 +3119,11 @@ def _draft_launch(
 
 
 def build_single_role_launch(
-    role: WorkerRole, model_path: Path, *, engine: EngineAdapter
+    role: WorkerRole, model_path: Path, *, engine: EngineAdapter, model_ref: str | None = None
 ) -> InstanceLaunch:
     """The launch the fleet would build for *role* serving *model_path*, alone.
+
+    *model_ref* names an installed model; a file with none is named by its path.
 
     One construction path. The self-check used to assemble its own beside this
     one and the two disagreed on slot count, on the context that follows from it,
@@ -3163,7 +3160,7 @@ def build_single_role_launch(
         plan = InstancePlan(role=role, devices=placed, target=target)
         return _launch_for(
             plan,
-            str(model_path),
+            model_ref or str(model_path),
             by_index,
             unified_budget=_unified_memory_budget(devices, engine),
             model_path=model_path,
@@ -3251,30 +3248,24 @@ class DeviceReading:
 
 
 def _loader_devices(vendors: frozenset[PCIVendorID] | None) -> list[FleetDevice]:
-    """The Vulkan loader's cards: all of them, or only those of *vendors*, by name."""
-    from lilbee.providers.fleet.gpu_select import (
-        enumerate_gpu_vram,
-        integrated_vulkan_indices,
-    )
+    """The Vulkan loader's cards: all of them, or only those of *vendors*."""
+    from lilbee.providers.fleet.gpu_select import integrated_vulkan_indices
 
     integrated = integrated_vulkan_indices()
-    if vendors is None:
-        cards = [(index, "", vram, free) for index, vram, free in (enumerate_gpu_vram() or [])]
-    else:
-        cards = [
-            (
-                d.index,
-                d.device_name,
-                d.vram_bytes,
-                d.vram_bytes if d.free_bytes is None else d.free_bytes,
-            )
-            for d in vulkan_adapters_of(vendors)
-        ]
     return [
         FleetDevice(
-            VULKAN_BACKEND, index, name, vram, free, unified=index in integrated, from_loader=True
+            VULKAN_BACKEND,
+            d.index,
+            # An all-vendor read has no name: only a UUID or a bus address says which card.
+            d.device_name if vendors else "",
+            d.vram_bytes,
+            d.vram_bytes if d.free_bytes is None else d.free_bytes,
+            unified=d.index in integrated,
+            from_loader=True,
+            uuid=d.nvidia_uuid,
+            pci=d.pci_address,
         )
-        for index, name, vram, free in cards
+        for d in vulkan_adapters_of(vendors)
     ]
 
 
@@ -3985,9 +3976,11 @@ def _restated(probe: _PlanProbe, *, engine: EngineAdapter) -> _PlanProbe | None:
 
 def _same_card(old: FleetDevice, new: FleetDevice) -> bool:
     """Whether two readings, on any backend, are one physical card."""
-    # UUIDs decide when both sides have one; the name and a total within a window otherwise.
+    # The UUID, else the bus address, decides when both sides have it; else name and total.
     if old.uuid and new.uuid:
         return old.uuid == new.uuid
+    if old.pci and new.pci:
+        return old.pci == new.pci
     return old.name == new.name and abs(old.total_bytes - new.total_bytes) <= _SAME_CARD_WINDOW
 
 
@@ -4310,6 +4303,64 @@ def _free_system_budget(engine: EngineAdapter) -> int:
     return max(0, _plan_free_system_memory(engine) - model_cache.system_memory_floor())
 
 
+class RoomShortfall(NamedTuple):
+    """What launches need of one memory pool, and the smaller amount that is free there."""
+
+    needed: int
+    free: int
+
+
+def room_shortfall(
+    launches: Iterable[InstanceLaunch],
+    unloaded: Iterable[InstanceLaunch],
+    engines: Mapping[WorkerRole, EngineAdapter],
+) -> RoomShortfall | None:
+    """The first memory pool that cannot hold *launches* once *unloaded* load too, or None.
+
+    A pool is one dedicated card or the system memory, with the free memory of the plan
+    snapshot. A pool that the snapshot does not hold has no reading and is not checked; one
+    that reads 0 bytes free is full. *unloaded* are launches of a running engine that hold
+    no memory yet.
+    """
+    read = [_current_plan_probe(engine) for engine in distinct_engines(engines)]
+    probes = [probe for probe in read if probe is not None]
+    devices = [device for probe in probes for device in probe.devices]
+    room = {device_label(device): device.free_bytes for device in devices if not device.unified}
+    if probes:
+        room[_SYSTEM_POOL] = min(probe.free_system for probe in probes)
+    shared = {device_label(device) for device in devices if device.unified}
+    held = _need_by_pool(unloaded, shared)
+    for pool, needed in _need_by_pool(launches, shared).items():
+        free = room.get(pool)
+        if free is not None and needed > free - held[pool]:
+            return RoomShortfall(needed, max(0, free - held[pool]))
+    return None
+
+
+def _need_by_pool(launches: Iterable[InstanceLaunch], shared: Collection[str]) -> Counter[str]:
+    """The most bytes *launches* hold in each pool at one time.
+
+    The launches of two residency classes evict each other, so only the largest class counts.
+    """
+    classes: dict[str, Counter[str]] = {}
+    for launch in launches:
+        classes.setdefault(launch.swap_class, Counter()).update(_charge_by_pool(launch, shared))
+    resident = classes.pop("", Counter())
+    return resident + functools.reduce(operator.or_, classes.values(), Counter())
+
+
+def _charge_by_pool(launch: InstanceLaunch, shared: Collection[str]) -> dict[str, int]:
+    """*launch*'s charge on each dedicated card and its host bytes, else all on the system memory.
+
+    *shared* names the devices whose memory is the system's. The estimate of the host caches
+    is an upper limit, so it is not counted.
+    """
+    cards = {name: size for name, size in launch.est_vram_by_device.items() if name not in shared}
+    if not cards:
+        return {_SYSTEM_POOL: launch.est_vram_bytes}
+    return {**cards, _SYSTEM_POOL: launch.est_host_bytes}
+
+
 def _unified_admission_budget(devices: list[FleetDevice], engine: EngineAdapter) -> int | None:
     """Shared-RAM pool a role set is *admitted* against, or ``None`` if dedicated.
 
@@ -4495,25 +4546,16 @@ def _resolve_placement(
         )
         cpu_present = _cpu_roles(placement).intersection(model_refs)
         if cpu_present:
-            past_memory, low_free = _cpu_roles_past_memory(
+            past_memory = _cpu_roles_past_memory(
                 placement,
                 inputs,
                 _launching_instances(placed, inputs, model_refs, devices, engines=engines),
-                free=_plan_free_system_memory(engines[min(cpu_present, key=lambda r: r.value)]),
                 unified=unified_budget is not None,
                 swap_classes=placed.swap_classes,
             )
             if past_memory:
                 raise TargetRefusedError(past_memory)
-            placed = replace(placed, low_free_memory=low_free)
-        return _with_auto_cpu_findings(
-            placed,
-            inputs,
-            model_refs,
-            devices,
-            engines=engines,
-            unified_budget=unified_budget,
-        )
+        return placed
     placed = _auto_placement(
         inputs,
         auto_cards,
@@ -4525,14 +4567,7 @@ def _resolve_placement(
         unpinnable=unpinnable,
         refuse_oversize=_is_mixed(engines),
     )
-    return _with_auto_cpu_findings(
-        _with_run_locations(placed, inputs, devices, engines),
-        inputs,
-        model_refs,
-        devices,
-        engines=engines,
-        unified_budget=unified_budget,
-    )
+    return _with_run_locations(placed, inputs, devices, engines)
 
 
 def _hidden_choice(devices: Sequence[FleetDevice]) -> IcdChoice | None:
@@ -4643,13 +4678,6 @@ def _cpu_roles(spec: PlacementSpec | None) -> frozenset[WorkerRole]:
     )
 
 
-def _low_free(held: int, need: int, free: int) -> LowFreeMemory | None:
-    """The finding when *need* bytes beyond *held* pass the *free* memory, which is 0 if unread."""
-    if need > 0 and free and held + need > free:
-        return LowFreeMemory(wanted=held + need, free=free)
-    return None
-
-
 def _with_run_locations(
     placed: Placement,
     inputs: Sequence[ModelPlacementInput],
@@ -4679,66 +4707,6 @@ def _with_run_locations(
             runs_on = RunsOn.OWN_GPU if inst.role in own_gpu else RunsOn.SHARED_POOL
             instances.append(replace(inst, runs_on=runs_on))
     return replace(placed, instances=tuple(instances), role_refusals=refusals)
-
-
-def _with_auto_cpu_findings(
-    placed: Placement,
-    inputs: list[ModelPlacementInput],
-    model_refs: Mapping[WorkerRole, str],
-    devices: list[FleetDevice],
-    *,
-    engines: Mapping[WorkerRole, EngineAdapter],
-    unified_budget: int | None,
-) -> Placement:
-    """*placed* with the low free memory finding of each role the auto planner loads on the CPU.
-
-    Only the shared memory pool puts a role in system memory without a spec: its weights
-    load into the CPU backend when the placement runs it there, or when the engine has no
-    card or no layer goes to one. The pool is admitted against total memory, so the free
-    figure is read here, and only when such a role launches. Every role in the pool, on the
-    CPU or not, holds its footprint. A role whose spec names the CPU holds no pool bytes,
-    so the finding of its own bound stays.
-    """
-    if unified_budget is None:
-        return placed
-    cpu = frozenset(
-        inst.role
-        for inst in placed.instances
-        if inst.runs_on is RunsOn.CPU
-        or (
-            inst.runs_on is RunsOn.SHARED_POOL
-            and _weights_on_cpu(engines[inst.role], _role_gpu_layers(inst.role))
-        )
-    )
-    if not cpu:
-        return placed
-    launching = _launching_instances(placed, inputs, model_refs, devices, engines=engines)
-    free = _plan_free_system_memory(snapshot_engine(engines))
-    count = Counter(inst.role for inst in launching)
-    slot = max(
-        (
-            sum(m.est_vram_bytes for m in inputs if m.role in members and count[m.role])
-            for members in placed.swap_classes
-        ),
-        default=0,
-    )
-    held = 0
-    group_end: int | None = None
-    low_free = dict(placed.low_free_memory)
-    for inp in inputs:
-        if not count[inp.role]:
-            continue
-        if inp.role in placed.co_tenants:
-            if group_end is None:
-                group_end = held + slot
-            held, need = group_end, slot
-        else:
-            need = inp.est_vram_bytes * count[inp.role]
-            held += need
-        short = _low_free(held - need, need, free)
-        if short is not None and inp.role in cpu:
-            low_free[inp.role] = short
-    return replace(placed, low_free_memory=low_free)
 
 
 def _launching_instances(
@@ -4781,26 +4749,22 @@ def _cpu_roles_past_memory(
     inputs: Sequence[ModelPlacementInput],
     launching: Sequence[InstancePlan],
     *,
-    free: int,
     unified: bool,
     swap_classes: tuple[frozenset[WorkerRole], ...] = (),
-) -> tuple[dict[WorkerRole, str], dict[WorkerRole, LowFreeMemory]]:
-    """The reason for each CPU role that system memory cannot hold, and each that is tight.
+) -> dict[WorkerRole, str]:
+    """The reason for each CPU role that system memory cannot hold.
 
     The bound is total system memory less what the card roles in *launching* commit:
     their host bytes, or on a card that shares system memory their whole footprint,
     which already holds the host bytes. A swap group commits its largest class, the
     members of one class added up, since one class is resident at a time. The CPU roles
     are taken in order and the first past the total is refused, with no fallback to a
-    card. A CPU role that is not in *launching* adds no charge for the next one. A CPU
-    role that fits the total but not the *free* memory left after the roles admitted
-    before it is admitted and listed as tight; nothing here logs, so a plan repeated or
-    only viewed warns nobody.
+    card. A CPU role that is not in *launching* adds no charge for the next one.
     """
     cpu = _cpu_roles(placement)
     sized = cpu.intersection(i.role for i in inputs)
     if not sized:
-        return {}, {}
+        return {}
     try:
         total = total_system_memory()
     except RuntimeError:
@@ -4808,7 +4772,7 @@ def _cpu_roles_past_memory(
             role: f"{role.value}: the system memory of this machine cannot be read, so the CPU "
             "cannot be sized. Choose a GPU."
             for role in sorted(sized, key=lambda r: r.value)
-        }, {}
+        }
     by_role = {i.role: i for i in inputs}
     starts = {inst.role for inst in launching}
     # The engine's own GPU shares system memory, and a role moved to the CPU loads there.
@@ -4825,7 +4789,6 @@ def _cpu_roles_past_memory(
     held = sum(commit(role) for role in card_roles if role not in class_roles(swap_classes))
     held += max(swapped, default=0)
     refused: dict[WorkerRole, str] = {}
-    tight: dict[WorkerRole, LowFreeMemory] = {}
     for inp in inputs:
         if inp.role not in sized:
             continue
@@ -4837,11 +4800,8 @@ def _cpu_roles_past_memory(
                 "Choose a smaller model or a GPU."
             )
         elif inp.role in starts:
-            short = _low_free(held, need, free)
-            if short is not None:
-                tight[inp.role] = short
             held += need
-    return refused, tight
+    return refused
 
 
 def _targets_gpu(placement: PlacementSpec, role: WorkerRole) -> bool:
@@ -5428,6 +5388,10 @@ class FleetPlan:
     # Configured roles whose engine mapping has no engine (role -> ref); the plan
     # warns for each. Left out of the repr so a one-engine plan reads as it always did.
     skipped_no_engine: dict[WorkerRole, str] = field(default_factory=dict, repr=False)
+    # The computer memory one server of each role commits, and the roles a start warns
+    # about: the ones that load into system memory or a GPU that shares it.
+    shared_bytes: dict[WorkerRole, int] = field(default_factory=dict, repr=False)
+    warnable: frozenset[WorkerRole] = field(default=frozenset(), repr=False)
 
     @property
     def co_tenants(self) -> frozenset[WorkerRole]:
@@ -5617,8 +5581,6 @@ def _log_placement_findings(
         log.warning(
             "%s", tight_memory_text(f"the {role.value} model {model_refs[role]}", shortfall)
         )
-    for role, short in placement.low_free_memory.items():
-        _warn_low_free_memory(role, model_refs[role], short.wanted, short.free, action="Running")
     if placement.swap_classes:
         log.info("%s", swap_summary(placement.swap_classes))
 
@@ -5840,12 +5802,69 @@ def _planned_launches(
         log.warning(reason)
     launched = {launch.role for launch in launches}
     _warn_spilled_roles(placement, launched, model_refs, engines, devices)
+    cpu = _cpu_roles(spec)
+    unified = unified_budget is not None
     return FleetPlan(
         launches=tuple(launches),
         swap_classes=placement.swap_classes,
         skipped_not_installed=skipped_not_installed,
         refused_roles={**unplaceable, **refused_roles, **unlaunched},
+        shared_bytes=_committed_bytes(inputs, placement, cpu, unified=unified),
+        warnable=frozenset(i.role for i in inputs) if unified else cpu,
     )
+
+
+def _committed_bytes(
+    inputs: Sequence[ModelPlacementInput],
+    placement: Placement,
+    cpu: frozenset[WorkerRole],
+    *,
+    unified: bool,
+) -> dict[WorkerRole, int]:
+    """What one server of each role commits of the computer memory; none if no role warns."""
+    if not unified and not cpu:
+        return {}
+    in_system = {i.role for i in placement.instances if i.runs_on in (RunsOn.OWN_GPU, RunsOn.CPU)}
+    return {
+        m.role: m.est_vram_bytes
+        if m.role not in cpu and (unified or m.role in in_system)
+        else m.est_ram_bytes
+        for m in inputs
+    }
+
+
+def warn_low_free_memory(
+    plan: FleetPlan, starting: Sequence[InstanceLaunch], new: Collection[WorkerRole]
+) -> dict[WorkerRole, LowFreeMemory]:
+    """Warn for each role in *new* that brings *starting* past the memory free now.
+
+    *starting* lists every server that this start loads, so what already runs is in
+    neither side of the comparison. A swap group holds its largest class.
+    """
+    count = Counter(launch.role for launch in starting if plan.shared_bytes.get(launch.role))
+    if not plan.warnable.intersection(count, new):
+        return {}
+    free = model_cache.free_system_memory()
+    models = {launch.role: launch.model for launch in starting}
+    slot = max(
+        (sum(plan.shared_bytes[r] for r in members if count[r]) for members in plan.swap_classes),
+        default=0,
+    )
+    held = 0
+    group_end: int | None = None
+    short: dict[WorkerRole, LowFreeMemory] = {}
+    # A role that does not warn still takes its memory, so it is counted first.
+    for role in sorted(count, key=plan.warnable.__contains__):
+        if role in plan.co_tenants:
+            if group_end is None:
+                group_end = held + slot
+            held = group_end
+        else:
+            held += plan.shared_bytes[role] * count[role]
+        if free and held > free and role in new and role in plan.warnable:
+            short[role] = LowFreeMemory(wanted=held, free=free, model=models[role])
+            _warn_low_free_memory(role, models[role], held, free, action="Running")
+    return short
 
 
 def _launches_and_refusals(

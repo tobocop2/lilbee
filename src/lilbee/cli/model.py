@@ -45,7 +45,7 @@ from lilbee.cli.helpers import (
     print_error_text,
     print_prefixed,
 )
-from lilbee.cli.tui.messages import MODEL_PULL_CANCELLED
+from lilbee.cli.tui.messages import CMD_REMOVE_KEPT_FILES, MODEL_PULL_CANCELLED
 from lilbee.core.config import cfg
 from lilbee.providers.roles import WorkerRole
 from lilbee.runtime.asyncio_loop import run_main
@@ -231,6 +231,7 @@ def _run_pull(
                 on_update=on_update,
                 on_retry=on_retry,
                 allow_unsupported=allow_unsupported,
+                report_no_engine=False,
             )
         )
     except UnsupportedArchError as exc:
@@ -365,7 +366,14 @@ def rm_cmd(
     data_dir: Path | None = data_dir_option,
     use_global: bool = global_option,
 ) -> None:
-    """Remove an installed model."""
+    """Remove an installed model and the files that lilbee downloaded for it.
+
+    A file that lilbee downloaded goes even when another program uses it. A file
+    with no download record, or that changed since, stays, and the command prints its
+    path. Version 0.6.90 kept no record. Its models go from the default models folder of
+    lilbee, except a copy in the shared blobs folder. From another folder, only the copy
+    that lilbee made goes.
+    """
     _apply_catalog_overrides(data_dir=data_dir, use_global=use_global)
     src = _parse_source_or_bad_param(source)
     _confirm_remove_or_exit(ref, yes)
@@ -387,6 +395,9 @@ def rm_cmd(
         raise typer.Exit(1)
     suffix = f" ({data.freed_gb:.2f} GB freed)" if data.freed_gb else ""
     console.print(Text.assemble("Removed ", (ref, theme.ACCENT), suffix, "."), soft_wrap=True)
+    if data.kept_files:
+        notice = CMD_REMOVE_KEPT_FILES.format(paths="\n".join(data.kept_files))
+        console.print(Text(notice, style=theme.WARNING), soft_wrap=True)
 
 
 _EMBED_REFUSAL = f"embed is refused: use '{role_command(WorkerRole.EMBED)}'"

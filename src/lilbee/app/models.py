@@ -17,6 +17,7 @@ from lilbee.catalog.types import ModelCompat, ModelFormat, ModelSource, ModelTas
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import SettingSource
 from lilbee.core.config.resolve import SettingLayers, read_layers, resolve
+from lilbee.modelhub.cache_delete import removal_refusal
 from lilbee.modelhub.registry import ModelRegistry
 from lilbee.providers.config_rules import model_field_refusal
 from lilbee.providers.fleet.engines.choice import loadable_refs
@@ -207,6 +208,7 @@ class RemoveResult(BaseModel):
     model: str
     deleted: bool
     freed_gb: float = Field(default=0.0)
+    kept_files: list[str] = Field(default_factory=list)
 
 
 class AdoptResult(BaseModel):
@@ -229,7 +231,6 @@ def adopt_embedder(ref: str) -> AdoptResult:
     also carries the warning of the download and the notices of the settings
     update, such as an embedder that no installed engine loads.
     """
-    from lilbee.app.engine_choice import pick_refusal
     from lilbee.app.settings import apply_settings_update
     from lilbee.catalog.types import ModelSource
 
@@ -238,9 +239,6 @@ def adopt_embedder(ref: str) -> AdoptResult:
     refusal = model_field_refusal("embedding_model", ref)
     if refusal is not None:
         raise ValueError(refusal)
-    unchosen = pick_refusal("embedding_model", ref, cfg)
-    if unchosen is not None:
-        raise ValueError(unchosen)
     ref = ModelRegistry(cfg.models_dir).installed_ref(ref)
     manager = get_services().model_manager
     installed = manager.is_installed(ref, ModelSource.NATIVE)
@@ -643,46 +641,51 @@ def adopt_pulled_model(ref: str) -> RoleAdoption:
 
 
 def with_role_adopted(result: PullResult) -> PullResult:
-    """*result* with the role its model filled, for a surface that reports a pull."""
-    adopted = adopt_pulled_model(result.model)
-    return result.model_copy(
-        update={
-            "role_set": adopted.role_set,
-            "warning": join_warnings(result.warning, adopted.notice),
-        }
+    """*result* with the role its model filled, for a surface that reports a pull.
+
+    The pull itself leaves the no-engine notice out: a filled role saves the engine its
+    model needs and reports what is still missing, so only an unfilled one needs it here.
+    """
+    adopted = adopted_pull(result.model, ModelSource(result.source), result.warning)
+    return result.model_copy(update={"role_set": adopted.role_set, "warning": adopted.notice})
+
+
+def adopted_pull(ref: str, source: ModelSource, warning: str | None) -> RoleAdoption:
+    """The role the pulled model *ref* fills, with every notice of the pull as one text."""
+    adopted = adopt_pulled_model(ref)
+    native = source is ModelSource.NATIVE
+    unfilled = _no_engine_notice(ref) if native and not adopted.role_set else None
+    return RoleAdoption(
+        role_set=adopted.role_set, notice=join_warnings(unfilled, warning, adopted.notice)
     )
 
 
-def _legacy_disk_size(ref: str, *, fallback: int) -> int:
-    """Sum a split GGUF's shard sizes on disk; *fallback* on any failure/single file."""
-    import contextlib
+def _no_engine_notice(ref: str) -> str | None:
+    """Why no engine runs the model *ref*, or ``None`` when one does."""
+    # heavy: the engine rule pulls the fleet adapters.
+    from lilbee.providers.fleet.engines.choice import NoEngineError
 
-    with contextlib.suppress(Exception):
-        shards = get_services().registry.shard_paths(ref)
-        if len(shards) > 1:
-            return sum(path.stat().st_size for path in shards)
-    return fallback
+    try:
+        get_services().model_manager.require_engine(ref)
+    except NoEngineError as exc:
+        return str(exc)
+    return None
 
 
 def remove_model_data(
     ref: str,
     source: ModelSource | None = None,
 ) -> RemoveResult:
-    """Remove *ref* and return a typed result with freed size."""
-    ref = ModelRegistry(cfg.models_dir).installed_ref(canonical_ref(ref))
-    manager = get_services().model_manager
-    manifests = _native_manifest_index()
-    # disk_size_bytes is the full multi-shard total; size_bytes alone would report
-    # only the first shard for a split GGUF.
-    manifest = manifests.get(ref)
-    size_bytes = manifest.disk_size_bytes if manifest is not None else 0
-    if manifest is not None and manifest.total_size_bytes is None:
-        # Legacy manifest without shard accounting: removal still frees every
-        # shard, so recover the true on-disk total from the shards for the report.
-        size_bytes = _legacy_disk_size(ref, fallback=size_bytes)
-    removed = manager.remove(ref, source=source)
+    """Remove *ref* and return a typed result with the space it freed."""
+    ref = canonical_ref(ref)
+    try:
+        ref = ModelRegistry(cfg.models_dir).installed_ref(ref)
+    except OSError as exc:
+        raise removal_refusal(ref, exc.filename, exc.strerror or str(exc)) from exc
+    removed = get_services().model_manager.remove(ref, source=source)
     return RemoveResult(
         model=ref,
-        deleted=removed,
-        freed_gb=_bytes_to_gb(size_bytes),
+        deleted=removed is not None,
+        freed_gb=_bytes_to_gb(removed.freed_bytes) if removed is not None else 0.0,
+        kept_files=list(removed.kept_files) if removed is not None else [],
     )

@@ -32,7 +32,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ -n "$(gh pr list --head chore/engine-pack-sync --state open --json number --jq '.[].number')" ]; then
+          if [ -n "$(bash scripts/own_pr.sh chore/engine-pack-sync)" ]; then
             git fetch origin chore/engine-pack-sync
             git checkout -B chore/engine-pack-sync FETCH_HEAD
           fi

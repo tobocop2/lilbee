@@ -12,7 +12,7 @@ setup() {
   export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
   mkdir -p "${BIN}" "${RUNNER_TEMP}" "${WORK}/scripts" "${WORK}/${FLEET}"
   PATH="${BIN}:${PATH}"
-  cp "${REPO_ROOT}"/scripts/{apply_pack_manifests,open_pack_list_pr,open_pin_pr,engine_pack_issue,engine_pack_names}.sh "${WORK}/scripts/"
+  cp "${REPO_ROOT}"/scripts/{apply_pack_manifests,open_pack_list_pr,open_pin_pr,own_pr,engine_pack_issue,engine_pack_names}.sh "${WORK}/scripts/"
   git init -q --bare "${ORIGIN}"
   git init -q -b main "${WORK}"
   echo '[]' > "${WORK}/${FLEET}/engine_packs.json"
@@ -99,6 +99,37 @@ on_origin() {  # branch
   grep -qF "gh pr comment 7 --body-file ${RUNNER_TEMP}/body.md" "${CALLS}"
   run grep -E "gh pr (create|edit)" "${CALLS}"
   [ "$status" -eq 1 ]
+}
+
+@test "a pull request of a fork on a pack branch is left alone" {
+  load helpers
+  export PRS="${BATS_TEST_TMPDIR}/prs.json"
+  stub_gh_prs "${BIN}"
+  echo "[$(pr_entry 9 chore/engine-pack-sync true), $(pr_entry 8 chore/engine-pack-list true)]" > "${PRS}"
+  stub_uv
+  # No sync branch on origin, so only the pull request lookup decides this step.
+  run_step "Take the pins of the pack pull request"
+  [ "$status" -eq 0 ]
+  run_step "Apply the manifests"
+  run_step "Commit to the pack pull request, or open one"
+  [ "$status" -eq 0 ]
+  grep -qF "gh pr create --base main --head chore/engine-pack-list" "${CALLS}"
+  run grep -E "gh pr (edit|comment)" "${CALLS}"
+  [ "$status" -eq 1 ]
+}
+
+@test "the list comment goes to the pack pull request, past a newer one of a fork" {
+  load helpers
+  export PRS="${BATS_TEST_TMPDIR}/prs.json"
+  stub_gh_prs "${BIN}"
+  echo "[$(pr_entry 9 chore/engine-pack-sync true), $(pr_entry 7 chore/engine-pack-sync false)]" > "${PRS}"
+  in_work checkout -qb chore/engine-pack-sync
+  in_work push -q origin chore/engine-pack-sync
+  stub_uv
+  run_step "Apply the manifests"
+  run_step "Commit to the pack pull request, or open one"
+  [ "$status" -eq 0 ]
+  grep -qF "gh pr comment 7 --body-file ${RUNNER_TEMP}/body.md" "${CALLS}"
 }
 
 @test "a failed batch names the commit of the pins, on the pack branch or on main" {

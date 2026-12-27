@@ -47,6 +47,7 @@ from lilbee.app.settings import (
 )
 from lilbee.app.setup_state import chat_ready, embedding_ready
 from lilbee.app.themes import DARK_THEMES
+from lilbee.catalog.formatting import display_label_for_ref
 from lilbee.cli.app import chat_model_overridden
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.color_compat import (
@@ -657,6 +658,7 @@ class LilbeeApp(App[None]):
         chat_canon = canonicalize_chat_model()
         embedding_canon = canonicalize_embedding_model()
         sources = setting_sources()
+        adopted: list[str] = []
         for canon, field, label in (
             (chat_canon, "chat_model", "Chat"),
             (embedding_canon, "embedding_model", "Embedding"),
@@ -722,13 +724,26 @@ class LilbeeApp(App[None]):
                 # expected path (models pulled before the TUI ever ran), not a
                 # fallback worth a warning toast.
                 log.info(msg.MODEL_ADOPTED_LOG.format(label=label, effective=canon.effective))
+                adopted.append(
+                    msg.FIRST_START_CHOICE.format(
+                        name=display_label_for_ref(canon.effective) or canon.effective,
+                        label=label.lower(),
+                    )
+                )
                 continue
             self._warn_with_toast(
                 msg.MODEL_FALLBACK_NOTICE.format(
                     label=label, original=canon.original, effective=canon.effective, reason=reason
                 )
             )
+        self._announce_adopted(adopted)
         call_from_thread(self, self._refresh_title)
+
+    def _announce_adopted(self, adopted: list[str]) -> None:
+        """Say in one toast from the worker thread which models the first start chose."""
+        if adopted:
+            chosen = msg.FIRST_START_CHOSE.format(choices=msg.FIRST_START_SEPARATOR.join(adopted))
+            call_from_thread(self, self.notify, chosen, timeout=_FALLBACK_TOAST_TIMEOUT_S)
 
     def _warn_with_toast(self, notice: str) -> None:
         """Log *notice* at WARNING and toast it from the worker thread."""

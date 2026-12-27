@@ -6,9 +6,11 @@
 set -euo pipefail
 
 repo=tobocop2/llama.cpp
-runs="repos/${repo}/actions/workflows/sync-upstream.yml/runs?status=completed&per_page=1"
+runs="repos/${repo}/actions/workflows/sync-upstream.yml/runs?status=completed&per_page=100"
+# Only the scheduled and dispatched runs of the sync count.
+own='.event == "schedule" or .event == "workflow_dispatch"'
 
-run="$(gh api "${runs}" --jq '.workflow_runs[0] | "\(.conclusion) \(.html_url)"')"
+run="$(gh api "${runs}" --jq "[.workflow_runs[] | select(${own})][0] | \"\(.conclusion) \(.html_url)\"")"
 read -r conclusion url <<< "${run}"
 
 if [ "${conclusion}" != success ]; then

@@ -24,10 +24,10 @@ from lilbee.providers.base import (
 )
 from lilbee.providers.factory import create_sdk_provider
 from lilbee.providers.fleet.binary import EngineSource
-from lilbee.providers.fleet.engines.choice import EngineAssignment, EngineName
+from lilbee.providers.fleet.engines.choice import EngineAssignment, EngineName, NoEngineError
 from lilbee.providers.fleet.engines.llama_build import server_build
 from lilbee.providers.model_ref import ProviderModelRef, parse_model_ref
-from lilbee.providers.roles import ROLE_REGISTRY, ChatModelAdopt, WorkerRole
+from lilbee.providers.roles import ROLE_REGISTRY, ChatModelAdopt, RoleState, WorkerRole
 from lilbee.providers.serving import (
     ServingEngine,
     log_name,
@@ -38,6 +38,7 @@ from lilbee.runtime.cancellation import CancelSignal
 if TYPE_CHECKING:
     from lilbee.providers.fleet.gpu_backends.process_memory import HeldMemory
     from lilbee.providers.fleet.launch import CtxStep
+    from lilbee.providers.fleet.placement import LowFreeMemory
     from lilbee.providers.sdk_llm_provider import SdkLLMProvider
     from lilbee.providers.warm_progress import WarmProgress
 
@@ -477,6 +478,20 @@ class RoutingProvider(LLMProvider):
             return False
         return self._local.role_ready(role)
 
+    def role_state(self, role: WorkerRole) -> RoleState:
+        """Where *role* stands, without building the local engine."""
+        try:
+            if self._role_routes_remote(role):
+                return RoleState.REMOTE
+            resolve_engines(active_config()).for_role(role)
+        except NoEngineError:
+            return RoleState.NO_ENGINE
+        except ValueError:  # the config rejects the model ref
+            return RoleState.FAILED
+        if self._local is None:
+            return RoleState.NOT_STARTED
+        return self._local.role_state(role)
+
     @staticmethod
     def _role_routes_remote(role: WorkerRole) -> bool:
         """Whether *role*'s configured model ref dispatches to the SDK backend."""
@@ -560,6 +575,12 @@ class RoutingProvider(LLMProvider):
             return {}
         return self._local.held_by_role()
 
+    def low_memory(self) -> dict[WorkerRole, LowFreeMemory]:
+        """What the local engine started short of memory; empty before the engine exists."""
+        if self._local is None:
+            return {}
+        return self._local.low_memory()
+
     def chat_prefill_progress(self) -> tuple[int, int] | None:
         """Chat prefill progress of the local engine, or None when none exists."""
         if self._local is None:
@@ -590,3 +611,9 @@ class RoutingProvider(LLMProvider):
         before the first spawn, matching ``warm_up_pool``'s eager construction.
         """
         self._get_local().add_spawn_listener(on_spawning=on_spawning, on_spawned=on_spawned)
+
+    def add_low_memory_listener(
+        self, listener: Callable[[WorkerRole, LowFreeMemory], None]
+    ) -> None:
+        """Register on the native engine, built here if it is not up yet."""
+        self._get_local().add_low_memory_listener(listener)

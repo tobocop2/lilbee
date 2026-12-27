@@ -189,6 +189,13 @@ def canonical_models_dir() -> Path:
     return default_data_dir() / "models"
 
 
+def is_own_models_dir(models_dir: Path) -> bool:
+    """True when *models_dir* is the canonical folder and no link or junction leads it elsewhere."""
+    own = canonical_models_dir()
+    unlinked = Path(os.path.realpath(own.parent.parent)) / own.parent.name / own.name
+    return Path(os.path.realpath(own)) == unlinked == Path(os.path.realpath(models_dir))
+
+
 def is_ignored_dir(name: str, ignore_dirs: frozenset[str]) -> bool:
     """Return True if a directory name should be skipped during traversal."""
     return name.startswith(".") or name in ignore_dirs or name.endswith(".egg-info")

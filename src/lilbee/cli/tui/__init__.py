@@ -58,6 +58,9 @@ class _StderrRedirect:
 _META_SENDS_ESCAPE_SAVE_AND_SET = "\x1b[?1036s\x1b[?1036h"
 _META_SENDS_ESCAPE_RESTORE = "\x1b[?1036r"
 
+# Textual reads its keys from standard input, which the launch checks to be a terminal.
+_TERMINAL_FD = 0
+
 
 def _redirect_native_stderr_to(log_path: Path) -> _StderrRedirect | None:
     """Send native fd-2 writes to *log_path* without breaking Textual's render.
@@ -144,13 +147,13 @@ def _prestart_mp_resource_tracker() -> None:
 
 
 async def _run_app(app: LilbeeApp) -> None:
-    """Run *app* while its loop takes the routed signals.
+    """Run *app* while its loop takes the routed signals and the loss of the terminal.
 
     A plain handler raises the exit inside whatever task step runs, such as a
     timer's tick, and that task keeps it as an exception nobody reads. A loop
     callback runs between steps, so the exit leaves the loop and no task holds it.
     """
-    with loop_takes_signals(asyncio.get_running_loop()):
+    with loop_takes_signals(asyncio.get_running_loop(), terminal=_TERMINAL_FD):
         await app.run_async()
 
 

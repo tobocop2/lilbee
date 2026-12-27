@@ -70,11 +70,34 @@ def test_a_retry_of_the_install_task_shows_as_a_warning_toast(
         engine_install_flow, "call_from_thread", lambda _app, fn, *a, **k: calls.append((fn, a, k))
     )
 
-    def fake_install(name: str, *, on_update: Any, on_retry: Any, cancel: Any) -> None:
+    def fake_install(name: str, *, on_update: Any, on_retry: Any, cancel: Any) -> Any:
         on_retry("try 2 of 3")
+        return engine_service.InstalledBuild(name, "1", "cpu")
 
     monkeypatch.setattr(engine_service, "install", fake_install)
     engine_install_flow.install_then(app, "openvino", lambda: None)
     target = app.task_bar.start_task.call_args.args[2]
     target(MagicMock())
     assert calls == [(app.notify, ("try 2 of 3",), {"severity": "warning"})]
+
+
+@pytest.mark.parametrize(
+    ("note", "toasts"),
+    [("Update the [driver].", [("Update the [driver].",)]), ("", [])],
+    ids=["cpu-fallback", "no-note"],
+)
+def test_the_install_task_toasts_the_note_of_the_build(
+    note: str, toasts: list[tuple[str, ...]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = MagicMock()
+    calls: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(
+        engine_install_flow, "call_from_thread", lambda _app, fn, *a, **k: calls.append((fn, a, k))
+    )
+    built = engine_service.InstalledBuild("tei", "1", "cpu", note)
+    monkeypatch.setattr(engine_service, "install", lambda _name, **_signals: built)
+    engine_install_flow.install_then(app, "tei", lambda: None)
+    app.task_bar.start_task.call_args.args[2](MagicMock())
+    assert calls == [
+        (app.notify, args, {"severity": "warning", "markup": False}) for args in toasts
+    ]

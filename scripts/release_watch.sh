@@ -61,16 +61,14 @@ smoke_failed=0
 SMOKE_GATES="smoke-wheels smoke-pip-install"
 
 # A release candidate stays a pre-release, and has no PyPI, Docker or Flatpak leg.
+# The compat-cuda image is a second run of the Docker workflow, which a candidate lacks.
+# A tag of a form the script refuses has nothing to watch.
+stable=$(bash "$(dirname "$0")/release_channels.sh" stable "${TAG}") || exit 1
 candidate=0
-if bash "$(dirname "$0")/release_channels.sh" is-candidate "${TAG}"; then
+if [ "${stable}" = "stable=false" ]; then
   candidate=1
   LEGS=$(grep -vE '^publish(-docker|-flatpak)?\.yml\|' <<< "${LEGS}")
-fi
-
-# The compat-cuda image is a second run of the Docker workflow. A candidate and an
-# off-scheme rc tag get none.
-if [ "${candidate}" -eq 0 ] &&
-  [ "$(bash "$(dirname "$0")/release_channels.sh" off-scheme "${TAG}")" != "off_scheme=true" ]; then
+else
   LEGS+=$'\npublish-docker.yml|Publish Docker Image|yes|compat-cuda'
 fi
 
@@ -162,9 +160,11 @@ smoke_checks_passed() {
 find_run() {  # workflow-file  run-title -> the newest matching run as JSON, or empty
   # An API error must not read as "this leg never ran": that path issues a real
   # dispatch and would publish a duplicate. --arg, so the title cannot alter the filter.
+  # A leg starts by dispatch or workflow_run; only those runs count.
   gh run list --workflow="$1" --repo "${REPO}" --limit 30 \
-    --json databaseId,status,conclusion,displayTitle \
-    | jq -c --arg title "$2" '[.[] | select(.displayTitle == $title)] | first'
+    --json databaseId,status,conclusion,displayTitle,event \
+    | jq -c --arg title "$2" '[.[] | select(.displayTitle == $title
+        and (.event == "workflow_dispatch" or .event == "workflow_run"))] | first'
 }
 
 # publish.yml refuses when the version is already live on PyPI. That is the goal

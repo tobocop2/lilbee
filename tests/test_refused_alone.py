@@ -170,16 +170,7 @@ class TestACpuRoleIsChargedItsSinglePool:
         spec = PlacementSpec.from_json(CHAT_NAMED_EMBED_CPU)
         inputs = [planning.ModelPlacementInput(WorkerRole.EMBED, 0, est_ram_bytes=2 * GIB)]
         launching = [InstancePlan(role=WorkerRole.EMBED, devices=())]
-        assert (
-            planning._cpu_roles_past_memory(
-                spec,
-                inputs,
-                launching,
-                free=0,
-                unified=False,
-            )[0]
-            == {}
-        )
+        assert planning._cpu_roles_past_memory(spec, inputs, launching, unified=False) == {}
 
     def test_a_chat_role_is_not_scaled_by_the_card_serve_budget(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

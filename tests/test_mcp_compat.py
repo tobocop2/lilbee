@@ -89,7 +89,7 @@ async def test_model_pull_leaves_an_unrelated_value_error_uncaught() -> None:
 async def test_model_pull_accepts_allow_unsupported() -> None:
     seen: dict[str, object] = {}
 
-    def _capture(ref, src, *, on_update, allow_unsupported, cancel=None):
+    def _capture(ref, src, *, on_update, allow_unsupported, cancel=None, report_no_engine=True):
         seen["ref"] = ref
         seen["allow_unsupported"] = allow_unsupported
         from lilbee.app.models import PullResult, PullStatus

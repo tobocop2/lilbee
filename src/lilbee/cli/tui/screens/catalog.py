@@ -53,11 +53,11 @@ from lilbee.catalog.refs import (
     matching_ref,
     repo_key,
 )
-from lilbee.catalog.runnable import hidden_summary
+from lilbee.catalog.runnable import TASK_ROLE, hidden_summary
 from lilbee.catalog.types import ModelCompat, ModelFormat, ModelSource, ModelTask
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.app import LilbeeApp
-from lilbee.cli.tui.engine_install_flow import install_then
+from lilbee.cli.tui.engine_install_flow import confirm_and_install, install_then
 from lilbee.cli.tui.format_rows import FormatRow, format_rows
 from lilbee.cli.tui.mount_guard import CallWhileOpen
 from lilbee.cli.tui.screens.catalog_grouping import (
@@ -113,6 +113,7 @@ from lilbee.cli.tui.widgets.top_bars import TopBars
 from lilbee.core.config import cfg
 from lilbee.modelhub.model_manager import RemoteModel, classify_all_remote_models
 from lilbee.providers.fleet.engines.base import EngineName
+from lilbee.providers.roles import WorkerRole
 from lilbee.providers.sdk_backend import PROVIDER_API_KEY_FIELD
 from lilbee.runtime.hardware import FitBudget, chip_for_size, fit_budget
 
@@ -2144,9 +2145,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         self._sort_column = _SORT_CYCLE[(idx + 1) % len(_SORT_CYCLE)]
         self._sort_ascending = True
         self._refresh_list()
-        # mount_all is async; focus the first row after Textual's next
-        # refresh so the filter Input doesn't swallow the next `s` press.
-        self.call_after_refresh(self._focus_list_item, 0)
+        self._focus_list_item(0)
 
     def _select_row(self, row: CatalogRow) -> None:
         """Handle row selection: install, switch model, or open settings."""
@@ -2271,9 +2270,12 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
             self.call_after_refresh(self._focus_tab_cursor)
 
     def _focus_tab_cursor(self) -> None:
-        """Put the cursor on the first result, unless Discover is shown or the filter has focus."""
-        shown = self.query_one("#catalog-tabs", TabbedContent).active
-        if shown != TAB_DISCOVER and not self._search_focused:
+        """Give the shown tab its first cursor, unless its pane has the focus or the filter does."""
+        tabs = self.query_one("#catalog-tabs", TabbedContent)
+        if tabs.active == TAB_DISCOVER or self._search_focused:
+            return
+        # A key can move the cursor before this deferred step runs.
+        if not tabs.get_pane(tabs.active).has_focus_within:
             self._focus_first_result()
 
     def _populate_discover_rails(self) -> None:
@@ -2347,7 +2349,8 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
             if missing is None:
                 self._install_format(picked)
             else:
-                install_then(self.app, missing.name, lambda: self._install_format(picked))
+                retry = partial(self._install_format, picked)
+                install_then(self.app, missing.name, retry, msg.ENGINE_PICK_NOT_SAVED)
 
         self.app.push_screen(FormatPicker(model.display_name, rows), _after_pick)
 
@@ -2386,6 +2389,9 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         """
         refusal = _pull_refusal(model)
         if refusal is None:
+            role = TASK_ROLE.get(model.task)
+            if role is not None and self._offer_or_save_engine(app, model, role):
+                return
             call_from_thread(app, self._enqueue_unless_pending, model)
             return
         if refusal is _PullState.INSTALLED:
@@ -2393,6 +2399,29 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
             return
         text, severity = refusal
         call_from_thread(app, self.notify, text, severity=severity)
+
+    def _offer_or_save_engine(self, app: LilbeeApp, model: CatalogModel, role: WorkerRole) -> bool:
+        """Offer the engine *model* lacks or save the one it needs; True stops the download.
+
+        Runs off the UI thread. The offer runs the install of *model* again after the engine.
+        """
+        declared = engine_service.pull_declared(model)
+        missing = engine_service.engine_to_install(model.pull_ref, role, declared)
+        if missing is not None:
+            retry = partial(self._install_format, model)
+            hint = msg.ENGINE_PICK_NOT_SAVED
+            declined = msg.ENGINE_PICK_NOT_DOWNLOADED
+            call_from_thread(app, confirm_and_install, app, missing, retry, True, hint, declined)
+            return True
+        try:
+            engine_service.save_pick(model.pull_ref, role, declared)
+        except engine_service.EngineNotSavedError as exc:
+            text = f"{exc} {msg.ENGINE_PICK_NOT_SAVED}"
+            call_from_thread(app, self.notify, text, severity="error")
+            return True
+        except engine_service.EngineNotAppliedError as exc:
+            call_from_thread(app, self.notify, str(exc), severity="warning")
+        return False
 
     def _on_chat_ready_changed(self, ready: bool) -> None:
         """Show the first-run welcome only while no chat model resolves."""
@@ -2548,6 +2577,10 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
             removed = get_services().model_manager.remove(delete_ref)
             if removed:
                 call_from_thread(self, self.notify, msg.CATALOG_DELETED.format(name=model_name))
+                if removed.kept_files:
+                    paths = "\n".join(removed.kept_files)
+                    notice = msg.CMD_REMOVE_KEPT_FILES.format(paths=paths)
+                    call_from_thread(self, self.notify, notice, severity="warning")
                 # On the app: the user can leave the catalog while the delete runs.
                 call_from_thread(app, app.models_changed_signal.publish, None)
                 call_from_thread(self, self._fetch_remote_models)
@@ -2555,7 +2588,9 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
                 call_from_thread(
                     self,
                     self.notify,
-                    msg.CATALOG_DELETE_FAILED.format(error=model_name),
+                    msg.CATALOG_DELETE_FAILED.format(
+                        error=msg.CMD_REMOVE_NOT_FOUND.format(name=model_name)
+                    ),
                     severity="error",
                 )
         except Exception as exc:
@@ -2583,8 +2618,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         if target is None:
             return
         self._list_widget.highlighted = target
-        # Reached from call_after_refresh, so it can run after the user has opened
-        # the filter with `/`; taking the cursor back would strand them mid-keystroke.
+        # The filter keeps the focus while the user types in it.
         if self._search_focused:
             return
         self.set_focus(self._list_widget)
@@ -2727,7 +2761,8 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         if self._grid_view:
             grid = self._focused_grid() or self._first_grid_or_none()
             if grid is not None:
-                grid.focus()
+                # A queued focus lets the first cursor step run ahead of it.
+                self.set_focus(grid)
                 grid.action_cursor_down()
         else:
             self._nudge_list(1)
@@ -2738,7 +2773,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         if self._grid_view:
             grid = self._focused_grid() or self._first_grid_or_none()
             if grid is not None:
-                grid.focus()
+                self.set_focus(grid)
                 grid.action_cursor_up()
         else:
             self._nudge_list(-1)

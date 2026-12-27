@@ -28,6 +28,8 @@ Remote providers now run on liter-llm 3. A Bedrock reply that the context window
 
 In the model catalog, a tab that you pick with a number key, `<` or `>` now stays open. Before, if you pressed the key just as the previous tab finished loading, the catalog switched straight back to that tab.
 
+In the model catalog, a key that you press right after you open the Library tab or another model tab now keeps its effect. Before, the cursor could jump back to the first card or row. The same applies to a key that you press right after you sort the list view.
+
 An installed model now stays in the model catalog when the Hugging Face Hub refuses a request or cannot be reached. This applies to the Chat and Library tabs, `GET /api/models/catalog` and the `catalog_browse` MCP tool. When the Hub answers, the row shows the Hub data. Where the Hub gives no size or parameter count, the row shows the figure of the installed copy.
 
 lilbee now ignores letter case in the repo id of a Hugging Face model, as the Hub does. If you installed `Qwen/Qwen3-0.6B-GGUF`, then `qwen/qwen3-0.6b-gguf` names the same model when you select, show, pull or remove it. The file name and the format must still match exactly. In `GET /api/models` and `GET /api/models/catalog`, `installed` is now true for a model that you installed under another letter case of its repo id.

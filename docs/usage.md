@@ -459,12 +459,16 @@ to run at any time.
 
 A stop signal, such as `kill` or the hangup of a closed terminal, makes the TUI,
 `lilbee mcp` and `lilbee acp` stop the engine and exit within 30 seconds. On
-Linux and macOS this also holds when the terminal is gone, with one exception:
-lilbee can miss two signals that arrive at the same moment. Send one more signal
-to end it. A later second signal ends lilbee at once. If an engine needs longer
-to stop, lilbee exits first and the engine ends about a second later. If the exit
-cuts a sync, the next sync does the rest. A TUI that you start with `nohup` keeps
-running when its terminal closes.
+Linux and macOS the TUI also exits when its terminal is gone and no signal
+arrives. A second signal ends lilbee at once, or within 2 seconds if nothing reads
+its error output. Repeated hangups count as one.
+If an engine needs longer to stop, lilbee exits first and the engine ends about a
+second later. If the exit cuts a sync, the next sync does the rest.
+
+A TUI that you start with the hangup signal ignored keeps running when its
+terminal closes. `nohup` ignores that signal, but it also redirects the output,
+and the TUI does not start without a terminal for its output. A TUI in tmux or
+screen keeps running when you detach or close the outer terminal.
 
 ### Choose the engine
 
@@ -746,6 +750,17 @@ lilbee --json reset --yes                      # factory reset (destructive, req
 lilbee --json init [path]                      # create a .lilbee/ in a directory
 ```
 
+`model rm` deletes the files that lilbee downloaded for the model, even when
+another program uses them from the same model cache. It keeps a file with no download
+record, or that changed since the download, and prints its full path (`kept_files` in
+JSON output). Delete a kept file if no other program uses it.
+
+Version 0.6.90 kept no download record. If its model is in the default models folder of
+lilbee, `model rm` deletes what version 0.6.90 deleted. On Linux and macOS a second copy
+can stay in the shared `blobs` folder of the models folder, and the command prints its
+path. If the models folder is another one, or a link to another place, the command deletes
+only the copy that lilbee made and prints where the other files are.
+
 `add` is the most common entry point: files, directories, and URLs all go
 through it, and indexing happens in the same call. Long ops take seconds to
 minutes; the final JSON includes per-file outcomes and counts.
@@ -792,6 +807,19 @@ lilbee --json wiki wipe --yes                  # delete every generated page and
   carries one more warning, with the code `gpu_not_served`, once. The same code
   appears in the engine health warnings when a model runs on the CPU although its
   engine build and this computer have a GPU for it.
+- **Self-check tests the answer.** `lilbee self-check` loads the configured chat
+  and embedding model, each on its own engine. With no configured model it
+  loads an installed GGUF, or downloads a small one. The chat model must name
+  the capital of France in its reply. The embedding model must return a vector
+  of finite values that are not all zero. A chat model that is quantized so far
+  that it cannot answer fails the check.
+- **Self-check exit codes.** The check exits 0 only when each model you asked
+  for was tested: chat, and embedding unless you pass `--skip-embedding`. It
+  exits 1 when a test fails, when a configured model is not installed, or when
+  no installed engine runs it. The message gives the reason and the command that
+  repairs it, and `--json` lists the role under `skipped`. The check covers
+  local models only. If the configured model runs on a remote service, the check
+  says so, tests a local model instead, and exits with the result of that test.
 - **Self-check names the device.** `lilbee self-check` prints where each model
   runs: on the GPU with its layer count, partly on the GPU, on the CPU, or not
   known. It says GPU only when the engine reports it. The check fails when the
@@ -1502,6 +1530,10 @@ help text, and a column per surface saying whether the TUI, MCP, HTTP API, or
 CLI can change it. It is generated from lilbee's own configuration fields, so it
 never drifts from the code.
 
+To use a Hugging Face mirror, set `HF_ENDPOINT` to its address before you start
+lilbee. The model catalog, the model downloads and `lilbee self-check` then use
+the mirror, and your Hugging Face token, if you have one, goes to the mirror too.
+
 ## Optional extras
 
 Extras exist only on a `pip` or `uv` install. If you installed a bundled build
@@ -1891,6 +1923,14 @@ Lower `system_memory_reserve_gb` on a machine with a lot of RAM and nothing else
 running, if a model that offloads to host memory is being refused.
 
 Both are writable at runtime through `/settings`, `lilbee settings set`, and MCP.
+
+**If a model needs more memory than is free:** lilbee starts it and warns you.
+The warning names the model, what the start needs and what is free. Close other
+programs or use a smaller model if it swaps or runs slowly. `lilbee ask` shows
+the warning before the model loads, and the terminal app shows it while the
+engine loads. The server writes it to its log. On a running server,
+`GET /api/placement` and
+the MCP placement tools list each such role in `low_memory`.
 
 **If a model is refused for memory it looks like it should have:** run
 `lilbee placement preview` to see what the planner budgeted. Each role row shows

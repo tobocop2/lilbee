@@ -910,7 +910,7 @@ class TestFetchHfModels:
         client.fetch_models()
         client.fetch_models(fmt=ModelFormat.MLX, search="qwen")
         (url, kwargs), (_, mlx_kwargs) = seen
-        assert url == _hf_client.HF_API_URL
+        assert url == "https://huggingface.co/api/models"
         assert kwargs["timeout"] == _hf_client.DEFAULT_TIMEOUT
         assert kwargs["headers"] == {"Authorization": "Bearer tok"}
         params = kwargs["params"]

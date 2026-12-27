@@ -500,7 +500,7 @@ def test_a_lost_fleet_forgets_its_load_failures_and_memory_reading_before_the_bu
     monkeypatch,
 ) -> None:
     fleet = _Fleet(monkeypatch)
-    fleet.provider._warm_errors[EMBED] = "unknown model architecture"
+    fleet.provider._warm_errors[EMBED] = ProviderError("unknown model architecture")
     order: list[str] = []
     monkeypatch.setattr(planning_mod, "clear_plan_probe", lambda: order.append("cleared"))
     fleet.on_build = lambda: order.append("build")

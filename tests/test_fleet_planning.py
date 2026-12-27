@@ -40,7 +40,14 @@ from lilbee.providers.fleet.placement import (
 )
 from lilbee.providers.fleet.vram import GgufVramEstimate
 from lilbee.providers.roles import EngineBackend, RerankMode, RoleTarget, WorkerRole
-from tests._fleet_engines import CardEngine, Role, cards_of, engines_for_all_roles, prepare_host
+from tests._fleet_engines import (
+    CardEngine,
+    Role,
+    cards_of,
+    engines_for_all_roles,
+    loader_card,
+    prepare_host,
+)
 from tests._gguf_fixture import GGUF_MAGIC
 from tests._safetensors import safetensors_bytes
 from tests._stated_sizes import state_size
@@ -3239,8 +3246,8 @@ class TestBuildFleetWiring:
             llama_mod, "probe_devices", lambda _binary: DeviceProbe([], "", spoke_protocol=False)
         )
         monkeypatch.setattr(
-            "lilbee.providers.fleet.gpu_select.enumerate_gpu_vram",
-            lambda: [(0, 24 * _GB, 20 * _GB)],
+            "lilbee.providers.fleet.gpu_select._enumerate_vulkan_devices",
+            lambda: [loader_card(0, 24 * _GB, free=20 * _GB)],
         )
         seen: dict[str, list] = {}
         monkeypatch.setattr(
@@ -3367,7 +3374,9 @@ class TestResolveDevicesProbeFailureWarning:
             "lilbee.providers.fleet.gpu_hardware.installed_gpu_vendor_ids",
             lambda: frozenset({0x10DE}),
         )
-        monkeypatch.setattr("lilbee.providers.fleet.gpu_select.enumerate_gpu_vram", lambda: [])
+        monkeypatch.setattr(
+            "lilbee.providers.fleet.gpu_select._enumerate_vulkan_devices", lambda: []
+        )
         with caplog.at_level("WARNING", logger=planning_mod.__name__):
             devices = planning_mod.resolve_devices(Path("/bin/llama-server"), engine=LLAMA)
         assert devices == []
@@ -3382,7 +3391,9 @@ class TestResolveDevicesProbeFailureWarning:
         monkeypatch.setattr(
             "lilbee.providers.fleet.gpu_hardware.installed_gpu_vendor_ids", frozenset
         )
-        monkeypatch.setattr("lilbee.providers.fleet.gpu_select.enumerate_gpu_vram", lambda: [])
+        monkeypatch.setattr(
+            "lilbee.providers.fleet.gpu_select._enumerate_vulkan_devices", lambda: []
+        )
         with caplog.at_level("WARNING", logger=planning_mod.__name__):
             planning_mod.resolve_devices(Path("/bin/llama-server"), engine=LLAMA)
         assert not any("shared-memory mode" in record.message for record in caplog.records)
@@ -3454,7 +3465,9 @@ class TestResolveDevicesProbeFailureWarning:
         )
         monkeypatch.setattr("lilbee.providers.model_cache.has_nvidia_gpu", lambda: True)
         monkeypatch.setattr(cuda_runtime, "_links_cuda_runtime", lambda *_a: True)
-        monkeypatch.setattr(gpu_select, "enumerate_gpu_vram", lambda: [(0, 8 * _GB, 8 * _GB)])
+        monkeypatch.setattr(
+            gpu_select, "_enumerate_vulkan_devices", lambda: [loader_card(0, 8 * _GB)]
+        )
         monkeypatch.setattr(gpu_select, "integrated_vulkan_indices", frozenset)
 
         devices = planning_mod.resolve_devices(Path("/bin/llama-server"), engine=LLAMA)
@@ -3473,7 +3486,9 @@ class TestResolveDevicesProbeFailureWarning:
             raise AssertionError("Vulkan fallback must not run after a probe timeout")
 
         monkeypatch.setattr(llama_mod, "probe_devices", _wedged)
-        monkeypatch.setattr("lilbee.providers.fleet.gpu_select.enumerate_gpu_vram", _must_not_run)
+        monkeypatch.setattr(
+            "lilbee.providers.fleet.gpu_select._enumerate_vulkan_devices", _must_not_run
+        )
         with pytest.raises(ProviderError, match="did not respond"):
             planning_mod.resolve_devices(Path("/bin/llama-server"), engine=LLAMA)
 
@@ -5723,7 +5738,9 @@ def test_engine_reporting_no_devices_is_believed_over_the_host_loader(monkeypatc
         "lilbee.providers.fleet.cuda_runtime.assert_cuda_devices_usable", lambda *_a: None
     )
     # The host loader can see a GPU; the engine still cannot use it.
-    monkeypatch.setattr(gpu_select, "enumerate_gpu_vram", lambda: [(0, 8 * 10**9, 8 * 10**9)])
+    monkeypatch.setattr(
+        gpu_select, "_enumerate_vulkan_devices", lambda: [loader_card(0, 8 * 10**9)]
+    )
 
     assert planning_mod.resolve_devices(_Path("/fake/llama-server"), engine=LLAMA) == []
 
@@ -5747,7 +5764,9 @@ def test_a_probe_that_could_not_run_still_falls_back(monkeypatch) -> None:
     monkeypatch.setattr(
         "lilbee.providers.fleet.cuda_runtime.assert_cuda_devices_usable", lambda *_a: None
     )
-    monkeypatch.setattr(gpu_select, "enumerate_gpu_vram", lambda: [(0, 8 * 10**9, 8 * 10**9)])
+    monkeypatch.setattr(
+        gpu_select, "_enumerate_vulkan_devices", lambda: [loader_card(0, 8 * 10**9)]
+    )
     monkeypatch.setattr(gpu_select, "integrated_vulkan_indices", frozenset)
 
     devices = planning_mod.resolve_devices(_Path("/fake/llama-server"), engine=LLAMA)
@@ -5767,7 +5786,9 @@ def test_a_build_without_list_devices_falls_back_to_the_host_loader(
     )
     engine.chmod(0o755)
     monkeypatch.setattr(planning_mod.model_cache, "has_nvidia_gpu", lambda: False)
-    monkeypatch.setattr(gpu_select, "enumerate_gpu_vram", lambda: [(0, 8 * 10**9, 8 * 10**9)])
+    monkeypatch.setattr(
+        gpu_select, "_enumerate_vulkan_devices", lambda: [loader_card(0, 8 * 10**9)]
+    )
     monkeypatch.setattr(gpu_select, "integrated_vulkan_indices", frozenset)
 
     with caplog.at_level("WARNING"):
@@ -5785,7 +5806,9 @@ def test_an_engine_with_no_device_listing_gets_no_loader_warning(monkeypatch, ca
     from lilbee.providers.fleet import gpu_select
     from lilbee.providers.fleet.engines.ik_llama import IK_LLAMA
 
-    monkeypatch.setattr(gpu_select, "enumerate_gpu_vram", lambda: [(0, 8 * 10**9, 8 * 10**9)])
+    monkeypatch.setattr(
+        gpu_select, "_enumerate_vulkan_devices", lambda: [loader_card(0, 8 * 10**9)]
+    )
     monkeypatch.setattr(gpu_select, "integrated_vulkan_indices", frozenset)
 
     with caplog.at_level("WARNING"):
@@ -5819,7 +5842,9 @@ def test_an_engine_that_does_not_know_the_flag_still_reaches_the_fallback(monkey
     monkeypatch.setattr(
         "lilbee.providers.fleet.cuda_runtime.assert_cuda_devices_usable", lambda *_a: None
     )
-    monkeypatch.setattr(gpu_select, "enumerate_gpu_vram", lambda: [(0, 8 * 10**9, 8 * 10**9)])
+    monkeypatch.setattr(
+        gpu_select, "_enumerate_vulkan_devices", lambda: [loader_card(0, 8 * 10**9)]
+    )
     monkeypatch.setattr(gpu_select, "integrated_vulkan_indices", frozenset)
 
     devices = planning_mod.resolve_devices(_Path("/fake/llama-server"), engine=LLAMA)
@@ -5968,7 +5993,9 @@ class TestLoaderDerivedDevicesAreSizedAgainstButNeverPinned:
         )
         monkeypatch.setattr(llama_mod, "probe_devices", lambda _b: probe)
         monkeypatch.setattr(planning_mod.model_cache, "has_nvidia_gpu", lambda: False)
-        monkeypatch.setattr(gpu_select, "enumerate_gpu_vram", lambda: [(1, 8 * _GB, 8 * _GB)])
+        monkeypatch.setattr(
+            gpu_select, "_enumerate_vulkan_devices", lambda: [loader_card(1, 8 * _GB)]
+        )
         monkeypatch.setattr(gpu_select, "integrated_vulkan_indices", frozenset)
 
         devices = planning_mod.resolve_devices(_Path("/fake/llama-server"), engine=LLAMA)
@@ -7567,3 +7594,112 @@ class TestChatProjector:
         monkeypatch.setattr(planning_mod, "vision_mmproj", lambda _r: Path("/m/v.gguf"))
         monkeypatch.setattr(planning_mod, "chat_mmproj", lambda _r: Path("/m/c.gguf"))
         assert planning_mod._role_mmproj(WorkerRole.VISION, "ref") == Path("/m/v.gguf")
+
+
+class TestRoomShortfall:
+    """The check of a plan beside the engine of another instance."""
+
+    _CARD = "CUDA0"
+
+    @staticmethod
+    def _launch(
+        size: int,
+        cards: dict[str, int] | None = None,
+        swap_class: str = "",
+        host: int = 0,
+        host_cache: int = 0,
+    ) -> InstanceLaunch:
+        return InstanceLaunch(
+            role=WorkerRole.CHAT,
+            argv=[],
+            env_overrides={},
+            model="m",
+            est_vram_bytes=size,
+            est_vram_by_device=cards or {},
+            swap_class=swap_class,
+            est_host_bytes=host,
+            est_host_cache_bytes=host_cache,
+        )
+
+    @staticmethod
+    def _probe(monkeypatch, *devices: FleetDevice, free_system: int = 0) -> None:
+        _pin_snapshot(monkeypatch, devices)
+        probes = planning_mod._plan_probe_store._probes
+        probes[LLAMA.name] = replace(probes[LLAMA.name], free_system=free_system)
+
+    def _short(self, launches, unloaded=()):
+        return planning_mod.room_shortfall(launches, unloaded, {WorkerRole.EMBED: LLAMA})
+
+    def test_a_card_holds_what_exactly_fits_and_no_more(self, monkeypatch):
+        self._probe(monkeypatch, FleetDevice("CUDA", 0, "gpu", 1000, 500), free_system=1)
+        assert self._short([self._launch(500, {self._CARD: 500})]) is None
+        short = self._short([self._launch(501, {self._CARD: 501})])
+        assert short == planning_mod.RoomShortfall(needed=501, free=500)
+
+    def test_the_host_bytes_of_a_launch_on_a_card_need_system_memory(self, monkeypatch):
+        card = FleetDevice("CUDA", 0, "gpu", 1000, 500)
+        launch = self._launch(500, {self._CARD: 500}, host=300, host_cache=9000)
+        self._probe(monkeypatch, card, free_system=300)
+        assert self._short([launch]) is None
+        self._probe(monkeypatch, card, free_system=299)
+        assert self._short([launch]) == planning_mod.RoomShortfall(needed=300, free=299)
+
+    def test_the_host_bytes_that_the_other_engine_still_loads_take_their_room(self, monkeypatch):
+        self._probe(monkeypatch, FleetDevice("CUDA", 0, "gpu", 1000, 500), free_system=500)
+        other = [self._launch(1, {self._CARD: 1}, host=300)]
+        assert self._short([self._launch(200)], other) is None
+        short = self._short([self._launch(201)], other)
+        assert short == planning_mod.RoomShortfall(needed=201, free=200)
+
+    def test_shared_memory_is_charged_once(self, monkeypatch):
+        shared = FleetDevice("Metal", 0, "gpu", 1000, 5000, unified=True)
+        self._probe(monkeypatch, shared, free_system=700)
+        assert self._short([self._launch(700, {"Metal0": 700}, host=300)]) is None
+
+    def test_the_models_that_the_other_engine_still_loads_take_their_room(self, monkeypatch):
+        self._probe(monkeypatch, FleetDevice("CUDA", 0, "gpu", 1000, 500))
+        other = [self._launch(200, {self._CARD: 200})]
+        assert self._short([self._launch(300, {self._CARD: 300})], other) is None
+        short = self._short([self._launch(301, {self._CARD: 301})], other)
+        assert short == planning_mod.RoomShortfall(needed=301, free=300)
+        full = [self._launch(900, {self._CARD: 900})]
+        crowded = self._short([self._launch(1, {self._CARD: 1})], full)
+        assert crowded == planning_mod.RoomShortfall(needed=1, free=0)
+
+    @pytest.mark.parametrize("cards", [{}, {"Metal0": 700}], ids=["host", "shared-memory-card"])
+    def test_a_launch_without_a_card_of_its_own_needs_system_memory(self, monkeypatch, cards):
+        shared = FleetDevice("Metal", 0, "gpu", 1000, 5000, unified=True)
+        self._probe(monkeypatch, shared, free_system=600)
+        short = self._short([self._launch(700, cards)])
+        assert short == planning_mod.RoomShortfall(needed=700, free=600)
+
+    def test_classes_that_evict_each_other_need_only_the_largest(self, monkeypatch):
+        self._probe(monkeypatch, free_system=600)
+        launches = [
+            self._launch(100),
+            self._launch(300, swap_class="0"),
+            self._launch(200, swap_class="0"),
+            self._launch(400, swap_class="1"),
+        ]
+        assert self._short(launches) is None
+        self._probe(monkeypatch, free_system=599)
+        assert self._short(launches) == planning_mod.RoomShortfall(needed=600, free=599)
+
+    def test_a_full_card_holds_nothing_more(self, monkeypatch):
+        self._probe(monkeypatch, FleetDevice("CUDA", 0, "gpu", 1000, 0), free_system=5000)
+        short = self._short([self._launch(700, {self._CARD: 700})])
+        assert short == planning_mod.RoomShortfall(needed=700, free=0)
+
+    def test_full_system_memory_holds_nothing_more(self, monkeypatch):
+        self._probe(monkeypatch, free_system=0)
+        assert self._short([self._launch(9)]) == planning_mod.RoomShortfall(needed=9, free=0)
+
+    def test_a_card_that_the_snapshot_does_not_hold_is_not_checked(self, monkeypatch):
+        self._probe(monkeypatch, FleetDevice("CUDA", 0, "gpu", 1000, 500), free_system=500)
+        absent = {"CUDA1": 900}
+        assert self._short([self._launch(900, absent)], [self._launch(900, absent)]) is None
+
+    def test_with_no_snapshot_nothing_is_checked(self, monkeypatch):
+        self._probe(monkeypatch, FleetDevice("CUDA", 0, "gpu", 1000, 0), free_system=0)
+        planning_mod.clear_plan_probe()
+        assert self._short([self._launch(700, {self._CARD: 700}), self._launch(9)]) is None

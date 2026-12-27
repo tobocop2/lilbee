@@ -120,7 +120,7 @@ def _phase(provider: FleetProvider) -> WarmPhase | None:
 
 def _owns_a_fresh_warm(provider: FleetProvider) -> bool:
     with provider._lazy_warm_scope():
-        pass
+        provider._load_answered(WorkerRole.CHAT, cfg.chat_model)  # as the real client reports it
     return _phase(provider) is WarmPhase.READY
 
 

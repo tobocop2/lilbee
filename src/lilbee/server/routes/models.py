@@ -182,6 +182,9 @@ async def models_delete_route(
 ) -> ModelsDeleteResponse:
     """Delete a model from the specified source.
 
+    The files that lilbee downloaded for it go, even when another program uses
+    them. ``kept_files`` holds the full path of each file that stays.
+
     The ref holds slashes (``org/repo/model.gguf``), so the path parameter spans
     segments; Litestar hands it over with a leading slash, which is dropped here.
     """

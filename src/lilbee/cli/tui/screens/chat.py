@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from pydantic import ValidationError
 from rich.rule import Rule
@@ -133,9 +133,11 @@ from lilbee.data.store import (
     SearchScope,
     scope_to_chunk_type,
 )
+from lilbee.providers.added_servers import added_server_ref
 from lilbee.providers.base import is_header_safe
 from lilbee.providers.fleet.devices import DLL_MISSING_LEAD
 from lilbee.providers.roles import WorkerRole
+from lilbee.providers.server_registry import route_for
 from lilbee.providers.warm_progress import WarmPhase, WarmProgress
 from lilbee.retrieval.embedder import is_model_available
 from lilbee.retrieval.query import ChatMessage
@@ -264,6 +266,13 @@ def _engine_status_text(snapshot: WarmProgress) -> str:
 
 
 _SETTING_TYPE_HINTS: dict[type, str] = {int: "a whole number", float: "a number"}
+
+
+def _served_by_added_server(model_ref: str) -> bool:
+    """Whether an added server with the chat role is what *model_ref* names; no request."""
+    ref = added_server_ref(model_ref)
+    route = None if ref is None else route_for(ref.provider)
+    return route is not None and WorkerRole.CHAT in route.roles
 
 
 def _stream_error_text(exc: Exception) -> str:
@@ -576,6 +585,7 @@ class ChatScreen(Screen[None]):
         # The warm tip is worth one toast per session, on the first prompt that
         # has to wait out a cold engine load.
         self._warm_tip_shown: bool = False
+        self._low_memory_told: set[tuple[WorkerRole, str]] = set()
         # The latest turn's question; a context boundary mounts above it, never
         # after it. Outlives its turn: the next send overwrites it and a reset
         # clears it.
@@ -661,7 +671,11 @@ class ChatScreen(Screen[None]):
         from lilbee.app.placement import chat_warm_error, wait_chat_ready
 
         worker = _get_worker()
-        wait_chat_ready(should_abort=lambda: worker.is_cancelled or chat_warm_error() is not None)
+        wait_chat_ready(
+            on_progress=lambda _snapshot: self._tell_low_memory(),
+            should_abort=lambda: worker.is_cancelled or chat_warm_error() is not None,
+        )
+        self._tell_low_memory()
         if worker.is_cancelled:
             return
         failed = chat_warm_error() is not None
@@ -1658,8 +1672,13 @@ class ChatScreen(Screen[None]):
     def _cmd_model(self, args: str) -> None:
         if args:
             from lilbee.catalog.formatting import display_label_for_ref
+            from lilbee.cli.tui.widgets.model_pick import offer_missing_engine
 
-            apply_active_model(self.app, "chat_model", args)
+            retry = partial(self._cmd_model, args)
+            if offer_missing_engine(cast(LilbeeApp, self.app), "chat_model", args, retry):
+                return
+            if apply_active_model(self.app, "chat_model", args) is None:
+                return
             self.app.title = msg.app_title(cfg.chat_model)
             self.notify(
                 msg.CMD_MODEL_SET.format(name=display_label_for_ref(cfg.chat_model)),
@@ -1687,17 +1706,25 @@ class ChatScreen(Screen[None]):
         try:
             # The remove call is the only check: a pre-check would answer
             # "installed?" a second way and disagree with `lilbee model rm`.
-            if mgr.remove(name):
+            removed = mgr.remove(name)
+            if removed:
                 call_from_thread(self, self.notify, msg.CMD_REMOVE_SUCCESS.format(name=name))
+                if removed.kept_files:
+                    paths = "\n".join(removed.kept_files)
+                    notice = msg.CMD_REMOVE_KEPT_FILES.format(paths=paths)
+                    call_from_thread(self, self.notify, notice, severity="warning")
                 call_from_thread(self, self.app.models_changed_signal.publish, None)
             else:
                 call_from_thread(
                     self, self.notify, msg.CMD_REMOVE_NOT_FOUND.format(name=name), severity="error"
                 )
-        except Exception:
+        except Exception as exc:
             log.warning("Remove failed for %s", name, exc_info=True)
             call_from_thread(
-                self, self.notify, msg.CMD_REMOVE_FAILED.format(name=name), severity="error"
+                self,
+                self.notify,
+                msg.CMD_REMOVE_FAILED.format(name=name, error=exc),
+                severity="error",
             )
 
     def _cmd_preset(self, args: str) -> None:
@@ -2212,7 +2239,7 @@ class ChatScreen(Screen[None]):
         """
         if not model_ref or model_ref == cfg.chat_model:
             return
-        if get_services().registry.is_installed(model_ref):
+        if get_services().registry.is_installed(model_ref) or _served_by_added_server(model_ref):
             apply_active_model(self.app, "chat_model", model_ref)
         else:
             self.notify(
@@ -2349,6 +2376,7 @@ class ChatScreen(Screen[None]):
         widget = turn.widget
 
         def _paint(snapshot: WarmProgress) -> None:
+            self._tell_low_memory()
             with contextlib.suppress(Exception):
                 call_from_thread(self, widget.set_thinking_status, _engine_status_text(snapshot))
 
@@ -2357,7 +2385,9 @@ class ChatScreen(Screen[None]):
         # for many seconds, and a bare scanner reads as a hang.
         with contextlib.suppress(Exception):
             call_from_thread(self, widget.set_thinking_status, msg.ENGINE_WARMING)
-        if wait_chat_ready(on_progress=_paint, should_abort=lambda: self._turn_stopped(turn)):
+        ready = wait_chat_ready(on_progress=_paint, should_abort=lambda: self._turn_stopped(turn))
+        self._tell_low_memory()
+        if ready:
             with contextlib.suppress(Exception):
                 call_from_thread(self, widget.set_thinking_status, "")
             for notice in size_unknown_notices(WorkerRole.CHAT):
@@ -2375,6 +2405,15 @@ class ChatScreen(Screen[None]):
         with contextlib.suppress(Exception):
             call_from_thread(self, widget.append_content, text)
         return False
+
+    def _tell_low_memory(self) -> None:
+        """Toast each role and model short of memory once. Worker thread."""
+        from lilbee.app.placement import low_memory_roles
+
+        for short in low_memory_roles():
+            if (short.role, short.model) not in self._low_memory_told:
+                self._low_memory_told.add((short.role, short.model))
+                call_from_thread(self, self.notify, short.notice, severity="warning")
 
     def _show_warm_tip_once(self) -> None:
         """Toast the keep-warm tip on the session's first cold-engine wait. Worker thread."""
@@ -2494,26 +2533,29 @@ class ChatScreen(Screen[None]):
                 call_from_thread(self, widget.append_content, "".join(content_buf))
                 content_buf.clear()
 
-        for token in stream:
-            if self._turn_stopped(turn):
-                break
-            try:
-                if isinstance(token, RetrievalNotice):
-                    self._show_retrieval_notice(widget, token)
-                    continue
-                if isinstance(token, AnswerSources):
-                    # Shown under the answer, saved beside it: never part of its text.
-                    turn.source_refs = token.refs()
-                    # The links resolve here, on the worker: a wiki source reads the store.
-                    urls = source_file_urls(turn.source_refs)
-                    call_from_thread(self, widget.show_sources, turn.source_refs, urls)
-                    continue
-                self._buffer_token(token, reason_buf, content_buf, response_parts)
-                self._maybe_flush(flush, timings)
-            except Exception:
-                break  # App shutting down (Ctrl-C) -- stop streaming
-        with contextlib.suppress(Exception):
-            flush()
+        try:
+            for token in stream:
+                if self._turn_stopped(turn):
+                    break
+                try:
+                    if isinstance(token, RetrievalNotice):
+                        self._show_retrieval_notice(widget, token)
+                        continue
+                    if isinstance(token, AnswerSources):
+                        # Shown under the answer, saved beside it: never part of its text.
+                        turn.source_refs = token.refs()
+                        # The links resolve here, on the worker: a wiki source reads the store.
+                        urls = source_file_urls(turn.source_refs)
+                        call_from_thread(self, widget.show_sources, turn.source_refs, urls)
+                        continue
+                    self._buffer_token(token, reason_buf, content_buf, response_parts)
+                    self._maybe_flush(flush, timings)
+                except Exception:
+                    break  # App shutting down (Ctrl-C) -- stop streaming
+        finally:
+            # A stream that raises still shows the text that came before the error.
+            with contextlib.suppress(Exception):
+                flush()
 
     def _show_retrieval_notice(self, widget: Any, notice: RetrievalNotice) -> None:
         """Show the rewritten query in the status row and a toast for each failed search step."""
@@ -2989,7 +3031,11 @@ class ChatScreen(Screen[None]):
         try:
             get_services().reload_role(WorkerRole.CHAT, wait=True)
             request_engine_warm()
-            ready = wait_chat_ready(should_abort=lambda: worker.is_cancelled)
+            ready = wait_chat_ready(
+                on_progress=lambda _snapshot: self._tell_low_memory(),
+                should_abort=lambda: worker.is_cancelled,
+            )
+            self._tell_low_memory()
         except Exception as exc:  # any reload failure becomes a toast, never a crash
             call_from_thread(self, self._on_model_swap_failed, str(exc))
             return

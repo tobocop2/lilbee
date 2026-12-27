@@ -49,6 +49,7 @@ def _installed(ref: str, task: ModelTask) -> mock.MagicMock:
     entry.ref = ref
     entry.hf_repo = ref
     entry.task = task
+    entry.disk_size_bytes = 1024
     return entry
 
 
@@ -175,6 +176,7 @@ def test_canonicalize_embedding_skips_installed_chat_model():
     embed_entry = mock.MagicMock()
     embed_entry.ref = "test/installed-embed"
     embed_entry.task = ModelTask.EMBEDDING
+    embed_entry.disk_size_bytes = 1024
     with mock.patch("lilbee.modelhub.model_manager.validation.ModelRegistry") as registry_cls:
         _holding(registry_cls, [chat_entry, embed_entry])
         canon = canonicalize_embedding_model()
@@ -588,17 +590,17 @@ def test_a_substitute_must_be_loadable_for_the_role_of_the_task(
     from lilbee.modelhub.install_state import InstallState
     from lilbee.modelhub.model_manager import validation
 
-    manifest = mock.Mock(task=task, ref="org/some-model")
+    manifest = mock.Mock(task=task, ref="org/some-model", disk_size_bytes=1)
     monkeypatch.setattr(
         validation, "ModelRegistry", lambda *_: mock.Mock(list_installed=lambda: [manifest])
     )
     monkeypatch.setattr(validation, "install_state", lambda *_: InstallState.REGISTERED)
     asked: list[str] = []
 
-    def _loadable(refs: list[str], asked_role: object) -> list[str]:
+    def _has_engine(_config: object, _ref: str, asked_role: object) -> bool:
         asked.append(str(asked_role))
-        return refs
+        return True
 
-    monkeypatch.setattr(validation, "loadable_refs", _loadable)
-    assert validation._first_installed_local_ref(task) == "org/some-model"
+    monkeypatch.setattr("lilbee.app.engine_choice.has_engine", _has_engine)
+    assert validation._best_installed_local_ref(task) == "org/some-model"
     assert asked == [role]

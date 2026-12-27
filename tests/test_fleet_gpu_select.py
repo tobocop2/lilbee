@@ -35,14 +35,13 @@ def test_vulkan_properties_struct_matches_the_driver_abi() -> None:
     assert ctypes.sizeof(props) == 824
 
 
-def test_enumerate_gpu_vram_omits_software_rasterizers(monkeypatch) -> None:
+def test_the_adapter_list_omits_software_rasterizers(monkeypatch) -> None:
     """The exact shape seen on an Intel Iris Xe laptop with mesa installed.
 
     llvmpipe reports system RAM as device memory, so beside an iGPU that shares
     the same RAM the two are identical by size and only the device type tells
     them apart. This enumeration is the fallback the placement path uses when
-    the engine's --list-devices reports nothing, and it drops names, so a
-    name-based filter downstream cannot see the rasterizer at all.
+    the engine's --list-devices reports nothing.
     """
     from lilbee.providers.fleet import gpu_select
 
@@ -59,7 +58,7 @@ def test_enumerate_gpu_vram_omits_software_rasterizers(monkeypatch) -> None:
             ),
         ],
     )
-    assert gpu_select.enumerate_gpu_vram() == [(0, fifteen_gib, fifteen_gib)]
+    assert [d.index for d in gpu_select.vulkan_adapters_of(None)] == [0]
 
 
 def test_rasterizer_first_keeps_the_real_gpu_at_its_own_index(monkeypatch) -> None:
@@ -85,7 +84,7 @@ def test_rasterizer_first_keeps_the_real_gpu_at_its_own_index(monkeypatch) -> No
         ],
     )
 
-    assert gpu_select.enumerate_gpu_vram() == [(1, fifteen_gib, fifteen_gib)]
+    assert [d.index for d in gpu_select.vulkan_adapters_of(None)] == [1]
 
 
 def test_paravirtual_adapters_are_not_offered_to_placement() -> None:
@@ -108,7 +107,7 @@ def test_paravirtual_adapters_are_not_offered_to_placement() -> None:
         ),
     ]
     with mock.patch.object(gpu_select, "_enumerate_vulkan_devices", lambda: devices):
-        assert gpu_select.enumerate_gpu_vram() == [(1, 24 * gib, 24 * gib)]
+        assert [d.index for d in gpu_select.vulkan_adapters_of(None)] == [1]
 
 
 def test_integrated_index_probe_runs_once_per_process(monkeypatch) -> None:

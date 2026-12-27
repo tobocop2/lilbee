@@ -57,6 +57,8 @@ from lilbee.core.config.enums import CrawlRenderMode, OcrMode
 from lilbee.crawler import CRAWLER_MISSING_MESSAGE
 from lilbee.data.store import Store
 from lilbee.modelhub.model_manager import RemoteModel
+from lilbee.modelhub.registry import RemovedModel
+from lilbee.providers.roles import RoleState
 from lilbee.runtime import splash as splash_mod
 from lilbee.runtime.cancellation import TaskCancelledError
 from lilbee.runtime.progress import EventType, WikiPageEvent, WikiPhase, WikiPhaseEvent
@@ -586,10 +588,9 @@ async def test_status_screen_shows_one_scanned_pages_line(
 
 async def test_status_screen_config_pills_render(mock_svc):
     app = StatusTestApp()
-    async with app.run_test(size=(120, 40)) as _pilot:
+    async with app.run_test(size=(120, 40)) as pilot:
         info = app.screen.query_one("#config-info", Static)
-        rendered = str(info.render())
-        assert "loaded" in rendered or "not set" in rendered
+        assert await wait_until(pilot, lambda: "running" in str(info.render()), timeout=5)
 
 
 def _serve_sources(mock_svc, *names: str, total: int | None = None) -> None:
@@ -830,18 +831,31 @@ async def test_status_screen_escape_invokes_switch_view():
             switch.assert_called_once_with("Chat")
 
 
-def test_status_model_pill_truthy():
+@pytest.mark.parametrize(
+    ("state", "shown"),
+    [
+        (RoleState.RUNNING, "running"),
+        (RoleState.NOT_STARTED, "not started"),
+        (RoleState.FAILED, "failed"),
+        (RoleState.NO_ENGINE, "no engine"),
+    ],
+)
+def test_status_model_pill_states_where_the_role_stands(state, shown):
     from lilbee.cli.tui.screens.status import _model_pill
 
-    result = _model_pill("qwen3:8b")
-    assert "loaded" in str(result)
+    assert str(_model_pill("qwen3:8b", state)).strip() == shown
+
+
+def test_status_model_pill_waits_for_the_state():
+    from lilbee.cli.tui.screens.status import _model_pill
+
+    assert _model_pill("qwen3:8b", None) is None
 
 
 def test_status_model_pill_empty():
     from lilbee.cli.tui.screens.status import _model_pill
 
-    result = _model_pill("")
-    assert "not set" in str(result)
+    assert "not set" in str(_model_pill("", None))
 
 
 def test_status_read_chat_arch_success():
@@ -851,7 +865,7 @@ def test_status_read_chat_arch_success():
     with (
         patch(
             "lilbee.providers.engine_params.resolve_model_path",
-            return_value="/fake/path",
+            return_value=Path("/fake/path"),
         ),
         patch(
             "lilbee.providers.fleet.engines.llama.read_gguf_metadata",
@@ -870,7 +884,7 @@ def test_status_read_embed_arch_success():
     with (
         patch(
             "lilbee.providers.engine_params.resolve_model_path",
-            return_value="/fake/path",
+            return_value=Path("/fake/path"),
         ),
         patch(
             "lilbee.providers.gguf_meta.read_gguf_metadata",
@@ -889,7 +903,7 @@ def test_status_read_vision_arch_success():
     with (
         patch(
             "lilbee.providers.engine_params.resolve_model_path",
-            return_value="/fake/path",
+            return_value=Path("/fake/path"),
         ),
         patch(
             "lilbee.providers.gguf_meta.find_mmproj_for_model",
@@ -7075,7 +7089,7 @@ async def test_catalog_delete_second_press_confirms():
         ):
             mock_mgr.return_value.model_manager.is_installed.return_value = True
             mock_mgr.return_value.model_manager.list_installed.return_value = []
-            mock_mgr.return_value.model_manager.remove.return_value = True
+            mock_mgr.return_value.model_manager.remove.return_value = RemovedModel(0)
             screen = CatalogScreen()
             app.push_screen(screen)
             await _pilot.pause()
@@ -7312,8 +7326,8 @@ async def test_chat_slash_remove_no_args():
             assert "Usage" in mock_notify.call_args[0][0]
 
 
-async def test_chat_slash_remove_deletes_an_unregistered_gguf(tmp_path):
-    """One remove call decides, so /remove sweeps a loose GGUF like `lilbee model rm`."""
+async def test_chat_slash_remove_leaves_an_unregistered_gguf(tmp_path):
+    """A file that no record names is not a model lilbee installed."""
     from lilbee.cli.tui import messages as msg
     from lilbee.modelhub.model_manager import ModelManager
 
@@ -7342,8 +7356,8 @@ async def test_chat_slash_remove_deletes_an_unregistered_gguf(tmp_path):
                 await _pilot.pause()
             await _pilot.pause()
 
-    assert mock_notify.call_args.args[0] == msg.CMD_REMOVE_SUCCESS.format(name="llama3-8b.gguf")
-    assert not stray.exists()
+    assert mock_notify.call_args.args[0] == msg.CMD_REMOVE_NOT_FOUND.format(name="llama3-8b.gguf")
+    assert stray.exists()
 
 
 async def test_chat_slash_remove_success():
@@ -7356,7 +7370,7 @@ async def test_chat_slash_remove_success():
             patch.object(app.screen, "notify") as mock_notify,
             patch.object(app.models_changed_signal, "publish") as publish,
         ):
-            mock_mgr.return_value.model_manager.remove.return_value = True
+            mock_mgr.return_value.model_manager.remove.return_value = RemovedModel(0)
             app.screen._handle_slash("/remove some-model:latest")
             while app.screen.workers:
                 await _pilot.pause()
@@ -7401,7 +7415,8 @@ async def test_chat_slash_remove_failed():
             while app.screen.workers:
                 await _pilot.pause()
             await _pilot.pause()
-    assert mock_notify.call_args.args[0] == msg.CMD_REMOVE_FAILED.format(name="some-model:latest")
+    expected = msg.CMD_REMOVE_FAILED.format(name="some-model:latest", error="disk gone")
+    assert mock_notify.call_args.args[0] == expected
 
 
 async def test_cmd_add_error_in_background(tmp_path):
@@ -12122,6 +12137,7 @@ async def test_catalog_get_highlighted_catalog_name():
 
 async def test_catalog_run_delete_success():
     """_run_delete success path notifies and refreshes."""
+    from lilbee.cli.tui import messages as msg
     from lilbee.cli.tui.screens.catalog import CatalogScreen
 
     app = CatalogTestApp()
@@ -12133,20 +12149,26 @@ async def test_catalog_run_delete_success():
             screen._active_tab_id_cache = "chat"
             screen._refresh_view = lambda: None  # type: ignore[method-assign]
             mock_mgr = MagicMock()
-            mock_mgr.remove.return_value = True
-            with patch(
-                "lilbee.cli.tui.screens.catalog.get_services",
-                return_value=MagicMock(model_manager=mock_mgr),
+            mock_mgr.remove.return_value = RemovedModel(0, ("/m/a.gguf", "/m/b.gguf"))
+            with (
+                patch(
+                    "lilbee.cli.tui.screens.catalog.get_services",
+                    return_value=MagicMock(model_manager=mock_mgr),
+                ),
+                patch.object(screen, "notify") as notify,
             ):
                 screen._run_delete("test:latest")
                 await _pilot.pause()
                 while screen.workers:
                     await _pilot.pause()
                 mock_mgr.remove.assert_called_once_with("test:latest")
+            kept = msg.CMD_REMOVE_KEPT_FILES.format(paths="/m/a.gguf\n/m/b.gguf")
+            assert kept in [c.args[0] for c in notify.call_args_list]
 
 
 async def test_catalog_run_delete_failure():
     """_run_delete when remove returns False notifies error."""
+    from lilbee.cli.tui import messages as msg
     from lilbee.cli.tui.screens.catalog import CatalogScreen
 
     app = CatalogTestApp()
@@ -12159,15 +12181,20 @@ async def test_catalog_run_delete_failure():
             screen._refresh_view = lambda: None  # type: ignore[method-assign]
             mock_mgr = MagicMock()
             mock_mgr.remove.return_value = False
-            with patch(
-                "lilbee.cli.tui.screens.catalog.get_services",
-                return_value=MagicMock(model_manager=mock_mgr),
+            with (
+                patch(
+                    "lilbee.cli.tui.screens.catalog.get_services",
+                    return_value=MagicMock(model_manager=mock_mgr),
+                ),
+                patch.object(screen, "notify") as notify,
             ):
                 screen._run_delete("test:latest")
                 await _pilot.pause()
                 while screen.workers:
                     await _pilot.pause()
                 mock_mgr.remove.assert_called_once_with("test:latest")
+            reason = msg.CMD_REMOVE_NOT_FOUND.format(name="test:latest")
+            assert notify.call_args.args[0] == msg.CATALOG_DELETE_FAILED.format(error=reason)
 
 
 async def test_catalog_run_delete_exception():

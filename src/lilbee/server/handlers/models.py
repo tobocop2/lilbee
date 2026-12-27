@@ -14,7 +14,7 @@ from pydantic import BaseModel
 from lilbee.app import engine_service
 from lilbee.app.download_label import pull_wire_fields
 from lilbee.app.models import (
-    adopt_pulled_model,
+    adopted_pull,
     ensure_vision_projector,
     join_warnings,
     list_models_data,
@@ -41,7 +41,7 @@ from lilbee.catalog.refs import (
     model_format,
     repo_key,
 )
-from lilbee.catalog.runnable import hidden_summary
+from lilbee.catalog.runnable import TASK_ROLE, hidden_summary
 from lilbee.catalog.types import (
     CatalogSize,
     CatalogSort,
@@ -54,6 +54,7 @@ from lilbee.core.config import cfg
 from lilbee.modelhub.model_manager import classify_all_remote_models, discover_api_models
 from lilbee.modelhub.model_manager.types import RemoteModel
 from lilbee.modelhub.role_validator import MODEL_FIELD_TO_TASK, validate_model_task_assignment
+from lilbee.providers.added_servers import added_server_ref, server_refusal
 from lilbee.providers.fleet.engines.choice import NoEngineError
 from lilbee.providers.key_check import provider_key_status
 from lilbee.providers.local_servers import local_server_for_label
@@ -63,6 +64,7 @@ from lilbee.providers.model_ref import (
     matching_listed_ref,
     parse_model_ref,
 )
+from lilbee.providers.roles import WorkerRole
 from lilbee.providers.sdk_backend import PROVIDER_KEYS
 from lilbee.runtime.cancellation import TaskCancelledError
 from lilbee.runtime.hardware import (
@@ -253,7 +255,7 @@ def _resolve_via_provider_key(model: str) -> str | None:
     return None
 
 
-def _require_model_available(model: str) -> str:
+def _require_model_available(model: str, role: WorkerRole = WorkerRole.CHAT) -> str:
     """Return the installed-and-routable form of *model*, or raise."""
     not_available = ValueError(
         f"Model '{model}' is not available. Pull it first or check the name."
@@ -261,6 +263,12 @@ def _require_model_available(model: str) -> str:
     if not model:
         raise not_available
     model = canonical_ref(model)
+    server_ref = added_server_ref(model)
+    if server_ref is not None:
+        reason = server_refusal(server_ref, role)
+        if reason is not None:
+            raise ValueError(f"Model '{model}' is not available: {reason}.")
+        return model
     available = set(get_services().provider.list_models())
     held = matching_listed_ref(model, available)
     if held is not None:
@@ -292,7 +300,7 @@ def _require_model_for_task(model: str, expected: ModelTask, *, allow_empty: boo
     """
     if allow_empty and not model.strip():
         return ""
-    normalized = _require_model_available(model)
+    normalized = _require_model_available(model, TASK_ROLE[expected])
     return validate_model_task_assignment(
         _TASK_TO_FIELD[expected],
         normalized,
@@ -726,19 +734,19 @@ async def models_pull(
                     on_bytes=_on_bytes,
                     on_notice=notices.append,
                     allow_unsupported=allow_unsupported,
+                    report_no_engine=False,
                     cancel=sse.cancel,
                 )
                 warning = join_warnings(
                     *notices,
                     ensure_vision_projector(model, warn_unreadable=True, cancel=sse.cancel),
                 )
-            adopted = adopt_pulled_model(model)
+            adopted = adopted_pull(model, src, warning)
             done: dict[str, str | None] = {**wire}
             if adopted.role_set is not None:
                 done["role_set"] = adopted.role_set
-            warning = join_warnings(warning, adopted.notice)
-            if warning is not None:
-                done["warning"] = warning
+            if adopted.notice is not None:
+                done["warning"] = adopted.notice
             sse.loop.call_soon_threadsafe(sse.queue.put_nowait, sse_done(done))
         except TaskCancelledError:
             log.info("Model pull for %s aborted: client disconnected", model)
@@ -776,7 +784,10 @@ async def models_delete(model: str, *, source: str = "native") -> ModelsDeleteRe
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return ModelsDeleteResponse(
-        deleted=result.deleted, model=result.model, freed_gb=result.freed_gb
+        deleted=result.deleted,
+        model=result.model,
+        freed_gb=result.freed_gb,
+        kept_files=result.kept_files,
     )
 
 

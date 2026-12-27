@@ -302,6 +302,14 @@ def _collector_settings_stay_in_the_test():
 
 
 @pytest.fixture(autouse=True)
+def _no_engine_holds_of_other_tests(monkeypatch):
+    """Start each test with no engine user lock of a provider that another test left open."""
+    from lilbee.runtime import engine_lock
+
+    monkeypatch.setattr(engine_lock, "_HOLDS", engine_lock._ProcessHolds())
+
+
+@pytest.fixture(autouse=True)
 def _no_real_browser(monkeypatch):
     """Stop a test from opening a page on the machine that runs the suite."""
     monkeypatch.setattr("webbrowser.open", MagicMock())
@@ -315,6 +323,14 @@ def _no_held_install_warnings() -> Generator[None]:
     first_use.take_install_warnings()
     yield
     first_use.take_install_warnings()
+
+
+@pytest.fixture(autouse=True)
+def _no_watched_engines(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start each test with no engine under watch, so one test's fake process never leaks."""
+    from lilbee.providers.fleet.swap_manager import SwapManager
+
+    monkeypatch.setattr(SwapManager, "_watching", set())
 
 
 @pytest.fixture(autouse=True)
@@ -1455,6 +1471,7 @@ def _default_provider_mock():
     care about the chat output override the return value explicitly.
     """
     from lilbee.providers.base import ChatResult, FinishReason, LLMProvider, byte_token_estimate
+    from lilbee.providers.roles import RoleState
 
     provider = MagicMock(spec=LLMProvider)
     provider.chat.return_value = ChatResult(text="", tool_calls=(), finish_reason=FinishReason.STOP)
@@ -1462,6 +1479,7 @@ def _default_provider_mock():
     # role_ready feeds HealthResponse.chat_ready (a bool); default to warm so the
     # mock validates. Cold-start tests override this explicitly.
     provider.role_ready.return_value = True
+    provider.role_state.return_value = RoleState.RUNNING
     # Chat admission + context advertising read these; default to single-flight
     # with an unknown window so the gate and the /v1/models shape stay valid.
     provider.max_concurrent_chats.return_value = 1
@@ -2173,3 +2191,58 @@ def source_files_exist(monkeypatch: pytest.MonkeyPatch) -> None:
         return path
 
     monkeypatch.setattr(discovery, "resolve_source_path", _resolve_and_create)
+
+
+@pytest.fixture
+def turn_env(tmp_path, monkeypatch):
+    """A chat-only library whose routes know the served model."""
+    from lilbee.app import placement
+    from lilbee.app.services import set_services
+    from lilbee.core.config import cfg
+    from lilbee.server import auth
+    from tests._chat_turn_rig import MODEL, OneEngineProvider
+
+    cfg.data_dir = tmp_path / "data"
+    cfg.documents_dir = tmp_path / "documents"
+    cfg.chat_mode = "chat"
+    cfg.chat_model = MODEL
+    cfg.sessions_enabled = False
+    cfg.memory_enabled = False
+    # A request waits for the library to open; a busy host passes the server's own limit.
+    monkeypatch.setattr("lilbee.server.app._UPGRADE_WAIT_SECONDS", 120.0)
+    monkeypatch.setattr(placement, "chat_engine_ready", lambda: True)
+    monkeypatch.setattr("lilbee.mcp_server._ask_refusal", lambda: None)
+    for module in (
+        "chat_dispatch.dispatch",
+        "chat_completions_api.routes",
+        "anthropic_api.routes",
+    ):
+        monkeypatch.setattr(f"lilbee.server.{module}.preflight_chat_request", lambda _req: "m")
+    monkeypatch.setattr("lilbee.server.handlers.rag._chat_warming_events", lambda: [])
+    # The model of a request is the served one, so no request switches it.
+    monkeypatch.setattr(OneEngineProvider, "_switch_chat_model", lambda *_args: None)
+    monkeypatch.setattr(OneEngineProvider, "_chat_serves", lambda *_args: True)
+    monkeypatch.setattr(auth.session_manager, "token", "t" * 43)
+    yield
+    set_services(None)
+
+
+@pytest.fixture
+def server_env(tmp_path, monkeypatch):
+    """A library with no local model whose chat model is one of an added server."""
+    from lilbee.app.services import set_services
+    from lilbee.core.config import cfg
+    from lilbee.server import auth
+
+    cfg.data_dir = tmp_path / "data"
+    cfg.documents_dir = tmp_path / "documents"
+    cfg.chat_mode = "chat"
+    cfg.chat_model = "box/garden"
+    cfg.embedding_model = ""
+    cfg.sessions_enabled = False
+    cfg.memory_enabled = False
+    cfg.auto_sync = False
+    monkeypatch.setattr("lilbee.server.app._UPGRADE_WAIT_SECONDS", 120.0)
+    monkeypatch.setattr(auth.session_manager, "token", "t" * 43)
+    yield
+    set_services(None)

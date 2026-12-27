@@ -407,7 +407,9 @@ class TestAnEmptyProbeIsRetriedByOneLadder:
     def test_a_binary_that_does_not_speak_the_protocol_is_probed_once(self, monkeypatch) -> None:
         from lilbee.providers.fleet.devices import DeviceProbe
 
-        monkeypatch.setattr("lilbee.providers.fleet.gpu_select.enumerate_gpu_vram", lambda: [])
+        monkeypatch.setattr(
+            "lilbee.providers.fleet.gpu_select._enumerate_vulkan_devices", lambda: []
+        )
         monkeypatch.setattr(
             "lilbee.providers.fleet.gpu_select.integrated_vulkan_indices",
             MagicMock(return_value=set()),

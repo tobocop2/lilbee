@@ -134,6 +134,24 @@ class _CallbackProgressBar(_base_tqdm):
         """No-op: huggingface_hub sets a transfer rate on bars that take transfer."""
 
 
+class TransferWatch:
+    """Tells whether a download call received bytes: only a transfer opens a progress bar."""
+
+    def __init__(self) -> None:
+        self.received = False
+
+    def bar_class(self, base: type[_base_tqdm]) -> type[_base_tqdm]:
+        """A *base* bar that tells this watch when it opens."""
+        watch = self
+
+        class _Watched(base):  # type: ignore[misc, valid-type]  # the base is the caller's bar
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                super().__init__(*args, **kwargs)
+                watch.received = True
+
+        return _Watched
+
+
 class _ProgressTracker:
     """Wraps a tqdm_class to report updates and aggregate across split shards.
 

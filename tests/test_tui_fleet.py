@@ -7,12 +7,19 @@ exercised.
 
 from __future__ import annotations
 
+import asyncio
 import threading
+from dataclasses import replace
 
 import pytest
+from textual.widgets import Label
 
 from lilbee.app.placement import CLEAR_INSTRUCTION
-from lilbee.cli.tui.widgets.fleet_body import FleetPill
+from lilbee.cli.tui import messages as msg
+from lilbee.cli.tui.widgets.fleet_body import FleetBody, FleetPill
+from lilbee.cli.tui.widgets.gpu_fleet_panel import GpuFleetPanel
+from lilbee.providers.roles import WorkerRole
+from tests._async_wait import laid_out, press_widget, wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
 
 GIB = 1024**3
@@ -219,6 +226,32 @@ async def test_a_model_of_unknown_size_shows_its_notice(monkeypatch, size):
     notice = "The size of the chat model org/m is unknown, so 8.0 GiB is reserved for it."
     view = replace(_make_view(), size_unknown=(SizeUnknownRole(WorkerRole.CHAT, "org/m", notice),))
     monkeypatch.setattr(fbm, "get_placement", lambda: view)
+
+    app = FleetTestApp()
+    async with app.run_test(size=size) as pilot:
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        note = app.screen.query_one("#placement-skipped", Static)
+        assert note.display is True
+        assert str(note.render()) == notice
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(140, 44), (80, 30)])
+async def test_a_role_past_the_free_memory_shows_its_notice(monkeypatch, size):
+    """A role that needs more memory than is free now says so in the fleet note."""
+    from dataclasses import replace
+
+    from textual.widgets import Static
+
+    from lilbee.app.placement import LowMemoryRole
+    from lilbee.cli.tui.widgets import fleet_body as fbm
+    from lilbee.providers.roles import WorkerRole
+
+    notice = "Running the chat model org/m brings this plan to 24.0 GiB."
+    short = LowMemoryRole(WorkerRole.CHAT, "org/m", 24, 18, notice)
+    monkeypatch.setattr(fbm, "get_placement", lambda: replace(_make_view(), low_memory=(short,)))
 
     app = FleetTestApp()
     async with app.run_test(size=size) as pilot:
@@ -1513,11 +1546,34 @@ async def test_placement_grid_paginates_large_fleet(monkeypatch):
         app.screen.query_one("#pg-next", FleetPill).press()
         await _wait_for(pilot, "#dev-chat-9")
         app.screen.query_one("#dev-chat-8", FleetPill)
-        with pytest.raises(NoMatches):
-            app.screen.query_one("#dev-chat-0", FleetPill)
+        # The controls of page 1 leave after the ones of page 2 arrive.
+        assert await wait_until(
+            pilot,
+            lambda: not app.screen.query("#dev-chat-0") and len(app.screen.query("#pg-prev")) == 1,
+        )
         # back to page 1
         app.screen.query_one("#pg-prev", FleetPill).press()
         await _wait_for(pilot, "#dev-chat-0")
+
+
+@pytest.mark.asyncio
+async def test_a_card_pressed_on_the_page_that_is_leaving_is_kept(monkeypatch):
+    """A press queued behind a page change finds no rows of the new page yet."""
+    monkeypatch.setattr(
+        "lilbee.cli.tui.widgets.fleet_body.get_placement", lambda: _make_big_view(10)
+    )
+
+    app = FleetTestApp()
+    async with app.run_test(size=(160, 44)) as pilot:
+        await pilot.pause()
+        card = app.screen.query_one("#dev-chat-0", FleetPill)
+        app.screen.query_one("#pg-next", FleetPill).press()
+        card.press()
+        await _wait_for(pilot, "#dev-chat-9")
+        assert await wait_until(pilot, lambda: len(app.screen.query("#pg-prev")) == 1)
+        app.screen.query_one("#pg-prev", FleetPill).press()
+        await _wait_for(pilot, "#dev-chat-0")
+        assert not app.screen.query_one("#dev-chat-0", FleetPill).has_class("on")
 
 
 def _make_view_rerank():  # type: ignore[no-untyped-def]
@@ -2804,6 +2860,124 @@ async def test_plus_on_a_row_freed_from_a_saved_cpu_entry_is_refused_as_automati
         assert _notices(app) == [(_AUTO_ROW_EMBED, "error")]
 
     assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_plus_pressed_right_after_a_choice_reaches_its_row(monkeypatch):
+    """A press that lands before the screen settles after a choice is not lost."""
+    view = replace(
+        _cpu_host_view("llama.cpp", "cpu"), manual=True, spec_json='{"embed": {"target": "cpu"}}'
+    )
+    _record_calls(monkeypatch, view)
+    release = asyncio.Event()
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        body = app.screen.query_one(FleetBody)
+        # The plus pill handles nothing until release, so a removal of it queues before its press.
+        app.screen.query_one("#rep-embed-inc", FleetPill).call_later(release.wait)
+        app.screen.query_one("#tgt-embed-cpu", FleetPill).press()
+        # pilot.pause() would wait for the held pill, so yield until the choice is handled.
+        while body._edits[WorkerRole.EMBED].target is not None:
+            await asyncio.sleep(0)
+        app.screen.query_one("#rep-embed-inc", FleetPill).press()
+        release.set()
+        assert await wait_until(pilot, lambda: _shown_count(app, "embed") == "x2")
+
+
+@pytest.mark.asyncio
+async def test_a_choice_pressed_by_key_keeps_the_focus(monkeypatch):
+    _record_calls(monkeypatch, _cpu_host_view("llama.cpp", "cpu"))
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        pill = app.screen.query_one("#tgt-embed-cpu", FleetPill)
+        await press_widget(pilot, pill)
+        await pilot.pause()
+        assert app.focused is pill
+
+
+@pytest.mark.asyncio
+async def test_a_choice_and_a_card_press_repaint_the_controls_of_the_row(monkeypatch):
+    view = _make_view()
+    embed, chat = view.roles
+    split = replace(view, roles=(embed, replace(chat, devices=(0, 1))))
+    monkeypatch.setattr("lilbee.cli.tui.widgets.fleet_body.get_placement", lambda: split)
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+
+        def lit() -> list[str]:
+            return [pill.id for pill in app.screen.query(".dev-toggle.on") if "-chat-" in pill.id]
+
+        def tagged() -> bool:
+            return app.screen.query_one("#split-chat", Label).display
+
+        assert (lit(), tagged()) == (["dev-chat-0", "dev-chat-1"], True)
+        assert str(app.screen.query_one("#split-chat", Label).render()) == msg.FLEET_TAG_SPLIT
+        await _press_pill(app, pilot, "#tgt-chat-cpu")
+        assert (lit(), tagged()) == (["tgt-chat-cpu"], False)
+        await _press_pill(app, pilot, "#dev-chat-1")
+        assert (lit(), tagged()) == (["dev-chat-1"], False)
+        await _press_pill(app, pilot, "#dev-chat-0")
+        assert (lit(), tagged()) == (["dev-chat-0", "dev-chat-1"], True)
+        await _press_pill(app, pilot, "#dev-chat-1")
+        assert (lit(), tagged()) == (["dev-chat-0"], False)
+
+
+@pytest.mark.asyncio
+async def test_a_row_on_one_card_opens_with_no_split_tag(monkeypatch):
+    monkeypatch.setattr("lilbee.cli.tui.widgets.fleet_body.get_placement", _make_view)
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        assert app.screen.query_one("#split-chat", Label).display is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("by", ["key", "mouse"])
+async def test_minus_on_a_vision_row_on_two_cards_leaves_one_card_lit(monkeypatch, by):
+    monkeypatch.setattr(
+        "lilbee.cli.tui.widgets.fleet_body.get_placement",
+        lambda: _make_vision_view(replicas=2, devices=(0, 1)),
+    )
+    # The first GPU sample grows the panel and moves the editor under a click.
+    monkeypatch.setattr(GpuFleetPanel, "_request_stats", lambda self: None)
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        minus = await laid_out(pilot, app.screen.query_one("#rep-vision-dec", FleetPill))
+
+        def lit() -> list[str]:
+            return [pill.id for pill in app.screen.query(".dev-toggle.on")]
+
+        assert lit() == ["dev-vision-0", "dev-vision-1"]
+        if by == "key":
+            await press_widget(pilot, minus)
+        else:
+            assert await pilot.click("#rep-vision-dec")
+        assert await wait_until(pilot, lambda: _shown_count(app, "vision") == "x1")
+        assert lit() == ["dev-vision-0"]
+
+
+@pytest.mark.asyncio
+async def test_a_choice_leaves_the_count_of_the_other_rows(monkeypatch):
+    embed = _make_view().roles[0]
+    vision_view = _make_vision_view(replicas=2, devices=(0, 1))
+    view = replace(vision_view, roles=(embed, *vision_view.roles))
+    monkeypatch.setattr("lilbee.cli.tui.widgets.fleet_body.get_placement", lambda: view)
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        assert _shown_count(app, "vision") == "x2"
+        await _press_pill(app, pilot, "#tgt-embed-cpu")
+        assert (_shown_count(app, "embed"), _shown_count(app, "vision")) == ("x1", "x2")
 
 
 @pytest.mark.asyncio

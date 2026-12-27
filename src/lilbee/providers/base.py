@@ -13,12 +13,13 @@ from pydantic import BaseModel
 from lilbee.core.health_warnings import HealthWarning
 from lilbee.core.vectors import Vector
 from lilbee.providers.fleet.redact import redact_output
-from lilbee.providers.roles import WorkerRole
+from lilbee.providers.roles import RoleState, WorkerRole
 from lilbee.runtime.cancellation import CancelSignal
 
 if TYPE_CHECKING:
     from lilbee.providers.fleet.gpu_backends.process_memory import HeldMemory
     from lilbee.providers.fleet.launch import CtxStep
+    from lilbee.providers.fleet.placement import LowFreeMemory
     from lilbee.providers.warm_progress import WarmProgress
 
 T_co = TypeVar("T_co", covariant=True)
@@ -192,11 +193,32 @@ class ProviderErrorKind(StrEnum):
     UNKNOWN = "unknown"
 
 
+# Kinds describing the backend, not the caller's request. Their text is built
+# at the fleet boundary and carries up to 600 bytes of upstream body plus the
+# dead server's stderr (loopback ports, engine paths), so it is logged rather
+# than returned. The client-input kinds stay pass-through.
+_INFRASTRUCTURE_KINDS = frozenset(
+    {
+        ProviderErrorKind.CONNECTION,
+        ProviderErrorKind.SERVER,
+        ProviderErrorKind.CAPACITY,
+        ProviderErrorKind.PORT_CONFLICT,
+        ProviderErrorKind.CPU_UNSUPPORTED,
+        ProviderErrorKind.GPU_START_FAILED,
+        ProviderErrorKind.MISSING_LIBRARY,
+    }
+)
+
+BACKEND_FAILURE_MESSAGE = "The model backend is unavailable. Check the server logs for details."
+
+
 class ProviderError(Exception):
     """Raised when an LLM provider operation fails.
 
     ``kind`` is the provider-agnostic category; backends that can't classify a
     failure leave it ``UNKNOWN``. The message is redacted when the error is built.
+    ``public_message`` is lilbee's own words for the failure, with nothing a server
+    wrote; a response to a client sends it in place of the message.
     """
 
     def __init__(
@@ -204,9 +226,36 @@ class ProviderError(Exception):
         message: str,
         *,
         kind: ProviderErrorKind = ProviderErrorKind.UNKNOWN,
+        public_message: str | None = None,
     ) -> None:
         self.kind = kind
+        self._public_message = public_message
         super().__init__(redact_output(message))
+
+    @property
+    def public_message(self) -> str | None:
+        """lilbee's own words for a client; None when the text of the error is safe.
+
+        An error raised ``from`` a ProviderError keeps its own words around the client
+        words of that cause, so wrapping never shows what the cause hides.
+        """
+        if self._public_message is not None:
+            return self._public_message
+        cause = self.__cause__
+        if not isinstance(cause, ProviderError):
+            return None
+        hidden, shown = str(cause).rstrip("."), cause.client_message
+        if shown.rstrip(".") == hidden:
+            return None
+        text = str(self)
+        return text.replace(hidden, shown.rstrip(".")) if hidden and hidden in text else shown
+
+    @property
+    def client_message(self) -> str:
+        """The words a client may get: no path or output of a server."""
+        if self.public_message is not None:
+            return self.public_message
+        return BACKEND_FAILURE_MESSAGE if self.kind in _INFRASTRUCTURE_KINDS else str(self)
 
     @property
     def repeats_on_retry(self) -> bool:
@@ -214,11 +263,16 @@ class ProviderError(Exception):
         return self.kind is ProviderErrorKind.CONTEXT_OVERFLOW
 
 
+def client_message_of(exc: BaseException) -> str:
+    """The words a client may get for a model that did not load because of *exc*."""
+    return exc.client_message if isinstance(exc, ProviderError) else BACKEND_FAILURE_MESSAGE
+
+
 class StructuredOutputRefusedError(ProviderError):
     """The engine refused the request over its ``response_format`` (a BAD_REQUEST)."""
 
-    def __init__(self, message: str) -> None:
-        super().__init__(message, kind=ProviderErrorKind.BAD_REQUEST)
+    def __init__(self, message: str, *, public_message: str | None = None) -> None:
+        super().__init__(message, kind=ProviderErrorKind.BAD_REQUEST, public_message=public_message)
 
 
 class PromptTooLongError(ProviderError):
@@ -383,6 +437,9 @@ class ChatResult:
     finish_reason: FinishReason
     usage: TokenUsage = TokenUsage()
     reasoning: tuple[str, ...] = ()
+
+
+NO_ANSWER_MESSAGE = "The model server stopped before it answered. Send your message again."
 
 
 class NoAnswerError(ProviderError):
@@ -744,6 +801,10 @@ class LLMProvider(Protocol):
         del role
         return True
 
+    def role_state(self, role: WorkerRole) -> RoleState:
+        """Where *role* stands now, without starting one. It may wait on a server."""
+        return RoleState.RUNNING if self.role_ready(role) else RoleState.NOT_STARTED
+
     def max_concurrent_chats(self) -> int:
         """Upper bound on simultaneous chat generations this provider can serve.
 
@@ -801,6 +862,10 @@ class LLMProvider(Protocol):
         """
         return {}
 
+    def low_memory(self) -> dict[WorkerRole, LowFreeMemory]:
+        """Each local role started past the memory free at that time. Default: none."""
+        return {}
+
     def chat_prefill_progress(self) -> tuple[int, int] | None:
         """``(processed, total)`` prompt tokens of a chat prefill in flight, or None.
 
@@ -837,8 +902,14 @@ class LLMProvider(Protocol):
     ) -> None:
         """Subscribe to server (re)spawn lifecycle events. No-op default.
 
-        The fleet calls ``on_spawning`` before a role's server starts and
-        ``on_spawned`` once it is healthy, so the TUI can surface cold-start and
-        reload progress. Providers without managed servers ignore it.
+        The fleet calls ``on_spawning`` before it loads a role's model and
+        ``on_spawned`` when that load ends, so the TUI can show the load. Neither
+        says where the role stands. Providers without managed servers ignore it.
         """
+        return
+
+    def add_low_memory_listener(
+        self, listener: Callable[[WorkerRole, LowFreeMemory], None]
+    ) -> None:
+        """Hear of each start past the free memory, before its server loads. No-op default."""
         return
