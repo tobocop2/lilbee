@@ -373,6 +373,8 @@ class FleetBody(MountWhenAttached, Widget):
         # True once the user presses a choice; a preview keeps it, a saved view clears it.
         self._chose = False
         self._page = 0
+        # The header cell and the role toggles of each card; a page shows some of the cards.
+        self._card_cells: dict[int, list[Label | FleetPill]] = {}
         self._refocus_id: str | None = None
         self._command_actions: dict[str, Callable[[], None]] = {
             _CMD_PREVIEW: self.action_preview,
@@ -603,6 +605,7 @@ class FleetBody(MountWhenAttached, Widget):
     def _build_editor(self) -> None:
         """Rebuild the placement grid: GPU header, one row per role, optional pager.
 
+        Every card gets its controls, and only those of the current page show.
         A single-GPU fleet keeps the grid: every role can only live on that card,
         or on the CPU, so the cpu choice is what the drawer offers there.
         """
@@ -610,8 +613,8 @@ class FleetBody(MountWhenAttached, Widget):
         container.remove_children()
         if len(self._device_indices) == 1:
             container.mount(Label(msg.FLEET_SINGLE_GPU_NOTE, classes="single-gpu-note"))
-        devices = self._page_devices()
-        widgets: list[Horizontal] = [self._gpu_header_row(devices)]
+        self._card_cells = {idx: [] for idx in self._device_indices}
+        widgets: list[Horizontal] = [self._gpu_header_row()]
         for role, edit in self._edits.items():
             kind = _role_kind(role)
             children: list[FleetPill | Label] = [
@@ -622,13 +625,13 @@ class FleetBody(MountWhenAttached, Widget):
                     classes="engine-pill",
                 ),
             ]
-            for idx in devices:
+            for idx in self._device_indices:
                 on = " on" if idx in edit.devices else ""
-                children.append(
-                    FleetPill(
-                        f" {idx} ", id=f"dev-{role.value}-{idx}", classes=f"dev-toggle {kind}{on}"
-                    )
+                toggle = FleetPill(
+                    f" {idx} ", id=f"dev-{role.value}-{idx}", classes=f"dev-toggle {kind}{on}"
                 )
+                self._card_cells[idx].append(toggle)
+                children.append(toggle)
             for target in _TARGET_CHOICES:
                 on = " on" if edit.target is target else ""
                 children.append(
@@ -649,27 +652,48 @@ class FleetBody(MountWhenAttached, Widget):
                 children.append(tag)
             choices = Horizontal(*children, classes="role-choices")
             widgets.append(Horizontal(choices, *stepper, classes="role-row"))
+        self._show_page()
         container.mount(*widgets)
         if self._page_count() > 1:
             container.mount(self._pager_row())
 
-    def _gpu_header_row(self, devices: tuple[int, ...]) -> Horizontal:
-        """A header labelling the visible GPU columns."""
+    def _gpu_header_row(self) -> Horizontal:
+        """A header labelling the GPU columns."""
         cells: list[Label] = [
             Label("GPU", classes="role-name gpu-hdr-lead"),
             Label(msg.FLEET_ENGINE_HEADER, classes="engine-hdr"),
         ]
-        cells += [Label(str(idx), classes="gpu-hdr") for idx in devices]
+        for idx in self._device_indices:
+            cell = Label(str(idx), classes="gpu-hdr")
+            self._card_cells[idx].append(cell)
+            cells.append(cell)
         return Horizontal(*cells, classes="gpu-header-row")
+
+    def _show_page(self) -> None:
+        """Show the columns of the cards on the current page, and name the page."""
+        visible = self._page_devices()
+        for idx, cells in self._card_cells.items():
+            for cell in cells:
+                cell.display = idx in visible
+        # Queries for any number of matches: a new view replaces the rows in steps.
+        for info in self.query(".pg-info").results(Label):
+            info.update(self._page_info())
+
+    def _page_info(self) -> str:
+        """The pager text for the current page."""
+        first = self._page * _PLACEMENT_PAGE_SIZE
+        return msg.FLEET_PAGE_INFO.format(
+            first=first,
+            last=first + len(self._page_devices()) - 1,
+            page=self._page + 1,
+            pages=self._page_count(),
+        )
 
     def _pager_row(self) -> Horizontal:
         """Prev/next controls and a page indicator for fleets past one page."""
-        first = self._page * _PLACEMENT_PAGE_SIZE
-        last = first + len(self._page_devices()) - 1
-        info = f"GPUs {first}-{last}  ·  page {self._page + 1}/{self._page_count()}"
         return Horizontal(
             FleetPill(" ◄ ", id="pg-prev", classes="pg-pill"),
-            Label(info, classes="pg-info"),
+            Label(self._page_info(), classes="pg-info"),
             FleetPill(" ► ", id="pg-next", classes="pg-pill"),
             classes="pager-row",
         )
@@ -777,8 +801,8 @@ class FleetBody(MountWhenAttached, Widget):
     def _repaint_row(self, edit: _RoleEdit) -> None:
         """Show the choices and the count of *edit* on the controls its row already has."""
         role = edit.role.value
-        # Queries for any number of matches: a page change replaces the rows in steps.
-        for idx in self._page_devices():
+        # Queries for any number of matches: a new view replaces the rows in steps.
+        for idx in self._device_indices:
             self.query(f"#dev-{role}-{idx}").set_class(idx in edit.devices, "on")
         for target in _TARGET_CHOICES:
             self.query(f"#tgt-{role}-{target.value}").set_class(edit.target is target, "on")
@@ -826,7 +850,7 @@ class FleetBody(MountWhenAttached, Widget):
         if bid in ("pg-prev", "pg-next"):
             step = -1 if bid == "pg-prev" else 1
             self._page = min(max(0, self._page + step), self._page_count() - 1)
-            self._build_editor()
+            self._show_page()
             return
         if bid.startswith("tgt-"):
             self._choose_target(bid.removeprefix("tgt-"))

@@ -819,6 +819,7 @@ FLEET_STATE_MANUAL = "manual"
 FLEET_STATE_EDITED = "edited · ctrl+s or f5 to apply"
 FLEET_STATE_REBUILDING = "rebuilding fleet…"
 FLEET_SINGLE_GPU_NOTE = "One graphics card. Choose cpu to run a role on the processor."
+FLEET_PAGE_INFO = "GPUs {first}-{last}  ·  page {page}/{pages}"
 FLEET_GPU_PROBING = "probing GPUs…"
 FLEET_NO_GPUS = "(no GPUs detected)"
 # The backend the engine selected. An engine whose device probe never answered is a broken
