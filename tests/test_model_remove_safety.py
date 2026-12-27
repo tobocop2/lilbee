@@ -490,12 +490,16 @@ class TestRecordWithoutTheFolder:
 class TestOtherSpellings:
     def test_a_record_that_shares_the_folder_keeps_its_files(self, root: Path) -> None:
         shouted = _REPO.upper()
-        ref = _install(root, _Q4, _weights("q4", 1000))
-        _repo_dir(root, shouted).symlink_to(_repo_dir(root))
-        ModelRegistry(root)._write_manifest(_record(shouted, _Q4))
+        first, second = "model-00001-of-00002.gguf", "model-00002-of-00002.gguf"
+        _download(root, second, _weights("two", 700))
+        ref = _install(root, first, _weights("one", 1000))
+        if not _repo_dir(root, shouted).exists():  # some file systems ignore letter case
+            _repo_dir(root, shouted).symlink_to(_repo_dir(root))
+        # Another file name, so this record does not replace the first where case is ignored.
+        ModelRegistry(root)._write_manifest(_record(shouted, second))
 
         assert ModelRegistry(root).remove(ref) == RemovedModel(0)
-        assert _payloads(root) == {_weights("q4", 1000)}
+        assert _payloads(root) == {_weights("one", 1000), _weights("two", 700)}
 
     def test_a_record_with_a_folder_of_its_own_protects_nothing_here(self, root: Path) -> None:
         shouted = _REPO.upper()

@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
+from huggingface_hub import constants as hub_constants
 from huggingface_hub import file_download, hf_hub_download
 from huggingface_hub.utils import XetFileData
 
@@ -191,7 +192,11 @@ def model_bytes() -> int:
 def test_a_models_folder_behind_a_link_takes_a_pull_and_a_removal(hub, layout):
     hub.xet = layout == "store"
     links = layout != "copy"
-    with mock.patch.object(file_download, "are_symlinks_supported", return_value=links):
+    with (
+        # The shared store needs Xet, which lilbee turns off by default on Windows.
+        mock.patch.object(hub_constants, "HF_HUB_DISABLE_XET", False),
+        mock.patch.object(file_download, "are_symlinks_supported", return_value=links),
+    ):
         pull()
     assert any((cfg.models_dir / "blobs").glob("*/*")) == (layout == "store")
     size = model_bytes()
