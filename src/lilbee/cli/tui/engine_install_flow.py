@@ -63,11 +63,15 @@ def install_then(
             call_from_thread(app, app.notify, text, severity="warning")
 
         try:
-            engine_service.install(name, on_update=on_update, on_retry=on_retry, cancel=reporter)
+            built = engine_service.install(
+                name, on_update=on_update, on_retry=on_retry, cancel=reporter
+            )
         except engine_service.EngineRefusedError as exc:
             if failure_hint is None:
                 raise
             raise engine_service.EngineRefusedError(f"{exc} {failure_hint}") from exc
+        if built.note:
+            call_from_thread(app, app.notify, built.note, severity="warning", markup=False)
 
     app.task_bar.start_task(
         msg.ENGINE_TASK_NAME.format(engine=name),

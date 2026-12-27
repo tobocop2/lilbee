@@ -32,7 +32,7 @@ from lilbee.providers.fleet.engines.base import (
     RequestProfile,
     ServerProcess,
 )
-from lilbee.providers.fleet.engines.host_gate import HostGate, gate_on
+from lilbee.providers.fleet.engines.host_gate import HostGate, cpu_build_gate, gate_on
 from lilbee.providers.fleet.engines.llama import LLAMA, has_usable_cuda
 from lilbee.providers.fleet.host_caps import HostArch, HostCaps, HostOS
 from lilbee.providers.fleet.launch import InstanceLaunch
@@ -64,6 +64,7 @@ _SPEC_VALUES: Mapping[SpecType, str] = MappingProxyType(
 _PIN_LAUNCH = ["{binary}", "--model", "{model}", "--host", "127.0.0.1", "--port", "{port}"]
 _PIN_SIZING = ["gguf-parser", "--model", "{model}"]
 _REFUSAL_TAIL = "ik_llama.cpp needs a CPU with AVX2 or NEON."
+_CPU_INSTALLS = "lilbee installs the CPU build."
 # The embed request budget is llama.cpp's 2048. The CPU pack of the pin accepted a request of
 # 38400 tokens, so the figure is a safe lower bound (tests/test_ik_llama_adapter.py).
 _PROFILE = dataclasses.replace(
@@ -88,6 +89,11 @@ class BuildPick:
 
     backend: IkBackend
     reason: str = ""
+
+
+def _has_cuda_build(host: HostCaps) -> bool:
+    """Whether the pack has a CUDA build for the OS and architecture of *host*."""
+    return (host.os, host.arch) == (HostOS.LINUX, HostArch.X86_64)
 
 
 def _version(pair: tuple[int, int]) -> str:
@@ -117,14 +123,22 @@ class IkLlamaAdapter:
         """Pass on a CPU with AVX2 (x86) or NEON (ARM); an unreadable CPU stays selectable."""
         feature = host.neon if host.arch is HostArch.ARM64 else host.avx2
         gate = gate_on(feature)
-        if gate.ok:
+        if not gate.ok:
+            return HostGate(False, f"{gate.reason} {_REFUSAL_TAIL}")
+        pick = self.pick_build(host)
+        if pick.backend is IkBackend.CUDA:
             return gate
-        return HostGate(False, f"{gate.reason} {_REFUSAL_TAIL}")
+        exists = _has_cuda_build(host)
+        fallback = cpu_build_gate(host, pick.reason, build_exists=exists).reason
+        return dataclasses.replace(gate, reason=" ".join(filter(None, (gate.reason, fallback))))
 
     def pick_build(self, host: HostCaps) -> BuildPick:
         """The CUDA build on a Linux x86_64 host with a card and driver that it serves, else CPU."""
-        if (host.os, host.arch) != (HostOS.LINUX, HostArch.X86_64):
-            return BuildPick(IkBackend.CPU, "No CUDA build exists for this computer.")
+        if not _has_cuda_build(host):
+            return BuildPick(
+                IkBackend.CPU,
+                f"No ik_llama.cpp CUDA build exists for this computer. {_CPU_INSTALLS}",
+            )
         if has_usable_cuda(host, _CUDA_DRIVER_FLOOR, _CUDA_MIN_COMPUTE):
             return BuildPick(IkBackend.CUDA)
         if not host.gpus:
@@ -134,13 +148,19 @@ class IkLlamaAdapter:
             return BuildPick(
                 IkBackend.CPU,
                 f"The NVIDIA GPU {card.name} has compute capability {_version(card.compute)}, "
-                f"and the CUDA build needs {_version(_CUDA_MIN_COMPUTE)} or newer.",
+                f"and the ik_llama.cpp CUDA build needs {_version(_CUDA_MIN_COMPUTE)} or newer. "
+                f"{_CPU_INSTALLS}",
             )
-        driver = host.nvidia_driver_cuda or (0, 0)
+        if host.nvidia_driver_cuda is None:
+            offered = "lilbee could not read the CUDA version of the NVIDIA driver for"
+            found = f"{offered} {card.name}"
+        else:
+            version = _version(host.nvidia_driver_cuda)
+            found = f"The NVIDIA driver for {card.name} offers CUDA {version}"
         return BuildPick(
             IkBackend.CPU,
-            f"The NVIDIA driver offers CUDA {_version(driver)}, "
-            f"and the CUDA build needs CUDA {_version(_CUDA_DRIVER_FLOOR)}. Update the driver.",
+            f"{found}, and the ik_llama.cpp CUDA build needs CUDA "
+            f"{_version(_CUDA_DRIVER_FLOOR)}. Update the driver. {_CPU_INSTALLS}",
         )
 
     def binary(self) -> Path:
