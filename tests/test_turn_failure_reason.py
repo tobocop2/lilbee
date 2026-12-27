@@ -4,19 +4,24 @@ from __future__ import annotations
 
 import json
 import logging
+from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from litestar.testing import TestClient
 
 from lilbee.app.services import build_services, get_services, set_services
+from lilbee.cli.tui.screens import chat
 from lilbee.core.config import cfg
 from lilbee.providers.backends.liter_llm import errors as liter_errors
 from lilbee.providers.base import ProviderError, ProviderErrorKind
+from lilbee.providers.fleet import devices
 from lilbee.providers.fleet.devices import require_clean_probe_exit
 from lilbee.providers.fleet.swap_manager import SwapManager
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.warm_progress import WarmLease
+from lilbee.retrieval.reasoning import StreamToken
 from lilbee.server.app import create_app
 from lilbee.server.auth import session_manager
 from lilbee.server.chat_completions_api.errors import response_message
@@ -133,6 +138,8 @@ def test_a_library_failure_gives_a_response_its_own_words(case: str) -> None:
     error, reason, options = _LIBRARY_FAILURES[case]
 
     failure = liter_errors._provider_error("Chat failed", error, "box/garden", **options)
+    if case == "schema":
+        assert "box/garden" in failure.client_message
 
     _assert_reason(response_message(failure), reason)
 
@@ -252,10 +259,12 @@ async def test_the_log_holds_a_failure_that_is_not_from_a_provider(
     monkeypatch.setattr(OneEngineProvider, "chat", broken)
     with engine() as url:
         set_services(build_services(cfg, provider=OneEngineProvider(url)))
-        await _turn(surface)
+        shown = await _turn(surface)
 
     logged = [r for r in caplog.records if r.getMessage() == "Chat request failed"]
     assert any("seed store is gone" in str(r.exc_info[1]) for r in logged if r.exc_info)
+    if surface == "mcp-ask":
+        assert "seed store is gone" in shown, shown
 
 
 def _dead_engine_provider(url: str, tmp_path: Path) -> OneEngineProvider:
@@ -331,6 +340,7 @@ def test_a_failed_warm_names_its_reason_to_health_and_the_warm_stream(turn_env, 
             health = client.get("/api/health", headers=auth).text
             stream = client.get("/api/warm/stream", headers=auth).text
 
+    assert "event: warm" in stream, stream
     for shown in (health, stream):
         _assert_nothing_planted(shown)
         assert "did not load" in shown and "HTTP 502" in shown, shown
@@ -392,6 +402,17 @@ def test_a_failed_preload_names_no_engine_output_to_a_client() -> None:
     assert _PATH not in str(snapshot.for_client().error)
 
 
+def test_a_failed_preload_gives_a_client_the_reason_of_the_engine() -> None:
+    provider = OneEngineProvider("http://127.0.0.1:1")
+    cause = ProviderError(f"cannot read {_PATH}", public_message="No GPU answered.")
+
+    provider._fail_warm_unless_ready(cause)
+
+    snapshot = provider.warm_progress()
+    assert snapshot is not None
+    assert "No GPU answered." in str(snapshot.for_client().error)
+
+
 @pytest.mark.parametrize("path", ["/api/search?q=seeds", "mcp-search"])
 async def test_a_search_on_a_dead_embedding_engine_puts_nothing_of_it_in_a_response(
     turn_env, tmp_path, path: str
@@ -426,6 +447,8 @@ def test_an_engine_that_fails_to_start_keeps_its_output_out_of_a_response(
     with pytest.raises(ProviderError) as caught:
         manager._fail("The local model engine did not start in time.")
 
+    assert caught.value.kind is ProviderErrorKind.SERVER
+
     assert response_message(caught.value) == "The local model engine did not start in time."
     assert _PATH in str(caught.value)
 
@@ -439,3 +462,76 @@ def test_a_failed_device_probe_keeps_its_output_out_of_a_response(returncode: in
     assert "device probe (llama-server --list-devices)" in shown
     assert _PATH not in shown and _TOKEN not in shown
     assert _PATH in str(caught.value)
+
+
+async def test_the_error_event_of_a_chat_stream_carries_its_detail(turn_env) -> None:
+    with engine(refusal=(429, _REFUSAL)) as url:
+        set_services(build_services(cfg, provider=OneEngineProvider(url)))
+        shown = await _turn("api-chat-stream")
+
+    busy = "The model is busy with too many requests. Try again in a moment."
+    assert f'"detail": "{busy}"' in shown, shown
+
+
+def test_a_device_probe_that_lacks_a_library_is_a_server_error(monkeypatch) -> None:
+    monkeypatch.setattr(
+        devices, "_run_list_devices", lambda *_a: ("", devices.STATUS_DLL_NOT_FOUND)
+    )
+    with pytest.raises(ProviderError) as caught:
+        devices.probe_devices(Path("llama-server"))
+
+    assert caught.value.kind is ProviderErrorKind.SERVER
+
+
+def test_a_refused_placement_query_names_its_reason() -> None:
+    from lilbee.mcp_server import _placement_guard
+
+    def _refuse() -> dict[str, object]:
+        raise ValueError("no such card")
+
+    assert "no such card" in str(_placement_guard(_refuse, (ValueError,)))
+
+
+def _consume(monkeypatch, tokens: list[StreamToken], widget: object) -> None:
+    """Run the terminal app's stream reader over *tokens*, painting on *widget*."""
+    monkeypatch.setattr(chat, "call_from_thread", lambda _screen, paint, *args: paint(*args))
+    screen = SimpleNamespace(
+        _turn_stopped=lambda _turn: False, _buffer_token=chat.ChatScreen._buffer_token
+    )
+    screen._maybe_flush = partial(chat.ChatScreen._maybe_flush, screen)
+    turn = SimpleNamespace(widget=widget)
+    chat.ChatScreen._consume_stream(screen, iter(tokens), turn, [])
+
+
+@pytest.mark.parametrize("interval", [0.0, 3600.0], ids=["each token", "at the end"])
+def test_the_terminal_app_paints_the_reasoning_and_the_whole_answer(
+    monkeypatch, interval: float
+) -> None:
+    monkeypatch.setattr(chat, "_STREAM_FLUSH_INTERVAL", interval)
+    reasoning: list[str] = []
+    answer: list[str] = []
+    widget = SimpleNamespace(append_reasoning=reasoning.append, append_content=answer.append)
+    tokens = [
+        StreamToken(content="hm", is_reasoning=True),
+        StreamToken(content="Bed ", is_reasoning=False),
+        StreamToken(content="four", is_reasoning=False),
+    ]
+
+    _consume(monkeypatch, tokens, widget)
+
+    assert ("".join(reasoning), "".join(answer)) == ("hm", "Bed four")
+
+
+def test_a_bubble_that_cannot_paint_ends_the_stream_quietly(monkeypatch) -> None:
+    painted: list[str] = []
+
+    def _gone(text: str) -> None:
+        painted.append(text)
+        raise RuntimeError("the app is closing")
+
+    widget = SimpleNamespace(append_content=_gone)
+    monkeypatch.setattr(chat, "_STREAM_FLUSH_INTERVAL", 3600.0)
+
+    _consume(monkeypatch, [StreamToken(content="Bed", is_reasoning=False)], widget)
+
+    assert painted == ["Bed"]

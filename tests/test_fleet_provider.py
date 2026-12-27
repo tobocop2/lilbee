@@ -11701,3 +11701,12 @@ class TestAStartReadsTheFreeMemory:
         p._reload_pass()
         assert swap.started == []
         assert p.low_memory() == {}
+
+
+def test_a_chat_load_failure_with_no_text_says_that_the_load_did_not_finish() -> None:
+    provider = FleetProvider()
+    try:
+        provider._warm_errors[WorkerRole.CHAT] = ProviderError("")
+        assert str(provider._chat_load_failure()) == "The chat model did not finish loading."
+    finally:
+        provider.shutdown()

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from lilbee.providers.base import ProviderError, ProviderErrorKind
+from lilbee.providers.base import BACKEND_FAILURE_MESSAGE, ProviderError, ProviderErrorKind
 from lilbee.providers.fleet import provider as prov_mod
 from lilbee.providers.fleet.provider import FleetProvider
 from lilbee.providers.roles import WorkerRole
@@ -47,6 +47,9 @@ def test_a_chat_after_a_restart_that_did_not_start_hears_the_exact_failed_start_
     assert str(heard) == _FAILED_START_TEXT
     assert heard.public_message is not None
     assert _START_REFUSED not in heard.public_message
+    assert heard.public_message == prov_mod._failed_start_message(
+        WorkerRole.CHAT, BACKEND_FAILURE_MESSAGE
+    )
     assert heard.kind is ProviderErrorKind.SERVER
 
 

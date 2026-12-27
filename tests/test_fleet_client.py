@@ -8,6 +8,7 @@ import contextlib
 import dataclasses
 import json
 import os
+import re
 import subprocess
 import sys
 import textwrap
@@ -7468,3 +7469,48 @@ def test_a_gpu_that_did_not_start_is_not_reported_as_out_of_memory(monkeypatch) 
     assert ProviderErrorKind.GPU_START_FAILED not in client_mod._RETRY_KINDS
     assert ProviderErrorKind.GPU_START_FAILED not in client_mod._REBUILDABLE_KINDS
     assert ProviderErrorKind.GPU_START_FAILED in client_mod._NOT_THE_MODEL_KINDS
+
+
+@pytest.mark.parametrize(("status", "verb"), [(499, "refused"), (500, "failed on")])
+def test_a_refused_request_tells_a_client_who_failed(status: int, verb: str) -> None:
+    with pytest.raises(ProviderError) as caught:
+        _raise_for_status(httpx.Response(status, text="no"))
+
+    assert caught.value.client_message == f"The model server {verb} the request (HTTP {status})."
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "cudaMalloc failed: out of memory",
+        "llama-server: error while loading shared libraries: libfoo.so.1: cannot open "
+        "shared object file: No such file or directory",
+        "couldn't bind HTTP server socket, port: 5801",
+    ],
+    ids=["memory", "library", "port"],
+)
+def test_a_dead_engine_tells_a_client_what_the_log_line_says(monkeypatch, tail: str) -> None:
+    import lilbee.providers.fleet.client as client_mod
+
+    monkeypatch.setattr(client_mod, "_upstream_failure_tail", lambda _resp: tail)
+    client = _unprobed_client()
+    client.model_ref = "acme/garden-GGUF/garden.gguf"
+    client._profile = dataclasses.replace(client._profile, load_hint=lambda: "Try another build.")
+
+    with pytest.raises(ProviderError) as caught:
+        client._raise_for_status(_premature_exit_response())
+
+    assert caught.value.client_message == str(caught.value)
+    assert "Try another build." not in caught.value.client_message
+
+
+def test_a_request_with_too_many_inputs_is_a_bad_request() -> None:
+    client = _unprobed_client()
+    client._profile = dataclasses.replace(
+        client._profile, batch_count_refusal=re.compile("too many")
+    )
+
+    with pytest.raises(ProviderError, match="too many inputs") as caught:
+        client._raise_for_status(httpx.Response(400, text="too many"))
+
+    assert caught.value.kind is ProviderErrorKind.BAD_REQUEST

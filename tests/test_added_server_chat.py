@@ -16,10 +16,15 @@ from lilbee.cli import app
 from lilbee.core import settings
 from lilbee.core.config import cfg
 from lilbee.modelhub.model_manager.validation import (
+    REASON_NOT_INSTALLED,
+    _classify_uninstalled_ref,
     canonicalize_chat_model,
     canonicalize_embedding_model,
 )
 from lilbee.modelhub.models import ensure_chat_model
+from lilbee.providers.added_servers import unadded_server_hint
+from lilbee.providers.model_ref import parse_model_ref
+from lilbee.providers.roles import WorkerRole
 from lilbee.server.chat_dispatch.dispatch import ModelNotFoundError
 from tests._chat_turn_rig import SURFACES, HttpTurn, engine
 
@@ -208,3 +213,22 @@ async def test_a_model_of_a_server_that_is_off_is_not_set(server_env) -> None:
 
     with pytest.raises(ValueError, match="the server 'box' is not reachable"):
         await set_chat_model(_REF)
+
+
+@pytest.mark.parametrize("ref", ["acme/garden-GGUF/garden.gguf", "box/a#b", "garden"])
+def test_a_ref_of_a_model_file_names_no_server(server_env, ref: str) -> None:
+    assert unadded_server_hint(ref) is None
+
+
+def test_the_server_of_a_nested_ref_is_its_first_part(server_env) -> None:
+    hint = unadded_server_hint("box/a/b")
+
+    assert hint is not None and "'box'" in hint, hint
+
+
+def test_a_missing_model_file_gives_no_server_reason(server_env) -> None:
+    ref = parse_model_ref("acme/garden-GGUF/garden.gguf")
+
+    _result, reason = _classify_uninstalled_ref(ref, WorkerRole.CHAT)
+
+    assert reason == REASON_NOT_INSTALLED

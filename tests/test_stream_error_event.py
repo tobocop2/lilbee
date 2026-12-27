@@ -9,7 +9,7 @@ from lilbee.app.services import build_services, set_services
 from lilbee.cli import app
 from lilbee.core.config import cfg
 from lilbee.providers.base import ProviderError, ProviderErrorKind
-from lilbee.providers.fleet.client import PromptTooLongError
+from lilbee.providers.fleet.client import PromptTooLongError, _stream_error
 from tests._chat_turn_rig import SURFACES, OneEngineProvider, chat_client, engine, stream_frame
 from tests.test_added_server_chat import _add_server, _turn
 from tests.test_chat_turn_message import _READERS, _SHOWS_ERROR
@@ -77,7 +77,7 @@ def test_an_overflow_in_an_event_counts_the_prompt(read) -> None:
 @pytest.mark.parametrize("read", _READERS)
 @pytest.mark.parametrize(
     "line",
-    ['data: {"error": null}', 'data: {"note": "error"}'],
+    ['data: {"error": null}', 'data: {"note": "error"}', 'data: {"error": "cut'],
 )
 def test_a_line_that_is_no_error_event_is_not_one(read, line: str) -> None:
     with engine(_WORD, f"{line}\n\n", "data: [DONE]\n\n") as url:
@@ -126,3 +126,27 @@ def test_ask_with_an_error_event_fails(turn_env, monkeypatch, event: str) -> Non
 
     assert result.exit_code == 1, result.output
     assert _SHOWS_ERROR.search(result.output), result.output
+
+
+@pytest.mark.parametrize(
+    ("line", "status", "message"),
+    [
+        (f'data: {{"error": {_BODY}}}', 500, "out of seeds"),
+        (f"error: {_BODY}", 500, "out of seeds"),
+        ('data: {"error": {"code": "500", "message": "out of seeds"}}', None, "out of seeds"),
+    ],
+)
+def test_an_error_event_reads_its_status_and_its_message(
+    line: str, status: int | None, message: str
+) -> None:
+    event = _stream_error(line)
+
+    assert event is not None
+    assert (event.status, event.message) == (status, message)
+
+
+@pytest.mark.parametrize("read", _READERS)
+def test_an_event_with_the_overflow_status_of_the_engine_is_an_overflow(read) -> None:
+    body = '{"code": 400, "type": "exceed_context_size_error"}'
+    with engine(f"error: {body}\n\n") as url, pytest.raises(PromptTooLongError):
+        read(chat_client(url))
