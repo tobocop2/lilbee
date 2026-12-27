@@ -494,6 +494,23 @@ class TestTheNoticeOfAQuery:
         assert " ".join(shown.err.split()) == _ANY_ENGINE
         assert shown.out == ""
 
+    @pytest.mark.parametrize("ended", [WarmPhase.READY, WarmPhase.ERROR])
+    def test_a_chat_load_that_ended_is_not_named(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        ended: WarmPhase,
+    ) -> None:
+        snapshot = WarmProgress(phase=ended)
+        provider = SimpleNamespace(role_ready=lambda _role: False, warm_progress=lambda: snapshot)
+        set_services(SimpleNamespace(provider=provider))
+        monkeypatch.setattr(helpers, "ENGINE_LOAD_NOTICE_S", 0.01)
+
+        with helpers.notice_while_embed_engine_loads(uses_embedder=True):
+            time.sleep(0.2)
+
+        assert " ".join(capsys.readouterr().err.split()) == _ANY_ENGINE
+
     def test_a_quick_query_says_nothing(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
