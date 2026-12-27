@@ -353,7 +353,7 @@ The engine pin sync in `engine-pin-sync.yml` runs weekly, with two jobs of a 30 
 
 ### CI cost of the OpenVINO pack
 
-The OpenVINO pack is the `linux-x86_64-openvino` cell in `engines/cells.yml`, built by the pack build workflow in `tobocop2/lilbee-engine-packs`. The header of that file says which list the workflow reads. One run of the pack builds one archive on one GitHub-hosted `ubuntu-22.04` runner. The workflow has no compile cache, so every run is a cold build.
+The OpenVINO pack is the `linux-x86_64-openvino` cell in `engines/cells.yml`, built by the pack build workflow in `tobocop2/lilbee-engine-packs`. One run of the pack builds one archive on one GitHub-hosted `ubuntu-22.04` runner. The workflow has no compile cache, so every run is a cold build.
 
 | Measure | Value |
 |---|---|

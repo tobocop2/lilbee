@@ -1,7 +1,6 @@
 # Every build cell of the engine packs, the pins of each engine, and the build image.
 # The pack build workflow of tobocop2/lilbee-engine-packs makes its job matrices from this file.
-# Until the packs repository reads this list, that workflow reads cells.yml of that repository
-# instead, and a new build number goes into both files.
+# A new build number goes into this file.
 # A cell is one row of a matrix: its keys and value types are the matrix keys of the job.
 # The build passes the pins of the engine and the image to the recipe.
 # The source and version pins of the engines are in engine-pins.json, not here.
