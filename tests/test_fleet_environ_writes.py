@@ -34,6 +34,7 @@ SOURCE = Path(planning.__file__).parents[2]
 # fails the scan.
 _STARTUP_WRITES = {
     ("__init__.py", "<module>"): "import-time default, set on the importing main thread",
+    ("_hub_load.py", "_loads_with"): "trial import at lilbee import, values put back",
     ("__init__.py", "_disable_xet_where_it_stalls"): "called once at import, main thread",
     ("__main__.py", "_isolate_vendored_openssl"): "entry-point default before any command runs",
     ("crawler/__init__.py", "<module>"): "import-time default, importing main thread",

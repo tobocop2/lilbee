@@ -82,10 +82,20 @@ def gated_repo_message(hf_repo: str, *, token_set: bool = False) -> str:
     With a token set, a login is no help: the token has no access, so the text
     sends the user to the repo page instead.
     """
+    from huggingface_hub import constants
+
     if token_set:
         return (
             f"{hf_repo} is gated, and your HuggingFace token has no access to it. "
             "Request access on the repo page."
+        )
+    if constants.HF_HUB_DISABLE_IMPLICIT_TOKEN:
+        return (
+            f"{hf_repo} requires HuggingFace authentication. "
+            "HF_HUB_DISABLE_IMPLICIT_TOKEN is set, so the token stored in the "
+            "Hugging Face folder is not sent. Set the HF_TOKEN variable or the "
+            "hf_token setting, or unset HF_HUB_DISABLE_IMPLICIT_TOKEN. "
+            "Then request access on the repo page."
         )
     return (
         f"{hf_repo} requires HuggingFace authentication. "

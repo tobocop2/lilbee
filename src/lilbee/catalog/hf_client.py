@@ -22,10 +22,11 @@ from huggingface_hub import HfApi, constants, hf_hub_url
 from huggingface_hub.errors import HfHubHTTPError
 from huggingface_hub.utils import build_hf_headers, get_session, hf_raise_for_status
 
+from lilbee._hub_load import HubSettingError, hub_load
 from lilbee.catalog.compat import file_header
 from lilbee.catalog.content import is_helper_model, is_safety_stripped
 from lilbee.catalog.formats import formats_from_tags, hf_listing_params, select_files
-from lilbee.catalog.header_probe import BAD_HUB_ADDRESS, ExpertLayout, is_web_address
+from lilbee.catalog.header_probe import ExpertLayout, hub_address_problem, is_web_address
 from lilbee.catalog.models import (
     CatalogModel,
     HfGgufMeta,
@@ -40,7 +41,12 @@ from lilbee.catalog.refs import (
     largest_gguf,
     rank_gguf_candidates,
 )
-from lilbee.catalog.types import READ_FAILURE_TEXT, HubReadError, ModelFormat, ReadFailure
+from lilbee.catalog.types import (
+    HubReadError,
+    ModelFormat,
+    ReadFailure,
+    read_failure_text,
+)
 from lilbee.providers.base import is_header_safe
 
 if TYPE_CHECKING:
@@ -190,8 +196,9 @@ HfToken = str | Literal[False] | None
 def hf_token() -> HfToken:
     """Resolve the HuggingFace token in priority order: env > cfg > hub cache.
 
-    A token that cannot travel in a header resolves to False, which the library reads as
-    anonymous. None means no token was found.
+    HF_HUB_DISABLE_IMPLICIT_TOKEN leaves out the hub cache. A token that cannot travel
+    in a header resolves to False, which the library reads as anonymous. None means no
+    token was found.
     """
     # circular: a module-level cfg import makes Config()'s model-ref validator
     # circular (config -> model_ref -> catalog -> here -> config).
@@ -203,6 +210,8 @@ def hf_token() -> HfToken:
         token, source = os.environ[env_name], f"the {env_name} environment variable"
     elif cfg.hf_token:
         token, source = cfg.hf_token, "the hf_token setting"
+    elif constants.HF_HUB_DISABLE_IMPLICIT_TOKEN:
+        return None
     else:
         try:
             from huggingface_hub import get_token
@@ -324,6 +333,7 @@ def read_parameter_count(repo: str, *, token: HfToken = None) -> dict[str, int]:
     Returns an empty dict when the repo has no figures or the Hub cannot be read, so the
     caller reaches the unknown-size reserve instead of an error.
     """
+    token = hf_token() if token is None else token
     try:
         info = HfApi().model_info(
             repo, expand=["safetensors"], token=token, timeout=DEFAULT_TIMEOUT
@@ -339,6 +349,7 @@ def read_parameter_count(repo: str, *, token: HfToken = None) -> dict[str, int]:
 
 def read_model_config(repo: str, *, token: HfToken = None) -> dict[str, Any] | None:
     """The ``config.json`` of a Hub repo, or None when it is missing, unreadable or no mapping."""
+    token = hf_token() if token is None else token
     try:
         resp = get_session().get(
             hf_hub_url(repo, _CONFIG_FILE),
@@ -527,8 +538,8 @@ class HfClient:
         """The listing response and its decoded rows, or why the read failed."""
         url = hf_models_url()
         if not is_web_address(url):
-            log.warning("Cannot list models: %s", BAD_HUB_ADDRESS)
-            return ReadFailure.UNREACHABLE
+            log.warning("Cannot list models: %s", hub_address_problem())
+            return ReadFailure.BAD_SETTING if hub_load.refusal else ReadFailure.UNREACHABLE
         try:
             resp = httpx.get(
                 url,
@@ -598,7 +609,10 @@ class HfClient:
             # isinstance: only an answered request carries a status
             if isinstance(exc, HfHubHTTPError):
                 failure = _status_failure(exc.response.status_code)
-            raise HubReadError(READ_FAILURE_TEXT[failure]) from exc
+            # isinstance: a refused setting stops the request before it leaves
+            elif isinstance(exc, HubSettingError):
+                failure = ReadFailure.BAD_SETTING
+            raise HubReadError(read_failure_text(failure)) from exc
         name = largest_gguf(
             (s.rfilename, s.size or 0)
             for s in info.siblings or []

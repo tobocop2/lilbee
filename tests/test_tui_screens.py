@@ -20,6 +20,7 @@ from textual.widgets import DataTable, Footer, Static
 from textual.widgets._tabbed_content import ContentTabs
 
 from conftest import TEST_EMBED_REF, TEST_LOCAL_REF, make_hf_client
+from lilbee._hub_load import hub_load
 from lilbee.app.services import set_services
 from lilbee.app.settings_map import SettingGroup
 from lilbee.catalog import (
@@ -12265,6 +12266,35 @@ async def test_chat_crawl_invalid_url():
             app.screen._cmd_crawl("ftp://invalid.example.com")
             mock_notify.assert_called_once()
             assert "bad url" in mock_notify.call_args[0][0]
+
+
+async def test_chat_login_with_a_refused_setting_names_it(monkeypatch):
+    """A refused Hub setting is shown, and no token page opens."""
+    refusal = "HF_ENDPOINT is set to 'http://[::1'. Set it to a web address, or unset it."
+    monkeypatch.setattr(hub_load, "refusal", refusal)
+    app = ChatTestApp()
+    async with app.run_test(size=(120, 40)):
+        with patch("webbrowser.open") as mock_open, patch.object(app.screen, "notify") as notify:
+            app.screen._cmd_login("")
+
+        mock_open.assert_not_called()
+        notify.assert_called_once_with(refusal, severity="error", markup=False)
+
+
+async def test_chat_login_with_the_switch_says_the_token_is_not_sent(monkeypatch):
+    """A login stores a token that the switch keeps off every request."""
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_DISABLE_IMPLICIT_TOKEN", True)
+    monkeypatch.setattr("huggingface_hub.login", MagicMock())
+    from lilbee.cli.tui import messages as msg
+
+    app = ChatTestApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        with patch.object(app.screen, "notify") as notify:
+            app.screen._cmd_login("hf_invented")
+
+            assert await wait_until(pilot, lambda: notify.called, timeout=30.0)
+
+        notify.assert_called_once_with(msg.LOGIN_SWITCH_NOTE, severity="warning")
 
 
 async def test_chat_login_no_token():

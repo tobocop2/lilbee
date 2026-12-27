@@ -40,6 +40,7 @@ from textual.widgets import Footer, Markdown, Select, Static
 from textual.worker import NoActiveWorker
 from textual.worker import get_current_worker as _get_worker
 
+from lilbee._hub_load import hub_load
 from lilbee.app import placement
 from lilbee.app.analyze import hide_tip
 from lilbee.app.ingest import (
@@ -1665,6 +1666,9 @@ class ChatScreen(Screen[None]):
         self.insert_slash_command(name)
 
     def _cmd_login(self, args: str) -> None:
+        if hub_load.refusal:
+            self.notify(hub_load.refusal, severity="error", markup=False)
+            return
         token = args.strip()
         if not token:
             import webbrowser
@@ -1680,10 +1684,13 @@ class ChatScreen(Screen[None]):
             call_from_thread(self, self.notify, msg.CHAT_LOGIN_UNSENDABLE, severity="error")
             return
         try:
-            from huggingface_hub import login
+            from huggingface_hub import constants, login
 
             login(token=token, add_to_git_credential=False)
-            call_from_thread(self, self.notify, msg.CHAT_LOGGED_IN)
+            if constants.HF_HUB_DISABLE_IMPLICIT_TOKEN:
+                call_from_thread(self, self.notify, msg.LOGIN_SWITCH_NOTE, severity="warning")
+            else:
+                call_from_thread(self, self.notify, msg.CHAT_LOGGED_IN)
         except Exception as exc:
             # No exc_info and no str(exc): the library's text can echo the token.
             log.warning("HuggingFace login failed: %s", type(exc).__name__)

@@ -30,6 +30,8 @@ from typing import BinaryIO
 
 import httpx
 
+from lilbee._hub_load import hub_load
+
 log = logging.getLogger(__name__)
 
 GGUF_HEADER_PROBE_BYTES = 65536
@@ -79,6 +81,11 @@ def header_layout(header: GgufHeader) -> ExpertLayout:
     return ExpertLayout.SPARSE if header.expert_count > 0 else ExpertLayout.DENSE
 
 
+def hub_address_problem() -> str:
+    """Why no request can go to the Hub address: the refused setting, else the general text."""
+    return hub_load.refusal or BAD_HUB_ADDRESS
+
+
 def is_web_address(url: str) -> bool:
     """True when *url* parses as an http or https address with a host."""
     try:
@@ -102,7 +109,7 @@ def probe_header(blob_url: str) -> GgufHeader:
             )
         except (httpx.InvalidURL, httpx.UnsupportedProtocol, ValueError):
             # The blob URL is built from HF_ENDPOINT, the user's own setting.
-            log.warning("Cannot read the model header: %s", BAD_HUB_ADDRESS)
+            log.warning("Cannot read the model header: %s", hub_address_problem())
             return GgufHeader()
         if resp.status_code >= HTTPStatus.BAD_REQUEST:
             return GgufHeader()

@@ -606,6 +606,11 @@ CHAT_LOGIN_PROMPT = "Paste your token with /login <token>"
 CHAT_LOGGED_IN = "Logged in to HuggingFace"
 CHAT_LOGIN_FAILED = "Login failed. Check the token and try again."
 CHAT_LOGIN_UNSENDABLE = "The token holds a character that cannot be sent. Copy it again."
+LOGIN_SWITCH_NOTE = (
+    "HF_HUB_DISABLE_IMPLICIT_TOKEN is set, so lilbee does not send the stored token. "
+    "Set the HF_TOKEN variable or the hf_token setting, or unset "
+    "HF_HUB_DISABLE_IMPLICIT_TOKEN."
+)
 CHAT_VERSION = "lilbee {version}"
 CHAT_RENDERING = "Rendering: {label}"
 LINK_NOT_OPENED = "Link not opened: the file is outside your document folders"
