@@ -334,9 +334,8 @@ def build_services(
     keep CLI startup fast (they transitively pull in lancedb / xberg). Pass
     *provider* to reuse a caller-supplied one; otherwise it is built from
     *config* via the provider factory. Pass *registry* to reuse one already built
-    (get_services builds it for embedding-dim reconciliation). Embedding-dim
-    reconciliation is a global-cfg concern owned by :func:`get_services`, not
-    done here.
+    to pin ``embedding_dim`` to the embedder first. That pin is not done here,
+    because an ingest worker keeps the width of the config it is given.
 
     Side effect: binds *provider* into xberg's process-global OCR and embedding
     backends (the chunker binds the tokenizer on demand). The registry is one

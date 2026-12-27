@@ -80,6 +80,8 @@ _PARAMETER_COUNT_KEY = "lilbee.model_parameters"
 _ARCH_FIELD_SUFFIXES: dict[str, str] = {
     "context_length": "context_length",
     "embedding_length": "embedding_length",
+    # Present only when a projection gives vectors of another width than the layers.
+    "embedding_length_out": "embedding_length_out",
     "block_count": "block_count",
     "attention.head_count_kv": "head_count_kv",
     "attention.head_count": "head_count",
@@ -161,7 +163,8 @@ _FAILED_RUNS: dict[tuple[tuple[tuple[str, int, int] | None, ...], bool], str] = 
 # Version 8: the rerank template.
 # Version 9: rejected files and files that could not be opened were cached as "no metadata".
 # Version 10: the projector type.
-_DISK_CACHE_VERSION = 10
+# Version 11: the output width of an embedding model.
+_DISK_CACHE_VERSION = 11
 _DISK_CACHE_DIRNAME = "gguf-meta"
 # Distinguishes "no entry on disk" from a cached "this file has no metadata".
 _DISK_MISS = object()
@@ -262,6 +265,19 @@ def read_gguf_metadata(model_path: Path, *, install: bool = True) -> dict[str, s
             _METADATA_CACHE[key] = result
         _disk_cache_store(key, result)
     return dict(result) if result is not None else None
+
+
+def gguf_embedding_width(meta: dict[str, str] | None) -> int | None:
+    """The length of the vectors the engine returns for a GGUF model, or None when unstated.
+
+    As in llama.cpp, ``embedding_length_out`` wins when it is above zero, else the
+    width is ``embedding_length``, the inner size of the model.
+    """
+    for name in ("embedding_length_out", "embedding_length"):
+        raw = (meta or {}).get(name, "")
+        if raw.isdecimal() and int(raw) > 0:
+            return int(raw)
+    return None
 
 
 def file_sampling_options(meta: dict[str, str] | None) -> dict[str, float | int]:

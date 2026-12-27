@@ -37,6 +37,7 @@ from lilbee.app.ingest import (
     temporary_ocr_config,
 )
 from lilbee.app.services import build_services, services_scope
+from lilbee.app.settings import reconcile_embedding_dim
 from lilbee.app.status import STATUS_RECENT_LIMIT
 from lilbee.core.config import (
     Config,
@@ -56,6 +57,7 @@ from lilbee.data.store import (
     SearchScope,
     scope_to_chunk_type,
 )
+from lilbee.modelhub.registry import ModelRegistry
 from lilbee.runtime.asyncio_loop import run_main
 
 if TYPE_CHECKING:
@@ -129,7 +131,14 @@ class Lilbee:
         self._config.documents_dir.mkdir(parents=True, exist_ok=True)
         self._config.data_dir.mkdir(parents=True, exist_ok=True)
 
-        self._services: Services = build_services(self._config, provider=provider)
+        registry = ModelRegistry(self._config.models_dir)
+        # A caller's own provider gives vectors that the model file does not describe.
+        if provider is None:
+            with config_scope(self._config):
+                reconcile_embedding_dim(registry, self._config, install=False)
+        self._services: Services = build_services(
+            self._config, provider=provider, registry=registry
+        )
         self._closed = False
 
     @property
