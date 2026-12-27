@@ -801,11 +801,14 @@ class FleetBody(MountWhenAttached, Widget):
     def _repaint_row(self, edit: _RoleEdit) -> None:
         """Show the choices and the count of *edit* on the controls its row already has."""
         role = edit.role.value
+        lit = {f"dev-{role}-{idx}": idx in edit.devices for idx in self._device_indices}
+        lit |= {f"tgt-{role}-{t.value}": edit.target is t for t in _TARGET_CHOICES}
+        # One query for all the toggles: one for each card is slow on a host with many cards.
+        for pill in self.query(".dev-toggle").results(FleetPill):
+            on = lit.get(pill.id or "")
+            if on is not None:
+                pill.set_class(on, "on")
         # Queries for any number of matches: a new view replaces the rows in steps.
-        for idx in self._device_indices:
-            self.query(f"#dev-{role}-{idx}").set_class(idx in edit.devices, "on")
-        for target in _TARGET_CHOICES:
-            self.query(f"#tgt-{role}-{target.value}").set_class(edit.target is target, "on")
         for count in self.query(f"#repn-{role}").results(Label):
             count.update(f"x{edit.replicas}")
         for tag in self.query(f"#split-{role}"):
