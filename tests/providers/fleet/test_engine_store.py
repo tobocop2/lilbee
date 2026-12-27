@@ -1662,6 +1662,36 @@ def test_the_next_start_restores_a_set_aside_build_it_cannot_read(
         (store.root / "fx" / "1-cpu" / RECORD_NAME).chmod(0o644)
 
 
+def test_the_next_start_restores_a_set_aside_build_whose_record_read_is_refused(
+    store: EngineStore,
+    wheel: tuple[Path, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    other, other_sha = _rebuilt_pack(store, wheel, tmp_path)
+    with monkeypatch.context() as patched:
+        _fail_the_new_build(patched, _Stopped())
+        with pytest.raises(_Stopped):
+            store.install_from_archive(pin(other_sha), other)
+    [aside] = [p for p in (store.root / "fx").iterdir() if p.name.startswith(".old-")]
+
+    record = aside / RECORD_NAME
+    real = Path.read_text
+    refused: list[Path] = []
+
+    def read_text(path: Path, *args: Any, **kwargs: Any) -> str:
+        if path == record:
+            refused.append(path)
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    store.sweep()
+
+    assert refused == [record]
+    assert names(store.root / "fx") == ["1-cpu"]
+
+
 _LIBRARY = "bin/liba.so"
 
 

@@ -65,8 +65,19 @@ def test_a_name_with_a_space_is_recorded():
     assert transferred_files(cfg.models_dir / "models--org--model-GGUF") == {path}
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows allows no line break in a file name")
-@pytest.mark.parametrize("line_break", ["\n", "\r", "\u2028"])
+_CONTROL_BREAK = pytest.mark.skipif(
+    sys.platform == "win32", reason="Windows allows no control character in a file name"
+)
+
+
+@pytest.mark.parametrize(
+    "line_break",
+    [
+        pytest.param("\n", marks=_CONTROL_BREAK),
+        pytest.param("\r", marks=_CONTROL_BREAK),
+        "\u2028",
+    ],
+)
 def test_a_name_with_a_line_break_is_not_recorded(line_break, caplog):
     _entry(f"a{line_break}1 blobs")
     assert "Could not record the download" in caplog.text
