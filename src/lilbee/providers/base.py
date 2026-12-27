@@ -532,7 +532,7 @@ class LLMProvider(Protocol):
         """
         ...
 
-    def count_chat_text_tokens(self, text: str) -> int | None:
+    def count_chat_text_tokens(self, text: str, cancel: CancelSignal | None = None) -> int | None:
         """Tokens in *text* under the chat model's tokenizer, or None with no tokenize route.
 
         Retrieval budgets the prompt with this count. None and
@@ -586,6 +586,7 @@ class LLMProvider(Protocol):
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         internal: bool = False,
+        cancel: CancelSignal | None = None,
     ) -> ChatResult: ...
 
     @overload
@@ -599,6 +600,7 @@ class LLMProvider(Protocol):
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         internal: bool = False,
+        cancel: CancelSignal | None = None,
     ) -> ClosableIterator[ChatStreamItem]: ...
 
     def chat(
@@ -611,6 +613,7 @@ class LLMProvider(Protocol):
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         internal: bool = False,
+        cancel: CancelSignal | None = None,
     ) -> ChatResult | ClosableIterator[ChatStreamItem]:
         """Chat completion.
 
@@ -625,7 +628,9 @@ class LLMProvider(Protocol):
         that lacks tool support returns an empty ``tool_calls`` / yields no
         tool deltas rather than erroring. ``internal`` is True for a call that
         lilbee makes for itself; a local server then sends no default sampling
-        value of its own choosing.
+        value of its own choosing. A set ``cancel`` ends this call alone, also a
+        wait or a read in progress, and the call or its iterator raises
+        ``TaskCancelledError``.
         """
         ...
 
@@ -646,6 +651,7 @@ class LLMProvider(Protocol):
         options: dict[str, Any] | None = None,
         model: str | None = None,
         internal: bool = False,
+        cancel: CancelSignal | None = None,
     ) -> ChatToolResult:
         """Non-streaming chat that may return tool calls.
 
@@ -747,15 +753,6 @@ class LLMProvider(Protocol):
         wrappers) can be passed to ``Services`` unchanged. Implemented by
         :class:`FleetProvider` to spawn the chat / embed / rerank / vision
         servers whose model is configured.
-        """
-        return
-
-    def cancel_inference(self) -> None:
-        """Interrupt any in-flight generation. No-op default.
-
-        The fleet engine severs its live chat streams (llama-server stops
-        generating when the connection drops); the SDK wrapper has nothing to
-        interrupt here.
         """
         return
 

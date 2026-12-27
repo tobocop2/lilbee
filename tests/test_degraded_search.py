@@ -661,7 +661,7 @@ def test_llm_expansion_runs_for_a_count_of_one_and_gets_the_question(mock_svc): 
         mock.patch.object(Searcher, "_llm_expand", return_value=["reworded"]) as expand,
     ):
         variants = mock_svc.searcher._llm_query_variants("a long question here", [0.1] * 4, [])
-    expand.assert_called_once_with("a long question here", 1)
+    expand.assert_called_once_with("a long question here", 1, None)
     assert [text for text, _ in variants] == ["reworded"]
 
 

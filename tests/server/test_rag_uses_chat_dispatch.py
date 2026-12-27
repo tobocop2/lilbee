@@ -76,7 +76,7 @@ class TestChatRouteUsesDispatch:
 
         captured: list[CanonicalChatRequest] = []
 
-        def _fake_dispatch(req: CanonicalChatRequest) -> CanonicalResponse:
+        def _fake_dispatch(req: CanonicalChatRequest, *, cancel: object) -> CanonicalResponse:
             captured.append(req)
             return CanonicalResponse(
                 id="msg_test",

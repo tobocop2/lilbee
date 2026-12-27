@@ -6603,6 +6603,18 @@ class TestTheOneEngineBackendAnswer:
 
         assert planning_mod.engine_backend(engine=LLAMA) is EngineBackend.CUDA
 
+    @pytest.mark.parametrize(
+        ("binary", "held"), [(_ENGINE_ID, True), ("/bin/llama-server@999-2", False)]
+    )
+    def test_a_start_holds_a_reading_only_of_the_binary_it_starts(
+        self, monkeypatch, binary: str, held: bool
+    ) -> None:
+        _pin_snapshot(monkeypatch)
+        reading = dict(planning_mod._plan_probe_store._probes)
+        monkeypatch.setattr(planning_mod, "_engine_identity", lambda engine: binary)
+        probe = planning_mod._held_probe(LLAMA, reading)
+        assert probe == (reading[LLAMA.name] if held else None)
+
     def test_a_wedged_probe_claims_nothing(self, monkeypatch) -> None:
         from lilbee.providers.base import ProviderError
 

@@ -1026,11 +1026,9 @@ class LilbeeApp(App[None]):
 
         screen = self.screen
         if isinstance(screen, ChatScreen) and screen.streaming and not screen.stopping:
-            # The turn sets its stop flag first, then severs the stream.
             screen.action_cancel_stream()
             self.notify(msg.APP_QUIT_AGAIN_HINT)
             return
-        get_services().cancel_inference()
         # A quit asks nothing: a rebuild the Settings edits need is named in the terminal.
         settings = self.settings_screen()
         self.exit(message=settings.leave() if settings is not None else None)

@@ -26,7 +26,7 @@ import pytest
 
 from lilbee.app import services as services_mod
 from lilbee.runtime import asyncio_loop
-from lilbee.runtime.cancellation import SignalFlag, sigint_cancel
+from lilbee.runtime.cancellation import SignalFlag, TaskCancelledError, sigint_cancel
 from lilbee.runtime.lock import ResetRefusedError, _no_sync_running, sync_running
 from tests._signals import press_ctrl_c_in_a_run, saved_wakeup
 from tests._windows_loop import windows_proactor_loop
@@ -64,6 +64,94 @@ def test_run_propagates_asyncio_cancelled_error() -> None:
 
     with pytest.raises(asyncio.CancelledError):
         asyncio_loop.run(cancel_self())
+
+
+def test_a_set_cancel_ends_its_own_run_and_no_other() -> None:
+    cancel, ended, release = threading.Event(), threading.Event(), threading.Event()
+    other: list[str] = []
+
+    async def held() -> None:
+        cancel.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            ended.set()
+
+    async def beside() -> str:
+        while not release.is_set():
+            await asyncio.sleep(0.01)
+        return "answer"
+
+    neighbour = threading.Thread(target=lambda: other.append(asyncio_loop.run(beside())))
+    neighbour.start()
+    with pytest.raises(TaskCancelledError):
+        asyncio_loop.run(held(), cancel)
+    assert ended.wait(10)
+    release.set()
+    neighbour.join(10)
+    assert other == ["answer"]
+
+
+def test_a_cancel_set_before_the_run_starts_no_task() -> None:
+    cancel = threading.Event()
+    cancel.set()
+    begun: list[None] = []
+
+    async def work() -> None:
+        begun.append(None)
+
+    with pytest.raises(TaskCancelledError):
+        asyncio_loop.run(work(), cancel)
+    assert begun == []
+
+
+def test_a_run_with_an_unset_cancel_returns_its_result() -> None:
+    async def work() -> int:
+        return 3
+
+    assert asyncio_loop.run(work(), threading.Event()) == 3
+
+
+def test_a_coroutine_of_the_background_loop_can_wait_for_a_request() -> None:
+    async def request() -> str:
+        await asyncio.sleep(0)
+        return threading.current_thread().name
+
+    async def work() -> tuple[str, str]:
+        return threading.current_thread().name, asyncio_loop.request_loop.run(request())
+
+    assert asyncio_loop.run(work()) == ("lilbee-bg-loop", "lilbee-request-loop")
+
+
+def test_a_shutdown_ends_a_request_that_holds_the_background_loop() -> None:
+    waiting = threading.Event()
+
+    async def request() -> None:
+        waiting.set()
+        await asyncio.Event().wait()
+
+    async def work() -> None:
+        asyncio_loop.request_loop.run(request())
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        ended = pool.submit(asyncio_loop.run, work())
+        assert waiting.wait(10)
+        loops = [asyncio_loop.get_loop(), asyncio_loop.request_loop.get()]
+        asyncio_loop.shutdown()
+        with pytest.raises(asyncio.CancelledError):
+            ended.result(10)
+    assert [loop.is_closed() for loop in loops] == [True, True]
+
+
+def test_a_run_on_the_loops_own_thread_is_refused() -> None:
+    async def work() -> None:
+        """Never awaited: the run is refused before it starts."""
+
+    async def nested() -> None:
+        asyncio_loop.run(work())
+
+    with pytest.raises(RuntimeError, match="cannot wait for itself"):
+        asyncio_loop.run(nested())
 
 
 def test_run_without_join_leaves_a_stuck_thread_and_no_current_loop() -> None:
@@ -1218,7 +1306,7 @@ def test_atexit_register_called_only_once(monkeypatch: pytest.MonkeyPatch) -> No
     import lilbee.runtime.asyncio_loop as mod
 
     # Reset the register-once flag so this test sees a clean register path.
-    mod._atexit_registered = False
+    monkeypatch.setattr(mod._work_loop, "_atexit_registered", False)
 
     registrations: list[object] = []
     monkeypatch.setattr(mod.atexit, "register", lambda fn, *a, **kw: registrations.append(fn))

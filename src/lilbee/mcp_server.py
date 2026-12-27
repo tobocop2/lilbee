@@ -132,7 +132,7 @@ from lilbee.providers.fleet.redact import redact_output
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.server_registry import ConfigReadError
 from lilbee.runtime.asyncio_loop import run_main, run_waking_on_signals
-from lilbee.runtime.cancellation import TaskCancelledError
+from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 from lilbee.runtime.exit_removals import exit_removals
 from lilbee.runtime.hardware import FitLevel, fit_budget, make_fit_filter, make_fit_warmup
 from lilbee.runtime.lock import ResetRefusedError
@@ -528,12 +528,16 @@ def _ask_reply(result: AskResult) -> dict[str, Any]:
 
 
 async def _answer_then_release(
-    question: str, top_k: int, chunk_type: ChunkType | None
+    question: str, top_k: int, chunk_type: ChunkType | None, cancel: CancelSignal
 ) -> dict[str, Any]:
     """Answer *question*, then free the chat slot the caller took, whenever the work ends."""
     try:
-        result = await handlers.ask_answer(question, top_k=top_k, chunk_type=chunk_type)
+        result = await handlers.ask_answer(
+            question, top_k=top_k, chunk_type=chunk_type, cancel=cancel
+        )
         return await asyncio.to_thread(_ask_reply, result)
+    except TaskCancelledError:
+        return {}  # the call has ended, so nobody reads this reply
     except EmbeddingModelMismatchError as exc:
         return _embedding_mismatch_error(exc)
     except ProviderError as exc:
@@ -558,19 +562,24 @@ async def ask(
         return _error(refusal)
     chunk_type, top_k = _lenient_retrieval_args("lilbee_ask", scope, top_k)
     ask_top_k = 0 if top_k is None else top_k
+    ended = threading.Event()
     try:
         async with asyncio.timeout(ASK_DEADLINE_S):
             await concurrency.acquire_chat_slot_or_busy(
                 get_services().provider.max_concurrent_chats()
             )
-            # A worker thread cannot be interrupted: the shield lets it end on its own,
+            # The end of this call stops the worker; the shield lets it free the slot itself,
             # and the slot is freed then, so the gate never admits past the engine's slots.
-            answer = asyncio.ensure_future(_answer_then_release(question, ask_top_k, chunk_type))
+            answer = asyncio.ensure_future(
+                _answer_then_release(question, ask_top_k, chunk_type, ended)
+            )
             return await asyncio.shield(answer)
     except concurrency.ChatBusyError as exc:
         return _failure(exc)
     except TimeoutError:
         return _error(_ASK_NOT_READY)
+    finally:
+        ended.set()
 
 
 @_tool

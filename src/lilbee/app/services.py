@@ -146,7 +146,7 @@ class Services:
     by the provider, which manages the llama-server fleet. Services exposes thin
     pass-throughs so callers (Ctrl+C, the chat-stream cancel action, the settings
     and model-bar pickers, the TUI task bar) need not reach into the provider's
-    API. ``cancel_inference()`` is the canonical cancel entry point.
+    API.
     """
 
     provider: LLMProvider
@@ -188,15 +188,6 @@ class Services:
             if not task.done():
                 with suppress(RuntimeError):
                     task.get_loop().call_soon_threadsafe(task.cancel)
-
-    def cancel_inference(self) -> None:
-        """Interrupt any in-flight generation. Idempotent.
-
-        The fleet engine severs its live chat streams (llama-server stops
-        generating when the connection drops); providers with nothing in
-        flight treat this as a no-op.
-        """
-        self.provider.cancel_inference()
 
     def reload_role(self, role_name: WorkerRole, *, wait: bool = False) -> None:
         """Respawn only *role_name*'s model server so it picks up changed cfg.

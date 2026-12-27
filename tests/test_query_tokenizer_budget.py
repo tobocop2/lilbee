@@ -41,13 +41,13 @@ def _build(chunk: str = _DENSE_CHUNK, count: int = _CHUNKS):
     return get_services().searcher._finalize_context(results, "what is in them?", None)
 
 
-def _mixed_tokens(text: str) -> int:
+def _mixed_tokens(text: str, _cancel: object = None) -> int:
     """A tokenizer that spends one token per CJK character and one per four other characters."""
     wide = sum(1 for c in text if ord(c) > 0x2E80)
     return wide + math.ceil((len(text) - wide) / 4)
 
 
-def _fixed_cost_tokens(text: str) -> int:
+def _fixed_cost_tokens(text: str, _cancel: object = None) -> int:
     return len(text) // 3 + _FIXED_TOKENS
 
 
@@ -58,6 +58,11 @@ def _sent(rag) -> str:
 def _measured(rag, tokens) -> int:
     """Tokens of the prompt *rag* sends, counted the way the budget counts them."""
     return tokens(_sent(rag)) + CHAT_MESSAGE_OVERHEAD_TOKENS * len(rag.messages)
+
+
+def _characters(text: str, _cancel: object = None) -> int:
+    """One token for each character."""
+    return len(text)
 
 
 def _counted(services) -> list[str]:
@@ -75,7 +80,7 @@ class TestEngineTokenizerBudget:
         The character rule costs this text at a third of its real size and keeps
         every chunk, which overflows the window.
         """
-        _services.provider.count_chat_text_tokens.side_effect = len
+        _services.provider.count_chat_text_tokens.side_effect = _characters
         rag = _build()
         assert _measured(rag, len) <= prompt_token_budget(_WINDOW)
         assert 0 < len(rag.results) < _CHUNKS
@@ -85,17 +90,21 @@ class TestEngineTokenizerBudget:
         _services.provider.count_chat_text_tokens.return_value = None
         fallback_kept = len(_build(count=30).results)
         assert 0 < fallback_kept < 30
-        _services.provider.count_chat_text_tokens.side_effect = lambda text: len(text) // 6
+        _services.provider.count_chat_text_tokens.side_effect = lambda text, _cancel=None: (
+            len(text) // 6
+        )
         assert len(_build(count=30).results) == fallback_kept
 
     def test_a_prompt_that_fits_is_measured_once_as_it_is_sent(self, _services):
-        _services.provider.count_chat_text_tokens.side_effect = lambda text: len(text) // 6
+        _services.provider.count_chat_text_tokens.side_effect = lambda text, _cancel=None: (
+            len(text) // 6
+        )
         rag = _build()
         assert _counted(_services) == [_sent(rag)]
 
     def test_a_first_estimate_that_overflows_fits_after_the_second_measurement(self, _services):
         """The second assembly uses the ratio the first measurement found."""
-        _services.provider.count_chat_text_tokens.side_effect = len
+        _services.provider.count_chat_text_tokens.side_effect = _characters
         rag = _build()
         counted = _counted(_services)
         assert len(counted) == 2
@@ -150,7 +159,7 @@ class TestEngineTokenizerBudget:
         takes four more measurements to recover.
         """
 
-        def tokens(text: str) -> int:
+        def tokens(text: str, _cancel: object = None) -> int:
             return math.ceil(len(text) * 0.95 / 3)
 
         _services.provider.count_chat_text_tokens.side_effect = tokens
@@ -189,7 +198,7 @@ class TestEngineTokenizerBudget:
     def test_a_failed_measurement_uses_the_character_rule_for_that_request_only(self, _services):
         failed = []
 
-        def flaky(text: str) -> int:
+        def flaky(text: str, _cancel: object = None) -> int:
             if not failed:
                 failed.append(text)
                 raise ProviderError("engine down", kind=ProviderErrorKind.CONNECTION)
@@ -204,7 +213,7 @@ class TestEngineTokenizerBudget:
     def test_a_later_failed_measurement_sends_the_scaled_estimate(self, _services):
         counts = iter([len])
 
-        def second_fails(text: str) -> int:
+        def second_fails(text: str, _cancel: object = None) -> int:
             tokens = next(counts, None)
             if tokens is None:
                 raise ProviderError("engine down", kind=ProviderErrorKind.CONNECTION)
@@ -216,7 +225,7 @@ class TestEngineTokenizerBudget:
         assert 0 < len(rag.results) < _CHUNKS
 
     def test_a_failed_measurement_in_the_search_sends_the_probed_count(self, _services):
-        def fourth_fails(text: str) -> int:
+        def fourth_fails(text: str, _cancel: object = None) -> int:
             if _services.provider.count_chat_text_tokens.call_count > 3:
                 raise ProviderError("engine down", kind=ProviderErrorKind.CONNECTION)
             return _fixed_cost_tokens(text)
@@ -229,7 +238,7 @@ class TestEngineTokenizerBudget:
         """The probe that the failed request was for is not sent; the last measured fit is."""
         target = prompt_token_budget(_WINDOW)
 
-        def fit_then_fail(text: str) -> int:
+        def fit_then_fail(text: str, _cancel: object = None) -> int:
             call = _services.provider.count_chat_text_tokens.call_count
             if call <= 3:
                 return target + 20
@@ -247,7 +256,7 @@ class TestEngineTokenizerBudget:
         """The assembly that overflowed holds more sources than the top one; it is not sent."""
         target = prompt_token_budget(_WINDOW)
 
-        def near_then_huge(text: str) -> int:
+        def near_then_huge(text: str, _cancel: object = None) -> int:
             near = _services.provider.count_chat_text_tokens.call_count <= 3
             return target + 20 if near else 10**6
 
@@ -261,7 +270,7 @@ class TestEngineTokenizerBudget:
         """The chat template adds tokens per message, so the measurement charges them."""
         target = prompt_token_budget(_WINDOW)
 
-        def just_under(text: str) -> int:
+        def just_under(text: str, _cancel: object = None) -> int:
             if _services.provider.count_chat_text_tokens.call_count == 1:
                 return target - 5
             return len(text) // 6
@@ -280,7 +289,9 @@ class TestEngineTokenizerBudget:
 
     def test_a_refit_that_repeats_the_overflowed_prompt_is_not_measured(self, _services):
         """The top source alone overflows, so the refit keeps the same prompt."""
-        _services.provider.count_chat_text_tokens.side_effect = lambda text: len(text) // 4
+        _services.provider.count_chat_text_tokens.side_effect = lambda text, _cancel=None: (
+            len(text) // 4
+        )
         rag = _build(chunk="sparse words " * 3000, count=2)
         assert len(rag.results) == 1
         assert _services.provider.count_chat_text_tokens.call_count == 1
@@ -292,7 +303,7 @@ class TestEngineTokenizerBudget:
         assert len(counted) == len(set(counted))
 
     def test_measured_text_holds_every_history_message(self, _services):
-        _services.provider.count_chat_text_tokens.side_effect = len
+        _services.provider.count_chat_text_tokens.side_effect = _characters
         history = [
             {"role": "user", "content": "earlier question about marigolds"},
             {"role": "assistant", "content": "earlier answer about marigolds"},
@@ -307,7 +318,7 @@ class TestEngineTokenizerBudget:
         target = prompt_token_budget(_WINDOW)
         overhead = CHAT_MESSAGE_OVERHEAD_TOKENS * 2  # the system message and the question
 
-        def at_target_then_huge(_text: str) -> int:
+        def at_target_then_huge(_text: str, _cancel: object = None) -> int:
             first = _services.provider.count_chat_text_tokens.call_count == 1
             return target - overhead if first else 10**6
 
@@ -321,7 +332,7 @@ class TestEngineTokenizerBudget:
     ):
         """An overflow at three times the estimate, then a fit at one and a half: sent at once."""
 
-        def triple_then_one_and_a_half(text: str) -> int:
+        def triple_then_one_and_a_half(text: str, _cancel: object = None) -> int:
             factor = 3 if _services.provider.count_chat_text_tokens.call_count == 1 else 1.5
             return int(factor * estimate_tokens(text))
 
@@ -360,7 +371,7 @@ class TestEngineTokenizerBudget:
             for i in range(1, 8)
         ]
         _services.store.get_chunks_by_indices.return_value = rows
-        _services.provider.count_chat_text_tokens.side_effect = len
+        _services.provider.count_chat_text_tokens.side_effect = _characters
         centre = [rows[3]]
         rag = get_services().searcher._finalize_context(centre, "what is in them?", None)
         assert len(rag.results[0].chunk) > len(rows[3].chunk)
@@ -373,13 +384,13 @@ class TestEngineTokenizerBudget:
             for i in range(1, 8)
         ]
         _services.store.get_chunks_by_indices.return_value = rows
-        _services.provider.count_chat_text_tokens.side_effect = len
+        _services.provider.count_chat_text_tokens.side_effect = _characters
         get_services().searcher._finalize_context([rows[3]], "what is in them?", None)
         assert _services.provider.count_chat_text_tokens.call_count == 2
         _services.store.get_chunks_by_indices.assert_called_once()
 
     def test_history_takes_window_from_the_sources(self, _services):
-        _services.provider.count_chat_text_tokens.side_effect = len
+        _services.provider.count_chat_text_tokens.side_effect = _characters
         results = [
             _make_result(source=f"{i}.pdf", chunk=_DENSE_CHUNK, chunk_index=i)
             for i in range(_CHUNKS)
@@ -400,7 +411,7 @@ class TestEngineTokenizerBudget:
             _make_result(source="0.pdf", chunk="the next prose passage", chunk_index=3),
         ]
         _services.store.get_chunks_by_indices.return_value = rows
-        _services.provider.count_chat_text_tokens.side_effect = len
+        _services.provider.count_chat_text_tokens.side_effect = _characters
         rag = get_services().searcher._finalize_context([rows[1]], "what is in them?", None)
         assert "the next prose passage" in rag.results[0].chunk
         assert "Summary" not in rag.results[0].chunk
@@ -470,7 +481,9 @@ class TestScriptIndependentCharacterRule:
         bounded = _build(_JAPANESE * 5, 24).results
         _services.provider.count_chat_text_tokens.reset_mock()
         counts = iter([1000, 10**6, prompt_token_budget(_WINDOW) - 100])
-        _services.provider.count_chat_text_tokens.side_effect = lambda _text: next(counts)
+        _services.provider.count_chat_text_tokens.side_effect = lambda _text, _cancel=None: next(
+            counts
+        )
         rag = _build(_JAPANESE * 5, 24)
         counted = _counted(_services)
         assert len(set(counted)) == len(counted) == 3
@@ -481,7 +494,9 @@ class TestScriptIndependentCharacterRule:
         bounded = _build(_JAPANESE * 30, 24).results
         _services.provider.count_chat_text_tokens.reset_mock()
         counts = iter([1000, 10**6, 10**6])
-        _services.provider.count_chat_text_tokens.side_effect = lambda _text: next(counts)
+        _services.provider.count_chat_text_tokens.side_effect = lambda _text, _cancel=None: next(
+            counts
+        )
         rag = _build(_JAPANESE * 30, 24)
         counted = _counted(_services)
         assert rag.results == bounded
@@ -492,7 +507,7 @@ class TestScriptIndependentCharacterRule:
         bounded = _build(_JAPANESE * 30, 24).results
         counts = iter([1000])
 
-        def second_fails(_text: str) -> int:
+        def second_fails(_text: str, _cancel: object = None) -> int:
             tokens = next(counts, None)
             if tokens is None:
                 raise ProviderError("engine down", kind=ProviderErrorKind.CONNECTION)

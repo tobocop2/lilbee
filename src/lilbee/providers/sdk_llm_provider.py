@@ -187,6 +187,7 @@ class SdkLLMProvider(LLMProvider):
         tool_choice: str | dict[str, Any] | None = None,
         role: WorkerRole = WorkerRole.CHAT,
         internal: bool = False,
+        cancel: CancelSignal | None = None,
     ) -> ChatResult: ...
 
     @overload
@@ -201,6 +202,7 @@ class SdkLLMProvider(LLMProvider):
         tool_choice: str | dict[str, Any] | None = None,
         role: WorkerRole = WorkerRole.CHAT,
         internal: bool = False,
+        cancel: CancelSignal | None = None,
     ) -> ClosableIterator[ChatStreamItem]: ...
 
     def chat(
@@ -214,6 +216,7 @@ class SdkLLMProvider(LLMProvider):
         tool_choice: str | dict[str, Any] | None = None,
         role: WorkerRole = WorkerRole.CHAT,
         internal: bool = False,
+        cancel: CancelSignal | None = None,
     ) -> ChatResult | ClosableIterator[ChatStreamItem]:
         """Chat completion via the configured backend.
 
@@ -250,6 +253,7 @@ class SdkLLMProvider(LLMProvider):
                 api_base=_api_base_for(ref, route),
                 api_key=_api_key_for(ref, route),
                 role=role,
+                cancel=cancel,
             )
 
         request = request_for(messages, options)
@@ -309,7 +313,7 @@ class SdkLLMProvider(LLMProvider):
         """One finished chat call, with a backend failure reported as ``ProviderError``."""
         try:
             result = self._backend.complete(request)
-        except ProviderError:
+        except (ProviderError, TaskCancelledError):
             raise
         except Exception as exc:
             raise ProviderError(f"Chat failed: {exc}") from exc
@@ -336,6 +340,7 @@ class SdkLLMProvider(LLMProvider):
         options: dict[str, Any] | None = None,
         model: str | None = None,
         internal: bool = False,
+        cancel: CancelSignal | None = None,
     ) -> ChatToolResult:
         """Tool-calling chat for remote/SDK models.
 
@@ -353,6 +358,7 @@ class SdkLLMProvider(LLMProvider):
             tools=tools,
             tool_choice=tool_choice,
             internal=internal,
+            cancel=cancel,
         )
         return ChatToolResult(content=result.text, tool_calls=list(result.tool_calls))
 
@@ -383,7 +389,7 @@ class SdkLLMProvider(LLMProvider):
                         yield StreamFinish(reason=FinishReason.coerce(chunk.finish_reason))
                     if chunk.usage is not None:
                         yield chunk.usage
-        except ProviderError:
+        except (ProviderError, TaskCancelledError):
             raise
         except Exception as exc:
             raise ProviderError(f"Chat failed: {exc}") from exc

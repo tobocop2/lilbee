@@ -63,7 +63,7 @@ def _engine(*, ready: bool, wait: Callable[..., bool] | None = None, error: str 
 
 
 def _answering(asked: list[tuple[str, list[dict]]]):
-    def ask_stream(question, history=None, chunk_type=None):
+    def ask_stream(question, history=None, chunk_type=None, cancel=None):
         asked.append((question, [dict(m) for m in (history or [])]))
         yield StreamToken(content="answer", is_reasoning=False)
 
@@ -156,7 +156,7 @@ async def test_stop_after_ready_keeps_the_turn(sessions):
     started = threading.Event()
     release = threading.Event()
 
-    def ask_stream(question, history=None, chunk_type=None):
+    def ask_stream(question, history=None, chunk_type=None, cancel=None):
         yield StreamToken(content="partial", is_reasoning=False)
         started.set()
         release.wait()

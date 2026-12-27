@@ -1355,7 +1355,7 @@ class TestChat:
 
         captured = []
 
-        def _fake_dispatch(req):
+        def _fake_dispatch(req, *, cancel):
             captured.append(req)
             return CanonicalResponse(
                 id="msg_test",
@@ -1387,7 +1387,7 @@ class TestChat:
 
         captured = []
 
-        def _fake_dispatch(req):
+        def _fake_dispatch(req, *, cancel):
             captured.append(req)
             return CanonicalResponse(
                 id="msg_test",
@@ -1425,7 +1425,7 @@ class TestChat:
         monkeypatch.setattr(
             _rag_h,
             "dispatch_chat",
-            lambda req: CanonicalResponse(
+            lambda req, *, cancel: CanonicalResponse(
                 id="msg_test",
                 model=req.model,
                 content=[TextBlock(text="ok")],
@@ -1452,7 +1452,7 @@ class TestChat:
         monkeypatch.setattr(
             _rag_h,
             "dispatch_chat",
-            lambda req: CanonicalResponse(
+            lambda req, *, cancel: CanonicalResponse(
                 id="msg_test",
                 model=req.model,
                 content=[TextBlock(text="ok")],
@@ -1477,7 +1477,7 @@ class TestChat:
         monkeypatch.setattr(
             _rag_h,
             "dispatch_chat",
-            lambda req: CanonicalResponse(
+            lambda req, *, cancel: CanonicalResponse(
                 id="msg_test",
                 model=req.model,
                 content=[TextBlock(text="ok")],
@@ -1497,7 +1497,7 @@ class TestChat:
             TextBlock,
         )
 
-        def _fake_dispatch(req):
+        def _fake_dispatch(req, *, cancel):
             return CanonicalResponse(
                 id="msg_test",
                 model=req.model,
@@ -1521,7 +1521,7 @@ class TestChat:
             TextBlock,
         )
 
-        def _fake_dispatch(req):
+        def _fake_dispatch(req, *, cancel):
             return CanonicalResponse(
                 id="msg_test",
                 model=req.model,
@@ -1550,7 +1550,7 @@ class TestChat:
         monkeypatch.setattr(
             _rag_h,
             "dispatch_chat",
-            lambda req: CanonicalResponse(
+            lambda req, *, cancel: CanonicalResponse(
                 id="msg_test",
                 model=req.model,
                 content=[TextBlock(text="direct")],
@@ -1578,7 +1578,7 @@ class TestChat:
         monkeypatch.setattr(
             _rag_h,
             "dispatch_chat",
-            lambda req: CanonicalResponse(
+            lambda req, *, cancel: CanonicalResponse(
                 id="msg_test",
                 model=req.model,
                 content=[TextBlock(text="direct")],
@@ -1604,7 +1604,7 @@ class TestChat:
         monkeypatch.setattr(
             _rag_h,
             "dispatch_chat",
-            lambda req: CanonicalResponse(
+            lambda req, *, cancel: CanonicalResponse(
                 id="msg_test",
                 model=req.model,
                 content=[TextBlock(text="ok")],
@@ -1632,7 +1632,7 @@ class TestChat:
         monkeypatch.setattr(
             _rag_h,
             "dispatch_chat",
-            lambda req: CanonicalResponse(
+            lambda req, *, cancel: CanonicalResponse(
                 id="msg_test",
                 model=req.model,
                 content=[ThinkingBlock(thinking="plan")],
@@ -1660,7 +1660,7 @@ class TestChat:
         monkeypatch.setattr(
             _rag_h,
             "dispatch_chat",
-            lambda req: CanonicalResponse(
+            lambda req, *, cancel: CanonicalResponse(
                 id="msg_test",
                 model=req.model,
                 content=[ThinkingBlock(thinking="a long chain of thought")],
@@ -1749,7 +1749,7 @@ class TestChatTurnFields:
 
         self.info = CompactionInfo(summary="notes", condensed=2, stranded=0)
 
-        def _managed(history, summary, *, compact):
+        def _managed(history, summary, *, compact, cancel):
             return history, self.info
 
         monkeypatch.setattr(_rag_h, "_manage_history", _managed)
@@ -1765,7 +1765,7 @@ class TestChatTurnFields:
             ThinkingBlock,
         )
 
-        def _dispatch(req):
+        def _dispatch(req, *, cancel):
             thought = [ThinkingBlock(thinking=thinking)] if thinking else []
             return CanonicalResponse(
                 id="msg_test",
@@ -1798,7 +1798,7 @@ class TestChatTurnFields:
         mock_svc.searcher.direct_messages.return_value = [{"role": "user", "content": "q"}]
         history = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]
         await handlers.chat("q", history, top_k=0)
-        assert mock_svc.searcher.direct_messages.call_args.args == ("q", history)
+        assert mock_svc.searcher.direct_messages.call_args.args == ("q", history, None)
 
     async def test_shown_reasoning_leads_the_answer_as_plain_text(self, mock_svc, monkeypatch):
         self._answering(monkeypatch, "done", thinking="plan")
@@ -7808,7 +7808,7 @@ class TestSourceLabelsOnTheWire:
             TextBlock,
         )
 
-        def _fake_dispatch(req):
+        def _fake_dispatch(req, *, cancel):
             return CanonicalResponse(
                 id="msg_test",
                 model=req.model,
@@ -7848,7 +7848,7 @@ class TestSourceLabelsOnTheWire:
         monkeypatch.setattr(
             _rag_h,
             "dispatch_chat",
-            lambda req: CanonicalResponse(
+            lambda req, *, cancel: CanonicalResponse(
                 id="msg_test",
                 model=req.model,
                 content=[TextBlock(text=_CITED_ONE_AND_THREE)],

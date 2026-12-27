@@ -26,7 +26,7 @@ from lilbee.providers.base import (
 )
 from lilbee.providers.fleet import planning as planning_mod
 from lilbee.providers.fleet import provider as prov_mod
-from lilbee.providers.fleet.client import LlamaServerClient, StreamInterruptedError
+from lilbee.providers.fleet.client import LlamaServerClient
 from lilbee.providers.fleet.devices import DeviceProbe, FleetDevice
 from lilbee.providers.fleet.engines import LLAMA
 from lilbee.providers.fleet.engines import llama as llama_mod
@@ -35,6 +35,7 @@ from lilbee.providers.fleet.launch import InstanceLaunch
 from lilbee.providers.fleet.provider import FleetProvider, _launches_by_group
 from lilbee.providers.roles import WorkerRole
 from lilbee.runtime import engine_lock as engine_lock_mod
+from lilbee.runtime.cancellation import TaskCancelledError
 from lilbee.runtime.engine_lock import build_lock
 from tests._async_wait import poll_until
 from tests._fake_engine_server import FakeEngine
@@ -703,12 +704,13 @@ def test_a_cancel_during_a_timeout_drain_ends_a_stream_on_the_stuck_server_at_on
     provider, _swaps = mlx_engine_fleet
     monkeypatch.setattr(prov_mod, "_SHUTDOWN_WORK_WAIT_S", _LONG_DRAIN_S)
     old = provider._swap_for(WorkerRole.CHAT)
-    stream = provider.chat(_QUESTION, stream=True)
+    cancel = threading.Event()
+    stream = provider.chat(_QUESTION, stream=True, cancel=cancel)
     try:
         assert old.engine.started.wait(_JOIN_S)
         _time_out_a_chat(provider)
-        provider.cancel_inference()
-        with pytest.raises(ProviderError) as caught:
+        cancel.set()
+        with pytest.raises(TaskCancelledError):
             list(stream)
         draining = not old.engine.stopped.is_set()
     finally:
@@ -717,8 +719,6 @@ def test_a_cancel_during_a_timeout_drain_ends_a_stream_on_the_stuck_server_at_on
         _join_fleet_threads()
 
     assert draining
-    assert isinstance(caught.value, StreamInterruptedError)
-    assert not str(caught.value).startswith(_RESTARTED)
 
 
 def test_a_shutdown_during_a_timeout_drain_closes_the_stuck_clients(

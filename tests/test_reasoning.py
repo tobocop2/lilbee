@@ -66,13 +66,15 @@ class TestStreamChatTokens:
                 provider, messages, options={"temperature": 0.1}, show_reasoning=True
             )
         )
-        provider.chat.assert_called_once_with(messages, stream=True, options={"temperature": 0.1})
+        provider.chat.assert_called_once_with(
+            messages, stream=True, options={"temperature": 0.1}, cancel=None
+        )
 
     def test_empty_options_go_as_none(self):
         provider = MagicMock()
         provider.chat.return_value = iter(["a"])
         list(stream_chat_tokens(provider, [], options={}, show_reasoning=True))
-        provider.chat.assert_called_once_with([], stream=True, options=None)
+        provider.chat.assert_called_once_with([], stream=True, options=None, cancel=None)
 
     def test_closing_the_consumer_closes_the_stream(self):
         closed = []

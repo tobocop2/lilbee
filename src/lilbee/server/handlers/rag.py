@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import functools
 import logging
 import threading
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 
 from lilbee.app.memory import SavedMemory, auto_extract, auto_extract_enabled
@@ -31,6 +32,7 @@ from lilbee.retrieval.query.formatting import (
     cited_subset,
     strip_llm_citations,
 )
+from lilbee.retrieval.query.history_window import TextCount
 from lilbee.retrieval.query.searcher import (
     GROUNDED_REFUSAL,
     SEARCH_NEEDS_EMBEDDER,
@@ -42,6 +44,7 @@ from lilbee.retrieval.reasoning import (
     StreamToken,
     stream_chat_tokens,
 )
+from lilbee.runtime.cancellation import CancelSignal
 from lilbee.runtime.progress import SseErrorCode, SseEvent
 from lilbee.server.chat_completions_api.errors import (
     CompletionsErrorCode,
@@ -169,9 +172,10 @@ async def ask(
     top_k: int = 0,
     options: dict[str, Any] | None = None,
     chunk_type: ChunkType | None = None,
+    cancel: CancelSignal | None = None,
 ) -> AskResponse:
     """One-shot RAG answer. Returns answer and sources."""
-    result = await ask_answer(question, top_k, options, chunk_type)
+    result = await ask_answer(question, top_k, options, chunk_type, cancel)
     # Cleaning reads the stored web titles, so it runs on a worker too.
     return await asyncio.to_thread(_ask_response, result)
 
@@ -181,6 +185,7 @@ async def ask_answer(
     top_k: int = 0,
     options: dict[str, Any] | None = None,
     chunk_type: ChunkType | None = None,
+    cancel: CancelSignal | None = None,
 ) -> AskResult:
     """One-shot RAG answer as the searcher returns it, after memory extraction."""
     if not question or not question.strip():
@@ -195,6 +200,7 @@ async def ask_answer(
         top_k=top_k,
         options=opts,
         chunk_type=chunk_type,
+        cancel=cancel,
     )
     # Mirror the streaming ask path: auto-extract memories from a real answer,
     # but never from the search-needs-embedder refusal ask_raw returns.
@@ -293,6 +299,7 @@ def _run_llm_stream(
             cast("list[dict[str, Any]]", messages),
             options=opts,
             show_reasoning=cfg.show_reasoning,
+            cancel=cancel,
         )
         for event in events:
             if cancel.is_set():
@@ -338,8 +345,10 @@ class _TurnRecord:
     """Filled by an answer stream just before it sends done; empty for a refusal.
 
     ``notes_unsaved`` is set when the turn's notes did not reach the session.
+    ``stop`` is set once the answer stream ends or its client leaves.
     """
 
+    stop: threading.Event = field(default_factory=threading.Event)
     answered: _AnsweredTurn | None = None
     notes_unsaved: HealthWarning | None = None
 
@@ -370,8 +379,11 @@ async def _then_trailer(
     memory_extracted, so an earlier error would cost it the trailer.
     """
     record = _TurnRecord()
-    async for frame in answer_stream(record):
-        yield frame
+    try:
+        async for frame in answer_stream(record):
+            yield frame
+    finally:
+        record.stop.set()
     if record.answered is not None:
         try:
             frames = await _memory_trailer(record.answered)
@@ -458,6 +470,7 @@ async def _stream_rag_response(
         top_k,
         chunk_type,
         retrieval_off=retrieval_off,
+        cancel=record.stop,
     )
     for frame in preempt:
         yield frame
@@ -520,7 +533,14 @@ def ask_stream(
     )
 
 
-def _compaction_pending(history: list[ChatMessage], summary: str) -> bool:
+def _chat_count(cancel: CancelSignal | None) -> TextCount:
+    """The chat engine's token count, which a set *cancel* ends."""
+    return functools.partial(get_services().provider.count_chat_text_tokens, cancel=cancel)
+
+
+def _compaction_pending(
+    history: list[ChatMessage], summary: str, cancel: CancelSignal | None = None
+) -> bool:
     """Whether this turn will fold turns into notes before answering."""
     budget = history_budget(cfg.chat_n_ctx_target)
     return bool(
@@ -530,7 +550,7 @@ def _compaction_pending(history: list[ChatMessage], summary: str) -> bool:
             history,
             summary,
             max_tokens=budget,
-            count=get_services().provider.count_chat_text_tokens,
+            count=_chat_count(cancel),
         )
     )
 
@@ -541,27 +561,32 @@ def _manage_history(
     *,
     compact: bool,
     on_batch: Callable[[int, int], None] | None = None,
+    cancel: CancelSignal | None = None,
 ) -> tuple[list[ChatMessage], CompactionInfo | None]:
     """Apply the TUI's pre-turn context discipline to an HTTP conversation."""
     info: CompactionInfo | None = None
     if compact:
         dropped = foldable(history)
-        result = get_services().searcher.summarize_history(dropped, summary, on_batch=on_batch)
+        result = get_services().searcher.summarize_history(
+            dropped, summary, on_batch=on_batch, cancel=cancel
+        )
         history = history[len(dropped) :]
         summary = result.summary
         info = CompactionInfo(
             summary=result.summary, condensed=result.condensed, stranded=result.stranded
         )
-    return _history_share(history, summary), info
+    return _history_share(history, summary, cancel), info
 
 
-def _history_share(history: list[ChatMessage], summary: str) -> list[ChatMessage]:
+def _history_share(
+    history: list[ChatMessage], summary: str, cancel: CancelSignal | None = None
+) -> list[ChatMessage]:
     """The history this turn carries, fitted by the chat engine's count where it has one."""
     return prompt_history(
         history,
         summary,
         max_tokens=history_budget(cfg.chat_n_ctx_target),
-        count=get_services().provider.count_chat_text_tokens,
+        count=_chat_count(cancel),
     )
 
 
@@ -575,9 +600,11 @@ async def _context_management_frames(
     the way; the ``(history, info)`` tuple arrives exactly once, last. A failed
     save goes on *record*, so the error follows the answer instead of ending it.
     """
-    if not await asyncio.to_thread(_compaction_pending, history, summary):
+    if not await asyncio.to_thread(_compaction_pending, history, summary, record.stop):
         # Windowing only: no summary call to announce; the share may ask the engine's count.
-        yield await asyncio.to_thread(_manage_history, history, summary, compact=False)
+        yield await asyncio.to_thread(
+            _manage_history, history, summary, compact=False, cancel=record.stop
+        )
         return
 
     # Condensing blocks this turn on model calls; announce it like warming, then
@@ -592,7 +619,12 @@ async def _context_management_frames(
     async def _condense() -> tuple[list[ChatMessage], CompactionInfo | None]:
         try:
             return await asyncio.to_thread(
-                _manage_history, history, summary, compact=True, on_batch=_on_batch
+                _manage_history,
+                history,
+                summary,
+                compact=True,
+                on_batch=_on_batch,
+                cancel=record.stop,
             )
         finally:
             stream.put_threadsafe(None)
@@ -607,7 +639,7 @@ async def _context_management_frames(
         # which is what this turn would have done with compaction off. Losing the
         # summary costs context; failing the turn costs the user their answer.
         log.warning("Compaction failed; falling back to windowing", exc_info=True)
-        yield (await asyncio.to_thread(_history_share, history, summary), None)
+        yield (await asyncio.to_thread(_history_share, history, summary, record.stop), None)
         return
     if compaction is not None:
         record.notes_unsaved = await asyncio.to_thread(_persist_summary, session_id, compaction)
@@ -673,30 +705,36 @@ def _prepare_chat_turn(
     session_id: str | None,
     top_k: int | None,
     chunk_type: ChunkType | None,
+    cancel: CancelSignal | None = None,
 ) -> _ChatGrounding:
     """Run every blocking step before the model call; run it on a worker."""
     if top_k != 0 and searcher.search_unavailable():
         # No embedder, so search can't ground; an explicit top_k 0 needs none.
         early = AskResponse(answer=SEARCH_NEEDS_EMBEDDER, sources=[], cited_sources=[])
         return _ChatGrounding(early, [], [], None, [], [], None)
-    compact = _compaction_pending(history, summary)
-    history, compaction = _manage_history(history, summary, compact=compact)
+    compact = _compaction_pending(history, summary, cancel)
+    history, compaction = _manage_history(history, summary, compact=compact, cancel=cancel)
     unsaved = _persist_summary(session_id, compaction)
     notes = [unsaved] if unsaved is not None else []
     if _retrieval_off(searcher, top_k):
         # Chat-only mode or an explicit top_k:0 pure-LLM call.
-        messages = searcher.direct_messages(question, history)
+        messages = searcher.direct_messages(question, history, cancel)
         return _ChatGrounding(None, [], messages, None, [], notes, compaction)
     # The searcher's own pre-retrieval ladder, so surfaces cannot drift.
-    intent = searcher.begin_intent(question)
-    pre_answer = searcher.pre_retrieval_answer(question, intent)
+    intent = searcher.begin_intent(question, cancel)
+    pre_answer = searcher.pre_retrieval_answer(question, intent, cancel)
     if pre_answer is not None:
         early = AskResponse(
             answer=pre_answer, sources=[], cited_sources=[], compaction=compaction, warnings=notes
         )
         return _ChatGrounding(early, [], [], None, [], notes, compaction)
     rag = searcher.build_rag_context(
-        question, top_k=top_k or 0, history=history, chunk_type=chunk_type, intent=intent
+        question,
+        top_k=top_k or 0,
+        history=history,
+        chunk_type=chunk_type,
+        intent=intent,
+        cancel=cancel,
     )
     warnings = [*rag.degraded, *notes]
     if rag.refused:
@@ -741,6 +779,7 @@ async def chat(
     chunk_type: ChunkType | None = None,
     summary: str = "",
     session_id: str | None = None,
+    cancel: CancelSignal | None = None,
 ) -> AskResponse:
     """Chat with history. Returns answer and sources via canonical dispatch."""
     # Embedder, store and provider reads block, so they run on one worker.
@@ -753,11 +792,12 @@ async def chat(
         session_id,
         top_k,
         chunk_type,
+        cancel,
     )
     if turn.early is not None:
         return turn.early
     req = _build_canonical_request(turn.messages, options)
-    response = await asyncio.to_thread(dispatch_chat, req)
+    response = await asyncio.to_thread(dispatch_chat, req, cancel=cancel)
     answer = text_of(response.content)
     reasoning = thinking_parts_of(response.content)
     if cfg.show_reasoning:
@@ -831,6 +871,7 @@ def _resolve_chat_stream_context(
     history: list[ChatMessage],
     top_k: int | None,
     chunk_type: ChunkType | None,
+    cancel: CancelSignal | None = None,
 ) -> _ChatStreamPlan:
     frames: list[str] = []
     if top_k != 0 and searcher.search_unavailable():
@@ -852,6 +893,7 @@ def _resolve_chat_stream_context(
         top_k,
         chunk_type,
         retrieval_off=_retrieval_off(searcher, top_k),
+        cancel=cancel,
     )
     frames += preempt
     if messages is None:
@@ -878,7 +920,13 @@ async def _stream_chat_response(
             continue
         history, _compaction = item
     frames, ctx = await asyncio.to_thread(
-        _resolve_chat_stream_context, get_services().searcher, question, history, top_k, chunk_type
+        _resolve_chat_stream_context,
+        get_services().searcher,
+        question,
+        history,
+        top_k,
+        chunk_type,
+        record.stop,
     )
     for frame in frames:
         yield frame
@@ -1004,6 +1052,7 @@ def _resolve_stream_context(
     chunk_type: ChunkType | None,
     *,
     retrieval_off: bool,
+    cancel: CancelSignal | None = None,
 ) -> _StreamResolution:
     """Resolve retrieval for a streaming handler.
 
@@ -1012,11 +1061,11 @@ def _resolve_stream_context(
     a coded SSE error, and report empty retrieval the same way.
     """
     if retrieval_off:
-        return _StreamResolution([], searcher.direct_messages(question, history), [])
+        return _StreamResolution([], searcher.direct_messages(question, history, cancel), [])
     # The searcher's own pre-retrieval ladder (empty library, count routing,
     # memory-awareness), so the stream surfaces cannot drift from ask_raw.
-    intent = searcher.begin_intent(question)
-    pre_answer = searcher.pre_retrieval_answer(question, intent)
+    intent = searcher.begin_intent(question, cancel)
+    pre_answer = searcher.pre_retrieval_answer(question, intent, cancel)
     if pre_answer is not None:
         frames = [
             sse_event(SseEvent.TOKEN, {"token": pre_answer}),
@@ -1026,7 +1075,12 @@ def _resolve_stream_context(
         return _StreamResolution([], None, frames)
     try:
         rag = searcher.build_rag_context(
-            question, top_k=top_k or 0, history=history, chunk_type=chunk_type, intent=intent
+            question,
+            top_k=top_k or 0,
+            history=history,
+            chunk_type=chunk_type,
+            intent=intent,
+            cancel=cancel,
         )
     except EmbeddingModelMismatchError as mismatch:
         # detail carries the index's embedder so the client can offer to adopt it.

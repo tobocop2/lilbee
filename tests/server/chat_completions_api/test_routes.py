@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Iterator
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any, ClassVar
 from unittest.mock import MagicMock
 
@@ -1678,6 +1680,11 @@ class TestStreamSlotReleaseOnEarlyDisconnect:
         assert chat_gate().in_flight == 1
 
 
+def _connected_request() -> SimpleNamespace:
+    """A request whose client stays connected: no further ASGI message comes."""
+    return SimpleNamespace(receive=asyncio.Event().wait)
+
+
 class TestRouteDispatchErrorBranches:
     """The route layer catches model-known errors raised by dispatch_chat post-preflight.
 
@@ -1693,7 +1700,7 @@ class TestRouteDispatchErrorBranches:
         from lilbee.server.chat_dispatch.canonical import CanonicalChatRequest, CanonicalMessage
         from lilbee.server.chat_dispatch.dispatch import ModelNotFoundError
 
-        def _raise(req: object, *, canonical_model: str | None = None) -> None:
+        def _raise(req: object, *, canonical_model: str, cancel: object) -> None:
             raise ModelNotFoundError("vendor/missing")
 
         monkeypatch.setattr("lilbee.server.chat_completions_api.routes.dispatch_chat", _raise)
@@ -1701,7 +1708,9 @@ class TestRouteDispatchErrorBranches:
             model="vendor/missing",
             messages=(CanonicalMessage(role="user", content="hi"),),
         )
-        response = await _run_non_stream(req, ChatSlotGuard(), canonical_model="vendor/missing")
+        response = await _run_non_stream(
+            _connected_request(), req, ChatSlotGuard(), canonical_model="vendor/missing"
+        )
         assert response.status_code == 404
         assert response.content["error"]["code"] == "model_not_found"
 
@@ -1713,7 +1722,7 @@ class TestRouteDispatchErrorBranches:
         from lilbee.server.chat_dispatch.canonical import CanonicalChatRequest, CanonicalMessage
         from lilbee.server.chat_dispatch.dispatch import ModelDoesNotSupportToolsError
 
-        def _raise(req: object, *, canonical_model: str | None = None) -> None:
+        def _raise(req: object, *, canonical_model: str, cancel: object) -> None:
             raise ModelDoesNotSupportToolsError("vendor/notools")
 
         monkeypatch.setattr("lilbee.server.chat_completions_api.routes.dispatch_chat", _raise)
@@ -1721,7 +1730,9 @@ class TestRouteDispatchErrorBranches:
             model="vendor/notools",
             messages=(CanonicalMessage(role="user", content="hi"),),
         )
-        response = await _run_non_stream(req, ChatSlotGuard(), canonical_model="vendor/notools")
+        response = await _run_non_stream(
+            _connected_request(), req, ChatSlotGuard(), canonical_model="vendor/notools"
+        )
         assert response.status_code == 400
         assert response.content["error"]["code"] == "model_does_not_support_tools"
 
