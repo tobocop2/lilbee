@@ -1942,3 +1942,75 @@ def test_a_new_provider_replaces_the_engine_of_one_that_shuts_down(
     # The old provider stopped nothing after the new one had built.
     assert box.stopped == [_SLOT]
     new.shutdown()
+
+
+@pytest.mark.parametrize(
+    "stopped",
+    [{SwapGroup.CHAT, SwapGroup.EMBED}, {SwapGroup.CHAT}],
+    ids=["every-group", "chat"],
+)
+@pytest.mark.parametrize("asks_first", ["owner", "bound"])
+def test_two_providers_share_one_engine_again_after_a_llama_swap_stops_on_its_own(
+    real_planner, box: _Box, monkeypatch, asks_first: str, stopped: set[SwapGroup]
+) -> None:
+    owner = _process(monkeypatch)
+    assert owner._acquire_engine(box.root) is True
+    sharer = _process(monkeypatch)
+    assert sharer._acquire_engine(box.root) is True
+    kept = {group: pid for group, pid in box.pids(box.slot).items() if group not in stopped}
+    for provider in (owner, sharer):
+        for group in stopped:
+            provider._swaps[group].running = False
+    for group in stopped:
+        del box.records[_SLOT][group]
+    first, second = (owner, sharer) if asks_first == "owner" else (sharer, owner)
+
+    assert first._ensure_fleet((WorkerRole.CHAT, WorkerRole.EMBED)) is True
+    _join_fleet_threads()
+    after_first = {name: dict(states) for name, states in box.records.items()}
+    assert second._ensure_fleet((WorkerRole.CHAT, WorkerRole.EMBED)) is True
+    _join_fleet_threads()
+
+    assert box.records == after_first
+    assert kept.items() <= box.pids(box.slot).items()
+    assert sorted([*box.records[_SLOT], *box.records[_PRIVATE]]) == [
+        SwapGroup.CHAT,
+        SwapGroup.EMBED,
+    ]
+    for provider in (owner, sharer):
+        assert set(provider._clients) == {WorkerRole.CHAT, WorkerRole.EMBED}
+        provider.shutdown()
+
+
+@pytest.mark.parametrize("restarted", [False, True], ids=["nobody-restarted", "peer-restarted"])
+def test_a_bound_llama_swap_that_stopped_leaves_the_owned_group_running(
+    real_planner, box: _Box, monkeypatch, restarted: bool
+) -> None:
+    """The extender owns chat, which another session may use, and binds embed of the peer."""
+    _embed_pids, peer_hold = _live_embed_only_fleet(box)
+    extender = _process(monkeypatch)
+    assert extender._acquire_engine(box.root) is True
+    chat = extender._swaps[SwapGroup.CHAT]
+    chat_client = extender._clients[WorkerRole.CHAT]
+    chat_pid = box.pids(box.slot)[SwapGroup.CHAT]
+    embed = extender._swaps[SwapGroup.EMBED]
+    assert (chat.bound, embed.bound) == (False, True)
+    embed.running = False
+    del box.records[_SLOT][SwapGroup.EMBED]
+    if restarted:
+        box.seed_roles(box.slot, (WorkerRole.EMBED,))
+
+    assert extender._ensure_fleet((WorkerRole.EMBED,)) is True
+    _join_fleet_threads()
+
+    assert extender._swaps[SwapGroup.CHAT] is chat
+    assert chat.shutdowns == 0
+    assert extender._clients[WorkerRole.CHAT] == chat_client
+    assert box.pids(box.slot)[SwapGroup.CHAT] == chat_pid
+    assert box.stopped == []
+    assert extender._swaps[SwapGroup.EMBED] is not embed
+    assert extender._swaps[SwapGroup.EMBED].bound is restarted
+    assert set(extender._clients) == {WorkerRole.CHAT, WorkerRole.EMBED}
+    assert box.records[_PRIVATE] == {}
+    extender.shutdown()
+    peer_hold.release_and_check_last()

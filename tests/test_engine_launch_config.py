@@ -202,7 +202,9 @@ def _started_provider(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FleetP
     """A provider past a server's start: the real path up to the llama-swap spawn."""
     data_dir = tmp_path / "engine"
     monkeypatch.setattr(swap_manager, "resolve_llama_swap", lambda: Path("/fake/llama-swap"))
-    monkeypatch.setattr(swap_manager, "spawn_bound_child", lambda *a, **k: MagicMock(pid=1))
+    proc = MagicMock(pid=1)
+    proc.poll.return_value = None
+    monkeypatch.setattr(swap_manager, "spawn_bound_child", lambda *a, **k: proc)
     monkeypatch.setattr(swap_manager.SwapManager, "_await_health", lambda _self: None)
     monkeypatch.setattr(swap_manager, "ensure_engine_reaper", lambda _dir: True)
     monkeypatch.setattr(swap_manager, "_stop_own_fleet", lambda _cfg, _ports: None)

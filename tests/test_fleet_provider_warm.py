@@ -327,7 +327,8 @@ class _Swap:
     """llama-swap as the provider sees it: the chat role is ready while its upstream runs."""
 
     def __init__(self, health: Reply, *, unload_status: int = 200) -> None:
-        self.running: set[str] = set()
+        self.running = True
+        self.loaded: set[str] = set()
         # The last user message of each chat request that reached the upstream.
         self.prompts: list[str] = []
         self._health = health
@@ -338,7 +339,7 @@ class _Swap:
         return "http://swap.test"
 
     def role_ready(self, role: WorkerRole) -> bool:
-        return role is WorkerRole.CHAT and MODEL_ID in self.running
+        return role is WorkerRole.CHAT and MODEL_ID in self.loaded
 
     def is_live(self) -> bool:
         return True
@@ -369,16 +370,16 @@ class _Swap:
         return answer
 
     def _chat(self, request: httpx.Request) -> Reply:
-        self.running.add(MODEL_ID)
+        self.loaded.add(MODEL_ID)
         self.prompts.append(json.loads(request.content)["messages"][-1]["content"])
         return CHAT_DONE
 
     def _listing(self, _request: httpx.Request) -> Reply:
-        return {"running": [{"model": m, "state": "ready"} for m in sorted(self.running)]}
+        return {"running": [{"model": m, "state": "ready"} for m in sorted(self.loaded)]}
 
     def _unload(self, _request: httpx.Request) -> Reply:
         if self._unload_status == 200:
-            self.running.discard(MODEL_ID)
+            self.loaded.discard(MODEL_ID)
         return httpx.Response(self._unload_status, content=b"OK")
 
 
@@ -457,7 +458,7 @@ def test_d1_a_client_built_again_after_a_rediscover_checks_the_device_before_it_
     # the question never reaches the upstream, and the upstream is left stopped.
     assert swap.prompts == [provider_mod._WARM_PROMPT, provider_mod._WARM_PROMPT]
     assert asked == ["/v1/chat/completions", RUNNING, HEALTH, UNLOAD]
-    assert swap.running == set()
+    assert swap.loaded == set()
     assert CPU_REFUSAL in str(_ask(provider))
     assert asked == ["/v1/chat/completions", RUNNING, HEALTH, UNLOAD]
 

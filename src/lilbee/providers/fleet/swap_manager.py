@@ -408,6 +408,8 @@ class SwapManager:
         # True when this manager uses an engine another process built: it then
         # never writes state, never reaps, and never signals engine processes.
         self._bound = False
+        # The record of the bound engine, None when its process could not be read at the bind.
+        self._bound_record: SwapState | None = None
         # When this builder first saw a member ready; persisted so a binder can
         # tell an idle-unloaded engine from one whose first load never finished.
         self._ready_at: float | None = None
@@ -936,8 +938,10 @@ class SwapManager:
 
     @property
     def running(self) -> bool:
-        """Whether this manager currently has a spawned llama-swap process."""
-        return self._proc is not None
+        """Whether the llama-swap process it spawned, or the bound one, still runs; no HTTP."""
+        if self._bound:
+            return self._bound_record is None or _is_live_llama_swap(self._bound_record)
+        return self._proc is not None and not self._exited()
 
     @property
     def bound(self) -> bool:
@@ -960,6 +964,7 @@ class SwapManager:
             return False
         self._launches_payload = [dict(launch) for launch in state.launches]
         self._bound = True
+        self._bound_record = state if _is_live_llama_swap(state) else None
         return True
 
     def _proxy_answers(self) -> bool:

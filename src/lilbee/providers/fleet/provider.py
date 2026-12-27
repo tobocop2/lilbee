@@ -2176,7 +2176,9 @@ class FleetProvider:
 
         *roles* are the roles the caller needs; the plan covers the roles asked for so
         far and no other. A role asked for while the fleet is up, or while its build
-        runs, wants one replan, which restarts only the groups that moved.
+        runs, wants one replan, which restarts only the groups that moved. A group whose
+        llama-swap stopped on its own leaves the fleet here, so a caller that needs one
+        of its roles wants the same replan, or a build when no group is left.
 
         Returns whether any role group is running afterwards; ``False`` when no
         role is configured and installed (nothing to serve), leaving no process
@@ -2187,6 +2189,7 @@ class FleetProvider:
         *bounded* caps the wait at ``_FLEET_WAIT_S``; only a daemon thread waits longer.
         """
         with self._lock:
+            self._drop_stopped_groups()
             new = set(roles) - self._asked_roles
             self._asked_roles |= new
             # A role that a group already serves, or that has no model, needs no plan.
@@ -2338,9 +2341,7 @@ class FleetProvider:
         self._build_wanted = False
         self._forced_roles.clear()
         if failure is not None:
-            # A no-op for a running group, so a live engine is never abandoned unstopped.
-            for group in [g for g, swap in self._swaps.items() if not swap.running]:
-                self._drop_group(group)
+            self._drop_stopped_groups()
         self._reload_failed = failure is not None
 
     def _acquire_engine(self, config_root: Path) -> bool:
@@ -3175,6 +3176,16 @@ class FleetProvider:
             use.end()
         return swap
 
+    def _drop_stopped_groups(self) -> None:
+        """Forget each group whose llama-swap does not run; the next ask of a role plans it again.
+
+        Caller holds ``self._lock``. A running group is never dropped. The next start in
+        the engine dir stops the servers left behind through their record.
+        """
+        for group in [g for g, swap in self._swaps.items() if not swap.running]:
+            self._asked_roles -= {role for role, g in self._role_group.items() if g is group}
+            self._drop_group(group)
+
     def _role_dir(self, role: WorkerRole) -> Path | None:
         """The engine dir *role*'s group runs in, or None. Caller holds ``self._lock``."""
         group = self._role_group.get(role)
@@ -3223,7 +3234,8 @@ class FleetProvider:
         since exited (detected via ``is_live()``), a one-shot rebuild is attempted
         before raising so a transient llama-swap restart recovers transparently.
         The same rebuild runs for a role whose server a reload stopped and could
-        not start again.
+        not start again. A start that fails while the request waits for it is the answer
+        of the request, so requests at the same moment share one failed start.
         A request that lands while a reload or a build owes the role waits, up to
         ``_RELOAD_GAP_WAIT_S``, until the role has clients or the work will not
         bring the role. Another thread can lose the fleet after the check below
@@ -3231,15 +3243,19 @@ class FleetProvider:
         and the wait once more. A fleet that never started does not.
         """
         had_fleet = self._ensure_fleet((role,))
+        with self._lock:
+            earlier_failure = self._failed_starts.get(role)
         clients = self._owed_clients(role)
         with self._lock:
             swap = self._swap_for(role)
             fleet_is_empty = not self._swaps
-            start_failed = role in self._failed_starts
+            failure = self._failed_starts.get(role)
+        if not clients and failure is not None and failure is not earlier_failure:
+            raise failure
         if not clients and fleet_is_empty and had_fleet:
             self._ensure_fleet((role,))
             clients = self._owed_clients(role)
-        if not clients and (start_failed or (swap is not None and not swap.is_live())):
+        if not clients and (failure is not None or (swap is not None and not swap.is_live())):
             self._rebuild_role(role)
             with self._lock:
                 clients = self._clients.get(role, [])

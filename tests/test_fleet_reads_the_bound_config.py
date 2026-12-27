@@ -98,7 +98,8 @@ def test_the_warm_thread_reads_the_config_of_the_call_that_starts_the_work(
 ) -> None:
     provider = FleetProvider()
     provider._clients = {WorkerRole.CHAT: [object()]}  # type: ignore[dict-item]
-    provider._swaps = {SwapGroup.CHAT: SimpleNamespace(bound=False)}  # type: ignore[dict-item]
+    swap = SimpleNamespace(bound=False, running=True)
+    provider._swaps = {SwapGroup.CHAT: swap}  # type: ignore[dict-item]
     seen = _record_chat_warm(provider, monkeypatch)
     monkeypatch.setattr(planning, "refresh_plan_devices", lambda _engines: None)
     monkeypatch.setattr(provider, "_engines", lambda: [])
