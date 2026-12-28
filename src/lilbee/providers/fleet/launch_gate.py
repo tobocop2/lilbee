@@ -194,13 +194,13 @@ _ProcessKey = tuple[int, float]
 
 def _read_bytes(process: psutil.Process) -> int | None:
     """Bytes *process* has read; None where the system does not count them."""
-    if sys.platform == "darwin":  # pragma: no cover - macOS counts no reads per process
+    if sys.platform == "darwin":  # macOS counts no reads per process
         return None
     counters = process.io_counters()
     if sys.platform == "linux":
         # Also counts reads that the page cache or a network file system served.
         return int(counters.read_chars)
-    return int(counters.read_bytes)  # pragma: no cover - Windows counts every read here
+    return int(counters.read_bytes)  # Windows counts every read here
 
 
 def _usage_of(process: psutil.Process) -> _Usage:

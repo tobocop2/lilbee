@@ -28,6 +28,7 @@ from lilbee.providers.fleet.engine_store import (
     PinLock,
     PlatformAsset,
     UnsafeArchiveError,
+    _name_fault,
 )
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.choice import ADAPTERS
@@ -534,6 +535,10 @@ def test_a_name_that_is_not_text_is_refused_by_both(tmp_path: Path) -> None:
         EngineStore(tmp_path / _ENGINES_ROOT).install_from_archive(_pin_of(path), path)
     (line,) = cpl.refused_archives(path.parent)
     assert case.refusal in line
+
+
+def test_a_name_that_is_not_text_is_named_in_the_fault() -> None:
+    assert _name_fault("share/\udcff") == "holds 'share/\\udcff', a name that is not valid text"
 
 
 @pytest.mark.parametrize(

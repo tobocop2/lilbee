@@ -1104,3 +1104,14 @@ def test_the_bytes_that_a_process_reads_are_counted(tmp_path: Path) -> None:
     after = launch_gate._read_bytes(process)
     assert before is not None and after is not None
     assert after - before >= 8_000_000
+
+
+@pytest.mark.parametrize(("platform", "expected"), [("darwin", None), ("linux", 3), ("win32", 5)])
+def test_the_read_count_is_the_one_that_the_system_keeps(
+    monkeypatch: pytest.MonkeyPatch, platform: str, expected: int | None
+) -> None:
+    counters = SimpleNamespace(read_chars=3, read_bytes=5)
+    process = SimpleNamespace(io_counters=lambda: counters)
+    monkeypatch.setattr(launch_gate.sys, "platform", platform)
+
+    assert launch_gate._read_bytes(process) == expected
