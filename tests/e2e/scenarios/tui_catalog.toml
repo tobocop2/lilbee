@@ -41,6 +41,7 @@ screen_contains = ["1 Discover", "NemoChonk Nano 95B", "Grid"]
 kind = "tui"
 keys = [">"]
 wait_for = "Embeddinggemma"
+until_gone = "loading"
 [scenario.steps.expect]
 screen_contains = ["Embeddinggemma", "embedding"]
 screen_not_contains = ["NemoChonk Nano 95B"]

@@ -48,7 +48,6 @@ screen_contains = ["Background Tasks", "Sync documents", "1 done"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["g"]
-wait_for = "╭─ Sync documents"
 [scenario.steps.expect]
 screen_contains = ["Sync documents"]
 

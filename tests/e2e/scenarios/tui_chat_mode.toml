@@ -30,6 +30,7 @@ screen_contains = ["NORMAL"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+wait_for = "INSERT"
 [scenario.steps.expect]
 screen_contains = ["INSERT"]
 
