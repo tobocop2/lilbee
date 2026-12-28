@@ -2141,6 +2141,8 @@ class LilbeeMCP(MCPServer):
     """MCP server that trims its tools wire and keeps it current with config."""
 
     _config_follower: ConfigFileFollower | None = None
+    calls_in_work = 0
+    """Tool calls that have no result yet."""
 
     def follow_config_file(self) -> None:
         """Take what another process writes to config.toml before each tool call.
@@ -2163,11 +2165,15 @@ class LilbeeMCP(MCPServer):
         The tool reads the Config published by its check, plus its own writes. Over
         HTTP the server's middleware runs the check and binds the pin instead.
         """
-        if self._config_follower is None:
-            return await super().call_tool(name, arguments, context)
-        await self._config_follower.take()
-        with request_config_scope():
-            return await super().call_tool(name, arguments, context)
+        self.calls_in_work += 1
+        try:
+            if self._config_follower is None:
+                return await super().call_tool(name, arguments, context)
+            await self._config_follower.take()
+            with request_config_scope():
+                return await super().call_tool(name, arguments, context)
+        finally:
+            self.calls_in_work -= 1
 
     async def list_tools(self) -> list[MCPTool]:
         """The registered tools with schema noise stripped and flat descriptions.
@@ -2722,7 +2728,7 @@ def _exit_on_parent_death() -> None:
 
 
 _STOP_REPLY_S = 1.0
-"""Seconds a signalled stdio server stays up, so each call that the stop answered can reply."""
+"""Seconds a signalled stdio server with calls in work stays up, so each call can reply."""
 
 
 async def _serve_stdio(server: LilbeeMCP) -> None:
@@ -2737,7 +2743,9 @@ async def _serve_stdio(server: LilbeeMCP) -> None:
 
     def take_stop(status: int) -> None:
         owed.append(status)
-        loop.call_soon_threadsafe(loop.call_later, _STOP_REPLY_S, leave)
+        # Read before the engine stop begins, so a call that the stop answers still counts.
+        wait = _STOP_REPLY_S if server.calls_in_work else 0.0
+        loop.call_soon_threadsafe(loop.call_later, wait, leave)
 
     # The loop takes the signals, so the exit is raised by a loop callback and never
     # inside a task step.

@@ -19,6 +19,7 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 from litestar import Litestar
+from mcp.server.mcpserver.exceptions import ToolError
 
 from lilbee import mcp_server
 from lilbee.app import services as app_services
@@ -609,6 +610,23 @@ async def _serve_within(server: object, seconds: float) -> None:
     await asyncio.wait_for(mcp_server._serve_stdio(server), seconds)  # type: ignore[arg-type]
 
 
+def test_a_signalled_stdio_server_with_no_call_in_work_leaves_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mcp_server, "_STOP_REPLY_S", _HELD_S)
+
+    class _Server:
+        calls_in_work = 0
+
+        async def run_stdio_async(self) -> None:
+            assert app_services.request_server_exit(143)
+            await asyncio.Event().wait()
+
+    with pytest.raises(SystemExit) as stopped:
+        asyncio.run(_serve_within(_Server(), _HELD_S / 3))
+    assert stopped.value.code == 143
+
+
 def test_an_error_of_the_stdio_run_with_no_signal_before_it_keeps_its_message() -> None:
     class _Server:
         calls_in_work = 0
@@ -618,6 +636,28 @@ def test_an_error_of_the_stdio_run_with_no_signal_before_it_keeps_its_message() 
 
     with pytest.raises(ExceptionGroup, match="the run failed"):
         asyncio.run(_serve_within(_Server(), _HELD_S))
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_tool_call_counts_as_in_work_until_it_ends(fails: bool) -> None:
+    server = mcp_server.LilbeeMCP("probe")
+    seen: list[int] = []
+
+    def probe() -> str:
+        seen.append(server.calls_in_work)
+        if fails:
+            raise ValueError("no lanterns")
+        return "lit"
+
+    server.add_tool(probe)
+    call = server.call_tool("probe", {})
+    if fails:
+        with pytest.raises(ToolError, match="Error executing tool probe"):
+            asyncio.run(call)
+    else:
+        asyncio.run(call)
+    assert seen == [1]
+    assert server.calls_in_work == 0
 
 
 def test_the_stdio_server_leaves_an_exit_that_run_main_keeps(
