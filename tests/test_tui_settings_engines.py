@@ -38,7 +38,7 @@ from lilbee.providers.fleet.engines.host_gate import PASS
 from lilbee.providers.fleet.engines.llama import pack_backend
 from lilbee.providers.fleet.host_caps import collect
 from lilbee.providers.roles import WorkerRole
-from tests._async_wait import wait_until
+from tests._async_wait import comes, wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
 from tests._published import pack_row, render_table
 from tests._toasts import posted_toasts
@@ -327,6 +327,37 @@ async def test_the_preferred_engine_keeps_a_stored_value_that_has_no_build(
         select = _preferred(app)
         assert await wait_until(pilot, lambda: _options(select)[-1] == "mlx")
         assert select.value == "mlx"
+
+
+async def test_an_older_read_that_ends_late_is_not_shown(
+    service: _Rows, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered, release, returned = threading.Event(), threading.Event(), threading.Event()
+    held: list[bool] = []
+
+    def rows(*_a: object, **_k: object) -> list[EngineRow]:
+        if held == [True]:
+            held.append(False)
+            entered.set()
+            release.wait(10)
+            returned.set()
+            return [_LLAMA]
+        return list(service.rows)
+
+    monkeypatch.setattr(engine_service, "engine_rows", rows)
+    app = _SettingsApp()
+    async with app.run_test(size=(140, 40)) as pilot:
+        table = await _open_engines(app, pilot)
+        pane = app.screen.query_one(EnginesPane)
+        held.append(True)
+        pane.reload()
+        assert await wait_until(pilot, entered.is_set, timeout=10.0)
+        service.rows = [_LLAMA, _TEI]
+        pane.reload()
+        assert await wait_until(pilot, lambda: table.row_count == 2, timeout=10.0)
+        release.set()
+        assert await wait_until(pilot, returned.is_set, timeout=10.0)
+        assert not await comes(pilot, lambda: table.row_count != 2)
 
 
 async def test_picking_a_preferred_engine_stores_it_through_the_service(
