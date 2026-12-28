@@ -38,6 +38,7 @@ from textual.worker import Worker
 
 from lilbee.cli.tui.app import LilbeeApp
 from lilbee.cli.tui.screens import status as status_screen
+from lilbee.cli.tui.widgets.status_bar import ViewTab
 from lilbee.cli.tui.widgets.task_bar import TaskBar
 from lilbee.core.config import cfg
 from tests._async_wait import wait_until
@@ -226,7 +227,10 @@ def _widget_state(w: Widget) -> tuple[object, ...]:
     elif isinstance(w, TabbedContent):
         value = w.active
     text = ""
-    if isinstance(w, Static):
+    if isinstance(w, ViewTab):
+        # The Tasks tab counts the running tasks, so its label follows the queue.
+        text = w.view_name
+    elif isinstance(w, Static):
         text = str(w.content)[:80]
     elif isinstance(w, (Button, ToggleButton)):
         text = str(w.label)
@@ -242,10 +246,10 @@ def _widget_state(w: Widget) -> tuple[object, ...]:
 def _screen_state(screen: Screen[Any]) -> list[tuple[object, ...]]:
     """The state of every widget that a control can change.
 
-    The task bar is left out: it polls the task queue on its own timer, so it shows a
-    task that a control started at a time that no Textual signal reports; the Recorder reads
-    the task queue itself instead. The Footer is
-    left out: it rebuilds its keys after any focus change, later than any Textual wait.
+    The task bar and the count on the Tasks tab are left out: they show a running task at a
+    time that no Textual signal reports, so the Recorder reads the task queue itself instead.
+    The Footer is left out: it rebuilds its keys after any focus change, later than any
+    Textual wait.
     """
     return [
         _widget_state(w)
