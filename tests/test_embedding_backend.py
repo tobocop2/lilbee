@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import gc
 import subprocess
 import sys
@@ -232,6 +233,34 @@ class TestProviderEmbedders:
         with pytest.raises(ReferenceError, match="no longer exists"):
             backend.embed(["hello"])
 
+    def test_a_failed_embed_keeps_the_words_of_the_provider(self, monkeypatch):
+        import xberg
+
+        from lilbee.data.extract.backends.embedding import _ProviderEmbedders
+        from lilbee.providers.base import ProviderError
+
+        register = MagicMock()
+        monkeypatch.setattr(xberg, "register_embedding_backend", register)
+        provider = MagicMock()
+        provider.embed.side_effect = ProviderError("Model org/gone is not installed.")
+        embedders = _ProviderEmbedders()
+        embedders.name_for(provider)
+        backend = register.call_args.args[0]
+
+        with embedders.failures() as failed, pytest.raises(ProviderError):
+            backend.embed(["hello  there"])
+
+        assert failed.words_about("Well, hello there.") == "Model org/gone is not installed."
+        assert failed.words_about("Another file.") is None
+        assert embedders._watching == {}
+
+    def test_two_answers_about_one_text_give_no_words(self):
+        from lilbee.data.extract.backends.embedding import EmbedFailure, FailedEmbeds
+
+        failures = [EmbedFailure("One.", ("text",)), EmbedFailure("Two.", ("text",))]
+
+        assert FailedEmbeds(failures).words_about("text") is None
+
 
 class TestABackendLeavesWithItsProvider:
     def test_collecting_built_providers_returns_the_registry_to_its_start(self):
@@ -406,3 +435,184 @@ class TestALibraryInstanceLeavesWithItsBackends:
         assert name not in self._registered()
         assert name not in provider_embedders._names[provider].values()
         release_instance_backends(kept.serial)
+
+
+class TestAChunkingThatFailsIsNotAnEmptyText:
+    def test_the_semantic_chunker_sets_no_time_limit_on_its_embeds(self):
+        from lilbee.data.extract.chunk import build_chunking_config
+
+        svc_mod.set_services(make_mock_services(provider=_provider()))
+        assert build_chunking_config().embedding.max_embed_duration_secs is None
+
+    def test_a_failed_boundary_embed_raises_an_error_that_a_later_sync_retries(self):
+        from lilbee.data.extract.xberg import ChunkEmbeddingError
+
+        provider = _provider()
+        provider.embed.side_effect = RuntimeError("the engine is gone")
+        with pytest.raises(ChunkEmbeddingError, match="could not be split") as raised:
+            _chunk_as(provider)
+        assert not raised.value.repeats_on_retry
+
+    def test_the_error_of_the_provider_is_the_advice_of_the_file_error(self):
+        from lilbee.data.extract.xberg import ChunkEmbeddingError
+        from lilbee.providers.base import ProviderError, ProviderErrorKind
+
+        provider = _provider()
+        provider.embed.side_effect = ProviderError(
+            "Model org/gone is not installed. Pull it first.", kind=ProviderErrorKind.NOT_FOUND
+        )
+        with pytest.raises(ChunkEmbeddingError, match="Model org/gone is not installed") as raised:
+            _chunk_as(provider)
+        assert "running" not in str(raised.value)
+        assert not raised.value.repeats_on_retry
+
+        # A later failure with no words of its own does not repeat the old ones.
+        provider.embed.side_effect = RuntimeError("the engine is gone")
+        with pytest.raises(ChunkEmbeddingError, match="installed and running") as again:
+            _chunk_as(provider)
+        assert "org/gone" not in str(again.value)
+
+    def test_a_batch_marks_the_file_whose_boundary_embed_failed(self):
+        from xberg import ExtractionConfig
+
+        from lilbee.data.extract.chunk import build_chunking_config
+        from lilbee.data.extract.xberg import BatchItem, ChunkEmbeddingError, aextract_batch
+
+        provider = _provider()
+        provider.embed.side_effect = RuntimeError("the engine is gone")
+        svc_mod.set_services(make_mock_services(provider=provider))
+        config = ExtractionConfig(chunking=build_chunking_config())
+        items = [BatchItem(_TEXT.encode(), "text/plain", "notes.txt", None)]
+
+        [outcome] = asyncio.run(aextract_batch(items, config))
+
+        assert isinstance(outcome, ChunkEmbeddingError)
+
+    @pytest.mark.parametrize("failing", [0, 1])
+    def test_a_batch_fails_only_the_file_whose_boundary_embed_failed(self, failing):
+        from xberg import ExtractionConfig
+
+        from lilbee.data.extract.chunk import build_chunking_config
+        from lilbee.data.extract.xberg import BatchItem, ChunkEmbeddingError, aextract_batch
+
+        def embed(texts):
+            if any("Quartz" in text for text in texts):
+                raise RuntimeError("the engine is gone")
+            return [_vector(t) for t in texts]
+
+        provider = _provider()
+        provider.embed.side_effect = embed
+        svc_mod.set_services(make_mock_services(provider=provider))
+        config = ExtractionConfig(chunking=build_chunking_config())
+        texts = [_TEXT, _TEXT]
+        texts[failing] = "Quartz is a mineral. " + _TEXT
+        items = [BatchItem(t.encode(), "text/plain", "notes.txt", None) for t in texts]
+
+        outcomes = asyncio.run(aextract_batch(items, config))
+
+        assert isinstance(outcomes[failing], ChunkEmbeddingError)
+        assert outcomes[1 - failing].chunks
+
+    def test_a_batch_file_carries_only_the_words_about_its_own_text(self):
+        from xberg import ExtractionConfig
+
+        from lilbee.data.extract.chunk import build_chunking_config
+        from lilbee.data.extract.xberg import BatchItem, aextract_batch
+        from lilbee.providers.base import ProviderError
+
+        def embed(texts):
+            if any("Quartz" in text for text in texts):
+                raise ProviderError("Words about the mineral file.")
+            raise RuntimeError("the engine is gone")
+
+        provider = _provider()
+        provider.embed.side_effect = embed
+        svc_mod.set_services(make_mock_services(provider=provider))
+        config = ExtractionConfig(chunking=build_chunking_config())
+        texts = ["Quartz is a mineral. " + _TEXT, _TEXT]
+        items = [BatchItem(t.encode(), "text/plain", "notes.txt", None) for t in texts]
+
+        mineral, plain = asyncio.run(aextract_batch(items, config))
+
+        assert "Words about the mineral file." in str(mineral)
+        assert "installed and running" in str(plain)
+
+    def test_a_failed_count_names_a_batch_file_before_its_failed_chunking(self, monkeypatch):
+        from xberg import ExtractionConfig
+
+        from lilbee.data.extract import xberg as adapter
+        from lilbee.data.extract.backends.tokenizer import TokenCountError
+        from lilbee.data.extract.chunk import build_chunking_config
+
+        provider = _provider()
+        provider.embed.side_effect = RuntimeError("the engine is gone")
+        svc_mod.set_services(make_mock_services(provider=provider))
+        monkeypatch.setattr(adapter, "_count_failed_since", lambda _config: lambda: True)
+        config = ExtractionConfig(chunking=build_chunking_config())
+        items = [adapter.BatchItem(_TEXT.encode(), "text/plain", "notes.txt", None)]
+
+        [outcome] = asyncio.run(adapter.aextract_batch(items, config))
+
+        assert isinstance(outcome, TokenCountError)
+
+    def test_a_failure_of_the_character_chunker_is_a_file_error(self):
+        from xberg import ChunkingConfig, ExtractionConfig
+
+        from lilbee.data.extract import xberg as adapter
+
+        doc = MagicMock(chunks=None)
+        doc.processing_warnings = [MagicMock(source="chunking", message="bad page boundaries")]
+        config = ExtractionConfig(chunking=ChunkingConfig())
+
+        failure = adapter._chunking_failure(doc, config)
+
+        assert isinstance(failure, adapter.ChunkingError)
+        assert str(failure) == (
+            "The text could not be split into chunks, so the file was not indexed."
+        )
+
+    def test_a_chunking_by_meaning_error_names_the_fix_and_reads_as_a_lost_engine(self):
+        from lilbee.data.extract.xberg import ChunkEmbeddingError
+        from lilbee.providers.base import ProviderErrorKind
+
+        unexplained, explained = ChunkEmbeddingError(), ChunkEmbeddingError("The server is gone.")
+
+        words = "The text could not be split into chunks by meaning, so the file was not indexed. "
+        assert str(unexplained) == (
+            words + "Check that the embedding model is installed and running, then sync again."
+        )
+        assert str(explained) == words + "The server is gone."
+        assert unexplained.kind is explained.kind is ProviderErrorKind.CONNECTION
+
+    def test_a_warning_beside_chunks_is_no_failure(self):
+        from xberg import ChunkingConfig, ExtractionConfig
+
+        from lilbee.data.extract import xberg as adapter
+
+        doc = MagicMock(chunks=[MagicMock()])
+        doc.processing_warnings = [MagicMock(source="chunking", message="a setting was ignored")]
+
+        assert adapter._chunking_failure(doc, ExtractionConfig(chunking=ChunkingConfig())) is None
+
+    def test_a_document_with_no_chunks_and_another_warning_is_no_failure(self):
+        from xberg import ChunkingConfig, ExtractionConfig
+
+        from lilbee.data.extract import xberg as adapter
+
+        doc = MagicMock(chunks=[])
+        doc.processing_warnings = [MagicMock(source="ocr", message="a page was blank")]
+
+        assert adapter._chunking_failure(doc, ExtractionConfig(chunking=ChunkingConfig())) is None
+
+    def test_an_extraction_without_chunking_has_no_chunking_failure(self):
+        from xberg import ExtractionConfig
+
+        from lilbee.data.extract import xberg as adapter
+
+        assert adapter._chunking_failure(MagicMock(chunks=None), ExtractionConfig()) is None
+
+    def test_a_blank_text_makes_no_chunks_and_no_error(self):
+        from lilbee.data.extract.chunk import chunk_text
+
+        svc_mod.set_services(make_mock_services(provider=_provider()))
+        assert chunk_text("   \n\n  ") == []

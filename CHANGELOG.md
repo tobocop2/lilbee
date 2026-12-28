@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+A file that lilbee cannot split into chunks now shows as failed, with the reason. Before, with semantic chunking on, a slow or stopped embedding model made lilbee report the file as one with no text and leave it out. Semantic chunking no longer stops at a time limit of its own; each request to the embedding model still has one.
+
 A request that waits for a model to load now ends when you stop lilbee or close your program. When `lilbee serve` or `lilbee mcp` stops, each waiting request gets a short message that the server is stopping, and not an error about a closed connection. A search whose client leaves no longer keeps working, and a stopped `lilbee mcp` sends the reply of a call in work before it ends.
 
 A setting that changes while a Settings tab is still opening no longer closes lilbee. Before, if a setting changed in that moment, lilbee could stop with an error, or a row could keep the old value.

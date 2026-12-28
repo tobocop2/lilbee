@@ -16,9 +16,11 @@ from typing import TYPE_CHECKING
 
 from lilbee.core.config import active_config
 from lilbee.data.store import FailedPage
+from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.runtime.asyncio_loop import run_main
 from lilbee.runtime.cpu import cpu_quota
 
+from .backends.embedding import provider_embedders
 from .backends.tokenizer import TOKENIZER_SIZING_TYPE, TokenCountError, provider_tokenizers
 
 if TYPE_CHECKING:
@@ -34,7 +36,49 @@ if TYPE_CHECKING:
     )
     from xberg.progress import ProgressCallback, ProgressEvent
 
+    from .backends.embedding import FailedEmbeds
+
 log = logging.getLogger(__name__)
+
+# The source of each warning xberg records for its chunking stage.
+_CHUNKING_WARNING_SOURCE = "chunking"
+
+
+class ChunkingError(RuntimeError):
+    """A document's text could not be split into chunks."""
+
+    def __init__(self) -> None:
+        super().__init__("The text could not be split into chunks, so the file was not indexed.")
+
+
+class ChunkEmbeddingError(ProviderError):
+    """A chunking that splits by meaning, with the embedding model, gave no chunks."""
+
+    def __init__(self, cause: str | None = None) -> None:
+        advice = cause or (
+            "Check that the embedding model is installed and running, then sync again."
+        )
+        super().__init__(
+            "The text could not be split into chunks by meaning, so the file was not "
+            f"indexed. {advice}",
+            kind=ProviderErrorKind.CONNECTION,
+        )
+
+
+def _chunking_failure(
+    doc: ExtractedDocument, config: ExtractionConfig, failed: FailedEmbeds | None = None
+) -> Exception | None:
+    """The error of a chunking that was asked for, gave no chunks, and said why; else None."""
+    chunking = config.chunking
+    if chunking is None or doc.chunks:
+        return None
+    reasons = [w.message for w in doc.processing_warnings if w.source == _CHUNKING_WARNING_SOURCE]
+    if not reasons:
+        return None
+    log.warning("Chunking failed: %s", "; ".join(reasons))
+    if chunking.embedding is None:
+        return ChunkingError()
+    return ChunkEmbeddingError(failed.words_about(doc.content) if failed else None)
 
 
 @dataclass(frozen=True)
@@ -162,17 +206,20 @@ async def aextract_document(
     from xberg.progress import extract
 
     count_failed = _count_failed_since(config)
-    try:
-        result = await extract(
-            _input(data, mime_type, filename), _with_concurrency(config), on_progress
-        )
-    except MissingDependencyError as exc:
-        raise RuntimeError(_named_failure(str(exc), config)) from exc
+    with provider_embedders.failures() as failed_embeds:
+        try:
+            result = await extract(
+                _input(data, mime_type, filename), _with_concurrency(config), on_progress
+            )
+        except MissingDependencyError as exc:
+            raise RuntimeError(_named_failure(str(exc), config)) from exc
     doc = _first(result, config)
     if log_warnings:
         _log_pdfium_warnings(doc, filename, config)
     if count_failed():
         raise TokenCountError
+    if failure := _chunking_failure(doc, config, failed_embeds):
+        raise failure
     return doc
 
 
@@ -218,10 +265,11 @@ async def aextract_batch(
         for item in items
     ]
     count_failed = _count_failed_since(config)
-    try:
-        result = await extract_batch(inputs, _with_concurrency(config), _route_by_input(items))
-    except MissingDependencyError as exc:
-        raise RuntimeError(_named_failure(str(exc), config)) from exc
+    with provider_embedders.failures() as failed_embeds:
+        try:
+            result = await extract_batch(inputs, _with_concurrency(config), _route_by_input(items))
+        except MissingDependencyError as exc:
+            raise RuntimeError(_named_failure(str(exc), config)) from exc
     failed: dict[int, Exception] = {
         e.index: RuntimeError(_named_failure(e.message, config)) for e in result.errors
     }
@@ -231,6 +279,9 @@ async def aextract_batch(
     )
     for index, doc in zip(success_indices, result.results, strict=True):
         _log_pdfium_warnings(doc, items[index].filename, config)
+        if failure := _chunking_failure(doc, config, failed_embeds):
+            by_index[index] = failure
+    # A failed count is the cause of a failed chunking, so it replaces that error.
     if count_failed():
         by_index.update({i: TokenCountError() for i in success_indices})
     by_index.update(failed)

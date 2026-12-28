@@ -9,19 +9,52 @@ from __future__ import annotations
 
 import threading
 import weakref
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from lilbee.core.config import active_config
 from lilbee.data.types import EmbeddingBackendName
+from lilbee.providers.base import ProviderError
 
 from .caller import CallerKey, bind_caller, caller_key, caller_services
 from .released import ReleasedNames, drop_names, is_name, next_serial
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
     from lilbee.core.vectors import Vector
     from lilbee.providers.base import LLMProvider
+
+
+@dataclass(frozen=True)
+class EmbedFailure:
+    """One failed embed of a provider: its words for a user and the texts it was given."""
+
+    words: str
+    texts: tuple[str, ...]
+
+
+@dataclass(eq=False)
+class FailedEmbeds:
+    """The embeds that failed while one extraction ran."""
+
+    seen: list[EmbedFailure] = field(default_factory=list)
+
+    def words_about(self, content: str) -> str | None:
+        """The provider's words about *content*; None without one answer.
+
+        Extractions that run together see each other's failures, so a failure counts
+        only when *content* holds every text it was given.
+        """
+        text = _one_line(content)
+        words = {f.words for f in self.seen if all(_one_line(t) in text for t in f.texts)}
+        return words.pop() if len(words) == 1 else None
+
+
+def _one_line(text: str) -> str:
+    """*text* with each run of white space as one space."""
+    return " ".join(text.split())
 
 
 class LilbeeEmbeddingBackend:
@@ -71,7 +104,24 @@ class _ProviderEmbedders:
             weakref.WeakKeyDictionary()
         )
         self._released = ReleasedNames()
+        self._watching: dict[CallerKey | None, set[FailedEmbeds]] = {}
         self._lock = threading.Lock()
+
+    @contextmanager
+    def failures(self) -> Iterator[FailedEmbeds]:
+        """Collect each failed embed of the calling instance while the block runs."""
+        key = caller_key()
+        failed = FailedEmbeds()
+        with self._lock:
+            self._watching.setdefault(key, set()).add(failed)
+        try:
+            yield failed
+        finally:
+            with self._lock:
+                watching = self._watching[key]
+                watching.discard(failed)
+                if not watching:
+                    del self._watching[key]
 
     def name_for(self, provider: LLMProvider) -> str:
         """The embedding name for *provider* and the calling instance, registered on first use.
@@ -90,7 +140,7 @@ class _ProviderEmbedders:
         _register(
             LilbeeEmbeddingBackend(
                 name=name,
-                embed_fn=bind_caller(self._embedder(provider)),
+                embed_fn=bind_caller(self._embedder(provider, key)),
                 dim_fn=bind_caller(lambda: active_config().embedding_dim),
             )
         )
@@ -122,8 +172,9 @@ class _ProviderEmbedders:
                 drop_names(self._names.values(), is_name(name))
             _unregister(name)
 
-    @staticmethod
-    def _embedder(provider: LLMProvider) -> Callable[[list[str]], list[Vector]]:
+    def _embedder(
+        self, provider: LLMProvider, key: CallerKey | None
+    ) -> Callable[[list[str]], list[Vector]]:
         """An embed through *provider*, held weakly."""
         ref = weakref.ref(provider)
 
@@ -131,7 +182,15 @@ class _ProviderEmbedders:
             live = ref()
             if live is None:
                 raise ReferenceError("the provider of this embedding backend no longer exists")
-            return live.embed(texts)
+            try:
+                return live.embed(texts)
+            except ProviderError as exc:
+                # Words only: the error holds frames that would keep the provider alive.
+                failure = EmbedFailure(exc.public_message or str(exc), tuple(texts))
+                with self._lock:
+                    for failed in self._watching.get(key, ()):
+                        failed.seen.append(failure)
+                raise
 
         return embed
 
