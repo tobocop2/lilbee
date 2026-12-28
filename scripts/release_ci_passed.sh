@@ -2,8 +2,8 @@
 # Print ci_passed=true when CI already linted and tested this exact commit.
 # The verdict is the only line on stdout; the reason goes to stderr.
 #
-# A CI run whose paths filter skipped every job still concludes success, so a
-# run counts only when its lint job ran and succeeded. Fail-soft: any lookup
+# A CI run whose paths filter skipped the test jobs still concludes success, so a
+# run counts only when its lint job and a test shard succeeded. Fail-soft: any lookup
 # that fails prints ci_passed=false, and the release runs lint and test itself.
 # A queued or running CI run of the commit is waited for, at most
 # CI_WAIT_MINUTES. A run that then fails or is cancelled does not pass.
@@ -37,9 +37,9 @@ while true; do
   while read -r id status conclusion; do
     case "${status}" in queued | in_progress | waiting | pending | requested) pending="${id}" ;; esac
     [ "${conclusion}" = success ] || continue
-    if linted=$(gh api "repos/${repo}/actions/runs/${id}/jobs?per_page=100" \
-        --jq '[.jobs[] | select(.name == "lint" and .conclusion == "success")] | length') \
-        && [ "${linted:-0}" -gt 0 ]; then
+    if tested=$(gh api "repos/${repo}/actions/runs/${id}/jobs?per_page=100" \
+        --jq '[.jobs[] | select(.conclusion == "success") | .name] | any(. == "lint") and any(startswith("test-shard ("))') \
+        && [ "${tested}" = true ]; then
       echo "${ref} -> ${sha}; CI run ${id} linted and tested it" >&2
       verdict true
     fi

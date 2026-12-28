@@ -497,9 +497,12 @@ closure. These rules exist because each one shipped a broken artifact once.
   `make release-promote` has no run, so it checks the record only.
   `tests/shell/require_tag_commit.bats` runs every such step against a moved tag. The tag
   can still move in the seconds between the check and the upload.
+- **A change of workflow files alone runs no shard.** `ci.yml` then runs lint, the shell job
+  and the test files that read `.github`, which `make test-workflows` finds by a search. A
+  change of `ci.yml`, or of an action that a test job uses, runs everything.
 - **The release waits for CI of its commit.** `scripts/release_ci_passed.sh` waits for a
   queued or running `ci.yml` run of the commit, at most 240 minutes, and skips the release's
-  own lint and test when it succeeds and linted. A run that fails or is cancelled, or the
+  own lint and test when it succeeds, linted and ran the test shards. A run that fails or is cancelled, or the
   end of the wait, makes the release run them. A rerun of a failed cell keeps the gate's
   answer: `gh run rerun --failed` does not run the gate job again.
 - **A failed build cell is retried once, not forever.** `release-selfheal.yml`

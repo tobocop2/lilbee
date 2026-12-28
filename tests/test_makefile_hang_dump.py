@@ -30,7 +30,7 @@ def _make(*args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-UNIT_RECIPES = ("test", "test-ci", "test-ci-split", "test-ci-serial")
+UNIT_RECIPES = ("test", "test-ci", "test-ci-split", "test-ci-serial", "test-workflows")
 # The watchdog ignores a test's own timeout, so these must not run under it.
 LONG_RECIPES = ("test-integration", "test-presets")
 

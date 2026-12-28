@@ -35,6 +35,7 @@ jobs:
       code: ${{ steps.filter.outputs.code || 'true' }}
       flake: ${{ steps.filter.outputs.flake || 'true' }}
       engine: ${{ steps.filter.outputs.engine || 'true' }}
+      workflows: ${{ steps.filter.outputs.workflows || 'true' }}
     steps:
       - uses: actions/checkout@v7
         if: github.event_name == 'push'
@@ -64,8 +65,12 @@ jobs:
               - 'tools/wheel-build/**'
               - 'packaging/tools/**'
               - 'scripts/qa/**'
-              - '.github/workflows/**'
-              - '.github/actions/**'
+              # This workflow and the actions that the jobs of this group use.
+              - '.github/workflows/ci.yml'
+              - '.github/actions/bundle-llama-server/**'
+              - '.github/actions/publish-engine-asset/**'
+              - '.github/actions/restore-ci-models/**'
+              - '.github/actions/tessdata-cache/**'
               - 'scripts/*.sh'
               - 'plugins/**'
               - '.claude-plugin/**'
@@ -98,10 +103,13 @@ jobs:
               - 'tools/gen_engine_pins.py'
               - 'tools/wheel-build/tool-notices/**'
               - '.github/workflows/build-multigpu.yml'
+            # Read by actionlint, the bats suite and the workflow tests.
+            workflows:
+              - '.github/**'
 
   lint:
     needs: [changes]
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' || needs.changes.outputs.workflows == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -148,7 +156,7 @@ jobs:
 
   shell:
     needs: [changes]
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' || needs.changes.outputs.workflows == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -267,6 +275,32 @@ jobs:
 
       - name: Fuzz the TUI (smoke tier)
         run: make fuzz-smoke
+
+  # A change of workflow files alone runs the tests that read them, not the shards.
+  workflow-tests:
+    needs: [changes]
+    if: needs.changes.outputs.workflows == 'true' && needs.changes.outputs.code != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "latest"
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        run: make setup
+
+      - name: Run the tests that read .github
+        run: make test-workflows
+        env:
+          LILBEE_DATA: ${{ runner.temp }}/lilbee
 
   # The unit tests run as shards, so that no job takes over 35 minutes.
   # A shard applies no coverage threshold: the coverage job gates the combined data.
@@ -661,7 +695,7 @@ jobs:
   # The one check branch protection requires.
   ci-result:
     if: always()
-    needs: [changes, lint, shell, npm-launcher, claude-plugin, fuzz-smoke, test-shard, coverage, integration, flake, engine]
+    needs: [changes, lint, shell, npm-launcher, claude-plugin, fuzz-smoke, workflow-tests, test-shard, coverage, integration, flake, engine]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -670,4 +704,8 @@ jobs:
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
           DRAFT_INTEGRATION: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && startsWith(github.head_ref, 'integration/') }}
-        run: bash scripts/ci_result.sh changes ${{ needs.changes.outputs.code == 'true' && 'test-shard coverage' || '' }}
+        run: >-
+          bash scripts/ci_result.sh changes
+          ${{ needs.changes.outputs.code == 'true' && 'test-shard coverage' || '' }}
+          ${{ needs.changes.outputs.workflows == 'true' && 'lint shell' || '' }}
+          ${{ needs.changes.outputs.workflows == 'true' && needs.changes.outputs.code != 'true' && 'workflow-tests' || '' }}

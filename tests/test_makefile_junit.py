@@ -27,7 +27,8 @@ _MAKE_ARG = rf"(?:-\S+|\w+=\S*|\d+|{'|'.join(_PHONY)})(?![\w-])"
 # The targets and calls that need the optional libraries: the unit tests and the type check.
 NEEDS_EXTRAS = re.compile(
     rf"\bmake(?: {_MAKE_ARG})*?"
-    r" (?:test(?:-ci(?:-split|-serial)?|-integration|-presets)?|typecheck|check)(?![\w-])"
+    r" (?:test(?:-ci(?:-split|-serial)?|-integration|-presets|-workflows)?"
+    r"|typecheck|check)(?![\w-])"
     r"|\bpytest\b[^|;&]*? tests/?(?![\w./-])"
 )
 # Every install: ``make setup``, or ``uv sync`` with its flags.

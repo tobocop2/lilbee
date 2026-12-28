@@ -62,10 +62,18 @@ passed() {
   [ "${lines[-1]}" = "ci_passed=false" ]
 }
 
+@test "a run that linted the commit and ran no test shard does not pass" {
+  runs 7:success
+  jobs 7 changes:success lint:success workflow-tests:success test-shard:skipped ci-result:success
+  run passed
+  [ "$status" -eq 0 ]
+  [ "${lines[-1]}" = "ci_passed=false" ]
+}
+
 @test "a skipped run beside a tested one still passes" {
   runs 7:success 8:success
   jobs 7 changes:success lint:skipped ci-result:success
-  jobs 8 changes:success lint:success ci-result:success
+  jobs 8 changes:success lint:success "test-shard (ubuntu-latest, 3.12, 1)":success ci-result:success
   run passed
   [ "${lines[-1]}" = "ci_passed=true" ]
 }
@@ -99,7 +107,7 @@ passed() {
 
 @test "the verdict is the only line on stdout, the step output it writes" {
   runs 7:success
-  jobs 7 lint:success
+  jobs 7 lint:success "test-shard (ubuntu-latest, 3.12, 1)":success
   out=$(passed 2>/dev/null)
   [ "${out}" = "ci_passed=true" ]
 }
@@ -108,7 +116,7 @@ passed() {
   local status
   for status in queued in_progress waiting pending requested; do
     pending_then "${status}" 7:success
-    jobs 7 lint:success
+    jobs 7 lint:success "test-shard (ubuntu-latest, 3.12, 1)":success
     : > "${FIXTURE}/slept"
     run passed
     [ "${lines[-1]}" = "ci_passed=true" ] || { echo "${status}: ${output}" >&2; return 1; }
@@ -119,7 +127,7 @@ passed() {
 @test "a finished run that passes ends the wait for another run" {
   printf '{"workflow_runs":[{"id":6,"status":"queued","conclusion":null},'\
 '{"id":7,"status":"completed","conclusion":"success"}]}\n' > "${FIXTURE}/runs.json"
-  jobs 7 lint:success
+  jobs 7 lint:success "test-shard (ubuntu-latest, 3.12, 1)":success
   run passed
   [ "${lines[-1]}" = "ci_passed=true" ]
   [ ! -e "${FIXTURE}/slept" ]
@@ -129,7 +137,7 @@ passed() {
   local conclusion
   for conclusion in failure cancelled; do
     pending_then in_progress "7:${conclusion}"
-    jobs 7 lint:success
+    jobs 7 lint:success "test-shard (ubuntu-latest, 3.12, 1)":success
     run passed
     [ "${lines[-1]}" = "ci_passed=false" ] || { echo "${conclusion}: ${output}" >&2; return 1; }
   done

@@ -106,7 +106,11 @@ job_needs() {
 
 @test "ci-result decides with this script and requires the path filter to succeed" {
   run yq -r '.jobs["ci-result"].steps[] | select(.run != null) | .run' "${CI}"
-  [ "$output" = "bash scripts/ci_result.sh changes \${{ needs.changes.outputs.code == 'true' && 'test-shard coverage' || '' }}" ]
+  expected=$(printf '%s ' 'bash scripts/ci_result.sh changes' \
+    "\${{ needs.changes.outputs.code == 'true' && 'test-shard coverage' || '' }}" \
+    "\${{ needs.changes.outputs.workflows == 'true' && 'lint shell' || '' }}" \
+    "\${{ needs.changes.outputs.workflows == 'true' && needs.changes.outputs.code != 'true' && 'workflow-tests' || '' }}")
+  [ "$output" = "${expected% }" ]
   run yq -r '.jobs["ci-result"].steps[] | select(.run != null) | .env.NEEDS_JSON' "${CI}"
   [ "$output" = '${{ toJSON(needs) }}' ]
 }
@@ -137,29 +141,35 @@ path_group() {
   [ "$status" -eq 0 ]
   for p in 'src/**' 'tests/**' pyproject.toml uv.lock Makefile engine-versions.env 'engines/**' engine-pins.json 'packaging/engine-mlx/**' \
     scripts/check_style_rules.py scripts/check_shards.py scripts/tessdata.py 'scripts/*.sh' 'scripts/qa/**' 'tools/qa/**' 'packages/lilbee/**' \
-    'tools/wheel-build/**' 'packaging/tools/**' '.github/workflows/**' '.github/actions/**' 'plugins/**' '.claude-plugin/**' \
+    'tools/wheel-build/**' 'packaging/tools/**' .github/workflows/ci.yml 'plugins/**' '.claude-plugin/**' \
     server.json; do
     printf '%s\n' "$output" | grep -qxF -e "${p}" || { echo "code group lost ${p}" >&2; return 1; }
   done
 }
 
+@test "the workflows group is the whole of .github" {
+  run path_group workflows
+  [ "$output" = ".github/**" ]
+}
+
 # Sorted in the shell: the jq wrapper sorts keys and the Go yq keeps their order.
-@test "the path filter defines the code, engine and flake groups and no other" {
+@test "the path filter defines these groups and no other" {
   run bash -c "yq -r '.jobs.changes.steps[] | select(.id == \"filter\") | .with.filters' '${CI}' | yq -r 'keys | .[]' | sort | paste -sd, -"
-  [ "$output" = "code,engine,flake" ]
+  [ "$output" = "code,engine,flake,workflows" ]
   run bash -c "yq -r '.jobs.changes.outputs | keys | .[]' '${CI}' | sort | paste -sd, -"
-  [ "$output" = "code,engine,flake" ]
+  [ "$output" = "code,engine,flake,workflows" ]
 }
 
 @test "each job runs on the path group it tests" {
   run yq -r '.jobs | to_entries | .[] | select(.key != "changes" and .key != "ci-result") | .key + "=" + .value.if' "${CI}"
   [ "$status" -eq 0 ]
   expected=$(printf '%s\n' \
-    "lint=needs.changes.outputs.code == 'true'" \
-    "shell=needs.changes.outputs.code == 'true'" \
+    "lint=needs.changes.outputs.code == 'true' || needs.changes.outputs.workflows == 'true'" \
+    "shell=needs.changes.outputs.code == 'true' || needs.changes.outputs.workflows == 'true'" \
     "npm-launcher=needs.changes.outputs.code == 'true'" \
     "claude-plugin=needs.changes.outputs.code == 'true'" \
     "fuzz-smoke=needs.changes.outputs.code == 'true'" \
+    "workflow-tests=needs.changes.outputs.workflows == 'true' && needs.changes.outputs.code != 'true'" \
     "test-shard=needs.changes.outputs.code == 'true'" \
     "coverage=\${{ !cancelled() && needs.changes.outputs.code == 'true' }}" \
     "integration=needs.changes.outputs.code == 'true'" \
@@ -183,6 +193,16 @@ path_group() {
   for job in test-shard coverage; do
     NEEDS_JSON="$(needs changes:success test-shard:success coverage:success "${job}:skipped")" \
       run bash "${SCRIPT}" changes test-shard coverage
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"${job}"* ]]
+  done
+}
+
+@test "a skipped job that a workflow change needs fails the gate" {
+  local job
+  for job in lint shell workflow-tests; do
+    NEEDS_JSON="$(needs changes:success lint:success shell:success workflow-tests:success "${job}:skipped")" \
+      run bash "${SCRIPT}" changes lint shell workflow-tests
     [ "$status" -eq 1 ]
     [[ "$output" == *"${job}"* ]]
   done
