@@ -71,6 +71,7 @@ from lilbee.app.services import (
     logged_services_build,
     loop_takes_signals,
     reset_store,
+    set_server_exit_hook,
 )
 from lilbee.app.session_sources import (
     LocatorError,
@@ -131,7 +132,7 @@ from lilbee.providers.fleet.placement_spec import PlacementError
 from lilbee.providers.fleet.redact import redact_output
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.server_registry import ConfigReadError
-from lilbee.runtime.asyncio_loop import run_main, run_waking_on_signals
+from lilbee.runtime.asyncio_loop import hold_exit, run_main, run_waking_on_signals
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 from lilbee.runtime.exit_removals import exit_removals
 from lilbee.runtime.hardware import FitLevel, fit_budget, make_fit_filter, make_fit_warmup
@@ -2720,12 +2721,35 @@ def _exit_on_parent_death() -> None:
     os._exit(0)
 
 
+_STOP_REPLY_S = 1.0
+"""Seconds a signalled stdio server stays up, so each call that the stop answered can reply."""
+
+
 async def _serve_stdio(server: LilbeeMCP) -> None:
     """Serve over stdio until stdin closes or a signal ends the process."""
+    loop = asyncio.get_running_loop()
+    owed: list[int] = []
+
+    def leave() -> None:
+        stop = SystemExit(owed[0])
+        if not hold_exit(stop):
+            raise stop
+
+    def take_stop(status: int) -> None:
+        owed.append(status)
+        loop.call_soon_threadsafe(loop.call_later, _STOP_REPLY_S, leave)
+
     # The loop takes the signals, so the exit is raised by a loop callback and never
     # inside a task step.
-    with loop_takes_signals(asyncio.get_running_loop()):
-        await server.run_stdio_async()
+    with loop_takes_signals(loop):
+        set_server_exit_hook(take_stop)
+        try:
+            await server.run_stdio_async()
+        finally:
+            set_server_exit_hook(None)
+    # Stdin closed inside the reply time: the process still ends with the signal's status.
+    if owed:
+        raise SystemExit(owed[0])
 
 
 def _build_services() -> None:

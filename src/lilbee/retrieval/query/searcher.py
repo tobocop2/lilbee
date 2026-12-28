@@ -734,7 +734,7 @@ class Searcher:
             query_vec = self._embed_query(query, cancel)
             return self._store.search(query_vec, top_k=top_k, query_text=None, chunk_type=scope)
         if mode is QueryMode.HYDE:
-            self._store.ensure_servable()
+            call_unless_stopped(self._store.ensure_servable, cancel, name=_QUERY_EMBED_THREAD)
             return self._hyde_search(query, top_k, chunk_type=scope, cancel=cancel)
         query_vec = self._embed_query(query, cancel)
         return self._store.search(query_vec, top_k=top_k, query_text=query, chunk_type=scope)

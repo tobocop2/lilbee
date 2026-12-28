@@ -3,19 +3,31 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import os
+import subprocess
+import sys
+import textwrap
 import threading
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
+from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock
 
 import httpx
 import pytest
 from litestar import Litestar
 
 from lilbee import mcp_server
+from lilbee.app import services as app_services
 from lilbee.app.services import set_services
 from lilbee.core.config import cfg
-from lilbee.providers.base import SERVER_STOPPING_MESSAGE, ProviderError
+from lilbee.providers.base import (
+    PROVIDER_CLOSED_MESSAGE,
+    SERVER_STOPPING_MESSAGE,
+    ProviderError,
+)
 from lilbee.providers.fleet import request_transport
 from lilbee.providers.fleet.client import LlamaServerClient
 from lilbee.providers.fleet.engines import LLAMA
@@ -89,12 +101,12 @@ async def _drive_and_leave(
     loading: _Loading,
     scope_of: dict[str, Any],
     freed: threading.Event | None = None,
-) -> None:
+) -> list[int]:
     """Send one request to *route*, wait for its engine call, then disconnect.
 
     *freed* is the worker's end, which must come while the engine still loads.
     """
-    app = Litestar(route_handlers=[route])
+    app = Litestar(route_handlers=[route], logging_config=None)
     leave = asyncio.Event()
     body = scope_of.pop("body")
     sent = False
@@ -107,8 +119,11 @@ async def _drive_and_leave(
         await leave.wait()
         return {"type": "http.disconnect"}
 
-    async def send(_message: Any) -> None:
-        pass
+    statuses: list[int] = []
+
+    async def send(message: Any) -> None:
+        if message["type"] == "http.response.start":
+            statuses.append(message["status"])
 
     scope = {
         "type": "http",
@@ -133,16 +148,28 @@ async def _drive_and_leave(
         leave.set()
         loading.ready.set()
         await asyncio.gather(request, return_exceptions=True)
+    return statuses
 
 
-@pytest.mark.parametrize("step", ["embedding", "index check"])
-async def test_a_client_that_leaves_ends_its_http_search(step: str, loading: _Loading) -> None:
+_SEARCHES = [("embedding", "lanterns"), ("index check", "lanterns"), ("index check", "hyde: lamps")]
+
+
+@pytest.mark.parametrize(("step", "query"), _SEARCHES)
+async def test_a_client_that_leaves_ends_its_http_search(
+    step: str, query: str, loading: _Loading
+) -> None:
     _services_waiting_at(step, loading)
-    await _drive_and_leave(
+    statuses = await _drive_and_leave(
         search.search_route,
         loading,
-        {"method": "GET", "path": "/api/search", "query_string": b"q=lanterns", "body": b""},
+        {
+            "method": "GET",
+            "path": "/api/search",
+            "query_string": str(httpx.QueryParams(q=query)).encode(),
+            "body": b"",
+        },
     )
+    assert statuses == [499]
 
 
 @pytest.mark.parametrize("step", ["embedding", "index check"])
@@ -188,14 +215,16 @@ async def test_a_client_that_leaves_frees_the_thread_of_its_ask_stream(
     )
 
 
-@pytest.mark.parametrize("step", ["embedding", "index check"])
-async def test_a_cancelled_mcp_search_frees_its_thread(step: str, loading: _Loading) -> None:
+@pytest.mark.parametrize(("step", "query"), _SEARCHES)
+async def test_a_cancelled_mcp_search_frees_its_thread(
+    step: str, query: str, loading: _Loading
+) -> None:
     _services_waiting_at(step, loading)
     freed = threading.Event()
 
     def watched() -> None:
         try:
-            mcp_server.search("lanterns")
+            mcp_server.search(query)
         finally:
             freed.set()
 
@@ -267,10 +296,13 @@ def _engine_client(
     )
 
 
-@pytest.mark.parametrize("stop", ["stop_waiting", "shutdown"])
+@pytest.mark.parametrize(
+    ("stop", "sentence"),
+    [("stop_waiting", SERVER_STOPPING_MESSAGE), ("shutdown", PROVIDER_CLOSED_MESSAGE)],
+)
 @pytest.mark.parametrize("call", list(_CALLS))
 def test_a_stop_of_lilbee_ends_a_wait_for_the_engine_with_a_plain_sentence(
-    call: str, stop: str, loading: _Loading, monkeypatch: pytest.MonkeyPatch
+    call: str, stop: str, sentence: str, loading: _Loading, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     role, work = _CALLS[call]
     provider = _provider_with_clients(
@@ -285,7 +317,8 @@ def test_a_stop_of_lilbee_ends_a_wait_for_the_engine_with_a_plain_sentence(
 
     assert not thread.is_alive(), "the caller still waits for the engine"
     assert isinstance(outcome[0], ProviderError), outcome
-    assert str(outcome[0]) == SERVER_STOPPING_MESSAGE
+    assert str(outcome[0]) == sentence
+    assert outcome[0].public_message == sentence
 
 
 def test_a_stop_reads_an_answer_that_already_arrives_to_its_end() -> None:
@@ -460,3 +493,208 @@ def test_fifty_clients_that_leave_during_a_load_leave_nothing_behind(
     assert gone, _waiting_threads()
     assert sum(sends) == 0, "a client that left still sent its request"
     assert len(sends) == (0 if held else _CLIENTS)
+
+
+def test_a_server_stop_keeps_its_sentence_through_the_shutdown_that_follows() -> None:
+    client = _fake_client()
+    provider = _provider_with_clients({WorkerRole.EMBED: [client]})
+
+    def closed_under_the_caller(_texts: list[str]) -> None:
+        provider.stop_waiting()
+        provider.shutdown()
+        raise RuntimeError("Cannot send a request, as the client has been closed.")
+
+    client.embed.side_effect = closed_under_the_caller
+
+    with pytest.raises(ProviderError) as raised:
+        provider.embed(["lanterns"])
+    assert str(raised.value) == SERVER_STOPPING_MESSAGE
+
+
+def test_a_stop_ends_a_wait_on_the_fleet_work_with_a_sentence_for_the_client() -> None:
+    provider = _provider_with_clients({})
+    provider.stop_waiting()
+    work = MagicMock()
+    work.wait_unless_woken.return_value = False
+
+    with pytest.raises(ProviderError) as raised:
+        provider._join_fleet_work(work)
+    assert raised.value.public_message == SERVER_STOPPING_MESSAGE
+
+
+def test_the_fleet_work_does_not_take_the_stop_of_the_caller_that_starts_it() -> None:
+    left = threading.Event()
+    left.set()
+    seen: list[bool] = []
+    provider = _provider_with_clients({})
+    provider._next_fleet_step = lambda: seen.append(wait_abandoned())  # type: ignore[method-assign]
+    with stop_waits_on(left), provider._lock:
+        work = provider._start_fleet_work()
+    work.result()
+    assert seen == [False]
+
+
+def test_a_caller_that_left_sends_a_loaded_engine_nothing() -> None:
+    sends: list[bool] = []
+    loading = _Loading()
+    loading.ready.set()
+    left = threading.Event()
+    client = _engine_client(loading, WorkerRole.EMBED, sends, left)
+    client.embed(["lanterns"])
+    left.set()
+
+    with stop_waits_on(left), pytest.raises(TaskCancelledError):
+        client.embed(["lanterns"])
+    assert len(sends) == 1
+
+
+def test_a_caller_that_asks_after_the_slot_clears_finds_the_failure() -> None:
+    client = _engine_client(_Loading(), WorkerRole.EMBED, [], threading.Event())
+    held: list[bool] = []
+
+    def fail() -> None:
+        raise ValueError("no verdict")
+
+    with pytest.raises(ValueError, match="no verdict"):
+        client._single_flight(
+            ("k",), fail, on_failure=lambda _exc: held.append(("k",) in client._flights)
+        )
+    assert held == [True]
+
+
+def test_the_intent_classification_takes_the_cancel_of_its_search(
+    loading: _Loading, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cfg, "intent_routing", True)
+    services = make_mock_services()
+    services.embedder.embed_query.return_value = [0.5]
+    services.store.search.return_value = []
+    cancel = threading.Event()
+
+    services.searcher.search_report("how many lanterns are there", cancel=cancel)
+
+    classify = services.provider.chat.call_args_list[0]
+    assert classify.kwargs["cancel"] is cancel
+
+
+@pytest.mark.parametrize("stdin", ["stays open", "closes"])
+def test_a_signalled_stdio_server_ends_with_the_status_of_its_signal(
+    stdin: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mcp_server, "_STOP_REPLY_S", 0.2 if stdin == "stays open" else _HELD_S)
+    replied: list[bool] = []
+
+    class _Server:
+        async def run_stdio_async(self) -> None:
+            assert app_services.request_server_exit(143)
+            await asyncio.sleep(0)
+            replied.append(True)
+            if stdin == "stays open":
+                await asyncio.sleep(_HELD_S)
+
+    with pytest.raises(SystemExit) as stopped:
+        asyncio.run(mcp_server._serve_stdio(_Server()))  # type: ignore[arg-type]
+    assert stopped.value.code == 143
+    assert replied == [True]
+    assert not app_services.request_server_exit(143)
+
+
+def test_the_stdio_server_leaves_an_exit_that_run_main_keeps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    held: list[object] = []
+    kept = asyncio.Event()
+
+    def keep(stop: SystemExit) -> bool:
+        held.append(stop.code)
+        kept.set()
+        return True
+
+    monkeypatch.setattr(mcp_server, "_STOP_REPLY_S", 0.0)
+    monkeypatch.setattr(mcp_server, "hold_exit", keep)
+
+    class _Server:
+        async def run_stdio_async(self) -> None:
+            assert app_services.request_server_exit(143)
+            await asyncio.wait_for(kept.wait(), _HELD_S)
+
+    with pytest.raises(SystemExit) as stopped:
+        asyncio.run(mcp_server._serve_stdio(_Server()))  # type: ignore[arg-type]
+    assert stopped.value.code == 143
+    assert held == [143]
+
+
+_STDIO_SERVER = """
+import sys, threading
+from types import SimpleNamespace
+
+from lilbee import mcp_server
+from lilbee.app.services import set_services
+from lilbee.cli.app import app
+from lilbee.providers.base import SERVER_STOPPING_MESSAGE, ProviderError
+
+stopped = threading.Event()
+
+
+def search_report(*_args, **_kwargs):
+    print("waiting", file=sys.stderr, flush=True)
+    stopped.wait(30)
+    raise ProviderError(SERVER_STOPPING_MESSAGE, public_message=SERVER_STOPPING_MESSAGE)
+
+
+set_services(
+    SimpleNamespace(
+        provider=SimpleNamespace(stop_waiting=stopped.set, shutdown=lambda: None),
+        searcher=SimpleNamespace(search_report=search_report),
+        store=SimpleNamespace(close=lambda: None),
+        cancel_background_tasks=lambda: None,
+    )
+)
+mcp_server._build_services = lambda: None
+app(["mcp"])
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows sends no SIGTERM to a process")
+def test_an_mcp_search_gets_the_sentence_when_the_server_is_terminated(tmp_path: Path) -> None:
+    script = tmp_path / "stdio_server.py"
+    script.write_text(textwrap.dedent(_STDIO_SERVER), encoding="utf-8")
+    server = subprocess.Popen(
+        [sys.executable, str(script)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        env={**os.environ, "LILBEE_DATA": str(tmp_path / "data")},
+    )
+    waiting = threading.Event()
+    errors: list[str] = []
+
+    def read_errors() -> None:
+        for line in server.stderr:  # type: ignore[union-attr]
+            errors.append(line)
+            if line.strip() == "waiting":
+                waiting.set()
+
+    threading.Thread(target=read_errors, daemon=True).start()
+
+    def say(message: dict[str, Any]) -> None:
+        server.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")  # type: ignore[union-attr]
+        server.stdin.flush()  # type: ignore[union-attr]
+
+    try:
+        client = {"name": "probe", "version": "1"}
+        opening = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": client}
+        say({"id": 1, "method": "initialize", "params": opening})
+        assert server.stdout.readline(), errors  # type: ignore[union-attr]
+        say({"method": "notifications/initialized"})
+        call = {"name": "search", "arguments": {"query": "lanterns"}}
+        say({"id": 2, "method": "tools/call", "params": call})
+        assert waiting.wait(60), errors
+        server.terminate()
+        assert server.wait(60) == 143, errors
+        assert SERVER_STOPPING_MESSAGE in server.stdout.read(), errors  # type: ignore[union-attr]
+    finally:
+        server.kill()
+        server.wait()
