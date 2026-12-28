@@ -44,7 +44,7 @@ from lilbee.providers.fleet.placement_spec import PlacementError
 from lilbee.providers.fleet.redact import redact_output
 from lilbee.providers.roles import WorkerRole
 from lilbee.runtime.asyncio_loop import run_main
-from lilbee.runtime.console import styled
+from lilbee.runtime.console import PlainConsole, styled
 from lilbee.runtime.progress import EventType, SetupProgressEvent
 
 if TYPE_CHECKING:
@@ -83,6 +83,12 @@ class _UnusableAnswerError(RuntimeError):
     """An engine answered with output that no working model gives."""
 
 
+def _progress(line: str | Text) -> None:
+    """Print a progress line; under --json it goes to stderr, not into the result."""
+    out = PlainConsole(stderr=True) if cfg.json_mode else console
+    out.print(line, soft_wrap=True)
+
+
 def _download_tls_context() -> ssl.SSLContext:
     """Verify against the certifi bundle: a fresh Windows root store lacks the CDN's root."""
     import certifi
@@ -110,7 +116,7 @@ def _download_self_check_model(repo: str, filename: str) -> Path:
     context = _download_tls_context()
     dest_dir = Path(tempfile.mkdtemp(prefix="lilbee-self-check-"))
     dest = dest_dir / filename
-    console.print(f"Downloading {redact_output(url)}", soft_wrap=True)
+    _progress(f"Downloading {redact_output(url)}")
     last_exc: BaseException | None = None
     # Any exit other than a successful return drops the temp dir, so a failed
     # download never leaves an empty/partial dir behind.
@@ -128,7 +134,7 @@ def _download_self_check_model(repo: str, filename: str) -> Path:
             except (OSError, urllib.error.URLError) as exc:
                 last_exc = exc
                 failure = redact_output(repr(exc))
-                console.print(f"download attempt {attempt + 1} failed: {failure}", soft_wrap=True)
+                _progress(f"download attempt {attempt + 1} failed: {failure}")
         failure = redact_output(repr(last_exc))
         raise RuntimeError(f"GGUF download failed after 3 attempts: {failure}")
     except BaseException:
@@ -156,18 +162,18 @@ def _installed_model(want: ModelTask, configured: str) -> _LegModel:
             f"The self-check covers local models only. "
             f"The configured {want.value} model {configured} is not checked."
         )
-        console.print(Text(line), soft_wrap=True)
+        _progress(Text(line))
     else:
         for skipped in (m for m in manifests if m.format is not ModelFormat.GGUF):
             line = f"Skipping {skipped.ref}: with no configured model, only GGUF files are checked."
-            console.print(Text(line), soft_wrap=True)
+            _progress(Text(line))
     for ref in (m.ref for m in manifests if m.format is ModelFormat.GGUF):
         try:
             path = registry.resolve(ref)
         except (KeyError, ValueError):
             continue
         if remote:
-            console.print(Text(f"Checking the installed model {ref} instead."), soft_wrap=True)
+            _progress(Text(f"Checking the installed model {ref} instead."))
         return _LegModel(path, ref, ref)
     return _LegModel()
 
@@ -238,7 +244,7 @@ def _choose_models(
         else:
             models[role] = model
             continue
-        console.print(Text(f"Skipping the {role.value} model: {skipped[role]}"), soft_wrap=True)
+        _progress(Text(f"Skipping the {role.value} model: {skipped[role]}"))
     return models, skipped
 
 
@@ -401,7 +407,7 @@ def _self_check_leg(
         if model_path is None:
             model_path = _download_self_check_model(repo, filename)
             download_dir = model_path.parent
-        console.print(Text.assemble(f"Loading {label} model ", str(model_path)), soft_wrap=True)
+        _progress(Text.assemble(f"Loading {label} model ", str(model_path)))
         result = check(model_path)
     except Exception as exc:
         _self_check_emit_failure(
