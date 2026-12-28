@@ -315,7 +315,7 @@ jobs:
         run: bash scripts/ci_retry.sh 3 choco install make -y
 
       - name: Install dependencies
-        run: uv sync --locked --extra providers
+        run: make setup
 
       - name: Cache the Tesseract language file
         uses: ./.github/actions/tessdata-cache

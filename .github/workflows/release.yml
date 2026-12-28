@@ -82,7 +82,7 @@ jobs:
         with:
           version: "latest"
       - run: uv python install 3.12
-      - run: uv sync
+      - run: make setup
       - run: make lint
       - run: make format-check
       - run: make typecheck
@@ -99,7 +99,7 @@ jobs:
         with:
           version: "latest"
       - run: uv python install 3.12
-      - run: uv sync
+      - run: make setup
       - uses: ./.github/actions/tessdata-cache
       - run: make test-ci
         env:
