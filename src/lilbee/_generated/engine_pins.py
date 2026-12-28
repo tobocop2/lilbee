@@ -18,35 +18,35 @@ MISTRALRS_VERSION = "0.9.5"
 MLX_LM_VERSION = "0.32.2"
 OVMS_VERSION = "2026.4.1"
 ROUTER_REPO = "https://github.com/mostlygeek/llama-swap"
-ROUTER_VERSION = "v285"
+ROUTER_VERSION = "v286"
 TEI_VERSION = "1.9.4"
 
 # The file name, sha256 and size of each llama-swap download, by computer.
 ROUTER_FILES: dict[str, tuple[str, str, int]] = {
     "linux-x86_64": (
-        "llama-swap_285_linux_amd64.tar.gz",
-        "2706b7be93cc235a2e78a166cef401bc019b1f8fd41d231e41fbd013acf2a38f",
-        25530879,
+        "llama-swap_286_linux_amd64.tar.gz",
+        "b92b461f4b2603f894e916acddfb6199b47a742407bcfde4354c130b0c237d1a",
+        25589255,
     ),
     "linux-arm64": (
-        "llama-swap_285_linux_arm64.tar.gz",
-        "b8304ef36f20bd0e5f27582e4f9aa69f2a9e49eb1253d8117b8b5eb07648a457",
-        23882553,
+        "llama-swap_286_linux_arm64.tar.gz",
+        "01c02cf4bd919be1d279fea142028f36b0f845444739cbea3a54b52eb14a7b68",
+        23951169,
     ),
     "macos-arm64": (
-        "llama-swap_285_darwin_arm64.tar.gz",
-        "35285e5cfafb39cbe7d3f7e84d0e1115664e02dd95da15d697f834c400df117b",
-        24344991,
+        "llama-swap_286_darwin_arm64.tar.gz",
+        "e6711fbe1731db39bba6758acbcdf06b67c81b1b1702bc81a73e62f9248063c5",
+        24431703,
     ),
     "macos-x86_64": (
-        "llama-swap_285_darwin_amd64.tar.gz",
-        "ad2df4730d650a0de7e67bf79ab5941bac653b126aaad7c0233127e78a267c3a",
-        25398464,
+        "llama-swap_286_darwin_amd64.tar.gz",
+        "15dcffe9c99e8497e92c0070436827d0f03fddf43619f369b8256100590b746f",
+        25459210,
     ),
     "windows-x86_64": (
-        "llama-swap_285_windows_amd64.zip",
-        "58d7b1c8b2942c3ceec7cd4fb7b65cd89a6f98ba8410178909cb9a5943db2f06",
-        25447624,
+        "llama-swap_286_windows_amd64.zip",
+        "4469a943c570b8de73fc86611ebcc631a93cf38f4d7da9bf5d51964e0f8c0b11",
+        25520650,
     ),
 }
 

@@ -1,7 +1,7 @@
 {
   "llama": {
     "UPSTREAM_REPO": "tobocop2/llama.cpp",
-    "UPSTREAM_TAG": "memory-20261222-111419",
+    "UPSTREAM_TAG": "memory-20261228-185336",
     "PACK_VERSION": "1.13614.1"
   },
   "mistralrs": {

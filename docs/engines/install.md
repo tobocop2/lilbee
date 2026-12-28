@@ -215,7 +215,7 @@ Every engine starts behind the llama-swap router, and lilbee reads GGUF models w
 digest checked), so an install without llama.cpp can start its engine. The router goes into the
 `router` folder of the engines folder and the estimator into the `gguf-parser` folder. Each one
 also installs on first use. To install one with no network, copy its release file into the
-`packs` folder (for example `llama-swap_285_linux_amd64.tar.gz` and `gguf-parser-linux-amd64`).
+`packs` folder (for example `llama-swap_286_linux_amd64.tar.gz` and `gguf-parser-linux-amd64`).
 
 lilbee looks for each tool in this order: the engine that ships inside lilbee, the installed
 release, then `PATH`. A tool from `PATH` is used in place of a download, and the lilbee log says

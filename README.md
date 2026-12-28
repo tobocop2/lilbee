@@ -249,7 +249,7 @@ Every backend reports hardware differently, so lilbee checks each one on real si
 Each engine loads its own set of architectures, and the table below comes from the source of each engine at the version lilbee ships. A model is offered when an engine that runs on your computer lists its architecture. The OpenVINO backend of llama.cpp loads what llama.cpp loads. The list for OpenVINO Model Server is what OpenVINO documents as validated, not a limit.
 
 <details>
-<summary><b>All 275 supported model architectures. Click to expand.</b></summary>
+<summary><b>All 276 supported model architectures. Click to expand.</b></summary>
 
 | Architecture | Engines |
 |---|---|
@@ -350,6 +350,7 @@ Each engine loads its own set of architectures, and the table below comes from t
 | `gemma4_mtp` | ik_llama.cpp |
 | `gemma4_unified_text` | mistral.rs |
 | `glm-dsa` | llama.cpp, ik_llama.cpp, MLX |
+| `glm-loop` | llama.cpp |
 | `glm4` | llama.cpp, ik_llama.cpp, mistral.rs, MLX |
 | `glm4moe` | llama.cpp, ik_llama.cpp, mistral.rs, MLX |
 | `glm5-next` | llama.cpp, ik_llama.cpp |
