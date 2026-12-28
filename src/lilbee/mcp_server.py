@@ -485,7 +485,7 @@ def search(
     effective_top_k = top_k if top_k is not None else cfg.top_k
     try:
         report = get_services().searcher.search_report(
-            query, top_k=effective_top_k, chunk_type=chunk_type
+            query, top_k=effective_top_k, chunk_type=chunk_type, cancel=_caller_cancelled()
         )
         return _search_result(clean_results(report.rows), report.degraded)
     except EmbeddingModelMismatchError as exc:

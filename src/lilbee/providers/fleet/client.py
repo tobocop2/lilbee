@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import contextvars
 import dataclasses
 import functools
 import itertools
@@ -92,6 +93,7 @@ from lilbee.runtime.asyncio_loop import run_main
 from lilbee.runtime.cancellation import (
     STOP_POLL_S,
     CancelSignal,
+    EitherSet,
     TaskCancelledError,
     stop_if_set,
     wait_abandoned,
@@ -1039,16 +1041,6 @@ def _sleep_unless(stop: CancelSignal, seconds: float) -> None:
     stop_if_set(stop)
 
 
-class _EitherSet:
-    """A cancel that is set once one of its parts is."""
-
-    def __init__(self, *parts: CancelSignal | None) -> None:
-        self._parts = parts
-
-    def is_set(self) -> bool:
-        return any(part is not None and part.is_set() for part in self._parts)
-
-
 # Numbers each client, so no two clients ever share a serial.
 _CLIENT_SERIALS = itertools.count(1)
 
@@ -1958,7 +1950,7 @@ class LlamaServerClient:
 
         A set *cancel* and a close of this client end the wait for the next send.
         """
-        stop = _EitherSet(cancel, self._closing)
+        stop = EitherSet(cancel, self._closing)
         return retry_on_gateway_error(send, closing=stop, kinds=_CHAT_RETRY_KINDS)
 
     @contextlib.contextmanager
@@ -2564,29 +2556,35 @@ class LlamaServerClient:
         answer, or its failure, so a hung route holds each caller once and takes one
         request, not one for each thread. The slot clears when the request ends, whatever
         way it ends, so a later caller sends a new one. *on_failure* runs before the slot
-        clears, so a caller that asks after the clear already finds what it set.
+        clears, so a caller that asks after the clear already finds what it set. If the
+        caller of the first thread leaves, a waiting thread sends the request itself.
         """
-        with self._flights_lock:
-            flight = self._flights.get(key)
-            leader = flight is None
-            if flight is None:
-                flight = self._flights[key] = Future()
-        if not leader:
-            waited: _T = flight.result()
-            return waited
+        while True:
+            with self._flights_lock:
+                flight = self._flights.get(key)
+                if flight is None:
+                    flight = self._flights[key] = Future()
+                    break
+            with contextlib.suppress(TaskCancelledError):
+                waited: _T = flight.result()
+                return waited
         try:
             answer = request()
         except BaseException as exc:
-            if on_failure is not None:
-                on_failure(exc)
-            flight.set_exception(exc)
+            try:
+                if on_failure is not None:
+                    on_failure(exc)
+            finally:
+                self._clear_flight(key)
+                flight.set_exception(exc)
             raise
-        else:
-            flight.set_result(answer)
-            return answer
-        finally:
-            with self._flights_lock:
-                del self._flights[key]
+        self._clear_flight(key)
+        flight.set_result(answer)
+        return answer
+
+    def _clear_flight(self, key: tuple[Any, ...]) -> None:
+        with self._flights_lock:
+            del self._flights[key]
 
     def input_limit(self) -> int | None:
         """The server's ``max_input_length``, or None when it reports none or the read fails.
@@ -2867,8 +2865,16 @@ class LlamaServerClient:
         """
         template = _rerank_template()
         workers = min(LLM_RERANK_CONCURRENCY, len(candidates))
+        # A pool thread needs the caller's context, which holds the signal that ends its wait.
+        contexts = [contextvars.copy_context() for _ in candidates]
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            scores = list(pool.map(lambda c: self._llm_rerank_one(template, query, c), candidates))
+            scores = list(
+                pool.map(
+                    lambda context, c: context.run(self._llm_rerank_one, template, query, c),
+                    contexts,
+                    candidates,
+                )
+            )
         if all(score is None for score in scores):
             raise ProviderError(_LLM_RERANK_NO_VERDICT_ERROR)
         return [0.0 if score is None else score for score in scores]

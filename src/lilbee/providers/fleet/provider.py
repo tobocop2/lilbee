@@ -133,7 +133,12 @@ from lilbee.providers.windowing import (
     fit_chat_window,
     shorter_window,
 )
-from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError, stop_if_set
+from lilbee.runtime.cancellation import (
+    CancelSignal,
+    TaskCancelledError,
+    shared_work,
+    stop_if_set,
+)
 from lilbee.runtime.daemon_call import DaemonCall, call_unless_stopped
 from lilbee.runtime.engine_lock import (
     ENGINE_DIR_ENV,
@@ -2289,6 +2294,7 @@ class FleetProvider:
             with self._lock:
                 self._build_wanted = False
 
+    @shared_work()
     def _run_fleet_work(self) -> None:
         """Run fleet steps until none is wanted; a final failure is the call's result.
 
@@ -4927,6 +4933,7 @@ class FleetProvider:
             if thread.ident is not None:
                 self._warm_thread = thread
 
+    @shared_work()
     def _run_after(self, previous: threading.Thread | None, target: Callable[[], None]) -> None:
         """Run *target* once *previous* ends, unless shutdown latched while it waited."""
         if previous is not None:

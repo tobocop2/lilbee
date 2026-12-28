@@ -13,7 +13,12 @@ import threading
 from collections.abc import Callable
 from typing import Generic, TypeVar, cast
 
-from lilbee.runtime.cancellation import STOP_POLL_S, CancelSignal, stop_if_set
+from lilbee.runtime.cancellation import (
+    STOP_POLL_S,
+    CancelSignal,
+    stop_if_set,
+    stop_waits_on,
+)
 
 T = TypeVar("T")
 
@@ -70,7 +75,8 @@ def call_unless_stopped(
 ) -> T:
     """The value of *fn*, run in the caller's context on a daemon thread when *cancel* is given.
 
-    A set *cancel* raises ``TaskCancelledError`` here and leaves *fn* to end by itself.
+    A set *cancel* raises ``TaskCancelledError`` here and leaves *fn* to end by itself;
+    its engine requests end, and it sends no more.
     *dispose* then takes the value that *fn* still returns.
     """
     if cancel is None:
@@ -80,7 +86,8 @@ def call_unless_stopped(
 
     def work() -> None:
         try:
-            value = fn()
+            with stop_waits_on(cancel):
+                value = fn()
         except BaseException as exc:  # re-raised to the waiting caller by result()
             outcome.set_exception(exc)
         else:

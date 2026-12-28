@@ -166,17 +166,42 @@ def sigint_cancel() -> Iterator[SignalFlag]:
         signal.signal(signal.SIGINT, _on_sigint_after if left_behind else previous)
 
 
+class EitherSet:
+    """A cancel that is set once one of its parts is."""
+
+    def __init__(self, *parts: CancelSignal | None) -> None:
+        self._parts = parts
+
+    def is_set(self) -> bool:
+        return any(part is not None and part.is_set() for part in self._parts)
+
+
 _WAIT_STOP: ContextVar[CancelSignal | None] = ContextVar("lilbee_wait_stop", default=None)
 
 
 @contextmanager
 def stop_waits_on(signal_: CancelSignal) -> Iterator[None]:
-    """Give work started here *signal_*, so its long waits end when it is set."""
-    token = _WAIT_STOP.set(signal_)
+    """Give work started here *signal_* too, so its long waits end when it is set."""
+    token = _WAIT_STOP.set(EitherSet(_WAIT_STOP.get(), signal_))
     try:
         yield
     finally:
         _WAIT_STOP.reset(token)
+
+
+@contextmanager
+def shared_work() -> Iterator[None]:
+    """Run work that every caller shares: no one caller's stop ends its waits."""
+    token = _WAIT_STOP.set(None)
+    try:
+        yield
+    finally:
+        _WAIT_STOP.reset(token)
+
+
+def wait_stop() -> CancelSignal | None:
+    """The signal that ends the waits of the work that runs here, if one does."""
+    return _WAIT_STOP.get()
 
 
 def wait_abandoned() -> bool:

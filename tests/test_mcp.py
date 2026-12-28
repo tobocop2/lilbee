@@ -170,7 +170,7 @@ class TestSearch:
         assert "vector" not in results[0]
         assert results[0]["distance"] == 0.3
         mock_svc.searcher.search_report.assert_called_once_with(
-            "test query", top_k=3, chunk_type=None
+            "test query", top_k=3, chunk_type=None, cancel=None
         )
 
     def test_empty_results(self, mock_svc):
@@ -196,17 +196,23 @@ class TestSearch:
     def test_scope_wiki_filters_to_wiki_chunks(self, mock_svc):
         mock_svc.searcher.search_report.return_value = SearchReport([])
         search("q", top_k=3, scope="wiki")
-        mock_svc.searcher.search_report.assert_called_once_with("q", top_k=3, chunk_type="wiki")
+        mock_svc.searcher.search_report.assert_called_once_with(
+            "q", top_k=3, chunk_type="wiki", cancel=None
+        )
 
     def test_scope_raw_filters_to_raw_chunks(self, mock_svc):
         mock_svc.searcher.search_report.return_value = SearchReport([])
         search("q", top_k=3, scope="raw")
-        mock_svc.searcher.search_report.assert_called_once_with("q", top_k=3, chunk_type="raw")
+        mock_svc.searcher.search_report.assert_called_once_with(
+            "q", top_k=3, chunk_type="raw", cancel=None
+        )
 
     def test_scope_both_means_no_filter(self, mock_svc):
         mock_svc.searcher.search_report.return_value = SearchReport([])
         search("q", top_k=3, scope="both")
-        mock_svc.searcher.search_report.assert_called_once_with("q", top_k=3, chunk_type=None)
+        mock_svc.searcher.search_report.assert_called_once_with(
+            "q", top_k=3, chunk_type=None, cancel=None
+        )
 
     def test_invalid_scope_falls_back_to_both(self, mock_svc, caplog):
         """Smaller models echo prose like 'indexed docs' back as scope; we
@@ -315,7 +321,9 @@ class TestSearch:
         cfg.top_k = 15
         mock_svc.searcher.search_report.return_value = SearchReport([])
         search("test")
-        mock_svc.searcher.search_report.assert_called_once_with("test", top_k=15, chunk_type=None)
+        mock_svc.searcher.search_report.assert_called_once_with(
+            "test", top_k=15, chunk_type=None, cancel=None
+        )
 
     def test_keeps_hybrid_results_without_distance(self, mock_svc):
         """Hybrid/RRF results with distance=None are not filtered."""

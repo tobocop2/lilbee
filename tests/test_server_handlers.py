@@ -714,7 +714,9 @@ class TestSearch:
         result = (await handlers.search("test", top_k=3)).documents
         assert len(result) == 1
         assert result[0].source == "doc.pdf"
-        mock_svc.searcher.search_report.assert_called_once_with("test", top_k=3, chunk_type=None)
+        mock_svc.searcher.search_report.assert_called_once_with(
+            "test", top_k=3, chunk_type=None, cancel=None
+        )
 
     async def test_empty_results(self, mock_svc):
         mock_svc.searcher.search_report.return_value = SearchReport([])
@@ -734,14 +736,14 @@ class TestSearch:
         mock_svc.searcher.search_report.return_value = SearchReport([])
         await handlers.search("test", chunk_type="wiki")
         mock_svc.searcher.search_report.assert_called_once_with(
-            "test", top_k=cfg.top_k, chunk_type="wiki"
+            "test", top_k=cfg.top_k, chunk_type="wiki", cancel=None
         )
 
     async def test_chunk_type_defaults_to_none(self, mock_svc):
         mock_svc.searcher.search_report.return_value = SearchReport([])
         await handlers.search("test")
         mock_svc.searcher.search_report.assert_called_once_with(
-            "test", top_k=cfg.top_k, chunk_type=None
+            "test", top_k=cfg.top_k, chunk_type=None, cancel=None
         )
 
     async def test_omitted_top_k_uses_configured_value(self, mock_svc):
@@ -749,13 +751,17 @@ class TestSearch:
         mock_svc.searcher.search_report.return_value = SearchReport([])
         cfg.top_k = 7
         await handlers.search("test")
-        mock_svc.searcher.search_report.assert_called_once_with("test", top_k=7, chunk_type=None)
+        mock_svc.searcher.search_report.assert_called_once_with(
+            "test", top_k=7, chunk_type=None, cancel=None
+        )
 
     async def test_explicit_top_k_wins_over_configured_value(self, mock_svc):
         mock_svc.searcher.search_report.return_value = SearchReport([])
         cfg.top_k = 7
         await handlers.search("test", top_k=3)
-        mock_svc.searcher.search_report.assert_called_once_with("test", top_k=3, chunk_type=None)
+        mock_svc.searcher.search_report.assert_called_once_with(
+            "test", top_k=3, chunk_type=None, cancel=None
+        )
 
 
 class TestAsk:

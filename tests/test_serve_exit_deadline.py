@@ -69,7 +69,7 @@ if os.environ.get("X_GRACE"):
     servers._GRACEFUL_SHUTDOWN_S = float(os.environ["X_GRACE"])
 
 class Searcher:
-    def search_report(self, q, top_k=5, chunk_type=None):
+    def search_report(self, q, top_k=5, chunk_type=None, cancel=None):
         say("HELD")
         held_on_the_engine(never)
         return SearchReport([])

@@ -232,7 +232,7 @@ class TestSearchRoute:
         resp = client.get("/api/search", params={"q": "hello", "top_k": "3"})
         assert resp.status_code == 200
         assert resp.json() == []
-        mock_search.assert_awaited_once_with("hello", top_k=3, chunk_type=None)
+        mock_search.assert_awaited_once_with("hello", top_k=3, chunk_type=None, cancel=mock.ANY)
 
     @mock.patch(
         "lilbee.server.handlers.search",
@@ -252,7 +252,7 @@ class TestSearchRoute:
     def test_omitted_top_k_forwarded_as_none(self, mock_search, client):
         """The route carries no hardcoded default; the handler resolves an omitted top_k."""
         client.get("/api/search", params={"q": "x"})
-        mock_search.assert_awaited_once_with("x", top_k=None, chunk_type=None)
+        mock_search.assert_awaited_once_with("x", top_k=None, chunk_type=None, cancel=mock.ANY)
 
     def test_omitted_top_k_uses_configured_value_end_to_end(self, client):
         """The real route and handler resolve an omitted top_k from cfg, not a hardcoded default."""
@@ -267,7 +267,9 @@ class TestSearchRoute:
         try:
             resp = client.get("/api/search", params={"q": "x"})
             assert resp.status_code == 200
-            searcher.search_report.assert_called_once_with("x", top_k=7, chunk_type=None)
+            searcher.search_report.assert_called_once_with(
+                "x", top_k=7, chunk_type=None, cancel=mock.ANY
+            )
         finally:
             set_services(None)
 
