@@ -11,12 +11,14 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
+from lilbee.app.services import get_services
+from lilbee.core.config import active_config
 from lilbee.data.extract.vision_gate import vision_gate, vision_slot_limit
 from lilbee.data.types import MARKDOWN_MIME, OcrBackendName
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 from lilbee.vision import resolve_ocr_prompt
 
-from .registry import BackendKind, XbergBinding, register_binding
+from .caller import bind_caller
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
@@ -28,6 +30,12 @@ if TYPE_CHECKING:
 # xberg doesn't propagate contextvars into process_image, so per-request state
 # travels as this token in OcrConfig.backend_options and resolves via the registry.
 _REQUEST_TOKEN_KEY = "req"  # noqa: S105  # JSON key name, not a secret
+_ENDED_REQUEST = "The OCR request of this page has ended, so the page was not read."
+
+
+def _call(fn: Callable[[], str]) -> str:
+    """Run *fn*."""
+    return fn()
 
 
 @dataclass(frozen=True)
@@ -36,13 +44,19 @@ class OcrRequestContext:
 
     ``cancel_refused`` is set when the backend refuses a page because *cancel*
     is set. xberg wraps that refusal in its own error, so the extraction's
-    caller reads this flag to tell a cancel from a file error.
+    caller reads this flag to tell a cancel from a file error. ``in_caller``
+    runs a function under the library instance that made the context.
+    ``ended`` is set when the request is over, and no page is read after it.
     """
 
     timeout: float = 0.0
     cancel: CancelSignal | None = None
     token: str = field(default_factory=lambda: uuid.uuid4().hex)
     cancel_refused: threading.Event = field(default_factory=threading.Event)
+    ended: threading.Event = field(default_factory=threading.Event)
+    in_caller: Callable[[Callable[[], str]], str] = field(
+        default_factory=lambda: bind_caller(_call)
+    )
 
 
 class _OcrRequestRegistry:
@@ -64,7 +78,7 @@ class _OcrRequestRegistry:
 
     def unregister(self, token: str) -> None:
         with self._lock:
-            self._by_token.pop(token, None)
+            self._by_token.pop(token).ended.set()
 
 
 ocr_requests = _OcrRequestRegistry()
@@ -99,17 +113,40 @@ class _OcrConfigView:
         return self._config.vlm_prompt
 
     @property
+    def names_a_request(self) -> bool:
+        return _REQUEST_TOKEN_KEY in self._options
+
+    @property
     def request_token(self) -> str | None:
+        token = self._options.get(_REQUEST_TOKEN_KEY)
+        return token if isinstance(token, str) else None
+
+    @property
+    def _options(self) -> dict[str, object]:
+        """backend_options as a mapping; empty when it holds no JSON object."""
         options = self._config.backend_options
         if options is None:
-            return None
+            return {}
         try:
             decoded = json.loads(options)
         except json.JSONDecodeError:
-            return None
+            return {}
         # backend_options is free-form JSON; only lilbee's own object carries a token.
-        token = decoded.get(_REQUEST_TOKEN_KEY) if isinstance(decoded, dict) else None
-        return token if isinstance(token, str) else None
+        return decoded if isinstance(decoded, dict) else {}
+
+
+def _context_of(view: _OcrConfigView) -> OcrRequestContext:
+    """The context of the request a page belongs to, or a new one if it names none.
+
+    A page of a request that has ended is refused: a new context would read it
+    with the provider of the process.
+    """
+    if not view.names_a_request:
+        return OcrRequestContext()
+    ctx = ocr_requests.get(view.request_token)
+    if ctx is None:
+        raise TaskCancelledError(_ENDED_REQUEST)
+    return ctx
 
 
 class _OcrFn(Protocol):
@@ -186,20 +223,27 @@ class VisionOcrBackend:
         from xberg import ExtractedDocument
 
         view = _OcrConfigView(config)
+        ctx = _context_of(view)
+        text = ctx.in_caller(lambda: self._read(image_bytes, view.vlm_prompt, ctx))
+        return ExtractedDocument(content=text, mime_type=MARKDOWN_MIME)
+
+    def _read(self, image_bytes: bytes, vlm_prompt: str | None, ctx: OcrRequestContext) -> str:
+        """The text of one page, read in one vision slot."""
         model = self._model_ref_fn()
-        prompt = view.vlm_prompt or resolve_ocr_prompt(model)
-        ctx = ocr_requests.get(view.request_token) or OcrRequestContext()
+        prompt = vlm_prompt or resolve_ocr_prompt(model)
         cancel = ctx.cancel
         try:
             if cancel is not None and cancel.is_set():
                 raise TaskCancelledError
             with vision_gate.slot(self._slot_limit_fn, cancel):
-                text = self._ocr_fn(image_bytes, model, prompt, timeout=ctx.timeout, cancel=cancel)
+                # The request can end while the page waits for its slot.
+                if ctx.ended.is_set():
+                    raise TaskCancelledError(_ENDED_REQUEST)
+                return self._ocr_fn(image_bytes, model, prompt, timeout=ctx.timeout, cancel=cancel)
         except TaskCancelledError:
             if cancel is not None and cancel.is_set():
                 ctx.cancel_refused.set()
             raise
-        return ExtractedDocument(content=text, mime_type=MARKDOWN_MIME)
 
     def process_image_file(self, path: str, config: OcrConfig) -> ExtractedDocument:
         # OCR an image file by reading its bytes and delegating to process_image
@@ -214,15 +258,34 @@ class VisionOcrBackend:
         )
 
 
-register_binding(
-    XbergBinding(
-        kind=BackendKind.OCR,
-        name=OcrBackendName.LILBEE_VISION,
-        enabled=lambda cfg: bool(cfg.vision_model),
-        make=lambda provider, cfg: VisionOcrBackend(
-            ocr_fn=provider.vision_ocr,
-            model_ref_fn=lambda: cfg.vision_model,
-            slot_limit_fn=lambda: vision_slot_limit(provider),
-        ),
-    )
-)
+def _caller_ocr(
+    image_bytes: bytes,
+    model: str,
+    prompt: str,
+    /,
+    *,
+    timeout: float,
+    cancel: CancelSignal | None,
+) -> str:
+    """Read one page with the provider of the calling instance."""
+    provider = get_services().provider
+    return provider.vision_ocr(image_bytes, model, prompt, timeout=timeout, cancel=cancel)
+
+
+_registration_lock = threading.Lock()
+
+
+def register_vision_backend() -> None:
+    """Add the vision backend to xberg's OCR registry, once per process."""
+    import xberg
+
+    with _registration_lock:
+        if OcrBackendName.LILBEE_VISION in xberg.list_ocr_backends():
+            return
+        xberg.register_ocr_backend(
+            VisionOcrBackend(
+                ocr_fn=_caller_ocr,
+                model_ref_fn=lambda: active_config().vision_model,
+                slot_limit_fn=lambda: vision_slot_limit(get_services().provider),
+            )
+        )

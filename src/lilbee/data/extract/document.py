@@ -47,7 +47,7 @@ from lilbee.runtime.progress import (
 )
 from lilbee.vision import resolve_ocr_prompt
 
-from .backends.vision_ocr import backend_options_for, ocr_request
+from .backends.vision_ocr import backend_options_for, ocr_request, register_vision_backend
 from .batch import active_extract_batcher
 from .chunk import (
     ChunkLimitError,
@@ -320,6 +320,7 @@ def _ocr_config(ocr_token: str | None) -> OcrConfig | None:
     if backend is OcrBackendUsed.NONE:
         return None
     if backend is OcrBackendUsed.VISION:
+        register_vision_backend()
         options = backend_options_for(ocr_token) if ocr_token else None
         return OcrConfig(
             backend=OcrBackendName.LILBEE_VISION,

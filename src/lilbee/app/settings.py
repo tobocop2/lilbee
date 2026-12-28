@@ -524,17 +524,10 @@ def _reload_changed_roles(changed_keys: set[str]) -> None:
     services = peek_services()
     if services is None:
         return
-    changed_role_fields = changed_keys & MODEL_ROLE_FIELDS
     field_to_role = MODEL_FIELD_TO_ROLE | ROLE_GATE_FIELD_TO_ROLE
     reloaded = {field_to_role[field] for field in changed_keys & field_to_role.keys()}
     for role in sorted(reloaded):
         services.reload_role(role)
-    if "vision_model" in changed_role_fields:
-        # Register/unregister lilbee's xberg OCR backend on any vision-model
-        # change (REST/MCP/TUI/CLI all funnel here), not just the REST route.
-        from lilbee.data.extract.backends import BackendKind, sync_xberg_backend
-
-        sync_xberg_backend(BackendKind.OCR, services.provider)
     role_agnostic = (changed_keys & LOAD_AFFECTING_KEYS) - MODEL_ROLE_FIELDS
     if role_agnostic and not reloaded:
         services.provider.replan_fleet()

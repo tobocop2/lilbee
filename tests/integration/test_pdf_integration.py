@@ -232,12 +232,11 @@ class TestVisionOcrFallback:
     async def _vision_extract(self) -> str:
         from xberg import ExtractionConfig, OcrConfig
 
-        from lilbee.app.services import get_services
-        from lilbee.data.extract.backends import BackendKind, sync_xberg_backend
+        from lilbee.data.extract.backends.vision_ocr import register_vision_backend
         from lilbee.data.extract.xberg import aextract_document
         from lilbee.data.types import OcrBackendName
 
-        sync_xberg_backend(BackendKind.OCR, get_services().provider)
+        register_vision_backend()
         config = ExtractionConfig(
             ocr=OcrConfig(backend=OcrBackendName.LILBEE_VISION), force_ocr=True
         )

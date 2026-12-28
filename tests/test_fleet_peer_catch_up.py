@@ -353,7 +353,6 @@ def _owner_rebuilds_on(monkeypatch: pytest.MonkeyPatch, key: str) -> bool:
     """Whether an owner that adopts a change to *key* reloads a role or replans its fleet."""
     services = SimpleNamespace(provider=MagicMock(), reload_role=MagicMock())
     monkeypatch.setattr("lilbee.app.services.peek_services", lambda: services)
-    monkeypatch.setattr("lilbee.data.extract.backends.sync_xberg_backend", lambda *_a: None)
     appset._invalidate_caches({key})
     return services.reload_role.called or services.provider.replan_fleet.called
 

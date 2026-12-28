@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -24,7 +25,6 @@ def isolated_cfg():
 @pytest.fixture()
 def parts(monkeypatch):
     """Stand in for every part ``build_services`` and ``reset_store`` make, to see each call."""
-    import lilbee.data.extract.backends as backends_mod
     import lilbee.modelhub.role_validator as validator_mod
     import lilbee.retrieval.canary_probe as canary_mod
     import lilbee.retrieval.clustering as clustering_mod
@@ -51,88 +51,62 @@ def parts(monkeypatch):
     monkeypatch.setattr(concepts_mod, "ConceptGraph", made.concepts)
     monkeypatch.setattr(clustering_mod, "Clusterer", made.clusterer)
     monkeypatch.setattr(query_mod, "Searcher", made.searcher)
-    monkeypatch.setattr(backends_mod, "sync_xberg_backends", MagicMock())
     monkeypatch.setattr(validator_mod, "warn_unregistered_role_refs", MagicMock())
     return made
 
 
-class TestSyncVisionOcrBackend:
-    def _patch_xberg(self, monkeypatch, *, listed):
-        reg = MagicMock()
-        unreg = MagicMock()
+class TestRegisterVisionBackend:
+    def test_the_backend_is_registered_once(self, monkeypatch):
+        from lilbee.data.extract.backends.vision_ocr import register_vision_backend
+
+        listed: list[str] = ["tesseract"]
+        register = MagicMock(side_effect=lambda backend: listed.append(backend.name()))
         monkeypatch.setattr("xberg.list_ocr_backends", lambda: listed)
-        monkeypatch.setattr("xberg.register_ocr_backend", reg)
-        monkeypatch.setattr("xberg.unregister_ocr_backend", unreg)
-        return reg, unreg
+        monkeypatch.setattr("xberg.register_ocr_backend", register)
 
-    def test_registers_when_model_set_and_absent(self, monkeypatch):
-        from lilbee.data.extract.backends import BackendKind, sync_xberg_backend
+        register_vision_backend()
+        register_vision_backend()
 
-        monkeypatch.setattr(cfg, "vision_model", "vendor/glm-ocr")
-        reg, unreg = self._patch_xberg(monkeypatch, listed=["tesseract"])
-        sync_xberg_backend(BackendKind.OCR, MagicMock())
-        reg.assert_called_once()
-        unreg.assert_not_called()
+        register.assert_called_once()
+        assert listed == ["tesseract", "lilbee-vision"]
 
-    def test_rebinds_to_current_provider_when_already_registered(self, monkeypatch):
-        """A rebuilt provider must replace the stale binding: unregister then re-register.
+    def test_the_registered_backend_reads_with_the_current_provider(self, monkeypatch):
+        from xberg import OcrConfig
 
-        ``reset_services`` shuts the old provider down; if sync left the prior
-        registration in place, xberg would keep routing OCR to the dead provider.
-        """
-        from lilbee.data.extract.backends import BackendKind, sync_xberg_backend
-
-        monkeypatch.setattr(cfg, "vision_model", "vendor/glm-ocr")
-        reg, unreg = self._patch_xberg(monkeypatch, listed=["lilbee-vision"])
-        sync_xberg_backend(BackendKind.OCR, MagicMock())
-        unreg.assert_called_once_with("lilbee-vision")
-        reg.assert_called_once()
-
-    def test_bind_backend_registers_once_per_provider(self, monkeypatch):
-        """A second bind of the provider that is already registered changes nothing."""
-        from lilbee.data.extract.backends import BackendKind, bind_backend
-
-        listed: list[str] = []
-        reg, unreg = self._patch_xberg(monkeypatch, listed=listed)
-        reg.side_effect = lambda backend: listed.append(backend.name())
-        provider = MagicMock()
-        bind_backend(BackendKind.OCR, provider)
-        bind_backend(BackendKind.OCR, provider)
-        reg.assert_called_once()
-        unreg.assert_not_called()
-
-    def test_unregisters_when_model_cleared(self, monkeypatch):
-        from lilbee.data.extract.backends import BackendKind, sync_xberg_backend
-
-        monkeypatch.setattr(cfg, "vision_model", "")
-        reg, unreg = self._patch_xberg(monkeypatch, listed=["lilbee-vision"])
-        sync_xberg_backend(BackendKind.OCR, MagicMock())
-        unreg.assert_called_once_with("lilbee-vision")
-        reg.assert_not_called()
-
-    def test_noop_when_no_model_and_absent(self, monkeypatch):
-        from lilbee.data.extract.backends import BackendKind, sync_xberg_backend
-
-        monkeypatch.setattr(cfg, "vision_model", "")
-        reg, unreg = self._patch_xberg(monkeypatch, listed=["tesseract"])
-        sync_xberg_backend(BackendKind.OCR, MagicMock())
-        reg.assert_not_called()
-        unreg.assert_not_called()
-
-    def test_settings_role_reload_syncs_vision_backend(self, monkeypatch):
-        """A vision_model change via any settings path (REST/MCP/TUI/CLI) registers it."""
         from lilbee.app.services import set_services
-        from lilbee.app.settings import _reload_changed_roles
+        from lilbee.data.extract.backends.vision_ocr import (
+            backend_options_for,
+            ocr_request,
+            register_vision_backend,
+        )
         from tests.conftest import make_mock_services
 
-        set_services(make_mock_services())
+        register = MagicMock()
+        monkeypatch.setattr("xberg.list_ocr_backends", lambda: [])
+        monkeypatch.setattr("xberg.register_ocr_backend", register)
+        monkeypatch.setattr(cfg, "vision_model", "vendor/glm-ocr")
+        services = make_mock_services()
+        services.provider.vision_slot_capacity.return_value = 1
+        services.provider.vision_ocr.return_value = "page text"
+        register_vision_backend()
+        backend = register.call_args.args[0]
+        cancel = threading.Event()
+        set_services(services)
         try:
-            monkeypatch.setattr(cfg, "vision_model", "org/V-GGUF/v-Q4_K_M.gguf")
-            reg, _unreg = self._patch_xberg(monkeypatch, listed=["tesseract"])
-            _reload_changed_roles({"vision_model"})
-            reg.assert_called_once()
+            with ocr_request(timeout=7.5, cancel=cancel) as request:
+                config = OcrConfig(
+                    backend="lilbee-vision",
+                    vlm_prompt="Read this page.",
+                    backend_options=backend_options_for(request.token),
+                )
+                doc = backend.process_image(b"png", config)
         finally:
             set_services(None)
+
+        assert doc.content == "page text"
+        services.provider.vision_ocr.assert_called_once_with(
+            b"png", "vendor/glm-ocr", "Read this page.", timeout=7.5, cancel=cancel
+        )
 
 
 class TestServicesDataclass:

@@ -58,12 +58,8 @@ def _chunk_as(provider: MagicMock) -> list[str]:
 
 
 class TestEachProviderEmbedsItsOwnBoundaries:
-    def test_two_providers_bound_in_turn_each_chunk_with_their_own_embedder(self):
-        from lilbee.data.extract.backends import sync_xberg_backends
-
+    def test_two_providers_used_in_turn_each_chunk_with_their_own_embedder(self):
         first, second = _provider(), _provider()
-        sync_xberg_backends(first)
-        sync_xberg_backends(second)
 
         for provider, other in ((first, second), (second, first), (first, second)):
             before = provider.embed.call_count
@@ -72,26 +68,14 @@ class TestEachProviderEmbedsItsOwnBoundaries:
             assert provider.embed.call_count > before
             assert other.embed.call_count == other_before
 
-    def test_a_services_build_registers_no_embedding_backend(self, monkeypatch):
-        import xberg
-
-        from lilbee.data.extract.backends import sync_xberg_backends
-
-        register = MagicMock()
-        monkeypatch.setattr(xberg, "register_embedding_backend", register)
-        sync_xberg_backends(_provider())
-        register.assert_not_called()
-
 
 class TestARegisteringProviderLeavesNoWindow:
     def test_chunking_during_another_providers_registration_returns_its_chunks(self, monkeypatch):
         import xberg
 
-        from lilbee.data.extract.backends import sync_xberg_backends
         from lilbee.data.extract.chunk import chunk_text
 
         first, second = _provider(), _provider()
-        sync_xberg_backends(first)
         reference = _chunk_as(first)
         assert reference
 
@@ -108,7 +92,6 @@ class TestARegisteringProviderLeavesNoWindow:
         monkeypatch.setattr(xberg, "register_embedding_backend", held_register)
 
         def bind_second() -> None:
-            sync_xberg_backends(second)
             chunk_text(_TEXT)
 
         svc_mod.set_services(make_mock_services(provider=second))

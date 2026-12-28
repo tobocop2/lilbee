@@ -252,7 +252,6 @@ class TestUnregisteredRoleRefsAreReported:
 
         with (
             mock.patch("lilbee.modelhub.role_validator.warn_unregistered_role_refs") as warn,
-            mock.patch("lilbee.data.extract.backends.sync_xberg_backends"),
         ):
             build_services(config, provider=mock.MagicMock())
 
@@ -336,7 +335,6 @@ class TestOneDefinitionOfInstalled:
 
         with (
             caplog.at_level(logging.WARNING, logger="lilbee.modelhub.role_validator"),
-            mock.patch("lilbee.data.extract.backends.sync_xberg_backends"),
         ):
             build_services(config, provider=mock.MagicMock())
 
