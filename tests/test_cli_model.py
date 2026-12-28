@@ -990,10 +990,13 @@ class TestPullCmd:
         assert "Warning:" in result.output
         assert "is unknown, so 8.0 GiB is reserved" in " ".join(result.output.split())
 
-    def test_human_mode_shows_a_failed_attempt_in_the_progress_line(
-        self, fake_manager, native_manifests, monkeypatch
+    @pytest.mark.parametrize("term", ["xterm", "dumb"])
+    def test_human_mode_shows_a_failed_attempt_whole(
+        self, fake_manager, native_manifests, monkeypatch, term
     ):
-        monkeypatch.setenv("COLUMNS", "400")
+        # A dumb terminal is 80 columns wide to Rich, whatever COLUMNS says.
+        monkeypatch.setenv("TERM", term)
+        monkeypatch.setenv("COLUMNS", "80")
         fake_manager.pull_retry = (1, 6, "Network error downloading Qwen/Qwen3-8B-GGUF: timed out")
         result = runner.invoke(app, ["model", "pull", "Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M.gguf"])
         assert result.exit_code == 0, result.output

@@ -1065,8 +1065,8 @@ lilbee model pull nomic-ai/nomic-embed-text-v1.5-GGUF   # sets the embedding mod
 lilbee model browse                                     # pick a chat model interactively
 ```
 
-When a model download stalls, `lilbee model pull`, the first-run pull and the
-TUI task show each failed attempt in the progress line while the download runs.
+When a model download stalls, `lilbee model pull` prints each failed attempt on
+its own line. The first-run pull and the TUI task show it in the progress line.
 With `HF_HUB_VERBOSITY=error`, the notices for the hub's in-place resumes are
 hidden; the notices for a repeated transfer and a restarted download still show.
 

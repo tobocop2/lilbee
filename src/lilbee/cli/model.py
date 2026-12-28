@@ -300,7 +300,8 @@ def _pull_interactive_progress(ref: str, src: ModelSource, *, allow_unsupported:
                 progress.update(task_id, completed=p.percent, detail=p.detail)
 
             def on_retry(text: str) -> None:
-                progress.update(task_id, detail=text)
+                # A line of its own: the bar cuts its columns to the console width.
+                progress.console.print(Text(text), soft_wrap=True)
 
             final = _run_pull(
                 ref, src, on_update, on_retry=on_retry, allow_unsupported=allow_unsupported
