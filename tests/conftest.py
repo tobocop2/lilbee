@@ -26,7 +26,7 @@ import pytest
 from filelock import AsyncReadWriteLock, FileLock, ReadWriteLock
 from filelock import Timeout as FileLockTimeout
 
-import tests._suite_data_root  # noqa: F401  # must run before lilbee and huggingface_hub load
+import tests._suite_data_root as suite_root  # must run before lilbee and huggingface_hub load
 from tests import _stated_sizes as stated_sizes_module
 from tests._clock import FrozenClock
 from tests._shard_record import record_collected
@@ -1084,6 +1084,21 @@ def pytest_sessionstart(session: pytest.Session) -> Iterator[None]:
     leaks = profile_folders_under_real_root(Path(scratch.name) / "data_root")
     if leaks:
         raise pytest.UsageError(f"Profile folders resolve under the real global root: {leaks}")
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_sessionfinish(session: pytest.Session) -> Iterator[None]:
+    """Fail a run in which a process wrote to a Hugging Face folder it fell back to."""
+    yield  # xdist ends its workers here
+    folder = suite_root.FALLBACK_HF_HOME
+    if hasattr(session.config, "workerinput") or not folder.exists():
+        return
+    names = sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*"))
+    session.exitstatus = pytest.ExitCode.TESTS_FAILED
+    sys.stderr.write(
+        f"\nERROR: a test or its child process wrote into {folder}: {names}. "
+        "Outside a test run that is the developer's Hugging Face folder. Keep HF_HOME set.\n"
+    )
 
 
 @pytest.hookimpl(wrapper=True)
