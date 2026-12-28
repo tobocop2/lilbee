@@ -31,6 +31,8 @@ from tests._tui_screen_fixtures import (  # noqa: F401
 _PANE = "settings-tab-display"
 # The longest a widget stays unfinished while the test waits for the screen to act.
 _ACT_S = 30.0
+# The longest a test waits for its held widget. It outlasts _ACT_S and ends before the test limit.
+_REACH_S = 40.0
 # How long a widget stays unfinished after an exit starts.
 _HOLD_S = 2.0
 # The widget whose compose is held, and how to tell it is the theme's own.
@@ -48,6 +50,13 @@ async def _until_the_screen_acts(app: App, acted: asyncio.Event) -> None:
     # The bound only ends a test whose screen never acts.
     with contextlib.suppress(TimeoutError):
         await asyncio.wait_for(acted.wait(), _ACT_S)
+
+
+async def _within_reach(event: asyncio.Event) -> None:
+    try:
+        await asyncio.wait_for(event.wait(), _REACH_S)
+    except TimeoutError:
+        pytest.fail("the held widget never composed, so the test never got its turn")
 
 
 @contextlib.contextmanager
@@ -105,7 +114,7 @@ async def test_a_change_while_a_tab_fills_reaches_its_rows(held: str) -> None:
             screen = app.screen
             # Only the held tab fills: a walk over the other tabs costs seconds on a loaded host.
             screen.query_one("#settings-tabs", TabbedContent).active = _PANE
-            await acted.wait()
+            await _within_reach(acted)
             await settle_workers(pilot)
 
             def shows_the_change() -> bool:
@@ -140,6 +149,6 @@ async def test_an_exit_while_a_changed_tab_fills_is_clean() -> None:
             await settle_workers(pilot)
             tabs = app.screen.query_one("#settings-tabs", TabbedContent)
             tabs.active = _PANE
-            await exited.wait()
+            await _within_reach(exited)
             assert await wait_until(pilot, lambda: not app.is_running)
     assert app.return_code == 0
