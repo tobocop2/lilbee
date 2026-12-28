@@ -13,7 +13,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Container, Horizontal, VerticalGroup, VerticalScroll
 from textual.screen import Screen
-from textual.widget import Widget
+from textual.widget import AwaitMount, Widget
 from textual.widgets import (
     Button,
     Checkbox,
@@ -107,20 +107,21 @@ class _LazyGroupBody(VerticalScroll, can_focus=False):
 
     def __init__(self, *, id: str | None = None) -> None:
         super().__init__(id=id)
-        self._populated = False
+        self._fill: AwaitMount | None = None
 
     @property
     def populated(self) -> bool:
-        return self._populated
+        return self._fill is not None
 
     def populate(self, build: Callable[[], list[Widget]]) -> None:
         """Build and mount this pane's row widgets exactly once."""
-        if self._populated:
-            return
-        self._populated = True
-        widgets = build()
-        if widgets:
-            self.mount_all(widgets)
+        if self._fill is None:
+            self._fill = self.mount_all(build())
+
+    async def wait_filled(self) -> None:
+        """Wait until every row, with the widgets inside it, has mounted."""
+        if self._fill is not None:
+            await self._fill
 
 
 class SettingsScreen(MountWhenAttached, Screen[None]):
@@ -310,8 +311,17 @@ class SettingsScreen(MountWhenAttached, Screen[None]):
         """Queue the changed key's source pill and editor, and the profile state, for a refresh."""
         key, _value = change
         if not self._stale_source_keys:
-            self.call_after_refresh(self._refresh_changed_rows)
+            self.call_after_refresh(self._refresh_once_filled)
         self._stale_source_keys.add(key)
+
+    async def _refresh_once_filled(self) -> None:
+        """Repaint the queued rows once no tab is still filling."""
+        # A row of a tab that still fills has no editor, or a dropdown with no label.
+        for body in self.query(_LazyGroupBody):
+            await body.wait_filled()
+        # An exit while a tab filled leaves its rows unfinished.
+        if self._stays():
+            self._refresh_changed_rows()
 
     def _refresh_changed_rows(self) -> None:
         """Repaint every queued row's title and editor from one read of the setting sources."""
