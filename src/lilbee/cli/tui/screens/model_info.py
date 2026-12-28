@@ -17,7 +17,10 @@ from textual.worker import get_current_worker
 from lilbee.app import engine_service
 from lilbee.app.engine_choice import engine_for_ref
 from lilbee.app.model_description import ModelDescription, hub_repo, read_description
-from lilbee.catalog.card_text import bound_blocks, clean_line
+from lilbee.app.model_facts import ModelFacts, model_facts
+from lilbee.app.services import get_services
+from lilbee.catalog import find_pick
+from lilbee.catalog.card_text import bound_blocks
 from lilbee.catalog.runnable import TASK_ROLE
 from lilbee.catalog.types import DescriptionState, ModelTask
 from lilbee.cli.tui import messages as msg
@@ -30,7 +33,7 @@ from lilbee.cli.tui.screens.engine_picker import (
 )
 from lilbee.cli.tui.widgets.dialog import CancelButton, Dialog, DialogFooter
 from lilbee.core.config import cfg
-from lilbee.providers.fleet.engines.choice import AUTO, NoEngineError
+from lilbee.providers.fleet.engines.choice import NoEngineError
 from lilbee.providers.roles import WorkerRole
 
 if TYPE_CHECKING:
@@ -61,29 +64,59 @@ def _current_engine(ref: str) -> str | None:
         return None
 
 
-def engine_section(ref: str) -> Content:
-    """The Engine section of model info: the current engine, then the others that load *ref*."""
+def engine_section(facts: ModelFacts) -> Content:
+    """The Engine section of model info: the current engine, then the others that load it."""
     heading = Content.styled(msg.MODEL_INFO_ENGINE_HEADING, "bold")
-    try:
-        current = engine_for_ref(ref, cfg).name
-    except NoEngineError as exc:
-        return Content.assemble(heading, "\n", str(exc))
-    options = [o for o in engine_service.engine_options(ref) if o.name != AUTO]
+    if facts.engine_problem:
+        return Content.assemble(heading, "\n", facts.engine_problem)
     lines = [heading]
-    lines.extend(
-        Content.assemble(engine_mark(o.name), "  ", option_detail(o))
-        for o in options
-        if o.name == current
-    )
+    if facts.engine is not None:
+        lines.append(
+            Content.assemble(engine_mark(facts.engine.name), "  ", option_detail(facts.engine))
+        )
     others = [
-        Content.assemble(engine_mark(o.name), " ", option_detail(o))
-        for o in options
-        if o.name != current
+        Content.assemble(engine_mark(o.name), " ", option_detail(o)) for o in facts.other_engines
     ]
     if others:
         label = Content.styled(msg.MODEL_INFO_ENGINE_OTHERS + " ", "$text-muted")
         lines.append(Content.assemble(label, Content(_SEPARATOR).join(others)))
     return Content("\n").join(lines)
+
+
+def _row_facts(row: LocalCatalogRow) -> ModelFacts:
+    """The facts of the model on *row*, from what the catalog already holds."""
+    known = row.catalog_model
+    if known is None and row.remote_model is None:
+        known = find_pick(row.ref, hf_client=get_services().hf_client)
+    return model_facts(
+        row.ref, known=known, remote=row.remote_model, installed_elsewhere=row.installed
+    )
+
+
+def _markdown_parts(facts: ModelFacts) -> tuple[str, str]:
+    """The fields before the Engine section (up to Status) and the fields after it."""
+    head: list[str] = [facts.summary, ""] if facts.summary else []
+    head.append("**Task:** " + (facts.task or "-"))
+    if facts.parameters:
+        head.append("**Parameters:** " + facts.parameters)
+    if facts.size_gb is not None:
+        approximate = "~" if facts.size_estimated else ""
+        head.append(f"**Download size:** {approximate}{facts.size_gb:.1f} GB")
+    if facts.min_ram_gb is not None:
+        head.append(f"**Recommended RAM:** {facts.min_ram_gb:g} GB")
+    if facts.quantization:
+        head.append("**Quantization:** " + facts.quantization)
+    if facts.downloads is not None:
+        head.append(f"**Downloads:** {facts.downloads:,}")
+    if facts.installed:
+        head.append("**Status:** installed")
+    tail: list[str] = []
+    if facts.file:
+        tail.append("**GGUF file:** `" + facts.file + "`")
+    tail.append("")
+    if facts.link:
+        tail.append(msg.MODEL_INFO_HF_LINK.format(url=facts.link))
+    return "\n".join(head), "\n".join(tail)
 
 
 class ModelInfoModal(Dialog[None]):
@@ -110,13 +143,14 @@ class ModelInfoModal(Dialog[None]):
         self._repo = None if row.remote_model is not None else hub_repo(row.ref)
 
     def compose(self) -> ComposeResult:
-        head, tail = self._markdown_parts()
+        facts = _row_facts(self._row)
+        head, tail = _markdown_parts(facts)
         with Vertical(id="info-root"):
             yield Static(self._row.name, id="info-title", markup=False)
-            yield Static(self._row.ref, id="info-ref", markup=False)
+            yield Static(facts.ref, id="info-ref", markup=False)
             with VerticalScroll(id="info-body"):
                 yield Markdown(head, id="info-md", open_links=False)
-                yield Static(engine_section(self._row.ref), id="info-engine")
+                yield Static(engine_section(facts), id="info-engine")
                 yield Markdown(tail, id="info-md-tail", open_links=False)
                 if self._repo is not None:
                     yield Static(msg.MODEL_INFO_DESCRIPTION_HEADING, id="info-card-heading")
@@ -189,34 +223,6 @@ class ModelInfoModal(Dialog[None]):
             if urlsplit(event.href).scheme.lower() in _LINK_SCHEMES:
                 self.app.open_url(event.href)
 
-    def _markdown_parts(self) -> tuple[str, str]:
-        """The fields before the Engine section (up to Status) and the fields after it."""
-        row = self._row
-        head: list[str] = []
-        cm = row.catalog_model
-        if cm is not None and cm.description:
-            head.append(clean_line(cm.description))
-            head.append("")
-        head.append("**Task:** " + (row.task or "-"))
-        if row.params:
-            head.append("**Parameters:** " + row.params)
-        if row.size:
-            head.append("**Download size:** " + row.size)
-        if cm is not None and cm.min_ram_gb:
-            head.append(f"**Recommended RAM:** {cm.min_ram_gb:g} GB")
-        if row.quant:
-            head.append("**Quantization:** " + row.quant)
-        if row.downloads:
-            head.append("**Downloads:** " + row.downloads)
-        if row.installed:
-            head.append("**Status:** installed")
-        tail: list[str] = []
-        if cm is not None and cm.gguf_filename and cm.gguf_filename != cm.hf_repo:
-            tail.append("**GGUF file:** `" + cm.gguf_filename + "`")
-        tail.append("")
-        tail.append(msg.MODEL_INFO_HF_LINK.format(repo=row.ref))
-        return "\n".join(head), "\n".join(tail)
-
     def action_pick_engine(self) -> None:
         """Open the engine picker for this model."""
         ref = self._row.ref
@@ -239,4 +245,4 @@ class ModelInfoModal(Dialog[None]):
     def _repaint_engine(self) -> None:
         if not self.is_attached:
             return
-        self.query_one("#info-engine", Static).update(engine_section(self._row.ref))
+        self.query_one("#info-engine", Static).update(engine_section(_row_facts(self._row)))

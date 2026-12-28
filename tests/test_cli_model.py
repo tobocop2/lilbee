@@ -23,6 +23,7 @@ from lilbee.app.models import (
     ShowModelResult,
 )
 from lilbee.app.settings import SettingsUpdateResult
+from lilbee.catalog import CatalogModel
 from lilbee.catalog.refs import canonical_ref
 from lilbee.catalog.types import ModelSource
 from lilbee.cli import app
@@ -64,6 +65,7 @@ def _catalog_model(*, hf_repo: str = "Qwen/Qwen3-0.6B-GGUF", task: str = "chat")
     entry.hf_repo = hf_repo
     entry.gguf_filename = "*Q4_K_M.gguf"
     entry.size_gb = 0.5
+    entry.downloads = 100
     entry.min_ram_gb = 2.0
     entry.description = "Tiny chat model"
     entry.task = task
@@ -83,6 +85,9 @@ _SIZE_NOTICE = "The size of this model is unknown, so 8.0 GiB is reserved for it
 
 class _FakeManager:
     """Minimal ModelManager test double with recorded call sites."""
+
+    def installed_entries(self) -> list[CatalogModel]:
+        return []
 
     def __init__(
         self,
@@ -163,17 +168,24 @@ class _FakeManager:
         return None
 
 
+def _services(manager: _FakeManager) -> MagicMock:
+    """Services whose Hub lists no model."""
+    services = MagicMock(model_manager=manager)
+    services.hf_client.fetch_model.return_value = None
+    return services
+
+
 @pytest.fixture
 def fake_manager():
     manager = _FakeManager(native=[_CHAT_REF], remote=[_OLLAMA_REF])
-    with patch("lilbee.app.models.get_services", return_value=MagicMock(model_manager=manager)):
+    with patch("lilbee.app.models.get_services", return_value=_services(manager)):
         yield manager
 
 
 @pytest.fixture
 def empty_manager():
     manager = _FakeManager()
-    with patch("lilbee.app.models.get_services", return_value=MagicMock(model_manager=manager)):
+    with patch("lilbee.app.models.get_services", return_value=_services(manager)):
         yield manager
 
 

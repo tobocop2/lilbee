@@ -995,7 +995,7 @@ class TestModelInfoModal:
             "ref": "acme/acme-1b-gguf",
             "catalog_model": CatalogModel(
                 hf_repo="acme/acme-1b-gguf",
-                gguf_filename="acme-1b-q8.gguf",
+                gguf_filename="acme-1b-q8_0.gguf",
                 size_gb=0.7,
                 min_ram_gb=2.0,
                 description="A small chat model.",
@@ -1028,7 +1028,11 @@ class TestModelInfoModal:
         from textual.app import ComposeResult
         from textual.widgets import Footer
 
-        from lilbee.cli.tui.screens.model_info import ModelInfoModal
+        from lilbee.cli.tui.screens.model_info import (
+            ModelInfoModal,
+            _markdown_parts,
+            _row_facts,
+        )
 
         row = self._row(installed=True)
         modal = ModelInfoModal(row)
@@ -1042,17 +1046,17 @@ class TestModelInfoModal:
 
         async with _Probe().run_test(size=(120, 40)) as pilot:
             await pilot.pause()
-            md = "\n".join(modal._markdown_parts())
+            md = "\n".join(_markdown_parts(_row_facts(row)))
             for needle in (
                 "A small chat model.",
                 "**Task:** chat",
                 "**Parameters:** 1B",
-                "**Download size:** 700 MB",
+                "**Download size:** ~0.7 GB",
                 "**Recommended RAM:** 2 GB",
                 "**Quantization:** Q8_0",
                 "**Downloads:** 42",
                 "**Status:** installed",
-                "**GGUF file:** `acme-1b-q8.gguf`",
+                "**GGUF file:** `acme-1b-q8_0.gguf`",
                 "huggingface.co/acme/acme-1b-gguf",
             ):
                 assert needle in md, f"missing {needle!r}: {md}"
@@ -1061,18 +1065,11 @@ class TestModelInfoModal:
             assert pilot.app.screen is not modal, "escape should dismiss modal"
 
     def test_markdown_drops_optional_lines_when_fields_empty(self) -> None:
-        from lilbee.cli.tui.screens.model_info import ModelInfoModal
+        from lilbee.cli.tui.screens.model_info import _markdown_parts, _row_facts
 
-        row = self._row(
-            params="",
-            size="",
-            quant="",
-            downloads="",
-            installed=False,
-            catalog_model=None,
-        )
-        md = "\n".join(ModelInfoModal(row)._markdown_parts())
-        assert "**Task:** chat" in md
+        row = self._row(installed=False, catalog_model=None)
+        md = "\n".join(_markdown_parts(_row_facts(row)))
+        assert "**Task:** -" in md
         assert "**Parameters:**" not in md
         assert "**Download size:**" not in md
         assert "**Quantization:**" not in md

@@ -1398,6 +1398,15 @@ class TestModelsShowRoute:
         assert resp.status_code == 200
         assert resp.json()["parameters"] == "temp 0.7"
 
+    @pytest.mark.parametrize(
+        ("body", "part"), [({}, None), ({"description_part": 2}, 2)], ids=["none", "second"]
+    )
+    @mock.patch("lilbee.server.handlers.models_show", new_callable=AsyncMock, return_value={})
+    def test_passes_the_description_part_on(self, mock_show, client, body, part):
+        resp = client.post("/api/models/show", json={"model": "test", **body})
+        assert resp.status_code == 200
+        mock_show.assert_awaited_once_with(model="test", description_part=part)
+
 
 class TestModelsDeleteRoute:
     @mock.patch(

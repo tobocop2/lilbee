@@ -571,6 +571,25 @@ def _no_hub_role_read(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_model_card_read(monkeypatch):
+    """A model description reads as offline; a test of the read restores it."""
+    from lilbee.catalog import hf_client
+    from lilbee.catalog.types import DescriptionState
+
+    offline = hf_client.CardRead(DescriptionState.OFFLINE)
+    monkeypatch.setattr(hf_client, "read_model_card", lambda repo, **_: offline)
+
+
+@pytest.fixture(autouse=True)
+def _no_hub_harness_list(monkeypatch):
+    """The Hub library reads no agent list from the network or the user's cache."""
+    monkeypatch.setattr(
+        "huggingface_hub.utils._detect_agent._registry",
+        {"standardEnvVars": [], "harnesses": {}},
+    )
+
+
+@pytest.fixture(autouse=True)
 def _no_tool_download(monkeypatch, tmp_path):
     """Keep every tool download off the network; a test of the download patches it back."""
     from lilbee.providers.fleet import first_use, tool_install

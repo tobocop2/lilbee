@@ -26,6 +26,13 @@ from lilbee.core.config import cfg
 
 REPO = "acme/model-GGUF"
 TOKEN = "hf_secretsecret"
+_READ = hf_client.read_model_card
+
+
+@pytest.fixture(autouse=True)
+def real_card_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests read cards for real, from a transport of their own."""
+    monkeypatch.setattr(hf_client, "read_model_card", _READ)
 
 
 def _serve(

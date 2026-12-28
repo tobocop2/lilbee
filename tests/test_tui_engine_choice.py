@@ -1196,11 +1196,10 @@ async def test_the_picker_marks_no_engine_as_current_when_none_can_load_the_mode
     app = _BarApp()
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
+        refused = choice.NoEngineError("No installed engine loads the gguf format.")
         with (
-            mock.patch(
-                "lilbee.cli.tui.screens.model_info.engine_for_ref",
-                side_effect=choice.NoEngineError("No installed engine loads the gguf format."),
-            ),
+            mock.patch("lilbee.app.model_facts.engine_for_ref", side_effect=refused),
+            mock.patch("lilbee.cli.tui.screens.model_info.engine_for_ref", side_effect=refused),
             mock.patch.object(engine_service, "engine_options", return_value=options),
         ):
             modal = await _open_info(app, pilot)

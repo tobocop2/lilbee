@@ -20,6 +20,7 @@ from lilbee.app.models import (
     join_warnings,
     list_models_data,
     repeat_pull_result,
+    show_model_data,
 )
 from lilbee.app.services import ServicesStoppingError, get_services
 from lilbee.app.settings import apply_settings_update
@@ -54,7 +55,11 @@ from lilbee.catalog.types import (
     read_failure_text,
 )
 from lilbee.core.config import cfg
-from lilbee.modelhub.model_manager import classify_all_remote_models, discover_api_models
+from lilbee.modelhub.model_manager import (
+    ModelNotFoundError,
+    classify_all_remote_models,
+    discover_api_models,
+)
 from lilbee.modelhub.model_manager.types import RemoteModel
 from lilbee.modelhub.role_validator import MODEL_FIELD_TO_TASK, validate_model_task_assignment
 from lilbee.providers.added_servers import added_server_ref, server_refusal
@@ -353,13 +358,17 @@ async def set_reranker_model(model: str) -> SetModelResponse:
     return await _set_model("reranker_model", normalized)
 
 
-async def models_show(model: str) -> ModelsShowResponse:
-    """Return model metadata/parameters. Returns empty model if unavailable."""
+async def models_show(model: str, description_part: int | None = None) -> ModelsShowResponse:
+    """Return the model's facts and metadata; an unknown model has no facts."""
     provider = get_services().provider
     # show_model dispatches to the SDK backend, which does a network call to the
     # local server; offload so a hung backend doesn't block the event loop.
     result = await asyncio.to_thread(provider.show_model, model)
-    return ModelsShowResponse(**(result or {}))
+    try:
+        shown = await asyncio.to_thread(show_model_data, model, description_part)
+    except ModelNotFoundError:
+        return ModelsShowResponse(**(result or {}))
+    return ModelsShowResponse(**(result or {}), facts=shown.facts, description=shown.description)
 
 
 def _parse_source(source: str) -> ModelSource:

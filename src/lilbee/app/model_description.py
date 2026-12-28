@@ -28,6 +28,7 @@ class ModelDescription(BaseModel):
     part: int = 1
     parts: int = 0
     total_chars: int = 0
+    part_chars: int = PART_CHARS
     truncated: bool = False
 
 

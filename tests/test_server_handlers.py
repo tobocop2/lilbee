@@ -4937,6 +4937,7 @@ class TestModelHandlersRunBlockingWorkOffLoop:
         loop_tid = threading.get_ident()
         threads, stub = _thread_recorder({})
         mock_svc.provider.show_model.side_effect = stub
+        mock_svc.model_manager.get_source.return_value = None
 
         await handlers.models_show("ollama/qwen3:0.6b")
 
@@ -5380,13 +5381,16 @@ class TestModelsDelete:
 class TestModelsShow:
     async def test_returns_params(self, mock_svc):
         mock_svc.provider.show_model.return_value = {"parameters": "temp 0.7"}
+        mock_svc.model_manager.get_source.return_value = None
         result = await handlers.models_show("ollama/qwen3:8b")
-        assert result.model_dump() == {"parameters": "temp 0.7"}
+        expected = {"parameters": "temp 0.7", "facts": None, "description": None}
+        assert result.model_dump() == expected
 
     async def test_returns_empty_when_none(self, mock_svc):
         mock_svc.provider.show_model.return_value = None
+        mock_svc.model_manager.get_source.return_value = None
         result = await handlers.models_show("unknown")
-        assert result.model_dump() == {}
+        assert result.model_dump() == {"facts": None, "description": None}
 
 
 class TestDeleteDocuments:

@@ -560,7 +560,7 @@ MODEL_INFO_DESCRIPTION_CUT = (
     "Only the start of the description is shown. The rest is on HuggingFace."
 )
 MODEL_INFO_PAGE = "Page {page} of {pages}"
-MODEL_INFO_HF_LINK = "View on HuggingFace: https://huggingface.co/{repo}"
+MODEL_INFO_HF_LINK = "View on HuggingFace: {url}"
 CATALOG_SELECT_TO_DELETE = "Select a model to delete"
 CATALOG_NOT_INSTALLED = "{name} is not installed"
 CATALOG_CONFIRM_DELETE = "Delete {name}? Press d again to confirm"

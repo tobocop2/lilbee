@@ -14,6 +14,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, Literal, Protocol
+from urllib.parse import urlsplit
 
 import httpx
 import httpx2
@@ -261,6 +262,15 @@ def hf_headers() -> dict[str, str]:
     if token:
         return {"Authorization": f"Bearer {token}"}
     return {}
+
+
+def hub_page_url(repo: str) -> str:
+    """The web page of *repo* on the configured Hub; empty when that is no web address."""
+    endpoint = urlsplit(constants.ENDPOINT)
+    if endpoint.scheme not in ("http", "https"):
+        return ""
+    host = endpoint.netloc.rpartition("@")[2]  # a user or password is never shown
+    return f"{endpoint.scheme}://{host}{endpoint.path.rstrip('/')}/{repo}"
 
 
 def hf_models_url() -> str:

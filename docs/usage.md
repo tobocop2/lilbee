@@ -746,7 +746,8 @@ lilbee --json search "query" --top-k 12        # cited chunks (may ask the chat 
 lilbee --json chunks manual.pdf                # inspect how one source was chunked
 lilbee --json topics "auth"                    # concept-graph view of a query
 lilbee --json model list                       # installed models
-lilbee --json model show <ref>                 # catalog + installed metadata for a model
+lilbee --json model show <ref>                 # facts of a model, installed or not
+lilbee --json model show <ref> --description-part 1  # and its publisher's description
 lilbee --json version
 lilbee --json self-check                       # runtime + model self-check
 ```
