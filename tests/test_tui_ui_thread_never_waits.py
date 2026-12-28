@@ -278,6 +278,45 @@ async def test_mode_toggle_drops_the_answer_of_a_probe_a_newer_one_replaced(monk
         gate.set()
 
 
+async def test_mode_toggle_applies_no_answer_read_before_a_newer_check(monkeypatch) -> None:
+    """A probe that has its answer, and not yet delivered it, loses to a newer check."""
+    gate = threading.Event()
+    answered = threading.Event()
+    calls: list[int] = []
+    applied: list[bool] = []
+    apply = ChatModeToggle._apply_search_ready
+
+    def listing(_toggle: ChatModeToggle) -> bool:
+        index = len(calls)
+        calls.append(index)
+        if index == 0:
+            gate.wait(HELD_ENGINE_TIMEOUT_S)
+            answered.set()
+            return True  # only the first, replaced probe says "ready"
+        return False
+
+    def record(toggle: ChatModeToggle, ready: bool) -> None:
+        applied.append(ready)
+        apply(toggle, ready)
+
+    monkeypatch.setattr(ChatModeToggle, "_embedding_ready", listing)
+    monkeypatch.setattr(ChatModeToggle, "_apply_search_ready", record)
+    app = _BarApp()
+    try:
+        async with app.run_test(size=(120, 40)) as pilot:
+            toggle = app.query_one(ChatModeToggle)
+            await wait_until(pilot, lambda: bool(calls))
+            gate.set()
+            assert answered.wait(HELD_ENGINE_TIMEOUT_S)
+            # Block the event loop: the read ends, and nothing takes its answer yet.
+            time.sleep(0.2)
+            toggle.refresh_state()
+            assert await wait_until(pilot, lambda: bool(applied) and applied[-1] is False)
+            assert True not in applied
+    finally:
+        gate.set()
+
+
 def test_mode_toggle_starts_no_probe_before_its_pills_exist() -> None:
     """A refresh on a toggle that has not composed yet starts no worker."""
     toggle = ChatModeToggle()
