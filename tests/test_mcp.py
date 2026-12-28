@@ -3269,15 +3269,17 @@ class TestSettingsMcp:
     @pytest.mark.parametrize("key", ["ollama_base_url", "lm_studio_base_url"])
     def test_settings_set_refuses_a_server_address_without_its_credentials(self, isolated_env, key):
         cfg.data_root = isolated_env
+        before = getattr(cfg, key)
         result = settings_set({key: "http://user:s3cret@ollama:abc"})
         assert "s3cret" not in result["error"]
-        assert result["error"].count(key) == 1
+        assert result["error"].startswith(f"'{key}' ")
+        assert getattr(cfg, key) == before
 
-    def test_settings_set_stores_browser_launch_flags(self, isolated_env):
+    def test_settings_set_stores_every_item_of_a_list(self, isolated_env):
         cfg.data_root = isolated_env
-        result = settings_set({"crawl_browser_extra_args": ["--lang=fr", "--mute-audio"]})
-        assert result["updated"] == ["crawl_browser_extra_args"]
-        assert cfg.crawl_browser_extra_args == ["--lang=fr", "--mute-audio"]
+        result = settings_set({"crawl_exclude_patterns": ["/tag/", "/page/"]})
+        assert result["updated"] == ["crawl_exclude_patterns"]
+        assert cfg.crawl_exclude_patterns == ["/tag/", "/page/"]
 
     def test_settings_set_stores_the_crawl_user_agent(self, isolated_env):
         cfg.data_root = isolated_env
@@ -3327,11 +3329,13 @@ class TestSettingsMcp:
         assert "crawl_user_agent" in result["error"]
         assert cfg.crawl_user_agent == before
 
-    def test_settings_set_stores_a_flag_crawlberg_refuses(self, isolated_env):
+    @pytest.mark.parametrize("flag", ["--lang=fr", "--user-data-dir=/tmp/profile"])
+    def test_settings_set_refuses_every_browser_launch_flag(self, isolated_env, flag):
         cfg.data_root = isolated_env
-        result = settings_set({"crawl_browser_extra_args": ["--user-data-dir=/tmp/profile"]})
-        assert result["updated"] == ["crawl_browser_extra_args"]
-        assert cfg.crawl_browser_extra_args == ["--user-data-dir=/tmp/profile"]
+        before = list(cfg.crawl_browser_extra_args)
+        result = settings_set({"crawl_browser_extra_args": [flag]})
+        assert "'crawl_browser_extra_args' cannot be changed from here" in result["error"]
+        assert cfg.crawl_browser_extra_args == before
 
     def test_settings_set_blank_optional_number_clears_it(self, isolated_env):
         """A blank over MCP reaches Config as unset, and the file drops the entry."""

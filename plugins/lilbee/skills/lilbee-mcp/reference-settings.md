@@ -22,13 +22,21 @@ help text, choices and `reindex_required`. Each entry also carries two fields:
 - `source` names the layer that supplies the value: `env`, `user`, `profile`, `built_in`
   or `auto`. Treat an unknown `source` as no source.
 - `advanced: true` marks a setting that the TUI folds into a collapsed section. It is
-  listed and settable like any other.
+  listed like any other.
 
 `lilbee_settings_get(key)` returns one setting with the same metadata. `lilbee_settings_set`
 writes settings in one atomic update. `lilbee_settings_reset(keys)` removes your value for
 each key, so the setting falls back to its `LILBEE_*` variable, then the profile, then the
 built-in value. The default shown by the list is that fallback. `warnings` in the result
 carries a notice, as it does for `lilbee_settings_set`.
+
+## Settings that only a person changes
+
+`lilbee_settings_set` and `lilbee_settings_reset` refuse a setting that names a folder, a
+program or an address: `documents_dir`, `vault_base`, `linked_roots`, `llama_server_path`,
+`crawl_browser_extra_args`, `crawl_login_host`, `ollama_base_url`, `lm_studio_base_url` and
+`release_check_url`. One of them in a call refuses the whole call. The error names the
+command. Give that command to the user. Do not run it or edit `config.toml` yourself.
 
 ## Profiles
 
@@ -78,8 +86,9 @@ write-only. `lilbee_settings_list` skips them, `lilbee_settings_get` refuses the
 
 ## Errors
 
-If `lilbee_settings_set` returns `error`, the value was rejected (unknown key, wrong type,
-model not installed). Show the error to the user verbatim.
+If `lilbee_settings_set` returns `error`, the call was refused (unknown key, wrong type,
+model not installed, or a setting that only a person changes). Show the error to the user
+verbatim.
 
 ## GPU placement (multi-GPU machines)
 

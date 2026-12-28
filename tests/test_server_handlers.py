@@ -5502,6 +5502,7 @@ class TestUpdateConfig:
 
     async def test_update_config_writes_settings_off_the_event_loop(self, tmp_path):
         """The config.toml write behind PATCH /api/config must not stall the loop."""
+        from lilbee.core.config.enums import SettingCaller
         from lilbee.server.handlers import config as config_handlers
 
         with patch.object(asyncio, "to_thread", wraps=asyncio.to_thread) as spy:
@@ -5510,6 +5511,7 @@ class TestUpdateConfig:
             config_handlers.apply_settings_update,
             {"temperature": 0.7},
             allow_model_roles=False,
+            caller=SettingCaller.CLIENT,
         )
         assert result.updated == ["temperature"]
         assert cfg.temperature == 0.7

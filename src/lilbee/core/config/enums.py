@@ -1,6 +1,6 @@
 """StrEnum types used by :mod:`lilbee.config`."""
 
-from enum import StrEnum
+from enum import IntEnum, StrEnum
 
 
 class ReasoningMode(StrEnum):
@@ -165,6 +165,14 @@ class ProfileScope(StrEnum):
 
     INGEST = "ingest"
     RETRIEVAL = "retrieval"
+
+
+class SettingCaller(IntEnum):
+    """Who changes a setting, ordered so that a larger member is trusted more."""
+
+    AGENT = 1  # a model, over MCP
+    CLIENT = 2  # an app that a person uses, over the HTTP API
+    HOST = 3  # a person at the computer that runs lilbee
 
 
 class SettingSource(StrEnum):

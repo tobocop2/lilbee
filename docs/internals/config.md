@@ -4,7 +4,7 @@ The core, retrieval and provider settings. The [settings reference](../settings.
 
 ## Configuration Reference
 
-All settings are configurable in `config.toml`. All except `linked_roots` are also configurable via `LILBEE_*` environment variables, and the writable ones via `/set` in chat mode. The `GET /api/config` endpoint exposes all current values for API clients.
+All settings are configurable in `config.toml`. All except `linked_roots` are also configurable via `LILBEE_*` environment variables, and the writable ones via `/set` in chat mode. [Who can change a setting](../settings.md#who-can-change-a-setting) names the ones that an agent cannot change. The `GET /api/config` endpoint exposes all current values for API clients.
 
 ### Core Settings
 

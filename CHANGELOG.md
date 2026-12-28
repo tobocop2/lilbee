@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+An agent can no longer change a setting that names a folder, a program or an address over MCP: `documents_dir`, `vault_base`, `linked_roots`, `llama_server_path`, `crawl_browser_extra_args`, `crawl_login_host`, `ollama_base_url`, `lm_studio_base_url` and `release_check_url`. You change them in the terminal app, with `lilbee settings set` or in `config.toml`. `lilbee add` and `lilbee remove` still maintain `linked_roots`, and the HTTP API no longer changes it.
+
 `Lilbee.close()` during a sync now stops the sync, which raises `lilbee.InstanceClosedError`, and waits for it to end. A closed instance refuses to sync. Before, the sync went on with a released engine and failed its files.
 
 In the Python library, each `Lilbee` instance now reads scanned pages with its own `vision_model`. Before, it used the vision model of the process and the engine that lilbee set up last, and failed each scan when the process had no vision model.

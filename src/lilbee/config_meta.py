@@ -8,6 +8,7 @@ from typing import Union, get_args, get_origin
 from pydantic.fields import FieldInfo
 
 from lilbee.core.config import Config
+from lilbee.core.config.enums import SettingCaller
 from lilbee.core.config.model import SERVICE_ONLY_FIELDS as SERVICE_ONLY_FIELDS
 from lilbee.providers.roles import MODEL_ROLE_FIELDS
 
@@ -26,6 +27,14 @@ def _is_nullable(info: FieldInfo) -> bool:
     if origin is Union or origin is types.UnionType:
         return type(None) in get_args(info.annotation)
     return False
+
+
+def _least_trusted_caller(info: FieldInfo) -> SettingCaller:
+    """The mark that ``ConfigField(settable_from=...)`` left on a field."""
+    extra = info.json_schema_extra
+    # pydantic types json_schema_extra as a dict or a callable; ConfigField always sets a dict
+    name = extra.get("settable_from") if isinstance(extra, dict) else None
+    return SettingCaller.AGENT if name is None else SettingCaller[str(name)]
 
 
 def _derive_field_sets() -> tuple[
@@ -54,4 +63,9 @@ ENV_UNSETTABLE_FIELDS = frozenset(
     name
     for name, info in Config.model_fields.items()
     if not _get_extra(info, "from_env", default=True)
+)
+
+# The least trusted caller that can change each setting.
+SETTABLE_FROM = types.MappingProxyType(
+    {name: _least_trusted_caller(info) for name, info in Config.model_fields.items()}
 )

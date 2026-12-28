@@ -96,7 +96,7 @@ from lilbee.catalog.runnable import hidden_summary
 from lilbee.catalog.types import ModelSource
 from lilbee.core.config import cfg, validate_ocr_options
 from lilbee.core.config.context import request_config_scope
-from lilbee.core.config.enums import CrawlRenderMode, OcrMode
+from lilbee.core.config.enums import CrawlRenderMode, OcrMode, SettingCaller
 from lilbee.core.config.keys import PROVIDER_SWITCHING_KEYS
 from lilbee.core.health_warnings import HealthWarning, warnings_payload
 from lilbee.core.profile_files import ProfileFolder, ProfileStore, ProfileValidation
@@ -1481,12 +1481,12 @@ def settings_get(key: str) -> dict[str, Any]:
 
 @_tool
 def settings_set(updates: dict[str, Any]) -> dict[str, Any]:
-    """Atomically update writable settings; rolls back on validation error.
+    """Update settings, all or none; refuses those only a person changes.
     Persists to config.toml; returns updated, reindex_required, warnings."""
     if _transport.http_mounted and requires_services_reset(updates):
         return _error(provider_reset_refused_message("Switching"))
     try:
-        result = apply_settings_update(updates)
+        result = apply_settings_update(updates, caller=SettingCaller.AGENT)
     except (ValueError, TypeError, ConfigReadError) as exc:
         return _failure(exc)
     except OSError as exc:
@@ -1505,7 +1505,7 @@ def settings_reset(keys: list[str]) -> dict[str, Any]:
     if _transport.http_mounted and requires_services_reset(dict.fromkeys(keys)):
         return _error(provider_reset_refused_message("Resetting"))
     try:
-        result = reset_settings(keys)
+        result = reset_settings(keys, caller=SettingCaller.AGENT)
     except (ValueError, TypeError) as exc:
         return _failure(exc)
     except OSError as exc:

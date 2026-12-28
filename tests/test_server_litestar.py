@@ -1759,7 +1759,7 @@ class TestConfigUpdateRoute:
         resp = client.patch("/api/config", json={name: "http://user:s3cret@ollama:abc"})
         assert resp.status_code == 400
         assert "s3cret" not in resp.text
-        assert name in resp.text
+        assert resp.text.count(name) == 1
 
     def test_a_local_server_address_with_a_port_is_accepted(self, client):
         resp = client.patch("/api/config", json={"ollama_base_url": "http://my-host:9000"})

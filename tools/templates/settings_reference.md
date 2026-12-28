@@ -38,7 +38,7 @@ From a shell, `lilbee settings set <setting> <value>` writes a setting to `confi
 
 **TUI.** `yes` is editable in place. `picker` opens a model chooser instead of a text field. `read-only` is shown but not editable. A tab name, such as `Engines tab`, means the setting is on that tab of the settings screen, with its own control. `no` is not on the screen.
 
-**MCP.** `yes` is settable with `lilbee_settings_set` and listed by `lilbee_settings_list`. `write-only` is settable but never readable: the API keys carry a `write_only` flag, so `lilbee_settings_get` refuses them and `lilbee_settings_list` skips them. `no` means the environment or the config file is the only way in.
+**MCP.** `yes` is settable with `lilbee_settings_set` and listed by `lilbee_settings_list`. `write-only` is settable but never readable: the API keys carry a `write_only` flag, so `lilbee_settings_get` refuses them and `lilbee_settings_list` skips them. `no` means an agent cannot change it. A person changes it on a surface whose column allows it, or in the config file.
 
 **HTTP.** The same, with two exceptions. `role API` means `PUT /api/models/<role>` sets it, not `PATCH /api/config`. `refused` means the server rejects the write, because applying it rebuilds the model provider under concurrent requests.
 
@@ -51,6 +51,12 @@ From a shell, `lilbee settings set <setting> <value>` writes a setting to `confi
 Each setting takes its value from the first source that sets it: a non-empty environment variable (`env`), then `config.toml` (`user`), then the project's profile (`profile`), then lilbee's default. A default that lilbee computes at runtime is `auto`; any other default is `built_in`. An empty `LILBEE_<SETTING>=` sets nothing.
 
 The TUI marks an override with a pill on the setting's row: `set by you` for a `config.toml` value, and the variable's name for an environment value. Resetting a setting removes its `config.toml` value, so its pill goes away. `lilbee settings list` and `lilbee settings get` print the source, and `lilbee settings unset` removes your `config.toml` value. MCP returns the source in the `source` field of `lilbee_settings_list` and `lilbee_settings_get`. HTTP returns it from `GET /api/config/sources`, as `{"sources": {"<setting>": "<source>"}}` over the same settings as `GET /api/config`.
+
+## Who can change a setting
+
+An agent changes settings over MCP on its own, with no person in between. So a setting that names a folder, a program or an address takes no change over MCP: `documents_dir`, `vault_base`, `linked_roots`, `llama_server_path`, `crawl_browser_extra_args`, `crawl_login_host`, `ollama_base_url`, `lm_studio_base_url` and `release_check_url`. `lilbee_settings_set` and `lilbee_settings_reset` refuse the whole call when it holds one of them, and the error says where a person changes it. An agent can still read the ones that `lilbee_settings_list` shows.
+
+`PATCH /api/config` and `POST /api/config/reset` refuse `linked_roots`, which `lilbee add` and `lilbee remove` maintain.
 
 ## Three rules that apply only over MCP
 

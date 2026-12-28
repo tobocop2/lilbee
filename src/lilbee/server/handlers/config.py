@@ -29,6 +29,7 @@ from lilbee.config_meta import (
     WRITABLE_CONFIG_FIELDS,
 )
 from lilbee.core.config import Config, cfg
+from lilbee.core.config.enums import SettingCaller
 from lilbee.server.models import (
     ConfigFieldSchema,
     ConfigResponse,
@@ -53,19 +54,26 @@ async def update_config(updates: dict[str, Any]) -> ConfigUpdateResponse:
     """
     if requires_services_reset(updates):
         raise ValueError(provider_reset_refused_message("Switching"))
-    result = await asyncio.to_thread(apply_settings_update, updates, allow_model_roles=False)
+    result = await asyncio.to_thread(
+        apply_settings_update,
+        updates,
+        allow_model_roles=False,
+        caller=SettingCaller.CLIENT,
+    )
     return ConfigUpdateResponse.from_result(result)
 
 
 async def reset_config(keys: list[str]) -> ConfigUpdateResponse:
     """Remove each key from config.toml so its value falls back to the next source.
 
-    Refuses the same keys PATCH /api/config refuses: a provider switch and the
-    model role slots.
+    Refuses the same keys PATCH /api/config refuses: a provider switch, the
+    model role slots and the settings that only a person at the computer changes.
     """
     if requires_services_reset(dict.fromkeys(keys)):
         raise ValueError(provider_reset_refused_message("Resetting"))
-    result = await asyncio.to_thread(reset_settings, keys, allow_model_roles=False)
+    result = await asyncio.to_thread(
+        reset_settings, keys, allow_model_roles=False, caller=SettingCaller.CLIENT
+    )
     return ConfigUpdateResponse.from_result(result)
 
 

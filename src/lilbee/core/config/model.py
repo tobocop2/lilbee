@@ -54,6 +54,7 @@ from .enums import (
     ProfileScope,
     ReasoningMode,
     RerankerType,
+    SettingCaller,
     TableModel,
     WikiEntityMode,
 )
@@ -207,7 +208,9 @@ class Config(BaseSettings):
     )
     # Writable so plugin-managed servers can pivot storage to a vault path on
     # first boot; rebuild the index after migrating.
-    documents_dir: Path = ConfigField(default=Path(), writable=True)
+    documents_dir: Path = ConfigField(
+        default=Path(), writable=True, settable_from=SettingCaller.CLIENT
+    )
     # External source roots ``add`` registered, mapping label -> absolute path.
     # lilbee indexes the files where they live (no copy, no symlink); the label
     # prefixes their source keys so a root at /data/corpus keys as ``corpus/…``.
@@ -218,6 +221,7 @@ class Config(BaseSettings):
         writable=True,
         public=False,
         from_env=False,
+        settable_from=SettingCaller.HOST,
         description=(
             "External source roots that `add` registered, as label -> absolute path. "
             "`add` and `remove` maintain it; do not edit it by hand"
@@ -242,7 +246,9 @@ class Config(BaseSettings):
     )
     # Markdown vault root; when set, search results carry a vault-relative
     # ``vault_path`` so a host UI can deep-link into the vault.
-    vault_base: Path | None = ConfigField(default=None, writable=True)
+    vault_base: Path | None = ConfigField(
+        default=None, writable=True, settable_from=SettingCaller.CLIENT
+    )
 
     # Human-readable label for the active lilbee. Empty falls back to
     # "global" for the platform default dir, otherwise the project path
@@ -512,13 +518,21 @@ class Config(BaseSettings):
     llm_provider: LlmProvider = ConfigField(default=LlmProvider.AUTO, writable=True)
     # Path to a llama-server binary. Empty = the bundled lilbee-engine-llama-cpp wheel
     # binary, else the llama.cpp pack installed on first use, else a llama-server on PATH.
-    llama_server_path: str = ConfigField(default="", writable=True)
-    release_check_url: str = ConfigField(default=RELEASE_CHECK_URL, writable=True)
+    llama_server_path: str = ConfigField(
+        default="", writable=True, settable_from=SettingCaller.CLIENT
+    )
+    release_check_url: str = ConfigField(
+        default=RELEASE_CHECK_URL, writable=True, settable_from=SettingCaller.CLIENT
+    )
     # Per-server local model-manager URLs. Blank means "use the server's spec
     # default" (resolved in providers.local_servers.config_urls); the default
     # URL literal lives only in the spec, which core must not import.
-    ollama_base_url: str = ConfigField(default="", writable=True)
-    lm_studio_base_url: str = ConfigField(default="", writable=True)
+    ollama_base_url: str = ConfigField(
+        default="", writable=True, settable_from=SettingCaller.CLIENT
+    )
+    lm_studio_base_url: str = ConfigField(
+        default="", writable=True, settable_from=SettingCaller.CLIENT
+    )
     llm_api_key: str = ConfigField(default="", writable=True, write_only=True, header_value=True)
     openrouter_api_key: str = ConfigField(
         default="", writable=True, write_only=True, header_value=True
@@ -850,6 +864,7 @@ class Config(BaseSettings):
     crawl_browser_extra_args: list[str] = ConfigField(
         default_factory=lambda: ["--disable-dev-shm-usage", "--disable-gpu"],
         writable=True,
+        settable_from=SettingCaller.CLIENT,
     )
 
     # Milliseconds a browser-mode crawl waits after a page has loaded and stopped changing,
@@ -862,7 +877,9 @@ class Config(BaseSettings):
 
     # The login every crawl of crawl_login_host sends; a crawl of any other host gets none.
     # CrawlLogin (crawler.models) validates the fields together.
-    crawl_login_host: str = ConfigField(default="", writable=True)
+    crawl_login_host: str = ConfigField(
+        default="", writable=True, settable_from=SettingCaller.CLIENT
+    )
     crawl_authorization: str = ConfigField(default="", writable=True, write_only=True)
     crawl_username: str = ConfigField(default="", writable=True)
     crawl_password: str = ConfigField(default="", writable=True, write_only=True)

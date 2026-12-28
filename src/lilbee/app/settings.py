@@ -28,12 +28,13 @@ from lilbee.config_meta import (
     PUBLIC_CONFIG_FIELDS,
     REINDEX_FIELDS,
     SERVICE_ONLY_FIELDS,
+    SETTABLE_FROM,
     WRITABLE_CONFIG_FIELDS,
 )
 from lilbee.core import settings as persistent_settings
 from lilbee.core.config import CONFIG_FILE_NAME, Config, cfg
 from lilbee.core.config.defaults import SKIP_TOML_ENV
-from lilbee.core.config.enums import OcrMode, SettingSource
+from lilbee.core.config.enums import OcrMode, SettingCaller, SettingSource
 from lilbee.core.config.keys import (
     LOAD_AFFECTING_KEYS,
     PROVIDER_SWITCHING_KEYS,
@@ -654,6 +655,7 @@ def apply_settings_update(
     *,
     allow_model_roles: bool = True,
     check: Callable[[Mapping[str, Any]], None] | None = None,
+    caller: SettingCaller = SettingCaller.HOST,
 ) -> SettingsUpdateResult:
     """Validate, apply, persist, and invalidate caches for a batch of updates.
 
@@ -670,6 +672,7 @@ def apply_settings_update(
     writes through PUT /api/models/<role>.
 
     ``check`` sees config.toml inside its write lock and raises to refuse the update.
+    ``caller`` is who asks; one setting that it cannot change refuses the whole batch.
 
     Runs inside ``_settings_transaction``, which holds the lock and owns
     the provider-reset exception contract.
@@ -677,6 +680,7 @@ def apply_settings_update(
     with _settings_transaction() as txn:
         if not allow_model_roles:
             _refuse_model_roles(updates)
+        _refuse_caller(updates, caller)
         _validate(updates)
         null_keys = [key for key, value in updates.items() if value is None]
         if null_keys:
@@ -855,6 +859,23 @@ def _refuse_model_roles(keys: Iterable[str]) -> None:
             f"'{offender}' must be set through the dedicated model route "
             f"(on the command line, {role_command(MODEL_FIELD_TO_ROLE[offender])}), "
             "not the general settings update."
+        )
+
+
+def _refuse_caller(keys: Iterable[str], caller: SettingCaller) -> None:
+    """Refuse a setting that *caller* cannot change, and name where a person changes it."""
+    for key in keys:
+        # An unknown key has no mark; the validation refuses it by name.
+        if caller >= SETTABLE_FROM.get(key, SettingCaller.AGENT):
+            continue
+        way = (
+            "with 'lilbee add' and 'lilbee remove'"
+            if key == "linked_roots"
+            else f"with 'lilbee settings set {key}' or in {CONFIG_FILE_NAME}"
+        )
+        raise ValueError(
+            f"'{key}' cannot be changed from here. A person changes it {way}, "
+            "on the computer that runs lilbee."
         )
 
 
@@ -1182,12 +1203,17 @@ def embed_pick_needs_rebuild(ref: str) -> bool:
 
 
 def reset_settings(
-    keys: list[str], *, skip_unresettable: bool = False, allow_model_roles: bool = True
+    keys: list[str],
+    *,
+    skip_unresettable: bool = False,
+    allow_model_roles: bool = True,
+    caller: SettingCaller = SettingCaller.HOST,
 ) -> SettingsUpdateResult:
     """Remove each key from config.toml and set cfg to the value the resolver then gives.
 
     ``documents_dir`` has no default to fall back to, so it is refused; pass
     ``skip_unresettable=True`` for bulk gestures that skip it instead.
+    ``caller`` is who asks, with the rule of ``apply_settings_update``.
 
     Runs inside ``_settings_transaction``, which holds the lock and owns
     the provider-reset exception contract.
@@ -1195,6 +1221,7 @@ def reset_settings(
     with _settings_transaction() as txn:
         if not allow_model_roles:
             _refuse_model_roles(keys)
+        _refuse_caller(keys, caller)
         for key in keys:
             _refuse_unsettable(key)
             if key in _NO_RESET_FIELDS and not skip_unresettable:

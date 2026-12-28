@@ -1560,6 +1560,10 @@ help text, and a column per surface saying whether the TUI, MCP, HTTP API, or
 CLI can change it. It is generated from lilbee's own configuration fields, so it
 never drifts from the code.
 
+An agent cannot change a setting that names a folder, a program or an address, such as
+`documents_dir`, `llama_server_path` or `ollama_base_url`. You change those yourself.
+[Who can change a setting](settings.md#who-can-change-a-setting) lists them.
+
 To use a Hugging Face mirror, set `HF_ENDPOINT` to its address before you start
 lilbee. The model catalog, the model downloads and `lilbee self-check` then use
 the mirror, and your Hugging Face token, if you have one, goes to the mirror too.
