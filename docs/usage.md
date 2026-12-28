@@ -1934,10 +1934,20 @@ them on a single-client or owned deployment, such as the Obsidian plugin's manag
 server or a personally-owned pod where you run `lilbee serve` yourself. The spec
 persists across restarts.
 
-If a pinned placement no longer fits the card it names (after a hardware
-change, for example), lilbee surfaces an error naming the card rather than
-starting in a broken state. `lilbee placement clear` returns to automatic
-placement in that case.
+If a card that a pinned placement names is gone (after a hardware change, for
+example), lilbee places every role automatically and says which pins it dropped.
+The saved spec stays as it is, so the pins apply again when the card is back. An
+`auto` target does not change this.
+
+If the spec names a `cpu`, `npu` or `gpu` target, lilbee does not fall back for a
+gone card. It refuses only the role on that card, names the reason, and serves the
+other roles.
+
+If a pinned role is too big for its card and the spec holds an `auto`, `cpu` or
+`npu` entry, lilbee refuses that role, names the reason, and serves the other
+roles. If every entry is on a card, lilbee places every role automatically.
+
+`lilbee placement clear` returns to automatic placement.
 
 ### Memory budget
 

@@ -265,7 +265,7 @@ def _gate_apply(monkeypatch, returned):  # type: ignore[no-untyped-def]
     gate = threading.Event()
     calls: list[object] = []
 
-    def _set(spec):  # type: ignore[no-untyped-def]
+    def _set(spec, check=None):  # type: ignore[no-untyped-def]
         calls.append(spec)
         gate.wait()
         return returned

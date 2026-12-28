@@ -7,6 +7,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from typing import Any
 
 from lilbee.app.engine_choice import BookReading, EngineBook
 from lilbee.app.services import Services, peek_services
@@ -28,6 +29,7 @@ from lilbee.providers.fleet.placement import LowFreeMemory
 from lilbee.providers.fleet.placement_spec import (
     PlacementError,
     PlacementSpec,
+    RolePlacement,
     normalize_placement,
 )
 from lilbee.providers.fleet.planning import (
@@ -235,6 +237,91 @@ class PlacementView:
 def _active_spec() -> PlacementSpec | None:
     raw = cfg.placement
     return PlacementSpec.from_json(raw) if raw else None
+
+
+def refresh_saved_placement() -> None:
+    """Read the saved placement from disk again, so a write by another process is seen."""
+    settings.sync_from_resolver(cfg, [_PLACEMENT_KEY])
+
+
+class PlacementChangedError(PlacementError):
+    """Another writer saved a new value for a role that a draft also changes."""
+
+    def __init__(self, roles: Iterable[WorkerRole]) -> None:
+        names = " and ".join(sorted(role.value for role in roles))
+        of_roles = f" of {names}" if names else ""
+        super().__init__(
+            f"The saved placement{of_roles} changed after you started to edit it, so "
+            "nothing was saved. Check the placement and make your change again."
+        )
+
+
+_AUTO_ENTRY = RolePlacement(devices=(), target=RoleTarget.AUTO)
+
+
+@dataclass(frozen=True)
+class PlacementDraft:
+    """What an editor changed on the saved placement that it loaded."""
+
+    loaded: Mapping[WorkerRole, RolePlacement]
+    changed: Mapping[WorkerRole, RolePlacement]
+    # The changed roles that the user gave back to the planner.
+    released: frozenset[WorkerRole]
+    shown: tuple[WorkerRole, ...]
+
+    def onto_saved(self) -> PlacementSpec | None:
+        """The placement saved now with the changes on it; None for the automatic plan.
+
+        A shown role that has no saved entry and no change is left to the planner.
+        Raises PlacementChangedError when a changed role also has a new saved value.
+        """
+        _saved_in_file()  # a file that cannot be read fails here, with its own error
+        refresh_saved_placement()
+        spec = _active_spec()
+        saved = spec.roles if spec else {}
+        clashes = [
+            role
+            for role, entry in self.changed.items()
+            if saved.get(role) not in (self.loaded.get(role), entry)
+        ]
+        if clashes:
+            raise PlacementChangedError(clashes)
+        nothing_chosen = all(
+            role in self.released or (role not in self.changed and role not in saved)
+            for role in self.shown
+        )
+        if nothing_chosen and set(saved) <= set(self.shown):
+            return None
+        planned = dict.fromkeys(self.shown, _AUTO_ENTRY)
+        return PlacementSpec(roles={**planned, **saved, **self.changed})
+
+    def onto_saved_for_write(
+        self,
+    ) -> tuple[PlacementSpec | None, Callable[[Mapping[str, Any]], None]]:
+        """onto_saved, with the check that refuses the write when the file changed since."""
+        held = _saved_in_file()
+        spec = self.onto_saved()
+
+        def unchanged(current: Mapping[str, Any]) -> None:
+            now = current.get(_PLACEMENT_KEY)
+            if now != held:
+                raise PlacementChangedError(_differing_roles(held, now))
+
+        return spec, unchanged
+
+
+def _differing_roles(before: str | None, after: str | None) -> list[WorkerRole]:
+    """The roles whose entry differs in two saved placements; none when one does not parse."""
+    try:
+        old, new = (PlacementSpec.from_json(raw).roles if raw else {} for raw in (before, after))
+    except PlacementError:
+        return []
+    return [role for role in {*old, *new} if old.get(role) != new.get(role)]
+
+
+def _saved_in_file() -> str | None:
+    """The placement that config.toml holds now, as the file writes it."""
+    return settings.load(cfg.data_root).get(_PLACEMENT_KEY)
 
 
 def _tight_role(role: WorkerRole, model: str, shortfall_bytes: int) -> TightRole:
@@ -605,7 +692,9 @@ def _apply_to_running(services: Services) -> None:
         ) from exc
 
 
-def set_placement(spec: PlacementSpec | None) -> PlacementView:
+def set_placement(
+    spec: PlacementSpec | None, check: Callable[[Mapping[str, Any]], None] | None = None
+) -> PlacementView:
     """Validate, persist to config.toml, apply to the live fleet, and return the new view.
 
     Raises PlacementError before any write when the spec does not fit the hardware.
@@ -620,7 +709,7 @@ def set_placement(spec: PlacementSpec | None) -> PlacementView:
     spec_json = normalize_placement(spec)
     reading = _planning_engines()
     resolved = _plan_for_write(spec, reading)
-    _persist(spec_json)
+    _persist(spec_json, check)
     settings.sync_from_resolver(cfg, [_PLACEMENT_KEY])
     services = peek_services()
     if resolved is None or services is None:
@@ -641,13 +730,13 @@ def set_placement(spec: PlacementSpec | None) -> PlacementView:
     return replace(view, low_memory=_started_short(services))
 
 
-def _persist(spec_json: str | None) -> None:
+def _persist(spec_json: str | None, check: Callable[[Mapping[str, Any]], None] | None) -> None:
     """Write the spec to config.toml, or remove it when *spec_json* is None."""
     try:
         if spec_json is None:
-            settings.delete_values(cfg.data_root, [_PLACEMENT_KEY])
+            settings.delete_values(cfg.data_root, [_PLACEMENT_KEY], check=check)
         else:
-            settings.update_values(cfg.data_root, {_PLACEMENT_KEY: spec_json})
+            settings.update_values(cfg.data_root, {_PLACEMENT_KEY: spec_json}, check=check)
     except (FileLockUnavailableError, settings.ReadOnlyConfigError, settings.ConfigReadFailedError):
         raise  # each has its own answer on every surface
     except OSError as exc:

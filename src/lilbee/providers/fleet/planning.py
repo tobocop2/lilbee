@@ -4588,7 +4588,7 @@ def _resolve_placement(
             if _targets_gpu(placement, role)
         }
         if pinned:
-            if not _names_a_target(placement):
+            if not placement.names_a_target:
                 raise PlacementError(" ".join(pinned.values()))
             raise TargetRefusedError(pinned)
         auto_roles = frozenset(
@@ -4900,11 +4900,6 @@ def _targets_gpu(placement: PlacementSpec, role: WorkerRole) -> bool:
     return entry is not None and entry.device_target is RoleTarget.GPU
 
 
-def _names_a_target(spec: PlacementSpec) -> bool:
-    """Whether any entry of *spec* names a device target, so it never falls back to auto."""
-    return any(entry.target is not None for entry in spec.roles.values())
-
-
 def _unusable_targets(
     placement: PlacementSpec,
     roles: Mapping[WorkerRole, str],
@@ -4939,7 +4934,7 @@ def _roles_on_missing_cards(
     on a card, so the role on the missing card gets no server and the others launch.
     A spec with no target key keeps the fallback and names none.
     """
-    if spec is None or not _names_a_target(spec):
+    if spec is None or not spec.names_a_target:
         return {}
     present = {d.index for d in devices}
     wording = _lost_card_wording(devices, host_cards)

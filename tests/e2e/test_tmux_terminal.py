@@ -6,9 +6,13 @@ import os
 import re
 import shutil
 import signal
+import subprocess
+import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import psutil
 import pytest
 
 from tests.e2e import driver
@@ -16,6 +20,7 @@ from tests.e2e.driver import TUI_ENV_KEYS, StepFailure, terminal_env
 from tests.e2e.scenarios import load_scenarios
 
 pytest.importorskip("libtmux")
+from tests.e2e import tmux_terminal
 from tests.e2e.tmux_terminal import TmuxTerminal
 
 needs_tmux = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
@@ -174,6 +179,84 @@ def test_the_pane_starts_in_the_data_folder_so_a_relative_data_dir_lands_there(
     finally:
         terminal.quit()
     assert f"CWD={data.resolve()}" in screen
+
+
+@needs_tmux
+@pytest.mark.parametrize(
+    ("on_hangup", "wait"),
+    [("trap 'sleep 1; exit 0' HUP", 30.0), ("trap '' HUP", 1.0)],
+    ids=["ends after a second", "ignores the hangup"],
+)
+def test_quit_returns_after_the_program_is_gone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, on_hangup: str, wait: float
+) -> None:
+    monkeypatch.setattr(tmux_terminal, "QUIT_WAIT", wait)
+    program = tmp_path / "slow-to-end"
+    # The loop ends by itself after a minute, so a failed run leaves no program behind.
+    loop = 'i=0\nwhile [ "$i" -lt 600 ]; do sleep 0.1; i=$((i+1)); done'
+    program.write_text(f"#!/bin/sh\n{on_hangup}\necho PID=$$.\n{loop}\n", encoding="utf-8")
+    program.chmod(0o755)
+    terminal = TmuxTerminal(program, terminal_env(tmp_path, {}), name="driver-quit")
+    try:
+        terminal.start((80, 24))
+        screen = terminal.wait_for("PID=", 10)
+        pid = int(re.search(r"PID=(\d+)\.", screen).group(1))  # type: ignore[union-attr]
+    finally:
+        terminal.quit()
+    # The new parent of the program reaps it in its own time.
+    assert not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+
+
+def test_the_wait_for_a_program_ends_when_it_outlives_the_kill(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def never_ends(self: psutil.Process, timeout: float) -> None:
+        raise psutil.TimeoutExpired(timeout, self.pid)
+
+    monkeypatch.setattr(psutil.Process, "wait", never_ends)
+    program = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        with pytest.raises(StepFailure, match="still runs after it was killed"):
+            tmux_terminal._end_of(program.pid)
+    finally:
+        program.kill()
+        program.wait()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows keeps no unreaped process")
+def test_the_wait_for_a_program_counts_an_unreaped_one_as_ended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(tmux_terminal, "QUIT_WAIT", 0.5)
+    # The parent never reaps its child, and the child is not a child of this process.
+    fork = (
+        "import os, time\n"
+        "child = os.fork()\n"
+        "if child == 0:\n"
+        "    os._exit(0)\n"
+        "print(child, flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    parent = subprocess.Popen(
+        [sys.executable, "-c", fork], stdout=subprocess.PIPE, encoding="utf-8"
+    )
+    try:
+        assert parent.stdout is not None
+        child = psutil.Process(int(parent.stdout.readline()))
+        while child.status() != psutil.STATUS_ZOMBIE:
+            time.sleep(0.01)
+        tmux_terminal._end_of(child.pid)
+        assert child.status() == psutil.STATUS_ZOMBIE
+    finally:
+        parent.kill()
+        parent.communicate()
+
+
+def test_the_wait_for_a_program_that_is_already_gone_returns() -> None:
+    program = subprocess.Popen([sys.executable, "-c", ""])
+    program.wait()
+    tmux_terminal._end_of(program.pid)
+    assert not psutil.pid_exists(program.pid)
 
 
 def test_a_terminal_that_was_never_started_has_no_pane(tmp_path: Path) -> None:

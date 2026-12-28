@@ -26,6 +26,7 @@ from lilbee.providers.fleet.openvino_listing import parse_devices
 from lilbee.providers.fleet.placement import RolePlacement
 from lilbee.providers.fleet.placement_spec import PlacementSpec, TargetRefusedError
 from lilbee.providers.roles import RoleTarget, RunsOn, WorkerRole
+from tests._fleet_editor import editor_spec
 from tests._fleet_engines import GIB, CardEngine, Role, prepare_host
 
 ROLES = (Role(WorkerRole.CHAT, 3.5), Role(WorkerRole.EMBED, 0.3))
@@ -248,7 +249,7 @@ def _editor_spec(view: PlacementView) -> PlacementSpec:
     """The spec the Fleet editor builds from *view* with nothing saved."""
     body = FleetBody()
     body._edits = _edits_from_view(view, {})
-    return body._spec_from_editor()
+    return editor_spec(body)
 
 
 def test_the_placement_editor_saves_a_gpu_row_that_holds_no_card() -> None:

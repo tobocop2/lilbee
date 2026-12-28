@@ -245,10 +245,20 @@ def update_values(
     return receipt
 
 
-def delete_values(data_root: Path, keys: list[str]) -> WriteReceipt:
-    """Batch delete multiple keys in config.toml (single write, none when no key is present)."""
+def delete_values(
+    data_root: Path,
+    keys: list[str],
+    *,
+    check: Callable[[Mapping[str, Any]], None] | None = None,
+) -> WriteReceipt:
+    """Batch delete multiple keys in config.toml (single write, none when no key is present).
+
+    ``check`` receives the file's values inside the write lock and raises to refuse the write.
+    """
     with _config_write_lock(data_root):
         current = load(data_root)
+        if check is not None:
+            check(current)
         present = [key for key in dict.fromkeys(keys) if key in current]
         if not present:
             return WriteReceipt()

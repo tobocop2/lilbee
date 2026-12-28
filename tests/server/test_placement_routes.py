@@ -609,7 +609,7 @@ class TestPlacementWriteOnAHeldConfigLock:
 
         from lilbee.app import placement as app_placement
 
-        def _full(*_args):
+        def _full(*_args, **_kwargs):
             raise OSError(errno.ENOSPC, "No space left on device", str(tmp_path / "config.toml"))
 
         monkeypatch.setattr(app_placement.settings, "update_values", _full)

@@ -56,6 +56,11 @@ class PlacementSpec:
         """Whether every role runs on a card, so the automatic plan can replace this spec."""
         return all(entry.device_target is RoleTarget.GPU for entry in self.roles.values())
 
+    @property
+    def names_a_target(self) -> bool:
+        """Whether an entry names a device to run on; an auto entry names none."""
+        return any(entry.target not in (None, RoleTarget.AUTO) for entry in self.roles.values())
+
     def to_json(self) -> str:
         """Serialize to a compact JSON string keyed by role value."""
         out: dict[str, dict[str, object]] = {}

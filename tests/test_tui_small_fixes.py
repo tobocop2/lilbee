@@ -134,7 +134,7 @@ def fleet_applies(monkeypatch: pytest.MonkeyPatch) -> list[object]:
     calls: list[object] = []
     monkeypatch.setattr(fbm, "get_placement", lambda: _make_view())
     monkeypatch.setattr(
-        fbm, "set_placement", lambda spec: calls.append(spec) or _make_view(manual=True)
+        fbm, "set_placement", lambda spec, check=None: calls.append(spec) or _make_view(manual=True)
     )
     monkeypatch.setattr(gfp, "probe_gpu_stats", lambda devices: {})
     return calls

@@ -1220,7 +1220,11 @@ def placement_from_spec(
     held: dict[int, list[RoomHolder]] = {}
     for role in active_roles:
         rp = _required_entry(
-            spec, role, device_capacity, lost_card, refuse_alone=refuses_role_alone(spec)
+            spec,
+            role,
+            device_capacity,
+            lost_card,
+            refuse_alone=_refuses_absent_role(spec),
         )
         if rp.device_target is RoleTarget.AUTO:
             auto_roles.append(role)
@@ -1572,13 +1576,18 @@ def _spec_refusal(role: WorkerRole, reason: str, *, refuse_alone: bool) -> Place
 
 
 def refuses_role_alone(spec: PlacementSpec) -> bool:
-    """Whether *spec* drops a role it cannot place alone, rather than falling back to auto."""
+    """Whether *spec* drops a role its card cannot hold, rather than falling back to auto."""
     return not spec.all_on_cards
+
+
+def _refuses_absent_role(spec: PlacementSpec) -> bool:
+    """Whether *spec* drops alone a role that it has no entry or no card for."""
+    return spec.names_a_target and not spec.all_on_cards
 
 
 def refuse_role_without_entry(spec: PlacementSpec, role: WorkerRole) -> None:
     """Raise serving's refusal when *spec* has no entry for *role* and drops it alone."""
-    if role not in spec.roles and refuses_role_alone(spec):
+    if role not in spec.roles and _refuses_absent_role(spec):
         _required_entry(spec, role, {}, refuse_alone=True)
 
 

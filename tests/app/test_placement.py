@@ -332,7 +332,7 @@ def test_set_clears_read_device_cache_when_nothing_runs(monkeypatch):
     cleared = {"called": False}
     monkeypatch.setattr(app_placement, "resolve_placement_plan", lambda spec, **_kw: _resolved())
     monkeypatch.setattr(app_placement, "_active_spec", lambda: None)
-    monkeypatch.setattr(app_placement.settings, "update_values", lambda root, d: None)
+    monkeypatch.setattr(app_placement.settings, "update_values", lambda root, d, check=None: None)
     monkeypatch.setattr(app_placement, "peek_services", lambda: None)
     monkeypatch.setattr(
         app_placement, "clear_read_device_cache", lambda: cleared.__setitem__("called", True)
@@ -351,7 +351,7 @@ def test_set_keeps_device_probe_on_the_live_path(monkeypatch):
     cleared = {"called": False}
     monkeypatch.setattr(app_placement, "resolve_placement_plan", lambda spec, **_kw: _resolved())
     monkeypatch.setattr(app_placement, "_active_spec", lambda: None)
-    monkeypatch.setattr(app_placement.settings, "update_values", lambda root, d: None)
+    monkeypatch.setattr(app_placement.settings, "update_values", lambda root, d, check=None: None)
     monkeypatch.setattr(app_placement, "peek_services", _FakeProviderServices)
     monkeypatch.setattr(
         app_placement, "clear_read_device_cache", lambda: cleared.__setitem__("called", True)
@@ -382,7 +382,7 @@ class TestAFailedConfigWriteIsNotAProbeFailure:
 
     @staticmethod
     def _fail_write(monkeypatch, spec, error):
-        def boom(*_args):
+        def boom(*_args, **_kwargs):
             raise error
 
         name = "delete_values" if spec is None else "update_values"
@@ -430,7 +430,9 @@ def test_set_none_clears(monkeypatch):
     monkeypatch.setattr(app_placement, "resolve_placement_plan", lambda spec, **_kw: _resolved())
     monkeypatch.setattr(app_placement, "_active_spec", lambda: None)
     monkeypatch.setattr(
-        app_placement.settings, "delete_values", lambda root, keys: deletes.setdefault("keys", keys)
+        app_placement.settings,
+        "delete_values",
+        lambda root, keys, check=None: deletes.setdefault("keys", keys),
     )
     monkeypatch.setattr(app_placement, "peek_services", lambda: None)
     prior = app_placement.cfg.placement
@@ -451,7 +453,9 @@ def test_set_validates_before_persist(monkeypatch):
     monkeypatch.setattr(app_placement, "resolve_placement_plan", boom)
     wrote = {"any": False}
     monkeypatch.setattr(
-        app_placement.settings, "update_values", lambda root, d: wrote.__setitem__("any", True)
+        app_placement.settings,
+        "update_values",
+        lambda root, d, check=None: wrote.__setitem__("any", True),
     )
     with pytest.raises(PlacementError):
         app_placement.set_placement(PlacementSpec({WorkerRole.CHAT: RolePlacement(devices=(0,))}))

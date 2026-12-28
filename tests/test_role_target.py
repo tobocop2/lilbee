@@ -807,16 +807,13 @@ class TestAGoneCardRefusesOnlyItsRole:
             ),
         }
 
-    def test_an_auto_role_is_planned_on_the_cards_that_exist_when_a_pinned_card_is_gone(
+    def test_an_auto_entry_does_not_stop_the_fallback_when_a_pinned_card_is_gone(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         spec = '{"chat": {"devices": [0]}, "vision": {"devices": [1]}, "embed": {"target": "auto"}}'
         plan = self._fleet(monkeypatch, tmp_path, spec)
-        assert sorted(launch.role for launch in plan.launches) == [
-            WorkerRole.CHAT,
-            WorkerRole.EMBED,
-        ]
-        assert plan.refused_roles == {WorkerRole.VISION: self._gone("vision")}
+        assert sorted(launch.role for launch in plan.launches) == sorted(self.ROLES)
+        assert plan.refused_roles == {}
 
     def test_a_spec_with_no_target_still_falls_back_to_automatic_placement(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
@@ -989,6 +986,12 @@ class TestSelfCheckUsesTheRoleTarget:
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         launch = self._launch(monkeypatch, tmp_path, None)
+        assert _flag(launch.argv, "--device") == "Vulkan0"
+
+    def test_role_with_no_entry_beside_auto_entries_only_is_checked_as_serving_plans_it(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        launch = self._launch(monkeypatch, tmp_path, '{"chat": {"target": "auto"}}')
         assert _flag(launch.argv, "--device") == "Vulkan0"
 
 

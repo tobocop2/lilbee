@@ -27,10 +27,13 @@ from textual.widgets import Label, Static
 
 from lilbee.app import engine_service
 from lilbee.app.placement import (
+    PlacementChangedError,
+    PlacementDraft,
     PlacementRefusal,
     get_placement,
     known_gpus,
     preview_placement,
+    refresh_saved_placement,
     set_placement,
     wait_chat_ready,
 )
@@ -370,9 +373,10 @@ class FleetBody(MountWhenAttached, Widget):
         self._edits: dict[WorkerRole, _RoleEdit] = {}
         self._device_indices: tuple[int, ...] = ()
         self._view_manual = False
-        self._named: Mapping[WorkerRole, RolePlacement] = {}
-        # True once the user presses a choice; a preview keeps it, a saved view clears it.
-        self._chose = False
+        # The saved entries the screen loaded, and the rows the user pressed since. A
+        # preview keeps both; a saved view replaces them.
+        self._loaded: Mapping[WorkerRole, RolePlacement] = {}
+        self._touched: dict[WorkerRole, _RoleEdit] = {}
         self._page = 0
         # The header cell and the role toggles of each card; a page shows some of the cards.
         self._card_cells: dict[int, list[Label | FleetPill]] = {}
@@ -531,6 +535,7 @@ class FleetBody(MountWhenAttached, Widget):
         subprocess on a cold cache -- too slow for the event loop.
         """
         try:
+            refresh_saved_placement()
             view = get_placement()
         except Exception as exc:
             log.debug("Failed to load placement", exc_info=True)
@@ -547,15 +552,15 @@ class FleetBody(MountWhenAttached, Widget):
 
     def _render_saved(self, view: PlacementView) -> None:
         """Render the saved placement; no press applies to it."""
-        self._chose = False
+        self._loaded = _named_entries(view)
+        self._touched = {}
         self._render_view(view)
 
     def _render_view(self, view: PlacementView) -> None:
         """Reset the widget (title, live table, editor) from a resolved placement view."""
         self._view_manual = view.manual
         self._device_indices = tuple(g.index for g in view.gpus)
-        self._named = _named_entries(view)
-        edits = _edits_from_view(view, self._named)
+        edits = _edits_from_view(view, _named_entries(view))
         # Rows render in _EDITOR_ROLE_ORDER; any role beyond it keeps plan order.
         self._edits = {role: edits.pop(role) for role in _EDITOR_ROLE_ORDER if role in edits}
         self._edits.update(edits)
@@ -739,62 +744,44 @@ class FleetBody(MountWhenAttached, Widget):
 
     # -- editor state ----------------------------------------------------
 
-    def _entries_with_no_row(self) -> dict[WorkerRole, RolePlacement]:
-        """The named entries of roles that the editor shows no row for."""
-        return {role: entry for role, entry in self._named.items() if role not in self._edits}
+    def _draft(self) -> PlacementDraft:
+        """The rows the user pressed, to lay on the saved placement.
 
-    def _spec_from_editor(self) -> PlacementSpec | None:
-        """Build a PlacementSpec from the editor; None when nothing is configured.
-
-        An entry with no row goes into the spec unchanged.
+        Raises PlacementError for a row that cannot be saved as it stands.
         """
-        roles = self._entries_with_no_row()
-        if not self._edits and not roles:
-            return None
-        for edit in self._edits.values():
-            if edit.refuses_replicas and edit.replicas > (edit.plan_replicas or 1):
-                raise PlacementError(msg.FLEET_AUTO_ROW_REPLICAS.format(role=edit.role.value))
-            if edit.planned:
-                roles[edit.role] = RolePlacement(devices=(), target=RoleTarget.AUTO)
-                continue
-            if edit.target in _TARGET_CHOICES:
-                replicas = edit.replicas if edit.target is RoleTarget.CPU else 1
-                roles[edit.role] = RolePlacement(devices=(), replicas=replicas, target=edit.target)
-                continue
-            if not edit.devices:
-                raise PlacementError(f"{edit.role.value} needs at least one GPU")
-            devices = tuple(sorted(edit.devices))
-            # Keep a loaded manual split only while it still matches the device set;
-            # a stale-length split would be rejected by the spec validator.
-            split = (
-                edit.tensor_split
-                if edit.tensor_split and len(edit.tensor_split) == len(devices)
-                else None
-            )
-            roles[edit.role] = RolePlacement(
-                devices=devices, replicas=edit.replicas, tensor_split=split, target=edit.target
-            )
-        spec = PlacementSpec(roles=roles)
-        normalize_placement(spec)
-        return spec
+        changed = {role: self._entry_of(edit) for role, edit in self._touched.items()}
+        normalize_placement(PlacementSpec(roles=changed))
+        released = frozenset(role for role, edit in self._touched.items() if edit.planned)
+        return PlacementDraft(self._loaded, changed, released, tuple(self._edits))
 
-    def _spec_to_send(self) -> PlacementSpec | None:
-        """The editor's spec, or None for the automatic plan.
-
-        A card that the plan shows is not a choice: with no named entry and no press,
-        the plan stays automatic.
-        """
-        if not self._named and not self._chose:
-            return None
-        planned = all(edit.planned for edit in self._edits.values())
-        if planned and not self._entries_with_no_row():
-            return None
-        return self._spec_from_editor()
+    def _entry_of(self, edit: _RoleEdit) -> RolePlacement:
+        """The placement entry that the row *edit* stands for."""
+        if edit.refuses_replicas and edit.replicas > (edit.plan_replicas or 1):
+            raise PlacementError(msg.FLEET_AUTO_ROW_REPLICAS.format(role=edit.role.value))
+        if edit.planned:
+            return RolePlacement(devices=(), target=RoleTarget.AUTO)
+        if edit.target in _TARGET_CHOICES:
+            replicas = edit.replicas if edit.target is RoleTarget.CPU else 1
+            return RolePlacement(devices=(), replicas=replicas, target=edit.target)
+        if not edit.devices:
+            raise PlacementError(f"{edit.role.value} needs at least one GPU")
+        devices = tuple(sorted(edit.devices))
+        # Keep a loaded manual split only while it still matches the device set;
+        # a stale-length split would be rejected by the spec validator.
+        split = (
+            edit.tensor_split
+            if edit.tensor_split and len(edit.tensor_split) == len(devices)
+            else None
+        )
+        return RolePlacement(
+            devices=devices, replicas=edit.replicas, tensor_split=split, target=edit.target
+        )
 
     def _choose_target(self, key: str) -> None:
         """Toggle the cpu or auto choice named by *key* (``role-target``) on its role."""
         role_value, target_value = key.rsplit("-", 1)
         edit = self._edits[WorkerRole(role_value)]
+        self._touched[edit.role] = edit
         chosen = RoleTarget(target_value)
         edit.planned = False
         edit.target = None if edit.target is chosen else chosen
@@ -827,6 +814,7 @@ class FleetBody(MountWhenAttached, Widget):
         role_value, idx_str = key.rsplit("-", 1)
         role = WorkerRole(role_value)
         edit = self._edits[role]
+        self._touched[role] = edit
         idx = int(idx_str)
         edit.planned = False
         # A card the machine no longer has cannot stay beside the one just picked.
@@ -874,10 +862,10 @@ class FleetBody(MountWhenAttached, Widget):
             if not edit.step_replicas(1 if op == "inc" else -1):
                 self.notify(msg.FLEET_AUTO_ROW_REPLICAS.format(role=role.value), severity="warning")
                 return
+            self._touched[role] = edit
             self._repaint_row(edit)
         else:
             return
-        self._chose = True
         self._refresh_title(dirty=True)
 
     # -- actions ---------------------------------------------------------
@@ -885,17 +873,20 @@ class FleetBody(MountWhenAttached, Widget):
     def action_preview(self) -> None:
         """Resolve the edited placement against the hardware without applying it."""
         try:
-            spec = self._spec_to_send()
+            draft = self._draft()
         except PlacementError as exc:
             self.notify(str(exc), severity="error")
             return
-        self._preview_worker(spec)
+        self._preview_worker(draft)
 
     @work(thread=True, exit_on_error=False)
-    def _preview_worker(self, spec: PlacementSpec | None) -> None:
+    def _preview_worker(self, draft: PlacementDraft) -> None:
         try:
-            view = preview_placement(spec)
+            view = preview_placement(draft.onto_saved())
             call_from_thread(self, self._render_preview, view)
+        except PlacementChangedError as exc:
+            call_from_thread(self, self.notify, str(exc), severity="error")
+            call_from_thread(self, self._load_worker)
         except Exception as exc:
             call_from_thread(self, self.notify, str(exc), severity="error")
 
@@ -915,16 +906,16 @@ class FleetBody(MountWhenAttached, Widget):
         if self.applying:
             return
         try:
-            spec = self._spec_to_send()
+            draft = self._draft()
         except PlacementError as exc:
             self.notify(str(exc), severity="error")
             return
         self.applying = True
-        self._apply_worker(spec)
+        self._apply_worker(draft)
 
     @work(thread=True, exit_on_error=False)
-    def _apply_worker(self, spec: PlacementSpec | None) -> None:
-        self._change_placement(lambda: set_placement(spec))
+    def _apply_worker(self, draft: PlacementDraft) -> None:
+        self._change_placement(lambda: set_placement(*draft.onto_saved_for_write()))
 
     def action_clear(self) -> None:
         """Restore automatic placement."""
@@ -959,6 +950,7 @@ class FleetBody(MountWhenAttached, Widget):
             error = str(exc)
         try:
             if view is None:
+                refresh_saved_placement()
                 view = get_placement()
             call_from_thread(self, self._render_saved, view)
         except Exception as exc:

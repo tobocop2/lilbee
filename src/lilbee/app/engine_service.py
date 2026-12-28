@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
@@ -22,6 +23,7 @@ from lilbee.app.engine_choice import (
     resolve_engines,
     stored_choices,
 )
+from lilbee.app.placement import PLACEMENT_READ_ERRORS, get_planned_placement
 from lilbee.app.services import Services, _new_store, peek_services
 from lilbee.catalog import runnable
 from lilbee.catalog.download import retry_reporter
@@ -1316,9 +1318,18 @@ def _require_canary(adapter: EngineAdapter, role: WorkerRole, model: str) -> Non
 
 
 def _placed_target(role: WorkerRole) -> RoleTarget:
-    """The device kind the placement names for *role*; the CPU when it names none."""
+    """The device kind the placement gives *role*; the CPU when it has no entry.
+
+    An auto entry gives the target of the planned instance, or auto when there is none.
+    """
     entry = PlacementSpec.from_json(cfg.placement).roles.get(role) if cfg.placement else None
-    return RoleTarget.CPU if entry is None else entry.device_target
+    if entry is None:
+        return RoleTarget.CPU
+    if entry.device_target is RoleTarget.AUTO:
+        with contextlib.suppress(*PLACEMENT_READ_ERRORS):
+            planned = get_planned_placement().roles
+            return next((view.target for view in planned if view.role is role), RoleTarget.AUTO)
+    return entry.device_target
 
 
 def use(model: str, name: str, confirmed: bool = False) -> str:
