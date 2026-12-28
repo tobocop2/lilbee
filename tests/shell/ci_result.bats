@@ -227,8 +227,13 @@ path_group() {
   [[ "$output" == *"apt-get install -y tmux"* ]]
   run yq -r "${job} | select(.name == \"Run the recorded scenarios\") | .run + \"|\" + .env.LANG" "${CI}"
   [ "$output" = "make test-e2e-recorded|C.UTF-8" ]
+  # A skipped or forgiven run step would leave the job green.
+  run yq -r "${job} | select(.name == \"Run the recorded scenarios\") | has(\"if\") or has(\"continue-on-error\")" "${CI}"
+  [ "$output" = "false" ]
+  run yq -r "${job} | select(.name == \"Run the recorded scenarios\") | .[\"timeout-minutes\"]" "${CI}"
+  [ "$output" = "25" ]
   run grep -A1 '^test-e2e-recorded:' "${REPO_ROOT}/Makefile"
-  [[ "$output" == *"LILBEE_E2E_INSTALL=source"*"-m recorded_hub"* ]]
+  [[ "$output" == *"LILBEE_E2E_INSTALL=source LILBEE_E2E_REQUIRE_PASS=1"*"-m recorded_hub"* ]]
 }
 
 # GitHub runs none of these on a pull request that could show the race, so the option is pinned.

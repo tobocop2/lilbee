@@ -354,6 +354,13 @@ def test_the_recorded_hub_mark_follows_what_a_scenario_is() -> None:
     assert not any(marked(cell) for cell in cells)
 
 
+@pytest.mark.parametrize("recorded", [pytest.param(True, marks=pytest.mark.recorded_hub), False])
+def test_only_a_recorded_scenario_sees_the_engines_of_the_checkout(recorded: bool) -> None:
+    wheel = importlib.util.find_spec("lilbee_engine_llama_cpp") is not None
+    hidden = "engine-free-pythonpath" in os.environ.get("PYTHONPATH", "")
+    assert hidden is (wheel and not recorded)
+
+
 @pytest.mark.parametrize(
     ("scenario_id", "isolated"), [("tui-pickers:model-bar-and-picker", True), ("live", False)]
 )

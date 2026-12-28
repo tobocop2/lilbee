@@ -308,8 +308,8 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     # The runner of the integration cells on Linux, so the engine cache key is theirs.
     runs-on: ubuntu-22.04
-    # An engine that no mirror holds builds here first.
-    timeout-minutes: 90
+    # An engine that no mirror holds builds here first, and leaves room for the run.
+    timeout-minutes: 110
     steps:
       - uses: actions/checkout@v7
 
@@ -338,6 +338,8 @@ jobs:
         run: command -v tmux || { sudo apt-get update && sudo apt-get install -y tmux; }
 
       - name: Run the recorded scenarios
+        # A hang ends in this step, by name, and not at the limit of the job.
+        timeout-minutes: 25
         run: make test-e2e-recorded
         env:
           LANG: C.UTF-8

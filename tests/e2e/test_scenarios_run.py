@@ -80,6 +80,8 @@ def _install() -> Install:
     if kind == "frozen":
         # Resolved: the driver starts the executable from the data folder.
         return Install.frozen(Path(os.environ[FROZEN_ENV]).resolve())
+    if kind:
+        pytest.fail(f"{INSTALL_ENV} is {kind!r}; set it to source or frozen", pytrace=False)
     pytest.skip(f"set {INSTALL_ENV} to source or frozen to run the scenarios")
 
 

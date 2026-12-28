@@ -805,14 +805,16 @@ def _sealed_engine_resolution(request, monkeypatch, _engine_free_path, _engine_f
     on PYTHONPATH), and in shutil.which for this process. A test that needs a binary
     plants its own (a tmp-file ``cfg.llama_server_path``, a fake
     ``lilbee_engine_llama_cpp``, or a ``shutil.which`` patch) or uses
-    ``@pytest.mark.real_engine_resolution``.
+    ``@pytest.mark.real_engine_resolution``. A recorded scenario keeps the wheel with its
+    engines, because it tests the engine of this checkout.
     """
-    if "real_engine_resolution" in {m.name for m in request.node.iter_markers()}:
+    markers = {m.name for m in request.node.iter_markers()}
+    if "real_engine_resolution" in markers:
         return
     monkeypatch.setattr(cfg, "llama_server_path", "")
     monkeypatch.delenv("LILBEE_LLAMA_SERVER_PATH", raising=False)
     monkeypatch.setenv("PATH", _engine_free_path)
-    if _engine_free_pythonpath is not None:
+    if _engine_free_pythonpath is not None and "recorded_hub" not in markers:
         inherited = os.environ.get("PYTHONPATH")
         monkeypatch.setenv(
             "PYTHONPATH", os.pathsep.join(filter(None, [_engine_free_pythonpath, inherited]))
