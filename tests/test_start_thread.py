@@ -10,7 +10,7 @@ from collections.abc import Callable
 import pytest
 
 from lilbee import parent_monitor
-from lilbee.runtime import asyncio_loop
+from lilbee.runtime import asyncio_loop, stop_watch
 from lilbee.runtime.cancellation import SignalFlag
 from lilbee.runtime.stop_watch import StopActions, StopWatch
 
@@ -85,6 +85,27 @@ def test_a_stop_raised_during_a_thread_start_leaves_after_the_start(
     started[0].join(timeout=5)
     assert not started[0].is_alive()
     assert asyncio_loop.hold_exit(SystemExit(1)) is False
+
+
+def test_a_stop_before_the_stop_watch_starts_leaves_without_a_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A signal can raise before the start is held, so no thread will ever end the watch."""
+
+    def stopped(thread: threading.Thread) -> None:
+        raise SystemExit(143)
+
+    loop = asyncio.new_event_loop()
+    try:
+        watch = StopWatch(loop, (), _NO_ACTIONS, 1.0, None)
+        monkeypatch.setattr(stop_watch, "start_thread", stopped)
+        monkeypatch.setattr(watch._ended, "wait", lambda: pytest.fail("waits for no thread"))
+        with pytest.raises(SystemExit) as raised, watch.running():
+            pass
+    finally:
+        loop.close()
+
+    assert raised.value.code == 143
 
 
 def test_a_thread_start_off_the_main_thread_holds_no_exit(monkeypatch: pytest.MonkeyPatch) -> None:

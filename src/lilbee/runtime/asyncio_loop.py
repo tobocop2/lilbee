@@ -505,7 +505,8 @@ def start_thread(thread: threading.Thread) -> None:
 
     A raise inside ``Thread.start`` leaves a lock of the threading module released, and
     the RuntimeError of that lock replaces the exit. Handlers run on the main thread
-    only, so another thread starts *thread* at once.
+    only, so another thread starts *thread* at once. An exit raised before the start
+    leaves *thread* unstarted, so a caller's cleanup must not need it.
     """
     if threading.current_thread() is not threading.main_thread():
         thread.start()

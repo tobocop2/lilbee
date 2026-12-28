@@ -1671,6 +1671,8 @@ def build():
     sys.stderr.flush()
     if MODE == "fail":
         raise RuntimeError("no model installed")
+    if MODE.startswith("watch-"):
+        return
     if MODE.isdigit():
         # The signal lands just before a blocking call of the load. The C raise does not
         # run Python's handler (os.kill does), and no bytecode runs before the sleep.
@@ -1685,6 +1687,12 @@ def at_the_reacquire(frame, event, arg):
         sys.stderr.write("IN-THE-START\\n")
         signal.raise_signal(int(MODE.removeprefix("start-")))
     return at_the_reacquire
+def before_the_watch(frame, event, arg):
+    # The signal lands before the stop watch's thread start is held.
+    if frame.f_code.co_name == "start_thread" and frame.f_locals["thread"].name == "stop-watch":
+        sys.settrace(None)
+        sys.stderr.write("BEFORE-THE-WATCH\\n")
+        signal.raise_signal(int(MODE.removeprefix("watch-")))
 def trace(frame, event, arg):
     if frame.f_code is threading.Condition.wait.__code__:
         start = frame.f_back.f_back
@@ -1697,6 +1705,8 @@ sys.argv = ["lilbee", COMMAND]
 from lilbee.runtime.launcher import main
 if MODE.startswith("start-"):
     sys.settrace(trace)
+if MODE.startswith("watch-"):
+    sys.settrace(before_the_watch)
 main()
 """
 
@@ -1783,6 +1793,21 @@ class TestMcpProcessBuild:
         assert server.returncode == 128 + sig, err.decode()
         assert "Traceback" not in err.decode()
         assert err.decode().count("A stop arrived during the services build") == 1
+
+    @pytest.mark.parametrize("command", ["mcp", "acp"])
+    @pytest.mark.parametrize("name", ["SIGINT", "SIGTERM", "SIGHUP"])
+    def test_a_stop_before_the_stop_watch_starts_ends_the_server(self, tmp_path, name, command):
+        sig = getattr(signal, name)
+        server = self._start(tmp_path, f"watch-{int(sig)}", command)
+        try:
+            _, err = server.communicate(timeout=_BUILD_STOP_TIMEOUT_S)
+        finally:
+            if server.poll() is None:
+                server.kill()
+                server.wait()
+        assert "BEFORE-THE-WATCH" in err.decode(), err.decode()
+        assert server.returncode == 128 + sig, err.decode()
+        assert "Traceback" not in err.decode()
 
 
 class TestAddWithUrls:
