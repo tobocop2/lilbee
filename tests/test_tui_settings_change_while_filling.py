@@ -107,18 +107,35 @@ async def _until(condition: Callable[[], bool], what: str) -> None:
         await asyncio.sleep(0.02)
 
 
+class _LastInOrder(set[str]):
+    """A set of changed keys that yields *last* after every other key."""
+
+    def __init__(self, last: str) -> None:
+        super().__init__()
+        self._last = last
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(sorted(super().__iter__(), key=lambda key: key == self._last))
+
+
 async def _change(app: App, key: str, value: str) -> None:
     """Change a setting, and return once the Settings screen has acted on it."""
+    await _change_together(app, {key: value})
+
+
+async def _change_together(app: App, changes: dict[str, str]) -> None:
+    """Change settings in one step, and return once the Settings screen has acted on them."""
     screen = app.screen
     acted = asyncio.Event()
 
     def apply() -> None:
-        assert app.set_setting(key, value, ask_rebuild=False)
+        for key, value in changes.items():
+            assert app.set_setting(key, value, ask_rebuild=False)
         # The screen takes the change first, then queues its repaint ahead of this mark.
         screen.call_next(screen.call_after_refresh, acted.set)
 
     app.call_later(apply)
-    await _within_reach(acted, f"the screen never acted on the change of {key}")
+    await _within_reach(acted, f"the screen never acted on the change of {list(changes)}")
 
 
 def _open(app: App, pane_id: str) -> None:
@@ -255,6 +272,31 @@ async def test_a_second_tab_opened_during_a_fill_takes_the_changes(
                 "the released tab never showed the change while the other filled",
             )
             holds[1].release.set()
+            await _shows(pilot, screen, {"theme": theme, key: value})
+
+
+async def test_one_change_of_a_filled_and_a_filling_tab_repaints_the_filled_row() -> None:
+    theme = _other_themes()[0]
+    hold = _dropdown_of("theme")
+    app = LazySettingsTestApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await settle_workers(pilot)
+        screen = app.screen
+        panes = screen._pane_ids
+        pane_id, key, value = _dropdown_setting(screen, panes[panes.index(_PANE) + 1 :])
+        _open(app, pane_id)
+        await _shows(pilot, screen, {})
+        with _held_compose(hold):
+            _open(app, _PANE)
+            await _within_reach(hold.entered, "the held widget never composed")
+            # The repaint takes the key of the filling tab first.
+            screen._stale_source_keys = _LastInOrder(key)
+            await _change_together(app, {"theme": theme, key: value})
+            await _until(
+                lambda: _rows_show(screen, {key: value}),
+                "the filled tab never showed its change",
+            )
+            hold.release.set()
             await _shows(pilot, screen, {"theme": theme, key: value})
 
 

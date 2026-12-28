@@ -350,6 +350,23 @@ async def test_the_preferred_engine_keeps_a_stored_value_that_has_no_build(
         assert select.value == "mlx"
 
 
+async def test_the_engine_list_is_read_off_the_ui_thread(
+    service: _Rows, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    readers: list[int] = []
+
+    def rows(*_a: object, **_k: object) -> list[EngineRow]:
+        readers.append(threading.get_ident())
+        return list(service.rows)
+
+    monkeypatch.setattr(engine_service, "engine_rows", rows)
+    app = _SettingsApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await _open_engines(app, pilot)
+        assert readers
+        assert threading.get_ident() not in readers
+
+
 async def test_an_older_read_that_ends_late_is_not_shown(
     service: _Rows, monkeypatch: pytest.MonkeyPatch
 ) -> None:
