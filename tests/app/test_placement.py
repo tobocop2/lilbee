@@ -810,3 +810,10 @@ def test_chat_warm_in_flight_reads_the_tracker_and_the_pending_flag(
 def test_chat_warm_in_flight_false_without_services(monkeypatch):
     monkeypatch.setattr(app_placement, "peek_services", lambda: None)
     assert app_placement.chat_warm_in_flight() is False
+
+
+def test_preview_refuses_a_spec_that_does_not_read_back(monkeypatch):
+    monkeypatch.setattr(app_placement, "resolve_placement_plan", lambda spec, **_kw: _resolved())
+    split = RolePlacement(devices=(0,), tensor_split=(1, 1))
+    with pytest.raises(PlacementError, match="tensor_split"):
+        app_placement.preview_placement(PlacementSpec({WorkerRole.CHAT: split}))
