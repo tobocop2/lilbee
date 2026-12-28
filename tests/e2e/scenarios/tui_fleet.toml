@@ -24,9 +24,18 @@ size = [120, 36]
 [scenario.steps.expect]
 screen_contains = ["Catalog", "Fleet"]
 
+# A view command given while a view opens replaces the one that waits, so open Tasks first:
+# the back keys below return to it.
 [[scenario.steps]]
 kind = "tui"
-keys = ["Escape", "]", "]", "]", "]", "]"]
+keys = ["Escape", "]", "]", "]", "]"]
+wait_for = "Background Tasks"
+[scenario.steps.expect]
+screen_contains = ["Background Tasks"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["]"]
 wait_for = "Placement  manual"
 [scenario.steps.expect]
 screen_contains = ["Placement  manual", "Preview", "Apply", "Auto"]

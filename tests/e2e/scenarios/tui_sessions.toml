@@ -119,9 +119,18 @@ wait_for = "The keeper writes it each night."
 screen_contains = ["Who keeps the lighthouse log?", "The keeper writes it each night."]
 screen_not_contains = ["Filter conversations…"]
 
+# A view command given while a view opens replaces the one that waits, so open Fleet first:
+# the back key below returns to it.
 [[scenario.steps]]
 kind = "tui"
-keys = ["Escape", "]", "]", "]", "]", "]", "]"]
+keys = ["Escape", "]", "]", "]", "]", "]"]
+wait_for = "Placement"
+[scenario.steps.expect]
+screen_contains = ["Placement"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["]"]
 wait_for = "Filter conversations…"
 [scenario.steps.expect]
 screen_contains = ["Filter conversations…"]

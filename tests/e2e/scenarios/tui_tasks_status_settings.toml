@@ -87,7 +87,8 @@ screen_not_contains = ["Background Tasks"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["i", "literal:/status", "Enter"]
-wait_for = "Data dir"
+# The lower sections mount after the first one, and the keys below scroll to them.
+wait_for = "Embed arch"
 [scenario.steps.expect]
 screen_contains = ["Data dir", "Chat model"]
 
