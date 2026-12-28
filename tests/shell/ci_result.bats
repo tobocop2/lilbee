@@ -219,6 +219,29 @@ path_group() {
   [ "$output" = "\${{ runner.os == 'Linux' && '1' || '' }}" ]
 }
 
+@test "the recorded scenario job fills the browser folder before the run reads it" {
+  local job='.jobs["e2e-recorded"].steps[]'
+  local folder='${{ github.workspace }}/.playwright-browsers'
+  run yq -r "${job} | .name | select(. == \"Download the headless Chromium\" or . == \"Run the recorded scenarios\")" "${CI}"
+  [ "$output" = $'Download the headless Chromium\nRun the recorded scenarios' ]
+  run yq -r "${job} | select(.name == \"Download the headless Chromium\") | .run + \"|\" + .env.PLAYWRIGHT_BROWSERS_PATH" "${CI}"
+  [ "$output" = "uv run lilbee setup crawler|${folder}" ]
+  run yq -r "${job} | select(.name == \"Run the recorded scenarios\") | .env.PLAYWRIGHT_BROWSERS_PATH" "${CI}"
+  [ "$output" = "${folder}" ]
+  run yq -r "${job} | select(.name == \"Download the headless Chromium\") | (has(\"if\") or has(\"continue-on-error\"))" "${CI}"
+  [ "$output" = "false" ]
+  run yq -r "${job} | select(.id == \"pw-cache\") | .with.key + \"|\" + .with.path" "${CI}"
+  [ "$output" = "playwright-\${{ runner.os }}-headless-shell-\${{ steps.pw-rev.outputs.revision }}|${folder}" ]
+}
+
+@test "the recorded scenario job and its engine step can neither be skipped nor forgiven" {
+  run yq -r '.jobs["e2e-recorded"] | has("continue-on-error")' "${CI}"
+  [ "$output" = "false" ]
+  # A skipped engine step leaves lilbee to download an engine, and the job would pass on it.
+  run yq -r '.jobs["e2e-recorded"].steps[] | select(.uses == "./.github/actions/bundle-llama-server") | (has("if") or has("continue-on-error"))' "${CI}"
+  [ "$output" = "false" ]
+}
+
 @test "the recorded scenario job installs the engine and tmux and runs the make target in UTF-8" {
   local job='.jobs["e2e-recorded"].steps[]'
   run yq -r "${job} | select(.uses == \"./.github/actions/bundle-llama-server\") | .with.backend" "${CI}"

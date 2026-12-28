@@ -142,8 +142,8 @@ test-presets:
 	uv run pytest tests/integration/test_preset_fixtures.py -v $(XDIST)
 
 # The scenarios that replay recorded Hub answers, against this checkout. They need tmux and a UTF-8
-# locale; with no llama.cpp engine in the venv, lilbee downloads one. LILBEE_E2E_SCENARIO narrows
-# the run; LILBEE_E2E_HUB_RECORD=1 records what is missing. The run fails when no scenario passes.
+# locale; with no llama.cpp engine in the venv, lilbee downloads one, and with no headless Chromium,
+# the crawler setup scenario downloads it. LILBEE_E2E_SCENARIO narrows the run; LILBEE_E2E_HUB_RECORD=1 records what is missing. The run fails when no scenario passes.
 test-e2e-recorded:
 	LILBEE_E2E_INSTALL=source LILBEE_E2E_REQUIRE_PASS=1 uv run pytest tests/e2e/test_scenarios_run.py -m recorded_hub -v -rs --durations=15 $(XDIST)
 
