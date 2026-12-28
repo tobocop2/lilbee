@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import unicodedata
 from collections.abc import Iterator
+from importlib.metadata import entry_points
 
 import pytest
 from hypothesis import given, settings
@@ -13,7 +16,7 @@ from markdown_it.rules_core import StateCore
 from markdown_it.token import Token
 
 from lilbee.catalog import card_text
-from lilbee.catalog.card_text import bound_blocks, clean_card, clean_line
+from lilbee.catalog.card_text import bound_blocks, clean_card, clean_line, clean_value
 
 
 @pytest.mark.parametrize(
@@ -405,3 +408,76 @@ def test_a_summary_that_turns_live_when_joined_is_one_code_span() -> None:
     shown = clean_line(card)
     assert shown == "`` x ~~~a` ~~~ ``"
     assert _live(shown) == []
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["Qwen2.5-7B-Instruct-Q4_K_M.gguf", "org/repo__x__/model*.gguf", "a `b` [c] 1. d", ""],
+)
+def test_a_plain_name_is_not_rewritten(name: str) -> None:
+    assert clean_value(name) == name
+
+
+@settings(max_examples=500, deadline=None)
+@given(st.lists(st.sampled_from(_PIECES), max_size=12).map("".join))
+def test_a_name_holds_nothing_live_and_nothing_unseen(name: str) -> None:
+    shown = clean_value(name)
+    assert _live(shown) == []
+    assert _unseen(shown) == []
+    assert "\n" not in shown
+
+
+# A compiled executable cannot read the plugin registry of the writer.
+_NO_REGISTRY = """
+import importlib.metadata as metadata
+
+real = metadata.entry_points
+
+def refuse(**params):
+    if params.get("group", "").startswith("mdformat"):
+        raise AssertionError("the plugin registry was read")
+    return real(**params)
+
+metadata.entry_points = refuse
+from lilbee.catalog.card_text import clean_card
+
+assert clean_card("| a |\\n|---|\\n| <img src=x>b |\\n\\n~~c~~")
+"""
+
+
+def test_cleaning_a_card_reads_no_plugin_registry() -> None:
+    run = subprocess.run(
+        [sys.executable, "-c", _NO_REGISTRY], capture_output=True, encoding="utf-8"
+    )
+    assert run.returncode == 0, run.stderr
+
+
+def test_the_writer_uses_the_plugins_that_the_package_registers() -> None:
+    registered = entry_points(group="mdformat.parser_extension")
+    loaded = [registered[name].load() for name in ("gfm", "tables")]
+    assert card_text._RENDER_OPTIONS["parser_extension"] == loaded
+
+
+@pytest.mark.parametrize(
+    ("words", "span"),
+    [
+        ("a b", "`a b`"),
+        ("a`b", "`` a`b ``"),
+        ("a``b`c", "``` a``b`c ```"),
+    ],
+)
+def test_a_code_span_has_a_fence_longer_than_any_run_inside(words: str, span: str) -> None:
+    assert card_text.code_span(words) == span
+
+
+@pytest.mark.parametrize(
+    ("text", "left"),
+    [
+        ("<!--x-->a", "a"),
+        ("<!--1-->a<!--2-->b<!--c", "ab<!--c"),
+        ("-->a<!--b-->c", "-->ac"),
+        ("a<!-->b", "ab"),
+    ],
+)
+def test_each_closed_span_goes_and_an_open_one_stays(text: str, left: str) -> None:
+    assert card_text._without_span(text, "<!--", "-->") == left

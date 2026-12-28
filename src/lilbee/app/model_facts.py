@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from lilbee.app import engine_service
 from lilbee.app.engine_choice import engine_for_ref
 from lilbee.app.model_description import hub_repo
-from lilbee.catalog.card_text import clean_line
+from lilbee.catalog.card_text import clean_line, clean_value
 from lilbee.catalog.formatting import clean_display_name, derive_param_count, extract_quant
 from lilbee.catalog.hf_client import hub_page_url
 from lilbee.catalog.refs import canonical_ref, parse_model_ref
@@ -95,7 +95,19 @@ def model_facts(
     # A server model runs in that server, so no engine here loads it.
     if remote is None and (repo or routes_to_native_model(ref, read_presets=True)):
         _fill_engines(facts)
+    _clean_values(facts)
     return facts
+
+
+def _clean_values(facts: ModelFacts) -> None:
+    """Clean each string that a publisher or a server can set."""
+    facts.ref = clean_value(facts.ref)
+    facts.name = clean_value(facts.name)
+    facts.parameters = clean_value(facts.parameters)
+    facts.quantization = clean_value(facts.quantization)
+    facts.file = clean_value(facts.file)
+    facts.link = clean_value(facts.link)
+    facts.engine_problem = clean_value(facts.engine_problem)
 
 
 def _fill_from_listing(facts: ModelFacts, known: CatalogModel) -> None:

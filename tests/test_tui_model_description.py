@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 import unicodedata
+from dataclasses import replace
 
 import pytest
 from markdown_it import MarkdownIt
@@ -360,3 +361,22 @@ async def test_the_window_draws_with_the_parser_that_checks_the_text(
     async with _Host(_row()).run_test(size=(112, 40)) as pilot:
         await _loaded(pilot)
         assert len(built) >= 2
+
+
+_HOSTILE = "a`<tp:%1B]0;PWNED%07>\x1b]52;c;eA==\x07\u202e<img src=x>b"
+
+
+async def test_a_hostile_name_and_file_write_no_control_sequence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _reads(monkeypatch, ModelDescription(state=DescriptionState.NONE))
+    row = replace(_row(f"acme/model-GGUF/{_HOSTILE}.gguf"), name=_HOSTILE)
+    async with _Host(row).run_test(size=(112, 40)) as pilot:
+        await _loaded(pilot)
+        written = "".join(
+            strip.render(pilot.app.console)
+            for strip in pilot.app.screen._compositor.render_strips()
+        )
+        assert "GGUF file" in written
+        assert "\x1b]" not in written
+        assert "\u202e" not in written

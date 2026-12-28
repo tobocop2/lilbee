@@ -21,7 +21,7 @@ from lilbee.app.model_description import ModelDescription, hub_repo, read_descri
 from lilbee.app.model_facts import ModelFacts, model_facts
 from lilbee.app.services import get_services
 from lilbee.catalog import find_pick
-from lilbee.catalog.card_text import bound_blocks, drawing_parser
+from lilbee.catalog.card_text import bound_blocks, clean_value, code_span, drawing_parser
 from lilbee.catalog.runnable import TASK_ROLE
 from lilbee.catalog.types import DescriptionState, ModelTask
 from lilbee.cli.tui import messages as msg
@@ -114,7 +114,7 @@ def _markdown_parts(facts: ModelFacts) -> tuple[str, str]:
         head.append("**Status:** installed")
     tail: list[str] = []
     if facts.file:
-        tail.append("**GGUF file:** `" + facts.file + "`")
+        tail.append("**GGUF file:** " + code_span(facts.file))
     tail.append("")
     if facts.link:
         tail.append(msg.MODEL_INFO_HF_LINK.format(url=facts.link))
@@ -148,7 +148,7 @@ class ModelInfoModal(Dialog[None]):
         facts = _row_facts(self._row)
         head, tail = _markdown_parts(facts)
         with Vertical(id="info-root"):
-            yield Static(self._row.name, id="info-title", markup=False)
+            yield Static(clean_value(self._row.name), id="info-title", markup=False)
             yield Static(facts.ref, id="info-ref", markup=False)
             with VerticalScroll(id="info-body"):
                 yield Markdown(head, id="info-md", open_links=False, parser_factory=drawing_parser)
@@ -156,7 +156,9 @@ class ModelInfoModal(Dialog[None]):
                 # A server model has no engine of ours to name.
                 engine.display = bool(facts.engine or facts.other_engines or facts.engine_problem)
                 yield engine
-                yield Markdown(tail, id="info-md-tail", open_links=False)
+                yield Markdown(
+                    tail, id="info-md-tail", open_links=False, parser_factory=drawing_parser
+                )
                 if self._repo is not None:
                     yield Static(msg.MODEL_INFO_DESCRIPTION_HEADING, id="info-card-heading")
                     yield Static(msg.MODEL_INFO_DESCRIPTION_LOADING, id="info-card-state")
@@ -244,7 +246,7 @@ class ModelInfoModal(Dialog[None]):
         open_engine_picker(
             self.app,
             title=msg.MODEL_INFO_PICKER_TITLE,
-            subtitle=ref,
+            subtitle=clean_value(ref),
             model=ref,
             current=_current_engine(ref),
             options=engine_service.engine_options(ref, role=_row_role(self._row)),

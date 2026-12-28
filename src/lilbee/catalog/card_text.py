@@ -15,8 +15,11 @@ from typing import Any
 from markdown_it import MarkdownIt
 from markdown_it.rules_core import StateCore
 from markdown_it.token import Token
-from mdformat.plugins import PARSER_EXTENSIONS
 from mdformat.renderer import MDRenderer
+
+# By module, not through the plugin registry, which a compiled executable cannot read.
+from mdformat_gfm import _mdformat_plugin as _gfm_plugin
+from mdformat_gfm import _tables_plugin
 
 # Format controls that emoji sequences and several scripts need between two letters.
 _JOINERS = "\u200c\u200d"
@@ -65,7 +68,7 @@ _DEPTH_LIMIT = 40
 # Cleaned text is cleaned again until it stays the same, at most this often.
 _PASS_LIMIT = 4
 _RENDER_OPTIONS: dict[str, Any] = {
-    "parser_extension": [PARSER_EXTENSIONS["gfm"], PARSER_EXTENSIONS["tables"]],
+    "parser_extension": [_gfm_plugin, _tables_plugin],
     # Padded table cells would make every row as long as the widest one.
     "mdformat": {"wrap": "keep", "number": False, "end_of_line": "lf", "compact_tables": True},
 }
@@ -102,14 +105,22 @@ def clean_line(text: str) -> str:
     tokens = drawing_parser().parse(line)
     if not _holds_removed(tokens):
         return line
-    return _code_span(" ".join(_as_code(tokens).content.split()))
+    return code_span(" ".join(_as_code(tokens).content.split()))
 
 
-def _code_span(words: str) -> str:
+def clean_value(text: str) -> str:
+    """A stranger's name or label as one line with nothing live or unseen."""
+    line = " ".join(_seen(text).split())
+    # A name is not Markdown: only one that holds a removed item is rewritten.
+    return clean_line(line) if _holds_removed(drawing_parser().parse(line)) else line
+
+
+def code_span(words: str) -> str:
     """*words* as one code span, where nothing is live."""
     longest = max(map(len, re.findall("`+", words)), default=0)
     fence = "`" * (longest + 1)
-    return f"{fence} {words} {fence}"
+    pad = " " if "`" in words else ""
+    return f"{fence}{pad}{words}{pad}{fence}"
 
 
 def _drawable(text: str) -> str:

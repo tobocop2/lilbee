@@ -20,13 +20,14 @@ from lilbee.app.model_facts import model_facts
 from lilbee.catalog import CatalogModel
 from lilbee.catalog.hf_client import CardRead, hub_page_url
 from lilbee.catalog.types import DescriptionState, ModelFormat, ModelSource, ModelTask
-from lilbee.cli.model import _render_show
+from lilbee.cli.model import _fact_lines, _render_show
 from lilbee.cli.tui.screens.catalog_utils import catalog_to_row
 from lilbee.cli.tui.screens.model_info import _row_facts
 from lilbee.mcp_server import model_show
 from lilbee.modelhub.model_manager import ModelNotFoundError
 from lilbee.modelhub.model_manager.types import RemoteModel
 from lilbee.providers.fleet.engines.choice import NoEngineError
+from lilbee.providers.model_ref import format_remote_ref
 from lilbee.server import handlers
 
 REPO = "acme/acme-7B-GGUF"
@@ -328,3 +329,155 @@ def test_the_listing_of_installed_and_picked_models_is_cleaned() -> None:
 
 def test_the_window_has_no_engine_for_an_unrouted_preset_ref() -> None:
     assert model_facts("openai/gpt-4").engine is None
+
+
+_HOSTILE = "a`<tp:%1B]0;PWNED%07>\x1b]52;c;eA==\x07\u202e<img src=x>b"
+
+
+@pytest.mark.parametrize("surface", ["tool", "api", "cli"])
+async def test_a_hostile_name_file_and_ref_reach_no_surface(
+    services: MagicMock, installed: list[SimpleNamespace], surface: str
+) -> None:
+    listing = replace(
+        _listing(),
+        hf_repo="acme/" + _HOSTILE,
+        description=_HOSTILE,
+        gguf_filename=_HOSTILE + ".gguf",
+    )
+    services.hf_client.fetch_model.return_value = listing
+    ref = f"{REPO}/{_HOSTILE}.gguf"
+    if surface == "api":
+        shown = await handlers.models_show(ref)
+        assert shown.facts is not None
+        facts = shown.facts
+    elif surface == "tool":
+        facts = facts_mod.ModelFacts(**model_show(ref)["facts"])
+    else:
+        facts = app_models.show_model_data(ref).facts
+        assert facts is not None
+    for value in (facts.ref, facts.name, facts.summary, facts.file, facts.link):
+        assert not [c for c in value if unicodedata.category(c) in ("Cc", "Cf")]
+        tokens = MarkdownIt("gfm-like").parse(value)
+        drawn = [c for t in tokens for c in (t, *(t.children or []))]
+        assert not [t for t in drawn if t.type in ("image", "html_inline", "html_block")]
+        assert not [t for t in drawn if t.type != "inline" and "\x1b" in t.content]
+    assert "PWNED" not in facts.file or "%1B" not in facts.file
+
+
+def test_model_show_draws_a_clean_path_and_keeps_the_real_one_as_data() -> None:
+    path = f"/models/{_HOSTILE}.gguf"
+    entry = replace(_listing(), hf_repo="acme/" + _HOSTILE, gguf_filename=_HOSTILE + ".gguf")
+    data = app_models.ShowModelResult(
+        model=f"{REPO}/{_HOSTILE}.gguf",
+        installed=True,
+        path=path,
+        catalog=app_models.CatalogEntryData.from_catalog_model(entry),
+    )
+    drawn = _render_show(data).plain
+    assert "path:" in drawn
+    assert not [c for c in drawn if c != "\n" and unicodedata.category(c) in ("Cc", "Cf")]
+    assert "<img" not in drawn
+    assert data.model_dump()["path"] == path
+    assert data.model_dump()["catalog"]["gguf_filename"] == _HOSTILE + ".gguf"
+
+
+def test_every_known_fact_has_its_labelled_line() -> None:
+    facts = facts_mod.ModelFacts(
+        ref=REPO,
+        name="Acme 7B",
+        summary="A small model.",
+        task=ModelTask.CHAT,
+        parameters="7B",
+        quantization="Q4_K_M",
+        size_gb=4.1,
+        min_ram_gb=8.0,
+        downloads=12,
+        file=FILE,
+        link=hub_page_url(REPO),
+        engine=EngineOption(name="llama.cpp"),
+        other_engines=[EngineOption(name="other"), EngineOption(name="b")],
+    )
+    assert _fact_lines(facts) == [
+        "  display_name:  Acme 7B",
+        f"  task:          {ModelTask.CHAT}",
+        "  parameters:    7B",
+        "  quantization:  Q4_K_M",
+        "  size_gb:       4.1 (estimated)",
+        "  min_ram_gb:    8.0",
+        "  downloads:     12",
+        f"  file:          {FILE}",
+        f"  link:          {hub_page_url(REPO)}",
+        "  engine:        llama.cpp",
+        "  other_engines: other, b",
+        "  description:   A small model.",
+    ]
+
+
+def test_a_measured_size_and_an_engine_problem_are_stated_as_they_are() -> None:
+    facts = facts_mod.ModelFacts(
+        ref=REPO, name="n", size_gb=2.0, size_estimated=False, engine_problem="no engine here"
+    )
+    assert _fact_lines(facts) == [
+        "  display_name:  n",
+        "  size_gb:       2.0",
+        "  engine:        no engine here",
+    ]
+
+
+def test_a_server_model_named_like_a_hub_repo_gets_no_hub_link() -> None:
+    remote = RemoteModel(name=REPO, task=ModelTask.CHAT, family="", parameter_size="")
+    assert model_facts(REPO, remote=remote).link == ""
+
+
+def test_the_listing_is_asked_for_the_repo_and_the_format(services: MagicMock) -> None:
+    ref = f"{REPO}/{FILE}"
+    services.hf_client.fetch_model.return_value = None
+    app_models._hub_listing(ref)
+    services.hf_client.fetch_model.assert_called_once_with(REPO, app_models.model_format(ref))
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_the_server_row_is_found_by_provider_within_a_time_limit(
+    monkeypatch: pytest.MonkeyPatch, listed: bool
+) -> None:
+    row = RemoteModel(
+        name="qwen3:8b", task=ModelTask.CHAT, family="", parameter_size="", provider="Ollama"
+    )
+    seen: list[object] = []
+
+    def classify(*, timeout: object) -> list[RemoteModel]:
+        seen.append(timeout)
+        return [row] if listed else []
+
+    monkeypatch.setattr("lilbee.modelhub.model_manager.classify_all_remote_models", classify)
+    found = app_models._listed_remote(format_remote_ref(row.name, row.provider))
+    assert found == (row if listed else None)
+    assert seen == [app_models._BACKEND_LIST_TIMEOUT_S]
+
+
+@pytest.mark.parametrize(
+    ("ref", "source"), [(f"{REPO}/{FILE}", ModelSource.NATIVE), ("ghost:latest", None)]
+)
+def test_no_model_server_is_asked_for_a_hub_model_or_an_unknown_one(
+    services: MagicMock, monkeypatch: pytest.MonkeyPatch, ref: str, source: ModelSource | None
+) -> None:
+    asked = MagicMock(return_value=None)
+    monkeypatch.setattr(app_models, "_listed_remote", asked)
+    monkeypatch.setattr(app_models, "read_description", lambda ref: None)
+    services.model_manager.get_source.return_value = source
+    services.hf_client.fetch_model.return_value = None
+    if source is None:
+        with pytest.raises(ModelNotFoundError):
+            app_models.show_model_data(ref)
+    else:
+        app_models.show_model_data(ref)
+    asked.assert_not_called()
+
+
+async def test_the_api_keeps_the_fields_of_the_provider(services: MagicMock) -> None:
+    services.provider.show_model.return_value = {"parameters": "temp 0.7"}
+    services.hf_client.fetch_model.return_value = _listing()
+    answer = await handlers.models_show(REPO)
+    assert answer.facts is not None
+    assert answer.parameters == "temp 0.7"
+    services.provider.show_model.assert_called_once_with(REPO)

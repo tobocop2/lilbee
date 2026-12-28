@@ -8,6 +8,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import httpx2
 import pytest
@@ -312,3 +313,41 @@ def test_the_read_runs_on_a_thread_that_does_not_hold_the_exit(
     _serve(monkeypatch, answer)
     assert read_model_card(REPO).state is DescriptionState.AVAILABLE
     assert daemon == [True]
+
+
+def test_the_read_passes_the_repo_and_the_cancel_check_and_keeps_the_cut_flag() -> None:
+    services = make_mock_services(hf_client=MagicMock())
+    services.hf_client.model_card.return_value = CardRead(DescriptionState.AVAILABLE, "About", True)
+    set_services(services)
+
+    def cancelled() -> bool:
+        return False
+
+    description = read_description(REPO, cancelled=cancelled)
+    services.hf_client.model_card.assert_called_once_with(REPO, cancelled=cancelled)
+    assert description is not None and description.truncated
+
+
+def test_the_client_reads_the_card_of_the_repo_with_the_cancel_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[object] = []
+
+    def read(repo: str, *, cancelled: Callable[[], bool]) -> CardRead:
+        seen.extend([repo, cancelled])
+        return CardRead(DescriptionState.NONE)
+
+    monkeypatch.setattr(hf_client, "read_model_card", read)
+
+    def cancelled() -> bool:
+        return False
+
+    HfClient(cfg).model_card(REPO, cancelled=cancelled)
+    assert seen == [REPO, cancelled]
+
+
+def test_each_step_of_the_read_has_a_time_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = _serve(monkeypatch, _card(b"# Model"))
+    read_model_card(REPO)
+    limit = hf_client._CARD_STEP_TIMEOUT_S
+    assert set(seen[0].extensions["timeout"].values()) == {limit}
