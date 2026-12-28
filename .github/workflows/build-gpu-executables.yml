@@ -60,6 +60,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       cells: ${{ steps.plan.outputs.cells }}
+      commit: ${{ steps.commit.outputs.commit }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -69,6 +70,16 @@ jobs:
         env:
           TAG: ${{ inputs.tag }}
         run: bash scripts/release_channels.sh stable "$TAG"
+      # A dispatch for a tag attaches files of inputs.ref, else of the tag.
+      - name: Record the commit to build
+        id: commit
+        if: inputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ inputs.ref || inputs.tag }}
+        run: |
+          commit=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${REF}" --jq .sha)
+          echo "commit=${commit}" >> "$GITHUB_OUTPUT"
       - name: Select the build cells
         id: plan
         env:
@@ -320,12 +331,21 @@ jobs:
       # cannot serve. A downloader has to make the same call before it has a
       # binary to read, so publish the list beside the binary. Generated from the
       # bundle being shipped, so it cannot describe a different build.
+      - uses: actions/checkout@v7
+        if: inputs.release_tag != '' || inputs.tag != ''
+        with:
+          path: workflow-scripts
+          ref: ${{ github.sha }}
+          sparse-checkout: scripts/require_tag_commit.sh
+          persist-credentials: false
+
       - name: Publish the gfx targets this ROCm build ships kernels for
         if: matrix.backend == 'rocm'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.release_tag || inputs.tag }}
+          BUILT: ${{ needs.plan.outputs.commit || github.sha }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -339,7 +359,9 @@ jobs:
           # host away, so a bundle with no kernels fails the cell instead.
           [ -s "${manifest}" ] || { echo "the bundle carries no rocBLAS kernels" >&2; exit 1; }
           cat "${manifest}"
-          [ -z "${TAG}" ] || gh release upload "${TAG}" "${manifest}" --clobber
+          [ -n "${TAG}" ] || exit 0
+          bash workflow-scripts/scripts/require_tag_commit.sh "$TAG" "$GITHUB_REPOSITORY" "$BUILT"
+          gh release upload "${TAG}" "${manifest}" --clobber
 
       - name: Smoke test
         # GPU cells run on GPU-less runners: the bundled server links the vendor
@@ -385,9 +407,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.release_tag }}
-        run: gh release upload "$TAG" "dist/${{ matrix.asset_name }}" --clobber
+          BUILT: ${{ needs.plan.outputs.commit || github.sha }}
+        run: |
+          bash workflow-scripts/scripts/require_tag_commit.sh "$TAG" "$GITHUB_REPOSITORY" "$BUILT"
+          gh release upload "$TAG" "dist/${{ matrix.asset_name }}" --clobber
 
       # Standalone-dispatch mode: attach to the named release tag directly.
+      - name: Refuse a binary of another commit than the tag
+        if: inputs.tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          BUILT: ${{ needs.plan.outputs.commit || github.sha }}
+        run: bash workflow-scripts/scripts/require_tag_commit.sh "$TAG" "$GITHUB_REPOSITORY" "$BUILT"
+
       - name: Attach binary to release (dispatch mode)
         if: inputs.tag != ''
         uses: softprops/action-gh-release@v3

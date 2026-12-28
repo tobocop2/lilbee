@@ -489,6 +489,12 @@ closure. These rules exist because each one shipped a broken artifact once.
   the dispatcher makes every release unpromotable: the wait loop burns its full
   timeout, then promotion refuses. It also needs a `run-name` carrying
   `${{ inputs.tag }}`, which is how the watcher tells this tag's run from an older one.
+- **A release holds only files of the commit its tag names.** A step that uploads to a
+  release, or promotes a tag, calls `scripts/require_tag_commit.sh` first, in the same
+  step or the step before. It fails when the tag names another commit than the run's, or
+  the release records another commit. A publisher takes its commit from the check at the
+  time it reads the release. `tests/shell/require_tag_commit.bats` runs every such step
+  against a moved tag. The tag can still move in the seconds between the check and the upload.
 - **A failed build cell is retried once, not forever.** `release-selfheal.yml`
   watches every Release candidate run and reruns the failed cells with
   `gh run rerun --failed`, which re-executes the cells that concluded failure or

@@ -35,6 +35,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.info.outputs.tag }}
+      commit: ${{ steps.info.outputs.commit }}
       version: ${{ steps.info.outputs.version }}
       sha_linux: ${{ steps.info.outputs.sha_linux }}
       sha_macos_arm64: ${{ steps.info.outputs.sha_macos_arm64 }}
@@ -77,6 +78,7 @@ jobs:
           set -euo pipefail
           tag="${TAG}"
           version="${tag#v}"
+          commit=$(bash scripts/require_tag_commit.sh "${tag}" "${REPO}")
           gh api "/repos/${REPO}/releases/tags/${tag}" \
             --jq '.assets[] | "\(.name)\t\(.digest|sub("sha256:"; ""))\t\(.size)"' > /tmp/assets.tsv
 
@@ -97,6 +99,7 @@ jobs:
           # and leaves the rest to publish.
           {
             echo "tag=$tag"
+            echo "commit=$commit"
             echo "version=$version"
             echo "sha_linux=$sha_linux"
             echo "sha_macos_arm64=$sha_macos_arm64"
@@ -203,9 +206,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.resolve.outputs.tag }}
+          COMMIT: ${{ needs.resolve.outputs.commit }}
         # Stable asset name so releases/latest/download/lilbee-linux-x86_64.snap works.
         run: |
           cp "${{ steps.build.outputs.snap }}" lilbee-linux-x86_64.snap
+          bash scripts/require_tag_commit.sh "$TAG" "$GITHUB_REPOSITORY" "$COMMIT"
           gh release upload "$TAG" lilbee-linux-x86_64.snap --repo "$GITHUB_REPOSITORY" --clobber
 
   nix-flake:

@@ -3,7 +3,7 @@
 # source-commit-<sha>.txt records the commit of its files. A pre-release is
 # emptied only when such a record names another commit. With no record every file
 # stays. A release that is not a pre-release is not touched.
-# Limit: a publisher of an older run that ends late can still add its file.
+# Every upload and the promotion check the commit again (require_tag_commit.sh).
 # A new release for a promotion carries the source release's notes.
 # Args: tag version repo commit [promoted-from].
 set -euo pipefail

@@ -50,10 +50,21 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       cells: ${{ steps.plan.outputs.cells }}
+      commit: ${{ steps.commit.outputs.commit }}
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref || github.ref }}
+      # A dispatch for a tag attaches files of inputs.ref, else of the tag.
+      - name: Record the commit to build
+        id: commit
+        if: inputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ inputs.ref || inputs.tag }}
+        run: |
+          commit=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${REF}" --jq .sha)
+          echo "commit=${commit}" >> "$GITHUB_OUTPUT"
       - name: Select the build cells
         id: plan
         env:
@@ -210,13 +221,33 @@ jobs:
           path: dist/${{ matrix.asset_name }}
           compression-level: 0
 
+      - uses: actions/checkout@v7
+        if: inputs.release_tag != '' || inputs.tag != ''
+        with:
+          path: workflow-scripts
+          ref: ${{ github.sha }}
+          sparse-checkout: scripts/require_tag_commit.sh
+          persist-credentials: false
+
       - name: Attach binary to the GH pre-release (call mode)
         if: inputs.release_tag != ''
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.release_tag }}
-        run: gh release upload "$TAG" "dist/${{ matrix.asset_name }}" --clobber
+          BUILT: ${{ needs.plan.outputs.commit || github.sha }}
+        run: |
+          bash workflow-scripts/scripts/require_tag_commit.sh "$TAG" "$GITHUB_REPOSITORY" "$BUILT"
+          gh release upload "$TAG" "dist/${{ matrix.asset_name }}" --clobber
+
+      - name: Refuse a binary of another commit than the tag
+        if: inputs.tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          BUILT: ${{ needs.plan.outputs.commit || github.sha }}
+        run: bash workflow-scripts/scripts/require_tag_commit.sh "$TAG" "$GITHUB_REPOSITORY" "$BUILT"
 
       - name: Attach binary to release (dispatch mode)
         if: inputs.tag != ''

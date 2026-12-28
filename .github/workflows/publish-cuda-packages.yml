@@ -25,6 +25,7 @@ jobs:
     outputs:
       stable: ${{ steps.channels.outputs.stable }}
       tag: ${{ steps.info.outputs.tag }}
+      commit: ${{ steps.info.outputs.commit }}
       version: ${{ steps.info.outputs.version }}
       sha_linux_cuda: ${{ steps.info.outputs.sha_linux_cuda }}
     steps:
@@ -44,6 +45,7 @@ jobs:
           set -euo pipefail
           tag="${TAG}"
           version="${tag#v}"
+          commit=$(bash scripts/require_tag_commit.sh "${tag}" "${REPO}")
           gh api "/repos/${REPO}/releases/tags/${tag}" \
             --jq '.assets[] | "\(.name)\t\(.digest|sub("sha256:"; ""))\t\(.size)"' > /tmp/assets.tsv
 
@@ -56,6 +58,7 @@ jobs:
 
           {
             echo "tag=$tag"
+            echo "commit=$commit"
             echo "version=$version"
             echo "sha_linux_cuda=$sha_linux_cuda"
           } >> "$GITHUB_OUTPUT"
@@ -155,7 +158,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.resolve.outputs.tag }}
+          COMMIT: ${{ needs.resolve.outputs.commit }}
         run: |
           cp "${{ steps.build.outputs.snap }}" lilbee-linux-x86_64-cu125.snap
+          bash scripts/require_tag_commit.sh "$TAG" "$GITHUB_REPOSITORY" "$COMMIT"
           gh release upload "$TAG" lilbee-linux-x86_64-cu125.snap --repo "$GITHUB_REPOSITORY" --clobber
 

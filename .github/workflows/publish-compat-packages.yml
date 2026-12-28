@@ -28,6 +28,7 @@ jobs:
     outputs:
       stable: ${{ steps.channels.outputs.stable }}
       tag: ${{ steps.info.outputs.tag }}
+      commit: ${{ steps.info.outputs.commit }}
       version: ${{ steps.info.outputs.version }}
       sha_windows_compat: ${{ steps.info.outputs.sha_windows_compat }}
       sha_linux_compat: ${{ steps.info.outputs.sha_linux_compat }}
@@ -48,6 +49,7 @@ jobs:
           set -euo pipefail
           tag="${TAG}"
           version="${tag#v}"
+          commit=$(bash scripts/require_tag_commit.sh "${tag}" "${REPO}")
           gh api "/repos/${REPO}/releases/tags/${tag}" \
             --jq '.assets[] | "\(.name)\t\(.digest|sub("sha256:"; ""))\t\(.size)"' > /tmp/assets.tsv
 
@@ -63,6 +65,7 @@ jobs:
 
           {
             echo "tag=$tag"
+            echo "commit=$commit"
             echo "version=$version"
             echo "sha_linux_compat=$sha_linux_compat"
             echo "sha_windows_compat=$sha_windows_compat"
@@ -175,9 +178,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.resolve.outputs.tag }}
+          COMMIT: ${{ needs.resolve.outputs.commit }}
         # Stable asset name so releases/latest/download/lilbee-compat-linux-x86_64.snap works.
         run: |
           cp "${{ steps.build.outputs.snap }}" lilbee-compat-linux-x86_64.snap
+          bash scripts/require_tag_commit.sh "$TAG" "$GITHUB_REPOSITORY" "$COMMIT"
           gh release upload "$TAG" lilbee-compat-linux-x86_64.snap --repo "$GITHUB_REPOSITORY" --clobber
 
   # Pushes the pre-Haswell manifest to tobocop2/scoop-lilbee. See the scoop job

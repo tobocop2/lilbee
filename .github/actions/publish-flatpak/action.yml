@@ -20,6 +20,9 @@ inputs:
   tag:
     description: "Release tag the .flatpakref installer is attached to."
     required: true
+  commit:
+    description: "Commit the tag named when the run read the release."
+    required: true
   # The four below default to the stock build; the compat channel overrides them.
   app-id:
     description: "Flatpak app-id to build, install, and bundle."
@@ -173,6 +176,8 @@ runs:
         GH_TOKEN: ${{ github.token }}
         TAG: ${{ inputs.tag }}
         REF: ${{ inputs.ref-name }}
+        COMMIT: ${{ inputs.commit }}
       run: |
         set -euo pipefail
+        bash scripts/require_tag_commit.sh "$TAG" "$GITHUB_REPOSITORY" "$COMMIT"
         gh release upload "$TAG" "/tmp/${REF}" --repo "$GITHUB_REPOSITORY" --clobber

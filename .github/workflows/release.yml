@@ -695,4 +695,6 @@ jobs:
           # Linux upload fails. Passing the repo explicitly skips git entirely.
           GH_REPO: ${{ github.repository }}
           TAG: ${{ inputs.release_tag }}
-        run: gh release upload "$TAG" "dist/${{ matrix.asset_name }}" --clobber
+        run: |
+          bash scripts/require_tag_commit.sh "$TAG" "$GH_REPO" "$GITHUB_SHA"
+          gh release upload "$TAG" "dist/${{ matrix.asset_name }}" --clobber
