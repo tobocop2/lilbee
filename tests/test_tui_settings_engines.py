@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -224,6 +225,26 @@ async def test_a_damaged_folder_is_named_under_the_table(service: _Rows, tmp_pat
         folder.rmdir()
         app.screen.query_one(EnginesPane).reload()
         assert await wait_until(pilot, lambda: str(hint.render()) == msg.ENGINES_HINT)
+
+
+async def test_the_server_build_note_and_the_notice_are_named_under_the_table(
+    service: _Rows, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listed = replace(
+        engine_service.engine_list(),
+        server_build=SimpleNamespace(message="The server build note."),
+        notice="The engine notice.",
+    )
+    monkeypatch.setattr(engine_service, "engine_list", lambda: listed)
+    app = _SettingsApp()
+    async with app.run_test(size=(140, 40)) as pilot:
+        await _open_engines(app, pilot)
+        hint = app.screen.query_one("#engines-hint", Static)
+        assert str(hint.render()).splitlines() == [
+            "The server build note.",
+            "The engine notice.",
+            msg.ENGINES_HINT,
+        ]
 
 
 async def test_the_engine_cell_colors_the_mark_and_leaves_the_name_plain(service: _Rows) -> None:
