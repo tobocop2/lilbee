@@ -495,6 +495,11 @@ closure. These rules exist because each one shipped a broken artifact once.
   the release records another commit. A publisher takes its commit from the check at the
   time it reads the release. `tests/shell/require_tag_commit.bats` runs every such step
   against a moved tag. The tag can still move in the seconds between the check and the upload.
+- **The release waits for CI of its commit.** `scripts/release_ci_passed.sh` waits for a
+  queued or running `ci.yml` run of the commit, at most 240 minutes, and skips the release's
+  own lint and test when it succeeds and linted. A run that fails or is cancelled, or the
+  end of the wait, makes the release run them. A rerun of a failed cell keeps the gate's
+  answer: `gh run rerun --failed` does not run the gate job again.
 - **A failed build cell is retried once, not forever.** `release-selfheal.yml`
   watches every Release candidate run and reruns the failed cells with
   `gh run rerun --failed`, which re-executes the cells that concluded failure or

@@ -42,6 +42,8 @@ jobs:
   # commit. Fail-soft: any uncertainty -> run them.
   gate:
     runs-on: ubuntu-latest
+    # Longer than CI_WAIT_MINUTES below.
+    timeout-minutes: 270
     outputs:
       ci_passed: ${{ steps.check.outputs.ci_passed }}
     steps:
@@ -51,6 +53,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REF: ${{ inputs.ref || github.ref_name }}
+          # A narrowed or forced build must not wait for CI.
+          CI_WAIT_MINUTES: ${{ (inputs.only_asset != '' || inputs.skip_tests) && '0' || '240' }}
         run: bash scripts/release_ci_passed.sh "${GITHUB_REPOSITORY}" "${REF}" >> "$GITHUB_OUTPUT"
 
   # Reads the build cells from .github/release-cells.yml. A caller that sets
