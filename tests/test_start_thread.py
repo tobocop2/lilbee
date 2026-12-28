@@ -87,18 +87,30 @@ def test_a_stop_raised_during_a_thread_start_leaves_after_the_start(
     assert asyncio_loop.hold_exit(SystemExit(1)) is False
 
 
-def test_a_stop_before_the_stop_watch_starts_leaves_without_a_wait(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A signal can raise before the start is held, so no thread will ever end the watch."""
-
+def _stopped_before_the_start(monkeypatch: pytest.MonkeyPatch) -> None:
     def stopped(thread: threading.Thread) -> None:
         raise SystemExit(143)
 
+    monkeypatch.setattr(stop_watch, "start_thread", stopped)
+
+
+def _start_fails_with_a_stop_held(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refused(thread: threading.Thread) -> None:
+        assert asyncio_loop.hold_exit(SystemExit(143))
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", refused)
+
+
+@pytest.mark.parametrize("fault", [_stopped_before_the_start, _start_fails_with_a_stop_held])
+def test_a_stop_with_no_stop_watch_thread_leaves_without_a_wait(
+    monkeypatch: pytest.MonkeyPatch, fault: Callable[[pytest.MonkeyPatch], None]
+) -> None:
+    """A watch whose thread never started has no thread to end it."""
     loop = asyncio.new_event_loop()
     try:
         watch = StopWatch(loop, (), _NO_ACTIONS, 1.0, None)
-        monkeypatch.setattr(stop_watch, "start_thread", stopped)
+        fault(monkeypatch)
         monkeypatch.setattr(watch._ended, "wait", lambda: pytest.fail("waits for no thread"))
         with pytest.raises(SystemExit) as raised, watch.running():
             pass
@@ -106,6 +118,36 @@ def test_a_stop_before_the_stop_watch_starts_leaves_without_a_wait(
         loop.close()
 
     assert raised.value.code == 143
+
+
+def test_an_exit_held_after_the_main_task_outlasts_a_later_thread_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The run's stop is still queued, so a raise from the start would replace the exit."""
+    real_start = threading.Thread.start
+    went_on: list[bool] = []
+
+    def stopped_in_start(thread: threading.Thread) -> None:
+        monkeypatch.setattr(threading.Thread, "start", real_start)
+        assert asyncio_loop.hold_exit(SystemExit(143))
+        real_start(thread)
+
+    def start_a_thread(_task: asyncio.Task[object]) -> None:
+        inner = threading.Thread(target=_noop)
+        monkeypatch.setattr(threading.Thread, "start", stopped_in_start)
+        asyncio_loop.start_thread(inner)
+        inner.join(timeout=5)
+        went_on.append(True)
+
+    async def finishes() -> None:
+        task = asyncio.current_task()
+        assert task is not None
+        task.add_done_callback(start_a_thread)
+
+    with pytest.raises(SystemExit) as raised:
+        asyncio_loop.run_main(finishes())
+    assert raised.value.code == 143
+    assert went_on == [True]
 
 
 def test_a_thread_start_off_the_main_thread_holds_no_exit(monkeypatch: pytest.MonkeyPatch) -> None:
