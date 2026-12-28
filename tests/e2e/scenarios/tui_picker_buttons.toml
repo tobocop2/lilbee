@@ -65,6 +65,7 @@ screen_contains = ["your local AI stack"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Tab", "Tab", "Tab"]
+wait_for = "e Pick engine"
 [scenario.steps.expect]
 screen_contains = ["e Pick engine"]
 

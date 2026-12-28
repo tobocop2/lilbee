@@ -181,7 +181,7 @@ screen_contains = ["Save as new profile", "Manage profiles"]
 [[scenario.steps]]
 kind = "tui"
 keys = [">", ">", ">"]
-wait_for = "Scanned pages"
+wait_for = "ocr   select"
 [scenario.steps.expect]
 screen_contains = ["ocr   select", "Scanned pages"]
 
