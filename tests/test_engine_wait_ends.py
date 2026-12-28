@@ -29,6 +29,7 @@ from lilbee.providers.base import (
     PROVIDER_CLOSED_MESSAGE,
     SERVER_STOPPING_MESSAGE,
     ProviderError,
+    ProviderErrorKind,
 )
 from lilbee.providers.fleet import request_transport
 from lilbee.providers.fleet.client import LlamaServerClient
@@ -36,6 +37,7 @@ from lilbee.providers.fleet.engines import LLAMA
 from lilbee.providers.fleet.provider import FleetProvider
 from lilbee.providers.fleet.request_transport import RequestTransport
 from lilbee.providers.roles import RerankMode, WorkerRole
+from lilbee.retrieval.rerank_failure import rerank_failure
 from lilbee.runtime.cancellation import (
     STOP_POLL_S,
     TaskCancelledError,
@@ -537,6 +539,17 @@ def test_a_server_stop_during_a_reload_picks_the_sentence_of_the_server(
     with pytest.raises(ProviderError) as raised:
         provider.embed(["lanterns"])
     assert str(raised.value) == sentence
+
+
+@pytest.mark.parametrize("sentence", [SERVER_STOPPING_MESSAGE, PROVIDER_CLOSED_MESSAGE])
+def test_a_rerank_that_a_stop_cuts_names_the_stop_as_the_cause(sentence: str) -> None:
+    cut = ProviderError(sentence, kind=ProviderErrorKind.STARTING, public_message=sentence)
+
+    warning = rerank_failure(cut)
+
+    assert warning.message.endswith(sentence)
+    assert "still starting" not in warning.message
+    assert "in a moment" not in warning.remedy
 
 
 def test_a_stop_ends_a_wait_on_the_fleet_work_with_a_sentence_for_the_client() -> None:
