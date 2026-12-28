@@ -919,6 +919,8 @@ async def test_panel_shows_new_cards_at_once_and_drops_a_sample_of_an_earlier_li
         assert "CUDA0" in rendered
         assert "CUDA1" not in rendered
         assert "0.0/" not in rendered
+        row = next(line for line in rendered.splitlines() if "CUDA0" in line)
+        assert row.rstrip().endswith("--")
 
 
 @pytest.mark.asyncio
@@ -943,3 +945,27 @@ async def test_panel_shows_the_cards_at_once_after_a_failed_probe(monkeypatch) -
         panel.set_probe_failed("no answer")
         panel.set_devices(cards, labels={0: "CUDA0"})  # type: ignore[arg-type]
         assert "CUDA0" in str(panel.render())
+
+
+@pytest.mark.asyncio
+async def test_panel_keeps_the_live_sample_when_the_same_cards_are_set(monkeypatch) -> None:
+    """set_devices with the drawn card list does not repaint over a sample."""
+    from lilbee.cli.tui.widgets import gpu_fleet_panel as gfp
+    from lilbee.cli.tui.widgets.gpu_fleet_panel import GpuFleetPanel
+    from lilbee.providers.fleet.gpu_stats import GpuStat
+
+    monkeypatch.setattr(gfp, "probe_gpu_stats", lambda devices: {})
+
+    class _App(LilbeeAppHost):
+        def compose(self):  # type: ignore[no-untyped-def]
+            yield GpuFleetPanel()
+
+    app = _App()
+    async with app.run_test(size=(120, 30)) as pilot:
+        await pilot.pause()
+        panel = app.screen.query_one(GpuFleetPanel)
+        cards = [GpuStat(0, None, 0, 0)]
+        panel.set_devices(cards, labels={0: "CUDA0"})  # type: ignore[arg-type]
+        panel._apply_stats({0: _make_stat(0, utilization_pct=37)}, {0: "CUDA0"}, {}, None)
+        panel.set_devices(cards, labels={0: "CUDA0"})  # type: ignore[arg-type]
+        assert "37%" in str(panel.render())

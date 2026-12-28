@@ -45,3 +45,11 @@ def test_the_fleet_plan_answers_when_no_read_is_held(stores) -> None:
     plan.capture({"llama.cpp": SimpleNamespace(devices=(_card(1),))})
 
     assert [g.label for g in known_gpus()] == ["CUDA1"]
+
+
+def test_a_last_read_with_no_card_hides_the_plan_cards(stores) -> None:
+    cache, plan = stores
+    plan.capture({"llama.cpp": SimpleNamespace(devices=(_card(1),))})
+    cache._reading = SimpleNamespace(devices=[])
+
+    assert known_gpus() == ()

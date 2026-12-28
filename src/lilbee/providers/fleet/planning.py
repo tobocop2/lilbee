@@ -1020,7 +1020,8 @@ def probed_devices(engine: EngineAdapter) -> tuple[FleetDevice, ...]:
 
 def known_devices() -> tuple[FleetDevice, ...]:
     """Devices an earlier read or the fleet plan listed; never probes and never waits."""
-    return _read_device_cache.last_devices() or _plan_probe_store.any_devices()
+    last = _read_device_cache.last_devices()
+    return _plan_probe_store.any_devices() if last is None else last
 
 
 def engine_backend(engine: EngineAdapter) -> EngineBackend:
@@ -3454,10 +3455,10 @@ class _ReadDeviceCache:
                 self._at = time.monotonic()
             return self._reading
 
-    def last_devices(self) -> tuple[FleetDevice, ...]:
-        """The devices of the last reading, however old; takes no lock, so never waits."""
+    def last_devices(self) -> tuple[FleetDevice, ...] | None:
+        """The devices of the last reading, None before one; takes no lock, so never waits."""
         reading = self._reading
-        return () if reading is None else tuple(reading.devices)
+        return None if reading is None else tuple(reading.devices)
 
     def remember(self, binary: Path, reading: DeviceReading) -> None:
         """Keep *reading*, just taken from *binary*, as the answer inside the TTL."""
