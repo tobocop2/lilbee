@@ -480,6 +480,7 @@ def test_a_placement_clear_with_no_engine_removes_the_saved_placement(
 
 def test_a_server_with_no_write_ends_after_sigint(server: _Server) -> None:
     server.port()
+    assert server.wait_for_line("library") == "library open=True"
     server.wait_for_line("stuck")
     elapsed = server.stop_and_time_the_exit()
     _assert_ended_by_the_signal(server, elapsed)
