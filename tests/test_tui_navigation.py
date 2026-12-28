@@ -198,9 +198,13 @@ async def test_each_step_during_a_switch_counts(first, key, screen_type):
     async with app.run_test(size=(120, 40)) as pilot:
         await await_chat(app, pilot)
         await pilot.pause()
-        app.switch_view(first)
-        # Both keys arrive while the switch runs.
+        held: list = []
+        # The end of the switch waits, so both keys arrive while it runs.
+        with mock.patch.object(app, "call_next", held.append):
+            app.switch_view(first)
         await pilot.press(key, key)
+        for release in held:
+            app.call_next(release)
         await pump_until_settled(
             pilot,
             lambda: isinstance(app.screen, screen_type) and not app._switching,
