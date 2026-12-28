@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import subprocess
+import sys
 import threading
-import urllib.request
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -19,11 +20,14 @@ from lilbee.providers.base import WorkerRole
 from lilbee.providers.fleet.client import LlamaServerClient, _fetch_log_tail
 from lilbee.providers.fleet.engines import canary_serve
 from lilbee.providers.fleet.engines.llama import LLAMA
-from lilbee.providers.fleet.launch_gate import engine_is_healthy
 
 _DEAD_PROXY = "http://127.0.0.1:1"
 _PROXY_VARS = ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
 _REPLY = b'{"ok": true}'
+_HEALTH_CHECK = (
+    "import sys; from lilbee.providers.fleet.launch_gate import engine_is_healthy; "
+    "sys.exit(not engine_is_healthy(int(sys.argv[1]), '/health'))"
+)
 
 
 @dataclass
@@ -122,11 +126,11 @@ def test_the_warm_stream_skips_the_proxy(engine: _Engine) -> None:
     assert engine.paths == ["/api/warm/stream"]
 
 
-def test_the_launch_gate_health_check_skips_the_proxy(
-    engine: _Engine, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # urllib keeps the opener that the first caller built; drop it so this run reads the proxy.
-    monkeypatch.setattr(urllib.request, "_opener", None)
+def test_the_launch_gate_health_check_skips_the_proxy(engine: _Engine) -> None:
+    # A new process imports the module, and builds what it builds at import, with the proxy set.
+    done = subprocess.run(
+        [sys.executable, "-c", _HEALTH_CHECK, str(engine.port)], timeout=60, check=False
+    )
 
-    assert engine_is_healthy(engine.port, "/health") is True
+    assert done.returncode == 0
     assert engine.paths == ["/health"]
