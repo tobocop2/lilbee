@@ -401,6 +401,41 @@ def test_a_step_with_a_loading_mark_returns_a_screen_that_shows_its_text() -> No
     assert driver.Run.screen_after_keys(run, step, 0) == "rows again"
 
 
+@pytest.mark.parametrize(
+    ("frames", "shown", "hidden"),
+    [
+        pytest.param(("before",) * 4 + ("after",), ("after",), (), id="text-to-show"),
+        pytest.param(("menu",) * 4 + ("chat",), (), ("menu",), id="text-to-leave"),
+    ],
+)
+def test_a_step_waits_past_a_still_screen_that_does_not_meet_its_expectations(
+    frames: tuple[str, ...], shown: tuple[str, ...], hidden: tuple[str, ...]
+) -> None:
+    step = Step(
+        kind=StepKind.TUI,
+        keys=("x",),
+        screen_contains=shown,
+        screen_not_contains=hidden,
+        timeout=10,
+    )
+    run = SimpleNamespace(tui=FrameTerminal(*frames))
+    assert driver.Run.screen_after_keys(run, step, 0) == frames[-1]
+
+
+@pytest.mark.parametrize(
+    ("frames", "timeout"),
+    [
+        pytest.param(("before",), 2, id="never-met"),
+        # A guard violation is a failure at once: a later screen must not hide it.
+        pytest.param(("value None",) * 2 + ("after",), 10, id="guard"),
+    ],
+)
+def test_a_step_returns_the_screen_that_fails_it(frames: tuple[str, ...], timeout: float) -> None:
+    step = Step(kind=StepKind.TUI, keys=("x",), screen_contains=("after",), timeout=timeout)
+    run = SimpleNamespace(tui=FrameTerminal(*frames))
+    assert driver.Run.screen_after_keys(run, step, 0) == frames[0]
+
+
 NOTICE_PROGRAM = (
     "import time\n"
     "print('saved', flush=True)\n"

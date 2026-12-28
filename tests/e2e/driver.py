@@ -47,6 +47,7 @@ from tests.e2e.scripted_chat import LOG_NAME, ScriptedChat
 from tests.e2e.terminal import (
     NO_COLOR,
     POLL_PAUSE,
+    SETTLE_PAUSE,
     TUI_TERM,
     StepFailure,
     open_terminal,
@@ -759,14 +760,26 @@ class Run:
             raise self.fail(index, problems)
 
     def screen_after_keys(self, step: Step, seen: int) -> str:
-        """The settled screen once a step's `wait_for` shows and its `until_gone` has left."""
+        """The settled screen once a step's `wait_for` shows, its `until_gone` has left and its
+        expectations hold; at the step's timeout, the last settled screen.
+        """
+        deadline = time.monotonic() + step.timeout
         screen = self.tui.wait_for(step.wait_for, step.timeout, seen) if step.wait_for else ""
         if step.until_gone:
             self.tui.wait_gone(step.until_gone, step.timeout)
         if not step.wait_for:
-            return self.tui.settled_screen(step.timeout)
-        # The rows can be drawn again when the mark leaves: the screen must show the text again.
-        return self.tui.wait_for(step.wait_for, step.timeout) if step.until_gone else screen
+            screen = self.tui.settled_screen(step.timeout)
+        elif step.until_gone:
+            # The rows can be drawn again when the mark leaves: the screen must show the text again.
+            screen = self.tui.wait_for(step.wait_for, step.timeout)
+        # On a loaded host a screen can hold still before the keys take effect.
+        while screen_problems(step, screen) and not guard_violations(screen):
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            time.sleep(POLL_PAUSE)
+            screen = self.tui.settled_screen(max(left, 2 * SETTLE_PAUSE))
+        return screen
 
     def close(self) -> None:
         """Stop the server, the scripted chat and the TUI if they run."""
