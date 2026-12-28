@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+A request that waits for a model to load now ends when you stop lilbee or close your program. When `lilbee serve` or `lilbee mcp` stops, each waiting request gets a short message that the server is stopping, and not an error about a closed connection. A search whose client leaves no longer keeps working, and a stopped `lilbee mcp` sends the reply of a call in work before it ends.
+
 A setting that changes while a Settings tab is still opening no longer closes lilbee. Before, if a setting changed in that moment, lilbee could stop with an error, or a row could keep the old value.
 
 The context chip under the chat no longer keeps an old number when a slower, earlier count finishes after a newer one.
