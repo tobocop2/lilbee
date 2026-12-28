@@ -145,15 +145,18 @@ class Terminal(ABC):
             screen = self.screen()
 
     def wait_for(self, text: str, timeout: float, seen: int = 0) -> str:
-        """The settled screen once `text` shows more than `seen` times."""
+        """The first settled screen that shows `text` more than `seen` times."""
         deadline = time.monotonic() + timeout
         screen = self.screen()
-        while screen.count(text) <= seen:
+        while True:
+            if screen.count(text) > seen:
+                screen = self.settled_screen(max(deadline - time.monotonic(), 2 * SETTLE_PAUSE))
+                if screen.count(text) > seen:
+                    return screen
             if time.monotonic() >= deadline:
                 raise StepFailure(f"{text!r} is not on the screen after {timeout:g} s:\n{screen}")
             time.sleep(POLL_PAUSE)
             screen = self.screen()
-        return self.settled_screen(max(deadline - time.monotonic(), 2 * SETTLE_PAUSE))
 
 
 def open_terminal(

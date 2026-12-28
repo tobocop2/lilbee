@@ -67,7 +67,7 @@ from tests.e2e.scenarios import (
     load_scenarios,
 )
 from tests.e2e.scripted_chat import LOG_NAME, ChatMode, ScriptedChat
-from tests.e2e.terminal import runs_windows_cells
+from tests.e2e.terminal import Terminal, runs_windows_cells
 
 needs_tmux = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
 needs_terminal = pytest.mark.skipif(
@@ -358,6 +358,47 @@ def test_a_wait_text_that_was_already_on_the_screen_does_not_end_the_wait(tmp_pa
     again = Step(kind=StepKind.TUI, keys=("literal:other",), wait_for="done", timeout=2)
     with pytest.raises(StepFailure, match="'done' is not on the screen after 2 s"):
         run_scenario(_scenario(shown, again), install, tmp_path)
+
+
+class FrameTerminal(Terminal):
+    """A terminal that shows the given frames one capture after the other, then the last one."""
+
+    def __init__(self, *frames: str) -> None:
+        super().__init__(Path("unused"), {}, "frames")
+        self._frames = list(frames)
+
+    def screen(self) -> str:
+        return self._frames.pop(0) if len(self._frames) > 1 else self._frames[0]
+
+    def start(self, size: tuple[int, int], argv: tuple[str, ...] = ()) -> None:
+        raise NotImplementedError
+
+    def _type(self, key: str) -> None:
+        raise NotImplementedError
+
+    def has_exited(self, timeout: float) -> bool:
+        raise NotImplementedError
+
+    def exit_status(self) -> int:
+        raise NotImplementedError
+
+    def quit(self) -> None:
+        raise NotImplementedError
+
+
+def test_a_wait_returns_a_settled_screen_that_still_shows_its_text() -> None:
+    terminal = FrameTerminal("rows", "", "", "rows")
+    assert terminal.wait_for("rows", timeout=10) == "rows"
+
+
+def test_a_step_with_a_loading_mark_returns_a_screen_that_shows_its_text() -> None:
+    # The rows are drawn again after the loading mark leaves, with an empty screen between.
+    terminal = FrameTerminal(
+        "rows loading", "rows loading", "rows loading", "", "", "", "rows again"
+    )
+    step = Step(kind=StepKind.TUI, wait_for="rows", until_gone="loading", timeout=10)
+    run = SimpleNamespace(tui=terminal)
+    assert driver.Run.screen_after_keys(run, step, 0) == "rows again"
 
 
 NOTICE_PROGRAM = (

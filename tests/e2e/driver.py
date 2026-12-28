@@ -763,9 +763,10 @@ class Run:
         screen = self.tui.wait_for(step.wait_for, step.timeout, seen) if step.wait_for else ""
         if step.until_gone:
             self.tui.wait_gone(step.until_gone, step.timeout)
-        if step.wait_for and not step.until_gone:
-            return screen
-        return self.tui.settled_screen(step.timeout)
+        if not step.wait_for:
+            return self.tui.settled_screen(step.timeout)
+        # The rows can be drawn again when the mark leaves: the screen must show the text again.
+        return self.tui.wait_for(step.wait_for, step.timeout) if step.until_gone else screen
 
     def close(self) -> None:
         """Stop the server, the scripted chat and the TUI if they run."""
