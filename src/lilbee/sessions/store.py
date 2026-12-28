@@ -33,6 +33,7 @@ from lilbee.core.security import (
 )
 
 SESSIONS_DIRNAME = "sessions"
+SESSION_SUFFIX = ".jsonl"
 SESSIONS_DISABLED_HINT = (
     "Sessions are off. Turn them on with /set sessions_enabled true in the TUI, "
     "settings_set via MCP, or sessions_enabled = true in config.toml."
@@ -312,17 +313,23 @@ class SessionStore:
     def _dir(self) -> Path:
         return cfg.data_dir / SESSIONS_DIRNAME
 
-    def _path(self, session_id: str) -> Path:
-        return self._dir / f"{session_id}.jsonl"
+    def _files(self) -> Iterator[Path]:
+        """The logs in the sessions folder; the stem of each is its session id."""
+        return self._dir.glob(f"*{SESSION_SUFFIX}")
+
+    def _new_file(self) -> Path:
+        """The path for the log of a new session, under a new id."""
+        return self._dir / f"{uuid4().hex}{SESSION_SUFFIX}"
 
     def _now(self) -> str:
         return self._clock().isoformat()
 
     def _require(self, session_id: str) -> Path:
-        path = self._path(session_id)
-        if not path.exists():
-            raise SessionNotFoundError(session_id)
-        return path
+        """The log of a saved session, looked up by name; the id never becomes part of a path."""
+        for path in self._files():
+            if path.stem == session_id and path.is_file():
+                return path
+        raise SessionNotFoundError(session_id)
 
     @staticmethod
     def _write_event(path: Path, event: dict[str, Any]) -> None:
@@ -374,13 +381,13 @@ class SessionStore:
 
     def create(self, model_ref: str, scope: str, origin: SessionOrigin = SessionOrigin.TUI) -> str:
         """Start a new session owned by *origin* and return its id."""
-        session_id = uuid4().hex
+        path = self._new_file()
         ensure_private_dir(self._dir)
         meta = self._meta_event(
-            session_id, canonical_ref(model_ref), scope, origin, self._now(), forked_from=""
+            path.stem, canonical_ref(model_ref), scope, origin, self._now(), forked_from=""
         )
-        self._write_event(self._path(session_id), meta)
-        return session_id
+        self._write_event(path, meta)
+        return path.stem
 
     def fork(
         self,
@@ -398,10 +405,10 @@ class SessionStore:
         if not _may_append(origin, source.meta.origin):
             raise SessionOwnershipError(session_id, source.meta.origin, origin)
         count = _fork_count(source, message_count)
-        fork_id = uuid4().hex
-        events = self._fork_events(fork_id, source, count, origin)
-        write_private_text(self._path(fork_id), "".join(json.dumps(e) + "\n" for e in events))
-        return fork_id
+        path = self._new_file()
+        events = self._fork_events(path.stem, source, count, origin)
+        write_private_text(path, "".join(json.dumps(e) + "\n" for e in events))
+        return path.stem
 
     def _fork_events(
         self, fork_id: str, source: Session, count: int, origin: SessionOrigin
@@ -493,7 +500,7 @@ class SessionStore:
         if not self._dir.exists():
             return []
         ensure_private_dir(self._dir)
-        paths = list(self._dir.glob("*.jsonl"))
+        paths = list(self._files())
         metas = [meta for meta in (self._meta_for(path) for path in paths) if meta is not None]
         if origins is not None:
             metas = [meta for meta in metas if meta.origin in origins]
