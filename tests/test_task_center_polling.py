@@ -16,6 +16,7 @@ from textual.screen import Screen
 from lilbee.cli.tui.screens.task_center import TaskCenter
 from lilbee.cli.tui.task_queue import TaskType
 from lilbee.cli.tui.widgets.task_row import TaskRow
+from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
 
 
@@ -417,7 +418,8 @@ async def test_a_kept_task_center_does_not_tick_while_it_is_hidden() -> None:
         assert center._tick_timer is not None
 
         await app.switch_screen(Screen())
-        await pilot.pause()
+        # A pause waits for the screen now shown, not for the hidden one that handles its suspend.
+        await wait_until(pilot, lambda: center._tick_timer is None, timeout=10)
         assert center._tick_timer is None
 
         await app.switch_screen("kept-tasks")
