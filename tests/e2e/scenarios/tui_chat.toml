@@ -91,6 +91,7 @@ screen_contains = ["INSERT"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Up"]
+wait_for = "hello there"
 [scenario.steps.expect]
 screen_contains = ["hello there"]
 screen_not_contains = ["Ask…"]
@@ -105,6 +106,7 @@ screen_contains = ["Ask…"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["literal:/vers", "Tab"]
+wait_for = "/version"
 [scenario.steps.expect]
 screen_contains = ["/version"]
 screen_not_contains = ["Ask…"]
@@ -148,6 +150,7 @@ screen_contains = ["Slash Commands", "/sessions", "/export-chat"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+until_gone = "Slash Commands"
 [scenario.steps.expect]
 screen_contains = ["NORMAL"]
 screen_not_contains = ["Slash Commands"]
@@ -199,6 +202,7 @@ screen_contains = ["Ask questions about your knowledge"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+wait_for = "NORMAL"
 [scenario.steps.expect]
 screen_contains = ["NORMAL"]
 screen_not_contains = ["Ask questions about your knowledge"]
@@ -308,6 +312,7 @@ screen_contains = ["monokai", "tokyo-night"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape", "BSpace", "BSpace", "BSpace", "BSpace", "BSpace", "BSpace", "BSpace"]
+until_gone = "tokyo-night"
 [scenario.steps.expect]
 screen_contains = ["INSERT"]
 screen_not_contains = ["tokyo-night", "/add  Add file"]
@@ -372,6 +377,7 @@ screen_contains = ["Rebuild the index?", "Yes (y)", "No (n)"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["n"]
+until_gone = "Rebuild the index?"
 [scenario.steps.expect]
 screen_contains = ["Press / for commands, or just ask."]
 screen_not_contains = ["Rebuild the index?"]

@@ -54,6 +54,7 @@ screen_not_contains = ["profile  select"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Tab", "BTab"]
+no_effect = "Tab and then Shift+Tab return the focus to where it was."
 [scenario.steps.expect]
 screen_contains = ["ocr   select"]
 

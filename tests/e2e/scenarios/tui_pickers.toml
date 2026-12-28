@@ -37,18 +37,21 @@ screen_contains = ["Pick a chat model", "Qwen3 4B"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Down"]
+no_effect = "The highlight of the dropdown is drawn only in colour."
 [scenario.steps.expect]
 screen_contains = ["Qwen3 4B"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["Up"]
+no_effect = "The highlight of the dropdown is drawn only in colour."
 [scenario.steps.expect]
 screen_contains = ["Qwen3 0.6B"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["literal:/", "literal:Qwen3"]
+until_gone = "scripted-writer (LM Studio)"
 [scenario.steps.expect]
 screen_contains = ["Qwen3 0.6B"]
 screen_not_contains = ["scripted-writer (LM Studio)"]
@@ -78,6 +81,7 @@ screen_contains = ["The engine is the program that runs the model file."]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+until_gone = "The engine is the program that runs the model file."
 [scenario.steps.expect]
 screen_contains = ["Pick a chat model"]
 screen_not_contains = ["The engine is the program that runs the model file."]
@@ -92,6 +96,7 @@ screen_contains = ["Enter to choose, Esc to cancel"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape", "Escape"]
+until_gone = "Pick a chat model"
 [scenario.steps.expect]
 screen_contains = ["Press / for commands, or just ask."]
 screen_not_contains = ["Pick a chat model"]
@@ -106,6 +111,7 @@ screen_contains = ["Pick an embedding model"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+until_gone = "Pick an embedding model"
 [scenario.steps.expect]
 screen_not_contains = ["Pick an embedding model"]
 
@@ -119,6 +125,7 @@ screen_contains = ["Pick an embedding model"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+until_gone = "Pick an embedding model"
 [scenario.steps.expect]
 screen_not_contains = ["Pick an embedding model"]
 
@@ -132,6 +139,7 @@ screen_contains = ["Pick a chat model"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+until_gone = "Pick a chat model"
 [scenario.steps.expect]
 screen_not_contains = ["Pick a chat model"]
 
@@ -160,6 +168,7 @@ screen_not_contains = ["Pick engine"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Home"]
+wait_for = "Pick engine"
 [scenario.steps.expect]
 screen_contains = ["Pick engine"]
 
@@ -229,6 +238,7 @@ screen_contains = ["Switch chat model (no arg opens the catalog)"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+until_gone = "Switch chat model"
 [scenario.steps.expect]
 screen_contains = ["Press / for commands, or just ask."]
 screen_not_contains = ["Switch chat model"]

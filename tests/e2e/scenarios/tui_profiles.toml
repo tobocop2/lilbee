@@ -37,6 +37,7 @@ screen_contains = ["Save as a new profile", "Default copy"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+until_gone = "Save as a new profile"
 [scenario.steps.expect]
 screen_contains = ["Save as new profile"]
 screen_not_contains = ["Save as a new profile"]
@@ -51,6 +52,7 @@ screen_contains = ["Save as a new profile"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Tab", "Tab", "Right", "Enter"]
+until_gone = "Save as a new profile"
 [scenario.steps.expect]
 screen_contains = ["Save as new profile", "Profile   Default"]
 screen_not_contains = ["Save as a new profile"]
@@ -65,6 +67,7 @@ screen_contains = ["Save as a new profile"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Tab", "Tab", "Right", "Left", "Right", "Enter"]
+until_gone = "Save as a new profile"
 [scenario.steps.expect]
 screen_contains = ["Save as new profile", "Profile   Default"]
 screen_not_contains = ["Save as a new profile"]
@@ -118,6 +121,7 @@ screen_contains = ["Switch to Code repository?", "Apply", "Cancel"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+until_gone = "Switch to Code repository?"
 [scenario.steps.expect]
 screen_contains = ["esc Close"]
 screen_not_contains = ["Switch to Code repository?"]
@@ -132,6 +136,7 @@ screen_contains = ["Switch to Code repository?"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Right", "Left", "Enter"]
+until_gone = "Switch to Code repository?"
 [scenario.steps.expect]
 screen_contains = ["esc Close", "Profile   Default"]
 screen_not_contains = ["Switch to Code repository?", "Profile   Code repository"]
@@ -146,6 +151,7 @@ screen_contains = ["Export Code repository", "Path to a file or a folder"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+until_gone = "Export Code repository"
 [scenario.steps.expect]
 screen_contains = ["esc Close"]
 screen_not_contains = ["Export Code repository"]
@@ -160,6 +166,7 @@ screen_contains = ["Export Code repository"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Tab", "Right", "Left", "Right", "Enter"]
+until_gone = "Export Code repository"
 [scenario.steps.expect]
 screen_contains = ["esc Close"]
 screen_not_contains = ["Export Code repository"]
@@ -174,6 +181,7 @@ screen_contains = ["Checks a profile file and copies it into a profile folder."]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+until_gone = "Checks a profile file"
 [scenario.steps.expect]
 screen_contains = ["esc Close"]
 screen_not_contains = ["Checks a profile file"]
@@ -188,6 +196,7 @@ screen_contains = ["The copy keeps Code repository's values, description and cre
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+until_gone = "The copy keeps Code repository"
 [scenario.steps.expect]
 screen_contains = ["esc Close"]
 screen_not_contains = ["The copy keeps Code repository"]
@@ -195,6 +204,7 @@ screen_not_contains = ["The copy keeps Code repository"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+until_gone = "esc Close"
 [scenario.steps.expect]
 screen_contains = ["Manage profiles"]
 screen_not_contains = ["esc Close"]

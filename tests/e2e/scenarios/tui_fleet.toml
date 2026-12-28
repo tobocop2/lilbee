@@ -68,6 +68,7 @@ screen_not_contains = ["Placement  manual", "needs at least one GPU"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["C-s"]
+no_effect = "With no GPU the apply key changes no text; the step checks that no GPU error shows."
 [scenario.steps.expect]
 screen_contains = ["no GPUs detected"]
 screen_not_contains = ["needs at least one GPU"]
@@ -82,6 +83,7 @@ screen_contains = ["Placement  auto"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["F5"]
+no_effect = "With no GPU the apply key changes no text; the step checks that no GPU error shows."
 [scenario.steps.expect]
 screen_contains = ["no GPUs detected"]
 screen_not_contains = ["needs at least one GPU"]

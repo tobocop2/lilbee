@@ -58,6 +58,7 @@ TUI_STEP_KEYS = frozenset(
         "wait_for",
         "wait_gone",
         "until_gone",
+        "no_effect",
         "timeout",
         "size",
         "expect",
@@ -193,8 +194,10 @@ class Step:
     wait_for: str = ""
     # Send the keys only once `wait_for` is off the screen: an earlier notice holds the same text.
     wait_gone: bool = False
-    # After the keys and any `wait_for`, wait until this text leaves the screen.
+    # A text of the screen before the keys that the keys take away.
     until_gone: str = ""
+    # Why the keys change no screen text, for a step that states no other evidence.
+    no_effect: str = ""
     timeout: float = DEFAULT_TIMEOUT
     size: tuple[int, int] = DEFAULT_SIZE
     screen_contains: tuple[str, ...] = ()
@@ -381,6 +384,14 @@ def _tui_step(raw: dict[str, Any], where: str) -> Step:
     until_gone = str(raw.get("until_gone", ""))
     if until_gone and not keys:
         raise ScenarioError(f"{where}: until_gone needs keys")
+    exited = bool(expect.get("exited", False))
+    no_effect = str(raw.get("no_effect", ""))
+    if no_effect and (wait_for or until_gone or not keys or exited):
+        raise ScenarioError(f"{where}: no_effect is for keys with no other evidence")
+    if keys and not (exited or wait_for or until_gone or no_effect):
+        raise ScenarioError(
+            f"{where}: a step with keys needs wait_for, until_gone, no_effect or exited"
+        )
     return Step(
         kind=StepKind.TUI,
         name=str(raw.get("name", "")),
@@ -389,11 +400,12 @@ def _tui_step(raw: dict[str, Any], where: str) -> Step:
         wait_for=wait_for,
         wait_gone=wait_gone,
         until_gone=until_gone,
+        no_effect=no_effect,
         timeout=float(raw.get("timeout", DEFAULT_TIMEOUT)),
         size=_size(raw["size"], where) if "size" in raw else DEFAULT_SIZE,
         screen_contains=_strings(expect.get("screen_contains", []), f"{where}.expect"),
         screen_not_contains=_strings(expect.get("screen_not_contains", []), f"{where}.expect"),
-        exited=bool(expect.get("exited", False)),
+        exited=exited,
         exit_rc=int(expect["exit_rc"]) if "exit_rc" in expect else None,
         known_gap=str(raw.get("known_gap", "")),
     )

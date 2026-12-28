@@ -67,6 +67,7 @@ screen_contains = ["foxtrot"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape", "g"]
+wait_for = "alpha"
 [scenario.steps.expect]
 screen_contains = ["alpha"]
 screen_not_contains = ["foxtrot"]
@@ -74,6 +75,7 @@ screen_not_contains = ["foxtrot"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["G"]
+wait_for = "foxtrot"
 [scenario.steps.expect]
 screen_contains = ["foxtrot"]
 screen_not_contains = ["alpha"]
@@ -81,6 +83,7 @@ screen_not_contains = ["alpha"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["PageUp"]
+wait_for = "delta"
 [scenario.steps.expect]
 screen_contains = ["delta"]
 screen_not_contains = ["foxtrot"]
@@ -88,12 +91,14 @@ screen_not_contains = ["foxtrot"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["PageDown"]
+wait_for = "foxtrot"
 [scenario.steps.expect]
 screen_contains = ["foxtrot"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["C-u", "C-u", "C-u"]
+until_gone = "foxtrot"
 [scenario.steps.expect]
 screen_contains = ["scripted chat server: not a wiki page prompt"]
 screen_not_contains = ["foxtrot"]
@@ -101,6 +106,7 @@ screen_not_contains = ["foxtrot"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["C-d", "C-d", "C-d"]
+wait_for = "foxtrot"
 [scenario.steps.expect]
 screen_contains = ["foxtrot"]
 
@@ -115,5 +121,6 @@ screen_not_contains = ["alpha"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["k", "k", "k", "k", "k", "k"]
+wait_for = "alpha"
 [scenario.steps.expect]
 screen_contains = ["alpha"]

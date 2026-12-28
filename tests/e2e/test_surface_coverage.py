@@ -224,22 +224,43 @@ def test_a_tui_surface_whose_scenario_reads_no_effect_fails(cover: str) -> None:
 
 @pytest.mark.parametrize("cover", sorted(TUI_COVERS.values()))
 def test_a_tui_surface_that_a_step_drives_and_the_scenario_reads_is_accepted(cover: str) -> None:
-    steps = [{"kind": "tui", "keys": ["literal:/model", "C-r", "Enter"], "expect": SEES_TEXT}]
+    steps = [
+        {
+            "kind": "tui",
+            "no_effect": "n",
+            "keys": ["literal:/model", "C-r", "Enter"],
+            "expect": SEES_TEXT,
+        }
+    ]
     assert _tui_scenario(cover, steps).covers == {cover}
 
 
 def test_a_slash_command_is_driven_by_its_own_name_and_no_other() -> None:
-    steps = [{"kind": "tui", "keys": ["literal:/models x", "Enter"], "expect": SEES_TEXT}]
+    steps = [
+        {
+            "kind": "tui",
+            "no_effect": "n",
+            "keys": ["literal:/models x", "Enter"],
+            "expect": SEES_TEXT,
+        }
+    ]
     with pytest.raises(ScenarioError, match="covers 'tui-slash:/model', but no step drives it"):
         _tui_scenario("tui-slash:/model", steps)
-    steps = [{"kind": "tui", "keys": ["literal:/model x", "Enter"], "expect": SEES_TEXT}]
+    steps = [
+        {
+            "kind": "tui",
+            "no_effect": "n",
+            "keys": ["literal:/model x", "Enter"],
+            "expect": SEES_TEXT,
+        }
+    ]
     assert _tui_scenario("tui-slash:/model", steps)
 
 
 def test_a_key_binding_is_driven_by_its_own_key_and_no_other() -> None:
-    steps = [{"kind": "tui", "keys": ["Enter", "C-x"], "expect": SEES_TEXT}]
+    steps = [{"kind": "tui", "no_effect": "n", "keys": ["Enter", "C-x"], "expect": SEES_TEXT}]
     with pytest.raises(ScenarioError, match="but no step drives it"):
         _tui_scenario(TUI_COVERS["key"], steps)
     for sent, bound in (("PageUp", "pageup"), ("Escape", "escape"), ("literal:?", "question_mark")):
-        steps = [{"kind": "tui", "keys": [sent], "expect": SEES_TEXT}]
+        steps = [{"kind": "tui", "no_effect": "n", "keys": [sent], "expect": SEES_TEXT}]
         assert _tui_scenario(f"tui-key:S:{bound}:act", steps)

@@ -24,6 +24,7 @@ screen_contains = ["INSERT"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape", "F6", "End", "Enter"]
+wait_for = "NORMAL"
 [scenario.steps.expect]
 screen_contains = ["NORMAL"]
 
@@ -44,12 +45,14 @@ screen_contains = ["scripted chat server: not a wiki page prompt"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape", "F6", "End", "Left", "Space"]
+wait_for = "NORMAL"
 [scenario.steps.expect]
 screen_contains = ["NORMAL"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+wait_for = "INSERT"
 [scenario.steps.expect]
 screen_contains = ["INSERT"]
 

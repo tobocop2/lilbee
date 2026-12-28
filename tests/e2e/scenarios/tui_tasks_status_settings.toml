@@ -48,12 +48,14 @@ screen_contains = ["Background Tasks", "Sync documents", "1 done"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["g"]
+no_effect = "The first row may already hold the focus, so the key may draw nothing new."
 [scenario.steps.expect]
 screen_contains = ["Sync documents"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["G"]
+no_effect = "The list holds one task, so the last row is the first row."
 [scenario.steps.expect]
 screen_contains = ["Sync documents"]
 
@@ -67,12 +69,14 @@ screen_contains = ["Sync documents"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["r"]
+no_effect = "A refresh of a finished task list draws the same rows."
 [scenario.steps.expect]
 screen_contains = ["Sync documents", "1 done"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["c"]
+no_effect = "There is no running task to cancel."
 [scenario.steps.expect]
 screen_contains = ["Sync documents", "1 done"]
 
@@ -109,6 +113,7 @@ screen_contains = ["Data dir"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Tab"]
+no_effect = "The focus between the two panes is drawn only in colour."
 [scenario.steps.expect]
 screen_contains = ["Data dir"]
 
@@ -168,6 +173,7 @@ screen_not_contains = ["Data dir"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["F4"]
+until_gone = "…/"
 [scenario.steps.expect]
 screen_contains = ["your local AI stack"]
 screen_not_contains = ["…/"]
@@ -189,6 +195,7 @@ screen_contains = ["ocr   select", "Scanned pages"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["j"]
+until_gone = "ocr   select"
 [scenario.steps.expect]
 screen_contains = ["auto_sync"]
 screen_not_contains = ["ocr   select"]
@@ -211,18 +218,21 @@ screen_not_contains = ["ocr   select"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Tab"]
+wait_for = "ocr   select"
 [scenario.steps.expect]
 screen_contains = ["ocr   select"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["C-r"]
+no_effect = "The setting already holds its default, so the reset changes no text."
 [scenario.steps.expect]
 screen_contains = ["Scanned pages"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+until_gone = "ocr   select"
 [scenario.steps.expect]
 screen_contains = ["Sessions"]
 screen_not_contains = ["ocr   select"]

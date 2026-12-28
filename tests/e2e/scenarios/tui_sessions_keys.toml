@@ -124,6 +124,7 @@ screen_contains = ["● hello there", "○ Lighthouse keeper"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["G"]
+no_effect = "The row cursor of the sessions panel is drawn only in colour."
 [scenario.steps.expect]
 screen_contains = ["↵ resume"]
 
@@ -137,6 +138,7 @@ screen_contains = ["Delete “Lighthouse keeper”? This cannot be undone."]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+until_gone = "Delete session"
 [scenario.steps.expect]
 screen_contains = ["↵ resume"]
 screen_not_contains = ["Delete session"]
@@ -151,6 +153,7 @@ screen_contains = ["Delete “hello there”? This cannot be undone."]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+until_gone = "Delete session"
 [scenario.steps.expect]
 screen_contains = ["↵ resume"]
 screen_not_contains = ["Delete session"]
@@ -165,6 +168,7 @@ screen_contains = ["Delete “Lighthouse keeper”? This cannot be undone."]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+until_gone = "Delete session"
 [scenario.steps.expect]
 screen_contains = ["↵ resume"]
 screen_not_contains = ["Delete session"]

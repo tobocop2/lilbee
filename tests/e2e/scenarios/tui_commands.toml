@@ -92,6 +92,7 @@ screen_contains = ["Yes (y)"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+until_gone = "Reset the knowledge base?"
 [scenario.steps.expect]
 screen_contains = ["Press / for commands, or just ask."]
 screen_not_contains = ["Reset the knowledge base?"]

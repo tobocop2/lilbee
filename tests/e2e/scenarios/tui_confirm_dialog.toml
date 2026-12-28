@@ -27,18 +27,21 @@ screen_contains = ["Yes (y)", "No (n)"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Left"]
+no_effect = "The cursor between Yes and No is drawn only in colour."
 [scenario.steps.expect]
 screen_contains = ["Yes (y)"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["Right"]
+no_effect = "The cursor between Yes and No is drawn only in colour."
 [scenario.steps.expect]
 screen_contains = ["No (n)"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["Enter"]
+until_gone = "Reset the knowledge base"
 [scenario.steps.expect]
 screen_contains = ["your local AI stack"]
 screen_not_contains = ["Reset the knowledge base", "Knowledge base reset"]
@@ -53,6 +56,7 @@ screen_contains = ["Yes (y)"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Left"]
+no_effect = "The cursor between Yes and No is drawn only in colour."
 [scenario.steps.expect]
 screen_contains = ["Yes (y)"]
 

@@ -39,7 +39,6 @@ screen_contains = ["Catalog"]
 kind = "tui"
 keys = ["Escape", "m"]
 wait_for = "1 Discover"
-until_gone = "loading"
 timeout = 60
 [scenario.steps.expect]
 screen_contains = ["1 Discover"]
@@ -310,6 +309,7 @@ screen_contains = ["Delete Qwen/Qwen3-4B-GGUF? Press d again to confirm"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["BTab", "BTab"]
+until_gone = "D / ⌫ to delete"
 [scenario.steps.expect]
 screen_contains = ["6 Library", "scripted-writer"]
 screen_not_contains = ["D / ⌫ to delete"]
@@ -325,6 +325,7 @@ screen_contains = ["D / ⌫ to delete"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["BTab", "BTab"]
+until_gone = "D / ⌫ to delete"
 [scenario.steps.expect]
 screen_contains = ["6 Library", "scripted-writer"]
 screen_not_contains = ["D / ⌫ to delete"]

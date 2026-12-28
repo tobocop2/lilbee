@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 import time
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from enum import StrEnum
 from pathlib import Path
 
@@ -122,13 +123,13 @@ class Terminal(ABC):
     def quit(self) -> None:
         """End the program and its child processes and release the terminal; safe to repeat."""
 
-    def settled_screen(self, timeout: float) -> str:
-        """The screen once two captures half a second apart are equal."""
+    def settled_screen(self, timeout: float, watch: Callable[[str], None] | None = None) -> str:
+        """The screen once two captures half a second apart are equal; `watch` sees each one."""
         deadline = time.monotonic() + timeout
-        last = self.screen()
+        last = self._watched_screen(watch)
         while time.monotonic() < deadline:
             time.sleep(SETTLE_PAUSE)
-            current = self.screen()
+            current = self._watched_screen(watch)
             if current == last:
                 return current
             last = current
@@ -144,19 +145,37 @@ class Terminal(ABC):
             time.sleep(POLL_PAUSE)
             screen = self.screen()
 
-    def wait_for(self, text: str, timeout: float, seen: int = 0) -> str:
-        """The first settled screen that shows `text` more than `seen` times."""
+    def wait_for(self, text: str, timeout: float) -> str:
+        """The first settled screen that shows `text`."""
+        return self.wait_until(
+            lambda screen: "" if text in screen else f"{text!r} is not on the screen", timeout
+        )
+
+    def wait_until(
+        self,
+        missing: Callable[[str], str],
+        timeout: float,
+        watch: Callable[[str], None] | None = None,
+    ) -> str:
+        """The first settled screen of which `missing` names nothing; `watch` sees each capture."""
         deadline = time.monotonic() + timeout
-        screen = self.screen()
+        screen = self._watched_screen(watch)
         while True:
-            if screen.count(text) > seen:
-                screen = self.settled_screen(max(deadline - time.monotonic(), 2 * SETTLE_PAUSE))
-                if screen.count(text) > seen:
+            if not missing(screen):
+                left = max(deadline - time.monotonic(), 2 * SETTLE_PAUSE)
+                screen = self.settled_screen(left, watch)
+                if not missing(screen):
                     return screen
             if time.monotonic() >= deadline:
-                raise StepFailure(f"{text!r} is not on the screen after {timeout:g} s:\n{screen}")
+                raise StepFailure(f"{missing(screen)} after {timeout:g} s:\n{screen}")
             time.sleep(POLL_PAUSE)
-            screen = self.screen()
+            screen = self._watched_screen(watch)
+
+    def _watched_screen(self, watch: Callable[[str], None] | None) -> str:
+        screen = self.screen()
+        if watch is not None:
+            watch(screen)
+        return screen
 
 
 def open_terminal(

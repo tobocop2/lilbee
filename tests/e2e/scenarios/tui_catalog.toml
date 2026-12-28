@@ -41,7 +41,6 @@ screen_contains = ["1 Discover", "NemoChonk Nano 95B", "Grid"]
 kind = "tui"
 keys = [">"]
 wait_for = "Embeddinggemma"
-until_gone = "loading"
 [scenario.steps.expect]
 screen_contains = ["Embeddinggemma", "embedding"]
 screen_not_contains = ["NemoChonk Nano 95B"]
@@ -144,7 +143,6 @@ screen_contains = ["Filter models"]
 kind = "tui"
 keys = ["literal:qwen"]
 wait_for = "Qwen3.8 35B A3B Distill"
-until_gone = "Searching HuggingFace"
 [scenario.steps.expect]
 screen_contains = ["Qwen4 35B", "qwen"]
 screen_not_contains = ["NemoChonk Nano 95B"]

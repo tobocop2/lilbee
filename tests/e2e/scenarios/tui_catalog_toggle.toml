@@ -21,7 +21,6 @@ screen_contains = ["INSERT"]
 kind = "tui"
 keys = ["Escape", "m"]
 wait_for = "1 Discover"
-until_gone = "loading"
 [scenario.steps.expect]
 screen_contains = ["1 Discover"]
 
@@ -70,7 +69,6 @@ screen_contains = ["INSERT"]
 kind = "tui"
 keys = ["Escape", "m"]
 wait_for = "1 Discover"
-until_gone = "loading"
 [scenario.steps.expect]
 screen_contains = ["1 Discover"]
 
@@ -105,7 +103,6 @@ screen_contains = ["INSERT"]
 kind = "tui"
 keys = ["Escape", "m"]
 wait_for = "1 Discover"
-until_gone = "loading"
 [scenario.steps.expect]
 screen_contains = ["1 Discover"]
 
@@ -137,7 +134,6 @@ screen_contains = ["INSERT"]
 kind = "tui"
 keys = ["Escape", "m"]
 wait_for = "1 Discover"
-until_gone = "loading"
 [scenario.steps.expect]
 screen_contains = ["1 Discover"]
 
