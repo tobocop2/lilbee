@@ -4,16 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from collections.abc import Iterator
 from unittest.mock import patch
 
 import pytest
+from textual.app import App
 from textual.widget import Widget
 from textual.widgets import Select, Static, TabbedContent
 from textual.widgets._select import SelectCurrent
 
 from lilbee.app.themes import DARK_THEMES
 from lilbee.cli.tui import messages as msg
-from lilbee.cli.tui.screens.settings import SettingsScreen
+from lilbee.cli.tui.screens.settings import SettingsScreen, _LazyGroupBody
 from lilbee.cli.tui.screens.settings_widgets import SettingRow
 from lilbee.core.config import cfg
 from tests._async_wait import subtree_mounted, wait_until
@@ -27,9 +29,10 @@ from tests._tui_screen_fixtures import (  # noqa: F401
 )
 
 _PANE = "settings-tab-display"
-# The longest a widget stays unfinished while the test waits for the screen's refresh.
+# The longest a widget stays unfinished while the test waits for the screen to act.
+_ACT_S = 30.0
+# How long a widget stays unfinished after an exit starts.
 _HOLD_S = 2.0
-_EXIT_AFTER_S = 0.1
 # The widget whose compose is held, and how to tell it is the theme's own.
 _HELD = {
     "row has no editor yet": (SettingRow, lambda widget: widget.id == "row-theme"),
@@ -41,44 +44,50 @@ def _other_theme() -> str:
     return next(theme for theme in DARK_THEMES if theme != cfg.theme)
 
 
+async def _until_the_screen_acts(app: App, acted: asyncio.Event) -> None:
+    # The bound only ends a test whose screen never acts.
+    with contextlib.suppress(TimeoutError):
+        await asyncio.wait_for(acted.wait(), _ACT_S)
+
+
 @contextlib.contextmanager
-def _held_compose(widget_type: type[Widget], is_target, on_held):
-    """Run *on_held* as the target widget composes, and stall it until the screen refreshes."""
+def _held_compose(
+    widget_type: type[Widget], is_target, on_held, hold=_until_the_screen_acts
+) -> Iterator[asyncio.Event]:
+    """Run *on_held* as the target widget composes, and stall it as long as *hold* does.
+
+    Yields the event, also given to *hold*, that is set when the screen repaints
+    the rows or starts to wait for the fill.
+    """
     compose = widget_type._compose
     refresh = SettingsScreen._refresh_changed_rows
-    refreshed = asyncio.Event()
+    wait_filled = _LazyGroupBody.wait_filled
+    acted = asyncio.Event()
     held = False
 
     async def run(widget: Widget) -> None:
         nonlocal held
         if not held and is_target(widget):
             held = True
-            refreshed.clear()
+            acted.clear()
             on_held(widget.app)
-            # A screen that waits for the fill cannot refresh yet, so the hold then times out.
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(refreshed.wait(), _HOLD_S)
+            await hold(widget.app, acted)
         await compose(widget)
 
     def note_and_refresh(screen: SettingsScreen) -> None:
-        refreshed.set()
+        acted.set()
         refresh(screen)
+
+    async def note_and_wait(body: _LazyGroupBody) -> None:
+        acted.set()
+        await wait_filled(body)
 
     with (
         patch.object(widget_type, "_compose", run),
         patch.object(SettingsScreen, "_refresh_changed_rows", note_and_refresh),
+        patch.object(_LazyGroupBody, "wait_filled", note_and_wait),
     ):
-        yield
-
-
-async def _press_to_display_tab(pilot) -> None:
-    tabs = pilot.app.screen.query_one("#settings-tabs", TabbedContent)
-    for _ in range(tabs.tab_count):
-        if tabs.active == _PANE:
-            return
-        await pilot.press("greater_than_sign")
-        await settle_workers(pilot)
-    raise AssertionError(f"no key reached {_PANE}")
+        yield acted
 
 
 @pytest.mark.parametrize("held", list(_HELD))
@@ -90,11 +99,14 @@ async def test_a_change_while_a_tab_fills_reaches_its_rows(held: str) -> None:
     def change(host) -> None:
         host.call_later(host.set_setting, "theme", theme)
 
-    with _held_compose(widget_type, is_target, change):
+    with _held_compose(widget_type, is_target, change) as acted:
         async with app.run_test(size=(120, 40)) as pilot:
             await settle_workers(pilot)
             screen = app.screen
-            await _press_to_display_tab(pilot)
+            # Only the held tab fills: a walk over the other tabs costs seconds on a loaded host.
+            screen.query_one("#settings-tabs", TabbedContent).active = _PANE
+            await acted.wait()
+            await settle_workers(pilot)
 
             def shows_the_change() -> bool:
                 if not subtree_mounted(screen) or not screen.query("#ed-theme"):
@@ -111,15 +123,23 @@ async def test_an_exit_while_a_changed_tab_fills_is_clean() -> None:
     widget_type, is_target = _HELD["dropdown has no label yet"]
     theme = _other_theme()
     app = LazySettingsTestApp()
+    exited = asyncio.Event()
 
-    def change_then_exit(host) -> None:
+    def change(host) -> None:
         host.call_later(host.set_setting, "theme", theme)
-        asyncio.get_running_loop().call_later(_EXIT_AFTER_S, host.exit)
 
-    with _held_compose(widget_type, is_target, change_then_exit):
+    async def exit_once_the_screen_acts(host: App, acted: asyncio.Event) -> None:
+        await _until_the_screen_acts(host, acted)
+        host.exit()
+        exited.set()
+        # The exit must find the widget still unfinished.
+        await asyncio.sleep(_HOLD_S)
+
+    with _held_compose(widget_type, is_target, change, exit_once_the_screen_acts):
         async with app.run_test(size=(120, 40)) as pilot:
             await settle_workers(pilot)
             tabs = app.screen.query_one("#settings-tabs", TabbedContent)
             tabs.active = _PANE
+            await exited.wait()
             assert await wait_until(pilot, lambda: not app.is_running)
     assert app.return_code == 0
