@@ -191,7 +191,9 @@ def _with_repair_command(role: WorkerRole, ref: str, reason: str) -> str:
     from lilbee.providers.fleet.engines.choice import (
         ADAPTERS,
         install_advice,
+        install_offered,
         installed_engines,
+        server_advice,
         serving_engines,
     )
 
@@ -199,11 +201,14 @@ def _with_repair_command(role: WorkerRole, ref: str, reason: str) -> str:
     chosen = stored_choices(cfg.engine_choices).get(ref)
     installed = installed_engines()
     asked = chosen or str(cfg.preferred_engine)
+    host = session_host()
     # The engine the config names, else an installed one, else the first that serves the role.
     target = min(servers, key=lambda server: (server != asked, server not in installed))
     commands = []
     if target not in installed:
-        advice = install_advice(ADAPTERS[target], session_host())
+        advice = install_advice(ADAPTERS[target], host)
+        if target != asked and not install_offered(target, host):
+            advice = server_advice(servers, host)
         if advice != f"Run lilbee engine install {target}.":
             return reason if advice in reason else f"{reason} {advice}"
         commands.append(f"lilbee engine install {target}")

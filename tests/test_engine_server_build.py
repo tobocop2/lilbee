@@ -212,6 +212,17 @@ def test_an_older_path_engine_is_answered_with_the_pack_install(
     assert "lilbee engine install llama.cpp" in str(found.remedy)
 
 
+def test_an_older_path_engine_is_not_answered_with_an_install_that_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _host: list[str]
+) -> None:
+    arm = collect(system="Linux", machine="aarch64", cpu_info={}, nvidia=None)
+    monkeypatch.setattr(runnable, "session_host", lambda: arm)
+    _on_path(tmp_path, monkeypatch, _new(OLD_BUILD))
+    found = server_build()
+    assert found is not None
+    assert found.remedy == "Update that llama-server."
+
+
 def test_the_version_printed_on_stderr_is_read(tmp_path: Path) -> None:
     _override(tmp_path, _new(OLD_BUILD), stderr=True)
     found = server_build()

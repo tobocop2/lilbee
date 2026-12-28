@@ -33,7 +33,7 @@ def ov_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A model file, an installed OpenVINO engine, and an empty store of canary results."""
     path = tmp_path / "e.gguf"
     path.write_bytes(b"GGUF" + b"x" * 64)
-    monkeypatch.setattr(OpenvinoAdapter, "binary", lambda self: path)
+    monkeypatch.setattr(OpenvinoAdapter, "_installed_tool", lambda self: path)
     monkeypatch.setattr(canary, "RESULTS", CanaryResults())
     monkeypatch.setattr(cfg, "placement", None)
     return path

@@ -452,7 +452,7 @@ class TestRequirePass:
 
 
 def _openvino_installed(monkeypatch: pytest.MonkeyPatch, binary: Path) -> None:
-    monkeypatch.setattr(OpenvinoAdapter, "binary", lambda self: binary)
+    monkeypatch.setattr(OpenvinoAdapter, "_installed_tool", lambda self: binary)
 
 
 class TestOpenvinoRoleSpec:

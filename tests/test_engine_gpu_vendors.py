@@ -88,7 +88,7 @@ def _host(
     monkeypatch.setattr(gpu_select, "_enumerate_vulkan_devices", lambda: list(adapters))
     binary = tmp_path / "openvino-server"
     binary.write_bytes(b"openvino")
-    monkeypatch.setattr(OpenvinoAdapter, "binary", lambda _self: binary)
+    monkeypatch.setattr(OpenvinoAdapter, "_installed_tool", lambda _self: binary)
     monkeypatch.setattr(
         OpenvinoAdapter, "_listed", staticmethod(lambda _b: parse_devices(openvino_list))
     )

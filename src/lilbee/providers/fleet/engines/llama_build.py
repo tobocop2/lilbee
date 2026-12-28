@@ -15,6 +15,7 @@ from lilbee._generated.engine_archs import (
     LLAMA_CPP_BASE_BUILD,
     LLAMA_CPP_COMMIT,
 )
+from lilbee.catalog import runnable
 from lilbee.providers.fleet.binary import (
     EngineSource,
     binary_signature,
@@ -47,13 +48,13 @@ _FAILED_LOAD = (
 )
 _REMEDIES = {
     EngineSource.OVERRIDE: "Point LILBEE_LLAMA_SERVER_PATH at a newer llama-server, or unset it.",
-    EngineSource.PATH: (
-        "Update that llama-server, or run 'lilbee engine install llama.cpp' "
-        "to use the llama.cpp pack."
-    ),
+    EngineSource.PATH: "Update that llama-server.",
     EngineSource.WHEEL: "Reinstall lilbee so that its engine matches.",
 }
 _PACK_UNPUBLISHED_REMEDY = "No llama.cpp pack at build {pinned} or newer is published yet."
+_PATH_PACK_REMEDY = (
+    "Update that llama-server, or run 'lilbee engine install llama.cpp' to use the llama.cpp pack."
+)
 
 
 class BuildState(StrEnum):
@@ -121,6 +122,17 @@ class _Reading:
 _UNKNOWN = _Reading(BuildState.UNKNOWN)
 
 
+def _remedy(source: EngineSource) -> str:
+    """What to do about an older llama-server from *source* on this computer."""
+    # circular: llama_build -> choice via install_acts
+    from lilbee.providers.fleet.engines.choice import install_acts
+
+    if source is EngineSource.PATH and install_acts(LLAMA.name, runnable.session_host()):
+        return _PATH_PACK_REMEDY
+    # A pack runs at its pin, so an older pack means no newer one is published.
+    return _REMEDIES.get(source) or _PACK_UNPUBLISHED_REMEDY.format(pinned=LLAMA_CPP_BASE_BUILD)
+
+
 def server_build() -> ServerBuild | None:
     """The build of the llama-server a launch would run, or None when there is none.
 
@@ -133,10 +145,7 @@ def server_build() -> ServerBuild | None:
     reading = _read(source, file)
     remedy = None
     if reading.state is BuildState.OLDER:
-        # A pack runs at its pin, so an older pack means no newer one is published.
-        remedy = _REMEDIES.get(source) or _PACK_UNPUBLISHED_REMEDY.format(
-            pinned=LLAMA_CPP_BASE_BUILD
-        )
+        remedy = _remedy(source)
     return ServerBuild(source, file, reading.state, reading.build, reading.pinned, remedy)
 
 

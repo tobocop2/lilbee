@@ -325,6 +325,33 @@ def test_an_engine_that_cannot_be_installed_gets_no_command(
     assert not _COMMAND.findall(reason), reason
 
 
+def test_a_refused_configured_engine_keeps_its_reason_and_names_no_other(
+    launched: list[_Launched], repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refusal = "No pack of tei is published yet, so there is nothing to install."
+
+    def _advice(adapter: Any, _host: object) -> str:
+        if adapter.name == EngineName.TEI:
+            return refusal
+        return f"Run lilbee engine install {adapter.name}."
+
+    monkeypatch.setattr(choice, "install_offered", lambda name, _host: name != EngineName.TEI)
+    monkeypatch.setattr(choice, "install_advice", _advice)
+
+    reason = _skip_reason(
+        monkeypatch,
+        repo,
+        WorkerRole.EMBED,
+        _SAFETENSORS_REF,
+        ModelFormat.SAFETENSORS,
+        _LLAMA_ONLY,
+        {_SAFETENSORS_REF: EngineName.TEI},
+    )
+
+    assert reason.count(refusal) == 1, reason
+    assert not _COMMAND.findall(reason), reason
+
+
 def test_an_installed_model_that_stands_in_keeps_its_stored_engine(
     launched: list[_Launched], repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -264,10 +264,10 @@ class OpenvinoAdapter:
     def _installed_listing(self) -> tuple[ListedDevice, ...] | None:
         """The device list of the installed runtime, or None when none is installed or it fails."""
         try:
-            binary = self.binary()
+            binary = self._installed_tool()
         except (ProviderError, OSError):
             return None
-        return self._known_listing(binary)
+        return None if binary is None else self._known_listing(binary)
 
     @staticmethod
     def _known_listing(binary: Path) -> tuple[ListedDevice, ...] | None:
@@ -278,15 +278,22 @@ class OpenvinoAdapter:
             return _run_listing(binary)
         return _cached_listing(binary, info.st_mtime_ns, info.st_size)
 
+    def _installed_tool(self) -> Path | None:
+        """The runtime of the installed build, or None; never asks the host check."""
+        from lilbee.catalog.runnable import session_host
+        from lilbee.providers.fleet.engines.choice import store_tool
+
+        return store_tool(self.pin_record(), _TOOL, session_host())
+
     def binary(self) -> Path:
         from lilbee.catalog.runnable import session_host
-        from lilbee.providers.fleet.engines.choice import install_advice, store_tool
+        from lilbee.providers.fleet.engines.choice import install_advice
 
-        host = session_host()
-        tool = store_tool(self.pin_record(), _TOOL, host)
+        tool = self._installed_tool()
         if tool is None:
+            advice = install_advice(self, session_host())
             raise ProviderError(
-                f"The OpenVINO engine is not installed. {install_advice(self, host)}",
+                f"The OpenVINO engine is not installed. {advice}",
                 kind=ProviderErrorKind.NOT_FOUND,
             )
         return tool
