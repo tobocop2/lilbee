@@ -371,9 +371,7 @@ async def test_view_tabs_refreshes_model_pill_on_settings_change(_patch_chat_set
 
         cfg.chat_model = _ALT_CHAT_REF
         app.settings_changed_signal.publish(("chat_model", _ALT_CHAT_REF))
-        await pilot.pause()
-
-        assert _ALT_CHAT_LABEL in _rendered_tab_text(tabs)
+        assert await wait_until(pilot, lambda: _ALT_CHAT_LABEL in _rendered_tab_text(tabs))
         assert _TEST_LOCAL_LABEL not in _rendered_tab_text(tabs)
 
 

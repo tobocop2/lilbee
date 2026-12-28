@@ -26,6 +26,7 @@ from lilbee.cli.tui.widgets.model_bar import ModelOption
 from lilbee.core import settings as persistent_settings
 from lilbee.core.config import cfg
 from lilbee.retrieval.query.formatting import SourceRef
+from tests._async_wait import wait_until
 from tests._crafted_titles import (
     CONTROL_TITLES,
     CRAFTED_SOURCE,
@@ -3871,15 +3872,11 @@ class TestViewTabsWikiVisibility:
 
             cfg.wiki = False
             app.settings_changed_signal.publish(("wiki", False))
-            for _ in range(3):
-                await pilot.pause()
-            assert wiki_tab.display is False
+            assert await wait_until(pilot, lambda: wiki_tab.display is False)
 
             cfg.wiki = True
             app.settings_changed_signal.publish(("wiki", True))
-            for _ in range(3):
-                await pilot.pause()
-            assert wiki_tab.display is True
+            assert await wait_until(pilot, lambda: wiki_tab.display is True)
 
     async def test_wiki_tab_hidden_at_mount_when_disabled(self) -> None:
         """When cfg.wiki=False at startup, the Wiki tab must be hidden by the

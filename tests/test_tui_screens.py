@@ -2956,8 +2956,7 @@ async def test_model_bar_refreshes_on_chat_model_signal():
         chat_btn = bar.query_one("#model-pick-chat", ModelPickerButton)
         with patch.object(chat_btn, "repaint") as mock_refresh:
             app.settings_changed_signal.publish(("chat_model", "qwen3:0.6b"))
-            await _pilot.pause()
-            mock_refresh.assert_called()
+            assert await wait_until(_pilot, lambda: mock_refresh.called)
 
 
 async def test_model_bar_refreshes_on_embedding_model_signal():
@@ -2970,8 +2969,7 @@ async def test_model_bar_refreshes_on_embedding_model_signal():
         embed_btn = bar.query_one("#model-pick-embed", ModelPickerButton)
         with patch.object(embed_btn, "repaint") as mock_refresh:
             app.settings_changed_signal.publish(("embedding_model", "nomic-embed-text:latest"))
-            await _pilot.pause()
-            mock_refresh.assert_called()
+            assert await wait_until(_pilot, lambda: mock_refresh.called)
 
 
 async def test_chat_slash_quit():

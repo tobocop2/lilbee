@@ -246,9 +246,8 @@ async def test_bar_optional_row_lights_up_when_config_changes(monkeypatch) -> No
 
         monkeypatch.setattr(cfg, "vision_model", "hf:org/vlm-q4")
         app.settings_changed_signal.publish(("vision_model", "hf:org/vlm-q4"))
-        await pilot.pause()
+        assert await wait_until(pilot, lambda: vision.has_class("-active"))
         assert vision.is_active
-        assert vision.has_class("-active")
 
 
 async def test_bar_flags_a_configured_but_never_installed_model(monkeypatch) -> None:

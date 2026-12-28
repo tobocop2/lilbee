@@ -853,6 +853,7 @@ async def test_save_as_refuses_a_builtin_name_then_saves_to_this_project() -> No
         await _press(pilot, dialog.query_one("#save-save", ConfirmPill))
         await _loaded(app, pilot, "My filings")
         assert await _until(pilot, lambda: not screen.query_one("#profile-changes").display)
+        assert await _until(pilot, lambda: len(set(seen)) == 3)
     saved = cfg.data_root / PROFILES_DIRNAME / "my-filings.toml"
     assert tomllib.loads(saved.read_text(encoding="utf-8"))["values"]["chunk_size"] == 384
     assert profiles._changes_in(read_layers(cfg.data_root)) == ()
@@ -917,6 +918,9 @@ async def test_update_writes_your_values_into_the_profile_file() -> None:
         app.settings_changed_signal.subscribe(app, lambda change: seen.append(change[0]))
         await _press(pilot, screen.query_one("#profile-update", ConfirmPill))
         assert await _until(pilot, lambda: not screen.query_one("#profile-changes").display)
+        assert await _until(
+            pilot, lambda: set(seen) >= {"chunk_size", "layout_detection", "max_chunks_per_file"}
+        )
     written = tomllib.loads((_global_dir() / "legal-discovery.toml").read_text(encoding="utf-8"))
     assert written["values"]["chunk_size"] == 384
     assert set(seen) >= {"chunk_size", "layout_detection", "max_chunks_per_file"}
@@ -933,6 +937,7 @@ async def test_discard_empties_the_table_and_publishes_the_keys() -> None:
         assert await _until(pilot, lambda: not screen.query_one("#profile-changes").display)
         count = screen.query_one("#profile-line-count", Static)
         assert await _until(pilot, lambda: _text(count) == "")
+        assert await _until(pilot, lambda: len(set(seen)) == 3)
     assert cfg.chunk_size == 512
     assert set(seen) == {"chunk_size", "layout_detection", "max_chunks_per_file"}
 

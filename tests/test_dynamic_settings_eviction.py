@@ -13,6 +13,7 @@ from lilbee.core import settings as persistent_settings
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import OcrMode
 from lilbee.providers.base import LLMProvider
+from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost, await_chat
 
 
@@ -561,7 +562,7 @@ async def test_provider_availability_signal_fires_for_api_keys(_patch_chat_setup
         app.provider_availability_changed_signal.subscribe(app, received.append)
 
         app.settings_changed_signal.publish(("gemini_api_key", "sk-test"))
-        await pilot.pause()
+        assert await wait_until(pilot, lambda: bool(received))
         assert received == [("gemini_api_key", "sk-test")]
 
         app.settings_changed_signal.publish(("temperature", 0.5))
@@ -582,8 +583,8 @@ async def test_provider_availability_signal_fires_for_each_provider_key(_patch_c
 
         for key in sorted(PROVIDER_API_KEYS):
             app.settings_changed_signal.publish((key, "value"))
-            await pilot.pause()
 
+        assert await wait_until(pilot, lambda: len(received) == len(PROVIDER_API_KEYS))
         assert {payload[0] for payload in received} == set(PROVIDER_API_KEYS)
 
 

@@ -25,6 +25,7 @@ from lilbee.core.config import cfg
 from lilbee.data.store import FailedPage, Store
 from lilbee.data.types import PartialFile, SyncResult
 from lilbee.providers.roles import RoleState
+from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import await_chat, pump_until
 from tests._lilbee_app_test_host import ready_services as _ready_services
 from tests._signals import child_preexec
@@ -1555,7 +1556,7 @@ class TestAppSignals:
             received: list[tuple[str, object]] = []
             app.settings_changed_signal.subscribe(app, lambda val: received.append(val))
             app.settings_changed_signal.publish(("chat_model", "new-model"))
-            await pilot.pause()
+            assert await wait_until(pilot, lambda: bool(received))
             assert len(received) == 1
             assert received[0] == ("chat_model", "new-model")
 
