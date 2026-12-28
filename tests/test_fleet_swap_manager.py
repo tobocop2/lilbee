@@ -734,6 +734,63 @@ class TestBootFailureLog:
         assert SwapManager(tmp_path, _GROUP)._boot_log_tail() == ""
 
 
+class TestAFailedStartLeavesNoRouter:
+    """A router with no state file cannot be found again, so the start stops it itself."""
+
+    def _manager(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> tuple[SwapManager, list[Path]]:
+        _patch_spawn(monkeypatch, _FakeProc(poll_result=None))
+        stopped: list[Path] = []
+        monkeypatch.setattr(sm, "ensure_engine_reaper", lambda _dir: True)
+        monkeypatch.setattr(sm, "release_death_pipe", lambda _pid: None)
+        mgr = SwapManager(tmp_path, _GROUP)
+        # The stop before the spawn is not the one under test, so count after it.
+        monkeypatch.setattr(sm, "_stop_own_fleet", lambda config, _ports: stopped.append(config))
+        return mgr, stopped
+
+    @pytest.mark.parametrize("lifetime", list(EngineLifetime))
+    def test_a_start_whose_state_write_fails_stops_its_router(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lifetime: EngineLifetime
+    ) -> None:
+        mgr, stopped = self._manager(tmp_path, monkeypatch)
+        real = sm._atomic_write
+
+        def write(path: Path, text: str) -> None:
+            if path == _own_state_path(tmp_path):
+                raise OSError(errno.ENOSPC, "No space left on device")
+            real(path, text)
+
+        monkeypatch.setattr(sm, "_atomic_write", write)
+
+        with pytest.raises(OSError, match="No space left on device"):
+            mgr.start(
+                [_launch(WorkerRole.CHAT)],
+                engines=engines_for_all_roles(LLAMA),
+                lifetime=lifetime,
+            )
+
+        assert stopped == [mgr._config_path, mgr._config_path]
+        assert mgr._proc is None
+        assert not _own_state_path(tmp_path).exists()
+
+    def test_a_start_interrupted_in_its_health_wait_stops_its_router(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        mgr, stopped = self._manager(tmp_path, monkeypatch)
+
+        def interrupt(_url: str) -> object:
+            raise KeyboardInterrupt
+
+        _patch_http(monkeypatch, interrupt)
+
+        with pytest.raises(KeyboardInterrupt):
+            mgr.start([_launch(WorkerRole.CHAT)], engines=engines_for_all_roles(LLAMA))
+
+        assert stopped == [mgr._config_path, mgr._config_path]
+        assert not _own_state_path(tmp_path).exists()
+
+
 class TestEndpoint:
     def test_raises_before_start(self, tmp_path: Path) -> None:
         with pytest.raises(ProviderError, match="not running"):

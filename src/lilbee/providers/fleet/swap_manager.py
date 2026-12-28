@@ -540,13 +540,7 @@ class SwapManager:
             )
         finally:
             holds.close()
-        if bind_lifetime:
-            self._watched = [self._proc.pid]
-            self._watching.add(self)
-        self._started_mono = time.monotonic()
-        self._started_boot = boot_identity()
-        self._write_state()
-        self._await_health()
+        self._record_and_await(self._proc.pid, bind_lifetime=bind_lifetime)
         log_role_launches(launches, engines=engines)
 
     def _router_reads_streams(self, router: Path, launches: list[InstanceLaunch]) -> bool:
@@ -976,6 +970,21 @@ class SwapManager:
         """
         return _running_endpoint_answers(self.endpoint())
 
+    def _record_and_await(self, pid: int, *, bind_lifetime: bool) -> None:
+        """Record the spawned router *pid* and wait for it to answer; stop it on any failure."""
+        # Without its state file nothing else can find the router to stop it.
+        try:
+            if bind_lifetime:
+                self._watched = [pid]
+                self._watching.add(self)
+            self._started_mono = time.monotonic()
+            self._started_boot = boot_identity()
+            self._write_state()
+            self._await_health()
+        except BaseException:
+            self.shutdown()
+            raise
+
     def shutdown(self) -> None:
         """Stop every llama-swap this lilbee owns at our config and reap servers.
 
@@ -1070,8 +1079,7 @@ class SwapManager:
         return redact_output(data.decode(errors="replace").strip())[-_BOOT_LOG_TAIL_CHARS:]
 
     def _fail(self, message: str) -> None:
-        """Tear down and raise a user-facing engine-start error carrying the boot log."""
-        self.shutdown()
+        """Raise a user-facing engine-start error carrying the boot log."""
         tail = self._boot_log_tail()
         full = f"{message} Engine log ({self._log_path}):\n{tail}" if tail else message
         raise ProviderError(full, kind=ProviderErrorKind.SERVER, public_message=message)
