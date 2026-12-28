@@ -2002,7 +2002,7 @@ async def model_pull(
 
 @_tool
 def model_rm(model: str, source: str = "") -> dict[str, Any]:
-    """Delete a native model lilbee downloaded, even if others use it."""
+    """Delete a native model and its files, even if others use it."""
     from lilbee.app.models import remove_model_data
 
     try:

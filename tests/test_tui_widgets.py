@@ -6533,7 +6533,7 @@ class TestModelGridCardRendering:
         # The hint slot is the last line; rendered text contains the
         # CATALOG_INFO_HINT copy when the local card is highlighted-but-not-installed.
         rendered = "\n".join(str(line) for line in out.lines)
-        assert "↵ install · i info" in rendered
+        assert "↵ Enter to install · i info" in rendered
 
     def test_installed_row_renders_status_pill(self) -> None:
         from lilbee.cli.tui.widgets.model_grid import _render_card_strip

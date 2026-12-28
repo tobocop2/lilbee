@@ -21,7 +21,13 @@ from lilbee.app.model_description import ModelDescription, hub_repo, read_descri
 from lilbee.app.model_facts import ModelFacts, model_facts
 from lilbee.app.services import get_services
 from lilbee.catalog import find_pick
-from lilbee.catalog.card_text import bound_blocks, clean_value, code_span, drawing_parser
+from lilbee.catalog.card_text import (
+    bound_blocks,
+    clean_value,
+    code_span,
+    drawing_parser,
+    shown_name,
+)
 from lilbee.catalog.runnable import TASK_ROLE
 from lilbee.catalog.types import DescriptionState, ModelTask
 from lilbee.cli.tui import messages as msg
@@ -97,7 +103,7 @@ def _row_facts(row: LocalCatalogRow) -> ModelFacts:
 
 def _markdown_parts(facts: ModelFacts) -> tuple[str, str]:
     """The fields before the Engine section (up to Status) and the fields after it."""
-    head: list[str] = [facts.summary, ""] if facts.summary else []
+    head: list[str] = []
     head.append("**Task:** " + (facts.task or "-"))
     if facts.parameters:
         head.append("**Parameters:** " + facts.parameters)
@@ -114,11 +120,14 @@ def _markdown_parts(facts: ModelFacts) -> tuple[str, str]:
         head.append("**Status:** installed")
     tail: list[str] = []
     if facts.file:
-        tail.append("**GGUF file:** " + code_span(facts.file))
+        tail.append("**GGUF file:** " + code_span(shown_name(facts.file)))
     tail.append("")
     if facts.link:
-        tail.append(msg.MODEL_INFO_HF_LINK.format(url=facts.link))
-    return "\n".join(head), "\n".join(tail)
+        tail.append(msg.MODEL_INFO_HF_LINK.format(url=clean_value(facts.link)))
+    # A backslash ends a line, so each field stays on its own.
+    fields = "\\\n".join(head)
+    summary = f"{facts.summary}\n\n" if facts.summary else ""
+    return summary + fields, "\n".join(tail)
 
 
 class ModelInfoModal(Dialog[None]):
@@ -149,7 +158,7 @@ class ModelInfoModal(Dialog[None]):
         head, tail = _markdown_parts(facts)
         with Vertical(id="info-root"):
             yield Static(clean_value(self._row.name), id="info-title", markup=False)
-            yield Static(facts.ref, id="info-ref", markup=False)
+            yield Static(shown_name(facts.ref), id="info-ref", markup=False)
             with VerticalScroll(id="info-body"):
                 yield Markdown(head, id="info-md", open_links=False, parser_factory=drawing_parser)
                 engine = Static(engine_section(facts), id="info-engine")
@@ -246,7 +255,7 @@ class ModelInfoModal(Dialog[None]):
         open_engine_picker(
             self.app,
             title=msg.MODEL_INFO_PICKER_TITLE,
-            subtitle=clean_value(ref),
+            subtitle=shown_name(ref),
             model=ref,
             current=_current_engine(ref),
             options=engine_service.engine_options(ref, role=_row_role(self._row)),

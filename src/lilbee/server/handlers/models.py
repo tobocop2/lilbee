@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from lilbee.app import engine_service
 from lilbee.app.download_label import pull_wire_fields
 from lilbee.app.models import (
+    ShowModelResult,
     adopted_pull,
     ensure_vision_projector,
     installed_by_pull,
@@ -358,15 +359,30 @@ async def set_reranker_model(model: str) -> SetModelResponse:
     return await _set_model("reranker_model", normalized)
 
 
+# Seconds a model show waits for the Hub and a model server before it answers without facts.
+_FACTS_DEADLINE_S = 25.0
+
+
+async def _shown_facts(model: str, description_part: int | None) -> ShowModelResult | None:
+    """The facts of *model*; None when it is unknown or its sources are too slow."""
+    read = asyncio.to_thread(show_model_data, model, description_part)
+    try:
+        return await asyncio.wait_for(read, _FACTS_DEADLINE_S)
+    except ModelNotFoundError:
+        return None
+    except TimeoutError:
+        log.warning("No facts for %s within %.0f s", model, _FACTS_DEADLINE_S)
+        return None
+
+
 async def models_show(model: str, description_part: int | None = None) -> ModelsShowResponse:
     """Return the model's facts and metadata; an unknown model has no facts."""
     provider = get_services().provider
     # show_model dispatches to the SDK backend, which does a network call to the
     # local server; offload so a hung backend doesn't block the event loop.
     result = await asyncio.to_thread(provider.show_model, model)
-    try:
-        shown = await asyncio.to_thread(show_model_data, model, description_part)
-    except ModelNotFoundError:
+    shown = await _shown_facts(model, description_part)
+    if shown is None:
         return ModelsShowResponse(**(result or {}))
     return ModelsShowResponse(**(result or {}), facts=shown.facts, description=shown.description)
 

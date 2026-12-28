@@ -125,6 +125,22 @@ def clean_value(text: str) -> str:
     return clean_line(line) if _holds_removed(drawing_parser().parse(line)) else line
 
 
+def shown_name(name: str) -> str:
+    """A ref, file or path as a terminal draws it, with each unseen character as an escape."""
+    return "".join(
+        char if _draws(name, at) else char.encode("unicode_escape").decode("ascii")
+        for at, char in enumerate(name)
+    )
+
+
+def _draws(name: str, at: int) -> bool:
+    """True when the character of *name* at *at* shows on one line as itself."""
+    char = name[at]
+    if char in _JOINERS:
+        return _joins(name, at)
+    return char not in "\n\t" and _shown(char) == char
+
+
 def code_span(words: str) -> str:
     """*words* as one code span, where nothing is live."""
     longest = max(map(len, re.findall("`+", words)), default=0)

@@ -32,7 +32,7 @@ from lilbee.app.models import (
     with_role_adopted,
 )
 from lilbee.app.settings import config_write_failure_message, role_command, task_command
-from lilbee.catalog.card_text import clean_value
+from lilbee.catalog.card_text import shown_name
 from lilbee.catalog.types import DescriptionState, ModelSource
 from lilbee.cli import theme
 from lilbee.cli.app import (
@@ -86,8 +86,8 @@ def _fact_lines(facts: ModelFacts) -> list[str]:
         "size_gb": size if facts.size_gb is not None else None,
         "min_ram_gb": facts.min_ram_gb,
         "downloads": facts.downloads,
-        "file": facts.file,
-        "link": facts.link,
+        "file": shown_name(facts.file),
+        "link": shown_name(facts.link),
         "engine": facts.engine.name if facts.engine else facts.engine_problem,
         "other_engines": ", ".join(o.name for o in facts.other_engines),
         "description": facts.summary,
@@ -107,17 +107,17 @@ def _render_show(data: ShowModelResult) -> Text:
     if data.facts is not None:
         lines.extend(_fact_lines(data.facts))
     if data.catalog is not None:
-        lines.append(f"  hf_repo:      {clean_value(data.catalog.hf_repo)}")
+        lines.append(f"  hf_repo:      {shown_name(data.catalog.hf_repo)}")
     lines.append(f"  installed:    {data.installed}")
     if data.source:
         lines.append(f"  source:       {data.source}")
     if data.path:
-        lines.append(f"  path:         {clean_value(data.path)}")
+        lines.append(f"  path:         {shown_name(data.path)}")
     if data.manifest is not None:
-        lines.append(f"  downloaded:   {clean_value(data.manifest.downloaded_at)}")
+        lines.append(f"  downloaded:   {shown_name(data.manifest.downloaded_at)}")
     if data.description is not None:
         lines.extend(_description_lines(data.description))
-    return styled((clean_value(data.model), theme.ACCENT), *(f"\n{line}" for line in lines))
+    return styled((shown_name(data.model), theme.ACCENT), *(f"\n{line}" for line in lines))
 
 
 model_app = typer.Typer(

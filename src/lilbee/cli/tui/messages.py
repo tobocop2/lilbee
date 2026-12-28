@@ -542,7 +542,7 @@ CHAT_START_FAILED = "{name} did not start, so chat is not ready. {error}"
 CHAT_START_UNKNOWN = "{name} reports neither ready nor an error. Press c to try it."
 CATALOG_SELECT_FOR_INFO = "Select a model to view info"
 CATALOG_FRONTIER_NO_INFO = "Info modal is for downloadable models only"
-MODEL_INFO_HINT = "e to change the engine  ·  Space / b pages  ·  Esc closes"
+MODEL_INFO_HINT = "e to change the engine  ·  Space / b pages  ·  Esc / i / q to close"
 MODEL_INFO_DESCRIPTION_HEADING = "Description from Hugging Face"
 MODEL_INFO_DESCRIPTION_LOADING = "Loading the description…"
 MODEL_INFO_DESCRIPTION_NONE = "This model has no description."
@@ -816,8 +816,8 @@ WIKI_TYPE_HEADINGS: dict[str, str] = {
 }
 APP_QUIT_AGAIN_HINT = "Answer cancelled. Press Ctrl+C again to quit."
 CATALOG_INFO_MARK = "ⓘ"
-CATALOG_INFO_HINT = "↵ install · i info"
-CATALOG_INSTALLED_INFO_HINT = "D / ⌫ delete · i info"
+CATALOG_INFO_HINT = "↵ Enter to install · i info"
+CATALOG_INSTALLED_INFO_HINT = "D / ⌫ to delete · i info"
 CATALOG_INFO_TOOLTIP = "Model details (i)"
 
 # Architecture compatibility pill labels (catalog row).

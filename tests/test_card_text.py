@@ -153,14 +153,26 @@ _PIECES = [
 ]  # fmt: skip
 
 
+_CARDS = st.lists(st.sampled_from(_PIECES), max_size=24).map("".join)
+
+
+# One test for each surface: a new parser compiles its link tables, and one test
+# over every surface runs past the hang watchdog on a loaded runner.
 @settings(max_examples=1000, deadline=None)
-@given(st.lists(st.sampled_from(_PIECES), max_size=24).map("".join))
-def test_cleaned_text_holds_nothing_live_and_cleans_to_itself(card: str) -> None:
+@given(_CARDS)
+def test_a_cleaned_card_holds_nothing_live_and_cleans_to_itself(card: str) -> None:
     cleaned = clean_card(card)
-    for shown in (cleaned, clean_line(card), bound_blocks(cleaned)[0]):
+    assert _live(cleaned) == []
+    assert _unseen(cleaned) == []
+    assert clean_card(cleaned) == cleaned
+
+
+@settings(max_examples=1000, deadline=None)
+@given(_CARDS)
+def test_a_cleaned_line_and_a_bounded_card_hold_nothing_live(card: str) -> None:
+    for shown in (clean_line(card), bound_blocks(clean_card(card))[0]):
         assert _live(shown) == []
         assert _unseen(shown) == []
-    assert clean_card(cleaned) == cleaned
 
 
 # Built once: each new parser compiles its link tables.
@@ -481,3 +493,13 @@ def test_a_code_span_has_a_fence_longer_than_any_run_inside(words: str, span: st
 )
 def test_each_closed_span_goes_and_an_open_one_stays(text: str, left: str) -> None:
     assert card_text._without_span(text, "<!--", "-->") == left
+
+
+def test_a_fence_that_names_a_language_keeps_it() -> None:
+    tokens = card_text.drawing_parser().parse("```python\nx = 1\n```\n\n```\ny\n```\n")
+    assert [t.info for t in tokens if t.type == "fence"] == ["python", "text"]
+
+
+def test_a_plain_name_is_not_rewritten_as_markdown() -> None:
+    assert card_text.clean_value("a_b__c * 2") == "a_b__c * 2"
+    assert card_text.clean_value("**Acme** \\_7B_") == "**Acme** \\_7B_"

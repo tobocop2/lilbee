@@ -290,10 +290,15 @@ async def test_a_click_on_the_row_mark_asks_for_details_and_activates_nothing() 
         column = _mark_column(app.list) + 1
         await pilot.hover(app.list, offset=_at(app.list, column, line))
         assert app.list.tooltip == msg.CATALOG_INFO_TOOLTIP
+        app.list.focus()
+        await pilot.press("home")
         await pilot.click(app.list, offset=_at(app.list, column, line))
         await pilot.pause()
         assert app.info == ["second"]
         assert app.installs == []
+        app.list.on_leave()
+        assert MARK in _list_text(app.list)[line]
+        assert MARK not in _list_text(app.list)[_line_of(app.list, "first")]
 
 
 async def test_a_click_elsewhere_on_a_row_still_activates_it() -> None:
@@ -303,6 +308,45 @@ async def test_a_click_elsewhere_on_a_row_still_activates_it() -> None:
         await pilot.click(app.list, offset=_at(app.list, 10, line))
         await pilot.pause()
         assert app.installs == ["first"]
+        assert app.info == []
+
+
+async def test_only_the_columns_of_a_row_mark_ask_for_details() -> None:
+    app = _ListHost([_row("first")])
+    async with app.run_test(size=(100, 30)) as pilot:
+        line = await _hover_row(pilot, app.list, "first")
+        mark = _mark_column(app.list)
+        asked = []
+        for column in range(mark - 4, mark + 2):
+            app.info.clear()
+            await pilot.click(app.list, offset=_at(app.list, column, line))
+            await pilot.pause()
+            if app.info:
+                asked.append(column)
+        assert asked == [mark - 1, mark, mark + 1]
+
+
+async def test_the_list_tooltip_is_only_on_the_mark() -> None:
+    app = _ListHost([_row("first")])
+    async with app.run_test(size=(100, 30)) as pilot:
+        line = await _hover_row(pilot, app.list, "first")
+        mark = _mark_column(app.list)
+        for column, row_line in [(10, line), (mark, line + 1)]:
+            await pilot.hover(app.list, offset=_at(app.list, mark, line))
+            assert app.list.tooltip == msg.CATALOG_INFO_TOOLTIP
+            await pilot.hover(app.list, offset=_at(app.list, column, row_line))
+            assert app.list.tooltip is None
+
+
+async def test_the_pointer_on_the_frame_of_the_list_shows_and_asks_nothing() -> None:
+    app = _ListHost([_row("first")])
+    async with app.run_test(size=(100, 30)) as pilot:
+        await _hover_row(pilot, app.list, "first")
+        assert app.list.gutter.left > 0
+        await pilot.hover(app.list, offset=(0, app.list.gutter.top))
+        assert app.list.tooltip is None
+        await pilot.click(app.list, offset=(0, app.list.gutter.top))
+        await pilot.pause()
         assert app.info == []
 
 
@@ -405,12 +449,40 @@ async def test_a_long_name_leaves_the_mark_column_free() -> None:
         assert all(not text[free:].strip() for text in _list_text(app.list) if MARK not in text)
 
 
-async def test_a_long_name_keeps_the_card_mark() -> None:
-    app = _GridHost([_row("long " * 30)])
+@pytest.mark.parametrize("width", range(28, 35))
+async def test_a_long_name_does_not_move_when_the_card_mark_shows(width: int) -> None:
+    app = _GridHost([_row("long" * 30)])
     async with app.run_test(size=(100, 30)) as pilot:
+        app.grid.styles.width = width
+        await pilot.pause()
+        resting = _grid_text(app.grid)[1]
         await pilot.hover(app.grid, offset=CARD_AT)
-        line = _grid_text(app.grid)[1]
-        assert "…" in line[: line.index(MARK)]
+        hovered = _grid_text(app.grid)[1]
+        assert "…" in resting
+        assert MARK in hovered
+        assert hovered.replace(MARK, " ") == resting
+
+
+@pytest.mark.parametrize("width", [80, 83])
+async def test_only_the_columns_of_a_card_mark_ask_for_details(width: int) -> None:
+    app = _GridHost([_row("first"), _row("second")])
+    async with app.run_test(size=(100, 30)) as pilot:
+        app.grid.styles.width = width
+        await pilot.pause()
+        column = app.grid.size.width // app.grid.columns_per_row
+        for card, name in enumerate(["first", "second"]):
+            start = card * column
+            await pilot.hover(app.grid, offset=(start + CARD_AT[0], 1))
+            mark = _grid_text(app.grid)[1].index(MARK, start)
+            asked = []
+            for x in range(start, start + column):
+                app.info.clear()
+                await pilot.click(app.grid, offset=(x, 1))
+                await pilot.pause()
+                if app.info:
+                    assert app.info == [name]
+                    asked.append(x)
+            assert asked == [mark - 1, mark]
 
 
 async def test_a_cloud_row_opens_no_details(_no_listing) -> None:

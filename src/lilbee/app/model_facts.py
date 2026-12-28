@@ -100,13 +100,10 @@ def model_facts(
 
 
 def _clean_values(facts: ModelFacts) -> None:
-    """Clean each string that a publisher or a server can set."""
-    facts.ref = clean_value(facts.ref)
+    """Clean each label and message; the ref, file and link stay as a program needs them."""
     facts.name = clean_value(facts.name)
     facts.parameters = clean_value(facts.parameters)
     facts.quantization = clean_value(facts.quantization)
-    facts.file = clean_value(facts.file)
-    facts.link = clean_value(facts.link)
     facts.engine_problem = clean_value(facts.engine_problem)
 
 

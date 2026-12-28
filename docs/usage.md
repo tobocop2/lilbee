@@ -187,7 +187,9 @@ two sub-tabs:
   very long or deeply nested lists, or very many links, brackets or comments, shows as code
   too. lilbee reads at most 100 KB of a description and opens only `http` and
   `https` links, when you click them. The window draws at most 600 blocks and
-  1000 lines of it and says so when it cuts.
+  1000 lines of it and says so when it cuts. A ref, file or path with a
+  character that does not show on screen is drawn with that character written
+  as an escape, such as `\x1b`. `--json`, MCP and HTTP give the exact name.
 - **Frontier.** Cloud chat models grouped by provider (Anthropic, Gemini,
   OpenAI, and so on). Only appears when at least one provider API key is
   configured, either via the Settings screen's API-Keys tab or the
