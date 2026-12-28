@@ -8,7 +8,8 @@ from lilbee.providers.fleet.placement_spec import PlacementSpec, normalize_place
 
 def editor_spec(body: FleetBody) -> PlacementSpec | None:
     """The spec of every row of *body*, with each loaded entry that has no row."""
-    entries = {role: entry for role, entry in body._loaded.items() if role not in body._edits}
+    loaded = body._loaded or {}
+    entries = {role: entry for role, entry in loaded.items() if role not in body._edits}
     entries |= {role: body._entry_of(edit) for role, edit in body._edits.items()}
     if not entries:
         return None

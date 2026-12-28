@@ -110,3 +110,9 @@ def test_a_write_check_names_the_role_of_a_placement_that_another_writer_created
     now = PlacementSpec(roles={WorkerRole.EMBED: _card(2)})
     with pytest.raises(PlacementChangedError, match="placement of embed changed"):
         unchanged({"placement": now.to_json()})
+
+
+def test_a_pressed_card_of_a_role_with_no_row_is_kept() -> None:
+    spec = _draft(changed={WorkerRole.VISION: _card(1)}).onto_saved()
+    assert spec is not None
+    assert spec.roles[WorkerRole.VISION] == _card(1)

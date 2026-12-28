@@ -263,7 +263,8 @@ _AUTO_ENTRY = RolePlacement(devices=(), target=RoleTarget.AUTO)
 class PlacementDraft:
     """What an editor changed on the saved placement that it loaded."""
 
-    loaded: Mapping[WorkerRole, RolePlacement]
+    # None before the editor loaded a saved placement: then no saved value is new.
+    loaded: Mapping[WorkerRole, RolePlacement] | None
     changed: Mapping[WorkerRole, RolePlacement]
     # The changed roles that the user gave back to the planner.
     released: frozenset[WorkerRole]
@@ -282,13 +283,12 @@ class PlacementDraft:
         clashes = [
             role
             for role, entry in self.changed.items()
-            if saved.get(role) not in (self.loaded.get(role), entry)
+            if self.loaded is not None and saved.get(role) not in (self.loaded.get(role), entry)
         ]
         if clashes:
             raise PlacementChangedError(clashes)
-        nothing_chosen = all(
-            role in self.released or (role not in self.changed and role not in saved)
-            for role in self.shown
+        nothing_chosen = set(self.changed) <= self.released and all(
+            role in self.released or role not in saved for role in self.shown
         )
         if nothing_chosen and set(saved) <= set(self.shown):
             return None

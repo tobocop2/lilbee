@@ -375,7 +375,7 @@ class FleetBody(MountWhenAttached, Widget):
         self._view_manual = False
         # The saved entries the screen loaded, and the rows the user pressed since. A
         # preview keeps both; a saved view replaces them.
-        self._loaded: Mapping[WorkerRole, RolePlacement] = {}
+        self._loaded: Mapping[WorkerRole, RolePlacement] | None = None
         self._touched: dict[WorkerRole, _RoleEdit] = {}
         self._page = 0
         # The header cell and the role toggles of each card; a page shows some of the cards.

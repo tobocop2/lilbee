@@ -395,3 +395,67 @@ async def test_a_command_key_before_the_first_load_keeps_the_saved_placement(
         finally:
             loaded.set()
     assert sent[0] == PlacementSpec.from_json(_EMBED_SAVED)
+
+
+@pytest.mark.asyncio
+async def test_a_press_after_a_failed_first_load_is_saved(monkeypatch: pytest.MonkeyPatch) -> None:
+    _save(_EMBED_SAVED)
+
+    def _no_answer() -> None:
+        raise RuntimeError("the engine does not answer")
+
+    monkeypatch.setattr(fbm, "get_placement", _no_answer)
+    sent: list[PlacementSpec | None] = []
+    for name in ("set_placement", "preview_placement"):
+        monkeypatch.setattr(
+            fbm,
+            name,
+            lambda spec, check=None: sent.append(spec) or _make_view(spec_json=_EMBED_SAVED),
+        )
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        assert await wait_until(pilot, lambda: bool(app._notifications), timeout=10.0)
+        await pilot.press("ctrl+r")
+        await wait_for_widget(pilot, app, "#dev-embed-3")
+        await _toggle_device(pilot, "#dev-embed-3")
+        await pilot.press("ctrl+s")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        notes = [note.message for note in app._notifications]
+    assert notes == ["the engine does not answer"]
+    assert len(sent) == 2
+    assert sent[1] is not None
+    assert sent[1].roles[WorkerRole.EMBED].devices == (0, 3)
+
+
+@pytest.mark.asyncio
+async def test_a_preview_with_no_press_that_ends_after_auto_is_previewed_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    planner = _SlowPreview(monkeypatch)
+    saved = '{"embed": {"devices": [3]}}'
+    _save(saved)
+    monkeypatch.setattr(fbm, "get_placement", lambda: _make_view(spec_json=saved))
+
+    def _clear(spec: PlacementSpec | None) -> PlacementView:
+        settings.delete_values(cfg.data_root, ["placement"])
+        return _make_view()
+
+    monkeypatch.setattr(fbm, "set_placement", _clear)
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        try:
+            await wait_for_widget(pilot, app, "#dev-embed-3")
+            await pilot.press("ctrl+r")
+            assert await wait_until(pilot, lambda: planner.previewed == [(3,)], timeout=10.0)
+            opened = app.screen.query_one("#dev-embed-3", fbm.FleetPill)
+            await pilot.press("ctrl+x")
+            assert await wait_until(pilot, lambda: not opened.is_attached, timeout=10.0)
+        finally:
+            planner.answer.set()
+        await app.workers.wait_for_complete()
+        assert await wait_until(pilot, lambda: planner.previewed == [(3,), None], timeout=10.0)
+        await app.workers.wait_for_complete()
+        assert await wait_until(
+            pilot, lambda: _lit_embed_pills(app) == ["dev-embed-0"], timeout=10.0
+        )
