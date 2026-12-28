@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import gzip
 import logging
+import threading
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -20,7 +22,7 @@ from lilbee.app.model_description import (
 )
 from lilbee.app.services import set_services
 from lilbee.catalog import hf_client
-from lilbee.catalog.hf_client import CARD_BYTE_LIMIT, HfClient, read_model_card
+from lilbee.catalog.hf_client import CARD_BYTE_LIMIT, CardRead, HfClient, read_model_card
 from lilbee.catalog.types import DescriptionState
 from lilbee.core.config import cfg
 
@@ -248,3 +250,65 @@ def test_a_long_description_comes_in_parts(monkeypatch: pytest.MonkeyPatch) -> N
     assert {p.total_chars for p in parts} == {2 * PART_CHARS + 1}
     assert "".join(p.text for p in parts) == whole.text
     assert [description_part(whole, n).text for n in (0, -1)] == ["", ""]
+
+
+def test_the_request_gives_up_on_a_step_after_ten_seconds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = _serve(monkeypatch, _card(b"# Model"))
+    read_model_card(REPO)
+    assert seen[0].extensions["timeout"] == dict.fromkeys(
+        ("connect", "read", "write", "pool"), 10.0
+    )
+
+
+def test_the_cancel_check_reaches_the_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    got: list[Callable[[], bool]] = []
+
+    def read(repo: str, *, cancelled: Callable[[], bool]) -> CardRead:
+        got.append(cancelled)
+        return CardRead(DescriptionState.NONE)
+
+    monkeypatch.setattr(hf_client, "read_model_card", read)
+    set_services(make_mock_services(hf_client=HfClient(cfg)))
+
+    def cancel() -> bool:
+        return False
+
+    read_description(REPO, cancelled=cancel)
+    assert got == [cancel]
+
+
+@pytest.mark.parametrize("stop", ["cancel", "deadline"])
+def test_a_wait_for_the_headers_ends_at_the_cancel_or_the_deadline(
+    monkeypatch: pytest.MonkeyPatch, stop: str
+) -> None:
+    release = threading.Event()
+
+    def slow(request: httpx2.Request) -> httpx2.Response:
+        release.wait(30)
+        return httpx2.Response(200, content=b"# Model")
+
+    _serve(monkeypatch, slow)
+    if stop == "deadline":
+        monkeypatch.setattr(hf_client, "_CARD_DEADLINE_S", 0.3)
+    began = time.monotonic()
+    card = read_model_card(REPO, cancelled=lambda: stop == "cancel")
+    took = time.monotonic() - began
+    release.set()
+    assert card.state is DescriptionState.TOO_SLOW
+    assert took < 5
+
+
+def test_the_read_runs_on_a_thread_that_does_not_hold_the_exit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    daemon: list[bool] = []
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        daemon.append(threading.current_thread().daemon)
+        return httpx2.Response(200, content=b"# Model")
+
+    _serve(monkeypatch, answer)
+    assert read_model_card(REPO).state is DescriptionState.AVAILABLE
+    assert daemon == [True]

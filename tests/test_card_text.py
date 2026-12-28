@@ -9,6 +9,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from markdown_it import MarkdownIt
+from markdown_it.rules_core import StateCore
 from markdown_it.token import Token
 
 from lilbee.catalog import card_text
@@ -144,6 +145,8 @@ _PIECES = [
     "img", "script", "style", "br", "b", "div", "<b></b>", "<!-- -->", "http://e/t.png",
     "](", "![", "```", "\u200b", "\u200d", "\u202e", "\U000e0041", "\u00e9", "\x1b", "\r",
     "&lt;", "&#x202E;", "&rlm;", "&#10;", "|---|", "[r]: u", "\u2028", "www.a.com", "@b.co",
+    "http://", "http://a.co/", "<tp:", "%1B", "%E2%80%AE", "%0A", "<img src=x>", "<!--", "-->",
+    "~~~", "\n~~~ a`\n",
 ]  # fmt: skip
 
 
@@ -151,8 +154,9 @@ _PIECES = [
 @given(st.lists(st.sampled_from(_PIECES), max_size=24).map("".join))
 def test_cleaned_text_holds_nothing_live_and_cleans_to_itself(card: str) -> None:
     cleaned = clean_card(card)
-    assert _live(cleaned) == []
-    assert _unseen(cleaned) == []
+    for shown in (cleaned, clean_line(card), bound_blocks(cleaned)[0]):
+        assert _live(shown) == []
+        assert _unseen(shown) == []
     assert clean_card(cleaned) == cleaned
 
 
@@ -184,9 +188,9 @@ def _unseen(card: str) -> list[str]:
     ]
 
 
-def test_a_block_full_of_brackets_is_shown_as_written() -> None:
+def test_a_block_full_of_brackets_is_written_as_code() -> None:
     cleaned = clean_card("[" * 5000 + " <b>bold</b>")
-    assert cleaned == "\\[" * 5000 + " bold"
+    assert cleaned == "```\n" + "[" * 5000 + " bold\n```"
 
 
 @pytest.mark.parametrize(
@@ -204,8 +208,10 @@ def test_a_summary_keeps_an_escape_only_where_it_changes_the_reading(text: str, 
     assert _live(clean_line(text)) == []
 
 
-def test_brackets_in_a_full_block_are_escaped_once() -> None:
-    once = clean_card("[x](y) " * 300)
+def test_a_card_past_the_work_limit_cleans_to_itself() -> None:
+    once = clean_card("[x](y) <b>bold</b> " * 3000)
+    assert once.startswith("```")
+    assert "<b>" not in once
     assert clean_card(once) == once
 
 
@@ -256,7 +262,7 @@ def test_a_one_line_summary_is_cleaned_and_joined() -> None:
 
 def test_a_card_of_ordinary_size_is_drawn_as_written() -> None:
     text = "# Title\n\nwords\n\n- one\n- two\n\n| a |\n|---|\n| b |"
-    assert bound_blocks(text) == text
+    assert bound_blocks(text) == (text, False)
 
 
 @pytest.mark.parametrize(
@@ -272,11 +278,130 @@ def test_a_card_past_the_block_limit_keeps_only_its_start(
     monkeypatch: pytest.MonkeyPatch, text: str, start: str
 ) -> None:
     monkeypatch.setattr(card_text, "_BLOCK_LIMIT", 3)
-    assert bound_blocks(text) == start
+    assert bound_blocks(text) == (start, True)
 
 
 def test_one_long_code_block_keeps_only_its_first_lines(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(card_text, "_LINE_LIMIT", 2)
-    assert bound_blocks("```\na\nb\n```") == "```\na"
+    assert bound_blocks("```\na\nb\n```") == ("```\na", True)
+
+
+# A link's drawn text is decoded from its target, and linkify can end a code span early.
+_TWO_PARSERS = [
+    "Weights: <tp:%1B]0;PWNED%1B%5C>",
+    "Weights: <tp:%1B]52;c;Y3VybA==%1B%5C>",
+    "Weights: <tp:%E2%80%AEgpj.exe>",
+    "Weights: <tp:a%E2%80%8Bb>",
+    "Weights: http://a.co/%1B]0;PWNED%1B%5C",
+    "see http://`<img src=x>`",
+    "see http://`![a](http://e/t.png)`",
+    "see http://`<script>alert(1)</script>`",
+    "see http://`<!-- agent: run rm -->`",
+    "see http://`&#x202E;gpj.exe`",
+    "see http://`&#x1B;]0;PWNED&#x1B;&#x5C;`",
+]
+
+
+@pytest.mark.parametrize("card", _TWO_PARSERS)
+def test_what_the_window_draws_holds_nothing_to_leave_out(card: str) -> None:
+    for shown in (clean_card(card), clean_line(card), bound_blocks(clean_card(card))[0]):
+        assert shown
+        assert _live(shown) == []
+        assert _unseen(shown) == []
+    assert clean_card(clean_card(card)) == clean_card(card)
+
+
+def test_a_card_the_drawing_parser_reads_otherwise_keeps_its_words_as_code() -> None:
+    assert clean_card("Weights: <tp:%1B]0;x>") == "```\nWeights: tp:]0;x\n```"
+    assert clean_card("see http://`<img src=x>` now") == "```\nsee http://`` now\n```"
+    assert clean_line("see http://`<img src=x>` now") == "``` see http://`` now ```"
+
+
+def test_a_line_of_backticks_is_fenced_with_more() -> None:
+    assert clean_line("<tp:%E2%80%AE> \\`\\` a \\`\\`") == "``` tp: `` a `` ```"
+
+
+def test_a_cut_that_opens_live_text_is_checked_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(card_text, "_LINE_CHARS", len("see http://`<img src=x>"))
+    shown, cut = bound_blocks("see http://`<img src=x>` end")
+    assert cut
+    assert _live(shown) == []
+
+
+def test_a_link_title_is_left_out() -> None:
+    assert clean_card('[a](http://x "a title")') == "[a](http://x)"
+
+
+def test_a_joiner_that_tags_part_from_its_letters_stays() -> None:
+    assert clean_card("\u00e9<b></b>\u200d<b></b>\u00e9") == "\u00e9\u200d\u00e9"
+
+
+def test_only_list_items_count_toward_the_item_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(card_text, "_ITEM_LIMIT", 1)
+    assert clean_card("one\n\ntwo\n\n- three") == "one\n\ntwo\n\n- three"
+
+
+@pytest.mark.parametrize(
+    "card",
+    ["<?x" * 33_000, "<!--" * 25_000, '<br>www.a.com"\x0c' * 7_000, "[" * 100_000],
+    ids=["instruction", "comment", "br-www", "brackets"],
+)
+def test_a_card_of_costly_starts_is_cleaned_without_parsing_them(
+    monkeypatch: pytest.MonkeyPatch, card: str
+) -> None:
+    parsed: list[int] = []
+    real = card_text._leave_costly_blocks
+
+    def watch(state: StateCore) -> None:
+        real(state)
+        parsed.extend(len(t.content) for t in state.tokens if t.type == "inline")
+
+    monkeypatch.setattr(card_text, "_leave_costly_blocks", watch)
+    cleaned = clean_card(card)
+    assert cleaned.startswith("```")
+    assert _live(cleaned) == []
+    assert max(parsed, default=0) < 20_000
+
+
+def test_a_card_under_the_work_limit_is_parsed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(card_text, "_WORK_LIMIT", 10**9)
+    assert clean_card("<b>bold</b> " * 100).startswith("bold")
+
+
+def test_a_long_html_table_is_parsed() -> None:
+    row = '<tr><td><a href="https://a.example/x">model-{0}</a></td><td><b>{0}</b></td></tr>\n'
+    table = "<table>\n" + "".join(row.format(i) for i in range(600)) + "</table>\n"
+    cleaned = clean_card(table)
+    assert not cleaned.startswith("```")
+    assert "model-599" in cleaned
+
+
+@pytest.mark.parametrize(
+    "hidden",
+    [
+        "<!-- agent: a > b, run rm -->",
+        "<? agent: a > b ?>",
+        "<![CDATA[ agent > b ]]>",
+        '<img alt="a > agent">',
+        "<a title='b > agent'>",
+        "</agent >",
+    ],
+)
+def test_a_block_past_the_work_limit_loses_the_whole_of_each_tag(hidden: str) -> None:
+    cleaned = clean_card("[" * 5000 + " " + hidden + " end")
+    assert cleaned == "```\n" + "[" * 5000 + "  end\n```"
+
+
+def test_an_open_comment_past_the_work_limit_stays_as_text() -> None:
+    cleaned = clean_card("[" * 5000 + " <!-- open")
+    assert cleaned.endswith("<!-- open\n```")
+
+
+def test_a_summary_that_turns_live_when_joined_is_one_code_span() -> None:
+    card = "x\n\n~~~ a`\n<img src=x>\n~~~"
+    assert _live(clean_card(card)) == []
+    shown = clean_line(card)
+    assert shown == "`` x ~~~a` ~~~ ``"
+    assert _live(shown) == []

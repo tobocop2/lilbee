@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 from typing import TYPE_CHECKING, ClassVar
 from urllib.parse import urlsplit
 
@@ -12,7 +13,7 @@ from textual.binding import Binding, BindingType
 from textual.containers import Vertical, VerticalScroll
 from textual.content import Content
 from textual.widgets import Markdown, Static
-from textual.worker import get_current_worker
+from textual.worker import Worker, WorkerState, get_current_worker
 
 from lilbee.app import engine_service
 from lilbee.app.engine_choice import engine_for_ref
@@ -20,7 +21,7 @@ from lilbee.app.model_description import ModelDescription, hub_repo, read_descri
 from lilbee.app.model_facts import ModelFacts, model_facts
 from lilbee.app.services import get_services
 from lilbee.catalog import find_pick
-from lilbee.catalog.card_text import bound_blocks
+from lilbee.catalog.card_text import bound_blocks, drawing_parser
 from lilbee.catalog.runnable import TASK_ROLE
 from lilbee.catalog.types import DescriptionState, ModelTask
 from lilbee.cli.tui import messages as msg
@@ -39,6 +40,7 @@ from lilbee.providers.roles import WorkerRole
 if TYPE_CHECKING:
     from lilbee.cli.tui.app import LilbeeApp
 
+log = logging.getLogger(__name__)
 _SEPARATOR = ", "
 # The schemes a link of a description may open; a stranger wrote the description.
 _LINK_SCHEMES = frozenset({"http", "https"})
@@ -149,13 +151,16 @@ class ModelInfoModal(Dialog[None]):
             yield Static(self._row.name, id="info-title", markup=False)
             yield Static(facts.ref, id="info-ref", markup=False)
             with VerticalScroll(id="info-body"):
-                yield Markdown(head, id="info-md", open_links=False)
-                yield Static(engine_section(facts), id="info-engine")
+                yield Markdown(head, id="info-md", open_links=False, parser_factory=drawing_parser)
+                engine = Static(engine_section(facts), id="info-engine")
+                # A server model has no engine of ours to name.
+                engine.display = bool(facts.engine or facts.other_engines or facts.engine_problem)
+                yield engine
                 yield Markdown(tail, id="info-md-tail", open_links=False)
                 if self._repo is not None:
                     yield Static(msg.MODEL_INFO_DESCRIPTION_HEADING, id="info-card-heading")
                     yield Static(msg.MODEL_INFO_DESCRIPTION_LOADING, id="info-card-state")
-                    yield Markdown(id="info-card", open_links=False)
+                    yield Markdown(id="info-card", open_links=False, parser_factory=drawing_parser)
             yield Static(id="info-page")
             with DialogFooter():
                 yield Static(msg.MODEL_INFO_HINT, id="info-hint")
@@ -171,14 +176,13 @@ class ModelInfoModal(Dialog[None]):
     def on_resize(self) -> None:
         self.call_after_refresh(self._show_page)
 
-    @work(thread=True)
+    @work(thread=True, exit_on_error=False)
     def _load_description(self) -> None:
         worker = get_current_worker()
         description = read_description(self._row.ref, cancelled=lambda: worker.is_cancelled)
         if description is not None and not worker.is_cancelled:
-            text = bound_blocks(description.text)
-            cut = description.truncated or text != description.text
-            bounded = {"text": text, "truncated": cut}
+            text, cut = bound_blocks(description.text)
+            bounded = {"text": text, "truncated": description.truncated or cut}
             drawn = description.model_copy(update=bounded)
             self.app.call_from_thread(self._show_description, drawn)
 
@@ -192,6 +196,17 @@ class ModelInfoModal(Dialog[None]):
         state.update(Content(note))
         state.display = bool(note)
         self.query_one("#info-card", Markdown).update(description.text)
+
+    def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
+        """Say that the description could not be loaded; the window stays open."""
+        if event.state != WorkerState.ERROR:
+            return
+        log.warning(
+            "Could not load the description of %s", self._row.ref, exc_info=event.worker.error
+        )
+        state = self.query_one("#info-card-state", Static)
+        state.update(Content(msg.MODEL_INFO_DESCRIPTION_FAILED))
+        state.display = True
 
     def _show_page(self) -> None:
         """Say which page of the body is on screen; nothing when it all fits."""

@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import threading
+import unicodedata
 
 import pytest
+from markdown_it import MarkdownIt
 from textual.containers import VerticalScroll
 from textual.widgets import Markdown, Static
 
 from _async_wait import wait_until
 from lilbee.app.model_description import ModelDescription
-from lilbee.catalog import card_text
+from lilbee.app.model_facts import model_facts
+from lilbee.catalog import card_text, hf_client
+from lilbee.catalog.card_text import clean_line
+from lilbee.catalog.hf_client import CardRead
 from lilbee.catalog.types import DescriptionState
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.screens import model_info
@@ -262,3 +267,96 @@ async def test_a_description_that_arrives_after_the_close_is_dropped(
         await pilot.pause()
         screen._show_description(_available("later"))
         assert not screen.is_attached
+
+
+def _drawn(screen: ModelInfoModal) -> str:
+    """The text of every strip the description's widgets draw."""
+    widgets = screen.query_one("#info-card", Markdown).query("*")
+    return "\n".join(strip.text for w in widgets for strip in w.render_lines(w.size.region))
+
+
+@pytest.mark.parametrize(
+    "card",
+    [
+        "Weights: <tp:%1B]0;PWNED%1B%5C>",
+        "Weights: <tp:%1B]52;c;Y3VybA==%1B%5C>",
+        "see http://`&#x1B;]0;PWNED&#x1B;&#x5C;`",
+        "see http://`&#x202E;gpj.exe`",
+    ],
+    ids=["title", "clipboard", "title-in-code", "override-in-code"],
+)
+async def test_no_hidden_character_is_drawn(monkeypatch: pytest.MonkeyPatch, card: str) -> None:
+    monkeypatch.setattr(
+        hf_client,
+        "read_model_card",
+        lambda repo, **_: CardRead(DescriptionState.AVAILABLE, card),
+    )
+    async with _Host(_row()).run_test(size=(112, 40)) as pilot:
+        screen = await _loaded(pilot)
+        await wait_until(
+            pilot,
+            lambda: "gpj" in _drawn(screen) or "PWNED" in _drawn(screen) or "tp:" in _drawn(screen),
+        )
+        drawn = _drawn(screen)
+        assert drawn
+        assert [c for c in drawn if c != "\n" and unicodedata.category(c) in ("Cc", "Cf")] == []
+
+
+async def test_the_summary_cannot_reach_the_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    facts = model_facts(REF).model_copy(
+        update={"summary": clean_line("Weights: <tp:%1B]52;c;Y3VybA==%1B%5C>")}
+    )
+    monkeypatch.setattr(model_info, "_row_facts", lambda row: facts)
+    _reads(monkeypatch, ModelDescription(state=DescriptionState.NONE))
+    async with _Host(_row()).run_test(size=(112, 40)) as pilot:
+        screen = await _loaded(pilot)
+        head = screen.query_one("#info-md", Markdown)
+        drawn = "".join(
+            strip.text for w in head.query("*") for strip in w.render_lines(w.size.region)
+        )
+        assert "Weights" in drawn
+        assert "\x1b" not in drawn
+
+
+async def test_a_server_model_shows_no_engine(monkeypatch: pytest.MonkeyPatch) -> None:
+    remote = RemoteModel(name="x", task="chat", family="", parameter_size="", provider="p")
+    async with _Host(_row("ollama/x:latest", remote)).run_test(size=(112, 40)) as pilot:
+        screen = await _loaded(pilot)
+        assert not screen.query_one("#info-engine", Static).display
+
+
+@pytest.mark.parametrize("failure", [ImportError("socksio"), ValueError("bad port")])
+async def test_a_read_that_raises_leaves_the_window_open(
+    monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    def fail(ref: str, cancelled) -> ModelDescription:
+        raise failure
+
+    monkeypatch.setattr(model_info, "read_description", fail)
+    app = _Host(_row())
+    async with app.run_test(size=(112, 40)) as pilot:
+        await wait_until(pilot, lambda: isinstance(pilot.app.screen, ModelInfoModal))
+        screen = pilot.app.screen
+        await wait_until(
+            pilot,
+            lambda: str(_note(screen).render()) == msg.MODEL_INFO_DESCRIPTION_FAILED,
+        )
+        assert isinstance(pilot.app.screen, ModelInfoModal)
+    assert app.return_code in (None, 0)
+
+
+async def test_the_window_draws_with_the_parser_that_checks_the_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    built: list[MarkdownIt] = []
+    real = model_info.drawing_parser
+
+    def build() -> MarkdownIt:
+        built.append(real())
+        return built[-1]
+
+    monkeypatch.setattr(model_info, "drawing_parser", build)
+    _reads(monkeypatch, _available("words"))
+    async with _Host(_row()).run_test(size=(112, 40)) as pilot:
+        await _loaded(pilot)
+        assert len(built) >= 2

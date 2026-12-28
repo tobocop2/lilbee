@@ -181,10 +181,13 @@ two sub-tabs:
   row under the mouse. For a model from HuggingFace the window also reads the
   description that its publisher wrote: `Space` and `b` page through it.
   lilbee writes the text again from its parsed Markdown, without images, HTML
-  tags or characters that do not show on screen. It reads at most 100 KB of a
-  description and opens only `http` and `https` links, when you click them. The
-  window cuts a very long description or line and says so. A description with
-  very long or deeply nested lists shows as plain text.
+  tags or characters that do not show on screen. If the window would still read
+  one of those from the result, the description shows as code, where it stays
+  literal, and the listing summary follows the same rule. A description with
+  very long or deeply nested lists, or very many links, brackets or comments, shows as code
+  too. lilbee reads at most 100 KB of a description and opens only `http` and
+  `https` links, when you click them. The window draws at most 600 blocks and
+  1000 lines of it and says so when it cuts.
 - **Frontier.** Cloud chat models grouped by provider (Anthropic, Gemini,
   OpenAI, and so on). Only appears when at least one provider API key is
   configured, either via the Settings screen's API-Keys tab or the

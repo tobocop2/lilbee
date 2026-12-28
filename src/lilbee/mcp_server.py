@@ -1914,7 +1914,7 @@ def model_show(model: str, description_part: int | None = None) -> dict[str, Any
     from lilbee.modelhub.model_manager import ModelNotFoundError
 
     if description_part is not None and description_part < 1:
-        return _failure(ValueError("description_part is 1 or more"))
+        return _error("description_part is 1 or more")
     try:
         return show_model_data(model, description_part).model_dump()
     except ModelNotFoundError as exc:

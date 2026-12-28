@@ -57,6 +57,8 @@ from lilbee.catalog.types import (
     read_failure_text,
 )
 from lilbee.providers.base import is_header_safe
+from lilbee.runtime.cancellation import STOP_POLL_S
+from lilbee.runtime.daemon_call import DaemonCall
 
 if TYPE_CHECKING:
     from huggingface_hub.hf_api import ModelInfo
@@ -409,6 +411,16 @@ def read_model_card(repo: str, *, cancelled: Callable[[], bool] = _never) -> Car
     *cancelled* ends, or that takes too long, reads as ``TOO_SLOW``.
     """
     deadline = time.monotonic() + _CARD_DEADLINE_S
+    # The wait for the response headers has no bound of its own, so the read runs aside.
+    call = DaemonCall(functools.partial(_fetch_card, repo, deadline, cancelled), name="model-card")
+    while not call.wait(STOP_POLL_S):
+        if cancelled() or time.monotonic() > deadline:
+            return CardRead(DescriptionState.TOO_SLOW)
+    return call.result()
+
+
+def _fetch_card(repo: str, deadline: float, cancelled: Callable[[], bool]) -> CardRead:
+    """The read behind :func:`read_model_card`."""
     body = bytearray()
     try:
         with get_session().stream(

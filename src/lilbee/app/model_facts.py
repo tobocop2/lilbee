@@ -18,6 +18,7 @@ from lilbee.catalog.types import ModelTask
 from lilbee.core.config import cfg
 from lilbee.modelhub.registry import ModelRegistry
 from lilbee.providers.fleet.engines.choice import AUTO, NoEngineError
+from lilbee.providers.model_ref import routes_to_native_model
 
 if TYPE_CHECKING:
     from lilbee.catalog import CatalogModel
@@ -91,7 +92,9 @@ def model_facts(
         facts.size_estimated = False
         facts.task = facts.task or manifest.task
         _fill_file(facts, manifest.gguf_filename, known)
-    _fill_engines(facts)
+    # A server model runs in that server, so no engine here loads it.
+    if remote is None and (repo or routes_to_native_model(ref, read_presets=True)):
+        _fill_engines(facts)
     return facts
 
 

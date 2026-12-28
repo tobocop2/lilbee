@@ -27,6 +27,7 @@ from lilbee.catalog import CatalogModel
 from lilbee.catalog.refs import canonical_ref
 from lilbee.catalog.types import ModelSource
 from lilbee.cli import app
+from lilbee.cli import model as cli_model
 from lilbee.core.config import cfg
 from lilbee.modelhub.model_manager import ModelNotFoundError
 from lilbee.modelhub.registry import ModelManifest, RemovedModel
@@ -1217,3 +1218,16 @@ def test_apply_catalog_overrides_clears_eager_start(monkeypatch) -> None:
     monkeypatch.setattr(model_mod.cfg, "worker_pool_eager_start", True, raising=False)
     model_mod._apply_catalog_overrides(data_dir=None, use_global=False)
     assert model_mod.cfg.worker_pool_eager_start is False
+
+
+def test_the_command_line_asks_for_the_description_part(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[tuple[str, int | None]] = []
+
+    def show(ref: str, part: int | None = None) -> None:
+        asked.append((ref, part))
+        raise ModelNotFoundError(f"model not found: {ref}")
+
+    monkeypatch.setattr(cli_model, "show_model_data", show)
+    result = runner.invoke(app, ["model", "show", "a/b", "--description-part", "2"])
+    assert asked == [("a/b", 2)]
+    assert result.exit_code != 0

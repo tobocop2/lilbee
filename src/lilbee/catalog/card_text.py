@@ -1,7 +1,8 @@
 """Cleans text that the publisher of a model wrote, before a screen or a tool shows it.
 
-The text is parsed, and the result is written again from the parsed tokens, so no
-part of the source reaches a reader as written.
+The text is parsed and written again from the parsed tokens. The result is then read
+with the parser that draws it, and a text that still shows something to leave out is
+written as code.
 """
 
 from __future__ import annotations
@@ -14,8 +15,8 @@ from typing import Any
 from markdown_it import MarkdownIt
 from markdown_it.rules_core import StateCore
 from markdown_it.token import Token
+from mdformat.plugins import PARSER_EXTENSIONS
 from mdformat.renderer import MDRenderer
-from mdformat_gfm import _mdformat_plugin, _tables_plugin
 
 # Format controls that emoji sequences and several scripts need between two letters.
 _JOINERS = "\u200c\u200d"
@@ -36,8 +37,18 @@ _LIST_OPENS = {
     "bullet_list_open": "bullet_list_close",
     "ordered_list_open": "ordered_list_close",
 }
-# A block with more opening brackets is shown as written: matching them takes quadratic time.
-_BRACKET_LIMIT = 200
+# For each of these the parser can look through the rest of the block.
+_BLOCK_START = re.compile(r"<[!?]|\[")
+# For each of these, which can start a link, it can look through the rest of the line.
+_LINK_START = re.compile(r"@|://|\.[A-Za-z]{2}")
+# Starts times the length they look through, added over a card. Past it a block is not parsed.
+_WORK_LIMIT = 20_000_000
+# Marks a block that was not parsed, and counts the work of a parse.
+_UNPARSED = "lilbee_unparsed"
+_WORK = "lilbee_work"
+# What a block that was not parsed loses: each span first, then each tag.
+_HIDDEN_SPANS = (("<!--", "-->"), ("<?", "?>"), ("<![CDATA[", "]]>"))
+_TAG_SHAPED = re.compile(r"""<[!/]?[A-Za-z](?:[^<>"']|"[^"]*"|'[^']*')*>""")
 # Every block and table cell is a widget, and a screen with more takes seconds to draw.
 _BLOCK_LIMIT = 600
 # One code block holds any number of lines, so lines have a limit of their own.
@@ -53,10 +64,8 @@ _PIECE_LIMIT = 2000
 _DEPTH_LIMIT = 40
 # Cleaned text is cleaned again until it stays the same, at most this often.
 _PASS_LIMIT = 4
-# An opening bracket that no backslash escapes.
-_OPEN_BRACKET = re.compile(r"(?<!\\)((?:\\\\)*)\[")
 _RENDER_OPTIONS: dict[str, Any] = {
-    "parser_extension": [_mdformat_plugin, _tables_plugin],
+    "parser_extension": [PARSER_EXTENSIONS["gfm"], PARSER_EXTENSIONS["tables"]],
     # Padded table cells would make every row as long as the widest one.
     "mdformat": {"wrap": "keep", "number": False, "end_of_line": "lf", "compact_tables": True},
 }
@@ -65,16 +74,21 @@ _RENDER_OPTIONS: dict[str, Any] = {
 def clean_card(text: str) -> str:
     """*text* without images, HTML tags and unseen characters; the text inside tags stays.
 
-    The result cleans to itself, so what a reader parses out of it holds nothing to remove.
+    The result cleans to itself, and the parser that draws it finds nothing to remove.
     """
     cleaned = _rewrite(text)
     for _ in range(_PASS_LIMIT):
         again = _rewrite(cleaned)
         if again == cleaned:
-            return cleaned
+            return _drawable(cleaned)
         cleaned = again
     parser = _parser()
-    return _render([_as_code(_clean_blocks(parser, parser.parse(cleaned)))])
+    return _drawable(_render([_as_code(_clean_blocks(parser, parser.parse(cleaned), {}))]))
+
+
+def drawing_parser() -> MarkdownIt:
+    """The parser that draws a description, and that the check of its text uses."""
+    return MarkdownIt("gfm-like")
 
 
 def clean_line(text: str) -> str:
@@ -84,7 +98,38 @@ def clean_line(text: str) -> str:
     """
     line = " ".join(clean_card(text).split())
     plain = _ESCAPE.sub(r"\1", line)
-    return plain if _reads_as(plain) else line
+    line = plain if _reads_as(plain) else line
+    tokens = drawing_parser().parse(line)
+    if not _holds_removed(tokens):
+        return line
+    return _code_span(" ".join(_as_code(tokens).content.split()))
+
+
+def _code_span(words: str) -> str:
+    """*words* as one code span, where nothing is live."""
+    longest = max(map(len, re.findall("`+", words)), default=0)
+    fence = "`" * (longest + 1)
+    return f"{fence} {words} {fence}"
+
+
+def _drawable(text: str) -> str:
+    """*text* if the parser that draws it finds nothing to remove, else its words as code."""
+    tokens = drawing_parser().parse(text)
+    return _render([_as_code(tokens)]) if _holds_removed(tokens) else text
+
+
+def _holds_removed(tokens: list[Token]) -> bool:
+    """True when *tokens* hold an image, HTML, or a character that does not show."""
+    for token in tokens:
+        if token.type in ("image", "html_inline", "html_block"):
+            return True
+        # The content of an inline token is its source; its children are what is drawn.
+        content = "" if token.type == "inline" else token.content
+        if _seen(content) != content or _seen(token.info) != token.info:
+            return True
+        if token.children and _holds_removed(token.children):
+            return True
+    return False
 
 
 def _reads_as(line: str) -> bool:
@@ -96,11 +141,14 @@ def _reads_as(line: str) -> bool:
     return all(c.type == "text" for c in children) and "".join(c.content for c in children) == line
 
 
-def bound_blocks(text: str) -> str:
-    """The start of *text* that a screen can draw at once; all of an ordinary card."""
+def bound_blocks(text: str) -> tuple[str, bool]:
+    """The start of *text* that a screen can draw at once, and whether a part was left out.
+
+    A cut can change how the rest reads, so the start is checked again.
+    """
     lines = text.split("\n")
     count = start = 0
-    for token in MarkdownIt("gfm-like").parse(text):
+    for token in drawing_parser().parse(text):
         if token.map is not None:
             start = token.map[0]
         if token.block and token.nesting >= 0 and token.type != "inline":
@@ -108,12 +156,14 @@ def bound_blocks(text: str) -> str:
             if count > _BLOCK_LIMIT:
                 lines = lines[:start]
                 break
-    return "\n".join(line[:_LINE_CHARS] for line in lines[:_LINE_LIMIT])
+    kept = "\n".join(line[:_LINE_CHARS] for line in lines[:_LINE_LIMIT])
+    return _drawable(kept), kept != text
 
 
 def _rewrite(text: str) -> str:
     parser = _parser()
-    tokens = _clean_blocks(parser, parser.parse(text))
+    env: dict[str, Any] = {}
+    tokens = _clean_blocks(parser, parser.parse(text, env), env)
     return _render([_as_code(tokens)] if _too_large(tokens) else tokens)
 
 
@@ -123,6 +173,8 @@ def _render(tokens: list[Token]) -> str:
 
 def _too_large(tokens: list[Token]) -> bool:
     """True when writing *tokens* as Markdown takes too long or too many calls."""
+    if any(t.meta.get(_UNPARSED) for t in tokens):
+        return True
     if sum(t.type == "list_item_open" for t in tokens) > _ITEM_LIMIT:
         return True
     adjacent = sum(
@@ -143,28 +195,70 @@ def _as_code(tokens: list[Token]) -> Token:
     texts: list[str] = []
     for token in tokens:
         if token.type == "inline":
-            children = token.children or []
-            texts.append("".join("\n" if c.type in _BREAKS else c.content for c in children))
+            texts.append(_words(token))
         elif token.type in ("fence", "code_block"):
             texts.append(token.content.removesuffix("\n"))
-    content = "".join(text + "\n" for text in texts if text)
+    content = "".join(_seen(text) + "\n" for text in texts if text)
     return Token("fence", "code", 0, content=content)
+
+
+def _words(inline: Token) -> str:
+    """The text of one block, without images and tags."""
+    children = inline.children or []
+    words = "".join(
+        "\n" if c.type in _BREAKS else c.content
+        for c in children
+        if c.type not in ("image", "html_inline")
+    )
+    return _without_markup(words) if inline.meta.get(_UNPARSED) else words
+
+
+def _without_markup(text: str) -> str:
+    """*text* without comments and tags, found in time that grows with its length."""
+    for opener, closer in _HIDDEN_SPANS:
+        text = _without_span(text, opener, closer)
+    return _TAG_SHAPED.sub("", text)
+
+
+def _without_span(text: str, opener: str, closer: str) -> str:
+    """*text* without each part from *opener* to *closer*; an open end stays."""
+    kept: list[str] = []
+    done = 0
+    while (start := text.find(opener, done)) >= 0:
+        end = text.find(closer, start + 2)
+        if end < 0:
+            break
+        kept.append(text[done:start])
+        done = end + len(closer)
+    return "".join(kept) + text[done:]
 
 
 def _parser() -> MarkdownIt:
     """The parser the Markdown widget uses, without the guessing of links in plain text."""
     parser = MarkdownIt("gfm-like", {"linkify": False}).disable("linkify")
-    parser.core.ruler.before("inline", "lilbee_brackets", _escape_many_brackets)
+    parser.core.ruler.before("inline", "lilbee_costly", _leave_costly_blocks)
     return parser
 
 
-def _escape_many_brackets(state: StateCore) -> None:
+def _parse_work(block: str) -> int:
+    """An estimate of the characters the parser reads again to parse *block*."""
+    links = sum(len(_LINK_START.findall(line)) * len(line) for line in block.split("\n"))
+    return len(_BLOCK_START.findall(block)) * len(block) + links
+
+
+def _leave_costly_blocks(state: StateCore) -> None:
+    """Keep a block as one piece of text once the card asks for too much work."""
     for token in state.tokens:
-        if token.type == "inline" and token.content.count("[") > _BRACKET_LIMIT:
-            token.content = _OPEN_BRACKET.sub(r"\1\\[", token.content)
+        if token.type != "inline":
+            continue
+        state.env[_WORK] = state.env.get(_WORK, 0) + _parse_work(token.content)
+        if state.env[_WORK] > _WORK_LIMIT:
+            token.meta[_UNPARSED] = True
+            token.children = [_text(token.content)]
+            token.content = ""
 
 
-def _clean_blocks(parser: MarkdownIt, tokens: list[Token]) -> list[Token]:
+def _clean_blocks(parser: MarkdownIt, tokens: list[Token], env: dict[str, Any]) -> list[Token]:
     """*tokens* with every string in them cleaned, and HTML blocks turned into their text."""
     cleaned: list[Token] = []
     in_heading = False
@@ -172,9 +266,9 @@ def _clean_blocks(parser: MarkdownIt, tokens: list[Token]) -> list[Token]:
         if token.type in ("heading_open", "heading_close"):
             in_heading = token.type == "heading_open"
         if token.type == "html_block":
-            cleaned.extend(_html_text(parser, token))
+            cleaned.extend(_html_text(parser, token, env))
             continue
-        if token.type == "inline":
+        if token.type == "inline" and not token.meta.get(_UNPARSED):
             token.children = _clean_inline(token.children or [], one_line=in_heading)
         elif token.type in ("fence", "code_block"):
             # A fence that the card never closes has no line end before its closing mark.
@@ -185,12 +279,13 @@ def _clean_blocks(parser: MarkdownIt, tokens: list[Token]) -> list[Token]:
     return _without_empty_paragraphs(cleaned)
 
 
-def _html_text(parser: MarkdownIt, block: Token) -> list[Token]:
+def _html_text(parser: MarkdownIt, block: Token, env: dict[str, Any]) -> list[Token]:
     """A paragraph of the text inside an HTML block; nothing for a script or a style."""
     if _DROPPED_BLOCK.match(block.content):
         return []
-    inline = parser.parseInline(block.content.strip())[0]
-    inline.children = _clean_inline(inline.children or [], one_line=False)
+    inline = parser.parseInline(block.content, env)[0]
+    if not inline.meta.get(_UNPARSED):
+        inline.children = _clean_inline(inline.children or [], one_line=False)
     opened = Token("paragraph_open", "p", 1, block=True)
     closed = Token("paragraph_close", "p", -1, block=True)
     return [opened, inline, closed]

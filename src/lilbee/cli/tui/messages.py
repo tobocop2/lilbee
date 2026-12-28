@@ -556,6 +556,7 @@ MODEL_INFO_DESCRIPTION_ACCOUNT = (
 MODEL_INFO_DESCRIPTION_TOO_SLOW = (
     "HuggingFace took too long to send the description. Open this window again to retry."
 )
+MODEL_INFO_DESCRIPTION_FAILED = "The description could not be loaded."
 MODEL_INFO_DESCRIPTION_CUT = (
     "Only the start of the description is shown. The rest is on HuggingFace."
 )

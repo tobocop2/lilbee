@@ -403,3 +403,23 @@ async def test_a_long_name_leaves_the_mark_column_free() -> None:
         await wait_until(pilot, lambda: any("long" in line for line in _list_text(app.list)))
         free = _mark_column(app.list) - 1
         assert all(not text[free:].strip() for text in _list_text(app.list) if MARK not in text)
+
+
+async def test_a_long_name_keeps_the_card_mark() -> None:
+    app = _GridHost([_row("long " * 30)])
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.hover(app.grid, offset=CARD_AT)
+        line = _grid_text(app.grid)[1]
+        assert "…" in line[: line.index(MARK)]
+
+
+async def test_a_cloud_row_opens_no_details(_no_listing) -> None:
+    async with _CatalogHost().run_test(size=(120, 40)) as pilot:
+        await _focused_card(pilot)
+        notes: list[str] = []
+        screen = pilot.app.screen
+        screen.notify = lambda message, **_: notes.append(message)
+        screen.post_message(ModelList.InfoRequested(_cloud_row()))
+        await pilot.pause()
+        assert notes == [msg.CATALOG_FRONTIER_NO_INFO]
+        assert pilot.app.screen is screen
