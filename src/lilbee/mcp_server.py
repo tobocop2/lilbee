@@ -2745,9 +2745,14 @@ async def _serve_stdio(server: LilbeeMCP) -> None:
         set_server_exit_hook(take_stop)
         try:
             await server.run_stdio_async()
+        except Exception:
+            if not owed:
+                raise
+            # A client that has gone fails the reply; the signal still sets the status.
+            log.debug("The stdio run failed after the stop signal.", exc_info=True)
         finally:
             set_server_exit_hook(None)
-    # Stdin closed inside the reply time: the process still ends with the signal's status.
+    # The run ended inside the reply time: the process still ends with the signal's status.
     if owed:
         raise SystemExit(owed[0])
 

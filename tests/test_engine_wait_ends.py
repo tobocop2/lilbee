@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import signal
 import subprocess
 import sys
 import textwrap
@@ -577,7 +578,7 @@ def test_the_intent_classification_takes_the_cancel_of_its_search(
     assert classify.kwargs["cancel"] is cancel
 
 
-@pytest.mark.parametrize("stdin", ["stays open", "closes"])
+@pytest.mark.parametrize("stdin", ["stays open", "closes", "reply fails"])
 def test_a_signalled_stdio_server_ends_with_the_status_of_its_signal(
     stdin: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -585,18 +586,38 @@ def test_a_signalled_stdio_server_ends_with_the_status_of_its_signal(
     replied: list[bool] = []
 
     class _Server:
+        calls_in_work = 1
+
         async def run_stdio_async(self) -> None:
             assert app_services.request_server_exit(143)
             await asyncio.sleep(0)
             replied.append(True)
             if stdin == "stays open":
-                await asyncio.sleep(_HELD_S)
+                await asyncio.Event().wait()
+            if stdin == "reply fails":
+                raise ExceptionGroup("the client has gone", [BrokenPipeError()])
 
     with pytest.raises(SystemExit) as stopped:
-        asyncio.run(mcp_server._serve_stdio(_Server()))  # type: ignore[arg-type]
+        asyncio.run(_serve_within(_Server(), _HELD_S / 3))
     assert stopped.value.code == 143
     assert replied == [True]
     assert not app_services.request_server_exit(143)
+
+
+async def _serve_within(server: object, seconds: float) -> None:
+    """Serve *server* over stdio; fail when the server does not end in *seconds*."""
+    await asyncio.wait_for(mcp_server._serve_stdio(server), seconds)  # type: ignore[arg-type]
+
+
+def test_an_error_of_the_stdio_run_with_no_signal_before_it_keeps_its_message() -> None:
+    class _Server:
+        calls_in_work = 0
+
+        async def run_stdio_async(self) -> None:
+            raise ExceptionGroup("the run failed", [BrokenPipeError()])
+
+    with pytest.raises(ExceptionGroup, match="the run failed"):
+        asyncio.run(_serve_within(_Server(), _HELD_S))
 
 
 def test_the_stdio_server_leaves_an_exit_that_run_main_keeps(
@@ -613,20 +634,31 @@ def test_the_stdio_server_leaves_an_exit_that_run_main_keeps(
     monkeypatch.setattr(mcp_server, "_STOP_REPLY_S", 0.0)
     monkeypatch.setattr(mcp_server, "hold_exit", keep)
 
+    survived: list[bool] = []
+
     class _Server:
+        calls_in_work = 1
+
         async def run_stdio_async(self) -> None:
             assert app_services.request_server_exit(143)
             await asyncio.wait_for(kept.wait(), _HELD_S)
+            await asyncio.sleep(0.05)
+            survived.append(True)
 
     with pytest.raises(SystemExit) as stopped:
-        asyncio.run(mcp_server._serve_stdio(_Server()))  # type: ignore[arg-type]
+        asyncio.run(_serve_within(_Server(), _HELD_S))
     assert stopped.value.code == 143
     assert held == [143]
+    assert survived == [True], "the exit that run_main keeps left the loop"
 
 
 _STDIO_SERVER = """
-import sys, threading
+import signal, sys, threading
 from types import SimpleNamespace
+
+# A test run in the background can start this process with these two ignored.
+signal.signal(signal.SIGHUP, signal.SIG_DFL)
+signal.signal(signal.SIGINT, signal.default_int_handler)
 
 from lilbee import mcp_server
 from lilbee.app.services import set_services
@@ -656,7 +688,11 @@ app(["mcp"])
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows sends no SIGTERM to a process")
-def test_an_mcp_search_gets_the_sentence_when_the_server_is_terminated(tmp_path: Path) -> None:
+@pytest.mark.parametrize("client", ["reads", "has gone"])
+@pytest.mark.parametrize("name", ["SIGTERM", "SIGINT", "SIGHUP"])
+def test_a_stopped_mcp_server_ends_with_the_status_of_its_signal(
+    name: str, client: str, tmp_path: Path
+) -> None:
     script = tmp_path / "stdio_server.py"
     script.write_text(textwrap.dedent(_STDIO_SERVER), encoding="utf-8")
     server = subprocess.Popen(
@@ -683,18 +719,24 @@ def test_an_mcp_search_gets_the_sentence_when_the_server_is_terminated(tmp_path:
         server.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")  # type: ignore[union-attr]
         server.stdin.flush()  # type: ignore[union-attr]
 
+    number = getattr(signal, name)
     try:
-        client = {"name": "probe", "version": "1"}
-        opening = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": client}
+        info = {"name": "probe", "version": "1"}
+        opening = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": info}
         say({"id": 1, "method": "initialize", "params": opening})
         assert server.stdout.readline(), errors  # type: ignore[union-attr]
         say({"method": "notifications/initialized"})
         call = {"name": "search", "arguments": {"query": "lanterns"}}
         say({"id": 2, "method": "tools/call", "params": call})
         assert waiting.wait(60), errors
-        server.terminate()
-        assert server.wait(60) == 143, errors
-        assert SERVER_STOPPING_MESSAGE in server.stdout.read(), errors  # type: ignore[union-attr]
+        if client == "has gone":
+            server.stdout.close()  # type: ignore[union-attr]
+        server.send_signal(number)
+        if client == "has gone":
+            server.stdin.close()  # type: ignore[union-attr]
+        assert server.wait(60) == 128 + number, errors
+        if client == "reads":
+            assert SERVER_STOPPING_MESSAGE in server.stdout.read(), errors  # type: ignore[union-attr]
     finally:
         server.kill()
         server.wait()
