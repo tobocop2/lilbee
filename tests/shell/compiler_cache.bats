@@ -13,7 +13,7 @@ setup() {
     chmod +x "${BIN}/${name}"
   done
   export PATH="${BIN}:${PATH}" OWNER=1000:1000
-  unset SCCACHE_DIR SCCACHE_CACHE_SIZE RUSTC_WRAPPER CMAKE_CUDA_COMPILER_LAUNCHER
+  unset SCCACHE_DIR SCCACHE_CACHE_SIZE SCCACHE_DIRECT RUSTC_WRAPPER CMAKE_CUDA_COMPILER_LAUNCHER
 }
 
 # Run lines in a new shell that has sourced the script, as a build script does.
@@ -41,6 +41,40 @@ in_build() {  # line...
   grep -q "^chown -R 1000:1000 ${SCCACHE_DIR}" "${CALLS}"
 }
 
+@test "the preprocessor cache mode, which misses a header that shadows another, is off" {
+  export SCCACHE_DIR="${BATS_TEST_TMPDIR}/cache"
+  in_build use_compiler_cache 'echo "direct=${SCCACHE_DIRECT:-default}"'
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"direct=false"* ]]
+}
+
+@test "a cache folder that cannot be made leaves the build without the cache" {
+  : > "${BATS_TEST_TMPDIR}/file"
+  export SCCACHE_DIR="${BATS_TEST_TMPDIR}/file/cache"
+  in_build 'cached_docker_run image build'
+  [ "$status" -eq 0 ]
+  [ "$(cat "${CALLS}")" = "docker run --rm image build" ]
+}
+
+# A root user writes any folder, so this case needs a user that is not root, as the CI runners have.
+@test "a cache folder that cannot be written leaves the build without the cache" {
+  export SCCACHE_DIR="${BATS_TEST_TMPDIR}/cache"
+  mkdir "${SCCACHE_DIR}"
+  chmod 555 "${SCCACHE_DIR}"
+  in_build 'cached_docker_run image build'
+  [ "$status" -eq 0 ]
+  [ "$(cat "${CALLS}")" = "docker run --rm image build" ]
+}
+
+@test "a failure at the end of the cache does not change the exit status of the build" {
+  export SCCACHE_DIR="${BATS_TEST_TMPDIR}/cache"
+  printf '%s\n' '#!/usr/bin/env bash' 'exit 1' > "${BIN}/chown"
+  in_build use_compiler_cache 'echo built'
+  [ "$status" -eq 0 ]
+  in_build use_compiler_cache 'exit 7'
+  [ "$status" -eq 7 ]
+}
+
 @test "a download that fails its digest stops the build" {
   export SCCACHE_DIR="${BATS_TEST_TMPDIR}/cache"
   printf '%s\n' '#!/usr/bin/env bash' 'exit 1' > "${BIN}/sha256sum"
@@ -57,11 +91,13 @@ in_build() {  # line...
   [ -d "${SCCACHE_DIR}" ]
 }
 
-@test "every Linux build script of a pack turns the cache on" {
-  local script count=0
+@test "every Linux build script of a pack turns the cache on before it configures or builds" {
+  local script on first count=0
   for script in "${REPO_ROOT}"/tools/wheel-build/*_manylinux.sh; do
     grep -qE '(cmake --build|cargo build)' "${script}" || continue
-    grep -qx 'use_compiler_cache' "${script}" || { echo "${script}"; return 1; }
+    on="$(grep -nx 'use_compiler_cache' "${script}" | cut -d: -f1)"
+    first="$(grep -nE '^[^#]*(cmake (-S|-B|--build)|cargo build)' "${script}" | head -1 | cut -d: -f1)"
+    [ -n "${on}" ] && [ "${on}" -lt "${first}" ] || { echo "${script}"; return 1; }
     count=$((count + 1))
   done
   [ "${count}" -ge 4 ]

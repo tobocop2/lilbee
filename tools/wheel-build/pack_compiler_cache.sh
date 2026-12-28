@@ -2,16 +2,21 @@
 # The compiler cache of the Linux pack builds, which SCCACHE_DIR turns on. Source this file.
 #
 # sccache keys each object on the preprocessed source, the arguments and the compiler binary, so an object of another
-# commit, backend or build image is not reused.
+# commit, backend or build image is not reused. Its preprocessor cache mode skips the preprocessor and misses a header
+# that appears earlier on the include path, so it is off.
 
 SCCACHE_VERSION=0.23.0
 SCCACHE_SHA256=14a7dbbc66390341a5107c442d01e2c79b384d9730eaa5e480c7fbb75133fecb
 
-# docker run --rm for a build container, which gets the cache folder of the host.
+# docker run --rm for a build container, which gets the cache folder of the host. A folder that cannot be written
+# leaves the build without the cache.
 cached_docker_run() {
   if [ -n "${SCCACHE_DIR:-}" ]; then
-    mkdir -p "${SCCACHE_DIR}"
-    set -- -v "${SCCACHE_DIR}:/sccache" -e SCCACHE_DIR=/sccache -e SCCACHE_CACHE_SIZE "$@"
+    if mkdir -p "${SCCACHE_DIR}" && [ -w "${SCCACHE_DIR}" ]; then
+      set -- -v "${SCCACHE_DIR}:/sccache" -e SCCACHE_DIR=/sccache -e SCCACHE_CACHE_SIZE "$@"
+    else
+      echo "cannot write ${SCCACHE_DIR}: the build runs without the compiler cache" >&2
+    fi
   fi
   docker run --rm "$@"
 }
@@ -29,7 +34,9 @@ use_compiler_cache() {
   export CMAKE_C_COMPILER_LAUNCHER=sccache CMAKE_CXX_COMPILER_LAUNCHER=sccache
   export CMAKE_CUDA_COMPILER_LAUNCHER=sccache CMAKE_HIP_COMPILER_LAUNCHER=sccache
   export RUSTC_WRAPPER=sccache
+  export SCCACHE_DIRECT=false
   # An empty value is not a size, and sccache refuses to start with one.
   [ -n "${SCCACHE_CACHE_SIZE:-}" ] || unset SCCACHE_CACHE_SIZE
-  trap 'sccache --show-stats; sccache --stop-server; chown -R "${OWNER}" "${SCCACHE_DIR}"' EXIT
+  # A failure here does not change the exit status of the build.
+  trap '{ sccache --show-stats; sccache --stop-server; chown -R "${OWNER}" "${SCCACHE_DIR}"; } || true' EXIT
 }
