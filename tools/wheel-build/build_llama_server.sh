@@ -152,10 +152,10 @@ done < <(find "${src}/server-build" \( -name CMakeFiles -o -name CMakeScratch -o
   \( -type f -o -type l \) \( -name '*.so' -o -name '*.so.*' -o -name '*.dylib' -o -name '*.dll' \) -print0)
 
 # MSVC leaves five x86 CPU variants out of GGML_CPU_ALL_VARIANTS, so clang builds the CPU modules of a Windows
-# dispatch build. It needs the GNU-like driver (clang-cl counts as MSVC) and, as on Linux, no OpenMP runtime.
+# dispatch pack. It needs the GNU-like driver (clang-cl counts as MSVC) and, as on Linux, no OpenMP runtime.
 case "$(uname -s)" in
   MINGW* | MSYS* | CYGWIN*)
-    if [[ "${CMAKE_ARGS}" == *"-DGGML_CPU_ALL_VARIANTS=ON"* ]]; then
+    if [ -n "${server_only}" ] && [[ "${CMAKE_ARGS}" == *"-DGGML_CPU_ALL_VARIANTS=ON"* ]]; then
       cmake -S "${llama_src}" -B "${src}/cpu-build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_TOOLCHAIN_FILE="${llama_src}/cmake/x64-windows-llvm.cmake" -DBUILD_SHARED_LIBS=ON \
         -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_OPENMP=OFF \

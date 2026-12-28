@@ -47,11 +47,20 @@ X86_CPU_VARIANTS="x64 sse42 sandybridge ivybridge piledriver haswell skylakex ca
 X86_CPU_VARIANTS="${X86_CPU_VARIANTS} cooperlake zen4 alderlake sapphirerapids"
 
 cpu_libraries() {  # bindir
-  local bindir="$1" variant name prefix=libggml-cpu- suffix=.so
+  local bindir="$1" variant name file prefix=libggml-cpu- suffix=.so
   if [ "${os}" = Windows ]; then prefix=ggml-cpu- suffix=.dll; fi
   for variant in ${X86_CPU_VARIANTS}; do
     name="${prefix}${variant}${suffix}"
     test -f "${bindir}/${name}" || refuse "pack lacks the CPU library ${name}"
+  done
+  # A variant that a new llama.cpp adds goes into the list, or nothing wants it in the next pack.
+  for file in "${bindir}"/*ggml-cpu-*; do
+    name="${file##*/}"
+    variant="${name#"${prefix}"}"
+    case " ${X86_CPU_VARIANTS} " in
+      *" ${variant%"${suffix}"} "*) ;;
+      *) refuse "pack holds a CPU library that the check does not list: ${name}" ;;
+    esac
   done
 }
 

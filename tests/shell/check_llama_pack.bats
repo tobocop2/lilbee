@@ -576,6 +576,19 @@ fails_without() {  # cell path failed-fragment [later fragment]
   done
 }
 
+@test "a pack with a CPU library that the check does not list is refused" {
+  local pair message
+  for pair in windows-cpu:ggml-cpu-zen5.dll linux-cpu:libggml-cpu-zen5.so; do
+    cell "${pair%:*}"
+    build
+    put "${P}/${pair#*:}" 755
+    check
+    message="pack holds a CPU library that the check does not list: ${pair#*:}"
+    stops "${message}"
+    says "${message}"
+  done
+}
+
 @test "a Linux Vulkan pack that carries the Vulkan loader is refused" {
   cell linux-vulkan
   build
