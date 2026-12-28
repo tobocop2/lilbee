@@ -1553,9 +1553,12 @@ class TestConfigSchemaRoute:
         from lilbee.config_meta import REINDEX_FIELDS, WRITABLE_CONFIG_FIELDS
 
         entries = self._by_key(client)
+        # A person sets these two at the computer that runs lilbee.
+        host_only = {"llama_server_path", "crawl_browser_extra_args"}
+        assert host_only <= set(entries) & set(WRITABLE_CONFIG_FIELDS)
         assert {key for key, entry in entries.items() if entry["writable"]} == {
             key for key in entries if key in WRITABLE_CONFIG_FIELDS
-        }
+        } - host_only
         assert {key for key, entry in entries.items() if entry["reindex_required"]} == {
             key for key in entries if key in REINDEX_FIELDS
         }
@@ -1677,11 +1680,12 @@ class TestConfigUpdateRoute:
         resp = client.patch("/api/config", json={"top_k": "many"})
         assert (resp.status_code, cfg.top_k) == (400, before)
 
-    def test_crawl_browser_extra_args_stores_a_flag_crawlberg_refuses(self, client):
-        resp = client.patch("/api/config", json={"crawl_browser_extra_args": ["--headless=new"]})
-        assert resp.status_code == 200
-        assert resp.json()["updated"] == ["crawl_browser_extra_args"]
-        assert cfg.crawl_browser_extra_args == ["--headless=new"]
+    @pytest.mark.parametrize("flag", ["--lang=fr", "--headless=new"])
+    def test_every_browser_launch_flag_is_refused(self, client, flag):
+        before = list(cfg.crawl_browser_extra_args)
+        resp = client.patch("/api/config", json={"crawl_browser_extra_args": [flag]})
+        assert (resp.status_code, cfg.crawl_browser_extra_args) == (400, before)
+        assert "'crawl_browser_extra_args' cannot be changed from here" in resp.json()["detail"]
 
     def test_crawl_user_agent_is_stored(self, client):
         resp = client.patch("/api/config", json={"crawl_user_agent": "Probe/1.0"})
@@ -1765,11 +1769,11 @@ class TestConfigUpdateRoute:
         resp = client.patch("/api/config", json={"ollama_base_url": "http://my-host:9000"})
         assert (resp.status_code, cfg.ollama_base_url) == (200, "http://my-host:9000")
 
-    def test_crawl_browser_extra_args_accepts_launch_flags(self, client):
-        resp = client.patch("/api/config", json={"crawl_browser_extra_args": ["--lang=fr"]})
+    def test_a_list_setting_stores_every_item(self, client):
+        resp = client.patch("/api/config", json={"crawl_exclude_patterns": ["/tag/", "/page/"]})
         assert resp.status_code == 200
-        assert resp.json()["updated"] == ["crawl_browser_extra_args"]
-        assert cfg.crawl_browser_extra_args == ["--lang=fr"]
+        assert resp.json()["updated"] == ["crawl_exclude_patterns"]
+        assert cfg.crawl_exclude_patterns == ["/tag/", "/page/"]
 
     def test_crawl_exclude_patterns_accepts_valid_regex(self, client):
         resp = client.patch(

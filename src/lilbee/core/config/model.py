@@ -519,7 +519,7 @@ class Config(BaseSettings):
     # Path to a llama-server binary. Empty = the bundled lilbee-engine-llama-cpp wheel
     # binary, else the llama.cpp pack installed on first use, else a llama-server on PATH.
     llama_server_path: str = ConfigField(
-        default="", writable=True, settable_from=SettingCaller.CLIENT
+        default="", writable=True, settable_from=SettingCaller.HOST
     )
     release_check_url: str = ConfigField(
         default=RELEASE_CHECK_URL, writable=True, settable_from=SettingCaller.CLIENT
@@ -864,7 +864,7 @@ class Config(BaseSettings):
     crawl_browser_extra_args: list[str] = ConfigField(
         default_factory=lambda: ["--disable-dev-shm-usage", "--disable-gpu"],
         writable=True,
-        settable_from=SettingCaller.CLIENT,
+        settable_from=SettingCaller.HOST,
     )
 
     # Milliseconds a browser-mode crawl waits after a page has loaded and stopped changing,

@@ -26,6 +26,7 @@ from lilbee.config_meta import (
     PUBLIC_CONFIG_FIELDS as _PUBLIC_CONFIG_FIELDS,
 )
 from lilbee.config_meta import (
+    SETTABLE_FROM,
     WRITABLE_CONFIG_FIELDS,
 )
 from lilbee.core.config import Config, cfg
@@ -132,13 +133,16 @@ def _field_schema(info: SettingInfo) -> ConfigFieldSchema:
     """Render one setting's metadata for the wire.
 
     ``writable`` is the PATCH /api/config contract, so it is false for the
-    model role slots, which PUT /api/models/<role> owns.
+    model role slots, which PUT /api/models/<role> owns, and for a setting that
+    only a person at the computer changes.
     """
     return ConfigFieldSchema(
         key=info.key,
         type=info.type,
         nullable=info.nullable,
-        writable=info.key in WRITABLE_CONFIG_FIELDS,
+        writable=(
+            info.key in WRITABLE_CONFIG_FIELDS and SETTABLE_FROM[info.key] <= SettingCaller.CLIENT
+        ),
         reindex_required=info.reindex_required,
         group=info.group,
         help=info.help_text,

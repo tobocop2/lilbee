@@ -1562,7 +1562,9 @@ never drifts from the code.
 
 An agent cannot change a setting that names a folder, a program or an address, such as
 `documents_dir`, `llama_server_path` or `ollama_base_url`. You change those yourself.
-[Who can change a setting](settings.md#who-can-change-a-setting) lists them.
+[Who can change a setting](settings.md#who-can-change-a-setting) lists them. An app that uses
+the HTTP API, such as the Obsidian plugin, cannot change `llama_server_path` and
+`crawl_browser_extra_args`. Set those two on the computer that runs lilbee.
 
 To use a Hugging Face mirror, set `HF_ENDPOINT` to its address before you start
 lilbee. The model catalog, the model downloads and `lilbee self-check` then use

@@ -56,7 +56,7 @@ The TUI marks an override with a pill on the setting's row: `set by you` for a `
 
 An agent changes settings over MCP on its own, with no person in between. So a setting that names a folder, a program or an address takes no change over MCP: `documents_dir`, `vault_base`, `linked_roots`, `llama_server_path`, `crawl_browser_extra_args`, `crawl_login_host`, `ollama_base_url`, `lm_studio_base_url` and `release_check_url`. `lilbee_settings_set` and `lilbee_settings_reset` refuse the whole call when it holds one of them, and the error says where a person changes it. An agent can still read the ones that `lilbee_settings_list` shows.
 
-`PATCH /api/config` and `POST /api/config/reset` refuse `linked_roots`, which `lilbee add` and `lilbee remove` maintain.
+`PATCH /api/config` and `POST /api/config/reset` refuse three of them. `llama_server_path` and `crawl_browser_extra_args` decide which program lilbee starts, so a person sets them at the computer that runs lilbee: in the TUI, with `lilbee settings set`, in the config file or in the environment. `lilbee add` and `lilbee remove` maintain `linked_roots`.
 
 ## Three rules that apply only over MCP
 
@@ -243,7 +243,7 @@ An agent changes settings over MCP on its own, with no person in between. So a s
 | Setting | Environment | Type | Default | TUI | MCP | HTTP | CLI | Advanced | Description |
 |---|---|---|---|---|---|---|---|---|---|
 | `crawl_authorization` | `LILBEE_CRAWL_AUTHORIZATION` | `str` | *(empty)* | yes | write-only | write-only | `lilbee settings set` | no | Authorization header value sent to the crawl login host. Use it or a username, not both. Stored in plain text in config.toml. |
-| `crawl_browser_extra_args` | `LILBEE_CRAWL_BROWSER_EXTRA_ARGS` | `list` | `--disable-dev-shm-usage, --disable-gpu` | yes | no | yes | `lilbee settings set` | yes | Browser mode: extra Chromium launch flags, one per line. Defaults trim shared-memory and GPU use. |
+| `crawl_browser_extra_args` | `LILBEE_CRAWL_BROWSER_EXTRA_ARGS` | `list` | `--disable-dev-shm-usage, --disable-gpu` | yes | no | no | `lilbee settings set` | yes | Browser mode: extra Chromium launch flags, one per line. Defaults trim shared-memory and GPU use. |
 | `crawl_browser_extra_wait_ms` | `LILBEE_CRAWL_BROWSER_EXTRA_WAIT_MS` | `int` | `0` | yes | yes | yes | `lilbee settings set` | no | Browser mode: milliseconds to wait after a page has loaded and stopped changing, for sites that draw their text later. Raise it when a page's text is missing; 0 = no extra wait, at most 600000 (ten minutes). http mode ignores it. |
 | `crawl_concurrent_requests` | `LILBEE_CRAWL_CONCURRENT_REQUESTS` | `int` | `3` | yes | yes | yes | `lilbee settings set` | yes | Concurrent in-flight URLs within one crawl, 1 to 256. |
 | `crawl_cookie` | `LILBEE_CRAWL_COOKIE` | `str` | *(empty)* | yes | write-only | write-only | `lilbee settings set` | no | Cookie header value sent to the crawl login host. Stored in plain text in config.toml. |
@@ -283,7 +283,7 @@ An agent changes settings over MCP on its own, with no person in between. So a s
 | `anthropic_api_key` | `LILBEE_ANTHROPIC_API_KEY` | `str` | *(empty)* | yes | write-only | write-only | `lilbee settings set` | no | Anthropic API key (enables frontier models in chat picker). |
 | `deepseek_api_key` | `LILBEE_DEEPSEEK_API_KEY` | `str` | *(empty)* | yes | write-only | write-only | `lilbee settings set` | no | DeepSeek API key (enables frontier models in chat picker). |
 | `gemini_api_key` | `LILBEE_GEMINI_API_KEY` | `str` | *(empty)* | yes | write-only | write-only | `lilbee settings set` | no | Google Gemini API key (enables frontier models in chat picker). |
-| `llama_server_path` | `LILBEE_LLAMA_SERVER_PATH` | `str` | *(empty)* | yes | no | yes | `lilbee settings set` | yes | llama-server path (empty: bundled wheel, the engine pack, then PATH). |
+| `llama_server_path` | `LILBEE_LLAMA_SERVER_PATH` | `str` | *(empty)* | yes | no | no | `lilbee settings set` | yes | llama-server path (empty: bundled wheel, the engine pack, then PATH). |
 | `llm_api_key` | `LILBEE_LLM_API_KEY` | `str` | *(empty)* | yes | write-only | write-only | `lilbee settings set` | no | API key for the remote OpenAI-compatible endpoint and local model servers such as LM Studio. Ollama and hosted models never get this key; hosted models use their own provider key. |
 | `llm_provider` | `LILBEE_LLM_PROVIDER` | `str` | `auto` | yes | yes | refused | `lilbee settings set` | no | Inference provider: auto (default, runs models locally on the managed engine) or remote (external OpenAI-compatible endpoint). One of `auto`, `remote`. Refused over HTTP and over MCP mounted on the HTTP server. |
 | `mistral_api_key` | `LILBEE_MISTRAL_API_KEY` | `str` | *(empty)* | yes | write-only | write-only | `lilbee settings set` | no | Mistral API key (enables frontier models in chat picker). |
