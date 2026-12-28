@@ -1101,15 +1101,15 @@ def session_delete(session_id: str) -> dict[str, Any]:
 
 @_tool
 def export_dataset(output: str, fmt: str = "", source: str = "") -> dict[str, Any]:
-    """Write the per-page {source, page, text} dataset to a file (no vectors).
+    """Write the per-page {source, page, text} dataset to the exports folder.
 
-    ``fmt`` is parquet/jsonl (empty infers from the suffix); ``source`` limits to one file.
+    ``output``: new .parquet/.jsonl file name, not a path; ``source`` limits to one file.
     """
-    from lilbee.app.dataset import DatasetError, export_to_path
+    from lilbee.app.dataset import DatasetError, export_to_new_file
 
     try:
-        summary = export_to_path(Path(output), fmt, source or None, cancel=_caller_cancelled())
-    except (DatasetError, OSError) as exc:  # OSError: output path unwritable or library unreadable
+        summary = export_to_new_file(output, fmt, source or None, cancel=_caller_cancelled())
+    except (DatasetError, OSError) as exc:  # OSError: folder unwritable or library unreadable
         return _failure(exc)
     return summary.model_dump()
 

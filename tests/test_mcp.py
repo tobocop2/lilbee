@@ -4496,8 +4496,8 @@ def dataset_store(tmp_path):
 
 class TestExportDataset:
     def test_writes_file(self, dataset_store, tmp_path):
-        out = tmp_path / "pages.parquet"
-        result = export_dataset(str(out))
+        out = tmp_path / "exports" / "pages.parquet"
+        result = export_dataset(out.name)
         assert result == {
             "command": "export",
             "format": "parquet",
@@ -4508,14 +4508,14 @@ class TestExportDataset:
         assert out.exists()
 
     def test_error_envelope(self, dataset_store, tmp_path):
-        result = export_dataset(str(tmp_path / "pages.parquet"), source="missing.pdf")
+        result = export_dataset("pages.parquet", source="missing.pdf")
         assert "Source not found" in result["error"]
 
     def test_an_unwritable_path_is_an_error_envelope(self, dataset_store, tmp_path):
-        blocker = tmp_path / "blocker"
+        blocker = tmp_path / "exports"
         blocker.write_text("a file, not a folder", encoding="utf-8")
-        result = export_dataset(str(blocker / "pages.parquet"))
-        assert result["error"]
+        result = export_dataset("pages.parquet")
+        assert str(blocker) in result["error"]
 
 
 class _ProgressStubEmbedder:
@@ -4543,8 +4543,8 @@ class _RaisingEmbedder:
 
 class TestImportDataset:
     async def test_round_trip(self, dataset_store, tmp_path):
-        out = tmp_path / "pages.jsonl"
-        assert "error" not in export_dataset(str(out))
+        out = tmp_path / "exports" / "pages.jsonl"
+        assert "error" not in export_dataset(out.name)
         result = await import_dataset(str(out))
         assert result["command"] == "import"
         assert result["sources"] == ["doc.pdf"]
@@ -4579,8 +4579,8 @@ class TestImportDataset:
     async def test_reports_embed_progress_with_ctx(self, dataset_store, tmp_path):
         from tests.conftest import make_mock_services
 
-        out = tmp_path / "pages.jsonl"
-        assert "error" not in export_dataset(str(out))
+        out = tmp_path / "exports" / "pages.jsonl"
+        assert "error" not in export_dataset(out.name)
         svc_mod.set_services(
             make_mock_services(store=dataset_store, embedder=_ProgressStubEmbedder())
         )
@@ -4600,8 +4600,8 @@ class TestImportDataset:
     async def test_no_ctx_skips_progress(self, dataset_store, tmp_path):
         from tests.conftest import make_mock_services
 
-        out = tmp_path / "pages.jsonl"
-        assert "error" not in export_dataset(str(out))
+        out = tmp_path / "exports" / "pages.jsonl"
+        assert "error" not in export_dataset(out.name)
         svc_mod.set_services(
             make_mock_services(store=dataset_store, embedder=_ProgressStubEmbedder())
         )
@@ -4621,8 +4621,8 @@ class TestImportDataset:
     ):
         from tests.conftest import make_mock_services
 
-        out = tmp_path / "pages.jsonl"
-        assert "error" not in export_dataset(str(out))
+        out = tmp_path / "exports" / "pages.jsonl"
+        assert "error" not in export_dataset(out.name)
         svc_mod.set_services(
             make_mock_services(store=dataset_store, embedder=_RaisingEmbedder(failure))
         )

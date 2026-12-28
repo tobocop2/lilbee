@@ -23,8 +23,9 @@ from lilbee.core.config import cfg
 from lilbee.data import export as export_mod
 from lilbee.data.export import DatasetFormat, load_page_dataset
 from lilbee.data.store import Store
-from lilbee.mcp_server import export_dataset, set_http_mounted
+from lilbee.mcp_server import _CANCEL, export_dataset, set_http_mounted
 from lilbee.runtime.cancellation import TaskCancelledError
+from lilbee.runtime.exit_removals import exit_removals
 from tests._mcp_client import mcp_client
 from tests.conftest import make_mock_services
 
@@ -245,6 +246,20 @@ class TestAnMcpOutputThatIsNotAPlainName:
     def test_the_refusal_names_the_folder_that_exports_go_to(self, tmp_path, exports, outside):
         error = _assert_refused(tmp_path, str(outside / "pages.parquet"))
         assert str(exports) in error
+        assert "Give a plain file name, not a path" in error
+
+    @pytest.mark.parametrize(
+        ("output", "fmt"),
+        [("pages.txt", ""), ("pages.txt", "jsonl"), ("pages.parquet", "csv")],
+    )
+    def test_a_refused_format_names_the_folder_too(self, tmp_path, exports, output, fmt):
+        assert str(exports) in _assert_refused(tmp_path, output, fmt)
+
+    @pytest.mark.parametrize("output", ["sub/pages.parquet", "../pages.parquet", "pages.txt"])
+    def test_a_refused_name_makes_no_folder(self, tmp_path, library, outside, monkeypatch, output):
+        monkeypatch.chdir(outside)
+        _assert_refused(tmp_path, output)
+        assert not (library / EXPORTS).exists()
 
 
 @needs_symlinks
@@ -272,7 +287,8 @@ class TestAnMcpExportAndSymlinks:
     ):
         (library / EXPORTS).symlink_to(outside, target_is_directory=True)
         monkeypatch.chdir(outside)
-        _assert_refused(tmp_path, "pages.parquet")
+        error = _assert_refused(tmp_path, "pages.parquet")
+        assert f"is a link: {library / EXPORTS}. Replace it with a folder." in error
 
 
 class TestTheSuffixOfAnMcpExport:
@@ -304,7 +320,12 @@ class TestAnMcpExportAndTheFilesOfTheFolder:
     @pytest.mark.parametrize("name", ["pages.parquet", "pages.jsonl"])
     def test_an_existing_file_is_refused(self, tmp_path, exports, name):
         (exports / name).write_bytes(KEPT)
-        _assert_refused(tmp_path, name)
+        error = _assert_refused(tmp_path, name)
+        assert f"{exports / name} exists. Give another name." in error
+
+    def test_a_folder_at_the_name_is_refused(self, tmp_path, exports):
+        (exports / "pages.parquet").mkdir()
+        _assert_refused(tmp_path, "pages.parquet")
 
     @pytest.mark.parametrize("plant", ["file", pytest.param("link", marks=needs_symlinks)])
     def test_a_file_that_appears_during_the_export_is_not_replaced(
@@ -391,6 +412,30 @@ class TestAFailedMcpExport:
         assert "Source not found" in export_dataset("pages.parquet", source="missing.pdf")["error"]
         assert os.listdir(exports) == []
         assert "error" not in export_dataset("pages.parquet")
+
+    def test_a_caller_that_cancels_stops_the_export(self, exports):
+        stopped = threading.Event()
+        stopped.set()
+        token = _CANCEL.set(stopped)
+        try:
+            with pytest.raises(TaskCancelledError):
+                export_dataset("pages.parquet")
+        finally:
+            _CANCEL.reset(token)
+        assert os.listdir(exports) == []
+
+    def test_a_forced_exit_removes_the_file_of_a_running_export(self, exports, monkeypatch):
+        left: list[list[str]] = []
+
+        def force_exit() -> None:
+            exit_removals.remove_all()
+            left.append(os.listdir(exports))
+            raise TaskCancelledError
+
+        _hook_writers(monkeypatch, force_exit)
+        with contextlib.suppress(TaskCancelledError):
+            export_dataset("pages.parquet")
+        assert left == [[]]
 
 
 class TestACliExport:

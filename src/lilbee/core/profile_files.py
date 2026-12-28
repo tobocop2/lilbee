@@ -20,6 +20,7 @@ from lilbee.core.config import Config, cfg
 from lilbee.core.config.enums import ProfileScope
 from lilbee.core.config.model import ignore_not_settings
 from lilbee.core.config.resolve import PROFILE_FIELDS, builtin_value
+from lilbee.core.file_names import DEVICE_NAMES
 from lilbee.core.security import write_text_atomically
 from lilbee.core.system import canonical_data_root, default_data_dir
 from lilbee.core.toml_read import loads_toml
@@ -52,11 +53,7 @@ RESERVED_NAME_KEYS = frozenset(
         "discard",
         "import",
         "validate",
-        "con",
-        "prn",
-        "aux",
-        "nul",
-        *(f"{port}{digit}" for port in ("com", "lpt") for digit in range(10)),
+        *(name.lower() for name in DEVICE_NAMES),
     }
 )
 _KEY_DROPPED = re.compile(r"[()]")

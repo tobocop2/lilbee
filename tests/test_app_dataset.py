@@ -24,6 +24,7 @@ from lilbee.core.config import cfg
 from lilbee.data import export as export_mod
 from lilbee.data.export import DatasetFormat, ImportResult
 from lilbee.data.store import SourceType, Store
+from lilbee.runtime.cancellation import TaskCancelledError
 from tests.conftest import make_mock_services
 
 # The name every ingest pool gives its threads.
@@ -95,6 +96,15 @@ class TestExportToPath:
     def test_empty_store_raises(self, store, tmp_path):
         with pytest.raises(DatasetError, match="Nothing to export"):
             export_to_path(tmp_path / "pages.parquet", "", None)
+
+    def test_a_set_cancel_stops_the_export(self, store, tmp_path):
+        _seed(store)
+        cancel = threading.Event()
+        cancel.set()
+        out = tmp_path / "pages.parquet"
+        with pytest.raises(TaskCancelledError):
+            export_to_path(out, "", None, cancel=cancel)
+        assert not out.exists()
 
 
 class TestExportToBytes:
