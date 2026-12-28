@@ -8,6 +8,7 @@ from dataclasses import replace
 
 import pytest
 from markdown_it import MarkdownIt
+from pygments import lexers
 from textual.containers import VerticalScroll
 from textual.widgets import Markdown, Static
 
@@ -15,7 +16,7 @@ from _async_wait import wait_until
 from lilbee.app.model_description import ModelDescription
 from lilbee.app.model_facts import model_facts
 from lilbee.catalog import card_text, hf_client
-from lilbee.catalog.card_text import clean_line
+from lilbee.catalog.card_text import clean_card, clean_line
 from lilbee.catalog.hf_client import CardRead
 from lilbee.catalog.types import DescriptionState
 from lilbee.cli.tui import messages as msg
@@ -361,6 +362,25 @@ async def test_the_window_draws_with_the_parser_that_checks_the_text(
     async with _Host(_row()).run_test(size=(112, 40)) as pilot:
         await _loaded(pilot)
         assert len(built) >= 2
+
+
+async def test_no_code_block_has_its_language_guessed(monkeypatch: pytest.MonkeyPatch) -> None:
+    guessed: list[str] = []
+    real = lexers.guess_lexer
+
+    def guess(code: str, **options: object) -> object:
+        guessed.append(code)
+        return real(code, **options)
+
+    monkeypatch.setattr(lexers, "guess_lexer", guess)
+    urls = "http://a.co/x " * 200
+    card = f"```\nfenced words\n```\n\n    indented words\n\n{urls * 40}"
+    _reads(monkeypatch, _available(clean_card(card)))
+    async with _Host(_row()).run_test(size=(112, 40)) as pilot:
+        screen = await _loaded(pilot)
+        await wait_until(pilot, lambda: "indented words" in _drawn(screen))
+        assert "fenced words" in _drawn(screen)
+    assert guessed == []
 
 
 _HOSTILE = "a`<tp:%1B]0;PWNED%07>\x1b]52;c;eA==\x07\u202e<img src=x>b"

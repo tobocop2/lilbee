@@ -65,6 +65,8 @@ _ITEM_LIMIT = 2000
 _ADJACENT_LIMIT = 50
 _PIECE_LIMIT = 2000
 _DEPTH_LIMIT = 40
+# The screen guesses the language of a block that names none, which takes seconds on a long one.
+_CODE_LANGUAGE = "text"
 # Cleaned text is cleaned again until it stays the same, at most this often.
 _PASS_LIMIT = 4
 _RENDER_OPTIONS: dict[str, Any] = {
@@ -91,7 +93,15 @@ def clean_card(text: str) -> str:
 
 def drawing_parser() -> MarkdownIt:
     """The parser that draws a description, and that the check of its text uses."""
-    return MarkdownIt("gfm-like")
+    parser = MarkdownIt("gfm-like")
+    parser.core.ruler.push("lilbee_code_language", _name_code_language)
+    return parser
+
+
+def _name_code_language(state: StateCore) -> None:
+    for token in state.tokens:
+        if token.type in ("fence", "code_block") and not token.info.strip():
+            token.info = _CODE_LANGUAGE
 
 
 def clean_line(text: str) -> str:
