@@ -24,6 +24,7 @@ screen_contains = ["INSERT"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape", "Tab"]
+wait_for = "e Pick engine"
 [scenario.steps.expect]
 screen_contains = ["e Pick engine"]
 

@@ -145,6 +145,7 @@ screen_contains = ["Pick a chat model"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+until_gone = "Pick a chat model"
 [scenario.steps.expect]
 screen_not_contains = ["Pick a chat model"]
 

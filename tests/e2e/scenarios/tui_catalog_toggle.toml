@@ -69,7 +69,7 @@ screen_contains = ["INSERT"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape", "m"]
-wait_for = "SelfForge 35B"
+wait_for = "1 Discover"
 until_gone = "loading"
 [scenario.steps.expect]
 screen_contains = ["1 Discover"]
