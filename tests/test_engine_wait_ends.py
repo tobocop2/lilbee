@@ -14,7 +14,7 @@ import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
@@ -722,6 +722,29 @@ def test_two_tool_calls_at_once_both_count_as_in_work() -> None:
 
     asyncio.run(drive())
     assert server.calls_in_work == 0
+
+
+@pytest.mark.parametrize("tool", ["sync", "add", "import", "rebuild"])
+def test_a_sync_that_a_server_stop_cuts_replies_with_the_stop_sentence(
+    tool: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    cut = AsyncMock(side_effect=app_services.ServicesStoppingError())
+    registered = MagicMock(reached_corpus=True, refused=[])
+    monkeypatch.setattr("lilbee.data.ingest.sync", cut)
+    monkeypatch.setattr("lilbee.app.dataset.import_from_path", cut)
+    monkeypatch.setattr("lilbee.app.ingest.register_sources", lambda *_a, **_k: registered)
+    calls = {
+        "sync": (mcp_server.sync, "error"),
+        "add": (lambda: mcp_server.add([str(tmp_path)]), "error"),
+        "import": (lambda: mcp_server.import_dataset("pages.jsonl"), "error"),
+        "rebuild": (lambda: mcp_server._rebuild_when(True), "rebuild_error"),
+    }
+    call, key = calls[tool]
+
+    reply = asyncio.run(call())
+
+    assert reply[key] == app_services.SERVICES_STOPPING_MESSAGE
+    cut.assert_awaited_once()
 
 
 def test_the_stdio_server_leaves_an_exit_that_run_main_keeps(

@@ -66,6 +66,7 @@ from lilbee.app.presets import (
 )
 from lilbee.app.search import clean_results
 from lilbee.app.services import (
+    ServicesStoppingError,
     follow_config_long_running,
     get_services,
     logged_services_build,
@@ -649,7 +650,7 @@ async def sync(
                 cancel=cancel,
                 started_by=_SYNC_STARTER,
             )
-        except (*SYNC_REFUSALS, ProviderError) as exc:
+        except (*SYNC_REFUSALS, ProviderError, ServicesStoppingError) as exc:
             return _failure(exc)
     return result.model_dump()
 
@@ -777,7 +778,7 @@ async def add(
         errors.extend(reg_result.refused)
         reached = reg_result.reached_corpus or bool(crawled_count)
         sync_result = await _sync_after_add(reached, ocr, ocr_timeout)
-    except (*SYNC_REFUSALS, ProviderError) as exc:
+    except (*SYNC_REFUSALS, ProviderError, ServicesStoppingError) as exc:
         return _failure(exc)
     result: dict[str, Any] = {
         "command": "add",
@@ -1146,7 +1147,7 @@ async def import_dataset(dataset: str, fmt: str = "", ctx: Context | None = None
 
         try:
             summary = await import_from_path(Path(dataset), fmt, on_progress=on_progress)
-        except (DatasetError, *SYNC_REFUSALS, ProviderError) as exc:
+        except (DatasetError, *SYNC_REFUSALS, ProviderError, ServicesStoppingError) as exc:
             return _failure(exc)
     return summary.model_dump()
 
@@ -1730,7 +1731,7 @@ async def _rebuild_when(needed: bool) -> dict[str, Any]:
             result = await run_sync(
                 quiet=True, force_rebuild=True, cancel=cancel, started_by=_SYNC_STARTER
             )
-        except (*SYNC_REFUSALS, ProviderError) as exc:
+        except (*SYNC_REFUSALS, ProviderError, ServicesStoppingError) as exc:
             return {"rebuild": None, "rebuild_error": _name_tools(reply_text(exc))}
     return {"rebuild": result.model_dump()}
 
