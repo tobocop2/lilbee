@@ -13,20 +13,28 @@ import urllib.request
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import httpx
 import pytest
 from huggingface_hub import constants
+from typer.testing import CliRunner
 
+from _gguf_fixture import make_minimal_gguf
 from conftest import clean_env, make_hf_client
-from lilbee.catalog import header_probe, hf_client
+from lilbee.catalog import compat, header_probe, hf_client
+from lilbee.catalog.download import gated_repo_message
 from lilbee.catalog.header_probe import BAD_HUB_ADDRESS
+from lilbee.catalog.types import HubReadError, ModelFormat, ReadFailure
+from lilbee.cli.app import app
 from lilbee.cli.commands import setup
+from lilbee.cli.tui import messages as msg
 from lilbee.core.config import cfg
 
 _TOKEN = "hf_invented_mirror_token"
 _SECRET = "invented-secret"
 _LISTED = [{"id": "acme/tiny-GGUF", "siblings": [{"rfilename": "tiny-Q4_K_M.gguf"}]}]
+_RECORD_PATH = "/api/models/acme/tiny-GGUF"
 _WEIGHTS = b"GGUF-bytes"
 _BAD_ADDRESSES = ["http://xn--", "mirror.example.com", "ftp://host"]
 
@@ -37,6 +45,7 @@ class _Server:
 
     address: str = ""
     redirect_to: str = ""
+    weights: bytes = _WEIGHTS
     seen: list[tuple[str, str | None]] = field(default_factory=list)
 
 
@@ -55,7 +64,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        body = json.dumps(_LISTED).encode() if path.startswith("/api/") else _WEIGHTS
+        if path == _RECORD_PATH:
+            body = json.dumps(_LISTED[0]).encode()
+        elif path.startswith("/api/"):
+            body = json.dumps(_LISTED).encode()
+        else:
+            body = self.hub.weights
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -90,6 +104,7 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Server]:
     monkeypatch.setenv("no_proxy", "127.0.0.1")
     monkeypatch.setenv("HF_TOKEN", _TOKEN)
     monkeypatch.delenv("LILBEE_HF_TOKEN", raising=False)
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", False)
     for hub in _serve():
         _point_hub_at(monkeypatch, hub.address)
         yield hub
@@ -131,6 +146,40 @@ def test_the_listing_follows_a_redirect_on_the_mirror(mirror: _Server) -> None:
 
 
 @pytest.mark.real_hf_client
+def test_the_check_of_a_full_name_reads_the_record_and_the_header_on_the_mirror(
+    mirror: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(compat, "probe_header", header_probe.probe_header)
+    mirror.weights = make_minimal_gguf("qwen35")
+
+    assert make_hf_client(cfg).weights_arch("acme/tiny-GGUF") == "qwen35"
+    assert mirror.seen == [
+        (_RECORD_PATH, f"Bearer {_TOKEN}"),
+        ("/acme/tiny-GGUF/resolve/main/tiny-Q4_K_M.gguf", None),
+    ]
+
+
+@pytest.mark.real_hf_client
+@pytest.mark.parametrize("address", _BAD_ADDRESSES)
+def test_the_check_of_a_full_name_at_a_bad_address_fails_with_a_reason(
+    address: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", False)
+    _point_hub_at(monkeypatch, address)
+
+    with pytest.raises(HubReadError):
+        make_hf_client(cfg).weights_arch("acme/tiny-GGUF")
+
+
+@pytest.mark.real_hf_client
+def test_a_pull_reads_the_job_of_the_repo_on_the_mirror(mirror: _Server) -> None:
+    row = make_hf_client(cfg).fetch_model("acme/tiny-GGUF", ModelFormat.GGUF)
+
+    assert row is not None
+    assert mirror.seen == [(_RECORD_PATH, f"Bearer {_TOKEN}")]
+
+
+@pytest.mark.real_hf_client
 def test_a_redirect_to_another_host_gets_no_token(mirror: _Server, other_host: _Server) -> None:
     mirror.redirect_to = f"{other_host.address}/api/moved"
 
@@ -164,6 +213,7 @@ def test_a_listing_from_a_bad_address_is_named_and_sends_nothing(
         page = make_hf_client(cfg).fetch_models()
 
     assert page.models == []
+    assert page.failure is ReadFailure.UNREACHABLE
     assert sent == []
     assert [r.getMessage() for r in caplog.records] == [f"Cannot list models: {BAD_HUB_ADDRESS}"]
 
@@ -311,3 +361,107 @@ def test_a_header_read_from_an_address_with_no_scheme_is_named(
 )
 def test_is_web_address(address: str, valid: bool) -> None:
     assert header_probe.is_web_address(address) is valid
+
+
+_STORED = "hf_invented_stored_token"
+
+
+@pytest.fixture
+def stored_token(mirror: _Server, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A made-up token in the Hugging Face folder and none that the user gave lilbee."""
+    path = tmp_path / "token"
+    path.write_text(_STORED, encoding="utf-8")
+    monkeypatch.setattr(constants, "HF_TOKEN_PATH", str(path))
+    monkeypatch.delenv("HF_TOKEN")
+    monkeypatch.delenv("HUGGING_FACE_HUB_TOKEN", raising=False)
+    monkeypatch.setattr(cfg, "hf_token", "")
+
+
+def _read_everything() -> None:
+    """Each catalog read that the Hub answers."""
+    client = make_hf_client(cfg)
+    client.fetch_models()
+    client.fetch_model("acme/tiny-GGUF", ModelFormat.GGUF)
+    hf_client.read_model_config("acme/tiny-GGUF")
+    hf_client.read_parameter_count("acme/tiny-GGUF")
+
+
+@pytest.mark.real_hf_client
+@pytest.mark.usefixtures("stored_token")
+def test_the_stored_token_is_sent_without_the_switch(
+    mirror: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(constants, "HF_HUB_DISABLE_IMPLICIT_TOKEN", False)
+
+    _read_everything()
+
+    assert [auth for _, auth in mirror.seen] == [f"Bearer {_STORED}"] * 4
+
+
+@pytest.mark.real_hf_client
+@pytest.mark.usefixtures("stored_token")
+def test_the_switch_keeps_the_stored_token_off_every_request(
+    mirror: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(constants, "HF_HUB_DISABLE_IMPLICIT_TOKEN", True)
+
+    _read_everything()
+
+    assert [auth for _, auth in mirror.seen] == [None] * 4
+    assert hf_client.hf_token() is None
+
+
+@pytest.mark.real_hf_client
+@pytest.mark.usefixtures("stored_token")
+@pytest.mark.parametrize("given", ["HF_TOKEN", "LILBEE_HF_TOKEN", "hf_token"])
+def test_a_token_given_to_lilbee_is_sent_with_the_switch(
+    mirror: _Server, monkeypatch: pytest.MonkeyPatch, given: str
+) -> None:
+    monkeypatch.setattr(constants, "HF_HUB_DISABLE_IMPLICIT_TOKEN", True)
+    if given == "hf_token":
+        monkeypatch.setattr(cfg, "hf_token", _TOKEN)
+    else:
+        monkeypatch.setenv(given, _TOKEN)
+
+    _read_everything()
+
+    assert [auth for _, auth in mirror.seen] == [f"Bearer {_TOKEN}"] * 4
+
+
+@pytest.mark.parametrize("switch", [True, False])
+def test_the_gated_text_names_the_switch_only_when_it_is_set(
+    monkeypatch: pytest.MonkeyPatch, switch: bool
+) -> None:
+    monkeypatch.setattr(constants, "HF_HUB_DISABLE_IMPLICIT_TOKEN", switch)
+
+    text = gated_repo_message("acme/gated")
+
+    assert ("HF_HUB_DISABLE_IMPLICIT_TOKEN" in text) is switch
+    assert ("lilbee login" in text) is not switch
+
+
+@pytest.mark.parametrize("switch", [True, False])
+def test_a_login_says_when_the_stored_token_is_not_sent(
+    monkeypatch: pytest.MonkeyPatch, switch: bool
+) -> None:
+    monkeypatch.setattr(constants, "HF_HUB_DISABLE_IMPLICIT_TOKEN", switch)
+    monkeypatch.setattr("huggingface_hub.get_token", lambda: None)
+    monkeypatch.setattr("huggingface_hub.login", MagicMock())
+
+    result = CliRunner().invoke(app, ["login", "--no-open"], input="hf_invented\n")
+
+    assert result.exit_code == 0, result.output
+    assert (msg.LOGIN_SWITCH_NOTE in result.output) is switch
+    assert ("now accessible" in result.output) is not switch
+
+
+def test_a_declined_second_login_says_that_the_token_is_not_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(constants, "HF_HUB_DISABLE_IMPLICIT_TOKEN", True)
+    monkeypatch.setattr("huggingface_hub.get_token", lambda: "hf_invented")
+
+    result = CliRunner().invoke(app, ["login", "--no-open"], input="n\n")
+
+    assert result.exit_code == 0, result.output
+    assert msg.LOGIN_SWITCH_NOTE in result.output

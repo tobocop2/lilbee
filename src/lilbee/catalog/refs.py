@@ -213,6 +213,16 @@ def rank_gguf_candidates(filenames: Iterable[str]) -> list[str]:
     return sorted(candidates, key=_rank_key)
 
 
+def largest_gguf(files: Iterable[tuple[str, int]]) -> str:
+    """The first file of the largest whole GGUF in *files* (name, bytes); empty with none."""
+    sizes: dict[str, int] = {}
+    for name, size in files:
+        if name.endswith(GGUF_SUFFIX):
+            first = _first_shard(name)
+            sizes[first] = sizes.get(first, 0) + size
+    return max(sizes, key=sizes.__getitem__, default="")
+
+
 def invalid_repo_id_message(value: str) -> str:
     """The error text for a rejected repo id: the value, the form, and an example."""
     return f"Invalid repo id {value!r}. {REPO_ID_HINT}"

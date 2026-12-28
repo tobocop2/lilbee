@@ -19,11 +19,14 @@ import httpx2
 import msgspec
 from cachetools import TTLCache
 from huggingface_hub import HfApi, constants, hf_hub_url
+from huggingface_hub.errors import HfHubHTTPError
 from huggingface_hub.utils import build_hf_headers, get_session, hf_raise_for_status
 
-from lilbee.catalog.content import is_safety_stripped
+from lilbee._hub_load import HubSettingError, hub_load
+from lilbee.catalog.compat import file_header
+from lilbee.catalog.content import is_helper_model, is_safety_stripped
 from lilbee.catalog.formats import formats_from_tags, hf_listing_params, select_files
-from lilbee.catalog.header_probe import BAD_HUB_ADDRESS, ExpertLayout, is_web_address
+from lilbee.catalog.header_probe import ExpertLayout, hub_address_problem, is_web_address
 from lilbee.catalog.models import (
     CatalogModel,
     HfGgufMeta,
@@ -32,8 +35,18 @@ from lilbee.catalog.models import (
     estimate_min_ram_gb,
     estimate_size_gb,
 )
-from lilbee.catalog.refs import GGUF_GLOB, rank_gguf_candidates
-from lilbee.catalog.types import ModelFormat
+from lilbee.catalog.refs import (
+    DEFAULT_MMPROJ_PATTERN,
+    GGUF_GLOB,
+    largest_gguf,
+    rank_gguf_candidates,
+)
+from lilbee.catalog.types import (
+    HubReadError,
+    ModelFormat,
+    ReadFailure,
+    read_failure_text,
+)
 from lilbee.providers.base import is_header_safe
 
 if TYPE_CHECKING:
@@ -174,8 +187,6 @@ _BYTES_PER_GIB = 1024**3
 # Query parameter carrying the listing position in the ``Link rel=next`` URL.
 _HF_CURSOR_PARAM = "cursor"
 
-_EMPTY_HF_PAGE = HfPage(models=[])
-
 
 # A resolved token: the token text, None when the library may look for one, or False
 # when a refused token must make the library send none (it re-reads HF_TOKEN on None).
@@ -185,8 +196,9 @@ HfToken = str | Literal[False] | None
 def hf_token() -> HfToken:
     """Resolve the HuggingFace token in priority order: env > cfg > hub cache.
 
-    A token that cannot travel in a header resolves to False, which the library reads as
-    anonymous. None means no token was found.
+    HF_HUB_DISABLE_IMPLICIT_TOKEN leaves out the hub cache. A token that cannot travel
+    in a header resolves to False, which the library reads as anonymous. None means no
+    token was found.
     """
     # circular: a module-level cfg import makes Config()'s model-ref validator
     # circular (config -> model_ref -> catalog -> here -> config).
@@ -198,6 +210,8 @@ def hf_token() -> HfToken:
         token, source = os.environ[env_name], f"the {env_name} environment variable"
     elif cfg.hf_token:
         token, source = cfg.hf_token, "the hf_token setting"
+    elif constants.HF_HUB_DISABLE_IMPLICIT_TOKEN:
+        return None
     else:
         try:
             from huggingface_hub import get_token
@@ -301,8 +315,6 @@ def repo_has_mmproj(hf_repo: str) -> bool:
     """
     from huggingface_hub import HfApi
 
-    from lilbee.catalog.refs import DEFAULT_MMPROJ_PATTERN
-
     siblings = HfApi(token=hf_token()).model_info(hf_repo, timeout=DEFAULT_TIMEOUT).siblings or []
     return any(fnmatch.fnmatch(s.rfilename, DEFAULT_MMPROJ_PATTERN) for s in siblings)
 
@@ -321,6 +333,7 @@ def read_parameter_count(repo: str, *, token: HfToken = None) -> dict[str, int]:
     Returns an empty dict when the repo has no figures or the Hub cannot be read, so the
     caller reaches the unknown-size reserve instead of an error.
     """
+    token = hf_token() if token is None else token
     try:
         info = HfApi().model_info(
             repo, expand=["safetensors"], token=token, timeout=DEFAULT_TIMEOUT
@@ -336,6 +349,7 @@ def read_parameter_count(repo: str, *, token: HfToken = None) -> dict[str, int]:
 
 def read_model_config(repo: str, *, token: HfToken = None) -> dict[str, Any] | None:
     """The ``config.json`` of a Hub repo, or None when it is missing, unreadable or no mapping."""
+    token = hf_token() if token is None else token
     try:
         resp = get_session().get(
             hf_hub_url(repo, _CONFIG_FILE),
@@ -376,6 +390,16 @@ def _weights_gb(counts: dict[str, int]) -> float:
 
     weights = weights_from_header(counts)
     return round(weights / _BYTES_PER_GIB, 1) if weights is not None else 0.0
+
+
+_REFUSED_STATUSES = frozenset(
+    {HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN, HTTPStatus.TOO_MANY_REQUESTS}
+)
+
+
+def _status_failure(status: int) -> ReadFailure:
+    """Why a read that HuggingFace answered with the error *status* failed."""
+    return ReadFailure.REFUSED if status in _REFUSED_STATUSES else ReadFailure.UNREACHABLE
 
 
 def _resolve_sibling_gguf(filenames: Iterable[str]) -> str:
@@ -469,8 +493,8 @@ class HfClient:
         *cursor* names the page to fetch (None is the first). The returned page
         carries the next page's cursor from the ``Link: <...>; rel="next"``
         response header (RFC 5988), the pagination the HuggingFace API documents.
-        A failed read (HTTP error, network error, bad JSON) gives an empty page, and the
-        empty page is cached too, so a browse in the same window makes no request.
+        A failed read (HTTP error, network error, bad JSON) gives an empty page that names
+        the failure. It is not cached, so the next browse reads again.
         """
         search_value = _hf_search_value(search, fmt)
         cache_key = f"{pipeline_tag}:{sort}:{limit}:{cursor}:{library}:{search_value}:{fmt}"
@@ -497,7 +521,10 @@ class HfClient:
         if cursor:
             params = params.add(_HF_CURSOR_PARAM, cursor)
         read = self._read_listing(params)
-        page = _EMPTY_HF_PAGE if read is None else self._parse_page(*read, fmt)
+        # A failed read is a reason, not a response to parse.
+        if isinstance(read, ReadFailure):
+            return HfPage(models=[], next_cursor=None, failure=read)
+        page = self._parse_page(*read, fmt)
         with self._cache_lock:
             self._cache[cache_key] = (now, page)
             if len(self._cache) > self.CACHE_MAX_ENTRIES:
@@ -507,12 +534,12 @@ class HfClient:
 
     def _read_listing(
         self, params: httpx.QueryParams
-    ) -> tuple[httpx.Response, list[dict[str, Any]]] | None:
-        """The listing response and its decoded rows, or None when the read failed."""
+    ) -> tuple[httpx.Response, list[dict[str, Any]]] | ReadFailure:
+        """The listing response and its decoded rows, or why the read failed."""
         url = hf_models_url()
         if not is_web_address(url):
-            log.warning("Cannot list models: %s", BAD_HUB_ADDRESS)
-            return None
+            log.warning("Cannot list models: %s", hub_address_problem())
+            return ReadFailure.BAD_SETTING if hub_load.refusal else ReadFailure.UNREACHABLE
         try:
             resp = httpx.get(
                 url,
@@ -523,11 +550,11 @@ class HfClient:
             )
             if resp.status_code >= HTTPStatus.BAD_REQUEST:
                 log.warning("HuggingFace API returned HTTP %d", resp.status_code)
-                return None
+                return _status_failure(resp.status_code)
             return resp, _decode_rows(resp.content)
         except (httpx.HTTPError, ValueError) as exc:
             self._log_fetch_failure(exc)
-            return None
+            return ReadFailure.UNREACHABLE
 
     def _parse_page(
         self, resp: httpx.Response, data: list[dict[str, Any]], fmt: ModelFormat
@@ -567,6 +594,35 @@ class HfClient:
             self._log_fetch_failure(exc)
             return None
 
+    def weights_arch(self, repo: str) -> str:
+        """The architecture that the header of the largest weights file of *repo* states.
+
+        Reads one header. Raises ``HubReadError`` with the reason when none can be read.
+        """
+        try:
+            info = HfApi(token=hf_token()).model_info(
+                repo, files_metadata=True, timeout=DEFAULT_TIMEOUT
+            )
+        except HUB_READ_ERRORS as exc:
+            self._log_fetch_failure(exc)
+            failure = ReadFailure.UNREACHABLE
+            # isinstance: only an answered request carries a status
+            if isinstance(exc, HfHubHTTPError):
+                failure = _status_failure(exc.response.status_code)
+            # isinstance: a refused setting stops the request before it leaves
+            elif isinstance(exc, HubSettingError):
+                failure = ReadFailure.BAD_SETTING
+            raise HubReadError(read_failure_text(failure)) from exc
+        name = largest_gguf(
+            (s.rfilename, s.size or 0)
+            for s in info.siblings or []
+            if not fnmatch.fnmatch(s.rfilename, DEFAULT_MMPROJ_PATTERN)
+        )
+        architecture = file_header(repo, name).architecture if name else ""
+        if not architecture:
+            raise HubReadError("The header of its model file could not be read.")
+        return architecture
+
     def fetch_engine_models(self, engine: ListsModels) -> list[CatalogModel]:
         """The rows of the model list that *engine* publishes, cached for ``CACHE_TTL``.
 
@@ -600,7 +656,8 @@ class HfClient:
         if not raw.get("id"):
             return None
         tensor_counts = _safetensors_counts(raw)
-        filename = _resolve_sibling_file(fmt, [s["rfilename"] for s in raw.get("siblings") or []])
+        names = [s["rfilename"] for s in raw.get("siblings") or []]
+        filename = _resolve_sibling_file(fmt, names)
         if not filename:
             return None
         card = raw.get("cardData")
@@ -613,6 +670,7 @@ class HfClient:
         )
         self.cache_arch(raw["id"], gguf_meta.architecture)
         model_type, classes = config_identifiers(raw.get("config"))
+        tags = raw.get("tags") or []
         return CatalogModel(
             hf_repo=raw["id"],
             gguf_filename=filename,
@@ -625,9 +683,15 @@ class HfClient:
             task=pipeline_to_task(raw.get("pipeline_tag") or ""),
             architecture=gguf_meta.architecture,
             params=gguf_meta.total,
-            safety_stripped=is_safety_stripped(raw.get("tags") or []),
+            safety_stripped=is_safety_stripped(tags),
+            helper=is_helper_model(
+                raw["id"],
+                arch=gguf_meta.architecture,
+                model_type=model_type,
+                classes=classes,
+            ),
             format=fmt,
-            formats=formats_from_tags(raw.get("tags") or []) | {fmt},
+            formats=formats_from_tags(tags) | {fmt},
             model_type=model_type,
             classes=classes,
         )

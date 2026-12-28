@@ -26,6 +26,7 @@ from lilbee.providers.fleet.engines.choice import (
 from lilbee.providers.fleet.engines.mistral import MISTRAL
 from lilbee.providers.fleet.host_caps import collect
 from tests._archives import make_pack
+from tests._published import pack_row
 from tests.conformance.fake_adapter import FakeAdapter
 
 CELL = "macos-arm64-cpu"
@@ -43,8 +44,13 @@ class _CellEngine(FakeAdapter):
         return _pin(self.cell_sha)
 
 
+def _row() -> dict[str, Any]:
+    """The pack list row of the cell pack."""
+    return pack_row(EngineName.MISTRAL, "1.2.3", CELL)
+
+
 def _pin(cell_sha: str) -> dict[str, Any]:
-    row = {"url": "https://example.test/x.whl", "sha256": cell_sha, "size": 1, "min_os": None}
+    row = {"url": _row()["url"], "sha256": cell_sha, "size": 1, "min_os": None}
     return {
         "engine": "mistral.rs",
         "version": "1.2.3",
@@ -67,7 +73,7 @@ def mac(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     host = collect(system="Darwin", machine="arm64", cpu_info={}, nvidia=None)
     monkeypatch.setattr(runnable, "session_host", lambda: host)
     wheel = tmp_path / "fixture.tar.gz"
-    sha = make_pack(wheel, tool="mistralrs")
+    sha = make_pack(wheel, tool="mistralrs", row=_row())
     assert sha != TOP
     adapter = _CellEngine()
     adapter.cell_sha = sha

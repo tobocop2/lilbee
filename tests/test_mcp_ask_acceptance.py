@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import threading
 import time
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -21,6 +22,7 @@ from lilbee.retrieval.query.searcher import (
     AskResult,
     SearchReport,
 )
+from lilbee.runtime.cancellation import TaskCancelledError
 
 REPO = Path(mcp_mod.__file__).resolve().parents[2]
 OPENCODE_TIMEOUT_S = 120.0
@@ -184,6 +186,21 @@ def test_row_chat_busy_is_an_error_not_a_hang(svc, monkeypatch):
     svc.searcher.ask_raw.assert_not_called()
 
 
+def test_row_a_stopped_ask_logs_no_failure_and_frees_the_slot(svc, monkeypatch, caplog):
+    freed = []
+
+    async def stopped(*_args, **_kwargs):
+        raise TaskCancelledError
+
+    async def free():
+        freed.append(True)
+
+    monkeypatch.setattr(mcp_mod.handlers, "ask_answer", stopped)
+    monkeypatch.setattr(mcp_mod.concurrency, "release_chat_slot", free)
+    asyncio.run(mcp_mod._answer_then_release("Where?", 0, None, threading.Event()))
+    assert (caplog.records, freed) == ([], [True])
+
+
 def test_row_deadline_is_below_the_launcher_timeout():
     assert 0 < mcp_mod.ASK_DEADLINE_S < OPENCODE_TIMEOUT_S
 
@@ -254,4 +271,12 @@ def test_control_ask_path_signature_unchanged():
     from lilbee.retrieval.query.searcher import Searcher
 
     params = inspect.signature(Searcher.ask_raw).parameters
-    assert list(params) == ["self", "question", "top_k", "history", "options", "chunk_type"]
+    assert list(params) == [
+        "self",
+        "question",
+        "top_k",
+        "history",
+        "options",
+        "chunk_type",
+        "cancel",
+    ]

@@ -135,8 +135,8 @@ path_group() {
 @test "the code group covers every tree the code jobs test" {
   run path_group code
   [ "$status" -eq 0 ]
-  for p in 'src/**' 'tests/**' pyproject.toml uv.lock Makefile engine-versions.env 'engines/**' 'packaging/engine-mlx/**' \
-    scripts/check_style_rules.py scripts/check_shards.py 'scripts/*.sh' 'scripts/qa/**' 'tools/qa/**' 'packages/lilbee/**' \
+  for p in 'src/**' 'tests/**' pyproject.toml uv.lock Makefile engine-versions.env 'engines/**' engine-pins.json 'packaging/engine-mlx/**' \
+    scripts/check_style_rules.py scripts/check_shards.py scripts/tessdata.py 'scripts/*.sh' 'scripts/qa/**' 'tools/qa/**' 'packages/lilbee/**' \
     'tools/wheel-build/**' 'packaging/tools/**' '.github/workflows/**' '.github/actions/**' 'plugins/**' '.claude-plugin/**' \
     server.json; do
     printf '%s\n' "$output" | grep -qxF -e "${p}" || { echo "code group lost ${p}" >&2; return 1; }

@@ -58,7 +58,7 @@ from lilbee.server.routes import engines as routes
 from tests._archives import make_pack as make_archive
 from tests._gguf_fixture import cut_file_of
 from tests._litestar_test_client import create_test_client
-from tests._published import publish
+from tests._published import publish, row_for
 from tests._safetensors import safetensors_bytes
 from tests._stated_sizes import state_size
 
@@ -856,9 +856,10 @@ def test_the_probes_answer_unknown_without_running_the_binary(tmp_path: Path) ->
     assert "mistral.rs" in MISTRAL.identity(tmp_path / "mistralrs")
 
 
-def make_pack(path: Path) -> str:
+def make_pack(path: Path, key: str | None = None) -> str:
     """A pack with one executable in bin and an MIT licence; returns its sha256."""
-    return make_archive(path, tool="mistralrs")
+    row = row_for(EngineName.MISTRAL, key)
+    return make_archive(path, tool="mistralrs", row=row)
 
 
 def test_a_missing_install_is_not_found_for_the_callers(
@@ -998,7 +999,7 @@ def test_an_install_reads_the_host_now_and_a_list_reads_the_cached_host(
     monkeypatch.setattr(host_caps, "detect", detect_now)
     runnable.session_host()
     has_gpu[0] = True
-    sha = make_pack(tmp_path / "pack.tar.gz")
+    sha = make_pack(tmp_path / "pack.tar.gz", "linux-x86_64-cuda-sm89")
     publish(monkeypatch, EngineName.MISTRAL, sha, key="linux-x86_64-cuda-sm89")
     installed_engines()
     assert reads == [False]

@@ -27,6 +27,7 @@ import pytest
 from lilbee._generated.engine_pins import (
     GGUF_PARSER_REPO,
     GGUF_PARSER_VERSION,
+    ROUTER_REPO,
     ROUTER_VERSION,
 )
 from lilbee.app import engine_service
@@ -680,8 +681,8 @@ class TestInstall:
             install_router()
         assert str(caught.value) == (
             f"The file {pack} for the llama-swap router {ROUTER_VERSION} does not match its "
-            f"pin, so lilbee did not install it. Copy {pack.name} again from the lilbee "
-            "release that matches this version and run the install again. "
+            f"pin, so lilbee did not install it. Copy {pack.name} again from "
+            f"{ROUTER_REPO}/releases/tag/{ROUTER_VERSION} and run the install again. "
             f"Or remove it from {pack.parent} to download it."
         )
         assert installed_router() is None
@@ -807,10 +808,12 @@ class TestInstall:
 
         monkeypatch.setattr(tool_install.tarfile, "open", spy)
         install_router()
-        assert len(opened) == 1
-        assert opened[0] != pack
-        assert opened[0].parent.parent == engines_root(cfg.models_dir) / "router"
-        assert opened[0].parent.name.startswith(STAGE_PREFIX)
+        # One open sizes the files and one unpacks them.
+        assert len(opened) == 2
+        for path in opened:
+            assert path != pack
+            assert path.parent.parent == engines_root(cfg.models_dir) / "router"
+            assert path.parent.name.startswith(STAGE_PREFIX)
 
     def test_the_stage_folder_of_an_install_is_its_prefix_and_eight_hex_digits(
         self, release: list[str], monkeypatch: pytest.MonkeyPatch
@@ -861,6 +864,24 @@ class TestInstall:
         with pytest.raises(EngineDiskError, match="Not enough disk space"):
             install_router()
         assert release == []
+
+    def test_a_disk_too_small_for_the_unpacked_files_is_refused_before_they_are_written(
+        self, release: list[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sizes: list[int] = []
+
+        def full(_dest: Path, _subject: str, size: int) -> str:
+            sizes.append(size)
+            return "Not enough disk space."
+
+        monkeypatch.setattr("lilbee.providers.fleet.engine_store.disk_shortfall", full)
+        written: list[object] = []
+        monkeypatch.setattr(shutil, "copyfileobj", lambda *args: written.append(args))
+        with pytest.raises(EngineDiskError, match="Not enough disk space"):
+            install_router()
+        assert sizes == [len(BINARY_BODY) + len(MIT_TEXT.encode())]
+        assert written == []
+        assert installed_router() is None
 
     def test_a_computer_with_no_asset_installs_nothing(
         self, monkeypatch: pytest.MonkeyPatch

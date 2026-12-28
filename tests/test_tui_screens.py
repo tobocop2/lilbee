@@ -20,6 +20,7 @@ from textual.widgets import DataTable, Footer, Static
 from textual.widgets._tabbed_content import ContentTabs
 
 from conftest import TEST_EMBED_REF, TEST_LOCAL_REF, make_hf_client
+from lilbee._hub_load import hub_load
 from lilbee.app.services import set_services
 from lilbee.app.settings_map import SettingGroup
 from lilbee.catalog import (
@@ -2601,18 +2602,6 @@ async def test_cancel_stream_writes_a_note_into_the_bubble():
         assert screen.streaming is False
 
 
-async def test_cancel_stream_severs_the_inference_transport():
-    """The cancel reaches the provider so a blocked SSE read unblocks."""
-    app = ChatTestApp()
-    async with app.run_test(size=(120, 40)) as _pilot:
-        screen = app.screen
-        _live_turn(screen)
-        services = MagicMock()
-        with patch("lilbee.cli.tui.screens.chat.get_services", return_value=services):
-            screen.action_cancel_stream()
-        services.cancel_inference.assert_called_once_with()
-
-
 async def test_apply_model_change_ignores_reentry_while_swapping():
     """A second swap while one is loading is ignored, not a duplicate worker.
 
@@ -2837,10 +2826,8 @@ async def test_command_palette_runs_cancel_mid_answer_too():
     async with app.run_test(size=(120, 40)) as _pilot:
         screen = app.screen
         turn = _live_turn(screen)
-        with patch("lilbee.cli.tui.screens.chat.get_services") as mock_services:
-            screen.run_command("/cancel")
+        screen.run_command("/cancel")
         assert turn.stop.is_set()
-        mock_services.return_value.cancel_inference.assert_called_once_with()
 
 
 async def test_command_palette_still_refuses_an_unsafe_command_mid_answer():
@@ -2868,11 +2855,9 @@ async def test_slash_cancel_typed_mid_answer_stops_the_stream():
         turn = _live_turn(screen)
         inp = screen.query_one("#chat-input", ChatInput)
         inp.value = "/cancel"
-        with patch("lilbee.cli.tui.screens.chat.get_services") as mock_services:
-            await pilot.press("enter")
-            await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
         assert turn.stop.is_set()
-        mock_services.return_value.cancel_inference.assert_called_once_with()
 
 
 async def test_chat_vim_j_k_scrolls_in_normal_mode():
@@ -8122,11 +8107,15 @@ async def test_a_tui_sync_whose_embed_engine_cannot_warm_fails_on_the_plain_refu
             except Exception as exc:
                 captured["exc"] = exc
 
-        with patch("lilbee.data.ingest.sync", new=refused_sync):
+        with (
+            patch("lilbee.data.ingest.sync", new=refused_sync),
+            patch.object(app.screen, "notify") as notify,
+        ):
             thread = threading.Thread(target=_run_worker)
             thread.start()
-            thread.join(timeout=5)
+            await asyncio.to_thread(thread.join, 5)
 
+        assert notify.call_args.args == (str(refusal),)
         assert captured["exc"] is refusal
         assert str(captured["exc"]) == (
             "nomic-ai/nomic-embed-text-v1.5#safetensors cannot embed chunks of 8064 tokens on "
@@ -12279,6 +12268,35 @@ async def test_chat_crawl_invalid_url():
             assert "bad url" in mock_notify.call_args[0][0]
 
 
+async def test_chat_login_with_a_refused_setting_names_it(monkeypatch):
+    """A refused Hub setting is shown, and no token page opens."""
+    refusal = "HF_ENDPOINT is set to 'http://[::1'. Set it to a web address, or unset it."
+    monkeypatch.setattr(hub_load, "refusal", refusal)
+    app = ChatTestApp()
+    async with app.run_test(size=(120, 40)):
+        with patch("webbrowser.open") as mock_open, patch.object(app.screen, "notify") as notify:
+            app.screen._cmd_login("")
+
+        mock_open.assert_not_called()
+        notify.assert_called_once_with(refusal, severity="error", markup=False)
+
+
+async def test_chat_login_with_the_switch_says_the_token_is_not_sent(monkeypatch):
+    """A login stores a token that the switch keeps off every request."""
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_DISABLE_IMPLICIT_TOKEN", True)
+    monkeypatch.setattr("huggingface_hub.login", MagicMock())
+    from lilbee.cli.tui import messages as msg
+
+    app = ChatTestApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        with patch.object(app.screen, "notify") as notify:
+            app.screen._cmd_login("hf_invented")
+
+            assert await wait_until(pilot, lambda: notify.called, timeout=30.0)
+
+        notify.assert_called_once_with(msg.LOGIN_SWITCH_NOTE, severity="warning")
+
+
 async def test_chat_login_no_token():
     """_cmd_login with no token opens browser."""
     app = ChatTestApp()
@@ -12802,33 +12820,17 @@ async def test_app_action_quit_when_streaming():
         assert any("Ctrl+C" in str(c.args[0]) for c in mock_notify.call_args_list)
 
 
-async def test_app_action_quit_sets_the_stop_before_it_severs_the_stream():
-    """A live turn sees its stop flag before the engine call is cut."""
-    from lilbee.app.services import get_services
+async def test_app_action_quit_sets_the_stop_of_the_live_turn():
+    """The first Ctrl+C during an answer reaches the turn's own model requests."""
     from lilbee.cli.tui.app import LilbeeApp
-    from lilbee.cli.tui.screens.chat import ChatScreen
 
     app = LilbeeApp()
     async with app.run_test(size=(120, 40)) as pilot:
         await await_chat(app, pilot)
         await pilot.pause()
-        screen = app.screen
-        assert isinstance(screen, ChatScreen)
-        screen.streaming = True
-        turn = MagicMock()
-        stop_seen_at_sever: list[bool] = []
-        services = get_services()
-        screen._turn = turn
-        with (
-            patch.object(
-                type(services),
-                "cancel_inference",
-                lambda _self: stop_seen_at_sever.append(turn.stop.set.called),
-            ),
-            patch.object(app, "notify"),
-        ):
-            await app.action_quit()
-        assert stop_seen_at_sever == [True]
+        turn = _live_turn(app.screen)
+        await app.action_quit()
+        assert turn.stop.is_set()
 
 
 async def test_app_action_quit_ignores_background_tasks():
@@ -12849,56 +12851,6 @@ async def test_app_action_quit_ignores_background_tasks():
             await app.action_quit()
         mock_exit.assert_called_once()
         mock_cancel.assert_not_called()
-
-
-async def test_action_quit_calls_cancel_inference_before_exit():
-    """Ctrl+C calls ``Services.cancel_inference()`` before ``exit`` so subprocess
-    workers unblock first.
-
-    Cancel routes through Services so pool-mode (subprocess abort flag)
-    AND fallback-mode (in-process Event) both fire. Tested through the
-    LilbeeApp action so the full quit path is covered.
-    """
-    from lilbee.cli.tui.app import LilbeeApp
-
-    app = LilbeeApp()
-    async with app.run_test(size=(120, 40)) as pilot:
-        await await_chat(app, pilot)
-        await pilot.pause()
-        parent = MagicMock()
-
-        from lilbee.app.services import get_services, set_services
-        from tests.conftest import make_mock_services
-
-        # Build a stub Services whose cancel_inference is a MagicMock so we
-        # can observe ordering without trying to mutate the real frozen
-        # dataclass field. Services itself is frozen; the methods are
-        # not, but bound-method patching needs a fresh container.
-        original_services = get_services()
-        stub = make_mock_services(provider=original_services.provider)
-        # Replace the method with our mock at the class level temporarily.
-        from lilbee.app import services as services_mod
-
-        cancel_calls: list[str] = []
-
-        def _stub_cancel(self):
-            parent.cancel_inference()
-            cancel_calls.append("called")
-
-        with (
-            patch.object(services_mod.Services, "cancel_inference", _stub_cancel),
-            patch.object(app, "exit", parent.exit),
-        ):
-            set_services(stub)
-            try:
-                await pilot.press("ctrl+c")
-                await pilot.pause()
-            finally:
-                set_services(original_services)
-            call_names = [c[0] for c in parent.mock_calls]
-            assert "cancel_inference" in call_names
-            # cancel_inference must come no later than exit in the call order.
-            assert call_names.index("cancel_inference") <= call_names.index("exit")
 
 
 async def test_no_force_quit_attribute():
@@ -16272,3 +16224,25 @@ def test_set_echo_names_an_empty_list_setting(monkeypatch):
     monkeypatch.setattr(cfg, "force_ocr_pages", [])
     shown = _set_echo("force_ocr_pages", [], secret=False, show_stored=True)
     assert shown == msg.CMD_SET_EMPTY_LIST
+
+
+async def test_a_cancelled_sync_stops_waiting_for_a_starting_engine(monkeypatch):
+    """The real sync, cancelled from the task bar while the embedding engine still starts."""
+    from lilbee.data.ingest import pipeline
+    from tests._starting_engine import StartingEngine
+
+    engine = StartingEngine()
+    cfg.documents_dir.mkdir(parents=True, exist_ok=True)
+    (cfg.documents_dir / "a.txt").write_text("Bees store nectar in wax cells.", encoding="utf-8")
+    monkeypatch.setattr(pipeline, "_require_embedding_model", engine.check)
+    monkeypatch.setattr(pipeline, "plan_fanout", list)
+    app = ChatTestApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        app.screen.run_sync()
+        assert await pump_until(pilot, engine.resent.is_set, timeout_s=_SYNC_ENTRY_WAIT_S)
+
+        app.task_bar.cancel_task(app.task_bar.queue.active_task.task_id)
+        row = await _wait_for_dataset_task(app, TaskType.SYNC)
+
+        assert row.status is TaskStatus.CANCELLED
+        assert await asyncio.to_thread(engine.sends_no_more)

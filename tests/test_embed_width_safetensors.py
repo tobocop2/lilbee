@@ -115,7 +115,7 @@ def test_startup_reconcile_uses_the_registry_it_is_given(
 def test_the_header_reader_gets_the_resolved_path(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[Path] = []
 
-    def read(path: Path) -> dict[str, str]:
+    def read(path: Path, *, install: bool) -> dict[str, str]:
         seen.append(path)
         return {"embedding_length": "1"}
 
@@ -133,7 +133,7 @@ def test_a_header_reader_that_finds_nothing_gives_no_width(
     monkeypatch.setattr(
         "lilbee.providers.engine_params.resolve_model_path", lambda r, g=None: Path("/m/e.gguf")
     )
-    monkeypatch.setattr("lilbee.providers.gguf_meta.read_gguf_metadata", lambda p: None)
+    monkeypatch.setattr("lilbee.providers.gguf_meta.read_gguf_metadata", lambda p, **_kw: None)
     assert appset._embedder_dim("ref") is None
 
 

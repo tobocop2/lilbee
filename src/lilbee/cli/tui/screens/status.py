@@ -39,6 +39,7 @@ from lilbee.cli.tui.mount_guard import MountWhenAttached
 from lilbee.cli.tui.pill import pill
 from lilbee.core.config import cfg
 from lilbee.core.text import strip_control_characters
+from lilbee.data.extract.chunk import chunk_tokens
 from lilbee.data.store import DOCUMENTS_PAGE_DEFAULT, FailedPage, SourceRecord
 from lilbee.data.types import SkippedSource, failed_page_messages
 from lilbee.modelhub.model_info import ModelArchInfo, get_model_architecture
@@ -96,6 +97,7 @@ class _Runtime:
     states: dict[WorkerRole, RoleState] = field(default_factory=dict)
     serving: list[ServingStatus] = field(default_factory=list)
     chat_ctx: tuple[int, tuple[CtxStep, ...]] | None = None
+    chunk_tokens: int | None = None
 
 
 # The pill of each role state: its text and its color.
@@ -128,7 +130,7 @@ def _read_runtime() -> _Runtime:
             states[served.role] = provider.role_state(served.role)
         except Exception:
             log.debug("Failed to read the %s role for status", served.role, exc_info=True)
-    return _Runtime(states, serving, provider_chat_context())
+    return _Runtime(states, serving, provider_chat_context(), chunk_tokens())
 
 
 # Label-column width used across the status sections so keys line up
@@ -188,6 +190,8 @@ def _build_config_content(runtime: _Runtime) -> Content:
         _kv_line(SCANNED_PAGES_LABEL, scanned_pages_state()),
         *(_engine_line(served, states.get(served.role)) for served in runtime.serving),
     ]
+    if runtime.chunk_tokens is not None:
+        lines.insert(3, _kv_line("Chunk size", f"{runtime.chunk_tokens} tokens"))
     if runtime.chat_ctx is not None:
         lines.append(_kv_line("Chat context", chat_ctx_display(*runtime.chat_ctx)))
     return Content("\n").join(lines)

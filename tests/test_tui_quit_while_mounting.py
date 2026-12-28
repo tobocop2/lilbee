@@ -11,6 +11,7 @@ running but detached, and the resumed work must not touch it.
 from __future__ import annotations
 
 import ast
+import asyncio
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,6 +23,7 @@ from textual.app import App, ComposeResult
 from textual.screen import Screen
 from textual.widget import Widget
 from textual.widgets import Select, TabbedContent
+from textual.widgets._select import SelectCurrent
 from textual.worker import Worker, WorkerCancelled, WorkerFailed
 
 import lilbee
@@ -139,6 +141,51 @@ async def test_quit_while_a_setting_select_mounts_exits_cleanly(value, monkeypat
     await app.run_async(headless=True, size=(120, 40))
     assert app._exception is None, f"rc={app.return_code} {app._exception!r}"
     assert app.return_code == 0
+
+
+def _stall_compose(
+    monkeypatch: pytest.MonkeyPatch, cls: type[Widget], released: Callable[[Any], bool]
+) -> asyncio.Event:
+    """Hold each compose of ``cls`` until ``released``; the event is set once one is held."""
+    held = asyncio.Event()
+    real_compose = cls._compose
+
+    async def stalled(self: Widget) -> None:
+        held.set()
+        while not released(self):
+            await asyncio.sleep(0)
+        await real_compose(self)
+
+    monkeypatch.setattr(cls, "_compose", stalled)
+    return held
+
+
+def _select() -> Widget:
+    defn = SettingDef(type=str, nullable=False, group="Test", choices=("auto", "remote"))
+    return make_select("test_key", defn, "auto")
+
+
+async def test_a_shutdown_without_exit_while_a_select_composes_is_clean(monkeypatch):
+    """``run_test`` stops the app with no ``exit()``, and a covered Select composes after that."""
+    composing = _stall_compose(monkeypatch, Select, lambda node: not node.app.is_running)
+    app = LilbeeAppHost()
+    async with app.run_test(size=(120, 40)):
+        _hold(_select)(app)
+        app.push_screen(Screen())
+        await composing.wait()
+    assert app._exception is None
+
+
+async def test_leaving_a_screen_while_a_select_composes_is_clean(monkeypatch):
+    """The screen goes while the Select waits for its value row to compose."""
+    composing = _stall_compose(monkeypatch, SelectCurrent, lambda node: node._pruning)
+    app = LilbeeAppHost()
+    async with app.run_test(size=(120, 40)) as pilot:
+        _hold(_select)(app)
+        await composing.wait()
+        await app.pop_screen()
+        await pilot.pause()
+    assert app._exception is None
 
 
 _SRC_DIR = Path(lilbee.__file__).parent

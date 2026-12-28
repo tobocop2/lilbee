@@ -65,11 +65,9 @@ def download_target(
 def _pull_role(registry: ModelRegistry, ref: str) -> WorkerRole | None:
     """The role of *ref*: its installed task, else the task that its name gives."""
     manifest = registry.get_manifest(ref)
-    if manifest is None:
-        task = ModelTask(reclassify_by_name(without_format(ref), ModelTask.CHAT))
-    else:
-        task = manifest.task
-    return TASK_ROLE.get(task)
+    named = ModelTask(reclassify_by_name(without_format(ref), ModelTask.CHAT))
+    task = manifest.task if manifest else named
+    return TASK_ROLE.get(task) if task else None
 
 
 def describe_download(ref: str) -> str:

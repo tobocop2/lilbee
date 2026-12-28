@@ -27,6 +27,7 @@ from lilbee.cli.tui.widgets.chat_input import ChatInput
 from lilbee.core.config import cfg
 from lilbee.providers.roles import RoleState
 from tests._lilbee_app_test_host import await_chat, pump_until, pump_until_settled, send_key_burst
+from tests.conftest import make_hf_client
 
 
 @pytest.fixture(autouse=True)
@@ -57,9 +58,11 @@ def _mock_services(tmp_path):
     from lilbee.data.store import Store
 
     mock_svc = mock.MagicMock()
+    mock_svc.hf_client = make_hf_client()
     mock_svc.store = Store(cfg.model_copy(update={"lancedb_dir": tmp_path / "status_lancedb"}))
     mock_svc.provider.list_models.return_value = []
     mock_svc.provider.role_state.return_value = RoleState.RUNNING
+    mock_svc.provider.embed_train_window.return_value = None
     mock_svc.searcher._embedder.embedding_available.return_value = True
     set_services(mock_svc)
     try:
@@ -1022,7 +1025,7 @@ async def test_every_footer_fits_the_column_budget():
 
 
 async def test_the_app_row_is_view_movement_plus_help_and_quit():
-    """The app's share of the footer is [ ], Help and Quit, and nothing else.
+    """The app's share of the footer is [ ], alt+number, Help, Quit and the drawers.
 
     The keys that jump straight to a view stay bound and stay in F1, but not on
     the row: the view tabs are already across the top of every screen, so a cell
@@ -1031,7 +1034,7 @@ async def test_the_app_row_is_view_movement_plus_help_and_quit():
     from textual.binding import Binding
 
     bound = {b.key: b for b in LilbeeApp.BINDINGS if isinstance(b, Binding)}
-    shown = {key: b for key, b in bound.items() if b.show}
+    shown = {b.key: b for b in LilbeeApp.BINDINGS if isinstance(b, Binding) and b.show}
     assert set(shown) == {
         "left_square_bracket",
         "right_square_bracket",
@@ -1044,6 +1047,8 @@ async def test_the_app_row_is_view_movement_plus_help_and_quit():
         # in a text field without disabling them.
         "question_mark",
         "ctrl+c",
+        # One cell for every tab number, so the number on a tab has a visible key.
+        "alt+1",
     }
 
     # One action in two directions, so a single label is still the whole truth.

@@ -807,17 +807,16 @@ class TestFetchHfModels:
         assert client.fetch_models().models == []
         first_warn_at = dict(client._last_fetch_failure_warn)
         assert list(first_warn_at) == ["HuggingFace"]  # the WARNING branch ran and stamped it
-        client._cache.clear()  # a cached failure would end the second read before the log
         assert client.fetch_models().models == []
         # Still inside FETCH_FAILURE_WARN_INTERVAL_S: the repeat is throttled to
         # DEBUG and does not re-stamp the clock.
         assert client._last_fetch_failure_warn == first_warn_at
 
     @pytest.mark.parametrize("failure", ["connect", "status", "badjson"])
-    def test_a_failed_read_is_cached_for_the_window(
+    def test_a_failed_read_is_not_cached(
         self, monkeypatch: pytest.MonkeyPatch, failure: str
     ) -> None:
-        """With the Hub unreachable, a second listing in the window makes no request."""
+        """After a failed read, a second listing in the window asks the Hub again."""
         calls: list[None] = []
 
         def mock_get(*args: object, **kwargs: Any) -> httpx.Response:
@@ -835,27 +834,10 @@ class TestFetchHfModels:
         second = client.fetch_models()
         assert (first.models, first.next_cursor) == ([], None)
         assert (second.models, second.next_cursor) == ([], None)
-        assert len(calls) == 1
-
-    def test_a_failed_read_asks_again_after_the_window(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Once the cache entry expires the Hub is asked again."""
-        calls: list[None] = []
-
-        def mock_get(*args: object, **kwargs: Any) -> httpx.Response:
-            calls.append(None)
-            raise httpx.ConnectError("offline")
-
-        monkeypatch.setattr(httpx, "get", mock_get)
-        monkeypatch.setattr(HfClient, "CACHE_TTL", 0.0)
-        client = get_services().hf_client
-        client.fetch_models()
-        client.fetch_models()
         assert len(calls) == 2
 
-    def test_a_success_replaces_a_cached_failure(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """After the window a good read replaces the cached empty page."""
+    def test_a_success_after_a_failure_is_cached(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The first good read after a failure is the page that the window keeps."""
         answers: list[Any] = [
             httpx.ConnectError("offline"),
             httpx.Response(200, json=[{"id": "user/back", "downloads": 1, "siblings": []}]),
@@ -870,9 +852,7 @@ class TestFetchHfModels:
         monkeypatch.setattr(httpx, "get", mock_get)
         client = get_services().hf_client
         assert client.fetch_models().models == []
-        monkeypatch.setattr(HfClient, "CACHE_TTL", 0.0)  # the window passes
         assert [m.hf_repo for m in client.fetch_models().models] == ["user/back"]
-        monkeypatch.setattr(HfClient, "CACHE_TTL", 300.0)
         assert [m.hf_repo for m in client.fetch_models().models] == ["user/back"]
         assert answers == []
 

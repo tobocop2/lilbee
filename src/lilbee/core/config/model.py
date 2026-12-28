@@ -10,7 +10,7 @@ import logging
 import os
 import re
 import threading
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Set
 from contextvars import ContextVar
 from enum import Enum
 from pathlib import Path
@@ -2184,9 +2184,10 @@ def commit_config(change: Callable[[Config], _T]) -> _T:
     source, because the model validator can re-derive a field the change does not
     name. Only they go onto a copy of the Config published at the time of the store:
     a field another thread wrote meanwhile keeps its new value, and a field the
-    validator re-derived to an equal value keeps its object. A request pin moves to
-    the new Config, or to the published one when the write moved nothing, so the
-    request reads its own write either way. ``model_copy`` is shallow, so *change*
+    validator re-derived to an equal value keeps its object. A field assigned for the
+    first time counts as set on the published Config even when its value did not move.
+    A request pin moves to the new Config, or to the published one when the write changed
+    nothing, so the request reads its own write either way. ``model_copy`` is shallow, so *change*
     must assign a field and never mutate a mutable value in place.
     """
     source = published_config()
@@ -2198,16 +2199,28 @@ def commit_config(change: Callable[[Config], _T]) -> _T:
         for key, value in draft.__dict__.items()
         if value is not before[key] and value != before[key]
     }
-    if not moved:
+    assigned = draft.model_fields_set - source.model_fields_set
+    if not moved and not assigned:
         _move_pin(published_config())
         return result
     with _publish_lock:
         published = published_config().model_copy()
         published.__dict__.update(moved)
-        published.__pydantic_fields_set__.update(moved)
+        published.__pydantic_fields_set__.update(moved, assigned)
         object.__setattr__(_live, "_live_published", published)
     _move_pin(published)
     return result
+
+
+def forget_set_fields(names: Set[str]) -> None:
+    """Publish a Config that does not count any of *names* as set."""
+    with _publish_lock:
+        if published_config().model_fields_set.isdisjoint(names):
+            return
+        published = published_config().model_copy()
+        published.__pydantic_fields_set__.difference_update(names)
+        object.__setattr__(_live, "_live_published", published)
+    _move_pin(published)
 
 
 def follow_published_config() -> None:

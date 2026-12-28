@@ -14,6 +14,7 @@ from lilbee.cli.tui.app import LilbeeApp
 from lilbee.cli.tui.widgets.context_chip import ContextChip
 from lilbee.core.config import cfg
 from lilbee.retrieval.query.compaction import CompactionResult
+from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import await_chat
 from tests.conftest import make_mock_services
 
@@ -272,9 +273,13 @@ async def test_the_screen_compacts_by_the_engine_count() -> None:
         screen._history = [
             {"role": "user" if i % 2 == 0 else "assistant", "content": "x" * 200} for i in range(8)
         ]
-        await asyncio.to_thread(screen._compact_history, None, screen._conversation_generation)
+        stop = threading.Event()
+        await asyncio.to_thread(
+            screen._compact_history, None, screen._conversation_generation, stop
+        )
         await pilot.pause()
         services.searcher.summarize_history.assert_called_once()
+        assert services.searcher.summarize_history.call_args.kwargs["cancel"] is stop
         assert len(screen._history) == 4
 
 
@@ -306,7 +311,7 @@ async def test_the_chip_counts_the_summary() -> None:
 
 async def test_the_screen_compaction_counts_the_summary() -> None:
     services = make_mock_services()
-    services.provider.count_chat_text_tokens.side_effect = lambda text: (
+    services.provider.count_chat_text_tokens.side_effect = lambda text, cancel=None: (
         2000 if "earlier-notes" in text else 10
     )
     services.searcher.summarize_history = MagicMock(
@@ -377,8 +382,10 @@ async def test_a_chat_model_change_makes_the_chip_measure_again() -> None:
         # The engine has no count of the new model yet.
         services.provider.count_chat_text_tokens.return_value = None
         app.publish_settings(["chat_model"])
+        # The signal reaches the screen later. The chip shows the value before the worker
+        # ends, and the next measure cancels a worker that has not ended.
+        assert await wait_until(pilot, lambda: chip.estimated, timeout=10.0)
         await app.workers.wait_for_complete()
-        await pilot.pause()
         assert chip.estimated
         assert chip.usage == pytest.approx(750 / 1024)
         # The swap ends and the new model counts.

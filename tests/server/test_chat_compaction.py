@@ -125,7 +125,7 @@ class TestManageHistory:
         managed, info = _manage(history, "old notes")
 
         mock_svc.searcher.summarize_history.assert_called_once_with(
-            dropped, "old notes", on_batch=None
+            dropped, "old notes", on_batch=None, cancel=None
         )
         assert info == CompactionInfo(summary="the notes", condensed=len(dropped), stranded=2)
         assert managed[:2] == summary_messages("the notes")
@@ -380,7 +380,7 @@ class TestFailedNotesSave:
         _compacting_turn(mock_svc, monkeypatch, _lock_timeout())
         response = MagicMock()
         response.content = [TextBlock(text="an answer")]
-        monkeypatch.setattr(_rag, "dispatch_chat", lambda req: response)
+        monkeypatch.setattr(_rag, "dispatch_chat", lambda req, *, cancel: response)
 
         result = await _rag.chat("q", history=_msgs(40), top_k=0, summary="", session_id="s1")
 
@@ -395,7 +395,7 @@ class TestFailedNotesSave:
         _compacting_turn(mock_svc, monkeypatch)
         response = MagicMock()
         response.content = [TextBlock(text="an answer")]
-        monkeypatch.setattr(_rag, "dispatch_chat", lambda req: response)
+        monkeypatch.setattr(_rag, "dispatch_chat", lambda req, *, cancel: response)
 
         result = await _rag.chat("q", history=_msgs(40), top_k=0, summary="", session_id="s1")
 
@@ -407,7 +407,7 @@ class TestFailedNotesSave:
         _compacting_turn(mock_svc, monkeypatch)
         response = MagicMock()
         response.content = [TextBlock(text="an answer")]
-        monkeypatch.setattr(_rag, "dispatch_chat", lambda req: response)
+        monkeypatch.setattr(_rag, "dispatch_chat", lambda req, *, cancel: response)
 
         result = await _rag.chat("q", history=_msgs(40), top_k=0, summary="", session_id="s1")
 
@@ -437,7 +437,7 @@ class TestFailedNotesSave:
         mock_svc.searcher.build_rag_context.return_value = RagContext([], [])
         response = MagicMock()
         response.content = [TextBlock(text="a grounded answer")]
-        monkeypatch.setattr(_rag, "dispatch_chat", lambda req: response)
+        monkeypatch.setattr(_rag, "dispatch_chat", lambda req, *, cancel: response)
 
         result = await _rag.chat("q", history=_msgs(40), top_k=5, summary="", session_id="s1")
 
@@ -484,7 +484,7 @@ class TestChatStreamCompactionEvents:
             _rag, "dispatch_chat_stream", lambda req: _async_stream(_events_from(["hi"]))
         )
 
-        def _condense(dropped, summary, on_batch=None):
+        def _condense(dropped, summary, on_batch=None, cancel=None):
             if on_batch is not None:
                 on_batch(1, 2)
                 on_batch(2, 2)
@@ -567,7 +567,7 @@ class TestStreamKeepsTheLoopFree:
         ticked_during_retrieval = False
         released = False
 
-        def _slow_context_signalling(question, top_k=0, history=None, chunk_type=None, intent=None):
+        def _slow_context_signalling(question, **_kwargs):
             from lilbee.retrieval.query.searcher import RagContext
 
             loop.call_soon_threadsafe(entered.set)
@@ -607,7 +607,7 @@ class TestChatResponseCompaction:
         monkeypatch.setattr(cfg, "sessions_enabled", True)
         response = MagicMock()
         response.content = [TextBlock(text="an answer")]
-        monkeypatch.setattr(_rag, "dispatch_chat", lambda req: response)
+        monkeypatch.setattr(_rag, "dispatch_chat", lambda req, *, cancel: response)
         mock_svc.searcher.summarize_history.return_value = CompactionResult(
             summary="the notes", condensed=6, stranded=1
         )
@@ -623,7 +623,7 @@ class TestChatResponseCompaction:
         monkeypatch.setattr(cfg, "chat_compaction", False)
         response = MagicMock()
         response.content = [TextBlock(text="an answer")]
-        monkeypatch.setattr(_rag, "dispatch_chat", lambda req: response)
+        monkeypatch.setattr(_rag, "dispatch_chat", lambda req, *, cancel: response)
 
         result = await _rag.chat("q", history=_msgs(4), top_k=0)
 

@@ -19,6 +19,7 @@ from lilbee.providers.base import ClosableIterator, TokenUsage
 from lilbee.providers.local_servers import LocalServerSpec
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.server_registry import RerankWire
+from lilbee.runtime.cancellation import CancelSignal
 
 if TYPE_CHECKING:
     # circular: sdk_backend -> model_ref -> types -> sdk_backend (annotation-only)
@@ -128,7 +129,8 @@ class CompletionRequest:
     message list (may contain ``images`` bytes); the adapter formats it
     for its SDK. ``api_base`` is populated for local/Ollama deployments
     and omitted for API-hosted models. ``role`` is the role the call serves:
-    the adapter names it in an error.
+    the adapter names it in an error. A set ``cancel`` ends this call alone, with
+    ``TaskCancelledError``.
     """
 
     ref: ProviderModelRef
@@ -137,6 +139,7 @@ class CompletionRequest:
     api_base: str | None = None
     api_key: str | None = None
     role: WorkerRole = WorkerRole.CHAT
+    cancel: CancelSignal | None = None
 
 
 @dataclass(frozen=True)

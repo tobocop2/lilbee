@@ -677,8 +677,13 @@ def _is_installed(name: EngineName, adapter: EngineAdapter, store: EngineStore) 
         return True
     if isinstance(adapter, UserInstalled) and adapter.user_binary() is not None:
         return True
+    return has_store_build(name, adapter, store)
+
+
+def has_store_build(name: EngineName, adapter: EngineAdapter, store: EngineStore) -> bool:
+    """True when *store* holds the complete pinned build of *adapter*; an unreadable one is not."""
     try:
-        if not (store.root / name.value).is_dir():
+        if not (store.root / name).is_dir():
             return False
         return _pin_build_complete(adapter.pin_record(), store)
     except NoPublishedPackError:

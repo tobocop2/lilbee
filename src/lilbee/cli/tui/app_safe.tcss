@@ -104,3 +104,18 @@ CommandList {
 CommandPalette LoadingIndicator {
     border-bottom: solid $border;
 }
+
+/* The tab strips draw their edge and stripe with partial-block glyphs; box-drawing keeps the
+ * same geometry. Colours mirror widgets/tab_strip.tcss. */
+.view-tab,
+#settings-tabs Tab,
+#catalog-tabs Tab {
+    border-left: solid $foreground 30%;
+}
+
+.view-tab.-active,
+#settings-tabs Tab.-active,
+#catalog-tabs Tab.-active {
+    border-top: solid $primary;
+    border-left: solid $primary;
+}

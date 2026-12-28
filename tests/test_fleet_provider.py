@@ -211,7 +211,7 @@ def _no_real_probe(monkeypatch, tmp_path_factory):
     recorders; placeability is stubbed true so a configured role is placeable
     unless a test says otherwise.
     """
-    monkeypatch.setattr(planning_mod, "capture_plan_probe", lambda engine: None)
+    monkeypatch.setattr(planning_mod, "capture_plan_probe", lambda engine: {})
     monkeypatch.setattr(planning_mod, "refresh_plan_devices", lambda engine: None)
     monkeypatch.setattr(planning_mod, "assert_engine_probeable", lambda engine: None)
     monkeypatch.setattr(planning_mod, "placeable_total_vram", lambda engine: 0)
@@ -245,14 +245,14 @@ def _install_engine(
     monkeypatch.setattr(prov_mod, "engine_readiness", lambda _s, *, now: EngineReadiness.READY)
     monkeypatch.setattr(prov_mod, "stop_engine", lambda _d: None)
     monkeypatch.setattr(prov_mod, "reap_stale", lambda _data_dir, **_kw: None)
-    monkeypatch.setattr(planning_mod, "capture_plan_probe", lambda engine: None)
+    monkeypatch.setattr(planning_mod, "capture_plan_probe", lambda engine: {})
     monkeypatch.setattr(
         prov_mod, "LlamaServerClient", lambda _endpoint, _model, **_kw: _fake_client()
     )
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines, roles=None: planning_mod.FleetPlan(tuple(launches)),
+        lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan(tuple(launches)),
     )
     return swap
 
@@ -758,7 +758,7 @@ def test_count_chat_text_tokens_routes_to_chat_server() -> None:
     chat.count_chat_text_tokens.return_value = 13
     p = _provider_with_clients({WorkerRole.CHAT: [chat], WorkerRole.EMBED: [embed]})
     assert p.count_chat_text_tokens("hello") == 13
-    chat.count_chat_text_tokens.assert_called_once_with("hello")
+    chat.count_chat_text_tokens.assert_called_once_with("hello", None)
     embed.count_chat_text_tokens.assert_not_called()
 
 
@@ -787,7 +787,7 @@ def test_count_chat_prompt_tokens_routes_to_chat_server() -> None:
     p = _provider_with_clients({WorkerRole.CHAT: [chat], WorkerRole.EMBED: [embed]})
     assert p.count_chat_prompt_tokens(_COUNT_MESSAGES) == 21
     chat.count_chat_prompt_tokens.assert_called_once_with(
-        _COUNT_MESSAGES, tools=None, tool_choice=None, options=None
+        _COUNT_MESSAGES, tools=None, tool_choice=None, options=None, cancel=None
     )
     embed.count_chat_prompt_tokens.assert_not_called()
 
@@ -808,6 +808,7 @@ def test_count_chat_prompt_tokens_translates_options_as_chat_does() -> None:
         tools=tools,
         tool_choice="auto",
         options={"chat_template_kwargs": {"enable_thinking": False}},
+        cancel=None,
     )
 
 
@@ -895,7 +896,7 @@ def test_ensure_fleet_records_skipped_not_installed_from_plan(monkeypatch, tmp_p
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines, roles=None: planning_mod.FleetPlan(
+        lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan(
             (_fake_launch(WorkerRole.EMBED),),
             skipped_not_installed={WorkerRole.CHAT: "org/repo/missing-chat.gguf"},
         ),
@@ -932,7 +933,7 @@ def test_ensure_fleet_records_refused_roles_from_plan(monkeypatch, tmp_path: Pat
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines, roles=None: planning_mod.FleetPlan(
+        lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan(
             (_fake_launch(WorkerRole.EMBED),),
             refused_roles={WorkerRole.CHAT: "chat model serves only 512 tokens"},
         ),
@@ -955,7 +956,7 @@ def test_a_first_build_records_both_the_refused_and_the_skipped_roles(
     p = FleetProvider()
     p._skipped_not_installed = {WorkerRole.CHAT: "stale"}
     p._refused_roles = {WorkerRole.RERANK: "stale"}
-    planned = prov_mod._PlannedFleet(plan, object(), {}, prov_mod._peer_loads([]))
+    planned = prov_mod._PlannedFleet(plan, object(), {}, prov_mod._peer_loads([]), {})
     monkeypatch.setattr(p, "_plan_fleet", lambda _roles: planned)
     monkeypatch.setattr(p, "_spawn_planned", lambda _d, _planned: True)
     assert p._plan_and_spawn(tmp_path) is True
@@ -1079,7 +1080,9 @@ def test_reload_of_a_bound_engine_reacquires_instead_of_duplicating(monkeypatch)
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines, roles=None: planning_mod.FleetPlan((_fake_launch(WorkerRole.CHAT),)),
+        lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan(
+            (_fake_launch(WorkerRole.CHAT),)
+        ),
     )
     reacquired: list[bool] = []
 
@@ -1538,7 +1541,7 @@ def test_adopt_group_threads_rerank_mode(monkeypatch) -> None:
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines, roles=None: planning_mod.FleetPlan((launch,)),
+        lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan((launch,)),
     )
     FleetProvider()._ensure_fleet(list(WorkerRole))
     assert captured["rerank_mode"] is RerankMode.LLM
@@ -1566,7 +1569,7 @@ def test_adopt_group_threads_the_rerank_pair_layout(monkeypatch) -> None:
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines, roles=None: planning_mod.FleetPlan((launch,)),
+        lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan((launch,)),
     )
     FleetProvider()._ensure_fleet(list(WorkerRole))
     assert captured["rerank_pair"] == RerankPair(head=(0,), middle=(2, 2), tail=(2,))
@@ -1591,7 +1594,7 @@ def test_adopt_group_gives_each_client_its_engine_request_profile(monkeypatch) -
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines, roles=None: planning_mod.FleetPlan((launch,)),
+        lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan((launch,)),
     )
     sentinel = dataclasses.replace(LLAMA.request_profile(WorkerRole.EMBED), label="sentinel")
     monkeypatch.setattr(type(LLAMA), "request_profile", lambda _self, _role: sentinel)
@@ -1618,7 +1621,7 @@ def test_adopt_group_gives_a_chat_client_the_model_files_sampling(monkeypatch) -
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines, roles=None: planning_mod.FleetPlan((launch,)),
+        lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan((launch,)),
     )
     monkeypatch.setattr(
         prov_mod, "_file_sampling_of", lambda _profile, _file: {"temperature": 0.05}
@@ -1649,7 +1652,7 @@ def test_adopt_group_passes_the_launch_role_to_the_model_file_lookup(monkeypatch
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines, roles=None: planning_mod.FleetPlan((launch,)),
+        lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan((launch,)),
     )
     monkeypatch.setattr(prov_mod, "_chat_model_file", _spy)
     FleetProvider()._ensure_fleet(list(WorkerRole))
@@ -1671,9 +1674,13 @@ def test_adopt_group_logs_the_embed_window_warning(monkeypatch) -> None:
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines, roles=None: planning_mod.FleetPlan((launch,)),
+        lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan((launch,)),
     )
-    monkeypatch.setattr(planning_mod, "warn_when_embed_window_below_chunk", seen.append)
+    monkeypatch.setattr(
+        planning_mod,
+        "warn_when_embed_window_below_chunk",
+        lambda launch, **_: seen.append(launch),
+    )
     FleetProvider()._ensure_fleet(list(WorkerRole))
     assert seen == [launch]
 
@@ -3101,7 +3108,7 @@ def test_request_through_the_fleet_names_the_model_and_the_engine_own_log(
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines, roles=None: planning_mod.FleetPlan((launch,)),
+        lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan((launch,)),
     )
     monkeypatch.setattr(
         prov_mod,
@@ -3147,7 +3154,7 @@ def test_request_through_the_fleet_with_no_engine_log_shows_what_it_printed(
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines, roles=None: planning_mod.FleetPlan((launch,)),
+        lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan((launch,)),
     )
     monkeypatch.setattr(
         prov_mod,
@@ -3352,6 +3359,7 @@ def test_chat_forwards_the_whole_request_to_the_reserved_client() -> None:
         tool_choice="auto",
         options={"temperature": 0.2},
         with_defaults=True,
+        cancel=None,
     )
 
 
@@ -3371,6 +3379,7 @@ def test_chat_stream_forwards_the_whole_request_to_the_reserved_client() -> None
         tool_choice="auto",
         options={"temperature": 0.2},
         with_defaults=True,
+        cancel=None,
     )
 
 
@@ -3389,6 +3398,7 @@ def test_chat_with_tools_forwards_the_whole_request_to_the_reserved_client() -> 
         tool_choice="auto",
         options={"temperature": 0.2},
         with_defaults=True,
+        cancel=None,
     )
 
 
@@ -3418,7 +3428,7 @@ def test_chat_fits_the_context_to_the_configured_model(monkeypatch, invoke) -> N
     monkeypatch.setattr(p, "_fit_chat_context", _fit)
     invoke(p)
     assert seen == [
-        (_CHAT_MESSAGES, _CHAT_TOOLS, {"temperature": 0.2}, "org/repo/configured.gguf", None)
+        (_CHAT_MESSAGES, _CHAT_TOOLS, {"temperature": 0.2}, "org/repo/configured.gguf", None, None)
     ]
 
 
@@ -4123,7 +4133,7 @@ def test_chat_token_counts_hold_the_reservation_for_the_call() -> None:
     client = _counting_client()
     seen: list[int] = []
 
-    def _text_tokens(_text: str) -> int:
+    def _text_tokens(_text: str, _cancel: object) -> int:
         seen.append(client.in_flight)
         return 3
 
@@ -4587,7 +4597,7 @@ def test_a_reload_start_gives_each_restarted_group_the_other_groups_as_peers(
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines, roles=None: planning_mod.FleetPlan((chat, embed)),
+        lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan((chat, embed)),
     )
     p = FleetProvider()
     p._swaps = {SwapGroup.CHAT: _FakeSwap()}
@@ -4630,7 +4640,7 @@ class _OrderedReapSwap(_FakeSwap):
 def _ordered_planner(order: list[str], launches: list) -> object:
     """A plan_all_launches stand-in appending to the shared order log."""
 
-    def _plan(*, engines, roles=None) -> planning_mod.FleetPlan:
+    def _plan(*, engines, roles=None, reading=None) -> planning_mod.FleetPlan:
         order.append("plan")
         return planning_mod.FleetPlan(tuple(launches))
 
@@ -4679,7 +4689,7 @@ def test_reload_pass_refreshes_the_skip_reasons_from_the_new_plan(monkeypatch) -
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines, roles=None: planning_mod.FleetPlan(
+        lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan(
             (_fake_launch(WorkerRole.EMBED),),
             refused_roles={WorkerRole.CHAT: "chat model serves only 512 tokens"},
         ),
@@ -4701,7 +4711,7 @@ def test_reload_pass_names_the_roles_it_restarts_and_logs_replica_counts(
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines, roles=None: planning_mod.FleetPlan(
+        lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan(
             (_fake_launch(WorkerRole.EMBED), _fake_launch(WorkerRole.EMBED))
         ),
     )
@@ -4743,7 +4753,7 @@ def test_ensure_fleet_returns_none_when_engine_binary_unavailable(monkeypatch) -
 
     monkeypatch.setattr(prov_mod, "SwapManager", lambda _data_dir, _group: _FakeSwap())
 
-    def _no_binary(*, engines, roles=None) -> list:
+    def _no_binary(*, engines, roles=None, reading=None) -> list:
         raise ProviderError("llama-server binary not found.", kind=ProviderErrorKind.NOT_FOUND)
 
     monkeypatch.setattr(planning_mod, "plan_all_launches", _no_binary)
@@ -4758,7 +4768,7 @@ def _captured_client_kwargs(monkeypatch, launch) -> dict:
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines, roles=None: planning_mod.FleetPlan((launch,)),
+        lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan((launch,)),
     )
     captured: list[dict] = []
 
@@ -4803,28 +4813,29 @@ def test_giant_embedder_client_timeout_covers_its_cold_load(monkeypatch) -> None
 
 def test_giant_model_client_timeout_covers_its_cold_load(monkeypatch) -> None:
     # A split-GGUF giant loads longer than the fixed floor; the client request
-    # timeout must ride out the cold load llama-swap itself is willing to wait
-    # for, or the first chat marks the replica unhealthy mid-load.
+    # timeout must ride out the cold-load window, or the first chat marks the
+    # replica unhealthy mid-load.
     from lilbee.providers.fleet import swap_config as swap_config_mod
 
     launch = _fake_launch(WorkerRole.CHAT, weights_bytes=300 * _GB)
     kwargs = _captured_client_kwargs(monkeypatch, launch)
-    health_timeout = swap_config_mod.health_check_timeout_s([launch])
-    assert health_timeout > prov_mod._REQUEST_TIMEOUT_FLOOR_S
-    assert kwargs["timeout"] >= health_timeout
-    assert kwargs["timeout"] == health_timeout + prov_mod._REQUEST_TIMEOUT_GENERATION_MARGIN_S
+    window = swap_config_mod.cold_load_timeout_s(launch.weights_bytes, launch.role, 0)
+    assert window > prov_mod._REQUEST_TIMEOUT_FLOOR_S
+    assert kwargs["timeout"] == window + prov_mod._REQUEST_TIMEOUT_GENERATION_MARGIN_S
 
 
 def test_a_slow_volume_client_timeout_covers_the_stretched_cold_load(monkeypatch) -> None:
-    # 20 GB on a 25 MiB/s volume: llama-swap waits past its 600 s floor, so the
-    # client must wait as long, or it gives up on a load llama-swap still allows.
+    # 20 GB on a 25 MiB/s volume: the cold-load window passes its 600 s floor, so
+    # the client must wait as long, or it gives up on a load that is still allowed.
     from lilbee.providers.fleet import swap_config as swap_config_mod
 
     launch = _fake_launch(WorkerRole.CHAT, weights_bytes=20 * _GB, read_bytes_per_s=25 * 1024**2)
     kwargs = _captured_client_kwargs(monkeypatch, launch)
-    health_timeout = swap_config_mod.health_check_timeout_s([launch])
-    assert health_timeout > 600
-    assert kwargs["timeout"] == health_timeout + prov_mod._REQUEST_TIMEOUT_GENERATION_MARGIN_S
+    window = swap_config_mod.cold_load_timeout_s(
+        launch.weights_bytes, launch.role, launch.read_bytes_per_s
+    )
+    assert window > 600
+    assert kwargs["timeout"] == window + prov_mod._REQUEST_TIMEOUT_GENERATION_MARGIN_S
 
 
 def test_a_stalled_reading_caps_the_client_timeout(monkeypatch) -> None:
@@ -4853,7 +4864,9 @@ def test_chat_starts_swap_on_first_use(monkeypatch) -> None:
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines, roles=None: planning_mod.FleetPlan((_fake_launch(WorkerRole.CHAT),)),
+        lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan(
+            (_fake_launch(WorkerRole.CHAT),)
+        ),
     )
     p = FleetProvider()
     assert p.chat([{"role": "user", "content": "hi"}]).text == "ok"
@@ -5007,7 +5020,9 @@ def test_a_reload_restart_hands_the_engine_to_its_users(monkeypatch, tmp_path: P
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines, roles=None: planning_mod.FleetPlan((_fake_launch(WorkerRole.CHAT),)),
+        lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan(
+            (_fake_launch(WorkerRole.CHAT),)
+        ),
     )
     p = FleetProvider()
     p._swaps = {SwapGroup.CHAT: _FakeSwap()}
@@ -5033,7 +5048,9 @@ def test_a_reload_restart_of_a_session_engine_takes_no_hold_when_shared(
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines, roles=None: planning_mod.FleetPlan((_fake_launch(WorkerRole.CHAT),)),
+        lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan(
+            (_fake_launch(WorkerRole.CHAT),)
+        ),
     )
     p = FleetProvider(hold_warm=True)
     p._swaps = {SwapGroup.CHAT: _FakeSwap()}
@@ -5065,7 +5082,9 @@ def test_concurrent_first_requests_start_swap_once(monkeypatch) -> None:
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines, roles=None: planning_mod.FleetPlan((_fake_launch(WorkerRole.CHAT),)),
+        lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan(
+            (_fake_launch(WorkerRole.CHAT),)
+        ),
     )
     p = FleetProvider()
     barrier = threading.Barrier(8)
@@ -5215,7 +5234,7 @@ def test_warm_up_pool_noop_when_swap_already_up_and_ready(monkeypatch, tmp_path:
 
 
 def test_warm_up_blocking_logs_a_failure_without_a_traceback(monkeypatch, caplog) -> None:
-    def _boom(*, engines, roles=None) -> list:
+    def _boom(*, engines, roles=None, reading=None) -> list:
         raise RuntimeError("plan failed")
 
     monkeypatch.setattr(planning_mod, "plan_all_launches", _boom)
@@ -5230,19 +5249,6 @@ def test_warm_up_blocking_logs_a_failure_without_a_traceback(monkeypatch, caplog
     assert warnings and all(r.exc_info is None for r in warnings)
 
 
-def test_cancel_inference_severs_chat_and_retiring_streams() -> None:
-    """The cancel reaches every chat replica, including a client a reload
-    already retired: the swap's settings write can retire the busy client
-    before the cancel lands."""
-    active, retired, embed = _fake_client(), _fake_client(), _fake_client()
-    p = _provider_with_clients({WorkerRole.CHAT: [active], WorkerRole.EMBED: [embed]})
-    p._retiring_clients = [retired]
-    p.cancel_inference()
-    active.abort_streams.assert_called_once_with()
-    retired.abort_streams.assert_called_once_with()
-    embed.abort_streams.assert_not_called()
-
-
 def test_warm_up_blocking_stamps_error_with_the_real_reason(monkeypatch) -> None:
     """A warm that dies before the chat warm begins still surfaces its reason.
 
@@ -5251,7 +5257,7 @@ def test_warm_up_blocking_stamps_error_with_the_real_reason(monkeypatch) -> None
     """
     from lilbee.providers.warm_progress import WarmPhase
 
-    def _boom(*, engines, roles=None) -> list:
+    def _boom(*, engines, roles=None, reading=None) -> list:
         raise RuntimeError("engine exited before it was ready")
 
     monkeypatch.setattr(planning_mod, "plan_all_launches", _boom)
@@ -5274,7 +5280,7 @@ def test_warm_up_blocking_surfaces_a_probe_failure(monkeypatch) -> None:
     from lilbee.providers.base import ProviderError, ProviderErrorKind
     from lilbee.providers.warm_progress import WarmPhase
 
-    def _wedged(*, engines, roles=None) -> list:
+    def _wedged(*, engines, roles=None, reading=None) -> list:
         raise ProviderError(
             "The GPU device probe (llama-server --list-devices) did not respond within 60s",
             kind=ProviderErrorKind.SERVER,
@@ -5300,7 +5306,9 @@ def test_ensure_fleet_propagates_a_probe_failure_to_on_demand_callers(monkeypatc
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines, roles=None: planning_mod.FleetPlan((_fake_launch(WorkerRole.CHAT),)),
+        lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan(
+            (_fake_launch(WorkerRole.CHAT),)
+        ),
     )
 
     def _wedged(engine) -> None:
@@ -5319,7 +5327,7 @@ def test_ensure_fleet_stays_quiet_when_the_binary_is_missing(monkeypatch) -> Non
 
     monkeypatch.setattr(prov_mod, "reap_stale", lambda _data_dir, **_kw: None)
 
-    def _no_binary(*, engines, roles=None) -> None:
+    def _no_binary(*, engines, roles=None, reading=None) -> None:
         raise ProviderError("llama-server binary not found.", kind=ProviderErrorKind.NOT_FOUND)
 
     # A missing binary surfaces first when the placeable set is planned; nothing
@@ -5435,7 +5443,7 @@ def _chat_that_cannot_load(monkeypatch, tmp_path: Path, argv: list[str]) -> Flee
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines, roles=None: planning_mod.FleetPlan((launch,)),
+        lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan((launch,)),
     )
 
     def _build(_endpoint, model, **kwargs):
@@ -5556,7 +5564,7 @@ def test_warm_up_blocking_swallows_interpreter_shutdown_race(monkeypatch, caplog
     # A fast CLI exit tears down the interpreter mid-warm; starting a thread then
     # raises RuntimeError. During finalization this must be dropped quietly, not
     # logged as a scary WARNING traceback.
-    def _shutdown_race(*, engines, roles=None) -> list:
+    def _shutdown_race(*, engines, roles=None, reading=None) -> list:
         raise RuntimeError("can't create new thread at interpreter shutdown")
 
     monkeypatch.setattr(planning_mod, "plan_all_launches", _shutdown_race)
@@ -6064,10 +6072,6 @@ def test_routing_provider_local_engine_is_fleet() -> None:
 
 
 class TestLifecycleMethods:
-    def test_cancel_inference_is_noop(self) -> None:
-        # llama-server stops on client disconnect; cancel has nothing to flip.
-        assert _provider_with_clients({}).cancel_inference() is None
-
     def test_reload_role_noop_when_swap_not_up(self, monkeypatch) -> None:
         spawned = {"thread": False}
         monkeypatch.setattr("threading.Thread", lambda *a, **k: spawned.__setitem__("thread", True))
@@ -6089,7 +6093,7 @@ class TestLifecycleMethods:
         monkeypatch.setattr(
             planning_mod,
             "plan_all_launches",
-            lambda *, engines, roles=None: planning_mod.FleetPlan(tuple(launches)),
+            lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan(tuple(launches)),
         )
         monkeypatch.setattr(prov_mod, "LlamaServerClient", lambda _e, _m, **_kw: _fake_client())
         fresh = _FakeSwap()
@@ -6406,6 +6410,17 @@ class TestRoutingProviderEmbedCap:
         routing = self._routing_over_a_capped_engine(monkeypatch, "org/repo/e.gguf")
         assert routing.embed_token_cap() == 504
         assert [w.code for w in routing.health_warnings()] == [WarningCode.PLACEMENT_DIVERGED]
+
+    @pytest.mark.parametrize(
+        ("embedding_model", "window"),
+        [("org/repo/e.gguf", 512), ("openai/text-embedding-3-small", None), ("", None)],
+    )
+    def test_the_training_window_comes_from_a_local_embedder_only(
+        self, monkeypatch, embedding_model, window
+    ) -> None:
+        routing = self._routing_over_a_capped_engine(monkeypatch, embedding_model)
+        routing._local.embed_train_window.return_value = 512
+        assert routing.embed_train_window() == window
 
     @pytest.mark.parametrize("known_only", [False, True])
     def test_passes_known_only_to_the_local_engine(self, monkeypatch, known_only) -> None:
@@ -6766,7 +6781,7 @@ class TestReloadSingleFlight:
     def test_reload_requested_mid_flight_runs_a_second_pass(self, monkeypatch) -> None:
         plans: list[int] = []
 
-        def _plan(*, engines, roles=None) -> planning_mod.FleetPlan:
+        def _plan(*, engines, roles=None, reading=None) -> planning_mod.FleetPlan:
             plans.append(len(plans))
             if len(plans) == 1:
                 p._writes_wanted += 1  # a second change lands after this plan
@@ -6807,7 +6822,7 @@ class TestReloadSingleFlight:
 
         plans: list[int] = []
 
-        def _plan(*, engines, roles=None) -> planning_mod.FleetPlan:
+        def _plan(*, engines, roles=None, reading=None) -> planning_mod.FleetPlan:
             plans.append(len(plans))
             if len(plans) == 1:
                 p._writes_wanted += 1  # a later write lands during the failing pass
@@ -6842,7 +6857,7 @@ class TestReloadSingleFlight:
         monkeypatch.setattr(prov_mod, "LlamaServerClient", lambda _e, _m, **_kw: _fake_client())
         plans: list[int] = []
 
-        def _plan(*, engines, roles=None) -> planning_mod.FleetPlan:
+        def _plan(*, engines, roles=None, reading=None) -> planning_mod.FleetPlan:
             plans.append(len(plans))
             if len(plans) == 1:
                 p._writes_wanted += 1  # a change arrives during the failing pass
@@ -6869,7 +6884,9 @@ class TestReloadSingleFlight:
         monkeypatch.setattr(
             planning_mod,
             "plan_all_launches",
-            lambda *, engines, roles=None: planning_mod.FleetPlan((_fake_launch(WorkerRole.CHAT),)),
+            lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan(
+                (_fake_launch(WorkerRole.CHAT),)
+            ),
         )
         p = FleetProvider()
         p._swaps = {SwapGroup.CHAT: _FakeSwap()}
@@ -6885,7 +6902,7 @@ class TestReloadSingleFlight:
         p._swaps = {SwapGroup.CHAT: swap}
         p._role_group = {WorkerRole.CHAT: SwapGroup.CHAT}
 
-        def _broken_plan(*, engines, roles=None) -> list:
+        def _broken_plan(*, engines, roles=None, reading=None) -> list:
             raise RuntimeError("no devices")
 
         monkeypatch.setattr(planning_mod, "plan_all_launches", _broken_plan)
@@ -6899,7 +6916,7 @@ class TestReloadSingleFlight:
         p._swaps = {SwapGroup.CHAT: swap}
         p._role_group = {WorkerRole.CHAT: SwapGroup.CHAT}
 
-        def _broken_plan(*, engines, roles=None) -> list:
+        def _broken_plan(*, engines, roles=None, reading=None) -> list:
             raise RuntimeError("no devices")
 
         monkeypatch.setattr(planning_mod, "plan_all_launches", _broken_plan)
@@ -6917,7 +6934,7 @@ class TestReloadSingleFlight:
         monkeypatch.setattr(
             planning_mod,
             "plan_all_launches",
-            lambda *, engines, roles=None: planning_mod.FleetPlan(()),
+            lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan(()),
         )
         _run_work(p)
         assert swap.shutdowns == 1  # nothing planned -> the running group stops
@@ -6932,7 +6949,7 @@ class TestReloadSingleFlight:
         monkeypatch.setattr(
             planning_mod,
             "plan_all_launches",
-            lambda *, engines, roles=None: planning_mod.FleetPlan(()),
+            lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan(()),
         )
         p = FleetProvider()
         _run_work(p)
@@ -6955,7 +6972,7 @@ class TestReloadSingleFlight:
 
         reload_entered = threading.Event()
 
-        def _slow_plan(*, engines, roles=None) -> planning_mod.FleetPlan:
+        def _slow_plan(*, engines, roles=None, reading=None) -> planning_mod.FleetPlan:
             reload_entered.set()
             gate.wait(5.0)
             return planning_mod.FleetPlan(())
@@ -7230,7 +7247,9 @@ def test_rebuild_role_restarts_only_that_role(monkeypatch) -> None:
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines, roles=None: planning_mod.FleetPlan((chat_launch, embed_launch)),
+        lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan(
+            (chat_launch, embed_launch)
+        ),
     )
     p = FleetProvider()
     monkeypatch.setattr(p, "_preload_roles", lambda roles=None: None)
@@ -7272,12 +7291,12 @@ def test_co_tenant_roles_share_one_swap_process(monkeypatch, tmp_path: Path) -> 
     monkeypatch.setattr(prov_mod, "engine_readiness", lambda _s, *, now: EngineReadiness.READY)
     monkeypatch.setattr(prov_mod, "stop_engine", lambda _d: None)
     monkeypatch.setattr(prov_mod, "reap_stale", lambda _d, **_kw: None)
-    monkeypatch.setattr(planning_mod, "capture_plan_probe", lambda engine: None)
+    monkeypatch.setattr(planning_mod, "capture_plan_probe", lambda engine: {})
     monkeypatch.setattr(prov_mod, "LlamaServerClient", lambda _e, _m, **_kw: _fake_client())
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines, roles=None: planning_mod.FleetPlan(
+        lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan(
             (chat, vision, embed),
             swap_classes=(frozenset({WorkerRole.CHAT}), frozenset({WorkerRole.VISION})),
         ),
@@ -7318,7 +7337,7 @@ def test_ensure_fleet_partial_failure_tears_down_started_groups(monkeypatch) -> 
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines, roles=None: planning_mod.FleetPlan(
+        lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan(
             (_fake_launch(WorkerRole.CHAT), _fake_launch(WorkerRole.EMBED))
         ),
     )
@@ -7352,7 +7371,9 @@ def test_reload_pass_refuses_after_terminal_shutdown(monkeypatch) -> None:
     """A reload queued behind a terminal shutdown must not resurrect the fleet."""
     plans: list[int] = []
     monkeypatch.setattr(
-        planning_mod, "plan_all_launches", lambda *, engines, roles=None: plans.append(1) or []
+        planning_mod,
+        "plan_all_launches",
+        lambda *, engines, roles=None, reading=None: plans.append(1) or [],
     )
     monkeypatch.setattr(prov_mod, "reap_stale", lambda _d, **_kw: None)
     p = FleetProvider()
@@ -7378,13 +7399,13 @@ class TestPlanProbeLifecycle:
         monkeypatch.setattr(prov_mod, "stop_engine", lambda _d: None)
         monkeypatch.setattr(prov_mod, "reap_stale", lambda _d, **_kw: order.append("reap"))
         monkeypatch.setattr(
-            planning_mod, "capture_plan_probe", lambda engine: order.append("capture")
+            planning_mod, "capture_plan_probe", lambda engine: order.append("capture") or {}
         )
         monkeypatch.setattr(prov_mod, "LlamaServerClient", lambda _e, _m, **_kw: _fake_client())
         monkeypatch.setattr(
             planning_mod,
             "plan_all_launches",
-            lambda *, engines, roles=None: (
+            lambda *, engines, roles=None, reading=None: (
                 order.append("plan") or planning_mod.FleetPlan((_fake_launch(WorkerRole.CHAT),))
             ),
         )
@@ -7606,7 +7627,7 @@ def _install_ladder(
     monkeypatch.setattr(prov_mod, "stop_engine", lambda _data_dir: None)
     monkeypatch.setattr(prov_mod, "kill_engine", lambda _data_dir: None)
     monkeypatch.setattr(prov_mod, "engine_readiness", lambda _s, *, now: EngineReadiness.READY)
-    monkeypatch.setattr(planning_mod, "capture_plan_probe", lambda engine: None)
+    monkeypatch.setattr(planning_mod, "capture_plan_probe", lambda engine: {})
     # Everything the test configures is placeable and buildable unless overridden.
     monkeypatch.setattr(planning_mod, "placeable_total_vram", lambda engine: 0)
     monkeypatch.setattr(
@@ -7619,7 +7640,7 @@ def _install_ladder(
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines, roles=None: planning_mod.FleetPlan(tuple(launches)),
+        lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan(tuple(launches)),
     )
     return swap, machine, built_dirs
 
@@ -9323,7 +9344,7 @@ def test_placeable_demand_drops_roles_the_plan_does_not_place(monkeypatch) -> No
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines, roles=None: planning_mod.FleetPlan(
+        lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan(
             (
                 _fake_launch(WorkerRole.EMBED, model="m-embed"),
                 _fake_launch(WorkerRole.RERANK, model="m-rerank"),
@@ -9366,7 +9387,7 @@ def test_demanded_chat_ctx_not_capped_by_a_split_plan(monkeypatch) -> None:
 def test_placeable_demand_is_empty_without_an_engine_binary(monkeypatch) -> None:
     from lilbee.providers.base import ProviderError, ProviderErrorKind
 
-    def _no_binary(*, engines, roles=None) -> planning_mod.FleetPlan:
+    def _no_binary(*, engines, roles=None, reading=None) -> planning_mod.FleetPlan:
         raise ProviderError("no engine binary", kind=ProviderErrorKind.NOT_FOUND)
 
     monkeypatch.setattr(planning_mod, "plan_all_launches", _no_binary)
@@ -9379,7 +9400,7 @@ def test_placeable_demand_is_empty_without_an_engine_binary(monkeypatch) -> None
 def test_placeable_demand_propagates_a_real_planning_failure(monkeypatch) -> None:
     from lilbee.providers.base import ProviderError, ProviderErrorKind
 
-    def _wedged(*, engines, roles=None) -> planning_mod.FleetPlan:
+    def _wedged(*, engines, roles=None, reading=None) -> planning_mod.FleetPlan:
         raise ProviderError("wedged probe", kind=ProviderErrorKind.SERVER)
 
     monkeypatch.setattr(planning_mod, "plan_all_launches", _wedged)
@@ -9394,7 +9415,7 @@ def test_placeable_demand_carries_not_installed_skips(monkeypatch) -> None:
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines, roles=None: planning_mod.FleetPlan(
+        lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan(
             (), skipped_not_installed={WorkerRole.CHAT: "org/repo/missing-chat.gguf"}
         ),
     )
@@ -10345,7 +10366,7 @@ class TestChatPrefillProgress:
         monkeypatch.setattr(
             planning_mod,
             "plan_all_launches",
-            lambda *, engines, roles=None: planning_mod.FleetPlan(tuple(launches)),
+            lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan(tuple(launches)),
         )
         p = FleetProvider()
         p._ensure_fleet(list(WorkerRole))
@@ -11100,7 +11121,7 @@ class TestAdoptGroupPins:
         monkeypatch.setattr(
             planning_mod,
             "plan_all_launches",
-            lambda *, engines, roles=None: planning_mod.FleetPlan(tuple(launches)),
+            lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan(tuple(launches)),
         )
         FleetProvider()._ensure_fleet(list(WorkerRole))
         assert lifted == {WorkerRole.CHAT: True, WorkerRole.EMBED: False}
@@ -11127,7 +11148,11 @@ class TestAdoptGroupPins:
         swap = _install_engine(monkeypatch, tmp_path, launches=[launch])
         seen: list[object] = []
         monkeypatch.setattr(planning_mod, "warn_when_chat_downsized", lambda _launch: None)
-        monkeypatch.setattr(planning_mod, "warn_when_embed_window_below_chunk", seen.append)
+        monkeypatch.setattr(
+            planning_mod,
+            "warn_when_embed_window_below_chunk",
+            lambda launch, **_: seen.append(launch),
+        )
         p = FleetProvider()
         with p._lock:
             p._adopt_group(SwapGroup.CHAT, swap, [launch])
@@ -11180,7 +11205,7 @@ class TestAskedRoles:
         launches = {role: _fake_launch(role) for role in (WorkerRole.EMBED, WorkerRole.CHAT)}
         plans: list[tuple[WorkerRole, ...]] = []
 
-        def _plan(*, engines, roles=None) -> planning_mod.FleetPlan:
+        def _plan(*, engines, roles=None, reading=None) -> planning_mod.FleetPlan:
             assert roles is not None
             plans.append(tuple(roles))
             return planning_mod.FleetPlan(tuple(launches[r] for r in launches if r in roles))
@@ -11542,7 +11567,7 @@ class TestAStartReadsTheFreeMemory:
         monkeypatch.setattr(
             planning_mod,
             "plan_all_launches",
-            lambda *, engines, roles=None: planning_mod.FleetPlan(
+            lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan(
                 (plan[0][0],),
                 shared_bytes={WorkerRole.CHAT: plan[0][1] * _LOW_GIB},
                 warnable=frozenset({WorkerRole.CHAT}),
@@ -11648,7 +11673,7 @@ class TestAStartReadsTheFreeMemory:
         monkeypatch.setattr(
             planning_mod,
             "plan_all_launches",
-            lambda *, engines, roles=None: planning_mod.FleetPlan(
+            lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan(
                 launches,
                 shared_bytes=dict.fromkeys(both, 4 * _LOW_GIB),
                 warnable=frozenset(both),
@@ -11673,7 +11698,7 @@ class TestAStartReadsTheFreeMemory:
         monkeypatch.setattr(
             planning_mod,
             "plan_all_launches",
-            lambda *, engines, roles=None: planning_mod.FleetPlan(
+            lambda *, engines, roles=None, reading=None: planning_mod.FleetPlan(
                 launches,
                 shared_bytes=dict.fromkeys(both, 4 * _LOW_GIB),
                 warnable=frozenset(both),

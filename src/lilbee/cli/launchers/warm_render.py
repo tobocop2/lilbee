@@ -45,7 +45,8 @@ def _iter_warm_events(base_url: str, timeout_s: float) -> Iterator[WarmProgress]
     without the endpoint), so the caller can fall back to a plain poll.
     """
     timeout = httpx.Timeout(timeout_s, connect=_STREAM_CONNECT_TIMEOUT_S)
-    with httpx.stream("GET", f"{base_url}{_WARM_STREAM_PATH}", timeout=timeout) as resp:
+    url = f"{base_url}{_WARM_STREAM_PATH}"
+    with httpx.stream("GET", url, timeout=timeout, trust_env=False) as resp:
         resp.raise_for_status()
         for line in resp.iter_lines():
             if not line.startswith(_SSE_DATA_PREFIX):

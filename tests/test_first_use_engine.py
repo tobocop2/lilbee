@@ -27,7 +27,13 @@ from lilbee.cli.tui import engine_commands
 from lilbee.core.config import Config, cfg
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet import binary as binary_mod
-from lilbee.providers.fleet import engine_manifest, first_use, tool_install
+from lilbee.providers.fleet import (
+    engine_diagnostics,
+    engine_manifest,
+    engine_store,
+    first_use,
+    tool_install,
+)
 from lilbee.providers.fleet.binary import (
     EngineTool,
     resolve_engine_tool,
@@ -46,20 +52,21 @@ from lilbee.runtime.cancellation import TaskCancelledError
 from lilbee.server.routes import engines as engine_routes
 from tests._archives import PACK_SUFFIX, Kind, Member, program
 from tests._archives import make_pack as make_archive
-from tests._published import pack_row, render_table
+from tests._published import pack_row, publish_table
 from tests.cli.test_engine_builds import install as install_fx
 from tests.cli.test_engine_builds import record_fx
 
 CELL = "linux-x86_64-cpu"
+RELEASE = pack_row(EngineName.LLAMA, _PACK_VERSION, CELL)["url"].rsplit("/", 1)[1]
 NAMED = f"The llama.cpp pack {_PACK_VERSION} for linux-x86_64-cpu is not published yet."
 
 
-def make_pack(path: Path) -> str:
+def make_pack(path: Path, cell: str = CELL, library: str = "lib") -> str:
     """A llama.cpp pack with the three tools and the base library; returns its sha256."""
     others = [program(f"bin/{tool}") for tool in ("llama-swap", "gguf-parser")]
-    return make_archive(
-        path, tool="llama-server", extra=[*others, Member("lib/libggml-base.so", "lib")]
-    )
+    extra = [*others, Member("lib/libggml-base.so", library)]
+    row = pack_row(EngineName.LLAMA, _PACK_VERSION, cell)
+    return make_archive(path, tool="llama-server", extra=extra, row=row)
 
 
 @pytest.fixture(autouse=True)
@@ -80,9 +87,7 @@ def _isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 
 def publish(monkeypatch: pytest.MonkeyPatch, sha: str) -> None:
-    file = pack_row(EngineName.LLAMA, _PACK_VERSION, CELL)
-    table = render_table([(file, sha, 1)])
-    monkeypatch.setattr(engine_manifest, "MANIFESTS", table)
+    publish_table(monkeypatch, pack_row(EngineName.LLAMA, _PACK_VERSION, CELL), sha)
 
 
 @pytest.fixture
@@ -274,9 +279,7 @@ def test_a_failed_download_names_the_pack_to_copy(
         raise OSError("no network")
 
     monkeypatch.setattr(first_use, "fetch_frozen", offline)
-    with pytest.raises(
-        ProviderError, match=re.escape(f"Copy llama.cpp-{_PACK_VERSION}-cpu{PACK_SUFFIX}")
-    ) as caught:
+    with pytest.raises(ProviderError, match=re.escape(f"Copy {RELEASE}")) as caught:
         resolve_llama_server()
     assert str(caught.value).endswith(engine_install_hint())
 
@@ -296,7 +299,7 @@ def test_a_lazy_install_that_offline_mode_refuses_names_it_and_drops_the_install
         resolve_llama_server()
     text = str(caught.value)
     assert "because offline mode is on (HF_HUB_OFFLINE is set). Unset HF_HUB_OFFLINE" in text
-    assert f"Or copy llama.cpp-{_PACK_VERSION}-cpu{PACK_SUFFIX} into " in text
+    assert f"Or copy {RELEASE} into " in text
     assert text.endswith("and run the install again.")
     assert "lilbee engine install" not in text
 
@@ -489,9 +492,7 @@ def test_a_host_older_than_the_floor_of_the_pack_gets_the_floor_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     file = pack_row(EngineName.LLAMA, _PACK_VERSION, CELL, "2.28")
-    monkeypatch.setattr(
-        engine_manifest, "MANIFESTS", render_table([(file, make_pack(tmp_path / "w.whl"), 1)])
-    )
+    publish_table(monkeypatch, file, make_pack(tmp_path / "w.whl"))
     monkeypatch.setattr(engine_manifest, "host_os_version", lambda _os: "2.17")
     with pytest.raises(ProviderError, match=r"needs glibc 2\.28 or later"):
         resolve_llama_server()
@@ -607,10 +608,10 @@ def test_installing_the_cpu_pack_on_an_unserved_gpu_host_names_the_vendor(
 
 @pytest.mark.parametrize(
     "vendors",
-    [frozenset(), frozenset({0x10DE}), frozenset({0x1AF4})],
-    ids=["none", "nvidia", "other"],
+    [frozenset(), frozenset({0x1AF4})],
+    ids=["none", "other"],
 )
-def test_a_host_with_no_amd_or_intel_gpu_installs_the_cpu_pack_silently(
+def test_a_host_with_no_known_gpu_installs_the_cpu_pack_silently(
     vendors: frozenset[int],
     fetched: list[str],
     monkeypatch: pytest.MonkeyPatch,
@@ -654,7 +655,7 @@ def test_a_host_with_no_pack_is_refused_before_any_warning(
     _host_with_vendors(monkeypatch, frozenset({0x1002}), machine="aarch64")
     with (
         caplog.at_level("WARNING", logger=first_use.__name__),
-        pytest.raises(first_use.PackNotPublishedError, match="not published yet"),
+        pytest.raises(first_use.PackNotPublishedError, match="has no engine for this"),
     ):
         first_use.install_pack()
     assert caplog.records == []
@@ -701,7 +702,7 @@ def test_a_wheel_that_is_not_a_zip_is_refused_by_name(
     broken = tmp_path / "broken.whl"
     broken.write_bytes(b"not a zip")
     publish(monkeypatch, hashlib.sha256(broken.read_bytes()).hexdigest())
-    with pytest.raises(engine_service.EngineRefusedError, match="was not installed"):
+    with pytest.raises(engine_service.EngineRefusedError, match="cannot be unpacked"):
         engine_service.install(EngineName.LLAMA.value, broken)
 
 
@@ -1048,10 +1049,7 @@ def test_the_install_checks_the_wheel_against_the_digest_of_the_host_cell(
 def _publish_new_pack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
     """Publish a pack of the same version with other bytes; the fake download now serves it."""
     wheel = tmp_path / "pack" / "llama.whl"
-    others = [program(f"bin/{tool}") for tool in ("llama-swap", "gguf-parser")]
-    sha = make_archive(
-        wheel, tool="llama-server", extra=[*others, Member("lib/libggml-base.so", "newer lib")]
-    )
+    sha = make_pack(wheel, library="newer lib")
     publish(monkeypatch, sha)
     return sha
 
@@ -1177,3 +1175,197 @@ def test_a_pack_with_no_published_digest_is_not_named(
     monkeypatch.setattr(engine_manifest, "MANIFESTS", {})
     assert _llama_differs() == [False]
     assert engine_service.engine_list().notice is None
+
+
+@pytest.mark.parametrize(
+    ("release", "package_step"),
+    [
+        ({"ID": "arch"}, " Install the package libxml2-legacy (sudo pacman -S libxml2-legacy)."),
+        ({"ID": "ubuntu", "ID_LIKE": "debian"}, ""),
+        (None, ""),
+    ],
+    ids=["arch", "ubuntu", "no-release-file"],
+)
+def test_the_llama_cpp_install_names_a_missing_library(
+    release: dict[str, str] | None,
+    package_step: str,
+    fetched,
+    released,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def os_release() -> dict[str, str]:
+        if release is None:
+            raise OSError("no os-release file")
+        return release
+
+    monkeypatch.setattr(engine_diagnostics.platform, "freedesktop_os_release", os_release)
+    monkeypatch.setattr(
+        engine_diagnostics,
+        "ldd_output",
+        lambda _binary, _env: "\tlibxml2.so.2 => not found\n",
+    )
+
+    result = CliRunner().invoke(cli_app, ["engine", "install", "llama.cpp"])
+
+    assert result.exit_code == 0, result.output
+    sentence = "This computer does not have the library libxml2.so.2, which the engine needs."
+    assert f"{sentence}{package_step}" in " ".join(result.output.split())
+
+
+def test_the_libraries_are_read_on_linux_only(
+    fetched, released, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built = engine_service.install(EngineName.LLAMA.value)
+    windows = collect(system="Windows", machine="AMD64", cpu_info={}, nvidia=None)
+    monkeypatch.setattr(runnable, "session_host", lambda: windows)
+    monkeypatch.setattr(
+        engine_diagnostics, "ldd_output", lambda _binary, _env: "\tmsys.dll => not found\n"
+    )
+
+    assert engine_service._missing_library_note(LLAMA, built) == built
+
+
+def test_an_install_with_every_library_adds_no_note(
+    fetched, released, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        engine_diagnostics, "ldd_output", lambda _binary, _env: "\tlibc.so.6 => /l (0x1)\n"
+    )
+    assert engine_service.install(EngineName.LLAMA.value).note == ""
+
+
+def _nvidia_host(
+    monkeypatch: pytest.MonkeyPatch, system: str = "Linux", machine: str = "x86_64"
+) -> None:
+    facts = {
+        "driver": "550.135",
+        "cuda_driver": 12040,
+        "gpus": [{"name": "card0", "cc": [8, 9]}],
+    }
+    host = collect(system=system, machine=machine, cpu_info={"flags": ["avx2"]}, nvidia=facts)
+    monkeypatch.setattr(runnable, "session_host", lambda: host)
+    monkeypatch.setattr(engine_service, "refresh_session_host", lambda: host)
+
+
+@pytest.mark.parametrize(
+    ("system", "machine", "computer"),
+    [("Linux", "x86_64", "linux-x86_64"), ("Windows", "AMD64", "windows-x86_64")],
+)
+def test_the_archive_of_another_build_is_named_and_not_called_damaged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, system: str, machine: str, computer: str
+) -> None:
+    _nvidia_host(monkeypatch, system, machine)
+    vulkan = tmp_path / "vulkan.tar.gz"
+    vulkan_sha = make_pack(vulkan, f"{computer}-vulkan")
+    other = pack_row(EngineName.LLAMA, _PACK_VERSION, f"{computer}-vulkan")
+    cuda = pack_row(EngineName.LLAMA, _PACK_VERSION, f"{computer}-cuda")
+    publish_table(monkeypatch, cuda, "a" * 64)
+    rows = [{**cuda, "sha256": "a" * 64, "size": 1}, {**other, "sha256": vulkan_sha, "size": 1}]
+    monkeypatch.setattr(engine_store, "read_record", lambda: rows)
+
+    result = CliRunner().invoke(
+        cli_app, ["engine", "install", "llama.cpp", "--archive", str(vulkan)]
+    )
+
+    assert result.exit_code != 0
+    text = "".join(result.output.split())
+    name = cuda["url"].rsplit("/", 1)[1]
+    assert f"isthellama.cpp{_PACK_VERSION}packfor{computer}-vulkan." in text
+    assert f"Thiscomputertakesthellama.cpppackfor{computer}-cuda:download{name}from" in text
+    assert "".join(str(vulkan).split()) in text
+    assert "Orremoveit" not in text
+    assert "doesnotmatch" not in text
+    assert "againfrom" not in text
+    assert EngineStore(engines_root(cfg.models_dir)).installed() == []
+
+
+def _recorded_cuda_pack(monkeypatch: pytest.MonkeyPatch, path: Path) -> str:
+    """Publish the CUDA pack at *path* and record its row; return the release file name."""
+    _nvidia_host(monkeypatch)
+    sha = make_pack(path, "linux-x86_64-cuda")
+    row = pack_row(EngineName.LLAMA, _PACK_VERSION, "linux-x86_64-cuda")
+    publish_table(monkeypatch, row, sha)
+    monkeypatch.setattr(engine_store, "read_record", lambda: [{**row, "sha256": sha, "size": 1}])
+    return str(row["url"]).rsplit("/", 1)[1]
+
+
+def test_the_recorded_pack_of_this_computer_installs_from_an_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pack = tmp_path / f"cuda{PACK_SUFFIX}"
+    _recorded_cuda_pack(monkeypatch, pack)
+
+    engine_service.install(EngineName.LLAMA.value, archive=pack)
+
+    assert len(EngineStore(engines_root(cfg.models_dir)).installed()) == 1
+
+
+def test_the_recorded_pack_of_this_computer_installs_from_the_packs_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pack = tmp_path / f"cuda{PACK_SUFFIX}"
+    name = _recorded_cuda_pack(monkeypatch, pack)
+    folder = engines_root(cfg.models_dir) / "packs"
+    folder.mkdir(parents=True)
+    (folder / name).write_bytes(pack.read_bytes())
+
+    engine_service.install(EngineName.LLAMA.value)
+
+    assert len(EngineStore(engines_root(cfg.models_dir)).installed()) == 1
+
+
+@pytest.mark.parametrize(
+    ("engine", "version", "cell"),
+    [
+        (EngineName.LLAMA, _PACK_VERSION, "linux-x86_64-vulkan"),
+        (EngineName.TEI, "1.9.4", "linux-x86_64-cuda"),
+    ],
+)
+def test_a_wrong_file_in_the_packs_folder_is_named_with_the_step_that_removes_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    engine: EngineName,
+    version: str,
+    cell: str,
+) -> None:
+    name = _recorded_cuda_pack(monkeypatch, tmp_path / f"cuda{PACK_SUFFIX}")
+    folder = engines_root(cfg.models_dir) / "packs"
+    folder.mkdir(parents=True)
+    wrong = folder / name
+    wrong.write_bytes(b"the pack of another build")
+    rows = engine_store.read_record()
+    other = {**pack_row(engine, version, cell), "size": 1}
+    other["sha256"] = hashlib.sha256(wrong.read_bytes()).hexdigest()
+    monkeypatch.setattr(engine_store, "read_record", lambda: [*rows, other])
+
+    with pytest.raises(engine_service.EngineRefusedError) as refused:
+        engine_service.install(EngineName.LLAMA.value)
+
+    text = str(refused.value)
+    assert f"The file {wrong} is the {engine} {version} pack for {cell}." in text
+    assert f"This computer takes the llama.cpp pack for linux-x86_64-cuda: download {name}" in text
+    assert text.endswith(f"Or remove it from {folder} to download it.")
+
+
+@pytest.mark.parametrize(("system", "machine"), [("Windows", "ARM64"), ("Linux", "aarch64")])
+def test_a_computer_with_no_engine_is_told_so_and_what_works(
+    system: str, machine: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = collect(system=system, machine=machine, cpu_info={}, nvidia=None)
+    monkeypatch.setattr(runnable, "session_host", lambda: host)
+    monkeypatch.setattr(engine_service, "refresh_session_host", lambda: host)
+
+    with pytest.raises(engine_service.EngineRefusedError) as refused:
+        engine_service.install(EngineName.LLAMA.value)
+    with pytest.raises(ProviderError) as launched:
+        resolve_llama_server()
+
+    text = str(refused.value)
+    assert text.startswith("lilbee has no engine for this computer.")
+    assert "a model server on another computer or a hosted provider" in text
+    assert "LILBEE_OLLAMA_BASE_URL" in text
+    assert str(launched.value) == f"llama-server binary not found. {text}"
+    for bundled in (True, False):
+        assert engine_install_hint(bundled) == text
+    for useless in ("brew", "npm", "lilbee engine install", "not published yet"):
+        assert useless not in str(launched.value)

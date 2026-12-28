@@ -18,9 +18,8 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
-import yaml
 
-from tests._pack_workflow import pack_cells, pack_workflow
+from tests._pack_cells import pack_cells
 from tests._pe_fixture import pe_file
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools" / "wheel-build"
@@ -1080,8 +1079,6 @@ def test_the_pack_names_the_cuda_eula_in_the_licence_expression_of_a_cuda_cell(
 
 
 def test_the_pack_has_a_cuda_stage() -> None:
-    job = yaml.safe_load(pack_workflow().read_text(encoding="utf-8"))["jobs"]["mistralrs"]
-    assert job["steps"]
     pack = (TOOLS / "pack_mistralrs.sh").read_text(encoding="utf-8")
     check = (TOOLS / "check_mistralrs_pack.sh").read_text(encoding="utf-8")
     for word in ("add_cuda_notices", "NCCL_TAG", "LicenseRef-NVIDIA-CUDA-EULA"):

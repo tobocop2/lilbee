@@ -90,10 +90,56 @@ _DEFAULT_THEME = "rose-pine"  # muted, low-glare; easier on the eyes than the wa
 _CHAT_SCREEN_NAME = "chat"
 # Keys that do nothing useful over the startup gate, so the footer does not offer them.
 _GATE_BLOCKED_ACTIONS = frozenset(
-    {"run_sync", "toggle_fleet", "toggle_sessions", "nav_prev", "nav_next", "push_help"}
+    {
+        "run_sync",
+        "toggle_fleet",
+        "toggle_sessions",
+        "nav_prev",
+        "nav_next",
+        "jump_view",
+        "push_help",
+    }
 )
 # Textual's default screen, then the current view; anything higher is pushed over the view.
 _VIEW_DEPTH = 2
+# Under this width the number key hint cuts another hint off the footer row.
+_JUMP_HINT_MIN_WIDTH = 120
+# One key per tab: alt and the number the tab shows.
+_JUMP_KEYS = tuple(f"alt+{number}" for number in range(1, len(msg.ALL_NAV_VIEWS) + 1))
+# The same keys on a terminal without the kitty keyboard protocol: macOS types these characters
+# for Option+1 to Option+8, and Textual reads ESC+number as them.
+_OPTION_CHARACTERS = "¡™£¢∞§¶•"
+
+
+def _jump_bindings() -> list[Binding]:
+    """Bindings for each tab number; the footer and the key panel show one entry for all."""
+    # A text field types the Option characters, because they are text.
+    characters = [
+        Binding(
+            character, f"jump_view({number})", msg.NAV_JUMP_DESCRIPTION, show=False, system=True
+        )
+        for number, character in enumerate(_OPTION_CHARACTERS, start=1)
+    ]
+    # The footer entry comes first for its key: where check_action drops it, the key panel
+    # still lists the unshown binding after it.
+    hint = Binding(
+        _JUMP_KEYS[0],
+        "jump_view(1, True)",
+        msg.NAV_JUMP_DESCRIPTION,
+        key_display=msg.NAV_JUMP_KEYS,
+    )
+    numbers = [
+        Binding(
+            key,
+            f"jump_view({number})",
+            msg.NAV_JUMP_DESCRIPTION,
+            show=False,
+            system=number != 1,
+            key_display=msg.NAV_JUMP_KEYS,
+        )
+        for number, key in enumerate(_JUMP_KEYS, start=1)
+    ]
+    return [*characters, hint, *numbers]
 
 
 class TypeAheadKey(StrEnum):
@@ -166,7 +212,7 @@ _VIEW_FACTORIES: dict[str, Callable[[], Screen]] = {
     msg.CATALOG_VIEW: _make_catalog,
     "Status": _make_status,
     "Settings": _make_settings,
-    "Tasks": _make_tasks,
+    msg.TASKS_VIEW: _make_tasks,
     "Wiki": _make_wiki,
     "Fleet": _make_fleet,
     "Sessions": _make_sessions,
@@ -200,16 +246,19 @@ class LilbeeApp(App[None]):
 
     TITLE = "lilbee"
     CSS_PATH = Path(__file__).parent / "app.tcss"
+    TAB_CSS_PATH = Path(__file__).parent / "widgets" / "tab_strip.tcss"
     # Restates Textual's own block-based borders in box-drawing. Loaded only
     # where the terminal needs it; see __init__.
     SAFE_CSS_PATH = Path(__file__).parent / "app_safe.tcss"
     ENABLE_COMMAND_PALETTE = True
-    # Under 100 columns a screen gets "-narrow" and from 100 to 119 "-medium"; app.tcss shortens
-    # the tab strip by either class. Other screens read only "-narrow".
+    # Under 100 columns a screen gets "-narrow" and from 100 to 119 "-medium"; the tab strips
+    # take less padding by either class. Other screens read only "-narrow".
     HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (100, "-medium"), (120, "-wide")]  # noqa: RUF012
+    # Under 30 rows the tab strips drop their raised edge and give the row to the page.
+    VERTICAL_BREAKPOINTS = [(0, "-short"), (30, "-tall")]  # noqa: RUF012
     COMMANDS = {LilbeeCommandProvider}  # noqa: RUF012
 
-    # The app row is [ and ] to move between views, plus Help and Quit. Every
+    # The app row is [ and ] and alt+number to move between views, plus Help and Quit. Every
     # other app key is help-panel only, which lists every non-system binding whatever
     # its ``show``. A group may hold one action pressed in two directions, where
     # a single label still tells the whole truth, and never keys that do
@@ -240,6 +289,7 @@ class LilbeeApp(App[None]):
         # something the tab strip cannot, and nothing else on screen says so.
         Binding("ctrl+g", "toggle_fleet", "Fleet", show=True, priority=True),
         Binding("ctrl+o", "toggle_sessions", "Sessions", show=True, priority=True),
+        *_jump_bindings(),
         # priority=True so a focused TextArea cannot swallow the bracket
         # under stress (multi-key send-keys etc.); type literal brackets
         # via Shift+[ / Shift+] which produce { / } and bypass these.
@@ -298,7 +348,7 @@ class LilbeeApp(App[None]):
         self._eight_bit_filter = (
             EightBitPalette() if needs_eight_bit(color_system, term_program) else None
         )
-        css: list[str | PurePath] = [self.CSS_PATH]
+        css: list[str | PurePath] = [self.CSS_PATH, self.TAB_CSS_PATH]
         if self._plain_glyphs:
             css.append(self.SAFE_CSS_PATH)
         super().__init__(css_path=css)
@@ -620,8 +670,10 @@ class LilbeeApp(App[None]):
 
         event = message.event
         self.task_bar.show_library_upgrade(event)
-        if isinstance(self.screen, StartupGate):
-            self.screen.show_library_upgrade(event)
+        # The whole stack: a gate under another screen still redraws the time until told to stop.
+        for screen in self.screen_stack:
+            if isinstance(screen, StartupGate):
+                screen.show_library_upgrade(event)
         if event.phase is UpgradePhase.DONE:
             self.notify(event.text, timeout=_UPGRADE_DONE_TOAST_S)
         elif event.phase is UpgradePhase.FAILED:
@@ -1026,11 +1078,9 @@ class LilbeeApp(App[None]):
 
         screen = self.screen
         if isinstance(screen, ChatScreen) and screen.streaming and not screen.stopping:
-            # The turn sets its stop flag first, then severs the stream.
             screen.action_cancel_stream()
             self.notify(msg.APP_QUIT_AGAIN_HINT)
             return
-        get_services().cancel_inference()
         # A quit asks nothing: a rebuild the Settings edits need is named in the terminal.
         settings = self.settings_screen()
         self.exit(message=settings.leave() if settings is not None else None)
@@ -1171,6 +1221,9 @@ class LilbeeApp(App[None]):
             return
         raise SkipAction()
 
+    def on_resize(self) -> None:
+        self.refresh_bindings()
+
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         """Hide the letter view-keys from the footer while a text input is focused.
 
@@ -1191,6 +1244,8 @@ class LilbeeApp(App[None]):
             and isinstance(self.focused, (Input, TextArea))
         ):
             return False
+        if action == "jump_view" and len(parameters) > 1:
+            return self.size.width >= _JUMP_HINT_MIN_WIDTH
         # Nothing to jump to when Chat is already the active view. [ and ] are
         # priority bindings, which run before a modal screen's own handling, so
         # over a dialog they would switch views and close it with no answer. While
@@ -1209,9 +1264,9 @@ class LilbeeApp(App[None]):
         # DRAWER is not that case: the key closes it, and the drawer contains the
         # very widget these predicates look for, so testing the panel alone
         # disabled the key that closes the drawer.
-        if action == "toggle_fleet" and self._toggle_fleet_is_noop():
-            return False
-        if action == "toggle_sessions" and self._toggle_sessions_is_noop():
+        if (action == "toggle_fleet" and self._toggle_fleet_is_noop()) or (
+            action == "toggle_sessions" and self._toggle_sessions_is_noop()
+        ):
             return False
         return super().check_action(action, parameters)
 
@@ -1233,7 +1288,7 @@ class LilbeeApp(App[None]):
 
     def action_open_tasks(self) -> None:
         """Jump to the Task Center screen (t key)."""
-        self.switch_view("Tasks")
+        self.switch_view(msg.TASKS_VIEW)
 
     def action_open_catalog(self) -> None:
         """Jump to the model catalog (m key)."""
@@ -1469,6 +1524,13 @@ class LilbeeApp(App[None]):
         view_names = msg.get_nav_views()
         current_idx = view_names.index(self.active_view)
         self.switch_view(view_names[(current_idx - 1) % len(view_names)])
+
+    def action_jump_view(self, number: int, hint: bool = False) -> None:
+        """Open the view whose tab shows *number*; *hint* marks the footer's binding."""
+        views = msg.get_nav_views()
+        if number > len(views):
+            return
+        self.switch_view(views[number - 1])
 
     def action_nav_next(self) -> None:
         """Navigate to next view (] key)."""

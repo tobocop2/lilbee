@@ -10,7 +10,7 @@ import stat
 import sys
 import tarfile
 import zipfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
 from enum import StrEnum
@@ -65,9 +65,17 @@ _ZIP_TYPES = {
 }
 
 
-def pack_json(licence: str | None = "MIT") -> Member:
-    """The ``pack.json`` of a pack; *licence* ``None`` states no licence."""
+_IDENTITY = ("engine", "version", "build", "platform", "min_os", "backend")
+
+
+def pack_json(licence: str | None = "MIT", row: Mapping[str, object] | None = None) -> Member:
+    """The ``pack.json`` of a pack; *licence* ``None`` states no licence.
+
+    With *row*, the pack states the release that the pack list row describes.
+    """
     document: dict[str, object] = {"schema": 1}
+    if row is not None:
+        document.update({name: row[name] for name in _IDENTITY})
     if licence is not None:
         document["license"] = licence
     return Member("pack.json", json.dumps(document))
@@ -122,7 +130,8 @@ def make_pack(
     body: bytes | str = "#!/bin/sh\n",
     extra: Sequence[Member] = (),
     form: Form | None = None,
+    row: Mapping[str, object] | None = None,
 ) -> str:
     """A pack with the server *tool* in ``bin/`` and the *extra* members; return its sha256."""
-    members = [program(f"bin/{tool}", body), *extra, pack_json(licence)]
+    members = [program(f"bin/{tool}", body), *extra, pack_json(licence, row)]
     return write_archive(path, members, form)

@@ -11,6 +11,7 @@ from litestar import Request, Router, post
 from litestar.background_tasks import BackgroundTask
 from litestar.exceptions import (
     ClientException,
+    HTTPException,
     NotAuthorizedException,
     ValidationException,
 )
@@ -58,6 +59,7 @@ from lilbee.server.chat_dispatch.dispatch import (
     resolve_counted_model,
 )
 from lilbee.server.chat_dispatch.image_ingest import schedule_image_ingest
+from lilbee.server.disconnect import until_client_leaves
 from lilbee.server.handlers.sse import SSE_MEDIA_TYPE
 from lilbee.server.validation_format import body_read_handler, format_validation
 
@@ -121,7 +123,7 @@ async def messages_endpoint(request: Request, data: MessagesRequest) -> Response
             background=BackgroundTask(guard.release),
             headers=images_dropped_response_headers(req),
         )
-    return await _run_non_stream(req, guard, canonical_model=resolved_model, mode=mode)
+    return await _run_non_stream(request, req, guard, canonical_model=resolved_model, mode=mode)
 
 
 @post("/v1/messages/count_tokens", status_code=200, before_request=_auth_before_request)
@@ -191,6 +193,7 @@ def _classified_error_response(exc: Exception) -> Response:
 
 
 async def _run_non_stream(
+    request: Request,
     req: CanonicalChatRequest,
     guard: ChatSlotGuard,
     *,
@@ -199,7 +202,14 @@ async def _run_non_stream(
 ) -> Response:
     """Dispatch a non-streaming chat call, translating errors to the envelope."""
     try:
-        resp = await asyncio.to_thread(dispatch_chat, req, canonical_model=canonical_model)
+        resp = await until_client_leaves(
+            request,
+            lambda left: asyncio.to_thread(
+                dispatch_chat, req, canonical_model=canonical_model, cancel=left
+            ),
+        )
+    except HTTPException:
+        raise
     except Exception as exc:
         return _classified_error_response(exc)
     finally:

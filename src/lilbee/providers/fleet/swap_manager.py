@@ -69,6 +69,7 @@ from lilbee.providers.fleet.swap_config import (
     PORT_FLAG,
     ROUTER_FLOOR,
     build_swap_config,
+    cold_load_wait_s,
     health_check_timeout_s,
 )
 from lilbee.providers.roles import WorkerRole
@@ -407,6 +408,8 @@ class SwapManager:
         # True when this manager uses an engine another process built: it then
         # never writes state, never reaps, and never signals engine processes.
         self._bound = False
+        # The record of the bound engine, None when its process could not be read at the bind.
+        self._bound_record: SwapState | None = None
         # When this builder first saw a member ready; persisted so a binder can
         # tell an idle-unloaded engine from one whose first load never finished.
         self._ready_at: float | None = None
@@ -935,8 +938,10 @@ class SwapManager:
 
     @property
     def running(self) -> bool:
-        """Whether this manager currently has a spawned llama-swap process."""
-        return self._proc is not None
+        """Whether the llama-swap process it spawned, or the bound one, still runs; no HTTP."""
+        if self._bound:
+            return self._bound_record is None or _is_live_llama_swap(self._bound_record)
+        return self._proc is not None and not self._exited()
 
     @property
     def bound(self) -> bool:
@@ -959,6 +964,7 @@ class SwapManager:
             return False
         self._launches_payload = [dict(launch) for launch in state.launches]
         self._bound = True
+        self._bound_record = state if _is_live_llama_swap(state) else None
         return True
 
     def _proxy_answers(self) -> bool:
@@ -1360,6 +1366,14 @@ def ready_model_ids(payload: Any) -> set[str]:
     return _models_in_state(payload[_KEY_RUNNING], _STATE_READY)
 
 
+def starting_model_ids(payload: Any) -> set[str]:
+    """The model ids that a decoded ``/running`` body lists as starting.
+
+    Raises KeyError, TypeError or AttributeError for a body of another shape.
+    """
+    return _models_in_state(payload[_KEY_RUNNING], _STATE_STARTING)
+
+
 def _models_in_state(listing: list[dict], wanted: str) -> set[str]:
     """The model ids that the ``running`` entries *listing* give in the state *wanted*."""
     return {entry[_KEY_MODEL] for entry in listing if entry.get(_KEY_STATE) == wanted}
@@ -1422,11 +1436,15 @@ def start_limit_s(state: SwapState) -> float:
     The slowest member's cold-load ceiling (llama-swap's own health-check timeout)
     plus the window the builder gets to bring the proxy up before it warms.
     """
+    return health_check_timeout_s(_recorded(state)) + state.peer_wait_s + _BOOT_TIMEOUT_S
+
+
+def _recorded(state: SwapState) -> list[InstanceLaunch]:
+    """The launches that *state* records; none when one has a foreign shape."""
     try:
-        launches = [InstanceLaunch.from_state(item) for item in state.launches]
+        return [InstanceLaunch.from_state(item) for item in state.launches]
     except (KeyError, TypeError, ValueError):
-        launches = []
-    return health_check_timeout_s(launches) + state.peer_wait_s + _BOOT_TIMEOUT_S
+        return []
 
 
 def _engine_age_s(state: SwapState, now: float) -> float | None:
@@ -1457,7 +1475,8 @@ def _unloaded_readiness(state: SwapState, now: float) -> EngineReadiness:
     if state.ready_at is not None:
         return EngineReadiness.IDLE
     age = _engine_age_s(state, now)
-    if age is None or age < start_limit_s(state):
+    # A load in progress or in wait for a card reads as starting, so no start ceiling applies.
+    if age is None or age < cold_load_wait_s(_recorded(state)) + _BOOT_TIMEOUT_S:
         return EngineReadiness.IDLE
     return EngineReadiness.FAILED
 

@@ -30,6 +30,8 @@ from typing import BinaryIO
 
 import httpx
 
+from lilbee._hub_load import hub_load
+
 log = logging.getLogger(__name__)
 
 GGUF_HEADER_PROBE_BYTES = 65536
@@ -40,7 +42,7 @@ GGUF_TYPE_KEY = "general.type"
 # ``general.type`` values that name something other than loadable model weights.
 # A file that omits the key predates it and counts as a model, so the check only
 # rejects a file whose header says outright that it is not one.
-NON_MODEL_GGUF_TYPES = frozenset({"mmproj", "adapter"})
+NON_MODEL_GGUF_TYPES = frozenset({"mmproj", "adapter", "imatrix"})
 
 _PROBE_TIMEOUT_S = 10.0
 
@@ -68,7 +70,7 @@ class GgufHeader:
 
     @property
     def is_model(self) -> bool:
-        """True unless the header identifies the file as a projector or adapter."""
+        """True unless the header says the file holds no model weights."""
         return self.file_type not in NON_MODEL_GGUF_TYPES
 
 
@@ -77,6 +79,11 @@ def header_layout(header: GgufHeader) -> ExpertLayout:
     if not header.architecture:
         return ExpertLayout.UNKNOWN
     return ExpertLayout.SPARSE if header.expert_count > 0 else ExpertLayout.DENSE
+
+
+def hub_address_problem() -> str:
+    """Why no request can go to the Hub address: the refused setting, else the general text."""
+    return hub_load.refusal or BAD_HUB_ADDRESS
 
 
 def is_web_address(url: str) -> bool:
@@ -102,13 +109,22 @@ def probe_header(blob_url: str) -> GgufHeader:
             )
         except (httpx.InvalidURL, httpx.UnsupportedProtocol, ValueError):
             # The blob URL is built from HF_ENDPOINT, the user's own setting.
-            log.warning("Cannot read the model header: %s", BAD_HUB_ADDRESS)
+            log.warning("Cannot read the model header: %s", hub_address_problem())
             return GgufHeader()
         if resp.status_code >= HTTPStatus.BAD_REQUEST:
             return GgufHeader()
         return _parse_header(resp.content)
     except httpx.HTTPError as exc:
         log.debug("GGUF header probe failed for %s: %s", blob_url, exc)
+        return GgufHeader()
+
+
+def local_header(path: Path) -> GgufHeader:
+    """The identifying header fields of a GGUF file on disk, read without the parser program."""
+    try:
+        with open(path, "rb") as handle:
+            return _parse_header(handle.read(GGUF_HEADER_PROBE_BYTES))
+    except OSError:
         return GgufHeader()
 
 

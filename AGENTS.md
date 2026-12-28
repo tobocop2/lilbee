@@ -612,6 +612,10 @@ closure. These rules exist because each one shipped a broken artifact once.
   the "test passes but covers nothing" smell applied to a binary — it does not
   count as verification, and nothing marks a tag latest without a green
   `verify-release` run. That workflow promotes the tag itself as its last job.
+- **Every required cell runs a new user's first answer.** `scripts/release_new_user_run.sh`
+  drives the built executable by keys, with the models that the app recommends first
+  (`tests/e2e/scenarios/new_user.toml`). It reads the live Hub and runs before the asset
+  attaches, so a failure stops the release. The navigation keys of the run are in that file.
 - **Never `continue-on-error` a smoke or correctness gate.** A swallowed gate is
   how the broken macOS bundle shipped. Skip a gate that genuinely can't run in
   an environment (GPU-driver backends link `libcuda.so.1` / `libamdhip64.so`

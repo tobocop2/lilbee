@@ -86,6 +86,7 @@ scripts/*
 !scripts/write_release_sums.sh
 !scripts/release_required_assets.sh
 !scripts/release_plan_cells.sh
+!scripts/release_new_user_run.sh
 !scripts/release_dropped_cells.sh
 !scripts/resolve_rc_run.sh
 !scripts/channel_asset_blockers.sh
@@ -106,6 +107,7 @@ scripts/*
 !scripts/open_pack_list_pr.sh
 !scripts/own_pr.sh
 !scripts/check_shards.py
+!scripts/tessdata.py
 !scripts/show_hang_dumps.sh
 !scripts/qa/
 scripts/qa/*

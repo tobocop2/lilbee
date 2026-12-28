@@ -1,8 +1,8 @@
-"""Refuse an engine pack that ``lilbee engine install`` refuses, with the checks of the install.
+"""Refuse an engine pack that ``lilbee engine install`` refuses, with the function of the install.
 
 Usage:
   check_pack_licences.py terms PLAN   screen the licence that each planned cell declares
-  check_pack_licences.py archives DIR run the archive check of the install on each pack in DIR
+  check_pack_licences.py archives DIR check and unpack each pack in DIR as the install does
 
 The build workflow of the engine-packs repository runs this file from the lilbee tag that it builds.
 PLAN is the JSON that its scripts/plan.sh prints: the cells of each engine. A cell that declares
@@ -12,8 +12,8 @@ build, and the archive check reads them.
 
 The archive check reads each ``.tar.gz`` and ``.zip`` file in DIR with a lock of the engine,
 version, platform and backend that its ``pack.json`` states, and the tool and the libraries that the
-shipped adapter of the engine gives. It refuses a pack of an engine that lilbee ships no
-adapter for.
+shipped adapter of the engine gives. It unpacks one pack at a time into a temporary folder and
+removes it before the next. It refuses a pack of an engine that lilbee ships no adapter for.
 
 Each refusal prints one line that names the cell or the pack and the reason. The exit is 1 when
 anything is refused.
@@ -24,19 +24,20 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from lilbee.providers.fleet.engine_archive import UNREADABLE_ARCHIVE, members
+from lilbee.providers.fleet.engine_archive import DAMAGED_ARCHIVE, members
 from lilbee.providers.fleet.engine_store import (
     NOTICE_RULES,
     PACK_FILE,
     LicenceRefusedError,
     PinLock,
     UnsafeArchiveError,
-    check_archive,
     licence_permitted,
+    unpack_pack,
 )
 from lilbee.providers.fleet.engines.choice import shipped_adapter
 from lilbee.providers.fleet.host_caps import HostOS
@@ -91,11 +92,12 @@ def refused_archives(folder: Path) -> list[str]:
     refused = []
     for pack in packs:
         try:
-            check_archive(archive_lock(pack), pack)
+            with tempfile.TemporaryDirectory() as scratch:
+                unpack_pack(archive_lock(pack), pack, Path(scratch) / "pack", pack.name)
         except (PackRefusedError, LicenceRefusedError, UnsafeArchiveError) as exc:
             refused.append(f"{pack.name}: {exc}")
-        except UNREADABLE_ARCHIVE as exc:
-            refused.append(f"{pack.name}: cannot be read: {exc}")
+        except (OSError, *DAMAGED_ARCHIVE) as exc:
+            refused.append(f"{pack.name}: could not be checked: {exc}")
     return refused
 
 
@@ -105,7 +107,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("terms", help="screen the licence of each planned cell").add_argument(
         "plan", type=Path
     )
-    sub.add_parser("archives", help="run the archive check of the install").add_argument(
+    sub.add_parser("archives", help="check and unpack each pack as the install does").add_argument(
         "folder", type=Path
     )
     args = parser.parse_args(argv)

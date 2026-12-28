@@ -133,8 +133,8 @@ from lilbee.providers.windowing import (
     fit_chat_window,
     shorter_window,
 )
-from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
-from lilbee.runtime.daemon_call import DaemonCall
+from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError, stop_if_set
+from lilbee.runtime.daemon_call import DaemonCall, call_unless_stopped
 from lilbee.runtime.engine_lock import (
     ENGINE_DIR_ENV,
     DeferringLock,
@@ -170,6 +170,9 @@ _RELOAD_GAP_WAIT_S = _FLEET_WAIT_S
 # Longest a thread waits for the lock on the engine holds. A holder can wait once for the
 # user lock files, whose own limit is shorter.
 _HOLDS_LIMIT_S = 30.0
+
+# The thread that opens a chat request which can be stopped.
+_CHAT_THREAD = "lilbee-chat-open"
 
 # How often a reload drain looks at the shutdown latch.
 _DRAIN_POLL_S = 0.25
@@ -836,6 +839,8 @@ class _PlannedFleet(NamedTuple):
     engines: Mapping[WorkerRole, EngineAdapter]
     peers: _PeerLoads
     """The engines of the other instances, read before the memory."""
+    reading: planning.PlanReading
+    """The devices and the free memory that the plan was sized for."""
 
 
 def _live_cover(
@@ -2171,7 +2176,9 @@ class FleetProvider:
 
         *roles* are the roles the caller needs; the plan covers the roles asked for so
         far and no other. A role asked for while the fleet is up, or while its build
-        runs, wants one replan, which restarts only the groups that moved.
+        runs, wants one replan, which restarts only the groups that moved. A group whose
+        llama-swap stopped on its own leaves the fleet here, so a caller that needs one
+        of its roles wants the same replan, or a build when no group is left.
 
         Returns whether any role group is running afterwards; ``False`` when no
         role is configured and installed (nothing to serve), leaving no process
@@ -2182,6 +2189,7 @@ class FleetProvider:
         *bounded* caps the wait at ``_FLEET_WAIT_S``; only a daemon thread waits longer.
         """
         with self._lock:
+            self._drop_stopped_groups()
             new = set(roles) - self._asked_roles
             self._asked_roles |= new
             # A role that a group already serves, or that has no model, needs no plan.
@@ -2333,9 +2341,7 @@ class FleetProvider:
         self._build_wanted = False
         self._forced_roles.clear()
         if failure is not None:
-            # A no-op for a running group, so a live engine is never abandoned unstopped.
-            for group in [g for g, swap in self._swaps.items() if not swap.running]:
-                self._drop_group(group)
+            self._drop_stopped_groups()
         self._reload_failed = failure is not None
 
     def _acquire_engine(self, config_root: Path) -> bool:
@@ -2940,14 +2946,14 @@ class FleetProvider:
             engines = self._engines()
             # Read before the memory, so a model that loads in between is charged.
             peers = _peer_loads(self._dirs_of_other_instances())
-            planning.capture_plan_probe(engines)
-            plan = planning.plan_all_launches(engines=engines, roles=roles)
+            reading = planning.capture_plan_probe(engines)
+            plan = planning.plan_all_launches(engines=engines, roles=roles, reading=reading)
         except ProviderError as exc:
             if exc.kind is not ProviderErrorKind.NOT_FOUND:
                 raise
             log.debug("Engine binary unavailable; no swap started")
             return None
-        return _PlannedFleet(plan, origin, engines, peers)
+        return _PlannedFleet(plan, origin, engines, peers, reading)
 
     def _spawn_planned(
         self,
@@ -3013,9 +3019,9 @@ class FleetProvider:
         dirs = self._dirs_of_other_instances()
         if not dirs:
             return None
-        launches, engines = planned.plan.launches, planned.engines
-        short = planning.room_shortfall(launches, planned.peers.unloaded, engines)
-        if short is None or planning.room_shortfall(launches, [], engines) is not None:
+        launches, reading = planned.plan.launches, planned.reading
+        short = planning.room_shortfall(launches, planned.peers.unloaded, reading)
+        if short is None or planning.room_shortfall(launches, [], reading) is not None:
             return short
         now = _peer_loads(dirs)
         if now.loading or now != planned.peers:
@@ -3117,7 +3123,7 @@ class FleetProvider:
             # An engine that reports its own window serves it, not the planned cap, so its
             # warning comes from the health route once the engine is up.
             if role is WorkerRole.EMBED and profile.input_limit_path is None:
-                planning.warn_when_embed_window_below_chunk(role_launches[0])
+                planning.warn_when_embed_window_below_chunk(role_launches[0], engine=engine)
             self._retire_clients(old_clients, old_dir)
         self._reload_done.notify_all()
 
@@ -3170,6 +3176,16 @@ class FleetProvider:
             use.end()
         return swap
 
+    def _drop_stopped_groups(self) -> None:
+        """Forget each group whose llama-swap does not run; the next ask of a role plans it again.
+
+        Caller holds ``self._lock``. A running group is never dropped. The next start in
+        the engine dir stops the servers left behind through their record.
+        """
+        for group in [g for g, swap in self._swaps.items() if not swap.running]:
+            self._asked_roles -= {role for role, g in self._role_group.items() if g is group}
+            self._drop_group(group)
+
     def _role_dir(self, role: WorkerRole) -> Path | None:
         """The engine dir *role*'s group runs in, or None. Caller holds ``self._lock``."""
         group = self._role_group.get(role)
@@ -3218,7 +3234,8 @@ class FleetProvider:
         since exited (detected via ``is_live()``), a one-shot rebuild is attempted
         before raising so a transient llama-swap restart recovers transparently.
         The same rebuild runs for a role whose server a reload stopped and could
-        not start again.
+        not start again. A start that fails while the request waits for it is the answer
+        of the request, so requests at the same moment share one failed start.
         A request that lands while a reload or a build owes the role waits, up to
         ``_RELOAD_GAP_WAIT_S``, until the role has clients or the work will not
         bring the role. Another thread can lose the fleet after the check below
@@ -3226,15 +3243,19 @@ class FleetProvider:
         and the wait once more. A fleet that never started does not.
         """
         had_fleet = self._ensure_fleet((role,))
+        with self._lock:
+            earlier_failure = self._failed_starts.get(role)
         clients = self._owed_clients(role)
         with self._lock:
             swap = self._swap_for(role)
             fleet_is_empty = not self._swaps
-            start_failed = role in self._failed_starts
+            failure = self._failed_starts.get(role)
+        if not clients and failure is not None and failure is not earlier_failure:
+            raise failure
         if not clients and fleet_is_empty and had_fleet:
             self._ensure_fleet((role,))
             clients = self._owed_clients(role)
-        if not clients and (start_failed or (swap is not None and not swap.is_live())):
+        if not clients and (failure is not None or (swap is not None and not swap.is_live())):
             self._rebuild_role(role)
             with self._lock:
                 clients = self._clients.get(role, [])
@@ -3580,6 +3601,14 @@ class FleetProvider:
             return None
         return planning.planned_embed_token_cap(active_config().embedding_model, engine=engine)
 
+    def embed_train_window(self) -> int | None:
+        """The embedding model's window from its metadata; None when it cannot be read."""
+        try:
+            engine = self._engines()[WorkerRole.EMBED]
+        except (ProviderError, KeyError):
+            return None
+        return planning.embed_model_window(active_config().embedding_model, engine=engine)
+
     def reload_notice(self) -> str | None:
         """What is true of the engines while a write is applied or after work failed, else None."""
         with self._lock:
@@ -3596,7 +3625,9 @@ class FleetProvider:
         warnings: list[HealthWarning] = []
         cap = self.embed_token_cap()
         if cap is not None:
-            warning = engine_params.embed_window_warning(cap)
+            config = active_config()
+            size = engine_params.chunk_size_for(self.embed_train_window(), config)
+            warning = engine_params.embed_window_warning(cap, size)
             if warning is not None:
                 warnings.append(warning)
         with self._lock:
@@ -3878,13 +3909,14 @@ class FleetProvider:
                 kind=ProviderErrorKind.BAD_REQUEST,
             )
 
-    def _hold_chat_model(self, model: str | None) -> _ChatHold:
+    def _hold_chat_model(self, model: str | None, cancel: CancelSignal | None = None) -> _ChatHold:
         """Take ``_chat_switch`` with the chat role serving *model*; no model takes no hold.
 
         A request that names no model gets the model served at that moment. A switch
         waits behind a running switch and then for the running chat requests, both
-        within one ``_RELOAD_GAP_WAIT_S``. The hold ends at the request's client
-        reservation, or when the caller releases it.
+        within one ``_RELOAD_GAP_WAIT_S``. A set *cancel* ends the request before its
+        switch starts to load, never during the load. The hold ends at the request's
+        client reservation, or when the caller releases it.
         """
         if not model:
             return _ChatHold(None, self._chat_switch)
@@ -3894,22 +3926,27 @@ class FleetProvider:
             raise ProviderError(_switch_wait_message(wanted), kind=ProviderErrorKind.STARTING)
         hold = _ChatHold(wanted, self._chat_switch)
         try:
-            self._switch_chat_model(wanted, deadline)
+            stop_if_set(cancel)
+            self._switch_chat_model(wanted, deadline, cancel)
         except BaseException:
             hold.release()
             raise
         return hold
 
     @contextmanager
-    def _chat_model_held(self, model: str | None) -> Iterator[_ChatHold]:
+    def _chat_model_held(
+        self, model: str | None, cancel: CancelSignal | None = None
+    ) -> Iterator[_ChatHold]:
         """Hold the chat role on *model* for the block, or until a pick reserves a client."""
-        hold = self._hold_chat_model(model)
+        hold = self._hold_chat_model(model, cancel)
         try:
             yield hold
         finally:
             hold.release()
 
-    def _switch_chat_model(self, wanted: str, deadline: float) -> None:
+    def _switch_chat_model(
+        self, wanted: str, deadline: float, cancel: CancelSignal | None = None
+    ) -> None:
         """Serve *wanted* as the chat model of this run; the caller holds ``_chat_switch``.
 
         The model is a trial until it loaded: the fleet work plans it and the config
@@ -3930,13 +3967,20 @@ class FleetProvider:
             before = self._loaded_chat_model()
             ended = self._after_write.ended = threading.Event()
         try:
-            self._try_chat_model(wanted, previous, writes, deadline)
+            self._try_chat_model(wanted, previous, writes, deadline, cancel)
         finally:
             self._end_chat_switch(before, writes, ended)
 
-    def _try_chat_model(self, wanted: str, previous: str, writes: int, deadline: float) -> None:
+    def _try_chat_model(
+        self,
+        wanted: str,
+        previous: str,
+        writes: int,
+        deadline: float,
+        cancel: CancelSignal | None = None,
+    ) -> None:
         """Load *wanted* as a trial and name it on the config; raises when it is not served."""
-        self._wait_chat_idle(wanted, deadline)
+        self._wait_chat_idle(wanted, deadline, cancel)
         started = time.monotonic()
         trial = _ChatTrial(wanted)
         try:
@@ -4116,7 +4160,9 @@ class FleetProvider:
             with self._lock:
                 self._chat_switching = False
 
-    def _wait_chat_idle(self, wanted: str, deadline: float) -> None:
+    def _wait_chat_idle(
+        self, wanted: str, deadline: float, cancel: CancelSignal | None = None
+    ) -> None:
         """Wait until no chat request runs; the caller holds ``_chat_switch``, so none starts.
 
         Every chat pick takes ``_chat_switch``, so the reload that follows finds no chat
@@ -4125,7 +4171,8 @@ class FleetProvider:
         """
         with self._lock:
             clients = list(self._clients.get(WorkerRole.CHAT, ()))
-        self._drain_clients(clients, deadline)
+        self._drain_clients(clients, deadline, cancel)
+        stop_if_set(cancel)
         if any(client.in_flight for client in clients):
             raise ProviderError(_switch_wait_message(wanted), kind=ProviderErrorKind.STARTING)
 
@@ -4134,7 +4181,9 @@ class FleetProvider:
         launches = self._role_launches(WorkerRole.CHAT)
         return all(canonical_ref(launch.model) == wanted for launch in launches)
 
-    def _chat_pool(self, hold: _ChatHold) -> _LivePool[LlamaServerClient]:
+    def _chat_pool(
+        self, hold: _ChatHold, cancel: CancelSignal | None = None
+    ) -> _LivePool[LlamaServerClient]:
         """The chat pool for the request of *hold*; a pick reserves only on its model.
 
         The first pick ends *hold*. Each pick reads the pool under ``_chat_switch``
@@ -4152,7 +4201,7 @@ class FleetProvider:
             return pool.read() if self._chat_serves(wanted) else ()
 
         def wait() -> None:
-            self._hold_chat_model(wanted).release()
+            self._hold_chat_model(wanted, cancel).release()
             pool.wait()
 
         return _HeldPool(pool.lock, read, wait, hold)
@@ -4168,6 +4217,7 @@ class FleetProvider:
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         internal: bool = False,
+        cancel: CancelSignal | None = None,
     ) -> ChatResult: ...
 
     @overload
@@ -4181,6 +4231,7 @@ class FleetProvider:
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         internal: bool = False,
+        cancel: CancelSignal | None = None,
     ) -> ClosableIterator[ChatStreamItem]: ...
 
     def chat(
@@ -4193,6 +4244,7 @@ class FleetProvider:
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         internal: bool = False,
+        cancel: CancelSignal | None = None,
     ) -> ChatResult | ClosableIterator[ChatStreamItem]:
         """Route a chat turn to the least-busy chat server.
 
@@ -4200,11 +4252,84 @@ class FleetProvider:
         reason); streaming yields :data:`ChatStreamItem` frames. ``--jinja`` on
         the server parses native tool calls, so tool support needs no per-family
         parser here. An *internal* call, one that lilbee makes for itself, gets no
-        default sampling value.
+        default sampling value. A set *cancel* ends this request in any phase; an
+        engine that it started goes on to load.
         """
+
+        def ask() -> ChatResult:
+            return self._open_chat(
+                messages,
+                stream=False,
+                options=options,
+                model=model,
+                tools=tools,
+                tool_choice=tool_choice,
+                internal=internal,
+                cancel=cancel,
+            )
+
+        def ask_stream() -> ClosableIterator[ChatStreamItem]:
+            return self._open_chat(
+                messages,
+                stream=True,
+                options=options,
+                model=model,
+                tools=tools,
+                tool_choice=tool_choice,
+                internal=internal,
+                cancel=cancel,
+            )
+
+        if not stream:
+            return call_unless_stopped(ask, cancel, name=_CHAT_THREAD)
+        return call_unless_stopped(
+            ask_stream, cancel, name=_CHAT_THREAD, dispose=lambda late: late.close()
+        )
+
+    @overload
+    def _open_chat(
+        self,
+        messages: list[ChatMessage],
+        *,
+        stream: Literal[False],
+        options: dict[str, Any] | None,
+        model: str | None,
+        tools: list[dict[str, Any]] | None,
+        tool_choice: str | dict[str, Any] | None,
+        internal: bool,
+        cancel: CancelSignal | None,
+    ) -> ChatResult: ...
+
+    @overload
+    def _open_chat(
+        self,
+        messages: list[ChatMessage],
+        *,
+        stream: Literal[True],
+        options: dict[str, Any] | None,
+        model: str | None,
+        tools: list[dict[str, Any]] | None,
+        tool_choice: str | dict[str, Any] | None,
+        internal: bool,
+        cancel: CancelSignal | None,
+    ) -> ClosableIterator[ChatStreamItem]: ...
+
+    def _open_chat(
+        self,
+        messages: list[ChatMessage],
+        *,
+        stream: bool,
+        options: dict[str, Any] | None,
+        model: str | None,
+        tools: list[dict[str, Any]] | None,
+        tool_choice: str | dict[str, Any] | None,
+        internal: bool,
+        cancel: CancelSignal | None,
+    ) -> ChatResult | ClosableIterator[ChatStreamItem]:
+        """The reply of one chat request, or its stream once the first frame came."""
         from lilbee.providers.engine_params import chat_options_to_kwargs
 
-        with self._chat_model_held(model) as hold, self._lazy_warm_scope():
+        with self._chat_model_held(model, cancel) as hold, self._lazy_warm_scope():
             self._require_clients(WorkerRole.CHAT)
             # Translate options exactly as the in-process path did (validate via
             # LLMOptions, num_predict -> max_tokens, drop num_ctx) so the server
@@ -4217,19 +4342,20 @@ class FleetProvider:
                 # _with_rediscover; a failure past the first frame surfaces to the
                 # caller as a retry error, and rediscovery covers the next call.
                 return _stream_reserved(
-                    self._chat_pool(hold),
+                    self._chat_pool(hold, cancel),
                     lambda client: client.chat_stream_items(
                         kept,
                         tools=tools,
                         tool_choice=tool_choice,
                         options=server_options,
                         with_defaults=not internal,
+                        cancel=cancel,
                     ),
                 )
 
             def _answer(kept: list[ChatMessage]) -> ChatResult:
                 return _call_reserved(
-                    self._chat_pool(hold),
+                    self._chat_pool(hold, cancel),
                     lambda client: reply_of(
                         functools.partial(
                             client.chat_result,
@@ -4238,6 +4364,7 @@ class FleetProvider:
                             tool_choice=tool_choice,
                             options=server_options,
                             with_defaults=not internal,
+                            cancel=cancel,
                         ),
                         internal=internal,
                     ),
@@ -4245,8 +4372,10 @@ class FleetProvider:
 
             served = model or str(active_config().chat_model)
             if stream:
-                return self._send_fitted(_stream, messages, tools, options, served, tool_choice)
-            return self._send_fitted(_answer, messages, tools, options, served, tool_choice)
+                return self._send_fitted(
+                    _stream, messages, tools, options, served, tool_choice, cancel
+                )
+            return self._send_fitted(_answer, messages, tools, options, served, tool_choice, cancel)
 
     def chat_with_tools(
         self,
@@ -4257,28 +4386,54 @@ class FleetProvider:
         options: dict[str, Any] | None = None,
         model: str | None = None,
         internal: bool = False,
+        cancel: CancelSignal | None = None,
     ) -> ChatToolResult:
         """Route a tool-enabled chat turn to the least-busy chat server."""
+        ask = functools.partial(
+            self._ask_with_tools,
+            messages,
+            tools=tools,
+            tool_choice=tool_choice,
+            options=options,
+            model=model,
+            internal=internal,
+            cancel=cancel,
+        )
+        return call_unless_stopped(ask, cancel, name=_CHAT_THREAD)
+
+    def _ask_with_tools(
+        self,
+        messages: list[ChatMessage],
+        *,
+        tools: list[dict[str, Any]],
+        tool_choice: str | dict[str, Any] | None,
+        options: dict[str, Any] | None,
+        model: str | None,
+        internal: bool,
+        cancel: CancelSignal | None,
+    ) -> ChatToolResult:
+        """The reply of one tool-enabled chat request."""
         from lilbee.providers.engine_params import chat_options_to_kwargs
 
-        with self._chat_model_held(model) as hold, self._lazy_warm_scope():
+        with self._chat_model_held(model, cancel) as hold, self._lazy_warm_scope():
             self._require_clients(WorkerRole.CHAT)
             server_options = chat_options_to_kwargs(options) or None
 
             def _answer(kept: list[ChatMessage]) -> ChatToolResult:
                 return _call_reserved(
-                    self._chat_pool(hold),
+                    self._chat_pool(hold, cancel),
                     lambda client: client.chat_tools(
                         kept,
                         tools=tools,
                         tool_choice=tool_choice,
                         options=server_options,
                         with_defaults=not internal,
+                        cancel=cancel,
                     ),
                 )
 
             served = model or str(active_config().chat_model)
-            return self._send_fitted(_answer, messages, tools, options, served, tool_choice)
+            return self._send_fitted(_answer, messages, tools, options, served, tool_choice, cancel)
 
     def _send_fitted(
         self,
@@ -4288,13 +4443,14 @@ class FleetProvider:
         options: dict[str, Any] | None,
         model: str,
         tool_choice: str | dict[str, Any] | None,
+        cancel: CancelSignal | None = None,
     ) -> _T:
         """*send* the turns that fit the window, fewer again when the engine finds them too long.
 
         *send* raises a refusal before it returns a reply or a stream, so no word has
         reached the caller. The refusal surfaces once the smallest prompt has it.
         """
-        kept = self._fit_chat_context(messages, tools, options, model, tool_choice)
+        kept = self._fit_chat_context(messages, tools, options, model, tool_choice, cancel)
         cuts = 0
         while True:
             try:
@@ -4331,6 +4487,7 @@ class FleetProvider:
         options: dict[str, Any] | None,
         model: str,
         tool_choice: str | dict[str, Any] | None = None,
+        cancel: CancelSignal | None = None,
     ) -> list[ChatMessage]:
         """Drop oldest turns so the prompt fits the served context.
 
@@ -4351,7 +4508,7 @@ class FleetProvider:
         if not self._chat_ctx:
             return messages
         budget = _prompt_budget(self._chat_ctx, options)
-        count = self._chat_count(tools, tool_choice, options)
+        count = self._chat_count(tools, tool_choice, options, cancel)
         try:
             result = fit_chat_window(messages, tools, budget, count)
         except NotImplementedError:
@@ -4375,6 +4532,7 @@ class FleetProvider:
         tools: list[dict[str, Any]] | None,
         tool_choice: str | dict[str, Any] | None,
         options: dict[str, Any] | None,
+        cancel: CancelSignal | None = None,
     ) -> ChatCount | None:
         """The chat engine's count of a rendered prompt, None when its profile has no route.
 
@@ -4383,7 +4541,7 @@ class FleetProvider:
         clients = self._clients.get(WorkerRole.CHAT) or []
         if any(client.profile.tokenize_path is None for client in clients):
             return None
-        return lambda kept: self._render_count(kept, tools, tool_choice, options)
+        return lambda kept: self._render_count(kept, tools, tool_choice, options, cancel)
 
     def _render_count(
         self,
@@ -4391,6 +4549,7 @@ class FleetProvider:
         tools: list[dict[str, Any]] | None,
         tool_choice: str | dict[str, Any] | None,
         options: dict[str, Any] | None,
+        cancel: CancelSignal | None = None,
     ) -> int:
         """Tokens the chat server prefills for *messages* with *tools*, template applied."""
         from lilbee.providers.engine_params import chat_options_to_kwargs
@@ -4400,7 +4559,11 @@ class FleetProvider:
             lambda: _call_reserved(
                 self._live_pool(WorkerRole.CHAT),
                 lambda client: client.count_chat_prompt_tokens(
-                    messages, tools=tools, tool_choice=tool_choice, options=server_options
+                    messages,
+                    tools=tools,
+                    tool_choice=tool_choice,
+                    options=server_options,
+                    cancel=cancel,
                 ),
             ),
             role=WorkerRole.CHAT,
@@ -4466,7 +4629,7 @@ class FleetProvider:
         pool = self._live_pool(WorkerRole.EMBED)
         return _call_with_failover(pool, lambda client: client.count_tokens(text))
 
-    def count_chat_text_tokens(self, text: str) -> int | None:
+    def count_chat_text_tokens(self, text: str, cancel: CancelSignal | None = None) -> int | None:
         """Tokens in *text* under the configured chat model's tokenizer, or None.
 
         Runs against the chat role, not the embed role that :meth:`count_tokens` uses, so
@@ -4477,14 +4640,18 @@ class FleetProvider:
         with self._lock:
             if not self._chat_serves(canonical_ref(str(active_config().chat_model))):
                 return None
-        with self._lazy_warm_scope():
-            return self._with_rediscover(
-                lambda: _call_reserved(
-                    self._live_pool(WorkerRole.CHAT),
-                    lambda client: client.count_chat_text_tokens(text),
-                ),
-                role=WorkerRole.CHAT,
-            )
+
+        def count() -> int | None:
+            with self._lazy_warm_scope():
+                return self._with_rediscover(
+                    lambda: _call_reserved(
+                        self._live_pool(WorkerRole.CHAT),
+                        lambda client: client.count_chat_text_tokens(text, cancel),
+                    ),
+                    role=WorkerRole.CHAT,
+                )
+
+        return call_unless_stopped(count, cancel, name=_CHAT_THREAD)
 
     def count_chat_prompt_tokens(
         self,
@@ -5111,20 +5278,6 @@ class FleetProvider:
                 # surfaces any real fault as a user-facing error on the warm request.
                 log.debug("Prewarm read of %s stopped early.", shard, exc_info=True)
 
-    def cancel_inference(self) -> None:
-        """Sever every in-flight chat stream so its blocked reader unwinds.
-
-        A cooperative worker cancel cannot reach a thread blocked in a socket
-        read, and the reader's own close runs only when its worker unwinds, so
-        the disconnect must happen here. Retired clients are swept too: a
-        model-swap reload and a timeout restart retire a busy client before
-        the cancel lands.
-        """
-        with self._lock:
-            clients = [*self._clients.get(WorkerRole.CHAT, ()), *self._retiring_clients]
-        for client in clients:
-            client.abort_streams()
-
     def reload_role(self, role: WorkerRole, *, wait: bool = False) -> None:
         """Apply a model/settings change for *role* with current cfg.
 
@@ -5581,10 +5734,16 @@ class FleetProvider:
                             use.end()
                     self._clients[role] = pool
 
-    def _drain_clients(self, clients: list[LlamaServerClient], until: float) -> None:
-        """Wait until *clients* run no request, the time *until* passes, or a shutdown starts."""
+    def _drain_clients(
+        self, clients: list[LlamaServerClient], until: float, cancel: CancelSignal | None = None
+    ) -> None:
+        """Wait until *clients* run no request, the time *until* passes, or a shutdown starts.
+
+        A set *cancel* ends the wait with ``TaskCancelledError``.
+        """
         for client in clients:
             while True:
+                stop_if_set(cancel)
                 with self._lock:
                     if self._shut_down:
                         return

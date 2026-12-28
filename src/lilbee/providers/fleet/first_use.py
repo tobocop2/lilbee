@@ -12,6 +12,7 @@ from lilbee.catalog.download_progress import ProgressCallback
 from lilbee.core.config import active_config
 from lilbee.core.health_warnings import HealthWarning, WarningCode
 from lilbee.core.security import FileLockUnavailableError, file_lock
+from lilbee.providers.fleet.engine_install import no_engine_for_computer
 from lilbee.providers.fleet.engine_manifest import UnsupportedOsError, cell_key, host_cell
 from lilbee.providers.fleet.engine_store import (
     ChecksumError,
@@ -29,6 +30,7 @@ from lilbee.providers.fleet.engine_store import (
     fetch_frozen,
 )
 from lilbee.providers.fleet.engines.choice import pin_lock
+from lilbee.providers.fleet.engines.host_gate import gpu_vendor_names
 from lilbee.providers.fleet.engines.llama import (
     LLAMA,
     cuda_pack_gap,
@@ -42,7 +44,6 @@ from lilbee.runtime.cancellation import CancelSignal
 log = logging.getLogger(__name__)
 
 _FIRST_USE_LOCK_S = 1800.0
-_UNSERVED_GPU_VENDORS = {PCIVendorID.AMD: "AMD", PCIVendorID.INTEL: "Intel"}
 _TOOL_SUFFIXES = ("", ".exe")
 _VULKAN_LOADER_ADVICE = {
     HostOS.LINUX: "install the Vulkan loader (libvulkan1 or vulkan-loader)",
@@ -52,6 +53,10 @@ _VULKAN_LOADER_ADVICE = {
 
 class PackNotPublishedError(Exception):
     """No pack of the llama.cpp engine is listed for this computer."""
+
+
+class NoEngineForComputerError(PackNotPublishedError):
+    """lilbee builds no engine for this computer; the message holds the way to use it."""
 
 
 INSTALL_REFUSALS = (
@@ -131,6 +136,8 @@ def pack_lock() -> tuple[PinLock, str]:
     """
     pin = LLAMA.pack_pin()
     if not pin["platforms"]:
+        if (no_engine := no_engine_for_computer()) is not None:
+            raise NoEngineForComputerError(no_engine)
         cell = cell_key(runnable.session_host(), pin["backend"]) or "this computer"
         raise PackNotPublishedError(
             f"The llama.cpp pack {pin['version']} for {cell} is not published yet."
@@ -181,24 +188,32 @@ def unserved_gpu_warning() -> HealthWarning | None:
     host = runnable.session_host()
     if pack_backend(host) != "cpu":
         return None
-    if gap := cuda_pack_gap(host):
-        return HealthWarning(code=WarningCode.GPU_NOT_SERVED, message=gap)
-    # A compute card has no display controller, so this check reads no vendor.
-    if missing := missing_library_warning():
+    gap = cuda_pack_gap(host)
+    # With no NVIDIA card listed, the missing library of an AMD card is the better reason.
+    if (not gap or not host.gpus) and (missing := missing_library_warning()):
         return missing
-    for vendor, name in _UNSERVED_GPU_VENDORS.items():
-        if vendor in host.display_vendors:
-            return HealthWarning(
-                code=WarningCode.GPU_NOT_SERVED,
-                message=(
-                    f"This computer has an {name} GPU, and no llama.cpp pack can use it here. "
-                    "lilbee installs the CPU build."
-                ),
-                remedy=(
-                    f"{_pack_advice(host)}To use your own build, set "
-                    "LILBEE_LLAMA_SERVER_PATH to your llama-server."
-                ),
-            )
+    names = gpu_vendor_names(host)
+    if gap:
+        # With no NVIDIA card listed, an AMD or Intel GPU can still get the Vulkan pack.
+        vulkan = {PCIVendorID.AMD, PCIVendorID.INTEL} & set(host.display_vendors)
+        other = not host.gpus and bool(vulkan)
+        return HealthWarning(
+            code=WarningCode.GPU_NOT_SERVED,
+            message=gap,
+            remedy=_pack_advice(host).strip() or None if other else None,
+        )
+    if names:
+        return HealthWarning(
+            code=WarningCode.GPU_NOT_SERVED,
+            message=(
+                f"This computer has an {names[0]} GPU, and no llama.cpp pack can use it here. "
+                "lilbee installs the CPU build."
+            ),
+            remedy=(
+                f"{_pack_advice(host)}To use your own build, set "
+                "LILBEE_LLAMA_SERVER_PATH to your llama-server."
+            ),
+        )
     return None
 
 
@@ -233,8 +248,7 @@ def install_pack(
 
     The download runs under one lock per engine, so two first uses fetch the pack once.
     A pack copied into the packs folder by hand is used with no download. The warning for a
-    GPU the CPU pack cannot use (NVIDIA below the CUDA pack, AMD or Intel) comes only with a
-    download. *on_progress*
+    GPU the CPU pack cannot use comes only with a download. *on_progress*
     hears the bytes, *on_retry* each failed attempt, and a set *cancel* ends the download.
     """
     lock, cell = pack_lock()

@@ -186,7 +186,9 @@ class TestCatalogInstalledFilter:
 
         def _fake_get_catalog(**kwargs):
             captured.update(kwargs)
-            return MagicMock(total=0, limit=20, offset=0, has_more=False, models=[])
+            return MagicMock(
+                total=0, limit=20, offset=0, has_more=False, models=[], read_failure=None
+            )
 
         monkeypatch.setattr(models_handler, "get_catalog", _fake_get_catalog)
         monkeypatch.setattr(models_handler, "enrich_catalog", lambda result, refs: [])

@@ -872,7 +872,7 @@ def _readiness_state(
 
 
 class TestEngineReadiness:
-    _deadline = sm.health_check_timeout_s([_launch(WorkerRole.CHAT)]) + sm._BOOT_TIMEOUT_S
+    _deadline = sm.cold_load_wait_s([_launch(WorkerRole.CHAT)]) + sm._BOOT_TIMEOUT_S
 
     def _listing(self, monkeypatch: pytest.MonkeyPatch, *states: str) -> None:
         running = {"running": [{"model": f"m{i}", "state": s} for i, s in enumerate(states)]}
@@ -987,7 +987,7 @@ class TestEngineReadiness:
         state = sm.SwapState(
             pid=1, pgid=None, created_at=0.0, proxy_port=4100, launches=(heavy.to_state(),)
         )
-        slow = sm.health_check_timeout_s([heavy]) + sm._BOOT_TIMEOUT_S
+        slow = sm.cold_load_wait_s([heavy]) + sm._BOOT_TIMEOUT_S
         assert slow > self._deadline
         assert sm.engine_readiness(state, now=slow - 1) is sm.EngineReadiness.IDLE
         assert sm.engine_readiness(state, now=slow) is sm.EngineReadiness.FAILED
@@ -995,7 +995,7 @@ class TestEngineReadiness:
     def test_the_deadline_follows_the_recorded_read_rate(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # A record from a slow volume is not called failed while llama-swap still waits.
+        # A record from a slow volume is not called failed before its own load wait.
         self._listing(monkeypatch)
         slow_volume = InstanceLaunch(
             role=WorkerRole.CHAT,
@@ -1039,7 +1039,7 @@ class TestEngineReadiness:
         state = sm.SwapState(
             pid=1, pgid=None, created_at=0.0, proxy_port=4100, launches=({"role": "chat"},)
         )
-        ceiling = sm.health_check_timeout_s([]) + sm._BOOT_TIMEOUT_S
+        ceiling = sm.cold_load_wait_s([]) + sm._BOOT_TIMEOUT_S
         assert sm.engine_readiness(state, now=ceiling - 1) is sm.EngineReadiness.IDLE
         assert sm.engine_readiness(state, now=ceiling) is sm.EngineReadiness.FAILED
 
@@ -2511,6 +2511,17 @@ def test_running_reflects_the_spawned_process(
     assert mgr.running is False
 
 
+def test_a_llama_swap_that_exits_on_its_own_is_not_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_spawn(monkeypatch, _FakeProc(poll_result=None))
+    _patch_http(monkeypatch, lambda _url: _fake_response(status=200))
+    mgr = SwapManager(tmp_path, _GROUP)
+    mgr.start([_launch(WorkerRole.CHAT)], engines=engines_for_all_roles(LLAMA))
+    mgr._proc = _FakeProc(poll_result=-9)  # type: ignore[assignment]
+    assert mgr.running is False
+
+
 class TestIsLive:
     def test_true_when_proc_alive_and_running_answers(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -2777,6 +2788,28 @@ class TestBindToLiveEngine:
         assert mgr.bind(state) is True
         assert mgr.endpoint() == "http://127.0.0.1:4100"
         assert mgr.bound is True
+
+    @pytest.mark.parametrize(
+        ("read_at_bind", "read_later", "running"),
+        [(True, True, True), (True, False, False), (False, False, True)],
+        ids=["alive", "gone", "process-cannot-be-read"],
+    )
+    def test_a_bound_engine_runs_until_the_process_it_saw_at_the_bind_is_gone(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        read_at_bind: bool,
+        read_later: bool,
+        running: bool,
+    ) -> None:
+        state = sm._load_state(self._live_state(tmp_path))
+        assert state is not None
+        _patch_http(monkeypatch, lambda _url: _fake_response(status=200))
+        mgr = SwapManager(tmp_path, _GROUP)
+        monkeypatch.setattr(sm, "_is_live_llama_swap", lambda _record: read_at_bind)
+        assert mgr.bind(state) is True
+        monkeypatch.setattr(sm, "_is_live_llama_swap", lambda _record: read_later)
+        assert mgr.running is running
 
     def test_bind_refuses_a_state_without_a_proxy_port(self, tmp_path: Path) -> None:
         mgr = SwapManager(tmp_path, _GROUP)
@@ -3957,7 +3990,7 @@ class TestLaunchGate:
             tmp_path, monkeypatch, _pinned_launch(WorkerRole.EMBED, "0"), peers=[chat]
         )
         config = json.loads(mgr._config_path.read_text(encoding="utf-8"))
-        assert config["healthCheckTimeout"] == 120 + 600
+        assert config["healthCheckTimeout"] == 2 * 3600
 
     def test_the_wait_for_peers_is_recorded_so_a_binder_does_not_call_the_engine_failed_early(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -3968,9 +4001,9 @@ class TestLaunchGate:
         )
         state = sm._load_state(_own_state_path(tmp_path / "private"))
         assert state is not None
-        assert state.peer_wait_s == 600
+        assert state.peer_wait_s == 3600
         alone = dataclasses.replace(state, peer_wait_s=0)
-        assert sm.start_limit_s(state) - sm.start_limit_s(alone) == 600
+        assert sm.start_limit_s(state) - sm.start_limit_s(alone) == 3600
         mgr.shutdown()
 
     def test_a_start_without_peers_records_no_wait(

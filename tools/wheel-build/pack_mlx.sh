@@ -3,7 +3,7 @@
 #
 #   OUT=/path/to/out BACKEND=metal ... bash tools/wheel-build/pack_mlx.sh
 #
-# The engine-packs repository sets the variables from its cells file (scripts/pack.sh):
+# The engine-packs repository sets the variables from engines/cells.yml and engine-pins.json (scripts/pack.sh):
 #   BACKEND, PLATFORM   the backend and the platform tag of the pack: MLX_BACKEND and MLX_PLATFORM of engines/mlx.env
 #   BUILD_NUMBER        the build number of the pack
 #   LICENSE_TERMS       the licence terms of mlx-lm and mlx, which the licence expression of the pack starts with
@@ -23,9 +23,10 @@ umask 022
 PIN=engines/mlx.env
 
 # Print the value of one key of the pin file.
-pin_value() {  # key
-  sed -n "s/^$1=//p" "${PIN}" | tr -d '\r'
-}
+pin_value() (  # key
+  # shellcheck source=/dev/null
+  . "./${PIN}" && printf '%s\n' "${!1}"
+)
 
 require_inputs() {
   local name want

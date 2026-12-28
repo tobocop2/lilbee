@@ -496,7 +496,9 @@ chooses one.
   per-role model change) never touches another group's loaded servers. A reload
   re-plans the whole fleet and diffs the fresh plan per group against the
   running launches, restarting only the groups whose launches changed; an
-  untouched 100GB chat model stays resident while the embedder moves. llama-swap
+  untouched 100GB chat model stays resident while the embedder moves. The next
+  request or warm-up of a role whose llama-swap process stopped on its own starts
+  the same reload, which stops the servers that process left behind. llama-swap
   answers 429 once a model has `concurrencyLimit` requests in flight and never
   queues them, so each model's config sets that limit to 1024, whatever the slots,
   the ingest pool or the other processes: one engine serves every lilbee process,
@@ -508,19 +510,26 @@ chooses one.
   restarting server are retried with backoff. Each
   server runs in its own process group and claims
   its port at spawn (no racy batch allocation). Readiness is `/health` (200 only once
-  the model loads); the cold-load health timeout scales with the slowest member's
-  weights at a conservative disk rate (a ten-minute floor, two minutes for the embedder,
-  whose small weights load in seconds), so a multi-hundred-GB model
-  on a slow volume isn't killed mid-load. The plan times a short read of each model file
-  (at most 64 MiB or one second). When half the measured rate is below the conservative
-  rate (a sample under 300 MiB/s), the wait scales at that half, floored at 10 MiB/s and
-  capped at one hour; the conservative wait stays the floor. The rate is recorded on the launch in the state file,
+  the model loads). Each launch runs under the launch gate, which watches the engine's
+  process tree while it loads. An engine that uses no CPU time, reads nothing and does not grow in memory
+  for its stall window is killed, and the error says that it stopped making progress. A pause
+  of the gate itself, such as a frozen container, starts the window again. macOS counts no
+  reads per process, so only CPU time and memory count there. Work in a process outside the
+  engine's tree is not seen. The
+  stall window scales with the model's weights at a conservative disk rate (ten minutes at
+  the least, two minutes for the embedder, whose small weights load in seconds). The plan
+  times a short read of each model file (at most 64 MiB or one second). When half the
+  measured rate is below the conservative rate (a sample under 300 MiB/s), the window
+  scales at that half, floored at 10 MiB/s and capped at one hour; the conservative wait
+  stays the floor. An engine that makes progress has the start ceiling, one hour or its
+  stall window when that is longer. The first request of a launch is sent again while the
+  engine is still starting. The rate is recorded on the launch in the state file,
   so the client timeouts and the bind deadline of every lilbee follow the same wait. Each owner lilbee writes one state file per swap group
   (named with the group and its pid, written atomically so a concurrent scan never reads a torn
   file) recording that group's llama-swap pid, process group, and create time, the
   member servers' ports, plus the owner's pid and create time, and `ready_at` once the builder sees a load succeed. A
   later lilbee binds an answering engine only when `/running` lists a member ready or starting, or the record has
-  `ready_at`, or the record is younger than the slowest member's cold-load ceiling plus 30 s, or another lilbee holds
+  `ready_at`, or the record is younger than the slowest member's start ceiling plus 30 s, or another lilbee holds
   the engine (a holder that never warmed leaves no proof of a load); an older record that never loaded and has no
   holder is rebuilt. A record holds the system monotonic clock reading at spawn (`started_mono`) and the identity of the boot
   (`started_boot`: the Linux boot id, the macOS `kern.bootsessionuuid`, or the Windows boot counter), compared by
@@ -648,7 +657,9 @@ under a cross-process build lock:
    counts its host bytes on the system memory, but not its prompt cache, whose
    estimate is an upper limit. One lock of the process covers the memory
    reading, the check and the record of the new engine, so two instances with
-   two data folders never pass the check on the same free memory. If the setup
+   two data folders never pass the check on the same free memory. The start
+   holds the reading that it planned with, so the close of another instance or a
+   reload during the start does not change the check. If the setup
    needs more than the free memory, it is refused at once. If it fits only
    without the models that the first engine still loads, the second instance
    gives back its locks, waits for that load, and plans again. All waits of one
@@ -872,3 +883,28 @@ this rule: it refuses a prompt that it cannot count.
 A refusal raises a `CONTEXT_OVERFLOW` `ProviderError`, which the
 chat-completions route maps to a clean 400 `context_length_exceeded`
 rather than a 500 from the server.
+
+### Stopping one chat request
+
+Each chat request carries a stop of its own, the `cancel` argument. The TUI, the
+MCP `ask` tool and every chat route make one for each turn and pass it down to the
+model calls of that turn: the intent, the rewrite of the question, the summary, the
+token counts and the answer. A route sets it when the client leaves.
+
+`RequestTransport` runs each HTTP request that has a stop as one asyncio task on the
+request loop. That loop has a thread of its own and runs no other work, so a coroutine
+on the background loop can wait there for a request. A stream always has a stop. Any
+other request without one, such as an embedding, goes out on the thread of its caller.
+The caller waits for the task and looks at the stop every 0.1 seconds. A set stop
+cancels that task, which closes its connection while it connects, waits for the
+headers or reads the body. The engine then ends the generation. The engine client
+keeps no list of running requests, so a stop cannot reach another request.
+
+A request to a remote model goes through the provider SDK. A stop ends the turn at once
+and closes the connection of a whole answer, and of a stream that has started. The SDK
+has no way to cancel a stream that still waits for the response headers. That connection
+stays open until the server answers or the SDK's request limit of 600 seconds ends it.
+
+The wait for an engine start, the embedding of the question and the rerank belong to
+no single request. A stopped turn leaves them, and they end by themselves. A chat
+model that a stopped request asked for goes on to load.

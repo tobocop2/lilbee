@@ -38,7 +38,7 @@ def _load(name: str) -> ModuleType:
     return module
 
 
-_load("gen_engine_pins")
+gen = _load("gen_engine_pins")
 pack = _load("pack_manifest")
 _load("unpublished_packs")
 writer = _load("write_pack_manifest")

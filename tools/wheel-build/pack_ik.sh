@@ -3,8 +3,9 @@
 #
 #   OUT=/path/to/out BACKEND=cpu ... bash tools/wheel-build/pack_ik.sh
 #
-# The engine-packs repository sets the variables from its cells file (scripts/pack.sh):
-#   UPSTREAM_REPO, UPSTREAM_COMMIT   the server source; the pack version names the first 12 digits of the commit
+# The engine-packs repository sets the variables from engines/cells.yml and engine-pins.json (scripts/pack.sh):
+#   UPSTREAM_REPO, UPSTREAM_COMMIT   the server source
+#   PACK_VERSION                     the version of the pack
 #   BACKEND, PLATFORM                the backend (cpu or cuda) and the platform tag of the pack
 #   BUILD_NUMBER                     the build number of the pack
 #   LICENSE_TERMS                    the licence terms of the cell, joined with " AND "
@@ -31,7 +32,7 @@ require_inputs() {
   local os name
   os="$(host_os)"
   [ "${os}" = Linux ] || { echo "pack_ik: no cell builds on ${os}" >&2; return 2; }
-  for name in UPSTREAM_REPO UPSTREAM_COMMIT BACKEND PLATFORM BUILD_NUMBER LICENSE_TERMS MANYLINUX_IMAGE OUT; do
+  for name in UPSTREAM_REPO UPSTREAM_COMMIT PACK_VERSION BACKEND PLATFORM BUILD_NUMBER LICENSE_TERMS MANYLINUX_IMAGE OUT; do
     [ -n "${!name:-}" ] || { echo "pack_ik: ${name} is not set" >&2; return 2; }
   done
   for name in git docker objdump; do
@@ -91,13 +92,13 @@ collect_licences() {
 write_archive() (
   epoch="$(bash tools/wheel-build/source_date_epoch.sh ik-src)"
   export "${epoch?}"
-  write_pack python pack-root out --engine ik_llama.cpp --version "0+git${UPSTREAM_COMMIT:0:12}" \
+  write_pack python pack-root out --engine ik_llama.cpp --version "${PACK_VERSION}" \
     --build "${BUILD_NUMBER}" --platform-tag "${PLATFORM}" --backend "${BACKEND}" --license "${LICENSE_EXPRESSION}"
 )
 
 check_identity() {  # archive
   python -I tools/wheel-build/pack_archive.py verify "$1" --engine ik_llama.cpp \
-    --version "0+git${UPSTREAM_COMMIT:0:12}" --build "${BUILD_NUMBER}" --platform-tag "${PLATFORM}" \
+    --version "${PACK_VERSION}" --build "${BUILD_NUMBER}" --platform-tag "${PLATFORM}" \
     --backend "${BACKEND}" --license "${LICENSE_EXPRESSION}"
 }
 

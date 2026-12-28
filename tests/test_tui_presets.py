@@ -862,23 +862,33 @@ async def _open_settings(pilot, app) -> TabbedContent:
     return app.screen.query_one("#settings-tabs", TabbedContent)
 
 
+# Walking every pane in one test takes too long on a busy host, so each case takes
+# one of _PANE_SHARDS runs of consecutive steps.
+_PANE_SHARDS = 3
+
+
 class TestPaneKeyboardAccess:
-    async def test_greater_than_walks_every_tab_then_reaches_presets_then_wraps(self):
+    @pytest.mark.parametrize("shard", range(_PANE_SHARDS))
+    async def test_greater_than_walks_every_tab_then_reaches_presets_then_wraps(self, shard):
         app = _ChatApp()
         async with app.run_test(size=(120, 40)) as pilot:
             tabs = await _open_settings(pilot, app)
             groups = list(app.screen._pane_groups)
             pane_ids = list(app.screen._pane_ids)
             assert len(groups) > 1 and tabs.active == pane_ids[0]
-            seen = [tabs.active]
-            for _ in pane_ids[1:]:
-                await pilot.press(">")
-                assert await wait_until(pilot, lambda: tabs.active != seen[-1])
-                seen.append(tabs.active)
             # Engines sits right after the first group, Models; Presets is last.
-            assert seen[1:] == [groups[0], ENGINES_PANE_ID, *groups[1:], PRESETS_PANE_ID]
-            await pilot.press(">")
-            assert await wait_until(pilot, lambda: tabs.active == pane_ids[0])
+            assert pane_ids[1:] == [groups[0], ENGINES_PANE_ID, *groups[1:], PRESETS_PANE_ID]
+            # A later run starts one step early, so its first own step also follows a press.
+            first = max(len(pane_ids) * shard // _PANE_SHARDS - 1, 0)
+            stop = len(pane_ids) * (shard + 1) // _PANE_SHARDS
+            tabs.active = pane_ids[first]
+            assert await wait_until(pilot, lambda: tabs.active == pane_ids[first])
+            for step in range(first, stop):
+                after = pane_ids[(step + 1) % len(pane_ids)]
+                await pilot.press(">")
+                assert await wait_until(pilot, lambda after=after: tabs.active == after), (
+                    f"> from {pane_ids[step]} left {tabs.active}, not {after}"
+                )
 
     async def test_less_than_from_the_first_tab_reaches_presets(self):
         app = _ChatApp()

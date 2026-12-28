@@ -130,7 +130,8 @@ def _wait_ready(proc: subprocess.Popen[bytes], url: str) -> None:
         if proc.poll() is not None:
             raise CanaryUnansweredError("the engine stopped while it loaded the model")
         with contextlib.suppress(httpx.HTTPError):
-            if httpx.get(url + _HEALTH_PATH, timeout=_READY_POLL_S).status_code == httpx.codes.OK:
+            reply = httpx.get(url + _HEALTH_PATH, timeout=_READY_POLL_S, trust_env=False)
+            if reply.status_code == httpx.codes.OK:
                 return
         time.sleep(_READY_POLL_S)
     raise CanaryUnansweredError("the engine did not become ready")
@@ -165,7 +166,7 @@ def _served(
 
 def _post(url: str, path: str, body: dict[str, Any]) -> Any:
     try:
-        reply = httpx.post(url + path, json=body, timeout=_REQUEST_TIMEOUT_S)
+        reply = httpx.post(url + path, json=body, timeout=_REQUEST_TIMEOUT_S, trust_env=False)
         reply.raise_for_status()
         return reply.json()
     except (httpx.HTTPError, ValueError) as exc:

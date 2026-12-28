@@ -299,6 +299,10 @@ class WarmTimeoutError(ProviderError):
         self.wait_s = wait_s
 
 
+class EngineStalledError(WarmTimeoutError):
+    """An engine that was stopped because its load made no progress."""
+
+
 # The 400 message of a server that refuses a prompt longer than its window.
 _PROMPT_LENGTH_OVERFLOW = re.compile(r"Prompt sequence length is greater than \d+")
 
@@ -532,7 +536,7 @@ class LLMProvider(Protocol):
         """
         ...
 
-    def count_chat_text_tokens(self, text: str) -> int | None:
+    def count_chat_text_tokens(self, text: str, cancel: CancelSignal | None = None) -> int | None:
         """Tokens in *text* under the chat model's tokenizer, or None with no tokenize route.
 
         Retrieval budgets the prompt with this count. None and
@@ -586,6 +590,7 @@ class LLMProvider(Protocol):
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         internal: bool = False,
+        cancel: CancelSignal | None = None,
     ) -> ChatResult: ...
 
     @overload
@@ -599,6 +604,7 @@ class LLMProvider(Protocol):
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         internal: bool = False,
+        cancel: CancelSignal | None = None,
     ) -> ClosableIterator[ChatStreamItem]: ...
 
     def chat(
@@ -611,6 +617,7 @@ class LLMProvider(Protocol):
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         internal: bool = False,
+        cancel: CancelSignal | None = None,
     ) -> ChatResult | ClosableIterator[ChatStreamItem]:
         """Chat completion.
 
@@ -625,7 +632,9 @@ class LLMProvider(Protocol):
         that lacks tool support returns an empty ``tool_calls`` / yields no
         tool deltas rather than erroring. ``internal`` is True for a call that
         lilbee makes for itself; a local server then sends no default sampling
-        value of its own choosing.
+        value of its own choosing. A set ``cancel`` ends this call alone, also a
+        wait or a read in progress, and the call or its iterator raises
+        ``TaskCancelledError``.
         """
         ...
 
@@ -646,6 +655,7 @@ class LLMProvider(Protocol):
         options: dict[str, Any] | None = None,
         model: str | None = None,
         internal: bool = False,
+        cancel: CancelSignal | None = None,
     ) -> ChatToolResult:
         """Non-streaming chat that may return tool calls.
 
@@ -750,15 +760,6 @@ class LLMProvider(Protocol):
         """
         return
 
-    def cancel_inference(self) -> None:
-        """Interrupt any in-flight generation. No-op default.
-
-        The fleet engine severs its live chat streams (llama-server stops
-        generating when the connection drops); the SDK wrapper has nothing to
-        interrupt here.
-        """
-        return
-
     def reload_role(self, role: WorkerRole, *, wait: bool = False) -> None:
         """Drop and respawn just *role*'s model so it picks up changed cfg.
 
@@ -847,6 +848,14 @@ class LLMProvider(Protocol):
         returns a cap bounds every input by that token count itself and reports
         each cut input through ``providers.truncation.note_cut_to_limit``. With
         *known_only* the provider sends no request and reports only a cap it knows.
+        """
+        return None
+
+    def embed_train_window(self) -> int | None:
+        """Tokens the embedding model reads per input by its own files, or None when unknown.
+
+        Read from the model's metadata, so every process gets one answer with no engine
+        running. Default ``None``: a remote embedder has no model files here.
         """
         return None
 

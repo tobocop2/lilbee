@@ -71,6 +71,8 @@ WATCH_TIMEOUT = 30.0
 DATA_ENV = "LILBEE_DATA"
 SMALL_DISK_ENV = "LILBEE_E2E_SMALL_DISK"
 SMALL_DISK_TOKEN = "{small_disk}"
+# In a key of a TUI step: the corpus folder.
+CORPUS_TOKEN = "{corpus}"
 SMALL_DISK_MAX_FREE = 300 * 1024 * 1024
 TUI_ENV_KEYS = (
     "PATH",
@@ -84,6 +86,8 @@ TUI_ENV_KEYS = (
     "XDG_DATA_HOME",
     "XDG_CACHE_HOME",
     "HF_HOME",
+    # Lifts the anonymous rate limit of the live Hub.
+    "HF_TOKEN",
     # A Windows process needs these to start and to find its folders.
     "SYSTEMROOT",
     "SYSTEMDRIVE",
@@ -574,6 +578,8 @@ class Run:
                     self.chat.stop()
                 raise
         self.data = data
+        self.corpus = corpus
+        self.step_name = ""
         scenario_env = {key: expand_env_value(value, data) for key, value in setup.env.items()}
         env = {**(process_extra or {}), **scenario_env}
         self.cli = Cli(install, self.data, env)
@@ -590,7 +596,8 @@ class Run:
 
     def fail(self, index: int, problems: list[str]) -> StepFailure:
         """A failure that names the step, the problems and the evidence folder."""
-        head = f"{self.scenario.id} step {index}: {'; '.join(problems)}"
+        step = f"{index} ({self.step_name})" if self.step_name else str(index)
+        head = f"{self.scenario.id} step {step}: {'; '.join(problems)}"
         return StepFailure(f"{head} (evidence: {self.evidence})")
 
     def write(self, index: int, name: str, text: str) -> None:
@@ -676,6 +683,7 @@ class Run:
     def run_steps(self, steps: tuple[Step, ...]) -> None:
         """Run the steps in order; the first failure stops the run."""
         for index, step in enumerate(steps, start=1):
+            self.step_name = step.name
             if step.kind is StepKind.CLI:
                 self.cli_step(index, step)
             elif step.kind is StepKind.TUI and step.known_gap:
@@ -717,7 +725,8 @@ class Run:
             self.write(index, "terminal", shlex.join([str(self.install.executable), *step.argv]))
             self.tui.start(step.size, step.argv)
             self.tui_started = True
-        self.write(index, "cmd", " ".join(step.keys))
+        keys = tuple(key.replace(CORPUS_TOKEN, str(self.corpus)) for key in step.keys)
+        self.write(index, "cmd", " ".join(keys))
         if step.wait_gone:
             try:
                 self.tui.wait_gone(step.wait_for, step.timeout)
@@ -725,14 +734,17 @@ class Run:
                 self.write(index, "screen.txt", str(exc))
                 raise self.fail(index, [str(exc).splitlines()[0]]) from exc
         seen = self.tui.screen().count(step.wait_for) if step.keys and step.wait_for else 0
-        self.tui.send(step.keys)
+        self.tui.send(keys)
         if step.exited:
             gone = self.tui.has_exited(step.timeout)
             self.write(index, "result.json", json.dumps({"exited": gone}))
             if not gone:
+                self.write(index, "screen.txt", self.tui.screen())
                 raise self.fail(index, [f"the TUI is still running after {step.timeout:g} s"])
             if step.exit_rc is not None:
                 self.check_exit_status(index, step.exit_rc)
+            self.tui.quit()
+            self.tui_started = False
             return
         try:
             if step.until_gone:

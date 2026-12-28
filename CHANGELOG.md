@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+lilbee now reaches its own engines when your computer has a proxy set. Before, with `http_proxy` set and no `no_proxy` entry for your computer, lilbee sent requests for its own engines to the proxy, so `lilbee add` and `lilbee ask` could wait without end, and `lilbee launch` did not find a running `lilbee serve`. Those requests now stay on your computer. Downloads from Hugging Face and requests to a model server of your own, such as Ollama, use the proxy as before.
+
+You can now add files with the first recommended embedding model, `embeddinggemma-2`. Before, each file failed with "Embedding dimension mismatch: expected 512, got 768", because lilbee read the inner size of the model and not the length of its vectors. A file that failed before the update stays out of the index until you run `lilbee sync --retry-skipped` or add it again. A library that already works is not rebuilt. In Python, a `Lilbee` instance now takes the vector length from its embedding model, in place of `embedding_dim`. It keeps `embedding_dim` when you pass a provider of your own. If `gguf-parser` is not installed yet, the first run of your program also keeps `embedding_dim`: an add then fails when the model has another vector length, and works when you start the program again.
+
+lilbee no longer gives up on an engine that only loads slowly. Before, an embedding model that needed more than two minutes to load, for example on a slow processor, failed the sync and told you to set a smaller `chunk_size`. Now lilbee waits while the engine uses the processor, reads its files or grows in memory, for up to one hour, and `lilbee sync`, `lilbee ask`, `lilbee search` and the terminal app say that a model is still loading. An engine that stops making progress is still stopped after the same wait as before, and the error says so.
+
+When you stop an answer, lilbee now stops that answer only. Before, a stop in the chat screen also ended the other answers that the same engine was writing. A stop now takes effect within a second in every step of a turn, also while lilbee reads your question, condenses the history or waits for a model to load. When a program closes its connection to `/api/ask`, `/api/chat`, `/v1/chat/completions` or `/v1/messages`, the engine stops writing that answer. A stop also ends a turn with a remote model at once. If that model streams its answer and has not sent its first word, its server can go on with the request until it does.
+
+When a program opens several lilbee instances and one of them closes or reloads while another starts, the start still checks that its models fit in the free memory. Before, the check was skipped or used other figures, and a model that did not fit could load.
+
 lilbee now uses gguf-parser [v0.32.1](https://github.com/gpustack/gguf-parser-go/releases/tag/v0.32.1).
 
 `lilbee engine install lemonade` now installs Lemonade from a lilbee pack, on Linux x86_64 and Windows x86_64.

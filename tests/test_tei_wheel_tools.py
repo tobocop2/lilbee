@@ -17,7 +17,7 @@ from types import ModuleType
 
 import pytest
 
-from tests._pack_workflow import pack_cells
+from tests._pack_cells import pack_cells
 
 _TOOLS = Path(__file__).resolve().parents[1] / "tools/wheel-build"
 _PROJECT = Path(__file__).resolve().parents[1] / "packaging/engine-wheel/pyproject.toml"

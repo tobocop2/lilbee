@@ -26,7 +26,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from gen_engine_pins import read_pins
+from gen_engine_pins import Pins, pack_version, read_pins
 from lilbee.providers.fleet.engine_record import (
     PACKAGES_URL,
     RECORD_FILE,
@@ -48,7 +48,7 @@ from pack_manifest import (
     gh,
     releases,
 )
-from unpublished_packs import PACKS, Pins
+from unpublished_packs import PACKS
 
 ROOT = Path(__file__).resolve().parents[1]
 FLEET = ROOT / "src" / "lilbee" / "providers" / "fleet"
@@ -57,21 +57,23 @@ _ENGINE_NAMES = {engine: name for name, (engine, _) in PACKS.items()}
 # A fix that holds these words gets the build steps of scripts/engine_pack_names.sh.
 _NEW_BATCH = "publish a new batch as the build steps below say"
 _BATCH_FIX = (
-    f"In {REPOSITORY}, raise the build number of each affected cell in cells.yml and "
-    f"{_NEW_BATCH}. Then delete the bad release if src/lilbee/providers/fleet/{RECORD_FILE} of "
-    "tobocop2/lilbee holds none of its packs."
+    "Raise the build number of each affected cell in engines/cells.yml, as its header says, "
+    f"and {_NEW_BATCH}. Then delete the bad release of {REPOSITORY} if "
+    f"src/lilbee/providers/fleet/{RECORD_FILE} holds none of its packs."
 )
 # For a fault that can be of the release or of lilbee.
 _UNKNOWN_FIX = (
     "If the release is right, make lilbee read it in tools/pack_manifest.py. If it is wrong, "
-    f"raise the build number of each affected cell in cells.yml of {REPOSITORY} and {_NEW_BATCH}."
+    "raise the build number of each affected cell in engines/cells.yml, as its header says, "
+    f"and {_NEW_BATCH}."
 )
 _NEWER_FIX = (
     "Make lilbee read format {found} in tools/pack_manifest.py. The release needs no change."
 )
 _OLDER_FIX = (
     f"This release is older than lilbee, which reads format {SCHEMA} only. If lilbee needs its "
-    f"packs, raise their build numbers in cells.yml of {REPOSITORY} and {_NEW_BATCH}. If not, "
+    "packs, raise their build numbers in engines/cells.yml, as its header says, and "
+    f"{_NEW_BATCH}. If not, "
     "keep the release, because an installed lilbee can use it, and keep this issue open. Until "
     "the release is deleted or lilbee reads format {found}, the daily job stays red, and it "
     "opens the issue again after a close."
@@ -120,7 +122,7 @@ def file_name(url: str) -> str:
 def pinned_version(engine: str, pins: Pins) -> str | None:
     """The version the pins give the engine of a manifest row."""
     name = _ENGINE_NAMES.get(engine)
-    return None if name is None else PACKS[name][1](pins)
+    return None if name is None else pack_version(PACKS[name][1], pins)
 
 
 def read_records(folder: Path) -> Records:

@@ -170,6 +170,8 @@ async def _fuzz_session(seed: int, steps: int, tmp: Path) -> Violation | None:
     try:
         with _isolated_env(tmp) as services:
             services.provider.role_state.return_value = RoleState.RUNNING
+            services.provider.embed_train_window.return_value = None
+            services.hf_client.fetch_models.return_value.failure = None
             app = LilbeeApp()
             async with app.run_test(size=(120, 40)) as pilot:
                 await _await_chat(app, pilot)

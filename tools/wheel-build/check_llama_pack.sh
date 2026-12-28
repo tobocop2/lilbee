@@ -98,7 +98,8 @@ check_openvino() {  # bindir
     test -f "${bindir}/libopenvino_${plugin}_plugin.so" || refuse "pack lacks the OpenVINO ${plugin} plugin"
   done
   # The runtime installs as libopenvino.so.<YYMP>, the year, minor and patch of the pin (2026.5.1 is 2651).
-  version="$(sed -n 's/^OPENVINO_VERSION=//p' "${tools}/../engines/openvino.env")"
+  # shellcheck source=/dev/null
+  version="$(. "${tools}/../engines/openvino.env" && printf '%s' "${OPENVINO_VERSION}")"
   IFS=. read -r year minor patch <<< "${version}"
   suffix="${year#20}${minor}${patch}"
   found="$(find "${bindir}" -maxdepth 1 -name 'libopenvino.so.*' | sed 's|.*/||' | sort)"

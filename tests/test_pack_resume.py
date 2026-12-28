@@ -40,14 +40,14 @@ from lilbee.providers.fleet.engines.base import EngineName
 from tests._archives import Member, make_pack
 from tests._pack_server import PackServer, pack_server
 from tests.conftest import make_mock_services
-from tests.test_engine_install import ENGINE, StandIn
+from tests.test_engine_install import ENGINE, RELEASE, ROW, StandIn
 from tests.test_engine_service import GGUF_ENGINE
 
 MIB = 1024 * 1024
 THIRTY_DAYS = 30 * 24 * 3600
 
 PAD_BYTES = 8 * 1024 * 1024
-ENGINE_FILE = "fx.whl"
+ENGINE_FILE = RELEASE
 ROUTER_FILE = "llama-swap_accept_linux_amd64.tar.gz"
 MIT_TEXT = "MIT License\n\nCopyright (c) 2024 Benson Wong\n"
 
@@ -82,7 +82,7 @@ def _wheel_bytes(seed: int) -> bytes:
     """A pack archive of about ``PAD_BYTES``; its bytes follow *seed*."""
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "pack.tar.gz"
-        make_pack(path, extra=[Member("pad.bin", _padded(seed))])
+        make_pack(path, extra=[Member("pad.bin", _padded(seed))], row=ROW)
         return path.read_bytes()
 
 
@@ -108,6 +108,8 @@ class Arena:
     name: str
     filename: str
     server_path: str
+    after_fetch: str
+    """How an install ends when its download fits and leaves 1 MiB free."""
 
     def __init__(self, server: PackServer, monkeypatch: pytest.MonkeyPatch, data: Path) -> None:
         self.server = server
@@ -170,8 +172,9 @@ class Arena:
 
 class EngineArena(Arena):
     name = "engine"
+    after_fetch = "disk"  # the unpacked pack is larger than what is left
     filename = ENGINE_FILE
-    server_path = "/fx.whl"
+    server_path = f"/{ENGINE_FILE}"
 
     def __init__(self, server: PackServer, monkeypatch: pytest.MonkeyPatch, data: Path) -> None:
         super().__init__(server, monkeypatch, data)
@@ -227,6 +230,7 @@ class EngineArena(Arena):
 
 class RouterArena(Arena):
     name = "router"
+    after_fetch = "ok"
     filename = ROUTER_FILE
 
     def __init__(self, server: PackServer, monkeypatch: pytest.MonkeyPatch, data: Path) -> None:
@@ -347,8 +351,11 @@ def test_P5_the_space_check_counts_only_the_bytes_still_to_fetch(arena: Arena) -
     remaining = arena.size - kept
     assert remaining + MIB < arena.size
     arena.free_space(remaining + MIB)
+    before = arena.server.mark()
     outcome = arena.install()
-    assert outcome.kind == "ok", f"{remaining + MIB} bytes free, {remaining} to fetch: {outcome}"
+    case = f"{remaining + MIB} bytes free, {remaining} to fetch: {outcome}"
+    assert arena.server.sent - before == remaining, case
+    assert outcome.kind == arena.after_fetch, case
 
 
 def test_P6_a_short_partial_does_not_lower_the_need_below_the_remainder(arena: Arena) -> None:

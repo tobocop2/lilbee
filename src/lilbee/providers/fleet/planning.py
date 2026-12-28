@@ -97,6 +97,7 @@ from lilbee.providers.fleet.placement import (
     card_budget,
     card_refusal,
     dropped_pins_sentence,
+    look_alike_card_reason,
     lost_card_reason,
     no_gpu_reason,
     placement_from_spec,
@@ -114,7 +115,11 @@ from lilbee.providers.fleet.readback import device_label
 from lilbee.providers.fleet.replicas import resolve_replica_count
 from lilbee.providers.fleet.rerank_pair import RerankPair, rerank_pair_from_meta
 from lilbee.providers.fleet.vram import fit_target_mib, usable_vram_fraction
-from lilbee.providers.gguf_meta import declares_vision_config, needs_sidecar_projector
+from lilbee.providers.gguf_meta import (
+    declares_vision_config,
+    needs_sidecar_projector,
+    train_ctx_from_meta,
+)
 from lilbee.providers.model_cache import total_system_memory
 from lilbee.providers.model_ref import parse_model_ref
 from lilbee.providers.roles import (
@@ -209,7 +214,7 @@ def _release_pin(engine: EngineAdapter) -> str | None:
     return None
 
 
-def warn_when_embed_window_below_chunk(launch: InstanceLaunch) -> None:
+def warn_when_embed_window_below_chunk(launch: InstanceLaunch, *, engine: EngineAdapter) -> None:
     """Log when the embed engine's input cap cannot hold one chunk (ingest refuses then).
 
     Runs at engine adoption so the serving process's own log names the window
@@ -217,7 +222,9 @@ def warn_when_embed_window_below_chunk(launch: InstanceLaunch) -> None:
     """
     if launch.token_cap is None:
         return
-    warning = engine_params.embed_window_warning(launch.token_cap)
+    window = embed_model_window(launch.model, engine=engine)
+    size = engine_params.chunk_size_for(window, active_config())
+    warning = engine_params.embed_window_warning(launch.token_cap, size)
     if warning is not None:
         log.warning("%s %s", warning.message, warning.remedy)
 
@@ -954,8 +961,6 @@ def _known_chat_ceiling(model_path: Path, meta: dict[str, str] | None) -> int | 
 
 def _trained_chat_window(model_path: Path, meta: dict[str, str] | None) -> int | None:
     """The context length the GGUF header says the model was trained for, or ``None``."""
-    from lilbee.providers.gguf_meta import train_ctx_from_meta
-
     sentinel = -1
     trained = train_ctx_from_meta(meta, fallback=sentinel, model_path=model_path)
     return trained if trained > 0 else None
@@ -2075,6 +2080,18 @@ def planned_embed_token_cap(ref: str, *, engine: EngineAdapter) -> int | None:
     )
 
 
+def embed_model_window(ref: str, *, engine: EngineAdapter) -> int | None:
+    """Tokens *ref* reads per input by its own metadata, or None when it names none."""
+    from lilbee.providers.base import ProviderError
+
+    try:
+        path = engine_params.resolve_model_path(ref)
+        meta = engine.model_meta(path)
+    except (ProviderError, OSError, ValueError):
+        return None
+    return train_ctx_from_meta(meta, fallback=0, model_path=path) or None
+
+
 def _ref_is_moe(ref: str, *, engine: EngineAdapter) -> bool:
     """Whether *ref*'s GGUF declares routed experts; False when it cannot be read."""
     from lilbee.providers.base import ProviderError
@@ -2790,7 +2807,7 @@ def _launch_for(
 ) -> InstanceLaunch:
     """The launch for one instance that has the machine to itself, caches sized.
 
-    Raises :class:`CardNotListedError` when the engine lists a planned card as another card.
+    Raises :class:`CardNotListedError` when the engine cannot be shown to list a planned card.
     """
     draft = _draft_launch(
         plan,
@@ -2863,7 +2880,7 @@ def _draft_launch(
 ) -> _LaunchDraft:
     """Build the launch draft (argv + device-pinning env) for one planned instance.
 
-    Raises :class:`CardNotListedError` when the engine lists a planned card as another card.
+    Raises :class:`CardNotListedError` when the engine cannot be shown to list a planned card.
     """
     planned = tuple(by_index[i] for i in plan.devices)
     chosen = _in_engine_reading(planned, engine, plan.role)
@@ -3517,6 +3534,8 @@ class _PlanProbe:
 # Re-reads a plan snapshot against the hardware, or answers ``None`` when the
 # probe could not run.
 _Restate: TypeAlias = "Callable[[_PlanProbe], _PlanProbe | None]"
+PlanReading: TypeAlias = "Mapping[str, _PlanProbe]"
+"""The devices and the free memory that one start read, by engine name."""
 
 
 class _PlanProbeStore:
@@ -3801,6 +3820,7 @@ class _PlanPass:
 
     snapshot_engine: EngineAdapter
     identities: dict[str, str]
+    reading: PlanReading
     targets: dict[str, frozenset[RoleTarget]] = field(default_factory=dict)
 
 
@@ -3813,8 +3833,12 @@ _plan_pass: contextvars.ContextVar[_PlanPass | None] = contextvars.ContextVar(
 
 
 @contextmanager
-def _one_engine_per_pass(*, engine: EngineAdapter) -> Iterator[None]:
+def _one_engine_per_pass(
+    *, engine: EngineAdapter, reading: PlanReading | None = None
+) -> Iterator[None]:
     """Fix the snapshot engine of this planning pass, and one binary per engine in it.
+
+    The pass plans on *reading* while it answers for that binary, else on the stored snapshot.
 
     Re-entrant: a nested pass keeps the outer one's choice, so a pass that calls
     another still plans against one engine. A snapshot that is stale when the
@@ -3823,7 +3847,9 @@ def _one_engine_per_pass(*, engine: EngineAdapter) -> Iterator[None]:
     if _plan_pass.get() is not None:
         yield
         return
-    token = _plan_pass.set(_PlanPass(engine, {engine.name: _engine_identity(engine)}))
+    token = _plan_pass.set(
+        _PlanPass(engine, {engine.name: _engine_identity(engine)}, reading or {})
+    )
     try:
         yield
     finally:
@@ -3872,8 +3898,11 @@ def _probe_engine_devices_and_identity(engine: EngineAdapter) -> tuple[str, Devi
     return _engine_identity(engine), _probe_engine_devices(engine)
 
 
-def capture_plan_probe(engines: Mapping[WorkerRole, EngineAdapter]) -> None:
-    """Snapshot each engine's devices, and the memory once, for planning; only on a clean box."""
+def capture_plan_probe(engines: Mapping[WorkerRole, EngineAdapter]) -> PlanReading:
+    """Snapshot each engine's devices, and the memory once, for planning; only on a clean box.
+
+    The caller holds the returned reading, which a close of another instance cannot clear.
+    """
     distinct = distinct_engines(engines)
     free_system = model_cache.free_system_memory()
     probes: dict[str, _PlanProbe] = {}
@@ -3893,6 +3922,7 @@ def capture_plan_probe(engines: Mapping[WorkerRole, EngineAdapter]) -> None:
             backend=reading.backend,
         )
     _plan_probe_store.capture(probes)
+    return probes
 
 
 # How far two totals for one card may sit apart; the engine's listing runs a few
@@ -3981,7 +4011,33 @@ def _same_card(old: FleetDevice, new: FleetDevice) -> bool:
         return old.uuid == new.uuid
     if old.pci and new.pci:
         return old.pci == new.pci
-    return old.name == new.name and abs(old.total_bytes - new.total_bytes) <= _SAME_CARD_WINDOW
+    return _reads_alike(old, new.name, new.total_bytes)
+
+
+def _reads_alike(card: FleetDevice, name: str, total_bytes: int) -> bool:
+    """Whether a card of *name* and *total_bytes* reads like *card*."""
+    return card.name == name and abs(card.total_bytes - total_bytes) <= _SAME_CARD_WINDOW
+
+
+def _told_apart(
+    card: FleetDevice,
+    hit: FleetDevice,
+    planned: Sequence[FleetDevice],
+    listed: Sequence[FleetDevice],
+) -> bool:
+    """Whether *hit* of the *listed* cards cannot stand for a card outside *planned*.
+
+    A role that takes every card reading like *card* can have their free figures exchanged.
+    """
+    if (card.uuid and hit.uuid) or (card.pci and hit.pci):
+        return True
+    if (card.from_loader, card.backend, card.index) == (hit.from_loader, hit.backend, hit.index):
+        return True
+    held = sum(_reads_alike(card, other.name, other.total_bytes) for other in planned)
+    if sum(_reads_alike(card, other.name, other.total_bytes) for other in listed) > held:
+        return False
+    host = vulkan_adapters_of(None)
+    return sum(_reads_alike(card, other.device_name, other.vram_bytes) for other in host) <= held
 
 
 def _matched(old: tuple[FleetDevice, ...], new: Sequence[FleetDevice]) -> list[FleetDevice | None]:
@@ -4017,6 +4073,13 @@ def _carried_free(old: FleetDevice | None, new: FleetDevice) -> int:
     return min(new.free_bytes if old is None else old.free_bytes, new.total_bytes)
 
 
+def _held_probe(engine: EngineAdapter, reading: PlanReading) -> _PlanProbe | None:
+    """What *reading* holds for *engine*, or None when its binary changed since."""
+    probe = reading.get(engine.name)
+    current = probe is not None and probe.engine == _pass_engine_identity(engine)
+    return probe if current else None
+
+
 def _current_plan_probe(engine: EngineAdapter) -> _PlanProbe | None:
     """The engine's own plan snapshot, restated first when its binary changed.
 
@@ -4024,6 +4087,10 @@ def _current_plan_probe(engine: EngineAdapter) -> _PlanProbe | None:
     installed or upgraded under a running serve re-probes on the next plan read.
     An engine with no snapshot yet reads the host once and keeps its clean figures.
     """
+    current = _plan_pass.get()
+    held = None if current is None else _held_probe(engine, current.reading)
+    if held is not None:
+        return held
     if not _plan_probe_store.captured():
         return None
     identity = _pass_engine_identity(engine)
@@ -4079,7 +4146,7 @@ def _no_device_pin(engine: EngineAdapter) -> tuple[str, ...]:
 
 
 class CardNotListedError(ProviderError):
-    """A role was planned on a card that its engine lists as another card, or not at all."""
+    """A role was planned on a card that its engine cannot be shown to list."""
 
 
 def _in_engine_reading(
@@ -4089,7 +4156,8 @@ def _in_engine_reading(
 
     An engine that lists no card reads none of its own, so the cards stay as given. Raises
     :class:`CardNotListedError`, worded as the refusal of *role*, when it lists some cards
-    but not one of these: its pin would name another card. Every launch passes through here.
+    but not one of these, or nothing tells one of these from a card outside *devices* that
+    reads like it: its pin could name another card. Every launch passes through here.
     """
     probe = _current_plan_probe(engine)
     if probe is None or not probe.devices:
@@ -4099,7 +4167,15 @@ def _in_engine_reading(
     if unseen:
         listed = [d.index for d in probe.devices]
         raise CardNotListedError(unseen_card_reason(role, engine.name, unseen, listed))
-    return tuple(hit for hit in hits if hit is not None)
+    paired = tuple(hit for hit in hits if hit is not None)
+    alike = [
+        card.index
+        for card, hit in zip(devices, paired, strict=True)
+        if not _told_apart(card, hit, devices, probe.devices)
+    ]
+    if alike:
+        raise CardNotListedError(look_alike_card_reason(role, engine.name, alike))
+    return paired
 
 
 def _reserved_by_engine_index(
@@ -4313,17 +4389,15 @@ class RoomShortfall(NamedTuple):
 def room_shortfall(
     launches: Iterable[InstanceLaunch],
     unloaded: Iterable[InstanceLaunch],
-    engines: Mapping[WorkerRole, EngineAdapter],
+    reading: PlanReading,
 ) -> RoomShortfall | None:
     """The first memory pool that cannot hold *launches* once *unloaded* load too, or None.
 
-    A pool is one dedicated card or the system memory, with the free memory of the plan
-    snapshot. A pool that the snapshot does not hold has no reading and is not checked; one
-    that reads 0 bytes free is full. *unloaded* are launches of a running engine that hold
-    no memory yet.
+    A pool is one dedicated card or the system memory, with the free memory of *reading*.
+    A pool that *reading* does not hold is not checked; one that reads 0 bytes free is
+    full. *unloaded* are launches of a running engine that hold no memory yet.
     """
-    read = [_current_plan_probe(engine) for engine in distinct_engines(engines)]
-    probes = [probe for probe in read if probe is not None]
+    probes = list(reading.values())
     devices = [device for probe in probes for device in probe.devices]
     room = {device_label(device): device.free_bytes for device in devices if not device.unified}
     if probes:
@@ -6053,14 +6127,17 @@ def _engine_read_error(engine: EngineAdapter, exc: Exception) -> ProviderError:
     )
 
 
-def snapshot_engine(engines: Mapping[WorkerRole, EngineAdapter]) -> EngineAdapter:
+def snapshot_engine(
+    engines: Mapping[WorkerRole, EngineAdapter], reading: PlanReading | None = None
+) -> EngineAdapter:
     """The engine whose device snapshot the plan reads: the one that sees least free memory.
 
     The devices belong to the host, so engines that disagree are planned against
     the tightest reading rather than overcommitting on the generous one. An
     engine that reports no device (CPU only) does not take part; when none
     reports a device the plan is a CPU plan. Inside a planning pass the answer is
-    the pass's own choice, so one plan chooses once.
+    the pass's own choice, so one plan chooses once. *reading* is the snapshot of
+    the caller; ``None`` compares the stored ones.
     """
     current = _plan_pass.get()
     if current is not None:
@@ -6071,7 +6148,8 @@ def snapshot_engine(engines: Mapping[WorkerRole, EngineAdapter]) -> EngineAdapte
     free_by_engine: list[tuple[int, EngineAdapter]] = []
     for engine in distinct:
         try:
-            devices = _plan_devices(engine.binary(), engine)
+            held = _held_probe(engine, reading or {})
+            devices = held.devices if held else _plan_devices(engine.binary(), engine)
         except (ProviderError, OSError, RuntimeError) as exc:
             raise _engine_read_error(engine, exc) from exc
         if devices:
@@ -6087,9 +6165,12 @@ def plan_all_launches(
     *,
     engines: Mapping[WorkerRole, EngineAdapter],
     roles: Collection[WorkerRole] | None = None,
+    reading: PlanReading | None = None,
 ) -> FleetPlan:
     """Probe devices and plan launches for the configured roles, each on its own engine.
 
+    *reading* is the snapshot that the caller took for this plan; ``None`` plans on the
+    stored one.
     *roles* narrows the plan to the roles a caller asked for; ``None`` plans every
     configured role. A role outside *roles* is not sized, booked, refused or skipped.
     Writes no environment: the probe child carries the Vulkan loader safety and any
@@ -6097,8 +6178,8 @@ def plan_all_launches(
     """
     if roles is not None and not roles:
         raise ProviderError("No role was asked for, so there is nothing to plan.")
-    host_engine = snapshot_engine(engines)
-    with _one_engine_per_pass(engine=host_engine):
+    host_engine = snapshot_engine(engines, reading)
+    with _one_engine_per_pass(engine=host_engine, reading=reading):
         devices = _plan_devices(host_engine.binary(), host_engine)
         by_index = {d.index: d for d in devices}
         launched = tuple(

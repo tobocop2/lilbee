@@ -193,10 +193,10 @@ class RoutingProvider(LLMProvider):
         ref = parse_model_ref(require_role_ref(active_config().embedding_model, WorkerRole.EMBED))
         return self._pick_backend(ref).count_tokens(text)
 
-    def count_chat_text_tokens(self, text: str) -> int | None:
+    def count_chat_text_tokens(self, text: str, cancel: CancelSignal | None = None) -> int | None:
         """Count on the backend the chat ref routes to; a remote backend has no tokenizer."""
         ref = parse_model_ref(require_role_ref(active_config().chat_model, WorkerRole.CHAT))
-        return self._pick_backend(ref).count_chat_text_tokens(text)
+        return self._pick_backend(ref).count_chat_text_tokens(text, cancel)
 
     def count_chat_prompt_tokens(
         self,
@@ -231,6 +231,7 @@ class RoutingProvider(LLMProvider):
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         internal: bool = False,
+        cancel: CancelSignal | None = None,
     ) -> ChatResult: ...
 
     @overload
@@ -244,6 +245,7 @@ class RoutingProvider(LLMProvider):
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         internal: bool = False,
+        cancel: CancelSignal | None = None,
     ) -> ClosableIterator[ChatStreamItem]: ...
 
     def chat(
@@ -256,6 +258,7 @@ class RoutingProvider(LLMProvider):
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         internal: bool = False,
+        cancel: CancelSignal | None = None,
     ) -> ChatResult | ClosableIterator[ChatStreamItem]:
         chat_model = model or active_config().chat_model
         ref = parse_model_ref(require_role_ref(chat_model, WorkerRole.CHAT))
@@ -273,6 +276,7 @@ class RoutingProvider(LLMProvider):
                 tools=tools,
                 tool_choice=tool_choice,
                 internal=internal,
+                cancel=cancel,
             )
         return backend.chat(
             messages,
@@ -282,6 +286,7 @@ class RoutingProvider(LLMProvider):
             tools=tools,
             tool_choice=tool_choice,
             internal=internal,
+            cancel=cancel,
         )
 
     def supports_tools(self, model_ref: str) -> bool:
@@ -300,6 +305,7 @@ class RoutingProvider(LLMProvider):
         options: dict[str, Any] | None = None,
         model: str | None = None,
         internal: bool = False,
+        cancel: CancelSignal | None = None,
     ) -> ChatToolResult:
         """Dispatch a tool-enabled chat turn to the backend the ref routes to."""
         chat_model = model or active_config().chat_model
@@ -313,6 +319,7 @@ class RoutingProvider(LLMProvider):
             options=options,
             model=model,
             internal=internal,
+            cancel=cancel,
         )
 
     def vision_ocr(
@@ -439,11 +446,6 @@ class RoutingProvider(LLMProvider):
         """
         self._get_local().warm_up_pool()
 
-    def cancel_inference(self) -> None:
-        """Forward to the native engine; the SDK side has nothing to interrupt."""
-        if self._local is not None:
-            self._local.cancel_inference()
-
     def reload_role(self, role: WorkerRole, *, wait: bool = False) -> None:
         """Forward to the native engine; the SDK side has no per-role servers."""
         if self._local is not None:
@@ -533,6 +535,11 @@ class RoutingProvider(LLMProvider):
         """Embed token cap of the local engine; None for a remote or unset embedder."""
         local = self._local_embedder()
         return None if local is None else local.embed_token_cap(known_only=known_only)
+
+    def embed_train_window(self) -> int | None:
+        """The local embedding model's own window; None for a remote or unset embedder."""
+        local = self._local_embedder()
+        return None if local is None else local.embed_train_window()
 
     def health_warnings(self) -> list[HealthWarning]:
         """Engine fallbacks, an outdated engine, and the local engine's degradations."""

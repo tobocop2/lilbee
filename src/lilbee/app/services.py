@@ -146,7 +146,7 @@ class Services:
     by the provider, which manages the llama-server fleet. Services exposes thin
     pass-throughs so callers (Ctrl+C, the chat-stream cancel action, the settings
     and model-bar pickers, the TUI task bar) need not reach into the provider's
-    API. ``cancel_inference()`` is the canonical cancel entry point.
+    API.
     """
 
     provider: LLMProvider
@@ -188,15 +188,6 @@ class Services:
             if not task.done():
                 with suppress(RuntimeError):
                     task.get_loop().call_soon_threadsafe(task.cancel)
-
-    def cancel_inference(self) -> None:
-        """Interrupt any in-flight generation. Idempotent.
-
-        The fleet engine severs its live chat streams (llama-server stops
-        generating when the connection drops); providers with nothing in
-        flight treat this as a no-op.
-        """
-        self.provider.cancel_inference()
 
     def reload_role(self, role_name: WorkerRole, *, wait: bool = False) -> None:
         """Respawn only *role_name*'s model server so it picks up changed cfg.
@@ -343,9 +334,8 @@ def build_services(
     keep CLI startup fast (they transitively pull in lancedb / xberg). Pass
     *provider* to reuse a caller-supplied one; otherwise it is built from
     *config* via the provider factory. Pass *registry* to reuse one already built
-    (get_services builds it for embedding-dim reconciliation). Embedding-dim
-    reconciliation is a global-cfg concern owned by :func:`get_services`, not
-    done here.
+    to pin ``embedding_dim`` to the embedder first. That pin is not done here,
+    because an ingest worker keeps the width of the config it is given.
 
     Side effect: binds *provider* into xberg's process-global OCR and embedding
     backends (the chunker binds the tokenizer on demand). The registry is one
@@ -650,6 +640,11 @@ def set_services(services: Services | None) -> None:
     _state.singleton = services
 
 
+def bound_services() -> Services | None:
+    """The container ``get_services()`` would return without building one, else None."""
+    return _state.override.get() or _state.singleton
+
+
 def _ask_store(question: Callable[[Store], _T]) -> _T:
     """The answer of the bound store to *question*, or of a short-lived one when none is bound.
 
@@ -657,7 +652,7 @@ def _ask_store(question: Callable[[Store], _T]) -> _T:
     """
     from lilbee.core.config import cfg
 
-    bound = _state.override.get() or _state.singleton
+    bound = bound_services()
     if bound is not None:
         return question(bound.store)
     store = _new_store(cfg)

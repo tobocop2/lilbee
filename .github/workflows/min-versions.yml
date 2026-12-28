@@ -33,8 +33,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: ./.github/actions/checkout-engine-packs
-
       - name: Install uv
         uses: astral-sh/setup-uv@v7
         with:
@@ -63,6 +61,11 @@ jobs:
       - name: Restore the committed uv.lock
         # The sync re-resolves the lock in the copy; tests read the committed one.
         run: cp "$GITHUB_WORKSPACE/uv.lock" "$RUNNER_TEMP/min-versions/uv.lock"
+
+      - name: Cache the Tesseract language file
+        uses: ./.github/actions/tessdata-cache
+        with:
+          working-directory: ${{ runner.temp }}/min-versions
 
       - name: Run the full test suite
         working-directory: ${{ runner.temp }}/min-versions

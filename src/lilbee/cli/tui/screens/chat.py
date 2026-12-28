@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import difflib
+import functools
 import heapq
 import logging
 import os
@@ -39,10 +40,12 @@ from textual.widgets import Footer, Markdown, Select, Static
 from textual.worker import NoActiveWorker
 from textual.worker import get_current_worker as _get_worker
 
+from lilbee._hub_load import hub_load
 from lilbee.app import placement
 from lilbee.app.analyze import hide_tip
 from lilbee.app.ingest import (
     LIBRARY_REFUSALS,
+    SYNC_REFUSALS,
     AddRollback,
     RegisterResult,
     forget_unfinished_on_cancel,
@@ -1131,9 +1134,12 @@ class ChatScreen(Screen[None]):
         if not reg_result.reached_corpus:
             return
         try:
-            with forget_unfinished_on_cancel(
-                paths, reg_result, reporter, reporter.cancelled_by_user
-            ) as rollback:
+            with (
+                forget_unfinished_on_cancel(
+                    paths, reg_result, reporter, reporter.cancelled_by_user
+                ) as rollback,
+                self._toast_sync_refusal(),
+            ):
                 self._sync_added(reg_result.registered, reporter, ocr, ocr_timeout)
         except asyncio.CancelledError as exc:
             raise TaskCancelledError(rollback.message(msg.SYNC_CANCELLED_RESUME)) from exc
@@ -1161,6 +1167,21 @@ class ChatScreen(Screen[None]):
             call_from_thread(self, self.notify, text)
         if not reg_result.reached_corpus:
             call_from_thread(self, self.notify, msg.CMD_ADD_NOTHING, severity="warning")
+
+    @contextlib.contextmanager
+    def _toast_sync_refusal(self) -> Iterator[None]:
+        """Show on this screen why a whole sync was refused, then let the task fail."""
+        try:
+            yield
+        except SYNC_REFUSALS as exc:
+            call_from_thread(
+                self,
+                self.notify,
+                str(exc),
+                severity="error",
+                timeout=_SYNC_FAILED_TOAST_SECONDS,
+            )
+            raise
 
     def _notify_unreadable_folders(self, result: SyncResult) -> None:
         """Warn once per folder the sync could not open, worded as the CLI summary is."""
@@ -1645,6 +1666,9 @@ class ChatScreen(Screen[None]):
         self.insert_slash_command(name)
 
     def _cmd_login(self, args: str) -> None:
+        if hub_load.refusal:
+            self.notify(hub_load.refusal, severity="error", markup=False)
+            return
         token = args.strip()
         if not token:
             import webbrowser
@@ -1660,10 +1684,13 @@ class ChatScreen(Screen[None]):
             call_from_thread(self, self.notify, msg.CHAT_LOGIN_UNSENDABLE, severity="error")
             return
         try:
-            from huggingface_hub import login
+            from huggingface_hub import constants, login
 
             login(token=token, add_to_git_credential=False)
-            call_from_thread(self, self.notify, msg.CHAT_LOGGED_IN)
+            if constants.HF_HUB_DISABLE_IMPLICIT_TOKEN:
+                call_from_thread(self, self.notify, msg.LOGIN_SWITCH_NOTE, severity="warning")
+            else:
+                call_from_thread(self, self.notify, msg.CHAT_LOGGED_IN)
         except Exception as exc:
             # No exc_info and no str(exc): the library's text can echo the token.
             log.warning("HuggingFace login failed: %s", type(exc).__name__)
@@ -2291,7 +2318,7 @@ class ChatScreen(Screen[None]):
                 return
             if not self._admit_turn_from_thread(turn):
                 return
-            self._compact_history(turn.session_id, turn.generation)
+            self._compact_history(turn.session_id, turn.generation, turn.stop)
             if self._turn_stopped(turn):
                 return
             with self._history_lock:
@@ -2302,10 +2329,15 @@ class ChatScreen(Screen[None]):
                 recent,
                 summary,
                 max_tokens=self._history_budget(),
-                count=get_services().provider.count_chat_text_tokens,
+                count=functools.partial(
+                    get_services().provider.count_chat_text_tokens, cancel=turn.stop
+                ),
             )
             stream = get_services().searcher.ask_stream(
-                turn.question, history=history_snapshot, chunk_type=chunk_type
+                turn.question,
+                history=history_snapshot,
+                chunk_type=chunk_type,
+                cancel=turn.stop,
             )
             self._consume_stream(stream, turn, response_parts)
         except EmbeddingModelMismatchError as exc:
@@ -2313,7 +2345,7 @@ class ChatScreen(Screen[None]):
                 call_from_thread(self, self._on_embedding_mismatch, exc, turn.question, turn.widget)
         except Exception as exc:
             log.debug("Stream error", exc_info=True)
-            # A stop severs the transport, which surfaces here as a stream error;
+            # A stop ends the model request, which surfaces here as an error;
             # the turn's end already says it was cancelled.
             if not self._turn_stopped(turn):
                 with contextlib.suppress(Exception):
@@ -2660,7 +2692,9 @@ class ChatScreen(Screen[None]):
         """Token budget for everything this conversation carries into the prompt."""
         return history_budget(cfg.chat_n_ctx_target)
 
-    def _compact_history(self, session_id: str | None, generation: int) -> None:
+    def _compact_history(
+        self, session_id: str | None, generation: int, cancel: CancelSignal | None = None
+    ) -> None:
         """Fold turns that no longer fit into the rolling summary. Worker thread only.
 
         Runs before a prompt is built rather than after a turn lands, so the
@@ -2685,7 +2719,9 @@ class ChatScreen(Screen[None]):
             dropped = overflow(
                 history,
                 max_tokens=max(1, budget - reserved),
-                count=get_services().provider.count_chat_text_tokens,
+                count=functools.partial(
+                    get_services().provider.count_chat_text_tokens, cancel=cancel
+                ),
             )
             if not dropped:
                 return
@@ -2696,7 +2732,7 @@ class ChatScreen(Screen[None]):
             call_from_thread(self, self._on_history_trimmed, len(dropped))
             return
         # Compaction on: fire early, clear deep (see COMPACT_TRIGGER_FRACTION).
-        count = get_services().provider.count_chat_text_tokens
+        count = functools.partial(get_services().provider.count_chat_text_tokens, cancel=cancel)
         if not compaction_due(history, summary, max_tokens=budget, count=count):
             return
         dropped = foldable(history)
@@ -2710,7 +2746,7 @@ class ChatScreen(Screen[None]):
         # indistinguishable from a hang, so say what is happening first.
         call_from_thread(self, self._set_compacting, True)
         try:
-            result = get_services().searcher.summarize_history(dropped, summary)
+            result = get_services().searcher.summarize_history(dropped, summary, cancel=cancel)
         finally:
             call_from_thread(self, self._set_compacting, False)
         with self._history_lock:
@@ -2905,18 +2941,16 @@ class ChatScreen(Screen[None]):
         self._stop_turn()
 
     def _stop_turn(self) -> None:
-        """Ask the live turn to stop and sever its inference call.
+        """Set the stop of the live turn, which ends its model requests and no other one.
 
         The body sees the stop at the engine wait, before and after the fold,
-        between tokens and in its error branch; ``cancel_inference`` severs the
-        stream's transport to unblock a reader stuck in a socket read. The turn
-        stays busy until its worker ends it.
+        between tokens and in its error branch. The turn stays busy until its
+        worker ends it.
         """
         turn = self._turn
         if turn is None:
             return
         turn.stop.set()
-        get_services().cancel_inference()
         self.stopping = True
 
     def apply_model_change(self) -> None:
@@ -3187,7 +3221,7 @@ class ChatScreen(Screen[None]):
         reporter.update(0, msg.SYNC_STATUS_SYNCING, indeterminate=True)
         on_progress = build_sync_progress_callback(reporter)
         try:
-            with temporary_ocr_config(ocr, ocr_timeout):
+            with self._toast_sync_refusal(), temporary_ocr_config(ocr, ocr_timeout):
                 result = asyncio_loop.run(
                     sync(
                         quiet=True,
@@ -3343,7 +3377,7 @@ class ChatScreen(Screen[None]):
         )
 
     def _tab_into_fleet_or_next(self) -> None:
-        """Jump Tab into the open Fleet drawer's first toggle so the placement
+        """Jump Tab into the open Fleet drawer's first shown toggle so the placement
         editor is reachable without tabbing past every widget; once focus is
         inside the drawer, Tab cycles within it as usual."""
         drawer = first_direct_child(self.screen, FleetDrawer)
@@ -3352,9 +3386,10 @@ class ChatScreen(Screen[None]):
             return
         focused = self.screen.focused
         inside = focused is not None and drawer in focused.ancestors_with_self
-        toggles = drawer.query(".dev-toggle")
+        # A toggle of a card on another page is hidden, and set_focus would still take it.
+        toggles = [toggle for toggle in drawer.query(".dev-toggle") if toggle.display]
         if not inside and toggles:
-            self.set_focus(toggles.first())
+            self.set_focus(toggles[0])
             return
         self.screen.focus_next()
 

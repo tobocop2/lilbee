@@ -4,7 +4,7 @@
 #   OUT=/path/to/out BACKEND=openvino ... bash tools/wheel-build/pack_ovms.sh
 #
 # The archive, its digest, the version and the platform tag come from engines/ovms.env: the Ubuntu 22 archive on Linux
-# and the Windows archive on Windows. The engine-packs repository sets the other variables from its cells file
+# and the Windows archive on Windows. The engine-packs repository sets the other variables from engines/cells.yml
 # (scripts/pack.sh):
 #   BACKEND, PLATFORM   the backend and the platform tag of the pack; both must be the ones of engines/ovms.env
 #   BUILD_NUMBER        the build number of the pack

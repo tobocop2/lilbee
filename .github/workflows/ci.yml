@@ -53,9 +53,11 @@ jobs:
               - '.coveragerc-lineonly'
               - 'engine-versions.env'
               - 'engines/**'
+              - 'engine-pins.json'
               - 'packaging/engine-mlx/**'
               - 'scripts/check_style_rules.py'
               - 'scripts/check_shards.py'
+              - 'scripts/tessdata.py'
               - 'tools/qa/**'
               - 'packages/lilbee/**'
               - 'server.json'
@@ -307,8 +309,6 @@ jobs:
       - name: Set up Python ${{ matrix.python-version }}
         run: uv python install ${{ matrix.python-version }}
 
-      - uses: ./.github/actions/checkout-engine-packs
-
       - name: Install make (Windows)
         if: runner.os == 'Windows'
         shell: bash
@@ -316,6 +316,9 @@ jobs:
 
       - name: Install dependencies
         run: uv sync --locked --extra providers
+
+      - name: Cache the Tesseract language file
+        uses: ./.github/actions/tessdata-cache
 
       - name: Run one shard of the unit tests
         # Windows measures with .coveragerc-windows, which omits the two POSIX-only modules.

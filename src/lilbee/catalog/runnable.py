@@ -44,6 +44,8 @@ class HiddenReason(StrEnum):
     NO_ENGINE = "no_engine"
     HOST_UNSUPPORTED = "host_unsupported"
     UNSUPPORTED_ARCH = "unsupported_arch"
+    HELPER_MODEL = "helper_model"
+    UNCHECKED_MODEL = "unchecked_model"
 
 
 @dataclass(frozen=True)
@@ -174,6 +176,27 @@ def judged(model: CatalogModel, engines: Sequence[EngineAdapter], host: HostCaps
 def unsupported_arch() -> Hidden:
     """Why a row whose architecture no engine here lists is hidden."""
     return Hidden(HiddenReason.UNSUPPORTED_ARCH, "No engine here supports the architecture.")
+
+
+def listed_helper(fmt: ModelFormat) -> Hidden:
+    """Why a row that HuggingFace lists as a helper is hidden; only a GGUF can be checked."""
+    text = "HuggingFace lists it as a helper."
+    if fmt is ModelFormat.GGUF:
+        text += " Search its full name to check it."
+    return Hidden(HiddenReason.HELPER_MODEL, text)
+
+
+def helper_model() -> Hidden:
+    """Why a model whose own file says that it is a helper is hidden."""
+    return Hidden(
+        HiddenReason.HELPER_MODEL, "It only speeds up another model and cannot answer alone."
+    )
+
+
+def unchecked_model(reason: str) -> Hidden:
+    """Why a model that HuggingFace lists as a helper is hidden when its file cannot be read."""
+    text = f"lilbee cannot tell whether it answers alone. {reason}"
+    return Hidden(HiddenReason.UNCHECKED_MODEL, text)
 
 
 def hidden_summary(texts: Collection[str]) -> str:

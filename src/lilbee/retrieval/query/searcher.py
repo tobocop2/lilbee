@@ -8,6 +8,7 @@ import re
 from collections.abc import Callable, Generator
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import copy_context
+from dataclasses import replace
 from enum import StrEnum
 from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
@@ -87,6 +88,7 @@ from lilbee.retrieval.query.intent import (
     IntentKind,
     QueryIntent,
     RequestIntent,
+    confirms,
     contains_reference,
     document_references,
     intent_prompt,
@@ -94,6 +96,7 @@ from lilbee.retrieval.query.intent import (
     matches_stored_title,
     matches_title,
     parse_llm_intent,
+    total_sources_checks,
 )
 from lilbee.retrieval.query.memory import format_memory_block, memory_to_chunk
 from lilbee.retrieval.query.neighbors import NeighborCache, expand_neighbors
@@ -105,6 +108,8 @@ from lilbee.retrieval.reasoning import (
     stream_chat_tokens,
 )
 from lilbee.retrieval.rerank_failure import rerank_failure
+from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
+from lilbee.runtime.daemon_call import call_unless_stopped
 from lilbee.runtime.temporal import document_instant, local_now
 
 if TYPE_CHECKING:
@@ -114,6 +119,10 @@ if TYPE_CHECKING:
     from lilbee.retrieval.reranker import Reranker
 
 log = logging.getLogger(__name__)
+
+# The threads that a stopped turn leaves behind while their request ends.
+_QUERY_EMBED_THREAD = "lilbee-query-embed"
+_RERANK_THREAD = "lilbee-rerank"
 
 # BM25 probe needs at least this many hits to compare top vs. runner-up
 # scores for the expansion-skip heuristic.
@@ -448,10 +457,16 @@ class Searcher:
         self._reranker = reranker
         self._concepts = concepts
 
-    def _embed_query(self, text: str) -> Vector:
+    def _embed_query(self, text: str, cancel: CancelSignal | None = None) -> Vector:
         """Embed *text* for a search, once the index is known to answer cfg's embedder."""
         self._store.ensure_servable()
-        return self._embedder.embed_query(text)
+        return self._embed_text(text, cancel)
+
+    def _embed_text(self, text: str, cancel: CancelSignal | None) -> Vector:
+        """The query vector of *text*; a set *cancel* leaves the embedding to end by itself."""
+        return call_unless_stopped(
+            lambda: self._embedder.embed_query(text), cancel, name=_QUERY_EMBED_THREAD
+        )
 
     def _apply_temporal_filter(
         self, results: list[SearchChunk], question: str, intent: RequestIntent | None = None
@@ -519,7 +534,9 @@ class Searcher:
             num_predict, seed=SEARCH_SEED if seed is None else seed, cache_prompt=False, **extra
         )
 
-    def _llm_expand(self, question: str, count: int) -> list[str]:
+    def _llm_expand(
+        self, question: str, count: int, cancel: CancelSignal | None = None
+    ) -> list[str]:
         """Call the LLM to produce ``count`` alternative phrasings.
 
         Reasoning is stripped before the line split: a reasoning chat model
@@ -535,6 +552,7 @@ class Searcher:
             stream=False,
             options=self._repeatable_options(EXPANSION_MAX_TOKENS),
             internal=True,
+            cancel=cancel,
         )
         text = response.text.strip()
         variants = [_strip_list_marker(line.strip()) for line in text.split("\n") if line.strip()]
@@ -543,7 +561,11 @@ class Searcher:
         return kept
 
     def _llm_query_variants(
-        self, question: str, question_vec: Vector, degraded: list[HealthWarning]
+        self,
+        question: str,
+        question_vec: Vector,
+        degraded: list[HealthWarning],
+        cancel: CancelSignal | None = None,
     ) -> list[tuple[str, Vector]]:
         """Guardrailed ``(variant, vector)`` pairs from the chat model; a failure is recorded."""
         count = self._config.query_expansion_count
@@ -553,11 +575,16 @@ class Searcher:
         if count <= 0 or (short_threshold > 0 and len(_tokenize(question)) <= short_threshold):
             return []
         try:
-            texts = list(self._llm_expand(question, count))
+            texts = list(self._llm_expand(question, count, cancel))
             if not texts:
                 return []
-            pairs = list(zip(texts, self._embedder.embed_query_batch(texts), strict=True))
+            vectors = call_unless_stopped(
+                lambda: self._embedder.embed_query_batch(texts), cancel, name=_QUERY_EMBED_THREAD
+            )
+            pairs = list(zip(texts, vectors, strict=True))
             return self._apply_guardrails(pairs, question_vec)
+        except TaskCancelledError:
+            raise
         except Exception as exc:
             _degrade(degraded, WarningCode.QUERY_EXPANSION_FAILED, exc)
             return []
@@ -613,7 +640,11 @@ class Searcher:
             return results
 
     def _hyde_search(
-        self, question: str, top_k: int, chunk_type: ChunkType | None = None
+        self,
+        question: str,
+        top_k: int,
+        chunk_type: ChunkType | None = None,
+        cancel: CancelSignal | None = None,
     ) -> list[SearchChunk]:
         """Hypothetical Document Embedding search.
         Gao et al. 2022, "Precise Zero-Shot Dense Retrieval without
@@ -631,6 +662,7 @@ class Searcher:
             stream=False,
             options=self._repeatable_options(HYDE_MAX_TOKENS),
             internal=True,
+            cancel=cancel,
         )
         # Reasoning models front-load deliberation; embedding it instead
         # of the passage would search for the model's thought process.
@@ -640,7 +672,7 @@ class Searcher:
                 f"The chat model {self._config.chat_model} returned no passage for the "
                 "hyde search. Pick another chat model or search without 'hyde:'."
             )
-        hyde_vec = self._embedder.embed_query(text)
+        hyde_vec = self._embed_text(text, cancel)
         return self._store.search(hyde_vec, top_k=top_k, query_text=None, chunk_type=chunk_type)
 
     def _refuse_wiki_scope(self, chunk_type: ChunkType | None) -> bool:
@@ -680,6 +712,7 @@ class Searcher:
         query: str,
         top_k: int,
         chunk_type: ChunkType | None = None,
+        cancel: CancelSignal | None = None,
     ) -> list[SearchChunk]:
         # QueryMode.WIKI / QueryMode.RAW are a chunk-type scope shortcut, and an
         # explicit ``chunk_type`` arg beats the prefix. Resolving the scope up
@@ -694,12 +727,12 @@ class Searcher:
         if mode is QueryMode.TERM:
             return self._store.bm25_probe(query, top_k=top_k, chunk_type=scope)
         if mode is QueryMode.VEC:
-            query_vec = self._embed_query(query)
+            query_vec = self._embed_query(query, cancel)
             return self._store.search(query_vec, top_k=top_k, query_text=None, chunk_type=scope)
         if mode is QueryMode.HYDE:
             self._store.ensure_servable()
-            return self._hyde_search(query, top_k, chunk_type=scope)
-        query_vec = self._embed_query(query)
+            return self._hyde_search(query, top_k, chunk_type=scope, cancel=cancel)
+        query_vec = self._embed_query(query, cancel)
         return self._store.search(query_vec, top_k=top_k, query_text=query, chunk_type=scope)
 
     def select_context(
@@ -754,10 +787,13 @@ class Searcher:
         top_k: int,
         chunk_type: ChunkType | None,
         degraded: list[HealthWarning],
+        cancel: CancelSignal | None = None,
     ) -> list[SearchChunk]:
         """HyDE hits; a failed HyDE search yields none and is recorded."""
         try:
-            return self._hyde_search(question, top_k, chunk_type=chunk_type)
+            return self._hyde_search(question, top_k, chunk_type=chunk_type, cancel=cancel)
+        except TaskCancelledError:
+            raise
         except Exception as exc:
             _degrade(degraded, WarningCode.HYDE_BLEND_FAILED, exc)
             return []
@@ -781,13 +817,17 @@ class Searcher:
         )
 
     def _start_variant_steps(
-        self, pool: ThreadPoolExecutor, question: str, query_vec: Vector
+        self,
+        pool: ThreadPoolExecutor,
+        question: str,
+        query_vec: Vector,
+        cancel: CancelSignal | None = None,
     ) -> list[tuple[Future[list[tuple[str, Vector]]], list[HealthWarning]]]:
         """Start the chat-model and concept-graph variant steps, each with its own warnings."""
         llm_degraded: list[HealthWarning] = []
         concept_degraded: list[HealthWarning] = []
         llm = pool.submit(
-            copy_context().run, self._llm_query_variants, question, query_vec, llm_degraded
+            copy_context().run, self._llm_query_variants, question, query_vec, llm_degraded, cancel
         )
         concept = pool.submit(
             copy_context().run, self._concept_query_expansion, question, concept_degraded
@@ -802,6 +842,7 @@ class Searcher:
         top_k: int,
         chunk_type: ChunkType | None,
         degraded: list[HealthWarning],
+        cancel: CancelSignal | None = None,
     ) -> list[SearchChunk]:
         """The direct hits plus the variant and HyDE hits, searching at the same time.
 
@@ -817,9 +858,15 @@ class Searcher:
             hyde = None
             if self._config.hyde:
                 hyde = pool.submit(
-                    copy_context().run, self._hyde_rows, question, top_k, chunk_type, hyde_degraded
+                    copy_context().run,
+                    self._hyde_rows,
+                    question,
+                    top_k,
+                    chunk_type,
+                    hyde_degraded,
+                    cancel,
                 )
-            steps = self._start_variant_steps(pool, question, query_vec)
+            steps = self._start_variant_steps(pool, question, query_vec, cancel)
             results = direct_search()
             seen = {(r.source, r.chunk_index) for r in results}
             searches = []
@@ -889,6 +936,7 @@ class Searcher:
         chunk_type: ChunkType | None,
         degraded: list[HealthWarning],
         intent: RequestIntent | None = None,
+        cancel: CancelSignal | None = None,
     ) -> list[SearchChunk]:
         """Embed question and search with expansion, HyDE, and concept boost.
         Returns up to top_k*2 candidates for the caller to filter and cut.
@@ -911,12 +959,14 @@ class Searcher:
         """
         mode, clean_query = self._parse_structured_query(question)
         if mode is not None:
-            structured = self._search_structured(mode, clean_query, top_k, chunk_type=chunk_type)
+            structured = self._search_structured(
+                mode, clean_query, top_k, chunk_type=chunk_type, cancel=cancel
+            )
             return self._apply_temporal_filter(structured, question, intent)
         if self._refuse_wiki_scope(chunk_type):
             return []
         chunk_type = self._retrieval_scope(chunk_type)
-        query_vec = self._embed_query(question)
+        query_vec = self._embed_query(question, cancel)
         # Retrieve the reranker's candidate depth when one is loaded, else top_k.
         retrieve_k = (
             max(top_k, self._config.rerank_candidates) if self._config.reranker_model else top_k
@@ -935,7 +985,7 @@ class Searcher:
             results = direct_search()
         else:
             results = self._search_widened(
-                direct_search, question, query_vec, top_k, chunk_type, degraded
+                direct_search, question, query_vec, top_k, chunk_type, degraded, cancel
             )
         # Merged variant/HyDE hits arrive appended, not ranked; every consumer
         # of this method (bare search surfaces included) gets one global order
@@ -959,12 +1009,20 @@ class Searcher:
         # mode: prefix returned earlier and stays unreranked by design.
         if self._config.reranker_model:
             try:
-                results = self._reranker.rerank(question, results)
+                results = call_unless_stopped(
+                    partial(self._reranker.rerank, question, results),
+                    cancel,
+                    name=_RERANK_THREAD,
+                )
+            except TaskCancelledError:
+                raise
             except Exception as exc:
                 _degrade_rerank(degraded, exc)
         return results[: top_k * 2]
 
-    def _condense_question(self, question: str, history: list[ChatMessage]) -> str:
+    def _condense_question(
+        self, question: str, history: list[ChatMessage], cancel: CancelSignal | None = None
+    ) -> str:
         """Rewrite a follow-up into a standalone retrieval query.
 
         Retrieval sees only the query text; without this, "what about his
@@ -982,12 +1040,15 @@ class Searcher:
                 stream=False,
                 options=self._repeatable_options(CONDENSE_MAX_TOKENS),
                 internal=True,
+                cancel=cancel,
             )
             rewritten = response.text.strip().splitlines()
             first_line = rewritten[0].strip() if rewritten else ""
             if first_line:
                 log.info("Condensed follow-up %r -> %r", question, first_line)
                 return first_line
+        except TaskCancelledError:
+            raise
         except Exception:
             log.debug("History condensation failed; using the raw question", exc_info=True)
         return question
@@ -997,6 +1058,7 @@ class Searcher:
         messages: list[ChatMessage],
         previous_summary: str = "",
         on_batch: Callable[[int, int], None] | None = None,
+        cancel: CancelSignal | None = None,
     ) -> CompactionResult:
         """Condense turns being dropped from the prompt into carry-forward notes.
 
@@ -1015,6 +1077,7 @@ class Searcher:
         Returns the notes and how many turns they cover; ``stranded`` counts turns
         dropped without notes, which the caller must surface rather than hide.
         ``on_batch`` hears ``(batch, total)`` before each model call, for progress UI.
+        A set ``cancel`` raises ``TaskCancelledError``, so no turn is dropped.
         """
         ctx_target = self._config.chat_n_ctx_target
         plan = plan_compaction(messages, ctx_target=ctx_target)
@@ -1024,7 +1087,7 @@ class Searcher:
         for index, batch in enumerate(plan.batches):
             if on_batch is not None:
                 on_batch(index + 1, len(plan.batches))
-            note = self._summarize_batch(batch)
+            note = self._summarize_batch(batch, cancel)
             if note:
                 notes.append(note)
                 condensed += len(batch)
@@ -1035,12 +1098,12 @@ class Searcher:
         merged = merge_notes(previous_summary, notes)
         cap = summary_cap(ctx_target)
         if estimate_tokens(merged, PROSE_CHARS_PER_TOKEN) > cap:
-            merged = self._summarize_batch([{"role": "user", "content": merged}]) or merged
+            merged = self._summarize_batch([{"role": "user", "content": merged}], cancel) or merged
         return CompactionResult(
             summary=merged or previous_summary, condensed=condensed, stranded=stranded
         )
 
-    def _summarize_batch(self, batch: list[ChatMessage]) -> str:
+    def _summarize_batch(self, batch: list[ChatMessage], cancel: CancelSignal | None = None) -> str:
         """Fold one batch of dropped turns into notes.
 
         Each batch is summarized on its own, with no carried-forward notes in
@@ -1070,6 +1133,7 @@ class Searcher:
                     temperature=0,
                 ),
                 internal=True,
+                cancel=cancel,
             )
             summary = response.text.strip()
             if summary:
@@ -1084,12 +1148,14 @@ class Searcher:
             # through to the warning below.
             if exc.kind is ProviderErrorKind.CONTEXT_OVERFLOW and len(batch) > 1:
                 mid = len(batch) // 2
-                first = self._summarize_batch(batch[:mid])
-                second = self._summarize_batch(batch[mid:])
+                first = self._summarize_batch(batch[:mid], cancel)
+                second = self._summarize_batch(batch[mid:], cancel)
                 merged = "\n".join(part for part in (first, second) if part.strip())
                 if merged.strip():
                     return merged
             log.warning("History compaction failed for this batch", exc_info=True)
+        except TaskCancelledError:
+            raise
         except Exception:
             # warning, not debug: the user is told turns were dropped, so the
             # reason must be in the log by default.
@@ -1216,6 +1282,7 @@ class Searcher:
         top_k: int,
         chunk_type: ChunkType | None,
         intent: RequestIntent | None = None,
+        cancel: CancelSignal | None = None,
     ) -> list[SearchChunk]:
         """Direct retrieval for the typed question.
 
@@ -1224,12 +1291,14 @@ class Searcher:
         """
         mode, clean_query = self._parse_structured_query(question)
         if mode is not None:
-            typed = self._search_structured(mode, clean_query, top_k, chunk_type=chunk_type)
+            typed = self._search_structured(
+                mode, clean_query, top_k, chunk_type=chunk_type, cancel=cancel
+            )
             return self._apply_temporal_filter(typed, question, intent)
         if self._refuse_wiki_scope(chunk_type):
             return []
         typed = self._store.search(
-            self._embed_query(question),
+            self._embed_query(question, cancel),
             top_k=top_k,
             query_text=question,
             chunk_type=self._retrieval_scope(chunk_type),
@@ -1244,6 +1313,7 @@ class Searcher:
         *,
         chunk_type: ChunkType | None = None,
         intent: RequestIntent | None = None,
+        cancel: CancelSignal | None = None,
     ) -> RagContext:
         """Build RAG context from search results; a context with no messages is a refusal.
 
@@ -1253,11 +1323,13 @@ class Searcher:
         ``chunk_type`` restricts the pool to ``"raw"`` (which covers table
         chunks too) or ``"wiki"`` rows; ``None`` (default) searches the
         mixed pool, or document chunks alone while the wiki is disabled.
+
+        A set ``cancel`` ends the build with ``TaskCancelledError``.
         """
-        intent = intent or self.begin_intent(question)
+        intent = intent or self.begin_intent(question, cancel)
         retrieval_query = question
         if history and self._config.history_rewrite:
-            retrieval_query = self._condense_question(question, history)
+            retrieval_query = self._condense_question(question, history, cancel)
         rewrite = retrieval_query if retrieval_query != question else None
         # Resolve a wiki:/raw: scope prefix the way search() does, so the scope
         # it names reaches the known-item route and the wiki-disabled guard. Left
@@ -1272,7 +1344,7 @@ class Searcher:
         # A follow-up the condense step rewrote names its document in the rewrite
         # ("and who wrote it?" becomes "who wrote The Prince?"), so the title is
         # read from the rewrite's own classification, not the follow-up's.
-        titled = self.begin_intent(clean_query) if rewrite is not None else intent
+        titled = self.begin_intent(clean_query, cancel) if rewrite is not None else intent
         known_item = (
             self._known_item_results(clean_query, titled, scope)
             if self._config.intent_routing
@@ -1292,10 +1364,14 @@ class Searcher:
             retrieve_k = top_k or self._config.top_k
             if self._config.reranker_model:
                 retrieve_k = max(retrieve_k, self._config.rerank_candidates)
-            results = self._candidates(retrieval_query, retrieve_k, chunk_type, degraded, intent)
+            results = self._candidates(
+                retrieval_query, retrieve_k, chunk_type, degraded, intent, cancel
+            )
             _note_install_warnings(degraded)
             if rewrite is not None:
-                typed_results = self._search_typed_arm(question, retrieve_k, chunk_type, intent)
+                typed_results = self._search_typed_arm(
+                    question, retrieve_k, chunk_type, intent, cancel
+                )
                 results = fuse_ranked_lists([results, typed_results])
             results = filter_results(
                 results, self._config.max_distance, self._config.min_relevance_score
@@ -1306,11 +1382,11 @@ class Searcher:
                 # for this question answer via the memory-injected direct
                 # prompt instead of a refusal. Facts only -- always-injected
                 # preferences say nothing about answerability.
-                memory_chunks = self._memory_sources(question)
+                memory_chunks = self._memory_sources(question, cancel)
                 if memory_chunks:
                     return RagContext(
                         memory_chunks,
-                        self.direct_messages(question, history),
+                        self.direct_messages(question, history, cancel),
                         retrieval_query=rewrite,
                         degraded=tuple(degraded),
                     )
@@ -1318,7 +1394,9 @@ class Searcher:
             results = prepare_results(results, self._config.diversity_max_per_source)
             # Temporal filtering already ran inside search(); no need to repeat it here.
             results = self.select_context(results, retrieval_query)
-        context = self._finalize_context(results, question, history, retrieval_query=rewrite)
+        context = self._finalize_context(
+            results, question, history, retrieval_query=rewrite, cancel=cancel
+        )
         return context._replace(degraded=tuple(degraded))
 
     def _finalize_context(
@@ -1329,6 +1407,7 @@ class Searcher:
         scale: float = 1.0,
         *,
         retrieval_query: str | None = None,
+        cancel: CancelSignal | None = None,
     ) -> RagContext:
         """Fit *results* to the context budget and assemble the prompt.
 
@@ -1337,10 +1416,10 @@ class Searcher:
         Recalled memory facts join the returned sources after the fit, so they
         are visible without consuming the document budget or the prompt context.
         """
-        system = self._system_with_memory(self._config.rag_system_prompt, question)
-        fitted = self._fit_measured(results, system, question, history, scale)
+        system = self._system_with_memory(self._config.rag_system_prompt, question, cancel)
+        fitted = self._fit_measured(results, system, question, history, scale, cancel)
         return RagContext(
-            [*fitted.results, *self._memory_sources(question)],
+            [*fitted.results, *self._memory_sources(question, cancel)],
             fitted.messages,
             list(results),
             retrieval_query,
@@ -1354,6 +1433,7 @@ class Searcher:
         question: str,
         history: list[ChatMessage] | None,
         scale: float,
+        cancel: CancelSignal | None = None,
     ) -> _Assembly:
         """Fit *results* by estimate, then measure the assembled prompt and refit by the count.
 
@@ -1382,7 +1462,7 @@ class Searcher:
             if assembly.messages in measured_prompts:
                 break
             measured_prompts.append(assembly.messages)
-            measured = self._measure(assembly.messages)
+            measured = self._measure(assembly.messages, cancel)
             if measured is None:
                 return best or assembly
             if measured.tokens > target:
@@ -1392,7 +1472,7 @@ class Searcher:
             if measured.ratio >= min(ratio, 1.0):
                 return best
             ratio = measured.ratio
-        return best or self._search_kept_count(assembly, system, question, history, target)
+        return best or self._search_kept_count(assembly, system, question, history, target, cancel)
 
     def _assemble_by_estimate(
         self,
@@ -1420,6 +1500,7 @@ class Searcher:
         question: str,
         history: list[ChatMessage] | None,
         target: int,
+        cancel: CancelSignal | None = None,
     ) -> _Assembly:
         """The longest rank-order prefix of the fitted sources that a measurement fits.
 
@@ -1439,7 +1520,7 @@ class Searcher:
         while low <= high:
             middle = (low + high) // 2
             probe = prefix(middle)
-            measured = self._measure(probe.messages)
+            measured = self._measure(probe.messages, cancel)
             if measured is None:
                 return best or probe
             if measured.tokens <= target:
@@ -1451,7 +1532,9 @@ class Searcher:
             return prefix(1)
         return best
 
-    def _measure(self, messages: list[ChatMessage]) -> _Measurement | None:
+    def _measure(
+        self, messages: list[ChatMessage], cancel: CancelSignal | None = None
+    ) -> _Measurement | None:
         """The chat engine's token count of *messages*, or None to keep the estimate.
 
         One request for the joined contents, plus the per-message overhead that
@@ -1459,7 +1542,7 @@ class Searcher:
         """
         joined = "\n".join(m["content"] for m in messages)
         try:
-            tokens = self._provider.count_chat_text_tokens(joined)
+            tokens = self._provider.count_chat_text_tokens(joined, cancel)
         except ProviderError:
             log.debug("Chat engine tokenize failed; budgeting with the character rule.")
             return None
@@ -1564,12 +1647,14 @@ class Searcher:
             results, self._store, radius, leftover, cost, exclude=exclude, cache=neighbors
         )
 
-    def _system_with_memory(self, base_prompt: str, question: str) -> str:
+    def _system_with_memory(
+        self, base_prompt: str, question: str, cancel: CancelSignal | None = None
+    ) -> str:
         """Append the local-owner memory block to *base_prompt* when memory is enabled."""
-        block = self._memory_block(question)
+        block = self._memory_block(question, cancel)
         return f"{base_prompt}\n\n{block}" if block else base_prompt
 
-    def _memory_block(self, question: str) -> str:
+    def _memory_block(self, question: str, cancel: CancelSignal | None = None) -> str:
         """Recall the local human's preferences and relevant facts as a system block.
 
         Preferences are always included; facts are recalled by similarity. Empty
@@ -1583,10 +1668,10 @@ class Searcher:
             owner_predicate=human_recall_predicate(),
             kind=MemoryKind.PREFERENCE,
         )
-        facts = self._memory_facts(question)
+        facts = self._memory_facts(question, cancel)
         return format_memory_block(preferences, facts, self._config.memory_token_budget)
 
-    def _memory_facts(self, question: str) -> list[MemoryRow]:
+    def _memory_facts(self, question: str, cancel: CancelSignal | None = None) -> list[MemoryRow]:
         """Similarity-recalled facts for *question*, or empty.
 
         A non-empty result means memory can ground this turn on its own:
@@ -1597,7 +1682,7 @@ class Searcher:
             return []
         if self._config.memory_top_k <= 0 or not self._embedder.embedding_available():
             return []
-        vector = self._embed_query(question)
+        vector = self._embed_query(question, cancel)
         return self._store.search_memories(
             vector,
             owner_predicate=human_recall_predicate(),
@@ -1605,11 +1690,13 @@ class Searcher:
             max_distance=self._config.memory_max_distance,
         )
 
-    def _memory_sources(self, question: str) -> list[SearchChunk]:
+    def _memory_sources(
+        self, question: str, cancel: CancelSignal | None = None
+    ) -> list[SearchChunk]:
         """Recalled facts for *question* as marked source rows, or empty."""
         if self._config.memory_token_budget <= 0:
             return []
-        return [memory_to_chunk(memory) for memory in self._memory_facts(question)]
+        return [memory_to_chunk(memory) for memory in self._memory_facts(question, cancel)]
 
     def _answer_aggregate(self, aggregate: AggregateQuery) -> str | None:
         """Answer a count-shaped question with an exact full-corpus scan.
@@ -1718,16 +1805,18 @@ class Searcher:
             log.info("Aggregate route: %s for %r", aggregate.kind.value, question)
         return answer
 
-    def begin_intent(self, question: str) -> RequestIntent:
+    def begin_intent(self, question: str, cancel: CancelSignal | None = None) -> RequestIntent:
         """A classification of *question* for one request; it asks when first used."""
-        return RequestIntent(lambda: self._intent(question))
+        return RequestIntent(lambda: self._intent(question, cancel))
 
-    def _intent(self, question: str) -> QueryIntent:
+    def _intent(self, question: str, cancel: CancelSignal | None = None) -> QueryIntent:
         """A fresh classification of *question*; it asks for dates when the filter is on."""
         now = local_now() if self._config.temporal_filtering else None
-        return self._classify_intent(question, now)
+        return self._classify_intent(question, now, cancel)
 
-    def _classify_intent(self, question: str, now: datetime | None) -> QueryIntent:
+    def _classify_intent(
+        self, question: str, now: datetime | None, cancel: CancelSignal | None = None
+    ) -> QueryIntent:
         """One short classification call, mapped conservatively to a route and a date range.
 
         Any provider failure or malformed reply means no route and no range, so the
@@ -1745,14 +1834,47 @@ class Searcher:
                 stream=False,
                 options=self._repeatable_options(max_tokens, response_format=json_reply_format()),
                 internal=True,
+                cancel=cancel,
             )
+        except TaskCancelledError:
+            raise
         except Exception:
             log.debug("Intent classification failed; searching as topical", exc_info=True)
             return QueryIntent()
         parsed = parse_llm_intent(response.text, now)
-        if parsed.aggregate is not None:
-            log.info("LLM intent route: %s for %r", parsed.aggregate.kind.value, question)
+        aggregate = parsed.aggregate
+        if (
+            aggregate is not None
+            and aggregate.kind is IntentKind.TOTAL_SOURCES
+            and not self._confirms_total_sources(question, cancel)
+        ):
+            return replace(parsed, aggregate=None)
+        if aggregate is not None:
+            log.info("LLM intent route: %s for %r", aggregate.kind.value, question)
         return parsed
+
+    def retrieval_embeds(self, question: str) -> bool:
+        """Whether retrieval for *question* asks the embedding model. ``term:`` does not."""
+        return self._parse_structured_query(question).mode is not QueryMode.TERM
+
+    def _confirms_total_sources(self, question: str, cancel: CancelSignal | None = None) -> bool:
+        """Whether both yes/no calls confirm a whole-library count; a failed call does not."""
+        # A model that reasons anyway needs the classification's room to reach its answer.
+        options = self._repeatable_options(INTENT_CLASSIFY_MAX_TOKENS, temperature=0.0)
+        try:
+            return all(
+                confirms(
+                    self._provider.chat(
+                        messages, stream=False, options=options, internal=True, cancel=cancel
+                    ).text
+                )
+                for messages in total_sources_checks(question)
+            )
+        except TaskCancelledError:
+            raise
+        except Exception:
+            log.debug("Count confirmation failed; searching as topical", exc_info=True)
+            return False
 
     def skip_retrieval(self) -> bool:
         """Whether this turn should bypass RAG: chat-only mode or no embedder."""
@@ -1778,13 +1900,18 @@ class Searcher:
         return not self._store.has_chunks()
 
     def direct_messages(
-        self, question: str, history: list[ChatMessage] | None = None
+        self,
+        question: str,
+        history: list[ChatMessage] | None = None,
+        cancel: CancelSignal | None = None,
     ) -> list[ChatMessage]:
         """Build messages for direct LLM chat (no RAG context)."""
         messages: list[ChatMessage] = [
             {
                 "role": "system",
-                "content": self._system_with_memory(self._config.general_system_prompt, question),
+                "content": self._system_with_memory(
+                    self._config.general_system_prompt, question, cancel
+                ),
             }
         ]
         if history:
@@ -1801,16 +1928,20 @@ class Searcher:
         question: str,
         history: list[ChatMessage] | None,
         options: dict[str, Any] | None,
+        cancel: CancelSignal | None = None,
     ) -> str:
         """Run a no-RAG chat turn and return the cleaned response."""
-        messages = self.direct_messages(question, history)
+        messages = self.direct_messages(question, history, cancel)
         provider_messages = self._messages_for_provider(messages)
         opts = options if options is not None else self._config.generation_options()
-        result = self._provider.chat(provider_messages, options=opts or None)
+        result = self._provider.chat(provider_messages, options=opts or None, cancel=cancel)
         return answer_text(result, show_reasoning=self._config.show_reasoning)
 
     def pre_retrieval_answer(
-        self, question: str, intent: RequestIntent | None = None
+        self,
+        question: str,
+        intent: RequestIntent | None = None,
+        cancel: CancelSignal | None = None,
     ) -> str | None:
         """The canned answer a grounded turn gives before retrieval runs:
         the empty-library guidance, or a count question's exact scan.
@@ -1821,7 +1952,7 @@ class Searcher:
         the user's own ground truth, so build_rag_context answers from it
         instead of this method telling the user to add documents.
         """
-        if self.library_empty() and not self._memory_facts(question):
+        if self.library_empty() and not self._memory_facts(question, cancel):
             return self._empty_library_answer()
         return self.route_direct_answer(question, intent)
 
@@ -1843,19 +1974,28 @@ class Searcher:
         options: dict[str, Any] | None = None,
         *,
         chunk_type: ChunkType | None = None,
+        cancel: CancelSignal | None = None,
     ) -> AskResult:
         """Ask a question. Refuses cleanly without an embedder (search can't
-        ground); falls back to direct chat only when chat_mode is 'chat'."""
+        ground); falls back to direct chat only when chat_mode is 'chat'.
+        A set *cancel* ends this request alone, with ``TaskCancelledError``."""
         if self.search_unavailable():
             return AskResult(answer=SEARCH_NEEDS_EMBEDDER, sources=[])
         if self.skip_retrieval():
-            return AskResult(answer=self._direct_chat(question, history, options), sources=[])
-        intent = self.begin_intent(question)
-        pre_answer = self.pre_retrieval_answer(question, intent)
+            return AskResult(
+                answer=self._direct_chat(question, history, options, cancel), sources=[]
+            )
+        intent = self.begin_intent(question, cancel)
+        pre_answer = self.pre_retrieval_answer(question, intent, cancel)
         if pre_answer is not None:
             return AskResult(answer=pre_answer, sources=[])
         rag = self.build_rag_context(
-            question, top_k=top_k, history=history, chunk_type=chunk_type, intent=intent
+            question,
+            top_k=top_k,
+            history=history,
+            chunk_type=chunk_type,
+            intent=intent,
+            cancel=cancel,
         )
         if rag.refused:
             return AskResult(answer=GROUNDED_REFUSAL, sources=[], degraded=list(rag.degraded))
@@ -1864,7 +2004,7 @@ class Searcher:
         opts = options if options is not None else self._config.generation_options()
         try:
             result = self._provider.chat(
-                self._messages_for_provider(messages), options=opts or None
+                self._messages_for_provider(messages), options=opts or None, cancel=cancel
             )
         except ProviderError as exc:
             if exc.kind is not ProviderErrorKind.CONTEXT_OVERFLOW or not results:
@@ -1879,11 +2019,12 @@ class Searcher:
                 question,
                 history,
                 scale=_OVERFLOW_RETRY_SCALE,
+                cancel=cancel,
             )
             results, messages = retry.results, retry.messages
             dropped = retry.dropped or []
             result = self._provider.chat(
-                self._messages_for_provider(messages), options=opts or None
+                self._messages_for_provider(messages), options=opts or None, cancel=cancel
             )
         clean = answer_text(result, show_reasoning=self._config.show_reasoning)
         # Citations are read off the prose only: a model that echoes its own
@@ -1902,9 +2043,10 @@ class Searcher:
         question: str,
         history: list[ChatMessage] | None,
         options: dict[str, Any] | None,
+        cancel: CancelSignal | None = None,
     ) -> Generator[StreamToken, None, None]:
         """Streaming branch with the general system prompt (no RAG context)."""
-        messages = self.direct_messages(question, history)
+        messages = self.direct_messages(question, history, cancel)
         provider_messages = self._messages_for_provider(messages)
         opts = options if options is not None else self._config.generation_options()
         events = stream_chat_tokens(
@@ -1912,6 +2054,7 @@ class Searcher:
             cast("list[dict[str, Any]]", provider_messages),
             options=opts,
             show_reasoning=self._config.show_reasoning,
+            cancel=cancel,
         )
         try:
             yield from events
@@ -1926,26 +2069,33 @@ class Searcher:
         options: dict[str, Any] | None = None,
         *,
         chunk_type: ChunkType | None = None,
+        cancel: CancelSignal | None = None,
     ) -> Generator[StreamToken | RetrievalNotice | AnswerSources, None, None]:
         """Stream answer tokens, then the sources they cite as one ``AnswerSources``.
 
         When retrieval ran on a rewrite of the question or a widening step
-        failed, a ``RetrievalNotice`` carrying both precedes the first token.
+        failed, a ``RetrievalNotice`` carrying both precedes the first token. A set
+        *cancel* ends this request alone, with ``TaskCancelledError``.
         """
         if self.search_unavailable():
             yield StreamToken(content=SEARCH_NEEDS_EMBEDDER, is_reasoning=False)
             return
         if self.skip_retrieval():
-            yield from self._stream_direct(question, history, options)
+            yield from self._stream_direct(question, history, options, cancel)
             return
-        intent = self.begin_intent(question)
-        pre_answer = self.pre_retrieval_answer(question, intent)
+        intent = self.begin_intent(question, cancel)
+        pre_answer = self.pre_retrieval_answer(question, intent, cancel)
         if pre_answer is not None:
             yield StreamToken(content=pre_answer, is_reasoning=False)
             return
 
         rag = self.build_rag_context(
-            question, top_k=top_k, history=history, chunk_type=chunk_type, intent=intent
+            question,
+            top_k=top_k,
+            history=history,
+            chunk_type=chunk_type,
+            intent=intent,
+            cancel=cancel,
         )
         if rag.retrieval_query or rag.degraded:
             yield RetrievalNotice(query=rag.retrieval_query, degraded=rag.degraded)
@@ -1963,6 +2113,7 @@ class Searcher:
             cast("list[dict[str, Any]]", provider_messages),
             options=opts,
             show_reasoning=self._config.show_reasoning,
+            cancel=cancel,
         )
         yield from self._filtered_answer_tokens(events)
         # A model that emits its own trailing Sources block has had it dropped by

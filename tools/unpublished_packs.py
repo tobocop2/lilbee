@@ -4,27 +4,25 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import httpx
 
-from gen_engine_pins import read_pins
+from gen_engine_pins import pack_version, read_pins
 
 _ROOT = Path(__file__).resolve().parents[1]
 _PACKS_REPO = "tobocop2/lilbee-engine-packs"
 _TIMEOUT_S = 60.0
-Pins = Mapping[str, str]
 
-# Each engine pack: its engine id and the version that the pins give it.
-PACKS: dict[str, tuple[str, Callable[[Pins], str]]] = {
-    "llama.cpp": ("llama.cpp", lambda p: f"1.{p['LLAMA_PACK_TAG'].removeprefix('b')}.1"),
-    "ik_llama.cpp": ("ik_llama.cpp", lambda p: f"0+git{p['IK_LLAMA_COMMIT'][:12]}"),
-    "mistral.rs": ("mistral.rs", lambda p: p["MISTRALRS_TAG"].removeprefix("v")),
-    "TEI": ("tei", lambda p: p["TEI_TAG"].removeprefix("v")),
-    "mlx-lm": ("mlx", lambda p: p["MLX_LM_VERSION"]),
-    "OpenVINO Model Server": ("ovms", lambda p: p["OVMS_VERSION"]),
-    "Lemonade": ("lemonade", lambda p: p["LEMONADE_VERSION"]),
+# Each engine pack: its engine id and its key in the pack pins.
+PACKS: dict[str, tuple[str, str]] = {
+    "llama.cpp": ("llama.cpp", "llama"),
+    "ik_llama.cpp": ("ik_llama.cpp", "ik"),
+    "mistral.rs": ("mistral.rs", "mistralrs"),
+    "TEI": ("tei", "tei"),
+    "mlx-lm": ("mlx", "mlx"),
+    "OpenVINO Model Server": ("ovms", "ovms"),
+    "Lemonade": ("lemonade", "lemonade"),
 }
 
 
@@ -49,8 +47,8 @@ def main() -> int:
     """Print ``<engine>: <version>`` for each pinned pack that is not published."""
     pins = read_pins(_ROOT)
     names = published_assets()
-    for engine, (engine_id, version_of) in PACKS.items():
-        version = version_of(pins)
+    for engine, (engine_id, key) in PACKS.items():
+        version = pack_version(key, pins)
         prefix = f"{engine_id}-{version}-"
         if not any(name.startswith(prefix) for name in names):
             print(f"{engine}: {version}")

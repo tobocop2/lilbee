@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -30,14 +31,23 @@ from lilbee.providers.fleet.engine_store import (
 from tests._archives import PACK_SUFFIX, make_pack, pack_json, program, write_archive
 from tests._release_server import release_server
 
-RELEASE = "https://github.com/tobocop2/lilbee-engines/releases/download/fx-9-1/fx.tar.gz"
+NAME = "fx-9-1-linux-x86_64-cpu.tar.gz"
+RELEASE = f"https://github.com/tobocop2/lilbee-engines/releases/download/fx-9-1/{NAME}"
 CELL = "linux-x86_64-cpu"
+ROW = {
+    "engine": "fx",
+    "version": "9",
+    "build": 1,
+    "platform": "linux-x86_64",
+    "min_os": None,
+    "backend": "cpu",
+}
 
 
 @pytest.fixture
 def wheel(tmp_path: Path) -> tuple[Path, str]:
     path = tmp_path / "fx.tar.gz"
-    return path, make_pack(path)
+    return path, make_pack(path, row=ROW)
 
 
 @pytest.fixture
@@ -75,7 +85,7 @@ def test_missing_pack_error_names_engine_pin_and_pack_directory(store: EngineSto
         store.ensure(lock_of("a" * 64), no_network)
     text = str(caught.value)
     assert "Engine fx 9 (cpu) is not installed and cannot be downloaded." in text
-    assert f"Copy fx-9-cpu{PACK_SUFFIX} into {store.root / 'packs'}" in text
+    assert f"Copy {NAME} into {store.root / 'packs'}" in text
     assert [p.name for p in store.root.iterdir()] == [".locks"]
     assert [p.name for p in store.root.rglob("*") if p.is_file() and p.suffix != ".lock"] == []
     with FileLock(store.root / ".locks" / f"partial-{'a' * 16}.lock", timeout=0):
@@ -154,7 +164,7 @@ def test_a_build_of_another_wheel_is_fetched_and_replaced(
     path, sha = wheel
     store.install_from_archive(lock_of(sha), path)
     other = tmp_path / "other.whl"
-    new_sha = make_pack(other, body="#!/bin/sh\nexit 0\n")
+    new_sha = make_pack(other, row=ROW, body="#!/bin/sh\nexit 0\n")
 
     build = store.ensure(lock_of(new_sha), lambda _lock, _dest: other)
 
@@ -193,10 +203,10 @@ def test_downloaded_pack_with_an_escaping_entry_is_refused(
 
 def test_fetch_frozen_downloads_the_url_of_the_cell(tmp_path: Path) -> None:
     with release_server() as server:
-        server.files["/fx.tar.gz"] = b"wheel bytes"
-        lock = lock_of("a" * 64, size=11, url=f"{server.url}/fx.tar.gz")
+        server.files[f"/{NAME}"] = b"wheel bytes"
+        lock = lock_of("a" * 64, size=11, url=f"{server.url}/{NAME}")
         got = fetch_frozen(lock, CELL, dest=tmp_path / "dl")
-    assert got == tmp_path / "dl" / "fx.tar.gz"
+    assert got == tmp_path / "dl" / NAME
     assert got.read_bytes() == b"wheel bytes"
 
 
@@ -205,7 +215,7 @@ def test_fetch_frozen_refuses_a_url_outside_the_pack_index(
 ) -> None:
     monkeypatch.setattr(engine_store, "PACKAGES_URL", "https://index.test/packs/")
     with release_server() as server:
-        lock = lock_of("a" * 64, url=f"{server.url}/fx.tar.gz")
+        lock = lock_of("a" * 64, url=f"{server.url}/{NAME}")
         with pytest.raises(PackUrlError, match=r"https://index\.test/packs/"):
             fetch_frozen(lock, CELL, dest=tmp_path)
     assert server.requests == []
@@ -226,7 +236,7 @@ def test_fetch_frozen_for_a_cell_without_a_build_is_refused_before_any_request(
     tmp_path: Path,
 ) -> None:
     with release_server() as server:
-        lock = lock_of("a" * 64, url=f"{server.url}/fx.tar.gz")
+        lock = lock_of("a" * 64, url=f"{server.url}/{NAME}")
         with pytest.raises(UnsupportedPlatformError, match="no build for macos-arm64-metal"):
             fetch_frozen(lock, "macos-arm64-metal", dest=tmp_path)
     assert server.requests == []
@@ -236,13 +246,13 @@ def test_a_pin_with_no_cells_has_no_download_and_ensure_asks_for_a_pack(
     store: EngineStore,
 ) -> None:
     lock = PinLock("fx", "9", "cpu", {}, ("MIT",), "a" * 64, "server")
-    with pytest.raises(MissingPackError, match=r"Copy fx-9-cpu\.(tar\.gz|zip)"):
+    with pytest.raises(MissingPackError, match=re.escape(f"Copy fx-9-cpu{PACK_SUFFIX}")):
         store.ensure(lock, lambda pin, dest: fetch_frozen(pin, CELL, dest=dest))
 
 
 def test_fetch_frozen_checks_the_disk_before_the_download(tmp_path: Path) -> None:
     with release_server() as server:
-        lock = lock_of("a" * 64, size=7, url=f"{server.url}/fx.tar.gz")
+        lock = lock_of("a" * 64, size=7, url=f"{server.url}/{NAME}")
         with (
             mock.patch(
                 "lilbee.catalog.download.disk_shortfall",
@@ -251,15 +261,15 @@ def test_fetch_frozen_checks_the_disk_before_the_download(tmp_path: Path) -> Non
             pytest.raises(EngineDiskError, match="Not enough disk space"),
         ):
             fetch_frozen(lock, CELL, dest=tmp_path)
-    shortfall.assert_called_once_with(tmp_path, "fx.tar.gz", 7)
+    shortfall.assert_called_once_with(tmp_path, NAME, 7)
     assert server.requests == []
 
 
 def test_a_server_that_stays_down_is_a_missing_pack_through_ensure(store: EngineStore) -> None:
     with release_server() as server, mock.patch.object(dl.time, "sleep"):
         server.fail_next = 10
-        lock = lock_of("a" * 64, url=f"{server.url}/fx.tar.gz")
-        with pytest.raises(MissingPackError, match=r"Copy fx-9-cpu\.(tar\.gz|zip)"):
+        lock = lock_of("a" * 64, url=f"{server.url}/{NAME}")
+        with pytest.raises(MissingPackError, match=re.escape(f"Copy {NAME}")):
             store.ensure(lock, lambda pin, dest: fetch_frozen(pin, CELL, dest=dest))
     assert len(server.requests) == 3
 
@@ -267,7 +277,7 @@ def test_a_server_that_stays_down_is_a_missing_pack_through_ensure(store: Engine
 def test_a_missing_release_file_is_a_missing_pack_after_one_request(store: EngineStore) -> None:
     with release_server() as server, mock.patch.object(dl.time, "sleep") as slept:
         lock = lock_of("a" * 64, url=f"{server.url}/gone.tar.gz")
-        with pytest.raises(MissingPackError, match=r"Copy fx-9-cpu\.(tar\.gz|zip)"):
+        with pytest.raises(MissingPackError, match=re.escape("Copy gone.tar.gz")):
             store.ensure(lock, lambda pin, dest: fetch_frozen(pin, CELL, dest=dest))
     assert len(server.requests) == 1
     slept.assert_not_called()
@@ -286,7 +296,7 @@ def test_download_lands_in_the_partial_folder_and_nothing_stays(
     def fetch(_lock: PinLock, dest: Path) -> Path:
         seen["dest"] = dest
         dest.mkdir(parents=True)
-        held = dest / "fx.tar.gz"
+        held = dest / NAME
         held.write_bytes(path.read_bytes())
         return held
 
@@ -300,12 +310,12 @@ def test_download_lands_in_the_partial_folder_and_nothing_stays(
 def test_refused_download_leaves_no_partial_folder(store: EngineStore, tmp_path: Path) -> None:
     def fetch(_lock: PinLock, dest: Path) -> Path:
         dest.mkdir(parents=True)
-        held = dest / "fx.tar.gz"
+        held = dest / NAME
         held.write_bytes(wheel_bytes)
         return held
 
     other = tmp_path / "o.whl"
-    make_pack(other)
+    make_pack(other, row=ROW)
     wheel_bytes = other.read_bytes()
     with pytest.raises(ChecksumError):
         store.ensure(lock_of("0" * 64), fetch)
@@ -335,8 +345,8 @@ def test_download_from_a_release_url_installs_through_the_store(
         return fetch_frozen(pin, CELL, dest=dest)
 
     with release_server() as server:
-        server.files["/fx.tar.gz"] = path.read_bytes()
-        lock = lock_of(sha, size=path.stat().st_size, url=f"{server.url}/fx.tar.gz")
+        server.files[f"/{NAME}"] = path.read_bytes()
+        lock = lock_of(sha, size=path.stat().st_size, url=f"{server.url}/{NAME}")
         built = store.ensure(lock, fetch)
     assert built == store.root / "fx" / "9-cpu"
     assert seen[0] == store.root / PARTIAL_DIR / "fx-cpu" / sha[:16]
@@ -348,8 +358,8 @@ def test_download_of_a_wheel_with_a_bad_digest_is_refused_and_leaves_no_build(
 ) -> None:
     path, _sha = wheel
     with release_server() as server:
-        server.files["/fx.tar.gz"] = path.read_bytes()
-        lock = lock_of("0" * 64, size=path.stat().st_size, url=f"{server.url}/fx.tar.gz")
+        server.files[f"/{NAME}"] = path.read_bytes()
+        lock = lock_of("0" * 64, size=path.stat().st_size, url=f"{server.url}/{NAME}")
         with pytest.raises(ChecksumError, match="does not match its pin"):
             store.ensure(lock, lambda pin, dest: fetch_frozen(pin, CELL, dest=dest))
     assert not (store.root / "fx").exists()
@@ -376,8 +386,8 @@ def test_the_second_cell_downloads_its_own_wheel_and_records_its_own_digest(
 ) -> None:
     path, sha = wheel
     with release_server() as server:
-        server.files["/fx.tar.gz"] = path.read_bytes()
-        lock = two_cells(sha, f"{server.url}/fx.tar.gz", path.stat().st_size)
+        server.files[f"/{NAME}"] = path.read_bytes()
+        lock = two_cells(sha, f"{server.url}/{NAME}", path.stat().st_size)
         built = store.ensure(
             lock.for_cell("macos-arm64-cpu"),
             lambda pin, scratch: fetch_frozen(lock, "macos-arm64-cpu", dest=scratch),

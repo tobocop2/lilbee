@@ -12,9 +12,7 @@ import json
 import logging
 import math
 import re
-import socket
 import ssl
-import sys
 import threading
 import time
 from collections import Counter
@@ -39,6 +37,7 @@ from lilbee.providers.base import (
     ChosenSeed,
     ClosableIterator,
     CountUnavailableError,
+    EngineStalledError,
     FinishReason,
     PromptTooLongError,
     ProviderError,
@@ -53,13 +52,25 @@ from lilbee.providers.base import (
 )
 from lilbee.providers.fleet.adapters import LLM_RERANK_CONCURRENCY
 from lilbee.providers.fleet.count_gate import ChatCountGate
+from lilbee.providers.fleet.engine_diagnostics import library_package_step
 from lilbee.providers.fleet.engine_install import engine_install_hint
 from lilbee.providers.fleet.engines.base import RequestProfile, UpstreamCheck
+from lilbee.providers.fleet.launch_gate import STALL_MARKER
 from lilbee.providers.fleet.normalize import ChatMessage, to_alternating
 from lilbee.providers.fleet.redact import redact_output
 from lilbee.providers.fleet.repeat_guard import RepeatedLineGuard
+from lilbee.providers.fleet.request_transport import (
+    CANCEL_EXTENSION,
+    IDLE_EXTENSION,
+    RequestTransport,
+)
 from lilbee.providers.fleet.rerank_pair import RerankPair, cut_longest_first
-from lilbee.providers.fleet.swap_manager import RUNNING_PATH, UNLOAD_PATH, ready_model_ids
+from lilbee.providers.fleet.swap_manager import (
+    RUNNING_PATH,
+    UNLOAD_PATH,
+    ready_model_ids,
+    starting_model_ids,
+)
 from lilbee.providers.reasoning import ThinkTagSplitter, message_parts
 from lilbee.providers.reasoning_limit import (
     BUDGET_MESSAGE,
@@ -78,7 +89,13 @@ from lilbee.providers.reasoning_limit import (
 from lilbee.providers.roles import RerankMode
 from lilbee.providers.truncation import note_cut_to_limit, note_truncated
 from lilbee.runtime.asyncio_loop import run_main
-from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
+from lilbee.runtime.cancellation import (
+    STOP_POLL_S,
+    CancelSignal,
+    TaskCancelledError,
+    stop_if_set,
+    wait_abandoned,
+)
 from lilbee.runtime.daemon_call import DaemonCall
 from lilbee.runtime.sleep_hold import PROCESS_HOLD
 from lilbee.runtime.vc_runtime import VC_REDIST_URL, dll_not_found_status
@@ -98,8 +115,6 @@ _STREAM_SILENT_MESSAGE = "The model server sent no answer for {wait:g} s, so the
 _LOOPBACK_SSL_CONTEXT = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
 _LOOPBACK_SSL_CONTEXT.check_hostname = False
 _LOOPBACK_SSL_CONTEXT.verify_mode = ssl.CERT_NONE
-# Only on Windows does a stream abort close the socket after its shutdown (see abort_streams).
-_CLOSE_AFTER_SHUTDOWN = sys.platform == "win32"
 # LLM reranker: score each candidate by the yes/no first-token logprob.
 _LLM_RERANK_PROMPT = (
     "Judge whether the document is relevant to the query. "
@@ -138,6 +153,10 @@ _HTTP_UNPROCESSABLE = 422
 _SCHEMA_REFUSAL_STATUSES = frozenset({_HTTP_BAD_REQUEST, _HTTP_UNPROCESSABLE})
 _WARM_WAIT_PATTERN = re.compile(r"health check timed out after (?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?")
 _WARM_TIMEOUT_MESSAGE = "The engine for {model} did not finish starting in time."
+_STALLED_MESSAGE = (
+    "The engine for {model} stopped making progress while it loaded, so lilbee stopped it. "
+    "Try again. If it happens again, check the engine log."
+)
 # llama-server's exit line when the port lilbee picked was taken by the time
 # the server bound it (the pick-then-bind gap spans the whole lazy-spawn wait,
 # so a passing ephemeral connection can occupy it). The occupation is
@@ -393,7 +412,8 @@ def _fixed_death_message(kind: ProviderErrorKind, model: str | None, tail: str =
 
 def _missing_library_message(library: str) -> str:
     """The plain line that names a missing library."""
-    return f"The engine needs the library {redact_output(library)}."
+    step = library_package_step([library])
+    return f"The engine needs the library {redact_output(library)}.{step}"
 
 
 def _upstream_death_message(
@@ -628,6 +648,12 @@ def _health_wait_s(body: str) -> float | None:
     return float(hours * 3600 + minutes * 60 + seconds)
 
 
+def _stalled_load(tail: str) -> bool:
+    """Whether the last line of the engine output says the launch gate stopped a stalled load."""
+    lines = tail.strip().splitlines()
+    return bool(lines) and STALL_MARKER in lines[-1]
+
+
 def is_connection_failure(exc: Exception) -> bool:
     """Whether *exc* signals a dead/unreachable replica rather than a model error."""
     if isinstance(exc, httpx.TransportError):
@@ -646,10 +672,14 @@ def _is_transient_probe_failure(exc: Exception) -> bool:
     return isinstance(exc, ProviderError) and exc.kind in _TRANSIENT_KINDS
 
 
-def _stop_if_abandoned(abandoned: threading.Event | None) -> None:
-    """Raise ``TaskCancelledError`` when the call that asked for a probe has given up."""
-    if abandoned is not None and abandoned.is_set():
-        raise TaskCancelledError
+def _under(cancel: CancelSignal | None) -> dict[str, Any]:
+    """The httpx request extensions that tie one request to *cancel*."""
+    return {} if cancel is None else {CANCEL_EXTENSION: cancel}
+
+
+def _streaming_under(cancel: CancelSignal | None) -> dict[str, Any]:
+    """The extensions of a stream, which always has a stop: only such a request can be cut."""
+    return _under(threading.Event() if cancel is None else cancel)
 
 
 def _has_inner_system(messages: Sequence[Mapping[str, Any]]) -> bool:
@@ -774,7 +804,7 @@ def _fetch_log_tail(url: str) -> str:
     chunks: list[str] = []
     with (
         contextlib.suppress(httpx.HTTPError),
-        httpx.stream("GET", url, timeout=_UPSTREAM_LOG_TIMEOUT_S) as stream,
+        httpx.stream("GET", url, timeout=_UPSTREAM_LOG_TIMEOUT_S, trust_env=False) as stream,
     ):
         for taken, chunk in enumerate(stream.iter_text(), start=1):
             # Bounded by chunk count, not by the tail size. llama-swap replays a
@@ -867,8 +897,6 @@ _DEFAULT_TIMEOUT_S = 300.0
 # and llama-server sends a ":" comment every 30 s once the headers are out. An engine whose
 # profile has silent_prefill (Lemonade) starts this bound at its first frame instead.
 _STREAM_IDLE_TIMEOUT_S = 120.0
-# How often an abortable chat checks its cancel signal.
-_CANCEL_POLL_S = 0.1
 # Short, separate timeout for /health: a server can wedge under heavy prompt
 # processing, and readiness/monitor polls must not block on the request timeout.
 _HEALTH_TIMEOUT_S = 5.0
@@ -968,7 +996,7 @@ def retry_on_gateway_error(
     *,
     retries: int = _GATEWAY_RETRIES,
     deadline: float | None = None,
-    closing: threading.Event | None = None,
+    closing: CancelSignal | None = None,
     kinds: frozenset[ProviderErrorKind] = _RETRY_KINDS,
 ) -> _T:
     """Run *call*, retrying gateway errors and a lost port-bind race with capped backoff.
@@ -997,9 +1025,28 @@ def retry_on_gateway_error(
                 raise
             if closing is None:
                 time.sleep(delay)
-            elif closing.wait(delay):
-                raise TaskCancelledError from None
+            else:
+                _sleep_unless(closing, delay)
             delay = min(delay * 2, _GATEWAY_BACKOFF_MAX_S)
+
+
+def _sleep_unless(stop: CancelSignal, seconds: float) -> None:
+    """Sleep *seconds*; ``TaskCancelledError`` once *stop* is set."""
+    end = time.monotonic() + seconds
+    while (left := end - time.monotonic()) > 0:
+        stop_if_set(stop)
+        time.sleep(min(left, STOP_POLL_S))
+    stop_if_set(stop)
+
+
+class _EitherSet:
+    """A cancel that is set once one of its parts is."""
+
+    def __init__(self, *parts: CancelSignal | None) -> None:
+        self._parts = parts
+
+    def is_set(self) -> bool:
+        return any(part is not None and part.is_set() for part in self._parts)
 
 
 # Numbers each client, so no two clients ever share a serial.
@@ -1060,7 +1107,12 @@ class LlamaServerClient:
         # return the content as the server sent it and drop the reasoning field.
         self._lift_reasoning = lift_reasoning
         self._http = http or httpx.Client(
-            base_url=self._base, timeout=timeout, verify=_LOOPBACK_SSL_CONTEXT
+            base_url=self._base,
+            timeout=timeout,
+            transport=RequestTransport(
+                httpx.HTTPTransport(verify=_LOOPBACK_SSL_CONTEXT),
+                httpx.AsyncHTTPTransport(verify=_LOOPBACK_SSL_CONTEXT),
+            ),
         )
         self._timeout = timeout
         # Set by close: an abortable chat ends once its client closes.
@@ -1114,12 +1166,6 @@ class LlamaServerClient:
         self._idle = threading.Condition(self._in_flight_lock)
         # Called each time a request takes in_flight to zero; see notify_when_idle.
         self._on_idle: Callable[[], None] | None = None
-        # Live SSE responses, so a cancel can sever the transport from another
-        # thread: a reader blocked in iter_lines cannot see a cooperative
-        # cancel flag, but a shutdown of its socket unblocks it with an error.
-        self._active_streams: set[httpx.Response] = set()
-        # One event for each chat request that may wait to be sent again; a cancel sets them.
-        self._waiting_sends: set[threading.Event] = set()
         # Whether this server's chat template needs OpenAI tool exchanges reshaped
         # into strict user/assistant alternation. Determined lazily by a one-time
         # probe of the live template (see _prepare_chat_messages); None until then.
@@ -1230,19 +1276,7 @@ class LlamaServerClient:
         # captured output goes to the log (in _upstream_failure_tail) and decides the
         # kind; the message the user sees stays one plain line.
         if _UPSTREAM_DIED_MARKER in body:
-            tail = _upstream_failure_tail(resp)
-            classified = classify_upstream_death(tail)
-            if classified is not None:
-                kind = classified
-            message = _upstream_death_message(
-                kind, resp.status_code, self.model_ref, self.engine_log, tail
-            )
-            public = _upstream_death_message(kind, resp.status_code, self.model_ref, None, tail)
-            raise ProviderError(
-                self._with_load_hint(message, kind),
-                kind=kind,
-                public_message=self._with_load_hint(public, kind),
-            )
+            raise self._upstream_death_error(resp, kind)
         detail = f": {redact_output(body)[:600]}" if body else ""
         raise ProviderError(
             f"{self._profile.label} returned HTTP {resp.status_code}{detail}",
@@ -1273,6 +1307,24 @@ class LlamaServerClient:
             public_message=_STREAM_ERROR_MESSAGE,
         )
 
+    def _upstream_death_error(self, resp: httpx.Response, kind: ProviderErrorKind) -> ProviderError:
+        """The error for an engine that exited, read from its captured output."""
+        tail = _upstream_failure_tail(resp)
+        if _stalled_load(tail):
+            return EngineStalledError(_STALLED_MESSAGE.format(model=_model_subject(self.model_ref)))
+        classified = classify_upstream_death(tail)
+        if classified is not None:
+            kind = classified
+        message = _upstream_death_message(
+            kind, resp.status_code, self.model_ref, self.engine_log, tail
+        )
+        public = _upstream_death_message(kind, resp.status_code, self.model_ref, None, tail)
+        return ProviderError(
+            self._with_load_hint(message, kind),
+            kind=kind,
+            public_message=self._with_load_hint(public, kind),
+        )
+
     def _with_load_hint(self, message: str, kind: ProviderErrorKind) -> str:
         """*message* with the engine's load hint, unless the model was not the cause."""
         hint = self._profile.load_hint
@@ -1289,19 +1341,30 @@ class LlamaServerClient:
         )
 
     def _first_answer(self, call: Callable[[], _T]) -> _T:
-        """Run *call*; a timeout before this launch's first answer is a warm timeout.
+        """Run *call*, again for as long as the engine of this launch is still starting.
 
-        The first request of a launch waits for the engine to start, so a request
-        that passes the client budget there means the engine did not finish starting.
+        The first request of a launch waits for the engine to start. A request that
+        passes the client budget while the engine no longer starts is a warm timeout.
         """
         if self._answered:
             return call()
-        try:
-            result = call()
-        except httpx.TimeoutException as exc:
-            raise self._warm_timeout_error(self._timeout) from exc
-        self._answered = True
-        return result
+        while True:
+            try:
+                result = call()
+            except httpx.TimeoutException as exc:
+                if self._closing.is_set() or wait_abandoned() or not self._engine_starting():
+                    raise self._warm_timeout_error(self._timeout) from exc
+                log.info("The engine for %s is still loading.", _model_subject(self.model_ref))
+                continue
+            self._answered = True
+            return result
+
+    def _engine_starting(self) -> bool:
+        """Whether llama-swap lists this model as starting now."""
+        with contextlib.suppress(httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+            listing = self._http.get(f"{self._base}{RUNNING_PATH}", timeout=_HEALTH_TIMEOUT_S)
+            return self._model in starting_model_ids(listing.json())
+        return False
 
     def mark_unhealthy(self) -> None:
         """Record a connection-level failure so the router skips this replica."""
@@ -1461,12 +1524,15 @@ class LlamaServerClient:
             with (
                 self._track(),
                 self._http.stream(
-                    "POST", _CHAT_PATH, json={**payload, "stream": True}, timeout=timeout
+                    "POST",
+                    _CHAT_PATH,
+                    json={**payload, "stream": True},
+                    timeout=timeout,
+                    extensions=_streaming_under(None),
                 ) as resp,
             ):
                 self._raise_for_status(resp)
                 bounded = self._bound_body(resp)
-                self._abortable(resp)
                 for line in self._body_lines(resp):
                     self._raise_on_stream_error(line)
                     _, delta = _parse_sse_deltas(line, self._profile.reasoning_field)
@@ -1561,7 +1627,7 @@ class LlamaServerClient:
         while not task.done():
             if self._closing.is_set() or (cancel is not None and cancel.is_set()):
                 raise TaskCancelledError
-            await asyncio.wait({task}, timeout=_CANCEL_POLL_S)
+            await asyncio.wait({task}, timeout=STOP_POLL_S)
 
     def _async_http(self) -> httpx.AsyncClient:
         """An async client for this engine, on the transport of this client."""
@@ -1570,6 +1636,7 @@ class LlamaServerClient:
             timeout=self._timeout,
             verify=_LOOPBACK_SSL_CONTEXT,
             transport=self._async_transport,
+            trust_env=False,
         )
 
     async def _post_until_closed(self, path: str, body: Mapping[str, Any]) -> None:
@@ -1691,6 +1758,7 @@ class LlamaServerClient:
         tool_choice: str | dict[str, Any] | None = None,
         options: dict[str, Any] | None = None,
         with_defaults: bool = True,
+        cancel: CancelSignal | None = None,
     ) -> ChatToolResult:
         """Non-streaming chat with function tools; returns content + any tool calls.
 
@@ -1704,6 +1772,7 @@ class LlamaServerClient:
             tool_choice=tool_choice,
             options=options,
             with_defaults=with_defaults,
+            cancel=cancel,
         )
         result, reasoning = ask(messages)
         only_reasoned = not result.tool_calls and not result.content.strip() and reasoning
@@ -1721,23 +1790,30 @@ class LlamaServerClient:
         tool_choice: str | dict[str, Any] | None,
         options: dict[str, Any] | None,
         with_defaults: bool,
+        cancel: CancelSignal | None = None,
     ) -> tuple[ChatToolResult, tuple[str, ...]]:
         """One tool-call request: the result, and the reasoning the server sent with it."""
-        self._refuse_past_window(messages, tools)
+        self._refuse_past_window(messages, tools, cancel)
         payload: dict[str, Any] = {
             "model": self._model,
-            "messages": self._prepare_chat_messages(messages),
+            "messages": self._prepare_chat_messages(messages, cancel),
             "tools": tools,
             "stream": False,
             **self._wire_options(options, with_defaults=with_defaults),
         }
         if tool_choice is not None:
             payload["tool_choice"] = tool_choice
-        with self._track():
+        with self._track(cancel):
             watch = self._engine_limit(
-                payload, payload["messages"], tools, tool_choice, options, stream=False
+                payload,
+                payload["messages"],
+                tools,
+                tool_choice,
+                options,
+                stream=False,
+                cancel=cancel,
             )
-            message = self._post_chat(payload).json()["choices"][0]["message"]
+            message = self._post_chat(payload, cancel).json()["choices"][0]["message"]
         reasoning, content = _message_parts(
             message, self._profile.reasoning_field, self._lift_reasoning
         )
@@ -1755,6 +1831,7 @@ class LlamaServerClient:
         tool_choice: str | dict[str, Any] | None = None,
         options: dict[str, Any] | None = None,
         with_defaults: bool = True,
+        cancel: CancelSignal | None = None,
     ) -> ChatResult:
         """Non-streaming chat returning text, tool calls, and a finish reason.
 
@@ -1766,17 +1843,20 @@ class LlamaServerClient:
         strict alternation up front when this server's template needs it (see
         :meth:`_prepare_chat_messages`).
         """
-        prepared = self._prepare_chat_messages(messages)
+        prepared = self._prepare_chat_messages(messages, cancel)
         ask = functools.partial(
             self._result_once,
             tools=tools,
             tool_choice=tool_choice,
             with_defaults=with_defaults,
+            cancel=cancel,
         )
         result = ask(prepared, options=options)
 
         def again(prompt: str, resent: dict[str, Any] | None) -> ChatResult:
-            return ask(self._prepare_chat_messages(_with_prompt(messages, prompt)), options=resent)
+            return ask(
+                self._prepare_chat_messages(_with_prompt(messages, prompt), cancel), options=resent
+            )
 
         if self._refuses_by_resend(options):
             return refused_result(
@@ -1796,6 +1876,7 @@ class LlamaServerClient:
                 tool_choice,
                 options,
                 self._wire_options(options, with_defaults=with_defaults),
+                cancel,
             ),
             resend=lambda prompt: again(prompt, _without_thinking(options)),
             model=self._spoken_model,
@@ -1809,6 +1890,7 @@ class LlamaServerClient:
         tool_choice: str | dict[str, Any] | None,
         options: dict[str, Any] | None,
         with_defaults: bool,
+        cancel: CancelSignal | None = None,
     ) -> ChatResult:
         """One non-streaming chat request for messages already shaped for this server."""
         payload = self._chat_payload(
@@ -1818,10 +1900,13 @@ class LlamaServerClient:
             options,
             stream=False,
             with_defaults=with_defaults,
+            cancel=cancel,
         )
-        with self._track():
-            watch = self._engine_limit(payload, prepared, tools, tool_choice, options, stream=False)
-            body = dict(self._post_chat(payload).json())
+        with self._track(cancel):
+            watch = self._engine_limit(
+                payload, prepared, tools, tool_choice, options, stream=False, cancel=cancel
+            )
+            body = dict(self._post_chat(payload, cancel).json())
         choice = body["choices"][0]
         usage = _usage_from_body(body) or TokenUsage()
         message = choice["message"]
@@ -1856,40 +1941,34 @@ class LlamaServerClient:
             reasoning=reasoning,
         )
 
-    def _post_chat(self, payload: dict[str, Any]) -> httpx.Response:
+    def _post_chat(
+        self, payload: dict[str, Any], cancel: CancelSignal | None = None
+    ) -> httpx.Response:
         """The reply to one non-streaming chat request; a gateway error is sent again."""
 
         def _attempt() -> httpx.Response:
-            resp = self._http.post(_CHAT_PATH, json=payload)
+            resp = self._http.post(_CHAT_PATH, json=payload, extensions=_under(cancel))
             self._raise_for_status(resp)
             return resp
 
-        return self._until_answered(_attempt)
+        return self._until_answered(_attempt, cancel)
 
-    def _until_answered(self, send: Callable[[], _T]) -> _T:
+    def _until_answered(self, send: Callable[[], _T], cancel: CancelSignal | None) -> _T:
         """The result of the chat request *send*, sent again after a gateway error.
 
-        ``abort_streams`` and ``close`` end the wait for the next send with
-        ``TaskCancelledError``.
+        A set *cancel* and a close of this client end the wait for the next send.
         """
-        stop = threading.Event()
-        with self._in_flight_lock:
-            self._waiting_sends.add(stop)
-        try:
-            return retry_on_gateway_error(send, closing=stop, kinds=_CHAT_RETRY_KINDS)
-        finally:
-            with self._in_flight_lock:
-                self._waiting_sends.discard(stop)
-
-    def _end_waiting_sends(self) -> None:
-        """End the wait of each chat request that would be sent again; the caller holds the lock."""
-        for waiting in self._waiting_sends:
-            waiting.set()
+        stop = _EitherSet(cancel, self._closing)
+        return retry_on_gateway_error(send, closing=stop, kinds=_CHAT_RETRY_KINDS)
 
     @contextlib.contextmanager
-    def _answering_stream(self, payload: dict[str, Any]) -> Iterator[httpx.Response]:
+    def _answering_stream(
+        self, payload: dict[str, Any], cancel: CancelSignal | None = None
+    ) -> Iterator[httpx.Response]:
         """One open chat stream whose status is not an error."""
-        with self._http.stream("POST", _CHAT_PATH, json=payload) as resp:
+        with self._http.stream(
+            "POST", _CHAT_PATH, json=payload, extensions=_streaming_under(cancel)
+        ) as resp:
             self._raise_for_status(resp)
             yield resp
 
@@ -1901,6 +1980,7 @@ class LlamaServerClient:
         tool_choice: str | dict[str, Any] | None = None,
         options: dict[str, Any] | None = None,
         with_defaults: bool = True,
+        cancel: CancelSignal | None = None,
     ) -> ClosableIterator[ChatStreamItem]:
         """Stream text tokens, reasoning deltas and tool-call deltas from the server's OpenAI SSE.
 
@@ -1921,20 +2001,24 @@ class LlamaServerClient:
         :func:`_recover_bare_json_stream`. Without tools the frames pass through
         as they arrive.
         """
-        prepared = self._prepare_chat_messages(messages)
-        stream = self._open_chat_stream(prepared, tools, tool_choice, options, with_defaults)
+        prepared = self._prepare_chat_messages(messages, cancel)
+        stream = self._open_chat_stream(
+            prepared, tools, tool_choice, options, with_defaults, cancel
+        )
 
         def asked(prompt: str) -> Sequence[Mapping[str, Any]]:
-            return self._prepare_chat_messages(_with_prompt(messages, prompt))
+            return self._prepare_chat_messages(_with_prompt(messages, prompt), cancel)
 
         def again(prompt: str, resent: dict[str, Any] | None) -> Iterator[ChatStreamItem]:
-            return self._open_chat_stream(asked(prompt), tools, tool_choice, resent, with_defaults)
+            return self._open_chat_stream(
+                asked(prompt), tools, tool_choice, resent, with_defaults, cancel
+            )
 
         def limit_of(
             sent: Sequence[Mapping[str, Any]], wanted: dict[str, Any] | None
         ) -> ReasoningLimit:
             body = self._wire_options(wanted, with_defaults=with_defaults)
-            return self._limit_for(sent, tools, tool_choice, wanted, body)
+            return self._limit_for(sent, tools, tool_choice, wanted, body, cancel)
 
         if self._refuses_by_resend(options):
             stream = refuse_reasoning(
@@ -1963,10 +2047,17 @@ class LlamaServerClient:
         tool_choice: str | dict[str, Any] | None,
         options: dict[str, Any] | None,
         with_defaults: bool = False,
+        cancel: CancelSignal | None = None,
     ) -> Generator[ChatStreamItem]:
         """Open one SSE chat stream and yield its frames; raises before the first frame."""
         payload = self._chat_payload(
-            messages, tools, tool_choice, options, stream=True, with_defaults=with_defaults
+            messages,
+            tools,
+            tool_choice,
+            options,
+            stream=True,
+            with_defaults=with_defaults,
+            cancel=cancel,
         )
         watch: EngineLimitWatch | None = None
         splitter = ThinkTagSplitter()
@@ -1976,17 +2067,17 @@ class LlamaServerClient:
         ended = False
         bounded: httpx.Request | None = None
         try:
-            with self._track():
+            with self._track(cancel):
                 watch = self._engine_limit(
-                    payload, messages, tools, tool_choice, options, stream=True
+                    payload, messages, tools, tool_choice, options, stream=True, cancel=cancel
                 )
                 with contextlib.ExitStack() as opened:
                     # A gateway error has no frame, so a stream is opened again before its first.
                     resp = self._until_answered(
-                        lambda: opened.enter_context(self._answering_stream(payload))
+                        lambda: opened.enter_context(self._answering_stream(payload, cancel)),
+                        cancel,
                     )
                     bounded = self._bound_body(resp)
-                    self._abortable(resp)
                     for line in self._body_lines(resp):
                         self._raise_on_stream_error(line)
                         if on_prefill is not None:
@@ -2031,9 +2122,10 @@ class LlamaServerClient:
         *,
         stream: bool,
         with_defaults: bool = False,
+        cancel: CancelSignal | None = None,
     ) -> dict[str, Any]:
         """Build the chat-completions request body shared by the stream and non-stream paths."""
-        self._refuse_past_window(messages, tools)
+        self._refuse_past_window(messages, tools, cancel)
         payload: dict[str, Any] = {"model": self._model, "messages": messages, "stream": stream}
         if stream:
             # include_usage makes llama-server emit a final SSE chunk carrying the
@@ -2076,10 +2168,13 @@ class LlamaServerClient:
         tool_choice: str | dict[str, Any] | None,
         options: dict[str, Any] | None,
         body: Mapping[str, Any],
+        cancel: CancelSignal | None = None,
     ) -> ReasoningLimit:
         """The reasoning limit of one turn; *body* holds the output cap the server reads."""
         prompt_tokens = (
-            self._prompt_tokens(messages, tools, tool_choice, options) if self._chat_ctx else 0
+            self._prompt_tokens(messages, tools, tool_choice, options, cancel)
+            if self._chat_ctx
+            else 0
         )
         return reasoning_limit(
             ctx=self._chat_ctx,
@@ -2094,11 +2189,12 @@ class LlamaServerClient:
         tools: Sequence[Mapping[str, Any]] | None,
         tool_choice: str | dict[str, Any] | None,
         options: dict[str, Any] | None,
+        cancel: CancelSignal | None = None,
     ) -> int:
         """The tokens of the prompt, or an estimate when the server cannot count them."""
         try:
             return self.count_chat_prompt_tokens(
-                messages, tools=tools, tool_choice=tool_choice, options=options
+                messages, tools=tools, tool_choice=tool_choice, options=options, cancel=cancel
             )
         except (NotImplementedError, ProviderError, httpx.HTTPError, KeyError, ValueError) as exc:
             log.debug("Estimating the prompt of %s: %s", self._spoken_model, exc)
@@ -2113,6 +2209,7 @@ class LlamaServerClient:
         options: dict[str, Any] | None,
         *,
         stream: bool,
+        cancel: CancelSignal | None = None,
     ) -> EngineLimitWatch | None:
         """Put the thinking budget in *payload*, for an engine that takes one.
 
@@ -2124,7 +2221,7 @@ class LlamaServerClient:
             payload["thinking_budget_tokens"] = 0
         if not self._thinks(options):
             return None
-        limit = self._limit_for(messages, tools, tool_choice, options, payload)
+        limit = self._limit_for(messages, tools, tool_choice, options, payload, cancel)
         if limit.tokens is not None:
             payload["thinking_budget_tokens"] = limit.tokens
             payload["reasoning_budget_message"] = BUDGET_MESSAGE
@@ -2141,7 +2238,10 @@ class LlamaServerClient:
         resp.raise_for_status()
 
     def _refuse_past_window(
-        self, messages: Sequence[Mapping[str, Any]], tools: Sequence[Mapping[str, Any]] | None
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        tools: Sequence[Mapping[str, Any]] | None,
+        cancel: CancelSignal | None = None,
     ) -> None:
         """Raise the context-overflow error for a prompt past the served window, before it is sent.
 
@@ -2161,11 +2261,13 @@ class LlamaServerClient:
             text += "\n" + json.dumps(tools, ensure_ascii=False)
         if len(text.encode("utf-8")) <= self._chat_ctx:
             return
-        count = len(self._count_window_tokens(path, text))
+        count = len(self._count_window_tokens(path, text, cancel))
         if count > self._chat_ctx:
             raise PromptTooLongError(_CONTEXT_OVERFLOW_TEXT, prompt_tokens=count)
 
-    def _count_window_tokens(self, path: str, text: str) -> list[int]:
+    def _count_window_tokens(
+        self, path: str, text: str, cancel: CancelSignal | None = None
+    ) -> list[int]:
         """Token ids of *text* from the engine's count route; a gateway error is retried.
 
         A failed count raises a ProviderError that says the prompt was not sent, because a
@@ -2176,13 +2278,14 @@ class LlamaServerClient:
             resp = self._http.post(
                 self._native_route(path),
                 json={"model": self._profile.window_tokenize_model, "text": text},
+                extensions=_under(cancel),
             )
             self._raise_for_status(resp)
             return list(resp.json()["tokens"])
 
         try:
-            with self._track():
-                return retry_on_gateway_error(_call)
+            with self._track(cancel):
+                return retry_on_gateway_error(_call, closing=cancel)
         except (ProviderError, httpx.HTTPError, KeyError, ValueError) as exc:
             if isinstance(exc, ProviderError):
                 kind = exc.kind
@@ -2246,7 +2349,7 @@ class LlamaServerClient:
     def _prepare_chat_messages(
         self,
         messages: Sequence[Mapping[str, Any]],
-        abandoned: threading.Event | None = None,
+        abandoned: CancelSignal | None = None,
     ) -> Sequence[Mapping[str, Any]]:
         """Reshape *messages* to strict alternation when this server's template needs it.
 
@@ -2267,7 +2370,7 @@ class LlamaServerClient:
             return fold_inner_system(messages)
         return messages
 
-    def _ensure_inner_system_probed(self, abandoned: threading.Event | None = None) -> bool:
+    def _ensure_inner_system_probed(self, abandoned: CancelSignal | None = None) -> bool:
         """Whether the template accepts a system message that is not first.
 
         Caches only a conclusive verdict. A transient failure counts as "no" for
@@ -2277,13 +2380,15 @@ class LlamaServerClient:
             return self._accepts_inner_system
         with self._inner_system_lock:
             if self._accepts_inner_system is None:
-                _stop_if_abandoned(abandoned)
-                verdict = self._chat_probe(_INNER_SYSTEM_PROBE_MESSAGES, tools=None)
-                _stop_if_abandoned(abandoned)
+                stop_if_set(abandoned)
+                verdict = self._chat_probe(
+                    _INNER_SYSTEM_PROBE_MESSAGES, tools=None, cancel=abandoned
+                )
+                stop_if_set(abandoned)
                 self._accepts_inner_system = verdict
             return bool(self._accepts_inner_system)
 
-    def _ensure_alternation_probed(self, abandoned: threading.Event | None = None) -> None:
+    def _ensure_alternation_probed(self, abandoned: CancelSignal | None = None) -> None:
         """Probe the live template once to learn whether it needs alternation.
 
         Caches only a conclusive verdict: a transient unreachable server leaves
@@ -2295,13 +2400,13 @@ class LlamaServerClient:
         with self._alternation_lock:
             if self._needs_alternation is not None:
                 return
-            _stop_if_abandoned(abandoned)
-            verdict = self._probe_alternation()
-            _stop_if_abandoned(abandoned)
+            stop_if_set(abandoned)
+            verdict = self._probe_alternation(abandoned)
+            stop_if_set(abandoned)
             if verdict is not None:
                 self._needs_alternation = verdict
 
-    def _probe_alternation(self) -> bool | None:
+    def _probe_alternation(self, cancel: CancelSignal | None = None) -> bool | None:
         """Whether the template needs normalization: ``None`` when undetermined.
 
         Renders the probe exchange as sent; if the template accepts it, no
@@ -2311,12 +2416,14 @@ class LlamaServerClient:
         rejection of both forms is a conclusive ``False`` (the template fault is
         unrelated to alternation, so reshaping would not help).
         """
-        raw = self._chat_probe(_ALTERNATION_PROBE_MESSAGES)
+        raw = self._chat_probe(_ALTERNATION_PROBE_MESSAGES, cancel=cancel)
         if raw is None:
             return None  # transient; stay undetermined so the next request re-probes
         if raw:
             return False  # the template renders the raw OpenAI exchange as sent
-        reshaped = self._chat_probe(to_alternating([dict(m) for m in _ALTERNATION_PROBE_MESSAGES]))
+        reshaped = self._chat_probe(
+            to_alternating([dict(m) for m in _ALTERNATION_PROBE_MESSAGES]), cancel=cancel
+        )
         if reshaped is None:
             return None  # transient on the reshape probe; stay undetermined
         return reshaped
@@ -2325,6 +2432,8 @@ class LlamaServerClient:
         self,
         messages: Sequence[Mapping[str, Any]],
         tools: list[ChatTool] | None = _ALTERNATION_PROBE_TOOLS,
+        *,
+        cancel: CancelSignal | None = None,
     ) -> bool | None:
         """Post the probe exchange: ``True`` rendered, ``False`` rejected, ``None`` undetermined.
 
@@ -2336,9 +2445,12 @@ class LlamaServerClient:
             messages, tools, None, _ALTERNATION_PROBE_OPTIONS, stream=False
         )
         try:
-            with self._track():
+            with self._track(cancel):
                 resp = self._http.post(
-                    _CHAT_PATH, json=payload, timeout=_ALTERNATION_PROBE_TIMEOUT_S
+                    _CHAT_PATH,
+                    json=payload,
+                    timeout=_ALTERNATION_PROBE_TIMEOUT_S,
+                    extensions=_under(cancel),
                 )
                 self._raise_for_status(resp)
         except (ProviderError, httpx.TransportError) as exc:
@@ -2609,6 +2721,10 @@ class LlamaServerClient:
         """
         if not candidates:
             return []
+        return self._first_answer(lambda: self._rerank_scores(query, candidates))
+
+    def _rerank_scores(self, query: str, candidates: list[str]) -> list[float]:
+        """The scores of a non-empty candidate list, by the path the engine serves."""
         if self._profile.rerank_path is not None:
             step = self._batch_limit or len(candidates)
             return self._rerank_route(self._profile.rerank_path, query, candidates, step)
@@ -2972,7 +3088,7 @@ class LlamaServerClient:
             while self._device_checking:
                 if self._closing.is_set() or (cancel is not None and cancel.is_set()):
                     raise TaskCancelledError
-                self._device_cond.wait(_CANCEL_POLL_S)
+                self._device_cond.wait(STOP_POLL_S)
             self._raise_device_refusal()
             if self._device_ok:
                 return
@@ -3052,18 +3168,28 @@ class LlamaServerClient:
         body = _tokenize_body(text, parse_special=parse_special, add_special=add_special)
         return retry_on_gateway_error(lambda: self._tokenize_once(body, None))
 
-    def _tokenize_once(self, body: dict[str, Any], limit: float | None) -> list[int]:
+    def _tokenize_once(
+        self, body: dict[str, Any], limit: float | None, cancel: CancelSignal | None = None
+    ) -> list[int]:
         """Token ids of one tokenize request that waits *limit* seconds for each read."""
         path = self._require_route(self._profile.tokenize_path, "tokenize")
-        resp = self._post_count(path, body, limit)
+        resp = self._post_count(path, body, limit, cancel)
         self._raise_for_status(resp)
         return self._reply_tokens(resp)
 
-    def _post_count(self, path: str, body: dict[str, Any], limit: float | None) -> httpx.Response:
+    def _post_count(
+        self,
+        path: str,
+        body: dict[str, Any],
+        limit: float | None,
+        cancel: CancelSignal | None = None,
+    ) -> httpx.Response:
         """Post *body* to a native route; with no *limit*, the client timeout holds."""
         extra: dict[str, Any] = {} if limit is None else {"timeout": limit}
         with PROCESS_HOLD.held():
-            return self._http.post(self._native_route(path), json=body, **extra)
+            return self._http.post(
+                self._native_route(path), json=body, extensions=_under(cancel), **extra
+            )
 
     def _reply_tokens(self, resp: httpx.Response) -> list[int]:
         """The token ids of a tokenize reply; an unreadable one is no count."""
@@ -3090,12 +3216,12 @@ class LlamaServerClient:
         profile = self._profile
         return profile.tokenize_path is not None or profile.input_count_path is not None
 
-    def count_chat_text_tokens(self, text: str) -> int | None:
+    def count_chat_text_tokens(self, text: str, cancel: CancelSignal | None = None) -> int | None:
         """Tokens in *text* for a chat decision, or None when the engine has no route."""
         if self._profile.tokenize_path is None:
             return None
         body = _tokenize_body(text)
-        return self._count_gate.run(lambda limit: len(self._tokenize_once(body, limit)))
+        return self._count_gate.run(lambda limit: len(self._tokenize_once(body, limit, cancel)))
 
     def count_text_tokens(self, text: str) -> int | None:
         """Tokens in *text* under the server's tokenizer, or None when the engine has no route."""
@@ -3120,6 +3246,7 @@ class LlamaServerClient:
         tools: Sequence[Mapping[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         options: dict[str, Any] | None = None,
+        cancel: CancelSignal | None = None,
     ) -> int:
         """Tokens the server prefills for this prompt, template applied.
 
@@ -3136,19 +3263,28 @@ class LlamaServerClient:
 
         def _count(limit: float | None) -> int:
             payload = self._chat_payload(
-                self._prepare_chat_messages(messages), tools, tool_choice, options, stream=False
+                self._prepare_chat_messages(messages, cancel),
+                tools,
+                tool_choice,
+                options,
+                stream=False,
+                cancel=cancel,
             )
-            rendered = self._render_chat_prompt(payload, limit)
-            return len(self._tokenize_once(_tokenize_body(rendered, parse_special=True), limit))
+            rendered = self._render_chat_prompt(payload, limit, cancel)
+            return len(
+                self._tokenize_once(_tokenize_body(rendered, parse_special=True), limit, cancel)
+            )
 
         return self._count_gate.run(_count)
 
-    def _render_chat_prompt(self, payload: dict[str, Any], limit: float | None) -> str:
+    def _render_chat_prompt(
+        self, payload: dict[str, Any], limit: float | None, cancel: CancelSignal | None = None
+    ) -> str:
         """The prompt text this server's template renders for the chat body *payload*.
 
         Raises ``NotImplementedError`` when the server has no such route.
         """
-        resp = self._post_count(self._profile.apply_template_path, payload, limit)
+        resp = self._post_count(self._profile.apply_template_path, payload, limit, cancel)
         if _route_is_absent(resp):
             raise NotImplementedError(
                 f"This inference engine has no {self._profile.apply_template_path} route."
@@ -3173,51 +3309,9 @@ class LlamaServerClient:
 
         return retry_on_gateway_error(_call)
 
-    def _abortable(self, resp: httpx.Response) -> None:
-        """Expose *resp* to ``abort_streams`` until the response closes."""
-        # A response read whole on arrival has no connection left and no close
-        # to come; httpx types the body sync-or-async, and a sync client's is sync.
-        if resp.is_closed or not isinstance(resp.stream, httpx.SyncByteStream):
-            return
-        resp.stream = _AbortableStream(resp.stream, resp, self)
-        with self._in_flight_lock:
-            self._active_streams.add(resp)
-
-    def abort_streams(self) -> None:
-        """Sever every in-flight SSE response on this replica, and end each wait to send again.
-
-        Each socket is shut down. The shutdown sends the server a FIN, and
-        llama-server stops generating when the connection drops. On Linux and
-        macOS the shutdown also ends a read that waits in ``iter_lines``. On
-        Windows it ends no read that waits, in this thread or another, so the
-        socket is closed after it there; the close ends the read at once.
-        Elsewhere the socket stays open: on macOS a close right after the
-        shutdown can drop the wake-up of a read that waits in another thread.
-        A reader whose read ends raises a stream error and closes its own
-        response. A response with no socket (a mock transport), or whose
-        shutdown fails because the peer is gone, is closed instead.
-
-        The socket calls run under the registry lock, and a response leaves
-        the registry under that lock before its close returns the connection
-        to the pool, so they never reach a pooled socket. The fallback closes
-        run after the lock is released, because a close takes it.
-        """
-        unsevered: list[httpx.Response] = []
-        with self._in_flight_lock:
-            self._end_waiting_sends()
-            for resp in self._active_streams:
-                with contextlib.suppress(Exception):
-                    if not _shut_down_socket(resp):
-                        unsevered.append(resp)
-        for resp in unsevered:
-            with contextlib.suppress(Exception):
-                resp.close()
-
     def close(self) -> None:
         """End any abortable chat, and close the underlying client if this instance created it."""
         self._closing.set()
-        with self._in_flight_lock:
-            self._end_waiting_sends()
         if self._owns_http:
             self._http.close()
 
@@ -3242,60 +3336,6 @@ class _InFlight:
 
     def __exit__(self, *_exc: object) -> None:
         self._client._leave()
-
-
-class _AbortableStream(httpx.SyncByteStream):
-    """A response body that leaves the abort registry before it releases its connection.
-
-    httpx closes a response from inside ``iter_raw`` at the last chunk, and the
-    close of httpcore's pool stream hands the connection to the next request.
-    Deregistering in this close, ahead of the inner close, keeps a late
-    ``abort_streams`` off a connection another request may now use.
-    """
-
-    def __init__(
-        self, inner: httpx.SyncByteStream, resp: httpx.Response, client: LlamaServerClient
-    ) -> None:
-        self._inner = inner
-        self._resp = resp
-        self._client = client
-        self._closed = False
-
-    def __iter__(self) -> Iterator[bytes]:
-        # httpcore's iterators release the connection when they are finalized.
-        # The local keeps the inner iterator alive until this close has run:
-        # an exception at the yield pops a ``for`` loop's iterator before the
-        # except body, and ``yield from`` closes it first on GeneratorExit.
-        chunks = iter(self._inner)
-        try:
-            while (chunk := next(chunks, None)) is not None:
-                yield chunk
-        except BaseException:
-            self.close()
-            raise
-
-    def close(self) -> None:
-        with self._client._in_flight_lock:
-            if self._closed:
-                return
-            self._closed = True
-            self._client._active_streams.discard(self._resp)
-        self._inner.close()
-
-
-def _shut_down_socket(resp: httpx.Response) -> bool:
-    """Shut down *resp*'s socket, and close it on Windows; False when no socket or no shutdown."""
-    network_stream = resp.extensions.get("network_stream")
-    sock = network_stream.get_extra_info("socket") if network_stream else None
-    if sock is None:
-        return False
-    try:
-        sock.shutdown(socket.SHUT_RDWR)
-    except OSError:
-        return False
-    if _CLOSE_AFTER_SHUTDOWN:
-        sock.close()
-    return True
 
 
 def _embedding_vector(item: dict[str, Any], profile: RequestProfile) -> npt.NDArray[np.float32]:
@@ -3502,91 +3542,22 @@ def _bound_body_reads(resp: httpx.Response) -> httpx.Request:
 
 
 def _lines_bound_from_first_frame(resp: httpx.Response) -> Iterator[str]:
-    """The lines of *resp*, with the idle bound running from the first ``data:`` line.
-
-    httpcore reads the body's read timeout once, when the body starts, so no read timeout can
-    change after a frame. One watchdog thread serves the whole stream. The reader arms it
-    while it waits for a line, once a frame has come, and disarms it when the line is in
-    hand, so a slow caller is never cut. Before the first frame, the wait is the client
-    timeout.
-    """
-    dog = _SilenceWatchdog(resp)
+    """The lines of *resp*, with the idle bound running from the first ``data:`` line."""
     lines = resp.iter_lines()
     seen = False
-    try:
-        while True:
+    while True:
+        try:
+            line = next(lines, None)
+        except httpx.ReadTimeout as exc:
             if seen:
-                dog.arm()
-            try:
-                line = next(lines, None)
-            except httpx.TransportError as exc:
-                if dog.cut:
-                    raise StreamSilentError(_STREAM_IDLE_TIMEOUT_S, request=resp.request) from exc
-                raise
-            finally:
-                dog.disarm()
-            if line is None:
-                return
-            seen = seen or line.startswith(_DATA_PREFIX)
-            yield line
-    finally:
-        dog.stop()
-
-
-class _SilenceWatchdog:
-    """One thread that shuts the socket of a stream when the reader waits too long for a line.
-
-    The reader moves a deadline with ``arm`` and ``disarm``; each is one lock round, with no
-    thread start per line. The thread shuts the socket down only while the deadline is armed
-    and has passed, and it does so with the lock held. A reader waits for a line only while
-    its response is open, and ``disarm`` returns only after any shutdown has finished, so a
-    shutdown never reaches a connection that a later request reuses.
-    """
-
-    def __init__(self, resp: httpx.Response) -> None:
-        self._resp = resp
-        self._cond = threading.Condition()
-        self._deadline: float | None = None
-        self._stopped = False
-        self._thread: threading.Thread | None = None
-        self.cut = False
-        """Whether the watchdog shut the socket down."""
-
-    def arm(self) -> None:
-        """Start the clock: the socket is shut down if ``disarm`` does not follow in time."""
-        with self._cond:
-            self._deadline = time.monotonic() + _STREAM_IDLE_TIMEOUT_S
-            if self._thread is None:
-                self._thread = threading.Thread(target=self._run, daemon=True)
-                self._thread.start()
-
-    def disarm(self) -> None:
-        """Stop the clock."""
-        with self._cond:
-            self._deadline = None
-
-    def stop(self) -> None:
-        """End the thread."""
-        with self._cond:
-            self._stopped = True
-            self._deadline = None
-            self._cond.notify_all()
-        if self._thread is not None:
-            self._thread.join()
-
-    def _run(self) -> None:
-        with self._cond:
-            while not self._stopped:
-                if self._deadline is None:
-                    self._cond.wait(_STREAM_IDLE_TIMEOUT_S)
-                    continue
-                left = self._deadline - time.monotonic()
-                if left > 0:
-                    self._cond.wait(left)
-                    continue
-                self.cut = True
-                self._deadline = None
-                _shut_down_socket(self._resp)
+                raise StreamSilentError(_STREAM_IDLE_TIMEOUT_S, request=resp.request) from exc
+            raise
+        if line is None:
+            return
+        if not seen and line.startswith(_DATA_PREFIX):
+            seen = True
+            resp.request.extensions[IDLE_EXTENSION] = _STREAM_IDLE_TIMEOUT_S
+        yield line
 
 
 async def _alines_bound_from_first_frame(resp: httpx.Response) -> AsyncIterator[str]:

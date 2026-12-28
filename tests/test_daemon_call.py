@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import contextvars
 import threading
 
 import pytest
 
-from lilbee.runtime.daemon_call import DaemonCall
+from lilbee.runtime.cancellation import TaskCancelledError
+from lilbee.runtime.daemon_call import DaemonCall, call_unless_stopped
 
 
 def test_result_returns_the_calls_value() -> None:
@@ -66,3 +68,84 @@ def test_wake_returns_a_waiter_at_once_and_leaves_the_call_running() -> None:
 def test_wait_unless_woken_reports_a_finished_call() -> None:
     call = DaemonCall(lambda: 1, name="done")
     assert call.wait_unless_woken() is True
+
+
+_TURN: contextvars.ContextVar[str] = contextvars.ContextVar("_TURN", default="none")
+
+
+def test_a_call_with_no_cancel_runs_on_the_callers_thread() -> None:
+    assert call_unless_stopped(threading.get_ident, None, name="work") == threading.get_ident()
+
+
+def test_a_call_with_a_cancel_runs_on_its_own_thread_in_the_callers_context() -> None:
+    token = _TURN.set("mine")
+    try:
+        name, turn = call_unless_stopped(
+            lambda: (threading.current_thread().name, _TURN.get()), threading.Event(), name="work"
+        )
+    finally:
+        _TURN.reset(token)
+    assert (name, turn) == ("work", "mine")
+
+
+def test_the_error_of_a_call_with_a_cancel_reaches_the_caller() -> None:
+    def _boom() -> None:
+        raise ValueError("boom")
+
+    with pytest.raises(ValueError, match="boom"):
+        call_unless_stopped(_boom, threading.Event(), name="work")
+
+
+def test_a_set_cancel_starts_no_call() -> None:
+    cancel = threading.Event()
+    cancel.set()
+    begun: list[None] = []
+    with pytest.raises(TaskCancelledError):
+        call_unless_stopped(lambda: begun.append(None), cancel, name="work")
+    assert begun == []
+
+
+def _stopped_call(outcome: object) -> list[object]:
+    """What a stopped call that ends late with *outcome* gives to its dispose."""
+    cancel, release, disposed = threading.Event(), threading.Event(), []
+    threads: list[threading.Thread] = []
+
+    def work() -> object:
+        threads.append(threading.current_thread())
+        cancel.set()
+        release.wait(10)
+        if isinstance(outcome, Exception):  # one case returns, the other raises
+            raise outcome
+        return outcome
+
+    with pytest.raises(TaskCancelledError):
+        call_unless_stopped(work, cancel, name="work", dispose=disposed.append)
+    assert disposed == []
+    release.set()
+    threads[0].join(10)
+    return disposed
+
+
+def test_a_stopped_call_ends_the_wait_at_once_and_disposes_its_late_value() -> None:
+    assert _stopped_call("late") == ["late"]
+
+
+def test_a_stopped_call_that_fails_late_has_nothing_to_dispose() -> None:
+    assert _stopped_call(ValueError("late")) == []
+
+
+def test_a_stopped_call_with_no_dispose_drops_its_late_value() -> None:
+    cancel, release = threading.Event(), threading.Event()
+    threads: list[threading.Thread] = []
+
+    def work() -> str:
+        threads.append(threading.current_thread())
+        cancel.set()
+        release.wait(10)
+        return "late"
+
+    with pytest.raises(TaskCancelledError):
+        call_unless_stopped(work, cancel, name="work")
+    release.set()
+    threads[0].join(10)
+    assert not threads[0].is_alive()

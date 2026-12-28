@@ -40,7 +40,7 @@ def _thinking_provider() -> MagicMock:
     """
     provider = MagicMock()
 
-    def chat(_messages, *, stream=False, options=None, internal=False):
+    def chat(_messages, *, stream=False, options=None, internal=False, cancel=None):
         thinking_off = (options or {}).get("think") is False
         if thinking_off:
             return MagicMock(text="notes", reasoning=())
@@ -104,7 +104,7 @@ def test_an_overflowing_batch_splits_instead_of_stranding() -> None:
     provider = MagicMock()
     calls: list[int] = []
 
-    def chat(messages, *, stream=False, options=None, internal=False):
+    def chat(messages, *, stream=False, options=None, internal=False, cancel=None):
         # Refuse anything above a tiny window, as the real preflight does.
         content = messages[0]["content"]
         calls.append(len(content))

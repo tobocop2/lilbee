@@ -62,7 +62,10 @@ class PtyTerminal(Terminal):
         return True
 
     def exit_status(self) -> int:
-        raise StepFailure("the exit status of a program is read on the tmux backend only")
+        status = self.session.exit_status()
+        if status is None:
+            raise StepFailure("the program has no exit status")
+        return status
 
     def quit(self) -> None:
         session = self._session

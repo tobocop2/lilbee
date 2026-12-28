@@ -54,6 +54,7 @@ from .chunk import (
     bound_embed_tokens,
     build_chunking_config,
     chunk_text,
+    chunk_tokens,
     enforce_chunk_limit,
     fit_table_budget,
     fit_token_budget,
@@ -180,10 +181,11 @@ def _head_budget() -> _HeadBudget:
     if config.embedding_model and parse_model_ref(config.embedding_model).is_remote:
         longest_chunk = config.chunk_size * BUDGET_CHARS_PER_TOKEN
         return _HeadBudget(embed_char_budget(config) - len(prefix) - 1 - longest_chunk, len)
-    full = config.chunk_size + INPUT_HEADROOM_TOKENS
+    chunk_size = chunk_tokens()
+    full = chunk_size + INPUT_HEADROOM_TOKENS
     window = get_services().provider.embed_token_cap()
     total = full if window is None else min(window, full)
-    room = total - config.chunk_size - bound_embed_tokens(prefix) - bound_embed_tokens("\n")
+    room = total - chunk_size - bound_embed_tokens(prefix) - bound_embed_tokens("\n")
     return _HeadBudget(room, bound_embed_tokens)
 
 

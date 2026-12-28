@@ -160,17 +160,6 @@ class TestServicesDataclass:
             services.clusterer = MagicMock()  # type: ignore[misc]
 
 
-class TestCancelInference:
-    def test_delegates_to_provider(self):
-        """``cancel_inference`` forwards to the provider's cancel hook."""
-        from tests.conftest import make_mock_services
-
-        provider = MagicMock()
-        services = make_mock_services(provider=provider)
-        services.cancel_inference()
-        provider.cancel_inference.assert_called_once_with()
-
-
 class TestReloadRole:
     def test_delegates_to_provider_with_role(self):
         """``reload_role`` forwards the requested role (and wait flag) to the provider."""

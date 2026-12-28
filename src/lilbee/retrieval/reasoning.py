@@ -16,6 +16,7 @@ from lilbee.providers.base import ClosableIterator, ReasoningDelta
 
 if TYPE_CHECKING:
     from lilbee.providers.base import ChatResult, LLMProvider
+    from lilbee.runtime.cancellation import CancelSignal
 
 REASONING_EXHAUSTED_NOTICE = (
     "The model spent its whole response budget on reasoning and produced no final "
@@ -60,6 +61,7 @@ def stream_chat_tokens(
     *,
     options: dict[str, Any] | None,
     show_reasoning: bool,
+    cancel: CancelSignal | None = None,
 ) -> Generator[StreamToken, None, None]:
     """Stream the answer and reasoning tokens of one chat call.
 
@@ -69,7 +71,7 @@ def stream_chat_tokens(
     """
     reasoned = False
     answered = False
-    stream = provider.chat(messages, stream=True, options=options or None)
+    stream = provider.chat(messages, stream=True, options=options or None, cancel=cancel)
     try:
         for item in stream:
             if isinstance(item, str):

@@ -11,7 +11,7 @@ from types import MappingProxyType
 from typing import Any
 
 from lilbee._generated.engine_archs import IK_LLAMA_ARCHS
-from lilbee._generated.engine_pins import IK_LLAMA_COMMIT
+from lilbee._generated.engine_pins import IK_LLAMA_COMMIT, IK_LLAMA_PACK_VERSION
 from lilbee.catalog.hf_client import HfToken
 from lilbee.catalog.types import ArchKey, ArchSet, ModelFormat
 from lilbee.core.config import active_config
@@ -47,8 +47,7 @@ from lilbee.providers.roles import RerankMode, RoleTarget, WorkerRole
 
 log = logging.getLogger(__name__)
 
-_VERSION_HEX_DIGITS = 12
-VERSION = f"0+git{IK_LLAMA_COMMIT[:_VERSION_HEX_DIGITS]}"
+VERSION = IK_LLAMA_PACK_VERSION
 
 # The CUDA build is made with CUDA 12.4 for compute capability 7.5 (Turing) and newer.
 # A test reads the build script and fails when it stops agreeing with these two.
@@ -129,7 +128,9 @@ class IkLlamaAdapter:
         if pick.backend is IkBackend.CUDA:
             return gate
         exists = _has_cuda_build(host)
-        fallback = cpu_build_gate(host, pick.reason, build_exists=exists).reason
+        fallback = cpu_build_gate(
+            host, pick.reason, engine=self.name.value, build_exists=exists
+        ).reason
         return dataclasses.replace(gate, reason=" ".join(filter(None, (gate.reason, fallback))))
 
     def pick_build(self, host: HostCaps) -> BuildPick:

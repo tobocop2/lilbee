@@ -95,12 +95,12 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref || github.ref }}
-      - uses: ./.github/actions/checkout-engine-packs
       - uses: astral-sh/setup-uv@v7
         with:
           version: "latest"
       - run: uv python install 3.12
       - run: uv sync
+      - uses: ./.github/actions/tessdata-cache
       - run: make test-ci
         env:
           LILBEE_DATA: ${{ runner.temp }}/lilbee
@@ -651,6 +651,26 @@ jobs:
           name: smoke-failure-${{ matrix.asset_name }}
           path: dist/${{ matrix.asset_name }}
           compression-level: 0
+          retention-days: 7
+
+      # A new user's run with the app's first picks: empty library, chat, add a PDF,
+      # answer, Settings, restart. It stands before the attach step, so a failure
+      # keeps the asset off the release.
+      - name: New-user run
+        id: new_user
+        if: ${{ !matrix.soft && inputs.only_asset == '' }}
+        timeout-minutes: 60
+        shell: bash
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: bash scripts/release_new_user_run.sh "dist/${{ matrix.asset_name }}" new-user-evidence
+
+      - name: Upload the screens of a failed new-user run
+        if: failure() && steps.new_user.outcome == 'failure'
+        uses: actions/upload-artifact@v7
+        with:
+          name: new-user-evidence-${{ matrix.asset_name }}
+          path: new-user-evidence
           retention-days: 7
 
       - name: Upload binary as a run artifact

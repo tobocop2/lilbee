@@ -209,6 +209,8 @@ On Linux with a glibc older than 2.38 (Debian 12, Ubuntu 22.04, RHEL 9), `pip` a
 
 The package holds no engine. A source checkout has no engine binaries either: run `lilbee engine install`, or set `LILBEE_LLAMA_SERVER_PATH` to your own `llama-server`. The bundled builds carry their own engine. If a bundled build reports a missing engine, install it again: `brew reinstall lilbee` on Homebrew, `npm install -g lilbee` on npm, or a fresh download of the standalone binary.
 
+lilbee builds no engine for Windows on ARM64 or Linux on ARM64. See [Install, list and remove engine builds](engines/install.md) for what works there.
+
 ### The engine
 
 `llama-server` runs every model. It is not part of the lilbee package. Run `lilbee engine install` once to download the engine pack. If you skip this step, lilbee installs the pack the first time a model needs it. The pack goes into lilbee's engine cache and lilbee checks its digest.
@@ -249,7 +251,7 @@ lilbee asks GitHub for the latest release at most once a day, also when the requ
 
 ## Hardware requirements
 
-**Minimum:** an Apple silicon Mac, a 64-bit Intel or AMD CPU from 2013 or later, or an ARMv8 Linux machine, with 8 GB RAM and 2 GB disk. For older CPUs, see [Older CPUs](#older-cpus-pre-avx2).
+**Minimum:** an Apple silicon Mac or a 64-bit Intel or AMD CPU from 2013 or later, with 8 GB RAM and 2 GB disk. For older CPUs, see [Older CPUs](#older-cpus-pre-avx2).
 
 | Platform           | Minimum | Recommended |
 | ------------------ | ------- | ----------- |
@@ -257,7 +259,7 @@ lilbee asks GitHub for the latest release at most once a day, also when the requ
 | **macOS x86_64**   | Intel Mac with AVX (Ivy Bridge or newer), macOS 15+ | Quad-core Intel with 16+ GB RAM |
 | **Linux x86_64**   | 64-bit Intel or AMD from 2013+ ([`x86-64-v3`](https://en.wikipedia.org/wiki/X86-64#Microarchitecture_levels)) | Modern CPU with an NVIDIA, AMD or Intel Arc GPU |
 | **Windows x86_64** | 64-bit Intel or AMD from 2013+ (`x86-64-v3`), Windows 10/11 | Modern CPU with a GPU |
-| **Linux ARM64**    | ARMv8 with NEON (Raspberry Pi 4+, AWS Graviton, Ampere Altra) | Modern ARM server with 16+ GB RAM |
+| **Linux ARM64**    | No engine: use a remote model server, or a `llama-server` that you build | |
 
 Macs on macOS 12 to 14 use the compat builds (see [On older macOS](#on-older-macos)).
 

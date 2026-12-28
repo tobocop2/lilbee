@@ -25,6 +25,7 @@ from tests.e2e.scenarios import (
 )
 from tests.e2e.scripted_chat import ChatMode
 from tests.e2e.terminal import KEYS
+from tests.e2e.test_scenarios_run import FROZEN_ENV, INSTALL_ENV, _install, _selected
 
 SOURCE = Path("t.toml")
 CLI_STEP = {"kind": "cli", "argv": ["version"]}
@@ -312,6 +313,36 @@ def test_a_terminal_that_must_exit_reads_an_effect() -> None:
     assert parse_scenario(_raw(covers=[cover], steps=[keys]), SOURCE)
     with pytest.raises(ScenarioError, match="no step reads its effect"):
         parse_scenario(_raw(covers=[cover], steps=[{**keys, "expect": {}}]), SOURCE)
+
+
+def test_a_tui_step_takes_a_name() -> None:
+    step = {"kind": "tui", "name": "add-pdf", "keys": ["Enter"], "expect": SEES_S}
+    parsed = parse_scenario(_raw(covers=["tui-screen:S"], steps=[step]), SOURCE)
+    assert parsed.steps[0].name == "add-pdf"
+
+
+def test_a_selection_that_matches_no_scenario_is_an_error() -> None:
+    with pytest.raises(ScenarioError, match="matches no scenario"):
+        _selected(load_scenarios(), "no-such-scenario:*")
+
+
+def test_a_selection_names_its_scenarios() -> None:
+    assert [s.id for s in _selected(load_scenarios(), "new-user:*")] == [
+        "new-user:empty-library-to-answer"
+    ]
+
+
+def test_no_selection_takes_every_scenario() -> None:
+    assert len(_selected(load_scenarios(), None)) == len(load_scenarios())
+
+
+def test_a_frozen_executable_path_is_absolute(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(INSTALL_ENV, "frozen")
+    monkeypatch.setenv(FROZEN_ENV, "dist/lilbee")
+    assert _install().executable == tmp_path.resolve() / "dist" / "lilbee"
 
 
 def test_a_terminal_step_reads_the_exit_status_and_the_open_issue_it_shows() -> None:

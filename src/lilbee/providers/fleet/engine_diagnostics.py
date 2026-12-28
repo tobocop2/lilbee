@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import platform
 import re
 import shutil
 import subprocess
@@ -15,6 +16,17 @@ _LDD_TIMEOUT_S = 10
 _ERROR_MARKERS = ("error", "fail", "no cuda")
 # How much of the probe output to quote when no specific error line is found.
 _DIAGNOSTIC_TAIL_CHARS = 300
+_NOT_FOUND = re.compile(r"^\s*(\S+) => not found$", re.MULTILINE)
+# The package that holds a library, by distribution family: only pairs that are certain.
+_LIBRARY_PACKAGES = {
+    "arch": {
+        "libxml2.so.2": "libxml2-legacy",
+        "libssl.so.3": "openssl-3",
+        "libcrypto.so.3": "openssl-3",
+        "libdrm.so.2": "libdrm",
+    }
+}
+_PACKAGE_INSTALL = {"arch": "sudo pacman -S"}
 
 
 def ldd_output(binary: Path, env: dict[str, str]) -> str | None:
@@ -45,6 +57,31 @@ def links_any(binary: Path, env: dict[str, str], sonames: tuple[str, ...]) -> bo
     if out is None:
         return False
     return any(soname in out for soname in sonames)
+
+
+def missing_libraries(binary: Path, env: dict[str, str]) -> list[str]:
+    """The shared libraries the loader cannot find for *binary*; empty when ldd cannot say."""
+    return list(dict.fromkeys(_NOT_FOUND.findall(ldd_output(binary, env) or "")))
+
+
+def _distribution_families() -> list[str]:
+    try:
+        release = platform.freedesktop_os_release()
+    except OSError:
+        return []
+    return [release.get("ID", ""), *release.get("ID_LIKE", "").split()]
+
+
+def library_package_step(libraries: list[str]) -> str:
+    """The sentence that names the packages of this system for *libraries*; empty if unknown."""
+    for family in _distribution_families():
+        packages = _LIBRARY_PACKAGES.get(family, {})
+        found = list(dict.fromkeys(packages[name] for name in libraries if name in packages))
+        if found:
+            noun = "package" if len(found) == 1 else "packages"
+            command = f"{_PACKAGE_INSTALL[family]} {' '.join(found)}"
+            return f" Install the {noun} {', '.join(found)} ({command})."
+    return ""
 
 
 def dir_entries(directory: Path) -> list[Path]:

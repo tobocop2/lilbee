@@ -89,11 +89,11 @@ def classify_installed_models_full() -> dict[ModelTask, list[ModelOption]]:
 
 
 def _lookup_bucket(
-    buckets: dict[ModelTask, list[ModelOption]], task: str, ref: str
+    buckets: dict[ModelTask, list[ModelOption]], task: ModelTask | None, ref: str
 ) -> list[ModelOption] | None:
     """Return the bucket for *task*, or None if it is not a known ModelTask."""
     try:
-        key = ModelTask(task)
+        key = ModelTask(task or "")
     except ValueError:
         log.debug("dropping %r with unknown task %r", ref, task)
         return None

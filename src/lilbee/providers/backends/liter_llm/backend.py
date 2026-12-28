@@ -65,7 +65,8 @@ from lilbee.providers.sdk_backend import (
     SdkToolCallDelta,
     StreamChunk,
 )
-from lilbee.runtime import asyncio_loop
+from lilbee.runtime.asyncio_loop import request_loop
+from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 
 log = logging.getLogger(__name__)
 
@@ -96,7 +97,7 @@ def _close_chunk_stream(stream: Any) -> None:
     that ended the stream.
     """
     try:
-        asyncio_loop.run(stream.aclose())
+        request_loop.run(stream.aclose())
     except Exception:
         log.debug("Closing the chat stream failed", exc_info=True)
 
@@ -214,9 +215,11 @@ class LiterLlmBackend:
                 request.api_key,
                 request.ref.is_preset,
             )
-            response = asyncio_loop.run(
-                liter_llm.chat(client, liter_llm.ChatCompletionRequest(**fields))
+            response = request_loop.run(
+                liter_llm.chat(client, liter_llm.ChatCompletionRequest(**fields)), request.cancel
             )
+        except TaskCancelledError:
+            raise
         except Exception as exc:
             raise _provider_error(
                 _CHAT_FAILED,
@@ -260,7 +263,10 @@ class LiterLlmBackend:
                 request.ref.is_preset,
             )
             stream = liter_llm.chat_stream(client, liter_llm.ChatCompletionRequest(**fields))
-            first = asyncio_loop.run(_next_chunk(stream))
+            first = request_loop.run(_next_chunk(stream), request.cancel)
+        except TaskCancelledError:
+            _close_chunk_stream(stream)
+            raise
         except Exception as exc:
             raise _provider_error(
                 _CHAT_FAILED,
@@ -276,12 +282,19 @@ class LiterLlmBackend:
                 kind=ProviderErrorKind.SERVER,
                 public_message=NO_ANSWER_MESSAGE,
             )
-        chunks = self._stream_chunks(stream, first, model, preset, request.role is WorkerRole.CHAT)
+        chunks = self._stream_chunks(
+            stream, first, model, preset, request.role is WorkerRole.CHAT, request.cancel
+        )
         return _OpenStream(chunks, stream)
 
     @staticmethod
     def _stream_chunks(
-        stream: Any, first: Any, model: str, preset: PresetCall | None, lift: bool
+        stream: Any,
+        first: Any,
+        model: str,
+        preset: PresetCall | None,
+        lift: bool,
+        cancel: CancelSignal | None,
     ) -> Generator[StreamChunk]:
         """Yield ``StreamChunk`` values from a liter-llm chunk stream.
 
@@ -310,8 +323,10 @@ class LiterLlmBackend:
                 if finish_reason:
                     items += splitter.finish()
                 yield from _delta_chunks(items, finish_reason, tool_call_deltas, usage)
-                chunk = asyncio_loop.run(_next_chunk(stream))
+                chunk = request_loop.run(_next_chunk(stream), cancel)
             yield from map(_item_chunk, splitter.finish())
+        except TaskCancelledError:
+            raise
         except Exception as exc:
             raise _provider_error(_CHAT_FAILED, exc, model, preset=preset) from exc
 
@@ -327,7 +342,7 @@ class LiterLlmBackend:
                 request.api_key,
                 request.ref.is_preset,
             )
-            response = asyncio_loop.run(
+            response = request_loop.run(
                 liter_llm.embed(
                     client, liter_llm.EmbeddingRequest(model=model, input=request.inputs)
                 )
@@ -372,7 +387,7 @@ class LiterLlmBackend:
         preset = _preset_call(request.ref, request.api_base, WorkerRole.RERANK, request.rerank_wire)
         try:
             client = _client(model, base_url, request.api_key, request.ref.is_preset)
-            response = asyncio_loop.run(
+            response = request_loop.run(
                 liter_llm.rerank(
                     client,
                     liter_llm.RerankRequest(

@@ -143,7 +143,7 @@ def test_search_drops_a_title_matched_table_of_contents(tmp_path: Path) -> None:
         config, mock.MagicMock(), store, mock.MagicMock(), mock.MagicMock(), mock.MagicMock()
     )
     vec = _vector(1)
-    searcher._embed_query = lambda text: vec  # type: ignore[method-assign]
+    searcher._embed_query = lambda text, cancel: vec  # type: ignore[method-assign]
 
     rows = searcher.search_report(_QUERY, top_k=5).rows
 

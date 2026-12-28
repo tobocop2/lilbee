@@ -1,13 +1,13 @@
 {
-  "revision": 8,
+  "revision": 9,
   "configs": {
     "resident-no-logs": {
-      "healthCheckTimeout": 600,
+      "healthCheckTimeout": 3600,
       "logLevel": "info",
       "logToStdout": "proxy,upstream",
       "models": {
         "chat-0": {
-          "cmd": "/engine/llama-server --model /m/chat.gguf --port 5900",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5900 --health-path /health --stall-s 600 -- /engine/llama-server --model /m/chat.gguf --port 5900",
           "proxy": "http://127.0.0.1:5900",
           "ttl": 0,
           "concurrencyLimit": 1024,
@@ -16,52 +16,52 @@
           ]
         },
         "embed-0": {
-          "cmd": "/engine/llama-server --embeddings --memory --port 5901",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5901 --health-path /health --stall-s 120 -- /engine/llama-server --embeddings --memory --port 5901",
           "proxy": "http://127.0.0.1:5901",
           "ttl": 0,
           "concurrencyLimit": 1024
         },
         "rerank-2": {
-          "cmd": "/engine/llama.cpp-server --port 5902",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5902 --health-path /health --stall-s 600 -- /engine/llama.cpp-server --port 5902",
           "proxy": "http://127.0.0.1:5902",
           "ttl": 0,
           "concurrencyLimit": 1024
         },
         "rerank-3": {
-          "cmd": "/engine/ik_llama.cpp-server --port 5903",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5903 --health-path /health --stall-s 600 -- /engine/ik_llama.cpp-server --port 5903",
           "proxy": "http://127.0.0.1:5903",
           "ttl": 0,
           "concurrencyLimit": 1024
         },
         "rerank-4": {
-          "cmd": "/engine/mistral.rs-server --port 5904",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5904 --health-path /health --stall-s 600 -- /engine/mistral.rs-server --port 5904",
           "proxy": "http://127.0.0.1:5904",
           "ttl": 0,
           "concurrencyLimit": 1024,
           "useModelName": "default"
         },
         "rerank-5": {
-          "cmd": "/engine/tei-server --port 5905",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5905 --health-path /health --stall-s 600 -- /engine/tei-server --port 5905",
           "proxy": "http://127.0.0.1:5905",
           "ttl": 0,
           "concurrencyLimit": 1024,
           "checkEndpoint": "/health"
         },
         "rerank-6": {
-          "cmd": "/engine/mlx-server --port 5906",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5906 --health-path /health --stall-s 600 -- /engine/mlx-server --port 5906",
           "proxy": "http://127.0.0.1:5906",
           "ttl": 0,
           "concurrencyLimit": 1024,
           "useModelName": "default_model"
         },
         "rerank-7": {
-          "cmd": "/engine/openvino-server --port 5907",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5907 --health-path /health --stall-s 600 -- /engine/openvino-server --port 5907",
           "proxy": "http://127.0.0.1:5907",
           "ttl": 0,
           "concurrencyLimit": 1024
         },
         "rerank-8": {
-          "cmd": "/engine/lemonade-server --port 5908",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5908 --health-path /live --stall-s 600 -- /engine/lemonade-server --port 5908",
           "proxy": "http://127.0.0.1:5908",
           "ttl": 0,
           "concurrencyLimit": 1024,
@@ -69,7 +69,7 @@
           "useModelName": "user.lilbee-chat"
         },
         "rerank-9": {
-          "cmd": "/engine/ovms-server --port 5909",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5909 --health-path /v2/health/ready --stall-s 600 -- /engine/ovms-server --port 5909",
           "proxy": "http://127.0.0.1:5909",
           "ttl": 0,
           "concurrencyLimit": 1024,
@@ -98,12 +98,12 @@
       }
     },
     "resident-logs": {
-      "healthCheckTimeout": 600,
+      "healthCheckTimeout": 3600,
       "logLevel": "info",
       "logToStdout": "proxy",
       "models": {
         "chat-0": {
-          "cmd": "/engine/llama-server --model /m/chat.gguf --port 5900",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5900 --health-path /health --stall-s 600 -- /engine/llama-server --model /m/chat.gguf --port 5900",
           "proxy": "http://127.0.0.1:5900",
           "ttl": 0,
           "concurrencyLimit": 1024,
@@ -116,7 +116,7 @@
           ]
         },
         "embed-0": {
-          "cmd": "/engine/llama-server --embeddings --memory --port 5901",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5901 --health-path /health --stall-s 120 -- /engine/llama-server --embeddings --memory --port 5901",
           "proxy": "http://127.0.0.1:5901",
           "ttl": 0,
           "concurrencyLimit": 1024,
@@ -126,7 +126,7 @@
           ]
         },
         "rerank-2": {
-          "cmd": "/engine/llama.cpp-server --port 5902",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5902 --health-path /health --stall-s 600 -- /engine/llama.cpp-server --port 5902",
           "proxy": "http://127.0.0.1:5902",
           "ttl": 0,
           "concurrencyLimit": 1024,
@@ -138,7 +138,7 @@
           ]
         },
         "rerank-3": {
-          "cmd": "/engine/ik_llama.cpp-server --port 5903",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5903 --health-path /health --stall-s 600 -- /engine/ik_llama.cpp-server --port 5903",
           "proxy": "http://127.0.0.1:5903",
           "ttl": 0,
           "concurrencyLimit": 1024,
@@ -150,7 +150,7 @@
           ]
         },
         "rerank-4": {
-          "cmd": "/engine/mistral.rs-server --port 5904",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5904 --health-path /health --stall-s 600 -- /engine/mistral.rs-server --port 5904",
           "proxy": "http://127.0.0.1:5904",
           "ttl": 0,
           "concurrencyLimit": 1024,
@@ -163,7 +163,7 @@
           "useModelName": "default"
         },
         "rerank-5": {
-          "cmd": "/engine/tei-server --port 5905",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5905 --health-path /health --stall-s 600 -- /engine/tei-server --port 5905",
           "proxy": "http://127.0.0.1:5905",
           "ttl": 0,
           "concurrencyLimit": 1024,
@@ -176,7 +176,7 @@
           "checkEndpoint": "/health"
         },
         "rerank-6": {
-          "cmd": "/engine/mlx-server --port 5906",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5906 --health-path /health --stall-s 600 -- /engine/mlx-server --port 5906",
           "proxy": "http://127.0.0.1:5906",
           "ttl": 0,
           "concurrencyLimit": 1024,
@@ -189,7 +189,7 @@
           "useModelName": "default_model"
         },
         "rerank-7": {
-          "cmd": "/engine/openvino-server --port 5907",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5907 --health-path /health --stall-s 600 -- /engine/openvino-server --port 5907",
           "proxy": "http://127.0.0.1:5907",
           "ttl": 0,
           "concurrencyLimit": 1024,
@@ -201,7 +201,7 @@
           ]
         },
         "rerank-8": {
-          "cmd": "/engine/lemonade-server --port 5908",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5908 --health-path /live --stall-s 600 -- /engine/lemonade-server --port 5908",
           "proxy": "http://127.0.0.1:5908",
           "ttl": 0,
           "concurrencyLimit": 1024,
@@ -215,7 +215,7 @@
           "useModelName": "user.lilbee-chat"
         },
         "rerank-9": {
-          "cmd": "/engine/ovms-server --port 5909",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5909 --health-path /v2/health/ready --stall-s 600 -- /engine/ovms-server --port 5909",
           "proxy": "http://127.0.0.1:5909",
           "ttl": 0,
           "concurrencyLimit": 1024,
@@ -250,12 +250,12 @@
       }
     },
     "swap-ttl-some-logs": {
-      "healthCheckTimeout": 600,
+      "healthCheckTimeout": 3600,
       "logLevel": "info",
       "logToStdout": "proxy,upstream",
       "models": {
         "chat-0": {
-          "cmd": "/engine/llama-server --model /m/chat.gguf --port 5900",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5900 --health-path /health --stall-s 600 -- /engine/llama-server --model /m/chat.gguf --port 5900",
           "proxy": "http://127.0.0.1:5900",
           "ttl": 300,
           "concurrencyLimit": 1024,
@@ -268,52 +268,52 @@
           ]
         },
         "embed-0": {
-          "cmd": "/engine/llama-server --embeddings --memory --port 5901",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5901 --health-path /health --stall-s 120 -- /engine/llama-server --embeddings --memory --port 5901",
           "proxy": "http://127.0.0.1:5901",
           "ttl": 300,
           "concurrencyLimit": 1024
         },
         "rerank-2": {
-          "cmd": "/engine/llama.cpp-server --port 5902",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5902 --health-path /health --stall-s 600 -- /engine/llama.cpp-server --port 5902",
           "proxy": "http://127.0.0.1:5902",
           "ttl": 300,
           "concurrencyLimit": 1024
         },
         "rerank-3": {
-          "cmd": "/engine/ik_llama.cpp-server --port 5903",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5903 --health-path /health --stall-s 600 -- /engine/ik_llama.cpp-server --port 5903",
           "proxy": "http://127.0.0.1:5903",
           "ttl": 300,
           "concurrencyLimit": 1024
         },
         "rerank-4": {
-          "cmd": "/engine/mistral.rs-server --port 5904",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5904 --health-path /health --stall-s 600 -- /engine/mistral.rs-server --port 5904",
           "proxy": "http://127.0.0.1:5904",
           "ttl": 300,
           "concurrencyLimit": 1024,
           "useModelName": "default"
         },
         "rerank-5": {
-          "cmd": "/engine/tei-server --port 5905",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5905 --health-path /health --stall-s 600 -- /engine/tei-server --port 5905",
           "proxy": "http://127.0.0.1:5905",
           "ttl": 300,
           "concurrencyLimit": 1024,
           "checkEndpoint": "/health"
         },
         "rerank-6": {
-          "cmd": "/engine/mlx-server --port 5906",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5906 --health-path /health --stall-s 600 -- /engine/mlx-server --port 5906",
           "proxy": "http://127.0.0.1:5906",
           "ttl": 300,
           "concurrencyLimit": 1024,
           "useModelName": "default_model"
         },
         "rerank-7": {
-          "cmd": "/engine/openvino-server --port 5907",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5907 --health-path /health --stall-s 600 -- /engine/openvino-server --port 5907",
           "proxy": "http://127.0.0.1:5907",
           "ttl": 300,
           "concurrencyLimit": 1024
         },
         "rerank-8": {
-          "cmd": "/engine/lemonade-server --port 5908",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5908 --health-path /live --stall-s 600 -- /engine/lemonade-server --port 5908",
           "proxy": "http://127.0.0.1:5908",
           "ttl": 300,
           "concurrencyLimit": 1024,
@@ -321,7 +321,7 @@
           "useModelName": "user.lilbee-chat"
         },
         "rerank-9": {
-          "cmd": "/engine/ovms-server --port 5909",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5909 --health-path /v2/health/ready --stall-s 600 -- /engine/ovms-server --port 5909",
           "proxy": "http://127.0.0.1:5909",
           "ttl": 300,
           "concurrencyLimit": 1024,
@@ -413,12 +413,12 @@
       }
     },
     "older-router": {
-      "healthCheckTimeout": 600,
+      "healthCheckTimeout": 3600,
       "logLevel": "info",
       "logToStdout": "proxy",
       "models": {
         "chat-0": {
-          "cmd": "/engine/llama-server --model /m/chat.gguf --port 5900",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5900 --health-path /health --stall-s 600 -- /engine/llama-server --model /m/chat.gguf --port 5900",
           "proxy": "http://127.0.0.1:5900",
           "ttl": 0,
           "concurrencyLimit": 1024,
@@ -427,52 +427,52 @@
           ]
         },
         "embed-0": {
-          "cmd": "/engine/llama-server --embeddings --memory --port 5901",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5901 --health-path /health --stall-s 120 -- /engine/llama-server --embeddings --memory --port 5901",
           "proxy": "http://127.0.0.1:5901",
           "ttl": 0,
           "concurrencyLimit": 1024
         },
         "rerank-2": {
-          "cmd": "/engine/llama.cpp-server --port 5902",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5902 --health-path /health --stall-s 600 -- /engine/llama.cpp-server --port 5902",
           "proxy": "http://127.0.0.1:5902",
           "ttl": 0,
           "concurrencyLimit": 1024
         },
         "rerank-3": {
-          "cmd": "/engine/ik_llama.cpp-server --port 5903",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5903 --health-path /health --stall-s 600 -- /engine/ik_llama.cpp-server --port 5903",
           "proxy": "http://127.0.0.1:5903",
           "ttl": 0,
           "concurrencyLimit": 1024
         },
         "rerank-4": {
-          "cmd": "/engine/mistral.rs-server --port 5904",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5904 --health-path /health --stall-s 600 -- /engine/mistral.rs-server --port 5904",
           "proxy": "http://127.0.0.1:5904",
           "ttl": 0,
           "concurrencyLimit": 1024,
           "useModelName": "default"
         },
         "rerank-5": {
-          "cmd": "/engine/tei-server --port 5905",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5905 --health-path /health --stall-s 600 -- /engine/tei-server --port 5905",
           "proxy": "http://127.0.0.1:5905",
           "ttl": 0,
           "concurrencyLimit": 1024,
           "checkEndpoint": "/health"
         },
         "rerank-6": {
-          "cmd": "/engine/mlx-server --port 5906",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5906 --health-path /health --stall-s 600 -- /engine/mlx-server --port 5906",
           "proxy": "http://127.0.0.1:5906",
           "ttl": 0,
           "concurrencyLimit": 1024,
           "useModelName": "default_model"
         },
         "rerank-7": {
-          "cmd": "/engine/openvino-server --port 5907",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5907 --health-path /health --stall-s 600 -- /engine/openvino-server --port 5907",
           "proxy": "http://127.0.0.1:5907",
           "ttl": 0,
           "concurrencyLimit": 1024
         },
         "rerank-8": {
-          "cmd": "/engine/lemonade-server --port 5908",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5908 --health-path /live --stall-s 600 -- /engine/lemonade-server --port 5908",
           "proxy": "http://127.0.0.1:5908",
           "ttl": 0,
           "concurrencyLimit": 1024,
@@ -480,7 +480,7 @@
           "useModelName": "user.lilbee-chat"
         },
         "rerank-9": {
-          "cmd": "/engine/ovms-server --port 5909",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5909 --health-path /v2/health/ready --stall-s 600 -- /engine/ovms-server --port 5909",
           "proxy": "http://127.0.0.1:5909",
           "ttl": 0,
           "concurrencyLimit": 1024,
@@ -509,12 +509,12 @@
       }
     },
     "gated": {
-      "healthCheckTimeout": 1200,
+      "healthCheckTimeout": 7200,
       "logLevel": "info",
       "logToStdout": "proxy,upstream",
       "models": {
         "chat-0": {
-          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5900 --health-path /health --any-lock /engine/launch-locks/card-any.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-0.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-1.lock -- /engine/llama-server --model /m/chat.gguf --port 5900",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5900 --health-path /health --stall-s 600 --any-lock /engine/launch-locks/card-any.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-0.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-1.lock -- /engine/llama-server --model /m/chat.gguf --port 5900",
           "proxy": "http://127.0.0.1:5900",
           "ttl": 0,
           "concurrencyLimit": 1024,
@@ -523,52 +523,52 @@
           ]
         },
         "embed-0": {
-          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5901 --health-path /health --any-lock /engine/launch-locks/card-any.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-0.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-1.lock --sweep /engine/launch-locks -- /engine/llama-server --embeddings --memory --port 5901",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5901 --health-path /health --stall-s 120 --any-lock /engine/launch-locks/card-any.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-0.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-1.lock --sweep /engine/launch-locks -- /engine/llama-server --embeddings --memory --port 5901",
           "proxy": "http://127.0.0.1:5901",
           "ttl": 0,
           "concurrencyLimit": 1024
         },
         "rerank-2": {
-          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5902 --health-path /health --any-lock /engine/launch-locks/card-any.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-0.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-1.lock --sweep /engine/launch-locks -- /engine/llama.cpp-server --port 5902",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5902 --health-path /health --stall-s 600 --any-lock /engine/launch-locks/card-any.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-0.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-1.lock --sweep /engine/launch-locks -- /engine/llama.cpp-server --port 5902",
           "proxy": "http://127.0.0.1:5902",
           "ttl": 0,
           "concurrencyLimit": 1024
         },
         "rerank-3": {
-          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5903 --health-path /health --any-lock /engine/launch-locks/card-any.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-0.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-1.lock --sweep /engine/launch-locks -- /engine/ik_llama.cpp-server --port 5903",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5903 --health-path /health --stall-s 600 --any-lock /engine/launch-locks/card-any.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-0.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-1.lock --sweep /engine/launch-locks -- /engine/ik_llama.cpp-server --port 5903",
           "proxy": "http://127.0.0.1:5903",
           "ttl": 0,
           "concurrencyLimit": 1024
         },
         "rerank-4": {
-          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5904 --health-path /health --any-lock /engine/launch-locks/card-any.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-0.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-1.lock --sweep /engine/launch-locks -- /engine/mistral.rs-server --port 5904",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5904 --health-path /health --stall-s 600 --any-lock /engine/launch-locks/card-any.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-0.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-1.lock --sweep /engine/launch-locks -- /engine/mistral.rs-server --port 5904",
           "proxy": "http://127.0.0.1:5904",
           "ttl": 0,
           "concurrencyLimit": 1024,
           "useModelName": "default"
         },
         "rerank-5": {
-          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5905 --health-path /health --any-lock /engine/launch-locks/card-any.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-0.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-1.lock --sweep /engine/launch-locks -- /engine/tei-server --port 5905",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5905 --health-path /health --stall-s 600 --any-lock /engine/launch-locks/card-any.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-0.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-1.lock --sweep /engine/launch-locks -- /engine/tei-server --port 5905",
           "proxy": "http://127.0.0.1:5905",
           "ttl": 0,
           "concurrencyLimit": 1024,
           "checkEndpoint": "/health"
         },
         "rerank-6": {
-          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5906 --health-path /health --any-lock /engine/launch-locks/card-any.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-0.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-1.lock --sweep /engine/launch-locks -- /engine/mlx-server --port 5906",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5906 --health-path /health --stall-s 600 --any-lock /engine/launch-locks/card-any.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-0.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-1.lock --sweep /engine/launch-locks -- /engine/mlx-server --port 5906",
           "proxy": "http://127.0.0.1:5906",
           "ttl": 0,
           "concurrencyLimit": 1024,
           "useModelName": "default_model"
         },
         "rerank-7": {
-          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5907 --health-path /health --any-lock /engine/launch-locks/card-any.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-0.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-1.lock --sweep /engine/launch-locks -- /engine/openvino-server --port 5907",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5907 --health-path /health --stall-s 600 --any-lock /engine/launch-locks/card-any.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-0.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-1.lock --sweep /engine/launch-locks -- /engine/openvino-server --port 5907",
           "proxy": "http://127.0.0.1:5907",
           "ttl": 0,
           "concurrencyLimit": 1024
         },
         "rerank-8": {
-          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5908 --health-path /live --any-lock /engine/launch-locks/card-any.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-0.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-1.lock --sweep /engine/launch-locks -- /engine/lemonade-server --port 5908",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5908 --health-path /live --stall-s 600 --any-lock /engine/launch-locks/card-any.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-0.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-1.lock --sweep /engine/launch-locks -- /engine/lemonade-server --port 5908",
           "proxy": "http://127.0.0.1:5908",
           "ttl": 0,
           "concurrencyLimit": 1024,
@@ -576,7 +576,7 @@
           "useModelName": "user.lilbee-chat"
         },
         "rerank-9": {
-          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5909 --health-path /v2/health/ready --any-lock /engine/launch-locks/card-any.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-0.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-1.lock --sweep /engine/launch-locks -- /engine/ovms-server --port 5909",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5909 --health-path /v2/health/ready --stall-s 600 --any-lock /engine/launch-locks/card-any.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-0.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-1.lock --sweep /engine/launch-locks -- /engine/ovms-server --port 5909",
           "proxy": "http://127.0.0.1:5909",
           "ttl": 0,
           "concurrencyLimit": 1024,

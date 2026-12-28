@@ -63,15 +63,52 @@ def test_a_card_the_engine_does_not_list_is_refused_not_pinned_by_its_fleet_inde
         _read((gone,))
 
 
-def test_two_cards_that_read_alike_map_to_two_engine_cards(
+def test_two_cards_that_read_alike_in_one_reading_map_by_their_index(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     twins = tuple(FleetDevice("CUDA", i, "Twin", 24 * _GIB, 20 * _GIB) for i in (0, 1))
-    engine_twins = tuple(
-        FleetDevice("Vulkan", i, "Twin", 24 * _GIB, (10 + i) * _GIB) for i in (0, 1)
-    )
+    engine_twins = tuple(FleetDevice("CUDA", i, "Twin", 24 * _GIB, (10 + i) * _GIB) for i in (0, 1))
     _engine_reads(monkeypatch, *reversed(engine_twins))
-    assert _read(twins) == (engine_twins[1], engine_twins[0])
+    assert _read(twins) == engine_twins
+
+
+def test_two_cards_that_read_alike_in_two_readings_are_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    twins = tuple(FleetDevice("CUDA", i, "Twin", 24 * _GIB, 20 * _GIB) for i in (0, 1))
+    engine_twins = tuple(FleetDevice("Vulkan", i, "Twin", 24 * _GIB, 10 * _GIB) for i in (0, 1))
+    _engine_reads(monkeypatch, *engine_twins)
+    for index, card in enumerate(twins):
+        with pytest.raises(planning.CardNotListedError, match=f"device {index}, but this computer"):
+            _read((card,))
+
+
+def test_one_of_two_alike_cards_beside_an_unlike_card_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    planned = (
+        FleetDevice("CUDA", 0, "Twin", 24 * _GIB, 20 * _GIB),
+        FleetDevice("CUDA", 1, "Other", 8 * _GIB, 6 * _GIB),
+    )
+    _engine_reads(
+        monkeypatch,
+        FleetDevice("Vulkan", 0, "Twin", 24 * _GIB, 10 * _GIB),
+        FleetDevice("Vulkan", 1, "Twin", 24 * _GIB, 10 * _GIB),
+        FleetDevice("Vulkan", 2, "Other", 8 * _GIB, 6 * _GIB),
+    )
+    with pytest.raises(planning.CardNotListedError, match="device 0, but this computer"):
+        _read(planned)
+
+
+def test_both_cards_that_read_alike_start_though_their_free_figures_can_be_exchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = FleetDevice("CUDA", 0, "Twin", 24 * _GIB, 20 * _GIB)
+    second = FleetDevice("CUDA", 1, "Twin", 24 * _GIB, 10 * _GIB)
+    engine_second = FleetDevice("Vulkan", 0, "Twin", 24 * _GIB, 10 * _GIB)
+    engine_first = FleetDevice("Vulkan", 1, "Twin", 24 * _GIB, 20 * _GIB)
+    _engine_reads(monkeypatch, engine_second, engine_first)
+    assert _read((first, second)) == (engine_second, engine_first)
 
 
 def test_an_engine_with_no_snapshot_leaves_the_devices_as_given(

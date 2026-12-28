@@ -25,7 +25,6 @@ import numpy as np
 import pytest
 from filelock import AsyncReadWriteLock, FileLock, ReadWriteLock
 from filelock import Timeout as FileLockTimeout
-from PIL import Image, ImageDraw
 
 import tests._suite_data_root  # noqa: F401  # must run before lilbee and huggingface_hub load
 from tests import _stated_sizes as stated_sizes_module
@@ -61,6 +60,7 @@ from lilbee.cli.app import clear_overrides
 from lilbee.core import profile_files
 from lilbee.core.config import cfg
 from lilbee.core.config.defaults import ENV_PREFIX
+from lilbee.core.config.model import forget_set_fields
 from lilbee.core.profile_files import profile_folders
 from lilbee.core.system import canonical_models_dir, default_data_dir
 from lilbee.data.extract import xberg as _xberg_extract
@@ -1279,6 +1279,27 @@ def run_cache(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return tmp_path_factory.getbasetemp().parent / RUN_CACHE_DIRNAME
 
 
+def fill_run_tessdata(shared: Path) -> Path:
+    """Fill the run's language data folder under *shared* and return it.
+
+    The folder that ``LILBEE_TEST_TESSDATA_DIR`` names seeds it; without that
+    variable the library downloads the file.
+    """
+    from scripts.tessdata import TEST_CACHE_ENV, language_file, ocr_english
+
+    cache = shared / "xberg-cache"
+    provided = os.environ.get(TEST_CACHE_ENV)
+    with FileLock(shared / "tessdata.lock"), pytest.MonkeyPatch.context() as env:
+        # A second copy would rewrite a file that another worker is reading.
+        if provided and not language_file(cache).exists():
+            language_file(cache).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(language_file(Path(provided)), language_file(cache))
+        # xberg writes a download under XBERG_CACHE_DIR/tessdata.
+        env.setenv("XBERG_CACHE_DIR", str(cache))
+        ocr_english(_PRISTINE_EXTRACT_DOCUMENT)
+    return language_file(cache).parent
+
+
 @pytest.fixture(scope="session")
 def tessdata_ready(tmp_path_factory) -> Iterator[None]:
     """Fetch Tesseract's language data once per run, and point every OCR call at it.
@@ -1290,20 +1311,7 @@ def tessdata_ready(tmp_path_factory) -> Iterator[None]:
     the run's shared cache folder, is filled under a lock every worker shares,
     and is named by TESSDATA_PREFIX, which xberg searches before its cache.
     """
-    from xberg import ExtractionConfig, OcrConfig
-
-    shared = run_cache(tmp_path_factory)
-    cache = shared / "xberg-cache"
-    tessdata = cache / "tessdata"
-    image = Image.new("RGB", (400, 100), "white")
-    ImageDraw.Draw(image).text((10, 40), "tessdata ready", fill="black")
-    png = io.BytesIO()
-    image.save(png, format="PNG")
-    config = ExtractionConfig(ocr=OcrConfig(backend="tesseract", language=["eng"]), force_ocr=True)
-    with FileLock(shared / "tessdata.lock"), pytest.MonkeyPatch.context() as env:
-        # xberg writes a download under XBERG_CACHE_DIR/tessdata.
-        env.setenv("XBERG_CACHE_DIR", str(cache))
-        _PRISTINE_EXTRACT_DOCUMENT(png.getvalue(), "image/png", filename="ready.png", config=config)
+    tessdata = fill_run_tessdata(run_cache(tmp_path_factory))
     with pytest.MonkeyPatch.context() as env:
         env.setenv("TESSDATA_PREFIX", str(tessdata))
         yield
@@ -1453,6 +1461,8 @@ def _isolate_cfg(tmp_path, request):
     clear_overrides()
     for name in type(cfg).model_fields:
         setattr(cfg, name, getattr(snapshot, name))
+    # A restored value is not one the next test's caller set.
+    forget_set_fields(cfg.model_fields_set - snapshot.model_fields_set)
 
 
 @pytest.fixture
@@ -1491,6 +1501,7 @@ def _default_provider_mock():
     provider.chat_write_refusal.return_value = None
     # The chunker bounds its budget to the embed cap; None keeps the configured budget.
     provider.embed_token_cap.return_value = None
+    provider.embed_train_window.return_value = None
     # No count is reused: a test that changes the answer of count_tokens sees it.
     provider.embed_count_key.return_value = None
     # Four characters to a token, as the chunker assumed before it counted tokens; the

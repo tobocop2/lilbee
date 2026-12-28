@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import pytest
-import yaml
 
+from lilbee._generated.engine_pins import LLAMA_PACK_TAG
 from lilbee.app import engine_service
 from lilbee.catalog import runnable
 from lilbee.core.config import Config, cfg
@@ -20,18 +20,16 @@ from lilbee.providers.fleet.engines.llama import (
     _CUDA_DRIVER_FLOOR,
     _CUDA_MIN_COMPUTE,
     _PACK_VERSION,
-    _UPSTREAM_TAG,
     LlamaCppAdapter,
     cuda_pack_gap,
     pack_backend,
 )
 from lilbee.providers.fleet.host_caps import HostCaps, collect
-from tests._pack_workflow import (
+from tests._pack_cells import (
     Cell,
     cells_below_the_record,
     pack_cells,
     pack_pins,
-    pack_workflow,
 )
 from tests._published import pack_row, render_table
 
@@ -215,14 +213,16 @@ def test_a_driver_older_than_the_pack_needs_is_named_with_the_missing_build() ->
         pytest.param(_nvidia("Linux", "x86_64", cards=()), id="no-card"),
         pytest.param(_nvidia("Linux", "aarch64", cards=((3, 7),)), id="no-cuda-pack-for-host"),
         pytest.param(_nvidia("Darwin", "arm64", cards=((3, 7),)), id="metal"),
-        pytest.param(
-            collect(system="Linux", machine="x86_64", cpu_info={}, nvidia=UNREADABLE),
-            id="driver-unreadable",
-        ),
     ],
 )
 def test_a_host_the_cuda_pack_serves_or_never_had_has_no_gap(host: HostCaps) -> None:
     assert cuda_pack_gap(host) == ""
+
+
+def test_a_driver_that_cannot_be_read_is_named_as_the_reason_for_the_cpu_build() -> None:
+    host = collect(system="Linux", machine="x86_64", cpu_info={}, nvidia=UNREADABLE)
+    gap = cuda_pack_gap(host)
+    assert gap == "The NVIDIA driver answers could not be read, so lilbee installs the CPU build."
 
 
 def test_the_first_use_warning_names_an_nvidia_card_the_pack_cannot_use(
@@ -278,10 +278,6 @@ _FORK_REF_OF_THE_COMPUTE_FLOOR = "memory-20261222-111419"
 _CUDA_ARCHITECTURE_OVERRIDES = ("CUDA_ARCHITECTURES", "CUDAARCHS", "GGML_NATIVE=ON")
 
 
-def _pack_workflow_yaml() -> dict[str, Any]:
-    return cast(dict[str, Any], yaml.safe_load(pack_workflow().read_text(encoding="utf-8")))
-
-
 def _pack_matrix() -> list[dict[str, Any]]:
     return pack_cells("llama")
 
@@ -290,7 +286,6 @@ def _pack_build_cuda_versions() -> set[tuple[int, int]]:
     matrix = _pack_matrix()
     texts = [str(value) for cell in matrix if cell["backend"] == "cuda" for value in cell.values()]
     texts.append(_PACK_LINUX_CUDA_BUILD.read_text(encoding="utf-8"))
-    texts.append(pack_workflow().read_text(encoding="utf-8"))
     return {(int(m[1]), int(m[2])) for text in texts for m in _PACK_CUDA_VERSION.finditer(text)}
 
 
@@ -310,8 +305,9 @@ def test_the_driver_floor_is_the_cuda_version_the_pack_is_built_with() -> None:
 def test_the_compute_floor_is_the_default_architecture_list_of_the_pinned_fork() -> None:
     linux_build = _uncommented(_PACK_LINUX_CUDA_BUILD.read_text(encoding="utf-8"))
     recipe = _uncommented(_PACK_RECIPE.read_text(encoding="utf-8"))
-    workflow = _uncommented(pack_workflow().read_text(encoding="utf-8"))
-    built = linux_build + recipe + workflow
+    # The pack build exports the cell keys in upper case, bar a few that it renames or leaves out.
+    cells = " ".join(f"{k.upper()}={v}" for cell in _pack_matrix() for k, v in cell.items())
+    built = linux_build + recipe + cells
     assert _engine_versions()["ENGINE_LLAMA_CPP_REF"] == _FORK_REF_OF_THE_COMPUTE_FLOOR
     assert "-DGGML_NATIVE=OFF" in linux_build
     assert [o for o in _CUDA_ARCHITECTURE_OVERRIDES if o in built] == []
@@ -332,13 +328,13 @@ def test_each_windows_cuda_toolkit_installs_the_nvml_header(workflow: str) -> No
 
 
 def test_the_pinned_wheel_version_is_derived_from_the_upstream_tag() -> None:
-    assert re.fullmatch(r"b\d+", _UPSTREAM_TAG)
-    assert f"1.{_UPSTREAM_TAG[1:]}.1" == _PACK_VERSION
+    assert re.fullmatch(r"b\d+", LLAMA_PACK_TAG)
+    assert f"1.{LLAMA_PACK_TAG[1:]}.1" == _PACK_VERSION
 
 
 def test_the_pin_file_names_the_release_of_the_pinned_wheel_version() -> None:
     lines = (_ROOT / "engines" / "llama.env").read_text(encoding="utf-8").splitlines()
-    assert f"LLAMA_PACK_TAG={_UPSTREAM_TAG}" in lines
+    assert f"LLAMA_PACK_TAG={LLAMA_PACK_TAG}" in lines
 
 
 def test_the_llama_cells_hold_no_copy_of_the_source_pin() -> None:
@@ -376,7 +372,6 @@ def test_no_llama_cell_builds_a_number_below_a_published_wheel_of_its_name() -> 
 
 
 def test_the_windows_cells_write_the_runtime_notice_that_the_pack_check_reads() -> None:
-    job = _pack_workflow_yaml()["jobs"]["cell"]
     recipe = _uncommented(_PACK_RECIPE.read_text(encoding="utf-8"))
     bundle = [line for line in recipe.splitlines() if "bundle_windows_runtime.sh" in line]
     assert len(bundle) == 1
@@ -385,33 +380,9 @@ def test_the_windows_cells_write_the_runtime_notice_that_the_pack_check_reads() 
     check = _uncommented(_PACK_CHECK.read_text(encoding="utf-8"))
     assert check.count(f"licenses/{_NOTICE_NAME}") == 1
     assert "vs-licence.docx" in check
-    assert not [step["name"] for step in job["steps"] if _NOTICE_NAME in step.get("run", "")]
     windows_cells = [c for c in _pack_matrix() if c["cell"].startswith("windows-")]
     assert windows_cells
     assert all(c["runner"].startswith("windows-") for c in windows_cells)
 
 
 _NOTICE_NAME = "NOTICE-MICROSOFT-VC-RUNTIME"
-_NON_FATAL_SHELL = re.compile(r"^\s*(set\s+\+\w*e|set\s+\+o\s+errexit|trap\b)", re.MULTILINE)
-
-
-def _assert_step_stops_on_failure(step: dict[str, Any]) -> None:
-    """Fail if the step can pass after a failed command."""
-    assert not step.get("continue-on-error")
-    assert not _NON_FATAL_SHELL.search(_uncommented(step["run"]))
-
-
-def test_a_failed_pack_check_fails_the_pack_step_and_the_job() -> None:
-    job = _pack_workflow_yaml()["jobs"]["cell"]
-    assert not job.get("continue-on-error")
-    # tests/shell/pack_llama.bats runs the pack with a failing check: no archive reaches the output.
-    (build,) = (s for s in job["steps"] if "pack.sh" in s.get("run", ""))
-    assert build["name"] == "Build and check the pack"
-    assert build["run"] == 'bash scripts/pack.sh "${CELL}"'
-    assert "shell" not in build
-    _assert_step_stops_on_failure(build)
-    assert job["defaults"]["run"]["shell"] == "bash"
-
-
-def test_the_pack_workflow_names_no_transient_branch() -> None:
-    assert "fix/llama-pack-licences" not in pack_workflow().read_text(encoding="utf-8")
