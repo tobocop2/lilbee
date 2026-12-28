@@ -129,6 +129,7 @@ report = bee.search_report("authentication")  # report.rows, report.degraded
 bee.close()  # releases the engine and store that this instance holds
 ```
 `bee.search()` returns the rows. `bee.search_report()` returns the same rows and `degraded`, the warnings for each search step that failed (for example `rerank_failed`). REST, MCP and the CLI show the same warnings.
+A `bee.close()` during a sync stops the sync, which raises `lilbee.InstanceClosedError`, and `close()` returns after the sync ends. A close that arrives after the last file lets the remaining passes finish, and the sync raises the same error. A closed instance refuses `sync`, `add` and `rebuild` with the same error.
 `bee.status()` returns the real `document_count` and the newest 10 source names. `bee.documents()` pages the listing that `GET /api/documents` pages, with the same default and bounds (limit 1 to 1000, default 50).
 
 `Lilbee` composes the same `Store`, `Embedder`, `Searcher`, `Reranker`, and `ConceptGraph` the CLI and server use.

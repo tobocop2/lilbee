@@ -87,17 +87,17 @@ from typing import TYPE_CHECKING  # noqa: E402
 from lilbee import _provider_rules  # noqa: E402, F401
 
 if TYPE_CHECKING:
-    from lilbee.api import Lilbee
+    from lilbee.api import InstanceClosedError, Lilbee
 
-__all__ = ["Lilbee"]
+__all__ = ["InstanceClosedError", "Lilbee"]
 
 
 def __getattr__(name: str) -> object:
-    """Lazy-load ``Lilbee`` and fall back to normal submodule import."""
-    if name == "Lilbee":
-        from lilbee.api import Lilbee
+    """Lazy-load the public API and fall back to normal submodule import."""
+    if name in __all__:
+        from lilbee.api import InstanceClosedError, Lilbee
 
-        return Lilbee
+        return {"InstanceClosedError": InstanceClosedError, "Lilbee": Lilbee}[name]
     if name.startswith("__") and name.endswith("__"):
         # Introspection probes (__wrapped__, __all__ fallbacks, copy/pickle
         # dunders) are frequent and never name a submodule; skip the import.

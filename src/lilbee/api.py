@@ -24,6 +24,10 @@ it.
 
 from __future__ import annotations
 
+import asyncio
+import logging
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -46,6 +50,7 @@ from lilbee.core.config import (
     refuse_environment,
     validate_ocr_options,
 )
+from lilbee.core.config.context import library_config
 from lilbee.core.system import canonical_data_root
 from lilbee.data.extract.backends import release_instance_backends
 from lilbee.data.store import (
@@ -59,8 +64,11 @@ from lilbee.data.store import (
 )
 from lilbee.modelhub.registry import ModelRegistry
 from lilbee.runtime.asyncio_loop import run_main
+from lilbee.runtime.cancellation import TaskCancelledError
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from lilbee.app.services import Services
     from lilbee.core.config.enums import OcrMode
     from lilbee.data.ingest import SyncResult
@@ -70,8 +78,15 @@ if TYPE_CHECKING:
     from lilbee.retrieval.query import Searcher
     from lilbee.retrieval.query.searcher import SearchReport
 
+log = logging.getLogger(__name__)
+
 # What a sync of this API is called in the notice of a sync that waits for it.
 _SYNC_STARTER = "the lilbee Python API"
+_CLOSED_DURING_SYNC = "The lilbee instance was closed during the sync."
+
+
+class InstanceClosedError(RuntimeError):
+    """A call needs a Lilbee instance that is closed, or that closed during the call."""
 
 
 class Lilbee:
@@ -139,7 +154,15 @@ class Lilbee:
         self._services: Services = build_services(
             self._config, provider=provider, registry=registry
         )
-        self._closed = False
+        self._closing = threading.Event()
+        self._released = False
+        # The count of running syncs; the condition guards it and _release_deferred.
+        self._syncing = 0
+        # Set by a close from inside a sync: the last sync releases the instance.
+        self._release_deferred = False
+        self._idle = threading.Condition()
+        # Held for the whole release, so a second caller returns after it ended.
+        self._release_lock = threading.RLock()
 
     @property
     def config(self) -> Config:
@@ -174,8 +197,8 @@ class Lilbee:
 
         with config_scope(self._config), services_scope(self._services):
             mode = validate_ocr_options(ocr, ocr_timeout)
-            with temporary_ocr_config(mode, ocr_timeout):
-                return run_main(_sync(quiet=quiet, started_by=_SYNC_STARTER))
+            with self._running_sync(), temporary_ocr_config(mode, ocr_timeout):
+                return run_main(_sync(quiet=quiet, cancel=self._closing, started_by=_SYNC_STARTER))
 
     def search(
         self, query: str, *, top_k: int = 0, scope: SearchScope = SearchScope.BOTH
@@ -221,10 +244,13 @@ class Lilbee:
         resolved = [Path(p).resolve() for p in paths]
         with config_scope(self._config), services_scope(self._services):
             mode = validate_ocr_options(ocr, ocr_timeout)
-            if not register_sources(resolved, force=True).reached_corpus:
-                return SyncResult()
-            with temporary_ocr_config(mode, ocr_timeout):
-                return run_main(_sync(quiet=True, started_by=_SYNC_STARTER))
+            with self._running_sync():
+                if not register_sources(resolved, force=True).reached_corpus:
+                    return SyncResult()
+                with temporary_ocr_config(mode, ocr_timeout):
+                    return run_main(
+                        _sync(quiet=True, cancel=self._closing, started_by=_SYNC_STARTER)
+                    )
 
     def remove(self, name: str) -> None:
         """Remove a document from the index by source name (source bytes are kept).
@@ -277,8 +303,15 @@ class Lilbee:
 
         with config_scope(self._config), services_scope(self._services):
             mode = validate_ocr_options(ocr, ocr_timeout)
-            with temporary_ocr_config(mode, ocr_timeout):
-                return run_main(_sync(force_rebuild=True, quiet=True, started_by=_SYNC_STARTER))
+            with self._running_sync(), temporary_ocr_config(mode, ocr_timeout):
+                return run_main(
+                    _sync(
+                        force_rebuild=True,
+                        quiet=True,
+                        cancel=self._closing,
+                        started_by=_SYNC_STARTER,
+                    )
+                )
 
     def remember(
         self,
@@ -326,13 +359,63 @@ class Lilbee:
             return self._services.store.delete_memory(memory_id, owner=LOCAL_OWNER)
 
     def close(self) -> None:
-        """Release the engine and store this instance holds. Idempotent."""
-        if self._closed:
-            return
-        self._closed = True
+        """Stop each running sync, then release the engine and store. Idempotent.
+
+        Waits for the syncs to end. Called from inside a running sync, by its
+        provider for example, it returns at once and the release follows the end
+        of that sync.
+        """
+        self._closing.set()
+        with self._idle:
+            # The threads of a sync carry the Config of its instance.
+            if self._syncing and library_config() is self._config:
+                self._release_deferred = True
+                return
+            self._idle.wait_for(lambda: not self._syncing)
+        self._release()
+
+    @contextmanager
+    def _running_sync(self) -> Iterator[None]:
+        """Count one sync as running; a close during it raises InstanceClosedError."""
+        with self._idle:
+            if self._closing.is_set():
+                raise InstanceClosedError(
+                    "This lilbee instance is closed. Create a new Lilbee instance to sync."
+                )
+            self._syncing += 1
         try:
-            with config_scope(self._config):
-                self._services.provider.shutdown()
+            yield
+            # The passes after the last file do not stop for a close.
+            if self._closing.is_set():
+                raise InstanceClosedError(_CLOSED_DURING_SYNC)
+        except (asyncio.CancelledError, TaskCancelledError):
+            if not self._closing.is_set():
+                raise
+            raise InstanceClosedError(_CLOSED_DURING_SYNC) from None
         finally:
-            release_instance_backends(self._services.serial)
-        self._services.store.close()
+            with self._idle:
+                self._syncing -= 1
+                self._idle.notify_all()
+                release_is_due = self._release_deferred and not self._syncing
+            if release_is_due:
+                self._release_after_sync()
+
+    def _release_after_sync(self) -> None:
+        """Release for a close from inside a sync; its error must not replace the sync's."""
+        try:
+            self._release()
+        except Exception:
+            log.warning("Releasing the closed lilbee instance failed", exc_info=True)
+
+    def _release(self) -> None:
+        """Release what the instance holds, once."""
+        with self._release_lock:
+            if self._released:
+                return
+            self._released = True
+            try:
+                with config_scope(self._config):
+                    self._services.provider.shutdown()
+            finally:
+                release_instance_backends(self._services.serial)
+            self._services.store.close()

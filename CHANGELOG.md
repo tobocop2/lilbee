@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+`Lilbee.close()` during a sync now stops the sync, which raises `lilbee.InstanceClosedError`, and waits for it to end. A closed instance refuses to sync. Before, the sync went on with a released engine and failed its files.
+
 In the Python library, each `Lilbee` instance now reads scanned pages with its own `vision_model`. Before, it used the vision model of the process and the engine that lilbee set up last, and failed each scan when the process had no vision model.
 
 A file that lilbee cannot split into chunks now shows as failed, with the reason. Before, with semantic chunking on, a slow or stopped embedding model made lilbee report the file as one with no text and leave it out. Semantic chunking no longer stops at a time limit of its own; each request to the embedding model still has one.
