@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
+from functools import partial
 
 import pytest
 from textual import events
@@ -103,6 +105,32 @@ async def test_a_tab_picked_from_the_strip_gets_its_first_card(by_click: bool) -
             await _switch_to(pilot, screen, "right", "embed")
         assert await wait_until(pilot, lambda: _first_card_is_focused(screen))
         assert screen.focused in screen._grid_for_tab("embed").query(ModelGrid)
+
+
+@pytest.mark.parametrize("key", ["3", "6"], ids=["task-tab", "library"])
+async def test_a_late_first_cursor_leaves_the_tab_strip_focused(
+    key: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cursor step runs after a refresh, so the user can reach the strip first."""
+    held: list[Callable[[], None]] = []
+    place_first_cursor = CatalogScreen._focus_tab_cursor
+    async with _CatalogHost().run_test(size=(120, 40)) as pilot:
+        screen = await _open_chat(pilot)
+        _mark_first_card_installed(screen)
+        monkeypatch.setattr(
+            CatalogScreen,
+            "_focus_tab_cursor",
+            lambda shown, *args: held.append(partial(place_first_cursor, shown, *args)),
+        )
+        await pilot.press(key)
+        assert await wait_until(pilot, lambda: bool(held))
+        strip = screen.query_one(Tabs)
+        strip.focus()
+        assert await wait_until(pilot, lambda: screen.focused is strip)
+        for step in held:
+            step()
+        await pilot.pause()
+        assert screen.focused is strip
 
 
 async def test_d_on_the_library_tab_asks_to_confirm() -> None:
@@ -233,7 +261,7 @@ async def test_the_filter_keeps_focus_when_it_opens_after_the_tab_cursor(
             await pilot.press(key)
         await pilot.pause()
         # A key press drains the queue, so run both steps directly to keep them adjacent.
-        screen._focus_tab_cursor()
+        screen._focus_tab_cursor(screen.focused)
         screen.action_focus_search()
         await pilot.pause()
         assert screen.focused is screen.query_one("#catalog-search", Input)

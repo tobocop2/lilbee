@@ -14,6 +14,8 @@ A setting that changes while a Settings tab is still opening no longer closes li
 
 The context chip under the chat no longer keeps an old number when a slower, earlier count finishes after a newer one.
 
+In the model catalog, lilbee no longer moves the focus from the tab strip back to the cards when you reach the strip right after you open a tab.
+
 lilbee now reaches its own engines when your computer has a proxy set. Before, with `http_proxy` set and no `no_proxy` entry for your computer, lilbee sent requests for its own engines to the proxy, so `lilbee add` and `lilbee ask` could wait without end, and `lilbee launch` did not find a running `lilbee serve`. Those requests now stay on your computer. Downloads from Hugging Face and requests to a model server of your own, such as Ollama, use the proxy as before.
 
 A `HF_ENDPOINT` that is empty or not a web address, and a Hugging Face timeout below zero or too large, now give a message that names the setting.

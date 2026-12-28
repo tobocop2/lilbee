@@ -14834,8 +14834,8 @@ async def test_catalog_get_highlighted_model_name_model_grid_branch():
             tab_cursor_ran: list[bool] = []
             focus_tab_cursor = screen._focus_tab_cursor
 
-            def record_tab_cursor() -> None:
-                focus_tab_cursor()
+            def record_tab_cursor(before: object) -> None:
+                focus_tab_cursor(before)
                 tab_cursor_ran.append(True)
 
             screen._focus_tab_cursor = record_tab_cursor  # type: ignore[method-assign]

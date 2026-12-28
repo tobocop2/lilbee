@@ -2353,7 +2353,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         self._update_sort_label()
         if new_tab == TAB_LIBRARY:
             self._populate_library_list()
-            self.call_after_refresh(self._focus_tab_cursor)
+            self.call_after_refresh(self._focus_tab_cursor, self.focused)
         elif new_tab == TAB_DISCOVER:
             self._populate_discover_rails()
         elif new_tab in TASK_TAB_IDS:
@@ -2364,12 +2364,17 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
             # Refresh the newly active task tab. Per-tab cache key skips
             # the rebuild when the row shape hasn't changed since last paint.
             self._refresh_view()
-            self.call_after_refresh(self._focus_tab_cursor)
+            self.call_after_refresh(self._focus_tab_cursor, self.focused)
 
-    def _focus_tab_cursor(self) -> None:
-        """Give the shown tab its first cursor, unless its pane has the focus or the filter does."""
+    def _focus_tab_cursor(self, before: Widget | None) -> None:
+        """Give the shown tab its first cursor, unless the filter or its pane has the focus.
+
+        *before* is the focus when the tab was activated: a focus that moved since keeps it.
+        """
         tabs = self.query_one("#catalog-tabs", TabbedContent)
         if tabs.active == TAB_DISCOVER or self._search_focused:
+            return
+        if self.focused is not None and self.focused is not before:
             return
         # A key can move the cursor before this deferred step runs.
         if not tabs.get_pane(tabs.active).has_focus_within:

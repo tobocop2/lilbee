@@ -525,9 +525,13 @@ async def test_library_keeps_a_cursor_moved_before_the_tab_places_its_own(
     held_cloud, monkeypatch: pytest.MonkeyPatch, list_view, keys
 ) -> None:
     """The tab places its first cursor after a refresh, so keys can reach the pane first."""
-    held: list[CatalogScreen] = []
+    held: list[Callable[[], None]] = []
     place_first_cursor = CatalogScreen._focus_tab_cursor
-    monkeypatch.setattr(CatalogScreen, "_focus_tab_cursor", lambda screen: held.append(screen))
+    monkeypatch.setattr(
+        CatalogScreen,
+        "_focus_tab_cursor",
+        lambda screen, before: held.append(partial(place_first_cursor, screen, before)),
+    )
     async with _library(list_view=list_view, rows_landed=held_cloud) as (pilot, screen):
         assert await wait_until(pilot, lambda: bool(held), timeout=10.0)
         assert screen.focused is None
@@ -536,7 +540,7 @@ async def test_library_keeps_a_cursor_moved_before_the_tab_places_its_own(
         await pilot.press(keys[1])
         moved = _cursor_ref(screen, list_view=list_view)
         assert moved != first
-        place_first_cursor(screen)
+        held[-1]()
         await pilot.pause()
         assert _cursor_ref(screen, list_view=list_view) == moved
 
@@ -583,9 +587,13 @@ async def test_library_grid_cursor_key_focuses_the_grid_at_once(
     held_cloud, monkeypatch: pytest.MonkeyPatch, move, key
 ) -> None:
     """The first cursor step can run before a queued focus lands."""
-    held: list[CatalogScreen] = []
+    held: list[Callable[[], None]] = []
     place_first_cursor = CatalogScreen._focus_tab_cursor
-    monkeypatch.setattr(CatalogScreen, "_focus_tab_cursor", lambda screen: held.append(screen))
+    monkeypatch.setattr(
+        CatalogScreen,
+        "_focus_tab_cursor",
+        lambda screen, before: held.append(partial(place_first_cursor, screen, before)),
+    )
     seen: list[tuple[object, ModelGrid, int | None, int | None]] = []
 
     def two_moves_then_the_first_cursor(screen: CatalogScreen) -> None:
@@ -594,7 +602,7 @@ async def test_library_grid_cursor_key_focuses_the_grid_at_once(
         grid = screen._first_grid_or_none()
         assert grid is not None
         focused, moved = screen.focused, grid.highlighted
-        place_first_cursor(screen)
+        held[-1]()
         seen.append((focused, grid, moved, grid.highlighted))
 
     monkeypatch.setattr(CatalogScreen, move.__name__, two_moves_then_the_first_cursor)
