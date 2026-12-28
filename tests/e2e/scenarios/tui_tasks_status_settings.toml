@@ -93,14 +93,14 @@ screen_contains = ["Data dir", "Chat model"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["j"]
+keys = ["j", "j", "j"]
 wait_for = "▼ Storage"
 [scenario.steps.expect]
 screen_contains = ["Data dir"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["k"]
+keys = ["k", "k", "k"]
 until_gone = "▼ Storage"
 [scenario.steps.expect]
 screen_contains = ["Data dir"]
