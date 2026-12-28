@@ -17,13 +17,21 @@ ROOT = Path(__file__).resolve().parent.parent
 
 needs_make = pytest.mark.skipif(shutil.which("make") is None, reason="make is not installed")
 
+# A word that can stand between ``make`` and a later target: a flag, a variable or a target.
+_PHONY = next(
+    line.split()[1:]
+    for line in (ROOT / "Makefile").read_text(encoding="utf-8").splitlines()
+    if line.startswith(".PHONY:")
+)
+_MAKE_ARG = rf"(?:-\S+|\w+=\S*|\d+|{'|'.join(_PHONY)})(?![\w-])"
 # The targets and calls that need the optional libraries: the unit tests and the type check.
 NEEDS_EXTRAS = re.compile(
-    r"\bmake (?:test(?:-ci(?:-split|-serial)?|-integration|-presets)?|typecheck|check)(?![\w-])"
+    rf"\bmake(?: {_MAKE_ARG})*?"
+    r" (?:test(?:-ci(?:-split|-serial)?|-integration|-presets)?|typecheck|check)(?![\w-])"
     r"|\bpytest\b[^|;&]*? tests/?(?![\w./-])"
 )
-# ``make setup``, or a sync of every extra, which holds all that it installs.
-INSTALLS_EXTRAS = re.compile(r"\bmake setup(?![\w-])|\buv sync\b[^|;&]*? --all-extras\b")
+# Every install: ``make setup``, or ``uv sync`` with its flags.
+SYNCS = re.compile(r"\bmake setup(?![\w-])|\buv sync(?: -\S+(?: (?!make\b|uv\b)[^-\s|;&]\S*)?)*")
 
 
 def _jobs_that_lack_the_extras(jobs: dict[str, Any]) -> tuple[list[str], list[str]]:
@@ -37,7 +45,12 @@ def _jobs_that_lack_the_extras(jobs: dict[str, Any]) -> tuple[list[str], list[st
             if "make" not in script and "uv sync" not in script and "pytest" not in script:
                 continue
             words = commands(script)
-            installed = installed or bool(INSTALLS_EXTRAS.search(words))
+            for sync in SYNCS.findall(words):
+                if sync == "make setup" or "--all-extras" in sync.split():
+                    # A step with a condition can be skipped.
+                    installed = installed or "if" not in step
+                else:
+                    installed = False
             if NEEDS_EXTRAS.search(words):
                 needing.append(name)
                 if not installed:
@@ -68,6 +81,14 @@ def test_every_workflow_job_installs_the_extras_before_it_tests() -> None:
         (["uv sync  # make setup", "make test-ci-split SHARDS=2"], True),
         (["make test-ci", "make setup"], True),
         (["uv sync", ".venv/bin/python -m pytest -n 8 tests/"], True),
+        (["uv sync", "make lint typecheck"], True),
+        (["uv sync", "make -j4 test"], True),
+        (["uv sync", "make --no-print-directory test-ci"], True),
+        (["uv sync", "make SHARDS=2 test-ci"], True),
+        (["make setup", "make lint typecheck"], False),
+        (["uv sync --all-extras", "uv sync", "make test"], True),
+        (["make setup", "uv sync --locked", "make test-ci"], True),
+        (["uv sync", "uv sync --locked --all-extras", "make test"], False),
     ],
 )
 def test_the_workflow_check_refuses_a_job_without_the_extras(
@@ -77,8 +98,14 @@ def test_the_workflow_check_refuses_a_job_without_the_extras(
     assert _jobs_that_lack_the_extras(jobs) == (["job"], ["job"] if lacks else [])
 
 
+def test_the_workflow_check_does_not_count_a_conditional_install() -> None:
+    install = {"run": "make setup", "if": "runner.os == 'Linux'"}
+    jobs = {"job": {"steps": [install, {"run": "make test-ci"}]}}
+    assert _jobs_that_lack_the_extras(jobs) == (["job"], ["job"])
+
+
 def test_the_workflow_check_leaves_the_shell_tests_alone() -> None:
-    jobs = {"job": {"steps": [{"run": "make test-shell"}]}}
+    jobs = {"job": {"steps": [{"run": "make test-shell"}, {"run": "make lint test-shell"}]}}
     assert _jobs_that_lack_the_extras(jobs) == ([], [])
 
 
