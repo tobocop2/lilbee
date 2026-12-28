@@ -30,7 +30,7 @@ Removing a model by its repository name alone, such as `lilbee model rm org/mode
 
 When you pull a file that is not a full model, such as a draft head or a vision projector, lilbee still fetches the full model of that repository, and now says which file it fetches and why.
 
-In the model catalog you can now find a model's details. Point at a card or a row and an `ⓘ` shows at the end of its first line: click it, or press `i`. The bar at the bottom names the key.
+In the model catalog you can now find a model's details. Point at a card or a row and an `ⓘ` shows at the end of its first line: click it, or press `i`. The bar at the bottom names the key. The window now also shows the description that the model's publisher wrote on HuggingFace, without images, and says why when there is none to show.
 
 You can now add files with the first recommended embedding model, `embeddinggemma-2`. Before, each file failed with "Embedding dimension mismatch: expected 512, got 768", because lilbee read the inner size of the model and not the length of its vectors. A file that failed before the update stays out of the index until you run `lilbee sync --retry-skipped` or add it again. A library that already works is not rebuilt. In Python, a `Lilbee` instance now takes the vector length from its embedding model, in place of `embedding_dim`. It keeps `embedding_dim` when you pass a provider of your own. If `gguf-parser` is not installed yet, the first run of your program also keeps `embedding_dim`: an add then fails when the model has another vector length, and works when you start the program again.
 

@@ -542,7 +542,24 @@ CHAT_START_FAILED = "{name} did not start, so chat is not ready. {error}"
 CHAT_START_UNKNOWN = "{name} reports neither ready nor an error. Press c to try it."
 CATALOG_SELECT_FOR_INFO = "Select a model to view info"
 CATALOG_FRONTIER_NO_INFO = "Info modal is for downloadable models only"
-MODEL_INFO_HINT = "e to change the engine  ·  Esc / i / q to close"
+MODEL_INFO_HINT = "e to change the engine  ·  Space / b pages  ·  Esc closes"
+MODEL_INFO_DESCRIPTION_HEADING = "Description from Hugging Face"
+MODEL_INFO_DESCRIPTION_LOADING = "Loading the description…"
+MODEL_INFO_DESCRIPTION_NONE = "This model has no description."
+MODEL_INFO_DESCRIPTION_OFFLINE = (
+    "HuggingFace could not be reached, so the description is not shown."
+)
+MODEL_INFO_DESCRIPTION_ACCOUNT = (
+    "Only an account with access to this model can read its description. "
+    "Set a Hugging Face token in Settings."
+)
+MODEL_INFO_DESCRIPTION_TOO_SLOW = (
+    "HuggingFace took too long to send the description. Open this window again to retry."
+)
+MODEL_INFO_DESCRIPTION_CUT = (
+    "Only the start of the description is shown. The rest is on HuggingFace."
+)
+MODEL_INFO_PAGE = "Page {page} of {pages}"
 MODEL_INFO_HF_LINK = "View on HuggingFace: https://huggingface.co/{repo}"
 CATALOG_SELECT_TO_DELETE = "Select a model to delete"
 CATALOG_NOT_INSTALLED = "{name} is not installed"

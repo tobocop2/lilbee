@@ -169,3 +169,13 @@ class DeclaredArch:
         if self.format is ModelFormat.GGUF:
             return self.gguf
         return next((name for name in (*self.classes, self.model_type) if name), "")
+
+
+class DescriptionState(StrEnum):
+    """What a read of a model's description gave."""
+
+    AVAILABLE = "available"
+    NONE = "none"
+    OFFLINE = "offline"
+    ACCOUNT_NEEDED = "account_needed"
+    TOO_SLOW = "too_slow"

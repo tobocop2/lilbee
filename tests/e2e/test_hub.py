@@ -75,6 +75,14 @@ def test_a_rate_limit_or_a_server_error_is_not_recorded(tmp_path: Path, status: 
     assert hub_store.load(tmp_path, "GET x") is None
 
 
+def test_the_description_of_a_repository_is_recorded(tmp_path: Path) -> None:
+    key = hub_store.request_key("GET", "https://huggingface.co/a/b/resolve/main/README.md")
+    hub_store.save(tmp_path, key, _answer(200, b"# Words"))
+    answer = hub_store.load(tmp_path, key)
+    assert answer is not None
+    assert answer.body == b"# Words"
+
+
 @pytest.mark.parametrize("url", [FILE_URL, RESOLVE_URL])
 @pytest.mark.parametrize("status", [200, 206, 302, 403])
 def test_a_file_download_of_any_size_is_not_recorded(tmp_path: Path, url: str, status: int) -> None:

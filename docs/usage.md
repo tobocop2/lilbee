@@ -178,7 +178,13 @@ two sub-tabs:
   both share the same search box. Pulling a model installs it; selecting an
   installed model assigns it to the matching role. Press `i` to open the
   details of the selected model, or click the `ⓘ` that shows on the card or
-  row under the mouse.
+  row under the mouse. For a model from HuggingFace the window also reads the
+  description that its publisher wrote: `Space` and `b` page through it.
+  lilbee writes the text again from its parsed Markdown, without images, HTML
+  tags or characters that do not show on screen. It reads at most 100 KB of a
+  description and opens only `http` and `https` links, when you click them. The
+  window cuts a very long description or line and says so. A description with
+  very long or deeply nested lists shows as plain text.
 - **Frontier.** Cloud chat models grouped by provider (Anthropic, Gemini,
   OpenAI, and so on). Only appears when at least one provider API key is
   configured, either via the Settings screen's API-Keys tab or the

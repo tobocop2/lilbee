@@ -12,6 +12,7 @@ covers = [
   "tui-key:CatalogScreen:3:select_tab(2)", "tui-key:CatalogScreen:2:select_tab(1)",
   "tui-key:CatalogScreen:v:toggle_view", "tui-key:CatalogScreen:s:cycle_sort",
   "tui-key:CatalogScreen:i:show_info", "tui-key:ModelInfoModal:escape:dismiss(None)",
+  "tui-key:ModelInfoModal:space:page(1)", "tui-key:ModelInfoModal:b:page(-1)",
   "tui-key:ModelInfoModal:q:dismiss(None)", "tui-key:ModelInfoModal:i:dismiss(None)",
   "tui-key:CatalogScreen:slash:focus_search", "tui-key:CatalogScreen:ctrl+b:toggle_drawer",
   "tui-key:CatalogScreen:q:go_back",
@@ -85,6 +86,12 @@ kind = "tui"
 keys = ["i"]
 [scenario.steps.expect]
 screen_contains = ["LFM3 1.7B"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Space", "b"]
+[scenario.steps.expect]
+screen_contains = ["LFM3 1.7B", "Space / b pages"]
 
 [[scenario.steps]]
 kind = "tui"

@@ -23,6 +23,8 @@ HUB_HOSTS = r"(^|\.)(huggingface\.co|hf\.co)(:443)?$"
 # The file downloads of the Hub: its file hosts, and the resolve path of a repository.
 FILE_HOST = re.compile(r"(^|\.)hf\.co$")
 RESOLVE_PATH = "/resolve/"
+# The description of a repository, which lilbee shows: an answer about it, not its bytes.
+CARD_PATH = re.compile(r"/resolve/[^/]+/README\.md$")
 # Fields of a model that lilbee does not read and that hold most of a listing's bytes.
 UNREAD_FIELDS = frozenset({"chat_template", "chat_template_jinja", "tokenizer_config"})
 # The one field of a model card that lilbee reads.
@@ -62,7 +64,9 @@ def request_key(method: str, url: str) -> str:
 def is_file_download(url: str) -> bool:
     """True for a URL that returns the bytes of a repository file, not an answer about it."""
     parts = urlsplit(url)
-    return bool(FILE_HOST.search(parts.hostname or "")) or RESOLVE_PATH in parts.path
+    if FILE_HOST.search(parts.hostname or ""):
+        return True
+    return RESOLVE_PATH in parts.path and not CARD_PATH.search(parts.path)
 
 
 def answer_path(folder: Path, key: str) -> Path:

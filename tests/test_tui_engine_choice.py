@@ -1043,7 +1043,7 @@ async def test_model_info_puts_the_engine_section_after_status_and_keeps_every_f
         await pilot.pause()
         modal = await _open_info(app, pilot)
         body = modal.query_one("#info-body").children
-        assert [type(w).__name__ for w in body] == ["Markdown", "Static", "Markdown"]
+        assert [w.id for w in body][:3] == ["info-md", "info-engine", "info-md-tail"]
         head, tail = (modal.query_one(i, Markdown).source for i in ("#info-md", "#info-md-tail"))
         assert head.rstrip().endswith("**Status:** installed")
         assert "huggingface.co/" in tail
