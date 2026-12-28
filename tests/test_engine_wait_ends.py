@@ -513,6 +513,32 @@ def test_a_server_stop_keeps_its_sentence_through_the_shutdown_that_follows() ->
     assert str(raised.value) == SERVER_STOPPING_MESSAGE
 
 
+@pytest.mark.parametrize(
+    ("stops", "sentence"), [(True, SERVER_STOPPING_MESSAGE), (False, PROVIDER_CLOSED_MESSAGE)]
+)
+def test_a_server_stop_during_a_reload_picks_the_sentence_of_the_server(
+    stops: bool, sentence: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _fake_client()
+    provider = _provider_with_clients({WorkerRole.EMBED: [client]})
+    services = make_mock_services(provider=provider)
+
+    def during_the_reload(_services: app_services.Services) -> None:
+        if stops:
+            app_services.answer_provider_waiters()
+
+    monkeypatch.setattr(app_services.Services, "cancel_background_tasks", during_the_reload)
+    set_services(services)
+    monkeypatch.setattr(app_services, "_server_exit", app_services._ServerExit())
+
+    app_services.reset_services()
+
+    client.embed.side_effect = RuntimeError("the client has been closed")
+    with pytest.raises(ProviderError) as raised:
+        provider.embed(["lanterns"])
+    assert str(raised.value) == sentence
+
+
 def test_a_stop_ends_a_wait_on_the_fleet_work_with_a_sentence_for_the_client() -> None:
     provider = _provider_with_clients({})
     provider.stop_waiting()

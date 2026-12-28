@@ -713,6 +713,9 @@ def reset_services() -> None:
         _state.singleton = None
     if old is not None:
         old.cancel_background_tasks()
+        # A server stop that came after the swap above did not find this provider.
+        if server_is_stopping():
+            old.provider.stop_waiting()
         old.provider.shutdown()
         old.store.close()
 

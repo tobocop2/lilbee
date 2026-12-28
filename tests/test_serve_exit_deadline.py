@@ -13,7 +13,7 @@ import time
 import tomllib
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 
 import pytest
 
@@ -834,7 +834,8 @@ def test_the_signal_teardown_tells_the_provider_before_it_clears_the_services() 
         services_module.peek_services() is calls.services
     )
     services_module._lifecycle._stop(signal.SIGTERM)
-    calls.seen.assert_called_once_with(True)
+    # Told before the services clear, and again as the cleared provider is torn down.
+    assert calls.seen.call_args_list == [call(True), call(False)]
     calls.services.provider.shutdown.assert_called_once_with()
     assert services_module.peek_services() is None
 
