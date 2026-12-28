@@ -543,8 +543,8 @@ class TestInstall:
             with caplog.at_level("WARNING", logger=engine_store.log.name):
                 assert tool_install.delete_tree(stale) is False
         finally:
-            real_chmod(stale / "old", 0o755)
-            real_chmod(stale, 0o755)
+            real_chmod(stale / "old", 0o700)
+            real_chmod(stale, 0o700)
         assert any(str(stale) in r.getMessage() for r in caplog.records)
 
     def test_a_folder_a_running_router_holds_is_not_replaced(self, release: list[str]) -> None:
