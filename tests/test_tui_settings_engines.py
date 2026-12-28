@@ -361,12 +361,20 @@ async def test_the_engine_list_is_read_off_the_ui_thread(
         readers.append(threading.get_ident())
         return list(service.rows)
 
+    listers: list[int] = []
+    real_list = engine_service.engine_list
+
+    def listing() -> engine_service.EngineListView:
+        listers.append(threading.get_ident())
+        return real_list()
+
     monkeypatch.setattr(engine_service, "engine_rows", rows)
+    monkeypatch.setattr(engine_service, "engine_list", listing)
     app = _SettingsApp()
     async with app.run_test(size=(120, 40)) as pilot:
         await _open_engines(app, pilot)
-        assert readers
-        assert threading.get_ident() not in readers
+        assert readers and listers
+        assert threading.get_ident() not in readers + listers
 
 
 async def test_an_older_read_that_ends_late_is_not_shown(
