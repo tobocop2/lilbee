@@ -785,7 +785,7 @@ def _provider_with(work: DaemonCall[object] | None) -> FleetProvider:
     provider = FleetProvider.__new__(FleetProvider)
     provider._lock = threading.Lock()
     provider._reload_done = threading.Condition(provider._lock)
-    provider._stop_waiting = False
+    provider._stopped = threading.Event()
     provider._fleet_work = work
     return provider
 
@@ -854,7 +854,7 @@ def test_answering_the_waiters_marks_the_server_as_stopping_until_the_next_serve
 def test_stop_waiting_with_no_work_has_nothing_to_wake() -> None:
     provider = _provider_with(None)
     provider.stop_waiting()
-    assert provider._stop_waiting is True
+    assert provider._stopped.is_set()
 
 
 def test_the_routing_provider_forwards_stop_waiting_to_the_native_side_only() -> None:

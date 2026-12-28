@@ -1,4 +1,4 @@
-"""A wait for an engine ends when its client leaves."""
+"""A wait for an engine ends when its client leaves or when lilbee stops."""
 
 from __future__ import annotations
 
@@ -15,9 +15,11 @@ from litestar import Litestar
 from lilbee import mcp_server
 from lilbee.app.services import set_services
 from lilbee.core.config import cfg
+from lilbee.providers.base import SERVER_STOPPING_MESSAGE, ProviderError
 from lilbee.providers.fleet import request_transport
 from lilbee.providers.fleet.client import LlamaServerClient
 from lilbee.providers.fleet.engines import LLAMA
+from lilbee.providers.fleet.provider import FleetProvider
 from lilbee.providers.fleet.request_transport import RequestTransport
 from lilbee.providers.roles import RerankMode, WorkerRole
 from lilbee.runtime.cancellation import (
@@ -32,7 +34,7 @@ from lilbee.server.models import AskRequest
 from lilbee.server.routes import search
 from tests.conftest import make_mock_services
 from tests.test_fleet_client import _embed_body
-from tests.test_fleet_provider import _provider_with_clients
+from tests.test_fleet_provider import _fake_client, _provider_with_clients
 
 _HELD_S = 30.0
 """How long a parked engine call holds when no test lets it go."""
@@ -218,6 +220,19 @@ def _ended(work: Callable[[], object]) -> tuple[threading.Thread, list[object]]:
     return thread, outcome
 
 
+_CALLS: dict[str, tuple[WorkerRole, Callable[[FleetProvider], object]]] = {
+    "embed": (WorkerRole.EMBED, lambda p: p.embed(["lanterns"])),
+    "count": (WorkerRole.EMBED, lambda p: p.count_tokens("lanterns")),
+    "rerank": (WorkerRole.RERANK, lambda p: p.rerank("lanterns", ["a"])),
+    "chat count": (WorkerRole.CHAT, lambda p: p.count_chat_text_tokens("lanterns")),
+    "chat": (WorkerRole.CHAT, lambda p: p.chat([{"role": "user", "content": "lanterns"}])),
+    "chat stream": (
+        WorkerRole.CHAT,
+        lambda p: list(p.chat([{"role": "user", "content": "lanterns"}], stream=True)),
+    ),
+}
+
+
 def _engine_client(
     loading: _Loading, role: WorkerRole, sends: list[bool], left: threading.Event
 ) -> LlamaServerClient:
@@ -250,6 +265,27 @@ def _engine_client(
         profile=LLAMA.request_profile(role),
         rerank_mode=RerankMode.LLM if role is WorkerRole.RERANK else None,
     )
+
+
+@pytest.mark.parametrize("stop", ["stop_waiting", "shutdown"])
+@pytest.mark.parametrize("call", list(_CALLS))
+def test_a_stop_of_lilbee_ends_a_wait_for_the_engine_with_a_plain_sentence(
+    call: str, stop: str, loading: _Loading, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    role, work = _CALLS[call]
+    provider = _provider_with_clients(
+        {role: [_engine_client(loading, role, [], threading.Event())]}
+    )
+    monkeypatch.setattr(provider, "_chat_serves", lambda _model: True)
+    thread, outcome = _ended(lambda: work(provider))
+    assert loading.began.wait(_PROMPT_S), outcome
+
+    getattr(provider, stop)()
+    thread.join(_PROMPT_S)
+
+    assert not thread.is_alive(), "the caller still waits for the engine"
+    assert isinstance(outcome[0], ProviderError), outcome
+    assert str(outcome[0]) == SERVER_STOPPING_MESSAGE
 
 
 def test_a_stop_reads_an_answer_that_already_arrives_to_its_end() -> None:
@@ -299,6 +335,30 @@ def test_only_a_request_of_an_engine_that_may_load_takes_the_path_that_a_stop_cu
             http.post("/v1/embeddings")
 
     assert paths == ["cancellable", "cancellable", "direct", "cancellable"]
+
+
+def test_a_stop_never_shows_the_text_of_a_closed_client(loading: _Loading) -> None:
+    client = _fake_client()
+    provider = _provider_with_clients({WorkerRole.EMBED: [client]})
+
+    def closed_under_the_caller(_texts: list[str]) -> None:
+        provider.stop_waiting()
+        raise RuntimeError("Cannot send a request, as the client has been closed.")
+
+    client.embed.side_effect = closed_under_the_caller
+
+    with pytest.raises(ProviderError, match=SERVER_STOPPING_MESSAGE):
+        provider.embed(["lanterns"])
+    assert not provider._has_failure_record(WorkerRole.EMBED)
+
+
+def test_an_error_while_lilbee_runs_keeps_its_own_text(loading: _Loading) -> None:
+    client = _fake_client()
+    client.embed.side_effect = RuntimeError("the vectors are not numbers")
+    provider = _provider_with_clients({WorkerRole.EMBED: [client]})
+
+    with pytest.raises(RuntimeError, match="the vectors are not numbers"):
+        provider.embed(["lanterns"])
 
 
 def _waiting_threads() -> int:

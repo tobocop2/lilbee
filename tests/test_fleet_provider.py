@@ -9658,7 +9658,7 @@ def test_a_fleet_wait_error_from_the_rediscover_drop_ends_the_retry_uses(monkeyp
     p, hold = _rediscover_over_a_held_dir(monkeypatch, order)
     # A server stop answers the drop's wait for the running fleet work.
     p._fleet_work = MagicMock()
-    p._stop_waiting = True
+    p._stopped.set()
 
     def _call() -> str:
         raise _connection_error()
@@ -10118,6 +10118,9 @@ class _FakeWork:
         self.waits.append(timeout)
         self.latched.append(self.provider._shut_down)
         return self.finished
+
+    def wake(self) -> None:
+        """The shutdown wakes each caller that waits for this work."""
 
 
 @pytest.mark.parametrize("finished", [True, False], ids=["work_ends", "work_is_stuck"])
