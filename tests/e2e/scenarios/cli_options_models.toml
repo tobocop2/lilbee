@@ -234,7 +234,7 @@ expect = { stdout_contains = ["Qwen3-Embedding"], stdout_not_contains = ["Qwen3-
 kind = "cli"
 argv = ["model", "pull", "Qwen/Qwen3-0.6B-GGUF", "--source", "ollama"]
 timeout = 600
-expect = { rc = 1, stderr_contains = ["Ollama"], stdout_not_contains = ["already installed"] }
+expect = { rc = 1, stdout_contains = ["Ollama"], stdout_not_contains = ["already installed"] }
 
 [[scenario.steps]]
 kind = "cli"
