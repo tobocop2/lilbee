@@ -551,6 +551,8 @@ def remove_build(
     the next start finds a changed engine and runs the canary check on the index.
     """
     store = EngineStore(engines_root(config.models_dir))
+    # Restores a build that a stopped replace left aside, so the check below sees it.
+    store.sweep()
     _check_removal_keeps_embedder(store, engine, version, backend, confirmed)
     try:
         store.remove(engine, version, backend, in_use=partial(launch_uses_engine, store.root))

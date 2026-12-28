@@ -1881,6 +1881,37 @@ def test_a_remove_whose_rename_of_a_set_aside_folder_meets_a_launch_names_its_bu
         store.remove("fx", "1", "cpu", in_use=lambda *_name: False)
 
 
+@pytest.mark.parametrize("copies", [1, 2])
+def test_a_remove_deletes_a_build_that_a_stopped_replace_left_only_aside(
+    store: EngineStore, tmp_path: Path, copies: int
+) -> None:
+    installed_store(store, tmp_path)
+    build = store.root / "fx" / "1-cpu"
+    for mark in ("0123abcd", "4567cdef")[:copies]:
+        shutil.copytree(build, store.root / "fx" / f".old-{mark}-1-cpu")
+    shutil.rmtree(build)
+
+    store.remove("fx", "1", "cpu", in_use=lambda *_name: False)
+
+    assert names(store.root / "fx") == []
+    store.sweep()
+    assert store.installed() == []
+
+
+def test_a_remove_of_a_set_aside_folder_with_no_record_says_not_installed(
+    store: EngineStore,
+) -> None:
+    aside = store.root / "fx" / ".old-0123abcd-1-cpu"
+    aside.mkdir(parents=True)
+
+    with pytest.raises(engine_store.EngineNotInstalledError, match="is not installed"):
+        store.remove("fx", "1", "cpu", in_use=lambda *_name: False)
+
+    store.sweep()
+    assert store.installed() == []
+    assert not aside.exists()
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
 def test_a_remove_through_an_engine_folder_link_keeps_the_folders_of_its_target(
     store: EngineStore, tmp_path: Path

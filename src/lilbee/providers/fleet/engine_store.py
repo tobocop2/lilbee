@@ -1154,6 +1154,19 @@ class EngineStore:
             except EngineFolderError as exc:
                 yield engine, exc
 
+    def _builds_to_remove_from(
+        self, engine: str, build: Path
+    ) -> dict[Path, InstalledEngine | EngineFolderError | None]:
+        """The build slots of *engine*, once a set-aside copy of *build* has its name back."""
+        builds = self._engine_builds(engine)
+        # A stopped replace can leave only the set-aside copy of the build.
+        if build in builds or not build.parent.is_dir():
+            return builds
+        with _naming_refusals(build, _REMOVE_AGAIN):
+            for aside in _asides_of(build):
+                _restore_aside(aside, build)
+        return self._engine_builds(engine)
+
     def _engine_builds(self, engine: str) -> dict[Path, InstalledEngine | EngineFolderError | None]:
         """The build slots of one engine; none when its folder is absent.
 
@@ -1355,7 +1368,7 @@ class EngineStore:
             # An engine folder that is a link is damage: remove unlinks it, never its target.
             target = build.parent if os.path.islink(build.parent) else build
             if target == build:
-                builds = self._engine_builds(engine)
+                builds = self._builds_to_remove_from(engine, build)
                 if build not in builds:
                     raise EngineNotInstalledError(absent)
                 found = builds[build]
