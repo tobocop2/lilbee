@@ -92,6 +92,8 @@ def unpack(archive: Path, dest: Path) -> None:
         return
     with zipfile.ZipFile(archive) as packed:
         for entry in packed.infolist():
+            # An extra field can state a second name; the member rules read the stored one.
+            entry.filename = entry.orig_filename
             target = Path(packed.extract(entry, dest))
             if entry.external_attr >> 16 & stat.S_IXUSR:
                 target.chmod(target.stat().st_mode | stat.S_IXUSR)
