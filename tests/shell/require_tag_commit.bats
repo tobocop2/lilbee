@@ -8,9 +8,12 @@ setup() {
   FIXTURE="${BATS_TEST_TMPDIR}/fx"
   TREE="${BATS_TEST_TMPDIR}/tree"
   mkdir -p "${FIXTURE}/bin" "${FIXTURE}/releases" "${FIXTURE}/assets/v1.2.3" "${TREE}/dist" \
-    "${TREE}/workflow-scripts" "${TREE}/engine/rocblas/library" "${BATS_TEST_TMPDIR}/tmp"
+    "${TREE}/workflow-scripts" "${TREE}/engine/rocblas/library" "${BATS_TEST_TMPDIR}/tmp/pages"
   cp "${BATS_TEST_DIRNAME}/stubs/gh-candidate" "${FIXTURE}/bin/gh"
-  chmod +x "${FIXTURE}/bin/gh"
+  # A git that changes nothing and always has a staged change.
+  printf '#!/bin/sh\necho "git-$1" >> "${FIXTURE}/actions.log"\n[ "$*" != "diff --cached --quiet" ]\n' \
+    > "${FIXTURE}/bin/git"
+  chmod +x "${FIXTURE}/bin/gh" "${FIXTURE}/bin/git"
   cp -R "${REPO_ROOT}/scripts" "${REPO_ROOT}/.github" "${TREE}/"
   cp -R "${REPO_ROOT}/scripts" "${TREE}/workflow-scripts/"
   : > "${FIXTURE}/actions.log"
@@ -127,7 +130,7 @@ run_step() {  # file steps-path index commit-the-run-built
   step=$(printf '%s' "${step}" | sed -E 's/\$\{\{[^}]*\}\}/x/g')
   step=${step//\/tmp\//${BATS_TEST_TMPDIR}/tmp/}
   (cd "${TREE}" && PATH="${FIXTURE}/bin:${PATH}" FIXTURE="${FIXTURE}" TAG=v1.2.3 REF=x RUN_ID=7 \
-    GITHUB_REPOSITORY=o/r GH_REPO=o/r GITHUB_SHA="$4" BUILT="$4" COMMIT="$4" ROCM_ASSET=x \
+    GITHUB_REPOSITORY=o/r GH_REPO=o/r GITHUB_SHA="$4" BUILT="$4" COMMIT="$4" ROCM_ASSET=x VERSION=1.2.3 \
     ENGINE_BIN_DIR=engine GITHUB_OUTPUT="${BATS_TEST_TMPDIR}/out" bash -eo pipefail -c "${step}")
 }
 
@@ -144,10 +147,18 @@ run_step() {  # file steps-path index commit-the-run-built
     [ "$status" -ne 0 ] || { echo "not stopped: ${file} ${path}[$i]" >&2; return 1; }
     [[ "$output" == *"require_tag_commit: v1.2.3 is at bbb"* ]] \
       || { echo "${file} ${path}[$i]: ${output}" >&2; return 1; }
-    ! grep -q '^upload ' "${FIXTURE}/actions.log" || { echo "uploaded: ${file}" >&2; return 1; }
+    ! grep -qE '^(upload |git-push$)' "${FIXTURE}/actions.log" || { echo "wrote: ${file}" >&2; return 1; }
+    # The new run has written its record: only the run's commit can refuse.
+    mv "${FIXTURE}/assets/v1.2.3/source-commit-aaa.txt" "${BATS_TEST_TMPDIR}/old-record"
+    record bbb
+    run run_step "${file}" "${path}" "$i" aaa
+    [[ "$status" -ne 0 && "$output" == *"this run has the files of aaa"* ]] \
+      || { echo "old run passed: ${file} ${path}[$i]: ${output}" >&2; return 1; }
+    mv "${FIXTURE}/assets/v1.2.3/source-commit-bbb.txt" "${BATS_TEST_TMPDIR}/new-record"
+    record aaa
     count=$((count + 1))
   done <<< "$(writing_steps)"
-  [ "${count}" -eq 18 ] || { echo "found ${count} steps" >&2; return 1; }
+  [ "${count}" -eq 19 ] || { echo "found ${count} steps" >&2; return 1; }
 }
 
 @test "every action that attaches files or promotes follows a commit check" {
@@ -203,6 +214,9 @@ SNAP_WORKFLOWS="publish-packages publish-cuda-packages publish-rocm-packages pub
   [ "$output" = '${{ needs.resolve.outputs.commit }}' ]
   run yq -r '.runs.steps[-1].env.COMMIT' "${REPO_ROOT}/.github/actions/publish-flatpak/action.yml"
   [ "$output" = '${{ inputs.commit }}' ]
+  run yq -r '.runs.steps[] | select(.name == "Push the pages repo") | .env.COMMIT + " " + .env.TAG' \
+    "${REPO_ROOT}/.github/actions/publish-flatpak/action.yml"
+  [ "$output" = '${{ inputs.commit }} ${{ inputs.tag }}' ]
 }
 
 @test "the verification checks the commit its candidate built, and the promotion the same one" {
@@ -228,4 +242,68 @@ SNAP_WORKFLOWS="publish-packages publish-cuda-packages publish-rocm-packages pub
     [ "$output" = "\${{ github.sha }} scripts/require_tag_commit.sh inputs.release_tag != '' || inputs.tag != ''" ] \
       || { echo "${wf}: ${output}" >&2; return 1; }
   done
+}
+
+# Every step of every workflow and action, as "file<TAB>steps path<TAB>index".
+every_step() {
+  local file path i count
+  for file in "${REPO_ROOT}"/.github/workflows/*.yml "${REPO_ROOT}"/.github/actions/*/action.yml; do
+    for path in $(yq -r '(.jobs // {}) | keys | .[] | ".jobs[\"" + . + "\"].steps"' "${file}") \
+      $(yq -r 'select(.runs.steps) | ".runs.steps"' "${file}"); do
+      count=$(yq -r "(${path} // []) | length" "${file}")
+      for ((i = 0; i < count; i++)); do
+        printf '%s\t%s\t%s\n' "${file}" "${path}" "$i"
+      done
+    done
+  done
+}
+
+@test "no step swallows a failed commit check" {
+  local file path i found=0
+  while IFS=$'\t' read -r file path i; do
+    [[ "$(yq -r "${path}[$i].run // \"\"" "${file}")" == *require_tag_commit.sh* ]] || continue
+    found=$((found + 1))
+    [ "$(yq -r "${path}[$i] | has(\"continue-on-error\")" "${file}")" = false ] \
+      || { echo "${file##*/} ${path}[$i]" >&2; return 1; }
+  done <<< "$(every_step)"
+  [ "${found}" -eq 25 ] || { echo "found ${found}" >&2; return 1; }
+}
+
+@test "the checksums are written after the commit check of their job" {
+  local file path i run checked="" found=0
+  while IFS=$'\t' read -r file path i; do
+    run=$(yq -r "${path}[$i].run // \"\"" "${file}")
+    [[ "${run}" != *require_tag_commit.sh* ]] || checked="${file} ${path}"
+    [[ "${run}" == *write_release_sums.sh* ]] || continue
+    found=$((found + 1))
+    [ "${checked}" = "${file} ${path}" ] || { echo "no check before ${file##*/} ${path}[$i]" >&2; return 1; }
+  done <<< "$(every_step)"
+  [ "${found}" -eq 1 ] || { echo "found ${found}" >&2; return 1; }
+}
+
+@test "the flatpak repository is not pushed when the tag has moved" {
+  local file=".github/actions/publish-flatpak/action.yml" i
+  i=$(yq -r '.runs.steps | to_entries | .[] | select(.value.name == "Push the pages repo") | .key' "${TREE}/${file}")
+  run run_step "${file}" .runs.steps "$i" aaa
+  [ "$status" -eq 0 ] || { echo "control: ${output}" >&2; return 1; }
+  grep -qx 'git-push' "${FIXTURE}/actions.log"
+  : > "${FIXTURE}/actions.log"
+  tag_at bbb
+  run run_step "${file}" .runs.steps "$i" aaa
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"require_tag_commit: v1.2.3 is at bbb"* ]]
+  ! grep -qx 'git-push' "${FIXTURE}/actions.log"
+}
+
+@test "a manual promotion stops when the tag has moved" {
+  local calls="${BATS_TEST_TMPDIR}/calls.log"
+  mv "${FIXTURE}/bin/gh" "${FIXTURE}/bin/gh-release"
+  printf '#!/bin/sh\necho "$*" >> "%s"\n[ "$1 $2" != "run list" ] || { echo 1; exit 0; }\nexec "%s" "$@"\n' \
+    "${calls}" "${FIXTURE}/bin/gh-release" > "${FIXTURE}/bin/gh"
+  chmod +x "${FIXTURE}/bin/gh"
+  tag_at bbb
+  run env PATH="${FIXTURE}/bin:${PATH}" FIXTURE="${FIXTURE}" make -C "${REPO_ROOT}" release-promote TAG=v1.2.3
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"require_tag_commit: v1.2.3 is at bbb and the release holds"* ]] || { echo "${output}" >&2; return 1; }
+  ! grep -qE '^(release (edit|upload)|workflow run) ' "${calls}"
 }

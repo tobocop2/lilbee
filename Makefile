@@ -184,6 +184,7 @@ release-promote:  ## Manual promote: rewrite notes as headings and mark a releas
 	  echo "  gh workflow run verify-release.yml -f tag=$$tag"; \
 	  exit 1; \
 	fi; \
+	bash scripts/require_tag_commit.sh "$$tag" tobocop2/lilbee || exit 1; \
 	bash scripts/write_release_sums.sh "$$tag" tobocop2/lilbee; \
 	if gh release view "$$tag" --repo tobocop2/lilbee --json body -q .body | head -1 | grep -q '^Promoted from'; then \
 	  echo "release-promote: $$tag (verified; promoted release, keeping its copied notes)"; \

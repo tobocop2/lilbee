@@ -490,11 +490,13 @@ closure. These rules exist because each one shipped a broken artifact once.
   timeout, then promotion refuses. It also needs a `run-name` carrying
   `${{ inputs.tag }}`, which is how the watcher tells this tag's run from an older one.
 - **A release holds only files of the commit its tag names.** A step that uploads to a
-  release, or promotes a tag, calls `scripts/require_tag_commit.sh` first, in the same
-  step or the step before. It fails when the tag names another commit than the run's, or
-  the release records another commit. A publisher takes its commit from the check at the
-  time it reads the release. `tests/shell/require_tag_commit.bats` runs every such step
-  against a moved tag. The tag can still move in the seconds between the check and the upload.
+  release, pushes the Flatpak repository or promotes a tag calls
+  `scripts/require_tag_commit.sh` first, in the same step or the step before. It fails when
+  the tag names another commit than the run's, or the release records another commit. A
+  publisher takes its commit from the check at the time it reads the release.
+  `make release-promote` has no run, so it checks the record only.
+  `tests/shell/require_tag_commit.bats` runs every such step against a moved tag. The tag
+  can still move in the seconds between the check and the upload.
 - **The release waits for CI of its commit.** `scripts/release_ci_passed.sh` waits for a
   queued or running `ci.yml` run of the commit, at most 240 minutes, and skips the release's
   own lint and test when it succeeds and linted. A run that fails or is cancelled, or the

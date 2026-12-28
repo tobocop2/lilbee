@@ -155,8 +155,12 @@ runs:
       shell: bash
       env:
         VERSION: ${{ inputs.version }}
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ inputs.tag }}
+        COMMIT: ${{ inputs.commit }}
       run: |
         set -euo pipefail
+        bash scripts/require_tag_commit.sh "$TAG" "$GITHUB_REPOSITORY" "$COMMIT"
         cd /tmp/pages
         git add -A
         if git diff --cached --quiet; then
