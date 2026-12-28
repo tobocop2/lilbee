@@ -53,15 +53,23 @@ screen_contains = ["No documents indexed"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["literal:/sync", "Enter"]
-wait_for = "Done"
+keys = ["literal:/sync", "Enter", "Escape", "t"]
+# The chat flashes "Done" for two seconds; the Tasks view keeps the finished row.
+wait_for = "1 done"
 timeout = 90
 [scenario.steps.expect]
-screen_contains = ["Done", "Press t for Tasks"]
+screen_contains = ["Background Tasks", "Sync documents", "1 done"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["literal:/reset", "Enter"]
+keys = ["Escape"]
+wait_for = "NORMAL"
+[scenario.steps.expect]
+screen_not_contains = ["Background Tasks"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["i", "literal:/reset", "Enter"]
 wait_for = "No (n)"
 [scenario.steps.expect]
 screen_contains = ["Reset the knowledge base?", "Yes (y)", "No (n)"]
