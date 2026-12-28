@@ -62,7 +62,7 @@ screen_contains = ["Done", "Press t for Tasks"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["literal:/reset", "Enter"]
-wait_for = "Reset the knowledge base?"
+wait_for = "No (n)"
 [scenario.steps.expect]
 screen_contains = ["Reset the knowledge base?", "Yes (y)", "No (n)"]
 
@@ -77,7 +77,7 @@ screen_not_contains = ["Reset the knowledge base?"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["literal:/reset", "Enter"]
-wait_for = "Reset the knowledge base?"
+wait_for = "No (n)"
 [scenario.steps.expect]
 screen_contains = ["Yes (y)"]
 
@@ -91,7 +91,7 @@ screen_not_contains = ["Reset the knowledge base?"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["literal:/reset", "Enter"]
-wait_for = "Reset the knowledge base?"
+wait_for = "No (n)"
 [scenario.steps.expect]
 screen_contains = ["Yes (y)"]
 

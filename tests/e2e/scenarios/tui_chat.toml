@@ -155,7 +155,7 @@ screen_not_contains = ["Slash Commands"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["F2", "literal:version"]
-wait_for = "Slash Commands"
+wait_for = "/version"
 [scenario.steps.expect]
 screen_contains = ["Slash Commands", "/version"]
 

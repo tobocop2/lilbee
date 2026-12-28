@@ -107,6 +107,7 @@ screen_contains = ["foxtrot"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["g", "j", "j", "j", "j", "j", "j"]
+until_gone = "foxtrot"
 [scenario.steps.expect]
 screen_contains = ["scripted chat server: not a wiki page prompt"]
 screen_not_contains = ["alpha"]

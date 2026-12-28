@@ -48,6 +48,7 @@ screen_contains = ["Background Tasks", "Sync documents", "1 done"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["g"]
+wait_for = "╭─ Sync documents"
 [scenario.steps.expect]
 screen_contains = ["Sync documents"]
 
@@ -60,6 +61,7 @@ screen_contains = ["Sync documents"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["k"]
+until_gone = "╭─ Sync documents"
 [scenario.steps.expect]
 screen_contains = ["Sync documents"]
 
@@ -93,12 +95,14 @@ screen_contains = ["Data dir", "Chat model"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["j"]
+wait_for = "▼ Storage"
 [scenario.steps.expect]
 screen_contains = ["Data dir"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["k"]
+until_gone = "▼ Storage"
 [scenario.steps.expect]
 screen_contains = ["Data dir"]
 
@@ -192,12 +196,14 @@ screen_not_contains = ["ocr   select"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["j"]
+until_gone = "Scanned pages: auto reads"
 [scenario.steps.expect]
 screen_contains = ["ingest_chat_images"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["k"]
+wait_for = "Scanned pages: auto reads"
 [scenario.steps.expect]
 screen_contains = ["auto_sync"]
 screen_not_contains = ["ocr   select"]

@@ -84,6 +84,7 @@ screen_contains = ["Sort: Downloads (asc)", "NemoChonk Nano 95B"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["i"]
+wait_for = "Download size"
 [scenario.steps.expect]
 screen_contains = ["LFM3 1.7B"]
 

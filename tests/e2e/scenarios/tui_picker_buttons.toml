@@ -44,6 +44,7 @@ screen_not_contains = ["Pick a chat model"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Tab", "Tab"]
+until_gone = "F2  all commands"
 [scenario.steps.expect]
 screen_contains = ["your local AI stack"]
 
@@ -56,6 +57,7 @@ screen_contains = ["your local AI stack"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+wait_for = "NORMAL"
 [scenario.steps.expect]
 screen_contains = ["your local AI stack"]
 

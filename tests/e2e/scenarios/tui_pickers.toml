@@ -151,6 +151,7 @@ screen_not_contains = ["Pick a chat model"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape", "F6", "End"]
+wait_for = "NORMAL"
 [scenario.steps.expect]
 screen_contains = ["esc Normal mode"]
 screen_not_contains = ["Pick engine"]
@@ -163,25 +164,57 @@ screen_contains = ["Pick engine"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["Escape", "Escape", "h", "Home"]
+keys = ["Escape", "Escape"]
+until_gone = "e Pick engine"
+[scenario.steps.expect]
+screen_not_contains = ["Pick engine"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["h", "Home"]
+wait_for = "e Pick engine"
 [scenario.steps.expect]
 screen_contains = ["Pick engine"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["Escape", "Escape", "Escape", "l"]
+keys = ["Escape", "Escape", "Escape"]
+until_gone = "e Pick engine"
+[scenario.steps.expect]
+screen_not_contains = ["Pick engine"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["l"]
+wait_for = "e Pick engine"
 [scenario.steps.expect]
 screen_contains = ["Pick engine"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["Escape", "Escape", "Escape", "Left", "Home"]
+keys = ["Escape", "Escape", "Escape"]
+until_gone = "e Pick engine"
+[scenario.steps.expect]
+screen_not_contains = ["Pick engine"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Left", "Home"]
+wait_for = "e Pick engine"
 [scenario.steps.expect]
 screen_contains = ["Pick engine"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["Escape", "Escape", "Escape", "Right"]
+keys = ["Escape", "Escape", "Escape"]
+until_gone = "e Pick engine"
+[scenario.steps.expect]
+screen_not_contains = ["Pick engine"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Right"]
+wait_for = "e Pick engine"
 [scenario.steps.expect]
 screen_contains = ["Pick engine"]
 
