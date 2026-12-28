@@ -1521,9 +1521,7 @@ class LilbeeApp(App[None]):
 
     def action_nav_prev(self) -> None:
         """Navigate to previous view ([ key)."""
-        view_names = msg.get_nav_views()
-        current_idx = view_names.index(self.active_view)
-        self.switch_view(view_names[(current_idx - 1) % len(view_names)])
+        self._step_view(-1)
 
     def action_jump_view(self, number: int, hint: bool = False) -> None:
         """Open the view whose tab shows *number*; *hint* marks the footer's binding."""
@@ -1534,9 +1532,13 @@ class LilbeeApp(App[None]):
 
     def action_nav_next(self) -> None:
         """Navigate to next view (] key)."""
+        self._step_view(1)
+
+    def _step_view(self, step: int) -> None:
+        """Switch `step` views along, counted from the view that waits to open."""
         view_names = msg.get_nav_views()
-        current_idx = view_names.index(self.active_view)
-        self.switch_view(view_names[(current_idx + 1) % len(view_names)])
+        current = self._pending_view if self._pending_view in view_names else self.active_view
+        self.switch_view(view_names[(view_names.index(current) + step) % len(view_names)])
 
 
 def apply_active_model(host_app: App[Any], key: str, value: str) -> SettingsUpdateResult | None:

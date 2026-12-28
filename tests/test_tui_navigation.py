@@ -186,6 +186,28 @@ async def test_last_view_command_wins():
         assert isinstance(app.screen, SettingsScreen)
 
 
+@pytest.mark.parametrize(
+    ("first", "press", "screen_type"),
+    [
+        ("Catalog", "action_nav_next", SettingsScreen),
+        ("Tasks", "action_nav_prev", StatusScreen),
+    ],
+)
+async def test_each_step_during_a_switch_counts(first, press, screen_type):
+    app = LilbeeApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await await_chat(app, pilot)
+        await pilot.pause()
+        app.switch_view(first)
+        # Both steps arrive while the switch runs, as two quick key presses do.
+        getattr(app, press)()
+        getattr(app, press)()
+        await pump_until_settled(
+            pilot,
+            lambda: isinstance(app.screen, screen_type) and not app._switching,
+        )
+
+
 async def test_unknown_view_says_so():
     app = LilbeeApp()
     async with app.run_test(size=(120, 40)) as pilot:
