@@ -14,7 +14,7 @@ from lilbee.app import placement as app_placement
 from lilbee.app.engine_choice import BookReading
 from lilbee.core.config import cfg
 from lilbee.providers.fleet.placement_spec import PlacementError, PlacementSpec
-from lilbee.providers.roles import WorkerRole
+from lilbee.providers.roles import RoleTarget, WorkerRole
 from tests._fleet_engines import CardEngine, Role, cards_of, engines_for_all_roles, prepare_host
 
 GIB = 1 << 30
@@ -45,3 +45,15 @@ def test_the_read_path_gives_the_refusal_the_set_path_raises(host: None) -> None
     assert view.refusal_kind is app_placement.PlacementRefusal.REFUSED
     assert view.rejected_spec_json == spec.to_json()
     assert view.manual is False
+
+
+CHAT_ON_CPU = '{"chat": {"target": "cpu"}}'
+
+
+@pytest.mark.parametrize("change", [app_placement.set_placement, app_placement.preview_placement])
+def test_moving_one_role_off_the_cards_plans_each_role_left_out(host: None, change) -> None:
+    view = change(PlacementSpec.from_json(CHAT_ON_CPU))
+    assert view.spec_json is not None
+    roles = PlacementSpec.from_json(view.spec_json).roles
+    assert roles[WorkerRole.CHAT].target is RoleTarget.CPU
+    assert roles[WorkerRole.EMBED].target is RoleTarget.AUTO

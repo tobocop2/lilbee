@@ -108,6 +108,7 @@ STORE_REFUSALS = (
     StorePathError,
 )
 NO_BUILDS = "No engine builds are installed."
+_CANNOT_RUN_HERE = "{build} is installed but cannot run on this computer. {reason}"
 DIFFERS_FROM_PIN_TEXT = "differs from the pin"
 """The words for a build on disk that is not the build the pin names; every surface shows them."""
 _RUNNING_PACK_DIFFERS = (
@@ -399,6 +400,8 @@ class EngineListView:
     folder: Path
     notice: str | None = None
     server_build: ServerBuild | None = None
+    # True when a build on disk is left out of ``builds`` because the host cannot run it.
+    has_unrunnable: bool = False
 
     def experimental(self) -> dict[str, list[str]]:
         """Each listed engine with devices that have no record: a build's cell, else every cell."""
@@ -448,13 +451,27 @@ def _upgrade_notice(
     return " ".join(lines) or None
 
 
+def _unrunnable_builds(store: EngineStore) -> list[str]:
+    """The sentence for each build on disk that the host cannot run, with the reason."""
+    return [
+        _CANNOT_RUN_HERE.format(
+            build=BuildView(b.engine, b.version, b.backend).plain_label, reason=gate.reason
+        )
+        for b in store.installed()
+        if not (gate := choice.host_answer(b.engine, runnable.session_host)).ok
+    ]
+
+
 def _list_notice(
-    builds: Sequence[BuildView], absent: Collection[str], store: EngineStore
+    builds: Sequence[BuildView],
+    absent: Collection[str],
+    store: EngineStore,
+    unrunnable: Sequence[str],
 ) -> str | None:
-    """The notes below the builds: a set server, a missing library, then old builds."""
+    """The notes below the builds: a set server, a missing library, old builds, unrunnable ones."""
     refusal = configured_server_refusal()
     library = None if refusal else _missing_library_line()
-    lines = (refusal, library, _upgrade_notice(builds, absent, store))
+    lines = (refusal, library, _upgrade_notice(builds, absent, store), *unrunnable)
     return " ".join(filter(None, lines)) or None
 
 
@@ -484,13 +501,16 @@ def engine_list(config: Config = cfg) -> EngineListView:
     listed = [
         replace(b, differs_from_pin=True) if b.engine in missing else b for b in builds(config)
     ]
+    store = EngineStore(engines_folder(config))
+    unrunnable = _unrunnable_builds(store)
     return EngineListView(
         listed,
         damaged_folders(config),
         absent,
         engines_folder(config),
-        notice=_list_notice(listed, missing, EngineStore(engines_folder(config))),
+        notice=_list_notice(listed, missing, store, unrunnable),
         server_build=server_build(),
+        has_unrunnable=bool(unrunnable),
     )
 
 

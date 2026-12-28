@@ -6,9 +6,12 @@ import re
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
 from lilbee.app import engine_service
 from lilbee.catalog import runnable
+from lilbee.cli.engine import engine_app
+from lilbee.cli.tui.engine_commands import _builds_text
 from lilbee.providers.fleet.host_caps import HostCaps, collect
 from tests._archives import make_pack
 
@@ -121,6 +124,37 @@ def test_tei_installed_on_a_windows_host_is_not_listed(
     _use_host(monkeypatch, "Windows", "AMD64")
     assert "tei" not in installed_engines()
     assert "tei" not in [b.engine for b in engine_service.engine_list().builds]
+
+
+def test_a_build_the_host_cannot_run_is_named_and_not_called_missing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from lilbee.providers.fleet.engines import choice
+    from lilbee.providers.fleet.engines.base import EngineName
+    from lilbee.providers.fleet.engines.mlx import MLX
+
+    _install_mlx_build(monkeypatch, tmp_path)
+    _use_host(monkeypatch, "Linux", "x86_64")
+    listed = engine_service.engine_list()
+    assert listed.has_unrunnable
+    assert listed.notice is not None
+    pin = MLX.pin_record()
+    label = engine_service.BuildView("mlx", pin["version"], pin["backend"]).plain_label
+    reason = choice.host_answer(EngineName.MLX, runnable.session_host).reason
+    assert reason
+    assert f"{label} is installed but cannot run on this computer. {reason}" in listed.notice
+    for shown in (CliRunner().invoke(engine_app, ["list"]).output, _builds_text()):
+        assert "cannot run on this computer" in " ".join(shown.split())
+        assert engine_service.NO_BUILDS not in shown
+
+
+def test_a_host_that_can_run_every_build_adds_no_such_line(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _install_mlx_build(monkeypatch, tmp_path)
+    listed = engine_service.engine_list()
+    assert not listed.has_unrunnable
+    assert "cannot run on this computer" not in (listed.notice or "")
 
 
 def test_an_installed_engine_leaves_the_not_installed_list(

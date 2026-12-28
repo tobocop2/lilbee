@@ -79,7 +79,7 @@ def list_builds() -> None:
     if cfg.json_mode:
         json_out({"command": "engine list", **view.payload()})
         return
-    if not builds:
+    if not builds and not view.has_unrunnable:
         console.print(engine_service.NO_BUILDS)
     # A broken set path leaves llama.cpp absent while its build still matches the pin.
     summed = [n for n in absent if all(b.differs_from_pin for b in builds if b.engine == n)]

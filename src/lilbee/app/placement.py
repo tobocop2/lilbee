@@ -324,6 +324,21 @@ def _saved_in_file() -> str | None:
     return settings.load(cfg.data_root).get(_PLACEMENT_KEY)
 
 
+def _with_auto_entries(spec: PlacementSpec | None) -> PlacementSpec | None:
+    """*spec* with each role that has a model and no entry planned, once a role leaves the cards.
+
+    A spec of cards stays as written: the automatic plan can replace it as a whole.
+    """
+    if spec is None or spec.all_on_cards:
+        return spec
+    missing = {
+        role: _AUTO_ENTRY
+        for role, entry in ROLE_REGISTRY.items()
+        if role not in spec.roles and getattr(cfg, entry.config_field)
+    }
+    return PlacementSpec(roles={**spec.roles, **missing})
+
+
 def _tight_role(role: WorkerRole, model: str, shortfall_bytes: int) -> TightRole:
     """A tight role with the sentence that says how much memory it lacks and what to do."""
     subject = f"the {role.value} model {model}" if model else f"the {role.value} model"
@@ -657,6 +672,7 @@ def low_memory_roles() -> tuple[LowMemoryRole, ...]:
 
 def preview_placement(spec: PlacementSpec | None = None) -> PlacementView:
     """Dry-run: what spec (or auto, when None) would place. No persistence or reload."""
+    spec = _with_auto_entries(spec)
     normalize_placement(spec)
     reading = _planning_engines()
     resolved = _resolve(spec, reading)
@@ -706,6 +722,7 @@ def set_placement(
     fleet would report our own residency as unavailable and poison the chat
     context sizing, while charging stays against total capacity (bb-a8f).
     """
+    spec = _with_auto_entries(spec)
     spec_json = normalize_placement(spec)
     reading = _planning_engines()
     resolved = _plan_for_write(spec, reading)
