@@ -252,3 +252,29 @@ def test_the_engine_check_of_an_auto_role_with_no_planned_instance_keeps_auto(
     _save(chat=_card(3), embed=_AUTO)
     lose(monkeypatch)
     assert engine_service._placed_target(WorkerRole.EMBED) is RoleTarget.AUTO
+
+
+def test_a_written_gpu_pin_on_a_gone_card_refuses_alone_beside_auto(cards: UseCards) -> None:
+    _save(chat=_GPU_3, embed=_AUTO)
+    cards(24, 24)
+    view = app_placement.get_placement()
+    assert {row.role for row in view.roles} == {WorkerRole.EMBED}
+    assert "chat is pinned to device 3" in (view.refusal or "")
+    assert view.pins_dropped == ""
+
+
+@pytest.mark.parametrize(
+    ("chat", "dropped"),
+    [(_card(3), "chat was pinned to device 3"), (_AUTO, "")],
+    ids=["a pin beside auto", "auto entries only"],
+)
+def test_a_model_with_no_entry_beside_auto_gets_a_server_and_the_file_stays(
+    cards: UseCards, monkeypatch: pytest.MonkeyPatch, chat: RolePlacement, dropped: str
+) -> None:
+    saved = _save(chat=chat, embed=_AUTO)
+    monkeypatch.setattr(cfg, "vision_model", cards.vision_model)
+    view = app_placement.get_placement()
+    assert {row.role for row in view.roles} == _ALL
+    assert dropped in view.pins_dropped
+    assert bool(view.pins_dropped) is bool(dropped)
+    assert settings.load(cfg.data_root)["placement"] == saved

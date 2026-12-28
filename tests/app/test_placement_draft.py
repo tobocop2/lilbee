@@ -85,3 +85,28 @@ def test_giving_the_only_saved_row_back_to_the_planner_clears_the_placement() ->
         released=frozenset({WorkerRole.EMBED}),
     )
     assert draft.onto_saved() is None
+
+
+def test_two_changed_rows_that_another_writer_changed_are_both_named() -> None:
+    _save(embed=_card(2), chat=_card(3))
+    draft = _draft(
+        loaded={WorkerRole.EMBED: _card(0), WorkerRole.CHAT: _card(0)},
+        changed={WorkerRole.EMBED: _card(1), WorkerRole.CHAT: _card(1)},
+    )
+    with pytest.raises(PlacementChangedError, match="placement of chat and embed changed"):
+        draft.onto_saved()
+
+
+def test_a_write_check_names_only_the_role_that_another_writer_changed() -> None:
+    _save(embed=_card(2), chat=_card(3))
+    _, unchanged = _draft().onto_saved_for_write()
+    now = PlacementSpec(roles={WorkerRole.EMBED: _card(1), WorkerRole.CHAT: _card(3)})
+    with pytest.raises(PlacementChangedError, match="placement of embed changed"):
+        unchanged({"placement": now.to_json()})
+
+
+def test_a_write_check_names_the_role_of_a_placement_that_another_writer_created() -> None:
+    _, unchanged = _draft(changed={WorkerRole.EMBED: _card(1)}).onto_saved_for_write()
+    now = PlacementSpec(roles={WorkerRole.EMBED: _card(2)})
+    with pytest.raises(PlacementChangedError, match="placement of embed changed"):
+        unchanged({"placement": now.to_json()})

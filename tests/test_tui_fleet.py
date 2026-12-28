@@ -2217,18 +2217,17 @@ async def test_a_refused_spec_with_an_engine_keeps_a_row_for_a_role_the_plan_lac
     from lilbee.cli.tui.widgets import fleet_body as fbm
     from lilbee.cli.tui.widgets.fleet_body import FleetBody
     from lilbee.providers.roles import RoleTarget, WorkerRole
-    from tests._async_wait import wait_until
+    from tests._async_wait import wait_for_widget
 
     monkeypatch.setattr(fbm, "get_placement", _refused_view)
     app = FleetTestApp()
     async with app.run_test(size=(140, 44)) as pilot:
         body = app.screen.query_one(FleetBody)
-        assert await wait_until(pilot, lambda: WorkerRole.CHAT in body._edits)
+        await wait_for_widget(pilot, app, "#tgt-chat-cpu")
         chat = body._edits[WorkerRole.CHAT]
         assert chat.model == ""
         assert chat.target == RoleTarget.GPU
         assert chat.devices == {1}
-        assert body.query_one("#tgt-chat-cpu")
         assert body.query_one("#tgt-chat-auto")
 
 
@@ -2258,19 +2257,18 @@ async def test_a_refused_spec_with_an_engine_and_nothing_placed_keeps_the_saved_
     from lilbee.cli.tui.widgets import fleet_body as fbm
     from lilbee.cli.tui.widgets.fleet_body import FleetBody
     from lilbee.providers.roles import RoleTarget, WorkerRole
-    from tests._async_wait import wait_until
+    from tests._async_wait import wait_for_widget
 
     monkeypatch.setattr(fbm, "get_placement", _refused_nothing_placed_view)
     app = FleetTestApp()
     async with app.run_test(size=(140, 44)) as pilot:
         body = app.screen.query_one(FleetBody)
-        assert await wait_until(pilot, lambda: WorkerRole.CHAT in body._edits)
+        await wait_for_widget(pilot, app, "#tgt-chat-cpu")
         assert set(body._edits) == {WorkerRole.CHAT, WorkerRole.EMBED, WorkerRole.VISION}
         chat = body._edits[WorkerRole.CHAT]
         assert chat.target == RoleTarget.GPU
         assert chat.devices == {1}
         assert body._edits[WorkerRole.EMBED].target == RoleTarget.CPU
-        assert body.query_one("#tgt-chat-cpu")
         assert body.query_one("#tgt-chat-auto")
 
 
