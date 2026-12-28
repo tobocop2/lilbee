@@ -1185,15 +1185,17 @@ def _clear_gpu_memory_cache():
 
 
 @pytest.fixture(autouse=True)
-def _isolate_playwright_browsers_path(_playwright_browsers_root, monkeypatch):
+def _isolate_playwright_browsers_path(request, _playwright_browsers_root, monkeypatch):
     """Keep the browser cache out of the developer's real Playwright directory.
 
     Tests that fake ``chromium_installed() -> False`` drive the install path,
     which creates and locks the browsers directory. Without this they would
     reach ``~/Library/Caches/ms-playwright`` on the machine running them.
     ``_browsers_cache_path`` honors this env var ahead of the platform default.
+    A recorded scenario keeps the folder that the run names.
     """
-    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(_playwright_browsers_root))
+    if "recorded_hub" not in {m.name for m in request.node.iter_markers()}:
+        monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(_playwright_browsers_root))
 
 
 @pytest.fixture

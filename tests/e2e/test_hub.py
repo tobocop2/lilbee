@@ -23,6 +23,9 @@ LISTING = "https://huggingface.co/api/models?search=GGUF&limit=2"
 FILE_URL = "https://cas.gcp.cdn.hf.co/blob/ab?X-Amz-Signature=one"
 RESOLVE_URL = "https://huggingface.co/a/b/resolve/main/m.gguf"
 
+# Read at import, before a fixture replaces it.
+BROWSERS_OF_THE_RUN = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
+
 # A stand-in for mitmdump: it writes the certificate and takes the port.
 FAKE_PROXY = """
 import socket, sys
@@ -359,6 +362,12 @@ def test_only_a_recorded_scenario_sees_the_engines_of_the_checkout(recorded: boo
     wheel = importlib.util.find_spec("lilbee_engine_llama_cpp") is not None
     hidden = "engine-free-pythonpath" in os.environ.get("PYTHONPATH", "")
     assert hidden is (wheel and not recorded)
+
+
+@pytest.mark.parametrize("recorded", [pytest.param(True, marks=pytest.mark.recorded_hub), False])
+def test_only_a_recorded_scenario_keeps_the_browser_folder_of_the_run(recorded: bool) -> None:
+    kept = os.environ.get("PLAYWRIGHT_BROWSERS_PATH") == BROWSERS_OF_THE_RUN
+    assert kept is recorded
 
 
 @pytest.mark.parametrize(
