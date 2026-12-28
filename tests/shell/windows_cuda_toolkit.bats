@@ -24,3 +24,16 @@ setup() {
     sed -n 's/^list=//p' "${BATS_TEST_TMPDIR}/${workflow}.out" | grep -F '"nvml_dev"'
   done
 }
+
+@test "each workflow that installs the CUDA toolkit gives it the list of engine-versions.env" {
+  local workflow tree
+  for workflow in build-multigpu build-gpu-executables; do
+    tree="${BATS_TEST_TMPDIR}/${workflow}"
+    mkdir "${tree}"
+    cp "${ROOT}/engine-versions.env" "${tree}/"
+    echo "ENGINE_CUDA_WINDOWS_PACKAGES='[\"from-the-file\"]'" >> "${tree}/engine-versions.env"
+    yq -r '.jobs[].steps[] | select(.id == "cuda-packages") | .run' "${ROOT}/.github/workflows/${workflow}.yml" > "${tree}/step.sh"
+    (cd "${tree}" && GITHUB_OUTPUT="${tree}/out" bash step.sh)
+    [ "$(cat "${tree}/out")" = 'list=["from-the-file"]' ]
+  done
+}
