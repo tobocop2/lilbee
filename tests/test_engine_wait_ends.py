@@ -699,6 +699,31 @@ def test_a_tool_call_counts_as_in_work_until_it_ends(fails: bool) -> None:
     assert server.calls_in_work == 0
 
 
+def test_two_tool_calls_at_once_both_count_as_in_work() -> None:
+    server = mcp_server.LilbeeMCP("probe")
+    entered: list[None] = []
+
+    async def drive() -> None:
+        both, release = asyncio.Event(), asyncio.Event()
+
+        async def probe() -> str:
+            entered.append(None)
+            if len(entered) == 2:
+                both.set()
+            await release.wait()
+            return "lit"
+
+        server.add_tool(probe)
+        calls = [asyncio.create_task(server.call_tool("probe", {})) for _ in range(2)]
+        await asyncio.wait_for(both.wait(), _HELD_S)
+        assert server.calls_in_work == 2
+        release.set()
+        await asyncio.gather(*calls)
+
+    asyncio.run(drive())
+    assert server.calls_in_work == 0
+
+
 def test_the_stdio_server_leaves_an_exit_that_run_main_keeps(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
