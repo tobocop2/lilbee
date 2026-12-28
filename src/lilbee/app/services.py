@@ -1011,8 +1011,8 @@ class _EngineLifecycle:
     def raise_due_exit(self) -> None:
         """Raise the exit of a recorded signal once; no-op with none due.
 
-        After the main task of a ``run_main`` finished, the exit waits for the
-        end of that run (``hold_exit``).
+        During ``start_thread``, and after the main task of a ``run_main``
+        finished, the exit waits (``hold_exit``).
         """
         stop, self._due_exit = self._due_exit, None
         if stop is not None and not hold_exit(stop):

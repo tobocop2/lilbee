@@ -287,7 +287,7 @@ def run_waking_on_signals(func: Callable[[], T]) -> T:
             done.set_exception(exc)
 
     worker = threading.Thread(target=work, name="lilbee-signalable")
-    worker.start()
+    start_thread(worker)
     _wait_for(done, SignalFlag())
     worker.join()
     return done.result()
@@ -364,7 +364,7 @@ def run_interruptible(coro: Awaitable[T], cancel: SignalFlag) -> T:
         daemon=True,
     )
     try:
-        runner.start()
+        start_thread(runner)
         _wait_for(done, cancel)
     except BaseException:
         loop.call_soon_threadsafe(_cancel_all_tasks, loop)
@@ -437,11 +437,12 @@ def _refuse_nested_run(coro: Awaitable[Any]) -> None:
 
 
 class _MainRun:
-    """The run of a main task on the main thread: the task, and the exit held for the run's end."""
+    """The exit of a signal that the main thread holds back, and the run of its main task."""
 
     def __init__(self) -> None:
         self.task: asyncio.Task[Any] | None = None
         self.held: SystemExit | None = None
+        self.starting = False
 
     def run(self, main: Coroutine[Any, Any, T]) -> T:
         _refuse_nested_run(main)
@@ -475,14 +476,41 @@ class _MainRun:
         self.task = asyncio.current_task()
         return await main
 
+    def _main_task_done(self) -> bool:
+        return self.task is not None and self.task.done()
+
+    def start(self, thread: threading.Thread) -> None:
+        self.starting = True
+        try:
+            thread.start()
+        finally:
+            self.starting = False
+            # A finished main task keeps the exit for the end of its run.
+            if self.held is not None and not self._main_task_done():
+                held, self.held = self.held, None
+                raise held
+
     def hold(self, stop: SystemExit) -> bool:
-        if self.task is None or not self.task.done():
+        if not self.starting and not self._main_task_done():
             return False
         self.held = stop
         return True
 
 
 _main_run = _MainRun()
+
+
+def start_thread(thread: threading.Thread) -> None:
+    """Start *thread*; an exit that a signal raises meanwhile leaves once it has started.
+
+    A raise inside ``Thread.start`` leaves a lock of the threading module released, and
+    the RuntimeError of that lock replaces the exit. Handlers run on the main thread
+    only, so another thread starts *thread* at once.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        thread.start()
+        return
+    _main_run.start(thread)
 
 
 def run_main(main: Coroutine[Any, Any, T]) -> T:
@@ -497,7 +525,7 @@ def run_main(main: Coroutine[Any, Any, T]) -> T:
 
 
 def hold_exit(stop: SystemExit) -> bool:
-    """Keep *stop* for the end of the run when ``run_main``'s main task is done; True when kept."""
+    """Keep *stop* during ``start_thread``, or after ``run_main``'s main task; True when kept."""
     return _main_run.hold(stop)
 
 

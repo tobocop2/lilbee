@@ -1663,7 +1663,7 @@ class TestLoggedServicesBuildSignal:
 
 
 _BUILD_DRIVER = """
-import ctypes, functools, importlib, operator, sys, time
+import ctypes, functools, importlib, linecache, operator, signal, sys, threading, time
 MODE, COMMAND = sys.argv[1], sys.argv[2]
 server = importlib.import_module(f"lilbee.{COMMAND}_server")
 def build():
@@ -1671,16 +1671,32 @@ def build():
     sys.stderr.flush()
     if MODE == "fail":
         raise RuntimeError("no model installed")
-    if MODE != "sleep":
+    if MODE.isdigit():
         # The signal lands just before a blocking call of the load. The C raise does not
         # run Python's handler (os.kill does), and no bytecode runs before the sleep.
         send = functools.partial(ctypes.CDLL(None)["raise"], int(MODE))
         list(map(operator.call, [send, functools.partial(time.sleep, 120)]))
     time.sleep(120)
+def at_the_reacquire(frame, event, arg):
+    # The signal lands in the main thread as the build worker's start takes its lock back.
+    line = linecache.getline(frame.f_code.co_filename, frame.f_lineno)
+    if event == "line" and "_acquire_restore(saved_state)" in line:
+        sys.settrace(None)
+        sys.stderr.write("IN-THE-START\\n")
+        signal.raise_signal(int(MODE.removeprefix("start-")))
+    return at_the_reacquire
+def trace(frame, event, arg):
+    if frame.f_code is threading.Condition.wait.__code__:
+        start = frame.f_back.f_back
+        if start is not None and start.f_code is threading.Thread.start.__code__:
+            if start.f_locals["self"].name == "lilbee-signalable":
+                return at_the_reacquire
 server.get_services = build
 server.fill_empty_chat_model = lambda: []
 sys.argv = ["lilbee", COMMAND]
 from lilbee.runtime.launcher import main
+if MODE.startswith("start-"):
+    sys.settrace(trace)
 main()
 """
 
@@ -1713,7 +1729,7 @@ class TestMcpProcessBuild:
     def test_a_failed_build_exits_one_with_one_plain_line(self, tmp_path):
         server = self._start(tmp_path, "fail")
         out, err = server.communicate(timeout=_STOP_TIMEOUT_S)
-        assert server.returncode == 1
+        assert server.returncode == 1, err.decode()
         assert out == b""
         text = err.decode()
         assert "lilbee: the MCP server failed: no model installed" in text
@@ -1733,7 +1749,7 @@ class TestMcpProcessBuild:
             if server.poll() is None:
                 server.kill()
                 server.wait()
-        assert server.returncode == 128 + sig
+        assert server.returncode == 128 + sig, err.decode()
         assert err.decode().count("A stop arrived during the services build") == 1
 
     @pytest.mark.parametrize("command", ["mcp", "acp"])
@@ -1748,7 +1764,24 @@ class TestMcpProcessBuild:
             if server.poll() is None:
                 server.kill()
                 server.wait()
-        assert server.returncode == 128 + sig
+        assert server.returncode == 128 + sig, err.decode()
+        assert err.decode().count("A stop arrived during the services build") == 1
+
+    @pytest.mark.parametrize("command", ["mcp", "acp"])
+    @pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM], ids=["sigint", "sigterm"])
+    def test_a_stop_during_the_start_of_the_build_worker_ends_the_server(
+        self, tmp_path, sig, command
+    ):
+        server = self._start(tmp_path, f"start-{int(sig)}", command)
+        try:
+            _, err = server.communicate(timeout=_BUILD_STOP_TIMEOUT_S)
+        finally:
+            if server.poll() is None:
+                server.kill()
+                server.wait()
+        assert "IN-THE-START" in err.decode(), err.decode()
+        assert server.returncode == 128 + sig, err.decode()
+        assert "Traceback" not in err.decode()
         assert err.decode().count("A stop arrived during the services build") == 1
 
 
