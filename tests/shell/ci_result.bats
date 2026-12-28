@@ -228,7 +228,7 @@ path_group() {
   run yq -r "${job} | select(.name == \"Run the recorded scenarios\") | .run + \"|\" + .env.LANG" "${CI}"
   [ "$output" = "make test-e2e-recorded|C.UTF-8" ]
   # A skipped or forgiven run step would leave the job green.
-  run yq -r "${job} | select(.name == \"Run the recorded scenarios\") | has(\"if\") or has(\"continue-on-error\")" "${CI}"
+  run yq -r "${job} | select(.name == \"Run the recorded scenarios\") | (has(\"if\") or has(\"continue-on-error\"))" "${CI}"
   [ "$output" = "false" ]
   run yq -r "${job} | select(.name == \"Run the recorded scenarios\") | .[\"timeout-minutes\"]" "${CI}"
   [ "$output" = "25" ]

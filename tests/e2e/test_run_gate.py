@@ -23,7 +23,9 @@ def _run_one_scenario(**variables: str) -> subprocess.CompletedProcess[str]:
     env[SCENARIO_ENV] = "cli-options:validation"
     argv = [sys.executable, "-m", "pytest", "tests/e2e/test_scenarios_run.py", "-n", "0"]
     argv += ["--no-cov", "-p", "no:randomly", "-p", "no:cacheprovider", "-rs"]
-    return subprocess.run(argv, cwd=REPO_ROOT, env=env, capture_output=True, text=True, check=False)
+    return subprocess.run(
+        argv, cwd=REPO_ROOT, env=env, capture_output=True, text=True, encoding="utf-8", check=False
+    )
 
 
 @pytest.mark.parametrize(
