@@ -2789,11 +2789,20 @@ class ChatScreen(Screen[None]):
         """Measure the history off the UI thread and push it to the chip. Main thread only."""
         self._measure_context_usage()
 
-    @work(thread=True, exclusive=True, group=_CONTEXT_USAGE_GROUP, exit_on_error=False)
-    def _measure_context_usage(self) -> None:
+    @work(exclusive=True, group=_CONTEXT_USAGE_GROUP, exit_on_error=False)
+    async def _measure_context_usage(self) -> None:
         """Count the history the next request carries, and show its share of the budget.
 
-        The count is asked only of a serving engine, so the chip never starts one.
+        Only the count runs on a thread. A newer measure cancels this task at the await,
+        so an older count never reaches the chip.
+        """
+        self._show_context_usage(*await asyncio.to_thread(self._count_context_usage))
+
+    def _count_context_usage(self) -> tuple[float, bool, int]:
+        """The history's share of the budget, whether an engine counted it, and its conversation.
+
+        Blocking: call it from a thread. The count is asked only of a serving engine,
+        so the chip never starts one.
         """
         with self._history_lock:
             history = list(self._history)
@@ -2804,14 +2813,7 @@ class ChatScreen(Screen[None]):
         if placement.chat_engine_ready():
             count = get_services().provider.count_chat_text_tokens
         size = carried_size(history, summary, above=budget * QUIET_BELOW, count=count)
-        if not _get_worker().is_cancelled:
-            call_from_thread(
-                self,
-                self._show_context_usage,
-                size.tokens / max(1, budget),
-                size.counted,
-                generation,
-            )
+        return size.tokens / max(1, budget), size.counted, generation
 
     def _show_context_usage(self, usage: float, counted: bool, generation: int) -> None:
         """Set the chip, unless the conversation that was measured is gone. Main thread only."""

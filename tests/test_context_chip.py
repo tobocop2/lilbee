@@ -11,6 +11,7 @@ import pytest
 from lilbee.app.services import set_services
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.app import LilbeeApp
+from lilbee.cli.tui.screens import chat
 from lilbee.cli.tui.widgets.context_chip import ContextChip
 from lilbee.core.config import cfg
 from lilbee.retrieval.query.compaction import CompactionResult
@@ -241,20 +242,43 @@ async def test_clearing_the_chat_empties_the_chip() -> None:
         assert chip.usage == pytest.approx(0.0)
 
 
-async def test_a_superseded_measure_leaves_the_chip_alone() -> None:
+async def test_a_measure_posted_late_leaves_the_newer_count() -> None:
+    """A measure that ends before a newer one starts never shows after it."""
     cfg.chat_n_ctx_target = 2048  # budget 1024
+    counts = iter([900, 600])
+    held, release = threading.Event(), threading.Event()
+    services = make_mock_services()
+    services.provider.role_ready.return_value = True
+    set_services(services)
     app = LilbeeApp()
     async with app.run_test(size=(120, 40)) as pilot:
         screen = await await_chat(app, pilot)
         await app.workers.wait_for_complete()
         chip = screen.query_one("#context-chip", ContextChip)
-        screen._history = [{"role": "user", "content": "x" * 8000}]
-        superseded = MagicMock(is_cancelled=True)
-        with patch("lilbee.cli.tui.screens.chat._get_worker", return_value=superseded):
+        services.provider.count_chat_text_tokens.side_effect = lambda text: next(counts)
+        deliver = chat.call_from_thread
+
+        def late(node, func, *args):
+            if func == screen._show_context_usage and args[0] == pytest.approx(900 / 1024):
+                held.set()
+                release.wait(10)
+            return deliver(node, func, *args)
+
+        def measured() -> bool:
+            return held.is_set() or chip.usage == pytest.approx(900 / 1024)
+
+        with patch.object(chat, "call_from_thread", late):
+            screen._history = [{"role": "user", "content": "x" * 3000}]
             screen._refresh_context_usage()
+            assert await wait_until(pilot, measured, timeout=10)
+            screen._refresh_context_usage()
+            assert await wait_until(
+                pilot, lambda: chip.usage == pytest.approx(600 / 1024), timeout=10
+            )
+            release.set()
             await app.workers.wait_for_complete()
-        await pilot.pause()
-        assert chip.usage == pytest.approx(0.0)
+            await pilot.pause()
+        assert chip.usage == pytest.approx(600 / 1024)
 
 
 async def test_the_screen_compacts_by_the_engine_count() -> None:
