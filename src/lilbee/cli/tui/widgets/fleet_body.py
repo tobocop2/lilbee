@@ -754,6 +754,14 @@ class FleetBody(MountWhenAttached, Widget):
         released = frozenset(role for role, edit in self._touched.items() if edit.planned)
         return PlacementDraft(self._loaded, changed, released, tuple(self._edits))
 
+    def _draft_or_notice(self) -> PlacementDraft | None:
+        """The draft of the rows, or None after a message that says why there is none."""
+        try:
+            return self._draft()
+        except PlacementError as exc:
+            self.notify(str(exc), severity="error")
+            return None
+
     def _entry_of(self, edit: _RoleEdit) -> RolePlacement:
         """The placement entry that the row *edit* stands for."""
         if edit.refuses_replicas and edit.replicas > (edit.plan_replicas or 1):
@@ -872,26 +880,32 @@ class FleetBody(MountWhenAttached, Widget):
 
     def action_preview(self) -> None:
         """Resolve the edited placement against the hardware without applying it."""
-        try:
-            draft = self._draft()
-        except PlacementError as exc:
-            self.notify(str(exc), severity="error")
-            return
-        self._preview_worker(draft)
+        draft = self._draft_or_notice()
+        if draft is not None:
+            self._preview_worker(draft)
 
     @work(thread=True, exit_on_error=False)
     def _preview_worker(self, draft: PlacementDraft) -> None:
         try:
             view = preview_placement(draft.onto_saved())
-            call_from_thread(self, self._render_preview, view)
+            call_from_thread(self, self._render_preview, view, draft)
         except PlacementChangedError as exc:
             call_from_thread(self, self.notify, str(exc), severity="error")
             call_from_thread(self, self._load_worker)
         except Exception as exc:
             call_from_thread(self, self.notify, str(exc), severity="error")
 
-    def _render_preview(self, view: PlacementView) -> None:
-        """Render a preview; the editor control that had the focus gets it back."""
+    def _render_preview(self, view: PlacementView, draft: PlacementDraft) -> None:
+        """Render the preview of *draft*, or preview again when the rows changed since.
+
+        The editor control that had the focus gets it back.
+        """
+        current = self._draft_or_notice()
+        if current is None:
+            return
+        if current != draft:
+            self._preview_worker(current)
+            return
         focused = self.app.focused
         editor = self.query_one(_EDITOR_ID, Vertical)
         kept = focused.id if focused is not None and editor in focused.ancestors else None
@@ -905,10 +919,8 @@ class FleetBody(MountWhenAttached, Widget):
         """Apply the edited placement (persists and reloads the fleet)."""
         if self.applying:
             return
-        try:
-            draft = self._draft()
-        except PlacementError as exc:
-            self.notify(str(exc), severity="error")
+        draft = self._draft_or_notice()
+        if draft is None:
             return
         self.applying = True
         self._apply_worker(draft)

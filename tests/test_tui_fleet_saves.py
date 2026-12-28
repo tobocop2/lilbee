@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import threading
 from dataclasses import replace
 
 import pytest
 
+from lilbee.app.placement import PlacementView
 from lilbee.cli.tui.widgets import fleet_body as fbm
 from lilbee.core import settings
 from lilbee.core.config import cfg
 from lilbee.providers.fleet.placement_spec import PlacementError, PlacementSpec
 from lilbee.providers.roles import RoleTarget, RunsOn, WorkerRole
+from tests._async_wait import comes, wait_for_widget, wait_until
 from tests.test_tui_fleet import FleetTestApp, _make_view, _toggle_device
 
 _EMBED_SAVED = '{"embed": {"devices": [0]}}'
@@ -251,3 +254,144 @@ async def test_a_row_on_no_card_with_a_planner_count_of_0_takes_one_server_at_mo
         )
         with pytest.raises(PlacementError):
             body._entry_of(edit)
+
+
+class _SlowPreview:
+    """A planner stand-in: a preview shows the embed cards it was sent, once *answer* is set."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.answer = threading.Event()
+        self.previewed: list[tuple[int, ...] | None] = []
+        self.applied: list[PlacementSpec | None] = []
+        monkeypatch.setattr(fbm, "get_placement", _make_view)
+        monkeypatch.setattr(fbm, "preview_placement", self._preview)
+        monkeypatch.setattr(fbm, "set_placement", self._apply)
+
+    def _preview(self, spec: PlacementSpec | None) -> PlacementView:
+        self.previewed.append(spec.roles[WorkerRole.EMBED].devices if spec else None)
+        assert self.answer.wait(30)
+        if spec is None:
+            return _make_view()
+        view = _make_view(spec_json=spec.to_json(), manual=True)
+        embed, chat = view.roles
+        cards = spec.roles[WorkerRole.EMBED].devices
+        return replace(view, roles=(replace(embed, devices=cards), chat))
+
+    def _apply(self, spec: PlacementSpec | None, check: object = None) -> PlacementView:
+        self.applied.append(spec)
+        return _make_view()
+
+
+def _lit_embed_pills(app: FleetTestApp) -> list[str]:
+    """The ids of the lit choices of embed, as the newest rows show them."""
+    pills = {
+        pill.id: pill.has_class("on")
+        for pill in app.screen.query(".dev-toggle")
+        if "-embed-" in (pill.id or "")
+    }
+    return sorted(pill_id for pill_id, on in pills.items() if pill_id and on)
+
+
+@pytest.mark.asyncio
+async def test_a_press_by_key_during_a_preview_is_shown_and_applied(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    planner = _SlowPreview(monkeypatch)
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        try:
+            await wait_for_widget(pilot, app, "#dev-embed-3")
+            await _toggle_device(pilot, "#dev-embed-3")
+            await pilot.press("ctrl+r")
+            assert await wait_until(pilot, lambda: planner.previewed == [(0, 3)], timeout=10.0)
+            late = app.screen.query_one("#dev-embed-2", fbm.FleetPill)
+            app.screen.set_focus(late)
+            await pilot.press("space")
+            assert await wait_until(pilot, lambda: late.has_class("on"), timeout=10.0)
+        finally:
+            planner.answer.set()
+        assert await wait_until(pilot, lambda: not late.is_attached, timeout=10.0)
+        await app.workers.wait_for_complete()
+        both = ["dev-embed-0", "dev-embed-2", "dev-embed-3"]
+        assert await wait_until(pilot, lambda: _lit_embed_pills(app) == both, timeout=10.0)
+        await pilot.press("ctrl+s")
+        assert await wait_until(pilot, lambda: bool(planner.applied), timeout=10.0)
+    assert planner.previewed == [(0, 3), (0, 2, 3)]
+    [spec] = planner.applied
+    assert spec is not None
+    assert spec.roles[WorkerRole.EMBED].devices == (0, 2, 3)
+
+
+@pytest.mark.asyncio
+async def test_a_press_during_a_preview_that_leaves_a_row_unset_keeps_the_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    planner = _SlowPreview(monkeypatch)
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        try:
+            await wait_for_widget(pilot, app, "#dev-embed-3")
+            await _toggle_device(pilot, "#dev-embed-3")
+            await pilot.press("ctrl+r")
+            assert await wait_until(pilot, lambda: bool(planner.previewed), timeout=10.0)
+            # The CPU choice, taken back: the row holds no card and no choice.
+            await _toggle_device(pilot, "#tgt-embed-cpu")
+            await _toggle_device(pilot, "#tgt-embed-cpu", expect_on=False)
+        finally:
+            planner.answer.set()
+        await app.workers.wait_for_complete()
+        assert await wait_until(pilot, lambda: bool(app._notifications), timeout=10.0)
+        assert [note.message for note in app._notifications] == ["embed needs at least one GPU"]
+        assert not await comes(pilot, lambda: _lit_embed_pills(app) != [])
+    assert planner.previewed == [(0, 3)]
+
+
+@pytest.mark.asyncio
+async def test_a_preview_that_ends_after_auto_does_not_show_its_cards(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    planner = _SlowPreview(monkeypatch)
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        try:
+            await wait_for_widget(pilot, app, "#dev-embed-3")
+            await _toggle_device(pilot, "#dev-embed-3")
+            await pilot.press("ctrl+r")
+            assert await wait_until(pilot, lambda: bool(planner.previewed), timeout=10.0)
+            pressed = app.screen.query_one("#dev-embed-3", fbm.FleetPill)
+            await pilot.press("ctrl+x")
+            assert await wait_until(pilot, lambda: not pressed.is_attached, timeout=10.0)
+        finally:
+            planner.answer.set()
+        assert not await comes(pilot, lambda: "dev-embed-3" in _lit_embed_pills(app))
+        assert await wait_until(pilot, lambda: len(planner.previewed) == 2, timeout=10.0)
+        await app.workers.wait_for_complete()
+        saved = ["dev-embed-0"]
+        assert await wait_until(pilot, lambda: _lit_embed_pills(app) == saved, timeout=10.0)
+    assert planner.applied == [None]
+    assert planner.previewed == [(0, 3), None]
+
+
+@pytest.mark.parametrize("key", ["ctrl+s", "ctrl+r"], ids=["apply", "preview"])
+@pytest.mark.asyncio
+async def test_a_command_key_before_the_first_load_keeps_the_saved_placement(
+    monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    _save(_EMBED_SAVED)
+    loaded = threading.Event()
+    monkeypatch.setattr(
+        fbm, "get_placement", lambda: loaded.wait(30) and _make_view(spec_json=_EMBED_SAVED)
+    )
+    sent: list[PlacementSpec | None] = []
+    for name in ("set_placement", "preview_placement"):
+        monkeypatch.setattr(fbm, name, lambda spec, check=None: sent.append(spec) or _make_view())
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        try:
+            assert not app.screen.query("#dev-embed-0")
+            await pilot.press(key)
+            assert await wait_until(pilot, lambda: bool(sent), timeout=10.0)
+        finally:
+            loaded.set()
+    assert sent[0] == PlacementSpec.from_json(_EMBED_SAVED)
