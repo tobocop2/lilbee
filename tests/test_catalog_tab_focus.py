@@ -225,7 +225,10 @@ async def test_list_cursor_survives_the_fetch_landing(monkeypatch: pytest.Monkey
         gate.clear()
         await _switch_to(pilot, screen, "3", "embed")
         await wait_until(pilot, lambda: _highlighted_list_row(screen) is not None)
+        first = _highlighted_list_row(screen)
         await pilot.press("down")
+        # The key can reach the list after the press returns.
+        assert await wait_until(pilot, lambda: _highlighted_list_row(screen) != first)
         chosen = _highlighted_list_row(screen)
         assert chosen is not None
         version = screen._data_version
