@@ -334,6 +334,12 @@ jobs:
           backend: cpu
           cache-env: ubuntu-22.04
 
+      # With no engine in the venv, lilbee downloads one and the scenarios pass on it.
+      - name: Check the engine of the venv
+        run: |
+          bin="$(uv run python -c 'from lilbee_engine_llama_cpp import get_llama_server_path as server; print(server().parent)')"
+          uv run python tools/qa/assert_engine_bundle.py --backend cpu --platform Linux "${bin}"
+
       - name: Install tmux
         run: command -v tmux || { sudo apt-get update && sudo apt-get install -y tmux; }
 

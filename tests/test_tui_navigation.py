@@ -187,21 +187,20 @@ async def test_last_view_command_wins():
 
 
 @pytest.mark.parametrize(
-    ("first", "press", "screen_type"),
+    ("first", "key", "screen_type"),
     [
-        ("Catalog", "action_nav_next", SettingsScreen),
-        ("Tasks", "action_nav_prev", StatusScreen),
+        ("Catalog", "right_square_bracket", SettingsScreen),
+        ("Tasks", "left_square_bracket", StatusScreen),
     ],
 )
-async def test_each_step_during_a_switch_counts(first, press, screen_type):
+async def test_each_step_during_a_switch_counts(first, key, screen_type):
     app = LilbeeApp()
     async with app.run_test(size=(120, 40)) as pilot:
         await await_chat(app, pilot)
         await pilot.pause()
         app.switch_view(first)
-        # Both steps arrive while the switch runs, as two quick key presses do.
-        getattr(app, press)()
-        getattr(app, press)()
+        # Both keys arrive while the switch runs.
+        await pilot.press(key, key)
         await pump_until_settled(
             pilot,
             lambda: isinstance(app.screen, screen_type) and not app._switching,

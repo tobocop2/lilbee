@@ -237,9 +237,19 @@ path_group() {
 @test "the recorded scenario job and its engine step can neither be skipped nor forgiven" {
   run yq -r '.jobs["e2e-recorded"] | has("continue-on-error")' "${CI}"
   [ "$output" = "false" ]
-  # A skipped engine step leaves lilbee to download an engine, and the job would pass on it.
   run yq -r '.jobs["e2e-recorded"].steps[] | select(.uses == "./.github/actions/bundle-llama-server") | (has("if") or has("continue-on-error"))' "${CI}"
   [ "$output" = "false" ]
+  run yq -r '.jobs["e2e-recorded"].steps[] | select(.name == "Check the engine of the venv") | (has("if") or has("continue-on-error"))' "${CI}"
+  [ "$output" = "false" ]
+}
+
+@test "the recorded scenario job checks the engine of the venv before the run" {
+  local job='.jobs["e2e-recorded"].steps[]'
+  run yq -r "${job} | .name | select(. == \"Check the engine of the venv\" or . == \"Run the recorded scenarios\")" "${CI}"
+  [ "$output" = $'Check the engine of the venv\nRun the recorded scenarios' ]
+  run yq -r "${job} | select(.name == \"Check the engine of the venv\") | .run" "${CI}"
+  [[ "$output" == *"get_llama_server_path"* ]]
+  [[ "$output" == *"tools/qa/assert_engine_bundle.py --backend cpu --platform Linux"* ]]
 }
 
 @test "the recorded scenario job installs the engine and tmux and runs the make target in UTF-8" {

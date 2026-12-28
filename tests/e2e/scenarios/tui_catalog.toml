@@ -105,7 +105,14 @@ screen_not_contains = ["┏"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["i", "q"]
+keys = ["i"]
+wait_for = "Download size"
+[scenario.steps.expect]
+screen_contains = ["┏"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["q"]
 until_gone = "┏"
 [scenario.steps.expect]
 screen_contains = ["Sort: Downloads (asc)"]
@@ -113,7 +120,14 @@ screen_not_contains = ["┏"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["i", "i"]
+keys = ["i"]
+wait_for = "Download size"
+[scenario.steps.expect]
+screen_contains = ["┏"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["i"]
 until_gone = "┏"
 [scenario.steps.expect]
 screen_contains = ["Sort: Downloads (asc)"]

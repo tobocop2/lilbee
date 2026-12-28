@@ -350,7 +350,14 @@ screen_contains = ["1 Discover", "NemoChonk Nano 95B"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["q", "literal:/profile", "Enter"]
+keys = ["q"]
+wait_for = "Press / for commands, or just ask."
+[scenario.steps.expect]
+screen_contains = ["Press / for commands, or just ask."]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/profile", "Enter"]
 wait_for = "Manage profiles"
 [scenario.steps.expect]
 screen_contains = ["Manage profiles"]
