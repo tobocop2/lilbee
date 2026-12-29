@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import os
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -93,6 +93,23 @@ class SessionOrigin(StrEnum):
 HUMAN_ORIGINS: frozenset[SessionOrigin] = frozenset(
     {SessionOrigin.TUI, SessionOrigin.HTTP, SessionOrigin.CLI, SessionOrigin.ACP}
 )
+
+
+# The event key that names an origin 0.6.90 does not know. It fails on such a value in
+# ``origin``, so that key then holds an origin of the same domain that it does know.
+_SURFACE = "surface"
+_KNOWN_ORIGIN = {SessionOrigin.ACP: SessionOrigin.CLI}
+
+
+def _origin_fields(origin: SessionOrigin) -> dict[str, SessionOrigin]:
+    """The event fields that store *origin*."""
+    known = _KNOWN_ORIGIN.get(origin)
+    return {"origin": origin} if known is None else {"origin": known, _SURFACE: origin}
+
+
+def _origin_of(event: Mapping[str, Any]) -> SessionOrigin:
+    """The origin *event* stores; an event without one is from the TUI."""
+    return SessionOrigin(event.get(_SURFACE) or event.get("origin", SessionOrigin.TUI))
 
 
 class MessageRole(StrEnum):
@@ -374,7 +391,7 @@ class SessionStore:
             "created_at": now,
             "model_ref": model_ref,
             "scope": scope,
-            "origin": origin,
+            **_origin_fields(origin),
             "forked_from": forked_from,
             "ts": now,
         }
@@ -455,7 +472,7 @@ class SessionStore:
         """
         self._write_event(
             self._require(session_id),
-            {"type": SessionEventType.ORIGIN, "origin": origin, "ts": self._now()},
+            {"type": SessionEventType.ORIGIN, **_origin_fields(origin), "ts": self._now()},
         )
 
     def set_title(self, session_id: str, title: str, source: TitleSource) -> None:
@@ -564,10 +581,10 @@ class SessionStore:
                 created_at = event["created_at"]
                 model_ref = event["model_ref"]
                 scope = event["scope"]
-                origin = SessionOrigin(event.get("origin", SessionOrigin.TUI))
+                origin = _origin_of(event)
                 forked_from = event.get("forked_from", "")
             elif event_type == SessionEventType.ORIGIN:
-                origin = SessionOrigin(event["origin"])
+                origin = _origin_of(event)
             elif event_type == SessionEventType.TITLE:
                 title = event["title"]
             elif event_type == SessionEventType.SUMMARY:
