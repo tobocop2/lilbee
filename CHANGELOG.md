@@ -34,6 +34,8 @@ With a proxy set, lilbee also skips it when it lists the models or reads the mod
 
 Model details no longer say that a model of Ollama, LM Studio or a hosted provider is installed when lilbee does not know it. A model that the server does not list shows as not installed. When the server cannot be asked, or the provider has no API key, `lilbee model show` prints `unknown` and JSON holds `null`.
 
+Removing a vision model while another model of the same repository downloads now keeps the shared projector file, which the download needs.
+
 A `HF_ENDPOINT` that is empty or not a web address, and a Hugging Face timeout below zero or too large, now give a message that names the setting.
 
 When `HF_ENDPOINT` holds a login with no host, such as `http://name:password`, lilbee no longer prints the password in its message, unless the password is a number that can be a port.

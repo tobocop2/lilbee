@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import logging
 import ntpath
 import os
 import shutil
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from http import HTTPStatus
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 from urllib.parse import urlparse
+from uuid import uuid4
 
 import httpx2
 from filelock import FileLock, Timeout
@@ -216,7 +219,7 @@ def discard_partial_blobs(models_dir: Path, hf_repo: str, blobs: Iterable[str]) 
     repo_folder = repo_folder_name(repo_id=hf_repo, repo_type="model")
     repo_dir = models_dir / repo_folder
     for blob in blobs:
-        lock_path = models_dir / ".locks" / repo_folder / f"{blob}.lock"
+        lock_path = _repo_locks_dir(models_dir, repo_folder) / f"{blob}.lock"
         try:
             lock_path.parent.mkdir(parents=True, exist_ok=True)
             try:
@@ -230,6 +233,73 @@ def discard_partial_blobs(models_dir: Path, hf_repo: str, blobs: Iterable[str]) 
             log.info("Kept the partial download of %s: another transfer holds it.", blob)
         except OSError as exc:
             raise _unreadable_cache(repo_dir, exc) from exc
+
+
+_LOCKS_DIR = ".locks"
+_PULL_LOCK_PREFIX = "lilbee-pull-"
+# No ``.lock`` suffix: repo_is_downloading must not read a removal as a download.
+_REMOVAL_GUARD = "lilbee-removal-guard"
+
+
+def _repo_locks_dir(models_dir: Path, repo_folder: str) -> Path:
+    return models_dir / _LOCKS_DIR / repo_folder
+
+
+def _acquire_if_possible(path: Path) -> FileLock:
+    """The lock at *path*, held unless the file system gives none; release it either way."""
+    lock = FileLock(extended_path(path))
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lock.acquire()
+    except (OSError, NotImplementedError):
+        log.debug("No lock at %s", path, exc_info=True)
+    return lock
+
+
+@contextmanager
+def removal_guard(models_dir: Path, repo_folder: str) -> Iterator[None]:
+    """Hold back new pulls of the repo while the caller checks for one and deletes files."""
+    path = _repo_locks_dir(models_dir, repo_folder) / _REMOVAL_GUARD
+    guard = _acquire_if_possible(path)
+    try:
+        yield
+    finally:
+        # Unlinked while held: a waiter on the old file sees that and opens a new one.
+        with contextlib.suppress(OSError):
+            path.unlink(missing_ok=True)
+        guard.release()
+
+
+@contextmanager
+def _pull_lock(models_dir: Path, hf_repo: str) -> Iterator[None]:
+    """Mark the repo as downloading, for every process, until the block ends.
+
+    The hub locks one file only while it transfers it. This lock also covers the
+    time before, between and after the transfers.
+    """
+    from huggingface_hub.file_download import repo_folder_name
+
+    repo_folder = repo_folder_name(repo_id=hf_repo, repo_type="model")
+    path = _repo_locks_dir(models_dir, repo_folder) / f"{_PULL_LOCK_PREFIX}{uuid4().hex}.lock"
+    with removal_guard(models_dir, repo_folder):
+        pull = _acquire_if_possible(path)
+    try:
+        yield
+    finally:
+        pull.release()
+        with contextlib.suppress(OSError):
+            path.unlink(missing_ok=True)
+
+
+def repo_is_downloading(repo_dir: Path) -> bool:
+    """True while a download holds one of the file locks for *repo_dir*."""
+    for lock in _repo_locks_dir(repo_dir.parent, repo_dir.name).glob("*.lock"):
+        try:
+            with FileLock(extended_path(lock), timeout=0):
+                pass
+        except (OSError, NotImplementedError):  # held (Timeout), or the file system cannot say
+            return True
+    return False
 
 
 _WINDOWS_PATH_LIMIT = 255
@@ -628,17 +698,18 @@ def download_model(
     # circular: download -> download_process via fetch_model_files
     from lilbee.catalog.download_process import download_in_subprocess
 
-    dest = download_in_subprocess(
-        entry,
-        models_dir,
-        token,
-        engine,
-        on_progress=on_progress,
-        on_retry=on_retry,
-        cancel=_NEVER_CANCELLED if cancel is None else cancel,
-    )
-    if on_complete is not None:
-        on_complete(entry, dest)
+    with _pull_lock(models_dir, entry.hf_repo):
+        dest = download_in_subprocess(
+            entry,
+            models_dir,
+            token,
+            engine,
+            on_progress=on_progress,
+            on_retry=on_retry,
+            cancel=_NEVER_CANCELLED if cancel is None else cancel,
+        )
+        if on_complete is not None:
+            on_complete(entry, dest)
     return dest
 
 
@@ -964,7 +1035,8 @@ def download_mmproj(
     if projector is None:
         return None
     _require_room(PullPlan(entry.hf_repo, projector=projector), models_dir)
-    return _transfer(entry, models_dir, hf_token(), (projector,), on_progress, None, cancel)[0]
+    with _pull_lock(models_dir, entry.hf_repo):
+        return _transfer(entry, models_dir, hf_token(), (projector,), on_progress, None, cancel)[0]
 
 
 class ListingOfflineError(RuntimeError):

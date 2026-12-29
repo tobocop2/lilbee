@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from lilbee.catalog.content import is_drafter_arch
-from lilbee.catalog.download import cached_file_path
+from lilbee.catalog.download import cached_file_path, removal_guard, repo_is_downloading
 from lilbee.catalog.formats import select_files, with_whole_sets
 from lilbee.catalog.header_probe import local_header
 from lilbee.catalog.query import reclassify_by_name
@@ -812,35 +812,44 @@ class ModelRegistry:
             hf_repo, gguf_filename, fmt = _ref_key(ref)
         except ValueError:
             return None
-        manifest = self._read_manifest(hf_repo, gguf_filename, fmt)
-        if manifest is None:
-            return None
-        removed = self._delete_files(manifest)
         manifest_path = self._manifest_path(hf_repo, gguf_filename, fmt)
-        manifest_path.unlink(missing_ok=True)
-        manifest_dir = manifest_path.parent
-        if manifest_dir.exists() and not any(manifest_dir.iterdir()):
-            manifest_dir.rmdir()
+        # The guard makes a lock folder, which a ref that is not installed must not leave.
+        if not manifest_path.is_file():
+            return None
+        # huggingface_hub resolves the cache folder, so an absolute link names the resolved path.
+        repo_dir = self._root.resolve() / self._repo_cache_dir(hf_repo).name
+        with removal_guard(repo_dir.parent, repo_dir.name):
+            # Ask before any manifest read: a pull that has ended by now wrote its manifest.
+            downloading = repo_is_downloading(repo_dir)
+            manifest = self._read_manifest(hf_repo, gguf_filename, fmt)
+            if manifest is None:
+                return None
+            removed = self._delete_files(manifest, repo_dir, downloading)
+            _drop_manifest(manifest_path)
         log.info("Removed model %s", ref)
         return removed
 
-    def _delete_files(self, manifest: ModelManifest) -> RemovedModel:
+    def _delete_files(
+        self, manifest: ModelManifest, repo_dir: Path, downloading: bool
+    ) -> RemovedModel:
         """Delete the files that lilbee may delete and that only *manifest* uses."""
-        repo_dir = self._repo_cache_dir(manifest.hf_repo)
+        own_dir = self._repo_cache_dir(manifest.hf_repo)
         siblings = [
             m
             for m in self._repo_manifests(manifest.hf_repo)
-            if m.ref != manifest.ref and _same_folder(self._repo_cache_dir(m.hf_repo), repo_dir)
+            if m.ref != manifest.ref and _same_folder(self._repo_cache_dir(m.hf_repo), own_dir)
         ]
-        # huggingface_hub resolves the cache folder, so an absolute link names the resolved path.
-        repo_dir = self._root.resolve() / repo_dir.name
-        plan = self._deletion_plan(manifest, siblings, repo_dir)
+        plan = self._deletion_plan(manifest, siblings, repo_dir, downloading)
         freed = plan.execute(manifest.ref)
         drop_spent_record(repo_dir)
         return RemovedModel(freed, plan.unrecorded)
 
     def _deletion_plan(
-        self, manifest: ModelManifest, siblings: list[ModelManifest], repo_dir: Path
+        self,
+        manifest: ModelManifest,
+        siblings: list[ModelManifest],
+        repo_dir: Path,
+        downloading: bool,
     ) -> DeletionPlan:
         """The deletable files that *manifest* uses and no other model needs.
 
@@ -848,7 +857,11 @@ class ModelRegistry:
         """
         listings = _snapshot_listings(repo_dir)
         entries = [path for listing in listings for path in listing.values()]
-        owned = [li[name] for li in listings for name in _owned_names(manifest, siblings, li)]
+        # A projector serves every GGUF model of the folder, so a running download needs it.
+        shared = downloading or any(m.format == ModelFormat.GGUF for m in siblings)
+        owned = [
+            li[name] for li in listings for name in _owned_names(manifest, siblings, li, shared)
+        ]
         ours = self._deletable(manifest, siblings, repo_dir, owned, entries)
         doomed = [path for path in owned if path in ours]
         kept = [path for path in entries if path not in doomed]
@@ -1160,11 +1173,14 @@ def _manifest_file_names(manifest: ModelManifest, files: Iterable[str]) -> set[s
 
 
 def _owned_names(
-    manifest: ModelManifest, siblings: list[ModelManifest], listing: Iterable[str]
+    manifest: ModelManifest,
+    siblings: list[ModelManifest],
+    listing: Iterable[str],
+    projectors_shared: bool,
 ) -> set[str]:
     """The names of one revision that *manifest* uses and no sibling uses.
 
-    The projectors belong to the last GGUF model of the folder.
+    The projectors belong to *manifest* unless *projectors_shared*.
     """
     present = set(listing)
     names = with_whole_sets(present)
@@ -1185,9 +1201,17 @@ def _owned_names(
         for name in present
         if Path(name).name in missing and not any(f"/{name}".endswith(f"/{n}") for n in theirs)
     }
-    if not any(m.format == ModelFormat.GGUF for m in siblings):
+    if not projectors_shared:
         owned |= {name for name in present if _is_projector(name)}
     return owned
+
+
+def _drop_manifest(manifest_path: Path) -> None:
+    """Delete *manifest_path*, and its folder when nothing else is in it."""
+    manifest_path.unlink(missing_ok=True)
+    folder = manifest_path.parent
+    if folder.exists() and not any(folder.iterdir()):
+        folder.rmdir()
 
 
 def _same_folder(one: Path, other: Path) -> bool:

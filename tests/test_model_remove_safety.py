@@ -1335,7 +1335,7 @@ class TestDownloadInProgress:
     ) -> None:
         ref = _install(root, _Q4, _weights("q4"))
         self._lock(root)
-        monkeypatch.setattr(cache_delete.FileLock, "acquire", _no_flock)
+        monkeypatch.setattr(FileLock, "acquire", _no_flock)
 
         ModelRegistry(root).remove(ref)
 

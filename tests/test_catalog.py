@@ -4827,7 +4827,7 @@ class TestUnsendableHfToken:
         monkeypatch.setattr(download, "_models_dir", lambda: tmp_path)
         child = MagicMock(return_value=tmp_path / "m.gguf")
         monkeypatch.setattr("lilbee.catalog.download_process.download_in_subprocess", child)
-        download.download_model(MagicMock(), LLAMA)
+        download.download_model(MagicMock(hf_repo="org/repo"), LLAMA)
         assert child.call_args.args[2] is False
 
     def test_mmproj_download_hands_false_to_the_fetch(
