@@ -73,3 +73,16 @@ def test_a_second_real_launch_is_counted(monkeypatch: pytest.MonkeyPatch) -> Non
     second = _Child(2, [str(SHELL), "--headless", "--lang=fr"])
     blanked = _Child(3, ["", ""])
     assert len(_scan(monkeypatch, [first, second, blanked])) == 2
+
+
+def test_a_browser_of_an_earlier_crawl_is_not_a_launch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """crawlberg returns the page first and closes its browser after that."""
+    running = [_Child(1, [str(SHELL), "--headless"])]
+    monkeypatch.setattr(psutil, "Process", lambda: _Parent(running))
+    monkeypatch.setattr(_browser_launches, "_same_file", lambda left, right: True)
+    launches = BrowserLaunches(SHELL)
+    launches.start()
+    launches.stop()
+    running.append(_Child(2, [str(SHELL), "--headless", "--disable-gpu"]))
+    launches._scan()
+    assert launches.command_lines == [[str(SHELL), "--headless", "--disable-gpu"]]
