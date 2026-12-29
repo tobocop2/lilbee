@@ -277,14 +277,37 @@ def _keeps_the_plan(row: RolePlacementView, view: PlacementView) -> bool:
     return _holds_no_card(row) or row.role in view.co_tenants or _runs_a_server_per_card(row)
 
 
-def _stepper(role: WorkerRole, replicas: int) -> Horizontal:
-    """The replica count of a row between its minus and plus pills."""
-    return Horizontal(
+def _mount_stepper(row: Horizontal, role: WorkerRole, replicas: int) -> None:
+    """Add to *row* the replica count between its minus and plus pills."""
+    stepper = Horizontal(classes="rep-stepper")
+    row.mount(stepper)
+    stepper.mount(
         FleetPill(" - ", id=f"rep-{role.value}-dec", classes="rep-pill"),
         Label(f"x{replicas}", id=f"repn-{role.value}", classes="rep-count"),
         FleetPill(" + ", id=f"rep-{role.value}-inc", classes="rep-pill"),
-        classes="rep-stepper",
     )
+
+
+@dataclass
+class _RoleRow:
+    """The widgets of one mounted role row that a later view changes."""
+
+    widget: Horizontal
+    choices: Horizontal
+    first_target: FleetPill
+
+
+def _card_toggle(edit: _RoleEdit, idx: int) -> FleetPill:
+    on = " on" if idx in edit.devices else ""
+    return FleetPill(
+        f" {idx} ",
+        id=f"dev-{edit.role.value}-{idx}",
+        classes=f"dev-toggle {_role_kind(edit.role)}{on}",
+    )
+
+
+def _card_header(idx: int) -> Label:
+    return Label(str(idx), classes="gpu-hdr")
 
 
 def _named_entries(view: PlacementView) -> Mapping[WorkerRole, RolePlacement]:
@@ -378,8 +401,12 @@ class FleetBody(MountWhenAttached, Widget):
         self._loaded: Mapping[WorkerRole, RolePlacement] | None = None
         self._touched: dict[WorkerRole, _RoleEdit] = {}
         self._page = 0
-        # The header cell and the role toggles of each card; a page shows some of the cards.
-        self._card_cells: dict[int, list[Label | FleetPill]] = {}
+        # The header cell (key None) and the role toggles of each card; a page shows some cards.
+        self._card_cells: dict[int, dict[WorkerRole | None, Label | FleetPill]] = {}
+        self._header: Horizontal | None = None
+        self._rows: dict[WorkerRole, _RoleRow] = {}
+        self._gpu_note: Label | None = None
+        self._pager: Horizontal | None = None
         self._refocus_id: str | None = None
         self._command_actions: dict[str, Callable[[], None]] = {
             _CMD_PREVIEW: self.action_preview,
@@ -392,9 +419,8 @@ class FleetBody(MountWhenAttached, Widget):
         'Rebuilding fleet…' status so the reload isn't a silent idle screen, and tell
         the chat screen to hold submissions until the fleet finishes reloading.
 
-        Disabling the editor takes the focus from a control inside it, and the
-        re-render replaces every control, so the id of the focused control is kept
-        and focus goes back to it when the change ends.
+        Disabling the editor takes the focus from a control inside it, so the id of
+        the focused control is kept and focus goes back to it when the change ends.
         """
         if applying:
             focused = self.app.focused
@@ -418,7 +444,7 @@ class FleetBody(MountWhenAttached, Widget):
         if self.app.focused is not None:
             return
         for selector in (f"#{widget_id}", f"#{_CMD_APPLY}"):
-            # A control the re-render replaced stays in the DOM, hidden, until it is removed.
+            # The control of a card that is gone, or on another page, is hidden.
             for widget in self.query(selector):
                 if widget.display and widget.focusable:
                     widget.focus()
@@ -554,10 +580,14 @@ class FleetBody(MountWhenAttached, Widget):
         """Render the saved placement; no press applies to it."""
         self._loaded = _named_entries(view)
         self._touched = {}
-        self._render_view(view)
+        # The press after a reload must not save, so a lost focus goes to Preview.
+        self._render_view(view, fallback=_CMD_PREVIEW)
 
-    def _render_view(self, view: PlacementView) -> None:
-        """Reset the widget (title, live table, editor) from a resolved placement view."""
+    def _render_view(self, view: PlacementView, fallback: str = _CMD_APPLY) -> None:
+        """Reset the widget (title, live table, editor) from a resolved placement view.
+
+        The pill *fallback* takes the focus of a control that the view removes or hides.
+        """
         self._view_manual = view.manual
         self._device_indices = tuple(g.index for g in view.gpus)
         edits = _edits_from_view(view, _named_entries(view))
@@ -565,7 +595,11 @@ class FleetBody(MountWhenAttached, Widget):
         self._edits = {role: edits.pop(role) for role in _EDITOR_ROLE_ORDER if role in edits}
         self._edits.update(edits)
         self._page = 0
+        focused = self.screen.focused
         self._build_editor()
+        # A removed control and a hidden one both report that they are not displayed.
+        if focused is not None and not focused.display:
+            self.screen.set_focus(self.query_one(f"#{fallback}", FleetPill))
         self._refresh_title(dirty=False)
         self._update_fleet_panel(view)
         self.query_one("#placement-backend", Static).update(
@@ -616,79 +650,143 @@ class FleetBody(MountWhenAttached, Widget):
         return max(1, (n + _PLACEMENT_PAGE_SIZE - 1) // _PLACEMENT_PAGE_SIZE)
 
     def _build_editor(self) -> None:
-        """Rebuild the placement grid: GPU header, one row per role, optional pager.
+        """Bring the placement grid to the view: GPU header, one row per role, optional pager.
 
-        Every card gets its controls, and only those of the current page show.
-        A single-GPU fleet keeps the grid: every role can only live on that card,
-        or on the CPU, so the cpu choice is what the drawer offers there.
+        A control that the view still has stays the same widget, so a press that
+        waits while the view changes acts on a control the user sees. Each parent
+        is mounted before its children, so the next view can change them at once.
+        Every card gets its controls, and only those of the current page show. A
+        single-GPU fleet keeps the grid: a role lives on that card or on the CPU.
         """
-        container = self.query_one(_EDITOR_ID, Vertical)
-        container.remove_children()
-        if len(self._device_indices) == 1:
-            container.mount(Label(msg.FLEET_SINGLE_GPU_NOTE, classes="single-gpu-note"))
-        self._card_cells = {idx: [] for idx in self._device_indices}
-        widgets: list[Horizontal] = [self._gpu_header_row()]
-        for role, edit in self._edits.items():
-            kind = _role_kind(role)
-            children: list[FleetPill | Label] = [
-                Label(f"{role.value:<7}", classes="role-name"),
-                FleetPill(
-                    _engine_cell(edit),
-                    id=f"{_ENGINE_PILL_PREFIX}{role.value}",
-                    classes="engine-pill",
-                ),
-            ]
-            for idx in self._device_indices:
-                on = " on" if idx in edit.devices else ""
-                toggle = FleetPill(
-                    f" {idx} ", id=f"dev-{role.value}-{idx}", classes=f"dev-toggle {kind}{on}"
-                )
-                self._card_cells[idx].append(toggle)
-                children.append(toggle)
-            for target in _TARGET_CHOICES:
-                on = " on" if edit.target is target else ""
-                children.append(
-                    FleetPill(
-                        f" {target.value} ",
-                        id=f"tgt-{role.value}-{target.value}",
-                        classes=f"dev-toggle {kind}{on}",
-                    )
-                )
-            stepper: list[Horizontal] = []
-            if role in _REPLICA_ROLES:
-                stepper.append(_stepper(role, edit.replicas))
-            elif role in _SINGLE_ROLES:
-                children.append(Label(msg.FLEET_TAG_SINGLE, classes="role-tag"))
-            else:
-                tag = Label(msg.FLEET_TAG_SPLIT, id=f"split-{role.value}", classes="role-tag")
-                tag.display = len(edit.devices) > 1
-                children.append(tag)
-            choices = Horizontal(*children, classes="role-choices")
-            widgets.append(Horizontal(choices, *stepper, classes="role-row"))
+        editor = self.query_one(_EDITOR_ID, Vertical)
+        self._sync_gpu_note(editor)
+        if self._header is None:
+            self._header = self._gpu_header_row(editor)
+        else:
+            self._sync_cards(self._header)
+        self._sync_rows(editor)
+        self._order_cards(self._header)
+        self._sync_pager(editor)
         self._show_page()
-        container.mount(*widgets)
-        if self._page_count() > 1:
-            container.mount(self._pager_row())
+        for edit in self._edits.values():
+            self._repaint_row(edit)
 
-    def _gpu_header_row(self) -> Horizontal:
-        """A header labelling the GPU columns."""
-        cells: list[Label] = [
+    def _sync_gpu_note(self, editor: Vertical) -> None:
+        """Show the single-GPU note above the header while the fleet has one card."""
+        single = len(self._device_indices) == 1
+        if single and self._gpu_note is None:
+            self._gpu_note = Label(msg.FLEET_SINGLE_GPU_NOTE, classes="single-gpu-note")
+            editor.mount(self._gpu_note, before=self._header)
+        elif not single and self._gpu_note is not None:
+            self._gpu_note.remove()
+            self._gpu_note = None
+
+    def _sync_cards(self, header: Horizontal) -> None:
+        """Add the columns of new cards to the header and to the rows.
+
+        The column of a card that is gone stays hidden: a removed widget keeps its
+        id until Textual prunes it, so a card that returns could not mount it again.
+        """
+        for idx in self._device_indices:
+            if idx in self._card_cells:
+                continue
+            cells: dict[WorkerRole | None, Label | FleetPill] = {None: _card_header(idx)}
+            header.mount(cells[None])
+            for role, row in self._rows.items():
+                if role in self._edits:
+                    cells[role] = _card_toggle(self._edits[role], idx)
+                    row.choices.mount(cells[role], before=row.first_target)
+            self._card_cells[idx] = cells
+
+    def _order_cards(self, header: Horizontal) -> None:
+        """Put the card columns of the header and the rows in the order of the view."""
+        for idx in self._device_indices:
+            cells = self._card_cells[idx]
+            header.move_child(cells[None], after=header.children[-1])
+            for role, row in self._rows.items():
+                row.choices.move_child(cells[role], before=row.first_target)
+
+    def _sync_rows(self, editor: Vertical) -> None:
+        """Remove the rows of roles that left the view and add the rows of new roles in order."""
+        for role in [r for r in self._rows if r not in self._edits]:
+            self._rows.pop(role).widget.remove()
+            for cells in self._card_cells.values():
+                cells.pop(role, None)
+        kept = set(self._rows)
+        roles = list(self._edits)
+        for position, role in enumerate(roles):
+            if role in kept:
+                continue
+            below = next((self._rows[r].widget for r in roles[position:] if r in kept), self._pager)
+            self._rows[role] = self._role_row(self._edits[role], editor, below)
+
+    def _sync_pager(self, editor: Vertical) -> None:
+        """Keep the pager under the rows while the cards fill more than one page."""
+        paged = self._page_count() > 1
+        if paged and self._pager is None:
+            self._pager = self._pager_row(editor)
+        elif not paged and self._pager is not None:
+            self._pager.remove()
+            self._pager = None
+
+    def _role_row(self, edit: _RoleEdit, editor: Vertical, below: Horizontal | None) -> _RoleRow:
+        """Mount a row for *edit* above *below*; its card toggles join the card columns."""
+        role = edit.role
+        kind = _role_kind(role)
+        children: list[FleetPill | Label] = [
+            Label(f"{role.value:<7}", classes="role-name"),
+            FleetPill(
+                _engine_cell(edit),
+                id=f"{_ENGINE_PILL_PREFIX}{role.value}",
+                classes="engine-pill",
+            ),
+        ]
+        # A card that is gone gets its toggle too: it is there when the card returns.
+        for idx, cells in self._card_cells.items():
+            cells[role] = _card_toggle(edit, idx)
+            children.append(cells[role])
+        targets = [
+            FleetPill(
+                f" {target.value} ",
+                id=f"tgt-{role.value}-{target.value}",
+                classes=f"dev-toggle {kind}{' on' if edit.target is target else ''}",
+            )
+            for target in _TARGET_CHOICES
+        ]
+        children.extend(targets)
+        if role in _SINGLE_ROLES:
+            children.append(Label(msg.FLEET_TAG_SINGLE, classes="role-tag"))
+        elif role not in _REPLICA_ROLES:
+            tag = Label(msg.FLEET_TAG_SPLIT, id=f"split-{role.value}", classes="role-tag")
+            tag.display = len(edit.devices) > 1
+            children.append(tag)
+        row = Horizontal(classes="role-row")
+        editor.mount(row, before=below)
+        choices = Horizontal(classes="role-choices")
+        row.mount(choices)
+        choices.mount(*children)
+        if role in _REPLICA_ROLES:
+            _mount_stepper(row, role, edit.replicas)
+        return _RoleRow(row, choices, targets[0])
+
+    def _gpu_header_row(self, editor: Vertical) -> Horizontal:
+        """Mount the header labelling the GPU columns; it starts the card columns."""
+        self._card_cells = {idx: {None: _card_header(idx)} for idx in self._device_indices}
+        header = Horizontal(classes="gpu-header-row")
+        editor.mount(header)
+        header.mount(
             Label("GPU", classes="role-name gpu-hdr-lead"),
             Label(msg.FLEET_ENGINE_HEADER, classes="engine-hdr"),
-        ]
-        for idx in self._device_indices:
-            cell = Label(str(idx), classes="gpu-hdr")
-            self._card_cells[idx].append(cell)
-            cells.append(cell)
-        return Horizontal(*cells, classes="gpu-header-row")
+            *(cells[None] for cells in self._card_cells.values()),
+        )
+        return header
 
     def _show_page(self) -> None:
         """Show the columns of the cards on the current page, and name the page."""
         visible = self._page_devices()
         for idx, cells in self._card_cells.items():
-            for cell in cells:
+            for cell in cells.values():
                 cell.display = idx in visible
-        # Queries for any number of matches: a new view replaces the rows in steps.
         for info in self.query(".pg-info").results(Label):
             info.update(self._page_info())
 
@@ -702,14 +800,16 @@ class FleetBody(MountWhenAttached, Widget):
             pages=self._page_count(),
         )
 
-    def _pager_row(self) -> Horizontal:
-        """Prev/next controls and a page indicator for fleets past one page."""
-        return Horizontal(
+    def _pager_row(self, editor: Vertical) -> Horizontal:
+        """Mount prev/next controls and a page indicator for fleets past one page."""
+        pager = Horizontal(classes="pager-row")
+        editor.mount(pager)
+        pager.mount(
             FleetPill(" ◄ ", id="pg-prev", classes="pg-pill"),
             Label(self._page_info(), classes="pg-info"),
             FleetPill(" ► ", id="pg-next", classes="pg-pill"),
-            classes="pager-row",
         )
+        return pager
 
     def _refresh_title(self, *, dirty: bool) -> None:
         """Reflect the placement mode in the state segment beside the title pill."""
@@ -811,7 +911,9 @@ class FleetBody(MountWhenAttached, Widget):
             on = lit.get(pill.id or "")
             if on is not None:
                 pill.set_class(on, "on")
-        # Queries for any number of matches: a new view replaces the rows in steps.
+        # Queries for any number of matches: a row has a count or a split tag, not both.
+        for pill in self.query(f"#{_ENGINE_PILL_PREFIX}{role}").results(FleetPill):
+            pill.update(_engine_cell(edit))
         for count in self.query(f"#repn-{role}").results(Label):
             count.update(f"x{edit.replicas}")
         for tag in self.query(f"#split-{role}"):
@@ -851,6 +953,13 @@ class FleetBody(MountWhenAttached, Widget):
         if command is not None:
             command()
             return
+        row = _ROW_PILL_RE.match(bid)
+        if row is not None:
+            role = WorkerRole(row.group(1))
+            card = int(bid.rsplit("-", 1)[1]) if bid.startswith("dev-") else None
+            if self._is_gone(role, card):
+                self.notify(msg.FLEET_PRESS_GONE.format(role=role), severity="warning")
+                return
         if bid.startswith(_ENGINE_PILL_PREFIX):
             self.pick_engine(WorkerRole(bid.removeprefix(_ENGINE_PILL_PREFIX)))
             return
@@ -876,6 +985,10 @@ class FleetBody(MountWhenAttached, Widget):
             return
         self._refresh_title(dirty=True)
 
+    def _is_gone(self, role: WorkerRole, card: int | None) -> bool:
+        """Whether a waiting press names a row or a card that the view no longer has."""
+        return role not in self._edits or (card is not None and card not in self._device_indices)
+
     # -- actions ---------------------------------------------------------
 
     def action_preview(self) -> None:
@@ -896,24 +1009,14 @@ class FleetBody(MountWhenAttached, Widget):
             call_from_thread(self, self.notify, str(exc), severity="error")
 
     def _render_preview(self, view: PlacementView, draft: PlacementDraft) -> None:
-        """Render the preview of *draft*, or preview again when the rows changed since.
-
-        The editor control that had the focus gets it back.
-        """
+        """Render the preview of *draft*, or preview again when the rows changed since."""
         current = self._draft_or_notice()
         if current is None:
             return
         if current != draft:
             self._preview_worker(current)
             return
-        focused = self.app.focused
-        editor = self.query_one(_EDITOR_ID, Vertical)
-        kept = focused.id if focused is not None and editor in focused.ancestors else None
-        if kept is not None:
-            self.screen.set_focus(None)
         self._render_view(view)
-        if kept is not None:
-            self.call_after_refresh(self._restore_focus, kept)
 
     def action_apply(self) -> None:
         """Apply the edited placement (persists and reloads the fleet)."""

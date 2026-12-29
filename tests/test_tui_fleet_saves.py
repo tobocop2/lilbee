@@ -310,7 +310,7 @@ async def test_a_press_by_key_during_a_preview_is_shown_and_applied(
             assert await wait_until(pilot, lambda: late.has_class("on"), timeout=10.0)
         finally:
             planner.answer.set()
-        assert await wait_until(pilot, lambda: not late.is_attached, timeout=10.0)
+        assert await wait_until(pilot, lambda: len(planner.previewed) == 2, timeout=10.0)
         await app.workers.wait_for_complete()
         both = ["dev-embed-0", "dev-embed-2", "dev-embed-3"]
         assert await wait_until(pilot, lambda: _lit_embed_pills(app) == both, timeout=10.0)
@@ -360,7 +360,7 @@ async def test_a_preview_that_ends_after_auto_does_not_show_its_cards(
             assert await wait_until(pilot, lambda: bool(planner.previewed), timeout=10.0)
             pressed = app.screen.query_one("#dev-embed-3", fbm.FleetPill)
             await pilot.press("ctrl+x")
-            assert await wait_until(pilot, lambda: not pressed.is_attached, timeout=10.0)
+            assert await wait_until(pilot, lambda: not pressed.has_class("on"), timeout=10.0)
         finally:
             planner.answer.set()
         assert not await comes(pilot, lambda: "dev-embed-3" in _lit_embed_pills(app))
@@ -450,7 +450,7 @@ async def test_a_preview_with_no_press_that_ends_after_auto_is_previewed_again(
             assert await wait_until(pilot, lambda: planner.previewed == [(3,)], timeout=10.0)
             opened = app.screen.query_one("#dev-embed-3", fbm.FleetPill)
             await pilot.press("ctrl+x")
-            assert await wait_until(pilot, lambda: not opened.is_attached, timeout=10.0)
+            assert await wait_until(pilot, lambda: not opened.has_class("on"), timeout=10.0)
         finally:
             planner.answer.set()
         await app.workers.wait_for_complete()

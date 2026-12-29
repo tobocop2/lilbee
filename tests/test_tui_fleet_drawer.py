@@ -8,8 +8,9 @@ import time
 
 import pytest
 from textual.app import ComposeResult
-from textual.widgets import Input
+from textual.widgets import Input, Static
 
+from lilbee.cli.tui import messages as msg
 from tests._lilbee_app_test_host import LilbeeAppHost, await_chat
 
 GIB = 1024**3
@@ -325,7 +326,9 @@ async def test_focus_stays_on_the_editor_control_after_a_preview(_patched, monke
         await pilot.press("ctrl+r")
         await app.workers.wait_for_complete()
         await pilot.pause()
-        assert app.focused is not before
+        state = app.screen.query_one("#placement-state", Static)
+        assert str(state.render()) == msg.FLEET_STATE_MANUAL
+        assert app.focused is before
         assert app.focused is not None
         assert app.focused.id == "dev-embed-0"
 
@@ -399,7 +402,7 @@ async def test_focus_goes_to_apply_when_the_control_is_gone(_patched, monkeypatc
         await pilot.press("ctrl+s")
         await pilot.pause()
         await _finish_apply(app, pilot, gate)
-        assert not app.screen.query("#dev-embed-1")
+        assert not any(pill.display for pill in app.screen.query("#dev-embed-1"))
         assert app.focused is not None
         assert app.focused.id == "cmd-apply"
 
