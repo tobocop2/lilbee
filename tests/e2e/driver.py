@@ -556,6 +556,10 @@ def evidence_problem(step: Step, before: str, screen: str) -> str:
 
     `before` is the screen that the keys were sent to. The screens between several keys belong
     to the step, so such a step also waits for all of its expectations.
+
+    Accepted limits: a text that leaves by its own timer counts as gone through the keys, an
+    error that shows after the settled screen is not seen by its step, and a screen that is
+    slower than the timeout fails a step that is right.
     """
     if loading := loading_problem(step, screen):
         return loading
@@ -822,15 +826,14 @@ class Run:
             raise self.fail(index, problems)
 
     def screen_before_keys(self, index: int, step: Step) -> str:
-        """The screen to type into: one with no loading mark, holding the text that is to leave."""
-        deadline = time.monotonic() + step.timeout
-        screen = self.tui.screen()
-        while step.keys and (problem := loading_problem(step, screen)):
-            if time.monotonic() >= deadline:
-                self.write(index, "screen.txt", screen)
-                raise self.fail(index, [f"{problem} before the keys after {step.timeout:g} s"])
-            time.sleep(POLL_PAUSE)
-            screen = self.tui.screen()
+        """The settled screen to type into: no loading mark, and the text that is to leave."""
+        if not step.keys:
+            return self.tui.screen()
+        try:
+            screen = self.tui.wait_until(partial(loading_problem, step), step.timeout)
+        except StepFailure as exc:
+            self.write(index, "screen.txt", str(exc))
+            raise self.fail(index, [f"before the keys, {str(exc).splitlines()[0]}"]) from exc
         if step.until_gone and step.until_gone not in screen:
             self.write(index, "screen.txt", screen)
             problem = f"{step.until_gone!r} is not on the screen before the keys"

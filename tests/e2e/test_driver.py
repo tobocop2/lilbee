@@ -465,6 +465,7 @@ def test_a_key_step_judges_the_screen_that_its_key_made() -> None:
 @pytest.mark.parametrize(
     "before",
     [
+        pytest.param(("tabs", "tabs row"), id="caught-while-it-draws"),
         pytest.param(("tabs loading…", "tabs loading…", "tabs row"), id="caught-while-it-loads"),
     ],
 )
@@ -486,6 +487,12 @@ def test_a_key_step_fails_on_a_forbidden_text_that_shows_and_leaves() -> None:
         _run_keys(step, ("menu",), ("error", "saved"))
 
 
+def test_a_step_with_no_key_does_not_wait_before_it_reads() -> None:
+    step = Step(kind=StepKind.TUI, wait_for="rows", timeout=1)
+    terminal = FrameTerminal("rows loading…", "rows")
+    assert driver.Run.screen_before_keys(_stub_run(terminal), 1, step) == "rows loading…"
+
+
 def test_keys_are_not_typed_into_a_screen_with_a_loading_mark() -> None:
     terminal = FrameTerminal("rows loading…", "rows loading…", "rows")
     step = Step(kind=StepKind.TUI, keys=("Enter",), wait_for="done", timeout=10)
@@ -497,7 +504,7 @@ def test_keys_are_not_typed_into_a_screen_with_a_loading_mark() -> None:
     [
         pytest.param(
             Step(kind=StepKind.TUI, keys=("Enter",), wait_for="rows", timeout=1),
-            "'loading…' is still on the screen before the keys",
+            "before the keys, 'loading…' is still on the screen after 1 s",
             id="still-loading",
         ),
         pytest.param(
