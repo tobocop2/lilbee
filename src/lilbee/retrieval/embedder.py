@@ -11,6 +11,7 @@ from lilbee.core.vectors import Vector
 from lilbee.modelhub.install_state import InstallState, install_state
 from lilbee.modelhub.registry import ModelRegistry
 from lilbee.providers.base import EmbeddingOverflowError, LLMProvider, ProviderError
+from lilbee.providers.local_servers import local_server_for_key
 from lilbee.providers.model_ref import ProviderModelRef, listing_contains, parse_model_ref
 from lilbee.providers.truncation import note_char_cut
 from lilbee.retrieval.embedding_profiles import EmbeddingProfile, resolve_embedding_profile
@@ -21,7 +22,7 @@ log = logging.getLogger(__name__)
 
 def _remote_sees_model(ref: ProviderModelRef, provider: LLMProvider) -> bool:
     try:
-        available = provider.list_models()
+        available = provider.list_models(server=local_server_for_key(ref.provider))
     except Exception:
         log.debug("provider list_models failed during availability check", exc_info=True)
         return False

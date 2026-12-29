@@ -111,7 +111,16 @@ class TestMatchingRef:
         assert matching_ref(_CHAT_TYPED, [_CHAT_REF, _CHAT_TYPED]) == _CHAT_TYPED
         assert matching_ref("ACME" + _CHAT_REF[4:], [_CHAT_TYPED, _CHAT_REF]) == _CHAT_REF
 
-    def test_a_provider_ref_matches_only_as_written(self) -> None:
+    def test_an_ollama_ref_matches_in_any_letter_case(self) -> None:
+        listed = "ollama/Team-Model:V1"
+        refs = [listed, "ollama/plain:latest", "lm_studio/team-model:v1", "team-model:v1"]
+        assert matching_listed_ref("ollama/team-model:v1", refs) == listed
+        assert matching_listed_ref("ollama/Plain", refs) == "ollama/plain:latest"
+        assert matching_listed_ref("ollama/team model:v1", refs) is None
+        assert matching_listed_ref("ollama/team-model:v1", refs[1:]) is None
+        assert matching_listed_ref("openai/GPT-4o", ["openai/gpt-4o"]) is None
+
+    def test_an_lm_studio_ref_matches_only_as_written(self) -> None:
         listed = "lm_studio/Acme/aurora.gguf"
         assert matching_listed_ref(listed, [listed]) == listed
         assert matching_listed_ref(listed.lower(), [listed]) is None

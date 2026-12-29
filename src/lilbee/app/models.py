@@ -342,13 +342,12 @@ def _collect_backend_entries() -> list[ModelEntry]:
         spec = local_server_for_label(remote.provider)
         return ModelSource(spec.key) if spec is not None else ModelSource.REMOTE
 
-    remote_by_name = {
-        rm.name: rm for rm in classify_all_remote_models(timeout=_BACKEND_LIST_TIMEOUT_S)
+    # Two servers can hold the same name.
+    held = {
+        (rm.name, rm.provider): rm
+        for rm in classify_all_remote_models(timeout=_BACKEND_LIST_TIMEOUT_S)
     }
-    return [
-        ModelEntry.from_backend(name, rm, _source(rm))
-        for name, rm in sorted(remote_by_name.items())
-    ]
+    return [ModelEntry.from_backend(rm.name, rm, _source(rm)) for _, rm in sorted(held.items())]
 
 
 def list_models_data(
@@ -465,8 +464,7 @@ def _held_on_server(ref: str, spec: LocalServerSpec) -> _Held:
     if listed is None:
         return _Held(None)
     parsed = parse_model_ref(ref)
-    fold = spec.ignores_name_case
-    row = next((m for m in listed if listing_contains(parsed, [m.name], fold=fold)), None)
+    row = next((m for m in listed if listing_contains(parsed, [m.name], fold=False)), None)
     return _Held(row is not None, row)
 
 

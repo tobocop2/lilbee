@@ -45,7 +45,7 @@ from lilbee.providers.base import (
     require_role_ref,
 )
 from lilbee.providers.key_check import provider_api_key_in_use
-from lilbee.providers.local_servers import local_server_for_key
+from lilbee.providers.local_servers import LocalServerSpec, local_server_for_key
 from lilbee.providers.local_servers.config_urls import (
     base_url_for,
     configured_local_servers,
@@ -437,14 +437,16 @@ class SdkLLMProvider(LLMProvider):
         """Hosted backends have no local OCR slots; the caller estimates."""
         return None
 
-    def list_models(self) -> list[str]:
-        """List models across every configured local server.
+    def list_models(self, *, server: LocalServerSpec | None = None) -> list[str]:
+        """List models across every configured local server, or of *server* alone.
 
         A single unreachable server is logged and skipped so its outage does not
         drop the models served by the other reachable servers.
         """
         names: list[str] = []
         for spec, base_url in configured_local_servers():
+            if server not in (None, spec):
+                continue
             try:
                 api_key = active_config().llm_api_key
                 names.extend(

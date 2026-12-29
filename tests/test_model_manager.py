@@ -1810,6 +1810,19 @@ class TestKnownModelCache:
         cache = KnownModelCache()
         assert cache.resolve("gemma4:26b") == "ollama/gemma4:26b"
 
+    @pytest.mark.parametrize("typed", ["ollama/Gemma4:26B", "Gemma4:26B"])
+    def test_resolve_takes_an_ollama_name_in_any_letter_case(self, monkeypatch, typed) -> None:
+        from lilbee.modelhub.model_manager.discovery import KnownModelCache
+
+        self._stub_compose(monkeypatch, remote=[("gemma4:26b", "Ollama")])
+        assert KnownModelCache().resolve(typed) == "ollama/gemma4:26b"
+
+    def test_resolve_takes_an_lm_studio_name_only_as_listed(self, monkeypatch) -> None:
+        from lilbee.modelhub.model_manager.discovery import KnownModelCache
+
+        self._stub_compose(monkeypatch, remote=[("gemma4", "LM Studio")])
+        assert KnownModelCache().resolve("lm_studio/Gemma4") is None
+
     def test_resolve_returns_none_when_unknown(self, monkeypatch) -> None:
         """A bare name with no matching cached entry surfaces as None."""
         from lilbee.modelhub.model_manager.discovery import KnownModelCache

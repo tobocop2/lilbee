@@ -35,3 +35,8 @@ class LocalServerSpec:
         if self.appends_latest_tag and ":" not in name:
             return f"{name}:latest"
         return name
+
+    def name_key(self, name: str) -> str:
+        """The form of *name* in which the server sees two names as the same model."""
+        name = self.normalize_name(name)
+        return name.lower() if self.ignores_name_case else name

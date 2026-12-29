@@ -340,6 +340,12 @@ class TestListModelsData:
         data = model_mod.list_models_data(source=ModelSource.OLLAMA)
         assert {e.source for e in data.models} == {"ollama"}
 
+    def test_a_name_that_two_servers_hold_is_listed_for_each(self) -> None:
+        both = [_remote("shared", "chat", provider=label) for label in ("Ollama", "LM Studio")]
+        with patch("lilbee.modelhub.model_manager.classify_all_remote_models", return_value=both):
+            data = model_mod.list_models_data(source=ModelSource.REMOTE)
+        assert [entry.name for entry in data.models] == ["lm_studio/shared", "ollama/shared"]
+
     def test_filter_source_lm_studio_empty_against_ollama_backend(
         self, fake_manager, native_manifests, with_remote_classify
     ):

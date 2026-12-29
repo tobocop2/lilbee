@@ -27,6 +27,7 @@ from lilbee.providers.factory import create_sdk_provider
 from lilbee.providers.fleet.binary import EngineSource
 from lilbee.providers.fleet.engines.choice import EngineAssignment, EngineName, NoEngineError
 from lilbee.providers.fleet.engines.llama_build import server_build
+from lilbee.providers.local_servers.spec import LocalServerSpec
 from lilbee.providers.model_ref import ProviderModelRef, parse_model_ref
 from lilbee.providers.roles import ROLE_REGISTRY, ChatModelAdopt, RoleState, WorkerRole
 from lilbee.providers.serving import (
@@ -343,8 +344,8 @@ class RoutingProvider(LLMProvider):
         """Delegate to the local fleet, but never build it just to size the fan-out."""
         return self._local.vision_slot_capacity() if self._local is not None else None
 
-    def list_models(self) -> list[str]:
-        """Return the union of native and SDK-visible models.
+    def list_models(self, *, server: LocalServerSpec | None = None) -> list[str]:
+        """Return the union of native and SDK-visible models, or the names *server* lists.
 
         Both halves are wrapped so an unreachable remote backend or a
         missing native registry does not mask the other. The native half reads
@@ -353,13 +354,14 @@ class RoutingProvider(LLMProvider):
         from lilbee.providers.fleet.provider import installed_model_refs
 
         native: set[str] = set()
-        with contextlib.suppress(Exception):
-            native = set(installed_model_refs())
+        if server is None:
+            with contextlib.suppress(Exception):
+                native = set(installed_model_refs())
         sdk = self._get_sdk_provider()
         if not sdk.available():
             return sorted(native)
         try:
-            remote = set(sdk.list_models())
+            remote = set(sdk.list_models(server=server))
         except Exception:
             return sorted(native)
         return sorted(native | remote)

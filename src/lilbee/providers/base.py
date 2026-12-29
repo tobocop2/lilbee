@@ -33,6 +33,7 @@ from lilbee.core.client_text import (
 from lilbee.core.health_warnings import HealthWarning
 from lilbee.core.vectors import Vector
 from lilbee.providers.fleet.redact import redact_output
+from lilbee.providers.local_servers.spec import LocalServerSpec
 from lilbee.providers.roles import RoleState, WorkerRole
 from lilbee.runtime.cancellation import CancelSignal
 
@@ -735,8 +736,8 @@ class LLMProvider(Protocol):
         """Fitted concurrent-OCR slots if the vision fleet is running, else None."""
         ...
 
-    def list_models(self) -> list[str]:
-        """List available model identifiers."""
+    def list_models(self, *, server: LocalServerSpec | None = None) -> list[str]:
+        """List available model identifiers, or with *server* the names it lists."""
         ...
 
     def list_chat_models(self, provider: str) -> list[str]:

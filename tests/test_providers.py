@@ -616,6 +616,19 @@ class TestRoutingProvider:
         assert result == ["local.gguf", "ollama/qwen3:8b"]
 
     @mock.patch("lilbee.providers.fleet.provider.installed_model_refs", return_value=["local.gguf"])
+    def test_list_models_of_one_server_holds_no_native_model(self, _refs: mock.MagicMock) -> None:
+        from lilbee.providers.local_servers import OLLAMA
+
+        rp = self._make_provider()
+        mock_sdk = mock.MagicMock()
+        mock_sdk.available.return_value = True
+        mock_sdk.list_models.return_value = ["qwen3:8b"]
+        rp._sdk_provider = mock_sdk
+
+        assert rp.list_models(server=OLLAMA) == ["qwen3:8b"]
+        mock_sdk.list_models.assert_called_once_with(server=OLLAMA)
+
+    @mock.patch("lilbee.providers.fleet.provider.installed_model_refs", return_value=["local.gguf"])
     def test_list_models_remote_error_returns_native_only(self, _refs: mock.MagicMock) -> None:
         """A failing SDK backend doesn't mask the native registry listing."""
         rp = self._make_provider()

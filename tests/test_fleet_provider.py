@@ -4331,6 +4331,7 @@ def test_pull_model_not_supported() -> None:
 
 def test_list_models_reads_registry() -> None:
     from lilbee.app.services import set_services
+    from lilbee.providers.local_servers import OLLAMA
 
     services = MagicMock()
     manifest_a, manifest_b = MagicMock(), MagicMock()
@@ -4338,6 +4339,7 @@ def test_list_models_reads_registry() -> None:
     services.registry.list_installed.return_value = [manifest_a, manifest_b]
     set_services(services)
     assert FleetProvider().list_models() == ["a/repo/a.gguf", "z/repo/b.gguf"]
+    assert FleetProvider().list_models(server=OLLAMA) == []
 
 
 def test_show_model_reads_gguf_headers(monkeypatch) -> None:

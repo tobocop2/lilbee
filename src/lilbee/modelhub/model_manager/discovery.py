@@ -313,8 +313,8 @@ class KnownModelCache:
     def resolve(self, model: str) -> str | None:
         """Resolve *model* to its canonical ref, or None if unknown.
 
-        Accepts the canonical ref with its repo in any letter case, an Ollama
-        ``name:tag`` shorthand, and the clean
+        Accepts the canonical ref with its repo in any letter case, the ref of a local
+        server by that server's own name rule, an Ollama ``name:tag`` shorthand, and the clean
         agent-facing id (:func:`agent_model_id`) an agent config pins in place of
         the full GGUF path, and an absolute path to a GGUF file on disk, which the
         fleet loads without a manifest. The clean id resolves only when exactly one known ref
@@ -329,9 +329,9 @@ class KnownModelCache:
         if install_state(model, get_services().registry) is InstallState.LOOSE_FILE:
             return model
         if "/" not in model and ":" in model:
-            prefixed = OLLAMA.qualify(model)
-            if prefixed in refs:
-                return prefixed
+            held = matching_listed_ref(OLLAMA.qualify(model), refs)
+            if held is not None:
+                return held
         aliased = [ref for ref in refs if agent_model_id(ref) == model]
         if len(aliased) == 1:
             return aliased[0]

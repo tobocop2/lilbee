@@ -68,7 +68,12 @@ from lilbee.modelhub.role_validator import MODEL_FIELD_TO_TASK, validate_model_t
 from lilbee.providers.added_servers import added_server_ref, server_refusal
 from lilbee.providers.fleet.engines.choice import NoEngineError
 from lilbee.providers.key_check import provider_key_status
-from lilbee.providers.local_servers import local_server_for_label
+from lilbee.providers.local_servers import (
+    LocalServerSpec,
+    canonical_local_ref,
+    local_server_for_key,
+    local_server_for_label,
+)
 from lilbee.providers.model_ref import (
     format_remote_ref,
     listing_contains,
@@ -239,7 +244,7 @@ def _resolve_via_available_repo(model: str, available: set[str]) -> str | None:
 
 
 def _resolve_via_parse(model: str, available: set[str]) -> str | None:
-    """Resolve a provider-prefixed ref against *available*.
+    """Resolve a hosted ref against *available*.
 
     The backend lists hosted models under bare names while selections carry the
     routing prefix. When the bare name is visible, return the prefixed ref so it
@@ -250,6 +255,32 @@ def _resolve_via_parse(model: str, available: set[str]) -> str | None:
     except ValueError:
         return None
     return model if listing_contains(parsed, available, fold=False) else None
+
+
+def _local_server_of(model: str) -> LocalServerSpec | None:
+    """The local server that *model* names, or None for any other model."""
+    try:
+        return local_server_for_key(parse_model_ref(model).provider)
+    except ValueError:
+        return None
+
+
+def _resolve_on_server(model: str, server: LocalServerSpec) -> str | None:
+    """The ref of *model* as *server* spells it, or None when it lists no such name."""
+    names = get_services().provider.list_models(server=server)
+    refs = {canonical_local_ref(server.normalize_name(name), server.key) for name in names}
+    return matching_listed_ref(model, refs)
+
+
+def _resolve_native_or_hosted(model: str) -> str | None:
+    """The installed or hosted form of *model*, or None when nothing holds it."""
+    available = set(get_services().provider.list_models())
+    return (
+        matching_listed_ref(model, available)
+        or _resolve_via_available_repo(model, available)
+        or _resolve_via_parse(model, available)
+        or _resolve_via_provider_key(model)
+    )
 
 
 def _resolve_via_provider_key(model: str) -> str | None:
@@ -282,15 +313,8 @@ def _require_model_available(model: str, role: WorkerRole = WorkerRole.CHAT) -> 
         if reason is not None:
             raise for_client(ValueError(f"Model '{model}' is not available: {reason}."))
         return model
-    available = set(get_services().provider.list_models())
-    held = matching_listed_ref(model, available)
-    if held is not None:
-        return held
-    hit = (
-        _resolve_via_available_repo(model, available)
-        or _resolve_via_parse(model, available)
-        or _resolve_via_provider_key(model)
-    )
+    server = _local_server_of(model)
+    hit = _resolve_on_server(model, server) if server else _resolve_native_or_hosted(model)
     if hit is None:
         raise not_available
     return hit

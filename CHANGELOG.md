@@ -34,6 +34,8 @@ With a proxy set, lilbee also skips it when it lists the models or reads the mod
 
 Model details no longer say that a model of Ollama, LM Studio or a hosted provider is installed when lilbee does not know it. A model that the server does not list shows as not installed. When the server cannot be asked, or the provider has no API key, `lilbee model show` prints `unknown` and JSON holds `null`.
 
+The lilbee server now takes the name of an Ollama model in any letter case, as Ollama does, when a client sends a chat or sets a model. `ollama/qwen3` with no tag means `ollama/qwen3:latest`. A model that you set must be on the server that its name gives: `ollama/NAME` no longer matches a model that only LM Studio holds. The list of models shows a name once for each server that holds it. LM Studio names must still match the listed name exactly.
+
 Removing a vision model while another model of the same repository downloads now keeps the shared projector file, which the download needs.
 
 A `HF_ENDPOINT` that is empty or not a web address, and a Hugging Face timeout below zero or too large, now give a message that names the setting.

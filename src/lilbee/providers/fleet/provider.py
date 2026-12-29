@@ -112,6 +112,7 @@ from lilbee.providers.fleet.swap_manager import (
     start_limit_s,
     stop_engine,
 )
+from lilbee.providers.local_servers.spec import LocalServerSpec
 from lilbee.providers.model_ref import parse_model_ref
 from lilbee.providers.reload_keys import FLEET_RELOAD_KEYS
 from lilbee.providers.roles import (
@@ -4870,9 +4871,9 @@ class FleetProvider:
             return False
         return serves(engine, WorkerRole.RERANK)
 
-    def list_models(self) -> list[str]:
-        """List installed models from the registry."""
-        return installed_model_refs()
+    def list_models(self, *, server: LocalServerSpec | None = None) -> list[str]:
+        """List installed models from the registry, which no *server* lists."""
+        return installed_model_refs() if server is None else []
 
     def list_chat_models(self, provider: str) -> list[str]:
         """The local engine has no frontier-provider catalog; always ``[]``."""

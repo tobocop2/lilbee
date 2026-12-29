@@ -103,7 +103,7 @@ class TestRestSetModelBoundary:
     @pytest.fixture
     def available(self, monkeypatch: pytest.MonkeyPatch) -> list[str]:
         listed = ["org/repo/f.gguf"]
-        services = SimpleNamespace(provider=SimpleNamespace(list_models=lambda: listed))
+        services = SimpleNamespace(provider=SimpleNamespace(list_models=lambda **_: listed))
         monkeypatch.setattr(handlers, "get_services", lambda: services)
         return listed
 
