@@ -9330,6 +9330,9 @@ def test_binding_logs_the_engine_and_the_pid_that_owns_it(
     )
     monkeypatch.setattr(planning_mod, "engine_build_id", lambda: "wheel:0.6.91")
     monkeypatch.setattr(planning_mod, "probed_devices", lambda engine: ())
+    monkeypatch.setattr(
+        planning_mod, "engine_backend", lambda engine: planning_mod.EngineBackend.UNKNOWN
+    )
 
     p = FleetProvider()
     with caplog.at_level("INFO", logger="lilbee.providers.fleet.planning"):
