@@ -159,8 +159,10 @@ async def test_the_screen_says_so_and_the_key_retries(get, text) -> None:
             await pilot.press("ctrl+y")
 
             assert await wait_until(pilot, lambda: get.called, timeout=30.0)
-            assert await wait_until(pilot, lambda: text not in shown(), timeout=30.0), shown()
-            assert msg.CATALOG_NO_MATCH.format(query="zebra") in shown()
+            # The old note leaves before the new one is on the screen.
+            no_match = msg.CATALOG_NO_MATCH.format(query="zebra")
+            assert await wait_until(pilot, lambda: no_match in shown(), timeout=30.0), shown()
+            assert text not in shown()
 
 
 @pytest.mark.parametrize("tab", ["1", "2"])
