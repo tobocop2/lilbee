@@ -431,6 +431,16 @@ def test_a_plain_name_is_not_rewritten(name: str) -> None:
     assert clean_value(name) == name
 
 
+def test_a_value_at_the_limit_is_kept_whole() -> None:
+    value = "a" * card_text._VALUE_CHARS
+    assert clean_value(value) == value
+
+
+def test_a_value_past_the_limit_is_cut_before_it_is_cleaned() -> None:
+    value = "a" * card_text._VALUE_CHARS
+    assert clean_value(value + "<img src=x>") == value
+
+
 def test_a_paragraph_of_a_hundred_links_is_shown_as_written() -> None:
     card = " ".join(f"[model {i}](https://example.org/{i})" for i in range(100))
     assert clean_card(card) == card

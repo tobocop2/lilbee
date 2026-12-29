@@ -58,6 +58,8 @@ _BLOCK_LIMIT = 600
 _LINE_LIMIT = 1000
 # A longer line stops the screen while it is wrapped and highlighted.
 _LINE_CHARS = 4000
+# A name or label is far shorter than this; the rest of a longer one is cut before cleaning.
+_VALUE_CHARS = 4000
 # The writer looks through a whole list for each item, back through every list before a
 # list, and through a whole block for each piece of text. It calls itself once for each
 # level. A card past these is written as plain text in a code block.
@@ -120,7 +122,7 @@ def clean_line(text: str) -> str:
 
 def clean_value(text: str) -> str:
     """A stranger's name or label as one line with nothing live or unseen."""
-    line = " ".join(_seen(text).split())
+    line = " ".join(_seen(text[:_VALUE_CHARS]).split())
     # A name is not Markdown: only one that holds a removed item is rewritten.
     return clean_line(line) if _holds_removed(drawing_parser().parse(line)) else line
 
