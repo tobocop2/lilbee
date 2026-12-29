@@ -499,7 +499,9 @@ closure. These rules exist because each one shipped a broken artifact once.
   can still move in the seconds between the check and the upload.
 - **A change of workflow files alone runs no shard.** `ci.yml` then runs lint, the shell job
   and the test files that read `.github`, which `make test-workflows` finds by a search. A
-  change of `ci.yml`, or of an action that a test job uses, runs everything.
+  change of `ci.yml` starts the jobs of the code and flake groups, not the engine build. A
+  change of an action that a test job uses starts the jobs of the code group, not the flake
+  check or the engine build.
 - **The release waits for CI of its commit.** `scripts/release_ci_passed.sh` waits for a
   queued or running `ci.yml` run of the commit, at most 240 minutes, and skips the release's
   own lint and test when it succeeds, linted and ran the test shards. A run that fails or is cancelled, or the
