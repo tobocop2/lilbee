@@ -17,10 +17,12 @@ the interpreter's thread states without the GIL. If a native call holds the GIL
 the worker hangs until the job's ``timeout-minutes``. The backstop dumps the
 stacks and ``_exit``\\s the worker so the run fails fast.
 
-Both timers guard a test from its setup to the start of its teardown, and
-only in the process that runs it. A failed setup or call stops pytest-timeout,
-so the backstop is armed again for the teardown of that test until its
-finalizers return, and the header it writes is cut from the file then.
+Both timers start at the setup of a test, only in the process that runs it.
+The backstop stops when the teardown starts. pytest-timeout still counts in the
+teardown of a test that passed, so the early dump stays armed until the
+finalizers of that test return. A failed setup or call stops pytest-timeout,
+so the early dump stops and the backstop is armed again for the teardown of
+that test, and the header it writes is cut from the file then.
 Under xdist the controller runs no test, so a run that stalls outside a
 test's window, for example while a session fixture tears down after the
 last test, hangs until ``timeout-minutes`` with every
@@ -352,10 +354,9 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
     faulthandler.dump_traceback_later(backstop, file=_dump_handle, exit=True)
 
 
-def _disarm_test(handle: TextIO) -> None:
-    """Cancel the test's timers and clear its dump unless the early dump fired."""
+def _disarm_early(handle: TextIO) -> None:
+    """Cancel the early dump and clear the dump file unless it fired."""
     global _early_timer
-    faulthandler.cancel_dump_traceback_later()
     if _early_timer is not None:
         _early_timer.cancel()
         _early_timer = None
@@ -380,9 +381,13 @@ def pytest_exception_interact(node: pytest.Item | pytest.Collector) -> None:
 def pytest_runtest_teardown(item: pytest.Item) -> Generator[None, None, None]:
     if _dump_handle is None:
         return (yield)
-    _disarm_test(_dump_handle)
+    faulthandler.cancel_dump_traceback_later()
     if not item.stash.get(_PHASE_FAILED, False):
-        return (yield)
+        try:
+            return (yield)
+        finally:
+            _disarm_early(_dump_handle)
+    _disarm_early(_dump_handle)
     # pytest-timeout and the faulthandler plugin stop at a failed phase, so only
     # the backstop guards the fixture finalizers of a failed test.
     before_header = _dump_handle.tell()

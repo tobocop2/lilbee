@@ -98,6 +98,11 @@ def wedged_teardown():
 def test_fails(wedged_teardown):
     assert False
 """
+# The test passes, so pytest-timeout still counts while its teardown never returns.
+_PASSED_THEN_WEDGED = _FAILED_THEN_WEDGED.replace("test_fails", "test_passes").replace(
+    "assert False", "assert True"
+)
+_PASSED_WITH_TEARDOWN = _PASSED_THEN_WEDGED.replace("threading.Event().wait()", "pass")
 # The setup blocks on an event that a child timer sets after the teardown window.
 _SLOW_SETUP_THEN_WEDGED = """
 import threading
@@ -122,7 +127,7 @@ def test_fails(wedged_teardown):
 _TEARDOWN_BACKSTOP_S = 2
 _FAILED_FAST = "def test_fails():\n    assert False\n"
 _PASSING_TEST = "def test_ok():\n    assert True\n"
-# The session ends after the failed test's teardown, slower than the backstop.
+# The session ends later than the timers of a test would fire after its teardown.
 _SLOW_SESSION_FINISH = f"""
 import time
 
@@ -405,6 +410,37 @@ def test_a_failed_test_does_not_arm_the_backstop_past_its_teardown(tmp_path: Pat
 
     assert result.returncode == 1, result.stdout + result.stderr
     assert "1 failed" in result.stdout
+    assert (dump_dir / "hang-master.txt").read_text(encoding="utf-8") == ""
+
+
+@pytest.mark.parametrize(
+    ("extra", "dump_name"),
+    [((), "hang-master.txt"), (("-n", "1"), "hang-gw0.txt")],
+    ids=["single-process", "xdist-worker"],
+)
+@pytest.mark.parametrize("method", [(), ("--timeout-method=thread",)], ids=["default", "thread"])
+def test_a_passed_test_whose_teardown_blocks_dumps_its_stacks_before_its_timeout(
+    tmp_path: Path, extra: tuple[str, ...], dump_name: str, method: tuple[str, ...]
+) -> None:
+    result, dump_dir = _run_pytest(tmp_path, _PASSED_THEN_WEDGED, *extra, *method)
+    log = result.stdout + result.stderr
+
+    # The backstop is longer than the limit of the child run, so pytest-timeout ended it.
+    assert _BACKSTOP_S > _RUN_LIMIT_S
+    assert result.returncode != 0
+    dump = (dump_dir / dump_name).read_text(encoding="utf-8")
+    for text in (log, dump):
+        assert f"test_passes still running after {_TEST_TIMEOUT_S * 0.75:.0f}s" in text
+        assert "in wedged_teardown" in text
+
+
+def test_a_passed_test_leaves_no_timer_past_its_teardown(tmp_path: Path) -> None:
+    (tmp_path / "conftest.py").write_text(_SLOW_SESSION_FINISH, encoding="utf-8")
+    assert _TEARDOWN_BACKSTOP_S * 2 > _TEST_TIMEOUT_S * 0.75
+    result, dump_dir = _run_pytest(tmp_path, _PASSED_WITH_TEARDOWN)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "still running after" not in result.stdout + result.stderr
     assert (dump_dir / "hang-master.txt").read_text(encoding="utf-8") == ""
 
 
