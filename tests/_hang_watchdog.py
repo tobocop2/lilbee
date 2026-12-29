@@ -28,8 +28,10 @@ test's window, for example while a session fixture tears down after the
 last test, hangs until ``timeout-minutes`` with every
 dump file empty. The controller therefore re-arms a stall timer on every test
 report it receives. When no report arrives for ``_STALL_FACTOR`` times the
-backstop, it signals each worker to dump its stacks to its own file, then
-dumps its own stacks and ``_exit``\\s, so the run fails with every stack.
+backstop, it signals each worker to dump its stacks to
+``hang-stall-<workerid>.txt``, then dumps its own stacks and ``_exit``\\s, so the
+run fails with every stack. No test clears that file: a stalled test that ends
+after the signal clears only its own dump file.
 The first test report starts that timer, so a slow collection is not a stall.
 
 ``LILBEE_TEST_HANG_TEARDOWN_S`` sets the window for that teardown backstop.
@@ -85,6 +87,8 @@ _DUMP_DIRNAME = "hang-dumps"
 # The open dump-file handle. faulthandler writes to its raw fd from a C thread,
 # so it must outlive every test; keep a module reference so it is not closed.
 _dump_handle: TextIO | None = None
+# A worker's file for the dump on the controller's signal.
+_stall_handle: TextIO | None = None
 _timeout_s = 0.0
 _teardown_s = 0.0
 _early_timer: threading.Timer | None = None
@@ -244,7 +248,7 @@ def _run_dump_dir(config: pytest.Config) -> Path:
 # Last, so that pytest's temp folder plugin is configured first.
 @pytest.hookimpl(trylast=True)
 def pytest_configure(config: pytest.Config) -> None:
-    global _dump_handle, _timeout_s, _teardown_s
+    global _dump_handle, _stall_handle, _timeout_s, _teardown_s
     raw = os.environ.get(_ENV_SECONDS, "").strip()
     _timeout_s = float(raw) if raw else 0.0
     if _timeout_s <= 0:
@@ -257,7 +261,9 @@ def pytest_configure(config: pytest.Config) -> None:
     # One file per worker: xdist workers share a rootdir but not a process.
     _dump_handle = (dump_dir / f"hang-{_worker_id(config)}.txt").open("w")
     if hasattr(config, "workerinput") and _WORKER_DUMP_SIGNAL is not None:
-        faulthandler.register(_WORKER_DUMP_SIGNAL, file=_dump_handle, all_threads=True)
+        stall_dump = dump_dir / f"hang-stall-{_worker_id(config)}.txt"
+        _stall_handle = stall_dump.open("w", encoding="utf-8")
+        faulthandler.register(_WORKER_DUMP_SIGNAL, file=_stall_handle, all_threads=True)
 
 
 def pytest_report_header(config: pytest.Config) -> str | None:
@@ -402,11 +408,13 @@ def pytest_runtest_teardown(item: pytest.Item) -> Generator[None, None, None]:
 
 
 def pytest_unconfigure(config: pytest.Config) -> None:
-    global _dump_handle
+    global _dump_handle, _stall_handle
     if _dump_handle is not None:
         _cancel_stall()
         faulthandler.cancel_dump_traceback_later()
-        if hasattr(config, "workerinput") and _WORKER_DUMP_SIGNAL is not None:
+        if _stall_handle is not None and _WORKER_DUMP_SIGNAL is not None:
             faulthandler.unregister(_WORKER_DUMP_SIGNAL)
+            _stall_handle.close()
+            _stall_handle = None
         _dump_handle.close()
         _dump_handle = None

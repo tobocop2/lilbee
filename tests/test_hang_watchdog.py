@@ -71,7 +71,25 @@ def slow_to_close():
 def test_last(slow_to_close):
     pass
 """
+_STALLED_TEARDOWN_OF_A_FAILED_TEST = _STALLED_TEARDOWN.replace("    pass", "    assert False")
+# The run goes on after each signal, so later tests clear their own dump file.
+# pthread_kill keeps the GIL and raise_signal does not. A dump that walks the stack of a
+# thread that runs meanwhile can crash the worker.
+_SIGNALLED_TWICE = """
+import signal
+import threading
+
+
+def test_first():
+    signal.pthread_kill(threading.get_ident(), signal.SIGUSR1)
+
+
+def test_second():
+    signal.pthread_kill(threading.get_ident(), signal.SIGUSR1)
+"""
 _STALL_BACKSTOP_S = 1
+# A worker whose teardown was released ends within this time.
+_WORKER_EXIT_S = 30
 # The controller stall limit of the slow collection test is 4 x 2 s, and it exits 5 s later.
 _SLOW_COLLECTION_BACKSTOP_S = 2
 # The worker collects for longer than the controller's stall limit and its exit grace.
@@ -135,6 +153,9 @@ import time
 def pytest_sessionfinish(session):
     time.sleep({_TEARDOWN_BACKSTOP_S * 2})
 """
+
+# Windows has no signal to make a worker dump, so a worker opens no file for it there.
+_STALL_DUMPS: set[str] = set() if sys.platform == "win32" else {"hang-stall-gw0.txt"}
 
 
 def _child_run(
@@ -303,7 +324,7 @@ def test_a_stalled_run_past_its_limit_fails_the_stall_test(
     monkeypatch.setattr(sys.modules[__name__], "_RUN_LIMIT_S", 3)
 
     with pytest.raises(pytest.fail.Exception, match="did not end within 3s"):
-        test_a_stall_outside_any_test_ends_the_run_with_every_stack(tmp_path)
+        test_a_stall_outside_any_test_ends_the_run_with_every_stack(tmp_path, _STALLED_TEARDOWN)
 
 
 def test_a_test_with_a_longer_timeout_of_its_own_outlives_the_backstop(tmp_path: Path) -> None:
@@ -452,10 +473,24 @@ def test_quiet_test_leaves_no_dump(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no signal to make a worker dump")
-def test_a_stall_outside_any_test_ends_the_run_with_every_stack(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "source",
+    [_STALLED_TEARDOWN, _STALLED_TEARDOWN_OF_A_FAILED_TEST],
+    ids=["passed-test", "failed-test"],
+)
+def test_a_stall_outside_any_test_ends_the_run_with_every_stack(
+    tmp_path: Path, source: str
+) -> None:
     os.mkfifo(tmp_path / "release")
     command, env, dump_dir = _child_run(
-        tmp_path, _STALLED_TEARDOWN, "-n", "1", "--timeout=0", backstop_s=_STALL_BACKSTOP_S
+        tmp_path,
+        source,
+        "-n",
+        "1",
+        "--timeout=0",
+        backstop_s=_STALL_BACKSTOP_S,
+        # The teardown backstop of a failed test must not end the worker first.
+        teardown_s=_BACKSTOP_S,
     )
     with (tmp_path / "run.log").open("w", encoding="utf-8") as log:
         child = subprocess.Popen(
@@ -465,7 +500,7 @@ def test_a_stall_outside_any_test_ends_the_run_with_every_stack(tmp_path: Path) 
             # The worker is still blocked, so the run ends only if the controller exits itself.
             # pytest-timeout ends a controller that never exits.
             returncode = child.wait(timeout=_RUN_LIMIT_S)
-            entered = (tmp_path / "entered").exists()
+            worker = psutil.Process(int((tmp_path / "entered").read_text(encoding="utf-8")))
         except subprocess.TimeoutExpired:
             _kill_tree(child)
             pytest.fail(f"the child run did not end within {_RUN_LIMIT_S}s")
@@ -473,17 +508,35 @@ def test_a_stall_outside_any_test_ends_the_run_with_every_stack(tmp_path: Path) 
             _release_stalled_worker(tmp_path / "release")
             child.wait()
 
+    # The released teardown clears the test's own dump file, and the stacks must outlast it.
+    worker.wait(timeout=_WORKER_EXIT_S)
     assert returncode != 0
-    assert entered
     controller = (dump_dir / "hang-master.txt").read_text(encoding="utf-8")
     assert "no test report for 4s after test_case.py::test_last (call)" in controller
     # The main thread waits in the xdist loop and a second thread reads the worker pipe.
     assert "loop_once" in controller
     assert "_thread_receiver" in controller
-    worker = (dump_dir / "hang-gw0.txt").read_text(encoding="utf-8")
-    assert "slow_to_close" in worker
+    stacks = "".join(f.read_text(encoding="utf-8") for f in dump_dir.glob("hang-*gw0.txt"))
+    assert "slow_to_close" in stacks
     # A dump of the current thread alone would miss the thread parked beside it.
-    assert "parked_sibling_wait" in worker
+    assert "parked_sibling_wait" in stacks
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no signal to make a worker dump")
+def test_a_worker_keeps_each_stall_dump_of_its_run_and_none_of_an_earlier_run(
+    tmp_path: Path,
+) -> None:
+    dump = tmp_path / "dumps" / "hang-stall-gw0.txt"
+    dump.parent.mkdir()
+    dump.write_text("stacks of an earlier run\n", encoding="utf-8")
+
+    result, _dump_dir = _run_pytest(tmp_path, _SIGNALLED_TWICE, "-n", "1")
+
+    assert "2 passed" in result.stdout, result.stdout + result.stderr
+    text = dump.read_text(encoding="utf-8")
+    assert "in test_first" in text
+    assert "in test_second" in text
+    assert "earlier run" not in text
 
 
 def _release_stalled_worker(fifo: Path) -> None:
@@ -517,7 +570,7 @@ def test_a_collection_slower_than_the_stall_limit_does_not_end_the_run(tmp_path:
 
 @pytest.mark.parametrize(
     ("extra", "dump_names"),
-    [((), {"hang-master.txt"}), (("-n", "1"), {"hang-master.txt", "hang-gw0.txt"})],
+    [((), {"hang-master.txt"}), (("-n", "1"), {"hang-master.txt", "hang-gw0.txt"} | _STALL_DUMPS)],
     ids=["single-process", "xdist-worker"],
 )
 def test_a_run_that_a_test_starts_writes_its_dumps_in_its_own_temp_folder(
