@@ -9,6 +9,7 @@ from pathlib import Path
 from lilbee.catalog import runnable
 from lilbee.catalog.download import RetryCallback
 from lilbee.catalog.download_progress import ProgressCallback
+from lilbee.core.client_text import ClientFacing
 from lilbee.core.config import active_config
 from lilbee.core.health_warnings import HealthWarning, WarningCode
 from lilbee.core.security import FileLockUnavailableError, file_lock
@@ -51,7 +52,7 @@ _VULKAN_LOADER_ADVICE = {
 }
 
 
-class PackNotPublishedError(Exception):
+class PackNotPublishedError(ClientFacing, Exception):
     """No pack of the llama.cpp engine is listed for this computer."""
 
 

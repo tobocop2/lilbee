@@ -14,6 +14,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, cast
 
+from lilbee.core.client_text import for_client
 from lilbee.core.file_replace import replace_past_sharing_refusal
 from lilbee.core.security import sibling_temp_path
 from lilbee.data.extract.document import _title_scope, chunk_and_embed_pages
@@ -50,7 +51,9 @@ def decode_format(value: str) -> DatasetFormat:
     try:
         return DatasetFormat(value)
     except ValueError:
-        raise ValueError(f"Unsupported format: {value!r} (expected parquet or jsonl)") from None
+        raise for_client(
+            ValueError(f"Unsupported format: {value!r} (expected parquet or jsonl)")
+        ) from None
 
 
 def resolve_format(value: str, path: Path) -> DatasetFormat:
@@ -65,8 +68,8 @@ def resolve_format(value: str, path: Path) -> DatasetFormat:
     try:
         return DatasetFormat(suffix)
     except ValueError:
-        raise ValueError(
-            f"Could not infer format from '{path.name}'; use a .parquet or .jsonl path"
+        raise for_client(
+            ValueError(f"Could not infer format from '{path.name}'; use a .parquet or .jsonl path")
         ) from None
 
 
@@ -125,7 +128,9 @@ class PageStream:
         import pyarrow as pa
 
         if self._reader_taken:
-            raise RuntimeError("The page stream was already read; build a new one to read it again")
+            raise for_client(
+                RuntimeError("The page stream was already read; build a new one to read it again")
+            )
         self._reader_taken = True
         return pa.RecordBatchReader.from_batches(self.schema, self._record_batches())
 
@@ -372,7 +377,9 @@ def _coerce_row(raw: dict) -> PageTextRecord:
             content_type=str(raw.get("content_type", "")),
         )
     except (KeyError, TypeError, ValueError):
-        raise ValueError("Dataset row is missing required source/page/text fields") from None
+        raise for_client(
+            ValueError("Dataset row is missing required source/page/text fields")
+        ) from None
     if raw.get("title") is not None:
         row["title"] = str(raw["title"])
     if raw.get("authors") is not None:
@@ -413,7 +420,7 @@ def deserialize_dataset(data: bytes, fmt: DatasetFormat) -> list[PageTextRecord]
 def load_page_dataset(path: Path, fmt: DatasetFormat) -> list[PageTextRecord]:
     """Read a per-page text dataset back from disk."""
     if not path.exists():
-        raise ValueError(f"Dataset not found: {path}")
+        raise for_client(ValueError(f"Dataset not found: {path}"))
     return deserialize_dataset(path.read_bytes(), fmt)
 
 

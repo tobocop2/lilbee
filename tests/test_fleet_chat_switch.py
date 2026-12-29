@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from lilbee.core.client_text import for_client
 from lilbee.core.config import active_config, cfg, config_scope
 from lilbee.core.config.context import request_config_scope
 from lilbee.core.config.model import Config, published_config
@@ -80,8 +81,8 @@ class _Fleet:
             client = self.clients.setdefault(model, _client_for(model))
             client.healthy = model != BROKEN
             if model == BROKEN:
-                p._warm_errors[WorkerRole.CHAT] = ProviderError(
-                    "unknown model architecture: 'nope'"
+                p._warm_errors[WorkerRole.CHAT] = for_client(
+                    ProviderError("unknown model architecture: 'nope'")
                 )
             p._clients[WorkerRole.CHAT] = [client]
             p._launches[self.group] = (_fake_launch(WorkerRole.CHAT, model=model),)

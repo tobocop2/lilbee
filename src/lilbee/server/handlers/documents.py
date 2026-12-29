@@ -13,6 +13,7 @@ from litestar.status_codes import HTTP_409_CONFLICT
 from lilbee.app.cited_source import cited_source_path_checked
 from lilbee.app.services import get_services
 from lilbee.app.titles import stored_web_titles
+from lilbee.core.client_text import client_text, for_client
 from lilbee.data.store import DOCUMENTS_PAGE_DEFAULT, failed_pages
 from lilbee.server.models import (
     DocumentInfo,
@@ -83,7 +84,7 @@ async def delete_documents(names: list[str]) -> DocumentRemoveResponse:
     try:
         result = await asyncio.to_thread(remove_documents_durably, names)
     except LIBRARY_REFUSALS as exc:
-        raise ClientException(detail=str(exc), status_code=HTTP_409_CONFLICT) from exc
+        raise ClientException(detail=client_text(exc), status_code=HTTP_409_CONFLICT) from exc
     return DocumentRemoveResponse(removed=result.removed, not_found=result.not_found)
 
 
@@ -140,15 +141,15 @@ async def get_source_content(
 def _get_source_content_sync(source: str, raw: bool) -> SourceContentResponse | tuple[bytes, str]:
     """Blocking body of :func:`get_source_content`: path validation + file read."""
     if not source or not source.strip():
-        raise ValueError("source must not be empty")
+        raise for_client(ValueError("source must not be empty"))
     resolved = cited_source_path_checked(source)
     if resolved is None:
-        raise ValueError(f"source path escapes its root: {source}")
+        raise for_client(ValueError(f"source path escapes its root: {source}"))
     if not resolved.is_file():
         # Imported sources have no file on disk; their text lives in the page-text store.
         markdown = _imported_source_markdown(source)
         if markdown is None:
-            raise FileNotFoundError(source)
+            raise for_client(FileNotFoundError(source))
         if raw:
             return markdown.encode("utf-8"), "text/markdown"
         return SourceContentResponse(

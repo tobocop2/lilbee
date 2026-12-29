@@ -1,6 +1,7 @@
 """The MCP analyze tools: the run and hiding the tip, behind mcp_profiles_enabled."""
 
 import asyncio
+import errno
 import threading
 import tomllib
 from pathlib import Path
@@ -10,6 +11,7 @@ import pytest
 from lilbee.app import analyze as analyze_mod
 from lilbee.app import services as svc_mod
 from lilbee.app.profiles import MCP_PROFILES_DISABLED_HINT
+from lilbee.core.client_text import UNEXPECTED_FAILURE_MESSAGE
 from lilbee.core.config import cfg
 from lilbee.core.profile_files import PROFILES_DIRNAME, ProfileFolder
 from lilbee.core.project_state import STATE_FILE_NAME, read_state
@@ -123,11 +125,16 @@ async def test_a_missing_folder_is_an_error(monkeypatch, tmp_path):
 
 async def test_a_failed_write_returns_the_shared_message(notes, monkeypatch):
     def _refuse(*args, **kwargs):
-        raise OSError("read-only")
+        raise PermissionError(errno.EACCES, "Permission denied", "/x/mine.toml")
 
     monkeypatch.setattr(analyze_mod, "save_recommended", _refuse)
     result = await analyze(directory=str(notes), save="X")
-    assert result == {"error": "Could not save the change: read-only"}
+    assert result == {
+        "error": (
+            "Could not save the change to mine.toml: Permission denied. "
+            "Check the server logs for details."
+        )
+    }
 
 
 async def test_an_agent_that_cancels_stops_the_run(monkeypatch, notes):
@@ -158,10 +165,15 @@ def test_dismiss_hides_the_tip_and_returns_the_state():
 
 def test_a_failed_dismiss_returns_the_shared_message(monkeypatch):
     def _refuse(root: Path) -> None:
-        raise OSError("read-only")
+        raise PermissionError(errno.EACCES, "Permission denied", "/x/mine.toml")
 
     monkeypatch.setattr("lilbee.mcp_server.hide_tip", _refuse)
-    assert analyze_dismiss() == {"error": "Could not save the change: read-only"}
+    assert analyze_dismiss() == {
+        "error": (
+            "Could not save the change to mine.toml: Permission denied. "
+            "Check the server logs for details."
+        )
+    }
 
 
 async def test_each_tool_refuses_once_the_setting_is_off(notes):
@@ -185,3 +197,17 @@ async def test_the_tools_are_off_the_wire_by_default_and_on_when_enabled():
         "save",
         "target",
     }
+
+
+async def test_the_failure_list_holds_no_path_and_no_extractor_text(monkeypatch, tmp_path):
+    folder = tmp_path / "broken"
+    folder.mkdir()
+    (folder / "bad.pdf").write_bytes(b"%PDF-1.4 not a pdf")
+    error = RuntimeError(f"cannot parse {folder}/bad.pdf at offset 9")
+
+    async def refuse(items, _config):
+        return [error for _ in items]
+
+    monkeypatch.setattr("lilbee.data.analyze.aextract_batch", refuse)
+    [failure] = (await analyze(directory=str(folder)))["failed"]
+    assert failure == {"file": "bad.pdf", "error": UNEXPECTED_FAILURE_MESSAGE}

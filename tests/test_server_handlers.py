@@ -6,6 +6,7 @@ import json
 import logging
 import threading
 from dataclasses import replace
+from pathlib import Path
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
@@ -15,12 +16,13 @@ from conftest import PICKS_CHAT, PICKS_EMBEDDING, PICKS_RERANK
 from lilbee.app.ingest import RegisterResult
 from lilbee.app.services import set_services
 from lilbee.catalog.header_probe import ExpertLayout
+from lilbee.core.client_text import UNEXPECTED_FAILURE_MESSAGE, for_client
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import ChatMode, OcrMode
 from lilbee.data.ingest import SyncResult
 from lilbee.data.store import FailedPage, SearchChunk, SourceType
 from lilbee.providers.base import ProviderError, ProviderErrorKind, ReasoningDelta
-from lilbee.retrieval.query.searcher import RagContext, SearchReport
+from lilbee.retrieval.query.searcher import AskResult, RagContext, SearchReport
 from lilbee.retrieval.reasoning import REASONING_EXHAUSTED_NOTICE, StreamToken
 from lilbee.runtime.hardware import FitBudget
 from lilbee.runtime.progress import OcrBackendUsed, SseErrorCode
@@ -96,7 +98,7 @@ def mock_svc():
 
     searcher = MagicMock()
     searcher.search_report.return_value = SearchReport([])
-    searcher.ask_raw.return_value = MagicMock(answer="", sources=[])
+    searcher.ask_raw.return_value = AskResult(answer="", sources=[])
     searcher.build_rag_context.return_value = RagContext([], [], refused=True)
     # Default to the grounded retrieval path; mode/embedder tests flip these.
     searcher.skip_retrieval.return_value = False
@@ -1143,10 +1145,12 @@ class TestAskStream:
         # A ProviderError already carries a user-facing message (rate limit,
         # bad key, ...); it must reach the client, not collapse to "Internal error".
         mock_svc.searcher.build_rag_context.return_value = _rag_return()
-        mock_svc.provider.chat.side_effect = ProviderError(
-            "gemini/m is rate-limited or out of quota. That's a limit on your "
-            "provider API key, not a lilbee problem.",
-            kind=ProviderErrorKind.RATE_LIMIT,
+        mock_svc.provider.chat.side_effect = for_client(
+            ProviderError(
+                "gemini/m is rate-limited or out of quota. That's a limit on your "
+                "provider API key, not a lilbee problem.",
+                kind=ProviderErrorKind.RATE_LIMIT,
+            )
         )
         events = [e async for e in handlers.ask_stream("question")]
 
@@ -1162,8 +1166,8 @@ class TestAskStream:
     async def test_a_missing_engine_reaches_the_stream_client_with_its_own_code(self, mock_svc):
         mock_svc.searcher.build_rag_context.return_value = _rag_return()
         text = "llama-server binary not found. Install it with lilbee engine install."
-        mock_svc.provider.chat.side_effect = ProviderError(
-            text, kind=ProviderErrorKind.ENGINE_MISSING
+        mock_svc.provider.chat.side_effect = for_client(
+            ProviderError(text, kind=ProviderErrorKind.ENGINE_MISSING)
         )
         events = [e async for e in handlers.ask_stream("question")]
 
@@ -1176,7 +1180,7 @@ class TestAskStream:
     async def test_unclassified_provider_error_has_message_but_no_code(self, mock_svc):
         # An UNKNOWN-kind ProviderError still surfaces its message, with no code.
         mock_svc.searcher.build_rag_context.return_value = _rag_return()
-        mock_svc.provider.chat.side_effect = ProviderError("Chat failed: something odd")
+        mock_svc.provider.chat.side_effect = for_client(ProviderError("Chat failed: something odd"))
         events = [e async for e in handlers.ask_stream("question")]
 
         error_events = [e for e in events if e and e.startswith("event: error")]
@@ -1187,9 +1191,11 @@ class TestAskStream:
 
     async def test_oom_load_error_yields_structured_code(self, mock_svc):
         mock_svc.searcher.build_rag_context.return_value = _rag_return()
-        mock_svc.provider.chat.side_effect = ValueError(
-            "Failed to load Qwen3-4B (2.4 GB) with n_ctx=4096. "
-            "Host has 1.2 GB free RAM. Try a smaller model."
+        mock_svc.provider.chat.side_effect = for_client(
+            ValueError(
+                "Failed to load Qwen3-4B (2.4 GB) with n_ctx=4096. "
+                "Host has 1.2 GB free RAM. Try a smaller model."
+            )
         )
         events = [e async for e in handlers.ask_stream("question")]
 
@@ -2037,9 +2043,11 @@ class TestChatStream:
 
         def _erroring_stream(_req):
             async def _gen():
-                raise ProviderError(
-                    "gemini/m rejected your API key.",
-                    kind=ProviderErrorKind.AUTH,
+                raise for_client(
+                    ProviderError(
+                        "gemini/m rejected your API key.",
+                        kind=ProviderErrorKind.AUTH,
+                    )
                 )
                 yield  # pragma: no cover
 
@@ -2480,7 +2488,7 @@ class TestAddFiles:
         error_events = [e for e in events if e.startswith("event: error")]
         done_events = [e for e in events if e.startswith("event: done")]
         assert len(error_events) == 1
-        assert "sync blew up" in error_events[0]
+        assert UNEXPECTED_FAILURE_MESSAGE in error_events[0]
         # No done event when the task failed.
         assert done_events == []
 
@@ -2648,7 +2656,7 @@ class TestSyncStreamDoneDelivery:
         error_events = [e for e in events if e.startswith("event: error")]
         done_events = [e for e in events if e.startswith("event: done")]
         assert len(error_events) == 1
-        assert "boom" in error_events[0]
+        assert UNEXPECTED_FAILURE_MESSAGE in error_events[0]
         # No done frame should be emitted when sync failed.
         assert done_events == []
 
@@ -2656,9 +2664,11 @@ class TestSyncStreamDoneDelivery:
         """A ProviderError from the rebuild reaches the stream as an error frame with its text."""
         from lilbee.providers.base import ProviderError, ProviderErrorKind
 
-        refused = ProviderError(
-            "The embedding model is not available. Nothing was rebuilt.",
-            kind=ProviderErrorKind.NOT_FOUND,
+        refused = for_client(
+            ProviderError(
+                "The embedding model is not available. Nothing was rebuilt.",
+                kind=ProviderErrorKind.NOT_FOUND,
+            )
         )
         with patch("lilbee.data.ingest.sync", new_callable=AsyncMock, side_effect=refused):
             events = [e async for e in handlers.sync_stream(force_rebuild=True)]
@@ -5366,9 +5376,11 @@ class TestModelsDelete:
         with (
             patch(
                 "lilbee.app.models.remove_model_data",
-                side_effect=ValueError(
-                    "lilbee runs Ollama models but doesn't remove them. "
-                    "Manage them in Ollama instead."
+                side_effect=for_client(
+                    ValueError(
+                        "lilbee runs Ollama models but doesn't remove them. "
+                        "Manage them in Ollama instead."
+                    )
                 ),
             ),
             pytest.raises(HTTPException) as exc_info,
@@ -6209,7 +6221,7 @@ class TestCrawlStream:
         events = []
         async for event in handlers.crawl_stream("https://example.com"):
             events.append(event)
-        assert any("error" in e and "network fail" in e for e in events)
+        assert any("error" in e and UNEXPECTED_FAILURE_MESSAGE in e for e in events)
 
     @patch("lilbee.crawler.crawl_and_save")
     async def test_cancel_stops_crawl(self, mock_crawl, caplog):
@@ -6337,9 +6349,11 @@ class TestClassifyStreamError:
         from lilbee.providers.base import ProviderError, ProviderErrorKind
         from lilbee.server.handlers.rag import _classify_stream_error
 
-        exc = ProviderError(
-            "Prompt of 9000 tokens exceeds 4096-token window of 'm'.",
-            kind=ProviderErrorKind.CONTEXT_OVERFLOW,
+        exc = for_client(
+            ProviderError(
+                "Prompt of 9000 tokens exceeds 4096-token window of 'm'.",
+                kind=ProviderErrorKind.CONTEXT_OVERFLOW,
+            )
         )
         code, msg = _classify_stream_error(exc)
         assert code == "context_length_exceeded"
@@ -6375,10 +6389,12 @@ class TestClassifyStreamError:
         from lilbee.providers.base import ProviderError, ProviderErrorKind
         from lilbee.server.handlers.rag import _classify_stream_error
 
-        exc = ProviderError(
-            "Model 'nomic-ai/embed/embed.gguf' is not installed. "
-            "Run 'lilbee model pull nomic-ai/embed/embed.gguf' to download it.",
-            kind=ProviderErrorKind.NOT_FOUND,
+        exc = for_client(
+            ProviderError(
+                "Model 'nomic-ai/embed/embed.gguf' is not installed. "
+                "Run 'lilbee model pull nomic-ai/embed/embed.gguf' to download it.",
+                kind=ProviderErrorKind.NOT_FOUND,
+            )
         )
         code, msg = _classify_stream_error(exc)
         assert code == "model_not_found"
@@ -6389,7 +6405,9 @@ class TestClassifyStreamError:
         from lilbee.providers.base import ProviderError, ProviderErrorKind
         from lilbee.server.handlers.rag import _classify_stream_error
 
-        exc = ProviderError("backend rejected your API key.", kind=ProviderErrorKind.AUTH)
+        exc = for_client(
+            ProviderError("backend rejected your API key.", kind=ProviderErrorKind.AUTH)
+        )
         code, msg = _classify_stream_error(exc)
         assert code == "auth"
         assert "rejected your API key" in msg
@@ -6414,7 +6432,9 @@ class TestClassifyStreamError:
         from lilbee.providers.base import ProviderError, ProviderErrorKind
         from lilbee.server.handlers.rag import _classify_stream_error
 
-        exc = ProviderError("backend is out of quota.", kind=ProviderErrorKind.RATE_LIMIT)
+        exc = for_client(
+            ProviderError("backend is out of quota.", kind=ProviderErrorKind.RATE_LIMIT)
+        )
         code, msg = _classify_stream_error(exc)
         assert code == "rate_limit"
         assert "out of quota" in msg
@@ -7654,6 +7674,9 @@ def _error_frames(events: list[str]) -> list[dict]:
     return [json.loads(frame.split("data: ", 1)[1]) for frame in frames]
 
 
+_CLIENT_LOCK = Path("<data folder>") / "sync.lock"
+
+
 class TestASyncLockThatCannotBeOpened:
     """Each stream that starts a sync ends with one error frame that holds the refusal."""
 
@@ -7672,8 +7695,7 @@ class TestASyncLockThatCannotBeOpened:
         assert _error_frames(events) == [
             {
                 "message": (
-                    f"Cannot change the library: {cfg.data_root / 'sync.lock'} "
-                    f"cannot be locked {self._NO_HANDLES}"
+                    f"Cannot change the library: {_CLIENT_LOCK} cannot be locked {self._NO_HANDLES}"
                 )
             }
         ]
@@ -7694,9 +7716,9 @@ class TestASyncLockThatCannotBeOpened:
         assert _error_frames(events) == [
             {
                 "message": (
-                    f"Cannot change the library: {lock_file} cannot be locked "
+                    f"Cannot change the library: {_CLIENT_LOCK} cannot be locked "
                     f"(file is not a database). "
-                    f"Stop every lilbee process, delete {lock_file}, and try again."
+                    f"Stop every lilbee process, delete {_CLIENT_LOCK}, and try again."
                 )
             }
         ]
@@ -7715,9 +7737,9 @@ class TestASyncLockThatCannotBeOpened:
         assert _error_frames(events) == [
             {
                 "message": (
-                    f"Cannot change the library: {lock_file} cannot be locked "
+                    f"Cannot change the library: {_CLIENT_LOCK} cannot be locked "
                     f"(file is not a database). "
-                    f"Stop every lilbee process, delete {lock_file}, and try again."
+                    f"Stop every lilbee process, delete {_CLIENT_LOCK}, and try again."
                 )
             }
         ]

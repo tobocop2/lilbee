@@ -15,6 +15,7 @@ from lilbee.core.config import cfg
 from lilbee.core.profile_files import PROFILES_DIRNAME
 from lilbee.core.system import default_data_dir
 from lilbee.data.store import HeldOut, HeldRecord
+from tests._unread_profile import refuse_to_open
 from tests.conftest import make_mock_services
 
 runner = CliRunner()
@@ -684,3 +685,14 @@ def test_every_profile_argument_has_help_text():
         if isinstance(param, click.Argument) and not param.help
     ]
     assert missing == []
+
+
+def test_the_terminal_names_the_profile_file_that_is_unread(project, monkeypatch):
+    path = _write(_global_dir(), "court-filings", CREDITED)
+    assert _invoke(project, "apply", "Court filings").exit_code == 0
+    refuse_to_open(monkeypatch, path)
+    entries = _json(project, "list")["profiles"]
+    [listed] = [p for p in entries if p["name"] == "court-filings"]
+    shown = _json(project, "show", "court-filings")
+    active = _json(project, "show")
+    assert all(str(path) in reply["error"] for reply in (listed, shown, active))

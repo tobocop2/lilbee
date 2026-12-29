@@ -13,6 +13,7 @@ from pathlib import Path
 
 from lilbee.app.services import get_services
 from lilbee.core import settings
+from lilbee.core.client_text import recorded
 from lilbee.core.config import Config, active_config
 from lilbee.core.config.enums import OcrMode
 from lilbee.core.system import DiskSpelling, disk_path
@@ -580,10 +581,10 @@ class AddRollback:
             # A cancel that took a failed write carries that error as its cause.
             carried = exc.__cause__
             if carried is not None and not isinstance(carried, _CANCEL_ERRORS):
-                self.error = str(carried) or type(carried).__name__
+                self.error = recorded(carried) or type(carried).__name__
             return
         log.warning("A stopped sync also hit an error", exc_info=exc)
-        self.error = str(exc) or type(exc).__name__
+        self.error = recorded(exc) or type(exc).__name__
 
     def registered(self, registration: RegisterResult, cancel: CancelSignal) -> None:
         """Take *registration* as what the add registered; its sync starts here."""
@@ -739,9 +740,16 @@ def _removal_holds(
             continue  # the root is gone; discovery won't resurrect these
         path = resolve_source_path(name)
         if path.is_file():
-            holds[name] = HeldRecord(HeldOut.REMOVED, file_hash(path), REMOVED_REASON)
+            holds[name] = HeldRecord(
+                HeldOut.REMOVED, file_hash(path), REMOVED_REASON, client_reason=REMOVED_REASON
+            )
         elif name in failed:
-            holds[name] = HeldRecord(HeldOut.REMOVED, failed[name].file_hash, REMOVED_REASON)
+            holds[name] = HeldRecord(
+                HeldOut.REMOVED,
+                failed[name].file_hash,
+                REMOVED_REASON,
+                client_reason=REMOVED_REASON,
+            )
     return holds
 
 

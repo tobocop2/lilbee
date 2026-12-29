@@ -337,7 +337,7 @@ def held_out_sources() -> tuple[list[SkippedSource], int]:
     """Failed files with reasons, capped at ``STATUS_SKIPPED_LIMIT``, and the real count."""
     held = get_services().store.held_records()
     failed = sorted(name for name, record in held.items() if record.kind is HeldOut.FAILED)
-    shown = [SkippedSource(filename=name, reason=held[name].reason) for name in failed]
+    shown = [SkippedSource.held(name, held[name]) for name in failed]
     return shown[:STATUS_SKIPPED_LIMIT], len(failed)
 
 

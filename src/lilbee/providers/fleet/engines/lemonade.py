@@ -15,6 +15,7 @@ from lilbee._generated.engine_pins import LEMONADE_FLM_TAG, LEMONADE_VERSION
 from lilbee.catalog.hf_client import HfToken
 from lilbee.catalog.types import ArchSet, ModelFormat
 from lilbee.catalog.xdna import read_checkpoint, read_context_length
+from lilbee.core.client_text import for_client, split_text
 from lilbee.core.config import active_config
 from lilbee.core.file_replace import replace_past_sharing_refusal
 from lilbee.providers.base import ProviderError, ProviderErrorKind
@@ -121,6 +122,8 @@ _PROFILE = RequestProfile(
 _HEALTH_PATH = "/v1/health"
 _SYSTEM_INFO_PATH = "/v1/system-info"
 _DEVICE_NPU = "npu"
+_KNOWN_DEVICES = frozenset({"cpu", "gpu"})
+_OTHER_DEVICE = "another device"
 _STATE_UNSUPPORTED = "unsupported"
 _NPU_FIX = "Check that the AMD XDNA driver is installed, then restart lilbee."
 _NO_NPU = "This machine has no NPU that Lemonade can use"
@@ -142,8 +145,11 @@ def npu_refusal(health: Any, name: str) -> str | None:
             device = entry.get("device")
             if isinstance(device, str) and _DEVICE_NPU in device.split():
                 return None
-            where = f"the {device.upper()}" if isinstance(device, str) else "another device"
-            return f"Lemonade loaded {name} on {where}, not the NPU. {_NPU_FIX}"
+            where = f"the {device.upper()}" if isinstance(device, str) else _OTHER_DEVICE
+            # A client gets a device name only when lilbee knows it.
+            shown = where if device in _KNOWN_DEVICES else _OTHER_DEVICE
+            full = f"Lemonade loaded {name} on {where}, not the NPU. {_NPU_FIX}"
+            return split_text(full, f"Lemonade loaded {name} on {shown}, not the NPU. {_NPU_FIX}")
     return f"Lemonade does not list {name} as loaded, so it cannot confirm the NPU. {_NPU_FIX}"
 
 
@@ -162,7 +168,8 @@ def no_npu_refusal(info: Any) -> str | None:
         return None
     # isinstance: the reply is untyped JSON from the network
     if isinstance(message, str) and message.strip():
-        return f"{_NO_NPU}: {message.strip().rstrip('.')}. {_NO_NPU_FIX}"
+        full = f"{_NO_NPU}: {message.strip().rstrip('.')}. {_NO_NPU_FIX}"
+        return split_text(full, f"{_NO_NPU}. {_NO_NPU_FIX}")
     return f"{_NO_NPU}. {_NO_NPU_FIX}"
 
 
@@ -352,9 +359,11 @@ class LemonadeAdapter:
 
         tool = store_tool(self.pin_record(), _TOOL, session_host()) or self.user_binary()
         if tool is None:
-            raise ProviderError(
-                f"The Lemonade engine is not installed. {self.install_step()}",
-                kind=ProviderErrorKind.NOT_FOUND,
+            raise for_client(
+                ProviderError(
+                    f"The Lemonade engine is not installed. {self.install_step()}",
+                    kind=ProviderErrorKind.NOT_FOUND,
+                )
             )
         return tool
 
@@ -399,7 +408,7 @@ class LemonadeAdapter:
         self, role: WorkerRole, rerank_mode: RerankMode | None, meta: dict[str, str] | None
     ) -> RoleServerSpec:
         if role not in self.served_roles:
-            raise ProviderError(f"Engine {self.name.value} does not serve {role}.")
+            raise for_client(ProviderError(f"Engine {self.name.value} does not serve {role}."))
         return RoleServerSpec(role, _ENDPOINTS[role], (), server_capable=True)
 
     def launch_argv(self, spec: RoleServerSpec, request: LaunchRequest) -> list[str]:

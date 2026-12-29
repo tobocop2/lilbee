@@ -18,6 +18,7 @@ from litestar.response import Stream
 from litestar.status_codes import HTTP_200_OK, HTTP_409_CONFLICT
 from pydantic import BaseModel, Field
 
+from lilbee.core.client_text import client_text
 from lilbee.core.config import validate_ocr_options
 from lilbee.data.store import DOCUMENTS_PAGE_DEFAULT, DOCUMENTS_PAGE_MAX
 from lilbee.runtime.add_registry import AddIdRunningError
@@ -47,7 +48,7 @@ def _add_response(open_stream: Callable[[], AsyncGenerator[str, None]]) -> Strea
     try:
         stream = open_stream()
     except AddIdRunningError as exc:
-        raise AddIdConflictException(detail=str(exc)) from exc
+        raise AddIdConflictException(detail=client_text(exc)) from exc
     return Stream(stream, media_type=SSE_MEDIA_TYPE)
 
 
@@ -78,7 +79,7 @@ async def sync_route(data: SyncRequest | None = None) -> Stream:
     try:
         validate_ocr_options(ocr, ocr_timeout)
     except ValueError as exc:
-        raise ValidationException(str(exc)) from exc
+        raise ValidationException(client_text(exc)) from exc
     return Stream(
         handlers.sync_stream(
             ocr=ocr,
@@ -100,7 +101,7 @@ async def add_route(data: AddRequest) -> Stream:
     try:
         paths, force, ocr, ocr_timeout = handlers.validate_add_paths(data.model_dump())
     except ValueError as exc:
-        raise ValidationException(str(exc)) from exc
+        raise ValidationException(client_text(exc)) from exc
     return _add_response(
         lambda: handlers.add_files_stream(
             paths, force=force, ocr=ocr, ocr_timeout=ocr_timeout, add_id=data.add_id
@@ -135,7 +136,7 @@ async def add_upload_route(
         names = handlers.validate_upload_names([upload.filename for upload in data])
         ocr_mode = validate_ocr_options(ocr, ocr_timeout)
     except ValueError as exc:
-        raise ValidationException(str(exc)) from exc
+        raise ValidationException(client_text(exc)) from exc
     cleaned = [(name, await upload.read()) for name, upload in zip(names, data, strict=True)]
     return _add_response(
         lambda: handlers.add_uploads_stream(
@@ -195,7 +196,7 @@ async def export_route(
         # get_source_content's own off-loop read.
         payload = await asyncio.to_thread(export_to_bytes, fmt, source or None)
     except DatasetError as exc:
-        raise ValidationException(str(exc)) from exc
+        raise ValidationException(client_text(exc)) from exc
     return Response(
         content=payload.data,
         media_type="application/octet-stream",
@@ -219,7 +220,7 @@ async def import_route(
     try:
         require_format(fmt)
     except DatasetError as exc:
-        raise ValidationException(str(exc)) from exc
+        raise ValidationException(client_text(exc)) from exc
     return Stream(
         handlers.import_stream(await request.body(), fmt),
         media_type=SSE_MEDIA_TYPE,

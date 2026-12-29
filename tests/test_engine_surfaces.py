@@ -25,6 +25,7 @@ from lilbee.cli import app as cli_app
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.engine_commands import USAGE, run_engine_command
 from lilbee.core import settings
+from lilbee.core.client_text import for_client
 from lilbee.core.config import Config, cfg
 from lilbee.core.config.enums import EngineSetting
 from lilbee.providers.fleet.engines import choice
@@ -720,7 +721,7 @@ def server_cannot_apply(monkeypatch: pytest.MonkeyPatch) -> str:
 
     from lilbee.providers.base import ProviderError
 
-    server = _FailingServer(ProviderError("engine refused"))
+    server = _FailingServer(for_client(ProviderError("engine refused")))
     empty = SimpleNamespace(source_summary=lambda _n: SimpleNamespace(document_count=0))
     services = SimpleNamespace(provider=server, store=empty)
     monkeypatch.setattr(engine_service, "peek_services", lambda: services)

@@ -12,6 +12,7 @@ import pytest
 
 from lilbee.app import services as svc_mod
 from lilbee.app.profiles import MCP_PROFILES_DISABLED_HINT
+from lilbee.core.client_text import for_client
 from lilbee.core.config import Config, cfg
 from lilbee.core.config.enums import OcrMode
 from lilbee.core.profile_files import PROFILES_DIRNAME, ProfileFolder
@@ -25,6 +26,8 @@ from lilbee.mcp_server import (
     profile_manage,
     profile_show,
 )
+from lilbee.providers.base import BACKEND_FAILURE_MESSAGE
+from tests._unread_profile import UNREAD_FOR_CLIENT, refuse_to_open
 from tests.conftest import make_mock_services
 
 CREDITED = (
@@ -154,7 +157,7 @@ async def test_apply_with_reindex_reports_a_refused_rebuild_after_the_apply(monk
     from lilbee.runtime.lock import LibraryUnlockableError
 
     async def _refused(**_kwargs: Any) -> SyncResult:
-        raise LibraryUnlockableError("The library is locked.")
+        raise for_client(LibraryUnlockableError("The library is locked."))
 
     _write(_global_dir(), "court-filings", CREDITED)
     monkeypatch.setattr("lilbee.data.ingest.sync", _refused)
@@ -175,7 +178,7 @@ async def test_apply_with_reindex_reports_an_embedder_failure_after_the_apply(mo
     monkeypatch.setattr("lilbee.data.ingest.sync", _failed)
     result = await profile_apply("Court filings", reindex=True)
     assert _stored()["profile"]["name"] == "Court filings"
-    assert (result["rebuild"], result["rebuild_error"]) == (None, str(failure))
+    assert (result["rebuild"], result["rebuild_error"]) == (None, BACKEND_FAILURE_MESSAGE)
 
 
 async def test_a_rebuild_reply_leaves_out_what_the_engine_wrote(monkeypatch):
@@ -236,7 +239,10 @@ async def test_a_failed_file_write_returns_the_shared_message(monkeypatch):
 
     monkeypatch.setattr("lilbee.app.profiles.delete", fail)
     assert await profile_manage(ProfileAction.DELETE, name="mine") == {
-        "error": "Could not save the change: [Errno 13] Permission denied: '/x/mine.toml'"
+        "error": (
+            "Could not save the change to mine.toml: Permission denied. "
+            "Check the server logs for details."
+        )
     }
 
 
@@ -311,7 +317,7 @@ async def test_manage_discard_with_reindex_reports_a_refused_rebuild(monkeypatch
     from lilbee.runtime.lock import LibraryUnlockableError
 
     async def _refused(**_kwargs: Any) -> SyncResult:
-        raise LibraryUnlockableError("The library is locked.")
+        raise for_client(LibraryUnlockableError("The library is locked."))
 
     cfg.data_root.mkdir(parents=True, exist_ok=True)
     (cfg.data_root / "config.toml").write_text("chunk_size = 900\n", encoding="utf-8")
@@ -515,3 +521,11 @@ async def test_manage_duplicate_writes_to_the_folder_it_names():
 async def test_a_missing_parameter_is_named_in_the_refusal(action, args, missing):
     result = await profile_manage(action, **args)
     assert result == {"error": f"Action {action.value!r} needs: {missing}."}
+
+
+def test_the_reason_a_profile_file_is_unread_names_no_path(monkeypatch):
+    _write(_global_dir(), "court-filings", CREDITED)
+    refuse_to_open(monkeypatch, _global_dir() / "court-filings.toml")
+    [listed] = [p for p in profile_list()["profiles"] if p["name"] == "court-filings"]
+    shown = profile_show("court-filings")["profile"]
+    assert [listed["error"], shown["error"]] == [UNREAD_FOR_CLIENT] * 2

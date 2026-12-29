@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 from lilbee.app.memory import SavedMemory, auto_extract, auto_extract_enabled
 from lilbee.app.search import clean_results, resolve_vault_path, source_labels
 from lilbee.app.services import get_services
+from lilbee.core.client_text import client_text, for_client, text_for_client
 from lilbee.core.config import cfg
 from lilbee.core.health_warnings import HealthWarning, WarningCode, warnings_payload
 from lilbee.core.security import FileLockUnavailableError
@@ -105,17 +106,17 @@ _STREAM_KIND_CODES: dict[ProviderErrorKind, CompletionsErrorCode] = {
 
 def _error_detail(exc: BaseException, code: SseErrorCodeValue | None) -> str | None:
     """The longer text of an error event that has a code."""
-    if code is None:
+    if code is None or not isinstance(exc, Exception):
         return None
-    return response_message(exc) if isinstance(exc, ProviderError) else str(exc)
+    return client_text(exc)
 
 
 def _classify_stream_error(exc: BaseException) -> tuple[SseErrorCodeValue | None, str]:
     """Return ``(code, user_message)`` for an SSE error event, typed-exception aware."""
     if isinstance(exc, ModelNotFoundError):
-        return CompletionsErrorCode.MODEL_NOT_FOUND, str(exc)
+        return CompletionsErrorCode.MODEL_NOT_FOUND, client_text(exc)
     if isinstance(exc, ModelDoesNotSupportToolsError):
-        return CompletionsErrorCode.MODEL_DOES_NOT_SUPPORT_TOOLS, str(exc)
+        return CompletionsErrorCode.MODEL_DOES_NOT_SUPPORT_TOOLS, client_text(exc)
     if isinstance(exc, ProviderError):
         code = None if exc.kind is ProviderErrorKind.UNKNOWN else exc.kind
         return _STREAM_KIND_CODES.get(exc.kind, code), response_message(exc)
@@ -146,7 +147,7 @@ async def search(
     An omitted ``top_k`` resolves to ``cfg.top_k``, read live at call time.
     """
     if not q or not q.strip():
-        raise ValueError("query must not be empty")
+        raise for_client(ValueError("query must not be empty"))
     resolved_top_k = top_k if top_k is not None else cfg.top_k
     # search() blocks on retrieval; run it off the event loop so other admitted
     # requests stay responsive, matching the sibling ask() handler.
@@ -194,9 +195,9 @@ async def ask_answer(
     chunk_type: ChunkType | None = None,
     cancel: CancelSignal | None = None,
 ) -> AskResult:
-    """One-shot RAG answer as the searcher returns it, after memory extraction."""
+    """One-shot RAG answer in the words for a client, after memory extraction."""
     if not question or not question.strip():
-        raise ValueError("question must not be empty")
+        raise for_client(ValueError("question must not be empty"))
     opts = _resolve_generation_options(options)
     searcher = get_services().searcher
     # ask_raw blocks for retrieval plus the whole generation; run it off the
@@ -213,7 +214,9 @@ async def ask_answer(
     # but never from the search-needs-embedder refusal ask_raw returns.
     if not await asyncio.to_thread(searcher.search_unavailable):
         await _store_extracted_memories(question, result.answer)
-    return result
+    if result.client_answer is None:
+        return result
+    return result.model_copy(update={"answer": result.client_answer})
 
 
 def _ask_response(result: AskResult) -> AskResponse:
@@ -732,7 +735,11 @@ def _prepare_chat_turn(
     pre_answer = searcher.pre_retrieval_answer(question, intent, cancel)
     if pre_answer is not None:
         early = AskResponse(
-            answer=pre_answer, sources=[], cited_sources=[], compaction=compaction, warnings=notes
+            answer=text_for_client(pre_answer),
+            sources=[],
+            cited_sources=[],
+            compaction=compaction,
+            warnings=notes,
         )
         return _ChatGrounding(early, [], [], None, [], notes, compaction)
     rag = searcher.build_rag_context(
@@ -1075,7 +1082,7 @@ def _resolve_stream_context(
     pre_answer = searcher.pre_retrieval_answer(question, intent, cancel)
     if pre_answer is not None:
         frames = [
-            sse_event(SseEvent.TOKEN, {"token": pre_answer}),
+            sse_event(SseEvent.TOKEN, {"token": text_for_client(pre_answer)}),
             sse_event(SseEvent.SOURCES, []),
             sse_done({}),
         ]
@@ -1093,7 +1100,7 @@ def _resolve_stream_context(
         # detail carries the index's embedder so the client can offer to adopt it.
         engine_changed = isinstance(mismatch, EmbeddingEngineChangedError)
         frame = sse_error(
-            str(mismatch),
+            client_text(mismatch),
             code=(
                 SseErrorCode.EMBEDDING_MISMATCH
                 if engine_changed
@@ -1149,7 +1156,7 @@ def _canonical_role(wire_role: str) -> Literal["user", "assistant", "tool"]:
     try:
         return _CANONICAL_ROLE_BY_WIRE[wire_role]
     except KeyError:
-        raise ValueError(f"Unsupported message role {wire_role!r}") from None
+        raise for_client(ValueError(f"Unsupported message role {wire_role!r}")) from None
 
 
 def _split_system(

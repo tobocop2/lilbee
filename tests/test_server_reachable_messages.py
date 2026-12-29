@@ -19,6 +19,7 @@ from litestar.exceptions import HTTPException
 import lilbee.mcp_server as mcp_server
 from lilbee.app import engine_service
 from lilbee.app.engine_service import RoleView
+from lilbee.core.client_text import for_client
 from lilbee.core.config import cfg
 from lilbee.core.health_warnings import HealthWarning, WarningCode
 from lilbee.crawler.messages import CHROMIUM_MISSING_MESSAGE
@@ -152,9 +153,11 @@ def test_a_rest_error_for_an_unknown_model_names_the_list_and_pull_routes() -> N
 
 
 def test_a_rest_error_for_a_missing_engine_names_the_install_route_and_its_setting() -> None:
-    error = ProviderError(
-        f"llama-server binary not found. {engine_install_hint(bundled=False)}",
-        kind=ProviderErrorKind.ENGINE_MISSING,
+    error = for_client(
+        ProviderError(
+            f"llama-server binary not found. {engine_install_hint(bundled=False)}",
+            kind=ProviderErrorKind.ENGINE_MISSING,
+        )
     )
     status, body = _error_body(error, {ProviderError: _provider_error_response})
     assert status == 503
@@ -412,7 +415,7 @@ async def test_a_refused_rebuild_names_both_install_settings_over_http(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def refused(**_kwargs: object) -> NoReturn:
-        raise ProviderError(INSTALL_COMMAND)
+        raise for_client(ProviderError(INSTALL_COMMAND))
 
     monkeypatch.setattr("lilbee.data.ingest.sync", refused)
     monkeypatch.setattr(mcp_server._transport, "http_mounted", True)

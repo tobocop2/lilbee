@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from lilbee.catalog.content import drafter_refusal
+from lilbee.core.client_text import for_client
 
 if TYPE_CHECKING:
     from lilbee.modelhub.registry import ModelRegistry
@@ -168,10 +169,12 @@ def resolve_model_path(model: str, registry: ModelRegistry | None = None) -> Pat
     reaching for ``get_services()`` (callers running inside its construction).
     """
     if not model:
-        raise ProviderError(
-            "No model is configured for this role. Pick one from the catalog "
-            "or run 'lilbee model pull <model>'.",
-            kind=ProviderErrorKind.NOT_FOUND,
+        raise for_client(
+            ProviderError(
+                "No model is configured for this role. Pick one from the catalog "
+                "or run 'lilbee model pull <model>'.",
+                kind=ProviderErrorKind.NOT_FOUND,
+            )
         )
     if registry is None:
         # call-time import: keeps the app-layer container off this module's import graph
@@ -185,20 +188,27 @@ def resolve_model_path(model: str, registry: ModelRegistry | None = None) -> Pat
     else:
         manifest = registry.get_manifest(model)
         if manifest is not None and manifest.task is None:
-            raise ProviderError(drafter_refusal(manifest.ref), kind=ProviderErrorKind.NOT_FOUND)
+            raise for_client(
+                ProviderError(drafter_refusal(manifest.ref), kind=ProviderErrorKind.NOT_FOUND)
+            )
         return path
 
     if is_loose_model_file(model):
         return Path(model)
     if Path(model).is_absolute():
-        raise ProviderError(
-            f"Model file not found: {model}",
-            kind=ProviderErrorKind.NOT_FOUND,
+        raise for_client(
+            ProviderError(
+                f"Model file not found: {model}",
+                kind=ProviderErrorKind.NOT_FOUND,
+            ),
+            "Model file not found. Check the server logs for details.",
         )
 
-    raise ProviderError(
-        f"Model '{model}' is not installed. Run 'lilbee model pull {model}' to download it.",
-        kind=ProviderErrorKind.NOT_FOUND,
+    raise for_client(
+        ProviderError(
+            f"Model '{model}' is not installed. Run 'lilbee model pull {model}' to download it.",
+            kind=ProviderErrorKind.NOT_FOUND,
+        )
     )
 
 

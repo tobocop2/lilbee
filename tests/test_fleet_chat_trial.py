@@ -18,6 +18,7 @@ import pytest
 from lilbee.app import settings as settings_mod
 from lilbee.app.settings import _reload_changed_roles, adopt_chat_model, apply_settings_update
 from lilbee.core import settings as persistent_settings
+from lilbee.core.client_text import for_client
 from lilbee.core.config import cfg
 from lilbee.core.config.context import request_config_scope
 from lilbee.core.config.enums import LlmProvider, SettingCaller
@@ -161,7 +162,7 @@ def _fail_the_load_of(
         with provider._lock:
             if _served(provider) != [model]:
                 return
-            provider._warm_errors[WorkerRole.CHAT] = ProviderError(_LOAD_ERROR)
+            provider._warm_errors[WorkerRole.CHAT] = for_client(ProviderError(_LOAD_ERROR))
             for client in provider._clients.get(WorkerRole.CHAT, ()):
                 client.mark_unhealthy()
         then()

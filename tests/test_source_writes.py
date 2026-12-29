@@ -276,7 +276,9 @@ class TestTheImportOfTheOlderRecords:
             row["citation_key"] for row in store.get_citations_for_source("notes/cited.md")
         ] == ["src1"]
         assert store.held_records() == {
-            "notes/cited.md": HeldRecord(HeldOut.REMOVED, "hc", REMOVED_REASON)
+            "notes/cited.md": HeldRecord(
+                HeldOut.REMOVED, "hc", REMOVED_REASON, client_reason=REMOVED_REASON
+            )
         }
 
     def test_an_open_stopped_before_the_files_go_is_finished_to_the_same_rows(

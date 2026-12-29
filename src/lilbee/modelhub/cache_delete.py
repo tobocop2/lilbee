@@ -19,6 +19,7 @@ from filelock import FileLock
 from lilbee.catalog.download import extended_path
 from lilbee.catalog.formats import WEIGHT_SUFFIXES
 from lilbee.catalog.transfers import is_recorded, note_transfer
+from lilbee.core.client_text import for_client
 
 log = logging.getLogger(__name__)
 
@@ -43,7 +44,10 @@ def removal_refusal(
 ) -> ModelRemoveError:
     """The sentence for one file of *ref* that the file system keeps."""
     hint = " Stop the program that uses the model, then remove it again." if in_use else ""
-    return ModelRemoveError(f"Could not delete {path} of {ref}: {reason}.{hint}")
+    return for_client(
+        ModelRemoveError(f"Could not delete {path} of {ref}: {reason}.{hint}"),
+        f"Could not delete a file of {ref}. Check the server logs for details.",
+    )
 
 
 @dataclass(frozen=True)

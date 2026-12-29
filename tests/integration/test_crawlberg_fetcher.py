@@ -2001,11 +2001,14 @@ class TestRobotsTxt:
         )
         result = await mcp_add(paths=[f"http://127.0.0.1:{_closed_port()}/page"], render_mode=HTTP)
         assert paths == []
-        reasons = [*_failure_reasons(events), result["error"]]
-        assert len(reasons) == 2
-        for reason in reasons:
-            assert "The site's robots.txt could not be read (connection: " in reason, reason
-            assert "Set crawl_respect_robots_txt to false" in reason, reason
+        reasons = _failure_reasons(events)
+        assert len(reasons) == 1
+        reason = reasons[0]
+        assert "The site's robots.txt could not be read (connection: " in reason, reason
+        # The MCP answer goes to a client, so the cause stays in the log.
+        assert "robots.txt could not be read (Check the server logs" in result["error"]
+        for shown in (reason, result["error"]):
+            assert "Set crawl_respect_robots_txt to false" in shown, shown
 
 
 @full_crawl_only

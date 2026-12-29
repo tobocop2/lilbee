@@ -23,6 +23,7 @@ from litestar.response import Response, Stream
 from lilbee.app.models import with_configured_chat
 from lilbee.app.services import get_services
 from lilbee.catalog.types import ModelTask
+from lilbee.core.client_text import client_text
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import ReasoningMode
 from lilbee.providers.fleet.engines.choice import loadable_refs
@@ -161,7 +162,7 @@ async def chat_completions_endpoint(
     except ValueError as exc:
         # Request shape is wire-valid but carries something we can't translate
         # (e.g. an image URL). Surface as 400 instead of a generic 500.
-        return _error_response(400, CompletionsErrorCode.INVALID_REQUEST, str(exc))
+        return _error_response(400, CompletionsErrorCode.INVALID_REQUEST, client_text(exc))
 
     sent_req = req
     preflight = await _preflight_and_admit(req)

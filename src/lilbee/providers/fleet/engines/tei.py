@@ -12,6 +12,7 @@ from lilbee._generated.engine_archs import TEI_CPU_METAL_MODEL_TYPES, TEI_CUDA_M
 from lilbee._generated.engine_pins import TEI_VERSION
 from lilbee.catalog.hf_client import HfToken
 from lilbee.catalog.types import ArchKey, ArchSet, ModelFormat
+from lilbee.core.client_text import for_client, joined
 from lilbee.core.config import active_config
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.engine_params import INPUT_HEADROOM_TOKENS
@@ -247,9 +248,14 @@ class TeiAdapter:
 
         record = self._record()
         if record is None or record.binary is None:
-            raise ProviderError(
-                f"Engine {self.name} is not installed. {install_advice(self, session_host())}",
-                kind=ProviderErrorKind.NOT_FOUND,
+            raise for_client(
+                ProviderError(
+                    joined(
+                        f"Engine {self.name} is not installed. ",
+                        install_advice(self, session_host()),
+                    ),
+                    kind=ProviderErrorKind.NOT_FOUND,
+                )
             )
         return record.binary
 
@@ -293,7 +299,7 @@ class TeiAdapter:
         self, role: WorkerRole, rerank_mode: RerankMode | None, meta: dict[str, str] | None
     ) -> RoleServerSpec:
         if role not in _SERVED:
-            raise ValueError(f"Engine {self.name} serves embed and rerank, not {role}.")
+            raise for_client(ValueError(f"Engine {self.name} serves embed and rerank, not {role}."))
         return RoleServerSpec(
             role=role, endpoint_path=_ENDPOINTS[role], extra_args=(), server_capable=True
         )

@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING
 from filelock import FileLock
 from filelock import Timeout as FileLockTimeout
 
+from lilbee.core.client_text import for_client
 from lilbee.runtime.shard_process import shard_process
 
 if TYPE_CHECKING:
@@ -91,7 +92,9 @@ class DeferringLock:
 
     def __enter__(self) -> None:
         if not self._lock.acquire(timeout=self._limit_s):
-            raise TimeoutError(f"The engine user locks stayed busy for {self._limit_s:.0f} s.")
+            raise for_client(
+                TimeoutError(f"The engine user locks stayed busy for {self._limit_s:.0f} s.")
+            )
 
     def __exit__(self, *exc: object) -> None:
         self._lock.release()

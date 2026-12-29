@@ -34,6 +34,13 @@ from lilbee.catalog.refs import ModelRef, canonical_ref, model_format, parse_mod
 from lilbee.catalog.runnable import refresh_session_host
 from lilbee.catalog.types import DeclaredArch, ModelFormat
 from lilbee.core import settings
+from lilbee.core.client_text import (
+    ClientFacing,
+    for_client,
+    joined,
+    text_for_client,
+    without_period,
+)
 from lilbee.core.config import Config, cfg
 from lilbee.core.config.enums import EngineSetting
 from lilbee.modelhub.registry import ModelRegistry
@@ -125,7 +132,7 @@ PREFERRED_KEY = "preferred_engine"
 NOT_APPLIED_CODE = "engine_not_applied"
 
 
-class EngineRefusedError(ValueError):
+class EngineRefusedError(ClientFacing, ValueError):
     """The engine service refuses a write; the text names the problem and the fix."""
 
 
@@ -133,15 +140,15 @@ class EngineInstallRefusedError(EngineRefusedError):
     """The install of a named engine is refused; every surface sends the same code."""
 
 
-class EngineNotAppliedError(Exception):
+class EngineNotAppliedError(ProviderError):
     """The choice is saved but the running server could not apply it; a fault, not a refusal."""
 
 
-class EngineNotSavedError(Exception):
+class EngineNotSavedError(ClientFacing, Exception):
     """The choice could not be written to the settings file; the text holds no path."""
 
 
-class EmbedConfirmRequiredError(Exception):
+class EmbedConfirmRequiredError(ClientFacing, Exception):
     """The change can make vectors the index cannot use; the caller confirms or drops it."""
 
     def __init__(self, library: str, documents: int) -> None:
@@ -284,9 +291,10 @@ def _apply_to_running() -> None:
         services.provider.replan_fleet(wait=True)
     except (ProviderError, OSError) as exc:
         log.warning("The running server did not apply the engine choice: %s", exc)
-        raise EngineNotAppliedError(
-            "The engine choice is saved, but the running server could not apply it: "
-            f"{str(exc).rstrip('.')}. Restart lilbee to use the choice."
+        raise EngineNotAppliedError.around(
+            "The engine choice is saved, but the running server could not apply it: ",
+            exc,
+            ". Restart lilbee to use the choice.",
         ) from exc
 
 
@@ -412,7 +420,7 @@ class EngineListView:
             found.setdefault(name, {}).update(dict.fromkeys(experimental_devices(name)))
         return {engine: list(devices) for engine, devices in found.items() if devices}
 
-    def payload(self) -> dict[str, Any]:
+    def payload(self, damaged_text: Callable[[BaseException], str] = str) -> dict[str, Any]:
         """The list as plain data, the same on the CLI, REST and MCP."""
         return {
             "builds": [
@@ -425,7 +433,7 @@ class EngineListView:
                 }
                 for b in self.builds
             ],
-            "damaged": [{"folder": str(e.folder), "error": str(e)} for e in self.damaged],
+            "damaged": [{"folder": str(e.folder), "error": damaged_text(e)} for e in self.damaged],
             "not_installed": self.not_installed,
             "experimental": self.experimental(),
             "engines_folder": str(self.folder),
@@ -472,7 +480,7 @@ def _list_notice(
     refusal = configured_server_refusal()
     library = None if refusal else _missing_library_line()
     lines = (refusal, library, _upgrade_notice(builds, absent, store), *unrunnable)
-    return " ".join(filter(None, lines)) or None
+    return joined(*filter(None, lines), separator=" ") or None
 
 
 def _missing_library_line() -> str | None:
@@ -1163,7 +1171,8 @@ def _install_adapter(
     """Install the build of *adapter*; every refusal is an ``EngineRefusedError``."""
     if adapter.bundled:
         if not packs_supply_server():
-            raise EngineRefusedError(_no_pack_reason(name))
+            reason = _no_pack_reason(name)
+            raise for_client(EngineRefusedError(reason), text_for_client(reason))
         pack = _install_llama_pack(archive, on_update, on_retry, cancel)
         _install_tools(name, pack, on_update, on_retry, cancel)
         return _missing_library_note(adapter, pack)
@@ -1235,7 +1244,7 @@ def _install_tools(
                 f"Engine {name} is installed, but {pinned.label} is not. {exc}"
             ) from exc
         except TaskCancelledError as exc:
-            raise ToolCancelledError(built) from exc
+            raise for_client(ToolCancelledError(built)) from exc
 
 
 def _no_pack_reason(name: str) -> str:
@@ -1244,10 +1253,10 @@ def _no_pack_reason(name: str) -> str:
     refusal = configured_server_refusal()
     if refusal is None:
         return ships
-    remedy = f"{refusal.rstrip('.')}. Correct or clear it"
+    remedy = joined(without_period(refusal), ". Correct or clear it")
     if wheel_supplies_server():
-        return f"{remedy}. {ships}"
-    return f"{remedy}, then install {name} again."
+        return joined(remedy, f". {ships}")
+    return joined(remedy, f", then install {name} again.")
 
 
 def _install_llama_pack(

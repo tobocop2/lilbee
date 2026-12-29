@@ -38,6 +38,7 @@ from enum import StrEnum
 from functools import partial
 from typing import TYPE_CHECKING, Any, NoReturn, TypeVar
 
+from lilbee.core.client_text import ClientFacing
 from lilbee.runtime.add_registry import AddRegistry
 from lilbee.runtime.asyncio_loop import hold_exit
 from lilbee.runtime.cancellation import INTERRUPTED_EXIT_STATUS
@@ -78,7 +79,7 @@ _SIGNAL_EXIT_BASE = 128
 SERVICES_STOPPING_MESSAGE = "lilbee is stopping."
 
 
-class ServicesStoppingError(RuntimeError):
+class ServicesStoppingError(ClientFacing, RuntimeError):
     """The engine stop has begun; no new container is built."""
 
     def __init__(self) -> None:

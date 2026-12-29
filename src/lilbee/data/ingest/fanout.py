@@ -470,6 +470,7 @@ def aggregate_results(verdicts: list[ShardDone]) -> SyncResult:
         skipped=[name for r in results for name in r.skipped],
         partial=[partial for r in results for partial in r.partial],
         reasons={name: reason for r in results for name, reason in r.reasons.items()},
+        client_reasons={k: v for r in results for k, v in r.client_reasons.items()},
         skipped_ocr={name: ocr for r in results for name, ocr in r.skipped_ocr.items()},
         removed=[name for r in results for name in r.removed],
         held_out=[held for r in results for held in r.held_out],

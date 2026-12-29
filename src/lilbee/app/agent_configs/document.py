@@ -12,6 +12,7 @@ import yaml
 from lilbee.app.agent_configs.claude import claude_http_config, claude_stdio_config
 from lilbee.app.agent_configs.hermes import hermes_config
 from lilbee.app.agent_configs.opencode import opencode_config
+from lilbee.core.client_text import for_client
 
 
 class AgentClient(StrEnum):
@@ -84,7 +85,9 @@ def parse_agent_client(value: str) -> AgentClient:
         return AgentClient(value)
     except ValueError as exc:
         valid = ", ".join(client.value for client in AgentClient)
-        raise ValueError(f"lilbee has no config for '{value}'. Ask for one of: {valid}.") from exc
+        raise for_client(
+            ValueError(f"lilbee has no config for '{value}'. Ask for one of: {valid}.")
+        ) from exc
 
 
 def _claude_document(inputs: _ClientInputs) -> AgentConfigDocument:

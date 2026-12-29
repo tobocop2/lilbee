@@ -21,6 +21,7 @@ from lilbee.catalog.refs import (
     is_native_gguf_shape,
 )
 from lilbee.catalog.types import DeclaredArch, ModelCompat, ModelFormat
+from lilbee.core.client_text import ClientFacing
 
 if TYPE_CHECKING:
     from lilbee.catalog.hf_client import HfClient
@@ -202,7 +203,7 @@ def _resolve_blob_url(ref: str) -> str:
         return ""
 
 
-class UnsupportedArchError(Exception):
+class UnsupportedArchError(ClientFacing, Exception):
     """Raised when no engine that can run here lists a model's architecture."""
 
     def __init__(self, ref: str, architecture: str, supported: frozenset[str]) -> None:
@@ -215,7 +216,7 @@ class UnsupportedArchError(Exception):
         )
 
 
-class UnsupportedQuantError(RuntimeError):
+class UnsupportedQuantError(ClientFacing, RuntimeError):
     """Raised when a GGUF's tensors carry a type the bundled engine cannot decode.
 
     A RuntimeError so every pull surface renders it the way it already renders a

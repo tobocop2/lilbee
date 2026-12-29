@@ -18,6 +18,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, NamedTuple, TypeAlias
 
 from lilbee.catalog.header_probe import SPLIT_GGUF_NAME
+from lilbee.core.client_text import SplitText, client_words, for_client, recorded
 from lilbee.core.config import active_config
 from lilbee.core.config.enums import KV_CACHE_TYPE_BYTES, KvCacheType
 from lilbee.core.system import is_network_path
@@ -2851,7 +2852,8 @@ def _without_failed_canaries(
                 inst.target,
             )
         except ProviderError as exc:
-            refused[inst.role] = str(exc)
+            log.warning("The %s role is refused: %s", inst.role, exc)
+            refused[inst.role] = SplitText(str(exc), client_words(exc))
     kept = tuple(inst for inst in placement.instances if inst.role not in refused)
     return replace(placement, instances=kept), refused
 
@@ -4164,6 +4166,8 @@ def _no_device_pin(engine: EngineAdapter) -> tuple[str, ...]:
 class CardNotListedError(ProviderError):
     """A role was planned on a card that its engine cannot be shown to list."""
 
+    written_for_client = True
+
 
 def _in_engine_reading(
     devices: tuple[FleetDevice, ...], engine: EngineAdapter, role: WorkerRole
@@ -5175,7 +5179,7 @@ def _placement_or_auto(
     except TargetRefusedError:
         raise
     except PlacementError as exc:
-        refusal = str(exc)
+        refusal = recorded(exc)
         reason = refusal.rstrip(".")
     auto = _resolve_placement(
         None,
@@ -6008,7 +6012,8 @@ def _launches_and_refusals(
                 engine=engines[plan.role],
             )
         except (RankPoolingMissingError, CardNotListedError) as exc:
-            refused[plan.role] = str(exc)
+            log.warning("The %s role is refused: %s", plan.role, exc)
+            refused[plan.role] = SplitText(str(exc), client_words(exc))
             continue
         launch = draft.launch
         launch.swap_class = class_label(plan.role, placement.swap_classes)
@@ -6122,19 +6127,25 @@ def distinct_engines(engines: Mapping[WorkerRole, EngineAdapter]) -> list[Engine
     if not distinct:
         from lilbee.catalog.runnable import session_host
 
-        raise ProviderError(
-            "No engine is assigned to any role, so there is nothing to plan. "
-            f"{install_any_advice(session_host())}"
+        raise for_client(
+            ProviderError(
+                "No engine is assigned to any role, so there is nothing to plan. "
+                f"{install_any_advice(session_host())}"
+            )
         )
     return distinct
 
 
 def _engine_read_error(engine: EngineAdapter, exc: Exception) -> ProviderError:
     """The error for an engine whose device read failed beside other engines."""
-    return ProviderError(
-        f"Cannot read the GPUs of the {engine.name} engine. "
-        "Check that the engine is installed and works, or pick another engine. "
-        f"The error was: {exc}"
+    return for_client(
+        ProviderError(
+            f"Cannot read the GPUs of the {engine.name} engine. "
+            "Check that the engine is installed and works, or pick another engine. "
+            f"The error was: {exc}"
+        ),
+        f"Cannot read the GPUs of the {engine.name} engine. Check that the engine is installed "
+        "and works, or pick another engine.",
     )
 
 
@@ -6188,7 +6199,7 @@ def plan_all_launches(
     ``cfg.gpu_devices`` pin in its own env, and the plan reads the pin from there.
     """
     if roles is not None and not roles:
-        raise ProviderError("No role was asked for, so there is nothing to plan.")
+        raise for_client(ProviderError("No role was asked for, so there is nothing to plan."))
     host_engine = snapshot_engine(engines, reading)
     with _one_engine_per_pass(engine=host_engine, reading=reading):
         devices = _plan_devices(host_engine.binary(), host_engine)

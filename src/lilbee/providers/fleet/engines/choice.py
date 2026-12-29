@@ -13,6 +13,7 @@ from typing import Any
 
 from lilbee.catalog.refs import model_format
 from lilbee.catalog.types import ModelFormat
+from lilbee.core.client_text import for_client, joined, recorded
 from lilbee.core.config import active_config
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet import engines as engines_package
@@ -67,7 +68,7 @@ def discover_adapters() -> dict[EngineName, EngineAdapter]:
             continue
         name = EngineName(adapter.name)
         if name in found:
-            raise ValueError(f"The engine {name} is exported by more than one module.")
+            raise for_client(ValueError(f"The engine {name} is exported by more than one module."))
         found[name] = adapter
     return {name: found[name] for name in EngineName if name in found}
 
@@ -91,6 +92,8 @@ class NoticeKind(StrEnum):
 
 class NoEngineError(ProviderError):
     """No installed engine loads the model format."""
+
+    written_for_client = True
 
 
 @dataclass(frozen=True)
@@ -190,7 +193,7 @@ def floor_gate(pin: Mapping[str, Any], host: HostCaps) -> HostGate:
     try:
         host_cell(pin_lock(pin), host)
     except UnsupportedOsError as exc:
-        return HostGate(False, str(exc))
+        return HostGate(False, recorded(exc))
     except (PinError, UnsupportedPlatformError):
         return PASS
     return PASS
@@ -231,7 +234,7 @@ def _request(preferred: str, override: str | None) -> tuple[str, NoticeKind] | N
         (preferred, NoticeKind.PREFERRED_UNUSABLE),
     ):
         if value is not None and not value.strip():
-            raise ValueError(f"The engine name must not be empty (got {value!r}).")
+            raise for_client(ValueError(f"The engine name must not be empty (got {value!r})."))
         if value is not None and value != AUTO:
             return value, kind
     return None
@@ -361,21 +364,29 @@ def _by_default(
         text = f"No engine is chosen by default for the {fmt} format{of_model}. "
         text += _choose_hint(candidates, role, model)
     elif role is not None and (missing := _servers_to_install(fmt, installed, role)):
-        text = (
+        text = joined(
             f"No installed engine serves the {fmt} format{of_model} for {role.value}. "
-            f"{' or '.join(missing)} serves it. {install_advice(ADAPTERS[missing[0]], host())}"
+            f"{' or '.join(missing)} serves it. ",
+            install_advice(ADAPTERS[missing[0]], host()),
         )
     elif refused := _refused(fmt, installed, role, host):
-        text = " ".join(
-            f"Engine {name} loads the {fmt} format{of_model} but cannot run on this computer. "
-            f"{answer.reason}"
-            for name, answer in refused
+        text = joined(
+            *(
+                joined(
+                    f"Engine {name} loads the {fmt} format{of_model} but cannot run on this "
+                    "computer. ",
+                    answer.reason,
+                )
+                for name, answer in refused
+            ),
+            separator=" ",
         )
     else:
         old = [name for name in outdated if fmt in ADAPTERS[name].formats]
-        hint = " ".join(outdated_advice(name, host()) for name in sorted(old)) or LIST_HINT
-        text = f"No installed engine loads the {fmt} format{of_model}. {hint}"
-    return EngineChoice(None, f"For {role.value}: {text}" if role else text)
+        advised = [outdated_advice(name, host()) for name in sorted(old)]
+        hint = joined(*advised, separator=" ") or LIST_HINT
+        text = joined(f"No installed engine loads the {fmt} format{of_model}. ", hint)
+    return EngineChoice(None, joined(f"For {role.value}: ", text) if role else text)
 
 
 def choose_engine(
@@ -425,7 +436,8 @@ def choose_engine(
     left = f"loads the {fmt} format"
     if name not in installed:
         reason = f"{subject} is not installed."
-        hint = f" {outdated_advice(EngineName(name), host()) if name in outdated else LIST_HINT}"
+        advice = outdated_advice(EngineName(name), host()) if name in outdated else LIST_HINT
+        hint = joined(" ", advice)
     elif not loads:
         reason = f"{role_subject} cannot load the {fmt} format{of_model}."
         if kind is NoticeKind.OVERRIDE_UNUSABLE:
@@ -437,7 +449,7 @@ def choose_engine(
         reason = f"{role_subject} does not serve this role."
         left = "serves this role"
     else:
-        reason = f"{subject} cannot run on this computer. {answer.reason}"
+        reason = joined(f"{subject} cannot run on this computer. ", answer.reason)
         left = "that loads this model can run on this computer"
     default = _default(fmt, host, eligible, role)
     if default is None:
@@ -448,11 +460,11 @@ def choose_engine(
             else f"No installed engine {left}."
         )
         advice = hint if name in outdated else ""
-        return EngineChoice(None, f"{reason} {tail}{advice}")
+        return EngineChoice(None, joined(reason, f" {tail}", advice))
     if loads and not serves and kind is NoticeKind.PREFERRED_UNUSABLE:
         # A preference that skips a role leaves it on the next engine without a notice.
         return EngineChoice(default, None)
-    return EngineChoice(default, f"{reason} Using {default}.{hint}")
+    return EngineChoice(default, joined(reason, f" Using {default}.", hint))
 
 
 def unchosen_only_loader(
@@ -510,8 +522,10 @@ def pin_lock(pin: Mapping[str, Any]) -> PinLock:
     with no published pack sets its pack digest to ``None`` and holds no made-up digest.
     """
     if "sha256" in pin and pin["sha256"] is None:
-        raise NoPublishedPackError(
-            f"No pack of {pin.get('engine')} is published yet. {EngineName.LLAMA} stays in use."
+        raise for_client(
+            NoPublishedPackError(
+                f"No pack of {pin.get('engine')} is published yet. {EngineName.LLAMA} stays in use."
+            )
         )
     try:
         licences = tuple(pin["licenses"])
@@ -544,7 +558,7 @@ def install_advice(adapter: EngineAdapter, host: HostCaps) -> str:
     except NoPublishedPackError:
         return f"No pack of {adapter.name} is published yet, so there is nothing to install."
     except PinError as exc:
-        return f"Engine {adapter.name} cannot be installed: {exc}."
+        return joined(f"Engine {adapter.name} cannot be installed: ", recorded(exc), ".")
     floor = floor_gate(pin, host)
     return floor.reason if not floor.ok else f"Run lilbee engine install {adapter.name}."
 
@@ -554,15 +568,15 @@ def server_advice(servers: Sequence[EngineName], host: HostCaps) -> str:
     offered = next((name for name in servers if install_offered(name, host)), None)
     if offered is not None:
         return install_advice(ADAPTERS[offered], host)
-    reasons = " ".join(install_advice(ADAPTERS[name], host) for name in servers)
-    return f"No engine for this model can be installed on this computer. {reasons}"
+    reasons = joined(*(install_advice(ADAPTERS[name], host) for name in servers), separator=" ")
+    return joined("No engine for this model can be installed on this computer. ", reasons)
 
 
 def outdated_advice(name: EngineName, host: HostCaps) -> str:
     """The advice for an engine whose installed build is not the one this lilbee uses."""
-    return (
-        f"The installed {name} build is not the one this lilbee uses. "
-        f"{install_advice(ADAPTERS[name], host)}"
+    return joined(
+        f"The installed {name} build is not the one this lilbee uses. ",
+        install_advice(ADAPTERS[name], host),
     )
 
 
@@ -624,7 +638,7 @@ def store_tool(pin: Mapping[str, Any], tool: str, host: HostCaps) -> Path | None
     try:
         build = store.complete_build(host_lock(pin, host))
     except EngineConflictError as exc:
-        raise ProviderError(str(exc)) from exc
+        raise for_client(ProviderError(str(exc))) from exc
     except BUILD_UNREADABLE:
         return None
     if build is None:

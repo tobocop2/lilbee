@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from pydantic import BaseModel, Field
 from typing_extensions import TypedDict
 
+from lilbee.core.client_text import for_client, joined, text_for_client, without_period
 from lilbee.core.config import Config
 from lilbee.core.config.enums import ChatMode
 from lilbee.core.health_warnings import HealthWarning, WarningCode
@@ -37,6 +38,7 @@ from lilbee.data.store import (
 )
 from lilbee.data.store.fusion import fuse_ranked_lists
 from lilbee.data.store.types import SourceRecord
+from lilbee.data.types import held_reason
 from lilbee.providers.base import (
     CHAT_MESSAGE_OVERHEAD_TOKENS,
     LLMProvider,
@@ -206,8 +208,9 @@ def ingest_failed_message(held: int, cause: str | None = None, retried: int = 0)
     head = f"Nothing is indexed: {count} {noun} failed to ingest."
     if cause is None:
         return f"{head} Run `lilbee status` to see why, then ask again."
-    retry = f"{head} The error was: {cause}. Run `lilbee sync` to try again."
-    return f"{retry} Run `lilbee status` to see why the others failed." if held else retry
+    said = without_period(cause)
+    retry = joined(f"{head} The error was: ", said, ". Run `lilbee sync` to try again.")
+    return joined(retry, " Run `lilbee status` to see why the others failed.") if held else retry
 
 
 # Ask/search needs an embedder to ground an answer. When none is loaded, refuse
@@ -313,9 +316,11 @@ class AskResult(BaseModel):
     what went in and what was trimmed.
     ``degraded`` names the search steps that failed (a widening step or the
     rerank), so a caller can say the search ran without them.
+    ``client_answer`` replaces ``answer`` in a reply to a client when it is set.
     """
 
     answer: str
+    client_answer: str | None = Field(default=None, exclude=True)
     sources: list[SearchChunk]
     cited_sources: list[SearchChunk] = Field(default_factory=list)
     retrieval_query: str | None = None
@@ -672,9 +677,11 @@ class Searcher:
         # of the passage would search for the model's thought process.
         text = response.text.strip()
         if not text:
-            raise ProviderError(
-                f"The chat model {self._config.chat_model} returned no passage for the "
-                "hyde search. Pick another chat model or search without 'hyde:'."
+            raise for_client(
+                ProviderError(
+                    f"The chat model {self._config.chat_model} returned no passage for the "
+                    "hyde search. Pick another chat model or search without 'hyde:'."
+                )
             )
         hyde_vec = self._embed_text(text, cancel)
         return self._store.search(hyde_vec, top_k=top_k, query_text=None, chunk_type=chunk_type)
@@ -1967,7 +1974,7 @@ class Searcher:
         failed = sorted(name for name, record in held.items() if record.kind in INGEST_FAILURES)
         if not failed:
             return EMPTY_LIBRARY
-        causes = [held[name].reason for name in failed if held[name].kind is HeldOut.RETRY]
+        causes = [held_reason(held[name]) for name in failed if held[name].kind is HeldOut.RETRY]
         first_cause = next(iter(causes), None)
         return ingest_failed_message(len(failed) - len(causes), first_cause, len(causes))
 
@@ -1993,7 +2000,9 @@ class Searcher:
         intent = self.begin_intent(question, cancel)
         pre_answer = self.pre_retrieval_answer(question, intent, cancel)
         if pre_answer is not None:
-            return AskResult(answer=pre_answer, sources=[])
+            return AskResult(
+                answer=pre_answer, client_answer=text_for_client(pre_answer), sources=[]
+            )
         rag = self.build_rag_context(
             question,
             top_k=top_k,

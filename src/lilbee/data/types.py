@@ -9,16 +9,18 @@ from enum import StrEnum
 from pathlib import Path
 from typing import NamedTuple, NotRequired, TypedDict
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_serializer
 from rich.highlighter import ReprHighlighter
 from rich.text import Text
 
+from lilbee.core.client_text import split_text
 from lilbee.core.text import strip_control_characters
 from lilbee.core.vectors import Vector
 from lilbee.data.store import (
     ChunkType,
     ConceptRecords,
     FailedPage,
+    HeldRecord,
     IndexMismatch,
     PageTextRecord,
     SourceMeta,
@@ -121,11 +123,32 @@ class PartialFile:
     pages: list[FailedPage]
 
 
+# What a client reads for a held file whose record has no words for a client.
+HELD_REASON_FOR_CLIENT = "An earlier sync held this file out. Check the server logs."
+
+
+def held_reason(record: HeldRecord) -> str:
+    """The reason of *record*, carrying its words for a client."""
+    return split_text(record.reason, record.client_reason or HELD_REASON_FOR_CLIENT)
+
+
 class SkippedSource(BaseModel):
     """One file a held-out record holds out of the index, and why."""
 
     filename: str
     reason: str
+    # The client's words for the reason; the dumped reply carries these.
+    client_reason: str | None = Field(default=None, exclude=True)
+
+    @classmethod
+    def held(cls, filename: str, record: HeldRecord) -> SkippedSource:
+        """The entry of *filename*; a record with no client words gives a general reason."""
+        client = record.client_reason or HELD_REASON_FOR_CLIENT
+        return cls(filename=filename, reason=record.reason, client_reason=client)
+
+    @field_serializer("reason")
+    def _reason_for_a_client(self, reason: str) -> str:
+        return reason if self.client_reason is None else self.client_reason
 
 
 class FileChangePlan(NamedTuple):
@@ -217,6 +240,8 @@ class SyncResult(BaseModel):
     partial: list[PartialFile] = []
     # Why each failed or skipped file of this run was not indexed, by filename.
     reasons: dict[str, str] = {}
+    # The client's words for the reasons that the dumped reply must not carry in full.
+    client_reasons: dict[str, str] = Field(default={}, exclude=True)
     # The OCR each skipped document ran with; files that never reach OCR are absent.
     skipped_ocr: dict[str, OcrReport] = {}
     # Files an earlier sync held out, so this run did not attempt them.
@@ -232,6 +257,10 @@ class SyncResult(BaseModel):
     # The settings now in force that differ from the ones the chunks were cut with.
     # Advisory: search and ingest go on, and a rebuild brings the chunks in line.
     chunk_drift: list[str] = []
+
+    @field_serializer("reasons")
+    def _reasons_for_a_client(self, reasons: dict[str, str]) -> dict[str, str]:
+        return {**reasons, **self.client_reasons}
 
     def has_failures(self) -> bool:
         """Whether a file failed this run, or failed files are held out and none is indexed."""

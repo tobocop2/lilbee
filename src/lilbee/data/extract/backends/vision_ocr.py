@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
 from lilbee.app.services import get_services
+from lilbee.core.client_text import for_client
 from lilbee.core.config import active_config
 from lilbee.data.extract.vision_gate import vision_gate, vision_slot_limit
 from lilbee.data.types import MARKDOWN_MIME, OcrBackendName
@@ -145,7 +146,7 @@ def _context_of(view: _OcrConfigView) -> OcrRequestContext:
         return OcrRequestContext()
     ctx = ocr_requests.get(view.request_token)
     if ctx is None:
-        raise TaskCancelledError(_ENDED_REQUEST)
+        raise for_client(TaskCancelledError(_ENDED_REQUEST))
     return ctx
 
 
@@ -238,7 +239,7 @@ class VisionOcrBackend:
             with vision_gate.slot(self._slot_limit_fn, cancel):
                 # The request can end while the page waits for its slot.
                 if ctx.ended.is_set():
-                    raise TaskCancelledError(_ENDED_REQUEST)
+                    raise for_client(TaskCancelledError(_ENDED_REQUEST))
                 return self._ocr_fn(image_bytes, model, prompt, timeout=ctx.timeout, cancel=cancel)
         except TaskCancelledError:
             if cancel is not None and cancel.is_set():

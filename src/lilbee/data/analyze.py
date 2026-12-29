@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from lilbee.core.client_text import recorded
 from lilbee.core.config import active_config
 from lilbee.data.extract.document import analysis_config
 from lilbee.data.extract.xberg import BatchItem, aextract_batch
@@ -165,7 +166,7 @@ async def _extract_batch(
     contents = await asyncio.to_thread(_read_all, [files[key] for key in keys])
     # a file that could not be read is carried as its OSError
     failures = [
-        FileFailure(key, str(data))
+        FileFailure(key, recorded(data))
         for key, data in zip(keys, contents, strict=True)
         if isinstance(data, OSError)
     ]
@@ -178,7 +179,7 @@ async def _extract_batch(
     for (key, _), doc in zip(readable, docs, strict=True):
         # aextract_batch returns each failed file's error in its slot
         if isinstance(doc, Exception):
-            failures.append(FileFailure(key, str(doc)))
+            failures.append(FileFailure(key, recorded(doc)))
         else:
             readings.append(_ExtractedView(doc).reading(types[key]))
     return readings, failures

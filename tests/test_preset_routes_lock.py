@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -81,7 +82,7 @@ def test_the_write_cases_cover_every_write_verb() -> None:
 
 
 def _deny_the_write(*_args: Any, **_kwargs: Any) -> None:
-    raise PermissionError("denied")
+    raise PermissionError(errno.EACCES, "denied")
 
 
 @pytest.mark.parametrize(("verb", "path", "body"), _WRITES)
@@ -98,7 +99,7 @@ def test_another_write_error_stays_422_with_its_own_text(
 
     assert res.status_code == 422
     detail = res.json()["detail"]
-    assert detail.startswith("Could not write config.toml: denied")
+    assert detail.startswith("Could not write config.toml: Permission denied.")
     assert "held the lock" not in detail
 
 

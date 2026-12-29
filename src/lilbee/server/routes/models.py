@@ -15,6 +15,7 @@ from litestar.response import Stream
 from pydantic import BaseModel
 
 from lilbee.catalog.types import HubReadError, ModelSource, ModelTask
+from lilbee.core.client_text import client_text
 from lilbee.modelhub.role_validator import TaskMismatchError
 from lilbee.server import handlers
 from lilbee.server.handlers import ModelsResponse, format_task_mismatch
@@ -36,7 +37,7 @@ def _task_mismatch_detail(exc: ValueError) -> str:
     """Format a 422 detail string, expanding TaskMismatchError into HTTP guidance."""
     if isinstance(exc, TaskMismatchError):
         return format_task_mismatch(exc.ref, exc.entry_task, exc.expected_task)
-    return str(exc)
+    return client_text(exc)
 
 
 class PullRequest(BaseModel):
@@ -128,9 +129,9 @@ async def models_catalog_route(
             source=source,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail=client_text(exc)) from exc
     except HubReadError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise HTTPException(status_code=502, detail=client_text(exc)) from exc
 
 
 @get("/api/models/installed", opt={NO_LIBRARY_KEY: True})
@@ -139,7 +140,7 @@ async def models_installed_route(task: FromQuery[str | None] = None) -> ModelsIn
     try:
         parsed_task = ModelTask(task) if task else None
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail=client_text(exc)) from exc
     return await handlers.models_installed(task=parsed_task)
 
 
@@ -159,7 +160,7 @@ async def models_pull_route(data: PullRequest) -> Stream:
             data.model, source=data.source, allow_unsupported=data.allow_unsupported
         )
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail=client_text(exc)) from exc
     return Stream(
         handlers.models_pull(
             data.model, source=data.source, allow_unsupported=data.allow_unsupported
@@ -194,4 +195,4 @@ async def models_delete_route(
     try:
         return await handlers.models_delete(model.lstrip("/"), source=source)
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail=client_text(exc)) from exc

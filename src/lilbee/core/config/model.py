@@ -20,6 +20,7 @@ from pydantic import Field, ValidationError, ValidationInfo, field_validator, mo
 from pydantic_core import ErrorDetails
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from lilbee.core.client_text import for_client
 from lilbee.core.provider_rules import installed
 from lilbee.core.system import scaled_chat_ctx_target_default
 from lilbee.core.toml_read import load_toml
@@ -166,7 +167,7 @@ def _as_int(item: Any) -> int:
     # bool is an int subclass; True is not a page number.
     if isinstance(item, int) and not isinstance(item, bool):
         return item
-    raise ValueError(f"force_ocr_pages: {item!r} is not a page number")
+    raise for_client(ValueError(f"force_ocr_pages: {item!r} is not a page number"))
 
 
 def _split_page_item(item: Any) -> list[Any]:
@@ -180,7 +181,7 @@ def _page_number(item: Any) -> int:
     """One force_ocr_pages entry as a 1-indexed page."""
     page = _as_int(item)
     if page < 1:
-        raise ValueError(f"force_ocr_pages: page numbers start at 1 (got {page})")
+        raise for_client(ValueError(f"force_ocr_pages: page numbers start at 1 (got {page})"))
     return page
 
 
@@ -623,7 +624,7 @@ class Config(BaseSettings):
             return FtsLanguage(str(value).strip().title())
         except ValueError as exc:
             valid = ", ".join(member.value for member in FtsLanguage)
-            raise ValueError(f"fts_language must be one of: {valid}") from exc
+            raise for_client(ValueError(f"fts_language must be one of: {valid}")) from exc
 
     # Prefix each chunk's document title to its embedding input (the stored
     # chunk text is unchanged). Changes the embedding space: toggling it needs
@@ -1449,7 +1450,7 @@ class Config(BaseSettings):
         annotation = cls.model_fields[info.field_name].annotation
         parts = [a for a in (get_args(annotation) or (annotation,)) if a is not type(None)]
         if parts and all(a in (int, float) for a in parts):
-            raise ValueError("use a number, not true or false")
+            raise for_client(ValueError("use a number, not true or false"))
         return v
 
     @field_validator("chat_mode", mode="before")
@@ -1463,7 +1464,9 @@ class Config(BaseSettings):
             return ChatMode(candidate)
         except ValueError as exc:
             valid = ", ".join(repr(m.value) for m in ChatMode)
-            raise ValueError(f"chat_mode must be one of {{{valid}}}, got {v!r}") from exc
+            raise for_client(
+                ValueError(f"chat_mode must be one of {{{valid}}}, got {v!r}")
+            ) from exc
 
     @field_validator("ocr_language", mode="before")
     @classmethod
@@ -1481,16 +1484,20 @@ class Config(BaseSettings):
             v = v.replace("+", ",").replace("\n", ",").split(",")
         items = [] if v is None else v
         if not isinstance(items, (list, tuple)) or not all(isinstance(s, str) for s in items):
-            raise ValueError(
-                f"ocr_language: {v!r} is not a list of Tesseract language codes "
-                "(examples: eng, deu, chi_sim, jpn_vert)"
+            raise for_client(
+                ValueError(
+                    f"ocr_language: {v!r} is not a list of Tesseract language codes "
+                    "(examples: eng, deu, chi_sim, jpn_vert)"
+                )
             )
         langs = [s.strip() for s in items if s.strip()]
         for lang in langs:
             if not _TESSERACT_LANGUAGE_CODE.fullmatch(lang):
-                raise ValueError(
-                    f"ocr_language: {lang!r} is not a Tesseract language code "
-                    "(examples: eng, deu, chi_sim, jpn_vert)"
+                raise for_client(
+                    ValueError(
+                        f"ocr_language: {lang!r} is not a Tesseract language code "
+                        "(examples: eng, deu, chi_sim, jpn_vert)"
+                    )
                 )
         return langs or ["eng"]
 
@@ -1518,8 +1525,8 @@ class Config(BaseSettings):
             try:
                 return parse_tristate_bool(v)
             except ValueError:
-                raise ValueError("use true, false or auto") from None
-        raise ValueError("use true, false or auto")
+                raise for_client(ValueError("use true, false or auto")) from None
+        raise for_client(ValueError("use true, false or auto"))
 
     @field_validator("n_gpu_layers", mode="before")
     @classmethod
@@ -1531,12 +1538,12 @@ class Config(BaseSettings):
             try:
                 return parse_optional_int(v, aliases={"cpu": 0})
             except ValueError:
-                raise ValueError("use a whole number, cpu or auto") from None
+                raise for_client(ValueError("use a whole number, cpu or auto")) from None
         if isinstance(v, int) and not isinstance(v, bool):
             return v
         if isinstance(v, float) and v.is_integer():
             return int(v)
-        raise ValueError("use a whole number, cpu or auto")
+        raise for_client(ValueError("use a whole number, cpu or auto"))
 
     @field_validator("gpu_devices", mode="before")
     @classmethod
@@ -1548,10 +1555,12 @@ class Config(BaseSettings):
             try:
                 return parse_gpu_device_list(v)
             except ValueError:
-                raise ValueError("use GPU indexes separated by commas, or auto") from None
+                raise for_client(
+                    ValueError("use GPU indexes separated by commas, or auto")
+                ) from None
         if isinstance(v, int) and not isinstance(v, bool):
             return str(v)
-        raise ValueError("use GPU indexes separated by commas, or auto")
+        raise for_client(ValueError("use GPU indexes separated by commas, or auto"))
 
     @field_validator("server_presets", mode="before")
     @classmethod
@@ -1581,10 +1590,10 @@ class Config(BaseSettings):
             try:
                 return parse_bool(v)
             except ValueError:
-                raise ValueError("use true or false") from None
+                raise for_client(ValueError("use true or false")) from None
         if v is None:
             return False
-        raise ValueError("use true or false")
+        raise for_client(ValueError("use true or false"))
 
     @field_validator(
         "chat_model", "embedding_model", "vision_model", "reranker_model", mode="after"
@@ -1598,7 +1607,7 @@ class Config(BaseSettings):
         ref = rules.canonical_model_ref(v)
         refusal = rules.model_field_refusal(info.field_name or "", ref)
         if refusal is not None:
-            raise ValueError(refusal)
+            raise for_client(ValueError(refusal))
         return ref
 
     @field_validator("ollama_base_url", "lm_studio_base_url", mode="after")
@@ -1618,9 +1627,11 @@ class Config(BaseSettings):
             httpx.Request("GET", v)
         except (httpx.InvalidURL, ValueError):
             example = installed().local_server_example_url(info.field_name or "")
-            raise ValueError(
-                "The address is not a valid web address. "
-                f"Write it with a scheme and a host, for example {example}"
+            raise for_client(
+                ValueError(
+                    "The address is not a valid web address. "
+                    f"Write it with a scheme and a host, for example {example}"
+                )
             ) from None
         return v.rstrip("/")
 
@@ -1651,7 +1662,7 @@ class Config(BaseSettings):
         """The user agent without surrounding whitespace; a control character is refused."""
         user_agent = v.strip()
         if CONTROL_CHARACTER.search(user_agent):
-            raise ValueError("crawl_user_agent holds a control character")
+            raise for_client(ValueError("crawl_user_agent holds a control character"))
         return user_agent
 
     @field_validator("crawl_login_host", mode="after")
@@ -1680,9 +1691,9 @@ class Config(BaseSettings):
             return DEFAULT_IGNORE_DIRS | extra
         if isinstance(v, (set, frozenset, list)):
             if not all(isinstance(name, str) for name in v):
-                raise ValueError("ignore_dirs: every entry must be a directory name")
+                raise for_client(ValueError("ignore_dirs: every entry must be a directory name"))
             return DEFAULT_IGNORE_DIRS | frozenset(v)
-        raise ValueError("ignore_dirs: use a list of directory names")
+        raise for_client(ValueError("ignore_dirs: use a list of directory names"))
 
     @field_validator("concept_allowed_ent_types", mode="before")
     @classmethod
@@ -1699,10 +1710,10 @@ class Config(BaseSettings):
             return parts or DEFAULT_ALLOWED_NER_LABELS
         if isinstance(v, (set, frozenset, list)):
             if not all(isinstance(x, str) for x in v):
-                raise ValueError("use a list of entity type names")
+                raise for_client(ValueError("use a list of entity type names"))
             parts = frozenset(x.upper() for x in v)
             return parts or DEFAULT_ALLOWED_NER_LABELS
-        raise ValueError("use entity type names, separated by commas")
+        raise for_client(ValueError("use entity type names, separated by commas"))
 
     @model_validator(mode="before")
     @classmethod
@@ -2057,7 +2068,7 @@ def checked_write(key: str, value: Any) -> Any:
     if key in _TAKES_DEFAULT_WHEN_REFUSED and isinstance(value, str):
         reason = _refusals(Config, {key: value}).get(key)
         if reason is not None:
-            raise ValueError(f"{key} = {value!r} {reason}")
+            raise for_client(ValueError(f"{key} = {value!r} {reason}"))
     return value
 
 

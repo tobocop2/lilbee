@@ -19,6 +19,7 @@ from lilbee._generated.engine_archs import MLX_MODEL_TYPES
 from lilbee._generated.engine_pins import MLX_LM_VERSION
 from lilbee.catalog.hf_client import HfToken
 from lilbee.catalog.types import ArchKey, ArchSet, ModelFormat
+from lilbee.core.client_text import for_client, joined
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.adapters import NO_SPEC_VALUES, ROLE_SPECS, RoleServerSpec
 from lilbee.providers.fleet.devices import DeviceProbe, FleetDevice
@@ -256,9 +257,11 @@ class MlxAdapter:
         host = session_host()
         tool = store_tool(self.pin_record(), _TOOL, host)
         if tool is None:
-            raise ProviderError(
-                f"The mlx engine is not installed. {install_advice(self, host)}",
-                kind=ProviderErrorKind.NOT_FOUND,
+            raise for_client(
+                ProviderError(
+                    joined("The mlx engine is not installed. ", install_advice(self, host)),
+                    kind=ProviderErrorKind.NOT_FOUND,
+                )
             )
         return tool
 
@@ -288,7 +291,7 @@ class MlxAdapter:
         self, role: WorkerRole, rerank_mode: RerankMode | None, meta: dict[str, str] | None
     ) -> RoleServerSpec:
         if role not in self.served_roles:
-            raise ProviderError(f"Engine {self.name.value} does not serve {role}.")
+            raise for_client(ProviderError(f"Engine {self.name.value} does not serve {role}."))
         task = _TASKS.get(role)
         extra = () if task is None else ("--task", task)
         return RoleServerSpec(role, _ENDPOINTS[role], extra, server_capable=True)

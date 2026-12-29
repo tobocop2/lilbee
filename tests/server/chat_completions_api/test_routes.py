@@ -15,6 +15,7 @@ from litestar import Litestar
 from litestar.testing import AsyncTestClient
 
 from lilbee.app.services import get_services, set_services
+from lilbee.core.client_text import for_client
 from lilbee.providers.base import (
     ChatResult,
     FinishReason,
@@ -856,9 +857,12 @@ class TestNonStreamingCompletion:
         """
         from lilbee.providers.base import ProviderError, ProviderErrorKind
 
-        services_with_chat_model.provider.chat.side_effect = ProviderError(
-            f"Prompt of 161000 tokens exceeds the 40960-token context window of {INSTALLED_REF!r}.",
-            kind=ProviderErrorKind.CONTEXT_OVERFLOW,
+        services_with_chat_model.provider.chat.side_effect = for_client(
+            ProviderError(
+                "Prompt of 161000 tokens exceeds the 40960-token context window of "
+                f"{INSTALLED_REF!r}.",
+                kind=ProviderErrorKind.CONTEXT_OVERFLOW,
+            )
         )
         async with AsyncTestClient(_build_app()) as client:
             resp = await client.post(
@@ -884,10 +888,12 @@ class TestNonStreamingCompletion:
         """
         from lilbee.providers.base import ProviderError, ProviderErrorKind
 
-        services_with_chat_model.provider.chat.side_effect = ProviderError(
-            "Model 'nomic-ai/embed/embed.gguf' is not installed. "
-            "Run 'lilbee model pull nomic-ai/embed/embed.gguf' to download it.",
-            kind=ProviderErrorKind.NOT_FOUND,
+        services_with_chat_model.provider.chat.side_effect = for_client(
+            ProviderError(
+                "Model 'nomic-ai/embed/embed.gguf' is not installed. "
+                "Run 'lilbee model pull nomic-ai/embed/embed.gguf' to download it.",
+                kind=ProviderErrorKind.NOT_FOUND,
+            )
         )
         async with AsyncTestClient(_build_app()) as client:
             resp = await client.post(
@@ -999,9 +1005,11 @@ class TestNonStreamingCompletion:
         """A classified remote-provider failure keeps its kind's status and message."""
         from lilbee.providers.base import ProviderError, ProviderErrorKind
 
-        services_with_chat_model.provider.chat.side_effect = ProviderError(
-            "the provider said no, here is what to do about it",
-            kind=ProviderErrorKind(kind),
+        services_with_chat_model.provider.chat.side_effect = for_client(
+            ProviderError(
+                "the provider said no, here is what to do about it",
+                kind=ProviderErrorKind(kind),
+            )
         )
         async with AsyncTestClient(_build_app()) as client:
             resp = await client.post(
@@ -1058,9 +1066,11 @@ class TestNonStreamingCompletion:
         services_with_chat_model.registry.get_manifest = MagicMock(return_value=installed[1])
         _populate_known_models(services_with_chat_model, installed)
         reason = f"chat model {other_ref} does not fit available memory and will not be served"
-        services_with_chat_model.provider.chat.side_effect = ProviderError(
-            chat_switch_refused_message(other_ref, INSTALLED_REF, reason),
-            kind=ProviderErrorKind.BAD_REQUEST,
+        services_with_chat_model.provider.chat.side_effect = for_client(
+            ProviderError(
+                chat_switch_refused_message(other_ref, INSTALLED_REF, reason),
+                kind=ProviderErrorKind.BAD_REQUEST,
+            )
         )
         async with AsyncTestClient(_build_app()) as client:
             resp = await client.post(
@@ -1339,9 +1349,11 @@ class TestStreamingCompletion:
         carrying the provider's user-facing message."""
         from lilbee.providers.base import ProviderError, ProviderErrorKind
 
-        services_with_chat_model.provider.chat.side_effect = ProviderError(
-            "gemini/m rejected your API key.",
-            kind=ProviderErrorKind.AUTH,
+        services_with_chat_model.provider.chat.side_effect = for_client(
+            ProviderError(
+                "gemini/m rejected your API key.",
+                kind=ProviderErrorKind.AUTH,
+            )
         )
         async with AsyncTestClient(_build_app()) as client:
             resp = await client.post(
@@ -1454,10 +1466,12 @@ class TestStreamingCompletion:
         """
         from lilbee.providers.base import ProviderError, ProviderErrorKind
 
-        services_with_chat_model.provider.chat.side_effect = ProviderError(
-            "Model 'nomic-ai/embed/embed.gguf' is not installed. "
-            "Run 'lilbee model pull nomic-ai/embed/embed.gguf' to download it.",
-            kind=ProviderErrorKind.NOT_FOUND,
+        services_with_chat_model.provider.chat.side_effect = for_client(
+            ProviderError(
+                "Model 'nomic-ai/embed/embed.gguf' is not installed. "
+                "Run 'lilbee model pull nomic-ai/embed/embed.gguf' to download it.",
+                kind=ProviderErrorKind.NOT_FOUND,
+            )
         )
         async with AsyncTestClient(_build_app()) as client:
             resp = await client.post(

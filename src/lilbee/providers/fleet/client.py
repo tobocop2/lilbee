@@ -26,6 +26,7 @@ import httpx
 import numpy as np
 import numpy.typing as npt
 
+from lilbee.core.client_text import client_words, for_client, split_text, text_for_client
 from lilbee.core.config import active_config
 from lilbee.core.tokens import cut_to_tokens, estimate_tokens
 from lilbee.core.vectors import Vector
@@ -746,10 +747,12 @@ def _system_text(content: Any) -> str:
     for part in content:
         part_type = part.get("type") if isinstance(part, Mapping) else type(part).__name__
         if part_type != "text":
-            raise ProviderError(
-                f"A system message that is not first cannot hold a '{part_type}' part. "
-                "Send text only.",
-                kind=ProviderErrorKind.BAD_REQUEST,
+            raise for_client(
+                ProviderError(
+                    f"A system message that is not first cannot hold a '{part_type}' part. "
+                    "Send text only.",
+                    kind=ProviderErrorKind.BAD_REQUEST,
+                )
             )
         parts.append(str(part.get("text") or ""))
     return "\n".join(parts)
@@ -958,6 +961,8 @@ class ChatDeadlineError(ProviderError):
     error strings. Its ``UNKNOWN`` kind keeps it out of ``is_connection_failure``.
     """
 
+    written_for_client = True
+
 
 @dataclasses.dataclass(frozen=True)
 class _StreamError:
@@ -995,6 +1000,8 @@ class _SideRouteRefusalError(ProviderError):
 
 class DeviceRefusedError(ProviderError):
     """The engine reports the model on a device other than the one the role was placed on."""
+
+    written_for_client = True
 
 
 def is_replica_failure(exc: Exception) -> bool:
@@ -1258,13 +1265,15 @@ class LlamaServerClient:
         # The swap config sizes that limit for several lilbee processes at full load,
         # so a request past it is reported rather than re-sent into the same load.
         if resp.status_code == _HTTP_TOO_MANY_REQUESTS:
-            raise ProviderError(_BUSY_MESSAGE, kind=ProviderErrorKind.RATE_LIMIT)
+            raise for_client(ProviderError(_BUSY_MESSAGE, kind=ProviderErrorKind.RATE_LIMIT))
         refusal = self._profile.batch_count_refusal
         if refusal is not None and refusal.search(body):
-            raise ProviderError(
-                f"{self._profile.label} refused the request for holding too many inputs. "
-                "Send fewer inputs in one request.",
-                kind=ProviderErrorKind.BAD_REQUEST,
+            raise for_client(
+                ProviderError(
+                    f"{self._profile.label} refused the request for holding too many inputs. "
+                    "Send fewer inputs in one request.",
+                    kind=ProviderErrorKind.BAD_REQUEST,
+                )
             )
         if (
             resp.status_code in _SCHEMA_REFUSAL_STATUSES
@@ -1280,8 +1289,10 @@ class LlamaServerClient:
             raise self._warm_timeout_error(_health_wait_s(body))
         # llama-swap could not start the command, and its body carries the exec error.
         if missing_engine(body):
-            raise ProviderError(
-                _missing_engine_message(self.model_ref), kind=ProviderErrorKind.ENGINE_MISSING
+            raise for_client(
+                ProviderError(
+                    _missing_engine_message(self.model_ref), kind=ProviderErrorKind.ENGINE_MISSING
+                )
             )
         # llama-swap masks a dead server as "exited prematurely". The server's own
         # captured output goes to the log (in _upstream_failure_tail) and decides the
@@ -1311,7 +1322,7 @@ class LlamaServerClient:
             )
         status = event.status or _HTTP_SERVER_ERROR
         if status == _HTTP_TOO_MANY_REQUESTS:
-            raise ProviderError(_BUSY_MESSAGE, kind=ProviderErrorKind.RATE_LIMIT)
+            raise for_client(ProviderError(_BUSY_MESSAGE, kind=ProviderErrorKind.RATE_LIMIT))
         raise ProviderError(
             f"{self._profile.label} stopped with an error: {redact_output(event.message)[:600]}",
             kind=_classify_error(status, event.body, self._profile),
@@ -1686,7 +1697,7 @@ class LlamaServerClient:
         elif self._rerank_mode is RerankMode.LLM:
             path, body = _CHAT_PATH, self._llm_rerank_payload(_rerank_template(), query, candidate)
         elif self._rerank_pair is None:
-            raise ProviderError(_NO_RERANK_PAIR_ERROR)
+            raise for_client(ProviderError(_NO_RERANK_PAIR_ERROR))
         else:
             tokenize = self._require_route(self._profile.tokenize_path, "tokenize")
             path, body = self._native_route(tokenize), _tokenize_body(query, add_special=False)
@@ -2305,10 +2316,12 @@ class LlamaServerClient:
                 kind = ProviderErrorKind.CONNECTION
             else:
                 kind = ProviderErrorKind.SERVER
-            raise ProviderError(
-                f"{self._profile.label} could not count the tokens of the prompt, so the "
-                f"prompt was not sent: {exc}",
-                kind=kind,
+            raise for_client(
+                ProviderError(
+                    f"{self._profile.label} could not count the tokens of the prompt, so the "
+                    f"prompt was not sent: {exc}",
+                    kind=kind,
+                )
             ) from exc
 
     def _wire_options(
@@ -2356,7 +2369,7 @@ class LlamaServerClient:
             )
         else:
             message = f"{label} does not support response_format {reply_format!r}. Use type text."
-        return StructuredOutputRefusedError(message)
+        return for_client(StructuredOutputRefusedError(message))
 
     def _prepare_chat_messages(
         self,
@@ -2552,7 +2565,7 @@ class LlamaServerClient:
         except ProviderError as exc:
             if resp.status_code not in _ONE_REQUEST_REFUSALS:
                 raise
-            raise _SideRouteRefusalError(str(exc), kind=exc.kind) from exc
+            raise for_client(_SideRouteRefusalError(str(exc), kind=exc.kind)) from exc
 
     def _pausing(self, route: str) -> Callable[[BaseException], None]:
         """A failure hook for ``_single_flight`` that pauses the check when *route* fails."""
@@ -2750,7 +2763,7 @@ class LlamaServerClient:
             return self._rerank_llm(query, candidates)
         pair = self._rerank_pair
         if pair is None:
-            raise ProviderError(_NO_RERANK_PAIR_ERROR)
+            raise for_client(ProviderError(_NO_RERANK_PAIR_ERROR))
         return self._rerank_cut_pairs(pair, query, candidates)
 
     def _rerank_cut_pairs(self, pair: RerankPair, query: str, candidates: list[str]) -> list[float]:
@@ -2868,8 +2881,11 @@ class LlamaServerClient:
         payload, overflow = retry_on_gateway_error(_call)
         by_index = self._profile.rerank_scores(payload)
         if sorted(by_index) != list(range(len(texts))):
-            raise ProviderError(
-                f"The reranker did not return one score for each of the {len(texts)} candidates.",
+            raise for_client(
+                ProviderError(
+                    f"The reranker did not return one score for each of the {len(texts)} "
+                    "candidates.",
+                )
             )
         return [by_index[i] for i in range(len(texts))], overflow
 
@@ -2896,7 +2912,7 @@ class LlamaServerClient:
                 )
             )
         if all(score is None for score in scores):
-            raise ProviderError(_LLM_RERANK_NO_VERDICT_ERROR)
+            raise for_client(ProviderError(_LLM_RERANK_NO_VERDICT_ERROR))
         return [0.0 if score is None else score for score in scores]
 
     def _llm_rerank_payload(self, template: str, query: str, candidate: str) -> dict[str, Any]:
@@ -2950,8 +2966,10 @@ class LlamaServerClient:
                 self._raise_for_status(resp)
                 data = resp.json()["data"]
             if len(data) != len(inputs):
-                raise ProviderError(
-                    f"Embedder returned {len(data)} vectors for {len(inputs)} inputs",
+                raise for_client(
+                    ProviderError(
+                        f"Embedder returned {len(data)} vectors for {len(inputs)} inputs",
+                    )
                 )
             return list(data)
 
@@ -3084,10 +3102,10 @@ class LlamaServerClient:
         try:
             refusal = retry_on_gateway_error(lambda: self._read_check(check))
         except ProviderError as exc:
-            reason = str(exc).rstrip(".")
-            raise ProviderError(
-                f"{label} did not report the device of the model: {reason}. Check that the "
-                f"{label} server is running, then restart lilbee.",
+            raise ProviderError.around(
+                f"{label} did not report the device of the model: ",
+                exc,
+                f". Check that the {label} server is running, then restart lilbee.",
             ) from exc
         if refusal is not None:
             raise DeviceRefusedError(refusal, kind=ProviderErrorKind.BAD_REQUEST)
@@ -3129,7 +3147,7 @@ class LlamaServerClient:
             self._confirm_device(check)
             self._device_ok = True
         except DeviceRefusedError as exc:
-            self._device_refusal = str(exc)
+            self._device_refusal = split_text(str(exc), client_words(exc))
             self.unload_upstream()
             raise
         finally:
@@ -3147,10 +3165,7 @@ class LlamaServerClient:
     def _raise_device_refusal(self) -> None:
         """Raise the stored device refusal of this client, when it has one."""
         if self._device_refusal is not None:
-            raise DeviceRefusedError(
-                self._device_refusal,
-                kind=ProviderErrorKind.BAD_REQUEST,
-            )
+            raise DeviceRefusedError(self._device_refusal, kind=ProviderErrorKind.BAD_REQUEST)
 
     def explain_load_failure(self, failure: ProviderError) -> None:
         """Raise the reason the engine reports for the failed load *failure*, when it has one.
@@ -3168,9 +3183,12 @@ class LlamaServerClient:
             log.debug("The reason of the failed load is unreadable: %s", exc)
             return
         if refusal is not None:
-            raise ProviderError(
-                f"{refusal} {self._profile.label} said: {failure}",
-                kind=failure.kind,
+            raise for_client(
+                ProviderError(
+                    f"{refusal} {self._profile.label} said: {failure}",
+                    kind=failure.kind,
+                ),
+                f"{text_for_client(refusal)} {failure.client_message}",
             ) from failure
 
     def unload_upstream(self) -> None:
@@ -3233,7 +3251,7 @@ class LlamaServerClient:
         """Tokens in *text* under the server's tokenizer; ``NotImplementedError`` with no route."""
         tokens = self._first_answer(lambda: self.count_text_tokens(text))
         if tokens is None:
-            raise NotImplementedError(_NO_COUNT_ROUTE_ERROR)
+            raise for_client(NotImplementedError(_NO_COUNT_ROUTE_ERROR))
         return tokens
 
     @property
@@ -3262,7 +3280,7 @@ class LlamaServerClient:
     def _require_route(path: str | None, route: str) -> str:
         """*path*, or ``NotImplementedError`` when the engine has no such route."""
         if path is None:
-            raise NotImplementedError(f"This inference engine has no {route} route.")
+            raise for_client(NotImplementedError(f"This inference engine has no {route} route."))
         return path
 
     def count_chat_prompt_tokens(
@@ -3312,8 +3330,10 @@ class LlamaServerClient:
         """
         resp = self._post_count(self._profile.apply_template_path, payload, limit, cancel)
         if _route_is_absent(resp):
-            raise NotImplementedError(
-                f"This inference engine has no {self._profile.apply_template_path} route."
+            raise for_client(
+                NotImplementedError(
+                    f"This inference engine has no {self._profile.apply_template_path} route."
+                )
             )
         self._raise_for_status(resp)
         try:
@@ -3369,12 +3389,14 @@ def _embedding_vector(item: dict[str, Any], profile: RequestProfile) -> npt.NDAr
     embedding = item.get("embedding")
     # Untyped server JSON: a non-string means the encoding format was not honored.
     if not isinstance(embedding, str):
-        raise ProviderError(_UNREADABLE_EMBEDDING_ERROR + profile.unreadable_embedding_hint)
+        raise for_client(
+            ProviderError(_UNREADABLE_EMBEDDING_ERROR + profile.unreadable_embedding_hint)
+        )
     try:
         return np.frombuffer(base64.b64decode(embedding), dtype=_EMBED_VECTOR_DTYPE)
     except ValueError as exc:
-        raise ProviderError(
-            _UNREADABLE_EMBEDDING_ERROR + profile.unreadable_embedding_hint
+        raise for_client(
+            ProviderError(_UNREADABLE_EMBEDDING_ERROR + profile.unreadable_embedding_hint)
         ) from exc
 
 

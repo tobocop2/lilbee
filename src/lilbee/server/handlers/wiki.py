@@ -9,11 +9,13 @@ from functools import partial
 from typing import Any
 
 from lilbee.app import services as svc_mod
+from lilbee.core.client_text import for_client
 from lilbee.core.config import cfg
 from lilbee.runtime.progress import DetailedProgressCallback
 from lilbee.server.handlers.sse import SseStream
 from lilbee.server.models import WikiGenerateResult
 from lilbee.wiki import run_full_build, run_full_synthesize
+from lilbee.wiki.stats import summary_for_client
 
 _Summary = dict[str, Any]
 
@@ -48,7 +50,7 @@ async def _wiki_run_stream(
 async def wiki_build_stream() -> AsyncGenerator[str, None]:
     """Build the concept and entity wiki, streaming progress."""
     async for event in _wiki_run_stream(
-        lambda on_progress, cancel: dict(run_full_build(cfg, on_progress, cancel)),
+        lambda on_progress, cancel: summary_for_client(run_full_build(cfg, on_progress, cancel)),
         "Wiki build stream",
     ):
         yield event
@@ -57,7 +59,9 @@ async def wiki_build_stream() -> AsyncGenerator[str, None]:
 async def wiki_synthesize_stream() -> AsyncGenerator[str, None]:
     """Generate synthesis pages for cross-source clusters, streaming progress."""
     async for event in _wiki_run_stream(
-        lambda on_progress, cancel: dict(run_full_synthesize(cfg, on_progress, cancel)),
+        lambda on_progress, cancel: summary_for_client(
+            run_full_synthesize(cfg, on_progress, cancel)
+        ),
         "Wiki synthesize stream",
     ):
         yield event
@@ -85,7 +89,7 @@ def _generate_one_page(
         slug, svc_mod.get_services().store, on_progress=on_progress, cancel=cancel
     )
     if path is None:
-        raise RuntimeError(f"index entry for {slug} is stale; its sources are gone")
+        raise for_client(RuntimeError(f"index entry for {slug} is stale; its sources are gone"))
     result = WikiGenerateResult(
         slug=page_slug(path, cfg.data_root / cfg.wiki_dir), path=path.as_posix()
     )

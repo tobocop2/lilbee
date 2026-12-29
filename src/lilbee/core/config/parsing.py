@@ -3,6 +3,8 @@
 from collections.abc import Mapping
 from types import MappingProxyType
 
+from lilbee.core.client_text import for_client
+
 # Matches what pydantic itself accepts for a bool field. Every other bool on
 # Config is coerced by pydantic, so a narrower vocabulary here would make the
 # same env spelling mean different things on different fields of one object.
@@ -18,7 +20,7 @@ def parse_bool(raw: str) -> bool:
         return True
     if normalized in _BOOL_FALSE:
         return False
-    raise ValueError(f"Invalid boolean: {raw!r}")
+    raise for_client(ValueError(f"Invalid boolean: {raw!r}"))
 
 
 def parse_tristate_bool(raw: str) -> bool | None:
@@ -50,5 +52,5 @@ def parse_gpu_device_list(raw: str) -> str | None:
         return None
     for part in parts:
         if not part.lstrip("-").isdigit():
-            raise ValueError(f"Invalid device index: {part!r}")
+            raise for_client(ValueError(f"Invalid device index: {part!r}"))
     return ",".join(parts)

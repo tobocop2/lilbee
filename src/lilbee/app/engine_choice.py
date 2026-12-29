@@ -13,6 +13,7 @@ from lilbee.catalog.hf_client import config_identifiers
 from lilbee.catalog.refs import model_format
 from lilbee.catalog.types import DeclaredArch, ModelFormat
 from lilbee.core import settings
+from lilbee.core.client_text import joined
 from lilbee.modelhub.registry import ModelRegistry
 from lilbee.providers.base import ProviderError
 from lilbee.providers.engine_params import resolve_model_path
@@ -144,7 +145,8 @@ def _choice_for(
         outdated=outdated_engines(installed),
     )
     if stored is None and role is not None:
-        return replace(chosen, notice=f"{_UNREADABLE_CHOICES} {chosen.notice or ''}".strip())
+        notices = filter(None, (_UNREADABLE_CHOICES, chosen.notice))
+        return replace(chosen, notice=joined(*notices, separator=" "))
     return chosen
 
 

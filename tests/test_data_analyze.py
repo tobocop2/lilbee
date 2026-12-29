@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from lilbee.core.client_text import UNEXPECTED_FAILURE_MESSAGE, text_for_client
 from lilbee.core.config import cfg
 from lilbee.data import analyze
 from lilbee.data.analyze import FileFailure, LanguageShare, collect_signals, sample_keys
@@ -95,6 +96,13 @@ def test_failures_name_the_file_and_the_reason(corpus, fake):
     assert failed["bad.pdf"] == "Invalid cross-reference table"
     assert "gone.md" in failed["gone.md"]
     assert set(failed) == {"bad.pdf", "gone.md"}
+
+
+def test_a_failure_holds_its_own_words_for_a_client(corpus, fake):
+    failed = {f.file: f.error for f in asyncio.run(collect_signals(corpus)).failed}
+    assert text_for_client(failed["bad.pdf"]) == UNEXPECTED_FAILURE_MESSAGE
+    assert str(corpus["gone.md"]) in failed["gone.md"]
+    assert str(corpus["gone.md"].parent) not in text_for_client(failed["gone.md"])
 
 
 def test_code_images_and_unknown_files_are_never_extracted(corpus, fake):

@@ -13,16 +13,19 @@ from typing import Any, NamedTuple, TypeVar
 
 from pydantic import BaseModel
 
+from lilbee.core.client_text import client_text
 from lilbee.core.config import cfg
 from lilbee.providers.base import ProviderErrorKind, filter_options
 from lilbee.runtime.progress import (
+    CrawlPageFailedEvent,
     DetailedProgressCallback,
     EventType,
     ProgressEvent,
+    SetupDoneEvent,
     SseErrorCode,
     SseEvent,
 )
-from lilbee.server.chat_completions_api.errors import CompletionsErrorCode, reply_text
+from lilbee.server.chat_completions_api.errors import CompletionsErrorCode
 from lilbee.server.route_names import name_routes
 
 log = logging.getLogger(__name__)
@@ -335,6 +338,11 @@ class SseStream:
         queue = self.queue
 
         def _callback(event_type: EventType, data: ProgressEvent) -> None:
+            # Only these events carry an error text of their own.
+            if isinstance(data, SetupDoneEvent) and data.client_error is not None:
+                data = data.model_copy(update={"error": data.client_error})
+            if isinstance(data, CrawlPageFailedEvent):
+                data = data.model_copy(update={"reason": data.shown_reason})
             serialized = data.model_dump() if isinstance(data, BaseModel) else data
             payload = f"event: {event_type}\ndata: {json.dumps(serialized)}\n\n"
             try:
@@ -377,7 +385,7 @@ class SseStream:
             return None
         exc = task.exception()
         if exc is not None:
-            return sse_error(reply_text(exc))
+            return sse_error(client_text(exc))
         return sse_done(payload(task.result()))
 
     @staticmethod

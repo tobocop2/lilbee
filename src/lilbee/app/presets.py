@@ -11,9 +11,10 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from lilbee.app.settings import config_write_failure_message
+from lilbee.app.settings import client_config_failure_message, config_write_failure_message
 from lilbee.core import settings
 from lilbee.core.blocked_networks import check_url_form, url_origin, validate_preset_url
+from lilbee.core.client_text import ClientFacing, client_text, for_client
 from lilbee.core.config import cfg
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.server_registry import (
@@ -51,11 +52,11 @@ RESERVE_REMOTE_NOTE = "The memory reserve has no effect: the server is not on th
 _ListChange = Callable[[list[Entry]], list[Entry]]
 
 
-class PresetNotFoundError(ValueError):
+class PresetNotFoundError(ClientFacing, ValueError):
     """No stored preset has the requested name."""
 
 
-class PresetExistsError(ValueError):
+class PresetExistsError(ClientFacing, ValueError):
     """A stored preset already has the requested name."""
 
 
@@ -78,24 +79,30 @@ class ServerPreset:
 
 def _check_name(name: str) -> None:
     if not _NAME_PATTERN.fullmatch(name):
-        raise ValueError(
-            "A preset name uses lower-case letters, digits, - and _, "
-            "and starts with a letter or a digit."
+        raise for_client(
+            ValueError(
+                "A preset name uses lower-case letters, digits, - and _, "
+                "and starts with a letter or a digit."
+            )
         )
     if name in RESERVED_NAMES:
-        raise ValueError(f"The preset name {name!r} is a provider prefix. Choose another name.")
+        raise for_client(
+            ValueError(f"The preset name {name!r} is a provider prefix. Choose another name.")
+        )
 
 
 def _checked_roles(roles: Collection[str]) -> tuple[WorkerRole, ...]:
     """*roles* as role values, in their order; ValueError for none, an unknown or a repeat."""
     known = {role.value: role for role in WorkerRole}
     if not roles:
-        raise ValueError(f"A preset needs at least one role: {', '.join(known)}.")
+        raise for_client(ValueError(f"A preset needs at least one role: {', '.join(known)}."))
     unknown = [role for role in roles if role not in known]
     if unknown:
-        raise ValueError(f"Unknown role {unknown[0]!r}. Valid roles: {', '.join(known)}.")
+        raise for_client(
+            ValueError(f"Unknown role {unknown[0]!r}. Valid roles: {', '.join(known)}.")
+        )
     if len(set(roles)) != len(roles):
-        raise ValueError("A preset names each role once.")
+        raise for_client(ValueError("A preset names each role once."))
     return tuple(known[role] for role in roles)
 
 
@@ -105,14 +112,18 @@ def _checked_wire(wire: str) -> RerankWire:
         return RerankWire(wire)
     except ValueError:
         valid = ", ".join(RerankWire)
-        raise ValueError(f"Unknown rerank wire {wire!r}. Valid wires: {valid}.") from None
+        raise for_client(
+            ValueError(f"Unknown rerank wire {wire!r}. Valid wires: {valid}.")
+        ) from None
 
 
 def _checked_reserve(reserve: float | None) -> float | None:
     """*reserve* in GiB; ValueError that names it when it is outside 0 to 64."""
     if reserve is not None and not 0 <= reserve <= MAX_MEMORY_RESERVE_GB:
         limit = f"{MAX_MEMORY_RESERVE_GB:g}"
-        raise ValueError(f"The memory reserve {reserve:g} is out of range. Use 0 to {limit} GiB.")
+        raise for_client(
+            ValueError(f"The memory reserve {reserve:g} is out of range. Use 0 to {limit} GiB.")
+        )
     return reserve
 
 
@@ -123,7 +134,9 @@ def parse_reserve(text: str) -> float | None:
     try:
         return float(text)
     except ValueError:
-        raise ValueError(f"The memory reserve {text.strip()!r} is not a number.") from None
+        raise for_client(
+            ValueError(f"The memory reserve {text.strip()!r} is not a number.")
+        ) from None
 
 
 def _encoded(entries: list[Entry]) -> str | None:
@@ -153,7 +166,7 @@ def _encoded(entries: list[Entry]) -> str | None:
 def _checked_url(entry: Entry) -> str:
     """The URL of *entry*; ValueError when no preset may hold it. No stored name is looked up."""
     if isinstance(entry, UnreadableEntry):
-        raise ValueError(_UNREADABLE_ENTRY)
+        raise for_client(ValueError(_UNREADABLE_ENTRY))
     _check_name(entry.name)
     check_url_form(entry.url)
     return entry.url
@@ -166,12 +179,14 @@ def _check_list(entries: list[Entry]) -> None:
     turned bad.
     """
     if len({entry.name for entry in entries}) != len(entries):
-        raise ValueError("Two stored server presets share a name. Remove one of them.")
+        raise for_client(ValueError("Two stored server presets share a name. Remove one of them."))
     for entry in entries:
         try:
             _checked_url(entry)
         except ValueError as exc:
-            raise ValueError(f"The stored preset {entry.name!r} is refused: {exc}") from None
+            raise for_client(
+                ValueError(f"The stored preset {entry.name!r} is refused: {exc}")
+            ) from None
 
 
 def _view(entry: Entry) -> ServerPreset:
@@ -265,9 +280,9 @@ def add_preset(
 def _check_edit_shape(given: int, clear_key: bool) -> None:
     """Refuse an edit with no change, or a key clear that comes with *given* other changes."""
     if clear_key and given:
-        raise ValueError(_CLEAR_KEY_ALONE)
+        raise for_client(ValueError(_CLEAR_KEY_ALONE))
     if not (clear_key or given):
-        raise ValueError(_NOTHING_TO_CHANGE)
+        raise for_client(ValueError(_NOTHING_TO_CHANGE))
 
 
 def _edit_changes(
@@ -280,7 +295,7 @@ def _edit_changes(
 ) -> dict[str, Any]:
     """The checked fields of an edit, keyed by the stored field they change."""
     if clear_reserve and memory_reserve_gb is not None:
-        raise ValueError(_RESERVE_CLEAR_OR_SET)
+        raise for_client(ValueError(_RESERVE_CLEAR_OR_SET))
     changes: dict[str, Any] = {}
     if url is not None:
         validate_preset_url(url)
@@ -336,7 +351,7 @@ def edit_preset(
         target = _named(entries, name)
         moves_key = target.has_key and not api_key
         if url is not None and moves_key and url_origin(_stored_url(target)) != url_origin(url):
-            raise ValueError(_KEY_STAYS_WITH_ORIGIN)
+            raise for_client(ValueError(_KEY_STAYS_WITH_ORIGIN))
         updated = _edited(target, changes)
         changed = [updated if entry is target else entry for entry in entries]
         key_change_only = list(changes) == ["api_key"]
@@ -361,8 +376,8 @@ def _edited(target: Entry, changes: dict[str, Any]) -> StoredPreset:
     try:
         return StoredPreset.model_validate({**target.raw, **changes})
     except ValidationError:
-        raise ValueError(
-            f"The stored preset {target.name!r} is refused: {_UNREADABLE_ENTRY}"
+        raise for_client(
+            ValueError(f"The stored preset {target.name!r} is refused: {_UNREADABLE_ENTRY}")
         ) from None
 
 
@@ -407,3 +422,10 @@ def failure_text(exc: ValueError | OSError) -> str:
     if isinstance(exc, OSError):
         return config_write_failure_message(exc)
     return str(exc)
+
+
+def client_failure_text(exc: ValueError | OSError) -> str:
+    """``failure_text`` as a client gets it."""
+    if isinstance(exc, OSError):
+        return client_config_failure_message(exc)
+    return client_text(exc)

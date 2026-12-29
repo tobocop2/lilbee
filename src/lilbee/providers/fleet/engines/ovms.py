@@ -14,6 +14,7 @@ from typing import Any
 from lilbee._generated.engine_pins import OVMS_VERSION
 from lilbee.catalog.hf_client import HfToken
 from lilbee.catalog.types import ArchSet, ModelFormat
+from lilbee.core.client_text import for_client, joined
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.adapters import NO_SPEC_VALUES, RoleServerSpec
 from lilbee.providers.fleet.devices import DeviceProbe, FleetDevice
@@ -193,9 +194,11 @@ class OvmsAdapter:
         tool = store_tool(record, _TOOL, host) or self.user_binary()
         if tool is None:
             advice = install_advice(self, host) if record["sha256"] else _INSTALL_HINT
-            raise ProviderError(
-                f"The OpenVINO Model Server engine is not installed. {advice}",
-                kind=ProviderErrorKind.NOT_FOUND,
+            raise for_client(
+                ProviderError(
+                    joined("The OpenVINO Model Server engine is not installed. ", advice),
+                    kind=ProviderErrorKind.NOT_FOUND,
+                )
             )
         return tool
 
@@ -238,7 +241,7 @@ class OvmsAdapter:
         self, role: WorkerRole, rerank_mode: RerankMode | None, meta: dict[str, str] | None
     ) -> RoleServerSpec:
         if role not in self.served_roles:
-            raise ProviderError(f"Engine {self.name.value} does not serve {role}.")
+            raise for_client(ProviderError(f"Engine {self.name.value} does not serve {role}."))
         return RoleServerSpec(role, _ENDPOINTS[role], ("--task", _TASKS[role]), server_capable=True)
 
     def launch_argv(self, spec: RoleServerSpec, request: LaunchRequest) -> list[str]:

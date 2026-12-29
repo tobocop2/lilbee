@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
 
+from lilbee.core.client_text import for_client
 from lilbee.core.config.enums import OcrMode
 from lilbee.core.config.model import ConfigPin, active_pin, cfg, published_config
 
@@ -64,7 +65,7 @@ def validate_ocr_timeout(ocr_timeout: float | None) -> None:
     try:
         scratch.ocr_timeout = ocr_timeout
     except ValidationError as exc:
-        raise ValueError(f"ocr_timeout: {exc.errors()[0]['msg']}") from exc
+        raise for_client(ValueError(f"ocr_timeout: {exc.errors()[0]['msg']}")) from exc
 
 
 def validate_ocr_options(ocr: OcrMode | str | None, ocr_timeout: float | None) -> OcrMode | None:
@@ -80,7 +81,7 @@ def validate_ocr_options(ocr: OcrMode | str | None, ocr_timeout: float | None) -
         return OcrMode(ocr)
     except ValueError as exc:
         accepted = ", ".join(mode.value for mode in OcrMode)
-        raise ValueError(f"ocr must be one of {accepted}; got {ocr!r}") from exc
+        raise for_client(ValueError(f"ocr must be one of {accepted}; got {ocr!r}")) from exc
 
 
 @contextmanager

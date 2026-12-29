@@ -667,7 +667,8 @@ def rebuild(
             "command": "rebuild",
             "ingested": len(result.added),
             "failed": len(result.failed),
-            **result.model_dump(include={"partial", "reasons"}),
+            **result.model_dump(include={"partial"}),
+            "reasons": result.reasons,
         }
         if result.failed:
             payload["error"] = rebuild_failure_message(result.failed)

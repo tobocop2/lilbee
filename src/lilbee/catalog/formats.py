@@ -7,6 +7,7 @@ from collections.abc import Iterable
 
 from lilbee.catalog.refs import GGUF_SUFFIX, rank_gguf_candidates, split_shard_filenames
 from lilbee.catalog.types import ModelFormat
+from lilbee.core.client_text import for_client
 
 _GGUF_SEARCH_TERM = "GGUF"
 _SAFETENSORS_SUFFIX = ".safetensors"
@@ -101,7 +102,9 @@ def _refuse_unsafe_names(selected: Iterable[str]) -> None:
     for name in selected:
         parts = name.replace("\\", "/").split("/")
         if name.startswith(("/", "\\")) or ".." in parts:
-            raise ValueError(f"Refusing model file '{name}': its path leaves the model folder")
+            raise for_client(
+                ValueError(f"Refusing model file '{name}': its path leaves the model folder")
+            )
 
 
 def _require_whole_shard_sets(names: list[str], shards: list[str]) -> None:
@@ -110,7 +113,9 @@ def _require_whole_shard_sets(names: list[str], shards: list[str]) -> None:
         for number in range(1, int(total) + 1):
             expected = f"{stem}-{number:0{len(index)}d}-of-{total}{_SAFETENSORS_SUFFIX}"
             if expected not in names:
-                raise ValueError(f"Incomplete model: {expected} is missing from the file list")
+                raise for_client(
+                    ValueError(f"Incomplete model: {expected} is missing from the file list")
+                )
 
 
 def with_whole_sets(names: Iterable[str]) -> set[str]:
@@ -137,10 +142,12 @@ def require_declared_shards(index_text: str, selected: list[str]) -> None:
     try:
         declared = sorted(set(json.loads(index_text)["weight_map"].values()))
     except (ValueError, KeyError, TypeError, AttributeError):
-        raise ValueError(f"Unusable model: {SAFETENSORS_INDEX} lists no weight_map") from None
+        raise for_client(
+            ValueError(f"Unusable model: {SAFETENSORS_INDEX} lists no weight_map")
+        ) from None
     for shard in declared:
         if shard not in selected:
-            raise ValueError(f"Incomplete model: {shard} is missing from the file list")
+            raise for_client(ValueError(f"Incomplete model: {shard} is missing from the file list"))
 
 
 def _present(names: list[str], wanted: Iterable[str]) -> list[str]:
@@ -224,8 +231,10 @@ def _select_openvino(names: list[str]) -> list[str]:
         return [*_present(names, ir), *_present(names, extras)]
     for part in parts:
         if ir_weights_file(part) not in names:
-            raise ValueError(
-                f"Incomplete model: {ir_weights_file(part)} is missing from the file list"
+            raise for_client(
+                ValueError(
+                    f"Incomplete model: {ir_weights_file(part)} is missing from the file list"
+                )
             )
     pairs = [name for part in parts for name in (part, ir_weights_file(part))]
     tokenizers = [posixpath.join(folder, name) for name in _IR_TOKENIZER_FILES]

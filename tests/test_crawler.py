@@ -2810,6 +2810,13 @@ REFUSED_BY_HTTP = pytest.mark.parametrize(
 )
 
 
+def _reply_to_a_client(message: str) -> str:
+    """*message* with crawlberg's own words replaced, as a client reads it."""
+    for reason in (REFUSED_FLAG_REASON, REWORDED_REASON):
+        message = message.replace(reason, "Check the server logs for details.")
+    return message
+
+
 def _refusing_stub() -> cb.StubCrawlberg:
     return cb.StubCrawlberg([cb.page(SEED, "# Page", depth=0)], refuse=_refuse_like_crawlberg)
 
@@ -3074,7 +3081,7 @@ class TestRefusedEngineOnEachEntryPoint:
         warm_up = ["event: setup_start"] if render_mode is BROWSER else []
         assert names == ["event: crawl_start", *warm_up, "event: error"]
         payload = frames[-1].split("data: ", 1)[1]
-        assert json.loads(payload)["message"] == message
+        assert json.loads(payload)["message"] == _reply_to_a_client(message)
 
     @BAD_PATTERN
     def test_cli_add_names_the_bad_pattern_setting(
@@ -3140,7 +3147,7 @@ class TestRefusedEngineOnEachEntryPoint:
             await asyncio.wait_for(task._async_task, timeout=10)
         status = crawl_status(started["task_id"])
         assert status["status"] == "failed"
-        assert status["error"] == message
+        assert status["error"] == _reply_to_a_client(message)
         assert status["pages_crawled"] == 0
 
     @pytest.mark.parametrize(
@@ -3156,7 +3163,7 @@ class TestRefusedEngineOnEachEntryPoint:
         configure()
         with _refusing_stub().installed():
             result = await add(paths=[SEED], render_mode=BROWSER)
-        assert result["error"] == f"add indexed nothing. {SEED}: {message}"
+        assert result["error"] == f"add indexed nothing. {SEED}: {_reply_to_a_client(message)}"
         assert _saved_pages(isolated_env) == []
 
 

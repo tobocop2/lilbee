@@ -9,6 +9,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from lilbee.core.client_text import for_client
+
 IpNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 IpAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 
@@ -118,15 +120,15 @@ def _numeric_host(host: str) -> ipaddress.IPv4Address | None:
     if not _IPV4_NUMBER.fullmatch(final_part):
         return None
     if len(parts) > _IPV4_MAX_PARTS or not all(_IPV4_NUMBER.fullmatch(part) for part in parts):
-        raise ValueError(_NOT_AN_IPV4)
+        raise for_client(ValueError(_NOT_AN_IPV4))
     try:
         *leading, last = [_ipv4_part(part) for part in parts]
     except ValueError:  # an octal part with an 8 or a 9
-        raise ValueError(_NOT_AN_IPV4) from None
+        raise for_client(ValueError(_NOT_AN_IPV4)) from None
     # The last part fills every byte the parts before it leave.
     room = _IPV4_PART_BASE ** (_IPV4_MAX_PARTS - len(leading))
     if last >= room or any(part >= _IPV4_PART_BASE for part in leading):
-        raise ValueError(_NOT_AN_IPV4)
+        raise for_client(ValueError(_NOT_AN_IPV4))
     value = 0
     for part in leading:
         value = value * _IPV4_PART_BASE + part
@@ -136,28 +138,38 @@ def _numeric_host(host: str) -> ipaddress.IPv4Address | None:
 def url_host(url: str) -> str:
     """The host of a well-formed base URL; ValueError that repeats no part of *url*."""
     if not _URL_PATTERN.fullmatch(url):
-        raise ValueError(
-            "A server URL needs printable ASCII with no space or backslash. "
-            "Write an international host name in its xn-- form."
+        raise for_client(
+            ValueError(
+                "A server URL needs printable ASCII with no space or backslash. "
+                "Write an international host name in its xn-- form."
+            )
         )
     if "?" in url or "#" in url:
-        raise ValueError("A server URL cannot hold a query or a fragment.")
+        raise for_client(ValueError("A server URL cannot hold a query or a fragment."))
     try:
         parts = urlsplit(url)
         if parts.port == 0:
             raise ValueError
     except ValueError:
-        raise ValueError("The server URL does not parse, or its port is not valid.") from None
+        raise for_client(
+            ValueError("The server URL does not parse, or its port is not valid.")
+        ) from None
     if parts.scheme.lower() not in _DEFAULT_PORTS:
-        raise ValueError("A server URL must use the http or https scheme.")
+        raise for_client(ValueError("A server URL must use the http or https scheme."))
     if "@" in parts.netloc:
-        raise ValueError("A server URL cannot hold a user name or password. Use the API key.")
+        raise for_client(
+            ValueError("A server URL cannot hold a user name or password. Use the API key.")
+        )
     if "%" in parts.netloc:
-        raise ValueError("A server URL cannot hold a percent sign or a zone id in its host.")
+        raise for_client(
+            ValueError("A server URL cannot hold a percent sign or a zone id in its host.")
+        )
     if not parts.hostname:
-        raise ValueError("A server URL needs a host.")
+        raise for_client(ValueError("A server URL needs a host."))
     if parts.netloc.startswith("[") and ":" not in parts.hostname:
-        raise ValueError(_NOT_AN_IPV6)  # urlsplit admits a bracketed [v1.abc]; a connection cannot
+        raise for_client(
+            ValueError(_NOT_AN_IPV6)
+        )  # urlsplit admits a bracketed [v1.abc]; a connection cannot
     return parts.hostname
 
 
@@ -178,7 +190,7 @@ def _literal_address(host: str) -> IpAddress | None:
         try:
             return ipaddress.IPv6Address(host)
         except ValueError:
-            raise ValueError(_NOT_AN_IPV6) from None
+            raise for_client(ValueError(_NOT_AN_IPV6)) from None
     return _numeric_host(host)
 
 
@@ -199,7 +211,7 @@ def _refuse_blocked(address: IpAddress) -> None:
     if blocked is None and _tunnels_to_ipv4(address):
         blocked = address
     if blocked is not None:
-        raise ValueError(f"A server preset cannot use the blocked address {blocked}.")
+        raise for_client(ValueError(f"A server preset cannot use the blocked address {blocked}."))
 
 
 def _resolved_addresses(host: str) -> list[IpAddress]:
@@ -209,7 +221,7 @@ def _resolved_addresses(host: str) -> list[IpAddress]:
     except OSError:
         return []
     except UnicodeError:
-        raise ValueError("The URL host is not a valid host name.") from None
+        raise for_client(ValueError("The URL host is not a valid host name.")) from None
     return [ipaddress.ip_address(sockaddr[0]) for *_, sockaddr in infos]
 
 
@@ -222,7 +234,7 @@ def check_url_form(url: str) -> str | None:
     try:
         httpx.Request("GET", url)
     except (httpx.InvalidURL, ValueError):
-        raise ValueError("The server URL is not one lilbee can connect to.") from None
+        raise for_client(ValueError("The server URL is not one lilbee can connect to.")) from None
     return host if literal is None else None
 
 

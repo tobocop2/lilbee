@@ -2,7 +2,7 @@
 
 from enum import StrEnum
 
-from pydantic import BaseModel, computed_field
+from pydantic import BaseModel, Field, computed_field
 
 from lilbee.core.config.enums import OcrMode
 
@@ -220,6 +220,12 @@ class CrawlPageFailedEvent(BaseModel):
 
     url: str
     reason: str
+    client_reason: str | None = Field(default=None, exclude=True)
+
+    @property
+    def shown_reason(self) -> str:
+        """The reason as a client gets it."""
+        return self.reason if self.client_reason is None else self.client_reason
 
 
 class CrawlDoneEvent(BaseModel):
@@ -291,6 +297,7 @@ class SetupDoneEvent(BaseModel):
     component: str
     success: bool
     error: str | None = None
+    client_error: str | None = Field(default=None, exclude=True)
 
 
 class WikiPhase(StrEnum):

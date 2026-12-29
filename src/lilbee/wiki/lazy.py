@@ -15,6 +15,7 @@ from contextlib import suppress
 from typing import TYPE_CHECKING
 
 from lilbee.app.services import get_services
+from lilbee.core.client_text import ClientFacing
 from lilbee.core.config import cfg
 from lilbee.core.text import clean_label_for_display
 from lilbee.data.store import SourceType
@@ -52,11 +53,11 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
-class UnknownStubError(LookupError):
+class UnknownStubError(ClientFacing, LookupError):
     """Raised when a slug names no entry in the wiki index."""
 
 
-class NoValidCitationError(RuntimeError):
+class NoValidCitationError(ClientFacing, RuntimeError):
     """Raised when the model answered but no citation in the answer checked out."""
 
     def __init__(self, slug: str) -> None:

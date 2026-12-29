@@ -17,11 +17,11 @@ from lilbee.data.store import (
 )
 
 # The ``_sources`` columns 0.6.90 does not know, so its rows leave them NULL.
-_NEWER_COLUMNS = ["held_inputs", "ocr_page_failures", "partly_read"]
+_NEWER_COLUMNS = ["held_inputs", "held_client_reason", "ocr_page_failures", "partly_read"]
 _STAT_COLUMNS = ["size_bytes", "mtime_ns", "stat_captured_ns"]
 _KINDS_OF_0690 = {None, "failed", "removed"}
 _PAGE = FailedPage.ocr(2, recovered=False)
-_RETRY = HeldRecord(HeldOut.RETRY, "new", "the engine is down")
+_RETRY = HeldRecord(HeldOut.RETRY, "new", "the engine is down", client_reason="no engine")
 _FAILED = HeldRecord(HeldOut.FAILED, "new", "no text extracted (0 chunks)")
 
 
@@ -191,6 +191,13 @@ class TestRetryRecords:
         _table(config).update(where="true", values={"held_out": "removed"})
 
         assert store.held_records() == {"a.txt": HeldRecord(HeldOut.REMOVED, "new", _RETRY.reason)}
+
+    def test_a_removal_keeps_a_client_reason_that_is_its_reason(self, config):
+        store = Store(config)
+        removal = HeldRecord(HeldOut.REMOVED, "new", "removed", client_reason="removed")
+        store.hold_failed({"a.txt": removal})
+
+        assert store.held_records() == {"a.txt": removal}
 
     def test_a_retry_does_not_count_as_a_file_that_failed_at_its_hash(self, config):
         store = Store(config)

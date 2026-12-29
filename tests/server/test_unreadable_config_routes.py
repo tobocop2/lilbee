@@ -108,8 +108,7 @@ def read_only_config(client, tmp_path, monkeypatch):
     path.chmod(stat.S_IRUSR | stat.S_IWUSR)
 
 
-def _refusal(path):
-    return f"{path} is read-only; make it writable and try again."
+_REFUSAL = "config.toml is read-only; make it writable and try again."
 
 
 # Windows has no geteuid, and its read-only attribute binds every user.
@@ -125,7 +124,7 @@ def test_a_read_only_config_answers_503_with_the_write_refusal(
 ):
     res = getattr(client, method)(url, **kwargs)
     assert res.status_code == 503, res.text
-    assert res.json()["detail"] == _refusal(read_only_config), res.text
+    assert res.json()["detail"] == _REFUSAL, res.text
 
 
 @_ROOT_WRITES_READ_ONLY
@@ -144,5 +143,4 @@ def test_add_with_a_read_only_config_streams_the_write_refusal_as_an_error_event
         for line in event.splitlines()
         if line.startswith("data: ")
     ]
-    # The event carries the message as JSON, so a Windows path holds escaped backslashes.
-    assert errors == [f"{read_only_config} is read-only; make it writable and try again"], res.text
+    assert errors == [_REFUSAL], res.text

@@ -13,8 +13,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from lilbee.core.client_text import ClientFacing
 
-class AddIdRunningError(ValueError):
+
+class AddIdRunningError(ClientFacing, ValueError):
     """Another add with the same id runs."""
 
     def __init__(self, add_id: str) -> None:

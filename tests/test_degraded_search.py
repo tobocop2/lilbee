@@ -8,6 +8,7 @@ from unittest import mock
 
 import pytest
 
+from lilbee.core.client_text import UNEXPECTED_FAILURE_MESSAGE
 from lilbee.core.config import cfg
 from lilbee.providers.base import ProviderError
 from lilbee.retrieval.query.searcher import Searcher
@@ -315,7 +316,7 @@ def test_mcp_search_errors_keep_their_structured_shape(mock_svc):  # noqa: F811
     with mock.patch.object(Searcher, "search_report", side_effect=RuntimeError("embed failed")):
         failed = search(QUESTION)
     empty = search("  ")
-    assert failed.structured_content == {"result": {"error": "embed failed"}}
+    assert failed.structured_content == {"result": {"error": UNEXPECTED_FAILURE_MESSAGE}}
     assert empty.structured_content == {"result": {"error": "query must not be empty"}}
 
 

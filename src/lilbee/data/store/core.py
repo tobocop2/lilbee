@@ -26,6 +26,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 
 from lilbee.core import settings
+from lilbee.core.client_text import for_client
 from lilbee.core.config import (
     CHUNK_CONCEPTS_TABLE,
     CHUNKS_TABLE,
@@ -507,8 +508,9 @@ _HELD_OUT = "held_out"
 _HELD_HASH = "held_hash"
 _HELD_REASON = "held_reason"
 _HELD_INPUTS = "held_inputs"
-_HELD_COLUMNS = (_HELD_OUT, _HELD_HASH, _HELD_REASON, _HELD_INPUTS)
-_HELD_RECORD_COLUMNS = (_HELD_HASH, _HELD_REASON, _HELD_INPUTS)
+_HELD_CLIENT_REASON = "held_client_reason"
+_HELD_COLUMNS = (_HELD_OUT, _HELD_HASH, _HELD_REASON, _HELD_INPUTS, _HELD_CLIENT_REASON)
+_HELD_RECORD_COLUMNS = (_HELD_HASH, _HELD_REASON, _HELD_INPUTS, _HELD_CLIENT_REASON)
 # A retry is stored as a failure with this in ``held_inputs``: 0.6.90 reads no other kind.
 _RETRY_INPUTS = "retry"
 _FAILED_PAGES = FAILED_PAGES_COLUMN
@@ -619,6 +621,7 @@ _CITED_ONLY_SQL = {
     _HELD_HASH: _NULL_TEXT_SQL,
     _HELD_REASON: _NULL_TEXT_SQL,
     _HELD_INPUTS: _NULL_TEXT_SQL,
+    _HELD_CLIENT_REASON: _NULL_TEXT_SQL,
 }
 
 # Rows a location fill reads and writes back in one batch: bounds its memory at any row count.
@@ -717,9 +720,11 @@ def _check_vector_dims(records: list[dict], embedding_dim: int) -> None:
     for rec in records:
         vec = rec.get("vector", [])
         if len(vec) != embedding_dim:
-            raise ValueError(
-                f"Vector dimension mismatch: expected {embedding_dim}, "
-                f"got {len(vec)} (source={rec.get('source', '?')})"
+            raise for_client(
+                ValueError(
+                    f"Vector dimension mismatch: expected {embedding_dim}, "
+                    f"got {len(vec)} (source={rec.get('source', '?')})"
+                )
             )
 
 
@@ -1123,6 +1128,7 @@ def _held_row(row: dict[str, Any], record: HeldRecord, *, holds_document: bool) 
         _HELD_HASH: record.file_hash,
         _HELD_REASON: record.reason,
         _HELD_INPUTS: _RETRY_INPUTS if retry else record.inputs or None,
+        _HELD_CLIENT_REASON: record.client_reason or None,
     }
     if record.kind in INGEST_FAILURES and holds_document:
         return held
@@ -1130,12 +1136,18 @@ def _held_row(row: dict[str, Any], record: HeldRecord, *, holds_document: bool) 
 
 
 def _held_record(row: Mapping[str, Any]) -> HeldRecord:
-    """The record of a held *row*. Only a failure has inputs: 0.6.90 leaves old ones behind."""
-    kind = HeldOut(row[_HELD_OUT])
-    inputs = (row[_HELD_INPUTS] or "") if kind is HeldOut.FAILED else ""
+    """The record of a held *row*.
+
+    0.6.90 leaves the inputs and the client reason of an earlier failure behind when it
+    records a removal. A removal has no inputs, and its two reasons are one text.
+    """
+    kind, reason = HeldOut(row[_HELD_OUT]), row[_HELD_REASON]
+    inputs, client_reason = row[_HELD_INPUTS] or "", row[_HELD_CLIENT_REASON] or ""
+    if kind is HeldOut.REMOVED:
+        inputs, client_reason = "", client_reason if client_reason == reason else ""
     if inputs == _RETRY_INPUTS:
         kind, inputs = HeldOut.RETRY, ""
-    return HeldRecord(kind, row[_HELD_HASH], row[_HELD_REASON], inputs)
+    return HeldRecord(kind, row[_HELD_HASH], reason, inputs, client_reason)
 
 
 def _keyed_by_path(db: LanceDBConnection) -> bool:
@@ -5053,9 +5065,11 @@ class Store:
         dimension mismatch.
         """
         if len(record.vector) != self._config.embedding_dim:
-            raise ValueError(
-                f"Memory vector dimension mismatch: expected "
-                f"{self._config.embedding_dim}, got {len(record.vector)}"
+            raise for_client(
+                ValueError(
+                    f"Memory vector dimension mismatch: expected "
+                    f"{self._config.embedding_dim}, got {len(record.vector)}"
+                )
             )
         self._ensure_embedding_servable()
         with self._write_lock():
@@ -5202,21 +5216,27 @@ class Store:
             rows = table.search().limit(None).to_list()
             replaced_version = table.version
         except OSError as exc:
-            raise LibraryUnlockableError(f"Cannot read the memory table: {exc}") from exc
+            raise for_client(
+                LibraryUnlockableError(f"Cannot read the memory table: {exc}")
+            ) from exc
         if not rows:
             return None
         memories = [MemoryRow(**r) for r in rows]
         vectors = embed([m.text for m in memories])
         dim = self._config.embedding_dim
         if len(vectors) != len(memories):
-            raise LibraryUnlockableError(
-                f"The embedder returned {len(vectors)} vectors for {len(memories)} memories"
+            raise for_client(
+                LibraryUnlockableError(
+                    f"The embedder returned {len(vectors)} vectors for {len(memories)} memories"
+                )
             )
         for memory, vector in zip(memories, vectors, strict=True):
             if len(vector) != dim:
-                raise LibraryUnlockableError(
-                    f"The embedder returned a vector of dimension {len(vector)}, "
-                    f"but the embedding_dim setting is {dim}"
+                raise for_client(
+                    LibraryUnlockableError(
+                        f"The embedder returned a vector of dimension {len(vector)}, "
+                        f"but the embedding_dim setting is {dim}"
+                    )
                 )
             # MemoryRow serializes to JSON on write, which has no ndarray encoding.
             memory.vector = vector.tolist()
@@ -5268,8 +5288,12 @@ class Store:
                 self._write_wiki_mentions_cleared()
             except OSError as exc:
                 path = self._wiki_mentions_cleared_path()
-                raise LibraryUnlockableError(
-                    f"Cannot record the table reset in {path}, so nothing was dropped: {exc}"
+                raise for_client(
+                    LibraryUnlockableError(
+                        f"Cannot record the table reset in {path}, so nothing was dropped: {exc}"
+                    ),
+                    "Cannot record the table reset, so nothing was dropped. Check the server "
+                    "logs for details.",
                 ) from exc
             if reembedded is not None:
                 self._swap_memories(reembedded)

@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from lilbee.core.client_text import ClientFacing
 from lilbee.providers.roles import ROLE_REGISTRY, RoleTarget, WorkerRole
 
 _KEY_DEVICES = "devices"
@@ -15,7 +16,7 @@ _KEY_REPLICAS = "replicas"
 _KEY_TARGET = "target"
 
 
-class PlacementError(ValueError):
+class PlacementError(ClientFacing, ValueError):
     """A placement spec is malformed or does not fit the hardware."""
 
 

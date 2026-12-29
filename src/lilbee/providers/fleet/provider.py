@@ -31,6 +31,7 @@ import httpx
 
 from lilbee.catalog import clean_display_name
 from lilbee.catalog.refs import canonical_ref
+from lilbee.core.client_text import client_words, for_client, text_for_client
 from lilbee.core.config import active_config, config_scope
 from lilbee.core.config.context import (
     library_config,
@@ -1242,7 +1243,7 @@ class _EngineRestartedError(ProviderError):
     """
 
     def __init__(self, message: str) -> None:
-        super().__init__(message, kind=ProviderErrorKind.CONNECTION)
+        super().__init__(message, kind=ProviderErrorKind.CONNECTION, public_message=message)
 
 
 def _raise_if_restarted(client: LlamaServerClient, exc: BaseException) -> None:
@@ -1578,8 +1579,10 @@ def _vision_call(
             ),
         )
     except ChatDeadlineError:
-        raise ProviderError(
-            f"Vision OCR timed out after {timeout:g}s.",
+        raise for_client(
+            ProviderError(
+                f"Vision OCR timed out after {timeout:g}s.",
+            )
         ) from None
     except StreamInterruptedError as exc:
         # No part of a page reaches the user, so a page cut after a frame fails over
@@ -2163,7 +2166,7 @@ class FleetProvider:
             return engines[role]
         return EngineBook(active_config()).for_role(role).adapter
 
-    def _unusable_engine_reason(self) -> str | None:
+    def _engine_problem(self) -> ProviderError | None:
         """Why no server can start on this host, or None once the engine resolves.
 
         Planning drops an engine-less host to serving nothing and says so only at
@@ -2179,7 +2182,7 @@ class FleetProvider:
                 else:
                     engine.binary()
         except ProviderError as exc:
-            return str(exc)
+            return exc
         return None
 
     def _asked(self) -> tuple[WorkerRole, ...]:
@@ -3051,7 +3054,7 @@ class FleetProvider:
             return short
         now = _peer_loads(dirs)
         if now.loading or now != planned.peers:
-            raise _PeerLoadingError(short, max(now.limit_s, planned.peers.limit_s))
+            raise for_client(_PeerLoadingError(short, max(now.limit_s, planned.peers.limit_s)))
         return short
 
     def _dirs_of_other_instances(self) -> list[Path]:
@@ -3301,7 +3304,7 @@ class FleetProvider:
             if not clients and not settled:
                 stuck = role in self._stuck_roles
                 message = _restart_message(role) if stuck else _reload_timeout_message(role)
-                raise ProviderError(message)
+                raise for_client(ProviderError(message))
             return list(clients)
 
     def _raise_no_clients(self, role: WorkerRole) -> NoReturn:
@@ -3311,17 +3314,22 @@ class FleetProvider:
         # actionable refusal in a 4xx body instead of a generic 500.
         reason = self._engine_refusal or self._refused_roles.get(role)
         if reason is not None:
-            raise ProviderError(reason, kind=ProviderErrorKind.BAD_REQUEST)
+            refusal = ProviderError(reason, kind=ProviderErrorKind.BAD_REQUEST)
+            raise for_client(refusal)
         # A missing engine binary is ENGINE_MISSING, a 503 that names the cause. Only
         # a model that is not installed is NOT_FOUND, a 404.
-        engine_reason = self._unusable_engine_reason()
-        raise ProviderError(
-            _no_server_message(role, engine_reason),
-            kind=(
-                ProviderErrorKind.NOT_FOUND
-                if engine_reason is None
-                else ProviderErrorKind.ENGINE_MISSING
+        problem = self._engine_problem()
+        reason, shown = (None, None) if problem is None else (str(problem), client_words(problem))
+        raise for_client(
+            ProviderError(
+                _no_server_message(role, reason),
+                kind=(
+                    ProviderErrorKind.NOT_FOUND
+                    if problem is None
+                    else ProviderErrorKind.ENGINE_MISSING
+                ),
             ),
+            _no_server_message(role, shown),
         )
 
     def _await_vision_clients(
@@ -3349,9 +3357,11 @@ class FleetProvider:
                     if deadline is None:
                         deadline = now + active_config().vision_load_budget_s
                 if now >= deadline:
-                    raise ProviderError(
-                        "The vision model did not come back from its reload in time.",
-                        kind=ProviderErrorKind.STARTING,
+                    raise for_client(
+                        ProviderError(
+                            "The vision model did not come back from its reload in time.",
+                            kind=ProviderErrorKind.STARTING,
+                        )
                     )
                 # Each slice re-checks the cancel and never runs past the deadline.
                 self._reload_done.wait(min(_DISPATCH_HEALTH_RECHECK_S, deadline - now))
@@ -3948,9 +3958,11 @@ class FleetProvider:
         ``model`` means "use the configured one" and is always accepted.
         """
         if model and canonical_ref(model) != configured:
-            raise ProviderError(
-                configured_model_message(role, configured, model),
-                kind=ProviderErrorKind.BAD_REQUEST,
+            raise for_client(
+                ProviderError(
+                    configured_model_message(role, configured, model),
+                    kind=ProviderErrorKind.BAD_REQUEST,
+                )
             )
 
     def _hold_chat_model(self, model: str | None, cancel: CancelSignal | None = None) -> _ChatHold:
@@ -3967,7 +3979,9 @@ class FleetProvider:
         wanted = canonical_ref(model)
         deadline = time.monotonic() + _RELOAD_GAP_WAIT_S
         if not self._chat_switch.acquire(timeout=_RELOAD_GAP_WAIT_S):
-            raise ProviderError(_switch_wait_message(wanted), kind=ProviderErrorKind.STARTING)
+            raise for_client(
+                ProviderError(_switch_wait_message(wanted), kind=ProviderErrorKind.STARTING)
+            )
         hold = _ChatHold(wanted, self._chat_switch)
         try:
             stop_if_set(cancel)
@@ -4154,7 +4168,9 @@ class FleetProvider:
         """
         with self._lock:
             if self._chat_writes != writes:
-                raise ProviderError(_SWITCH_NOT_APPLIED, kind=ProviderErrorKind.STARTING)
+                raise for_client(
+                    ProviderError(_SWITCH_NOT_APPLIED, kind=ProviderErrorKind.STARTING)
+                )
             self._chat_trial = trial
             self._chat_switching = True
             return self._want_pass()
@@ -4171,7 +4187,7 @@ class FleetProvider:
             served = bool(self._role_launches(WorkerRole.CHAT)) and self._chat_serves(trial.model)
             loaded = self._chat_answers()
         if not served:
-            raise ProviderError(_SWITCH_NOT_APPLIED, kind=ProviderErrorKind.STARTING)
+            raise for_client(ProviderError(_SWITCH_NOT_APPLIED, kind=ProviderErrorKind.STARTING))
         if not loaded:
             raise self._chat_load_failure()
 
@@ -4183,7 +4199,7 @@ class FleetProvider:
                 return self._chat_trial is trial
 
         if not self._adopt_chat_model(trial.model, still_wanted):
-            raise ProviderError(_SWITCH_NOT_APPLIED, kind=ProviderErrorKind.STARTING)
+            raise for_client(ProviderError(_SWITCH_NOT_APPLIED, kind=ProviderErrorKind.STARTING))
         with self._lock:
             if self._chat_trial is trial:
                 # The config names the model now, so its plan is the plan of the trial.
@@ -4218,7 +4234,9 @@ class FleetProvider:
         self._drain_clients(clients, deadline, cancel)
         stop_if_set(cancel)
         if any(client.in_flight for client in clients):
-            raise ProviderError(_switch_wait_message(wanted), kind=ProviderErrorKind.STARTING)
+            raise for_client(
+                ProviderError(_switch_wait_message(wanted), kind=ProviderErrorKind.STARTING)
+            )
 
     def _chat_serves(self, wanted: str) -> bool:
         """Whether every chat launch runs *wanted*; true with no launch. Caller holds ``_lock``."""
@@ -4562,12 +4580,14 @@ class FleetProvider:
             # Only the engine refuses a prompt that an estimate finds too long.
             return fit_chat_window(messages, tools, budget, estimated_count(tools)).messages
         if not result.fits:
-            raise ProviderError(
-                f"Prompt of about {result.prompt_tokens} tokens exceeds the "
-                f"{budget}-token prompt budget for '{model}' "
-                f"({self._chat_ctx}-token window minus reserve and margin). "
-                "Shorten the conversation or the system prompt.",
-                kind=ProviderErrorKind.CONTEXT_OVERFLOW,
+            raise for_client(
+                ProviderError(
+                    f"Prompt of about {result.prompt_tokens} tokens exceeds the "
+                    f"{budget}-token prompt budget for '{model}' "
+                    f"({self._chat_ctx}-token window minus reserve and margin). "
+                    "Shorten the conversation or the system prompt.",
+                    kind=ProviderErrorKind.CONTEXT_OVERFLOW,
+                )
             )
         return result.messages
 
@@ -4744,8 +4764,10 @@ class FleetProvider:
             try:
                 return _ocr_dispatch(pool, messages, deadline, cancel)
             except _PageBudgetExhausted:
-                raise ProviderError(
-                    "Vision OCR timed out waiting for a free vision slot.",
+                raise for_client(
+                    ProviderError(
+                        "Vision OCR timed out waiting for a free vision slot.",
+                    )
                 ) from None
 
     def vision_slot_capacity(self) -> int | None:
@@ -4860,9 +4882,11 @@ class FleetProvider:
     def pull_model(self, model: str, *, on_progress: Callable[..., Any] | None = None) -> None:
         """Not supported directly: ``lilbee.catalog`` handles GGUF downloads."""
         del on_progress
-        raise NotImplementedError(
-            f"The local engine cannot pull model '{model}'. "
-            "Download GGUF files through the catalog or 'lilbee model pull'."
+        raise for_client(
+            NotImplementedError(
+                f"The local engine cannot pull model '{model}'. "
+                "Download GGUF files through the catalog or 'lilbee model pull'."
+            )
         )
 
     def show_model(self, model: str) -> dict[str, Any] | None:
@@ -5057,10 +5081,10 @@ class FleetProvider:
             self._refused_roles.get(WorkerRole.CHAT)
         )
         if unusable is not None:
-            self._warm_tracker.fail(unusable)
+            self._warm_tracker.fail(unusable, text_for_client(unusable))
             return
-        if needs_engine and (reason := self._unusable_engine_reason()) is not None:
-            self._warm_tracker.fail(reason)
+        if needs_engine and (problem := self._engine_problem()) is not None:
+            self._warm_tracker.fail(str(problem), client_words(problem))
             return
         self._warm_tracker.clear()
 

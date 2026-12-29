@@ -470,8 +470,10 @@ class TestTheWordsOfAFailedExport:
         raise PermissionError(errno.EACCES, "Access is denied", self._PATH)
 
     def test_an_agent_reads_the_plain_path(self, monkeypatch):
-        monkeypatch.setattr(dataset_mod, "export_to_new_file", self._refuse)
-        assert export_dataset("pages.parquet")["error"] == self._WORDS
+        path = str(dataset_mod.exports_folder() / "pages\\1.parquet")
+        failure = PermissionError(errno.EACCES, "Access is denied", path)
+        monkeypatch.setattr(dataset_mod, "export_to_new_file", mock.Mock(side_effect=failure))
+        assert export_dataset("pages.parquet")["error"] == f"Access is denied: {path}"
 
     def test_the_command_prints_the_plain_path(self, monkeypatch):
         monkeypatch.setattr(dataset_mod, "export_to_path", self._refuse)

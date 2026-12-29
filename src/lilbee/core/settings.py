@@ -15,6 +15,7 @@ import tomlkit
 from tomlkit.exceptions import TOMLKitError
 
 from lilbee.config_meta import MODEL_ROLE_FIELDS, SETTABLE_FROM, WRITABLE_CONFIG_FIELDS
+from lilbee.core.client_text import CONFIG_UNREAD_MESSAGE, ClientFacing, for_client
 from lilbee.core.config import CONFIG_FILE_NAME, Config, cfg
 from lilbee.core.config import resolve as resolve_mod
 from lilbee.core.config.defaults import SKIP_TOML_ENV
@@ -118,20 +119,33 @@ def load(data_root: Path) -> dict[str, Any]:
         # Name the read: a read-modify-write caller reports this as a failed write otherwise.
         raise ConfigReadFailedError(exc.errno, exc.strerror, exc.filename) from exc
     if after != before:
-        raise ConfigChangedWhileReadError(f"{path} changed while it was read; try again")
+        raise for_client(
+            ConfigChangedWhileReadError(f"{path} changed while it was read; try again"),
+            "The config file changed while lilbee read it. Try again.",
+        )
     return values
 
 
-class ConfigReadFailedError(OSError):
+class ConfigReadFailedError(ClientFacing, OSError):
     """config.toml exists and could not be read."""
+
+    @property
+    def public_message(self) -> str:
+        """The failure without the path of the file."""
+        return CONFIG_UNREAD_MESSAGE
 
 
 class ConfigChangedWhileReadError(ConfigReadFailedError):
     """config.toml changed while it was read, so the reading can hold half of a write."""
 
 
-class ReadOnlyConfigError(PermissionError):
+class ReadOnlyConfigError(ClientFacing, PermissionError):
     """config.toml exists and its owner has made it read-only; a write would replace it."""
+
+    @property
+    def public_message(self) -> str:
+        """The refusal without the path of the file."""
+        return "config.toml is read-only; make it writable and try again."
 
 
 def save(data_root: Path, settings: dict[str, Any]) -> None:

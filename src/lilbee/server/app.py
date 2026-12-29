@@ -31,8 +31,9 @@ from lilbee.app.services import (
     peek_services,
     wait_for_opens,
 )
-from lilbee.app.settings import config_write_failure_message, fill_empty_chat_model
+from lilbee.app.settings import client_config_failure_message, fill_empty_chat_model
 from lilbee.app.version import get_version
+from lilbee.core.client_text import client_text
 from lilbee.core.config import cfg
 from lilbee.core.config.context import request_config_scope
 from lilbee.core.config.keys import PROVIDER_SWITCHING_KEYS
@@ -458,7 +459,7 @@ def _config_locked_response(request: Request, exc: FileLockUnavailableError) -> 
     """Answer a config write that could not take its lock as a 503 with a plain message."""
     unavailable = HTTPException(
         status_code=HTTP_503_SERVICE_UNAVAILABLE,
-        detail=config_write_failure_message(exc),
+        detail=client_config_failure_message(exc),
         headers=retry_after_headers(),
     )
     return _json_error_response(request, unavailable)
@@ -470,7 +471,7 @@ def _config_read_only_response(request: Request, exc: ReadOnlyConfigError) -> Re
     One handler for every route, so a route that writes config.toml cannot forget the arm.
     """
     unavailable = HTTPException(
-        status_code=HTTP_503_SERVICE_UNAVAILABLE, detail=config_write_failure_message(exc)
+        status_code=HTTP_503_SERVICE_UNAVAILABLE, detail=client_config_failure_message(exc)
     )
     return _json_error_response(request, unavailable)
 
@@ -479,7 +480,7 @@ def _services_stopping_response(request: Request, exc: ServicesStoppingError) ->
     """Answer a request that lands after the engine stop began as a 503."""
     unavailable = HTTPException(
         status_code=HTTP_503_SERVICE_UNAVAILABLE,
-        detail=str(exc),
+        detail=client_text(exc),
         headers=retry_after_headers(),
     )
     return _json_error_response(request, unavailable)
@@ -487,7 +488,7 @@ def _services_stopping_response(request: Request, exc: ServicesStoppingError) ->
 
 def _config_unreadable_response(request: Request, exc: ConfigReadError) -> Response:
     """Answer a config.toml that cannot be read as a 503 with its text."""
-    unavailable = HTTPException(status_code=HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+    unavailable = HTTPException(status_code=HTTP_503_SERVICE_UNAVAILABLE, detail=client_text(exc))
     return _json_error_response(request, unavailable)
 
 

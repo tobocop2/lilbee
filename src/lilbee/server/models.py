@@ -5,6 +5,7 @@ Typed pydantic models so Litestar's OpenAPI schema has field-level detail.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Annotated, Any, Literal, TypeVar, cast
 
 from pydantic import BaseModel, ConfigDict, Field, create_model, field_validator, model_validator
@@ -31,6 +32,7 @@ from lilbee.app.profiles import (
 from lilbee.app.settings import SettingInfo, SettingsUpdateResult
 from lilbee.app.settings_map import SettingGroup
 from lilbee.catalog.types import KeyStatus, ModelCompat, ModelFormat, ModelSource, ModelTask
+from lilbee.core.client_text import for_client, text_for_client
 from lilbee.core.config.defaults import MAX_CRAWL_DEPTH, MAX_CRAWL_PAGES
 from lilbee.core.config.enums import (
     CrawlRenderMode,
@@ -81,8 +83,10 @@ def decode_chunk_type(value: str | None) -> ChunkType | None:
     try:
         return scope_to_chunk_type(value)
     except ValueError as exc:
-        raise ValueError(
-            f"chunk_type must be one of 'raw', 'wiki', 'both', or omitted; got {value!r}"
+        raise for_client(
+            ValueError(
+                f"chunk_type must be one of 'raw', 'wiki', 'both', or omitted; got {value!r}"
+            )
         ) from exc
 
 
@@ -489,7 +493,7 @@ class ConfigUpdateResponse(BaseModel):
         return cls(
             updated=result.updated,
             reindex_required=result.reindex_required,
-            warnings=list(result.warnings),
+            warnings=[text_for_client(w) for w in result.warnings],
         )
 
 
@@ -1189,13 +1193,15 @@ class PlacementResponse(BaseModel):
                 SkippedRoleResponse(role=s.role, model=s.model) for s in view.skipped_not_installed
             ],
             skipped_no_engine=[
-                SkippedNoEngineResponse(role=s.role, model=s.model, notice=s.notice)
+                SkippedNoEngineResponse(
+                    role=s.role, model=s.model, notice=text_for_client(s.notice)
+                )
                 for s in view.skipped_no_engine
             ],
             co_tenants=[r.value for r in view.co_tenants],
             swap_classes=[sorted(r.value for r in members) for members in view.swap_classes],
             rejected_spec_json=view.rejected_spec_json,
-            refusal=view.refusal,
+            refusal=None if view.refusal is None else text_for_client(view.refusal),
             refusal_kind=view.refusal_kind,
             pins_dropped=view.pins_dropped,
             engine_backend=view.engine_backend,
@@ -1390,7 +1396,7 @@ class RefusesArchive(BaseModel):
     @classmethod
     def _refuse_archive(cls, data: Any) -> Any:
         if isinstance(data, dict) and "archive" in data:
-            raise ValueError(ARCHIVE_CLI_ONLY)
+            raise for_client(ValueError(ARCHIVE_CLI_ONLY))
         return data
 
 
@@ -1573,7 +1579,7 @@ class SessionForkRequest(BaseModel):
         # isinstance: the raw JSON value, before pydantic's lax coercion runs.
         if value is None or (isinstance(value, int) and not isinstance(value, bool)):
             return value
-        raise ValueError("message_count must be a whole number or null")
+        raise for_client(ValueError("message_count must be a whole number or null"))
 
 
 class SessionSummaryRequest(BaseModel):
@@ -1683,8 +1689,12 @@ class ProfileEntryResponse(BaseModel):
     values: dict[str, Any]
 
     @classmethod
-    def from_entry(cls, entry: ProfileEntry) -> ProfileEntryResponse:
-        """The canonical serialized profile, shared by the HTTP, MCP, and CLI surfaces."""
+    def from_entry(cls, entry: ProfileEntry, words: Callable[[str], str]) -> ProfileEntryResponse:
+        """The canonical serialized profile, shared by the HTTP, MCP, and CLI surfaces.
+
+        *words* gives the reason a file is broken for its reader: ``text_for_client`` for a
+        client, ``str`` for the terminal.
+        """
         profile = entry.file
         authors = profile.authors if profile is not None else ()
         return cls(
@@ -1692,7 +1702,7 @@ class ProfileEntryResponse(BaseModel):
             folder=entry.folder,
             path=entry.path.as_posix(),
             valid=profile is not None,
-            error=entry.error,
+            error=None if entry.error is None else words(entry.error),
             shadowed_by=entry.shadowed_by,
             description=profile.description if profile is not None else None,
             authors=[ProfileAuthorResponse(name=a.name, github=a.github) for a in authors],
@@ -1742,16 +1752,18 @@ class ActiveProfileResponse(BaseModel):
     profile: ProfileEntryResponse | None
 
     @classmethod
-    def from_active(cls, current: ActiveProfile) -> ActiveProfileResponse:
-        """The canonical serialized active profile, shared by every surface."""
+    def from_active(
+        cls, current: ActiveProfile, words: Callable[[str], str]
+    ) -> ActiveProfileResponse:
+        """The canonical serialized active profile; *words* as in ``ProfileEntryResponse``."""
         entry = current.entry
         return cls(
             name=current.name,
             status=current.status,
-            error=current.error,
+            error=None if current.error is None else words(current.error),
             values=dict(current.values),
             changes=[ProfileChangeRowResponse.from_row(row) for row in current.changes],
-            profile=ProfileEntryResponse.from_entry(entry) if entry is not None else None,
+            profile=None if entry is None else ProfileEntryResponse.from_entry(entry, words),
         )
 
 
@@ -1814,7 +1826,7 @@ class ProfileApplyResponse(BaseModel):
             reindex_required=result.reindex_required,
             new_files_only=list(result.new_files_only),
             kept=list(result.kept),
-            warnings=list(result.warnings),
+            warnings=[text_for_client(w) for w in result.warnings],
         )
 
 
@@ -1847,7 +1859,7 @@ class ProfileSaveResponse(ProfileLocationResponse):
             folder=location.folder,
             path=location.path.as_posix(),
             absorbed=list(result.absorbed),
-            warnings=list(result.warnings),
+            warnings=[text_for_client(w) for w in result.warnings],
         )
 
 
@@ -1865,7 +1877,7 @@ class ProfileDiscardResponse(BaseModel):
         return cls(
             dropped=list(result.dropped),
             reindex_required=result.reindex_required,
-            warnings=list(result.warnings),
+            warnings=[text_for_client(w) for w in result.warnings],
         )
 
 
@@ -2021,14 +2033,14 @@ class AnalyzeSavedResponse(ProfileLocationResponse):
     warnings: list[str] = []
 
     @classmethod
-    def from_saved(cls, saved: SavedProfile) -> AnalyzeSavedResponse:
-        """The serialized saved profile."""
+    def from_saved(cls, saved: SavedProfile, words: Callable[[str], str]) -> AnalyzeSavedResponse:
+        """The serialized saved profile; *words* gives the text of a notice for its reader."""
         return cls(
             name=saved.name,
             folder=saved.folder,
             path=saved.path.as_posix(),
             applied=saved.applied,
-            warnings=list(saved.warnings),
+            warnings=[words(w) for w in saved.warnings],
         )
 
 
@@ -2055,8 +2067,12 @@ class AnalyzeResponse(BaseModel):
     saved: AnalyzeSavedResponse | None
 
     @classmethod
-    def from_report(cls, report: AnalyzeReport) -> AnalyzeResponse:
-        """The canonical serialized analyze report, shared by every surface."""
+    def from_report(cls, report: AnalyzeReport, words: Callable[[str], str]) -> AnalyzeResponse:
+        """The canonical serialized analyze report, shared by every surface.
+
+        *words* gives the text of a failure for its reader: ``text_for_client`` for a client,
+        ``str`` for the terminal.
+        """
         signals = report.signals
         return cls(
             files_total=signals.files_total,
@@ -2064,7 +2080,9 @@ class AnalyzeResponse(BaseModel):
             files_read=signals.files_read,
             files_counted=signals.files_counted,
             cap=signals.cap,
-            failed=[AnalyzeFailureResponse(file=f.file, error=f.error) for f in signals.failed],
+            failed=[
+                AnalyzeFailureResponse(file=f.file, error=words(f.error)) for f in signals.failed
+            ],
             unreadable_folders=list(signals.unreadable_folders),
             file_types=dict(signals.file_types),
             code_share=signals.code_share,
@@ -2072,7 +2090,11 @@ class AnalyzeResponse(BaseModel):
             median_chars=signals.median_chars,
             languages=[AnalyzeLanguageResponse.from_row(row) for row in report.languages],
             recommendation=AnalyzeRecommendationResponse.from_recommendation(report.recommendation),
-            saved=None if report.saved is None else AnalyzeSavedResponse.from_saved(report.saved),
+            saved=(
+                None
+                if report.saved is None
+                else AnalyzeSavedResponse.from_saved(report.saved, words)
+            ),
         )
 
 

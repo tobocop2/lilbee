@@ -412,6 +412,8 @@ def engine_label(engine: EngineAdapter) -> str:
 class SplitRefusedError(ProviderError):
     """An engine's launch refuses a tensor split; the message names the rule."""
 
+    written_for_client = True
+
 
 @runtime_checkable
 class SplitChecked(Protocol):

@@ -10,6 +10,8 @@ from typing import Any, Literal
 from packaging.version import Version
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from lilbee.core.client_text import ClientFacing
+
 PACKS_RELEASES_URL = "https://github.com/tobocop2/lilbee-engine-packs/releases"
 PACKAGES_URL = f"{PACKS_RELEASES_URL}/download/"
 RECORD_FILE = "engine_packs.json"
@@ -20,7 +22,7 @@ Manifests = Mapping[str, Mapping[str, Mapping[str, Mapping[str, Any]]]]
 Licences = Mapping[str, Mapping[str, Mapping[str, str]]]
 
 
-class PackRecordError(ValueError):
+class PackRecordError(ClientFacing, ValueError):
     """A row of the pack record cannot be used."""
 
 

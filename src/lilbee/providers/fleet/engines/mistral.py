@@ -18,6 +18,7 @@ from lilbee._generated.engine_archs import (
 from lilbee._generated.engine_pins import MISTRALRS_VERSION
 from lilbee.catalog.hf_client import HfToken
 from lilbee.catalog.types import ArchKey, ArchSet, ModelFormat
+from lilbee.core.client_text import for_client, joined
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.adapters import NO_SPEC_VALUES, ROLE_SPECS, RoleServerSpec
 from lilbee.providers.fleet.devices import DeviceProbe, FleetDevice, visible_nvidia_cards
@@ -389,9 +390,11 @@ class MistralAdapter:
         host = session_host()
         tool = store_tool(self.pin_record(), _TOOL, host)
         if tool is None:
-            raise ProviderError(
-                f"The mistral.rs engine is not installed. {install_advice(self, host)}",
-                kind=ProviderErrorKind.NOT_FOUND,
+            raise for_client(
+                ProviderError(
+                    joined("The mistral.rs engine is not installed. ", install_advice(self, host)),
+                    kind=ProviderErrorKind.NOT_FOUND,
+                )
             )
         return tool
 
@@ -402,7 +405,7 @@ class MistralAdapter:
         self, role: WorkerRole, rerank_mode: RerankMode | None, meta: dict[str, str] | None
     ) -> RoleServerSpec:
         if role not in self.served_roles:
-            raise ProviderError(f"Engine {self.name.value} does not serve {role}.")
+            raise for_client(ProviderError(f"Engine {self.name.value} does not serve {role}."))
         return RoleServerSpec(role, ROLE_SPECS[role].endpoint_path, (), server_capable=True)
 
     def launch_argv(self, spec: RoleServerSpec, request: LaunchRequest) -> list[str]:
@@ -431,7 +434,9 @@ class MistralAdapter:
         self._check_split(request)
         path = snapshot_entry_of_blob(request.model_path)
         if is_hf_cache_blob(path):
-            raise ProviderError(f"mistral.rs cannot launch this model: {_DAMAGED_MODEL}")
+            raise for_client(
+                ProviderError(f"mistral.rs cannot launch this model: {_DAMAGED_MODEL}")
+            )
         context = request.ctx_per_slot
         if subcommand == _MULTIMODAL:
             context = _vision_context(path, context)

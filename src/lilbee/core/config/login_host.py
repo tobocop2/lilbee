@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from lilbee.core.client_text import for_client
+
 LOGIN_HOST_NOT_A_HOST = "crawl_login_host must be a host name, such as wiki.example.com"
 
 
@@ -36,4 +38,4 @@ def refuse_unless_host(value: str) -> None:
     except ModuleNotFoundError:
         return
     if host is None:
-        raise ValueError(LOGIN_HOST_NOT_A_HOST)
+        raise for_client(ValueError(LOGIN_HOST_NOT_A_HOST))

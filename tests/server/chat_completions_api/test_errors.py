@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from lilbee.core.client_text import for_client
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.server_registry import ConfigReadError
 from lilbee.server.chat_completions_api.errors import (
@@ -89,7 +90,7 @@ class TestClassifyProviderError:
 
     def test_an_unreadable_config_maps_to_503_internal_error_with_its_text(self) -> None:
         text = "Could not read config.toml: Permission denied"
-        result = classify_provider_error(ConfigReadError(text))
+        result = classify_provider_error(for_client(ConfigReadError(text)))
         assert result is not None
         assert result.http_status == 503
         assert result.code == CompletionsErrorCode.INTERNAL_ERROR
@@ -111,7 +112,7 @@ class TestClassifyProviderError:
 
     def test_context_overflow_maps_to_400(self) -> None:
         result = classify_provider_error(
-            ProviderError("too long", kind=ProviderErrorKind.CONTEXT_OVERFLOW)
+            for_client(ProviderError("too long", kind=ProviderErrorKind.CONTEXT_OVERFLOW))
         )
         assert result is not None
         assert result.http_status == 400
@@ -134,7 +135,9 @@ class TestClassifyProviderError:
     )
     def test_client_input_kinds_keep_status_code_and_message(self, kind, status, code) -> None:
         """These describe the caller's own request, so the text helps them."""
-        result = classify_provider_error(ProviderError("the original message", kind=kind))
+        result = classify_provider_error(
+            for_client(ProviderError("the original message", kind=kind))
+        )
         assert result is not None
         assert result.http_status == status
         assert result.code == code
@@ -194,7 +197,7 @@ def test_an_engine_missing_a_library_is_a_503_with_no_engine_text() -> None:
 def test_an_unsupported_architecture_is_a_503_that_passes_its_plain_text_through() -> None:
     text = "The engine cannot load m: it uses the architecture 'fakearch'."
     result = classify_provider_error(
-        ProviderError(text, kind=ProviderErrorKind.UNSUPPORTED_ARCHITECTURE)
+        for_client(ProviderError(text, kind=ProviderErrorKind.UNSUPPORTED_ARCHITECTURE))
     )
     assert result is not None
     assert result.http_status == 503

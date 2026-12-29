@@ -49,6 +49,7 @@ from lilbee.app.memory import (
 )
 from lilbee.app.placement import (
     PLACEMENT_READ_ERRORS,
+    PROBE_FAILED_MESSAGE,
     PlacementView,
     get_placement,
     get_planned_placement,
@@ -58,9 +59,9 @@ from lilbee.app.placement import (
 )
 from lilbee.app.presets import (
     add_preset,
+    client_failure_text,
     edit_preset,
     engines_refused_message,
-    failure_text,
     list_presets,
     remove_preset,
 )
@@ -83,7 +84,7 @@ from lilbee.app.session_sources import (
 from lilbee.app.settings import (
     SettingInfo,
     apply_settings_update,
-    config_write_failure_message,
+    client_config_failure_message,
     fill_empty_chat_model,
     get_setting,
     ignored_settings_warning,
@@ -95,6 +96,7 @@ from lilbee.app.settings import (
 )
 from lilbee.catalog.runnable import hidden_summary
 from lilbee.catalog.types import ModelSource
+from lilbee.core.client_text import client_text, text_for_client
 from lilbee.core.config import cfg, validate_ocr_options
 from lilbee.core.config.context import request_config_scope
 from lilbee.core.config.enums import CrawlRenderMode, OcrMode, SettingCaller
@@ -103,6 +105,7 @@ from lilbee.core.health_warnings import HealthWarning, warnings_payload
 from lilbee.core.profile_files import ProfileFolder, ProfileStore, ProfileValidation
 from lilbee.core.security import FileLockUnavailableError
 from lilbee.core.settings import (
+    ConfigReadFailedError,
     ReadOnlyConfigError,
     overlay_persisted_settings,
     restrict_root,
@@ -155,7 +158,6 @@ from lilbee.runtime.progress import (
     WikiPhaseEvent,
 )
 from lilbee.server import handlers
-from lilbee.server.chat_completions_api.errors import reply_text, response_message
 from lilbee.server.chat_dispatch import concurrency
 from lilbee.server.route_names import name_engine_list, name_tools, name_warnings
 from lilbee.sessions import (
@@ -389,7 +391,7 @@ def _error(msg: str) -> dict[str, Any]:
 
 def _failure(exc: BaseException) -> dict[str, Any]:
     """The error reply for *exc*."""
-    return _error(reply_text(exc))
+    return _error(client_text(exc))
 
 
 def _wiki_run_errors() -> tuple[type[Exception], ...]:
@@ -498,7 +500,7 @@ def search(
     except EmbeddingModelMismatchError as exc:
         return _search_result(_embedding_mismatch_error(exc))
     except Exception as exc:
-        return _search_result(_failure(exc))
+        return _search_result(_error(client_text(exc)))
 
 
 # Under the 120 s call timeout that the opencode launcher writes into its MCP config.
@@ -551,11 +553,8 @@ async def _answer_then_release(
         return _error(ASK_CUT_MESSAGE)
     except EmbeddingModelMismatchError as exc:
         return _embedding_mismatch_error(exc)
-    except ProviderError as exc:
-        return _error(response_message(exc))
     except Exception as exc:
-        log.warning("Chat request failed", exc_info=exc)
-        return _failure(exc)
+        return _error(client_text(exc))
     finally:
         await concurrency.release_chat_slot()
 
@@ -698,7 +697,7 @@ async def _crawl_add_urls(
     def on_progress(event_type: EventType, data: ProgressEvent) -> None:
         # The callback receives every crawl event; only a failed page carries a reason.
         if isinstance(data, CrawlPageFailedEvent):
-            errors.append(f"{data.url}: {data.reason}")
+            errors.append(f"{data.url}: {data.shown_reason}")
 
     for url in urls:
         try:
@@ -706,7 +705,7 @@ async def _crawl_add_urls(
             # event loop like the sibling crawl tool does.
             await anyio.to_thread.run_sync(require_valid_crawl_url, url)
         except ValueError as exc:
-            errors.append(f"{without_userinfo(url)}: {exc}")
+            errors.append(f"{without_userinfo(url)}: {client_text(exc)}")
             continue
         # add fetches single pages (depth=0); site crawls go through the crawl tool
         try:
@@ -718,7 +717,7 @@ async def _crawl_add_urls(
                 login=crawl_login([url]),
             )
         except CrawlEngineRefusedError as exc:
-            errors.append(f"{without_userinfo(url)}: {exc}")
+            errors.append(f"{without_userinfo(url)}: {client_text(exc)}")
             continue
         crawled_count += len(crawled_paths)
     return crawled_count, errors
@@ -868,7 +867,7 @@ def crawl_status(task_id: str) -> dict[str, Any]:
         "pages_total": task.pages_total,
         "pages_failed": task.pages_failed,
         "failure_reasons": task.failure_reasons,
-        "error": task.error,
+        "error": task.client_error,
         "started_at": task.started_at,
         "finished_at": task.finished_at,
     }
@@ -1073,7 +1072,7 @@ def session_add_message(
     except (SessionNotFoundError, SessionOwnershipError, LocatorError) as exc:
         return _failure(exc)
     except ValueError as exc:
-        return _error(f"invalid role {role!r}: {exc}")
+        return _error(f"invalid role {role!r}: {client_text(exc)}")
     return {"id": session_id, "added": True}
 
 
@@ -1116,18 +1115,31 @@ def session_delete(session_id: str) -> dict[str, Any]:
     return {"id": session_id, "deleted": True}
 
 
+def _export_failure(exc: Exception) -> dict[str, Any]:
+    """The failure reply of an export, which names a refused path only in the exports folder."""
+    from lilbee.app.dataset import exports_folder, refused_path_text
+
+    if (
+        isinstance(exc, OSError)
+        and exc.filename is not None
+        and Path(exc.filename).is_relative_to(exports_folder())
+    ):
+        return _error(refused_path_text(exc))
+    return _failure(exc)
+
+
 @_tool
 def export_dataset(output: str, fmt: str = "", source: str = "") -> dict[str, Any]:
     """Write the per-page {source, page, text} dataset to the exports folder.
 
     ``output``: new .parquet/.jsonl file name, not a path; ``source`` limits to one file.
     """
-    from lilbee.app.dataset import DatasetError, export_failure_text, export_to_new_file
+    from lilbee.app.dataset import DatasetError, export_to_new_file
 
     try:
         summary = export_to_new_file(output, fmt, source or None, cancel=_caller_cancelled())
     except (DatasetError, OSError) as exc:  # OSError: folder unwritable or library unreadable
-        return _error(export_failure_text(exc))
+        return _export_failure(exc)
     return summary.model_dump()
 
 
@@ -1186,7 +1198,7 @@ def reset(confirm: bool = False) -> dict[str, Any]:
     except ResetRefusedError as exc:
         return _failure(exc)
     except (FileLockUnavailableError, ReadOnlyConfigError) as exc:
-        return _error(config_write_failure_message(exc))
+        return _error(client_config_failure_message(exc))
     # Reopen LanceDB against the empty data dir; keep providers loaded.
     reset_store()
     return result
@@ -1314,6 +1326,8 @@ async def _run_wiki_job(
     trailing_steps: int,
 ) -> dict[str, Any]:
     """Run a wiki job off the loop, sending its phase and page events as MCP progress."""
+    from lilbee.wiki.stats import summary_for_client
+
     loop = asyncio.get_running_loop()
     sent = 0
     total: float | None = None
@@ -1340,7 +1354,7 @@ async def _run_wiki_job(
             sent += 1
 
         summary = await asyncio.to_thread(run, cfg, on_progress=on_progress, cancel=cancel)
-    return {"command": command, **summary}
+    return {"command": command, **summary_for_client(summary)}
 
 
 @_wiki_tool
@@ -1507,12 +1521,12 @@ def settings_set(updates: dict[str, Any]) -> dict[str, Any]:
     except (ValueError, TypeError, ConfigReadError) as exc:
         return _failure(exc)
     except OSError as exc:
-        return _error(config_write_failure_message(exc))
+        return _error(client_config_failure_message(exc))
     return {
         "command": "settings_set",
         "updated": result.updated,
         "reindex_required": result.reindex_required,
-        "warnings": list(result.warnings),
+        "warnings": [text_for_client(w) for w in result.warnings],
     }
 
 
@@ -1526,12 +1540,12 @@ def settings_reset(keys: list[str]) -> dict[str, Any]:
     except (ValueError, TypeError) as exc:
         return _failure(exc)
     except OSError as exc:
-        return _error(config_write_failure_message(exc))
+        return _error(client_config_failure_message(exc))
     return {
         "command": "settings_reset",
         "updated": result.updated,
         "reindex_required": result.reindex_required,
-        "warnings": list(result.warnings),
+        "warnings": [text_for_client(w) for w in result.warnings],
     }
 
 
@@ -1579,7 +1593,7 @@ def _profile_call(operation: Callable[[], dict[str, Any]]) -> dict[str, Any]:
     except ValueError as exc:
         return _failure(exc)
     except OSError as exc:
-        return _error(profiles.file_failure_message(exc))
+        return _error(profiles.client_file_failure_message(exc))
 
 
 def _profile_store() -> ProfileStore:
@@ -1665,11 +1679,14 @@ def _profile_listing() -> dict[str, Any]:
     from lilbee.server.models import ActiveProfileResponse, ProfileEntryResponse
 
     store = _profile_store()
-    active = ActiveProfileResponse.from_active(profiles.active(store))
+    active = ActiveProfileResponse.from_active(profiles.active(store), text_for_client)
     entries = profiles.list_profiles(store).entries
     return {
         "active": active.model_dump(mode="json"),
-        "profiles": [ProfileEntryResponse.from_entry(e).model_dump(mode="json") for e in entries],
+        "profiles": [
+            ProfileEntryResponse.from_entry(e, text_for_client).model_dump(mode="json")
+            for e in entries
+        ],
     }
 
 
@@ -1680,7 +1697,7 @@ def _profile_detail(name: str) -> dict[str, Any]:
     entry = profiles.show(store, name)
     diff = profiles.diff(store, name) if entry.file is not None else None
     return {
-        "profile": ProfileEntryResponse.from_entry(entry).model_dump(mode="json"),
+        "profile": ProfileEntryResponse.from_entry(entry, text_for_client).model_dump(mode="json"),
         "diff": ProfileDiffResponse.from_diff(diff).model_dump(mode="json") if diff else None,
     }
 
@@ -1749,7 +1766,7 @@ async def _rebuild_when(needed: bool) -> dict[str, Any]:
                 quiet=True, force_rebuild=True, cancel=cancel, started_by=_SYNC_STARTER
             )
         except (*SYNC_REFUSALS, ProviderError, ServicesStoppingError) as exc:
-            return {"rebuild": None, "rebuild_error": _name_tools(reply_text(exc))}
+            return {"rebuild": None, "rebuild_error": _name_tools(client_text(exc))}
     return {"rebuild": result.model_dump()}
 
 
@@ -1806,8 +1823,8 @@ async def analyze(
     except ValueError as exc:
         return _failure(exc)
     except OSError as exc:
-        return _error(profiles.file_failure_message(exc))
-    return AnalyzeResponse.from_report(report).model_dump(mode="json")
+        return _error(profiles.client_file_failure_message(exc))
+    return AnalyzeResponse.from_report(report, text_for_client).model_dump(mode="json")
 
 
 def _tip_dismissed() -> dict[str, Any]:
@@ -1933,7 +1950,7 @@ def model_show(model: str, description_part: int | None = None) -> dict[str, Any
     if description_part is not None and description_part < 1:
         return _error("description_part is 1 or more")
     try:
-        return show_model_data(model, description_part).model_dump()
+        return show_model_data(model, description_part).for_a_client().model_dump()
     except ModelNotFoundError as exc:
         return _failure(exc)
 
@@ -2014,6 +2031,8 @@ async def model_pull(
         except (RuntimeError, PermissionError, NoEngineError, ReadOnlySourceError) as exc:
             return _failure(exc)
         result = await asyncio.to_thread(with_role_adopted, result)
+        if result.warning is not None:
+            result = result.model_copy(update={"warning": text_for_client(result.warning)})
     return result.model_dump()
 
 
@@ -2273,12 +2292,12 @@ def _derive_owner(agent_id: str, ctx: Context | None) -> str:
 def _embedding_mismatch_error(exc: EmbeddingModelMismatchError) -> dict[str, Any]:
     """The structured error of an index that the embedder no longer matches."""
     if isinstance(exc, EmbeddingEngineChangedError):
-        return {**_error(str(exc)), "code": SseErrorCode.EMBEDDING_MISMATCH}
+        return {**_error(client_text(exc)), "code": SseErrorCode.EMBEDDING_MISMATCH}
     # Structured so an agent can offer to adopt the index's embedder rather than
     # parse prose out of a generic error. Names the embedder, which the HTTP
     # search route keeps out of its generic 503.
     return {
-        **_error(str(exc)),
+        **_error(client_text(exc)),
         "code": "INDEX_EMBEDDER_MISMATCH",
         "persisted_model": exc.persisted_model,
         "persisted_dim": exc.persisted_dim,
@@ -2370,8 +2389,11 @@ def _placement_guard(
     try:
         return serialize()
     except FileLockUnavailableError as exc:
-        return _error(config_write_failure_message(exc))
+        return _error(client_config_failure_message(exc))
     except errors as exc:
+        if isinstance(exc, OSError) and not isinstance(exc, ConfigReadFailedError):
+            log.error("GPU probe failed", exc_info=exc)
+            return _error(PROBE_FAILED_MESSAGE)
         return _failure(exc)
 
 
@@ -2450,7 +2472,7 @@ def _preset_result(action: Callable[[], BaseModel]) -> dict[str, Any]:
     try:
         return action().model_dump(mode="json")
     except (ValueError, OSError) as exc:
-        return _error(failure_text(exc))
+        return _error(client_failure_text(exc))
 
 
 def _preset_read_refused() -> dict[str, Any] | None:
@@ -2561,14 +2583,14 @@ def _engine_result(action: Callable[[], BaseModel]) -> dict[str, Any]:
     try:
         return action().model_dump(mode="json")
     except engine_service.EngineInstallRefusedError as exc:
-        return {**_error(str(exc)), "code": SseErrorCode.ENGINE_INSTALL_REFUSED}
+        return {**_error(client_text(exc)), "code": SseErrorCode.ENGINE_INSTALL_REFUSED}
     except (engine_service.EngineRefusedError, engine_service.EngineNotSavedError) as exc:
         return _failure(exc)
     except engine_service.EngineNotAppliedError as exc:
-        return {**_error(str(exc)), "code": engine_service.NOT_APPLIED_CODE, "saved": True}
+        return {**_failure(exc), "code": engine_service.NOT_APPLIED_CODE, "saved": True}
     except engine_service.EmbedConfirmRequiredError as exc:
         return {
-            **_error(f"{exc} Pass confirm_embed_change=true to confirm."),
+            **_error(f"{client_text(exc)} Pass confirm_embed_change=true to confirm."),
             "code": engine_service.CONFIRM_CODE,
             "library": exc.library,
             "documents": exc.documents,
@@ -2600,7 +2622,7 @@ def engine_list_tool() -> dict[str, Any]:
         return refused
     return _engine_result(
         lambda: EngineBuildsResponse.model_validate(
-            name_engine_list(engine_service.engine_list().payload(), _name_tools)
+            name_engine_list(engine_service.engine_list().payload(client_text), _name_tools)
         )
     )
 
@@ -2638,7 +2660,7 @@ def engine_roles_tool() -> dict[str, Any]:
                     model=v.model,
                     format=v.format,
                     engine=v.engine,
-                    notice=_name_tools(v.notice) if v.notice else v.notice,
+                    notice=_name_tools(text_for_client(v.notice)) if v.notice else v.notice,
                 )
                 for v in engine_service.roles()
             ]

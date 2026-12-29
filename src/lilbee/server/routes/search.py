@@ -18,6 +18,7 @@ from litestar.params import FromQuery, QueryParameter
 from litestar.response import Response, Stream
 
 from lilbee.app.services import ServicesStoppingError, server_is_stopping
+from lilbee.core.client_text import client_text
 from lilbee.core.health_warnings import warnings_payload
 from lilbee.data.store import EmbeddingEngineChangedError, EmbeddingModelMismatchError
 from lilbee.providers.base import SERVER_STOPPING_MESSAGE, ProviderError, ProviderErrorKind
@@ -26,7 +27,6 @@ from lilbee.runtime.progress import SseErrorCode
 from lilbee.server import handlers
 from lilbee.server.chat_completions_api.errors import (
     classify_provider_error,
-    response_message,
 )
 from lilbee.server.chat_dispatch.concurrency import (
     ChatBusyError,
@@ -77,11 +77,13 @@ def _embedding_mismatch_http(exc: EmbeddingModelMismatchError) -> HTTPException:
     """
     if isinstance(exc, EmbeddingEngineChangedError):
         return HTTPException(
-            status_code=409, detail=str(exc), extra={"code": SseErrorCode.EMBEDDING_MISMATCH}
+            status_code=409,
+            detail=client_text(exc),
+            extra={"code": SseErrorCode.EMBEDDING_MISMATCH},
         )
     return HTTPException(
         status_code=409,
-        detail=str(exc),
+        detail=client_text(exc),
         extra={
             "persisted_model": exc.persisted_model,
             "persisted_dim": exc.persisted_dim,
@@ -96,21 +98,15 @@ def _raise_chat_http_error(exc: Exception) -> NoReturn:
 
     ValueError is a 422 validation error; a typed dispatch error or a
     kind-mapped ProviderError carries its own status; an ``HTTPException``
-    keeps its own; anything else is a 503 carrying the failure message.
+    keeps its own; anything else is a 503.
     """
     if isinstance(exc, (ServicesStoppingError, HTTPException)):
         raise exc
     if isinstance(exc, ValueError):
-        raise ValidationException(str(exc)) from exc
-    headers: dict[str, str] = {}
-    detail = str(exc)
-    if isinstance(exc, ProviderError):
-        headers = retry_after_headers(exc.kind)
-        detail = response_message(exc)
-    else:
-        log.warning("Chat request failed", exc_info=exc)
+        raise ValidationException(client_text(exc)) from exc
+    headers = retry_after_headers(exc.kind) if isinstance(exc, ProviderError) else {}
     raise HTTPException(
-        status_code=_api_chat_error_status(exc), detail=detail, headers=headers
+        status_code=_api_chat_error_status(exc), detail=client_text(exc), headers=headers
     ) from exc
 
 
@@ -132,7 +128,9 @@ async def _acquire_chat_lock_or_raise() -> None:
     try:
         await acquire_chat_slot_or_busy(get_services().provider.max_concurrent_chats())
     except ChatBusyError as exc:
-        raise HTTPException(status_code=429, detail=str(exc), headers={"Retry-After": "1"}) from exc
+        raise HTTPException(
+            status_code=429, detail=client_text(exc), headers={"Retry-After": "1"}
+        ) from exc
 
 
 async def _gated_stream(
@@ -165,7 +163,7 @@ async def _gated_stream(
         # "shorten the prompt". It also redacts the backend-failure kinds.
         classified = classify_provider_error(exc)
         if classified is None:
-            yield sse_error(str(exc))
+            yield sse_error(client_text(exc))
         else:
             yield sse_error(classified.message, code=classified.code)
     finally:
@@ -192,7 +190,7 @@ async def search_route(
     try:
         parsed_chunk_type = decode_chunk_type(chunk_type)
     except ValueError as exc:
-        raise ValidationException(str(exc)) from exc
+        raise ValidationException(client_text(exc)) from exc
     try:
         outcome = await until_client_leaves(
             request,
@@ -220,7 +218,7 @@ async def search_route(
             extra={"adoptable": exc.dims_match},
         ) from exc
     except ValueError as exc:
-        raise ValidationException(str(exc)) from exc
+        raise ValidationException(client_text(exc)) from exc
     except (ServicesStoppingError, HTTPException):
         raise
     except Exception as exc:
@@ -235,7 +233,7 @@ async def search_route(
         # message on the wire.
         log.exception("Search failed")
         starting = isinstance(exc, ProviderError) and exc.kind is ProviderErrorKind.STARTING
-        detail = str(exc) if starting else "Search is temporarily unavailable."
+        detail = client_text(exc) if starting else "Search is temporarily unavailable."
         raise HTTPException(status_code=503, detail=detail) from exc
 
 

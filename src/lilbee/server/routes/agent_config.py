@@ -7,6 +7,7 @@ from litestar.exceptions import NotFoundException
 from litestar.params import FromPath
 
 from lilbee.app.agent_configs.document import parse_agent_client
+from lilbee.core.client_text import client_text
 from lilbee.server import handlers
 from lilbee.server.models import AgentConfigIndexResponse, AgentConfigResponse
 from lilbee.server.routes.engines import NO_LIBRARY_KEY
@@ -29,5 +30,5 @@ async def agent_config_route(client: FromPath[str], request: Request) -> AgentCo
     try:
         parsed = parse_agent_client(client)
     except ValueError as exc:
-        raise NotFoundException(str(exc)) from exc
+        raise NotFoundException(client_text(exc)) from exc
     return await handlers.agent_config(parsed, _base_url(request))

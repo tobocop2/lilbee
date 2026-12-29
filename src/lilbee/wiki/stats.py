@@ -8,8 +8,11 @@ gate's decision.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import TypedDict
+from typing import Any, TypedDict
+
+from lilbee.core.client_text import for_client, split_text, text_for_client
 
 
 class BuildStatsDict(TypedDict):
@@ -85,10 +88,15 @@ class BuildStats:
     def raise_if_nothing_written(self, pages: int) -> None:
         """Raise :class:`WikiBuildError` when *pages* is 0 because every model call failed."""
         if pages == 0 and self.every_model_call_failed:
-            raise WikiBuildError(
-                f"No wiki pages were written because every model call failed "
-                f"({self.model_calls}). Last error: {self.last_model_failure}. "
-                "Check that the chat model is available, then run the command again."
+            raise for_client(
+                WikiBuildError(
+                    f"No wiki pages were written because every model call failed "
+                    f"({self.model_calls}). Last error: {self.last_model_failure}. "
+                    "Check that the chat model is available, then run the command again."
+                ),
+                "No wiki pages were written because every model call failed "
+                f"({self.model_calls}). Check that the chat model is available, "
+                "then run the command again.",
             )
 
     def record_model_call(self, failure: str | None, *, error_type: str = "unknown error") -> None:
@@ -101,7 +109,10 @@ class BuildStats:
         self.model_calls += 1
         if failure is not None:
             self.model_calls_failed += 1
-            self.last_model_failure = failure.strip().rstrip(". ") or error_type
+            self.last_model_failure = split_text(
+                failure.strip().rstrip(". ") or error_type,
+                text_for_client(failure).strip().rstrip(". ") or error_type,
+            )
 
     @classmethod
     def ensure(cls, stats: BuildStats | None) -> BuildStats:
@@ -209,6 +220,16 @@ def model_failures_message(stats: BuildStatsDict) -> str | None:
     if not failures:
         return None
     return ".\n".join([*failures, f"Last error: {stats['last_model_failure']}"]) + "."
+
+
+def summary_for_client(summary: Mapping[str, Any]) -> dict[str, Any]:
+    """A build or synthesis summary with the last model failure in a client's words."""
+    shown = dict(summary)
+    stats = shown.get("stats")
+    if stats is not None:
+        cause = text_for_client(stats["last_model_failure"])
+        shown["stats"] = {**stats, "last_model_failure": cause}
+    return shown
 
 
 def format_summary_line(stats: BuildStatsDict) -> str:

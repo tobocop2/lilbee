@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 
+from lilbee.core.client_text import client_text
 from lilbee.core.config.enums import CrawlRenderMode
 from lilbee.crawler import crawl_and_save
 from lilbee.crawler.models import NO_LOGIN, CrawlLogin
@@ -57,6 +58,7 @@ class CrawlTask:
     # Dropped when the crawl ends, so a finished task keeps no secret.
     login: CrawlLogin = field(default=NO_LOGIN, repr=False)
     status: TaskStatus = TaskStatus.PENDING
+    client_error: str | None = None
     pages_crawled: int = 0
     pages_total: int | None = None
     pages_failed: int = 0
@@ -108,7 +110,7 @@ def make_progress_updater(task: CrawlTask) -> DetailedProgressCallback:
                 raise TypeError(f"Expected CrawlPageFailedEvent, got {type(data).__name__}")
             task.pages_failed += 1
             if len(task.failure_reasons) < _MAX_FAILURE_REASONS:
-                task.failure_reasons.append(f"{data.url}: {data.reason}")
+                task.failure_reasons.append(f"{data.url}: {data.shown_reason}")
 
     return _on_progress
 
@@ -154,6 +156,7 @@ async def run_crawl(task: CrawlTask) -> None:
     except Exception as exc:
         task.status = TaskStatus.FAILED
         task.error = str(exc)
+        task.client_error = client_text(exc)
         task.finished_at = now_iso()
         log.warning("Crawl failed: %s: %s", task.shown_url, exc)
     finally:

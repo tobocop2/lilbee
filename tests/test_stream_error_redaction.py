@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import pytest
 
+from lilbee.core.client_text import for_client
 from lilbee.providers.base import (
     _INFRASTRUCTURE_KINDS,
     BACKEND_FAILURE_MESSAGE,
@@ -42,7 +43,7 @@ def test_a_backend_failure_never_reaches_an_sse_client_verbatim(kind) -> None:
 
 def test_a_caller_facing_kind_still_says_what_happened() -> None:
     _code, message = _classify_stream_error(
-        ProviderError("too many tokens", kind=ProviderErrorKind.CONTEXT_OVERFLOW)
+        for_client(ProviderError("too many tokens", kind=ProviderErrorKind.CONTEXT_OVERFLOW))
     )
     assert message == "too many tokens"
 
@@ -61,7 +62,7 @@ def test_the_kinds_this_epic_added_are_pinned_as_infrastructure(kind) -> None:
 def test_an_unsupported_architecture_reaches_the_stream_with_its_code_and_plain_text() -> None:
     text = "The engine cannot load m: it uses the architecture 'fakearch'."
     code, message = _classify_stream_error(
-        ProviderError(text, kind=ProviderErrorKind.UNSUPPORTED_ARCHITECTURE)
+        for_client(ProviderError(text, kind=ProviderErrorKind.UNSUPPORTED_ARCHITECTURE))
     )
     assert code == "unsupported_architecture"
     assert message == text

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from lilbee.core.client_text import client_words
 from lilbee.providers.base import EmbeddingOverflowError
 
 OVERFLOW_REASON = (
@@ -16,6 +17,13 @@ def error_reason(error: BaseException) -> str:
     if isinstance(error, EmbeddingOverflowError):
         return OVERFLOW_REASON
     return f"{type(error).__name__}: {error}"
+
+
+def client_reason(error: BaseException) -> str:
+    """The recorded reason as a client gets it."""
+    if isinstance(error, EmbeddingOverflowError):
+        return OVERFLOW_REASON
+    return f"{type(error).__name__}: {client_words(error)}"
 
 
 def log_reason(error: BaseException) -> str:

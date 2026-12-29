@@ -9,6 +9,8 @@ from typing import Final, NamedTuple, NotRequired, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from lilbee.core.client_text import ClientFacing
+
 # How often readers re-check the manifest for new versions from other processes.
 # Zero means strong consistency (every read checks); higher values reduce disk I/O
 # on slow media (HDD) at the cost of serving slightly stale data.
@@ -73,6 +75,7 @@ class HeldRecord(NamedTuple):
     file_hash: str
     reason: str
     inputs: str = ""
+    client_reason: str = ""
 
 
 # The reason a removal records, shown with the held-out file.
@@ -563,7 +566,7 @@ class IndexMismatch(BaseModel):
     message: str
 
 
-class EmbeddingModelMismatchError(RuntimeError):
+class EmbeddingModelMismatchError(ClientFacing, RuntimeError):
     """Raised when stored vectors were built with a different embedder than ``cfg``.
 
     Carries the persisted and configured refs and dims so each surface renders its

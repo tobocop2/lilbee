@@ -9,6 +9,7 @@ from collections.abc import Callable, Hashable, Mapping
 from typing import TYPE_CHECKING, Any, Literal, overload
 
 from lilbee.app.engine_choice import resolve_engines
+from lilbee.core.client_text import for_client, text_for_client
 from lilbee.core.config import active_config
 from lilbee.core.health_warnings import HealthWarning, WarningCode
 from lilbee.core.vectors import Vector
@@ -373,7 +374,9 @@ class RoutingProvider(LLMProvider):
         """Pull via the SDK backend if installed, otherwise raise."""
         sdk = self._get_sdk_provider()
         if not sdk.available():
-            raise ProviderError(f"Cannot pull model '{model}': no pull-capable backend available")
+            raise for_client(
+                ProviderError(f"Cannot pull model '{model}': no pull-capable backend available")
+            )
         sdk.pull_model(model, on_progress=on_progress)
 
     def show_model(self, model: str) -> dict[str, Any] | None:
@@ -561,7 +564,10 @@ class RoutingProvider(LLMProvider):
                 choice.notice for choice in engines.choices.values() if choice.notice is not None
             )
         )
-        return [HealthWarning(code=WarningCode.ENGINE_FALLBACK, message=m) for m in warnings]
+        return [
+            HealthWarning(code=WarningCode.ENGINE_FALLBACK, message=text_for_client(m))
+            for m in warnings
+        ]
 
     def _local_warnings(self) -> list[HealthWarning]:
         """Serving degradations of the local engine; the embed warning needs a local embedder."""

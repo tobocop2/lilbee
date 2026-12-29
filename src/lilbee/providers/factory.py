@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, assert_never
 
+from lilbee.core.client_text import for_client
 from lilbee.core.config.enums import LlmProvider
 from lilbee.providers import availability
 from lilbee.providers.base import ProviderError
@@ -99,7 +100,7 @@ def create_provider(
 
         case LlmProvider.REMOTE:
             if not availability.provider_sdk_available():
-                raise ProviderError(availability.PROVIDER_SDK_MISSING_MESSAGE)
+                raise for_client(ProviderError(availability.PROVIDER_SDK_MISSING_MESSAGE))
             return create_sdk_provider()
 
     assert_never(config.llm_provider)  # pragma: no cover

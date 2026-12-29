@@ -55,6 +55,7 @@ from lilbee.catalog.transfers import (
 )
 from lilbee.catalog.types import ModelFormat, ModelTask
 from lilbee.catalog.xdna import read_checkpoint, read_task, ticket_path, ticket_paths
+from lilbee.core.client_text import for_client
 from lilbee.core.config.model import cfg
 from lilbee.core.file_replace import replace_past_sharing_refusal
 from lilbee.core.security import validate_path_within
@@ -90,7 +91,7 @@ _MANIFEST_SUFFIX = ".json"
 def _validate_hf_repo(hf_repo: str) -> str:
     """Validate that a HuggingFace repo id has the form ``org/name``."""
     if not hf_repo or not _REPO_SEGMENT_RE.match(hf_repo) or ".." in hf_repo:
-        raise ValueError(invalid_repo_id_message(hf_repo))
+        raise for_client(ValueError(invalid_repo_id_message(hf_repo)))
     return hf_repo
 
 
@@ -101,7 +102,7 @@ def _validate_gguf_filename(filename: str, fmt: ModelFormat = ModelFormat.GGUF) 
     """
     pattern = _FILENAME_RE if fmt == ModelFormat.GGUF else _ENTRY_FILENAME_RE
     if not filename or not pattern.match(filename) or ".." in filename or filename.startswith("/"):
-        raise ValueError(f"Invalid gguf_filename: '{filename}'")
+        raise for_client(ValueError(f"Invalid gguf_filename: '{filename}'"))
     return filename
 
 
@@ -117,7 +118,9 @@ def parse_hf_ref(ref: str) -> tuple[str, str]:
     """
     parsed = parse_model_ref(ref)
     if not parsed.filename:
-        raise ValueError(f"Model ref '{ref}' is not a HuggingFace ref. {_REF_SHAPE_HINT}")
+        raise for_client(
+            ValueError(f"Model ref '{ref}' is not a HuggingFace ref. {_REF_SHAPE_HINT}")
+        )
     return _validate_hf_repo(parsed.hf_repo), _validate_gguf_filename(parsed.filename)
 
 
@@ -432,7 +435,7 @@ class ModelRegistry:
         """The ticket of the installed NPU model *tag*; ``KeyError`` if not installed."""
         ticket = ticket_path(self._root, tag)
         if self._ticket_manifest(ticket) is None:
-            raise KeyError(f"Model {ref} not installed")
+            raise for_client(KeyError(f"Model {ref} not installed"))
         return ticket
 
     def has_unreadable_ticket(self, ref: str) -> bool:
@@ -481,21 +484,23 @@ class ModelRegistry:
             self._reregister_from_cache(hf_repo, gguf_filename, recovered)
             return recovered
         if manifest is None:
-            raise KeyError(f"Model {ref} not installed")
+            raise for_client(KeyError(f"Model {ref} not installed"))
         # Manifest present but neither it nor the cache yields a blob; keep the
         # specific diagnostic so a corrupted cache stays debuggable.
         cache_path = self._repo_cache_dir(manifest.hf_repo)
         if not cache_path.exists():
-            raise KeyError(f"Cache folder missing for {ref}: {cache_path.name}")
+            raise for_client(KeyError(f"Cache folder missing for {ref}: {cache_path.name}"))
         if manifest.blob is None:
-            raise KeyError(f"Manifest for {ref} has no blob hash; install incomplete")
+            raise for_client(KeyError(f"Manifest for {ref} has no blob hash; install incomplete"))
         blob_file = cache_path / "blobs" / manifest.blob
         if blob_file.exists():
-            raise KeyError(
-                f"Blob for {ref} is truncated: {blob_file.stat().st_size} of "
-                f"{manifest.size_bytes} bytes; re-download required"
+            raise for_client(
+                KeyError(
+                    f"Blob for {ref} is truncated: {blob_file.stat().st_size} of "
+                    f"{manifest.size_bytes} bytes; re-download required"
+                )
             )
-        raise KeyError(f"Blob file missing for {ref}: {manifest.blob}")
+        raise for_client(KeyError(f"Blob file missing for {ref}: {manifest.blob}"))
 
     def _resolve_file_set(self, ref: str, hf_repo: str, fmt: ModelFormat) -> Path:
         """The snapshot directory of the installed *fmt* model of *hf_repo*.
@@ -505,10 +510,10 @@ class ModelRegistry:
         """
         manifest = self._read_manifest(hf_repo, "", fmt)
         if manifest is None or self._manifest_backing_file(manifest) is None:
-            raise KeyError(f"Model {ref} not installed")
+            raise for_client(KeyError(f"Model {ref} not installed"))
         entry = self._snapshot_gguf_path(hf_repo, manifest.gguf_filename)
         if entry is None:
-            raise KeyError(f"Snapshot files missing for {ref}")
+            raise for_client(KeyError(f"Snapshot files missing for {ref}"))
         return _snapshot_root(entry)
 
     def _resolve_split(self, ref: str, hf_repo: str, shards: list[str]) -> Path:
@@ -522,10 +527,12 @@ class ModelRegistry:
         re-pull then skipped.
         """
         if not self._split_shards_present(hf_repo, shards[0]):
-            raise KeyError(f"Split GGUF {ref} is missing shards; re-pull to fetch the full set")
+            raise for_client(
+                KeyError(f"Split GGUF {ref} is missing shards; re-pull to fetch the full set")
+            )
         first_shard = self._snapshot_gguf_path(hf_repo, shards[0])
         if first_shard is None:
-            raise KeyError(f"Model {ref} not installed")
+            raise for_client(KeyError(f"Model {ref} not installed"))
         if self._read_manifest(hf_repo, shards[0]) is None:
             # Same cache recovery as the single-file path; follow the link so
             # the manifest records the content-hashed blob, not the link, and pass
@@ -571,7 +578,7 @@ class ModelRegistry:
             if recovered is not None:
                 self._reregister_from_cache(hf_repo, filename, recovered)
                 return recovered
-        raise KeyError(f"Model {hf_repo} not installed")
+        raise for_client(KeyError(f"Model {hf_repo} not installed"))
 
     def _cached_gguf_names(self, hf_repo: str) -> set[str]:
         """``.gguf`` filenames the HuggingFace cache holds for *hf_repo*."""
@@ -788,7 +795,9 @@ class ModelRegistry:
         )
         if len(held) > 1:
             names = ", ".join(held)
-            raise ValueError(f"{ref} holds several models: {names}. Remove one by its full name.")
+            raise for_client(
+                ValueError(f"{ref} holds several models: {names}. Remove one by its full name.")
+            )
         if held:
             return held[0]
         # The suffix stays, so that a second resolution does not count every format.
@@ -1334,8 +1343,12 @@ def register_downloaded_model(entry: CatalogModel, file_path: Path) -> None:
         log.info("Registered %s/%s in manifest", entry.hf_repo, gguf_filename)
     except OSError as exc:
         ref = format_native_gguf_ref(entry.hf_repo, gguf_filename)
-        raise RuntimeError(
-            f"{ref} downloaded, but lilbee cannot save its record in "
-            f"{cfg.models_dir}: {exc}. Fix the folder permissions or free disk space, "
-            "then pull again."
+        raise for_client(
+            RuntimeError(
+                f"{ref} downloaded, but lilbee cannot save its record in "
+                f"{cfg.models_dir}: {exc}. Fix the folder permissions or free disk space, "
+                "then pull again."
+            ),
+            f"{ref} downloaded, but lilbee cannot save its record. Fix the folder permissions or "
+            "free disk space, then pull again.",
         ) from exc

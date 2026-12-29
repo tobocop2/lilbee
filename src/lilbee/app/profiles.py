@@ -21,6 +21,7 @@ from lilbee.app.settings import (
 from lilbee.app.status import held_out_sources
 from lilbee.config_meta import PUBLIC_CONFIG_FIELDS, REINDEX_FIELDS
 from lilbee.core import settings as persistent_settings
+from lilbee.core.client_text import ClientFacing, client_text, for_client, text_for_client
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import ProfileScope, SettingCaller, SettingSource
 from lilbee.core.config.resolve import (
@@ -71,7 +72,7 @@ MCP_PROFILES_DISABLED_HINT = (
 )
 
 
-class ProfileNotFoundError(ValueError):
+class ProfileNotFoundError(ClientFacing, ValueError):
     """No profile has the name asked for."""
 
 
@@ -198,9 +199,10 @@ def show(store: ProfileStore, name: str) -> ProfileEntry:
         table, _ = read_table_and_layers(cfg.data_root)
         if table.name and profile_key(table.name) == profile_key(name):
             raise ProfileNotFoundError(
-                f"No profile named {name!r}. {name!r} is this project's active profile, but "
-                "no profile file has that name; the copy saved when you applied it stays in use. "
-                "Save or import a profile with that name, or apply another profile."
+                f"No profile named {name!r}. {name!r} is this project's active profile, "
+                "but no profile file has that name; the copy saved when you applied it "
+                "stays in use. Save or import a profile with that name, or apply another "
+                "profile."
             )
         raise ProfileNotFoundError(f"No profile named {name!r}")
     return entry
@@ -209,7 +211,10 @@ def show(store: ProfileStore, name: str) -> ProfileEntry:
 def _valid_file(entry: ProfileEntry) -> ProfileFile:
     """The profile file of *entry*; raises ``ValueError`` when it is broken."""
     if entry.file is None:
-        raise ValueError(f"Profile {entry.name!r} cannot be used: {entry.error}")
+        raise for_client(
+            ValueError(f"Profile {entry.name!r} cannot be used: {entry.error}"),
+            f"Profile {entry.name!r} cannot be used: {text_for_client(entry.error or '')}",
+        )
     return entry.file
 
 
@@ -325,12 +330,14 @@ def _apply_result(planned: ProfileDiff, warnings: tuple[str, ...] = ()) -> Apply
 def _target_dir(target: ProfileFolder) -> Path:
     """The folder a new profile file goes to; only this project's or the global folder."""
     if target not in _SAVE_FOLDERS:
-        raise ValueError("Profiles are saved to this project or to all projects")
+        raise for_client(ValueError("Profiles are saved to this project or to all projects"))
     folders = dict(profile_folders(cfg.data_root))
     if target not in folders:
-        raise ValueError(
-            "lilbee is using the global data folder, so there is no project folder; "
-            "save the profile for all projects instead"
+        raise for_client(
+            ValueError(
+                "lilbee is using the global data folder, so there is no project folder; "
+                "save the profile for all projects instead"
+            )
         )
     return folders[target]
 
@@ -348,7 +355,9 @@ def owned(store: ProfileStore, name: str, instead: str = "duplicate it") -> Prof
     """The project or global profile *name* picks; raises for one that ships with lilbee."""
     entry = show(store, name)
     if entry.folder is ProfileFolder.BUILTIN:
-        raise ValueError(f"{entry.name} ships with lilbee and cannot be changed; {instead} instead")
+        raise for_client(
+            ValueError(f"{entry.name} ships with lilbee and cannot be changed; {instead} instead")
+        )
     return entry
 
 
@@ -450,8 +459,12 @@ def _switch_to(planned: PlannedWrite, yours: tuple[str, ...]) -> SaveResult:
     except (OSError, ValueError) as exc:
         if not written:
             raise
-        raise ValueError(
-            f"Saved the profile to {planned.path}, but switching this project to it failed: {exc}"
+        raise for_client(
+            ValueError(
+                f"Saved the profile to {planned.path}, but switching this project to it failed: "
+                f"{exc}"
+            ),
+            "Saved the profile, but switching this project to it failed.",
         ) from exc
     return SaveResult(_location(planned), yours, result.warnings)
 
@@ -488,13 +501,15 @@ def update(store: ProfileStore, name: str | None = None) -> SaveResult:
     table = read_profile_table(cfg.data_root)
     active_name = table.name or DEFAULT_PROFILE_NAME
     if name is not None and profile_key(name) != profile_key(active_name):
-        raise ValueError(f"{name} is not this project's profile; {active_name} is")
+        raise for_client(ValueError(f"{name} is not this project's profile; {active_name} is"))
     name = active_name
     entry, profile = _owned_file(store, name, "save your settings as a new profile")
     if dict(profile.values) != dict(table.values):
-        raise ValueError(
-            f"{entry.name} changed on disk since it was applied; apply it again to use "
-            "the file, or save your settings as a new profile"
+        raise for_client(
+            ValueError(
+                f"{entry.name} changed on disk since it was applied; apply it again to use "
+                "the file, or save your settings as a new profile"
+            )
         )
     values, yours = _project_values()
     text = profile_text(replace(profile, values=values))
@@ -516,9 +531,11 @@ def _analyze_file_to_replace(store: ProfileStore, folder: ProfileFolder, name: s
         return None
     entry = read_entry(path, folder)
     if entry.file is None or entry.file.description != ANALYZE_DESCRIPTION:
-        raise ValueError(
-            f"A profile named {name} already exists in the {folder.value} folder; "
-            "save the recommendation under another name with --save NAME"
+        raise for_client(
+            ValueError(
+                f"A profile named {name} already exists in the {folder.value} folder; "
+                "save the recommendation under another name with --save NAME"
+            )
         )
     return path
 
@@ -628,7 +645,7 @@ def export(
     exported = export_text(store, name)
     path = dest / exported.filename if dest.is_dir() else dest
     if path.exists() and not overwrite:
-        raise ValueError(f"{path} already exists")
+        raise for_client(ValueError(f"{path} already exists"))
     planned = PlannedWrite(
         path,
         exported.folder,
@@ -718,3 +735,9 @@ def tested_on_line(tested_on: str | None, template: str) -> str | None:
 def file_failure_message(exc: OSError) -> str:
     """User-facing text for a profile or config file lilbee could not write or remove."""
     return f"Could not save the change: {exc}"
+
+
+def client_file_failure_message(exc: OSError) -> str:
+    """``file_failure_message`` as a client gets it, naming the file without its folder."""
+    name = f" to {Path(exc.filename).name}" if exc.filename else ""
+    return f"Could not save the change{name}: {client_text(exc)}"

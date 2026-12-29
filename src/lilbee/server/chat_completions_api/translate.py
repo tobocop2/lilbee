@@ -8,6 +8,7 @@ import time
 from collections.abc import AsyncIterator
 from typing import Literal, assert_never
 
+from lilbee.core.client_text import for_client
 from lilbee.core.config.enums import ReasoningMode
 from lilbee.server.chat_completions_api.models import (
     CompletionsImageContent,
@@ -130,9 +131,11 @@ def _image_from_url(url: str) -> ImageBlock:
     match = _DATA_URL.fullmatch(url)
     if match is None:
         shown = url if len(url) <= _URL_ECHO_CHARS else url[:_URL_ECHO_CHARS] + "..."
-        raise ValueError(
-            f"Image URL {shown!r} is not a base64 data URL. "
-            "Send the image as a data URL; the server does not fetch URLs."
+        raise for_client(
+            ValueError(
+                f"Image URL {shown!r} is not a base64 data URL. "
+                "Send the image as a data URL; the server does not fetch URLs."
+            )
         )
     return image_block(match["media_type"], match["data"])
 
@@ -402,7 +405,7 @@ def _message_from_request(msg: CompletionsMessage) -> CanonicalMessage:
         if not msg.tool_call_id:
             # Substituting "" produced a tool result no tool call can pair with,
             # which the provider sees as a result for a call it never made.
-            raise ValueError(_TOOL_CALL_ID_REQUIRED)
+            raise for_client(ValueError(_TOOL_CALL_ID_REQUIRED))
         return CanonicalMessage(
             role="tool",
             content=[

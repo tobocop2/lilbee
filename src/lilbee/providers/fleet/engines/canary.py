@@ -14,6 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
+from lilbee.core.client_text import for_client
 from lilbee.data.store.canary import canary_distance
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet.engines import canary_serve
@@ -210,4 +211,8 @@ def require_pass(
         return
     verdict = check(adapter, role, model, target, ask, results)
     if not verdict.ok:
-        raise ProviderError(refusal_text(adapter.name, role, verdict.detail))
+        raise for_client(
+            ProviderError(refusal_text(adapter.name, role, verdict.detail)),
+            f"Engine {adapter.name} is refused for {role}: its start check failed. Choose "
+            "llama.cpp for this role. Check the server logs for details.",
+        )

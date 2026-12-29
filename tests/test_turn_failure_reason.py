@@ -13,6 +13,7 @@ from litestar.testing import TestClient
 
 from lilbee.app.services import build_services, get_services, set_services
 from lilbee.cli.tui.screens import chat
+from lilbee.core.client_text import UNEXPECTED_FAILURE_MESSAGE, for_client
 from lilbee.core.config import cfg
 from lilbee.providers.backends.liter_llm import errors as liter_errors
 from lilbee.providers.base import ProviderError, ProviderErrorKind
@@ -25,7 +26,9 @@ from lilbee.retrieval.reasoning import StreamToken
 from lilbee.runtime.cancellation import CancelSignal
 from lilbee.server.app import create_app
 from lilbee.server.auth import session_manager
-from lilbee.server.chat_completions_api.errors import response_message
+from lilbee.server.chat_completions_api.errors import (
+    response_message,
+)
 from tests._chat_turn_rig import (
     MODEL,
     SURFACES,
@@ -223,7 +226,7 @@ async def test_the_log_holds_the_cause_of_a_refused_turn(turn_env, caplog, surfa
         shown = await _turn(surface)
 
     assert "seed store" not in shown
-    records = [r for r in caplog.records if r.name.endswith("chat_completions_api.errors")]
+    records = [r for r in caplog.records if r.name.startswith("lilbee.")]
     assert any("seed store is corrupt" in str(r.exc_info[1]) for r in records if r.exc_info)
 
 
@@ -262,10 +265,10 @@ async def test_the_log_holds_a_failure_that_is_not_from_a_provider(
         set_services(build_services(cfg, provider=OneEngineProvider(url)))
         shown = await _turn(surface)
 
-    logged = [r for r in caplog.records if r.getMessage() == "Chat request failed"]
+    logged = [r for r in caplog.records if r.getMessage() == "Request failed"]
     assert any("seed store is gone" in str(r.exc_info[1]) for r in logged if r.exc_info)
-    if surface == "mcp-ask":
-        assert "seed store is gone" in shown, shown
+    assert "seed store is gone" not in shown, shown
+    assert UNEXPECTED_FAILURE_MESSAGE in shown, shown
 
 
 def _dead_engine_provider(url: str, tmp_path: Path) -> OneEngineProvider:
@@ -490,7 +493,7 @@ def test_a_refused_placement_query_names_its_reason() -> None:
     from lilbee.mcp_server import _placement_guard
 
     def _refuse() -> dict[str, object]:
-        raise ValueError("no such card")
+        raise for_client(ValueError("no such card"))
 
     assert "no such card" in str(_placement_guard(_refuse, (ValueError,)))
 

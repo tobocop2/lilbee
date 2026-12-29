@@ -24,6 +24,7 @@ from typing import Any
 from uuid import uuid4
 
 from lilbee.catalog.refs import canonical_ref
+from lilbee.core.client_text import ClientChoice, ClientFacing
 from lilbee.core.config import cfg
 from lilbee.core.security import (
     ensure_private_dir,
@@ -112,7 +113,7 @@ def _origin_of(event: Mapping[str, Any]) -> SessionOrigin:
     return SessionOrigin(event.get(_SURFACE) or event.get("origin", SessionOrigin.TUI))
 
 
-class MessageRole(StrEnum):
+class MessageRole(ClientChoice):
     """Author of a chat message."""
 
     USER = "user"
@@ -194,7 +195,7 @@ class Session:
     summary: str = ""
 
 
-class SessionNotFoundError(Exception):
+class SessionNotFoundError(ClientFacing, Exception):
     """Raised when a session id has no backing file."""
 
     def __init__(self, session_id: str) -> None:
@@ -215,7 +216,7 @@ def _may_append(surface: SessionOrigin, owner: SessionOrigin) -> bool:
     return surface in HUMAN_ORIGINS and owner in HUMAN_ORIGINS
 
 
-class SessionOwnershipError(Exception):
+class SessionOwnershipError(ClientFacing, Exception):
     """Raised when a surface appends to a session another surface owns."""
 
     def __init__(self, session_id: str, owner: SessionOrigin, surface: SessionOrigin) -> None:
@@ -228,7 +229,7 @@ class SessionOwnershipError(Exception):
         self.surface = surface
 
 
-class SessionForkRangeError(ValueError):
+class SessionForkRangeError(ClientFacing, ValueError):
     """Raised when a fork point lies outside the source session's transcript."""
 
     def __init__(self, session_id: str, message_count: int, available: int) -> None:

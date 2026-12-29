@@ -29,6 +29,7 @@ from lilbee.config_meta import (
     SETTABLE_FROM,
     WRITABLE_CONFIG_FIELDS,
 )
+from lilbee.core.client_text import for_client
 from lilbee.core.config import Config, cfg
 from lilbee.core.config.enums import SettingCaller
 from lilbee.server.models import (
@@ -54,7 +55,7 @@ async def update_config(updates: dict[str, Any]) -> ConfigUpdateResponse:
     HTTP server; do it from the CLI instead.
     """
     if requires_services_reset(updates):
-        raise ValueError(provider_reset_refused_message("Switching"))
+        raise for_client(ValueError(provider_reset_refused_message("Switching")))
     result = await asyncio.to_thread(
         apply_settings_update,
         updates,
@@ -71,7 +72,7 @@ async def reset_config(keys: list[str]) -> ConfigUpdateResponse:
     model role slots and the settings that only a person at the computer changes.
     """
     if requires_services_reset(dict.fromkeys(keys)):
-        raise ValueError(provider_reset_refused_message("Resetting"))
+        raise for_client(ValueError(provider_reset_refused_message("Resetting")))
     result = await asyncio.to_thread(
         reset_settings, keys, allow_model_roles=False, caller=SettingCaller.CLIENT
     )

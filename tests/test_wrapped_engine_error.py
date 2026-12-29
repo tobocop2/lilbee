@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from lilbee.app.services import build_services, set_services
+from lilbee.core.client_text import for_client
 from lilbee.core.config import cfg
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.client import LlamaServerClient
@@ -114,7 +115,7 @@ _LEMONADE = NPU_PROFILES[CHAT]
         pytest.param(
             _LEMONADE, {"health": (404, _TEXT)}, "did not report the device", id="no-route"
         ),
-        pytest.param(_LEMONADE, {"chat": (500, _TEXT)}, "Lemonade said:", id="load-reason"),
+        pytest.param(_LEMONADE, {"chat": (500, _TEXT)}, "failed on the request", id="load-reason"),
     ],
 )
 async def test_a_wrapped_engine_error_puts_no_engine_text_in_a_response(
@@ -142,7 +143,7 @@ async def test_a_wrapped_engine_error_puts_no_engine_text_in_a_response(
 
 def _wrapped(cause: Exception, text: str) -> ProviderError:
     try:
-        raise ProviderError(text) from cause
+        raise for_client(ProviderError(text)) from cause
     except ProviderError as exc:
         return exc
 

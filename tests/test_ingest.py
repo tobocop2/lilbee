@@ -22,6 +22,7 @@ from lilbee.core.config import cfg
 from lilbee.core.config.enums import OcrMode
 from lilbee.data.store import REMOVED_REASON, FailedPage, HeldOut, HeldRecord
 from lilbee.data.types import ExtractMode, OcrBackendName
+from lilbee.providers.base import BACKEND_FAILURE_MESSAGE
 from lilbee.runtime.progress import OcrBackendUsed
 from lilbee.vision import FIGURE_CAPTION_PROMPT, OCR_PROMPT
 from tests._closing_run import closing_run
@@ -2883,6 +2884,24 @@ class TestAnswerAfterEveryIngestFailed:
         with mock.patch("lilbee.data.ingest.pipeline.produce_records", side_effect=failure):
             return await sync(quiet=True)
 
+    async def test_a_client_gets_the_short_reason_and_the_terminal_the_whole(self):
+        from lilbee.cli.helpers import sync_result_to_json
+        from lilbee.data.ingest.fanout import ShardDone, aggregate_results
+        from lilbee.providers.base import ProviderError, ProviderErrorKind
+
+        log_path = "/home/someone/logs/llama-swap-embed.log"
+        failure = ProviderError(f"See {log_path}", kind=ProviderErrorKind.SERVER)
+        result = await fail_every_ingest(self._NAMES, failure)
+        merged = aggregate_results([ShardDone(kind="done", index=0, result=result, error=None)])
+
+        for reply in (result, merged):
+            assert sorted(reply.model_dump()["reasons"]) == sorted(self._NAMES)
+            for reason in reply.model_dump()["reasons"].values():
+                assert reason == f"ProviderError: {BACKEND_FAILURE_MESSAGE}"
+            assert "client_reasons" not in reply.model_dump()
+        for reason in (*result.reasons.values(), *sync_result_to_json(result)["reasons"].values()):
+            assert log_path in reason
+
     async def test_a_moved_file_that_fails_again_is_counted_once(self):
         """The retry follows the file to its new folder; the old path keeps no record."""
         await fail_every_ingest(self._NAMES)
@@ -2951,7 +2970,7 @@ class TestAnswerAfterEveryIngestFailed:
         store = mock.MagicMock()
         store.release_retries.side_effect = LockTimeoutError("busy")
         with caplog.at_level(logging.ERROR, logger="lilbee.data.ingest.pipeline"):
-            pipeline._persist_failures(store, {"a.txt": "h"}, {}, [], {"a.txt": "down"}, None)
+            pipeline._persist_failures(store, {"a.txt": "h"}, {}, [], {"a.txt": "down"}, {}, None)
 
         store.hold_failed.assert_called_once()
         assert "Could not release the retry records this sync did not renew" in caplog.text
@@ -2964,7 +2983,7 @@ class TestAnswerAfterEveryIngestFailed:
         store = _install_real_store()
         reasons = {"scan.pdf": "stored page text only (0 searchable chunks)"}
         retry = {"scan.pdf": "the write to the index failed"}
-        pipeline._persist_failures(store, {"scan.pdf": "h1"}, reasons, [], retry, None)
+        pipeline._persist_failures(store, {"scan.pdf": "h1"}, reasons, [], retry, {}, None)
 
         assert held_reasons() == {"scan.pdf": "the write to the index failed"}
 

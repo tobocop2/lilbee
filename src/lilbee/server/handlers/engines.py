@@ -11,6 +11,7 @@ from dataclasses import replace
 import lilbee.app.engine_service as service
 from lilbee.app.services import get_services
 from lilbee.catalog.models import DownloadProgress
+from lilbee.core.client_text import ClientFacing, client_text, text_for_client
 from lilbee.runtime.add_registry import AddIdRunningError
 from lilbee.runtime.cancellation import TaskCancelledError
 from lilbee.runtime.progress import SseErrorCode, SseEvent
@@ -20,7 +21,7 @@ from lilbee.server.models import EngineInstalledResponse
 log = logging.getLogger(__name__)
 
 
-class EngineInstallRunningError(ValueError):
+class EngineInstallRunningError(ClientFacing, ValueError):
     """Another install of the same engine runs."""
 
     def __init__(self, engine: str) -> None:
@@ -97,7 +98,7 @@ def _install_blocking(name: str, sse: SseStream) -> None:
         )
 
     def on_retry(message: str) -> None:
-        sse.put_threadsafe(sse_event(SseEvent.RETRY, {"message": message}))
+        sse.put_threadsafe(sse_event(SseEvent.RETRY, {"message": text_for_client(message)}))
 
     try:
         built = service.install(name, on_update=on_update, on_retry=on_retry, cancel=sse.cancel)
@@ -115,8 +116,8 @@ def _install_blocking(name: str, sse: SseStream) -> None:
         else:
             log.info("Engine install of %s aborted: client disconnected", name)
     except service.EngineInstallRefusedError as exc:
-        sse.put_threadsafe(sse_error(str(exc), code=SseErrorCode.ENGINE_INSTALL_REFUSED))
+        sse.put_threadsafe(sse_error(client_text(exc), code=SseErrorCode.ENGINE_INSTALL_REFUSED))
     except Exception as exc:
-        sse.put_threadsafe(sse_error(str(exc)))
+        sse.put_threadsafe(sse_error(client_text(exc)))
     finally:
         sse.put_threadsafe(None)

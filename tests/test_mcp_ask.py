@@ -10,6 +10,7 @@ import pytest
 
 import lilbee.app.services as svc_mod
 import lilbee.mcp_server as mcp_mod
+from lilbee.core.client_text import UNEXPECTED_FAILURE_MESSAGE, for_client
 from lilbee.core.config import cfg
 from lilbee.core.health_warnings import HealthWarning, WarningCode
 from lilbee.data.store import (
@@ -170,7 +171,7 @@ async def test_an_embedding_mismatch_is_a_coded_reply_and_frees_the_slot(svc, er
 async def test_a_runtime_error_is_an_error_reply_and_frees_the_slot(svc):
     svc.searcher.ask_raw.side_effect = RuntimeError("model file is gone")
     reply = await mcp_mod.ask(question="q")
-    assert reply == {"error": "model file is gone"}
+    assert reply == {"error": UNEXPECTED_FAILURE_MESSAGE}
     assert concurrency.chat_gate().in_flight == 0
 
 
@@ -227,11 +228,17 @@ async def test_the_retrieval_query_reaches_the_reply(svc):
     assert reply["retrieval_query"] == "oil filter interval"
 
 
-@pytest.mark.parametrize("error", [ValueError("bad input"), OSError("disk gone")])
-async def test_any_other_error_is_an_error_reply_and_frees_the_slot(svc, error):
+@pytest.mark.parametrize(
+    ("error", "shown"),
+    [
+        (for_client(ValueError("bad input")), "bad input"),
+        (OSError("disk gone"), UNEXPECTED_FAILURE_MESSAGE),
+    ],
+)
+async def test_any_other_error_is_an_error_reply_and_frees_the_slot(svc, error, shown):
     svc.searcher.ask_raw.side_effect = error
     reply = await mcp_mod.ask(question="q")
-    assert reply == {"error": str(error)}
+    assert reply == {"error": shown}
     assert concurrency.chat_gate().in_flight == 0
 
 
@@ -243,7 +250,7 @@ async def test_a_failing_reply_builder_is_an_error_reply_and_frees_the_slot(svc,
 
     monkeypatch.setattr(mcp_mod, "clean_results", _boom)
     reply = await mcp_mod.ask(question="q")
-    assert reply == {"error": "store unreadable"}
+    assert reply == {"error": UNEXPECTED_FAILURE_MESSAGE}
     assert concurrency.chat_gate().in_flight == 0
 
 

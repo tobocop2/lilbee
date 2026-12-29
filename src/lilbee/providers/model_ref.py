@@ -20,6 +20,7 @@ from lilbee.catalog.refs import (
     model_format,
 )
 from lilbee.catalog.types import ModelFormat, ModelSource
+from lilbee.core.client_text import for_client
 from lilbee.providers.base import (
     REASONING_OPTION,
     ChosenSeed,
@@ -184,10 +185,12 @@ def _classify(raw: str, *, read_presets: bool) -> ProviderModelRef:
         return ProviderModelRef(raw=raw, provider=LOCAL_PROVIDER, name=raw)
     if "/" not in raw:
         known = ", ".join(f"{p}/" for p in sorted(BUILTIN_PREFIXES))
-        raise ValueError(
-            f"Model ref '{raw}' must be a HuggingFace ref "
-            f"('<org>/<repo>/<filename>.gguf') or carry a known provider prefix ({known}) "
-            "or the name of a server preset."
+        raise for_client(
+            ValueError(
+                f"Model ref '{raw}' must be a HuggingFace ref "
+                f"('<org>/<repo>/<filename>.gguf') or carry a known provider prefix ({known}) "
+                "or the name of a server preset."
+            )
         )
     prefix, rest = raw.split("/", 1)
     if prefix in API_PROVIDERS:
@@ -248,10 +251,12 @@ def _refuse_unsupported(
     """Raise a bad-request error when *options* sets a name in *unsupported* to any value."""
     refused = [name for name in unsupported if options.get(name) is not None]
     if refused:
-        raise ProviderError(
-            f"The provider rejected the request for {ref.raw}. "
-            f"It does not support {', '.join(refused)}. Remove the setting and try again.",
-            kind=ProviderErrorKind.BAD_REQUEST,
+        raise for_client(
+            ProviderError(
+                f"The provider rejected the request for {ref.raw}. "
+                f"It does not support {', '.join(refused)}. Remove the setting and try again.",
+                kind=ProviderErrorKind.BAD_REQUEST,
+            )
         )
 
 

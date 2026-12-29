@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 import pyarrow as pa
 
+from lilbee.core.client_text import for_client
 from lilbee.core.config import CRAWL_PAGES_TABLE
 from lilbee.core.web_names import WEB_PREFIX
 from lilbee.runtime.lock import LOCK_TIMEOUT, crawl_pages_lock
@@ -237,7 +238,7 @@ class CrawlPages:
         try:
             yield
         except RuntimeError as exc:
-            raise CrawlPagesError(f"The crawl page table failed: {exc}") from exc
+            raise for_client(CrawlPagesError(f"The crawl page table failed: {exc}")) from exc
 
     def _catch_up(self) -> None:
         """Read the table again when a commit since the last hold changed it."""

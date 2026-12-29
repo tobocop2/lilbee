@@ -470,7 +470,7 @@ def sync_result_to_json(result: object) -> dict:
 
     if not isinstance(result, SyncResult):
         raise TypeError(f"Expected SyncResult, got {type(result).__name__}")
-    return {"command": "sync", **result.model_dump()}
+    return {"command": "sync", **result.model_dump(), "reasons": result.reasons}
 
 
 def auto_sync(

@@ -11,6 +11,7 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from lilbee.app.services import get_services
+from lilbee.core.client_text import ClientFacing, for_client
 from lilbee.core.config import active_config
 from lilbee.core.file_names import is_plain_file_name
 from lilbee.data.export import (
@@ -36,17 +37,27 @@ from lilbee.runtime.progress import DetailedProgressCallback, noop_callback
 EXPORTS_DIRNAME = "exports"
 
 
-class DatasetError(Exception):
+class DatasetError(ClientFacing, Exception):
     """User-facing export/import failure surfaces render as-is."""
 
 
-def export_failure_text(exc: DatasetError | OSError) -> str:
-    """The words of a failed export, with the path as the user writes it.
+def exports_folder() -> Path:
+    """The folder of the library that holds the exports a tool call writes."""
+    return active_config().data_root / EXPORTS_DIRNAME
+
+
+def refused_path_text(exc: OSError) -> str:
+    """The words of an error that names its path, with the path as the user writes it.
 
     The text of an ``OSError`` holds the repr of its path, which doubles each backslash.
     """
+    return f"{exc.strerror}: {exc.filename}"
+
+
+def export_failure_text(exc: DatasetError | OSError) -> str:
+    """The words of a failed export, for the terminal."""
     if isinstance(exc, OSError) and exc.filename is not None:
-        return f"{exc.strerror}: {exc.filename}"
+        return refused_path_text(exc)
     return str(exc)
 
 
@@ -136,7 +147,7 @@ def export_to_new_file(
 
     For a caller that is not trusted with a path. An export that fails frees the name.
     """
-    folder = active_config().data_root / EXPORTS_DIRNAME
+    folder = exports_folder()
     try:
         fmt = _format_of_plain_name(name, fmt_value)
     except ValueError as exc:
@@ -151,10 +162,10 @@ def export_to_new_file(
 def _format_of_plain_name(name: str, fmt_value: str) -> DatasetFormat:
     """The format of an export called *name*; raises ``ValueError`` when the name does not fit."""
     if not is_plain_file_name(name):
-        raise ValueError("Give a plain file name, not a path")
+        raise for_client(ValueError("Give a plain file name, not a path"))
     fmt = resolve_format(fmt_value, Path(name))
     if Path(name).suffix.lower() != f".{fmt}":
-        raise ValueError(f"The name of a {fmt} export must end in .{fmt}")
+        raise for_client(ValueError(f"The name of a {fmt} export must end in .{fmt}"))
     return fmt
 
 

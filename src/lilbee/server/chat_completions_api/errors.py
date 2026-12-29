@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
+from lilbee.core.client_text import client_text
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.server_registry import ConfigReadError
 from lilbee.server.chat_dispatch.dispatch import (
@@ -105,11 +106,15 @@ def classify_provider_error(exc: BaseException) -> ClassifiedError | None:
     generic fallback (internal_error 500 / service-unavailable 503).
     """
     if isinstance(exc, ModelNotFoundError):
-        return ClassifiedError(404, CompletionsErrorCode.MODEL_NOT_FOUND, name_routes(str(exc)))
+        return ClassifiedError(
+            404, CompletionsErrorCode.MODEL_NOT_FOUND, name_routes(client_text(exc))
+        )
     if isinstance(exc, ModelDoesNotSupportToolsError):
-        return ClassifiedError(400, CompletionsErrorCode.MODEL_DOES_NOT_SUPPORT_TOOLS, str(exc))
+        return ClassifiedError(
+            400, CompletionsErrorCode.MODEL_DOES_NOT_SUPPORT_TOOLS, client_text(exc)
+        )
     if isinstance(exc, ConfigReadError):
-        return ClassifiedError(503, CompletionsErrorCode.INTERNAL_ERROR, str(exc))
+        return ClassifiedError(503, CompletionsErrorCode.INTERNAL_ERROR, client_text(exc))
     if isinstance(exc, ProviderError):
         return _classify_provider_kind(exc)
     return None
@@ -119,13 +124,6 @@ def response_message(exc: ProviderError) -> str:
     """The words of *exc* that a client may get; the whole failure goes to the log."""
     log.warning("Chat backend failure (%s)", exc.kind, exc_info=exc)
     return exc.client_message
-
-
-def reply_text(exc: BaseException) -> str:
-    """The text of *exc* in a tool or stream reply that otherwise shows the error itself."""
-    if isinstance(exc, ProviderError) and exc.public_message is not None:
-        return response_message(exc)
-    return str(exc)
 
 
 def _classify_provider_kind(exc: ProviderError) -> ClassifiedError | None:

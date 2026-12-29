@@ -16,6 +16,7 @@ import tomli_w
 from packaging.version import InvalidVersion, Version
 from pydantic import ValidationError
 
+from lilbee.core.client_text import for_client, recorded
 from lilbee.core.config import Config, cfg
 from lilbee.core.config.enums import ProfileScope
 from lilbee.core.config.model import ignore_not_settings
@@ -168,17 +169,17 @@ def _optional_str(meta: Mapping[str, Any], key: str) -> str | None:
     value = meta.get(key)
     # untyped TOML: a metadata field can hold any TOML type
     if value is not None and not isinstance(value, str):
-        raise ProfileFileError(f"{key} must be text")
+        raise for_client(ProfileFileError(f"{key} must be text"))
     return value
 
 
 def _parse_author(raw: Any) -> ProfileAuthor:
     # untyped TOML: each author must be a table with a text name
     if not isinstance(raw, dict) or not isinstance(raw.get("name"), str):
-        raise ProfileFileError("Each author needs a name")
+        raise for_client(ProfileFileError("Each author needs a name"))
     unknown = sorted(set(raw) - _AUTHOR_KEYS)
     if unknown:
-        raise ProfileFileError(f"Unknown author field: {unknown[0]}")
+        raise for_client(ProfileFileError(f"Unknown author field: {unknown[0]}"))
     return ProfileAuthor(name=raw["name"], github=_optional_str(raw, "github"))
 
 
@@ -186,15 +187,17 @@ def _parse_authors(meta: Mapping[str, Any]) -> tuple[ProfileAuthor, ...]:
     raw = meta.get("authors", [])
     # untyped TOML: authors must be an array of tables
     if not isinstance(raw, list):
-        raise ProfileFileError("authors must be a list of { name, github } tables")
+        raise for_client(ProfileFileError("authors must be a list of { name, github } tables"))
     return tuple(_parse_author(item) for item in raw)
 
 
 def _parse_format(meta: Mapping[str, Any]) -> int:
     value = meta.get("format", PROFILE_FORMAT)
     if value != PROFILE_FORMAT or isinstance(value, bool):
-        raise ProfileFileError(
-            f"Unknown profile format {value!r}; this lilbee reads format {PROFILE_FORMAT}"
+        raise for_client(
+            ProfileFileError(
+                f"Unknown profile format {value!r}; this lilbee reads format {PROFILE_FORMAT}"
+            )
         )
     return PROFILE_FORMAT
 
@@ -206,7 +209,7 @@ def _parse_min_lilbee(meta: Mapping[str, Any]) -> str | None:
     try:
         Version(value)
     except InvalidVersion:
-        raise ProfileFileError(f"min_lilbee is not a version: {value!r}") from None
+        raise for_client(ProfileFileError(f"min_lilbee is not a version: {value!r}")) from None
     return value
 
 
@@ -218,12 +221,14 @@ def _check_name(meta: Mapping[str, Any], stem: str) -> str:
     raw = _optional_str(meta, "name")
     name = stem if raw is None else raw
     if _bad_name(name):
-        raise ProfileFileError(
-            f"Bad name {name!r}: use 1 to {MAX_NAME_LENGTH} ASCII letters, digits, spaces, "
-            "hyphens, underscores or parentheses"
+        raise for_client(
+            ProfileFileError(
+                f"Bad name {name!r}: use 1 to {MAX_NAME_LENGTH} ASCII letters, digits, spaces, "
+                "hyphens, underscores or parentheses"
+            )
         )
     if profile_key(name) in RESERVED_NAME_KEYS:
-        raise ProfileFileError(f"Reserved name: {name} cannot name a profile")
+        raise for_client(ProfileFileError(f"Reserved name: {name} cannot name a profile"))
     return name
 
 
@@ -232,7 +237,9 @@ def _assign(trial: Config, key: str, value: Any) -> Any:
     try:
         setattr(trial, key, value)
     except ValidationError as exc:
-        raise ProfileFileError(f"Bad value for {key}: {exc.errors()[0]['msg']}") from None
+        raise for_client(
+            ProfileFileError(f"Bad value for {key}: {exc.errors()[0]['msg']}")
+        ) from None
     return getattr(trial, key)
 
 
@@ -245,13 +252,13 @@ def normalized_values(values: Mapping[str, Any]) -> dict[str, Any]:
 def _normalized(trial: Config, key: str, value: Any, min_lilbee: str | None) -> Any:
     """*value* as Config holds it; raises when *key* is not a profile setting or *value* is bad."""
     if key not in Config.model_fields:
-        raise ProfileFileError(_needs_newer(min_lilbee) or f"Unknown setting: {key}")
+        raise for_client(ProfileFileError(_needs_newer(min_lilbee) or f"Unknown setting: {key}"))
     if key not in PROFILE_FIELDS:
-        raise ProfileFileError(f"Profiles cannot set {key}")
+        raise for_client(ProfileFileError(f"Profiles cannot set {key}"))
     try:
         return _assign(trial, key, value)
     except ProfileFileError as exc:
-        raise ProfileFileError(_needs_newer(min_lilbee) or str(exc)) from None
+        raise for_client(ProfileFileError(_needs_newer(min_lilbee) or str(exc))) from None
 
 
 def _overlap_problems(values: Mapping[str, Any]) -> list[str]:
@@ -343,7 +350,7 @@ def parse_profile(data: Mapping[str, Any], stem: str, folder: ProfileFolder) -> 
     """Validate parsed TOML as a profile file; raises ``ProfileFileError`` with the first reason."""
     problems = profile_problems(data, stem, folder)
     if problems:
-        raise ProfileFileError(problems[0])
+        raise for_client(ProfileFileError(problems[0]))
     meta = data.get(META_TABLE, {})
     return ProfileFile(
         name=_check_name(meta, stem),
@@ -361,8 +368,10 @@ def parse_profile(data: Mapping[str, Any], stem: str, folder: ProfileFolder) -> 
 def _check_size(size: int) -> None:
     """Raise ``ProfileFileError`` when *size* bytes is over the profile file cap."""
     if size > MAX_PROFILE_BYTES:
-        raise ProfileFileError(
-            f"The file is over {MAX_PROFILE_BYTES // 1024} KB, too large for a profile file"
+        raise for_client(
+            ProfileFileError(
+                f"The file is over {MAX_PROFILE_BYTES // 1024} KB, too large for a profile file"
+            )
         )
 
 
@@ -372,7 +381,10 @@ def _parse_toml(text: str) -> dict[str, Any]:
     try:
         return loads_toml(text)
     except tomllib.TOMLDecodeError as exc:
-        raise ProfileFileError(f"Not valid TOML: {exc}") from None
+        raise for_client(
+            ProfileFileError(f"Not valid TOML: {exc}"),
+            "Not valid TOML. Check the server logs for details.",
+        ) from None
 
 
 def read_profile_text(path: Path) -> str:
@@ -381,14 +393,16 @@ def read_profile_text(path: Path) -> str:
         with path.open("rb") as f:
             data = f.read(MAX_PROFILE_BYTES + 1)
     except FileNotFoundError:
-        raise ProfileFileError(f"No file at {path}") from None
+        raise for_client(
+            ProfileFileError(f"No file at {path}"), "The profile file does not exist."
+        ) from None
     except OSError as exc:
-        raise ProfileFileError(f"Cannot read the file: {exc}") from None
+        raise for_client(ProfileFileError(f"Cannot read the file: {exc}")) from None
     _check_size(len(data))
     try:
         return data.decode("utf-8")
     except UnicodeDecodeError:
-        raise ProfileFileError("Not UTF-8 text") from None
+        raise for_client(ProfileFileError("Not UTF-8 text")) from None
 
 
 def _load_toml(path: Path) -> dict[str, Any]:
@@ -401,7 +415,7 @@ def read_entry(path: Path, folder: ProfileFolder) -> ProfileEntry:
     try:
         data = _load_toml(path)
     except ProfileFileError as exc:
-        return ProfileEntry(path.stem, folder, path, None, str(exc))
+        return ProfileEntry(path.stem, folder, path, None, recorded(exc))
     try:
         profile = parse_profile(data, path.stem, folder)
     except ProfileFileError as exc:
@@ -635,9 +649,12 @@ def plan_write(
     profile = parse_text(text, stem, folder)
     key = profile_key(profile.name)
     if key in builtin_keys():
-        raise ProfileFileError(_reserved_reason(profile.name))
+        raise for_client(ProfileFileError(_reserved_reason(profile.name)))
     path = directory / f"{key}{PROFILE_SUFFIX}"
     clash = _clash(directory, path, replacing)
     if clash is not None:
-        raise ProfileNameClashError(f"A profile named {profile.name} already exists: {clash}")
+        raise for_client(
+            ProfileNameClashError(f"A profile named {profile.name} already exists: {clash}"),
+            f"A profile named {profile.name} already exists: {clash.name}",
+        )
     return PlannedWrite(path, folder, profile, text, replacing)

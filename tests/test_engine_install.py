@@ -34,6 +34,7 @@ from lilbee.cli import theme
 from lilbee.cli.tui.engine_commands import run_engine_command
 from lilbee.cli.tui.screens.chat import ChatScreen
 from lilbee.cli.tui.task_queue import TaskStatus
+from lilbee.core.client_text import client_text, for_client
 from lilbee.core.config import Config, cfg
 from lilbee.core.config.enums import EngineSetting
 from lilbee.providers.fleet import engine_manifest, engine_store, first_use, host_caps
@@ -1104,11 +1105,13 @@ def test_a_pinned_wheel_the_store_cannot_read_is_refused_on_every_surface(
     _pinned(monkeypatch, wheel)
     with pytest.raises(engine_service.EngineRefusedError, match="cannot be unpacked") as exc:
         engine_service.install(ENGINE.value, wheel)
-    expected = str(exc.value)
+    full = str(exc.value)
     assert _cli("install", ENGINE.value, "--archive", str(wheel)) == (
         1,
-        {"command": "engine install", "error": expected, "code": INSTALL_REFUSED},
+        {"command": "engine install", "error": full, "code": INSTALL_REFUSED},
     )
+    expected = client_text(exc.value)
+    assert "unpacked. Download it again." in expected
     root_dir = engines_root(cfg.models_dir)
     (root_dir / "packs").mkdir(parents=True)
     (root_dir / "packs" / BY_HAND).write_bytes(wheel.read_bytes())
@@ -1119,7 +1122,7 @@ def test_a_pinned_wheel_the_store_cannot_read_is_refused_on_every_surface(
         "code": INSTALL_REFUSED,
     }
     slash = run_engine_command(f"install {ENGINE.value}")
-    assert (slash.ok, slash.text) == (False, expected)
+    assert (slash.ok, slash.text) == (False, full)
     assert _builds() == []
 
 
@@ -1646,7 +1649,7 @@ def _raises(error: Exception) -> Callable[..., Any]:
 def test_the_mcp_tool_says_the_choice_is_saved_when_the_server_did_not_apply_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    error = engine_service.EngineNotAppliedError("the engine did not start")
+    error = for_client(engine_service.EngineNotAppliedError("the engine did not start"))
     monkeypatch.setattr(engine_service, "install", _raises(error))
     assert mcp_server.engine_install_tool(ENGINE.value) == {
         "error": "the engine did not start",
@@ -1827,10 +1830,12 @@ def test_install_that_offline_mode_refuses_names_the_switch_and_both_ways_out(
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
     text = HELD_INSTALLS[surface]()
+    client = surface in {"mcp", "rest"}
+    folder = "the pack folder of the engines folder on the server" if client else root / "packs"
     assert text == (
         f"Engine {ENGINE} {VERSION} (cpu) is not installed and cannot be downloaded, because "
         "offline mode is on (HF_HUB_OFFLINE is set). Unset HF_HUB_OFFLINE and run the install "
-        f"again. Or copy {RELEASE} into {root / 'packs'} "
+        f"again. Or copy {RELEASE} into {folder} "
         "and run the install again."
     )
     assert release.requests == []

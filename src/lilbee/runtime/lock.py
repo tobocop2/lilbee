@@ -32,6 +32,7 @@ import psutil
 from filelock import AsyncFileLock, AsyncReadWriteLock, FileLock, ReadWriteLock
 from filelock import Timeout as FileLockTimeout
 
+from lilbee.core.client_text import ClientFacing, for_client
 from lilbee.core.config import Config, cfg
 from lilbee.runtime.cancellation import CancelSignal
 
@@ -89,6 +90,7 @@ _DATA_ROOT_UNLOCKABLE = (
 )
 _SYNC_REFUSED = "Cannot change the library: {path} cannot be locked ({error}). {advice}"
 _DELETE_SYNC_LOCK = "Stop every lilbee process, delete {path}, and try again."
+_LOCK_FOR_A_CLIENT = Path("<data folder>")
 _FREE_OPEN_FILES = "Close some programs or raise the limit of open files, then try again."
 _MAKE_WRITABLE = "Make {path} writable, then try again."
 _SYNC_ADVICE_BY_ERRNO: dict[int | None, str] = {
@@ -123,7 +125,7 @@ class LockingUnsupportedError(RuntimeError):
     """Raised when the filesystem holding a lock file cannot lock files at all."""
 
 
-class ResetRefusedError(RuntimeError):
+class ResetRefusedError(ClientFacing, RuntimeError):
     """Raised when a reset cannot safely run on the data root; nothing was deleted."""
 
 
@@ -324,12 +326,16 @@ def _require_locking(data_root: Path) -> None:
         with closing(ReadWriteLock(probe_path, is_singleton=False)) as probe:
             probe.acquire_write(timeout=_PROBE_WAIT_S)
     except FileLockTimeout:
-        raise LockingUnsupportedError(_NO_LOCKING.format(path=data_root)) from None
+        raise for_client(
+            LockingUnsupportedError(_NO_LOCKING.format(path=data_root)),
+            "The data folder is on a filesystem that does not support file locking. Move it to a "
+            "local disk.",
+        ) from None
     except OSError as exc:
         if not _hard_link_refused(exc):
             raise
         disk = _HARD_LINK_DISKS.get(sys.platform, _LOCAL_DISK)
-        raise _NoHardLinksError(_NO_HARD_LINKS.format(disk=disk)) from exc
+        raise for_client(_NoHardLinksError(_NO_HARD_LINKS.format(disk=disk))) from exc
     finally:
         _remove_probe(probe_path)
 
@@ -348,7 +354,11 @@ def _enolck_as_unsupported(directory: Path) -> Generator[None, None, None]:
     except OSError as exc:
         if exc.errno != errno.ENOLCK:
             raise
-        raise LockingUnsupportedError(_NO_LOCKING.format(path=directory)) from exc
+        raise for_client(
+            LockingUnsupportedError(_NO_LOCKING.format(path=directory)),
+            "The data folder is on a filesystem that does not support file locking. Move it to a "
+            "local disk.",
+        ) from exc
 
 
 def _remove_probe(probe_path: Path) -> None:
@@ -370,9 +380,11 @@ def _sync_lock_unavailable(
     """Raise *refused* with the text for a *reader* or a writer that cannot lock *path*."""
     text = _SYNC_REFUSED if reader else refusal
     advice = _sync_advice(path, error)
-    raise refused(
-        text.format(path=path, error=_cause_text(error), again=_AGAIN[refused], advice=advice)
-    ) from error
+    words = {"again": _AGAIN[refused], "error": _cause_text(error)}
+    # A client reads the name of the lock, never where the data folder is.
+    named = _LOCK_FOR_A_CLIENT / path.name if path.suffix == ".lock" else _LOCK_FOR_A_CLIENT
+    shown = text.format(path=named, advice=_sync_advice(named, error), **words)
+    raise for_client(refused(text.format(path=path, advice=advice, **words)), shown) from error
 
 
 def _cause_text(error: Exception) -> str:
@@ -670,7 +682,7 @@ def _held(
             # None takes the lock's own timeout, which waits without a deadline.
             flock.acquire(timeout=timeout)
     except FileLockTimeout:
-        raise LockTimeoutError("Timed out waiting for exclusive file lock") from None
+        raise for_client(LockTimeoutError("Timed out waiting for exclusive file lock")) from None
     try:
         # Floor the mutex budget so a file lock that wins right at the deadline
         # still gets a brief blocking attempt instead of a zero-timeout poll that
@@ -680,7 +692,7 @@ def _held(
         )
         acquired = mutex.acquire(timeout=remaining)
         if not acquired:
-            raise LockTimeoutError(f"Timed out waiting for {name}")
+            raise for_client(LockTimeoutError(f"Timed out waiting for {name}"))
         try:
             yield
         finally:

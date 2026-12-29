@@ -11,6 +11,7 @@ import json
 
 import pytest
 
+from lilbee.core.client_text import UNEXPECTED_FAILURE_MESSAGE
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.server.chat_dispatch.concurrency import ChatSlotGuard
 from lilbee.server.chat_dispatch.dispatch import (
@@ -132,7 +133,7 @@ class TestTerminalFrameIsSharedByEveryStream:
         frame = sse.terminal_frame(task, lambda r: r)
         assert frame is not None
         assert "event: error" in frame
-        assert "network unreachable" in frame
+        assert UNEXPECTED_FAILURE_MESSAGE in frame
 
     async def test_an_unfinished_producer_emits_nothing(self) -> None:
         from lilbee.server.handlers.sse import SseStream

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+from lilbee.core.client_text import ClientFacing
 from lilbee.core.config import Config, active_config
 from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN, estimate_tokens, sizing_tokens
 
@@ -71,7 +72,7 @@ def _embed_tokens(text: str, fallback: Callable[[str], int]) -> int:
     return backend.count_tokens(text)
 
 
-class EmbedWindowError(RuntimeError):
+class EmbedWindowError(ClientFacing, RuntimeError):
     """The embedder's window cannot hold one chunk beside the document prefix."""
 
 
@@ -333,7 +334,7 @@ def _fit_breadcrumb(content: str, context: HeadingContext | None, budget: int) -
     return [prefix + piece for piece in _split_to_tokens(content, "text/markdown", room)]
 
 
-class ChunkLimitError(Exception):
+class ChunkLimitError(ClientFacing, Exception):
     """One file produced more chunks than ``cfg.max_chunks_per_file`` allows."""
 
     def __init__(self, count: int, limit: int, member: str | None = None) -> None:

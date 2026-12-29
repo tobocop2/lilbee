@@ -210,7 +210,7 @@ def _analyze(request: AnalyzeRequest) -> AnalyzeResponse:
         fail(str(exc))
     except OSError as exc:
         fail(file_failure_message(exc))
-    return AnalyzeResponse.from_report(report)
+    return AnalyzeResponse.from_report(report, str)
 
 
 def _hide_tip() -> None:

@@ -15,6 +15,7 @@ from unittest import mock
 import httpx
 import pytest
 
+from lilbee.core.client_text import client_text
 from lilbee.providers.backends.liter_llm.backend import LiterLlmBackend
 from lilbee.providers.backends.liter_llm.config import EMPTY_MESSAGE_PLACEHOLDER
 from lilbee.providers.base import ProviderError, ProviderErrorKind
@@ -617,6 +618,7 @@ class TestEmbedReturnsEmbeddingResult:
         with pytest.raises(ProviderError, match="incomplete or misindexed") as err:
             backend.embed(_embedding_request(inputs=["x", "y"]))
         assert err.value.kind is ProviderErrorKind.SERVER
+        assert client_text(err.value) == str(err.value)
 
     def test_duplicate_embedding_index_is_refused(
         self, backend: LlmSdkBackend, sdk: fakes.FakeSdk

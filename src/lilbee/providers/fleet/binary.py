@@ -18,6 +18,7 @@ from pathlib import Path
 from cachetools import TTLCache
 
 from lilbee.catalog.download import refused_by_offline_mode
+from lilbee.core.client_text import for_client, recorded
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.engine_install import engine_install_hint
 
@@ -207,9 +208,11 @@ def resolve_engine_tool(tool: EngineTool) -> Path:
         return resolved[1]
     # Only llama-server carries NOT_FOUND: it marks the engine-less host that
     # legitimately serves nothing.
-    raise ProviderError(
-        f"{tool.value} binary not found. {engine_install_hint()}",
-        kind=ProviderErrorKind.NOT_FOUND,
+    raise for_client(
+        ProviderError(
+            f"{tool.value} binary not found. {engine_install_hint()}",
+            kind=ProviderErrorKind.NOT_FOUND,
+        )
     )
 
 
@@ -262,11 +265,17 @@ def _configured_server() -> Path | None:
     try:
         is_file = configured.is_file()
     except OSError as exc:
-        raise ProviderError(
-            f"LILBEE_LLAMA_SERVER_PATH cannot be read: {configured} ({exc.strerror})."
+        raise for_client(
+            ProviderError(
+                f"LILBEE_LLAMA_SERVER_PATH cannot be read: {configured} ({exc.strerror})."
+            ),
+            "LILBEE_LLAMA_SERVER_PATH cannot be read.",
         ) from exc
     if not is_file:
-        raise ProviderError(f"LILBEE_LLAMA_SERVER_PATH is not a file: {configured}")
+        raise for_client(
+            ProviderError(f"LILBEE_LLAMA_SERVER_PATH is not a file: {configured}"),
+            "LILBEE_LLAMA_SERVER_PATH is not a file.",
+        )
     return configured
 
 
@@ -288,7 +297,7 @@ def configured_server_refusal() -> str | None:
     try:
         _configured_server()
     except ProviderError as exc:
-        return str(exc)
+        return recorded(exc)
     return None
 
 
@@ -341,9 +350,11 @@ def installed_llama_server() -> Path:
     """
     resolved = _find_llama_server(_known_pack_tool)
     if resolved is None:
-        raise ProviderError(
-            f"llama-server binary not found. {engine_install_hint()}",
-            kind=ProviderErrorKind.ENGINE_MISSING,
+        raise for_client(
+            ProviderError(
+                f"llama-server binary not found. {engine_install_hint()}",
+                kind=ProviderErrorKind.ENGINE_MISSING,
+            )
         )
     return resolved[1]
 
@@ -395,7 +406,7 @@ def _refused(tool: EngineTool, exc: Exception) -> ProviderError:
     # Each of these refusals has the way out in its own text.
     complete = refused_by_offline_mode(exc) or isinstance(exc, NoEngineForComputerError)
     advice = "" if complete else f" {engine_install_hint()}"
-    return ProviderError(f"{tool.value} binary not found. {exc}{advice}", kind=kind)
+    return for_client(ProviderError(f"{tool.value} binary not found. {exc}{advice}", kind=kind))
 
 
 def installed_download(tool: EngineTool) -> Path | None:

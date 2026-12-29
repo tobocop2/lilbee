@@ -15,6 +15,7 @@ from lilbee.catalog.formatting import clean_display_name, derive_param_count, ex
 from lilbee.catalog.hf_client import hub_page_url
 from lilbee.catalog.refs import canonical_ref, parse_model_ref
 from lilbee.catalog.types import ModelTask
+from lilbee.core.client_text import recorded, split_text, text_for_client
 from lilbee.core.config import cfg
 from lilbee.modelhub.registry import ModelRegistry
 from lilbee.providers.fleet.engines.choice import AUTO, NoEngineError
@@ -104,7 +105,9 @@ def _clean_values(facts: ModelFacts) -> None:
     facts.name = clean_value(facts.name)
     facts.parameters = clean_value(facts.parameters)
     facts.quantization = clean_value(facts.quantization)
-    facts.engine_problem = clean_value(facts.engine_problem)
+    problem = facts.engine_problem
+    shown = clean_value(text_for_client(problem))
+    facts.engine_problem = split_text(clean_value(problem), shown)
 
 
 def _fill_from_listing(facts: ModelFacts, known: CatalogModel) -> None:
@@ -130,7 +133,7 @@ def _fill_engines(facts: ModelFacts) -> None:
     try:
         current = engine_for_ref(facts.ref, cfg).name
     except NoEngineError as exc:
-        facts.engine_problem = str(exc)
+        facts.engine_problem = recorded(exc)
         return
     for option in engine_service.engine_options(facts.ref):
         if option.name == current:

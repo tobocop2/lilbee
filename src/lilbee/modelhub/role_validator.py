@@ -11,6 +11,7 @@ from lilbee.catalog.content import drafter_refusal
 from lilbee.catalog.hf_client import HfClient
 from lilbee.catalog.refs import canonical_ref, is_bare_hf_repo
 from lilbee.catalog.types import ModelTask
+from lilbee.core.client_text import ClientFacing, for_client
 from lilbee.core.config import Config, cfg
 from lilbee.modelhub.install_state import InstallState, install_state
 from lilbee.modelhub.registry import ModelRegistry
@@ -33,7 +34,7 @@ MODEL_FIELD_TO_TASK: dict[str, str] = {
 }
 
 
-class TaskMismatchError(ValueError):
+class TaskMismatchError(ClientFacing, ValueError):
     """A role slot was assigned a model whose catalog task does not match.
 
     Carries the structured fields so each surface (HTTP, CLI, TUI, MCP)
@@ -63,12 +64,14 @@ def _resolve_installed_task(registry: ModelRegistry, ref: str) -> ModelTask | No
     if manifest is None:
         return None
     if manifest.task is None:
-        raise ValueError(drafter_refusal(ref))
+        raise for_client(ValueError(drafter_refusal(ref)))
     if manifest.task not in tuple(ModelTask):
-        raise ValueError(
-            f"Model '{ref}' has an unknown task '{manifest.task}', so it cannot be "
-            "assigned to a role. Update lilbee, or remove the model with "
-            "'lilbee model rm <ref>'."
+        raise for_client(
+            ValueError(
+                f"Model '{ref}' has an unknown task '{manifest.task}', so it cannot be "
+                "assigned to a role. Update lilbee, or remove the model with "
+                "'lilbee model rm <ref>'."
+            )
         )
     return ModelTask(manifest.task)
 
@@ -120,10 +123,12 @@ def _installed_ref_and_task(ref: str, want: ModelTask) -> tuple[str, str | None]
 
 def _not_installed(ref: str) -> ValueError:
     """The error for a ref that is neither a current pick nor installed."""
-    return ValueError(
-        f"Model '{ref}' is not installed. "
-        "Install it with 'lilbee model pull <ref>' "
-        "(or POST /api/models/pull) before assigning it to a role."
+    return for_client(
+        ValueError(
+            f"Model '{ref}' is not installed. "
+            "Install it with 'lilbee model pull <ref>' "
+            "(or POST /api/models/pull) before assigning it to a role."
+        )
     )
 
 
@@ -144,7 +149,7 @@ def validate_model_task_assignment(
     """
     refusal = model_field_refusal(field_name, ref)
     if refusal is not None:
-        raise ValueError(refusal)
+        raise for_client(ValueError(refusal))
     if _skips_catalog_check(ref, allow_bypass=allow_bypass):
         return ref
     ref = canonical_ref(ref)

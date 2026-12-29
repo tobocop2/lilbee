@@ -46,6 +46,8 @@ lilbee no longer gives up on an engine that only loads slowly. Before, an embedd
 
 When you stop an answer, lilbee now stops that answer only. Before, a stop in the chat screen also ended the other answers that the same engine was writing. A stop now takes effect within a second in every step of a turn, also while lilbee reads your question, condenses the history or waits for a model to load. When a program closes its connection to `/api/ask`, `/api/chat`, `/v1/chat/completions` or `/v1/messages`, the engine stops writing that answer. A stop also ends a turn with a remote model at once. If that model streams its answer and has not sent its first word, its server can go on with the request until it does.
 
+The error texts that lilbee sends over HTTP and MCP are now shorter, and the reason is in the server log.
+
 When a program opens several lilbee instances and one of them closes or reloads while another starts, the start still checks that its models fit in the free memory. Before, the check was skipped or used other figures, and a model that did not fit could load.
 
 lilbee now uses gguf-parser [v0.32.1](https://github.com/gpustack/gguf-parser-go/releases/tag/v0.32.1).

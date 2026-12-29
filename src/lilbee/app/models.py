@@ -29,6 +29,7 @@ from lilbee.catalog.types import (
     ModelSource,
     ModelTask,
 )
+from lilbee.core.client_text import for_client, joined, recorded, text_for_client
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import SettingCaller, SettingSource
 from lilbee.core.config.resolve import SettingLayers, read_layers, resolve
@@ -201,6 +202,14 @@ class ShowModelResult(BaseModel):
     facts: ModelFacts | None = None
     description: ModelDescription | None = None
 
+    def for_a_client(self) -> ShowModelResult:
+        """The same result, with the client's words for the engine problem."""
+        if self.facts is None:
+            return self
+        problem = text_for_client(self.facts.engine_problem)
+        facts = self.facts.model_copy(update={"engine_problem": problem})
+        return self.model_copy(update={"facts": facts})
+
 
 class PullResult(BaseModel):
     command: str = ModelCommand.PULL
@@ -258,7 +267,7 @@ def adopt_embedder(ref: str) -> AdoptResult:
     # Refuse before the download: an embedder the engine cannot run is not worth a pull.
     refusal = model_field_refusal("embedding_model", ref)
     if refusal is not None:
-        raise ValueError(refusal)
+        raise for_client(ValueError(refusal))
     ref = ModelRegistry(cfg.models_dir).installed_ref(ref)
     manager = get_services().model_manager
     installed = manager.is_installed(ref, ModelSource.NATIVE)
@@ -495,9 +504,11 @@ def ensure_vision_projector(
     if fetched is None:
         return _no_projector_warning(ref) if entry.task is ModelTask.VISION else None
     if _vision_projector_missing(ref):
-        raise RuntimeError(
-            f"Fetched the projector {fetched.name} for {ref}, "
-            "but the engine does not find it beside the model."
+        raise for_client(
+            RuntimeError(
+                f"Fetched the projector {fetched.name} for {ref}, "
+                "but the engine does not find it beside the model."
+            )
         )
     return None
 
@@ -505,7 +516,7 @@ def ensure_vision_projector(
 def join_warnings(*parts: str | None) -> str | None:
     """The notices in *parts* as one warning text, or ``None`` when there are none."""
     texts = [part for part in parts if part]
-    return " ".join(texts) if texts else None
+    return joined(*texts, separator=" ") if texts else None
 
 
 def is_repeat_pull(manager: ModelManager, ref: str, source: ModelSource) -> bool:
@@ -672,7 +683,7 @@ def _is_set(field: str, layers: SettingLayers) -> bool:
 def _refuse_filled(field: str, persisted: Mapping[str, Any]) -> None:
     """Refuse the write when *persisted*, the config.toml being replaced, sets *field*."""
     if _is_set(field, read_layers(cfg.data_root, persisted)):
-        raise ValueError(f"{field} is already set")
+        raise for_client(ValueError(f"{field} is already set"))
 
 
 def _installed_model(ref: str) -> ModelManifest | None:
@@ -708,7 +719,7 @@ def adopt_pulled_model(ref: str) -> RoleAdoption:
             {field: ref}, check=partial(_refuse_filled, field), caller=SettingCaller.AGENT
         )
     except (ValueError, OSError, RuntimeError, ConfigReadError) as exc:
-        return RoleAdoption(notice=f"{ref} is not set as {field}: {exc}")
+        return RoleAdoption(notice=joined(f"{ref} is not set as {field}: ", recorded(exc)))
     rebuild = _REBUILD_NOTICE if result.reindex_required else None
     return RoleAdoption(role_set=field, notice=join_warnings(*result.warnings, rebuild))
 
@@ -741,7 +752,7 @@ def _no_engine_notice(ref: str) -> str | None:
     try:
         get_services().model_manager.require_engine(ref)
     except NoEngineError as exc:
-        return str(exc)
+        return recorded(exc)
     return None
 
 

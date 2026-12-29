@@ -512,7 +512,7 @@ def test_text_at_the_size_cap_is_written_and_one_byte_over_is_refused(tmp_path):
     with pytest.raises(profile_files.ProfileFileError, match=reason):
         profile_files.plan_write(tmp_path, ProfileFolder.GLOBAL, over, stem="big")
     checked = profile_files.validate_text(over, Path("big.toml"), ProfileFolder.GLOBAL)
-    assert checked.problems == (reason,)
+    assert (checked.path, checked.problems) == (Path("big.toml"), (reason,))
     assert list(tmp_path.iterdir()) == []
 
 

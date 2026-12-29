@@ -5,6 +5,7 @@ from unittest.mock import MagicMock
 from lilbee import mcp_server
 from lilbee.app.memory import MEMORY_DISABLED_HINT
 from lilbee.data.store import MemoryKind, MemoryRow, MemorySource
+from lilbee.providers.base import BACKEND_FAILURE_MESSAGE
 
 
 def _row(text: str, *, kind: MemoryKind = MemoryKind.FACT, shared: bool = False) -> MemoryRow:
@@ -147,13 +148,17 @@ class TestMemoryProviderFailure:
         failure = self._failure()
         monkeypatch.setattr(mcp_server, "memory_enabled", lambda: True)
         monkeypatch.setattr(mcp_server, "remember", MagicMock(side_effect=failure))
-        assert mcp_server.memory_remember("x", agent_id="opencode") == {"error": str(failure)}
+        assert mcp_server.memory_remember("x", agent_id="opencode") == {
+            "error": BACKEND_FAILURE_MESSAGE
+        }
 
     def test_recall_returns_the_failure_as_a_tool_error(self, monkeypatch):
         failure = self._failure()
         monkeypatch.setattr(mcp_server, "memory_enabled", lambda: True)
         monkeypatch.setattr(mcp_server, "recall", MagicMock(side_effect=failure))
-        assert mcp_server.memory_recall("q", agent_id="opencode") == {"error": str(failure)}
+        assert mcp_server.memory_recall("q", agent_id="opencode") == {
+            "error": BACKEND_FAILURE_MESSAGE
+        }
 
 
 class TestMemoryListTool:

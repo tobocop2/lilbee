@@ -766,3 +766,18 @@ def test_text_output_names_the_values_you_keep(project, notes):
     assert result.exit_code == 0, result.output
     assert "Keeps your values of: ocr" in result.output
     assert _stored(project)["ocr"] == "auto"
+
+
+def test_the_json_failure_list_keeps_the_full_text(project, monkeypatch, tmp_path):
+    folder = tmp_path / "broken"
+    folder.mkdir()
+    (folder / "bad.pdf").write_bytes(b"%PDF-1.4 not a pdf")
+    error = RuntimeError(f"cannot parse {folder}/bad.pdf at offset 9")
+
+    async def refuse(items, _config):
+        return [error for _ in items]
+
+    monkeypatch.setattr("lilbee.data.analyze.aextract_batch", refuse)
+    result = _invoke(project, str(folder), json_mode=True)
+    [failure] = json.loads(result.output)["failed"]
+    assert failure == {"file": "bad.pdf", "error": str(error)}

@@ -94,9 +94,8 @@ class TestTheExplanationInstallsNothing:
     def test_the_reason_names_the_missing_server_and_installs_nothing(
         self, no_server: _Calls, book: str
     ) -> None:
-        reason = FleetProvider()._unusable_engine_reason()
+        reason = str(FleetProvider()._engine_problem())
 
-        assert reason is not None
         assert "llama-server binary not found" in reason
         assert no_server.installs == []
 
@@ -125,7 +124,7 @@ class TestTheExplanationInstallsNothing:
     def test_the_path_is_scanned_once_for_the_server_the_reason_names(
         self, no_server: _Calls, book: str
     ) -> None:
-        FleetProvider()._unusable_engine_reason()
+        FleetProvider()._engine_problem()
 
         assert no_server.scans == ["llama-server"]
 
@@ -149,7 +148,7 @@ class TestTheExplanationReadsThePack:
     def test_a_host_with_only_the_pack_has_no_engine_problem(
         self, pack_only: _Calls, book: str
     ) -> None:
-        assert FleetProvider()._unusable_engine_reason() is None
+        assert FleetProvider()._engine_problem() is None
         assert pack_only.installs == []
 
     @pytest.mark.parametrize("role", list(WorkerRole))
@@ -178,9 +177,8 @@ class TestARememberedRefusal:
     def test_the_reason_names_the_refusal_and_installs_nothing(
         self, disk_full: _Calls, book: str
     ) -> None:
-        reason = FleetProvider()._unusable_engine_reason()
+        reason = str(FleetProvider()._engine_problem())
 
-        assert reason is not None
         assert "llama-server binary not found" in reason
         assert "No space left on device" in reason
         assert disk_full.installs == []
@@ -222,9 +220,8 @@ class TestAPlannedEngineWithNoInstall:
     def test_the_reason_says_the_engine_is_not_installed(
         self, absent_engine: EngineAdapter
     ) -> None:
-        reason = FleetProvider()._unusable_engine_reason()
+        reason = str(FleetProvider()._engine_problem())
 
-        assert reason is not None
         assert "not installed" in reason
 
     @pytest.mark.parametrize("role", list(WorkerRole))

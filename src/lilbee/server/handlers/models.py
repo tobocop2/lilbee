@@ -55,6 +55,7 @@ from lilbee.catalog.types import (
     ModelTask,
     read_failure_text,
 )
+from lilbee.core.client_text import client_text, for_client, text_for_client
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import SettingCaller
 from lilbee.modelhub.model_manager import (
@@ -226,7 +227,7 @@ async def _set_model(
     result = await asyncio.to_thread(
         apply_settings_update, {field: model}, caller=SettingCaller.CLIENT
     )
-    return SetModelResponse(model=model, warnings=list(result.warnings))
+    return SetModelResponse(model=model, warnings=[text_for_client(w) for w in result.warnings])
 
 
 def _resolve_via_available_repo(model: str, available: set[str]) -> str | None:
@@ -269,8 +270,8 @@ def _resolve_via_provider_key(model: str) -> str | None:
 
 def _require_model_available(model: str, role: WorkerRole = WorkerRole.CHAT) -> str:
     """Return the installed-and-routable form of *model*, or raise."""
-    not_available = ValueError(
-        f"Model '{model}' is not available. Pull it first or check the name."
+    not_available = for_client(
+        ValueError(f"Model '{model}' is not available. Pull it first or check the name.")
     )
     if not model:
         raise not_available
@@ -279,7 +280,7 @@ def _require_model_available(model: str, role: WorkerRole = WorkerRole.CHAT) -> 
     if server_ref is not None:
         reason = server_refusal(server_ref, role)
         if reason is not None:
-            raise ValueError(f"Model '{model}' is not available: {reason}.")
+            raise for_client(ValueError(f"Model '{model}' is not available: {reason}."))
         return model
     available = set(get_services().provider.list_models())
     held = matching_listed_ref(model, available)
@@ -344,7 +345,7 @@ async def set_embedding_model(model: str) -> SetModelResponse:
     return SetModelResponse(
         model=normalized,
         reindex_required=result.reindex_required,
-        warnings=list(result.warnings),
+        warnings=[text_for_client(w) for w in result.warnings],
     )
 
 
@@ -372,7 +373,7 @@ async def _shown_facts(model: str, description_part: int | None) -> ShowModelRes
     """The facts of *model*; None when it is unknown or its sources are too slow."""
     read = asyncio.to_thread(show_model_data, model, description_part)
     try:
-        return await asyncio.wait_for(read, _FACTS_DEADLINE_S)
+        return (await asyncio.wait_for(read, _FACTS_DEADLINE_S)).for_a_client()
     except ModelNotFoundError:
         return None
     except TimeoutError:
@@ -702,13 +703,13 @@ async def enforce_pull_arch_compat(
         try:
             manager.require_engine(model)
         except NoEngineError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
+            raise HTTPException(status_code=409, detail=client_text(exc)) from exc
     if allow_unsupported:
         return
     try:
         await asyncio.to_thread(manager.enforce_arch_compat, model)
     except NoEngineError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise HTTPException(status_code=409, detail=client_text(exc)) from exc
     except UnsupportedArchError as exc:
         raise HTTPException(
             status_code=409,
@@ -785,12 +786,12 @@ async def models_pull(
             if adopted.role_set is not None:
                 done["role_set"] = adopted.role_set
             if adopted.notice is not None:
-                done["warning"] = adopted.notice
+                done["warning"] = text_for_client(adopted.notice)
             sse.loop.call_soon_threadsafe(sse.queue.put_nowait, sse_done(done))
         except TaskCancelledError:
             log.info("Model pull for %s aborted: client disconnected", model)
         except Exception as exc:
-            sse.loop.call_soon_threadsafe(sse.queue.put_nowait, sse_error(str(exc)))
+            sse.loop.call_soon_threadsafe(sse.queue.put_nowait, sse_error(client_text(exc)))
         finally:
             sse.loop.call_soon_threadsafe(sse.queue.put_nowait, None)
 
@@ -821,7 +822,7 @@ async def models_delete(model: str, *, source: str = "native") -> ModelsDeleteRe
         # (full multi-shard total) as the CLI and MCP, not a hardcoded 0.
         result = await asyncio.to_thread(remove_model_data, model, src)
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise HTTPException(status_code=409, detail=client_text(exc)) from exc
     return ModelsDeleteResponse(
         deleted=result.deleted,
         model=result.model,
@@ -855,4 +856,4 @@ async def list_external_models() -> ExternalModelsResponse:
         raise
     except Exception as exc:
         log.warning("Failed to list external models: %s", exc)
-        return ExternalModelsResponse(models=[], error=str(exc))
+        return ExternalModelsResponse(models=[], error=client_text(exc))

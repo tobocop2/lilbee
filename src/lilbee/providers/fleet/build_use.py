@@ -206,10 +206,12 @@ class BuildHolds:
                     self._handles.append(handle)
         except (BlockingIOError, FileNotFoundError) as exc:
             self.close()
-            raise ProviderError(
+            message = (
                 f"Engine {build_label(build)} is being removed. Install it again "
-                f"before you start it.",
-                kind=ProviderErrorKind.SERVER,
+                f"before you start it."
+            )
+            raise ProviderError(
+                message, kind=ProviderErrorKind.SERVER, public_message=message
             ) from exc
         except OSError:
             self.close()

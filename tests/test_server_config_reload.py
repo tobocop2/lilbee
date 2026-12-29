@@ -236,7 +236,7 @@ def test_a_settings_write_over_a_file_changed_under_its_read_keeps_the_file(
     monkeypatch.setattr(persistent_settings, "load_toml", load_while_an_editor_saves)
     response = first_file_taken.patch("/api/config", json={"top_k": 21})
     assert response.status_code == 503
-    assert "changed while it was read; try again" in response.json()["detail"]
+    assert response.json()["detail"] == "The config file changed while lilbee read it. Try again."
     # The refused write puts nothing on disk: the file holds exactly the editor's bytes.
     assert path.read_bytes() == second
     assert tomllib.loads(path.read_bytes().decode()) == _SECOND

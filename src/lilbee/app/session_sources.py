@@ -8,6 +8,7 @@ from typing import Any, NotRequired
 from typing_extensions import TypedDict
 
 from lilbee.app.titles import stored_web_titles
+from lilbee.core.client_text import ClientFacing
 from lilbee.retrieval.query.formatting import (
     SourceRef,
     is_locator,
@@ -32,7 +33,7 @@ LOCATOR_ERROR = (
 )
 
 
-class LocatorError(ValueError):
+class LocatorError(ClientFacing, ValueError):
     """A posted Sources ref names a locator that lilbee never writes."""
 
 

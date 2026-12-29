@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 from litestar.testing import TestClient
 
+from lilbee.core.client_text import for_client
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.binary import installed_llama_server
 from lilbee.providers.fleet.provider import FleetProvider
@@ -32,7 +33,13 @@ def _fleet_error(engine_reason: str | None) -> ProviderError:
     """The error a real fleet raises for a role with no server."""
     provider = FleetProvider()
     with (
-        mock.patch.object(FleetProvider, "_unusable_engine_reason", return_value=engine_reason),
+        mock.patch.object(
+            FleetProvider,
+            "_engine_problem",
+            return_value=None
+            if engine_reason is None
+            else for_client(ProviderError(engine_reason)),
+        ),
         pytest.raises(ProviderError) as raised,
     ):
         provider._raise_no_clients(WorkerRole.CHAT)
@@ -131,7 +138,7 @@ def test_the_installed_server_lookup_gives_the_same_503_over_search(client: Test
 def test_the_app_handler_gives_each_kind_its_status(
     client: TestClient, kind: str, status: int
 ) -> None:
-    error = ProviderError("the reason", kind=ProviderErrorKind(kind))
+    error = for_client(ProviderError("the reason", kind=ProviderErrorKind(kind)))
     with mock.patch("lilbee.server.handlers.health", new_callable=AsyncMock, side_effect=error):
         resp = client.get("/api/health")
 

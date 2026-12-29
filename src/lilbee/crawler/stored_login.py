@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict
 
+from lilbee.core.client_text import for_client
 from lilbee.core.config import cfg
 from lilbee.core.config.login_host import login_host
 from lilbee.crawler.models import NO_LOGIN, CrawlLogin
@@ -48,6 +49,6 @@ def crawl_login(urls: list[str], typed: CrawlLogin = NO_LOGIN) -> CrawlLogin:
     hosts = url_hosts(urls)
     typed_fields = {name: value for name, value in asdict(typed).items() if value}
     if typed_fields and len(hosts) > 1:
-        raise ValueError(ONE_HOST_MESSAGE.format(count=len(hosts)))
+        raise for_client(ValueError(ONE_HOST_MESSAGE.format(count=len(hosts))))
     stored = {} if stored_login_withheld(urls) else _stored_fields()
     return CrawlLogin(**{**stored, **typed_fields})

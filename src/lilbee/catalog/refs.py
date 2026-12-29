@@ -11,6 +11,7 @@ from enum import IntEnum
 from lilbee.catalog.header_probe import SPLIT_GGUF_NAME
 from lilbee.catalog.types import ModelFormat
 from lilbee.catalog.xdna import XDNA_TAG_RE
+from lilbee.core.client_text import for_client
 
 # A native GGUF ref ``<org>/<repo>/<file>.gguf`` has at least two ``/`` separators;
 # the filename may add more when a quant lives in a repo subdir (``Q4_K_M/...``).
@@ -278,17 +279,17 @@ def parse_model_ref(raw: str) -> ModelRef:
         fmt = ModelFormat(tail)
     except ValueError:
         formats = ", ".join(f.value for f in ModelFormat)
-        raise ValueError(
-            f"Model ref '{raw}' names format {tail!r}. Use one of: {formats}."
+        raise for_client(
+            ValueError(f"Model ref '{raw}' names format {tail!r}. Use one of: {formats}.")
         ) from None
     if fmt == ModelFormat.GGUF:
         return _gguf_ref(base)
     if fmt == ModelFormat.XDNA:
         if not XDNA_TAG_RE.fullmatch(base):
-            raise ValueError(f"Model ref '{raw}' must be '<name>:<tag>#{fmt}'.")
+            raise for_client(ValueError(f"Model ref '{raw}' must be '<name>:<tag>#{fmt}'."))
         return ModelRef(base, "", fmt)
     if base.count("/") != 1:
-        raise ValueError(f"Model ref '{raw}' must be '<org>/<repo>#{fmt}'.")
+        raise for_client(ValueError(f"Model ref '{raw}' must be '<org>/<repo>#{fmt}'."))
     return ModelRef(base, "", fmt)
 
 

@@ -69,7 +69,7 @@ def _not_held(count: int) -> dict[str, pa.Array]:
     """The held-out columns of *count* source rows that no sync holds out."""
     return {
         name: pa.array([None] * count, pa.utf8())
-        for name in ("held_out", "held_hash", "held_reason", "held_inputs")
+        for name in ("held_out", "held_hash", "held_reason", "held_inputs", "held_client_reason")
     }
 
 
@@ -288,6 +288,7 @@ class TestSourceSummary:
                     "held_hash": pa.array([None] * len(rows), pa.utf8()),
                     "held_reason": pa.array([None] * len(rows), pa.utf8()),
                     "held_inputs": pa.array([None] * len(rows), pa.utf8()),
+                    "held_client_reason": pa.array([None] * len(rows), pa.utf8()),
                     **_read_whole(len(rows)),
                 },
                 schema=table.schema,

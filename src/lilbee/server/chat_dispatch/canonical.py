@@ -8,6 +8,8 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any, Literal
 
+from lilbee.core.client_text import for_client
+
 
 class StopReason(StrEnum):
     """Why a canonical chat response ended."""
@@ -80,15 +82,17 @@ def image_block(media_type: str | None, data: str | None) -> ImageBlock:
         kind = ImageMediaType(media_type or "")
     except ValueError:
         accepted = ", ".join(m.value for m in ImageMediaType)
-        raise ValueError(
-            f"Image media type {media_type!r} is not supported. Send one of: {accepted}."
+        raise for_client(
+            ValueError(
+                f"Image media type {media_type!r} is not supported. Send one of: {accepted}."
+            )
         ) from None
     if not data:
-        raise ValueError("The image holds no data. Send the image as base64.")
+        raise for_client(ValueError("The image holds no data. Send the image as base64."))
     try:
         base64.b64decode(data, validate=True)
     except ValueError:
-        raise ValueError("The image data is not valid base64.") from None
+        raise for_client(ValueError("The image data is not valid base64.")) from None
     return ImageBlock(media_type=kind, data=data)
 
 
@@ -131,7 +135,7 @@ class CanonicalToolChoice:
         # {"function": {"name": None}}, a malformed tool choice rather than a
         # rejected request.
         if self.mode == "tool" and not self.tool_name:
-            raise ValueError('CanonicalToolChoice(mode="tool") requires a tool_name')
+            raise for_client(ValueError('CanonicalToolChoice(mode="tool") requires a tool_name'))
 
 
 @dataclass(frozen=True)
@@ -224,7 +228,7 @@ def require_content_beside_images(req: CanonicalChatRequest) -> CanonicalChatReq
     if req.dropped_images and not req.system:
         carries_content = any(_blocks_carry_content(m.content) for m in req.messages)
         if not carries_content:
-            raise ValueError(IMAGES_ONLY_MESSAGE)
+            raise for_client(ValueError(IMAGES_ONLY_MESSAGE))
     return req
 
 

@@ -17,6 +17,7 @@ from typing import Any, Literal, TypeVar
 from lilbee.app.services import get_services
 from lilbee.catalog.refs import canonical_ref
 from lilbee.catalog.types import ModelTask
+from lilbee.core.client_text import ClientFacing, client_words, for_client
 from lilbee.core.config import cfg
 from lilbee.providers.added_servers import (
     added_server_ref,
@@ -83,7 +84,7 @@ from lilbee.vision import image_part
 log = logging.getLogger(__name__)
 
 
-class ModelNotFoundError(Exception):
+class ModelNotFoundError(ClientFacing, Exception):
     """Raised when the requested model is not installed or reachable."""
 
     def __init__(self, model: str, reason: str | None = None) -> None:
@@ -99,7 +100,7 @@ class ModelNotFoundError(Exception):
         )
 
 
-class ModelDoesNotSupportToolsError(Exception):
+class ModelDoesNotSupportToolsError(ClientFacing, Exception):
     """Raised when the request carries tools but the model template cannot use them."""
 
     def __init__(self, model: str) -> None:
@@ -474,7 +475,9 @@ def _ensure_local_chat_model(canonical: str) -> None:
         return
     manifest = get_services().registry.get_manifest(canonical)
     if manifest is not None and manifest.task != ModelTask.CHAT:
-        raise ProviderError(not_a_chat_model_message(canonical), kind=ProviderErrorKind.BAD_REQUEST)
+        raise for_client(
+            ProviderError(not_a_chat_model_message(canonical), kind=ProviderErrorKind.BAD_REQUEST)
+        )
 
 
 def resolve_served_model(req: CanonicalChatRequest) -> str:
@@ -496,9 +499,11 @@ def resolve_counted_model(req: CanonicalChatRequest) -> str:
     """
     canonical = resolve_served_model(req)
     if parse_model_ref(canonical).is_local and canonical != cfg.chat_model:
-        raise ProviderError(
-            configured_model_message(WorkerRole.CHAT, cfg.chat_model, canonical),
-            kind=ProviderErrorKind.BAD_REQUEST,
+        raise for_client(
+            ProviderError(
+                configured_model_message(WorkerRole.CHAT, cfg.chat_model, canonical),
+                kind=ProviderErrorKind.BAD_REQUEST,
+            )
         )
     return canonical
 
@@ -516,7 +521,9 @@ def admit_images(req: CanonicalChatRequest, model: str) -> CanonicalChatRequest:
     try:
         return require_content_beside_images(req)
     except ValueError as exc:
-        raise ProviderError(str(exc), kind=ProviderErrorKind.BAD_REQUEST) from exc
+        raise for_client(
+            ProviderError(client_words(exc), kind=ProviderErrorKind.BAD_REQUEST)
+        ) from exc
 
 
 def _log_dropped_images(req: CanonicalChatRequest, model: str) -> None:

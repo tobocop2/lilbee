@@ -20,6 +20,7 @@ from lilbee.core.config.enums import OcrMode
 from lilbee.core.profile_files import PROFILES_DIRNAME
 from lilbee.core.system import default_data_dir
 from lilbee.data.types import SyncResult
+from tests._unread_profile import UNREAD_FOR_CLIENT, refuse_to_open
 from tests.conftest import make_mock_services
 
 CREDITED = (
@@ -520,7 +521,8 @@ def test_a_failed_file_write_is_a_503_with_the_shared_message(client, monkeypatc
     resp = client.delete(_url("mine"))
     assert resp.status_code == 503
     assert resp.json()["detail"] == (
-        "Could not save the change: [Errno 13] Permission denied: '/x/mine.toml'"
+        "Could not save the change to mine.toml: Permission denied. "
+        "Check the server logs for details."
     )
 
 
@@ -677,8 +679,8 @@ def test_a_name_clash_is_409_and_bad_input_stays_400(client):
     ]
     for resp in clashes:
         assert resp.status_code == 409, resp.json()
-        assert resp.json()["detail"].startswith("A profile named")
-        assert "already exists" in resp.json()["detail"]
+        detail = resp.json()["detail"]
+        assert detail.lower() == "a profile named taken already exists: taken.toml"
     bad_input = client.post("/api/profiles/new", json={"name": "../escape"})
     assert bad_input.status_code == 400
     assert bad_input.json()["detail"].startswith("Bad name")
@@ -751,3 +753,16 @@ def test_new_duplicate_and_import_write_to_the_target_folder(client, target):
     assert written == [folder / "fresh.toml", folder / "copy.toml", folder / "up.toml"]
     assert [r.json()["folder"] for r in (new, dup, imported)] == [target] * 3
     assert all(path.exists() for path in written)
+
+
+def test_the_reason_a_profile_file_is_unread_names_no_path(client, monkeypatch):
+    path = _write(_global_dir(), "court-filings", CREDITED)
+    assert client.post(_url("Court filings", "/apply")).status_code == 200
+    refuse_to_open(monkeypatch, path)
+    entries = client.get("/api/profiles").json()["profiles"]
+    [listed] = [p for p in entries if p["name"] == "court-filings"]
+    shown = client.get(_url("court-filings")).json()
+    active = client.get("/api/profiles/active").json()
+    assert active["status"] == "broken"
+    errors = [listed["error"], shown["error"], active["error"], active["profile"]["error"]]
+    assert errors == [UNREAD_FOR_CLIENT] * 4

@@ -8,8 +8,10 @@ from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from lilbee.core.client_text import for_client, split_text
 from lilbee.crawler import url_filter
 from lilbee.crawler.bootstrap import (
     CrawlEngineRefusedError,
@@ -34,6 +36,10 @@ if TYPE_CHECKING:
 _SEED_DEPTH = 0
 _SSRF_ERROR_CODE = "ssrf_policy_violation"
 # How crawlberg 1.12.3 starts its refusal of a setting, and the message that names that setting.
+_SEE_THE_LOG = "Check the server logs for details."
+_PAGE_NOT_FETCHED = f"The page could not be fetched. {_SEE_THE_LOG}"
+_PAGE_ANSWERED = "The page could not be fetched: HTTP {status}."
+_ADDRESS_REFUSED = f"The network safety policy refuses this address. {_SEE_THE_LOG}"
 _REFUSED_SETTING_MESSAGES = {
     "invalid_config: browser.chrome_args": BROWSER_FLAGS_REFUSED_MESSAGE,
     "invalid_config: invalid exclude_path regex": EXCLUDE_PATTERN_REFUSED_MESSAGE,
@@ -44,6 +50,8 @@ _ROBOTS_DISALLOWED_START = "robots.txt disallows "
 _ROBOTS_UNREACHABLE_START = "robots_unreachable: "
 # The glibc loader's message for a shared library the browser needs and the host lacks.
 _MISSING_LIBRARY = re.compile(r"error while loading shared libraries: (?P<library>[^\s:]+):")
+# The status a server answered with; the digits are the one part of crawlberg's text a client gets.
+_HTTP_STATUS = re.compile(r"\bHTTP (?P<status>[1-5]\d\d)\b")
 
 
 class _EventKind(StrEnum):
@@ -99,7 +107,10 @@ def _create_engine(config: crawlberg.CrawlConfig) -> crawlberg.CrawlEngineHandle
     try:
         return crawlberg.create_engine(config)
     except Exception as exc:
-        raise CrawlEngineRefusedError(_refusal_message(str(exc))) from exc
+        reason = str(exc)
+        # crawlberg's words stay in the log; a client reads lilbee's part of the message.
+        shown = _refusal_message(reason).replace(reason, _SEE_THE_LOG)
+        raise for_client(CrawlEngineRefusedError(_refusal_message(reason)), shown) from exc
 
 
 def _error_text(error: str) -> str:
@@ -108,26 +119,39 @@ def _error_text(error: str) -> str:
     A browser that cannot start for a missing system library names the library and the fix.
 
     A robots.txt that could not be read because the SSRF policy refuses its address is
-    that SSRF refusal.
+    that SSRF refusal. crawlberg's own words stay out of what a client gets.
     """
     # The dynamic loader's own words, which Chromium's stderr carries into crawlberg's text.
     if missing := _MISSING_LIBRARY.search(error):
-        try:
-            command = install_deps_command()
-        except CrawlerBrowserError:
-            return error
-        return CHROMIUM_LIBRARY_MISSING_MESSAGE.format(
-            library=missing["library"], command=command, reason=error
-        )
+        return _missing_library_text(missing["library"], error)
     # crawlberg's error event has no code for a robots.txt refusal; only its text tells it.
     if error.startswith(_ROBOTS_DISALLOWED_START):
         return ROBOTS_REFUSED_MESSAGE
     if not error.startswith(_ROBOTS_UNREACHABLE_START):
-        return error
+        status = _HTTP_STATUS.search(error)
+        if status is None:
+            return split_text(error, _PAGE_NOT_FETCHED)
+        return split_text(error, _PAGE_ANSWERED.format(status=status["status"]))
     reason = error.removeprefix(_ROBOTS_UNREACHABLE_START)
     if reason.startswith(_SSRF_ERROR_CODE):
-        return reason
-    return ROBOTS_UNREACHABLE_MESSAGE.format(reason=reason)
+        return split_text(reason, _ADDRESS_REFUSED)
+    return split_text(
+        ROBOTS_UNREACHABLE_MESSAGE.format(reason=reason),
+        ROBOTS_UNREACHABLE_MESSAGE.format(reason=_SEE_THE_LOG),
+    )
+
+
+def _missing_library_text(library: str, error: str) -> str:
+    """The refusal for the browser library *library* that the host lacks."""
+    # A client gets the name of the library, not the folder or the command of this machine.
+    client = f"Chromium cannot start because the system library {Path(library).name} is missing."
+    client = f"{client} {_SEE_THE_LOG}"
+    try:
+        command = install_deps_command()
+    except CrawlerBrowserError:
+        return split_text(error, client)
+    full = CHROMIUM_LIBRARY_MISSING_MESSAGE.format(library=library, command=command, reason=error)
+    return split_text(full, client)
 
 
 def _parse_event(raw: object) -> _Event | None:

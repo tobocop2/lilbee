@@ -29,6 +29,7 @@ from lilbee.cli.model import _fact_lines, _render_show
 from lilbee.cli.tui.screens.catalog_utils import catalog_to_row
 from lilbee.cli.tui.screens.model_info import _row_facts
 from lilbee.core import settings
+from lilbee.core.client_text import for_client
 from lilbee.core.config import cfg
 from lilbee.mcp_server import model_show
 from lilbee.modelhub.model_manager import ModelNotFoundError
@@ -633,3 +634,25 @@ def test_no_model_server_is_asked_for_a_listed_model_that_nothing_holds(
     monkeypatch.setattr("lilbee.catalog.find_pick", lambda ref, hf_client: _listing())
     assert app_models.show_model_data("ghost:latest").installed is False
     asked.assert_not_called()
+
+
+async def test_no_engine_gives_a_client_its_own_words(
+    services: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    services.hf_client.fetch_model.return_value = _listing()
+    full = "No engine runs it: ggml_abort in /home/someone/m.gguf"
+
+    def refuse(ref: str, config: object) -> None:
+        raise for_client(NoEngineError(full), "No engine runs it.")
+
+    monkeypatch.setattr(facts_mod, "engine_for_ref", refuse)
+
+    assert model_show(REPO)["facts"]["engine_problem"] == "No engine runs it."
+    assert (await handlers.models_show(REPO)).facts.engine_problem == "No engine runs it."
+    assert app_models.show_model_data(REPO).facts.engine_problem == full
+
+
+def test_a_shown_model_without_facts_has_none_for_a_client() -> None:
+    shown = app_models.ShowModelResult(model=REF)
+
+    assert shown.for_a_client() == shown

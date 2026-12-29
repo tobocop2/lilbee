@@ -16,6 +16,7 @@ from unittest.mock import MagicMock
 import pytest
 from filelock import FileLock
 
+from lilbee.core.client_text import client_words
 from lilbee.runtime import engine_lock
 from lilbee.runtime.engine_lock import (
     build_lock,
@@ -790,8 +791,9 @@ class TestReaperLock:
 class TestDeferringLock:
     def test_a_busy_lock_ends_the_wait_with_an_error(self):
         lock = engine_lock.DeferringLock(0.01)
-        with lock, pytest.raises(TimeoutError, match="stayed busy for 0 s"), lock:
+        with lock, pytest.raises(TimeoutError, match="stayed busy for 0 s") as raised, lock:
             pytest.fail("the lock was taken twice")
+        assert client_words(raised.value) == str(raised.value)
         with lock:
             pass
 

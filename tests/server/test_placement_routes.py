@@ -7,7 +7,8 @@ from unittest import mock
 import pytest
 
 import lilbee.server.handlers as handlers
-from lilbee.app.placement import GpuInfo, PlacementView, RolePlacementView
+from lilbee.app.placement import PROBE_FAILED_MESSAGE, GpuInfo, PlacementView, RolePlacementView
+from lilbee.core.client_text import for_client
 from lilbee.providers.roles import EngineBackend, WorkerRole
 from lilbee.server.routes.placement import (
     gpu_stats_stream_route,
@@ -104,7 +105,7 @@ def test_preview_provider_error_returns_503(monkeypatch):
     from lilbee.providers.base import ProviderError
 
     async def boom(spec_json):
-        raise ProviderError("llama-server binary not found")
+        raise for_client(ProviderError("llama-server binary not found"))
 
     monkeypatch.setattr(handlers, "placement_preview", boom)
     with create_test_client([placement_preview_route]) as client:
@@ -145,7 +146,8 @@ def test_get_placement_os_error_returns_503(monkeypatch):
     with create_test_client([placement_route]) as client:
         r = client.get("/api/placement")
         assert r.status_code == 503
-        assert "device node unreadable" in r.text
+        assert PROBE_FAILED_MESSAGE in r.text
+        assert "device node unreadable" not in r.text
 
 
 def test_get_gpus_os_error_returns_503(monkeypatch):
@@ -156,7 +158,8 @@ def test_get_gpus_os_error_returns_503(monkeypatch):
     with create_test_client([gpus_route]) as client:
         r = client.get("/api/gpus")
         assert r.status_code == 503
-        assert "device node unreadable" in r.text
+        assert PROBE_FAILED_MESSAGE in r.text
+        assert "device node unreadable" not in r.text
 
 
 def test_gpu_stream_os_error_returns_503(monkeypatch):
@@ -167,7 +170,8 @@ def test_gpu_stream_os_error_returns_503(monkeypatch):
     with create_test_client([gpu_stats_stream_route]) as client:
         r = client.get("/api/gpus/stream")
         assert r.status_code == 503
-        assert "device node unreadable" in r.text
+        assert PROBE_FAILED_MESSAGE in r.text
+        assert "device node unreadable" not in r.text
 
 
 def test_preview_unfit_returns_422(monkeypatch):
@@ -273,7 +277,7 @@ def test_put_provider_error_returns_503_when_enabled(monkeypatch):
     _enable_http_placement(monkeypatch)
 
     async def boom(spec_json):
-        raise ProviderError("llama-server binary not found")
+        raise for_client(ProviderError("llama-server binary not found"))
 
     monkeypatch.setattr(handlers, "placement_set", boom)
     with create_test_client([placement_set_route]) as client:
@@ -361,7 +365,7 @@ def test_a_read_only_config_is_not_reported_as_a_probe_failure(method, monkeypat
     with create_test_client([route], exception_handlers=handlers_by_error) as client:
         r = getattr(client, method)("/api/placement", **kwargs)
     assert r.status_code == 503
-    assert r.json()["detail"] == f"{message}."
+    assert r.json()["detail"] == "config.toml is read-only; make it writable and try again."
 
 
 @pytest.mark.parametrize("method", ["put", "delete"])
@@ -415,7 +419,7 @@ def test_gpu_stats_stream_provider_error_returns_503(monkeypatch):
     from lilbee.providers.base import ProviderError
 
     def _boom():
-        raise ProviderError("llama-server binary not found")
+        raise for_client(ProviderError("llama-server binary not found"))
 
     monkeypatch.setattr(placement_mod, "get_planned_placement", _boom)
     with create_test_client([gpu_stats_stream_route]) as client:

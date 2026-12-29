@@ -1038,9 +1038,9 @@ class TestProvider:
             lambda self: BookReading(engines_for_all_roles(_binaryless(spy)), {}),
         )
         monkeypatch.setattr(provider_module, "installed_llama_server", lambda: spy._binary)
-        assert FleetProvider()._unusable_engine_reason() is None
+        assert FleetProvider()._engine_problem() is None
         monkeypatch.setattr(provider_module, "installed_llama_server", missing)
-        assert FleetProvider()._unusable_engine_reason() == "pack server missing"
+        assert str(FleetProvider()._engine_problem()) == "pack server missing"
 
     def test_unusable_reason_of_an_unbundled_engine_names_its_binary_problem(
         self, spy: SpyEngine, monkeypatch: pytest.MonkeyPatch
@@ -1049,15 +1049,14 @@ class TestProvider:
         monkeypatch.setattr(
             EngineBook, "read", lambda self: BookReading(engines_for_all_roles(spy), {})
         )
-        assert FleetProvider()._unusable_engine_reason() is None
+        assert FleetProvider()._engine_problem() is None
         monkeypatch.setattr(type(_binaryless(spy)), "bundled", False)
         monkeypatch.setattr(
             EngineBook,
             "read",
             lambda self: BookReading(engines_for_all_roles(_binaryless(spy)), {}),
         )
-        reason = FleetProvider()._unusable_engine_reason()
-        assert reason is not None
+        reason = str(FleetProvider()._engine_problem())
         assert "spy binary missing" in reason
 
     def test_clients_carry_the_engine_request_profile(

@@ -14,8 +14,11 @@ from litestar.testing import AsyncTestClient
 
 from lilbee.app.ingest import RegisterResult
 from lilbee.app.services import get_services
+from lilbee.core.client_text import UNEXPECTED_FAILURE_MESSAGE
 from lilbee.core.config import cfg
+from lilbee.core.settings import ReadOnlyConfigError
 from lilbee.data.types import SyncResult
+from lilbee.providers.base import ProviderError
 from lilbee.runtime.add_registry import AddIdRunningError
 from lilbee.server.handlers import SseStream, cancel_add
 from lilbee.server.handlers.ingest import _ingest_stream, _run_add, _run_upload
@@ -335,6 +338,9 @@ class TestAStopByTheUser:
             await run
 
 
+_GONE = "The embedding model stopped."
+
+
 class TestACancelOfAnAddByPath:
     async def test_the_cancel_unregisters_a_root_with_no_file_indexed(self, tmp_path):
         src = tmp_path / "scan.txt"
@@ -353,13 +359,15 @@ class TestACancelOfAnAddByPath:
         src = tmp_path / "scan.txt"
         src.write_text("contents", encoding="utf-8")
         sse = SseStream()
-        sync = _stopping_sync(sse, error=RuntimeError("the embedder went away"))
+        sync = _stopping_sync(
+            sse, error=ProviderError("the embedder went away", public_message=_GONE)
+        )
 
         with mock.patch("lilbee.data.ingest.sync", new=sync):
             summary = await _run_add([str(src)], False, None, None, sse)
 
         assert summary.cancelled is True and summary.not_added == ["scan.txt"]
-        assert summary.errors == ["the embedder went away"]
+        assert summary.errors == [_GONE]
 
     async def test_a_cancel_before_the_registration_adds_nothing(self, tmp_path):
         src = tmp_path / "scan.txt"
@@ -382,14 +390,14 @@ class TestACancelOfAnAddByPath:
 
         def _failing(_paths, *, force):
             _stop_as_user(sse)
-            raise OSError("the config file is read-only")
+            raise ReadOnlyConfigError("/data/config.toml is read-only")
 
         with mock.patch("lilbee.server.handlers.ingest.register_sources", _failing):
             summary = await _run_add([str(src)], False, None, None, sse)
 
         assert summary.cancelled is True
         assert summary.copied == [] and summary.not_added == ["src"]
-        assert summary.errors == ["the config file is read-only"]
+        assert summary.errors == ["config.toml is read-only; make it writable and try again."]
 
     async def test_a_registration_that_fails_after_a_dropped_stream_ends_as_a_cancel(
         self, tmp_path
@@ -489,11 +497,11 @@ class TestACancelOfAnUpload:
 
     async def test_an_error_after_the_cancel_is_named_with_it(self):
         sse = SseStream()
-        sync = _stopping_sync(sse, error=RuntimeError("the embedder went away"))
+        sync = _stopping_sync(sse, error=RuntimeError("password=hunter2 at /home/someone"))
         with mock.patch("lilbee.data.ingest.sync", new=sync):
             summary = await _run_upload([("new.md", b"# new\n")], sse)
 
-        assert summary.cancelled is True and summary.errors == ["the embedder went away"]
+        assert summary.cancelled is True and summary.errors == [UNEXPECTED_FAILURE_MESSAGE]
 
     async def test_a_dropped_stream_keeps_the_file_the_upload_created(self):
         sse = SseStream()

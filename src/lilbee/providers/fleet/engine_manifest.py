@@ -6,6 +6,7 @@ import platform
 from collections.abc import Mapping
 from typing import Any, TypeVar
 
+from lilbee.core.client_text import ClientFacing
 from lilbee.providers.fleet.engine_record import (
     Manifests,
     build_licences,
@@ -34,7 +35,7 @@ MANIFESTS: Manifests = build_manifests(_RECORD)
 LICENCES = build_licences(_RECORD)
 
 
-class UnsupportedOsError(Exception):
+class UnsupportedOsError(ClientFacing, Exception):
     """The operating system of this computer is older than the floor of the build."""
 
 

@@ -18,6 +18,7 @@ from litestar.exceptions import (
 from litestar.response import Response, Stream
 
 from lilbee.app.services import get_services
+from lilbee.core.client_text import client_text
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import ReasoningMode
 from lilbee.server.anthropic_api.errors import anthropic_error_body, anthropic_error_type
@@ -94,7 +95,7 @@ async def messages_endpoint(request: Request, data: MessagesRequest) -> Response
         req = messages_to_canonical_request(data, mode=mode)
     except ValueError as exc:
         # Wire-valid but untranslatable (an image that is not base64, bare tool choice).
-        return _error_response(400, CompletionsErrorCode.INVALID_REQUEST, str(exc))
+        return _error_response(400, CompletionsErrorCode.INVALID_REQUEST, client_text(exc))
 
     sent_req = req
     preflight = await _preflight_and_admit(req)
@@ -145,7 +146,7 @@ async def count_tokens_endpoint(request: Request, data: CountTokensRequest) -> R
         req = count_tokens_to_canonical_request(data, mode=mode)
     except ValueError as exc:
         # Wire-valid but untranslatable (an image that is not base64, bare tool choice).
-        return _error_response(400, CompletionsErrorCode.INVALID_REQUEST, str(exc))
+        return _error_response(400, CompletionsErrorCode.INVALID_REQUEST, client_text(exc))
 
     try:
         canonical_model = await asyncio.to_thread(resolve_counted_model, req)

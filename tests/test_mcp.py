@@ -23,6 +23,7 @@ from mcp.shared.exceptions import MCPError
 
 import lilbee.app.services as svc_mod
 from conftest import clean_env
+from lilbee.core.client_text import UNEXPECTED_FAILURE_MESSAGE, for_client
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import OcrMode, SettingCaller, SettingSource
 from lilbee.core.config.resolve import builtin_value, read_layers, resolve
@@ -76,7 +77,7 @@ from lilbee.mcp_server import (
     wiki_update,
     wiki_wipe,
 )
-from lilbee.providers.base import ProviderError, ProviderErrorKind
+from lilbee.providers.base import BACKEND_FAILURE_MESSAGE, ProviderError, ProviderErrorKind
 from lilbee.retrieval.query.searcher import SearchReport
 from lilbee.runtime.hardware import FitBudget
 from lilbee.runtime.progress import (
@@ -191,7 +192,7 @@ class TestSearch:
         mock_svc.searcher.search_report.side_effect = RuntimeError("embed failed")
         result = _rows(search("test", top_k=3))
         assert "error" in result
-        assert "embed failed" in result["error"]
+        assert result["error"] == UNEXPECTED_FAILURE_MESSAGE
 
     def test_scope_wiki_filters_to_wiki_chunks(self, mock_svc):
         mock_svc.searcher.search_report.return_value = SearchReport([])
@@ -495,7 +496,7 @@ class TestALibraryRefusal:
     async def test_sync_reports_a_library_it_cannot_lock(self):
         from lilbee.runtime.lock import LibraryUnlockableError
 
-        refused = LibraryUnlockableError("The library cannot be locked")
+        refused = for_client(LibraryUnlockableError("The library cannot be locked"))
         with mock.patch("lilbee.data.ingest.sync", new_callable=AsyncMock, side_effect=refused):
             result = await sync(retry_skipped=True)
 
@@ -504,9 +505,11 @@ class TestALibraryRefusal:
     async def test_a_rebuild_the_embedder_cannot_serve_returns_the_plain_message(self):
         from lilbee.providers.base import ProviderError, ProviderErrorKind
 
-        refused = ProviderError(
-            "The embedding model is not available. Nothing was rebuilt.",
-            kind=ProviderErrorKind.NOT_FOUND,
+        refused = for_client(
+            ProviderError(
+                "The embedding model is not available. Nothing was rebuilt.",
+                kind=ProviderErrorKind.NOT_FOUND,
+            )
         )
         with mock.patch("lilbee.data.ingest.sync", new_callable=AsyncMock, side_effect=refused):
             result = await sync(force_rebuild=True)
@@ -516,7 +519,9 @@ class TestALibraryRefusal:
     async def test_a_refused_rebuild_reaches_a_client_as_the_plain_message(self):
         from lilbee.providers.base import ProviderError, ProviderErrorKind
 
-        refused = ProviderError("Nothing was rebuilt.", kind=ProviderErrorKind.NOT_FOUND)
+        refused = for_client(
+            ProviderError("Nothing was rebuilt.", kind=ProviderErrorKind.NOT_FOUND)
+        )
         with mock.patch("lilbee.data.ingest.sync", new_callable=AsyncMock, side_effect=refused):
             async with mcp_client() as (session, _init, _drop):
                 result = await session.call_tool("sync", {"force_rebuild": True})
@@ -532,7 +537,8 @@ class TestALibraryRefusal:
 
         assert result == {
             "error": (
-                f"Cannot change the library: {cfg.data_root / 'sync.lock'} cannot be locked "
+                f"Cannot change the library: {Path('<data folder>') / 'sync.lock'} "
+                "cannot be locked "
                 "([Errno 24] Too many open files). "
                 "Close some programs or raise the limit of open files, then try again."
             )
@@ -551,8 +557,8 @@ class TestALibraryRefusal:
 
         assert result == {
             "error": (
-                f"Cannot change the library: {cfg.data_root} cannot be locked "
-                f"([Errno 13] Permission denied). Make {cfg.data_root} writable, then try again."
+                "Cannot change the library: <data folder> cannot be locked "
+                "([Errno 13] Permission denied). Make <data folder> writable, then try again."
             )
         }
         assert sorted(cfg.data_root.rglob("*")) == before
@@ -652,7 +658,7 @@ class TestRemove:
         from lilbee.runtime.lock import LockingUnsupportedError
 
         refused = "/data is on a filesystem that does not support file locking."
-        mock_svc.store.remove_documents.side_effect = LockingUnsupportedError(refused)
+        mock_svc.store.remove_documents.side_effect = for_client(LockingUnsupportedError(refused))
 
         result = await remove(["a.md"])
 
@@ -846,7 +852,7 @@ class TestReset:
         finally:
             path.chmod(0o644)
 
-        assert result == {"error": f"{path} is read-only; make it writable and try again."}
+        assert result == {"error": "config.toml is read-only; make it writable and try again."}
         assert (cfg.documents_dir / "doc.txt").read_text(encoding="utf-8") == "content"
 
     async def test_reset_refused_while_a_sync_runs(self):
@@ -1144,7 +1150,9 @@ class TestAdd:
     @pytest.mark.parametrize(
         "failure",
         [
-            ProviderError("The embedder is not available.", kind=ProviderErrorKind.NOT_FOUND),
+            for_client(
+                ProviderError("The embedder is not available.", kind=ProviderErrorKind.NOT_FOUND)
+            ),
             TokenCountError(),
         ],
         ids=["provider-error", "token-count-error"],
@@ -1915,7 +1923,7 @@ class TestAddWithUrls:
         from lilbee.crawler.bootstrap import CrawlEngineRefusedError
 
         reason = "invalid regex in crawl_exclude_patterns: [0] '(a': unclosed group"
-        mock_crawl.side_effect = CrawlEngineRefusedError(reason)
+        mock_crawl.side_effect = for_client(CrawlEngineRefusedError(reason))
         result = await add(paths=["https://user:secret@example.com/page"])
         assert result["error"] == f"add indexed nothing. https://example.com/page: {reason}"
         assert "secret" not in str(result)
@@ -1982,7 +1990,9 @@ class TestAddWithUrls:
         ):
             result = await add(paths=["https://alice:hunter2@dead.example/page"])
         assert stub.seeds == ["https://alice:hunter2@dead.example/page"]
-        assert result["error"] == f"add indexed nothing. {shown}: {reason}"
+        assert result["error"] == (
+            f"add indexed nothing. {shown}: The page could not be fetched: HTTP 404."
+        )
         assert "hunter2" not in str(result)
 
 
@@ -2528,7 +2538,7 @@ class TestWikiProviderFailure:
 
         monkeypatch.setattr("lilbee.wiki.run_full_build", _fail)
 
-        assert await wiki_build() == {"error": str(failure)}
+        assert await wiki_build() == {"error": BACKEND_FAILURE_MESSAGE}
 
 
 class TestWikiBuildWithNoPages:
@@ -2540,7 +2550,7 @@ class TestWikiBuildWithNoPages:
         message = "No wiki pages were written: all 2 model calls failed."
 
         def _fail(*a, **kw):
-            raise WikiBuildError(message)
+            raise for_client(WikiBuildError(message))
 
         monkeypatch.setattr("lilbee.wiki.run_full_build", _fail)
 
@@ -2552,7 +2562,7 @@ class TestWikiBuildWithNoPages:
         cfg.wiki = True
 
         def _fail(*a, **kw):
-            raise WikiBuildError("every model call failed")
+            raise for_client(WikiBuildError("every model call failed"))
 
         monkeypatch.setattr("lilbee.wiki.run_full_synthesize", _fail)
 
@@ -2564,7 +2574,7 @@ class TestWikiBuildWithNoPages:
         cfg.wiki = True
 
         def _fail(*a, **kw):
-            raise WikiBuildError("every model call failed")
+            raise for_client(WikiBuildError("every model call failed"))
 
         monkeypatch.setattr("lilbee.wiki.lazy.generate_stub_page", _fail)
 
@@ -3093,7 +3103,7 @@ class TestWikiDraftsMcp:
         cfg.data_root = isolated_env
         cfg.wiki_dir = "wiki"
         result = wiki_drafts_diff("missing")
-        assert "error" in result
+        assert result["error"] == "draft not found: missing"
 
     def test_wiki_drafts_diff_traversal_slug_generic_error_no_leak(self, isolated_env):
         cfg.wiki = True
@@ -3152,10 +3162,11 @@ class TestWikiRuntimeGate:
 
         result = await _called(handler, *args)
 
+        named = Path("<data folder>") / lock.name
         assert result == {
             "error": (
-                f"Cannot change the library: {lock} cannot be locked (file is not a database). "
-                f"Stop every lilbee process, delete {lock}, and try again."
+                f"Cannot change the library: {named} cannot be locked (file is not a database). "
+                f"Stop every lilbee process, delete {named}, and try again."
             )
         }
         assert sorted(isolated_env.rglob("*")) == before
@@ -3491,7 +3502,7 @@ class TestSettingsMcp:
         result = settings_set({"top_k": 9})
 
         assert "Could not write config.toml" in result["error"]
-        assert str(exc) in result["error"]
+        assert exc.strerror in result["error"] or os.strerror(exc.errno) in result["error"]
         hint = "Close the program that holds config.toml open and try again."
         assert (hint in result["error"]) is hint_expected
         assert cfg.top_k == 5
@@ -4152,7 +4163,7 @@ class TestCatalogBrowseMcp:
         """A ValueError from get_catalog surfaces as the uniform error envelope."""
         with mock.patch("lilbee.catalog.query.get_catalog", side_effect=ValueError("bad filter")):
             result = catalog_browse(task="embedding", featured=True)
-        assert result == {"error": "bad filter"}
+        assert result == {"error": UNEXPECTED_FAILURE_MESSAGE}
 
 
 # Tool families whose registration depends on ambient state: ``wiki_`` on
@@ -4561,8 +4572,6 @@ class TestImportDataset:
     async def test_an_import_that_cannot_open_its_sync_lock_returns_an_error(
         self, dataset_store, tmp_path
     ):
-        from lilbee.core.config import active_config
-
         out = tmp_path / "pages.jsonl"
         out.write_text(
             '{"source":"new.pdf","page":1,"text":"body","content_type":"pdf"}\n', encoding="utf-8"
@@ -4573,7 +4582,7 @@ class TestImportDataset:
 
         assert result == {
             "error": (
-                f"Cannot change the library: {active_config().data_root / 'sync.lock'} "
+                f"Cannot change the library: {Path('<data folder>') / 'sync.lock'} "
                 "cannot be locked ([Errno 24] Too many open files). "
                 "Close some programs or raise the limit of open files, then try again."
             )
@@ -4615,7 +4624,9 @@ class TestImportDataset:
     @pytest.mark.parametrize(
         "failure",
         [
-            ProviderError("The embedder is not available.", kind=ProviderErrorKind.NOT_FOUND),
+            for_client(
+                ProviderError("The embedder is not available.", kind=ProviderErrorKind.NOT_FOUND)
+            ),
             TokenCountError(),
         ],
         ids=["provider-error", "token-count-error"],

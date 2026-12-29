@@ -694,10 +694,8 @@ class SwapManager:
     def endpoint(self) -> str:
         """Base URL of the llama-swap OpenAI-compatible proxy."""
         if self._port is None:
-            raise ProviderError(
-                "The local model engine is not running.",
-                kind=ProviderErrorKind.SERVER,
-            )
+            message = "The local model engine is not running."
+            raise ProviderError(message, kind=ProviderErrorKind.SERVER, public_message=message)
         return f"http://{_HOST}:{self._port}"
 
     def role_ready(self, role: WorkerRole) -> bool:
@@ -1298,12 +1296,12 @@ def _pick_listed_port(engine: EngineAdapter) -> int:
             if port not in _reserved_ports and port not in recorded and _is_free(port):
                 _reserved_ports.add(port)
                 return port
-    raise ProviderError(
+    message = (
         f"{engine.name} did not start, because each port that lilbee gives it is in use: "
         f"{', '.join(map(str, engine.port_choices))}. "
-        "Stop a program that uses one of these ports, then try again.",
-        kind=ProviderErrorKind.SERVER,
+        "Stop a program that uses one of these ports, then try again."
     )
+    raise ProviderError(message, kind=ProviderErrorKind.SERVER, public_message=message)
 
 
 def _is_free(port: int) -> bool:

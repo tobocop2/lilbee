@@ -193,12 +193,12 @@ def profile_show(
     apply_overrides(data_dir=data_dir, use_global=use_global)
     if name is None:
         current = ActiveProfileResponse.from_active(
-            run_or_fail(lambda: profiles.active(_store()), profiles.file_failure_message)
+            run_or_fail(lambda: profiles.active(_store()), profiles.file_failure_message), str
         )
         emit(current, lambda: _render_active(current))
         return
     entry = ProfileEntryResponse.from_entry(
-        run_or_fail(lambda: profiles.show(_store(), name), profiles.file_failure_message)
+        run_or_fail(lambda: profiles.show(_store(), name), profiles.file_failure_message), str
     )
     emit(entry, lambda: _render_entry(entry))
 
@@ -216,7 +216,7 @@ def profile_list(
     catalog = run_or_fail(lambda: profiles.list_profiles(_store()), profiles.file_failure_message)
     active_name = run_or_fail(lambda: profiles.active(_store()), profiles.file_failure_message).name
     listing = ProfileListResponse(
-        profiles=[ProfileEntryResponse.from_entry(e) for e in catalog.entries]
+        profiles=[ProfileEntryResponse.from_entry(e, str) for e in catalog.entries]
     )
     emit(listing, lambda: _render_list(listing.profiles, active_name))
 

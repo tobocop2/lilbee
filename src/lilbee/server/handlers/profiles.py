@@ -19,8 +19,9 @@ from litestar.exceptions.http_exceptions import RequestEntityTooLarge
 from litestar.status_codes import HTTP_409_CONFLICT
 
 from lilbee.app import profiles
-from lilbee.app.profiles import ExportedProfile, ProfileNotFoundError, file_failure_message
+from lilbee.app.profiles import ExportedProfile, ProfileNotFoundError, client_file_failure_message
 from lilbee.app.services import get_services
+from lilbee.core.client_text import client_text, text_for_client
 from lilbee.core.profile_files import ProfileNameClashError, ProfileStore
 from lilbee.server.handlers.ingest import sync_stream
 from lilbee.server.handlers.sse import sse_done
@@ -69,31 +70,33 @@ async def _run(operation: Callable[[], T]) -> T:
     try:
         return await asyncio.to_thread(operation)
     except ProfileNotFoundError as exc:
-        raise NotFoundException(detail=str(exc)) from exc
+        raise NotFoundException(detail=client_text(exc)) from exc
     except ProfileNameClashError as exc:
-        raise ProfileConflictException(detail=str(exc)) from exc
+        raise ProfileConflictException(detail=client_text(exc)) from exc
     except ValueError as exc:
-        raise ValidationException(detail=str(exc)) from exc
+        raise ValidationException(detail=client_text(exc)) from exc
     except OSError as exc:
-        raise ServiceUnavailableException(detail=file_failure_message(exc)) from exc
+        raise ServiceUnavailableException(detail=client_file_failure_message(exc)) from exc
 
 
 async def list_profiles() -> ProfileListResponse:
     """Every profile file, Default first, then the other built-ins, then the rest."""
     catalog = await _run(lambda: profiles.list_profiles(_store()))
     return ProfileListResponse(
-        profiles=[ProfileEntryResponse.from_entry(e) for e in catalog.entries]
+        profiles=[ProfileEntryResponse.from_entry(e, text_for_client) for e in catalog.entries]
     )
 
 
 async def active_profile() -> ActiveProfileResponse:
     """The project's applied profile and the state of its file."""
-    return ActiveProfileResponse.from_active(await _run(lambda: profiles.active(_store())))
+    current = await _run(lambda: profiles.active(_store()))
+    return ActiveProfileResponse.from_active(current, text_for_client)
 
 
 async def show_profile(name: str) -> ProfileEntryResponse:
     """The profile *name* picks."""
-    return ProfileEntryResponse.from_entry(await _run(lambda: profiles.show(_store(), name)))
+    entry = await _run(lambda: profiles.show(_store(), name))
+    return ProfileEntryResponse.from_entry(entry, text_for_client)
 
 
 async def diff_profile(name: str) -> ProfileDiffResponse:

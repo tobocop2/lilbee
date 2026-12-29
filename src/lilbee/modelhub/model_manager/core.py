@@ -28,6 +28,7 @@ from lilbee.catalog.refs import (
 )
 from lilbee.catalog.refs import parse_model_ref as parse_catalog_ref
 from lilbee.catalog.types import DeclaredArch, ModelCompat, ModelFormat, ModelSource, ModelTask
+from lilbee.core.client_text import for_client, recorded
 from lilbee.core.config import DEFAULT_HTTP_TIMEOUT
 from lilbee.modelhub.model_manager.types import ModelNotFoundError, ReadOnlySourceError
 from lilbee.modelhub.registry import ModelManifest, ModelRegistry, RemovedModel
@@ -333,7 +334,7 @@ class ModelManager:
         except NoEngineError as exc:
             if model_format(ref) is ModelFormat.GGUF:
                 raise
-            return None, str(exc)
+            return None, recorded(exc)
 
     def enforce_arch_compat(self, ref: str) -> None:
         """Refuse a pull of *ref* that this computer cannot run.
@@ -545,9 +546,11 @@ class ModelManager:
         if effective is not None and effective is not ModelSource.NATIVE:
             spec = local_server_for_key(effective.value)
             where = spec.display_name if spec is not None else "the configured server"
-            raise ValueError(
-                f"lilbee runs {where} models but doesn't remove them. "
-                f"Manage them in {where} instead."
+            raise for_client(
+                ValueError(
+                    f"lilbee runs {where} models but doesn't remove them. "
+                    f"Manage them in {where} instead."
+                )
             )
         try:
             return self._registry.remove(model)

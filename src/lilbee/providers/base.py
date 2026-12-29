@@ -6,10 +6,28 @@ import re
 from collections.abc import Callable, Hashable, Iterator
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, overload, runtime_checkable
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    ClassVar,
+    Literal,
+    Protocol,
+    Self,
+    TypeVar,
+    overload,
+    runtime_checkable,
+)
 
 from pydantic import BaseModel
 
+from lilbee.core.client_text import (
+    UNEXPECTED_FAILURE_MESSAGE,
+    ClientFacing,
+    for_client,
+    mark_of,
+    own_words,
+    quotes,
+)
 from lilbee.core.health_warnings import HealthWarning
 from lilbee.core.vectors import Vector
 from lilbee.providers.fleet.redact import redact_output
@@ -217,14 +235,17 @@ _INFRASTRUCTURE_KINDS = frozenset(
 BACKEND_FAILURE_MESSAGE = "The model backend is unavailable. Check the server logs for details."
 
 
-class ProviderError(Exception):
+class ProviderError(ClientFacing, Exception):
     """Raised when an LLM provider operation fails.
 
     ``kind`` is the provider-agnostic category; backends that can't classify a
     failure leave it ``UNKNOWN``. The message is redacted when the error is built.
     ``public_message`` is lilbee's own words for the failure, with nothing a server
-    wrote; a response to a client sends it in place of the message.
+    wrote; a response to a client sends it in place of the message. A client gets the
+    message itself only when its class or its raise site marks it.
     """
+
+    written_for_client: ClassVar[bool] = False
 
     def __init__(
         self,
@@ -235,32 +256,47 @@ class ProviderError(Exception):
     ) -> None:
         self.kind = kind
         self._public_message = public_message
+        # Kept unredacted: redaction can change a quoted cause past recognition.
+        self._written = message
         super().__init__(redact_output(message))
+
+    @classmethod
+    def around(cls, lead: str, cause: Exception, tail: str) -> Self:
+        """The failure of a step that *cause* ended, in full and in words for a client."""
+        return cls(
+            f"{lead}{str(cause).rstrip('.')}{tail}",
+            kind=cause.kind if isinstance(cause, ProviderError) else ProviderErrorKind.UNKNOWN,
+            public_message=f"{lead}{client_message_of(cause).rstrip('.')}{tail}",
+        )
 
     @property
     def public_message(self) -> str | None:
-        """lilbee's own words for a client; None when the text of the error is safe.
-
-        An error raised ``from`` a ProviderError keeps its own words around the client
-        words of that cause, so wrapping never shows what the cause hides.
-        """
-        if self._public_message is not None:
-            return self._public_message
-        cause = self.__cause__
-        if not isinstance(cause, ProviderError):
-            return None
-        hidden, shown = str(cause).rstrip("."), cause.client_message
-        if shown.rstrip(".") == hidden:
-            return None
-        text = str(self)
-        return text.replace(hidden, shown.rstrip(".")) if hidden and hidden in text else shown
+        """lilbee's own words for a client, when the error was built with them."""
+        return self._public_message
 
     @property
     def client_message(self) -> str:
         """The words a client may get: no path or output of a server."""
         if self.public_message is not None:
             return self.public_message
-        return BACKEND_FAILURE_MESSAGE if self.kind in _INFRASTRUCTURE_KINDS else str(self)
+        mark = mark_of(self)
+        if isinstance(mark, str):
+            return mark
+        if mark or self.written_for_client:
+            return self._words_around_cause()
+        if self.kind in _INFRASTRUCTURE_KINDS:
+            return BACKEND_FAILURE_MESSAGE
+        return UNEXPECTED_FAILURE_MESSAGE
+
+    def _words_around_cause(self) -> str:
+        """This error's own words; the words of a provider cause that it does not quote."""
+        cause = self.__cause__
+        if isinstance(cause, ProviderError):
+            said = str(cause).rstrip(".")
+            differs = said and cause.client_message.rstrip(".") != said
+            if differs and not quotes(self._written, cause):
+                return cause.client_message
+        return redact_output(own_words(self, self._written))
 
     @property
     def repeats_on_retry(self) -> bool:
@@ -283,6 +319,8 @@ class StructuredOutputRefusedError(ProviderError):
 class PromptTooLongError(ProviderError):
     """The engine refused a prompt past its window; *prompt_tokens* is its count, if named."""
 
+    written_for_client = True
+
     def __init__(self, message: str, *, prompt_tokens: int | None = None) -> None:
         super().__init__(message, kind=ProviderErrorKind.CONTEXT_OVERFLOW)
         self.prompt_tokens = prompt_tokens
@@ -298,6 +336,8 @@ class EmbeddingOverflowError(ProviderError):
 
 class WarmTimeoutError(ProviderError):
     """An engine that did not finish starting within *wait_s* seconds (None: not known)."""
+
+    written_for_client = True
 
     def __init__(self, message: str, *, wait_s: float | None = None) -> None:
         super().__init__(message, kind=ProviderErrorKind.WARM_TIMEOUT)
@@ -337,10 +377,12 @@ _ROLE_WORDS: dict[WorkerRole, str] = {
 def require_role_ref(ref: str, role: WorkerRole) -> str:
     """Reject an unconfigured role with a clean error instead of parsing ''."""
     if not ref:
-        raise ProviderError(
-            f"No {_ROLE_WORDS[role]} model is configured. Pick one from the catalog "
-            f"or run 'lilbee model pull <model>'.",
-            kind=ProviderErrorKind.NOT_FOUND,
+        raise for_client(
+            ProviderError(
+                f"No {_ROLE_WORDS[role]} model is configured. Pick one from the catalog "
+                f"or run 'lilbee model pull <model>'.",
+                kind=ProviderErrorKind.NOT_FOUND,
+            )
         )
     return ref
 
@@ -457,6 +499,8 @@ class NoAnswerError(ProviderError):
     *result* is the reply of a call read to its end, and None for a stream.
     """
 
+    written_for_client = True
+
     def __init__(self, message: str, *, result: ChatResult | None = None) -> None:
         super().__init__(message, kind=ProviderErrorKind.BAD_REQUEST)
         self.result = result
@@ -475,9 +519,9 @@ def reply_of(call: Callable[[], ChatResult], *, internal: bool) -> ChatResult:
 def ocr_page_text(result: ChatResult) -> str:
     """The text of a vision OCR reply; a cut or unverifiable reply is a failed page."""
     if result.finish_reason is FinishReason.LENGTH:
-        raise ProviderError(VISION_PAGE_CUT_ERROR)
+        raise for_client(ProviderError(VISION_PAGE_CUT_ERROR))
     if result.finish_reason is FinishReason.UNKNOWN:
-        raise ProviderError(VISION_PAGE_UNKNOWN_FINISH_ERROR)
+        raise for_client(ProviderError(VISION_PAGE_UNKNOWN_FINISH_ERROR))
     return result.text
 
 
@@ -668,7 +712,7 @@ class LLMProvider(Protocol):
         / ``"none"`` / ``"required"`` or a specific ``{"type": "function", ...}``
         selector. Backends without tool support raise :class:`ProviderError`.
         """
-        raise ProviderError("This backend does not support tool calling.")
+        raise for_client(ProviderError("This backend does not support tool calling."))
 
     def vision_ocr(
         self,

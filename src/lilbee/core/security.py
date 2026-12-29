@@ -14,6 +14,7 @@ from pathlib import Path
 from filelock import FileLock
 from filelock import Timeout as FileLockTimeout
 
+from lilbee.core.client_text import ClientFacing, for_client
 from lilbee.core.file_replace import replace_past_sharing_refusal
 
 log = logging.getLogger(__name__)
@@ -24,7 +25,7 @@ OWNER_ONLY_DIR_MODE = 0o700
 _Opener = Callable[[str, int], int]
 
 
-class FileLockUnavailableError(OSError):
+class FileLockUnavailableError(ClientFacing, OSError):
     """Raised when a file lock cannot be taken; the guarded file is untouched."""
 
 
@@ -97,7 +98,7 @@ def validate_path_within(path: str | Path, root: Path) -> Path:
     candidate = Path(path)
     resolved = (candidate if candidate.is_absolute() else root_resolved / candidate).resolve()
     if not resolved.is_relative_to(root_resolved):
-        raise PathTraversalError(f"Path escapes allowed directory: {path}")
+        raise for_client(PathTraversalError(f"Path escapes allowed directory: {path}"))
     return resolved
 
 
