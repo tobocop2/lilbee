@@ -406,7 +406,8 @@ def test_an_editor_session_file_names_only_origins_the_older_version_knows(
     path = tmp_path / "data" / "sessions" / f"{sid}.jsonl"
     events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
-    assert {event["origin"] for event in events if "origin" in event} <= {"tui", "cli"}
+    origins = [event.get("origin") for event in events if event["type"] in {"meta", "origin"}]
+    assert origins == (["tui", "cli"] if step == "transfer" else ["cli"])
     assert store.get(sid).meta.origin is SessionOrigin.ACP
 
 
