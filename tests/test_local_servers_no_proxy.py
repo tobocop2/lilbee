@@ -7,7 +7,7 @@ import os
 import ssl
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -143,6 +143,40 @@ def test_a_server_here_with_a_private_certificate_is_reached(
         server.server_close()
     assert seen == ["/api/tags", "/api/tags", "/v1/models", "/ollama/api/show"]
     assert net.proxied == []
+
+
+def _refused_listing(url: str) -> list[str]:
+    with pytest.raises(ProviderError, match="Cannot list models"):
+        LiterLlmBackend._list_ollama_models(url)
+    return []
+
+
+@pytest.mark.parametrize(
+    "ask",
+    [
+        lambda url: classify_remote_models(url, OLLAMA),
+        _refused_listing,
+        lambda url: LiterLlmBackend._list_openai_models(url, ""),
+        lambda url: LiterLlmBackend().show_model("qwen3:8b", base_url=f"{url}/ollama"),
+    ],
+    ids=["listing", "adapter-ollama", "adapter-openai", "adapter-details"],
+)
+def test_a_server_with_an_unknown_certificate_gets_no_request(
+    net: _Net,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    ask: Callable[[str], object],
+) -> None:
+    for name in ("SSL_CERT_FILE", "SSL_CERT_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    seen: list[str] = []
+    server = _serve(seen, 200, self_signed_context(tmp_path))
+    try:
+        assert not ask(f"https://127.0.0.1:{server.server_address[1]}")
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert (seen, net.proxied) == ([], [])
 
 
 class _Agent:
