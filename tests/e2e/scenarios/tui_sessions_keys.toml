@@ -145,7 +145,7 @@ screen_contains = ["↵ resume"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["C-d"]
+keys = ["G", "C-d"]
 wait_for = "Delete session"
 [scenario.steps.expect]
 screen_contains = ["Delete “Lighthouse keeper”? This cannot be undone."]

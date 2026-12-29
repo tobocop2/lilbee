@@ -637,7 +637,8 @@ def _drive_problem(cover: str, steps: tuple[Step, ...]) -> str | None:
         if not drivers:
             return "no step drives it"
         return None if any(_reads_effect(s) for s in drivers) else "no step reads its effect"
-    typing = [s for s in steps if s.kind is StepKind.TUI and s.keys]
+    # A step with no_effect proves nothing about its keys.
+    typing = [s for s in steps if s.kind is StepKind.TUI and s.keys and not s.no_effect]
     if kind == Kind.TUI_SLASH:
         typing = [s for s in typing if _sends_slash_command(s, rest)]
     elif kind == Kind.TUI_KEY:

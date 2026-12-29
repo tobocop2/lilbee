@@ -6,14 +6,13 @@ title = "The app keys open the Tasks view, the Status view and the Settings view
 frame = 3
 covers = [
   "tui-key:LilbeeApp:S:run_sync", "tui-key:LilbeeApp:t:open_tasks",
-  "tui-key:TaskCenter:g:jump_top", "tui-key:TaskCenter:G:jump_bottom", "tui-key:TaskCenter:k:cursor_up",
-  "tui-key:TaskCenter:r:refresh_tasks", "tui-key:TaskCenter:c:cancel_task", "tui-key:TaskCenter:escape:go_back",
+  "tui-key:TaskCenter:k:cursor_up", "tui-key:TaskCenter:escape:go_back",
   "tui-key:StatusScreen:j:cursor_down", "tui-key:StatusScreen:k:cursor_up",
-  "tui-key:StatusScreen:tab:app.focus_next", "tui-key:StatusScreen:escape:go_back",
+  "tui-key:StatusScreen:escape:go_back",
   "tui-key:StatusScreen:q:go_back", "tui-key:LilbeeApp:c:open_chat",
   "tui-key:LilbeeApp:slash:global_slash_to_chat", "tui-key:LilbeeApp:f4:toggle_lilbee_path",
   "tui-key:SettingsScreen:j:cursor_down", "tui-key:SettingsScreen:k:cursor_up",
-  "tui-key:SettingsScreen:tab:next_field_or_pane", "tui-key:SettingsScreen:ctrl+r:reset_focused",
+  "tui-key:SettingsScreen:tab:next_field_or_pane",
   "tui-key:SettingsScreen:escape:leave_field",
 ]
 [scenario.setup]

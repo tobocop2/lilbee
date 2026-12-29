@@ -7,7 +7,6 @@ frame = 3
 covers = [
   "tui-screen:FleetScreen",
   "tui-key:FleetScreen:ctrl+r:preview", "tui-key:FleetScreen:ctrl+x:clear",
-  "tui-key:FleetScreen:ctrl+s:apply", "tui-key:FleetScreen:f5:apply",
   "tui-key:FleetScreen:q:go_back", "tui-key:FleetScreen:escape:go_back",
 ]
 [scenario.setup]

@@ -33,17 +33,15 @@ screen_contains = ["Yes (y)"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["Right"]
-no_effect = "The cursor between Yes and No is drawn only in colour."
-[scenario.steps.expect]
-screen_contains = ["No (n)"]
-
-[[scenario.steps]]
-kind = "tui"
-keys = ["Enter"]
+keys = ["Right", "Enter"]
 until_gone = "Reset the knowledge base"
 [scenario.steps.expect]
 screen_contains = ["your local AI stack"]
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "your local AI stack"
+[scenario.steps.expect]
 screen_not_contains = ["Reset the knowledge base", "Knowledge base reset"]
 
 [[scenario.steps]]

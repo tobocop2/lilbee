@@ -342,6 +342,18 @@ async def test_g_loads_every_page_and_puts_the_cursor_on_the_last_source():
         assert str(table.get_row_at(table.cursor_row)[0]) == library.records[-1]["filename"]
 
 
+async def test_tab_moves_the_focus_to_the_next_section():
+    _install(_Library(1))
+    app = _StatusApp()
+    async with app.run_test(size=SIZE) as pilot:
+        table = await wait_for_widget(pilot, app, "#docs-table", DataTable)
+        table.focus()
+        assert await wait_until(pilot, lambda: app.focused is table)
+        following = app.screen.focus_chain[app.screen.focus_chain.index(table) + 1]
+        await pilot.press("tab")
+        assert await wait_until(pilot, lambda: app.focused is following)
+
+
 async def test_g_stops_at_a_failed_page_and_leaves_the_cursor():
     library = _Library(TOTAL)
     _install(library)

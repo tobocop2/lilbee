@@ -70,7 +70,7 @@ SEES_S = {"screen_contains": ["S"]}
 def test_defaults_for_a_tui_step() -> None:
     raw = _raw(
         covers=["tui-screen:S"],
-        steps=[{"kind": "tui", "no_effect": "n", "keys": ["Enter"], "expect": SEES_S}],
+        steps=[{"kind": "tui", "until_gone": "x", "keys": ["Enter"], "expect": SEES_S}],
     )
     step = parse_scenario(raw, SOURCE).steps[0]
     assert (step.size, step.timeout, step.wait_for) == ((120, 40), 30.0, "")
@@ -78,7 +78,7 @@ def test_defaults_for_a_tui_step() -> None:
 
 def test_a_tui_step_takes_its_size() -> None:
     steps = [
-        {"kind": "tui", "no_effect": "n", "keys": ["Enter"], "size": [60, 20], "expect": SEES_S}
+        {"kind": "tui", "wait_for": "x", "keys": ["Enter"], "size": [60, 20], "expect": SEES_S}
     ]
     raw = _raw(covers=["tui-screen:S"], steps=steps)
     assert parse_scenario(raw, SOURCE).steps[0].size == (60, 20)
@@ -87,7 +87,7 @@ def test_a_tui_step_takes_its_size() -> None:
 def test_a_tui_step_takes_the_command_that_the_terminal_runs() -> None:
     steps = [
         {"kind": "tui", "argv": ["model", "browse"], "wait_for": "Catalog"},
-        {"kind": "tui", "no_effect": "n", "keys": ["C-c"]},
+        {"kind": "tui", "wait_for": "x", "keys": ["C-c"]},
     ]
     scenario = parse_scenario(_raw(covers=["cli:model browse"], steps=steps), SOURCE)
     assert [step.argv for step in scenario.steps] == [("model", "browse"), ()]
@@ -102,8 +102,8 @@ def test_a_cover_is_driven_by_the_command_of_the_terminal_and_by_no_other() -> N
 
 def test_only_the_first_tui_step_may_name_the_terminal_command() -> None:
     steps = [
-        {"kind": "tui", "no_effect": "n", "keys": ["a"]},
-        {"kind": "tui", "argv": ["chat"], "no_effect": "n", "keys": ["b"]},
+        {"kind": "tui", "wait_for": "x", "keys": ["a"]},
+        {"kind": "tui", "argv": ["chat"], "wait_for": "x", "keys": ["b"]},
     ]
     with pytest.raises(ScenarioError, match="a: only the first tui step may have argv"):
         parse_scenario(_raw(covers=["cli:chat"], steps=steps), SOURCE)
@@ -130,11 +130,11 @@ def test_only_the_first_tui_step_may_name_the_terminal_command() -> None:
         (_raw(steps=[{"kind": "cli", "argv": ["a"], "expect": {"x": 1}}]), "unknown key 'x'"),
         (_raw(steps=[{"kind": "tui"}]), "a tui step needs keys or wait_for"),
         (
-            _raw(steps=[{"kind": "tui", "no_effect": "n", "keys": ["a"], "size": [1]}]),
+            _raw(steps=[{"kind": "tui", "wait_for": "x", "keys": ["a"], "size": [1]}]),
             "size must be",
         ),
         (
-            _raw(steps=[{"kind": "tui", "no_effect": "n", "keys": ["a"], "expect": {"x": 1}}]),
+            _raw(steps=[{"kind": "tui", "wait_for": "x", "keys": ["a"], "expect": {"x": 1}}]),
             "unknown key 'x'",
         ),
         (
@@ -322,12 +322,12 @@ def test_a_terminal_that_must_exit_reads_an_effect() -> None:
     assert parse_scenario(_raw(covers=[cover], steps=[keys]), SOURCE)
     with pytest.raises(ScenarioError, match="no step reads its effect"):
         parse_scenario(
-            _raw(covers=[cover], steps=[{**keys, "expect": {}, "no_effect": "n"}]), SOURCE
+            _raw(covers=[cover], steps=[{**keys, "expect": {}, "wait_for": "x"}]), SOURCE
         )
 
 
 def test_a_tui_step_takes_a_name() -> None:
-    step = {"kind": "tui", "name": "add-pdf", "no_effect": "n", "keys": ["Enter"], "expect": SEES_S}
+    step = {"kind": "tui", "name": "add-pdf", "wait_for": "x", "keys": ["Enter"], "expect": SEES_S}
     parsed = parse_scenario(_raw(covers=["tui-screen:S"], steps=[step]), SOURCE)
     assert parsed.steps[0].name == "add-pdf"
 
@@ -443,19 +443,19 @@ def test_a_screen_is_read_from_its_text_and_not_from_the_exit_of_the_terminal() 
     cover = "tui-screen:S"
     with pytest.raises(ScenarioError, match="covers 'tui-screen:S', but no step reads its effect"):
         parse_scenario(_raw(covers=[cover], steps=[{**keys, "expect": {"exited": True}}]), SOURCE)
-    steps = [{**keys, "no_effect": "n", "expect": {"screen_contains": ["x"]}}]
+    steps = [{**keys, "wait_for": "x", "expect": {"screen_contains": ["x"]}}]
     assert parse_scenario(_raw(covers=[cover], steps=steps), SOURCE)
 
 
 def test_a_terminal_check_reads_an_effect_only_in_the_step_that_sends_the_key() -> None:
     steps = [
-        {"kind": "tui", "no_effect": "n", "keys": ["C-c"]},
-        {"kind": "tui", "no_effect": "n", "keys": ["Enter"], "expect": {"screen_contains": ["x"]}},
+        {"kind": "tui", "wait_for": "x", "keys": ["C-c"]},
+        {"kind": "tui", "wait_for": "x", "keys": ["Enter"], "expect": {"screen_contains": ["x"]}},
     ]
     with pytest.raises(ScenarioError, match="no step reads its effect"):
         parse_scenario(_raw(covers=["tui-key:S:ctrl+c:quit"], steps=steps), SOURCE)
     steps = [
-        {"kind": "tui", "no_effect": "n", "keys": ["C-c"]},
+        {"kind": "tui", "wait_for": "x", "keys": ["C-c"]},
         {"kind": "tui", "wait_for": "x", "expect": {"screen_contains": ["x"]}},
     ]
     with pytest.raises(ScenarioError, match="no step reads its effect"):
@@ -490,7 +490,7 @@ def test_a_step_with_one_key_forbids_a_text(keys: dict[str, Any]) -> None:
 
 
 def _key_scenario(binding: str, keys: list[str]) -> Scenario:
-    steps = [{"kind": "tui", "no_effect": "n", "keys": keys, "expect": {"screen_contains": ["x"]}}]
+    steps = [{"kind": "tui", "wait_for": "x", "keys": keys, "expect": {"screen_contains": ["x"]}}]
     return parse_scenario(_raw(covers=[f"tui-key:S:{binding}:act"], steps=steps), SOURCE)
 
 
