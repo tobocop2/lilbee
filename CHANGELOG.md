@@ -16,6 +16,8 @@ The context chip under the chat no longer keeps an old number when a slower, ear
 
 In the model catalog, lilbee no longer moves the focus from the tab strip back to the cards when you reach the strip right after you open a tab.
 
+In the model catalog, lilbee keeps the focus on the control you are on when the list of models arrives. Before, it moved the focus to the first card.
+
 The Search switch under the chat no longer takes an older answer about your embedding model after a newer one.
 
 The Engines tab in Settings no longer goes back to an older list when a slow read ends after a newer one.

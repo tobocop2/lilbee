@@ -978,8 +978,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
                 self.add_class("-grid-view")
                 with self.app.batch_update():
                     self._refresh_grid()
-                with contextlib.suppress(Exception):
-                    self._grid_container.query_one(ModelGrid).focus()
+                self._focus_first_grid()
         finally:
             self._view_switching = False
         self._sync_grid_list_toggle()
@@ -1410,9 +1409,11 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
                 grid.set_rows(section.rows)
             return
         focus_anchor = self._capture_focused_section()
+        takes_focus = self._remount_takes_focus(container)
         container.remove_children()
         grids = [self._mount_grid_section(section, container) for section in sections]
-        self._focus_remounted_grids(container, grids, focus_anchor)
+        if takes_focus:
+            self._focus_remounted_grids(container, grids, focus_anchor)
 
     def _get_search_text(self) -> str:
         # Deferred refresh callbacks can land while the screen is between
@@ -1675,11 +1676,6 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
             # the viewport past the end of a shorter one (Textual clamps to the
             # new max), so the matches render above the visible area.
             self._grid_container.scroll_to(y=0, animate=False)
-        if not sections:
-            self._grid_container.remove_children()
-            self._mount_grid_ctas(hf_count=hf_count)
-            self._update_sort_label()
-            return
         if self._extend_grid_sections_in_place(sections, hf_count):
             return
         self._remount_grid_sections(sections, hf_count)
@@ -1772,6 +1768,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         """Replace every section in one step, keeping the scroll offset and the focused section."""
         focus_anchor = self._capture_focused_section()
         container = self._grid_container
+        takes_focus = self._remount_takes_focus(container)
         prior_scroll_y = container.scroll_y
         container.remove_children()
         grids = [self._mount_grid_section(section, container) for section in sections]
@@ -1779,7 +1776,12 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         if prior_scroll_y:
             # scroll_to applies after the next refresh, once the new sections have a layout.
             container.scroll_to(y=prior_scroll_y, animate=False)
-        self._focus_remounted_grids(container, grids, focus_anchor)
+        if takes_focus:
+            self._focus_remounted_grids(container, grids, focus_anchor)
+
+    def _remount_takes_focus(self, container: VerticalScroll) -> bool:
+        """Whether a remount of *container* moves the focus: it is nowhere, or on a card in it."""
+        return self._grid_view and (self.focused is None or container in self.focused.ancestors)
 
     def _focus_remounted_grids(
         self,
@@ -1787,13 +1789,17 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         grids: list[ModelGrid],
         anchor: _GridCursor | None,
     ) -> None:
-        """Focus the new *grids* of *container*, unless it is hidden or the search has focus.
+        """Focus the new *grids* of *container*, unless it is hidden; with none, focus nothing.
 
         A focus inside a hidden pane would switch the tab.
         """
-        shown = self._grid_view and self._pane_is_shown(container)
-        if grids and shown and not self._search_focused:
+        if not self._pane_is_shown(container):
+            return
+        if grids:
             self._restore_focused_section(grids, anchor)
+        else:
+            # Textual would hand the focus to a neighbour, and the next cards would not take it.
+            self.set_focus(None)
 
     def _pane_is_shown(self, container: VerticalScroll) -> bool:
         """Whether *container* sits in the tab pane the tab strip shows right now."""
