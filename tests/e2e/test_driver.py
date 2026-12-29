@@ -728,14 +728,14 @@ def test_a_command_writes_the_same_plain_error_on_every_machine(
     monkeypatch.setenv("TERM", "xterm-256color")
     monkeypatch.setenv(name, value)
     install = Install(Target.SOURCE, Path(sys.executable))
-    command = ("-c", FAILS_WITH_AN_OPTION_ERROR)
-    done = Cli(install, tmp_path, {}).run(command)
+    done = Cli(install, tmp_path, {}).run(("-c", FAILS_WITH_AN_OPTION_ERROR))
     assert done.rc == 2
     assert OPTION_ERROR in done.stderr
     # A value that the scenario itself sets still reaches the command.
-    styled = Cli(install, tmp_path, {name: value}).run(command)
-    assert styled.rc == 2
-    assert OPTION_ERROR not in styled.stderr
+    print_value = ("-c", f"import os; print(os.environ.get({name!r}))")
+    shown = Cli(install, tmp_path, {name: value}).run(print_value)
+    assert shown.rc == 0
+    assert shown.stdout.strip() == value
 
 
 def test_the_tui_environment_holds_only_what_it_needs(
