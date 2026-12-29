@@ -463,8 +463,10 @@ class TestPortList:
 
     @pytest.mark.parametrize("failure", [None, OSError("no router")])
     def test_a_listed_port_is_free_for_the_next_start_and_any_other_stays_reserved(
-        self, failure: OSError | None
+        self, monkeypatch: pytest.MonkeyPatch, failure: OSError | None
     ) -> None:
+        # On a host that names no range, as Windows, the OS picks the other ports unreserved.
+        monkeypatch.setattr(sm, "_ephemeral_range", lambda: (32768, 60999))
         engines = {WorkerRole.CHAT: MISTRAL, WorkerRole.EMBED: LLAMA}
         launches = [_launch(WorkerRole.EMBED), _launch(WorkerRole.CHAT)]
         with contextlib.suppress(OSError), sm._fleet_ports(launches, engines) as (proxy, members):

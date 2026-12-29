@@ -1271,8 +1271,9 @@ def _bind_below_ephemeral(sock: socket.socket, ceiling: tuple[int, int] | None) 
 def _fleet_ports(
     launches: Sequence[InstanceLaunch], engines: Mapping[WorkerRole, EngineAdapter]
 ) -> Iterator[tuple[int, dict[str, int]]]:
-    """The router's port and the port of each launch, by model id; every one is reserved.
+    """The router's port and the port of each launch, by model id.
 
+    Each port is reserved, except one that the OS chooses (see ``_bind_below_ephemeral``).
     A port of an engine's own list is reserved inside the context only, because the list
     is short. Write the state record before the exit: it keeps the port from then on.
     """
