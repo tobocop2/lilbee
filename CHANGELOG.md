@@ -130,7 +130,7 @@ When an export fails on Windows, the error now shows the path as you write it. B
 
 The engines that lilbee starts on your computer now ask for a key. lilbee makes a new key each time it starts them and sends it by itself, so you set nothing. mistral.rs and the model server that Lemonade starts do not ask for the key.
 
-After you open a library with this version, lilbee 0.6.90 can still add files to it. Before, each file that 0.6.90 added failed. A library that a release candidate changed is repaired when this version opens it, and no file is read again. A new chat from an editor no longer stops `lilbee sessions list` in 0.6.90.
+After you open a library with this version, lilbee 0.6.90 can still add files to it. Before, each file that 0.6.90 added failed. A library that a release candidate changed is repaired when this version opens it, and no file is read again. When such a library is in a read-only folder or on a full disk, it opens for reading, and the next write or open that can write repairs it. A new chat from an editor no longer stops `lilbee sessions list` in 0.6.90.
 
 On Windows, `scoop install lilbee-rc` now installs the newest release candidate as the command `lilbee-rc`, beside a stable `lilbee`.
 

@@ -130,7 +130,7 @@ class ResetRefusedError(ClientFacing, RuntimeError):
 
 
 class LibraryUnlockableError(RuntimeError):
-    """Raised when the data root cannot be locked or a rebuild cannot reset or redo the memories."""
+    """Raised when the library cannot be locked or repaired, or a rebuild cannot reset it."""
 
 
 class _NoHardLinksError(OSError):

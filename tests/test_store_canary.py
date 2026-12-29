@@ -7,6 +7,7 @@ import lancedb
 import numpy as np
 import pyarrow as pa
 import pytest
+from lancedb.db import LanceDBConnection
 
 from lilbee.core.config import META_TABLE, cfg
 from lilbee.core.health_warnings import WarningCode
@@ -233,6 +234,25 @@ class TestChangedEmbedder:
 
         assert _reopen(test_config, engine).canary_mismatch() is None
         assert engine.calls == 0
+
+    @pytest.mark.parametrize(
+        "refusal", [PermissionError(13, "denied"), RuntimeError("No space left on device")]
+    )
+    def test_a_pass_that_cannot_be_stored_holds_for_this_process(
+        self, store, test_config, engine, refusal
+    ):
+        store.add_chunks(_make_records())
+        engine.trigger_name, engine.distance = "B", 0.5 * T
+        with mock.patch.object(LanceDBConnection, "create_table", side_effect=refusal) as write:
+            assert store.canary_mismatch() is None
+            assert write.call_count == 1
+            engine.calls = 0
+            assert store.canary_mismatch() is None
+            assert engine.calls == 0
+        assert store.canary_state().trigger == "A"
+
+        assert _reopen(test_config, engine).canary_mismatch() is None
+        assert store.canary_state().trigger == "B"
 
     def test_a_pass_keeps_the_first_baseline(self, store, test_config, engine):
         """B passes at 0.9T and C sits 1.1T from A: C stops, though it is near B."""
@@ -529,6 +549,23 @@ class TestOldIndex:
         assert state.verified is False
         assert old.get_meta()["schema_version"] == META_SCHEMA_VERSION
         assert "canary check starts" in caplog.text
+
+    def test_a_baseline_that_cannot_be_stored_waits_for_a_later_process(
+        self, test_config, engine, caplog
+    ):
+        _make_v3_library(test_config)
+        old = _reopen(test_config, engine)
+
+        with (
+            caplog.at_level(logging.WARNING),
+            mock.patch.object(old, "_write_lock", side_effect=PermissionError(13, "denied")),
+        ):
+            assert old.canary_mismatch() is None
+        assert old.canary_state() is None
+        assert "canary check starts" not in caplog.text
+
+        assert _reopen(test_config, engine).canary_mismatch() is None
+        assert old.canary_state() is not None
 
     def test_the_second_process_embeds_no_canary(self, test_config, engine):
         _make_v3_library(test_config)

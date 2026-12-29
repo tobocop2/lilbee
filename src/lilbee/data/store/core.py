@@ -158,8 +158,11 @@ BATCH_LOCK_TIMEOUT = 120.0
 # Lock budget for index builds reached from the read path: a query must not
 # stall behind a long ingest, so it skips the build and retries next search.
 _READ_LOCK_TIMEOUT = 2.0
-# What makes a read-path index build skip rather than fail the query.
-_UPKEEP_SKIPPED = (LockTimeoutError, LockingUnsupportedError)
+# What makes a read-path index build skip rather than fail the query: a busy lock, a file
+# system that cannot lock, a folder that cannot be written.
+_UPKEEP_SKIPPED = (OSError, LockingUnsupportedError, LibraryUnlockableError)
+# What the file system or LanceDB raises for a library that cannot be written now.
+_CANNOT_WRITE = (OSError, RuntimeError)
 # Small fragments a table gathers before an optimize pays for itself. One batched write adds one
 # fragment and two versions, so 10 fragments are the 20 modifications LanceDB advises to clear.
 _OPTIMIZE_MIN_SMALL_FRAGMENTS = 10
@@ -1232,6 +1235,15 @@ def _required_columns(sources: LanceTable) -> list[str]:
     return [field.name for field in sources.schema if not field.nullable]
 
 
+@contextmanager
+def _left_to_a_later_read(record: str) -> Iterator[None]:
+    """Let a read go on when the library cannot take *record*, which the next read writes."""
+    try:
+        yield
+    except _CANNOT_WRITE as exc:
+        log.debug("Did not store %s: %s", record, exc)
+
+
 def _stores_retry_kind(sources: LanceTable) -> bool:
     """Whether a row of *sources* has the held kind that 0.6.90 cannot read."""
     return _HELD_OUT in sources.schema.names and sources.count_rows(_RETRY_KIND) > 0
@@ -1560,6 +1572,8 @@ class Store:
         # Tables whose failed key index refresh was already warned about.
         self._key_index_warned: set[str] = set()
         self._db: LanceDBConnection | None = None
+        # True while 0.6.90 cannot write to the open library: the next write repairs it first.
+        self._repair_owed: bool = False
         # Cache of {filename: ingested_at} rebuilt only when sources
         # mutate; callers (temporal filter) hit it per-query.
         self._source_ingested_cache: dict[str, str] | None = None
@@ -1579,15 +1593,20 @@ class Store:
         """Write lock for index builds: full budget from ingest, short from the read path."""
         return self._write_lock() if blocking else self._write_lock(_READ_LOCK_TIMEOUT)
 
-    def _write_lock(self, timeout: float = LOCK_TIMEOUT) -> AbstractContextManager[None]:
-        """Acquire the write lock keyed on *this* store's data directory.
+    @contextmanager
+    def _write_lock(self, timeout: float = LOCK_TIMEOUT) -> Iterator[None]:
+        """Hold the write lock keyed on *this* store's data directory.
 
         A per-instance ``Lilbee`` writes to its own ``lancedb_dir``; locking the
         global ``cfg`` dir instead would leave those writes uncoordinated across
-        processes.
+        processes. A repair that the open could not write runs before the block; when it
+        fails again, ``LibraryUnlockableError`` refuses the write.
         """
-        self.get_db()  # opens the library, and so migrates it, outside the lock
-        return write_lock(self._config.lancedb_dir, timeout)
+        db = self.get_db()  # opens the library, and so migrates it, outside the lock
+        with write_lock(self._config.lancedb_dir, timeout):
+            if self._repair_owed:
+                self._repair_unlocked(db)
+            yield
 
     def _locations(self) -> SourceLocations:
         """The rule sources are named by: the registry, read again when config.toml changes."""
@@ -1759,7 +1778,8 @@ class Store:
             return []
         stamp = self.chunk_stamp()
         if stamp is None:
-            self._pin_chunk_settings(values)
+            with _left_to_a_later_read("the chunk settings"):
+                self._pin_chunk_settings(values)
             return []
         return sorted(key for key, value in values.items() if key in stamp and stamp[key] != value)
 
@@ -2025,13 +2045,14 @@ class Store:
         if state is None:
             baseline = self._new_baseline(verified=False)
             stored = self._store_canary(meta, baseline) if baseline is not None else None
-            if stored is not None:
+            if stored is None:
+                return None
+            if stored is not meta:
                 log.warning(
                     "The embedding canary check starts now for this index. It has no verified "
                     "baseline: the engine that made the index is not known."
                 )
-                return stored, None
-            return None
+            return stored, None
         if state.trigger == trigger:
             return meta, None
         vectors = self._embed_canaries(probe)
@@ -2064,9 +2085,10 @@ class Store:
     def _store_canary(self, seen: StoreMeta, canary: CanaryState) -> StoreMeta | None:
         """Write *canary* into the meta row, which keeps the identity it already holds.
 
-        Returns the row written, or ``None`` when another writer changed the row since *seen*.
+        Returns the row written, *seen* when the library cannot be written now, or ``None``
+        when another writer changed the row since *seen*.
         """
-        with self._write_lock():
+        with _left_to_a_later_read("the canary check"), self._write_lock():
             meta = self.get_meta()
             if meta is None or meta["updated_at"] != seen["updated_at"]:
                 return None
@@ -2076,6 +2098,7 @@ class Store:
                 canary=canary,
             )
             return self.get_meta()
+        return seen
 
     def embedding_mismatch(self) -> EmbeddingModelMismatchError | None:
         """The verdict a report shows: the embedder name first, then the canary check."""
@@ -2348,8 +2371,40 @@ class Store:
         )
         if self._upgrade_needed(db):
             self._upgrade_library(db)
+        self._repair_owed = _refuses_older_version(db) and not self._repaired_at_open(db)
         self._db = db
         return db
+
+    def _repaired_at_open(self, db: LanceDBConnection) -> bool:
+        """Let 0.6.90 write to *db*; False when the library cannot be written now."""
+        try:
+            with write_lock(self._config.lancedb_dir, _READ_LOCK_TIMEOUT):
+                _admit_older_version(db)
+        except _CANNOT_WRITE as exc:
+            log.warning(
+                "The library at %s is open for reading. The next write updates it first, "
+                "because it cannot be written now: %s",
+                self._config.lancedb_dir,
+                exc,
+            )
+            return False
+        return True
+
+    def _repair_unlocked(self, db: LanceDBConnection) -> None:
+        """Run the repair the open could not write. Caller holds the write lock."""
+        try:
+            _admit_older_version(db)
+        except _CANNOT_WRITE as exc:
+            raise for_client(
+                LibraryUnlockableError(
+                    f"Cannot write to the library at {self._config.lancedb_dir}: {exc}. Make sure "
+                    "that you can write to this folder and that its disk has free space, then try "
+                    "again."
+                ),
+                "Cannot write to the library. Make sure that lilbee can write to its folder and "
+                "that its disk has free space, then try again.",
+            ) from exc
+        self._repair_owed = False
 
     def _upgrade_needed(self, db: LanceDBConnection) -> bool:
         """Whether *db* is keyed by path, keeps the older record files, or keys a row by label."""
@@ -2361,7 +2416,6 @@ class Store:
             _upgrade_pending(db)
             or _held_unmigrated(db, self._config.data_root)
             or _lacks_failed_pages(db)
-            or _refuses_older_version(db)
             or bool(legacy_crawl_files(self._config.data_dir))
             or self._drafts_unkeyed()
         )
