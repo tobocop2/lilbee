@@ -106,7 +106,7 @@ TUI_ENV_KEYS = (
     "TMP",
     "USERNAME",
 )
-# What the TUI draws while a view is still being filled.
+# What the TUI draws while a view is still being filled or its engine still loads.
 LOADING_TEXTS = (
     msg.CATALOG_LOADING,
     msg.CATALOG_LIST_LOADING_MORE,
@@ -116,6 +116,9 @@ LOADING_TEXTS = (
     msg.CHAT_INPUT_RELOADING,
     msg.CHAT_INPUT_ENGINE_LOADING,
     msg.ENGINE_ALMOST_READY,
+    msg.TASKBAR_WARM_LOADING,
+    msg.SYNC_ENGINE_LOAD,
+    msg.IMPORT_STATUS_LOADING,
 )
 # The fixed end of each text, after the spinner frame or the count.
 LOADING_MARKS = tuple(text.rpartition("}")[2].strip() for text in LOADING_TEXTS)

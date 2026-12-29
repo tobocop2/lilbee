@@ -22,6 +22,7 @@ from typing import Any
 import httpx
 import pytest
 
+from lilbee.cli.tui import messages as msg
 from tests._reserved_port import reserved_port
 from tests.e2e import driver
 from tests.e2e.cells import expand
@@ -404,11 +405,35 @@ def test_a_wait_reads_the_settled_screen_and_not_the_first_that_shows_its_text()
     assert terminal.wait_until(lambda screen: "" if "row" in screen else "none", 10) == "row row"
 
 
-@pytest.mark.parametrize("text", driver.LOADING_TEXTS)
-def test_each_loading_text_of_the_product_shows_a_mark(text: str) -> None:
+LOADING_WORD = re.compile(r"\b(re)?loading\b", re.IGNORECASE)
+# The product texts with the word that need no mark, each with its reason.
+NO_LOADING_MARK = {
+    "CHAT_ENGINE_LOADING": "answers a prompt sent while CHAT_INPUT_ENGINE_LOADING, a mark, shows",
+    "FLEET_RELOADING": "answers a prompt sent while CHAT_INPUT_RELOADING, a mark, shows",
+    "COMPAT_MODAL_BODY": "asks about a later download; nothing loads",
+}
+PRODUCT_LOADING_TEXTS = {
+    name: text
+    for name, text in vars(msg).items()
+    if isinstance(text, str) and name.isupper() and LOADING_WORD.search(text)
+}
+
+
+def _marks_in(text: str) -> list[str]:
+    """The loading marks that a product text shows once its fields are filled."""
     shown = re.sub(r"\{\w+\}", "7", text)
-    assert [mark for mark in driver.LOADING_MARKS if mark and mark in shown]
+    return [mark for mark in driver.LOADING_MARKS if mark in shown]
+
+
+@pytest.mark.parametrize("name", sorted(PRODUCT_LOADING_TEXTS))
+def test_each_loading_text_of_the_product_shows_a_mark_or_has_a_reason(name: str) -> None:
+    assert bool(_marks_in(PRODUCT_LOADING_TEXTS[name])) is (name not in NO_LOADING_MARK)
+
+
+def test_the_loading_marks_and_their_exceptions_name_product_texts() -> None:
     assert "" not in driver.LOADING_MARKS
+    assert set(driver.LOADING_TEXTS) <= set(PRODUCT_LOADING_TEXTS.values())
+    assert set(NO_LOADING_MARK) <= set(PRODUCT_LOADING_TEXTS)
 
 
 @pytest.mark.parametrize("mark", driver.LOADING_MARKS)
