@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import os
 import re
 import signal
@@ -17,6 +18,7 @@ import pytest
 from tools.qa.drivers.tui import ConsoleScreen
 
 from conftest import clean_env
+from tests._async_wait import poll_until
 from tests._signals import child_preexec
 
 fcntl = pytest.importorskip("fcntl", reason="Windows has no pty")
@@ -35,6 +37,17 @@ from lilbee.cli.tui import run_tui
 install_engine_lifecycle_hooks()
 mark_interactive_session()
 run_tui()
+"""
+# Raw mode, so that the terminal does not echo the key between the two parts.
+_WRITES_IN_TWO_PARTS = """
+import os
+import sys
+import tty
+
+tty.setraw(0)
+for part in sys.argv[1:]:
+    os.write(1, bytes.fromhex(part))
+    os.read(0, 1)
 """
 _STEP_TIMEOUT_S = 40.0
 _PALETTE = "Search for commands"
@@ -79,6 +92,10 @@ class _XtermModel:
 
     def output(self) -> bytes:
         return b"".join(self._written)
+
+    def text(self) -> str:
+        """Decode the output; a last character that is not whole yet is left out."""
+        return codecs.getincrementaldecoder("utf-8")("replace").decode(self.output())
 
     def meta_sends_escape(self) -> bool:
         """Replay the mode sequences the app wrote: set, reset, save and restore."""
@@ -180,7 +197,7 @@ def test_meta_keys_survive_in_xterm_model(tmp_path: Path) -> None:
             assert terminal.palette_opens(), f"the TUI stopped reading after {data!r}"
             assert terminal.child.poll() is None, f"the TUI exited after {data!r}"
         assert sent[:2] == [b"\x1ba", b"\x1b\r"]
-        shown = terminal.output().decode("utf-8", "replace")
+        shown = terminal.text()
         assert "UnicodeDecodeError" not in shown
         assert _REPLACEMENT_CHARACTER not in shown
     finally:
@@ -188,3 +205,22 @@ def test_meta_keys_survive_in_xterm_model(tmp_path: Path) -> None:
     modes = _MODE_SEQUENCE.findall(terminal.output())
     assert not terminal.meta_sends_escape(), f"the app left ESC-prefixed meta mode on: {modes}"
     assert terminal.child.returncode == 128 + signal.SIGTERM
+
+
+@pytest.mark.parametrize(
+    ("second", "shown"),
+    [(b"\x80", "─"), (b"x", f"{_REPLACEMENT_CHARACTER}x")],
+    ids=["whole", "broken"],
+)
+def test_only_a_broken_character_reads_as_one(second: bytes, shown: str) -> None:
+    first = b"\xe2\x94"
+    parts = [first.hex(), second.hex()]
+    terminal = _XtermModel([sys.executable, "-c", _WRITES_IN_TWO_PARTS, *parts], dict(os.environ))
+    try:
+        assert poll_until(lambda: terminal.output() == first, _STEP_TIMEOUT_S)
+        assert terminal.text() == ""
+        terminal.type(b" ")
+        assert poll_until(lambda: terminal.output() == first + second, _STEP_TIMEOUT_S)
+        assert terminal.text() == shown
+    finally:
+        terminal.stop()
