@@ -642,6 +642,19 @@ bucket_manifest() { git -C "${BATS_TEST_TMPDIR}/bucket.git" show "HEAD:bucket/$1
   [ "$(bucket_manifest lilbee-rc | yq -p json -r .version)" = "0.6.900rc2" ]
 }
 
+@test "a candidate keeps a field that only the bucket's lilbee-rc.json has" {
+  make_bucket
+  publish_scoop v0.6.900rc1
+  local edit="${BATS_TEST_TMPDIR}/edit"
+  git clone -q "${BATS_TEST_TMPDIR}/bucket.git" "${edit}"
+  yq -i -p json -o json '.notes = "bucket only"' "${edit}/bucket/lilbee-rc.json"
+  git -C "${edit}" -c user.name=t -c user.email=t@t commit -q -m note bucket/lilbee-rc.json
+  git -C "${edit}" push -q origin main
+  publish_scoop v0.6.900rc2
+  [ "$(bucket_manifest lilbee-rc | yq -p json -r .version)" = "0.6.900rc2" ]
+  [ "$(bucket_manifest lilbee-rc | yq -p json -r .notes)" = "bucket only" ]
+}
+
 @test "a stable run writes the stable manifests and leaves lilbee-rc.json alone" {
   make_bucket
   publish_scoop v0.6.900rc1
@@ -659,6 +672,8 @@ bucket_manifest() { git -C "${BATS_TEST_TMPDIR}/bucket.git" show "HEAD:bucket/$1
   run yq -r "${step} | .with.command" "${wf}"
   [ "$output" = "$(yq -p json -r '.bin[0][1]' "${REPO_ROOT}/packaging/scoop/lilbee-rc.json")" ]
   [ "$output" = "lilbee-rc" ]
+  run yq -r "${step} | .with[\"expected-version\"]" "${wf}"
+  [ "$output" = 'lilbee ${{ needs.resolve.outputs.version }}' ]
   # A stable install keeps the action's default command.
   run yq -r '.inputs.command.default' "${REPO_ROOT}/.github/actions/validate-scoop-install/action.yml"
   [ "$output" = "lilbee" ]

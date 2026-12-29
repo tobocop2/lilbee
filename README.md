@@ -59,7 +59,7 @@ It is private. Your files, the index and your questions stay on your machine. No
 
 > **Beta software.** lilbee is in **active beta**. Every PyPI release is a pre-release, so `pip` needs `--pre` and `uv` needs `--prerelease=allow`. Commands and on-disk formats can change between betas. Bug reports are very welcome; that's the whole point of the beta. Latest beta: [lilbee on PyPI](https://pypi.org/project/lilbee/).
 
-> **Help test the next release.** Release candidates for 0.6.900 are in progress. PyPI, Homebrew and the other install channels still give you the beta. If you want to help, download the newest candidate from the [releases page](https://github.com/tobocop2/lilbee/releases), where it carries the "Pre-release" label, or on Windows run `scoop install lilbee-rc` from the Scoop bucket. Its notes say what is new and what does not work yet. Keep a copy of your library first, and [report what breaks](https://github.com/tobocop2/lilbee/issues).
+> **Help test the next release.** Release candidates for 0.6.900 are in progress. PyPI, Homebrew and the other install channels still give you the beta. If you want to help, download the newest candidate from the [releases page](https://github.com/tobocop2/lilbee/releases), where it carries the "Pre-release" label, or on Windows [install it with Scoop](docs/install.md#test-a-release-candidate). Its notes say what is new and what does not work yet. Keep a copy of your library first, and [report what breaks](https://github.com/tobocop2/lilbee/issues).
 
 ## Why lilbee
 
