@@ -70,6 +70,24 @@ passed() {
   [ "${lines[-1]}" = "ci_passed=false" ]
 }
 
+@test "a run that ran a test shard and skipped lint does not pass" {
+  runs 7:success
+  jobs 7 changes:success lint:skipped "test-shard (ubuntu-latest, 3.12, 1)":success ci-result:success
+  run passed
+  [ "$status" -eq 0 ]
+  [ "${lines[-1]}" = "ci_passed=false" ]
+}
+
+@test "a run with no successful test shard does not pass" {
+  local conclusion
+  runs 7:success
+  for conclusion in failure skipped cancelled; do
+    jobs 7 changes:success lint:success "test-shard (ubuntu-latest, 3.12, 1)":"${conclusion}" ci-result:success
+    run passed
+    [ "${lines[-1]}" = "ci_passed=false" ] || { echo "${conclusion}: ${output}" >&2; return 1; }
+  done
+}
+
 @test "a skipped run beside a tested one still passes" {
   runs 7:success 8:success
   jobs 7 changes:success lint:skipped ci-result:success
