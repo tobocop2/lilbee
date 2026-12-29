@@ -103,14 +103,32 @@ def _readers() -> set[str]:
     return {p.relative_to(ROOT).as_posix() for p in found if p.name.startswith("test_")}
 
 
-@pytest.mark.skipif(
+_needs_make = pytest.mark.skipif(
     sys.platform == "win32" or shutil.which("make") is None,
     reason="the recipe searches with grep and only runs on Linux",
 )
-def test_a_workflow_change_runs_every_test_that_reads_the_folder() -> None:
+
+
+def _workflow_tests_commands() -> list[str]:
     command = ["make", "-n", "test-workflows"]
     shown = subprocess.run(command, cwd=ROOT, capture_output=True, encoding="utf-8", check=True)
-    selected = {word for word in shown.stdout.split() if word.endswith(".py")}
+    return shown.stdout.splitlines()
+
+
+def test_the_workflow_tests_job_runs_the_recipe() -> None:
+    steps = _jobs()["workflow-tests"]["steps"]
+    (step,) = [s for s in steps if s.get("run") == "make test-workflows"]
+    assert not {"if", "continue-on-error"} & set(step)
+
+
+@_needs_make
+def test_the_workflow_tests_recipe_starts_pytest() -> None:
+    assert any(line.startswith("uv run pytest ") for line in _workflow_tests_commands())
+
+
+@_needs_make
+def test_a_workflow_change_runs_every_test_that_reads_the_folder() -> None:
+    selected = {w for line in _workflow_tests_commands() for w in line.split() if w.endswith(".py")}
     readers = _readers()
     assert "tests/test_ci_draft_gate.py" in readers
     assert readers - selected == set()
