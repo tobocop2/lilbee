@@ -46,7 +46,7 @@ def export_cmd(
 ) -> None:
     """Write a per-page {source, page, text} dataset (drops vectors)."""
     apply_overrides(data_dir=data_dir, use_global=use_global)
-    from lilbee.app.dataset import DatasetError, export_to_path
+    from lilbee.app.dataset import DatasetError, export_failure_text, export_to_path
 
     try:
         with sigint_cancel() as cancel:
@@ -57,7 +57,7 @@ def export_cmd(
     except (TaskCancelledError, asyncio.CancelledError):
         exit_interrupted("Export cancelled; the partial file was removed.")
     except (DatasetError, OSError) as exc:  # OSError: output path unwritable or library unreadable
-        fail(str(exc))
+        fail(export_failure_text(exc))
 
     if cfg.json_mode:
         json_output(summary.model_dump())

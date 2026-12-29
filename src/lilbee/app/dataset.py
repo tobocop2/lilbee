@@ -40,6 +40,16 @@ class DatasetError(Exception):
     """User-facing export/import failure surfaces render as-is."""
 
 
+def export_failure_text(exc: DatasetError | OSError) -> str:
+    """The words of a failed export, with the path as the user writes it.
+
+    The text of an ``OSError`` holds the repr of its path, which doubles each backslash.
+    """
+    if isinstance(exc, OSError) and exc.filename is not None:
+        return f"{exc.strerror}: {exc.filename}"
+    return str(exc)
+
+
 class ExportSummary(BaseModel):
     """Result of a path-based export."""
 

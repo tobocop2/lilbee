@@ -14,12 +14,15 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import pytest
 from typer.testing import CliRunner
 
 import lilbee.app.services as svc_mod
+from lilbee.app import dataset as dataset_mod
 from lilbee.cli import app
+from lilbee.cli.tui.screens import chat as chat_mod
 from lilbee.core.config import cfg
 from lilbee.data import export as export_mod
 from lilbee.data.export import DatasetFormat, load_page_dataset
@@ -444,6 +447,43 @@ class TestAFailedMcpExport:
         else:
             assert names == []
         assert os.listdir(exports) == []
+
+
+class TestTheWordsOfAFailedExport:
+    """Each surface shows the path as the user writes it, also one with backslashes."""
+
+    _PATH = "C:\\Users\\reader\\exports"
+    _WORDS = f"Access is denied: {_PATH}"
+
+    def _refuse(self, *_args: object, **_kwargs: object) -> None:
+        raise PermissionError(errno.EACCES, "Access is denied", self._PATH)
+
+    def test_an_agent_reads_the_plain_path(self, monkeypatch):
+        monkeypatch.setattr(dataset_mod, "export_to_new_file", self._refuse)
+        assert export_dataset("pages.parquet")["error"] == self._WORDS
+
+    def test_the_command_prints_the_plain_path(self, monkeypatch):
+        monkeypatch.setattr(dataset_mod, "export_to_path", self._refuse)
+        result = CliRunner().invoke(app, ["--json", "export", "pages.parquet"])
+        assert result.exit_code == 1
+        assert json.loads(result.output)["error"] == self._WORDS
+
+    def test_the_chat_shows_the_plain_path(self, monkeypatch):
+        monkeypatch.setattr(dataset_mod, "export_to_path", self._refuse)
+
+        def run_now(_node: object, call: Callable[..., None], *args: Any, **kwargs: Any) -> None:
+            call(*args, **kwargs)
+
+        monkeypatch.setattr(chat_mod, "call_from_thread", run_now)
+        screen = mock.Mock(spec=chat_mod.ChatScreen)
+        with pytest.raises(RuntimeError) as caught:
+            chat_mod.ChatScreen._do_export(screen, "pages.parquet", mock.Mock())
+        assert str(caught.value) == self._WORDS
+        screen.notify.assert_called_once_with(self._WORDS, severity="error")
+
+    def test_a_failure_that_names_no_path_keeps_its_text(self):
+        failure = OSError(errno.ENOSPC, "No space left on device")
+        assert dataset_mod.export_failure_text(failure) == str(failure)
 
 
 class TestACliExport:

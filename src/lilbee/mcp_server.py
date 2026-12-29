@@ -1118,12 +1118,12 @@ def export_dataset(output: str, fmt: str = "", source: str = "") -> dict[str, An
 
     ``output``: new .parquet/.jsonl file name, not a path; ``source`` limits to one file.
     """
-    from lilbee.app.dataset import DatasetError, export_to_new_file
+    from lilbee.app.dataset import DatasetError, export_failure_text, export_to_new_file
 
     try:
         summary = export_to_new_file(output, fmt, source or None, cancel=_caller_cancelled())
     except (DatasetError, OSError) as exc:  # OSError: folder unwritable or library unreadable
-        return _failure(exc)
+        return _error(export_failure_text(exc))
     return summary.model_dump()
 
 

@@ -1589,7 +1589,7 @@ class ChatScreen(Screen[None]):
 
     def _do_export(self, raw_path: str, reporter: ProgressReporter) -> None:
         """Export body. Runs on the task worker thread."""
-        from lilbee.app.dataset import DatasetError, export_to_path
+        from lilbee.app.dataset import DatasetError, export_failure_text, export_to_path
 
         output = Path(raw_path).expanduser()
         reporter.update(0, msg.EXPORT_STATUS_RUNNING, indeterminate=True)
@@ -1597,8 +1597,9 @@ class ChatScreen(Screen[None]):
             summary = export_to_path(output, "", None)
         # OSError: output path unwritable or library unreadable
         except (DatasetError, OSError) as exc:
-            call_from_thread(self, self.notify, str(exc), severity="error")
-            raise RuntimeError(str(exc)) from exc
+            reason = export_failure_text(exc)
+            call_from_thread(self, self.notify, reason, severity="error")
+            raise RuntimeError(reason) from exc
         call_from_thread(
             self,
             self.notify,
