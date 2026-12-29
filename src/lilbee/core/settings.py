@@ -14,11 +14,11 @@ from typing import Any, TypeVar
 import tomlkit
 from tomlkit.exceptions import TOMLKitError
 
-from lilbee.config_meta import MODEL_ROLE_FIELDS, WRITABLE_CONFIG_FIELDS
+from lilbee.config_meta import MODEL_ROLE_FIELDS, SETTABLE_FROM, WRITABLE_CONFIG_FIELDS
 from lilbee.core.config import CONFIG_FILE_NAME, Config, cfg
 from lilbee.core.config import resolve as resolve_mod
 from lilbee.core.config.defaults import SKIP_TOML_ENV
-from lilbee.core.config.enums import SettingSource
+from lilbee.core.config.enums import SettingCaller, SettingSource
 from lilbee.core.config.load_warnings import warn_on_load
 from lilbee.core.config.model import (
     forget_set_fields,
@@ -32,6 +32,7 @@ from lilbee.core.config.resolve import (
     PROFILE_VALUES_KEY,
     ROOT_DERIVED_FIELDS,
     Resolved,
+    SettingLayers,
     builtin_value,
     read_layers,
     resolve,
@@ -372,10 +373,82 @@ def _assign_resolved(
     return assigned
 
 
+class _RootCallers:
+    """Who made this process enter each data root; a root without a record is a person's."""
+
+    def __init__(self) -> None:
+        self._callers: dict[Path, SettingCaller] = {}
+        self._lock = threading.Lock()
+
+    def record(self, root: Path, caller: SettingCaller) -> None:
+        with self._lock:
+            self._callers[root] = caller
+
+    def of(self, root: Path) -> SettingCaller:
+        with self._lock:
+            return self._callers.get(root, SettingCaller.HOST)
+
+
+_root_callers = _RootCallers()
+
+
+def restrict_root(root: Path, caller: SettingCaller) -> None:
+    """Leave out of every later read of *root*'s config.toml what *caller* cannot set.
+
+    Call it before cfg enters *root*: a read on another thread can follow at once.
+    """
+    _root_callers.record(root, caller)
+
+
+def root_caller(root: Path) -> SettingCaller:
+    """The caller whose rights a read of *root*'s config.toml has."""
+    return _root_callers.of(root)
+
+
+def withheld_keys(root: Path) -> frozenset[str]:
+    """The settings that this process does not take from *root*'s config.toml."""
+    caller = root_caller(root)
+    return frozenset(key for key, least in SETTABLE_FROM.items() if caller < least)
+
+
+def session_layers(root: Path, data: Mapping[str, Any] | None = None) -> SettingLayers:
+    """The setting layers of *root* without the values that this process does not take."""
+    layers = read_layers(root, data)
+    withheld = withheld_keys(root)
+    return replace(layers, user={key: layers.user[key] for key in layers.user.keys() - withheld})
+
+
+def _keeps_its_value(key: str, entry: Resolved, withheld: frozenset[str]) -> bool:
+    """Whether cfg keeps its value of *key*; a variable of the environment is a person's."""
+    return key in withheld and entry.source is not SettingSource.ENV
+
+
 def sync_from_resolver(config: Config, keys: Iterable[str]) -> None:
-    """Set each of *keys* on *config* to the value the resolver gives under its data root."""
+    """Set each of *keys* on *config* to the value the resolver gives under its data root.
+
+    A setting that this process does not take from that root keeps its value.
+    """
     root = config.data_root
-    _assign_resolved(config, resolve_all(read_layers(root)), keys, root)
+    withheld = withheld_keys(root)
+    resolved = resolve_all(session_layers(root))
+    taken = [key for key in keys if not _keeps_its_value(key, resolved[key], withheld)]
+    _assign_resolved(config, resolved, taken, root)
+
+
+def take_registry(config: Config, labels: Iterable[str]) -> None:
+    """Set on *config* the source registry after a write to its config.toml.
+
+    Where this process does not take the registry from the file, *config* takes the
+    roots in *labels* and keeps each root it has that the file still names.
+    """
+    root = config.data_root
+    if "linked_roots" not in withheld_keys(root):
+        sync_from_resolver(config, ["linked_roots"])
+        return
+    stored = load(root).get("linked_roots") or {}
+    named = {label: stored[label] for label in labels if label in stored}
+    kept = {label: at for label, at in config.linked_roots.items() if label in stored}
+    config.linked_roots = {**kept, **named}
 
 
 def _overlay_file(root: Path) -> Path | None:
@@ -402,11 +475,18 @@ def _stamp_of(path: Path) -> tuple[int, int, int] | None:
 
 
 class PersistedValues(dict[str, Any]):
-    """The value an overlay sets on each key; ``set_keys`` names the ones a layer sets."""
+    """The value an overlay sets on each key.
 
-    def __init__(self, values: Mapping[str, Any], set_keys: Iterable[str]) -> None:
+    ``set_keys`` names the ones a layer sets, and ``ignored`` the settings the file sets
+    that this process does not take from it.
+    """
+
+    def __init__(
+        self, values: Mapping[str, Any], set_keys: Iterable[str], ignored: Iterable[str] = ()
+    ) -> None:
         super().__init__(values)
         self.set_keys = frozenset(set_keys)
+        self.ignored = frozenset(ignored)
 
 
 @dataclass(frozen=True)
@@ -451,7 +531,7 @@ def forget_reset_fields(keys: Iterable[str]) -> None:
     )
 
 
-def overlay_persisted_settings(root: Path) -> None:
+def overlay_persisted_settings(root: Path) -> frozenset[str]:
     """Set every overlayable key on cfg to its resolved value under ``root``.
 
     A value in ``<root>/config.toml`` that Config refuses is left out with a warning
@@ -461,7 +541,8 @@ def overlay_persisted_settings(root: Path) -> None:
     model cfg holds, so entering a fresh root leaves it usable. A root
     without the file resolves as a root with an empty one, and
     ``LILBEE_SKIP_TOML_CONFIG=1`` disables the overlay. The file is read once, under
-    the lock a writer takes, and ``last_overlay`` returns that reading.
+    the lock a writer takes, and ``last_overlay`` returns that reading. Returns the
+    settings the file sets that ``restrict_root`` leaves out.
     """
     stamp, values = read_persisted(root)
     for key, value in (values or {}).items():
@@ -469,6 +550,7 @@ def overlay_persisted_settings(root: Path) -> None:
     forget_reset_fields(values or {})
     reading = values if values is not None else PersistedValues({}, ())
     _last_overlay.record(OverlayReading(root, stamp, reading))
+    return reading.ignored
 
 
 def last_overlay(root: Path) -> OverlayReading | None:
@@ -480,7 +562,8 @@ def persisted_values(root: Path) -> PersistedValues | None:
     """The value the overlay of *root* sets on each key, as cfg holds it.
 
     A key the overlay leaves alone is absent: a value Config refuses, a root-derived
-    path at its built-in, and a model role at its built-in. None under the skip switch
+    path at its built-in, a model role at its built-in, and a setting that
+    ``restrict_root`` leaves out. None under the skip switch
     or when the file does not parse, because the overlay then changes nothing.
     """
     if os.environ.get(SKIP_TOML_ENV) == "1":
@@ -497,7 +580,9 @@ def persisted_values(root: Path) -> PersistedValues | None:
             return None
         data = table
         accepted = source.accept(table)
-    layers = read_layers(root, data)
+    withheld = withheld_keys(root)
+    ignored = {key for key in withheld if data.get(key)}
+    layers = session_layers(root, data)
     refused = (layers.user.keys() - accepted.keys()) | layers.refused_user
     resolved = resolve_all(
         replace(layers, user={key: layers.user[key] for key in layers.user.keys() - refused})
@@ -506,12 +591,14 @@ def persisted_values(root: Path) -> PersistedValues | None:
         key
         for key in sorted((set(WRITABLE_CONFIG_FIELDS) | MODEL_ROLE_FIELDS) - refused)
         if not (key in HELD_AT_BUILT_IN and resolved[key].source is SettingSource.BUILT_IN)
+        and not _keeps_its_value(key, resolved[key], withheld)
     ]
     trial = cfg.model_copy()
     assigned = _assign_resolved(trial, resolved, keys, root)
     return PersistedValues(
         {key: getattr(trial, key) for key in assigned},
         (key for key in assigned if resolved[key].source is not SettingSource.BUILT_IN),
+        ignored,
     )
 
 
@@ -693,11 +780,12 @@ def fresh_registry_pinned(config: Config) -> Generator[None, None, None]:
 def _read_roots(config: Config, accept: Callable[[Any], None]) -> None:
     """Pass *accept* the registry config.toml holds, None without one, under a writer's lock.
 
+    A registry that ``restrict_root`` leaves out counts as none.
     *accept* runs inside the lock, so a writer cannot change the file between the read
     and the assignment.
     """
     path = _overlay_file(config.data_root)
-    if path is None:
+    if path is None or "linked_roots" in withheld_keys(config.data_root):
         accept(None)
         return
     with _config_read_lock(config.data_root):

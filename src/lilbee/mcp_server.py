@@ -86,6 +86,7 @@ from lilbee.app.settings import (
     config_write_failure_message,
     fill_empty_chat_model,
     get_setting,
+    ignored_settings_warning,
     index_drift_warning,
     list_settings,
     provider_reset_refused_message,
@@ -101,7 +102,11 @@ from lilbee.core.config.keys import PROVIDER_SWITCHING_KEYS
 from lilbee.core.health_warnings import HealthWarning, warnings_payload
 from lilbee.core.profile_files import ProfileFolder, ProfileStore, ProfileValidation
 from lilbee.core.security import FileLockUnavailableError
-from lilbee.core.settings import ReadOnlyConfigError, overlay_persisted_settings
+from lilbee.core.settings import (
+    ReadOnlyConfigError,
+    overlay_persisted_settings,
+    restrict_root,
+)
 from lilbee.core.system import LOCAL_ROOT_DIRNAME, canonical_data_root
 from lilbee.crawler import (
     crawler_available,
@@ -901,15 +906,23 @@ def init(path: str = "") -> dict[str, Any]:
     # Switch MCP session to this project's KB. Overlay any persisted
     # config.toml so per-vault model / generation settings take effect,
     # matching the CLI's --data-dir behaviour. The environment stays as it
-    # is: a request thread must not write it.
+    # is: a request thread must not write it. The file gives this session only
+    # what an agent can set.
+    restrict_root(base, SettingCaller.AGENT)
+    if base != cfg.data_root:
+        cfg.linked_roots = {}  # the linked folders belong to the library that the session leaves
     cfg.data_root = base
     cfg.documents_dir = root / "documents"
     cfg.data_dir = root / "data"
     cfg.lancedb_dir = root / "data" / "lancedb"
-    overlay_persisted_settings(base)
+    ignored = overlay_persisted_settings(base)
     app_services.reset_services()
 
-    return {"command": "init", "path": str(root), "created": created}
+    result: dict[str, Any] = {"command": "init", "path": str(root), "created": created}
+    warning = ignored_settings_warning(base, ignored)
+    if warning is not None:
+        result["warning"] = warning
+    return result
 
 
 @_tool

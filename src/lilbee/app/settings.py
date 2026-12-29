@@ -10,6 +10,7 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
@@ -252,7 +253,7 @@ def _setting_help(key: str, definition: SettingDef | None) -> str:
 
 def setting_sources() -> dict[str, SettingSource]:
     """The source of every Config field's effective value, from one read of config.toml."""
-    return _sources(read_layers(cfg.data_root), cfg)
+    return _sources(persistent_settings.session_layers(cfg.data_root), cfg)
 
 
 def _sources(layers: SettingLayers, live: Config) -> dict[str, SettingSource]:
@@ -320,7 +321,7 @@ def _parse_group(group: SettingGroup | str) -> SettingGroup:
 
 def list_settings(group: SettingGroup | str | None = None) -> list[SettingInfo]:
     """List every writable non-secret setting, optionally filtered by group (case-insensitive)."""
-    layers = read_layers(cfg.data_root)
+    layers = persistent_settings.session_layers(cfg.data_root)
     sources = _sources(layers, cfg)
     infos = [_setting_info(key, layers, sources[key]) for key in _public_writable_keys()]
     if group is not None:
@@ -335,7 +336,7 @@ def get_setting(key: str) -> SettingInfo:
         raise ValueError(f"Unknown or read-only setting: {key}")
     if _is_write_only(key):
         raise ValueError(f"Setting '{key}' is write-only and cannot be read back")
-    layers = read_layers(cfg.data_root)
+    layers = persistent_settings.session_layers(cfg.data_root)
     return _setting_info(key, layers, _sources(layers, cfg)[key])
 
 
@@ -862,6 +863,23 @@ def _refuse_model_roles(keys: Iterable[str]) -> None:
         )
 
 
+def _person_way(key: str) -> str:
+    """The command line with which a person changes *key*."""
+    return "lilbee add" if key == "linked_roots" else "lilbee settings set <setting>"
+
+
+def ignored_settings_warning(folder: Path, keys: Collection[str]) -> str | None:
+    """What to tell an agent whose session leaves out *keys* of the config.toml in *folder*."""
+    if not keys:
+        return None
+    ways = " and ".join(f"'{way}'" for way in sorted({_person_way(key) for key in keys}))
+    return (
+        f"This session ignores these settings of {folder / CONFIG_FILE_NAME}, because an agent "
+        f"cannot change them: {', '.join(sorted(keys))}. A person sets them with {ways} in "
+        f"{folder}, and starts the MCP server in that folder."
+    )
+
+
 def _refuse_caller(keys: Iterable[str], caller: SettingCaller) -> None:
     """Refuse a setting that *caller* cannot change, and name where a person changes it."""
     for key in keys:
@@ -1342,12 +1360,14 @@ class ConfigReading:
 
     ``values`` is what the startup overlay sets from the file, by key. ``held`` is the
     value a held key takes when the file stops setting it, as at startup: a folder
-    derived from the data root, or the model cfg held when the TUI started.
+    derived from the data root, or the model cfg held when the TUI started. ``library``
+    is the data root of the file and the caller whose rights the read had.
     """
 
     stamp: tuple[int, int, int] | None
     values: persistent_settings.PersistedValues
     held: Mapping[str, Any]
+    library: tuple[Path, SettingCaller]
 
 
 # The source registry has its own reader, which a running sync's hold on it stops.
@@ -1357,12 +1377,17 @@ _ABSENT = object()
 _SET_MARK_KEYS = frozenset({"chunk_size"})
 
 
+def _open_library() -> tuple[Path, SettingCaller]:
+    """The data root cfg has now and the caller whose rights a read of its file has."""
+    return cfg.data_root, persistent_settings.root_caller(cfg.data_root)
+
+
 def read_config_state() -> ConfigReading:
     """Read config.toml under cfg's data root the way startup does, in one locked read."""
     stamp, values = persistent_settings.read_persisted(cfg.data_root)
     if values is None:
         values = persistent_settings.PersistedValues({}, ())
-    return ConfigReading(stamp, values, _held_values())
+    return ConfigReading(stamp, values, _held_values(), _open_library())
 
 
 def start_config_reading() -> ConfigReading:
@@ -1375,7 +1400,7 @@ def start_config_reading() -> ConfigReading:
     loaded = persistent_settings.last_overlay(cfg.data_root)
     if loaded is None:
         return read_config_state()
-    return ConfigReading(loaded.stamp, loaded.values, _held_values())
+    return ConfigReading(loaded.stamp, loaded.values, _held_values(), _open_library())
 
 
 def _held_values() -> dict[str, Any]:
@@ -1418,8 +1443,11 @@ def adopt_external_changes(
     warning says the process takes it at its next start. With *reset_providers* False a
     provider switch leaves the fleet running: the caller stops it with
     ``reset_for_provider_switch`` once the lock it holds around this call is free.
+    A *last* of another library is replaced by the reading cfg was loaded from.
     Returns the new reading and the update result, or None when no key changed.
     """
+    if last.library != _open_library():
+        last = start_config_reading()
     roots_changed = _registry_refreshed()
     if persistent_settings.overlay_stamp(cfg.data_root) == last.stamp and not roots_changed:
         return last, None

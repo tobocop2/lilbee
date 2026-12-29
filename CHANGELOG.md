@@ -4,6 +4,8 @@
 
 An agent can no longer change a setting that names a folder, a program or an address over MCP: `documents_dir`, `vault_base`, `linked_roots`, `llama_server_path`, `crawl_browser_extra_args`, `crawl_login_host`, `ollama_base_url`, `lm_studio_base_url` and `release_check_url`. You change them in the terminal app, with `lilbee settings set` or in `config.toml`. `lilbee add` and `lilbee remove` still maintain `linked_roots`, and the HTTP API no longer changes it.
 
+When an agent opens a folder with `lilbee_init`, its session no longer takes these settings from the `config.toml` of that folder, neither at once nor when the file changes later. The session keeps its values, the other settings of the folder apply, and the answer names the ignored ones in `warning`. If you start lilbee on the folder yourself, all its settings apply as before.
+
 The HTTP API no longer changes `llama_server_path` and `crawl_browser_extra_args`, so the Obsidian plugin no longer shows them. Set them on the computer that runs lilbee, in the terminal app, with `lilbee settings set` or in `config.toml`.
 
 `Lilbee.close()` during a sync now stops the sync, which raises `lilbee.InstanceClosedError`, and waits for it to end. A closed instance refuses to sync. Before, the sync went on with a released engine and failed its files.

@@ -56,6 +56,8 @@ The TUI marks an override with a pill on the setting's row: `set by you` for a `
 
 An agent changes settings over MCP on its own, with no person in between. So a setting that names a folder, a program or an address takes no change over MCP: `documents_dir`, `vault_base`, `linked_roots`, `llama_server_path`, `crawl_browser_extra_args`, `crawl_login_host`, `ollama_base_url`, `lm_studio_base_url` and `release_check_url`. `lilbee_settings_set` and `lilbee_settings_reset` refuse the whole call when it holds one of them, and the error says where a person changes it. An agent can still read the ones that `lilbee_settings_list` shows.
 
+`lilbee_init` opens the folder that an agent names. The session then takes the `config.toml` of that folder without these nine settings, and also later, when the file changes. It keeps its own values, `documents_dir` is the documents folder of the opened library, and the linked folders of the file are not opened. An environment variable that you set still applies. The `warning` of the answer names each ignored setting. If you start lilbee on that folder yourself, every setting of the file applies.
+
 `PATCH /api/config` and `POST /api/config/reset` refuse three of them. `llama_server_path` and `crawl_browser_extra_args` decide which program lilbee starts, so a person sets them at the computer that runs lilbee: in the TUI, with `lilbee settings set`, in the config file or in the environment. `lilbee add` and `lilbee remove` maintain `linked_roots`.
 
 ## Three rules that apply only over MCP

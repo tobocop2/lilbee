@@ -275,17 +275,17 @@ def register_sources(paths: list[Path], *, force: bool = False) -> RegisterResul
 
     def _mutate(
         persisted: dict[str, str] | None,
-    ) -> tuple[dict[str, str], tuple[RegisterResult, dict[str, str]]]:
+    ) -> tuple[dict[str, str], tuple[RegisterResult, dict[str, str], dict[str, str]]]:
         # Read the registry from config.toml INSIDE the lock (not the possibly
         # stale in-memory copy) so two processes registering roots concurrently
         # cannot lose each other's entry.
         before = dict(persisted or {})
         roots = dict(before)
         result = _classify(paths, roots, docs_resolved, force=force)
-        return roots, (result, before)
+        return roots, (result, before, roots)
 
-    result, before = settings.mutate_value(config.data_root, "linked_roots", _mutate)
-    settings.sync_from_resolver(config, ["linked_roots"])
+    result, before, after = settings.mutate_value(config.data_root, "linked_roots", _mutate)
+    settings.take_registry(config, _labels_at(paths, after))
     if result.registered:
         _follow_registered(before, result)
     names = SourceLocations(config.linked_roots)
@@ -294,6 +294,16 @@ def register_sources(paths: list[Path], *, force: bool = False) -> RegisterResul
         show_current_paths_in_wiki()
     unmark_sources_under(paths, spared=[*taken, *_kept_sources(result)])
     return result
+
+
+def _labels_at(paths: Iterable[Path], roots: dict[str, str]) -> Iterator[str]:
+    """The label of each of *roots* whose folder or file is one of *paths*.
+
+    The disk is asked only when a caller reads a label.
+    """
+    spelling = DiskSpelling()
+    named = {spelling.of(path) for path in paths}
+    yield from (label for label, target in roots.items() if spelling.of(Path(target)) in named)
 
 
 def _follow_registered(before: dict[str, str], result: RegisterResult) -> None:
@@ -454,9 +464,11 @@ def unregister_roots(names: Iterable[str]) -> list[str]:
     ``add`` registers a source root; removing it by its label drops the registry
     entry so discovery stops finding its files, which then need no held-out record.
     The source bytes on disk are never touched. Nested names (``corpus/a.txt``)
-    are not roots and are left alone.
+    are not roots and are left alone, as is a root of config.toml that this
+    process does not take from it.
     """
     config = active_config()
+    withheld = "linked_roots" in settings.withheld_keys(config.data_root)
     labels = list(names)
     removed: list[str] = []
     if not labels:
@@ -464,16 +476,17 @@ def unregister_roots(names: Iterable[str]) -> list[str]:
 
     def _mutate(persisted: dict[str, str] | None) -> tuple[dict[str, str], list[str]]:
         roots = dict(persisted or {})
+        known = set(config.linked_roots if withheld else roots)
         for name in labels:
             label = name.strip("/")
-            if "/" in label or label not in roots:
+            if "/" in label or label not in roots or label not in known:
                 continue
             del roots[label]
             removed.append(label)
         return roots, removed
 
     result = settings.mutate_value(config.data_root, "linked_roots", _mutate)
-    settings.sync_from_resolver(config, ["linked_roots"])
+    settings.take_registry(config, ())
     return result
 
 
@@ -667,16 +680,16 @@ def restore_absorbed(registration: RegisterResult, parents: list[str], swapped: 
     if not back:
         return
 
-    def _mutate(persisted: dict[str, str] | None) -> tuple[dict[str, str], None]:
+    def _mutate(persisted: dict[str, str] | None) -> tuple[dict[str, str], list[str]]:
         roots = dict(persisted or {})
-        roots.update(
-            (child, path) for child, path in back.items() if child not in roots or child in swapped
-        )
-        return roots, None
+        restored = {
+            child: path for child, path in back.items() if child not in roots or child in swapped
+        }
+        return {**roots, **restored}, list(restored)
 
     config = active_config()
-    settings.mutate_value(config.data_root, "linked_roots", _mutate)
-    settings.sync_from_resolver(config, ["linked_roots"])
+    restored = settings.mutate_value(config.data_root, "linked_roots", _mutate)
+    settings.take_registry(config, restored)
     show_current_paths_in_wiki()
 
 

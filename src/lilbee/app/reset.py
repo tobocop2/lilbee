@@ -70,7 +70,7 @@ def perform_reset() -> ResetResult:
         # config lock that cannot be taken then refuses the reset before it
         # deletes anything.
         settings.delete_value(cfg.data_root, "linked_roots")
-        settings.sync_from_resolver(cfg, ["linked_roots"])
+        settings.take_registry(cfg, ())
         deleted_docs = _clear_dir(cfg.documents_dir, skipped)
         deleted_data = _clear_dir(cfg.data_dir, skipped)
         # The held-out record files of an older lilbee sit at data_root too; left

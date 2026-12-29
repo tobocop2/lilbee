@@ -38,6 +38,9 @@ program or an address: `documents_dir`, `vault_base`, `linked_roots`, `llama_ser
 `release_check_url`. One of them in a call refuses the whole call. The error names the
 command. Give that command to the user. Do not run it or edit `config.toml` yourself.
 
+`lilbee_init` ignores these settings in the `config.toml` of the folder. If its answer has
+a `warning`, show it to the user.
+
 ## Profiles
 
 A profile is a named bundle of settings for a kind of library. The profile tools appear
