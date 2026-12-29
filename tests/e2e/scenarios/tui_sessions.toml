@@ -103,7 +103,8 @@ screen_contains = ["Filter conversations…", "● hello there"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["C-n"]
-until_gone = "↵ resume"
+until_gone = "Filter conversations…"
+wait_for = "Qwen3 0.6B"
 [scenario.steps.expect]
 screen_contains = ["Qwen3 0.6B"]
 screen_not_contains = ["↵ resume", "scripted chat server: not a wiki page prompt"]
@@ -118,7 +119,8 @@ screen_contains = ["Filter conversations…", "hello there", "Lighthouse keeper"
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
-until_gone = "↵ resume"
+until_gone = "Filter conversations…"
+wait_for = "Qwen3 0.6B"
 [scenario.steps.expect]
 screen_contains = ["Qwen3 0.6B"]
 screen_not_contains = ["↵ resume"]
