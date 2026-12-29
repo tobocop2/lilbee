@@ -97,6 +97,8 @@ HOME_VARIABLES = ("HOME", "USERPROFILE", "XDG_DATA_HOME", "LOCALAPPDATA")
 REAL_HOME_ENVIRONMENT = {name: os.environ.get(name) for name in HOME_VARIABLES}
 _SESSION_SCRATCH = pytest.StashKey[tempfile.TemporaryDirectory[str]]()
 _PACKAGE_PROFILES_STATE = pytest.StashKey[dict[str, bytes]]()
+# The real class, captured before any test can patch it.
+_TIMER_CLASS = threading.Timer
 
 
 def _patch_executor_daemon_threads() -> None:
@@ -293,11 +295,26 @@ def _record_factory_stays_in_the_test():
     log_redaction._printers.installed = installed
 
 
+def collector_restore_timers() -> list[threading.Timer]:
+    """The live timers of the startup gate that put the collector thresholds back."""
+    # isinstance: a live thread can be of any class.
+    timers = [thread for thread in threading.enumerate() if isinstance(thread, _TIMER_CLASS)]
+    return [timer for timer in timers if timer.function is gc.set_threshold]
+
+
+def end_collector_restore_timers() -> None:
+    """End each restore timer, so that none changes the thresholds of a later test."""
+    for timer in collector_restore_timers():
+        timer.cancel()
+        timer.join()
+
+
 @pytest.fixture(autouse=True)
 def _collector_settings_stay_in_the_test():
     """Put the collector thresholds back after a run of the startup gate's boot worker."""
     thresholds = gc.get_threshold()
     yield
+    end_collector_restore_timers()
     gc.set_threshold(*thresholds)
 
 
