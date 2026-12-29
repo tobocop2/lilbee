@@ -14,6 +14,7 @@ from lilbee.cli.tui.screens import status as status_screen
 from lilbee.cli.tui.screens.status import StatusScreen
 from lilbee.cli.tui.task_queue import TaskType
 from lilbee.data.store import DOCUMENTS_PAGE_DEFAULT, SourceSummary
+from lilbee.modelhub.model_info import ModelArchInfo
 from tests._async_wait import wait_for_widget, wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
 from tests.conftest import make_mock_services
@@ -100,6 +101,33 @@ def _highlight_row(table: DataTable, row: int) -> None:
 
 async def _loaded(pilot, table: DataTable, rows: int) -> None:
     assert await wait_until(pilot, lambda: table.row_count == rows, timeout=5.0)
+
+
+async def test_each_section_shows_the_loading_text_until_its_read_lands(monkeypatch):
+    library = _Library(1)
+    library.gate = threading.Event()
+    library.gate_offset = 0
+    _install(library)
+
+    def slow_architecture() -> ModelArchInfo:
+        library.gate.wait(timeout=10)
+        return ModelArchInfo()
+
+    monkeypatch.setattr(status_screen, "get_model_architecture", slow_architecture)
+    app = _StatusApp()
+
+    def texts() -> list[str]:
+        table = app.screen.query_one("#docs-table", DataTable)
+        infos = [app.screen.query_one(name, Static) for name in ("#storage-info", "#arch-info")]
+        return [*_names(table), *(str(info.render()) for info in infos)]
+
+    async with app.run_test(size=SIZE) as pilot:
+        await wait_for_widget(pilot, app, "#arch-info", Static)
+        try:
+            assert await wait_until(pilot, lambda: texts() == [msg.STATUS_LOADING] * 3, timeout=5.0)
+        finally:
+            library.gate.set()
+        assert await wait_until(pilot, lambda: msg.STATUS_LOADING not in texts(), timeout=5.0)
 
 
 async def test_scrolling_to_the_end_loads_each_page_until_every_source_shows():
