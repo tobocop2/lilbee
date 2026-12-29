@@ -47,7 +47,7 @@ def test_a_page_fetch_reads_the_engines_once(
     monkeypatch: pytest.MonkeyPatch, screen: CatalogScreen
 ) -> None:
     monkeypatch.setattr(catalog_screen, "get_catalog", lambda **_: _page())
-    screen._fetch_hf_page_for_task(ModelTask.CHAT)
+    screen._fetch_hf_page_for_task(ModelTask.CHAT, 0)
     assert screen._engine_reads is READS
 
 

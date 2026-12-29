@@ -4413,7 +4413,7 @@ async def test_catalog_load_more_isolates_per_task_offset():
             screen._loading_more = False
             with patch.object(screen, "_fetch_more_hf_for_task") as fetch:
                 screen._load_more()
-                assert fetch.call_args.args == (ModelTask.CHAT,)
+                assert fetch.call_args.args == (ModelTask.CHAT, _HF_PAGE_SIZE)
             assert screen._hf_offset_by_task[ModelTask.CHAT] == _HF_PAGE_SIZE
             assert screen._hf_offset_by_task[ModelTask.EMBEDDING] == 0
             assert screen._hf_offset_by_task[ModelTask.VISION] == 0
@@ -6004,7 +6004,7 @@ async def test_catalog_fetch_more_hf_worker():
                 "lilbee.cli.tui.screens.catalog.get_catalog",
                 return_value=CatalogResult(total=5, limit=25, offset=0, models=hf_models),
             ):
-                screen._fetch_more_hf_for_task(ModelTask.CHAT)
+                screen._fetch_more_hf_for_task(ModelTask.CHAT, 0)
                 await _pilot.pause()
                 while screen.workers:
                     await _pilot.pause()
@@ -14887,7 +14887,7 @@ def test_catalog_browse_page_records_whether_the_scan_was_cut_short():
     screen = CatalogScreen()
     page = CatalogResult(total=None, limit=24, offset=0, models=[], truncated=True)
     with patch("lilbee.cli.tui.screens.catalog.get_catalog", return_value=page):
-        screen._fetch_hf_page_for_task(ModelTask.EMBEDDING)
+        screen._fetch_hf_page_for_task(ModelTask.EMBEDDING, 0)
     assert screen._hf_truncated_by_task[ModelTask.EMBEDDING] is True
     assert screen._hf_truncated_by_task[ModelTask.CHAT] is False
 

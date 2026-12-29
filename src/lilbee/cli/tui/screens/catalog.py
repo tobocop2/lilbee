@@ -475,6 +475,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         self._hf_has_more_by_task: dict[ModelTask, bool] = dict.fromkeys(_ALL_TASKS, True)
         self._hf_truncated_by_task: dict[ModelTask, bool] = dict.fromkeys(_ALL_TASKS, False)
         self._hf_fetched_tasks: set[ModelTask] = set()
+        self._hf_first_fetches: dict[ModelTask, Worker[list[CatalogModel]]] = {}
         self._read_failure: ReadFailure | None = None
         self._rows: list[LocalCatalogRow] = []
         self._sort_column: str = "Name"
@@ -946,7 +947,9 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         if task in self._hf_fetched_tasks:
             return
         self._hf_fetched_tasks.add(task)
-        self._fetch_initial_hf_models_for_task(task)
+        self._hf_first_fetches[task] = self._fetch_initial_hf_models_for_task(
+            task, self._hf_offset_by_task[task]
+        )
 
     def action_toggle_view(self) -> None:
         """Toggle between grid and list view on the active task tab.
@@ -1124,14 +1127,16 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
     def _on_search_hf_cta_clicked(self) -> None:
         self._trigger_remote_search(self._get_search_text())
 
-    def _fetch_hf_page_for_task(self, task: ModelTask) -> list[CatalogModel]:
-        """Fetch one HF page for *task* at the task's own offset.
+    def _fetch_hf_page_for_task(self, task: ModelTask, offset: int) -> list[CatalogModel]:
+        """Fetch the HF page for *task* that starts at *offset*.
+
+        The caller reads the offset on the main thread: a later page can move the
+        task's own offset before this worker runs.
 
         Writes the per-task ``has_more`` directly on the screen from the
         worker thread; the dict assignment is GIL-atomic and the main thread
         only reads.
         """
-        offset = self._hf_offset_by_task[task]
         result = get_catalog(
             task=task,
             featured=False,
@@ -1148,13 +1153,13 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         return [m for m in result.models if not m.featured]
 
     @work(thread=True, name=_WORKER_FETCH_HF)
-    def _fetch_initial_hf_models_for_task(self, task: ModelTask) -> list[CatalogModel]:
+    def _fetch_initial_hf_models_for_task(self, task: ModelTask, offset: int) -> list[CatalogModel]:
         """Fetch the listed rows and the first HF page for *task*."""
         services = get_services()
         listed = listed_models(
             task, hf_client=services.hf_client, model_manager=services.model_manager
         )
-        return listed + self._fetch_hf_page_for_task(task)
+        return listed + self._fetch_hf_page_for_task(task, offset)
 
     @work(thread=True, name=_WORKER_FETCH_REMOTE)
     def _fetch_remote_models(self) -> list[RemoteModel]:
@@ -1199,9 +1204,9 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         return rows
 
     @work(thread=True, name=_WORKER_FETCH_MORE_HF)
-    def _fetch_more_hf_for_task(self, task: ModelTask) -> list[CatalogModel]:
+    def _fetch_more_hf_for_task(self, task: ModelTask, offset: int) -> list[CatalogModel]:
         """Fetch the next HF page for *task* (extends the merged store)."""
-        return self._fetch_hf_page_for_task(task)
+        return self._fetch_hf_page_for_task(task, offset)
 
     @work(thread=True, name=_WORKER_FETCH_SEARCH, exit_on_error=False)
     def _fetch_hf_search(self, query: str, task: ModelTask, offset: int) -> list[CatalogModel]:
@@ -2308,6 +2313,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         because they have no associated task and can't paginate. While a
         search is active the search's own offset advances instead; paging the
         browse offset there would fetch models the filter then discards.
+        Rows show in the order they land, so it does nothing until the first page has.
         """
         if self._loading_more:
             return
@@ -2317,10 +2323,13 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         task = self._active_task()
         if task is None or not self._hf_has_more_by_task.get(task, False):
             return
+        first = self._hf_first_fetches.get(task)
+        if first is not None and not first.is_finished:
+            return
         self._loading_more = True
         self._sync_loading_spinner()
         self._hf_offset_by_task[task] += _HF_PAGE_SIZE
-        self._fetch_more_hf_for_task(task)
+        self._fetch_more_hf_for_task(task, self._hf_offset_by_task[task])
 
     def _load_more_search_results(self) -> None:
         """Advance the active search by one page.

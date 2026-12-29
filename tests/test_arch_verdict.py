@@ -301,7 +301,7 @@ def test_the_terminal_catalog_passes_the_installed_models(monkeypatch) -> None:
 
     monkeypatch.setattr("lilbee.cli.tui.screens.catalog.get_catalog", listing)
     screen = CatalogScreen()
-    screen._fetch_hf_page_for_task(ModelTask.CHAT)
+    screen._fetch_hf_page_for_task(ModelTask.CHAT, 0)
     CatalogScreen._fetch_hf_search.__wrapped__(screen, "query", ModelTask.CHAT, 0)
     assert passed == [get_services().model_manager] * 2
 

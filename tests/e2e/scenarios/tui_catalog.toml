@@ -72,7 +72,7 @@ kind = "tui"
 keys = ["v"]
 wait_for = "Sort: Name (asc)"
 [scenario.steps.expect]
-screen_contains = ["Sort: Name (asc)", "Diplodocus Preview", "chat · Q4_K_M · ~4.7 GB"]
+screen_contains = ["Sort: Name (asc)", "DeepSeek R1", "chat · ~641.1 GB"]
 
 [[scenario.steps]]
 kind = "tui"

@@ -324,17 +324,17 @@ screen_contains = ["1 Discover"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["o"]
-wait_for = "47 loaded"
+wait_for = "24 loaded"
 [scenario.steps.expect]
-screen_contains = ["47 loaded · keep scrolling for more"]
+screen_contains = ["24 loaded · keep scrolling for more"]
 
-# n loads one more page of 24 models.
+# n loads the next page, which adds 23 rows here.
 [[scenario.steps]]
 kind = "tui"
 keys = ["n"]
-wait_for = "71 loaded"
+wait_for = "47 loaded"
 [scenario.steps.expect]
-screen_contains = ["71 loaded · keep scrolling for more"]
+screen_contains = ["47 loaded · keep scrolling for more"]
 
 [[scenario.steps]]
 kind = "tui"

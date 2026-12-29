@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from dataclasses import replace
 from pathlib import Path
 
@@ -13,10 +14,11 @@ from _async_wait import wait_for_pull_check, wait_until
 from conftest import stub_hf_listing
 from lilbee.app.engine_service import EngineOption
 from lilbee.catalog import query as _query
-from lilbee.catalog.models import CatalogModel
+from lilbee.catalog.models import CatalogModel, CatalogResult
 from lilbee.catalog.pull_fit import PullFit
 from lilbee.catalog.runnable import EngineOffer, EngineState
 from lilbee.catalog.types import ModelFormat, ModelTask
+from lilbee.cli.tui.screens import catalog as catalog_screen
 from lilbee.cli.tui.screens.catalog import CatalogScreen
 from lilbee.cli.tui.screens.catalog_utils import LocalCatalogRow
 from lilbee.cli.tui.widgets.catalog_detail import CatalogDetailDrawer
@@ -138,9 +140,46 @@ async def test_a_repeated_hidden_row_counts_once_on_screen(
         screen = CatalogScreen()
         await pilot.app.push_screen(screen)
         await wait_until(pilot, lambda: "1 hidden" in _screen_text(screen))
-        screen._fetch_more_hf_for_task(ModelTask.CHAT)
+        screen._fetch_more_hf_for_task(ModelTask.CHAT, 0)
         await pilot.pause()
         assert "2 hidden" not in _screen_text(screen)
+
+
+async def test_a_next_page_asked_for_during_the_first_fetch_waits_for_the_first_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first page holds the most downloaded models, so its rows come first."""
+    _hidden_listing(monkeypatch)
+    release = threading.Event()
+    offsets: list[int] = []
+    size = catalog_screen._HF_PAGE_SIZE
+
+    def held_listed_models(*_: object, **__: object) -> list[CatalogModel]:
+        assert release.wait(30)
+        return []
+
+    def page(*, offset: int, limit: int, **_: object) -> CatalogResult:
+        offsets.append(offset)
+        row = _row(f"org/from-{offset}", frozenset({ModelFormat.GGUF}))
+        return CatalogResult(total=None, limit=limit, offset=offset, models=[row], has_more=True)
+
+    monkeypatch.setattr(catalog_screen, "listed_models", held_listed_models)
+    monkeypatch.setattr(catalog_screen, "get_catalog", page)
+    async with _App().run_test(size=(120, 40)) as pilot:
+        screen = CatalogScreen()
+        await pilot.app.push_screen(screen)
+        try:
+            assert await wait_until(pilot, lambda: ModelTask.CHAT in screen._hf_fetched_tasks)
+            await pilot.press("2", "n")
+            assert not screen._loading_more
+        finally:
+            release.set()
+        assert await wait_until(pilot, lambda: bool(screen._hf_models), timeout=10)
+        assert offsets == [0]
+        await pilot.press("n")
+        assert await wait_until(pilot, lambda: len(screen._hf_models) > 1, timeout=10)
+        assert offsets == [0, size]
+        assert [m.hf_repo for m in screen._hf_models] == ["org/from-0", f"org/from-{size}"]
 
 
 def _record_downloads(pilot_app: LilbeeAppHost) -> list[CatalogModel]:

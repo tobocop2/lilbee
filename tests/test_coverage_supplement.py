@@ -2361,8 +2361,9 @@ class TestCatalogSmallEdgeBranches:
             screen._hf_fetched_tasks.discard(ModelTask.CHAT)
             screen._grid_view = True
             with mock.patch.object(screen, "_fetch_initial_hf_models_for_task") as mock_fetch:
+                offset = screen._hf_offset_by_task[ModelTask.CHAT]
                 screen.action_toggle_view()
-                mock_fetch.assert_called_once_with(ModelTask.CHAT)
+                mock_fetch.assert_called_once_with(ModelTask.CHAT, offset)
 
 
 class TestAppSetActiveModelTaskGuard:
