@@ -116,6 +116,12 @@ A session id now names a saved session only. A very long id gets the answer for 
 
 Over MCP, a dataset export now takes a new file name, and the file goes to the `exports` folder of the data folder. The result holds the full path. The `lilbee export` command and `/export` still write to any path.
 
+The engines that lilbee starts on your computer now ask for a key. lilbee makes a new key each time it starts them and sends it by itself, so you set nothing. mistral.rs and the model server that Lemonade starts do not ask for the key.
+
+After you open a library with this version, lilbee 0.6.90 can still add files to it. Before, each file that 0.6.90 added failed. A library that a release candidate changed is repaired when this version opens it, and no file is read again. A new chat from an editor no longer stops `lilbee sessions list` in 0.6.90.
+
+On Windows, `scoop install lilbee-rc` now installs the newest release candidate as the command `lilbee-rc`, beside a stable `lilbee`.
+
 ## 0.6.66b481
 
 You can now keep the HTTP server running in the background under your OS launcher: `brew services start lilbee` on macOS, `systemctl --user enable --now lilbee` on Arch, or import `nixosModules.lilbee` on NixOS. All three pin the server to `127.0.0.1:42697`. The daemon helps clients that hit the HTTP REST API (the Obsidian plugin, custom GUIs, scripts). The TUI, `lilbee chat`, the MCP server, and the rest of the CLI cold-start by design and are unaffected.
