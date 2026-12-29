@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 from dataclasses import replace
@@ -13,6 +14,7 @@ from unittest import mock
 import pytest
 from rich.text import Text
 from textual.widgets import DataTable, Select, Static, TabbedContent, TabPane
+from textual.worker import WorkerState
 
 from lilbee.app import engine_service
 from lilbee.app.engine_service import EngineOption, EngineRow, EngineState
@@ -396,6 +398,48 @@ async def test_an_older_read_that_ends_late_is_not_shown(
         release.set()
         assert await wait_until(pilot, returned.is_set, timeout=10.0)
         assert not await comes(pilot, lambda: table.row_count != 2)
+
+
+class _LastToLeave(Static):
+    """A child that holds the removal of its parent until the test lets it go."""
+
+    let_go: asyncio.Event
+
+    async def on_unmount(self) -> None:
+        await self.let_go.wait()
+
+
+async def test_a_read_that_ends_while_the_pane_is_removed_shows_nothing(
+    service: _Rows, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered, release = threading.Event(), threading.Event()
+
+    def rows(*_a: object, **_k: object) -> list[EngineRow]:
+        entered.set()
+        assert release.wait(10)
+        return [_LLAMA]
+
+    app = _SettingsApp()
+    async with app.run_test(size=(140, 40)) as pilot:
+        await _open_engines(app, pilot)
+        pane = app.screen.query_one(EnginesPane)
+        last = _LastToLeave()
+        last.let_go = asyncio.Event()
+        await pane.mount(last)
+        monkeypatch.setattr(engine_service, "engine_rows", rows)
+        read = pane.reload()
+        assert await wait_until(pilot, entered.is_set, timeout=10.0)
+        removal = pane.remove()
+        try:
+            while pane.query("#engines-hint"):
+                await asyncio.sleep(0.01)
+            release.set()
+            await read.wait()
+        finally:
+            release.set()
+            last.let_go.set()
+        await removal
+        assert read.state is WorkerState.SUCCESS
 
 
 async def test_picking_a_preferred_engine_stores_it_through_the_service(

@@ -141,7 +141,9 @@ class EnginesPane(MountWhenAttached, VerticalScroll):
         except OSError as exc:
             self.app.notify(msg.ENGINES_LOAD_FAILED.format(error=exc), severity="error")
             return
-        self._show(rows, offered, notes)
+        # Textual removes the children first and cancels this task only after that.
+        if self._stays():
+            self._show(rows, offered, notes)
 
     def _read_engines(self) -> tuple[list[EngineRow], list[str], list[str]]:
         """The engine rows, the offered engines and the notes. Blocking."""
