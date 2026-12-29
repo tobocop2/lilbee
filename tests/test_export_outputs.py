@@ -8,6 +8,7 @@ import itertools
 import json
 import os
 import re
+import subprocess
 import sys
 import threading
 from collections.abc import Callable
@@ -112,6 +113,16 @@ def outside(tmp_path) -> Path:
     folder = tmp_path / "outside"
     folder.mkdir()
     return folder
+
+
+def _link_folder(link: Path, target: Path) -> None:
+    """Make *link* lead to the folder *target*: a junction on Windows, else a symlink."""
+    if sys.platform == "win32":
+        # A junction needs no privilege, unlike a symlink.
+        command = ["cmd", "/c", "mklink", "/J", str(link), str(target)]
+        subprocess.run(command, check=True, capture_output=True)
+    else:
+        link.symlink_to(target, target_is_directory=True)
 
 
 def _tree(root: Path) -> dict[str, bytes | str]:
@@ -266,10 +277,10 @@ class TestAnMcpOutputThatIsNotAPlainName:
         assert not (library / EXPORTS).exists()
 
 
-@needs_symlinks
-class TestAnMcpExportAndSymlinks:
+class TestAnMcpExportAndLinks:
     """A link in the exports folder, or in its place, never leads an export somewhere else."""
 
+    @needs_symlinks
     @pytest.mark.parametrize("target", ["existing", "missing", "inside"])
     def test_a_link_at_the_name_is_refused(self, tmp_path, exports, outside, target):
         aims = {
@@ -283,13 +294,13 @@ class TestAnMcpExportAndSymlinks:
         _assert_refused(tmp_path, "pages.parquet")
 
     def test_a_linked_folder_in_the_path_is_refused(self, tmp_path, exports, outside):
-        (exports / "sub").symlink_to(outside, target_is_directory=True)
+        _link_folder(exports / "sub", outside)
         _assert_refused(tmp_path, "sub/pages.parquet")
 
     def test_a_link_in_place_of_the_exports_folder_is_refused(
         self, tmp_path, library, outside, monkeypatch
     ):
-        (library / EXPORTS).symlink_to(outside, target_is_directory=True)
+        _link_folder(library / EXPORTS, outside)
         monkeypatch.chdir(outside)
         error = _assert_refused(tmp_path, "pages.parquet")
         assert f"is a link: {library / EXPORTS}. Replace it with a folder." in error
