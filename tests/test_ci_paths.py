@@ -110,25 +110,23 @@ _needs_make = pytest.mark.skipif(
 )
 
 
-def _workflow_tests_commands() -> list[str]:
-    command = ["make", "-n", "test-workflows"]
-    shown = subprocess.run(command, cwd=ROOT, capture_output=True, encoding="utf-8", check=True)
-    return shown.stdout.splitlines()
-
-
 def test_the_workflow_tests_job_runs_the_recipe() -> None:
-    steps = _jobs()["workflow-tests"]["steps"]
-    (step,) = [s for s in steps if s.get("run") == "make test-workflows"]
+    job = _jobs()["workflow-tests"]
+    (step,) = [s for s in job["steps"] if s.get("run") == "make test-workflows"]
+    assert "continue-on-error" not in job
     assert not {"if", "continue-on-error"} & set(step)
 
 
-@_needs_make
-def test_the_workflow_tests_recipe_starts_pytest() -> None:
-    assert any(line.startswith("uv run pytest ") for line in _workflow_tests_commands())
+def test_the_workflow_tests_recipe_is_the_pytest_run_alone() -> None:
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    (recipe,) = re.findall(r"^test-workflows:\n((?:\t.*\n)+)", makefile, re.MULTILINE)
+    assert recipe == "\tuv run pytest -v $(XDIST) $(WORKFLOW_TESTS)\n"
 
 
 _OUTPUTS = ("code", "flake", "engine", "workflows")
 _OUTPUT_TEST = re.compile(r"needs\.changes\.outputs\.(\w+) (==|!=) 'true'")
+# A condition with one of these starts its job even when a needed job did not run.
+_IGNORES_NEEDS = ("!cancelled()", "always()")
 _REQUIRED_BLOCK = re.compile(r"\$\{\{ (.*?) && '([^']*)' \|\| '' \}\}")
 
 
@@ -140,11 +138,26 @@ def _any_of_all(text: str) -> bool:
 
 def _holds(condition: str, changed: set[str]) -> bool:
     """The value of a workflow condition when the path groups in *changed* changed."""
-    text = condition.removeprefix("${{").removesuffix("}}").replace("!cancelled()", "True")
+    text = condition.removeprefix("${{").removesuffix("}}")
+    for check in _IGNORES_NEEDS:
+        text = text.replace(check, "True")
     text = _OUTPUT_TEST.sub(lambda m: str((m[1] in changed) == (m[2] == "==")), text)
     while "(" in text:
         text = re.sub(r"\(([^()]*)\)", lambda m: str(_any_of_all(m[1])), text)
     return _any_of_all(text)
+
+
+def _starts(name: str, changed: set[str]) -> bool:
+    """Whether GitHub starts the job, when every job that starts succeeds."""
+    if name == "changes":
+        return True
+    job = _jobs()[name]
+    condition = job.get("if", "True")
+    if not _holds(condition, changed):
+        return False
+    if any(check in condition for check in _IGNORES_NEEDS):
+        return True
+    return all(_starts(needed, changed) for needed in job["needs"])
 
 
 def _required(changed: set[str]) -> set[str]:
@@ -170,17 +183,15 @@ def _required(changed: set[str]) -> set[str]:
 def test_ci_result_requires_each_job_that_its_condition_starts(changed: set[str]) -> None:
     jobs = _jobs()
     assert set(jobs["changes"]["outputs"]) == set(_OUTPUTS)
-    started = {
-        name
-        for name, job in jobs.items()
-        if name not in {"changes", "ci-result"} and _holds(job.get("if", "True"), changed)
-    }
-    assert _required(changed) == started | {"changes"}
+    started = {name for name in jobs if name != "ci-result" and _starts(name, changed)}
+    assert _required(changed) == started
 
 
 @_needs_make
 def test_a_workflow_change_runs_every_test_that_reads_the_folder() -> None:
-    selected = {w for line in _workflow_tests_commands() for w in line.split() if w.endswith(".py")}
+    command = ["make", "-n", "test-workflows"]
+    shown = subprocess.run(command, cwd=ROOT, capture_output=True, encoding="utf-8", check=True)
+    selected = {word for word in shown.stdout.split() if word.endswith(".py")}
     readers = _readers()
     assert "tests/test_ci_draft_gate.py" in readers
     assert readers - selected == set()
