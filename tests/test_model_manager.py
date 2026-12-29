@@ -1901,7 +1901,8 @@ class TestDiscoveryHttpSeam:
     def test_discovery_client_is_shared(self) -> None:
         from lilbee.modelhub.model_manager.discovery import _discovery_client
 
-        assert _discovery_client() is _discovery_client()
+        assert _discovery_client(False) is _discovery_client(False)
+        assert _discovery_client(True) is not _discovery_client(False)
 
 
 _KEYED_MODELS = {"data": [{"id": "qwen3-8b"}, {"id": "nomic-embed-text-v1.5"}]}

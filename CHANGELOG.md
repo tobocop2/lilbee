@@ -28,7 +28,9 @@ The Search switch under the chat no longer takes an older answer about your embe
 
 The Engines tab in Settings no longer goes back to an older list when a slow read ends after a newer one.
 
-lilbee now reaches its own engines when your computer has a proxy set. Before, with `http_proxy` set and no `no_proxy` entry for your computer, lilbee sent requests for its own engines to the proxy, so `lilbee add` and `lilbee ask` could wait without end, and `lilbee launch` did not find a running `lilbee serve`. Those requests now stay on your computer. Downloads from Hugging Face and requests to a model server of your own, such as Ollama, use the proxy as before.
+lilbee now reaches its own engines when your computer has a proxy set. Before, with `http_proxy` set and no `no_proxy` entry for your computer, lilbee sent requests for its own engines to the proxy, so `lilbee add` and `lilbee ask` could wait without end, and `lilbee launch` did not find a running `lilbee serve`. Those requests now stay on your computer. Downloads from Hugging Face use the proxy as before.
+
+With a proxy set, lilbee also skips it when it lists the models or reads the model details of Ollama or LM Studio on your computer, and an agent that `lilbee launch` starts reaches lilbee. "On your computer" means a server address with `localhost`, a `127.x.x.x` address, `[::1]` or `0.0.0.0`. A server at any other address, which includes the name or network address of your computer, still goes through the proxy. Chat, embedding and reranking requests to Ollama or LM Studio still use the proxy settings at every address, so add the host of your server address to `no_proxy` for those, such as `localhost`, `127.0.0.1`, `0.0.0.0` or `::1` without brackets.
 
 A `HF_ENDPOINT` that is empty or not a web address, and a Hugging Face timeout below zero or too large, now give a message that names the setting.
 

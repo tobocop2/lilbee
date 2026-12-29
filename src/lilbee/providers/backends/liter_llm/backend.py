@@ -66,6 +66,7 @@ from lilbee.providers.sdk_backend import (
     SdkToolCallDelta,
     StreamChunk,
 )
+from lilbee.providers.server_registry import is_loopback_url
 from lilbee.runtime.asyncio_loop import request_loop
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 
@@ -445,7 +446,13 @@ class LiterLlmBackend:
     def _list_ollama_models(base_url: str) -> list[str]:
         """List models via the Ollama ``/api/tags`` endpoint."""
         try:
-            resp = httpx.get(f"{base_url}/api/tags", timeout=DEFAULT_HTTP_TIMEOUT)
+            url = f"{base_url}/api/tags"
+            resp = httpx.get(
+                url,
+                timeout=DEFAULT_HTTP_TIMEOUT,
+                trust_env=not is_loopback_url(url),
+                verify=httpx.create_ssl_context(),
+            )
             resp.raise_for_status()
             names = _entry_names(resp.json(), "models", "name")
         except (httpx.HTTPError, json.JSONDecodeError, UnicodeDecodeError) as exc:
@@ -461,8 +468,13 @@ class LiterLlmBackend:
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
         try:
+            url = openai_models_url(base_url)
             resp = httpx.get(
-                openai_models_url(base_url), headers=headers, timeout=DEFAULT_HTTP_TIMEOUT
+                url,
+                headers=headers,
+                timeout=DEFAULT_HTTP_TIMEOUT,
+                trust_env=not is_loopback_url(url),
+                verify=httpx.create_ssl_context(),
             )
             resp.raise_for_status()
             names = _entry_names(resp.json(), "data", "id")
@@ -514,6 +526,8 @@ class LiterLlmBackend:
                 f"{clean_base}/api/show",
                 json={"name": ollama_name},
                 timeout=DEFAULT_HTTP_TIMEOUT,
+                trust_env=not is_loopback_url(clean_base),
+                verify=httpx.create_ssl_context(),
             )
             resp.raise_for_status()
             data = resp.json()

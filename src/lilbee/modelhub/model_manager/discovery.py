@@ -35,6 +35,7 @@ from lilbee.providers.local_servers.config_urls import (
 )
 from lilbee.providers.model_ref import format_remote_ref, matching_listed_ref
 from lilbee.providers.sdk_backend import PROVIDER_KEYS
+from lilbee.providers.server_registry import is_loopback_url
 
 log = logging.getLogger(__name__)
 
@@ -43,8 +44,8 @@ _EMBEDDING_FAMILIES = frozenset({"bert", "nomic-bert", "e5", "bge"})
 _CLASSIFY_DEFAULT_TIMEOUT_S = 5.0
 
 
-@lru_cache(maxsize=1)
-def _discovery_client() -> httpx.Client:
+@lru_cache(maxsize=2)
+def _discovery_client(trust_env: bool) -> httpx.Client:
     """One shared client for the local-server discovery probes.
 
     ``httpx.get`` builds a fresh ``Client`` per call, and every ``Client``
@@ -52,16 +53,17 @@ def _discovery_client() -> httpx.Client:
     catalog re-runs discovery on tab activations and refreshes, which made
     ``ssl.create_default_context`` 16% of a real-terminal TUI py-spy session.
     One client builds it once and reuses connections between probes (same
-    pattern as the engine probes in ``fleet.swap_manager``). Unlike those
-    loopback-only probes, ``trust_env`` stays on: these base URLs are
-    user-configurable and a LAN server may sit behind a proxy.
+    pattern as the engine probes in ``fleet.swap_manager``). ``trust_env`` is off
+    for a server on this computer and on for a LAN server, which may sit behind a proxy.
+    Both read the certificate variables.
     """
-    return httpx.Client()
+    return httpx.Client(trust_env=trust_env, verify=httpx.create_ssl_context())
 
 
 def _http_get(url: str, *, timeout: float, headers: dict[str, str] | None = None) -> httpx.Response:
     """GET via the shared discovery client (module seam; tests stub here)."""
-    return _discovery_client().get(url, timeout=timeout, headers=headers)
+    client = _discovery_client(not is_loopback_url(url))
+    return client.get(url, timeout=timeout, headers=headers)
 
 
 def _classify_remote_task(name: str, family: str) -> ModelTask:

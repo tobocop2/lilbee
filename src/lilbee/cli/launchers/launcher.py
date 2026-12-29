@@ -10,6 +10,7 @@ import typer
 from lilbee.app.agent_configs.window import AGENT_CHAT_CTX_FLOOR, agent_chat_ctx_target
 from lilbee.app.models import installed_chat_model_refs, with_configured_chat
 from lilbee.cli.launchers.server import (
+    LOOPBACK,
     ensure_server_running,
     served_chat_ctx,
     stop_spawned_server,
@@ -97,6 +98,26 @@ def _warn_on_reused_small_window(port: int) -> None:
     )
 
 
+def _bypass_proxy_for_loopback(env: dict[str, str]) -> dict[str, str]:
+    """*env* with the loopback address the client calls added to its no-proxy lists."""
+    lower, upper = env.get("no_proxy", ""), env.get("NO_PROXY", "")
+    # A client reads one of the two, so each keeps its own list.
+    return {
+        **env,
+        "no_proxy": _with_loopback(lower or upper),
+        "NO_PROXY": _with_loopback(upper or lower),
+    }
+
+
+def _with_loopback(no_proxy: str) -> str:
+    """The *no_proxy* list, naming the loopback address unless it already covers it."""
+    entries = [entry for entry in no_proxy.split(",") if entry]
+    # "*" bypasses every host only as the whole list.
+    if no_proxy == "*" or LOOPBACK in entries:
+        return no_proxy
+    return ",".join([*entries, LOOPBACK])
+
+
 def run_launcher(launcher: Launcher) -> None:
     """Find the client, ensure a lilbee server is up, prepare, exec, clean up."""
     binary = launcher.find_binary()
@@ -132,6 +153,7 @@ def run_launcher(launcher: Launcher) -> None:
         if native_refs:
             wait_for_chat_warm(port)
         extra_args, env = launcher.prepare(token=token, port=port, model_refs=model_refs)
+        env = _bypass_proxy_for_loopback(env)
         # The client paints its own UI only after its runtime boots, a few silent
         # seconds; announce the handoff so the warm bar isn't followed by a dead
         # screen with no explanation.

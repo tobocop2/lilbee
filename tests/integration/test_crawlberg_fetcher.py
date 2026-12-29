@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import datetime
 import hashlib
 import ipaddress
 import json
@@ -25,10 +24,6 @@ from unittest import mock
 import click
 import pytest
 from click.testing import Result
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import NameOID
 from litestar.testing import TestClient
 from typer.testing import CliRunner
 
@@ -68,6 +63,7 @@ from tests._browser_launches import record_browser_launches  # noqa: E402
 from tests._crawl_meta import CrawlMeta, crawl_store, recorded, write_crawl_metadata  # noqa: E402
 from tests._private_mode import posix_only  # noqa: E402
 from tests._quiet_http_server import QuietHTTPServer  # noqa: E402
+from tests._self_signed import self_signed_context  # noqa: E402
 from tests._windows_loop import windows_proactor_loop  # noqa: E402
 from tests.integration._crawl_site import (  # noqa: E402
     REAL_BROWSERS_PATH,
@@ -635,44 +631,10 @@ def site() -> Iterator[_Site]:
     running.close()
 
 
-def _self_signed_context(folder: Path) -> ssl.SSLContext:
-    """A server context whose certificate for 127.0.0.1 is signed by its own key."""
-    key = ec.generate_private_key(ec.SECP256R1())
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")])
-    now = datetime.datetime.now(datetime.UTC)
-    certificate = (
-        x509.CertificateBuilder()
-        .subject_name(name)
-        .issuer_name(name)
-        .public_key(key.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(now - datetime.timedelta(days=1))
-        .not_valid_after(now + datetime.timedelta(days=1))
-        .add_extension(
-            x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]),
-            critical=False,
-        )
-        .sign(key, hashes.SHA256())
-    )
-    cert_path, key_path = folder / "cert.pem", folder / "key.pem"
-    cert_path.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
-    key_path.write_bytes(
-        key.private_bytes(
-            serialization.Encoding.PEM,
-            serialization.PrivateFormat.PKCS8,
-            serialization.NoEncryption(),
-        )
-    )
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.minimum_version = ssl.TLSVersion.TLSv1_2
-    context.load_cert_chain(cert_path, key_path)
-    return context
-
-
 @pytest.fixture
 def self_signed_site(tmp_path) -> Iterator[_Site]:
     """The site over HTTPS with a certificate no authority signed."""
-    running = _Site(tls=_self_signed_context(tmp_path))
+    running = _Site(tls=self_signed_context(tmp_path))
     yield running
     running.close()
 

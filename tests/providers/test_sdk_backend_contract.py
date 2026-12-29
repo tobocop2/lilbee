@@ -824,7 +824,10 @@ def _reply_transport(content: bytes) -> httpx.MockTransport:
 
 def _through_reply(method: str, content: bytes) -> Callable[..., httpx.Response]:
     def send(url: str, **kwargs: Any) -> httpx.Response:
-        with httpx.Client(transport=_reply_transport(content)) as client:
+        trust_env = kwargs.pop("trust_env", True)
+        kwargs.pop("verify", None)  # the mock transport opens no connection
+        transport = _reply_transport(content)
+        with httpx.Client(transport=transport, trust_env=trust_env) as client:
             return client.request(method, url, **kwargs)
 
     return send
