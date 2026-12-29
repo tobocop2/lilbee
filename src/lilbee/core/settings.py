@@ -46,6 +46,7 @@ from lilbee.core.security import (
     harden_private_file,
     write_private_text,
 )
+from lilbee.core.system import disk_path
 from lilbee.core.toml_read import load_toml
 
 log = logging.getLogger(__name__)
@@ -388,19 +389,39 @@ def _assign_resolved(
 
 
 class _RootCallers:
-    """Who made this process enter each data root; a root without a record is a person's."""
+    """The caller whose rights this process has on each data root.
+
+    A folder has one record. Until a limit is recorded, every root is a person's. After
+    that, a root without a record has the rights of the least trusted caller, and only
+    the root the process was on before the first limit stays a person's.
+    """
 
     def __init__(self) -> None:
-        self._callers: dict[Path, SettingCaller] = {}
+        self._by_folder: dict[Path, SettingCaller] = {}
+        # The same limits by the path as it was given.
+        self._as_given: dict[Path, SettingCaller] = {}
+        self._least = SettingCaller.HOST
         self._lock = threading.Lock()
 
-    def record(self, root: Path, caller: SettingCaller) -> None:
+    def record(self, root: Path, caller: SettingCaller, current: Path) -> None:
+        """Give *root* the rights of *caller*; *current* is the root the process is on now."""
+        folder, own = disk_path(root), disk_path(current)
         with self._lock:
-            self._callers[root] = caller
+            if not self._by_folder:
+                self._by_folder[own] = SettingCaller.HOST
+            self._by_folder[folder] = self._as_given[root] = caller
+            self._least = min(self._least, caller)
 
     def of(self, root: Path) -> SettingCaller:
+        """The rights on *root*; reads the disk only after a limit is recorded."""
+        if self._least is SettingCaller.HOST:
+            return self._least
+        folder = disk_path(root)
         with self._lock:
-            return self._callers.get(root, SettingCaller.HOST)
+            return min(
+                self._by_folder.get(folder, self._least),
+                self._as_given.get(root, SettingCaller.HOST),
+            )
 
 
 _root_callers = _RootCallers()
@@ -411,7 +432,7 @@ def restrict_root(root: Path, caller: SettingCaller) -> None:
 
     Call it before cfg enters *root*: a read on another thread can follow at once.
     """
-    _root_callers.record(root, caller)
+    _root_callers.record(root, caller, cfg.data_root)
 
 
 def root_caller(root: Path) -> SettingCaller:

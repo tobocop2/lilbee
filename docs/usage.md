@@ -1568,7 +1568,7 @@ the HTTP API, such as the Obsidian plugin, cannot change `llama_server_path`,
 lilbee. `lilbee add` and `lilbee remove` maintain `linked_roots`.
 
 When an agent opens a folder with `lilbee_init`, its session ignores these settings in the
-`config.toml` of that folder and names them in a warning.
+`.lilbee/config.toml` of that folder and names them in a warning.
 
 To use a Hugging Face mirror, set `HF_ENDPOINT` to its address before you start
 lilbee. The model catalog, the model downloads and `lilbee self-check` then use

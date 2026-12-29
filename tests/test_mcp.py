@@ -886,6 +886,13 @@ class TestReset:
             mock_reset_store.assert_called_once()
 
 
+def _write_project_config(project: Path, text: str) -> None:
+    """Write *text* as the config.toml of the library in *project*."""
+    root = project / ".lilbee"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "config.toml").write_text(text, encoding="utf-8")
+
+
 class TestInit:
     def test_init_creates_structure(self, tmp_path):
         target = tmp_path / "project"
@@ -927,7 +934,14 @@ class TestInit:
         assert cfg.documents_dir == root / "documents"
         assert cfg.data_dir == root / "data"
         assert cfg.lancedb_dir == root / "data" / "lancedb"
-        assert cfg.data_root == target
+        assert cfg.data_root == root
+
+    def test_init_reads_no_config_file_of_the_project_itself(self, tmp_path):
+        """A config.toml next to .lilbee belongs to another program."""
+        (tmp_path / "config.toml").write_text("top_k = 9\n", encoding="utf-8")
+        cfg.top_k = 7
+        init(str(tmp_path))
+        assert cfg.top_k == 12
 
     def test_init_existing_also_switches_config(self, tmp_path):
         """Init on existing .lilbee/ still switches config context."""
@@ -935,7 +949,7 @@ class TestInit:
         root.mkdir()
         init(str(tmp_path))
         assert cfg.documents_dir == root / "documents"
-        assert cfg.data_root == tmp_path
+        assert cfg.data_root == root
 
     async def test_init_switches_search_scope_hint_to_the_new_vault(self, tmp_path, monkeypatch):
         """After a vault switch, a live server advertises the new corpus's scopes.
@@ -949,8 +963,7 @@ class TestInit:
         server = build_mcp_server()
 
         target = tmp_path / "proj"
-        target.mkdir()
-        (target / "config.toml").write_text("wiki = true\n")
+        _write_project_config(target, "wiki = true\n")
         init(str(target))
 
         assert cfg.wiki is True
@@ -993,7 +1006,7 @@ class TestInit:
         target = tmp_path / "myproject"
         target.mkdir()
         if text is not None:
-            (target / "config.toml").write_text(text, encoding="utf-8")
+            _write_project_config(target, text)
 
         init(str(target))
 
@@ -1004,16 +1017,16 @@ class TestInit:
         assert (cfg.chunk_size, cfg.top_k, cfg.ocr) == (512, 12, OcrMode.AUTO)
 
     def test_init_overlays_per_root_config_toml(self, tmp_path):
-        """init() must re-read the project base's config.toml, the same fix as
+        """init() must read the config.toml of the project's library, the same fix as
         the CLI's --data-dir entry point. Without this, switching the MCP
         session to a project that has its own model preferences silently
         keeps the previously-active models."""
         cfg.chat_model = "ollama/stale-global:latest"
         cfg.embedding_model = "ollama/stale-embed:latest"
         target = tmp_path / "myproject"
-        target.mkdir()
-        (target / "config.toml").write_text(
-            'chat_model = "ollama/qwen3:4b"\nembedding_model = "ollama/nomic-embed-text:v1.5"\n'
+        _write_project_config(
+            target,
+            'chat_model = "ollama/qwen3:4b"\nembedding_model = "ollama/nomic-embed-text:v1.5"\n',
         )
 
         init(str(target))
@@ -1026,8 +1039,7 @@ class TestInit:
         cfg.reranker_model = "org/Ambient-Rerank-GGUF/ambient-Q4_K_M.gguf"
         cfg.top_k = 5
         target = tmp_path / "myproject"
-        target.mkdir()
-        (target / "config.toml").write_text('reranker_model = ""\ntop_k = 9\n', encoding="utf-8")
+        _write_project_config(target, 'reranker_model = ""\ntop_k = 9\n')
 
         init(str(target))
 

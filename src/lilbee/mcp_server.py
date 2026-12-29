@@ -111,7 +111,7 @@ from lilbee.core.settings import (
     overlay_persisted_settings,
     restrict_root,
 )
-from lilbee.core.system import LOCAL_ROOT_DIRNAME, canonical_data_root
+from lilbee.core.system import LOCAL_ROOT_DIRNAME, canonical_data_root, disk_path
 from lilbee.crawler import (
     crawler_available,
     crawler_unavailable_message,
@@ -901,32 +901,32 @@ def init(path: str = "") -> dict[str, Any]:
         )
     # Canonical so this vault keys the same lock paths a CLI or server process
     # would derive for the same directory.
-    base = canonical_data_root(path) if path else canonical_data_root(Path.cwd())
-    root = base / LOCAL_ROOT_DIRNAME
+    folder = canonical_data_root(path or Path.cwd()) / LOCAL_ROOT_DIRNAME
 
-    created = not root.is_dir()
+    created = not folder.is_dir()
     if created:
-        create_local_root(root)
+        create_local_root(folder)
     else:
-        refresh_gitignore(root)
+        refresh_gitignore(folder)
+    root = canonical_data_root(folder)  # needs the folder to exist
 
     # Switch MCP session to this project's KB. Overlay any persisted
     # config.toml so per-vault model / generation settings take effect,
     # matching the CLI's --data-dir behaviour. The environment stays as it
     # is: a request thread must not write it. The file gives this session only
     # what an agent can set.
-    restrict_root(base, SettingCaller.AGENT)
-    if base != cfg.data_root:
+    restrict_root(root, SettingCaller.AGENT)
+    if disk_path(root) != disk_path(cfg.data_root):
         cfg.linked_roots = {}  # the linked folders belong to the library that the session leaves
-    cfg.data_root = base
+    cfg.data_root = root
     cfg.documents_dir = root / "documents"
     cfg.data_dir = root / "data"
     cfg.lancedb_dir = root / "data" / "lancedb"
-    ignored = overlay_persisted_settings(base)
+    ignored = overlay_persisted_settings(root)
     app_services.reset_services()
 
     result: dict[str, Any] = {"command": "init", "path": str(root), "created": created}
-    warning = ignored_settings_warning(base, ignored)
+    warning = ignored_settings_warning(root, ignored)
     if warning is not None:
         result["warning"] = warning
     return result

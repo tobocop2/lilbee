@@ -4,7 +4,9 @@
 
 An agent can no longer change a setting that names a folder, a program or an address over MCP: `documents_dir`, `vault_base`, `linked_roots`, `llama_server_path`, `crawl_browser_extra_args`, `crawl_login_host`, `ollama_base_url`, `lm_studio_base_url` and `release_check_url`. You change them in the terminal app, with `lilbee settings set` or in `config.toml`. `lilbee add` and `lilbee remove` still maintain `linked_roots`, and the HTTP API no longer changes it.
 
-When an agent opens a folder with `lilbee_init`, its session no longer takes these settings from the `config.toml` of that folder, neither at once nor when the file changes later. The session keeps its values, the other settings of the folder apply, and the answer names the ignored ones in `warning`. If you start lilbee on the folder yourself, all its settings apply as before.
+When an agent opens a folder with `lilbee_init`, its session no longer takes these settings from the `config.toml` in the folder's `.lilbee`, neither at once nor when the file changes later. The session keeps its values, the other settings of that file apply, and the answer names the ignored ones in `warning`. If you start lilbee on the folder yourself, all its settings apply as before.
+
+After `lilbee_init`, an agent's session now keeps its exports, settings and wiki pages in the `.lilbee` folder of the project, as a server that you start in the project does. Before, they went to the project folder itself. Files that an earlier session left there stay there: move the ones that you want to keep into `.lilbee`.
 
 The HTTP API no longer changes `llama_server_path` and `crawl_browser_extra_args`, so the Obsidian plugin no longer shows them. Set them on the computer that runs lilbee, in the terminal app, with `lilbee settings set` or in `config.toml`.
 

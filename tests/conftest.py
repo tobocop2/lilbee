@@ -327,6 +327,14 @@ def _no_engine_holds_of_other_tests(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_root_limits_of_other_tests(monkeypatch):
+    """Start each test with every data root a person's; an init over MCP limits the process."""
+    from lilbee.core import settings
+
+    monkeypatch.setattr(settings, "_root_callers", settings._RootCallers())
+
+
+@pytest.fixture(autouse=True)
 def _no_real_browser(monkeypatch):
     """Stop a test from opening a page on the machine that runs the suite."""
     monkeypatch.setattr("webbrowser.open", MagicMock())

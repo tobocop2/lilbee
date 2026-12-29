@@ -21,8 +21,10 @@ from rich.progress import (
     TimeElapsedColumn,
 )
 
+from lilbee.core import settings
 from lilbee.core.client_text import full_text
 from lilbee.core.config import active_config
+from lilbee.core.config.enums import SettingCaller
 from lilbee.data.ingest.errors import error_reason
 from lilbee.data.types import ShardId, SyncResult
 from lilbee.runtime.asyncio_loop import run_main
@@ -89,6 +91,8 @@ class ShardSpec:
     engine_dir: Path
     cpu_share: int
     visible_devices: dict[str, str]
+    # Whose rights the parent has on the config.toml of the library.
+    caller: SettingCaller
 
 
 @dataclass(frozen=True)
@@ -173,6 +177,7 @@ def shard_specs(config: Config, processes: int, devices: int) -> list[ShardSpec]
     cpu_share = max(1, cpu_quota() // processes)
     plan_share = max(1, available_cpu_count() // processes)
     root = config.data_root / SHARDS_DIRNAME
+    caller = settings.root_caller(config.data_root)
     return [
         ShardSpec(
             shard=ShardId(index=index, count=processes, corpus_root=config.data_root),
@@ -183,6 +188,7 @@ def shard_specs(config: Config, processes: int, devices: int) -> list[ShardSpec]
             engine_dir=root / f"gpu{index % devices}" / "engine",
             cpu_share=cpu_share,
             visible_devices=shard_visible_devices(index % devices) if deals_cards else {},
+            caller=caller,
         )
         for index in range(processes)
     ]
@@ -500,6 +506,9 @@ def run_shard(
 
     install_redacting_stderr()
     bind_lifetime_to_parent(options.parent_pid)
+    caller = SettingCaller(spec.caller)
+    for root in (spec.shard.corpus_root, spec.config.data_root):
+        settings.restrict_root(root, caller)
     _pin_shard(spec)
     index = spec.shard.index
     reporter = _ShardReporter(index, messages)
