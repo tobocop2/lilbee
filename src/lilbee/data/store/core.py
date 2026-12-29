@@ -509,6 +509,8 @@ _HELD_REASON = "held_reason"
 _HELD_INPUTS = "held_inputs"
 _HELD_COLUMNS = (_HELD_OUT, _HELD_HASH, _HELD_REASON, _HELD_INPUTS)
 _HELD_RECORD_COLUMNS = (_HELD_HASH, _HELD_REASON, _HELD_INPUTS)
+# A retry is stored as a failure with this in ``held_inputs``: 0.6.90 reads no other kind.
+_RETRY_INPUTS = "retry"
 _FAILED_PAGES = FAILED_PAGES_COLUMN
 _PARTLY_READ = PARTLY_READ_COLUMN
 
@@ -555,6 +557,14 @@ _CHUNK_TYPE = "chunk_type"
 # The rows whose held kind is a failed ingest, which keep the document they hold.
 _INGEST_FAILED_KINDS = ", ".join(f"'{kind}'" for kind in sorted(INGEST_FAILURES))
 _INGEST_FAILED = f"{_HELD_OUT} IN ({_INGEST_FAILED_KINDS})"
+# The rows that hold a retry record, and those that hold a failure of the file itself.
+_RETRY_ROW = f"{_HELD_OUT} = '{HeldOut.FAILED}' AND {_HELD_INPUTS} = '{_RETRY_INPUTS}'"
+_FAILED_ROW = (
+    f"{_HELD_OUT} = '{HeldOut.FAILED}'"
+    f" AND ({_HELD_INPUTS} IS NULL OR {_HELD_INPUTS} != '{_RETRY_INPUTS}')"
+)
+# The rows a release candidate gave a kind that 0.6.90 cannot read.
+_RETRY_KIND = f"{_HELD_OUT} = '{HeldOut.RETRY}'"
 # The source rows a listing shows: each that holds a document, failed at a later edit or not.
 _LISTED = (
     f"{_SOURCE_TYPE} != '{SourceType.WIKI}' AND ({_HELD_OUT} IS NULL"
@@ -1106,16 +1116,26 @@ def _holds_document(row: Mapping[str, Any]) -> bool:
 
 def _held_row(row: dict[str, Any], record: HeldRecord, *, holds_document: bool) -> dict[str, Any]:
     """*row* with *record*; a failure keeps the document the row holds, a removal holds none."""
+    retry = record.kind is HeldOut.RETRY
     held = {
         **row,
-        _HELD_OUT: record.kind.value,
+        _HELD_OUT: (HeldOut.FAILED if retry else record.kind).value,
         _HELD_HASH: record.file_hash,
         _HELD_REASON: record.reason,
-        _HELD_INPUTS: record.inputs or None,
+        _HELD_INPUTS: _RETRY_INPUTS if retry else record.inputs or None,
     }
     if record.kind in INGEST_FAILURES and holds_document:
         return held
     return {**held, "file_hash": None, "chunk_count": 0}
+
+
+def _held_record(row: Mapping[str, Any]) -> HeldRecord:
+    """The record of a held *row*. Only a failure has inputs: 0.6.90 leaves old ones behind."""
+    kind = HeldOut(row[_HELD_OUT])
+    inputs = (row[_HELD_INPUTS] or "") if kind is HeldOut.FAILED else ""
+    if inputs == _RETRY_INPUTS:
+        kind, inputs = HeldOut.RETRY, ""
+    return HeldRecord(kind, row[_HELD_HASH], row[_HELD_REASON], inputs)
 
 
 def _keyed_by_path(db: LanceDBConnection) -> bool:
@@ -1193,6 +1213,44 @@ def _add_failed_pages_column(db: LanceDBConnection) -> None:
         sources.add_columns({_PARTLY_READ: f"{_FAILED_PAGES} IS NOT NULL"})
         if sources.count_rows() > 0:
             sources.create_scalar_index(_PARTLY_READ, index_type="BITMAP")
+
+
+def _required_columns(sources: LanceTable) -> list[str]:
+    """The columns of *sources* that refuse a NULL; a new ``_sources`` has none."""
+    return [field.name for field in sources.schema if not field.nullable]
+
+
+def _stores_retry_kind(sources: LanceTable) -> bool:
+    """Whether a row of *sources* has the held kind that 0.6.90 cannot read."""
+    return _HELD_OUT in sources.schema.names and sources.count_rows(_RETRY_KIND) > 0
+
+
+def _refuses_older_version(db: LanceDBConnection) -> bool:
+    """Whether 0.6.90 cannot write to ``_sources``, or cannot read a record in it.
+
+    It leaves a column it does not know NULL, and it knows no retry record.
+    """
+    sources = open_committed(db, SOURCES_TABLE)
+    if sources is None:
+        return False
+    return bool(_required_columns(sources)) or _stores_retry_kind(sources)
+
+
+def _admit_older_version(db: LanceDBConnection) -> None:
+    """Let 0.6.90 write to an existing ``_sources`` and read each record in it. Lock held.
+
+    Only the schema changes for a column, so its values and its index stay.
+    """
+    sources = open_committed(db, SOURCES_TABLE)
+    if sources is None:
+        return
+    required = _required_columns(sources)
+    if required:
+        relaxed = [{"path": name, "nullable": True} for name in required]
+        sources.alter_columns(*relaxed)  # type: ignore[arg-type]
+    if _stores_retry_kind(sources):
+        stored = {_HELD_OUT: HeldOut.FAILED.value, _HELD_INPUTS: _RETRY_INPUTS}
+        sources.update(where=_RETRY_KIND, values=stored)
 
 
 def _index_names(table: LanceTable) -> dict[str, list[str]]:
@@ -2291,6 +2349,7 @@ class Store:
             _upgrade_pending(db)
             or _held_unmigrated(db, self._config.data_root)
             or _lacks_failed_pages(db)
+            or _refuses_older_version(db)
             or bool(legacy_crawl_files(self._config.data_dir))
             or self._drafts_unkeyed()
         )
@@ -2330,6 +2389,7 @@ class Store:
         if _upgrade_pending(db):
             self._migrate_unlocked(db)
             self._record_upgrade_running()
+        _admit_older_version(db)
         if held:
             self._import_held_unlocked(db)
         if legacy_crawl_files(self._config.data_dir):
@@ -3847,10 +3907,9 @@ class Store:
         table.checkout(version)
         name = self._locations().name
         documents = f"{_SOURCE_TYPE} != '{SourceType.IMPORTED}' AND {_LISTED}"
-        failed = f"{_HELD_OUT} = '{HeldOut.FAILED}'"
         for start in range(0, len(hashes), _SOURCE_STAT_BATCH_ROWS):
             quoted = _in_list(hashes[start : start + _SOURCE_STAT_BATCH_ROWS])
-            for column, where in (("file_hash", documents), (_HELD_HASH, failed)):
+            for column, where in (("file_hash", documents), (_HELD_HASH, _FAILED_ROW)):
                 query = table.search().where(f"{column} IN ({quoted}) AND {where}")
                 for row in query.select([_PATH, column]).limit(None).to_list():
                     found.setdefault(row[column], []).append(name(row[_PATH]))
@@ -4400,15 +4459,7 @@ class Store:
         query = table.search().where(f"{_HELD_HASH} IS NOT NULL")
         rows = query.select([_PATH, *_HELD_COLUMNS]).limit(None).to_list()
         name = self._locations().name
-        return {
-            name(row[_PATH]): HeldRecord(
-                HeldOut(row[_HELD_OUT]),
-                row[_HELD_HASH],
-                row[_HELD_REASON],
-                row[_HELD_INPUTS] or "",
-            )
-            for row in rows
-        }
+        return {name(row[_PATH]): _held_record(row) for row in rows}
 
     def hold_failed(self, failed: Mapping[str, HeldRecord]) -> None:
         """Hold each path of *failed* out of later syncs at its hash; a row keeps its document."""
@@ -4453,7 +4504,7 @@ class Store:
             if table is None:
                 return []
             name = self._locations().name
-            query = table.search().where(f"{_HELD_OUT} = '{HeldOut.RETRY}'")
+            query = table.search().where(_RETRY_ROW)
             rows = query.select([_SOURCE_ID, _PATH]).limit(None).to_list()
             stale = sorted(
                 row[_SOURCE_ID]
@@ -4469,7 +4520,7 @@ class Store:
     def release_failed(self) -> list[str]:
         """Hold no failed file out of a sync any more; returns their paths, sorted."""
         with self._write_lock():
-            released = self._release_unlocked(f"{_HELD_OUT} = '{HeldOut.FAILED}'")
+            released = self._release_unlocked(_FAILED_ROW)
         self._invalidate_source_cache()
         return released
 
