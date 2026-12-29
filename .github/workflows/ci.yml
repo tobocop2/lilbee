@@ -706,6 +706,8 @@ jobs:
           DRAFT_INTEGRATION: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && startsWith(github.head_ref, 'integration/') }}
         run: >-
           bash scripts/ci_result.sh changes
-          ${{ needs.changes.outputs.code == 'true' && 'test-shard coverage' || '' }}
-          ${{ needs.changes.outputs.workflows == 'true' && 'lint shell' || '' }}
+          ${{ needs.changes.outputs.code == 'true' && 'test-shard coverage npm-launcher claude-plugin fuzz-smoke integration' || '' }}
+          ${{ (needs.changes.outputs.code == 'true' || needs.changes.outputs.workflows == 'true') && 'lint shell' || '' }}
           ${{ needs.changes.outputs.workflows == 'true' && needs.changes.outputs.code != 'true' && 'workflow-tests' || '' }}
+          ${{ needs.changes.outputs.flake == 'true' && 'flake' || '' }}
+          ${{ needs.changes.outputs.engine == 'true' && 'engine' || '' }}

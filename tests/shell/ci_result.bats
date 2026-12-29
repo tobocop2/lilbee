@@ -107,9 +107,11 @@ job_needs() {
 @test "ci-result decides with this script and requires the path filter to succeed" {
   run yq -r '.jobs["ci-result"].steps[] | select(.run != null) | .run' "${CI}"
   expected=$(printf '%s ' 'bash scripts/ci_result.sh changes' \
-    "\${{ needs.changes.outputs.code == 'true' && 'test-shard coverage' || '' }}" \
-    "\${{ needs.changes.outputs.workflows == 'true' && 'lint shell' || '' }}" \
-    "\${{ needs.changes.outputs.workflows == 'true' && needs.changes.outputs.code != 'true' && 'workflow-tests' || '' }}")
+    "\${{ needs.changes.outputs.code == 'true' && 'test-shard coverage npm-launcher claude-plugin fuzz-smoke integration' || '' }}" \
+    "\${{ (needs.changes.outputs.code == 'true' || needs.changes.outputs.workflows == 'true') && 'lint shell' || '' }}" \
+    "\${{ needs.changes.outputs.workflows == 'true' && needs.changes.outputs.code != 'true' && 'workflow-tests' || '' }}" \
+    "\${{ needs.changes.outputs.flake == 'true' && 'flake' || '' }}" \
+    "\${{ needs.changes.outputs.engine == 'true' && 'engine' || '' }}")
   [ "$output" = "${expected% }" ]
   run yq -r '.jobs["ci-result"].steps[] | select(.run != null) | .env.NEEDS_JSON' "${CI}"
   [ "$output" = '${{ toJSON(needs) }}' ]

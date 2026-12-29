@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+from itertools import combinations
 from pathlib import Path
 from typing import Any
 
@@ -124,6 +125,57 @@ def test_the_workflow_tests_job_runs_the_recipe() -> None:
 @_needs_make
 def test_the_workflow_tests_recipe_starts_pytest() -> None:
     assert any(line.startswith("uv run pytest ") for line in _workflow_tests_commands())
+
+
+_OUTPUTS = ("code", "flake", "engine", "workflows")
+_OUTPUT_TEST = re.compile(r"needs\.changes\.outputs\.(\w+) (==|!=) 'true'")
+_REQUIRED_BLOCK = re.compile(r"\$\{\{ (.*?) && '([^']*)' \|\| '' \}\}")
+
+
+def _any_of_all(text: str) -> bool:
+    terms = [[atom.strip() for atom in term.split("&&")] for term in text.split("||")]
+    assert all(atom in {"True", "False"} for term in terms for atom in term), text
+    return any(all(atom == "True" for atom in term) for term in terms)
+
+
+def _holds(condition: str, changed: set[str]) -> bool:
+    """The value of a workflow condition when the path groups in *changed* changed."""
+    text = condition.removeprefix("${{").removesuffix("}}").replace("!cancelled()", "True")
+    text = _OUTPUT_TEST.sub(lambda m: str((m[1] in changed) == (m[2] == "==")), text)
+    while "(" in text:
+        text = re.sub(r"\(([^()]*)\)", lambda m: str(_any_of_all(m[1])), text)
+    return _any_of_all(text)
+
+
+def _required(changed: set[str]) -> set[str]:
+    """The jobs that ci-result requires to succeed."""
+    (command,) = [s["run"] for s in _jobs()["ci-result"]["steps"] if "run" in s]
+    start = command.index("${{")
+    script = command[:start].split()
+    assert script[:2] == ["bash", "scripts/ci_result.sh"]
+    blocks = command[start:]
+    assert not _REQUIRED_BLOCK.sub("", blocks).strip()
+    required = set(script[2:])
+    for condition, names in _REQUIRED_BLOCK.findall(blocks):
+        if _holds(condition, changed):
+            required |= set(names.split())
+    return required
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [set(c) for n in range(len(_OUTPUTS) + 1) for c in combinations(_OUTPUTS, n)],
+    ids=lambda changed: "+".join(sorted(changed)) or "nothing",
+)
+def test_ci_result_requires_each_job_that_its_condition_starts(changed: set[str]) -> None:
+    jobs = _jobs()
+    assert set(jobs["changes"]["outputs"]) == set(_OUTPUTS)
+    started = {
+        name
+        for name, job in jobs.items()
+        if name not in {"changes", "ci-result"} and _holds(job.get("if", "True"), changed)
+    }
+    assert _required(changed) == started | {"changes"}
 
 
 @_needs_make
