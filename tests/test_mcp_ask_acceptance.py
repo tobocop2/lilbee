@@ -197,8 +197,24 @@ def test_row_a_stopped_ask_logs_no_failure_and_frees_the_slot(svc, monkeypatch, 
 
     monkeypatch.setattr(mcp_mod.handlers, "ask_answer", stopped)
     monkeypatch.setattr(mcp_mod.concurrency, "release_chat_slot", free)
-    asyncio.run(mcp_mod._answer_then_release("Where?", 0, None, threading.Event()))
+    ended = threading.Event()
+    ended.set()
+    asyncio.run(mcp_mod._answer_then_release("Where?", 0, None, ended))
     assert (caplog.records, freed) == ([], [True])
+
+
+def test_row_a_cut_ask_that_nobody_stopped_says_so(svc, monkeypatch, caplog):
+    async def closed(*_args, **_kwargs):
+        raise TaskCancelledError
+
+    async def free():
+        return None
+
+    monkeypatch.setattr(mcp_mod.handlers, "ask_answer", closed)
+    monkeypatch.setattr(mcp_mod.concurrency, "release_chat_slot", free)
+    reply = asyncio.run(mcp_mod._answer_then_release("Where?", 0, None, threading.Event()))
+    assert reply == {"error": mcp_mod.ASK_CUT_MESSAGE}
+    assert [r.getMessage() for r in caplog.records] == ["Chat request failed"]
 
 
 def test_row_deadline_is_below_the_launcher_timeout():

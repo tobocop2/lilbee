@@ -507,6 +507,7 @@ _ASK_NO_CHAT_MODEL = "No chat model is installed. Call the model_pull tool to in
 _ASK_LOADING = "The chat model is still loading. Retry in a minute."
 _ASK_LOAD_FAILED = "The chat model failed to load"
 _ASK_NOT_READY = "The answer is not ready. Retry the question."
+ASK_CUT_MESSAGE = "The answer was cut before it was ready. Retry the question."
 
 
 def _ask_refusal() -> str | None:
@@ -543,8 +544,11 @@ async def _answer_then_release(
             question, top_k=top_k, chunk_type=chunk_type, cancel=cancel
         )
         return await asyncio.to_thread(_ask_reply, result)
-    except TaskCancelledError:
-        return {}  # the call has ended, so nobody reads this reply
+    except TaskCancelledError as exc:
+        if cancel.is_set():
+            return {}  # the call has ended, so nobody reads this reply
+        log.warning("Chat request failed", exc_info=exc)
+        return _error(ASK_CUT_MESSAGE)
     except EmbeddingModelMismatchError as exc:
         return _embedding_mismatch_error(exc)
     except ProviderError as exc:
