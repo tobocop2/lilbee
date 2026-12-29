@@ -61,6 +61,8 @@ _KNOWN_SKILL_FILES: Mapping[str, frozenset[str]] = MappingProxyType(
         "reference-settings.md": frozenset(
             {
                 "9aa05001c478c43da0189b89da456784b3fb1eebb3b6896a771835896281305c",  # v0.6.90b693
+                "6ecb2bb6d6649bb4cafbdee3a0ffd07d8bb9a2cff15c798b64663034c58e2fd5",  # v0.6.900rc1
+                "1b0f2401f10d4cf05fcd859eb079b6e6ae5d5825c9fec1a23e2be931d36ac8a7",  # v0.6.900rc2
                 "cc889ca77efa3852490d63fd385ebf224ad1b1f0cc7cd7f4c75b19b4f02dfc8c",  # bundled
             }
         ),
