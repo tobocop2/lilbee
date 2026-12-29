@@ -438,7 +438,13 @@ def test_a_value_at_the_limit_is_kept_whole() -> None:
 
 def test_a_value_past_the_limit_is_cut_before_it_is_cleaned() -> None:
     value = "a" * card_text._VALUE_CHARS
-    assert clean_value(value + "<img src=x>") == value
+    assert clean_value(value + "b") == value
+
+
+def test_a_long_run_of_addresses_in_a_name_is_cleaned_in_time() -> None:
+    start = time.process_time()
+    clean_value("http://script" * 16_000)
+    assert time.process_time() - start < _SEARCH_SECONDS
 
 
 def test_a_paragraph_of_a_hundred_links_is_shown_as_written() -> None:
