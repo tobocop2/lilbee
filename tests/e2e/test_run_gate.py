@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -14,6 +15,7 @@ from tests.e2e.hub_store import SCENARIO_ENV
 
 REPO_ROOT = Path(__file__).parents[2]
 INSTALL_ENV = "LILBEE_E2E_INSTALL"
+DURATIONS = "tests/e2e/recorded_durations.json"
 
 
 def _run_one_scenario(**variables: str) -> subprocess.CompletedProcess[str]:
@@ -26,6 +28,31 @@ def _run_one_scenario(**variables: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         argv, cwd=REPO_ROOT, env=env, capture_output=True, text=True, encoding="utf-8", check=False
     )
+
+
+def _recorded_scenarios(*arguments: str) -> list[str]:
+    """The recorded scenarios that a run of the scenario file with the arguments collects."""
+    env = {k: v for k, v in os.environ.items() if k != SCENARIO_ENV}
+    argv = [sys.executable, "-m", "pytest", "tests/e2e/test_scenarios_run.py", "-n", "0"]
+    argv += ["-m", "recorded_hub", "--collect-only", "-q", "--no-cov", "-p", "no:randomly"]
+    argv += ["-p", "no:cacheprovider", *arguments]
+    result = subprocess.run(
+        argv, cwd=REPO_ROOT, env=env, capture_output=True, text=True, encoding="utf-8", check=True
+    )
+    return [line for line in result.stdout.splitlines() if "::test_scenario[" in line]
+
+
+def test_the_parts_of_the_recorded_run_hold_each_scenario_once_and_take_equal_time() -> None:
+    seconds: dict[str, float] = json.loads((REPO_ROOT / DURATIONS).read_text(encoding="utf-8"))
+    split = ["--splits=2", "--splitting-algorithm=least_duration"]
+    split.append(f"--durations-path={DURATIONS}")
+    parts = [_recorded_scenarios(*split, f"--group={part}") for part in (1, 2)]
+    whole = _recorded_scenarios()
+    assert whole
+    assert sorted(name for part in parts for name in part) == sorted(whole)
+    assert sorted(seconds) == sorted(whole), f"measure {DURATIONS} again, as the Makefile says"
+    short, long = sorted(sum(seconds[name] for name in part) for part in parts)
+    assert long <= 1.1 * short
 
 
 @pytest.mark.parametrize(

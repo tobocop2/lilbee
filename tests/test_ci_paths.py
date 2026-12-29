@@ -84,6 +84,15 @@ def test_the_code_group_lists_the_actions_of_its_jobs() -> None:
     assert listed == {".github/workflows/ci.yml"} | {f"{folder}/**" for folder in used}
 
 
+def test_a_change_of_the_scenario_job_runs_the_scenarios() -> None:
+    job = _jobs()["e2e-recorded"]
+    assert job["if"] == "needs.changes.outputs.code == 'true'"
+    assert "code" in _groups_of(".github/workflows/ci.yml")
+    assert _actions_of(job["steps"])
+    for folder in _actions_of(job["steps"]):
+        assert "code" in _groups_of(f"{folder}/action.yml")
+
+
 def _readers() -> set[str]:
     """The test files that name the folder, themselves or through a helper module."""
     texts = {

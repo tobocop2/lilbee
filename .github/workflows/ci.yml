@@ -310,6 +310,10 @@ jobs:
     runs-on: ubuntu-22.04
     # An engine that no mirror holds builds here first, and leaves room for the run.
     timeout-minutes: 110
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     steps:
       - uses: actions/checkout@v7
 
@@ -375,7 +379,7 @@ jobs:
       - name: Run the recorded scenarios
         # A hang ends in this step, by name, and not at the limit of the job.
         timeout-minutes: 25
-        run: make test-e2e-recorded
+        run: make test-e2e-recorded SHARDS=2 SHARD=${{ matrix.part }}
         env:
           LANG: C.UTF-8
           LILBEE_E2E_OUT: ${{ runner.temp }}/e2e
@@ -385,7 +389,7 @@ jobs:
         if: failure() || cancelled()
         uses: actions/upload-artifact@v7
         with:
-          name: e2e-recorded-evidence
+          name: e2e-recorded-evidence-${{ matrix.part }}
           path: |
             ${{ runner.temp }}/e2e
             !${{ runner.temp }}/e2e/hub/*/proxy/**

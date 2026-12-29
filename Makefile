@@ -146,8 +146,13 @@ test-presets:
 # downloads a headless Chromium unless PLAYWRIGHT_BROWSERS_PATH names a folder that holds one.
 # LILBEE_E2E_SCENARIO narrows the run; LILBEE_E2E_HUB_RECORD=1 records what is missing.
 # The run fails when no scenario passes.
+# SHARDS=2 SHARD=1 runs the first of two parts, of about equal time by the seconds in
+# RECORDED_DURATIONS. PYTEST_EXTRA=--store-durations on a whole run measures them again.
+RECORDED_DURATIONS := tests/e2e/recorded_durations.json
+recorded_part = $(if $(SHARDS),--splits $(SHARDS) --group $(SHARD) --splitting-algorithm=least_duration)
+
 test-e2e-recorded:
-	LILBEE_E2E_INSTALL=source LILBEE_E2E_REQUIRE_PASS=1 uv run pytest tests/e2e/test_scenarios_run.py -m recorded_hub -v -rs --durations=15 $(XDIST)
+	LILBEE_E2E_INSTALL=source LILBEE_E2E_REQUIRE_PASS=1 uv run pytest tests/e2e/test_scenarios_run.py -m recorded_hub -v -rs --durations=15 $(XDIST) --durations-path=$(RECORDED_DURATIONS) $(recorded_part) $(PYTEST_EXTRA)
 
 fuzz-smoke:  ## Seeded adversarial TUI fuzz, fixed seeds (deterministic, CI-sized)
 	uv run python scripts/qa/tui_fuzz.py smoke

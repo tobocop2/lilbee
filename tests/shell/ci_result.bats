@@ -252,6 +252,15 @@ path_group() {
   [[ "$output" == *"tools/qa/assert_engine_bundle.py --backend cpu --platform Linux"* ]]
 }
 
+@test "the recorded scenario job runs both of its parts and keeps the evidence of each" {
+  run yq -r '.jobs["e2e-recorded"].strategy.matrix.part | join(",")' "${CI}"
+  [ "$output" = "1,2" ]
+  run yq -r '.jobs["e2e-recorded"].strategy["fail-fast"]' "${CI}"
+  [ "$output" = "false" ]
+  run yq -r '.jobs["e2e-recorded"].steps[] | select(.uses == "actions/upload-artifact@v7") | .with.name' "${CI}"
+  [ "$output" = "e2e-recorded-evidence-\${{ matrix.part }}" ]
+}
+
 @test "the recorded scenario job installs the engine and tmux and runs the make target in UTF-8" {
   local job='.jobs["e2e-recorded"].steps[]'
   run yq -r "${job} | select(.uses == \"./.github/actions/bundle-llama-server\") | .with.backend" "${CI}"
@@ -259,7 +268,7 @@ path_group() {
   run yq -r "${job} | select(.name == \"Install tmux\") | .run" "${CI}"
   [[ "$output" == *"apt-get install -y tmux"* ]]
   run yq -r "${job} | select(.name == \"Run the recorded scenarios\") | .run + \"|\" + .env.LANG" "${CI}"
-  [ "$output" = "make test-e2e-recorded|C.UTF-8" ]
+  [ "$output" = "make test-e2e-recorded SHARDS=2 SHARD=\${{ matrix.part }}|C.UTF-8" ]
   # A skipped or forgiven run step would leave the job green.
   run yq -r "${job} | select(.name == \"Run the recorded scenarios\") | (has(\"if\") or has(\"continue-on-error\"))" "${CI}"
   [ "$output" = "false" ]
