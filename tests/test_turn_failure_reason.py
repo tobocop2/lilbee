@@ -265,10 +265,93 @@ async def test_the_log_holds_a_failure_that_is_not_from_a_provider(
         set_services(build_services(cfg, provider=OneEngineProvider(url)))
         shown = await _turn(surface)
 
-    logged = [r for r in caplog.records if r.getMessage() == "Request failed"]
+    logged = [r for r in caplog.records if r.getMessage() == "Chat request failed"]
     assert any("seed store is gone" in str(r.exc_info[1]) for r in logged if r.exc_info)
     assert "seed store is gone" not in shown, shown
     assert UNEXPECTED_FAILURE_MESSAGE in shown, shown
+
+
+_PUBLIC = "The seed box is closed. Open it and ask again."
+
+
+def _lines_about(caplog, text: str) -> list[str]:
+    """The log lines that carry the error with *text*."""
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.exc_info and text in str(record.exc_info[1])
+    ]
+
+
+@pytest.mark.parametrize("surface", _NON_STREAMS)
+@pytest.mark.parametrize(
+    ("error", "line"),
+    [
+        (
+            ProviderError(_PUBLIC, kind=ProviderErrorKind.CAPACITY, public_message=_PUBLIC),
+            "Chat backend failure (capacity)",
+        ),
+        (for_client(RuntimeError(_PUBLIC)), "Chat request failed"),
+    ],
+    ids=["provider", "other"],
+)
+async def test_a_failed_turn_is_logged_when_the_reply_holds_its_whole_reason(
+    turn_env, monkeypatch, caplog, surface: str, error: Exception, line: str
+) -> None:
+    caplog.set_level(logging.WARNING, logger="lilbee")
+
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise error
+
+    monkeypatch.setattr(OneEngineProvider, "chat", broken)
+    with engine() as url:
+        set_services(build_services(cfg, provider=OneEngineProvider(url)))
+        shown = await _turn(surface)
+
+    assert _PUBLIC in shown, shown
+    assert _lines_about(caplog, _PUBLIC) == [line]
+
+
+@pytest.mark.parametrize("surface", ["api-chat-stream", "api-ask-stream"])
+async def test_a_failed_stream_logs_its_cause_once(
+    turn_env, monkeypatch, caplog, surface: str
+) -> None:
+    caplog.set_level(logging.WARNING, logger="lilbee")
+    error = ProviderError(
+        f"broken at {_PATH}", kind=ProviderErrorKind.CONNECTION, public_message=_PUBLIC
+    )
+
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise error
+
+    monkeypatch.setattr(OneEngineProvider, "chat", broken)
+    with engine() as url:
+        set_services(build_services(cfg, provider=OneEngineProvider(url)))
+        shown = await _turn(surface)
+
+    _assert_reason(shown, _PUBLIC)
+    assert _lines_about(caplog, _PATH) == ["Chat backend failure (connection)"]
+
+
+def test_a_search_that_waits_for_its_engine_logs_its_cause_once(
+    turn_env, monkeypatch, caplog
+) -> None:
+    caplog.set_level(logging.WARNING, logger="lilbee")
+
+    async def _refuse(*_args: object, **_kwargs: object) -> None:
+        raise ProviderError(
+            f"waits for {_PATH}", kind=ProviderErrorKind.STARTING, public_message=_PUBLIC
+        )
+
+    monkeypatch.setattr("lilbee.server.handlers.search", _refuse)
+    with TestClient(create_app()) as client:
+        response = client.get(
+            "/api/search?q=seeds",
+            headers={"Authorization": f"Bearer {session_manager.token}"},
+        )
+
+    assert (response.status_code, response.json()["detail"]) == (503, _PUBLIC)
+    assert _lines_about(caplog, _PATH) == ["Search failed"]
 
 
 def _dead_engine_provider(url: str, tmp_path: Path) -> OneEngineProvider:

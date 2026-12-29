@@ -66,6 +66,12 @@ class TestStreamErrorCodes:
         payload = await _collect(RuntimeError("something else"))
         assert "code" not in payload
 
+    async def test_an_unclassified_failure_is_logged_once(self, caplog) -> None:
+        payload = await _collect(RuntimeError("the seed store is gone"))
+        assert payload["message"] == UNEXPECTED_FAILURE_MESSAGE
+        lines = [r.getMessage() for r in caplog.records if r.levelname != "DEBUG"]
+        assert lines == ["streaming chat handler failed"]
+
 
 class TestStalledConsumerStopsTheProducer:
     """Chat and RAG tokens cannot be shed, so a generation streaming to a

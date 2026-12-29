@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 
-from lilbee.core.client_text import client_text, split_text
+from lilbee.core.client_text import client_words, split_text
 from lilbee.core.config.enums import CrawlRenderMode
 from lilbee.crawler import crawl_and_save
 from lilbee.crawler.models import NO_LOGIN, CrawlLogin
@@ -155,7 +155,7 @@ async def run_crawl(task: CrawlTask) -> None:
             log.warning("Post-crawl sync failed for %s", task.shown_url, exc_info=True)
     except Exception as exc:
         task.status = TaskStatus.FAILED
-        task.error = split_text(str(exc), client_text(exc))
+        task.error = split_text(str(exc), client_words(exc))
         task.finished_at = now_iso()
         log.warning("Crawl failed: %s: %s", task.shown_url, exc)
     finally:

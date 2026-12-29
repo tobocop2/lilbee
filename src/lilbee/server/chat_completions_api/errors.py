@@ -126,6 +126,19 @@ def response_message(exc: ProviderError) -> str:
     return exc.client_message
 
 
+def reply_text(exc: BaseException) -> str:
+    """The client words of *exc* in a tool or stream reply; the log keeps what they hide.
+
+    A provider failure with its own words for a client is logged with its kind.
+    """
+    raw = str(exc)
+    if isinstance(exc, ProviderError) and (
+        exc.public_message is not None or exc.client_message != raw
+    ):
+        return response_message(exc)
+    return client_text(exc)
+
+
 def _classify_provider_kind(exc: ProviderError) -> ClassifiedError | None:
     """The classification of a provider failure; None when a response has no reason to give."""
     mapped = _PROVIDER_KIND_CLASSIFICATIONS.get(exc.kind)

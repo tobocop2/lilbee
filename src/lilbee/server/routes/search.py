@@ -18,7 +18,7 @@ from litestar.params import FromQuery, QueryParameter
 from litestar.response import Response, Stream
 
 from lilbee.app.services import ServicesStoppingError, server_is_stopping
-from lilbee.core.client_text import client_text
+from lilbee.core.client_text import client_text, client_words
 from lilbee.core.health_warnings import warnings_payload
 from lilbee.data.store import EmbeddingEngineChangedError, EmbeddingModelMismatchError
 from lilbee.providers.base import SERVER_STOPPING_MESSAGE, ProviderError, ProviderErrorKind
@@ -27,6 +27,7 @@ from lilbee.runtime.progress import SseErrorCode
 from lilbee.server import handlers
 from lilbee.server.chat_completions_api.errors import (
     classify_provider_error,
+    response_message,
 )
 from lilbee.server.chat_dispatch.concurrency import (
     ChatBusyError,
@@ -104,9 +105,15 @@ def _raise_chat_http_error(exc: Exception) -> NoReturn:
         raise exc
     if isinstance(exc, ValueError):
         raise ValidationException(client_text(exc)) from exc
-    headers = retry_after_headers(exc.kind) if isinstance(exc, ProviderError) else {}
+    headers: dict[str, str] = {}
+    if isinstance(exc, ProviderError):
+        headers = retry_after_headers(exc.kind)
+        detail = response_message(exc)
+    else:
+        log.warning("Chat request failed", exc_info=exc)
+        detail = client_words(exc)
     raise HTTPException(
-        status_code=_api_chat_error_status(exc), detail=client_text(exc), headers=headers
+        status_code=_api_chat_error_status(exc), detail=detail, headers=headers
     ) from exc
 
 
@@ -163,7 +170,7 @@ async def _gated_stream(
         # "shorten the prompt". It also redacts the backend-failure kinds.
         classified = classify_provider_error(exc)
         if classified is None:
-            yield sse_error(client_text(exc))
+            yield sse_error(client_words(exc))
         else:
             yield sse_error(classified.message, code=classified.code)
     finally:
@@ -233,7 +240,7 @@ async def search_route(
         # message on the wire.
         log.exception("Search failed")
         starting = isinstance(exc, ProviderError) and exc.kind is ProviderErrorKind.STARTING
-        detail = client_text(exc) if starting else "Search is temporarily unavailable."
+        detail = client_words(exc) if starting else "Search is temporarily unavailable."
         raise HTTPException(status_code=503, detail=detail) from exc
 
 

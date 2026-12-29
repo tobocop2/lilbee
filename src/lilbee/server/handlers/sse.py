@@ -13,7 +13,6 @@ from typing import Any, NamedTuple, TypeVar
 
 from pydantic import BaseModel
 
-from lilbee.core.client_text import client_text
 from lilbee.core.config import cfg
 from lilbee.providers.base import ProviderErrorKind, filter_options
 from lilbee.runtime.progress import (
@@ -23,7 +22,7 @@ from lilbee.runtime.progress import (
     SseErrorCode,
     SseEvent,
 )
-from lilbee.server.chat_completions_api.errors import CompletionsErrorCode
+from lilbee.server.chat_completions_api.errors import CompletionsErrorCode, reply_text
 from lilbee.server.route_names import name_routes
 
 log = logging.getLogger(__name__)
@@ -379,7 +378,7 @@ class SseStream:
             return None
         exc = task.exception()
         if exc is not None:
-            return sse_error(client_text(exc))
+            return sse_error(reply_text(exc))
         return sse_done(payload(task.result()))
 
     @staticmethod

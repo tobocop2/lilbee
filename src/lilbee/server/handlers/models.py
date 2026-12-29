@@ -55,7 +55,7 @@ from lilbee.catalog.types import (
     ModelTask,
     read_failure_text,
 )
-from lilbee.core.client_text import client_text, for_client
+from lilbee.core.client_text import client_text, client_words, for_client
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import SettingCaller
 from lilbee.modelhub.model_manager import (
@@ -856,4 +856,4 @@ async def list_external_models() -> ExternalModelsResponse:
         raise
     except Exception as exc:
         log.warning("Failed to list external models: %s", exc)
-        return ExternalModelsResponse(models=[], error=client_text(exc))
+        return ExternalModelsResponse(models=[], error=client_words(exc))

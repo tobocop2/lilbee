@@ -12,7 +12,7 @@ import logging
 import os
 import re
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -188,6 +188,16 @@ def _refuse(monkeypatch, error: Exception) -> None:
     monkeypatch.setattr(placement, "peek_services", lambda: services)
 
 
+def _lines_with(caplog, text: str) -> list[str]:
+    """The log lines that hold *text*, in their words or in the error they carry."""
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if text in record.getMessage() or (record.exc_info and text in str(record.exc_info[1]))
+    ]
+
+
+_NOT_APPLIED = "The running server did not apply the engine choice: "
 _APPLY_ERRORS = [
     pytest.param(_start_error(), _SHORT.rstrip("."), id="engine start"),
     pytest.param(OSError(f"cannot read {_LOG} {_OUTPUT}"), BACKEND_FAILURE_MESSAGE[:-1], id="os"),
@@ -196,14 +206,16 @@ _APPLY_ERRORS = [
 
 @pytest.mark.parametrize(("error", "reason"), _APPLY_ERRORS)
 def test_an_engine_route_that_cannot_apply_names_the_reason_only(
-    writes, monkeypatch, error: Exception, reason: str
+    writes, monkeypatch, caplog, error: Exception, reason: str
 ) -> None:
+    caplog.set_level(logging.WARNING, logger="lilbee")
     _refuse(monkeypatch, error)
     with create_test_client([engine_prefer_route]) as client:
         response = client.put("/api/engines/preferred", json={"engine": "auto"})
 
     assert response.status_code == 503, response.text
     _assert_plain(response.text, reason)
+    assert _lines_with(caplog, _LOG) == [f"{_NOT_APPLIED}{error}"]
 
 
 @pytest.mark.parametrize(("error", "reason"), _APPLY_ERRORS)
@@ -217,7 +229,7 @@ def test_the_engine_tool_that_cannot_apply_names_the_reason_only(
 
     assert reply["code"] == engine_service.NOT_APPLIED_CODE
     _assert_plain(reply["error"], reason)
-    assert _LOG in caplog.text
+    assert _lines_with(caplog, _LOG) == [f"{_NOT_APPLIED}{error}"]
 
 
 @pytest.mark.parametrize(("error", "reason"), _APPLY_ERRORS)
@@ -373,6 +385,66 @@ async def test_every_task_surface_picks_the_client_text_by_the_kind(
     services, surface, error: Exception, reason: str
 ) -> None:
     _assert_plain(await surface(error), reason)
+
+
+async def _search_tool(error: Exception) -> str:
+    with mock.patch.object(get_services().searcher, "search_report", side_effect=error):
+        return json.dumps(mcp_mod.search("seeds"), default=str)
+
+
+async def _rebuild(error: Exception) -> str:
+    with mock.patch("lilbee.data.ingest.sync", side_effect=error):
+        return str((await mcp_mod._rebuild_when(True))["rebuild_error"])
+
+
+@pytest.mark.parametrize("surface", [_stream_end, _search_tool, _rebuild])
+@pytest.mark.parametrize(
+    ("error", "shown", "lines"),
+    [
+        pytest.param(
+            ProviderError(_SHORT, kind=ProviderErrorKind.CAPACITY, public_message=_SHORT),
+            _SHORT,
+            ["Chat backend failure (capacity)"],
+            id="public words",
+        ),
+        pytest.param(_start_error(), _SHORT, ["Chat backend failure (server)"], id="shorter words"),
+        pytest.param(
+            ProviderError(_FULL, kind=ProviderErrorKind.SERVER),
+            BACKEND_FAILURE_MESSAGE,
+            ["Chat backend failure (server)"],
+            id="hidden words",
+        ),
+        pytest.param(for_client(ProviderError(_SHORT)), _SHORT, [], id="own words"),
+    ],
+)
+async def test_a_provider_failure_in_a_reply_is_logged_once_with_its_kind(
+    services, caplog, surface, error: Exception, shown: str, lines: list[str]
+) -> None:
+    caplog.set_level(logging.WARNING, logger="lilbee")
+
+    assert shown in await surface(error)
+    assert _lines_with(caplog, str(error)) == lines
+
+
+async def test_a_failed_model_list_is_logged_once(services, caplog) -> None:
+    caplog.set_level(logging.WARNING, logger="lilbee")
+
+    await _external_models(RuntimeError(_FULL))
+
+    assert _lines_with(caplog, _FULL) == [f"Failed to list external models: {_FULL}"]
+
+
+async def test_a_failed_crawl_is_logged_once(monkeypatch, caplog) -> None:
+    caplog.set_level(logging.WARNING, logger="lilbee")
+
+    async def fail(*_a: object, **_k: object) -> None:
+        raise RuntimeError(_FULL)
+
+    monkeypatch.setattr(crawl_task, "crawl_and_save", fail)
+    task = crawl_task.CrawlTask(task_id="t", url="https://example.com", depth=0, max_pages=None)
+    await crawl_task.run_crawl(task)
+
+    assert _lines_with(caplog, _FULL) == [f"Crawl failed: {task.shown_url}: {_FULL}"]
 
 
 def test_a_failed_fan_out_names_no_log_to_a_client() -> None:
@@ -692,12 +764,21 @@ def test_the_census_finds_each_way_to_send_an_error(source: str) -> None:
     assert _raw_texts(ast.parse(source), in_app=True)
 
 
-@pytest.mark.parametrize("inside", [True, False])
+@pytest.mark.parametrize(
+    ("folder", "inside"),
+    [
+        pytest.param(exports_folder, True, id="exports folder"),
+        pytest.param(lambda: exports_folder().parent, False, id="data folder"),
+        pytest.param(
+            lambda: exports_folder().with_name("exports-old"), False, id="beside the exports folder"
+        ),
+        pytest.param(lambda: Path("/elsewhere"), False, id="elsewhere"),
+    ],
+)
 def test_an_export_names_a_refused_path_only_in_the_exports_folder(
-    monkeypatch, inside: bool
+    monkeypatch, folder: Callable[[], Path], inside: bool
 ) -> None:
-    folder = exports_folder() if inside else Path("/elsewhere")
-    refused = str(folder / "out.jsonl")
+    refused = str(folder() / "out.jsonl")
 
     def refuse(*_a: object, **_k: object) -> None:
         raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), refused)

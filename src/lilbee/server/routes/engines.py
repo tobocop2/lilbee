@@ -16,10 +16,9 @@ from litestar.response import Stream
 
 import lilbee.app.engine_service as service
 from lilbee.catalog.refs import canonical_ref
-from lilbee.core.client_text import client_text
+from lilbee.core.client_text import client_text, client_words
 from lilbee.core.config import cfg
 from lilbee.runtime.progress import SseErrorCode
-from lilbee.server.chat_completions_api.errors import response_message
 from lilbee.server.handlers.engines import (
     EngineInstallRunningError,
     cancel_engine_install,
@@ -82,7 +81,7 @@ async def _call(action: Callable[[], _T]) -> _T:
     except service.EngineNotAppliedError as exc:
         raise HTTPException(
             status_code=_HTTP_UNAVAILABLE,
-            detail=response_message(exc),
+            detail=client_words(exc),
             extra={"code": service.NOT_APPLIED_CODE, "saved": True},
         ) from exc
 

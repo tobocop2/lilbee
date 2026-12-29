@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 from lilbee.app.memory import SavedMemory, auto_extract, auto_extract_enabled
 from lilbee.app.search import clean_results, resolve_vault_path, source_labels
 from lilbee.app.services import get_services
-from lilbee.core.client_text import client_text, for_client
+from lilbee.core.client_text import client_text, client_words, for_client
 from lilbee.core.config import cfg
 from lilbee.core.health_warnings import HealthWarning, WarningCode, warnings_payload
 from lilbee.core.security import FileLockUnavailableError
@@ -105,10 +105,10 @@ _STREAM_KIND_CODES: dict[ProviderErrorKind, CompletionsErrorCode] = {
 
 
 def _error_detail(exc: BaseException, code: SseErrorCodeValue | None) -> str | None:
-    """The longer text of an error event that has a code."""
+    """The longer text of an error event that has a code; the caller logs the failure."""
     if code is None or not isinstance(exc, Exception):
         return None
-    return client_text(exc)
+    return client_words(exc)
 
 
 def _classify_stream_error(exc: BaseException) -> tuple[SseErrorCodeValue | None, str]:

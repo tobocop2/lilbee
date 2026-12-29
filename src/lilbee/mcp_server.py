@@ -96,7 +96,7 @@ from lilbee.app.settings import (
 )
 from lilbee.catalog.runnable import hidden_summary
 from lilbee.catalog.types import ModelSource
-from lilbee.core.client_text import client_text
+from lilbee.core.client_text import client_text, client_words
 from lilbee.core.config import cfg, validate_ocr_options
 from lilbee.core.config.context import request_config_scope
 from lilbee.core.config.enums import CrawlRenderMode, OcrMode, SettingCaller
@@ -158,6 +158,7 @@ from lilbee.runtime.progress import (
     WikiPhaseEvent,
 )
 from lilbee.server import handlers
+from lilbee.server.chat_completions_api.errors import reply_text, response_message
 from lilbee.server.chat_dispatch import concurrency
 from lilbee.server.route_names import name_engine_list, name_tools, name_warnings
 from lilbee.sessions import (
@@ -391,7 +392,7 @@ def _error(msg: str) -> dict[str, Any]:
 
 def _failure(exc: BaseException) -> dict[str, Any]:
     """The error reply for *exc*."""
-    return _error(client_text(exc))
+    return _error(reply_text(exc))
 
 
 def _wiki_run_errors() -> tuple[type[Exception], ...]:
@@ -500,7 +501,7 @@ def search(
     except EmbeddingModelMismatchError as exc:
         return _search_result(_embedding_mismatch_error(exc))
     except Exception as exc:
-        return _search_result(_error(client_text(exc)))
+        return _search_result(_failure(exc))
 
 
 # Under the 120 s call timeout that the opencode launcher writes into its MCP config.
@@ -553,8 +554,11 @@ async def _answer_then_release(
         return _error(ASK_CUT_MESSAGE)
     except EmbeddingModelMismatchError as exc:
         return _embedding_mismatch_error(exc)
+    except ProviderError as exc:
+        return _error(response_message(exc))
     except Exception as exc:
-        return _error(client_text(exc))
+        log.warning("Chat request failed", exc_info=exc)
+        return _error(client_words(exc))
     finally:
         await concurrency.release_chat_slot()
 
@@ -1762,7 +1766,7 @@ async def _rebuild_when(needed: bool) -> dict[str, Any]:
                 quiet=True, force_rebuild=True, cancel=cancel, started_by=_SYNC_STARTER
             )
         except (*SYNC_REFUSALS, ProviderError, ServicesStoppingError) as exc:
-            return {"rebuild": None, "rebuild_error": _name_tools(client_text(exc))}
+            return {"rebuild": None, "rebuild_error": _name_tools(reply_text(exc))}
     return {"rebuild": result.model_dump()}
 
 
@@ -2582,7 +2586,11 @@ def _engine_result(action: Callable[[], BaseModel]) -> dict[str, Any]:
     except (engine_service.EngineRefusedError, engine_service.EngineNotSavedError) as exc:
         return _failure(exc)
     except engine_service.EngineNotAppliedError as exc:
-        return {**_failure(exc), "code": engine_service.NOT_APPLIED_CODE, "saved": True}
+        return {
+            **_error(client_words(exc)),
+            "code": engine_service.NOT_APPLIED_CODE,
+            "saved": True,
+        }
     except engine_service.EmbedConfirmRequiredError as exc:
         return {
             **_error(f"{client_text(exc)} Pass confirm_embed_change=true to confirm."),
