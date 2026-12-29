@@ -50,6 +50,7 @@ OTHER_IDS: dict[str, IdMaker] = {
     "climbing": lambda folder, saved: "../../elsewhere/log",
     "absolute": lambda folder, saved: str(folder.parent.parent / "elsewhere" / "log"),
     "in-a-subfolder": lambda folder, saved: "nested/log",
+    "name-in-a-subfolder": lambda folder, saved: "log",
     "saved-by-its-absolute-path": lambda folder, saved: str(folder / saved),
     "saved-behind-a-dot": lambda folder, saved: f"./{saved}",
     "saved-behind-a-double-separator": lambda folder, saved: f".//{saved}",
