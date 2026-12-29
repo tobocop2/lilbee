@@ -12,6 +12,7 @@ import pytest
 _ROOT = pathlib.Path(__file__).resolve().parents[1]
 _RENDER = _ROOT / "packaging/tools/render_scoop_manifest.py"
 _SEED = _ROOT / "packaging/scoop/lilbee-compat-cuda.json"
+_RC_SEED = _ROOT / "packaging/scoop/lilbee-rc.json"
 
 _SHA = "a" * 64
 _BASE_URL = "https://github.com/tobocop2/lilbee/releases/download/v9.9.9/"
@@ -39,6 +40,28 @@ def test_the_compat_cuda_seed_renders_the_cu124_exe(tmp_path):
         "hash": _SHA,
     }
     assert rendered["bin"] == "lilbee.exe"
+
+
+def test_the_rc_seed_renders_the_vulkan_exe_under_its_own_command(tmp_path):
+    manifest = tmp_path / "lilbee-rc.json"
+    manifest.write_text(_RC_SEED.read_text(encoding="utf-8"), encoding="utf-8")
+    result = _render(manifest, "--rc", "--sha-windows", _SHA)
+    assert result.returncode == 0, result.stderr
+    rendered = json.loads(manifest.read_text(encoding="utf-8"))
+    assert rendered["version"] == "9.9.9"
+    assert rendered["architecture"]["64bit"] == {
+        "url": f"{_BASE_URL}lilbee-windows-x86_64.exe#/lilbee.exe",
+        "hash": _SHA,
+    }
+    assert rendered["bin"] == [["lilbee.exe", "lilbee-rc"]]
+
+
+def test_the_rc_mode_requires_its_digest(tmp_path):
+    manifest = tmp_path / "lilbee-rc.json"
+    manifest.write_text(_RC_SEED.read_text(encoding="utf-8"), encoding="utf-8")
+    result = _render(manifest, "--rc")
+    assert result.returncode != 0
+    assert "--rc requires --sha-windows" in result.stderr
 
 
 def test_the_compat_cuda_mode_requires_its_digest(tmp_path):

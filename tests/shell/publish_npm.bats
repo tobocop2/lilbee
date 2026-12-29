@@ -80,7 +80,7 @@ publish() {  # tag
   release_files 1.2.3-rc.1 v1.2.3rc1
   NPM_TRUSTED_PUBLISHING=enabled run publish v1.2.3rc1
   [ "$status" -eq 1 ]
-  [[ "$output" == *"the GitHub pre-release only"* ]]
+  [[ "$output" == *"the GitHub pre-release and the lilbee-rc Scoop package only"* ]]
   [ ! -s "${CALLS}" ]
 }
 

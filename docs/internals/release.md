@@ -40,7 +40,9 @@ Thick arrow = the publish path; dotted = triggered/side paths. Timings, what-wai
 
 `make release VERSION=0.6.900rc1` starts a release candidate. After that, `make release` bumps `rc1` to `rc2`. `make promote FROM=v0.6.900rc2 TO=0.6.900` releases the candidate as the final version.
 
-A release candidate is built and verified like a beta. It goes to the GitHub pre-release, with the executables, the wheels and the snaps, and to no other channel. The pre-release does not move the latest flag, so the install script and the update notice stay on the last normal release. A tester gets the candidate with `LILBEE_RELEASE=vX.Y.ZrcN` and the install script.
+A release candidate is built and verified like a beta. It goes to the GitHub pre-release, with the executables, the wheels and the snaps, to the Scoop package `lilbee-rc`, and to no other channel. The pre-release does not move the latest flag, so the install script and the update notice stay on the last normal release. A tester gets the candidate with `LILBEE_RELEASE=vX.Y.ZrcN` and the install script, or on Windows with `scoop install lilbee-rc`.
+
+A candidate run writes `lilbee-rc.json` in the Scoop bucket and no other manifest. A beta or final run never writes `lilbee-rc.json`. The bucket gets the manifest from `packaging/scoop/lilbee-rc.json` on the first candidate.
 
 Every release, final versions too, stays a pre-release until `verify-release.yml` or `make release-promote` marks it latest. The attach steps do not send the flag.
 
@@ -48,7 +50,7 @@ The asset `source-commit-<sha>.txt` records the commit of the files of a pre-rel
 
 Every upload to a release, the Flatpak repository push, `verify-release.yml` and `make release-promote` run `scripts/require_tag_commit.sh` before they write. It fails when the tag names another commit than the run has, or when the release records another commit, so a run of the old commit that ends late writes nothing. A publisher takes its commit from the check when it reads the release. `make release-promote` has no run of its own: it checks the record only, and it accepts a green `Verify release` run from before the tag moved. A tag that moves between a check and its write is not seen. The Docker, Homebrew, AUR, Nix, Scoop, npm and PyPI publishes do not make this check.
 
-`scripts/release_channels.sh` decides this. The candidate run starts no PyPI, Docker or Flatpak publisher. The PyPI, Docker and Flatpak workflows refuse a candidate that a person names, and so does `scripts/publish_npm.sh`. `publish-packages.yml` with `channels: all` runs the snap job only, and a run that names another channel fails. The CUDA, ROCm and compat package workflows run their snap job only. `verify-release.yml` waits for the snaps and no Flatpak installer. `release_watch.sh` watches the legs a candidate has and expects it to stay a pre-release.
+`scripts/release_channels.sh` decides this. The candidate run starts no PyPI, Docker or Flatpak publisher. The PyPI, Docker and Flatpak workflows refuse a candidate that a person names, and so does `scripts/publish_npm.sh`. `publish-packages.yml` with `channels: all` runs the snap job and the Scoop job for `lilbee-rc`, and a run that names another channel fails. The CUDA, ROCm and compat package workflows run their snap job only. `verify-release.yml` waits for the snaps and no Flatpak installer. `release_watch.sh` watches the legs a candidate has and expects it to stay a pre-release.
 
 A release tag is `X.Y.Z`, `X.Y.ZbN` or `X.Y.ZrcN`, with or without a leading `v`. `scripts/release_channels.sh` refuses every other form, so a mistyped tag stops the release candidate run before a build or a publish, and each publisher that a person names refuses it too.
 

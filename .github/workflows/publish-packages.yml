@@ -4,7 +4,7 @@ run-name: Publish Packages ${{ inputs.tag }}
 # Updates the Homebrew formula, AUR PKGBUILD, and Nix flake to pin a tag's
 # GH-release binaries, and publishes the npm launcher packages. Dispatched by
 # publish.yml / emergency-publish.yml (and by hand) once the binaries are
-# attached.
+# attached. A release candidate takes the snap and the lilbee-rc Scoop package.
 on:
   workflow_dispatch:
     inputs:
@@ -37,6 +37,7 @@ jobs:
       tag: ${{ steps.info.outputs.tag }}
       commit: ${{ steps.info.outputs.commit }}
       version: ${{ steps.info.outputs.version }}
+      stable: ${{ steps.channels.outputs.stable }}
       sha_linux: ${{ steps.info.outputs.sha_linux }}
       sha_macos_arm64: ${{ steps.info.outputs.sha_macos_arm64 }}
       sha_macos_x86_64: ${{ steps.info.outputs.sha_macos_x86_64 }}
@@ -68,6 +69,7 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/release_channels.sh packages "${TAG}" "${CHANNELS}" | tee -a "${GITHUB_OUTPUT}"
+          bash scripts/release_channels.sh stable "${TAG}" | tee -a "${GITHUB_OUTPUT}"
       - name: Resolve tag and asset digests
         id: info
         env:
@@ -256,7 +258,8 @@ jobs:
   # The bucket is tobocop2/scoop-lilbee. Scoop updates a bucket with a plain
   # `git pull`, so it cannot live in this repository: users would clone the whole
   # source tree, and any rewrite of this history would strand their clone. The
-  # manifests are rendered and installed here, then pushed there.
+  # manifests are rendered and installed here, then pushed there. A release
+  # candidate writes lilbee-rc.json only; any other tag never writes it.
   scoop:
     needs: resolve
     if: needs.resolve.outputs.scoop == 'true'
@@ -284,7 +287,57 @@ jobs:
           # agree on the path. A /tmp clone does not: git bash maps /tmp into
           # AppData while PowerShell reads it as C:\tmp.
           git clone git@github.com:tobocop2/scoop-lilbee.git scoop-bucket
+      # The renderer edits a manifest in place, and the bucket holds none for
+      # lilbee-rc until the first candidate, so copy the seed from this repo.
+      - name: Seed the candidate manifest when the bucket has none
+        if: needs.resolve.outputs.stable == 'false'
+        shell: bash
+        run: |
+          set -euo pipefail
+          manifest=scoop-bucket/bucket/lilbee-rc.json
+          if [ ! -f "${manifest}" ]; then
+            cp packaging/scoop/lilbee-rc.json "${manifest}"
+            echo "seeded ${manifest} from packaging/scoop/lilbee-rc.json"
+          fi
+      - name: Render the candidate manifest
+        if: needs.resolve.outputs.stable == 'false'
+        shell: bash
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+          SHA_WINDOWS: ${{ needs.resolve.outputs.sha_windows }}
+        run: |
+          set -euo pipefail
+          [ -n "$SHA_WINDOWS" ] || { echo "lilbee-windows-x86_64.exe missing from release"; exit 1; }
+          python packaging/tools/render_scoop_manifest.py scoop-bucket/bucket/lilbee-rc.json \
+            --rc --version "$VERSION" --sha-windows "$SHA_WINDOWS"
+      - name: Install from the candidate manifest and smoke test
+        if: needs.resolve.outputs.stable == 'false'
+        uses: ./.github/actions/validate-scoop-install
+        with:
+          manifest-path: scoop-bucket/bucket/lilbee-rc.json
+          expected-version: lilbee ${{ needs.resolve.outputs.version }}
+          command: lilbee-rc
+      - name: Commit and push the candidate manifest
+        if: needs.resolve.outputs.stable == 'false'
+        shell: bash
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          # Resolved before the cd: GITHUB_WORKSPACE is a backslash path here.
+          retry="$(pwd)/tools/ci/git_push_retry.sh"
+          git config --global user.name "lilbee-bot"
+          git config --global user.email "lilbee-bot@users.noreply.github.com"
+          cd scoop-bucket
+          git add bucket/lilbee-rc.json
+          if git diff --cached --quiet; then
+            echo "no manifest changes; skipping push"
+            exit 0
+          fi
+          git commit -m "lilbee-rc ${VERSION}"
+          bash "${retry}"
       - name: Render manifest
+        if: needs.resolve.outputs.stable == 'true'
         shell: bash
         env:
           VERSION: ${{ needs.resolve.outputs.version }}
@@ -302,27 +355,32 @@ jobs:
           python packaging/tools/render_scoop_manifest.py scoop-bucket/bucket/lilbee-cuda.json \
             --cuda --version "$VERSION" --sha-windows-cu125 "$SHA_WINDOWS_CU125"
       - name: Check the CUDA gate
+        if: needs.resolve.outputs.stable == 'true'
         # The runner has no NVIDIA card, so installing only ever proves the Vulkan
         # branch. This stubs nvidia-smi and covers the other one.
         shell: pwsh
         run: ./scoop-bucket/tools/test_cuda_gate.ps1
       - name: Install from the rendered manifest and smoke test
+        if: needs.resolve.outputs.stable == 'true'
         uses: ./.github/actions/validate-scoop-install
         with:
           manifest-path: scoop-bucket/bucket/lilbee.json
           expected-version: lilbee ${{ needs.resolve.outputs.version }}
       - name: Uninstall lilbee so lilbee-cuda can claim the shim
+        if: needs.resolve.outputs.stable == 'true'
         shell: pwsh
         run: |
           $env:Path = "$env:USERPROFILE\scoop\shims;$env:Path"
           scoop uninstall lilbee
           if ($LASTEXITCODE -ne 0) { throw "scoop uninstall failed" }
       - name: Install from the rendered CUDA manifest and smoke test
+        if: needs.resolve.outputs.stable == 'true'
         uses: ./.github/actions/validate-scoop-install
         with:
           manifest-path: scoop-bucket/bucket/lilbee-cuda.json
           expected-version: lilbee ${{ needs.resolve.outputs.version }}
       - name: Commit and push the manifest
+        if: needs.resolve.outputs.stable == 'true'
         shell: bash
         env:
           VERSION: ${{ needs.resolve.outputs.version }}
