@@ -18,6 +18,9 @@ covers = [
 [scenario.setup]
 data = "fixture:harbor-inbox-chat"
 chat = "cited"
+[scenario.setup.env]
+# The status bar then shows the data folder as "~", whatever the length of its path.
+HOME = "{data}"
 
 [[scenario.steps]]
 kind = "tui"
@@ -172,10 +175,10 @@ screen_not_contains = ["Data dir"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["F4"]
-until_gone = "…/"
+until_gone = "INSERT    ~"
 [scenario.steps.expect]
-screen_contains = ["your local AI stack"]
-screen_not_contains = ["…/"]
+screen_contains = ["your local AI stack", "INSERT    /"]
+screen_not_contains = ["INSERT    ~"]
 
 [[scenario.steps]]
 kind = "tui"
