@@ -14,6 +14,7 @@ import tomllib
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -425,11 +426,64 @@ def test_a_step_that_asks_for_the_loading_mark_is_judged_on_it() -> None:
 
 
 def _stub_run(terminal: Terminal) -> SimpleNamespace:
-    return SimpleNamespace(
+    run = SimpleNamespace(
         tui=terminal,
+        tui_started=True,
+        corpus=CORPUS_DIR,
+        last_screen="",
         write=lambda *args: None,
         fail=lambda index, problems: StepFailure("; ".join(problems)),
     )
+    run.screen_before_keys = partial(Run.screen_before_keys, run)
+    run.screen_after_keys = partial(Run.screen_after_keys, run)
+    return run
+
+
+class KeyTerminal(FrameTerminal):
+    """Shows the frames `before`, and from the first key on the frames `after`."""
+
+    def __init__(self, before: tuple[str, ...], after: tuple[str, ...]) -> None:
+        super().__init__(*before)
+        self._after = after
+
+    def _type(self, key: str) -> None:
+        self._frames = list(self._after)
+
+
+def _run_keys(step: Step, before: tuple[str, ...], after: tuple[str, ...]) -> str:
+    """Run a whole key step of the runner; the screen that it judged."""
+    run = _stub_run(KeyTerminal(before, after))
+    Run.tui_step(run, 1, step)
+    return str(run.last_screen)
+
+
+def test_a_key_step_judges_the_screen_that_its_key_made() -> None:
+    step = Step(kind=StepKind.TUI, keys=("x",), wait_for="saved", timeout=10)
+    assert _run_keys(step, ("menu",), ("menu", "saved")) == "saved"
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        pytest.param(("tabs loading…", "tabs loading…", "tabs row"), id="caught-while-it-loads"),
+    ],
+)
+def test_a_row_that_was_still_to_come_is_no_effect_of_a_dead_key(before: tuple[str, ...]) -> None:
+    step = Step(kind=StepKind.TUI, keys=("x",), wait_for="row", timeout=2)
+    with pytest.raises(StepFailure, match="'row' is not on the screen after 2 s"):
+        _run_keys(step, before, (before[-1],))
+
+
+def test_a_key_step_fails_on_a_forbidden_text_that_shows_and_leaves() -> None:
+    step = Step(
+        kind=StepKind.TUI,
+        keys=("x",),
+        wait_for="saved",
+        screen_not_contains=("error",),
+        timeout=10,
+    )
+    with pytest.raises(StepFailure, match="screen holds 'error'"):
+        _run_keys(step, ("menu",), ("error", "saved"))
 
 
 def test_keys_are_not_typed_into_a_screen_with_a_loading_mark() -> None:
