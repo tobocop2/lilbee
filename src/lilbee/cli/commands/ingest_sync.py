@@ -16,12 +16,10 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator
 
     from lilbee.data.ingest import SyncResult
-    from lilbee.data.store.types import RemoveResult
     from lilbee.runtime.console import PlainConsole
     from lilbee.runtime.progress import DetailedProgressCallback
 
 from lilbee.app.ingest import (
-    LIBRARY_REFUSALS,
     AddRollback,
     RegisterResult,
     expand_remove_targets,
@@ -1019,18 +1017,6 @@ _remove_yes_option = typer.Option(
 )
 
 
-def _remove_or_exit(names: list[str], targets: list[str]) -> RemoveResult:
-    """Remove *targets*; a library that refuses the removal exits 1, nothing removed."""
-    try:
-        return remove_documents_durably(names, targets=targets)
-    except LIBRARY_REFUSALS as exc:
-        if cfg.json_mode:
-            json_output({"error": str(exc)})
-        else:
-            print_prefixed(console, "Error: ", exc, style=theme.ERROR)
-        raise SystemExit(1) from None
-
-
 def remove(
     names: list[str] = _remove_names_argument,
     data_dir: Path | None = data_dir_option,
@@ -1055,7 +1041,7 @@ def remove(
         removable = len(removable_among(targets))
         typer.confirm(f"Remove {removable} document(s)? Source files on disk are kept.", abort=True)
 
-    result = _remove_or_exit(names, targets)
+    result = remove_documents_durably(names, targets=targets)
 
     if cfg.json_mode:
         payload: dict = {"command": "remove", "removed": result.removed}

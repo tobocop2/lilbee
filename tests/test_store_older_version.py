@@ -303,6 +303,15 @@ class TestALibraryThatCannotBeWritten:
             assert str(config.lancedb_dir) in str(refusal.value)
             assert (store.get_sources(), _versions(config)) == before
 
+    def test_a_refused_write_says_why_the_repair_failed(self, config):
+        _library_a_candidate_upgraded(config)
+        denied = PermissionError(13, "Permission denied")
+        with mock.patch.object(LanceTable, "alter_columns", side_effect=denied):
+            store = Store(config)
+
+            with pytest.raises(LibraryUnlockableError, match=r"\[Errno 13\] Permission denied\. "):
+                _index(store, "new.txt")
+
     def test_the_next_write_repairs_it_first(self, config, refused):
         _library_a_candidate_upgraded(config)
         store = Store(config)

@@ -31,8 +31,7 @@ from lilbee.data.store.types import RemoveResult
 from lilbee.data.types import is_under
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 from lilbee.runtime.lock import (
-    LibraryUnlockableError,
-    LockingUnsupportedError,
+    LibraryRefusedError,
     refuse_where_a_sync_cannot_lock,
 )
 
@@ -41,15 +40,10 @@ _ADD_CANCELLED_ONE = "Add cancelled. {name} was not added."
 _ADD_CANCELLED_MANY = "Add cancelled. {names} were not added."
 _ALSO_HIT_ERROR = " It also hit an error: "
 _CANCEL_ERRORS = (asyncio.CancelledError, TaskCancelledError, KeyboardInterrupt)
-# What an add, a remove or a sync raises when another lilbee process or a data
-# root it cannot lock keeps it from starting.
-LIBRARY_REFUSALS = (
-    LibraryUnlockableError,
-    LockingUnsupportedError,
-)
-# What a sync adds to those: the embed engine cannot take a chunk (its window is
-# smaller, or it cannot finish starting at that size). Each message says what to do.
-SYNC_REFUSALS = (*LIBRARY_REFUSALS, EmbedWindowError)
+# What keeps a sync from starting: the library refuses the change, or the embed engine
+# cannot take a chunk (its window is smaller, or it cannot finish starting at that
+# size). Each message says what to do.
+SYNC_REFUSALS = (LibraryRefusedError, EmbedWindowError)
 
 
 @dataclass

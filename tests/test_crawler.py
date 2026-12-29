@@ -3919,6 +3919,31 @@ class TestStreamingFlush:
             "flush-p3",
         ]
 
+    @pytest.mark.parametrize(("depth", "pages"), [(0, 1), (2, 2)], ids=["single-page", "recursive"])
+    async def test_a_library_that_refuses_a_page_does_not_end_the_crawl(
+        self, isolated_env, caplog, depth, pages
+    ):
+        from lilbee.runtime.lock import LibraryUnlockableError
+
+        found = [cb.page(f"https://example.com/p{i}", f"# P{i}") for i in range(1, pages + 1)]
+        stub = cb.StubCrawlberg([*found, cb.complete(pages)])
+        seen: list[EventType] = []
+        refused = LibraryUnlockableError("Cannot write to the library")
+        with (
+            stub.installed(),
+            patch("lilbee.crawler.save.save_page", side_effect=refused) as save,
+        ):
+            paths = await crawl_and_save(
+                "https://example.com/p1",
+                depth=depth,
+                on_progress=lambda event, _data: seen.append(event),
+            )
+
+        assert paths == []
+        assert save.call_count == pages
+        assert EventType.CRAWL_DONE in seen
+        assert "Cannot write to the library" in caplog.text
+
     async def test_skips_unchanged_per_page(self, isolated_env):
         """Per-page flush skips URLs whose hash matches the page record."""
         import asyncio as _asyncio

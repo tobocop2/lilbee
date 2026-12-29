@@ -660,9 +660,10 @@ class TestRemove:
         refused = "/data is on a filesystem that does not support file locking."
         mock_svc.store.remove_documents.side_effect = for_client(LockingUnsupportedError(refused))
 
-        result = await remove(["a.md"])
+        async with mcp_client() as (session, _init, _drop):
+            result = await session.call_tool("remove", {"names": ["a.md"]})
 
-        assert result == {"error": refused}
+        assert json.loads(result.content[0].text) == {"error": refused}
 
     async def test_removes_known_file(self, mock_svc):
         from lilbee.data.store import RemoveResult
@@ -3157,10 +3158,10 @@ class TestWikiRuntimeGate:
     @pytest.mark.parametrize(
         ("handler", "args"),
         [
-            (wiki_build, ()),
-            (wiki_update, ()),
-            (wiki_synthesize, ()),
-            (wiki_generate, ("some-page",)),
+            (wiki_build, {}),
+            (wiki_update, {}),
+            (wiki_synthesize, {}),
+            (wiki_generate, {"slug": "some-page"}),
         ],
     )
     async def test_a_write_that_cannot_take_the_sync_lock_returns_an_error(
@@ -3172,10 +3173,11 @@ class TestWikiRuntimeGate:
         lock.write_bytes(b"not a lock database")
         before = sorted(isolated_env.rglob("*"))
 
-        result = await _called(handler, *args)
+        async with mcp_client() as (session, _init, _drop):
+            result = await session.call_tool(handler.__name__, args)
 
         named = Path("<data folder>") / lock.name
-        assert result == {
+        assert json.loads(result.content[0].text) == {
             "error": (
                 f"Cannot change the library: {named} cannot be locked (file is not a database). "
                 f"Stop every lilbee process, delete {named}, and try again."

@@ -105,6 +105,12 @@ _FIX_THE_CAUSE = "Fix that problem, then try again."
 _NO_LOCKING = (
     "{path} is on a filesystem that does not support file locking. Move it to a local disk."
 )
+# What a client reads in place of the path.
+_DATA_FOLDER = "The data folder"
+_CANNOT_WRITE = (
+    "Cannot write to the library{where}{cause}. Make sure that lilbee can write to {folder} "
+    "and that its disk has free space, then try again."
+)
 _NO_HARD_LINKS = "its filesystem does not support hard links; move it to {disk}"
 _LOCAL_DISK = "a local disk"
 # The disk to move to, by sys.platform; every other platform gets _LOCAL_DISK.
@@ -121,7 +127,11 @@ class LockTimeoutError(TimeoutError):
     """Raised when a lock cannot be acquired within the timeout."""
 
 
-class LockingUnsupportedError(RuntimeError):
+class LibraryRefusedError(RuntimeError):
+    """Raised when the library refuses a change; nothing was changed."""
+
+
+class LockingUnsupportedError(LibraryRefusedError):
     """Raised when the filesystem holding a lock file cannot lock files at all."""
 
 
@@ -129,7 +139,7 @@ class ResetRefusedError(ClientFacing, RuntimeError):
     """Raised when a reset cannot safely run on the data root; nothing was deleted."""
 
 
-class LibraryUnlockableError(RuntimeError):
+class LibraryUnlockableError(LibraryRefusedError):
     """Raised when the library cannot be locked or repaired, or a rebuild cannot reset it."""
 
 
@@ -326,11 +336,7 @@ def _require_locking(data_root: Path) -> None:
         with closing(ReadWriteLock(probe_path, is_singleton=False)) as probe:
             probe.acquire_write(timeout=_PROBE_WAIT_S)
     except FileLockTimeout:
-        raise for_client(
-            LockingUnsupportedError(_NO_LOCKING.format(path=data_root)),
-            "The data folder is on a filesystem that does not support file locking. Move it to a "
-            "local disk.",
-        ) from None
+        raise _locking_unsupported(data_root) from None
     except OSError as exc:
         if not _hard_link_refused(exc):
             raise
@@ -354,11 +360,31 @@ def _enolck_as_unsupported(directory: Path) -> Generator[None, None, None]:
     except OSError as exc:
         if exc.errno != errno.ENOLCK:
             raise
-        raise for_client(
-            LockingUnsupportedError(_NO_LOCKING.format(path=directory)),
-            "The data folder is on a filesystem that does not support file locking. Move it to a "
-            "local disk.",
-        ) from exc
+        raise _locking_unsupported(directory) from exc
+
+
+def _locking_unsupported(directory: Path) -> LockingUnsupportedError:
+    """The refusal of a *directory* whose filesystem cannot lock files."""
+    return for_client(
+        LockingUnsupportedError(_NO_LOCKING.format(path=directory)),
+        _NO_LOCKING.format(path=_DATA_FOLDER),
+    )
+
+
+def library_not_writable(lancedb_dir: Path, error: Exception) -> LibraryUnlockableError:
+    """The refusal of a write that *error* stopped in the library at *lancedb_dir*."""
+    # Only the words of the operating system are sure to name no file.
+    safe = isinstance(error, OSError) and error.strerror is not None
+    return for_client(
+        LibraryUnlockableError(
+            _CANNOT_WRITE.format(
+                where=f" at {lancedb_dir}", cause=f": {_cause_text(error)}", folder="this folder"
+            )
+        ),
+        _CANNOT_WRITE.format(
+            where="", cause=f": {_cause_text(error)}" if safe else "", folder="its folder"
+        ),
+    )
 
 
 def _remove_probe(probe_path: Path) -> None:
@@ -670,19 +696,22 @@ def _held(
 ) -> Generator[None, None, None]:
     """Hold the file lock at *lock_path*, then *mutex*, within one *timeout* for both.
 
-    A timeout on the mutex names the lock as *name*.
+    A timeout on the mutex names the lock as *name*. A lock file that cannot be made or
+    opened raises ``LibraryUnlockableError``.
     """
     deadline = None if timeout is None else time.monotonic() + timeout
     # The first write to a per-instance store can run before its data dir exists;
     # the file lock cannot be created in a missing directory.
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
     flock = FileLock(lock_path)
     try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
         with _enolck_as_unsupported(lock_path.parent):
             # None takes the lock's own timeout, which waits without a deadline.
             flock.acquire(timeout=timeout)
     except FileLockTimeout:
         raise for_client(LockTimeoutError("Timed out waiting for exclusive file lock")) from None
+    except OSError as exc:
+        raise library_not_writable(lock_path.parent, exc) from exc
     try:
         # Floor the mutex budget so a file lock that wins right at the deadline
         # still gets a brief blocking attempt instead of a zero-timeout poll that

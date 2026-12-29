@@ -6,7 +6,7 @@ An agent can no longer change a setting that names a folder, a program or an add
 
 When an agent opens a folder with `lilbee_init`, its session no longer takes these settings from the `config.toml` in the folder's `.lilbee`, neither at once nor when the file changes later. The session keeps its values, the other settings of that file apply, and the answer names the ignored ones in `warning`. If you start lilbee on the folder yourself, all its settings apply as before.
 
-After `lilbee_init`, an agent's session now keeps its exports, settings and wiki pages in the `.lilbee` folder of the project, as a server that you start in the project does. Before, they went to the project folder itself. Files that an earlier session left there stay there: move the ones that you want to keep into `.lilbee`.
+After `lilbee_init`, an agent's session now keeps its exports, settings, profiles and wiki pages in the `.lilbee` folder of the project, as a server that you start in the project does. Before, they went to the project folder itself. Files that an earlier session left there stay there: move the ones that you want to keep into `.lilbee`.
 
 The HTTP API no longer changes `llama_server_path` and `crawl_browser_extra_args`, so the Obsidian plugin no longer shows them. Set them on the computer that runs lilbee, in the terminal app, with `lilbee settings set` or in `config.toml`.
 
@@ -129,6 +129,8 @@ A session id now names a saved session only. A very long id gets the answer for 
 Over MCP, a dataset export now takes a new file name, and the file goes to the `exports` folder of the data folder. The result holds the full path. The `lilbee export` command and `/export` still write to any path.
 
 The `.gitignore` in a project's `.lilbee` folder now leaves out `exports/` too, so git no longer lists the text of your documents. An existing `.gitignore` that you did not change gets the new line at the next `lilbee init`, `lilbee_init` or export over MCP. One that you changed stays as it is. A read-only one also stays, with a warning in the log.
+
+When lilbee cannot write to the library, because its folder is read-only or its lock file cannot be made or opened, `remove`, `add`, `sync`, `rebuild`, `memory add` and `wiki wipe` now say so in one plain error. So do their MCP tools and HTTP routes, and `/delete` and `/remember` in the terminal app. Over HTTP the status is 409. `add`, `sync` and `rebuild` stream their progress, so they send the error as an event instead. The text that an MCP or HTTP client gets names no folder of the server. A wiki wipe also checks for a full disk before it deletes a page, so a refused wipe keeps your pages.
 
 When an export fails on Windows, the error now shows the path as you write it. Before, each backslash in it was doubled.
 

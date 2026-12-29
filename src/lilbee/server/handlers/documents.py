@@ -7,13 +7,10 @@ import mimetypes
 from dataclasses import asdict
 from functools import partial
 
-from litestar.exceptions import ClientException
-from litestar.status_codes import HTTP_409_CONFLICT
-
 from lilbee.app.cited_source import cited_source_path_checked
 from lilbee.app.services import get_services
 from lilbee.app.titles import stored_web_titles
-from lilbee.core.client_text import client_text, for_client
+from lilbee.core.client_text import for_client
 from lilbee.data.store import DOCUMENTS_PAGE_DEFAULT, failed_pages
 from lilbee.server.models import (
     DocumentInfo,
@@ -76,15 +73,12 @@ def _imported_source_markdown(source: str) -> str | None:
 
 async def delete_documents(names: list[str]) -> DocumentRemoveResponse:
     """Remove documents by source name, folder, or glob (source files are kept)."""
-    from lilbee.app.ingest import LIBRARY_REFUSALS, remove_documents_durably
+    from lilbee.app.ingest import remove_documents_durably
 
     # Deletes store rows and takes the wiki build mutex to drop the removed
     # documents from the browse index, so it cannot run on the event loop: a
     # build in flight holds that mutex for the length of the whole run.
-    try:
-        result = await asyncio.to_thread(remove_documents_durably, names)
-    except LIBRARY_REFUSALS as exc:
-        raise ClientException(detail=client_text(exc), status_code=HTTP_409_CONFLICT) from exc
+    result = await asyncio.to_thread(remove_documents_durably, names)
     return DocumentRemoveResponse(removed=result.removed, not_found=result.not_found)
 
 

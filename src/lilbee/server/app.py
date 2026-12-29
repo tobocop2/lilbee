@@ -19,7 +19,7 @@ from litestar.middleware.base import DefineMiddleware
 from litestar.openapi import OpenAPIConfig
 from litestar.openapi.spec import Components, SecurityScheme
 from litestar.routes import HTTPRoute
-from litestar.status_codes import HTTP_503_SERVICE_UNAVAILABLE
+from litestar.status_codes import HTTP_409_CONFLICT, HTTP_503_SERVICE_UNAVAILABLE
 
 from lilbee.app import services as app_services
 from lilbee.app.endpoints import MCP_PATH
@@ -33,7 +33,7 @@ from lilbee.app.services import (
 )
 from lilbee.app.settings import client_config_failure_message, fill_empty_chat_model
 from lilbee.app.version import get_version
-from lilbee.core.client_text import client_text
+from lilbee.core.client_text import client_text, client_words
 from lilbee.core.config import cfg
 from lilbee.core.config.context import request_config_scope
 from lilbee.core.config.keys import PROVIDER_SWITCHING_KEYS
@@ -41,6 +41,7 @@ from lilbee.core.security import FileLockUnavailableError
 from lilbee.core.settings import ReadOnlyConfigError
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.server_registry import ConfigReadError
+from lilbee.runtime.lock import LibraryRefusedError
 from lilbee.runtime.progress import LibraryUpgradeEvent
 from lilbee.server.anthropic_api.errors import anthropic_error_body, anthropic_error_type
 from lilbee.server.anthropic_api.routes import anthropic_router
@@ -476,6 +477,13 @@ def _config_read_only_response(request: Request, exc: ReadOnlyConfigError) -> Re
     return _json_error_response(request, unavailable)
 
 
+def _library_refused_response(request: Request, exc: LibraryRefusedError) -> Response:
+    """Answer a change that the library refuses as a 409; the log has the folder."""
+    log.warning("The library refused %s %s: %s", request.method, request.url.path, exc)
+    conflict = HTTPException(status_code=HTTP_409_CONFLICT, detail=client_words(exc))
+    return _json_error_response(request, conflict)
+
+
 def _services_stopping_response(request: Request, exc: ServicesStoppingError) -> Response:
     """Answer a request that lands after the engine stop began as a 503."""
     unavailable = HTTPException(
@@ -525,6 +533,7 @@ def create_app() -> Litestar:
             ConfigReadError: _config_unreadable_response,
             ReadOnlyConfigError: _config_read_only_response,
             ServicesStoppingError: _services_stopping_response,
+            LibraryRefusedError: _library_refused_response,
             ProviderError: _provider_error_response,
             Exception: _unhandled_error_response,
         },

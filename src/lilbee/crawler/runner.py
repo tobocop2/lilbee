@@ -46,6 +46,7 @@ from lilbee.crawler.models import (
 )
 from lilbee.crawler.save import CrawlRecord
 from lilbee.crawler.url_filter import validate_crawl_url, without_userinfo
+from lilbee.runtime.lock import LibraryRefusedError
 from lilbee.runtime.progress import (
     CrawlDoneEvent,
     CrawlPageEvent,
@@ -373,7 +374,7 @@ async def _run_crawl(
         )
         try:
             await flush_page(result)
-        except OSError:
+        except (OSError, LibraryRefusedError):
             log.exception("Flush failed for %s", result.url)
         if on_progress:
             shown = without_userinfo(url)

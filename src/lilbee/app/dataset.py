@@ -31,7 +31,7 @@ from lilbee.data.offload import owns_ingest_pool
 from lilbee.data.store import EmbeddingModelMismatchError, PageTextRecord
 from lilbee.runtime.cancellation import CancelSignal
 from lilbee.runtime.exit_removals import exit_removals
-from lilbee.runtime.lock import sync_running
+from lilbee.runtime.lock import LibraryRefusedError, sync_running
 from lilbee.runtime.progress import DetailedProgressCallback, noop_callback
 
 
@@ -52,7 +52,7 @@ def refused_path_text(exc: OSError) -> str:
     return f"{exc.strerror}: {exc.filename}"
 
 
-def export_failure_text(exc: DatasetError | OSError) -> str:
+def export_failure_text(exc: DatasetError | OSError | LibraryRefusedError) -> str:
     """The words of a failed export, for the terminal."""
     if isinstance(exc, OSError) and exc.filename is not None:
         return refused_path_text(exc)

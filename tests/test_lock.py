@@ -1,6 +1,7 @@
 """Tests for write locking and file locking."""
 
 import asyncio
+import copy
 import errno
 import logging
 import os
@@ -21,6 +22,7 @@ import pytest
 from filelock import AsyncReadWriteLock, FileLock, ReadWriteLock
 from filelock import Timeout as FileLockTimeout
 
+from lilbee.core.client_text import client_words
 from lilbee.core.config import cfg
 from lilbee.runtime.lock import (
     _SYNC_TAKE_SLICE_S,
@@ -34,6 +36,8 @@ from lilbee.runtime.lock import (
     _sync_lock_wait,
     acquire_scope_lock,
     acquire_server_lock,
+    crawl_pages_lock,
+    library_not_writable,
     read_scope_owner,
     server_lock_path,
     source_keys_in_use,
@@ -1601,6 +1605,10 @@ class TestFileLocksWithoutLockDaemon:
             f"{lancedb_dir} is on a filesystem that does not support file locking."
         )
         assert isinstance(caught.value.__cause__, OSError)
+        assert client_words(caught.value) == (
+            "The data folder is on a filesystem that does not support file locking. "
+            "Move it to a local disk."
+        )
 
     def test_the_scope_lock_names_the_shared_folder(self, tmp_path: Path) -> None:
         scope = tmp_path / "shared-root"
@@ -1621,16 +1629,47 @@ class TestFileLocksWithoutLockDaemon:
         assert str(tmp_path) in str(caught.value)
 
 
-def test_a_file_lock_error_other_than_enolck_propagates(tmp_path: Path) -> None:
-    refused = OSError(errno.EIO, "Input/output error")
+@pytest.mark.parametrize("held", [write_lock, crawl_pages_lock])
+@pytest.mark.parametrize("step", [(FileLock, "acquire"), (Path, "mkdir")], ids=["lock", "folder"])
+def test_a_lock_that_cannot_be_made_refuses_the_write(tmp_path: Path, held, step) -> None:
+    folder = tmp_path / "lancedb"
+    refused = OSError(errno.EROFS, "Read-only file system", str(folder / ".lock"))
     with (
-        mock.patch.object(FileLock, "acquire", side_effect=refused),
-        pytest.raises(OSError, match="Input/output error") as caught,
-        write_lock(tmp_path / "lancedb", timeout=1),
+        mock.patch.object(*step, side_effect=refused),
+        pytest.raises(LibraryUnlockableError) as caught,
+        held(folder, timeout=1),
     ):
         pass
 
-    assert caught.value is refused
+    assert caught.value.__cause__ is refused
+    assert str(caught.value) == (
+        f"Cannot write to the library at {folder}: [Errno {errno.EROFS}] Read-only file system. "
+        "Make sure that lilbee can write to this folder and that its disk has free space, "
+        "then try again."
+    )
+    assert client_words(caught.value) == (
+        f"Cannot write to the library: [Errno {errno.EROFS}] Read-only file system. "
+        "Make sure that lilbee can write to its folder and that its disk has free space, "
+        "then try again."
+    )
+
+
+def test_a_client_gets_no_text_that_can_name_a_file(tmp_path: Path) -> None:
+    refusal = library_not_writable(tmp_path, RuntimeError(f"lance error: {tmp_path}/a.lance"))
+
+    assert "a.lance" in str(refusal)
+    assert client_words(refusal) == (
+        "Cannot write to the library. Make sure that lilbee can write to its folder and that "
+        "its disk has free space, then try again."
+    )
+
+
+def test_a_refusal_keeps_its_client_text_between_processes(tmp_path: Path) -> None:
+    """A copy is rebuilt from the same state that a queue to a worker carries."""
+    refusal = copy.copy(library_not_writable(tmp_path, OSError(28, "No space")))
+
+    assert str(tmp_path) in str(refusal)
+    assert client_words(refusal).startswith("Cannot write to the library: [Errno 28]")
 
 
 def test_a_wiki_writer_whose_take_fails_after_its_cancel_is_cancelled(tmp_path: Path) -> None:

@@ -44,7 +44,6 @@ from lilbee._hub_load import hub_load
 from lilbee.app import placement
 from lilbee.app.analyze import hide_tip
 from lilbee.app.ingest import (
-    LIBRARY_REFUSALS,
     SYNC_REFUSALS,
     AddRollback,
     RegisterResult,
@@ -160,7 +159,7 @@ from lilbee.retrieval.query.history_window import TextCount, estimate_message_to
 from lilbee.retrieval.reasoning import RetrievalNotice
 from lilbee.runtime import asyncio_loop
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
-from lilbee.runtime.lock import ResetRefusedError
+from lilbee.runtime.lock import LibraryRefusedError, ResetRefusedError
 from lilbee.runtime.progress import (
     EventType,
     ProgressEvent,
@@ -1571,7 +1570,7 @@ class ChatScreen(Screen[None]):
 
         try:
             remove_documents_durably([name])
-        except LIBRARY_REFUSALS as exc:
+        except LibraryRefusedError as exc:
             call_from_thread(self, self.notify, str(exc), severity="error")
             return
         call_from_thread(self, self.notify, msg.CMD_DELETE_SUCCESS.format(name=name))
@@ -1599,7 +1598,7 @@ class ChatScreen(Screen[None]):
         try:
             summary = export_to_path(output, "", None)
         # OSError: output path unwritable or library unreadable
-        except (DatasetError, OSError) as exc:
+        except (DatasetError, OSError, LibraryRefusedError) as exc:
             reason = export_failure_text(exc)
             call_from_thread(self, self.notify, reason, severity="error")
             raise RuntimeError(reason) from exc

@@ -7,6 +7,7 @@ import heapq
 import json
 import logging
 import math
+import os
 import re
 import tempfile
 import threading
@@ -53,6 +54,7 @@ from lilbee.runtime.lock import (
     LibraryUnlockableError,
     LockingUnsupportedError,
     LockTimeoutError,
+    library_not_writable,
     write_lock,
 )
 from lilbee.runtime.progress import (
@@ -163,6 +165,8 @@ _READ_LOCK_TIMEOUT = 2.0
 _UPKEEP_SKIPPED = (OSError, LockingUnsupportedError, LibraryUnlockableError)
 # What the file system or LanceDB raises for a library that cannot be written now.
 _CANNOT_WRITE = (OSError, RuntimeError)
+# What a check of the library writes, so that a full disk refuses it.
+_WRITE_PROBE_BYTES = 4096
 # Small fragments a table gathers before an optimize pays for itself. One batched write adds one
 # fragment and two versions, so 10 fragments are the 20 modifications LanceDB advises to clear.
 _OPTIMIZE_MIN_SMALL_FRAGMENTS = 10
@@ -2382,10 +2386,7 @@ class Store:
                 _admit_older_version(db)
         except _CANNOT_WRITE as exc:
             log.warning(
-                "The library at %s is open for reading. The next write updates it first, "
-                "because it cannot be written now: %s",
-                self._config.lancedb_dir,
-                exc,
+                "The library is open for reading, and the next write updates it first. %s", exc
             )
             return False
         return True
@@ -2395,15 +2396,7 @@ class Store:
         try:
             _admit_older_version(db)
         except _CANNOT_WRITE as exc:
-            raise for_client(
-                LibraryUnlockableError(
-                    f"Cannot write to the library at {self._config.lancedb_dir}: {exc}. Make sure "
-                    "that you can write to this folder and that its disk has free space, then try "
-                    "again."
-                ),
-                "Cannot write to the library. Make sure that lilbee can write to its folder and "
-                "that its disk has free space, then try again.",
-            ) from exc
+            raise library_not_writable(self._config.lancedb_dir, exc) from exc
         self._repair_owed = False
 
     def _upgrade_needed(self, db: LanceDBConnection) -> bool:
@@ -4870,6 +4863,18 @@ class Store:
     def delete_citations_for_wiki(self, wiki_source: str) -> bool:
         """Delete all citations for a wiki page. Returns whether the delete succeeded."""
         return self.clear_table(CITATIONS_TABLE, _citations_for_wiki_predicate(wiki_source))
+
+    def require_writable(self) -> None:
+        """Raise ``LibraryUnlockableError`` when a write to the library fails now."""
+        folder = self._config.lancedb_dir
+        with self._write_lock():
+            try:
+                with tempfile.TemporaryFile(dir=folder) as probe:
+                    probe.write(bytes(_WRITE_PROBE_BYTES))
+                    probe.flush()
+                    os.fsync(probe.fileno())
+            except OSError as exc:
+                raise library_not_writable(folder, exc) from exc
 
     def delete_all_wiki_rows(self) -> bool:
         """Delete every wiki chunk row, every citation, and every mention.

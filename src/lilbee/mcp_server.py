@@ -146,7 +146,7 @@ from lilbee.runtime.asyncio_loop import hold_exit, run_main, run_waking_on_signa
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 from lilbee.runtime.exit_removals import exit_removals
 from lilbee.runtime.hardware import FitLevel, fit_budget, make_fit_filter, make_fit_warmup
-from lilbee.runtime.lock import ResetRefusedError
+from lilbee.runtime.lock import LibraryRefusedError, ResetRefusedError
 from lilbee.runtime.progress import (
     UPGRADE_HEADLINE,
     CrawlPageFailedEvent,
@@ -271,6 +271,20 @@ def _offload_sync(fn: _F) -> _F:
     return cast("_F", _runner)
 
 
+def _served(fn: _F) -> _F:
+    """*fn* as the server runs it: off the loop, with a refused write as its error reply."""
+    runner = _offload_sync(fn)
+
+    @functools.wraps(fn)
+    async def _answered(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return await runner(*args, **kwargs)
+        except LibraryRefusedError as exc:
+            return _failure(exc)
+
+    return cast("_F", _answered)
+
+
 # (handler, wire name override, gate) applied by build_mcp_server per instance.
 _REGISTRATIONS: list[tuple[Callable[..., Any], str | None, Callable[[], bool] | None]] = []
 
@@ -281,7 +295,7 @@ def _tool(fn: _F) -> _F:
     Returns the original callable so in-process callers (tests, the stdio
     fallback) keep the synchronous API while the schema sees the offloaded form.
     """
-    _REGISTRATIONS.append((_offload_sync(fn), None, None))
+    _REGISTRATIONS.append((_served(fn), None, None))
     return fn
 
 
@@ -297,7 +311,7 @@ def _tool_named(name: str) -> Callable[[_F], _F]:
         when = _engines_enabled
 
     def deco(fn: _F) -> _F:
-        _REGISTRATIONS.append((_offload_sync(fn), name, when))
+        _REGISTRATIONS.append((_served(fn), name, when))
         return fn
 
     return deco
@@ -314,7 +328,7 @@ def _tool_if(when: Callable[[], bool]) -> Callable[[_F], _F]:
         raise TypeError("_tool_if takes a zero-arg callable, evaluated per build")
 
     def deco(fn: _F) -> _F:
-        _REGISTRATIONS.append((_offload_sync(fn), None, when))
+        _REGISTRATIONS.append((_served(fn), None, when))
         return fn
 
     return deco
@@ -397,11 +411,10 @@ def _failure(exc: BaseException) -> dict[str, Any]:
 
 
 def _wiki_run_errors() -> tuple[type[Exception], ...]:
-    """The refusals and failures a wiki tool reports as its error."""
-    from lilbee.app.ingest import LIBRARY_REFUSALS
+    """The failures a wiki tool reports as its error."""
     from lilbee.wiki.stats import WikiBuildError
 
-    return (*LIBRARY_REFUSALS, ProviderError, WikiBuildError)
+    return (ProviderError, WikiBuildError)
 
 
 def _wiki_tool(fn: _F) -> _F:
@@ -409,7 +422,6 @@ def _wiki_tool(fn: _F) -> _F:
 
     A live server keeps the tool surface it was built with, so every handler
     re-reads ``cfg.wiki`` and refuses once the setting is turned off at runtime.
-    A write that cannot lock the library returns the refusal as its error.
     """
 
     if inspect.iscoroutinefunction(fn):
@@ -938,12 +950,9 @@ async def remove(names: list[str]) -> dict[str, Any]:
 
     Source files are never deleted. A folder removes everything indexed beneath
     it; a glob (``*``/``?``/``[]``) removes every match."""
-    from lilbee.app.ingest import LIBRARY_REFUSALS, remove_documents_durably
+    from lilbee.app.ingest import remove_documents_durably
 
-    try:
-        result = await anyio.to_thread.run_sync(remove_documents_durably, names)
-    except LIBRARY_REFUSALS as exc:
-        return _failure(exc)
+    result = await anyio.to_thread.run_sync(remove_documents_durably, names)
     return {"command": "remove", "removed": result.removed, "not_found": result.not_found}
 
 

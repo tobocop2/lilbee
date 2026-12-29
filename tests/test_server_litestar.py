@@ -2016,15 +2016,31 @@ class TestDocumentsRemoveRoute:
     def test_a_library_that_cannot_lock_files_is_a_conflict(self, client):
         from lilbee.runtime.lock import LockingUnsupportedError
 
-        refused = "/data is on a filesystem that does not support file locking."
+        refused = "The library is on a filesystem that does not support file locking."
         with mock.patch(
             "lilbee.app.ingest.remove_documents_durably",
-            side_effect=for_client(LockingUnsupportedError(refused)),
+            side_effect=for_client(
+                LockingUnsupportedError("The disk of /data has no locks."), refused
+            ),
         ):
             resp = client.post("/api/documents/remove", json={"names": ["a.md"]})
 
         assert resp.status_code == 409
         assert resp.json()["detail"] == refused
+
+    def test_a_refusal_without_a_client_text_does_not_show_its_own(self, client, caplog):
+        from lilbee.runtime.lock import LibraryUnlockableError
+
+        with mock.patch(
+            "lilbee.app.ingest.remove_documents_durably",
+            side_effect=LibraryUnlockableError("Cannot read /data/lancedb/a.lance"),
+        ):
+            resp = client.post("/api/documents/remove", json={"names": ["a.md"]})
+
+        assert resp.status_code == 409
+        assert "/data" not in resp.text
+        assert resp.json()["detail"] == UNEXPECTED_FAILURE_MESSAGE
+        assert "/data/lancedb/a.lance" in caplog.text
 
 
 INLINE_SSE_ROUTES = {("post", "/v1/chat/completions"), ("post", "/v1/messages")}

@@ -12,6 +12,7 @@ from lilbee.core.client_text import full_text
 from lilbee.core.config.enums import CrawlRenderMode
 from lilbee.core.text import collapse_whitespace
 from lilbee.crawler.models import CancelToken, CrawlResult, FetchedPage
+from lilbee.runtime.lock import LibraryRefusedError
 from lilbee.runtime.progress import (
     CrawlPageEvent,
     CrawlPageFailedEvent,
@@ -85,7 +86,7 @@ async def _flush(on_result: Callable[[CrawlResult], Any] | None, result: CrawlRe
         rv = on_result(result)
         if inspect.isawaitable(rv):
             await rv
-    except OSError:
+    except (OSError, LibraryRefusedError):
         log.exception("Flush callback failed for %s", result.url)
 
 
