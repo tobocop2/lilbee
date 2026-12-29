@@ -23,6 +23,7 @@ class LocalServerSpec:
     default_base_url: str  # URL the server listens on out of the box
     url_patterns: tuple[str, ...]  # lowercase substrings that identify it in a URL
     appends_latest_tag: bool  # bare name gets a ":latest" tag (Ollama)
+    ignores_name_case: bool  # a model name matches in any letter case (Ollama)
     supports_show: bool  # exposes an HTTP model-metadata endpoint
 
     def qualify(self, name: str) -> str:

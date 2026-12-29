@@ -32,6 +32,8 @@ lilbee now reaches its own engines when your computer has a proxy set. Before, w
 
 With a proxy set, lilbee also skips it when it lists the models or reads the model details of Ollama or LM Studio on your computer, and an agent that `lilbee launch` starts reaches lilbee. "On your computer" means a server address with `localhost`, a `127.x.x.x` address, `[::1]` or `0.0.0.0`. A server at any other address, which includes the name or network address of your computer, still goes through the proxy. Chat, embedding and reranking requests to Ollama or LM Studio still use the proxy settings at every address, so add the host of your server address to `no_proxy` for those, such as `localhost`, `127.0.0.1`, `0.0.0.0` or `::1` without brackets.
 
+Model details no longer say that a model of Ollama, LM Studio or a hosted provider is installed when lilbee does not know it. A model that the server does not list shows as not installed. When the server cannot be asked, or the provider has no API key, `lilbee model show` prints `unknown` and JSON holds `null`.
+
 A `HF_ENDPOINT` that is empty or not a web address, and a Hugging Face timeout below zero or too large, now give a message that names the setting.
 
 When `HF_ENDPOINT` holds a login with no host, such as `http://name:password`, lilbee no longer prints the password in its message, unless the password is a number that can be a port.

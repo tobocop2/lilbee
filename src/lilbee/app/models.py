@@ -34,11 +34,16 @@ from lilbee.core.config import cfg
 from lilbee.core.config.enums import SettingCaller, SettingSource
 from lilbee.core.config.resolve import SettingLayers, read_layers, resolve
 from lilbee.modelhub.cache_delete import removal_refusal
+from lilbee.modelhub.model_manager.discovery import ask_server_models
 from lilbee.modelhub.registry import ModelRegistry
 from lilbee.providers.config_rules import model_field_refusal
 from lilbee.providers.fleet.engines.choice import loadable_refs
+from lilbee.providers.key_check import provider_key_set
+from lilbee.providers.local_servers import LocalServerSpec, local_server_for_key
+from lilbee.providers.local_servers.config_urls import base_url_for
 from lilbee.providers.model_ref import (
     format_remote_ref,
+    listing_contains,
     matching_listed_ref,
     parse_model_ref,
 )
@@ -195,7 +200,7 @@ class ShowModelResult(BaseModel):
     command: str = ModelCommand.SHOW
     model: str
     catalog: CatalogEntryData | None = None
-    installed: bool = False
+    installed: bool | None = False
     source: str | None = None
     path: str | None = None
     manifest: ManifestData | None = None
@@ -397,12 +402,8 @@ def show_model_data(ref: str, part: int | None = None) -> ShowModelResult:
     if unlisted and (description is None or description.state != DescriptionState.AVAILABLE):
         raise ModelNotFoundError(f"model not found: {ref}")
     manifest = _native_manifest_index().get(ref)
-    facts = model_facts(
-        ref,
-        known=known,
-        remote=_listed_remote(ref) if hub_repo(ref) is None and source is not None else None,
-        installed_elsewhere=source is not None,
-    )
+    held = _held_model(ref, source)
+    facts = model_facts(ref, known=known, remote=held.remote, installed_elsewhere=held.installed)
     return ShowModelResult(
         facts=facts,
         description=(
@@ -410,7 +411,7 @@ def show_model_data(ref: str, part: int | None = None) -> ShowModelResult:
         ),
         model=ref,
         catalog=CatalogEntryData.from_catalog_model(entry) if entry else None,
-        installed=source is not None,
+        installed=facts.installed,
         source=source.value if source else None,
         manifest=ManifestData.from_manifest(manifest) if manifest else None,
         path=_resolve_native_path(ref) if manifest is not None else None,
@@ -433,6 +434,40 @@ def _installed_listing(ref: str) -> CatalogModel | None:
     wanted = (repo_key(repo), model_format(ref))
     installed = get_services().model_manager.installed_entries()
     return next((m for m in installed if (repo_key(m.hf_repo), m.format) == wanted), None)
+
+
+@dataclass(frozen=True)
+class _Held:
+    """Where a model is held: *installed* is None when that cannot be asked."""
+
+    installed: bool | None
+    remote: RemoteModel | None = None
+
+
+def _held_model(ref: str, source: ModelSource | None) -> _Held:
+    """Ask the holder of *ref* whether it has it, and for the row it lists."""
+    if source is None:
+        return _Held(False)
+    if source is ModelSource.NATIVE:
+        return _Held(True)
+    if source is ModelSource.FRONTIER:
+        # A hosted model has no install. Without a key the provider cannot be asked.
+        return _Held(True if provider_key_set(parse_model_ref(ref).provider) else None)
+    spec = local_server_for_key(source.value)
+    if spec is None:
+        return _Held(True, _listed_remote(ref))
+    return _held_on_server(ref, spec)
+
+
+def _held_on_server(ref: str, spec: LocalServerSpec) -> _Held:
+    """What the local server of *spec* says about *ref*."""
+    listed = ask_server_models(base_url_for(spec.key), spec, timeout=_BACKEND_LIST_TIMEOUT_S)
+    if listed is None:
+        return _Held(None)
+    parsed = parse_model_ref(ref)
+    fold = spec.ignores_name_case
+    row = next((m for m in listed if listing_contains(parsed, [m.name], fold=fold)), None)
+    return _Held(row is not None, row)
 
 
 def _listed_remote(ref: str) -> RemoteModel | None:

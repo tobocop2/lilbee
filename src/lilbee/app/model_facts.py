@@ -43,7 +43,8 @@ class ModelFacts(BaseModel):
     size_estimated: bool = True
     min_ram_gb: float | None = None
     downloads: int | None = None
-    installed: bool = False
+    installed: bool | None = False
+    """None when the server or provider that holds the model cannot be asked."""
     file: str = ""
     link: str = ""
     engine: engine_service.EngineOption | None = None
@@ -56,12 +57,13 @@ def model_facts(
     *,
     known: CatalogModel | None = None,
     remote: RemoteModel | None = None,
-    installed_elsewhere: bool = False,
+    installed_elsewhere: bool | None = False,
 ) -> ModelFacts:
     """The facts of *ref* from the listing row and the server row a caller holds.
 
     Reads the registry and the engines, never the network. *installed_elsewhere* says
-    that another program holds the model, which the registry cannot see.
+    whether another program holds the model, which the registry cannot see, or None
+    when that program cannot be asked.
     """
     registry = ModelRegistry(cfg.models_dir)
     ref = registry.installed_ref(canonical_ref(ref))
@@ -70,7 +72,7 @@ def model_facts(
     facts = ModelFacts(
         ref=ref,
         name=ref,
-        installed=manifest is not None or installed_elsewhere or remote is not None,
+        installed=manifest is not None or remote is not None or installed_elsewhere,
         link=hub_page_url(repo) if repo else "",
     )
     if known is not None:

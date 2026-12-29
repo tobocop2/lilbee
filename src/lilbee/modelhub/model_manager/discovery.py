@@ -99,6 +99,16 @@ def classify_remote_models(
     wrong shape yields ``[]`` so read-only callers stay responsive when the
     backend is down. A list entry that is not an object is skipped.
     """
+    return ask_server_models(base_url, spec, timeout=timeout) or []
+
+
+def ask_server_models(
+    base_url: str,
+    spec: LocalServerSpec,
+    *,
+    timeout: float = _CLASSIFY_DEFAULT_TIMEOUT_S,
+) -> list[RemoteModel] | None:
+    """:func:`classify_remote_models`, but ``None`` when the server cannot be asked."""
     discover = _DISCOVERY_BY_KEY[spec.key]
     return discover(base_url, spec.display_name, timeout)
 
@@ -116,7 +126,7 @@ def classify_all_remote_models(
 
 def _discover_via_ollama_tags(
     base_url: str, provider: BackendName, timeout: float
-) -> list[RemoteModel]:
+) -> list[RemoteModel] | None:
     """Classify models from Ollama's ``/api/tags`` using family metadata."""
     try:
         resp = _http_get(f"{base_url}/api/tags", timeout=timeout)
@@ -124,10 +134,10 @@ def _discover_via_ollama_tags(
         raw_models = listing_entries(resp.json(), "models", "name")
     except Exception:
         log.debug("Failed to classify remote models", exc_info=True)
-        return []
+        return None
     if raw_models is None:
         log.debug("Unexpected reply shape from the model listing")
-        return []
+        return None
 
     result: list[RemoteModel] = []
     for model in raw_models:
@@ -154,7 +164,7 @@ def _discover_via_ollama_tags(
 
 def _discover_via_openai_models(
     base_url: str, provider: BackendName, timeout: float
-) -> list[RemoteModel]:
+) -> list[RemoteModel] | None:
     """Classify models from an OpenAI-compatible ``/v1/models`` endpoint.
 
     These servers report only ids (no family), so task detection runs off the
@@ -170,10 +180,10 @@ def _discover_via_openai_models(
         raw_models = listing_entries(resp.json(), "data", "id")
     except Exception:
         log.debug("Failed to classify remote models", exc_info=True)
-        return []
+        return None
     if raw_models is None:
         log.debug("Unexpected reply shape from the model listing")
-        return []
+        return None
 
     result: list[RemoteModel] = []
     for model in raw_models:
@@ -195,7 +205,7 @@ def _discover_via_openai_models(
 
 # Listing strategy per local-server routing key. Module-level so it stays a
 # single source of truth as servers are added to the registry.
-_DISCOVERY_BY_KEY: dict[str, Callable[[str, BackendName, float], list[RemoteModel]]] = {
+_DISCOVERY_BY_KEY: dict[str, Callable[[str, BackendName, float], list[RemoteModel] | None]] = {
     OLLAMA.key: _discover_via_ollama_tags,
     LM_STUDIO.key: _discover_via_openai_models,
 }

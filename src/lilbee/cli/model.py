@@ -109,7 +109,8 @@ def _render_show(data: ShowModelResult) -> Text:
         lines.extend(_fact_lines(data.facts))
     if data.catalog is not None:
         lines.append(f"  hf_repo:      {shown_name(data.catalog.hf_repo)}")
-    lines.append(f"  installed:    {data.installed}")
+    installed = "unknown" if data.installed is None else data.installed
+    lines.append(f"  installed:    {installed}")
     if data.source:
         lines.append(f"  source:       {data.source}")
     if data.path:
