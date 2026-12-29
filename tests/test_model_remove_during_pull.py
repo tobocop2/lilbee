@@ -8,7 +8,7 @@ import sys
 import textwrap
 import threading
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from pathlib import Path
 
 import pytest
@@ -220,6 +220,25 @@ def test_the_projector_stays_when_another_pull_finishes_during_a_removal(
         ModelRegistry(root).remove(ref)
 
     assert ModelRegistry(root).is_installed(f"{_REPO}/{_Q8}")
+    assert projector.read_bytes() == _weights("mm")
+
+
+@pytest.mark.parametrize("seed", _LAYOUTS)
+def test_the_projector_stays_when_a_pull_starts_just_before_the_guard(
+    root: Path, seed: _Seed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ref, projector = _vision_model(root, seed)
+    guard = registry_module.removal_guard
+
+    with ExitStack() as running:
+
+        def pull_then_guard(models_dir: Path, repo_folder: str) -> AbstractContextManager[None]:
+            running.enter_context(download._pull_lock(root, _REPO))
+            return guard(models_dir, repo_folder)
+
+        monkeypatch.setattr(registry_module, "removal_guard", pull_then_guard)
+        assert ModelRegistry(root).remove(ref) is not None
+
     assert projector.read_bytes() == _weights("mm")
 
 
