@@ -1669,7 +1669,6 @@ class TestModelGridTruncateAndPad:
             ref="m/m",
         )
         grid = ModelGrid(rows=[row])
-        grid._cards_per_row = 1
         # _ROW_GUTTER is currently 0; bump _ROW_HEIGHT for this test so a y
         # past the card body lands in a gutter strip and the >=
         # _CARD_HEIGHT guard triggers.
@@ -2244,7 +2243,6 @@ class TestModelGridScrollIntoViewParentGuard:
             ref="m/m",
         )
         grid = ModelGrid(rows=[row])
-        grid._cards_per_row = 1
         # Stub size so the first early-return guard passes. With no parent
         # mounted, `self.parent` is None and the isinstance(parent, Widget)
         # guard returns at line 190.

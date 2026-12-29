@@ -454,7 +454,7 @@ async def test_a_long_name_does_not_move_when_the_card_mark_shows(width: int) ->
     app = _GridHost([_row("long" * 30)])
     async with app.run_test(size=(100, 30)) as pilot:
         app.grid.styles.width = width
-        await pilot.pause()
+        assert await wait_until(pilot, lambda: app.grid.size.width == width)
         resting = _grid_text(app.grid)[1]
         await pilot.hover(app.grid, offset=CARD_AT)
         hovered = _grid_text(app.grid)[1]
@@ -468,7 +468,7 @@ async def test_only_the_columns_of_a_card_mark_ask_for_details(width: int) -> No
     app = _GridHost([_row("first"), _row("second")])
     async with app.run_test(size=(100, 30)) as pilot:
         app.grid.styles.width = width
-        await pilot.pause()
+        assert await wait_until(pilot, lambda: app.grid.size.width == width)
         column = app.grid.size.width // app.grid.columns_per_row
         for card, name in enumerate(["first", "second"]):
             start = card * column

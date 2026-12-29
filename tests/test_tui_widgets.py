@@ -5842,6 +5842,15 @@ def _vgrid_row(name: str = "phi-3") -> LocalCatalogRow:
 class TestModelGridOnClick:
     """Click hit-test math: single click highlights, double-click posts Selected."""
 
+    @pytest.fixture(autouse=True)
+    def _two_columns(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A width of two columns for a grid that no app has laid out."""
+        from textual.geometry import Size
+
+        from lilbee.cli.tui.widgets.model_grid import ModelGrid
+
+        monkeypatch.setattr(ModelGrid, "size", Size(80, 20))
+
     @staticmethod
     def _click(x: int, y: int, chain: int = 1) -> object:
         click = mock.Mock()
@@ -5862,11 +5871,8 @@ class TestModelGridOnClick:
 
         rows = [_vgrid_row(f"m{i}") for i in range(2)]
         grid = ModelGrid(rows)
-        grid._cards_per_row = 2
         grid.watch_highlighted = lambda *_a, **_k: None  # type: ignore[method-assign]
         grid.focus = lambda **_k: None  # type: ignore[method-assign]
-        # Stub the size so _cell_at gets non-zero width without an app.
-        grid._size = mock.Mock(width=80, height=20)  # type: ignore[attr-defined]
         received: list[ModelGrid.Selected] = []
         grid.post_message = received.append  # type: ignore[method-assign]
         grid.on_click(self._click(60, 1))  # second column, first card line
@@ -5881,9 +5887,7 @@ class TestModelGridOnClick:
         from lilbee.cli.tui.widgets.model_grid import ModelGrid
 
         grid = ModelGrid([_vgrid_row(f"m{i}") for i in range(2)])
-        grid._cards_per_row = 2
         grid.watch_highlighted = lambda *_a, **_k: None  # type: ignore[method-assign]
-        grid._size = mock.Mock(width=80, height=20)  # type: ignore[attr-defined]
         seen: list[int | None] = []
         grid.focus = lambda **_k: seen.append(grid.highlighted)  # type: ignore[method-assign]
         grid.on_click(self._click(60, 1))
@@ -5896,10 +5900,8 @@ class TestModelGridOnClick:
 
         rows = [_vgrid_row(f"m{i}") for i in range(2)]
         grid = ModelGrid(rows)
-        grid._cards_per_row = 2
         grid.watch_highlighted = lambda *_a, **_k: None  # type: ignore[method-assign]
         grid.focus = lambda **_k: None  # type: ignore[method-assign]
-        grid._size = mock.Mock(width=80, height=20)  # type: ignore[attr-defined]
         grid.highlighted = 0
         received: list[ModelGrid.Selected] = []
         grid.post_message = received.append  # type: ignore[method-assign]
@@ -5911,9 +5913,7 @@ class TestModelGridOnClick:
         from lilbee.cli.tui.widgets.model_grid import ModelGrid
 
         grid = ModelGrid([_vgrid_row("a")])
-        grid._cards_per_row = 4
-        grid._size = mock.Mock(width=80, height=20)  # type: ignore[attr-defined]
-        click = self._click(70, 1)  # column 3 with only 1 row -> out of range
+        click = self._click(70, 1)  # second column with only 1 row -> out of range
         focused = self._record_focus(grid)
         grid.on_click(click)
         assert grid.highlighted is None
@@ -5925,8 +5925,6 @@ class TestModelGridOnClick:
 
         rows = [_vgrid_row(f"m{i}") for i in range(2)]  # one row of 2 cards
         grid = ModelGrid(rows)
-        grid._cards_per_row = 2
-        grid._size = mock.Mock(width=60, height=20)  # type: ignore[attr-defined]
         # y just past the only mounted row of cards lands in empty space.
         click = self._click(0, _ROW_HEIGHT + 1)
         focused = self._record_focus(grid)
@@ -5938,7 +5936,6 @@ class TestModelGridOnClick:
         from lilbee.cli.tui.widgets.model_grid import ModelGrid
 
         grid = ModelGrid([])
-        grid._size = mock.Mock(width=80, height=20)  # type: ignore[attr-defined]
         click = self._click(10, 1)
         focused = self._record_focus(grid)
         grid.on_click(click)
@@ -5949,8 +5946,6 @@ class TestModelGridOnClick:
         from lilbee.cli.tui.widgets.model_grid import ModelGrid
 
         grid = ModelGrid([_vgrid_row("a")])
-        grid._cards_per_row = 1
-        grid._size = mock.Mock(width=80, height=20)  # type: ignore[attr-defined]
         click = self._click(10, -1)
         focused = self._record_focus(grid)
         grid.on_click(click)
@@ -5986,7 +5981,6 @@ class TestModelGridScrollIntoView:
 
         rows = [_vgrid_row(f"m{i}") for i in range(8)]
         grid = ModelGrid(rows)
-        grid._cards_per_row = 2
         captured: list[Region] = []
         # Stub a parent widget exposing scroll_to_region. We intentionally
         # build a minimal stand-in rather than mounting in an App because
@@ -6026,7 +6020,6 @@ class TestModelGridScrollIntoView:
         from lilbee.cli.tui.widgets.model_grid import ModelGrid
 
         grid = ModelGrid([_vgrid_row("a")])
-        grid._cards_per_row = 2
         captured: list[object] = []
         grid.scroll_to_region = lambda region, **_: captured.append(region)  # type: ignore[method-assign]
         grid.refresh = lambda *_a, **_k: None  # type: ignore[method-assign]
@@ -6041,7 +6034,6 @@ class TestModelGridScrollIntoView:
         from lilbee.cli.tui.widgets.model_grid import ModelGrid
 
         grid = ModelGrid([_vgrid_row("a")])
-        grid._cards_per_row = 1
         captured: list[object] = []
         grid.scroll_to_region = lambda region, **_: captured.append(region)  # type: ignore[method-assign]
         grid.refresh = lambda *_a, **_k: None  # type: ignore[method-assign]
@@ -6128,12 +6120,12 @@ class TestModelGridUtilityMethods:
 
         assert ModelGrid([])._total_rows() == 0
 
-    def test_total_rows_when_columns_zero(self) -> None:
-        from lilbee.cli.tui.widgets.model_grid import ModelGrid
+    def test_total_rows_before_a_layout_uses_the_default_columns(self) -> None:
+        from lilbee.cli.tui.widgets.model_grid import _DEFAULT_COLUMNS, ModelGrid
 
-        grid = ModelGrid([_vgrid_row("a")])
-        grid._cards_per_row = 0
-        assert grid._total_rows() == 0
+        grid = ModelGrid([_vgrid_row(f"m{i}") for i in range(_DEFAULT_COLUMNS + 1)])
+        assert grid.size.width == 0
+        assert grid._total_rows() == 2
 
     def test_get_content_height_scales_with_dataset(self) -> None:
         """Height grows linearly in the number of grid rows the dataset needs."""
@@ -6190,7 +6182,7 @@ class TestModelGridCursorEdges:
 
         rows = [_vgrid_row(f"m{i}") for i in range(3)]
         grid = ModelGrid(rows)
-        grid._cards_per_row = 4  # next_index from any cell falls past the end
+        # Four columns before a layout: next_index from any cell falls past the end.
         grid.watch_highlighted = lambda *_a, **_k: None  # type: ignore[method-assign]
         grid.highlighted = 2
         received: list[ModelGrid.LeaveDown] = []
@@ -6203,7 +6195,6 @@ class TestModelGridCursorEdges:
 
         rows = [_vgrid_row(f"m{i}") for i in range(8)]
         grid = ModelGrid(rows)
-        grid._cards_per_row = 4
         grid.watch_highlighted = lambda *_a, **_k: None  # type: ignore[method-assign]
         grid.highlighted = 1
         received: list[ModelGrid.LeaveUp] = []
@@ -6308,15 +6299,15 @@ class TestModelGridLayoutEdges:
         grid = ModelGrid(rows, id="mg-short-row")
 
         class _GridApp(LilbeeAppHost):
-            CSS = "ModelGrid { height: 12; width: 60; }"
+            CSS = "ModelGrid { height: 12; width: 80; }"
 
             def compose(self) -> ComposeResult:
                 yield VerticalScroll(grid)
 
         app = _GridApp()
-        async with app.run_test(size=(60, 20)) as pilot:
+        async with app.run_test(size=(80, 20)) as pilot:
             await pilot.pause()
-            grid._cards_per_row = 2
+            assert grid.columns_per_row == 2
             # Second grid row, first card line.
             strip = grid.render_line(_row_height_offset(1))
             assert strip.cell_length == grid.size.width
@@ -6381,7 +6372,6 @@ class TestModelGridHighlightHelpers:
 
         rows = [_vgrid_row(f"m{i}") for i in range(8)]
         grid = ModelGrid(rows)
-        grid._cards_per_row = 4
         grid.watch_highlighted = lambda *_a, **_k: None  # type: ignore[method-assign]
         grid.highlighted = 5
         grid.action_cursor_up()
@@ -6393,7 +6383,6 @@ class TestModelGridHighlightHelpers:
 
         rows = [_vgrid_row(f"m{i}") for i in range(8)]
         grid = ModelGrid(rows)
-        grid._cards_per_row = 4
         grid.watch_highlighted = lambda *_a, **_k: None  # type: ignore[method-assign]
         grid.highlighted = 1
         grid.action_cursor_down()
