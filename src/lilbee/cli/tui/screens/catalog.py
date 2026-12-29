@@ -2157,7 +2157,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         active = self._loading_more or self._search_in_flight or self._families_in_flight
         if active:
             spinner.styles.display = "block"
-            spinner.update(f"{SPINNER_FRAMES[self._spinner_frame]} loading…")
+            spinner.update(msg.CATALOG_LOADING.format(frame=SPINNER_FRAMES[self._spinner_frame]))
             if self._spinner_timer is None:
                 self._spinner_timer = self.set_interval(
                     _SPINNER_INTERVAL_S, self._tick_loading_spinner
@@ -2192,7 +2192,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         self._spinner_frame = (self._spinner_frame + 1) % len(SPINNER_FRAMES)
         with contextlib.suppress(Exception):
             spinner = self.query_one("#catalog-loading-spinner", Static)
-            spinner.update(f"{SPINNER_FRAMES[self._spinner_frame]} loading…")
+            spinner.update(msg.CATALOG_LOADING.format(frame=SPINNER_FRAMES[self._spinner_frame]))
         if self._loading_more:
             with contextlib.suppress(Exception):
                 hint = self._grid_container.query_one(".scroll-hint", Static)
@@ -2219,7 +2219,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         direction = "asc" if self._sort_ascending else "desc"
         n_total = _hf_count(self._rows, None)
         if self._loading_more:
-            count = f"{n_total} models · loading more…"
+            count = msg.CATALOG_LIST_LOADING_MORE.format(count=n_total)
         elif self._active_task_has_more():
             count = f"{n_total} models · press [b]n[/b] for more"
         elif self._active_task_truncated():

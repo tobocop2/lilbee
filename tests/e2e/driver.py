@@ -25,6 +25,7 @@ from typing import IO, Any
 import httpx
 import tomli_w
 
+from lilbee.cli.tui import messages as msg
 from lilbee.runtime.progress.types import SseErrorCode
 from tests.e2e.cells import CellPathName, expand, provision_plan
 from tests.e2e.engine_matrix import HOSTS, HostKind
@@ -105,8 +106,19 @@ TUI_ENV_KEYS = (
     "TMP",
     "USERNAME",
 )
-# What the TUI draws while a list is still being filled.
-LOADING_MARKS = ("loading…", "loading more")
+# What the TUI draws while a view is still being filled.
+LOADING_TEXTS = (
+    msg.CATALOG_LOADING,
+    msg.CATALOG_LIST_LOADING_MORE,
+    msg.CATALOG_GRID_LOADING_MORE,
+    msg.STATUS_LOADING,
+    msg.MODEL_INFO_DESCRIPTION_LOADING,
+    msg.CHAT_INPUT_RELOADING,
+    msg.CHAT_INPUT_ENGINE_LOADING,
+    msg.ENGINE_ALMOST_READY,
+)
+# The fixed end of each text, after the spinner frame or the count.
+LOADING_MARKS = tuple(text.rpartition("}")[2].strip() for text in LOADING_TEXTS)
 RAW_REPR = re.compile(r"<[\w.]+ object at ")
 GUARDS = {
     "the word None": re.compile(r"\bNone\b"),

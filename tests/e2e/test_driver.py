@@ -398,9 +398,14 @@ def _judged(terminal: Terminal, step: Step, before: str) -> tuple[str, list[str]
     return screen, list(flashes.problems)
 
 
-@pytest.mark.parametrize(
-    "mark", [pytest.param(mark, id=mark) for mark in ("loading…", "loading more")]
-)
+@pytest.mark.parametrize("text", driver.LOADING_TEXTS)
+def test_each_loading_text_of_the_product_shows_a_mark(text: str) -> None:
+    shown = re.sub(r"\{\w+\}", "7", text)
+    assert [mark for mark in driver.LOADING_MARKS if mark and mark in shown]
+    assert "" not in driver.LOADING_MARKS
+
+
+@pytest.mark.parametrize("mark", driver.LOADING_MARKS)
 def test_a_screen_with_a_loading_mark_is_never_judged(mark: str) -> None:
     # The awaited text and the mark hold still together before the list is filled.
     terminal = FrameTerminal(*[f"tabs {mark}"] * 4, "tabs listed")
@@ -409,8 +414,9 @@ def test_a_screen_with_a_loading_mark_is_never_judged(mark: str) -> None:
 
 
 def test_a_step_that_asks_for_the_loading_mark_is_judged_on_it() -> None:
-    step = Step(kind=StepKind.TUI, keys=("n",), wait_for="loading more", timeout=10)
-    assert _judged(FrameTerminal("loading more"), step, "rows") == ("loading more", [])
+    mark = driver.LOADING_MARKS[-1]
+    step = Step(kind=StepKind.TUI, keys=("n",), wait_for=mark, timeout=10)
+    assert _judged(FrameTerminal(mark), step, "rows") == (mark, [])
 
 
 def _stub_run(terminal: Terminal) -> SimpleNamespace:
