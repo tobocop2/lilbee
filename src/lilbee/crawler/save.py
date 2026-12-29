@@ -17,6 +17,7 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import unquote
 
 from lilbee.core.config import cfg
+from lilbee.core.file_names import is_device_name
 from lilbee.core.file_replace import replace_past_sharing_refusal
 from lilbee.core.security import validate_path_within
 from lilbee.core.web_names import INDEX_STEM, PAGE_HASH_MARK, PAGE_SUFFIX, WEB_DIR
@@ -64,11 +65,6 @@ _IPV6_OPEN = "["
 _IPV6_CLOSE = "]"
 _IPV6_GROUP_MARK = ":"
 _UNKNOWN_HOST = "unknown"
-# Names Windows gives to devices, with or without an extension, in any letter case.
-_DEVICE_NAMES = frozenset(
-    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
-    | {f"{port}{n}" for port in ("COM", "LPT") for n in [*string.digits, "¹", "²", "³"]}
-)
 
 
 def _normalized_escape(escape: re.Match[str]) -> str:
@@ -120,7 +116,7 @@ def _filled(part: str) -> str:
 def _legal(text: str) -> str:
     """*text* with legal ends, never empty, and a mark before a Windows device name."""
     slug = text.strip(_SLUG_ENDS) or _EMPTY_SLUG
-    if slug.split(_EXTENSION_MARK)[0].upper() in _DEVICE_NAMES:
+    if is_device_name(slug):
         return _DEVICE_MARK + slug
     return slug
 

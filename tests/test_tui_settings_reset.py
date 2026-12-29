@@ -9,7 +9,7 @@ import pytest
 from lilbee.app.settings_map import SettingGroup
 from lilbee.core import settings as persistent_settings
 from lilbee.core.config import cfg
-from lilbee.core.config.enums import OcrMode
+from lilbee.core.config.enums import OcrMode, SettingCaller
 from lilbee.core.config.resolve import builtin_value
 from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import await_chat, pump_until, saved_setting
@@ -731,7 +731,9 @@ async def test_reset_all_confirm_deletes_in_one_batch():
     # query that set so this test stays agnostic to which keys the boundary refuses.
     writable_keys = set(
         reset_settings(
-            [k for k, d in SETTINGS_MAP.items() if d.writable], skip_unresettable=True
+            [k for k, d in SETTINGS_MAP.items() if d.writable],
+            skip_unresettable=True,
+            caller=SettingCaller.HOST,
         ).updated
     )
     assert writable_keys
@@ -839,7 +841,9 @@ async def test_reset_all_publishes_signals_on_lilbee_app():
 
         expected = len(
             reset_settings(
-                [k for k, d in SETTINGS_MAP.items() if d.writable], skip_unresettable=True
+                [k for k, d in SETTINGS_MAP.items() if d.writable],
+                skip_unresettable=True,
+                caller=SettingCaller.HOST,
             ).updated
         )
         assert mock_pub.call_count == expected

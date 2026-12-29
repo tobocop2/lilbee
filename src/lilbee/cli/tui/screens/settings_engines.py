@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 
 from rich.text import Text
@@ -129,28 +130,33 @@ class EnginesPane(MountWhenAttached, VerticalScroll):
         if payload[0] in ENGINE_SETTING_KEYS | MODEL_ROLE_FIELDS:
             self.reload()
 
-    @work(thread=True, exclusive=True, group="engines-load")
-    def reload(self) -> None:
-        """Read the engine rows off the event loop, then show them."""
+    @work(exclusive=True, group="engines-load")
+    async def reload(self) -> None:
+        """Read the engine rows off the event loop, then show them.
+
+        A newer reload cancels this task at the await, so an older read is never shown.
+        """
         try:
-            listed = engine_service.engine_list()
-            rows = engine_service.engine_rows(listed=listed)
-            offered = [str(name) for name in engine_service.offered_engines()]
-            notes = [str(error) for error in listed.damaged]
-            build = listed.server_build
-            if build is not None and build.message:
-                notes.append(build.message)
-            if listed.notice:
-                notes.append(listed.notice)
+            rows, offered, notes = await asyncio.to_thread(self._read_engines)
         except OSError as exc:
-            call_from_thread(
-                self.app,
-                self.app.notify,
-                msg.ENGINES_LOAD_FAILED.format(error=exc),
-                severity="error",
-            )
+            self.app.notify(msg.ENGINES_LOAD_FAILED.format(error=exc), severity="error")
             return
-        call_from_thread(self, self._show, rows, offered, notes)
+        # Textual removes the children first and cancels this task only after that.
+        if self._stays():
+            self._show(rows, offered, notes)
+
+    def _read_engines(self) -> tuple[list[EngineRow], list[str], list[str]]:
+        """The engine rows, the offered engines and the notes. Blocking."""
+        listed = engine_service.engine_list()
+        rows = engine_service.engine_rows(listed=listed)
+        offered = [str(name) for name in engine_service.offered_engines()]
+        notes = [str(error) for error in listed.damaged]
+        build = listed.server_build
+        if build is not None and build.message:
+            notes.append(build.message)
+        if listed.notice:
+            notes.append(listed.notice)
+        return rows, offered, notes
 
     def _show(self, rows: list[EngineRow], offered: list[str], notes: list[str]) -> None:
         self.query_one("#engines-hint", Static).update("\n".join([*notes, msg.ENGINES_HINT]))

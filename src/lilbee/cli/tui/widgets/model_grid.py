@@ -20,6 +20,7 @@ from textual.reactive import reactive
 from textual.strip import Strip
 from textual.widget import Widget
 
+from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.pill import pill
 from lilbee.cli.tui.screens.catalog_utils import (
     CatalogRow,
@@ -29,6 +30,7 @@ from lilbee.cli.tui.screens.catalog_utils import (
     row_key,
 )
 from lilbee.cli.tui.widgets.catalog_card_shared import (
+    INFO_MARK_WIDTH,
     _key_status_pill,
     _local_card_lines,
     _truncate_name,
@@ -114,6 +116,13 @@ class ModelGrid(Widget, can_focus=True):
             return self.grid
 
     @dataclass
+    class InfoRequested(Message):
+        """Posted when the info mark of a card is clicked."""
+
+        grid: ModelGrid
+        row: CatalogRow
+
+    @dataclass
     class LeaveUp(Message):
         grid: ModelGrid
 
@@ -141,16 +150,15 @@ class ModelGrid(Widget, can_focus=True):
     ) -> None:
         super().__init__(name=name, id=id, classes=classes)
         self._rows: list[CatalogRow] = list(rows or [])
-        self._cards_per_row: int = _DEFAULT_COLUMNS
         # A highlight assigned before layout (restore-after-remount, initial
         # focus) can't scroll into view yet; on_resize completes it.
         self._reveal_pending: bool = False
+        self._hovered: int | None = None
         # render_line is called once per terminal row, so each card is asked for
         # _CARD_HEIGHT times per repaint; cache the built lines so a card renders
-        # once. Flushed on set_rows and highlight changes, and on a resize that
-        # shifts the column count; col_width is part of the key, so a width change
-        # at the same column count is served fresh without an explicit flush.
-        self._card_cache: dict[tuple[int, int, bool, str], _CardLines] = {}
+        # once. col_width is part of the key, so a new width is served fresh; the
+        # flushes on set_rows, highlight changes and resizes bound its size.
+        self._card_cache: dict[tuple[int, int, bool, bool, str], _CardLines] = {}
 
     @property
     def rows(self) -> list[CatalogRow]:
@@ -159,8 +167,8 @@ class ModelGrid(Widget, can_focus=True):
 
     @property
     def columns_per_row(self) -> int:
-        """Current column count, derived from the container width on resize."""
-        return self._cards_per_row
+        """The column count for the current width; a frame can come before ``on_resize``."""
+        return self._columns_for_width(self.size.width)
 
     def set_rows(self, rows: list[CatalogRow]) -> None:
         """Replace the dataset, keeping the cursor on the same row when it survives.
@@ -172,6 +180,7 @@ class ModelGrid(Widget, can_focus=True):
         previous_index = self.highlighted
         previous_key = self.highlighted_key
         self._rows = list(rows)
+        self._hovered = None
         self._card_cache.clear()
         self.restore_highlight(previous_index, previous_key)
         self.refresh(layout=True)
@@ -201,11 +210,7 @@ class ModelGrid(Widget, can_focus=True):
         self.highlighted = 0 if self.has_focus else None
 
     def on_resize(self) -> None:
-        new_cols = self._columns_for_width(self.size.width)
-        if new_cols != self._cards_per_row:
-            self._cards_per_row = new_cols
-            self._card_cache.clear()
-            self.refresh(layout=True)
+        self._card_cache.clear()
         if self._reveal_pending:
             self._reveal_highlight()
 
@@ -220,9 +225,8 @@ class ModelGrid(Widget, can_focus=True):
         return max(1, width // (_CARD_MIN_WIDTH + _CARD_GUTTER))
 
     def _total_rows(self) -> int:
-        if not self._rows or self._cards_per_row <= 0:
-            return 0
-        return (len(self._rows) + self._cards_per_row - 1) // self._cards_per_row
+        cols = self.columns_per_row
+        return (len(self._rows) + cols - 1) // cols
 
     def get_content_width(self, container: Size, viewport: Size) -> int:
         return container.width
@@ -259,12 +263,13 @@ class ModelGrid(Widget, can_focus=True):
         if index is None:
             self._reveal_pending = False
             return
-        if self._cards_per_row <= 0 or self.size.width <= 0:
+        if self.size.width <= 0:
             self._reveal_pending = True
             return
         self._reveal_pending = False
-        col_width = max(1, self.size.width // self._cards_per_row)
-        row, col = divmod(index, self._cards_per_row)
+        cols = self.columns_per_row
+        col_width = max(1, self.size.width // cols)
+        row, col = divmod(index, cols)
         cell = Region(col * col_width, row * _ROW_HEIGHT, col_width, _CARD_HEIGHT)
         self._scroll_region_into_view(cell)
 
@@ -306,16 +311,17 @@ class ModelGrid(Widget, can_focus=True):
         if self.highlighted is None:
             self.highlighted = 0
             return
-        if self.highlighted < self._cards_per_row:
+        cols = self.columns_per_row
+        if self.highlighted < cols:
             self.post_message(self.LeaveUp(self))
             return
-        self.highlighted = max(0, self.highlighted - self._cards_per_row)
+        self.highlighted = max(0, self.highlighted - cols)
 
     def action_cursor_down(self) -> None:
         if self.highlighted is None:
             self.highlighted = 0
             return
-        next_index = self.highlighted + self._cards_per_row
+        next_index = self.highlighted + self.columns_per_row
         if next_index >= len(self._rows):
             self.post_message(self.LeaveDown(self))
             return
@@ -352,7 +358,7 @@ class ModelGrid(Widget, can_focus=True):
 
     def _cell_at(self, x: int, y: int) -> int | None:
         """Return the dataset index at terminal-local ``(x, y)`` or None."""
-        if not self._rows or self._cards_per_row <= 0:
+        if not self._rows:
             return None
         if y < 0:
             return None
@@ -360,12 +366,45 @@ class ModelGrid(Widget, can_focus=True):
         within_row = y - row * _ROW_HEIGHT
         if within_row >= _CARD_HEIGHT:
             return None
-        col_width = max(1, self.size.width // self._cards_per_row)
-        col = min(self._cards_per_row - 1, x // col_width)
-        index = row * self._cards_per_row + col
+        cols = self.columns_per_row
+        col_width = max(1, self.size.width // cols)
+        col = min(cols - 1, x // col_width)
+        index = row * cols + col
         if index >= len(self._rows):
             return None
         return index
+
+    def _on_info_mark(self, x: int, y: int, index: int) -> bool:
+        """Whether ``(x, y)`` is on the info mark of the card at *index*."""
+        if self._rows[index].kind != CatalogRowKind.LOCAL:
+            return False
+        cols = self.columns_per_row
+        col_width = max(1, self.size.width // cols)
+        body_width = max(3, col_width - _CARD_GUTTER) - 2
+        # The mark ends the first body line, one row and one column inside the border.
+        column = x - (index % cols) * col_width
+        return y % _ROW_HEIGHT == 1 and body_width - 1 <= column <= body_width
+
+    def _set_hovered(self, index: int | None) -> None:
+        if index != self._hovered:
+            self._hovered = index
+            self.refresh()
+
+    def on_mouse_move(self, event: events.MouseMove) -> None:
+        index = self._cell_at(event.x, event.y)
+        self._set_hovered(index)
+        on_mark = index is not None and self._on_info_mark(event.x, event.y, index)
+        self.tooltip = msg.CATALOG_INFO_TOOLTIP if on_mark else None
+
+    def on_leave(self) -> None:
+        self._set_hovered(None)
+
+    def on_mouse_scroll_down(self) -> None:
+        # The card under a still pointer changes, and no mouse move says which.
+        self._set_hovered(None)
+
+    def on_mouse_scroll_up(self) -> None:
+        self._set_hovered(None)
 
     def focus_on_click(self) -> bool:
         """Decline focus on mouse-down; on_click focuses without scrolling."""
@@ -376,11 +415,17 @@ class ModelGrid(Widget, can_focus=True):
 
         A single click must never install (auto-highlight-on-focus made that
         a one-mis-tap hazard). ``event.chain`` carries the click multiplicity,
-        so the double-click window follows the user's terminal settings.
+        so the double-click window follows the user's terminal settings. A click
+        on the info mark asks for the details and installs nothing.
         """
         index = self._cell_at(event.x, event.y)
         if index is None:
             self.focus(scroll_visible=False)
+            return
+        if self._on_info_mark(event.x, event.y, index):
+            self.highlighted = index
+            self.focus(scroll_visible=False)
+            self.post_message(self.InfoRequested(self, self._rows[index]))
             return
         if event.chain >= _DOUBLE_CLICK_CHAIN and index == self.highlighted:
             self.post_message(self.Selected(self, self._rows[index]))
@@ -392,11 +437,16 @@ class ModelGrid(Widget, can_focus=True):
         self, index: int, col_width: int, selected: bool, border_style: str
     ) -> _CardLines:
         """Build (and cache for this repaint) the card lines for one cell."""
-        key = (index, col_width, selected, border_style)
+        hovered = index == self._hovered
+        key = (index, col_width, selected, hovered, border_style)
         cached = self._card_cache.get(key)
         if cached is None:
             cached = _render_card_strip(
-                self._rows[index], selected=selected, width=col_width, border_style=border_style
+                self._rows[index],
+                selected=selected,
+                hovered=hovered,
+                width=col_width,
+                border_style=border_style,
             )
             self._card_cache[key] = cached
         return cached
@@ -409,11 +459,12 @@ class ModelGrid(Widget, can_focus=True):
         grid_row, line_within = divmod(y, _ROW_HEIGHT)
         if grid_row >= self._total_rows() or line_within >= _CARD_HEIGHT:
             return Strip.blank(self.size.width, blank_style)
-        col_width = max(1, self.size.width // max(1, self._cards_per_row))
+        cols = self.columns_per_row
+        col_width = max(1, self.size.width // cols)
         border_style = _FOCUSED_BORDER_STYLE if self.has_focus else _BLURRED_BORDER_STYLE
         segments: list[Content] = []
-        for col in range(self._cards_per_row):
-            index = grid_row * self._cards_per_row + col
+        for col in range(cols):
+            index = grid_row * cols + col
             if index >= len(self._rows):
                 # Empty slot in a partial last row -> match screen surface.
                 segments.append(Content.styled(" " * col_width, _GAP_STYLE))
@@ -426,7 +477,7 @@ class ModelGrid(Widget, can_focus=True):
 
 
 def _render_card_strip(
-    row: CatalogRow, *, selected: bool, width: int, border_style: str
+    row: CatalogRow, *, selected: bool, width: int, border_style: str, hovered: bool = False
 ) -> _CardLines:
     """Return the ``_CARD_HEIGHT`` content lines that make up one card slot.
 
@@ -441,7 +492,7 @@ def _render_card_strip(
     body = (
         _frontier_lines(row)
         if row.kind == CatalogRowKind.FRONTIER
-        else _local_lines(row, selected=selected, body_width=body_width)
+        else _local_lines(row, selected=selected or hovered, body_width=body_width)
     )
     # Gap between cards on the same row; theme-tinted so it reads as a card
     # separator, not as raw black.
@@ -494,7 +545,12 @@ def _local_lines(
 ) -> list[Content]:
     """Grid presentation of the shared card slots: every slot paints a line."""
     slots = _local_card_lines(row, selected=selected, body_width=body_width)
-    return [line if line is not None else Content("") for line in slots]
+    lines = [line if line is not None else Content("") for line in slots]
+    if selected:
+        mark = Content.styled(f" {msg.CATALOG_INFO_MARK}", "$primary")
+        name = _pad_line(lines[0], body_width - INFO_MARK_WIDTH)
+        lines[0] = Content.assemble(name, mark)
+    return lines
 
 
 def _frontier_lines(row: FrontierCatalogRow) -> list[Content]:

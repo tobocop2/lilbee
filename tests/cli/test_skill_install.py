@@ -23,6 +23,13 @@ _RELEASED_SKILLS = [
     _SKILL_FIXTURES / f"SKILL-v{release}.md"
     for release in ("0.6.90b420.dev710", "0.6.90b691", "0.6.90b692")
 ]
+# The SKILL.md of the last release candidate, which has no PyPI wheel.
+_CANDIDATE_SKILL = _SKILL_FIXTURES / "SKILL-v0.6.900rc2.md"
+# The reference-settings.md of each release candidate.
+_CANDIDATE_REFERENCES = [
+    _SKILL_FIXTURES / f"reference-settings-v{release}.md"
+    for release in ("0.6.900rc1", "0.6.900rc2")
+]
 # Every skill file in every release's PyPI wheel: release, path, sha256, installed, installer.
 _RELEASED_DIGESTS = _SKILL_FIXTURES / "released-skill-digests.tsv"
 
@@ -118,12 +125,25 @@ def test_refreshes_only_the_files_that_changed(bundle, dest, monkeypatch):
     assert written == ["SKILL.md"]
 
 
-@pytest.mark.parametrize("fixture", _RELEASED_SKILLS, ids=lambda path: path.stem)
+@pytest.mark.parametrize(
+    "fixture", [*_RELEASED_SKILLS, _CANDIDATE_SKILL], ids=lambda path: path.stem
+)
 def test_a_copy_from_a_release_is_refreshed_without_a_warning(dest, caplog, fixture):
     released = fixture.read_bytes()
     assert released != (skill_install.bundled_skill_dir() / "SKILL.md").read_bytes()
     dest.mkdir(parents=True)
     (dest / "SKILL.md").write_bytes(released)
+    caplog.set_level("WARNING")
+    assert install_bundled_skill(dest) == dest
+    assert _files(dest) == _files(skill_install.bundled_skill_dir())
+    assert _warnings(caplog) == []
+
+
+@pytest.mark.parametrize("reference", _CANDIDATE_REFERENCES, ids=lambda path: path.stem)
+def test_the_skill_of_a_release_candidate_is_refreshed_without_a_warning(dest, caplog, reference):
+    dest.mkdir(parents=True)
+    (dest / "SKILL.md").write_bytes(_CANDIDATE_SKILL.read_bytes())
+    (dest / "reference-settings.md").write_bytes(reference.read_bytes())
     caplog.set_level("WARNING")
     assert install_bundled_skill(dest) == dest
     assert _files(dest) == _files(skill_install.bundled_skill_dir())

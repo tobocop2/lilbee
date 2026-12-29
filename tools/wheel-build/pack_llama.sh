@@ -18,11 +18,14 @@
 # Every cell compiles the server from source. The script needs Python 3.12, git and a gh login. A Linux cell needs
 # docker; a macOS or Windows cell needs cmake and the toolkit of its backend. The build
 # writes into the wheel project, so the script refuses a checkout that an earlier build used.
+#   SCCACHE_DIR (optional) is the absolute path of the compiler cache of a Linux build; see pack_compiler_cache.sh.
 
 set -euo pipefail
 
 # shellcheck source=tools/wheel-build/pack_common.sh
 . "$(dirname "${BASH_SOURCE[0]}")/pack_common.sh"
+# shellcheck source=tools/wheel-build/pack_compiler_cache.sh
+. "$(dirname "${BASH_SOURCE[0]}")/pack_compiler_cache.sh"
 
 WHEEL_TREE=packaging/engine-wheel
 BIN="${WHEEL_TREE}/lilbee_engine_llama_cpp/bin"
@@ -82,7 +85,7 @@ build_native() {
 # Build the server with CUDA. The licence step reads the source trees that the configure step of this build fetched.
 build_cuda() {
   CUDA_DEPS="${PWD}/deps-build/_deps"
-  docker run --rm -v "${PWD}:/work" -w /work \
+  cached_docker_run -v "${PWD}:/work" -w /work \
     -e UPSTREAM_REPO -e UPSTREAM_TAG -e "ENGINE_CUDA_CCCL_VERSION=${ENGINE_CUDA_CCCL_VERSION}" \
     -e "BIN_DIR=/work/${BIN}" \
     -e SHA_FILE=/work/cuda-libs.sha256 -e DEPS_DIR=/work/deps-build/_deps -e "OWNER=$(id -u):$(id -g)" \
@@ -94,7 +97,7 @@ build_cuda() {
 
 # Build the server for CPU, Vulkan or ROCm. A ROCm build also writes LICENSE-ROCm-*.
 build_gpu() {
-  docker run --rm -v "${PWD}:/work" -w /work \
+  cached_docker_run -v "${PWD}:/work" -w /work \
     -e BACKEND -e UPSTREAM_REPO -e UPSTREAM_TAG \
     -e "BIN_DIR=/work/${BIN}" \
     -e "LICENSE_DIR=/work/${WHEEL_TREE}" \

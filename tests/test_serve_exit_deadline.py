@@ -13,7 +13,7 @@ import time
 import tomllib
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 
 import pytest
 
@@ -69,7 +69,7 @@ if os.environ.get("X_GRACE"):
     servers._GRACEFUL_SHUTDOWN_S = float(os.environ["X_GRACE"])
 
 class Searcher:
-    def search_report(self, q, top_k=5, chunk_type=None):
+    def search_report(self, q, top_k=5, chunk_type=None, cancel=None):
         say("HELD")
         held_on_the_engine(never)
         return SearchReport([])
@@ -785,7 +785,7 @@ def _provider_with(work: DaemonCall[object] | None) -> FleetProvider:
     provider = FleetProvider.__new__(FleetProvider)
     provider._lock = threading.Lock()
     provider._reload_done = threading.Condition(provider._lock)
-    provider._stop_waiting = False
+    provider._stopped = threading.Event()
     provider._fleet_work = work
     return provider
 
@@ -834,7 +834,8 @@ def test_the_signal_teardown_tells_the_provider_before_it_clears_the_services() 
         services_module.peek_services() is calls.services
     )
     services_module._lifecycle._stop(signal.SIGTERM)
-    calls.seen.assert_called_once_with(True)
+    # Told before the services clear, and again as the cleared provider is torn down.
+    assert calls.seen.call_args_list == [call(True), call(False)]
     calls.services.provider.shutdown.assert_called_once_with()
     assert services_module.peek_services() is None
 
@@ -854,7 +855,7 @@ def test_answering_the_waiters_marks_the_server_as_stopping_until_the_next_serve
 def test_stop_waiting_with_no_work_has_nothing_to_wake() -> None:
     provider = _provider_with(None)
     provider.stop_waiting()
-    assert provider._stop_waiting is True
+    assert provider._stopped.is_set()
 
 
 def test_the_routing_provider_forwards_stop_waiting_to_the_native_side_only() -> None:

@@ -11,18 +11,36 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel, Field
 
 from lilbee.app.download_label import pull_wire_fields
+from lilbee.app.model_description import (
+    ModelDescription,
+    description_part,
+    hub_repo,
+    read_description,
+)
+from lilbee.app.model_facts import ModelFacts, model_facts
 from lilbee.app.services import get_services
+from lilbee.catalog.card_text import clean_line
 from lilbee.catalog.content import drafter_refusal
-from lilbee.catalog.refs import canonical_ref, is_bare_hf_repo, model_format
-from lilbee.catalog.types import ModelCompat, ModelFormat, ModelSource, ModelTask
+from lilbee.catalog.refs import canonical_ref, is_bare_hf_repo, model_format, repo_key
+from lilbee.catalog.types import (
+    DescriptionState,
+    ModelCompat,
+    ModelFormat,
+    ModelSource,
+    ModelTask,
+)
 from lilbee.core.config import cfg
-from lilbee.core.config.enums import SettingSource
+from lilbee.core.config.enums import SettingCaller, SettingSource
 from lilbee.core.config.resolve import SettingLayers, read_layers, resolve
 from lilbee.modelhub.cache_delete import removal_refusal
 from lilbee.modelhub.registry import ModelRegistry
 from lilbee.providers.config_rules import model_field_refusal
 from lilbee.providers.fleet.engines.choice import loadable_refs
-from lilbee.providers.model_ref import matching_listed_ref, parse_model_ref
+from lilbee.providers.model_ref import (
+    format_remote_ref,
+    matching_listed_ref,
+    parse_model_ref,
+)
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.server_registry import ConfigReadError
 
@@ -137,7 +155,7 @@ class CatalogEntryData(BaseModel):
             gguf_filename=entry.gguf_filename,
             size_gb=entry.size_gb,
             min_ram_gb=entry.min_ram_gb,
-            description=entry.description,
+            description=clean_line(entry.description),
             task=entry.task,
             featured=entry.featured,
             architecture=entry.architecture,
@@ -180,6 +198,8 @@ class ShowModelResult(BaseModel):
     source: str | None = None
     path: str | None = None
     manifest: ManifestData | None = None
+    facts: ModelFacts | None = None
+    description: ModelDescription | None = None
 
 
 class PullResult(BaseModel):
@@ -244,12 +264,11 @@ def adopt_embedder(ref: str) -> AdoptResult:
     installed = manager.is_installed(ref, ModelSource.NATIVE)
     already_active = cfg.embedding_model == ref and installed
     # The settings update reports the no-engine notice of the role; the pull stays silent on it.
-    pulled = (
-        None
-        if installed
-        else pull_model_data(ref, ModelSource.NATIVE, report_no_engine=False).warning
-    )
-    result = apply_settings_update({"embedding_model": ref})
+    pulled = None
+    if not installed:
+        result_of_pull = pull_model_data(ref, ModelSource.NATIVE, report_no_engine=False)
+        ref, pulled = result_of_pull.model, result_of_pull.warning
+    result = apply_settings_update({"embedding_model": ref}, caller=SettingCaller.AGENT)
     return AdoptResult(
         model=ref,
         status=AdoptStatus.ALREADY_ACTIVE if already_active else AdoptStatus.ADOPTED,
@@ -350,11 +369,14 @@ def list_models_data(
     return ListModelsResult(models=entries, total=len(entries))
 
 
-def show_model_data(ref: str) -> ShowModelResult:
-    """Return catalog and install metadata for *ref*.
+def show_model_data(ref: str, part: int | None = None) -> ShowModelResult:
+    """Return the facts, catalog and install metadata for *ref*.
+
+    With *part*, the result also holds that part of the publisher's description.
 
     Raises :class:`~lilbee.modelhub.model_manager.ModelNotFoundError` if the ref
-    is unknown to both the catalog and the installed set.
+    is unknown to both the catalog and the installed set. A HuggingFace repo whose
+    listing cannot be read still has facts when its description can be read.
     """
     # heavy: lilbee.catalog (>50ms; huggingface_hub) + lilbee.modelhub.model_manager (>50ms)
     from lilbee.catalog import find_pick
@@ -368,10 +390,23 @@ def show_model_data(ref: str) -> ShowModelResult:
         )
     entry = find_pick(ref, hf_client=get_services().hf_client)
     source = get_services().model_manager.get_source(ref)
-    if entry is None and source is None:
+    known = entry or _hub_listing(ref) or _installed_listing(ref)
+    unlisted = known is None and source is None
+    description = read_description(ref) if unlisted or part is not None else None
+    if unlisted and (description is None or description.state != DescriptionState.AVAILABLE):
         raise ModelNotFoundError(f"model not found: {ref}")
     manifest = _native_manifest_index().get(ref)
+    facts = model_facts(
+        ref,
+        known=known,
+        remote=_listed_remote(ref) if hub_repo(ref) is None and source is not None else None,
+        installed_elsewhere=source is not None,
+    )
     return ShowModelResult(
+        facts=facts,
+        description=(
+            None if description is None or part is None else description_part(description, part)
+        ),
         model=ref,
         catalog=CatalogEntryData.from_catalog_model(entry) if entry else None,
         installed=source is not None,
@@ -379,6 +414,32 @@ def show_model_data(ref: str) -> ShowModelResult:
         manifest=ManifestData.from_manifest(manifest) if manifest else None,
         path=_resolve_native_path(ref) if manifest is not None else None,
     )
+
+
+def _hub_listing(ref: str) -> CatalogModel | None:
+    """The listing row of a HuggingFace ref that is not one of the picks."""
+    repo = hub_repo(ref)
+    if repo is None:
+        return None
+    return get_services().hf_client.fetch_model(repo, model_format(ref))
+
+
+def _installed_listing(ref: str) -> CatalogModel | None:
+    """The catalog row of an installed model, as its manifest has it."""
+    repo = hub_repo(ref)
+    if repo is None:
+        return None
+    wanted = (repo_key(repo), model_format(ref))
+    installed = get_services().model_manager.installed_entries()
+    return next((m for m in installed if (repo_key(m.hf_repo), m.format) == wanted), None)
+
+
+def _listed_remote(ref: str) -> RemoteModel | None:
+    """The row the model server lists for *ref*, or None when it lists none."""
+    from lilbee.modelhub.model_manager import classify_all_remote_models
+
+    listed = classify_all_remote_models(timeout=_BACKEND_LIST_TIMEOUT_S)
+    return next((m for m in listed if format_remote_ref(m.name, m.provider) == ref), None)
 
 
 def _vision_projector_missing(ref: str) -> bool:
@@ -513,6 +574,11 @@ def repeat_pull_result(
     )
 
 
+def installed_by_pull(ref: str, swaps: list[str]) -> str:
+    """The ref a pull of *ref* installed, given what :meth:`ModelManager.pull` swapped."""
+    return swaps[-1] if swaps else ref
+
+
 def pull_model_data(
     ref: str,
     source: ModelSource,
@@ -551,6 +617,7 @@ def pull_model_data(
 
     bytes_cb = make_download_callback(on_update) if on_update is not None else None
     notices: list[str] = []
+    swaps: list[str] = []
     path = manager.pull(
         ref,
         source,
@@ -560,7 +627,9 @@ def pull_model_data(
         allow_unsupported=allow_unsupported,
         report_no_engine=report_no_engine,
         cancel=cancel,
+        on_swap=swaps.append,
     )
+    ref = installed_by_pull(ref, swaps)
     result = PullResult(
         model=ref,
         source=source.value,
@@ -635,7 +704,9 @@ def adopt_pulled_model(ref: str) -> RoleAdoption:
     if field is None:
         return RoleAdoption()
     try:
-        result = apply_settings_update({field: ref}, check=partial(_refuse_filled, field))
+        result = apply_settings_update(
+            {field: ref}, check=partial(_refuse_filled, field), caller=SettingCaller.AGENT
+        )
     except (ValueError, OSError, RuntimeError, ConfigReadError) as exc:
         return RoleAdoption(notice=f"{ref} is not set as {field}: {exc}")
     rebuild = _REBUILD_NOTICE if result.reindex_required else None
@@ -679,9 +750,8 @@ def remove_model_data(
     source: ModelSource | None = None,
 ) -> RemoveResult:
     """Remove *ref* and return a typed result with the space it freed."""
-    ref = canonical_ref(ref)
     try:
-        ref = ModelRegistry(cfg.models_dir).installed_ref(ref)
+        ref = ModelRegistry(cfg.models_dir).installed_removal_ref(ref)
     except OSError as exc:
         raise removal_refusal(ref, exc.filename, exc.strerror or str(exc)) from exc
     removed = get_services().model_manager.remove(ref, source=source)

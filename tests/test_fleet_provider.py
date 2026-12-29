@@ -127,6 +127,8 @@ def _fake_launch(
 class _FakeSwap:
     """A stand-in SwapManager recording lifecycle calls; ready roles are settable."""
 
+    api_key: str | None = None
+
     def __init__(self) -> None:
         self.started: list[list] = []
         self.peers_given: list[object] = []  # the peers argument of each start
@@ -848,6 +850,41 @@ def test_count_tokens_connection_failure_rediscovers_once_and_recovers(
     p = FleetProvider()
     assert p.count_tokens("hello") == 7
     assert len(clients) == 2  # first pool failed, rediscovery built a second
+
+
+def test_a_client_with_the_key_of_an_earlier_start_recovers_with_the_new_key(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """The router refuses the old key; the retry binds again and sends the new one."""
+    from lilbee.providers.fleet import client as client_mod
+
+    keys = iter(["old-key", "new-key"])
+    current = "new-key"
+
+    class _Swap(_BindableSwap):
+        def start(self, launches: list, **kwargs: object) -> None:
+            super().start(launches, **kwargs)
+            self.api_key = next(keys)
+
+    _install_ladder(monkeypatch, tmp_path, launches=[_embed_launch()], swap=_Swap())
+    monkeypatch.setattr(prov_mod, "LlamaServerClient", client_mod.LlamaServerClient)
+    sent: list[str | None] = []
+    real = httpx.Client
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        given = request.headers.get("Authorization")
+        sent.append(given)
+        if given != f"Bearer {current}":
+            return httpx.Response(401, json={"error": "unauthorized"})
+        return httpx.Response(200, json={"data": [{"index": 0, "embedding": "AACAPw=="}]})
+
+    def client(**given: Any) -> httpx.Client:
+        return real(**{**given, "transport": httpx.MockTransport(answer)})
+
+    monkeypatch.setattr(client_mod.httpx, "Client", client)
+    assert FleetProvider().embed(["a"]) == [[1.0]]
+    assert sent[0] == "Bearer old-key"
+    assert sent[-1] == "Bearer new-key"
 
 
 def test_a_count_with_the_engine_down_raises_the_not_responding_message(
@@ -2980,7 +3017,7 @@ def test_lone_replica_whose_engine_exited_names_the_death_and_the_log(
     from lilbee.providers.base import ProviderError
     from lilbee.providers.fleet import client as client_mod
 
-    monkeypatch.setattr(client_mod, "_fetch_log_tail", lambda _url: "")
+    monkeypatch.setattr(client_mod, "_fetch_log_tail", lambda _url, _headers: "")
     log = tmp_path / "llama-swap-embed.log"
     log.write_text("engine output\n", encoding="utf-8")
     client = _exited_embed_client(log)
@@ -2997,7 +3034,7 @@ def test_exited_engine_without_a_known_log_still_names_the_death(monkeypatch) ->
     from lilbee.providers.base import ProviderError
     from lilbee.providers.fleet import client as client_mod
 
-    monkeypatch.setattr(client_mod, "_fetch_log_tail", lambda _url: "")
+    monkeypatch.setattr(client_mod, "_fetch_log_tail", lambda _url, _headers: "")
     with pytest.raises(ProviderError) as info:
         prov_mod._call_with_failover(_pool(_exited_embed_client(None)), lambda c: c.embed(["a"]))
     assert str(info.value) == (
@@ -3011,7 +3048,7 @@ def test_lone_rerank_replica_whose_engine_exited_names_the_model_and_the_log(
     from lilbee.providers.base import ProviderError
     from lilbee.providers.fleet import client as client_mod
 
-    monkeypatch.setattr(client_mod, "_fetch_log_tail", lambda _url: "")
+    monkeypatch.setattr(client_mod, "_fetch_log_tail", lambda _url, _headers: "")
     log = tmp_path / "llama-swap-rerank.log"
     log.write_text("engine output\n", encoding="utf-8")
     client = _exited_embed_client(log)
@@ -3030,7 +3067,9 @@ def test_lone_replica_whose_engine_exited_without_a_log_shows_what_it_printed(
     from lilbee.providers.base import ProviderError
     from lilbee.providers.fleet import client as client_mod
 
-    monkeypatch.setattr(client_mod, "_fetch_log_tail", lambda _url: "ggml_vulkan: no device\n")
+    monkeypatch.setattr(
+        client_mod, "_fetch_log_tail", lambda _url, _headers: "ggml_vulkan: no device\n"
+    )
     log = tmp_path / "engine-embed-0.log"
     client = _exited_embed_client(log)
     with pytest.raises(ProviderError) as info:
@@ -3063,7 +3102,7 @@ def test_lone_vision_replica_whose_engine_exited_names_the_death(
     from lilbee.providers.base import ProviderError
     from lilbee.providers.fleet import client as client_mod
 
-    monkeypatch.setattr(client_mod, "_fetch_log_tail", lambda _url: "")
+    monkeypatch.setattr(client_mod, "_fetch_log_tail", lambda _url, _headers: "")
     log = tmp_path / "llama-swap-vision.log"
     log.write_text("engine output\n", encoding="utf-8")
     lone = _exited_embed_client(log)
@@ -3093,7 +3132,7 @@ def test_request_through_the_fleet_names_the_model_and_the_engine_own_log(
     from lilbee.providers.base import ProviderError
     from lilbee.providers.fleet import client as client_mod
 
-    monkeypatch.setattr(client_mod, "_fetch_log_tail", lambda _url: "")
+    monkeypatch.setattr(client_mod, "_fetch_log_tail", lambda _url, _headers: "")
     launch = _fake_launch(role, weights_bytes=_GB)
     launch.model_id = model_id
     launch.rerank_mode = None
@@ -3140,7 +3179,9 @@ def test_request_through_the_fleet_with_no_engine_log_shows_what_it_printed(
     from lilbee.providers.base import ProviderError
     from lilbee.providers.fleet import client as client_mod
 
-    monkeypatch.setattr(client_mod, "_fetch_log_tail", lambda _url: "ggml_vulkan: no device\n")
+    monkeypatch.setattr(
+        client_mod, "_fetch_log_tail", lambda _url, _headers: "ggml_vulkan: no device\n"
+    )
     launch = _fake_launch(role, weights_bytes=_GB)
     launch.model_id = model_id
     launch.rerank_mode = None
@@ -3178,7 +3219,9 @@ def test_lone_rerank_replica_whose_engine_exited_without_a_log_shows_what_it_pri
     from lilbee.providers.base import ProviderError
     from lilbee.providers.fleet import client as client_mod
 
-    monkeypatch.setattr(client_mod, "_fetch_log_tail", lambda _url: "ggml_vulkan: no device\n")
+    monkeypatch.setattr(
+        client_mod, "_fetch_log_tail", lambda _url, _headers: "ggml_vulkan: no device\n"
+    )
     log = tmp_path / "engine-rerank-0.log"
     client = _exited_embed_client(log)
     with pytest.raises(ProviderError) as info:
@@ -3195,7 +3238,9 @@ def test_lone_vision_replica_whose_engine_exited_without_a_log_shows_what_it_pri
     from lilbee.providers.base import ProviderError
     from lilbee.providers.fleet import client as client_mod
 
-    monkeypatch.setattr(client_mod, "_fetch_log_tail", lambda _url: "ggml_vulkan: no device\n")
+    monkeypatch.setattr(
+        client_mod, "_fetch_log_tail", lambda _url, _headers: "ggml_vulkan: no device\n"
+    )
     log = tmp_path / "engine-vision-0.log"
     lone = _exited_embed_client(log)
     with pytest.raises(ProviderError) as info:
@@ -5429,7 +5474,9 @@ def _chat_that_cannot_load(monkeypatch, tmp_path: Path, argv: list[str]) -> Flee
     """A provider whose chat engine dies on load, built through the fleet's own adopt path."""
     from lilbee.providers.fleet import client as client_mod
 
-    monkeypatch.setattr(client_mod, "_fetch_log_tail", lambda _url: "unknown model architecture")
+    monkeypatch.setattr(
+        client_mod, "_fetch_log_tail", lambda _url, _headers: "unknown model architecture"
+    )
     monkeypatch.setattr(cfg, "chat_model", "acme/bort-GGUF/unk-arch.gguf")
     launch = _fake_launch(WorkerRole.CHAT, model="acme/bort-GGUF/unk-arch.gguf")
     launch.model_id = "chat-0"
@@ -7556,6 +7603,7 @@ def _engine_state_file(
     slots: int = 1,
     argv: tuple[str, ...] = ("/bin/llama-server",),
     env: dict[str, str] | None = None,
+    key: str | None = "test-engine-key",
 ) -> Path:
     """A live engine's state record as another process would have written it."""
     import json
@@ -7581,6 +7629,7 @@ def _engine_state_file(
                     }
                 ],
                 "engine_pin": pin,
+                "api_key": key,
             }
         )
     )
@@ -7743,6 +7792,83 @@ def test_ladder_binds_to_a_matching_machine_engine(monkeypatch, tmp_path: Path) 
     # this process is actively using -- the multi-process bug the ladder exists
     # to prevent. Only the build path asserted this before.
     assert list((machine / "engine-users").glob("*.lock"))
+
+
+def test_a_bind_gives_the_clients_the_key_of_the_shared_engine(monkeypatch, tmp_path: Path) -> None:
+    """Two processes of one version use one engine: the second sends the key of the first."""
+
+    class _Swap(_BindableSwap):
+        def bind(self, state) -> bool:
+            self.api_key = "key-of-the-peer"
+            return super().bind(state)
+
+    swap, machine, _built = _install_ladder(
+        monkeypatch, tmp_path, launches=[_chat_launch()], swap=_Swap()
+    )
+    monkeypatch.setattr(
+        prov_mod, "_configured_model_for", lambda role: "m-chat" if role is WorkerRole.CHAT else ""
+    )
+    keys: list[object] = []
+
+    def _client(_endpoint, _model, **given):
+        keys.append(given["api_key"])
+        return _fake_client()
+
+    monkeypatch.setattr(prov_mod, "LlamaServerClient", _client)
+    _engine_state_file(machine, "chat", pin="pin-a", model="m-chat", role="chat")
+    assert FleetProvider()._ensure_fleet(list(WorkerRole)) is True
+    assert swap.started == []
+    assert set(keys) == {"key-of-the-peer"}
+
+
+def test_a_start_looks_for_an_unused_older_engine_in_both_folders(
+    monkeypatch, tmp_path: Path
+) -> None:
+    _swap, machine, _built = _install_ladder(monkeypatch, tmp_path, launches=[_chat_launch()])
+    looked: list[tuple[Path, object]] = []
+    monkeypatch.setattr(
+        prov_mod, "_stop_unused_older_engine", lambda folder, own: looked.append((folder, own))
+    )
+    provider = FleetProvider()
+    provider._take_user_lock(machine)
+    own = provider._own_hold(machine)
+    assert own is not None
+    provider._acquire_engine(tmp_path / "root")
+    assert looked == [(machine, own), (prov_mod.private_engine_dir(tmp_path / "root"), None)]
+
+
+@pytest.mark.parametrize("in_use", [False, True], ids=["unused", "in-use"])
+def test_after_an_upgrade_a_start_replaces_only_an_unused_engine_without_a_key(
+    monkeypatch, tmp_path: Path, in_use: bool
+) -> None:
+    """The older engine is stopped when nobody uses it; else it stays and a private one starts."""
+    from lilbee.runtime.engine_lock import hold_user_lock
+
+    root = tmp_path / "root"
+    monkeypatch.setattr(cfg, "data_root", root)
+    swap, machine, built = _install_ladder(monkeypatch, tmp_path, launches=[_chat_launch()])
+    monkeypatch.setattr(
+        prov_mod, "_configured_model_for", lambda role: "m-chat" if role is WorkerRole.CHAT else ""
+    )
+    record = _engine_state_file(machine, "chat", pin="older", model="m-chat", role="chat", key=None)
+    stopped: list[Path] = []
+
+    def _stop(folder: Path) -> None:
+        stopped.append(folder)
+        record.unlink()
+
+    monkeypatch.setattr(prov_mod, "stop_engine", _stop)
+    peer = hold_user_lock(machine, pid=999_997) if in_use else None
+    try:
+        assert FleetProvider()._ensure_fleet([WorkerRole.CHAT]) is True
+    finally:
+        if peer is not None:
+            peer.release_and_check_last()
+    assert stopped == ([] if in_use else [machine])
+    assert record.exists() is in_use
+    assert built == [prov_mod.private_engine_dir(root) if in_use else machine]
+    assert len(swap.started) == 1
+    assert swap.binds == []
 
 
 def test_a_bind_makes_sure_a_reaper_watches_the_engine(
@@ -9204,6 +9330,9 @@ def test_binding_logs_the_engine_and_the_pid_that_owns_it(
     )
     monkeypatch.setattr(planning_mod, "engine_build_id", lambda: "wheel:0.6.91")
     monkeypatch.setattr(planning_mod, "probed_devices", lambda engine: ())
+    monkeypatch.setattr(
+        planning_mod, "engine_backend", lambda engine: planning_mod.EngineBackend.UNKNOWN
+    )
 
     p = FleetProvider()
     with caplog.at_level("INFO", logger="lilbee.providers.fleet.planning"):
@@ -9658,7 +9787,7 @@ def test_a_fleet_wait_error_from_the_rediscover_drop_ends_the_retry_uses(monkeyp
     p, hold = _rediscover_over_a_held_dir(monkeypatch, order)
     # A server stop answers the drop's wait for the running fleet work.
     p._fleet_work = MagicMock()
-    p._stop_waiting = True
+    p._stopped.set()
 
     def _call() -> str:
         raise _connection_error()
@@ -10118,6 +10247,9 @@ class _FakeWork:
         self.waits.append(timeout)
         self.latched.append(self.provider._shut_down)
         return self.finished
+
+    def wake(self) -> None:
+        """The shutdown wakes each caller that waits for this work."""
 
 
 @pytest.mark.parametrize("finished", [True, False], ids=["work_ends", "work_is_stuck"])

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Which channels a release tag goes to. A release candidate (X.Y.ZrcN) goes to
-# the GitHub pre-release (with the snaps) only. Every other tag goes to every channel.
+# the GitHub pre-release (with the snaps) and the lilbee-rc Scoop package only.
+# Every other tag goes to every channel.
 # A tag that is not vX.Y.Z, vX.Y.ZbN or vX.Y.ZrcN, with or without the v, is
 # refused by every command with exit 2.
 # Usage: release_channels.sh is-candidate <tag>            exit 0 for a candidate
@@ -22,7 +23,7 @@ fi
 is_candidate() { [[ "${tag}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+rc[0-9]+$ ]]; }
 
 refuse() {  # name
-  echo "${tag} is a release candidate, which goes to the GitHub pre-release only. $1 takes betas and final releases." >&2
+  echo "${tag} is a release candidate, which goes to the GitHub pre-release and the lilbee-rc Scoop package only. $1 takes betas and final releases." >&2
   exit 1
 }
 
@@ -40,7 +41,7 @@ packages() {  # channels
       all) requested=true ;;
       *"${channel}"*) requested=true ;;
     esac
-    if [ "${channel}" != snap ] && is_candidate; then
+    if [ "${channel}" != snap ] && [ "${channel}" != scoop ] && is_candidate; then
       [[ "${channels}" != *"${channel}"* ]] || refuse "${channel}"
       requested=false
     fi

@@ -7,9 +7,11 @@ import hashlib
 import io
 import json
 import stat
+import struct
 import sys
 import tarfile
 import zipfile
+import zlib
 from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -37,13 +39,17 @@ class Kind(StrEnum):
 
 @dataclass(frozen=True)
 class Member:
-    """One archive member; *link* is the target of a link."""
+    """One archive member; *link* is the target of a link.
+
+    *second_name* is the name that the Unicode path field of a zip member states.
+    """
 
     name: str
     data: bytes | str = b""
     mode: int = 0o644
     kind: Kind = Kind.FILE
     link: str = ""
+    second_name: str = ""
 
     @property
     def payload(self) -> bytes:
@@ -99,6 +105,12 @@ def _write_tar(path: Path, members: Sequence[Member]) -> None:
             tar.addfile(info, io.BytesIO(data))
 
 
+def _unicode_path_field(name: str, second_name: str) -> bytes:
+    """The zip extra field 0x7075, which states *second_name* for the member *name*."""
+    body = struct.pack("<BL", 1, zlib.crc32(name.encode())) + second_name.encode()
+    return struct.pack("<HH", 0x7075, len(body)) + body
+
+
 def _write_zip(path: Path, members: Sequence[Member]) -> None:
     names = [member.name for member in members]
     repeated = len(set(names)) != len(names)
@@ -109,6 +121,8 @@ def _write_zip(path: Path, members: Sequence[Member]) -> None:
             # ZipInfo() cuts a name at a NUL and rewrites separators, so set the name after it.
             info.filename = info.orig_filename = member.name
             info.external_attr = (_ZIP_TYPES[member.kind] | member.mode) << 16
+            if member.second_name:
+                info.extra = _unicode_path_field(member.name, member.second_name)
             archive.writestr(info, member.link if member.link else member.payload)
 
 

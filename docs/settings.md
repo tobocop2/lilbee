@@ -38,7 +38,7 @@ From a shell, `lilbee settings set <setting> <value>` writes a setting to `confi
 
 **TUI.** `yes` is editable in place. `picker` opens a model chooser instead of a text field. `read-only` is shown but not editable. A tab name, such as `Engines tab`, means the setting is on that tab of the settings screen, with its own control. `no` is not on the screen.
 
-**MCP.** `yes` is settable with `lilbee_settings_set` and listed by `lilbee_settings_list`. `write-only` is settable but never readable: the API keys carry a `write_only` flag, so `lilbee_settings_get` refuses them and `lilbee_settings_list` skips them. `no` means the environment or the config file is the only way in.
+**MCP.** `yes` is settable with `lilbee_settings_set` and listed by `lilbee_settings_list`. `write-only` is settable but never readable: the API keys carry a `write_only` flag, so `lilbee_settings_get` refuses them and `lilbee_settings_list` skips them. `no` means an agent cannot change it. A person changes it on a surface whose column allows it, or in the config file.
 
 **HTTP.** The same, with two exceptions. `role API` means `PUT /api/models/<role>` sets it, not `PATCH /api/config`. `refused` means the server rejects the write, because applying it rebuilds the model provider under concurrent requests.
 
@@ -51,6 +51,14 @@ From a shell, `lilbee settings set <setting> <value>` writes a setting to `confi
 Each setting takes its value from the first source that sets it: a non-empty environment variable (`env`), then `config.toml` (`user`), then the project's profile (`profile`), then lilbee's default. A default that lilbee computes at runtime is `auto`; any other default is `built_in`. An empty `LILBEE_<SETTING>=` sets nothing.
 
 The TUI marks an override with a pill on the setting's row: `set by you` for a `config.toml` value, and the variable's name for an environment value. Resetting a setting removes its `config.toml` value, so its pill goes away. `lilbee settings list` and `lilbee settings get` print the source, and `lilbee settings unset` removes your `config.toml` value. MCP returns the source in the `source` field of `lilbee_settings_list` and `lilbee_settings_get`. HTTP returns it from `GET /api/config/sources`, as `{"sources": {"<setting>": "<source>"}}` over the same settings as `GET /api/config`.
+
+## Who can change a setting
+
+An agent changes settings over MCP on its own, with no person in between. So a setting that names a folder, a program or an address takes no change over MCP: `documents_dir`, `vault_base`, `linked_roots`, `llama_server_path`, `crawl_browser_extra_args`, `crawl_login_host`, `ollama_base_url`, `lm_studio_base_url` and `release_check_url`. `lilbee_settings_set` and `lilbee_settings_reset` refuse the whole call when it holds one of them, and the error says where a person changes it. An agent can still read the ones that `lilbee_settings_list` shows.
+
+`lilbee_init` opens the folder that an agent names. The session then takes the `config.toml` of that folder without these nine settings, and also later, when the file changes. It keeps its own values, `documents_dir` is the documents folder of the opened library, and the linked folders of the file are not opened. An environment variable that you set still applies. The `warning` of the answer names each ignored setting. If you start lilbee on that folder yourself, every setting of the file applies.
+
+`PATCH /api/config` and `POST /api/config/reset` refuse three of them. `llama_server_path` and `crawl_browser_extra_args` decide which program lilbee starts, so a person sets them at the computer that runs lilbee: in the TUI, with `lilbee settings set`, in the config file or in the environment. `lilbee add` and `lilbee remove` maintain `linked_roots`.
 
 ## Three rules that apply only over MCP
 
@@ -237,12 +245,12 @@ The TUI marks an override with a pill on the setting's row: `set by you` for a `
 | Setting | Environment | Type | Default | TUI | MCP | HTTP | CLI | Advanced | Description |
 |---|---|---|---|---|---|---|---|---|---|
 | `crawl_authorization` | `LILBEE_CRAWL_AUTHORIZATION` | `str` | *(empty)* | yes | write-only | write-only | `lilbee settings set` | no | Authorization header value sent to the crawl login host. Use it or a username, not both. Stored in plain text in config.toml. |
-| `crawl_browser_extra_args` | `LILBEE_CRAWL_BROWSER_EXTRA_ARGS` | `list` | `--disable-dev-shm-usage, --disable-gpu` | yes | yes | yes | `lilbee settings set` | yes | Browser mode: extra Chromium launch flags, one per line. Defaults trim shared-memory and GPU use. |
+| `crawl_browser_extra_args` | `LILBEE_CRAWL_BROWSER_EXTRA_ARGS` | `list` | `--disable-dev-shm-usage, --disable-gpu` | yes | no | no | `lilbee settings set` | yes | Browser mode: extra Chromium launch flags, one per line. Defaults trim shared-memory and GPU use. |
 | `crawl_browser_extra_wait_ms` | `LILBEE_CRAWL_BROWSER_EXTRA_WAIT_MS` | `int` | `0` | yes | yes | yes | `lilbee settings set` | no | Browser mode: milliseconds to wait after a page has loaded and stopped changing, for sites that draw their text later. Raise it when a page's text is missing; 0 = no extra wait, at most 600000 (ten minutes). http mode ignores it. |
 | `crawl_concurrent_requests` | `LILBEE_CRAWL_CONCURRENT_REQUESTS` | `int` | `3` | yes | yes | yes | `lilbee settings set` | yes | Concurrent in-flight URLs within one crawl, 1 to 256. |
 | `crawl_cookie` | `LILBEE_CRAWL_COOKIE` | `str` | *(empty)* | yes | write-only | write-only | `lilbee settings set` | no | Cookie header value sent to the crawl login host. Stored in plain text in config.toml. |
 | `crawl_exclude_patterns` | `LILBEE_CRAWL_EXCLUDE_PATTERNS` | `list` | *(built-in list)* | yes | yes | yes | `lilbee settings set` | no | Regex patterns that skip URLs at link-discovery time during recursive crawls. One per line. |
-| `crawl_login_host` | `LILBEE_CRAWL_LOGIN_HOST` | `str` | *(empty)* | yes | yes | yes | `lilbee settings set` | no | The one host that gets the stored crawl login, as a bare host name such as wiki.example.com, with no scheme or path. The match ignores the scheme and the port of the crawled URL. A crawl of any other host sends no stored login. Blank = no stored login. |
+| `crawl_login_host` | `LILBEE_CRAWL_LOGIN_HOST` | `str` | *(empty)* | yes | no | yes | `lilbee settings set` | no | The one host that gets the stored crawl login, as a bare host name such as wiki.example.com, with no scheme or path. The match ignores the scheme and the port of the crawled URL. A crawl of any other host sends no stored login. Blank = no stored login. |
 | `crawl_max_delay_range` | `LILBEE_CRAWL_MAX_DELAY_RANGE` | `float` | `0.5` | yes | yes | yes | `lilbee settings set` | yes | Random jitter (seconds) added on top of mean delay, 0 to 3600. |
 | `crawl_max_depth` | `LILBEE_CRAWL_MAX_DEPTH` | `int|null` | *(none)* | yes | yes | yes | `lilbee settings set` | no | Optional recursion-depth cap, 0 to 100 (blank = no cap; per-crawl values win). |
 | `crawl_max_pages` | `LILBEE_CRAWL_MAX_PAGES` | `int|null` | *(none)* | yes | yes | yes | `lilbee settings set` | no | Optional global cap on total pages per crawl, 1 to 10000000 (blank = no cap). |
@@ -265,10 +273,10 @@ The TUI marks an override with a pill on the setting's row: `set by you` for a `
 
 | Setting | Environment | Type | Default | TUI | MCP | HTTP | CLI | Advanced | Description |
 |---|---|---|---|---|---|---|---|---|---|
-| `lm_studio_base_url` | `LILBEE_LM_STUDIO_BASE_URL` | `str` | *(empty)* | yes | yes | yes | `lilbee settings set` | no | LM Studio server URL (blank uses http://localhost:1234/v1). |
+| `lm_studio_base_url` | `LILBEE_LM_STUDIO_BASE_URL` | `str` | *(empty)* | yes | no | yes | `lilbee settings set` | no | LM Studio server URL (blank uses http://localhost:1234/v1). |
 | `mcp_tool_threads` | `LILBEE_MCP_TOOL_THREADS` | `int` | `40` | yes | yes | yes | `lilbee settings set` | yes | Threads for synchronous MCP tool handlers; the ceiling on how many agents one daemon serves before retrieval calls queue. |
-| `ollama_base_url` | `LILBEE_OLLAMA_BASE_URL` | `str` | *(empty)* | yes | yes | yes | `lilbee settings set` | no | Ollama server URL (blank uses http://localhost:11434). |
-| `release_check_url` | `LILBEE_RELEASE_CHECK_URL` | `str` | *(built-in text)* | yes | yes | yes | `lilbee settings set` | yes | URL that lilbee reads to find a newer release (empty: off). |
+| `ollama_base_url` | `LILBEE_OLLAMA_BASE_URL` | `str` | *(empty)* | yes | no | yes | `lilbee settings set` | no | Ollama server URL (blank uses http://localhost:11434). |
+| `release_check_url` | `LILBEE_RELEASE_CHECK_URL` | `str` | *(built-in text)* | yes | no | yes | `lilbee settings set` | yes | URL that lilbee reads to find a newer release (empty: off). |
 
 ## API-Keys
 
@@ -277,7 +285,7 @@ The TUI marks an override with a pill on the setting's row: `set by you` for a `
 | `anthropic_api_key` | `LILBEE_ANTHROPIC_API_KEY` | `str` | *(empty)* | yes | write-only | write-only | `lilbee settings set` | no | Anthropic API key (enables frontier models in chat picker). |
 | `deepseek_api_key` | `LILBEE_DEEPSEEK_API_KEY` | `str` | *(empty)* | yes | write-only | write-only | `lilbee settings set` | no | DeepSeek API key (enables frontier models in chat picker). |
 | `gemini_api_key` | `LILBEE_GEMINI_API_KEY` | `str` | *(empty)* | yes | write-only | write-only | `lilbee settings set` | no | Google Gemini API key (enables frontier models in chat picker). |
-| `llama_server_path` | `LILBEE_LLAMA_SERVER_PATH` | `str` | *(empty)* | yes | yes | yes | `lilbee settings set` | yes | llama-server path (empty: bundled wheel, the engine pack, then PATH). |
+| `llama_server_path` | `LILBEE_LLAMA_SERVER_PATH` | `str` | *(empty)* | yes | no | no | `lilbee settings set` | yes | llama-server path (empty: bundled wheel, the engine pack, then PATH). |
 | `llm_api_key` | `LILBEE_LLM_API_KEY` | `str` | *(empty)* | yes | write-only | write-only | `lilbee settings set` | no | API key for the remote OpenAI-compatible endpoint and local model servers such as LM Studio. Ollama and hosted models never get this key; hosted models use their own provider key. |
 | `llm_provider` | `LILBEE_LLM_PROVIDER` | `str` | `auto` | yes | yes | refused | `lilbee settings set` | no | Inference provider: auto (default, runs models locally on the managed engine) or remote (external OpenAI-compatible endpoint). One of `auto`, `remote`. Refused over HTTP and over MCP mounted on the HTTP server. |
 | `mistral_api_key` | `LILBEE_MISTRAL_API_KEY` | `str` | *(empty)* | yes | write-only | write-only | `lilbee settings set` | no | Mistral API key (enables frontier models in chat picker). |
@@ -298,12 +306,12 @@ The TUI marks an override with a pill on the setting's row: `set by you` for a `
 | Setting | Environment | Type | Default | TUI | MCP | HTTP | CLI | Advanced | Description |
 |---|---|---|---|---|---|---|---|---|---|
 | `agent_mcp_enabled` | `LILBEE_AGENT_MCP_ENABLED` | `bool` | `true` | yes | yes | yes | `lilbee settings set` | no | Register lilbee's MCP search tool into agent launchers (opencode, hermes, pi). Disable to bring your own MCP servers; lilbee stays the model provider. |
-| `documents_dir` | `LILBEE_DOCUMENTS_DIR` | `str` | *(computed)* | yes | yes | yes | `lilbee settings set` | no | Local documents root that lilbee sync ingests (blank = data_root/documents). |
+| `documents_dir` | `LILBEE_DOCUMENTS_DIR` | `str` | *(computed)* | yes | no | yes | `lilbee settings set` | no | Local documents root that lilbee sync ingests (blank = data_root/documents). |
 | `engine_idle_ttl_minutes` | `LILBEE_ENGINE_IDLE_TTL_MINUTES` | `int` | `5` | yes | yes | yes | `lilbee settings set` | yes | Idle minutes before the engine unloads its weights; with keep_engine_warm, counted from the last lilbee exit; 0 keeps them loaded. A change applies at the next engine start. |
 | `hf_token` | `LILBEE_HF_TOKEN` | `str` | *(empty)* | yes | write-only | write-only | `lilbee settings set` | no | HuggingFace access token. Avoids the unauthenticated download rate limit and unlocks gated repos. Stored in plain text in config.toml. Env vars (LILBEE_HF_TOKEN, HF_TOKEN) override. |
 | `keep_engine_warm` | `LILBEE_KEEP_ENGINE_WARM` | `bool` | `false` | yes | yes | yes | `lilbee settings set` | no | Keep models loaded while lilbee runs and the engine up for warm launches; after every lilbee process has exited, models unload after the idle time. Off stops the engine on last exit unless another lilbee asked to keep it. A change applies at the next engine start. |
 | `sse_heartbeat_interval` | `LILBEE_SSE_HEARTBEAT_INTERVAL` | `float` | `30.0` | no | yes | yes | `lilbee settings set` | no | Seconds between SSE keep-alive frames sent to idle HTTP stream clients. |
-| `vault_base` | `LILBEE_VAULT_BASE` | `str|null` | *(none)* | yes | yes | yes | `lilbee settings set` | no | Markdown vault root; results carry a vault-relative path (blank = none). |
+| `vault_base` | `LILBEE_VAULT_BASE` | `str|null` | *(none)* | yes | no | yes | `lilbee settings set` | no | Markdown vault root; results carry a vault-relative path (blank = none). |
 
 ## File and environment only
 
@@ -329,7 +337,7 @@ These settings have no row on the `/settings` screen, so they belong to no group
 | `ingest_max_inflight` | `LILBEE_INGEST_MAX_INFLIGHT` | `int` | `0` | no | yes | yes | `lilbee settings set` | no | Files allowed in their compute phase at once during ingest. 0 = auto, scaled to the detected embed fleet. Sizes the extract and embed fan-out, not the planning pass. |
 | `json_mode` | `LILBEE_JSON_MODE` | `bool` | `false` | no | no | no | no | no | Emit structured JSON from CLI commands. The --json flag sets it for one invocation. |
 | `lancedb_dir` | `LILBEE_LANCEDB_DIR` | `str` | *(computed)* | no | no | no | no | no | Directory holding the LanceDB vector tables. Defaults to data_root/data/lancedb. |
-| `linked_roots` | no | `dict` | *(empty)* | no | write-only | write-only | `lilbee add`, `lilbee remove` | no | External source roots that `add` registered, as label -> absolute path. `add` and `remove` maintain it; do not edit it by hand. |
+| `linked_roots` | no | `dict` | *(empty)* | no | no | no | `lilbee add`, `lilbee remove` | no | External source roots that `add` registered, as label -> absolute path. `add` and `remove` maintain it; do not edit it by hand. |
 | `markdown_rendering` | `LILBEE_MARKDOWN_RENDERING` | `bool` | `true` | no | no | no | no | no | Render chat replies as Markdown in the TUI. Off draws plain text, which is faster. |
 | `max_embed_chars` | `LILBEE_MAX_EMBED_CHARS` | `int` | `2000` | no | no | no | no | no | Maximum characters sent to a remote embedding model per input. Longer text is cut. A local embedder cuts by its own token limit instead. |
 | `models_dir` | `LILBEE_MODELS_DIR` | `str` | *(computed)* | no | no | no | no | no | Directory holding downloaded model files. Shared across libraries, so a model pulled for one is available to all. |

@@ -7,7 +7,12 @@ imports the query package that holds the searcher.
 from __future__ import annotations
 
 from lilbee.core.health_warnings import HealthWarning, WarningCode
-from lilbee.providers.base import ProviderError, ProviderErrorKind
+from lilbee.providers.base import (
+    PROVIDER_CLOSED_MESSAGE,
+    SERVER_STOPPING_MESSAGE,
+    ProviderError,
+    ProviderErrorKind,
+)
 
 # The cause and remedy a user reads for each error kind. The error text never reaches a client:
 # it can hold a server address with credentials, so the full error goes to the log only.
@@ -54,6 +59,11 @@ _FAILURE_TEXTS: dict[ProviderErrorKind, tuple[str, str]] = {
         "Run lilbee status to see which engine is missing.",
     ),
 }
+# A stop or a close ends the call with STARTING; its sentence is the cause.
+_STOP_REMEDIES = {
+    SERVER_STOPPING_MESSAGE: "Search again when the server runs again.",
+    PROVIDER_CLOSED_MESSAGE: "Search again.",
+}
 _UNKNOWN_TEXT = (
     "The reranker raised an error.",
     "Search again, or clear the reranker_model setting. Run lilbee status to check the reranker.",
@@ -81,6 +91,8 @@ def rerank_failure(exc: Exception) -> HealthWarning:
         else:
             kind = ProviderErrorKind.UNKNOWN
         cause, remedy = _FAILURE_TEXTS.get(kind, _UNKNOWN_TEXT)
+        if isinstance(exc, ProviderError) and exc.public_message in _STOP_REMEDIES:
+            cause, remedy = exc.public_message, _STOP_REMEDIES[exc.public_message]
     return HealthWarning(
         code=WarningCode.RERANK_FAILED,
         message=f"Reranking failed: results are in retrieval order. {cause}",

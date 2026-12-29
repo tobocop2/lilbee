@@ -18,6 +18,7 @@ covers = [
   "cli-opt:model list:--task",
   "cli-opt:model pull:--source",
   "cli-opt:model rm:--source",
+  "cli-opt:model show:--description-part",
   "cli-opt:remove:--yes",
   "cli-opt:self-check:--embed-model-path",
   "cli-opt:self-check:--max-tokens",
@@ -51,6 +52,11 @@ timeout = 3600
 kind = "cli"
 argv = ["model", "pull", "Qwen/Qwen3-Embedding-0.6B-GGUF"]
 timeout = 3600
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "show", "Qwen/Qwen3-0.6B-GGUF", "--description-part", "1"]
+expect = { stdout_contains = ["description part 1 of"] }
 
 [[scenario.steps]]
 kind = "cli"
@@ -228,7 +234,7 @@ expect = { stdout_contains = ["Qwen3-Embedding"], stdout_not_contains = ["Qwen3-
 kind = "cli"
 argv = ["model", "pull", "Qwen/Qwen3-0.6B-GGUF", "--source", "ollama"]
 timeout = 600
-expect = { rc = 1, stderr_contains = ["Ollama"], stdout_not_contains = ["already installed"] }
+expect = { rc = 1, stdout_contains = ["Ollama"], stdout_not_contains = ["already installed"] }
 
 [[scenario.steps]]
 kind = "cli"

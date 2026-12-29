@@ -48,6 +48,9 @@ for CLI options. These tools also exist, and each description says what it does:
   `lilbee_model_pull` (long) and `lilbee_model_rm`. Check the `compat` field from
   `lilbee_catalog_browse` before a pull.
 - **Datasets.** `lilbee_export_dataset` writes a per-page dataset with no embedding.
+  Give `output` a new file name that ends in `.parquet` or `.jsonl`, not a path. The file goes
+  to the `exports` folder of the library, and the result holds its full path. An export
+  replaces no file.
   `lilbee_import_dataset` re-embeds every page (long).
 - **Sessions.** `lilbee_sessions_list`, `lilbee_session_get`, `lilbee_session_create`,
   `lilbee_session_fork`, `lilbee_session_add_message`, `lilbee_session_set_summary`,

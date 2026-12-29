@@ -8,18 +8,26 @@ import logging
 import os
 import threading
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, Literal, Protocol
+from urllib.parse import urlsplit
 
 import httpx
 import httpx2
 import msgspec
 from cachetools import TTLCache
 from huggingface_hub import HfApi, constants, hf_hub_url
-from huggingface_hub.errors import HfHubHTTPError
+from huggingface_hub.errors import (
+    EntryNotFoundError,
+    GatedRepoError,
+    HfHubHTTPError,
+    OfflineModeIsEnabled,
+)
+from huggingface_hub.repocard import REGEX_YAML_BLOCK
 from huggingface_hub.utils import build_hf_headers, get_session, hf_raise_for_status
 
 from lilbee._hub_load import HubSettingError, hub_load
@@ -42,12 +50,15 @@ from lilbee.catalog.refs import (
     rank_gguf_candidates,
 )
 from lilbee.catalog.types import (
+    DescriptionState,
     HubReadError,
     ModelFormat,
     ReadFailure,
     read_failure_text,
 )
 from lilbee.providers.base import is_header_safe
+from lilbee.runtime.cancellation import STOP_POLL_S
+from lilbee.runtime.daemon_call import DaemonCall
 
 if TYPE_CHECKING:
     from huggingface_hub.hf_api import ModelInfo
@@ -180,6 +191,12 @@ _HF_EXPAND_FIELDS: list[Any] = [
 ]
 
 _CONFIG_FILE = "config.json"
+_CARD_FILE = "README.md"
+# A description is cut here, so that a huge file cannot stall a screen.
+CARD_BYTE_LIMIT = 100_000
+# Seconds for one network step of a description read, and for the whole read.
+_CARD_STEP_TIMEOUT_S = 10.0
+_CARD_DEADLINE_S = 20.0
 _WEIGHT_FORMATS = frozenset({ModelFormat.SAFETENSORS, ModelFormat.MLX})
 """The formats whose size a listing row reads from the safetensors tensor counts."""
 _BYTES_PER_GIB = 1024**3
@@ -247,6 +264,15 @@ def hf_headers() -> dict[str, str]:
     if token:
         return {"Authorization": f"Bearer {token}"}
     return {}
+
+
+def hub_page_url(repo: str) -> str:
+    """The web page of *repo* on the configured Hub; empty when that is no web address."""
+    endpoint = urlsplit(constants.ENDPOINT)
+    if endpoint.scheme not in ("http", "https"):
+        return ""
+    host = endpoint.netloc.rpartition("@")[2]  # a user or password is never shown
+    return f"{endpoint.scheme}://{host}{endpoint.path.rstrip('/')}/{repo}"
 
 
 def hf_models_url() -> str:
@@ -365,6 +391,84 @@ def read_model_config(repo: str, *, token: HfToken = None) -> dict[str, Any] | N
     return config if isinstance(config, dict) else None
 
 
+@dataclass(frozen=True)
+class CardRead:
+    """The description file of a Hub repo: what the read gave, and the text without its header."""
+
+    state: DescriptionState
+    text: str = ""
+    truncated: bool = False
+
+
+def _never() -> bool:
+    return False
+
+
+def read_model_card(repo: str, *, cancelled: Callable[[], bool] = _never) -> CardRead:
+    """The description of *repo*, at most ``CARD_BYTE_LIMIT`` bytes, read into memory only.
+
+    Writes no file, so a description never makes a model look downloaded. A read that
+    *cancelled* ends, or that takes too long, reads as ``TOO_SLOW``.
+    """
+    deadline = time.monotonic() + _CARD_DEADLINE_S
+    # The wait for the response headers has no bound of its own, so the read runs aside.
+    call = DaemonCall(functools.partial(_fetch_card, repo, deadline, cancelled), name="model-card")
+    while not call.wait(STOP_POLL_S):
+        if cancelled() or time.monotonic() > deadline:
+            return CardRead(DescriptionState.TOO_SLOW)
+    return call.result()
+
+
+def _fetch_card(repo: str, deadline: float, cancelled: Callable[[], bool]) -> CardRead:
+    """The read behind :func:`read_model_card`."""
+    body = bytearray()
+    try:
+        with get_session().stream(
+            "GET",
+            hf_hub_url(repo, _CARD_FILE),
+            # Uncompressed, so each piece that arrives is one that the deadline sees.
+            headers={**build_hf_headers(token=hf_token()), "Accept-Encoding": "identity"},
+            follow_redirects=True,
+            timeout=_CARD_STEP_TIMEOUT_S,
+        ) as response:
+            hf_raise_for_status(response)
+            if response.headers.get("Content-Encoding", "identity") != "identity":
+                return CardRead(DescriptionState.OFFLINE)
+            for chunk in response.iter_bytes():
+                body.extend(chunk)
+                if len(body) > CARD_BYTE_LIMIT:
+                    break
+                if cancelled() or time.monotonic() > deadline:
+                    return CardRead(DescriptionState.TOO_SLOW)
+    except (httpx2.HTTPError, OSError, ValueError, EntryNotFoundError) as exc:
+        # The type only: the text of an error can hold an address with a password.
+        log.debug("No description for %s: %s", repo, type(exc).__name__)
+        return CardRead(_card_failure(exc))
+    truncated = len(body) > CARD_BYTE_LIMIT
+    text = bytes(body[:CARD_BYTE_LIMIT]).decode("utf-8-sig", errors="replace")
+    header = REGEX_YAML_BLOCK.match(text)
+    text = (text[header.end() :] if header else text).strip()
+    if not text:
+        return CardRead(DescriptionState.NONE)
+    return CardRead(DescriptionState.AVAILABLE, text, truncated)
+
+
+def _card_failure(exc: Exception) -> DescriptionState:
+    """The state a failed description read leaves."""
+    if isinstance(exc, GatedRepoError):  # ahead of the status: a gated repo can answer 404
+        return DescriptionState.ACCOUNT_NEEDED
+    if isinstance(exc, EntryNotFoundError):
+        return DescriptionState.NONE
+    if isinstance(exc, httpx2.TimeoutException):
+        return DescriptionState.TOO_SLOW
+    if isinstance(exc, OfflineModeIsEnabled) or not isinstance(exc, HfHubHTTPError):
+        return DescriptionState.OFFLINE
+    status = exc.response.status_code
+    if status in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN):
+        return DescriptionState.ACCOUNT_NEEDED
+    return DescriptionState.NONE if status == HTTPStatus.NOT_FOUND else DescriptionState.OFFLINE
+
+
 def _listing_entry(info: ModelInfo) -> dict[str, Any]:
     """A ``model_info`` answer in the shape of a listing entry."""
     weights = info.safetensors
@@ -455,6 +559,9 @@ class HfClient:
         )
         self._engine_cache: dict[str, tuple[float, list[CatalogModel]]] = {}
         self._repo_cache: dict[tuple[str, ModelFormat], tuple[float, CatalogModel | None]] = {}
+        self._card_cache: TTLCache[str, CardRead] = TTLCache(
+            maxsize=self.CACHE_MAX_ENTRIES, ttl=self.CACHE_TTL
+        )
         # A source that never warned reads as -inf, not 0.0: on a freshly booted machine
         # ``time.monotonic()`` can be smaller than the window, which would push the first
         # failure to DEBUG.
@@ -566,6 +673,18 @@ class HfClient:
             if model is not None:
                 models.append(model)
         return HfPage(models=models, next_cursor=_next_cursor(resp))
+
+    def model_card(self, repo: str, *, cancelled: Callable[[], bool] = _never) -> CardRead:
+        """:func:`read_model_card`; a card that was read is cached for ``CACHE_TTL``."""
+        with self._cache_lock:
+            cached = self._card_cache.get(repo)
+        if cached is not None:
+            return cached
+        card = read_model_card(repo, cancelled=cancelled)
+        if card.state is DescriptionState.AVAILABLE:
+            with self._cache_lock:
+                self._card_cache[repo] = card
+        return card
 
     def fetch_model(self, repo: str, fmt: ModelFormat) -> CatalogModel | None:
         """The listing row of one repo, or None when the read fails or it ships no *fmt* file.

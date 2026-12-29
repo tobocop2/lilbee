@@ -4,6 +4,7 @@ import errno
 import logging
 import os
 import re
+import signal
 import sys
 import threading
 from contextlib import contextmanager
@@ -54,6 +55,9 @@ from lilbee.data.store.lance_helpers import (
 )
 from lilbee.runtime.lock import LockingUnsupportedError, write_lock
 from tests._mock_effects import repeat_last
+
+# A signal fails one hung test; the thread method kills the worker and stops the run.
+_HANG_FAILS_ALONE = pytest.mark.timeout(method="signal" if hasattr(signal, "SIGALRM") else "thread")
 
 
 @pytest.fixture()
@@ -1843,6 +1847,7 @@ class TestEnsureVectorIndex:
         query = [math.sin(5 * 0.1 + j * 0.01) for j in range(test_config.embedding_dim)]
         assert fresh.search(query, top_k=3)[0].source == "doc5.md"
 
+    @_HANG_FAILS_ALONE
     def test_a_missing_vector_directory_above_threshold_is_rebuilt(self, store, test_config):
         """lancedb lists an IVF_PQ index whose directory is gone without error, so
         the directory check finds it and the index is rebuilt instead of optimized."""

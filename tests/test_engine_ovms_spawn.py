@@ -19,6 +19,7 @@ from lilbee.providers.fleet.engines.ovms import OVMS
 from lilbee.providers.fleet.launch import InstanceLaunch
 from lilbee.providers.fleet.swap_config import build_swap_config
 from lilbee.providers.roles import RoleTarget, WorkerRole
+from tests._engine_key import key_for
 from tests._reserved_port import reserved_port
 
 _READY_WAIT_S = 15
@@ -85,7 +86,14 @@ def test_the_launch_argv_starts_a_fake_ovms_that_serves_ready(tmp_path: Path) ->
     launch = InstanceLaunch(role=WorkerRole.CHAT, argv=argv, env_overrides={}, model="m")
     launch = replace(launch, swap_extras=OVMS.swap_extras(launch))
     with reserved_port() as port:
-        config = json.loads(build_swap_config([launch], {launch.model_id: port}, engine_logs={}))
+        config = json.loads(
+            build_swap_config(
+                [launch],
+                {launch.model_id: port},
+                engine_logs={},
+                key=key_for([launch]),
+            )
+        )
         entry = config["models"][launch.model_id]
         server = subprocess.Popen(shlex.split(entry["cmd"]))
         try:

@@ -19,7 +19,7 @@ from lilbee.catalog.runnable import judged, session_host
 from lilbee.catalog.types import ArchKey, ArchSet, ModelCompat
 from lilbee.core import settings
 from lilbee.core.config import Config, cfg
-from lilbee.core.config.enums import EngineSetting
+from lilbee.core.config.enums import EngineSetting, SettingCaller
 from lilbee.core.config.model import SERVICE_ONLY_FIELDS
 from lilbee.modelhub.model_manager import ModelManager
 from lilbee.providers.fleet.engines import LLAMA, choice
@@ -108,7 +108,7 @@ def test_the_general_settings_path_refuses_both_keys(key: str) -> None:
     from lilbee.app.settings import apply_settings_update
 
     with pytest.raises(ValueError, match="Unknown or read-only setting"):
-        apply_settings_update({key: "mlx"})
+        apply_settings_update({key: "mlx"}, caller=SettingCaller.HOST)
     assert _stored(key) is None
 
 

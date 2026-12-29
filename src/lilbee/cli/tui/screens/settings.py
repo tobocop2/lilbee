@@ -12,8 +12,9 @@ from textual import on, work
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Container, Horizontal, VerticalGroup, VerticalScroll
+from textual.message import Message
 from textual.screen import Screen
-from textual.widget import Widget
+from textual.widget import AwaitMount, Widget
 from textual.widgets import (
     Button,
     Checkbox,
@@ -105,22 +106,32 @@ class _PaneGroup:
 class _LazyGroupBody(VerticalScroll, can_focus=False):
     """Pane-body that mounts rows on first activation; scrolls when taller than viewport."""
 
-    def __init__(self, *, id: str | None = None) -> None:
-        super().__init__(id=id)
-        self._populated = False
+    class Filled(Message):
+        """Every row of *body*, with the widgets inside it, has mounted."""
 
-    @property
-    def populated(self) -> bool:
-        return self._populated
+        def __init__(self, body: _LazyGroupBody) -> None:
+            super().__init__()
+            self.body = body
+
+    def __init__(self, *, id: str | None = None, keys: Iterable[str] = ()) -> None:
+        super().__init__(id=id)
+        self.keys = frozenset(keys)
+        self.populated = False
+        self.filled = False
+        # Keys that changed while the rows mounted.
+        self.stale_keys: set[str] = set()
 
     def populate(self, build: Callable[[], list[Widget]]) -> None:
         """Build and mount this pane's row widgets exactly once."""
-        if self._populated:
-            return
-        self._populated = True
-        widgets = build()
-        if widgets:
-            self.mount_all(widgets)
+        if not self.populated:
+            self.populated = True
+            self._report_filled(self.mount_all(build()))
+
+    @work
+    async def _report_filled(self, fill: AwaitMount) -> None:
+        await fill
+        self.filled = True
+        self.post_message(self.Filled(self))
 
 
 class SettingsScreen(MountWhenAttached, Screen[None]):
@@ -232,7 +243,7 @@ class SettingsScreen(MountWhenAttached, Screen[None]):
             self._pane_ids.append(pane_id)
             yield TabPane(
                 group_name,
-                _LazyGroupBody(id=f"{pane_id}-body"),
+                _LazyGroupBody(id=f"{pane_id}-body", keys=(key for key, _ in items)),
                 id=pane_id,
             )
             if group_name == SettingGroup.MODELS:
@@ -314,11 +325,14 @@ class SettingsScreen(MountWhenAttached, Screen[None]):
         self._stale_source_keys.add(key)
 
     def _refresh_changed_rows(self) -> None:
-        """Repaint every queued row's title and editor from one read of the setting sources."""
+        """Repaint each queued row's title and editor in the tabs that are filled.
+
+        A tab that still fills keeps its keys until it reports that it is filled.
+        """
         keys, self._stale_source_keys = self._stale_source_keys, set()
+        rows = self._take_filled_rows(keys)
         sources = setting_sources()
         profile_name = active_profile_name()
-        rows = {row.id: row for row in self.query(".setting-row")}
         sections: dict[str, Collapsible] = {}
         for key in keys:
             row = rows.get(f"{ROW_ID_PREFIX}{key}")
@@ -338,6 +352,23 @@ class SettingsScreen(MountWhenAttached, Screen[None]):
             section.title = advanced_title(advanced, sources)
         if self._is_visible():
             self.reload_profile()
+
+    def _take_filled_rows(self, keys: set[str]) -> dict[str | None, Widget]:
+        """The rows of the filled tabs. A tab that still fills keeps its *keys* for later."""
+        rows: dict[str | None, Widget] = {}
+        for body in self.query(_LazyGroupBody):
+            if body.filled:
+                rows.update({row.id: row for row in body.query(".setting-row")})
+            elif body.populated:
+                body.stale_keys |= keys & body.keys
+        return rows
+
+    @on(_LazyGroupBody.Filled)
+    def _on_body_filled(self, event: _LazyGroupBody.Filled) -> None:
+        """Repaint the rows that changed while the tab filled."""
+        if event.body.stale_keys:
+            self._stale_source_keys |= event.body.stale_keys
+            self._refresh_changed_rows()
 
     def _is_visible(self) -> bool:
         """Whether the user sees this screen: it is on top, or the top screen is see-through."""
@@ -904,7 +935,9 @@ class SettingsScreen(MountWhenAttached, Screen[None]):
         except Exception:
             log.debug("Failed to refresh editor for %s", key, exc_info=True)
             return
-        self._show_editor_value(key, widget, value)
+        # An editor still mounting takes no value; its tab repaints it once filled.
+        if widget.is_mounted:
+            self._show_editor_value(key, widget, value)
 
     def _show_editor_value(self, key: str, widget: Widget, value: object) -> None:
         """Put *value* in *key*'s editor *widget* and make it the save baseline."""

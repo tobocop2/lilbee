@@ -10,6 +10,7 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
@@ -28,12 +29,13 @@ from lilbee.config_meta import (
     PUBLIC_CONFIG_FIELDS,
     REINDEX_FIELDS,
     SERVICE_ONLY_FIELDS,
+    SETTABLE_FROM,
     WRITABLE_CONFIG_FIELDS,
 )
 from lilbee.core import settings as persistent_settings
 from lilbee.core.config import CONFIG_FILE_NAME, Config, cfg
 from lilbee.core.config.defaults import SKIP_TOML_ENV
-from lilbee.core.config.enums import OcrMode, SettingSource
+from lilbee.core.config.enums import OcrMode, SettingCaller, SettingSource
 from lilbee.core.config.keys import (
     LOAD_AFFECTING_KEYS,
     PROVIDER_SWITCHING_KEYS,
@@ -251,7 +253,7 @@ def _setting_help(key: str, definition: SettingDef | None) -> str:
 
 def setting_sources() -> dict[str, SettingSource]:
     """The source of every Config field's effective value, from one read of config.toml."""
-    return _sources(read_layers(cfg.data_root), cfg)
+    return _sources(persistent_settings.session_layers(cfg.data_root), cfg)
 
 
 def _sources(layers: SettingLayers, live: Config) -> dict[str, SettingSource]:
@@ -319,7 +321,7 @@ def _parse_group(group: SettingGroup | str) -> SettingGroup:
 
 def list_settings(group: SettingGroup | str | None = None) -> list[SettingInfo]:
     """List every writable non-secret setting, optionally filtered by group (case-insensitive)."""
-    layers = read_layers(cfg.data_root)
+    layers = persistent_settings.session_layers(cfg.data_root)
     sources = _sources(layers, cfg)
     infos = [_setting_info(key, layers, sources[key]) for key in _public_writable_keys()]
     if group is not None:
@@ -334,7 +336,7 @@ def get_setting(key: str) -> SettingInfo:
         raise ValueError(f"Unknown or read-only setting: {key}")
     if _is_write_only(key):
         raise ValueError(f"Setting '{key}' is write-only and cannot be read back")
-    layers = read_layers(cfg.data_root)
+    layers = persistent_settings.session_layers(cfg.data_root)
     return _setting_info(key, layers, _sources(layers, cfg)[key])
 
 
@@ -524,17 +526,10 @@ def _reload_changed_roles(changed_keys: set[str]) -> None:
     services = peek_services()
     if services is None:
         return
-    changed_role_fields = changed_keys & MODEL_ROLE_FIELDS
     field_to_role = MODEL_FIELD_TO_ROLE | ROLE_GATE_FIELD_TO_ROLE
     reloaded = {field_to_role[field] for field in changed_keys & field_to_role.keys()}
     for role in sorted(reloaded):
         services.reload_role(role)
-    if "vision_model" in changed_role_fields:
-        # Register/unregister lilbee's xberg OCR backend on any vision-model
-        # change (REST/MCP/TUI/CLI all funnel here), not just the REST route.
-        from lilbee.data.extract.backends import BackendKind, sync_xberg_backend
-
-        sync_xberg_backend(BackendKind.OCR, services.provider)
     role_agnostic = (changed_keys & LOAD_AFFECTING_KEYS) - MODEL_ROLE_FIELDS
     if role_agnostic and not reloaded:
         services.provider.replan_fleet()
@@ -661,6 +656,7 @@ def apply_settings_update(
     *,
     allow_model_roles: bool = True,
     check: Callable[[Mapping[str, Any]], None] | None = None,
+    caller: SettingCaller,
 ) -> SettingsUpdateResult:
     """Validate, apply, persist, and invalidate caches for a batch of updates.
 
@@ -677,6 +673,7 @@ def apply_settings_update(
     writes through PUT /api/models/<role>.
 
     ``check`` sees config.toml inside its write lock and raises to refuse the update.
+    ``caller`` is who asks; one setting that it cannot change refuses the whole batch.
 
     Runs inside ``_settings_transaction``, which holds the lock and owns
     the provider-reset exception contract.
@@ -684,6 +681,7 @@ def apply_settings_update(
     with _settings_transaction() as txn:
         if not allow_model_roles:
             _refuse_model_roles(updates)
+        _refuse_caller(updates, caller)
         _validate(updates)
         null_keys = [key for key, value in updates.items() if value is None]
         if null_keys:
@@ -862,6 +860,40 @@ def _refuse_model_roles(keys: Iterable[str]) -> None:
             f"'{offender}' must be set through the dedicated model route "
             f"(on the command line, {role_command(MODEL_FIELD_TO_ROLE[offender])}), "
             "not the general settings update."
+        )
+
+
+def _person_way(key: str) -> str:
+    """The command line with which a person changes *key*."""
+    return "lilbee add" if key == "linked_roots" else "lilbee settings set <setting>"
+
+
+def ignored_settings_warning(folder: Path, keys: Collection[str]) -> str | None:
+    """What to tell an agent whose session leaves out *keys* of the config.toml in *folder*."""
+    if not keys:
+        return None
+    ways = " and ".join(f"'{way}'" for way in sorted({_person_way(key) for key in keys}))
+    return (
+        f"This session ignores these settings of {folder / CONFIG_FILE_NAME}, because an agent "
+        f"cannot change them: {', '.join(sorted(keys))}. A person sets them with {ways} in "
+        f"{folder}, and starts the MCP server in that folder."
+    )
+
+
+def _refuse_caller(keys: Iterable[str], caller: SettingCaller) -> None:
+    """Refuse a setting that *caller* cannot change, and name where a person changes it."""
+    for key in keys:
+        # An unknown key has no mark; the validation refuses it by name.
+        if caller >= SETTABLE_FROM.get(key, SettingCaller.AGENT):
+            continue
+        way = (
+            "with 'lilbee add' and 'lilbee remove'"
+            if key == "linked_roots"
+            else f"with 'lilbee settings set {key}' or in {CONFIG_FILE_NAME}"
+        )
+        raise ValueError(
+            f"'{key}' cannot be changed from here. A person changes it {way}, "
+            "on the computer that runs lilbee."
         )
 
 
@@ -1189,12 +1221,17 @@ def embed_pick_needs_rebuild(ref: str) -> bool:
 
 
 def reset_settings(
-    keys: list[str], *, skip_unresettable: bool = False, allow_model_roles: bool = True
+    keys: list[str],
+    *,
+    skip_unresettable: bool = False,
+    allow_model_roles: bool = True,
+    caller: SettingCaller,
 ) -> SettingsUpdateResult:
     """Remove each key from config.toml and set cfg to the value the resolver then gives.
 
     ``documents_dir`` has no default to fall back to, so it is refused; pass
     ``skip_unresettable=True`` for bulk gestures that skip it instead.
+    ``caller`` is who asks, with the rule of ``apply_settings_update``.
 
     Runs inside ``_settings_transaction``, which holds the lock and owns
     the provider-reset exception contract.
@@ -1202,6 +1239,7 @@ def reset_settings(
     with _settings_transaction() as txn:
         if not allow_model_roles:
             _refuse_model_roles(keys)
+        _refuse_caller(keys, caller)
         for key in keys:
             _refuse_unsettable(key)
             if key in _NO_RESET_FIELDS and not skip_unresettable:
@@ -1322,12 +1360,14 @@ class ConfigReading:
 
     ``values`` is what the startup overlay sets from the file, by key. ``held`` is the
     value a held key takes when the file stops setting it, as at startup: a folder
-    derived from the data root, or the model cfg held when the TUI started.
+    derived from the data root, or the model cfg held when the TUI started. ``library``
+    is the data root of the file and the caller whose rights the read had.
     """
 
     stamp: tuple[int, int, int] | None
     values: persistent_settings.PersistedValues
     held: Mapping[str, Any]
+    library: tuple[Path, SettingCaller]
 
 
 # The source registry has its own reader, which a running sync's hold on it stops.
@@ -1337,12 +1377,17 @@ _ABSENT = object()
 _SET_MARK_KEYS = frozenset({"chunk_size"})
 
 
+def _open_library() -> tuple[Path, SettingCaller]:
+    """The data root cfg has now and the caller whose rights a read of its file has."""
+    return cfg.data_root, persistent_settings.root_caller(cfg.data_root)
+
+
 def read_config_state() -> ConfigReading:
     """Read config.toml under cfg's data root the way startup does, in one locked read."""
     stamp, values = persistent_settings.read_persisted(cfg.data_root)
     if values is None:
         values = persistent_settings.PersistedValues({}, ())
-    return ConfigReading(stamp, values, _held_values())
+    return ConfigReading(stamp, values, _held_values(), _open_library())
 
 
 def start_config_reading() -> ConfigReading:
@@ -1355,7 +1400,7 @@ def start_config_reading() -> ConfigReading:
     loaded = persistent_settings.last_overlay(cfg.data_root)
     if loaded is None:
         return read_config_state()
-    return ConfigReading(loaded.stamp, loaded.values, _held_values())
+    return ConfigReading(loaded.stamp, loaded.values, _held_values(), _open_library())
 
 
 def _held_values() -> dict[str, Any]:
@@ -1398,8 +1443,11 @@ def adopt_external_changes(
     warning says the process takes it at its next start. With *reset_providers* False a
     provider switch leaves the fleet running: the caller stops it with
     ``reset_for_provider_switch`` once the lock it holds around this call is free.
+    A *last* of another library is replaced by the reading cfg was loaded from.
     Returns the new reading and the update result, or None when no key changed.
     """
+    if last.library != _open_library():
+        last = start_config_reading()
     roots_changed = _registry_refreshed()
     if persistent_settings.overlay_stamp(cfg.data_root) == last.stamp and not roots_changed:
         return last, None

@@ -243,7 +243,8 @@ def test_a_user_remove_waits_the_full_install_lock_timeout(
 
     monkeypatch.setattr(engine_store, "file_lock", spy)
     engine_service.remove_build("fx", "1", "cpu")
-    assert waits == [300.0]
+    # The sweep before the confirm check takes the lock only if it is free.
+    assert waits == [0.0, 300.0]
 
 
 def test_a_build_in_use_is_refused_and_kept_on_every_surface(

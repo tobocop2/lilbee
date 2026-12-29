@@ -6,6 +6,7 @@ import importlib
 import os
 import re
 import sys
+import threading
 from collections.abc import Iterable, Mapping, MutableMapping
 from typing import Any
 
@@ -14,7 +15,8 @@ _LIBRARY = "huggingface_hub"
 _LOADED_AT_START = f"{_LIBRARY}.utils._http"
 _ENDPOINT = "HF_ENDPOINT"
 _WEB_ADDRESS = "a web address such as https://huggingface.co"
-_SECONDS = "a whole number of seconds"
+_SECONDS = "a whole number of seconds, such as 10"
+_WEB_SCHEMES = ("http", "https")
 _EXPECTED = {
     _ENDPOINT: _WEB_ADDRESS,
     "HF_HUB_ETAG_TIMEOUT": _SECONDS,
@@ -25,6 +27,10 @@ _REFUSED_SCHEME = "refused-hub"
 REFUSED_ENDPOINT = f"{_REFUSED_SCHEME}://hub"
 _ADDRESS_HEAD_RE = re.compile(r"\s*(?:[a-z][a-z0-9+.-]*:)?//", re.IGNORECASE)
 _AUTHORITY_END_RE = re.compile(r"[/?#]")
+_HOST_RE = re.compile(r"\[[^\]]*\]|\[[0-9a-fA-F:.]*|[^:]*")
+# Trailing space is part of the value that the message shows back.
+_PORT_RE = re.compile(r"(?::0*(?P<port>[0-9]{0,5}))?\s*")
+_MAX_PORT = 65535
 _HIDDEN = "***"
 
 
@@ -53,7 +59,7 @@ class _HubLoad:
             return
         name = bad[0]
         value = os.environ[name]
-        shown = _shown_address(value) if name == _ENDPOINT else value
+        shown = _shown_address(value) if name == _ENDPOINT and value.strip() else value
         self.refusal = f"{name} is set to {shown!r}. Set it to {_EXPECTED[name]}, or unset it."
         self.refused_names = frozenset(bad)
         self._refuse_requests()
@@ -95,7 +101,16 @@ def _shown_address(value: str) -> str:
     # An '@' further on can end a login that holds '/', '?' or '#': no part is safe to show.
     if "@" in rest[len(authority) :]:
         return head.group() + _HIDDEN
-    return head.group() + authority.rpartition("@")[2]
+    return head.group() + _shown_host(authority.rpartition("@")[2])
+
+
+def _shown_host(host_port: str) -> str:
+    """*host_port*, with anything that is no port number hidden: a password can stand there."""
+    name = _HOST_RE.findall(host_port)[0]
+    tail = _PORT_RE.fullmatch(host_port, len(name))
+    if tail and int(tail["port"] or 0) <= _MAX_PORT:
+        return host_port
+    return f"{name}:{_HIDDEN}"
 
 
 def _stand_ins(names: Iterable[str]) -> dict[str, str | None]:
@@ -117,7 +132,7 @@ def _trial(overrides: Mapping[str, str | None]) -> bool:
 
 
 def _loads_with(overrides: Mapping[str, str | None]) -> bool:
-    """Whether the library loads under *overrides* and its client takes the address.
+    """Whether the library loads under *overrides* and can use what it loaded.
 
     The environment is as before on return.
     """
@@ -128,7 +143,7 @@ def _loads_with(overrides: Mapping[str, str | None]) -> bool:
         os.environ.pop(name, None)
     try:
         importlib.import_module(_LOADED_AT_START)
-        return _client_takes_address()
+        return _can_use_settings()
     except ValueError:
         return False
     finally:
@@ -137,17 +152,20 @@ def _loads_with(overrides: Mapping[str, str | None]) -> bool:
             os.environ.pop(name, None)
 
 
-def _client_takes_address() -> bool:
-    """Whether the library's HTTP client can read the address the library loaded."""
+def _can_use_settings() -> bool:
+    """Whether a request can be made with the address and the timeouts the library loaded."""
     # heavy: loaded only when a setting is present, after the library that needs it
     import httpx2
     from huggingface_hub import constants
 
     try:
-        httpx2.URL(constants.ENDPOINT)
+        address = httpx2.URL(constants.ENDPOINT)
     except httpx2.InvalidURL:
         return False
-    return True
+    timeouts = (constants.HF_HUB_ETAG_TIMEOUT, constants.HF_HUB_DOWNLOAD_TIMEOUT)
+    if not all(0 < seconds <= threading.TIMEOUT_MAX for seconds in timeouts):
+        return False
+    return address.scheme in (*_WEB_SCHEMES, _REFUSED_SCHEME) and bool(address.host)
 
 
 hub_load = _HubLoad()

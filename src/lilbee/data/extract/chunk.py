@@ -161,7 +161,8 @@ def _semantic_embedding_config() -> EmbeddingConfig:
     from .backends.embedding import provider_embedders
 
     model = EmbeddingModelType.plugin(provider_embedders.name_for(get_services().provider))
-    return EmbeddingConfig(model=model)
+    # No time limit: the provider bounds its own requests, and a slow machine takes its time.
+    return EmbeddingConfig(model=model, max_embed_duration_secs=None)
 
 
 def _table_chunking() -> TableChunkingMode | None:

@@ -33,6 +33,7 @@ screen_contains = ["Sessions are turned off"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Enter"]
+until_gone = "Sessions are turned off"
 [scenario.steps.expect]
 screen_contains = ["INSERT"]
 screen_not_contains = ["Sessions are turned off"]
@@ -47,6 +48,7 @@ screen_contains = ["Sessions are turned off"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+until_gone = "Sessions are turned off"
 [scenario.steps.expect]
 screen_contains = ["INSERT"]
 screen_not_contains = ["Sessions are turned off"]
@@ -61,6 +63,7 @@ screen_contains = ["Add server preset"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+until_gone = "Add server preset"
 [scenario.steps.expect]
 screen_contains = ["INSERT"]
 screen_not_contains = ["Add server preset"]
@@ -106,6 +109,7 @@ screen_contains = ["Fork after an answer"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+until_gone = "Fork after an answer"
 [scenario.steps.expect]
 screen_contains = ["INSERT"]
 screen_not_contains = ["Fork after an answer"]
@@ -183,6 +187,11 @@ keys = ["Right", "Right", "Enter"]
 wait_for = "INSERT"
 [scenario.steps.expect]
 screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "INSERT"
+[scenario.steps.expect]
 screen_not_contains = ["Recommendation: Default"]
 
 [[scenario.steps]]
@@ -198,4 +207,9 @@ keys = ["Left", "Enter"]
 wait_for = "Filter conversations"
 [scenario.steps.expect]
 screen_contains = ["Filter conversations", "Lighthouse keeper"]
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Filter conversations"
+[scenario.steps.expect]
 screen_not_contains = ["Recommendation: Default"]

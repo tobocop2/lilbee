@@ -9,11 +9,13 @@ import weakref
 from contextlib import nullcontext
 from typing import TYPE_CHECKING, NamedTuple, ParamSpec, TypeVar
 
+from lilbee.app.services import scoped_services, services_scope
 from lilbee.core.config import config_scope
 from lilbee.core.config.context import library_config
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from contextlib import AbstractContextManager
 
     from lilbee.app.services import Services
 
@@ -32,9 +34,6 @@ def caller_services() -> Services | None:
     """The Services of the calling library instance, or None."""
     if library_config() is None:
         return None
-    # circular: app.services -> data.extract.backends via sync_xberg_backends
-    from lilbee.app.services import scoped_services
-
     return scoped_services()
 
 
@@ -49,20 +48,26 @@ def caller_key() -> CallerKey | None:
 
 
 def bind_caller(fn: Callable[_P, _R]) -> Callable[_P, _R]:
-    """*fn* under the calling library instance on any thread; *fn* itself outside one."""
+    """*fn* under the calling library instance on any thread; *fn* itself outside one.
+
+    A call made after that instance is gone raises, so it never reaches the
+    provider of the process.
+    """
     config = library_config()
     if config is None:
         return fn
-    # circular: app.services -> data.extract.backends via sync_xberg_backends
-    from lilbee.app.services import services_scope
-
     services = caller_services()
     # Weak: the Services hold the provider, whose collection releases the backend.
     held = None if services is None else weakref.ref(services)
 
     def bound(*args: _P.args, **kwargs: _P.kwargs) -> _R:
-        live = None if held is None else held()
-        with config_scope(config), nullcontext() if live is None else services_scope(live):
+        scope: AbstractContextManager[None] = nullcontext()
+        if held is not None:
+            live = held()
+            if live is None:
+                raise RuntimeError("The lilbee instance that made this request is gone.")
+            scope = services_scope(live)
+        with config_scope(config), scope:
             return fn(*args, **kwargs)
 
     return bound

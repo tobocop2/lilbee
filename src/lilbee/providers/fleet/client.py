@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import contextvars
 import dataclasses
 import functools
 import itertools
@@ -54,6 +55,7 @@ from lilbee.providers.fleet.adapters import LLM_RERANK_CONCURRENCY
 from lilbee.providers.fleet.count_gate import ChatCountGate
 from lilbee.providers.fleet.engine_diagnostics import library_package_step
 from lilbee.providers.fleet.engine_install import engine_install_hint
+from lilbee.providers.fleet.engine_key import auth_headers
 from lilbee.providers.fleet.engines.base import RequestProfile, UpstreamCheck
 from lilbee.providers.fleet.launch_gate import STALL_MARKER
 from lilbee.providers.fleet.normalize import ChatMessage, to_alternating
@@ -92,6 +94,7 @@ from lilbee.runtime.asyncio_loop import run_main
 from lilbee.runtime.cancellation import (
     STOP_POLL_S,
     CancelSignal,
+    EitherSet,
     TaskCancelledError,
     stop_if_set,
     wait_abandoned,
@@ -614,7 +617,9 @@ def _classify_error(status_code: int, body: str, profile: RequestProfile) -> Pro
     ``_raise_for_status`` upgrades to SERVER once the upstream tail proves it).
     A bare gateway error (502/503/504) is a
     momentarily-unreachable upstream -- restarting, OOM-killed, mid-swap -- so
-    it is SERVER, which the gateway retry treats as transient. A launch that did not
+    it is SERVER, which the gateway retry treats as transient. A 401 is a router that
+    another lilbee restarted on the same port with a new key, so it is CONNECTION too:
+    the caller finds the engine again and takes the new key. A launch that did not
     pass llama-swap's health wait is WARM_TIMEOUT: another request only starts the
     same slow launch again, so nothing retries or rebuilds it.
     """
@@ -622,7 +627,7 @@ def _classify_error(status_code: int, body: str, profile: RequestProfile) -> Pro
         return ProviderErrorKind.CONTEXT_OVERFLOW
     if _WARM_TIMEOUT_MARKER in body:
         return ProviderErrorKind.WARM_TIMEOUT
-    if _UPSTREAM_DIED_MARKER in body:
+    if _UPSTREAM_DIED_MARKER in body or status_code == _HTTP_UNAUTHORIZED:
         return ProviderErrorKind.CONNECTION
     if status_code in _TRANSIENT_GATEWAY_STATUSES:
         return ProviderErrorKind.SERVER
@@ -786,7 +791,9 @@ def _upstream_failure_tail(resp: httpx.Response) -> str:
         else:
             base = url.split("/v1/")[0]
             model = json.loads(resp.request.content)["model"]
-        tail = _fetch_log_tail(f"{base}/logs/stream/{model}")
+        # The key of the failed request.
+        sent = {k: v for k, v in resp.request.headers.items() if k == "authorization"}
+        tail = _fetch_log_tail(f"{base}/logs/stream/{model}", sent)
         if tail:
             log.warning(
                 "%s exited prematurely; recent server output:\n%s", model, redact_output(tail)
@@ -795,7 +802,7 @@ def _upstream_failure_tail(resp: httpx.Response) -> str:
     return ""
 
 
-def _fetch_log_tail(url: str) -> str:
+def _fetch_log_tail(url: str, headers: Mapping[str, str]) -> str:
     """The last ``_UPSTREAM_LOG_TAIL_CHARS`` of llama-swap's log stream for one model.
 
     The stream replays the upstream's buffered output then stays open; the read
@@ -804,7 +811,13 @@ def _fetch_log_tail(url: str) -> str:
     chunks: list[str] = []
     with (
         contextlib.suppress(httpx.HTTPError),
-        httpx.stream("GET", url, timeout=_UPSTREAM_LOG_TIMEOUT_S, trust_env=False) as stream,
+        httpx.stream(
+            "GET",
+            url,
+            headers=headers,
+            timeout=_UPSTREAM_LOG_TIMEOUT_S,
+            trust_env=False,
+        ) as stream,
     ):
         for taken, chunk in enumerate(stream.iter_text(), start=1):
             # Bounded by chunk count, not by the tail size. llama-swap replays a
@@ -861,6 +874,7 @@ _TOKENIZE_PARSE_SPECIAL = False
 _STREAM_ERROR_MESSAGE = "The model server reported an error and stopped the answer."
 _SCHEMA_REFUSED_MESSAGE = "The model server refused the JSON schema."
 _HTTP_OK = 200
+_HTTP_UNAUTHORIZED = 401
 _HTTP_SERVER_ERROR = 500
 _BUSY_MESSAGE = "The model is busy with too many requests. Try again in a moment."
 _HTTP_NOT_FOUND = 404
@@ -1039,16 +1053,6 @@ def _sleep_unless(stop: CancelSignal, seconds: float) -> None:
     stop_if_set(stop)
 
 
-class _EitherSet:
-    """A cancel that is set once one of its parts is."""
-
-    def __init__(self, *parts: CancelSignal | None) -> None:
-        self._parts = parts
-
-    def is_set(self) -> bool:
-        return any(part is not None and part.is_set() for part in self._parts)
-
-
 # Numbers each client, so no two clients ever share a serial.
 _CLIENT_SERIALS = itertools.count(1)
 
@@ -1062,6 +1066,7 @@ class LlamaServerClient:
         base_url: str,
         model: str,
         *,
+        api_key: str | None = None,
         http: httpx.Client | None = None,
         async_transport: httpx.AsyncBaseTransport | None = None,
         token_cap: int | None = None,
@@ -1092,6 +1097,8 @@ class LlamaServerClient:
         self._profile = profile
         self.serial = next(_CLIENT_SERIALS)
         self._base = base_url.rstrip("/")
+        # The key that the server asks for; each request carries it.
+        self._api_key = api_key
         # The file this server's own engine writes its output to; None when the
         # launch writes none or no swap manager fronts the client (the self-check).
         self.engine_log = engine_log
@@ -1106,13 +1113,17 @@ class LlamaServerClient:
         # Chat-role clients keep reasoning as parts; the other roles (vision OCR)
         # return the content as the server sent it and drop the reasoning field.
         self._lift_reasoning = lift_reasoning
+        # trust_env is off here and below: the key goes to this machine's own server
+        # only, never to a proxy that the environment names.
         self._http = http or httpx.Client(
             base_url=self._base,
+            headers=auth_headers(api_key),
             timeout=timeout,
             transport=RequestTransport(
                 httpx.HTTPTransport(verify=_LOOPBACK_SSL_CONTEXT),
                 httpx.AsyncHTTPTransport(verify=_LOOPBACK_SSL_CONTEXT),
             ),
+            trust_env=False,
         )
         self._timeout = timeout
         # Set by close: an abortable chat ends once its client closes.
@@ -1633,6 +1644,7 @@ class LlamaServerClient:
         """An async client for this engine, on the transport of this client."""
         return httpx.AsyncClient(
             base_url=self._base,
+            headers=auth_headers(self._api_key),
             timeout=self._timeout,
             verify=_LOOPBACK_SSL_CONTEXT,
             transport=self._async_transport,
@@ -1958,7 +1970,7 @@ class LlamaServerClient:
 
         A set *cancel* and a close of this client end the wait for the next send.
         """
-        stop = _EitherSet(cancel, self._closing)
+        stop = EitherSet(cancel, self._closing)
         return retry_on_gateway_error(send, closing=stop, kinds=_CHAT_RETRY_KINDS)
 
     @contextlib.contextmanager
@@ -2564,29 +2576,35 @@ class LlamaServerClient:
         answer, or its failure, so a hung route holds each caller once and takes one
         request, not one for each thread. The slot clears when the request ends, whatever
         way it ends, so a later caller sends a new one. *on_failure* runs before the slot
-        clears, so a caller that asks after the clear already finds what it set.
+        clears, so a caller that asks after the clear already finds what it set. If the
+        caller of the first thread leaves, a waiting thread sends the request itself.
         """
-        with self._flights_lock:
-            flight = self._flights.get(key)
-            leader = flight is None
-            if flight is None:
-                flight = self._flights[key] = Future()
-        if not leader:
-            waited: _T = flight.result()
-            return waited
+        while True:
+            with self._flights_lock:
+                flight = self._flights.get(key)
+                if flight is None:
+                    flight = self._flights[key] = Future()
+                    break
+            with contextlib.suppress(TaskCancelledError):
+                waited: _T = flight.result()
+                return waited
         try:
             answer = request()
         except BaseException as exc:
-            if on_failure is not None:
-                on_failure(exc)
-            flight.set_exception(exc)
+            try:
+                if on_failure is not None:
+                    on_failure(exc)
+            finally:
+                self._clear_flight(key)
+                flight.set_exception(exc)
             raise
-        else:
-            flight.set_result(answer)
-            return answer
-        finally:
-            with self._flights_lock:
-                del self._flights[key]
+        self._clear_flight(key)
+        flight.set_result(answer)
+        return answer
+
+    def _clear_flight(self, key: tuple[Any, ...]) -> None:
+        with self._flights_lock:
+            del self._flights[key]
 
     def input_limit(self) -> int | None:
         """The server's ``max_input_length``, or None when it reports none or the read fails.
@@ -2867,8 +2885,16 @@ class LlamaServerClient:
         """
         template = _rerank_template()
         workers = min(LLM_RERANK_CONCURRENCY, len(candidates))
+        # A pool thread needs the caller's context, which holds the signal that ends its wait.
+        contexts = [contextvars.copy_context() for _ in candidates]
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            scores = list(pool.map(lambda c: self._llm_rerank_one(template, query, c), candidates))
+            scores = list(
+                pool.map(
+                    lambda context, c: context.run(self._llm_rerank_one, template, query, c),
+                    contexts,
+                    candidates,
+                )
+            )
         if all(score is None for score in scores):
             raise ProviderError(_LLM_RERANK_NO_VERDICT_ERROR)
         return [0.0 if score is None else score for score in scores]

@@ -15,6 +15,7 @@ from lilbee.app import settings as app_settings
 from lilbee.config_meta import SERVICE_ONLY_FIELDS, WRITABLE_CONFIG_FIELDS
 from lilbee.core import blocked_networks, settings
 from lilbee.core.config import Config, cfg
+from lilbee.core.config.enums import SettingCaller
 from lilbee.providers import server_registry
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.server_registry import RerankWire
@@ -936,12 +937,12 @@ class TestNoGeneralPath:
 
     def test_a_settings_update_is_refused(self):
         with pytest.raises(ValueError, match=self.REFUSAL):
-            app_settings.apply_settings_update({self.FIELD: "[]"})
+            app_settings.apply_settings_update({self.FIELD: "[]"}, caller=SettingCaller.HOST)
         assert (cfg.data_root / "config.toml").read_bytes() == self.before
 
     def test_a_settings_reset_is_refused(self):
         with pytest.raises(ValueError, match=self.REFUSAL):
-            app_settings.reset_settings([self.FIELD])
+            app_settings.reset_settings([self.FIELD], caller=SettingCaller.HOST)
         assert (cfg.data_root / "config.toml").read_bytes() == self.before
 
     def test_a_settings_read_is_refused(self):

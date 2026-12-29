@@ -55,6 +55,10 @@ export PATH="${venv}/bin:${PATH}"
 gcc13=/opt/rh/gcc-toolset-13/root/usr/bin
 "${gcc13}/g++" --version | head -1
 
+# shellcheck source=tools/wheel-build/pack_compiler_cache.sh
+. "$(dirname "${BASH_SOURCE[0]}")/pack_compiler_cache.sh"
+use_compiler_cache
+
 mkdir -p "${SRC_DIR}"
 git config --global --add safe.directory "${SRC_DIR}"
 git -C "${SRC_DIR}" init -q

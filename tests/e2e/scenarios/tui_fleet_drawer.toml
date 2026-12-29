@@ -31,6 +31,7 @@ screen_contains = ["Placement", "Preview", "Apply"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Tab", "Tab"]
+wait_for = "^r Preview"
 [scenario.steps.expect]
 screen_contains = ["Engine backend"]
 
@@ -44,6 +45,7 @@ screen_contains = ["The engine is the program that runs the model file."]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+until_gone = "The engine is the program that runs the model file."
 [scenario.steps.expect]
 screen_contains = ["Placement"]
 screen_not_contains = ["The engine is the program that runs the model file."]
@@ -51,6 +53,7 @@ screen_not_contains = ["The engine is the program that runs the model file."]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+until_gone = "Placement"
 [scenario.steps.expect]
 screen_contains = ["your local AI stack"]
 screen_not_contains = ["Placement"]
@@ -82,6 +85,7 @@ screen_not_contains = ["needs at least"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["C-g"]
+until_gone = "Placement"
 [scenario.steps.expect]
 screen_not_contains = ["Placement"]
 

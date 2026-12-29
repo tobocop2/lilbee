@@ -7,9 +7,10 @@ Each scenario has its own empty Hugging Face folder and no token, so a request t
 file would hide reaches the proxy. A file download is never recorded: a scenario that downloads
 takes the live Hub.
 
-A run with ``LILBEE_E2E_HUB_RECORD=1`` records each request that
-the folder lacks. To record every answer again, delete ``tests/e2e/fixtures/hub`` first, then
-change the model names that the scenarios expect to the ones that the new answers list.
+A run with ``LILBEE_E2E_HUB_RECORD=1`` records each request that the folder lacks:
+``make test-e2e-recorded LILBEE_E2E_HUB_RECORD=1``. To record every answer again, delete
+``tests/e2e/fixtures/hub`` first, then change the model names that the scenarios expect to the
+ones that the new answers list.
 """
 
 from __future__ import annotations
@@ -24,7 +25,14 @@ from types import TracebackType
 
 import certifi
 
-from tests.e2e.hub_store import DIR_ENV, FAILURES_ENV, HUB_HOSTS
+from tests.e2e.hub_store import (
+    DIR_ENV,
+    FAILURES_ENV,
+    HUB_HOSTS,
+    NO_ANSWER,
+    RECORD_ENV,
+    SCENARIO_ENV,
+)
 from tests.e2e.scenarios import FIXTURE_DIR, HERE
 from tests.e2e.terminal import POLL_PAUSE, StepFailure
 
@@ -34,6 +42,7 @@ ADDON = HERE / "hub_addon.py"
 PROXY_COMMAND = ("uv", "tool", "run", "--from", "mitmproxy==12.3.2", "mitmdump")
 START_TIMEOUT = 300.0
 STOP_TIMEOUT = 30.0
+RECORD_TARGET = "test-e2e-recorded"
 LOOPBACK = "127.0.0.1"
 # Each of these can carry a Hugging Face token into a run; an empty value is no token.
 TOKEN_ENV = ("LILBEE_HF_TOKEN", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN")
@@ -49,7 +58,8 @@ def _free_port() -> int:
 class RecordedHub:
     """A proxy for the run of one scenario; `env` sends lilbee's Hub requests to it."""
 
-    def __init__(self, work: Path, folder: Path = HUB_DIR) -> None:
+    def __init__(self, scenario_id: str, work: Path, folder: Path = HUB_DIR) -> None:
+        self._scenario_id = scenario_id
         self._work = work
         self._folder = folder
         self._failures = work / "hub-failures.txt"
@@ -140,12 +150,18 @@ class RecordedHub:
     def check(self, failure: StepFailure | None = None) -> None:
         """Fail when a request had no recorded answer, or an answer was not recorded.
 
-        The message starts with `failure`, the failure of the scenario, when there is one.
+        The message starts with `failure`, the failure of the scenario, when there is one. A
+        missing answer adds the command that records it.
         """
         lines = sorted(set(self._failures.read_text(encoding="utf-8").splitlines()))
         if not lines:
             return
-        message = "the recorded Hub: " + "; ".join(lines)
+        message = f"the recorded Hub of {self._scenario_id}: " + "; ".join(lines)
+        if any(line.startswith(NO_ANSWER) for line in lines):
+            message += (
+                f"; to record it, run: make {RECORD_TARGET} {RECORD_ENV}=1 "
+                f"{SCENARIO_ENV}={self._scenario_id}"
+            )
         if failure is not None:
             message = f"{failure}; {message}"
         raise StepFailure(message) from failure

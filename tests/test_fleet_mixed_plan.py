@@ -26,6 +26,7 @@ from lilbee.providers.fleet.model_memory import memory_size_text
 from lilbee.providers.fleet.placement import ModelPlacementInput, plan_placement
 from lilbee.providers.fleet.swap_config import build_swap_config
 from lilbee.providers.roles import ROLE_REGISTRY, WorkerRole
+from tests._engine_key import key_for
 from tests._fleet_engines import (
     GIB,
     CardEngine,
@@ -899,7 +900,9 @@ class TestMixedCoTenantGroup:
             if group_for(launch.role, plan.co_tenants) is SwapGroup.CO_TENANT
         ]
         ports = {launch.model_id: 5900 + i for i, launch in enumerate(members)}
-        config = json.loads(build_swap_config(members, ports, swap=True, engine_logs={}))
+        config = json.loads(
+            build_swap_config(members, ports, swap=True, engine_logs={}, key=key_for(members))
+        )
         groups = config["groups"].values()
         assert all(group["exclusive"] is True for group in groups)
         listed = [mid for group in groups for mid in group["members"]]

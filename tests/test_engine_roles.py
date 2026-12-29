@@ -35,6 +35,7 @@ from lilbee.providers.fleet.engines.choice import NoEngineError
 from lilbee.providers.fleet.host_caps import collect
 from lilbee.providers.roles import WorkerRole
 from tests._async_wait import wait_for_pull_check
+from tests._engine_key import key_for
 from tests.conformance.fake_adapter import BundledFakeAdapter
 
 MLX_REF = "org/repo#mlx"
@@ -445,7 +446,9 @@ def test_a_chat_launch_config_builds_while_only_embed_has_no_engine(
     )
     reset_ingest_pool_size()
     config = json.loads(
-        swap_config.build_swap_config([launch], {launch.model_id: 9000}, engine_logs={})
+        swap_config.build_swap_config(
+            [launch], {launch.model_id: 9000}, engine_logs={}, key=key_for([launch])
+        )
     )
     assert config["models"][launch.model_id]["concurrencyLimit"] > 0
 

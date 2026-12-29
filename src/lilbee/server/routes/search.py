@@ -183,6 +183,7 @@ def _slot_gated_sse(generator: AsyncGenerator[str, None], guard: ChatSlotGuard) 
 
 @get("/api/search")
 async def search_route(
+    request: Request,
     q: FromQuery[str],
     top_k: Annotated[int | None, QueryParameter(ge=1, le=100)] = None,
     chunk_type: FromQuery[str | None] = None,
@@ -193,7 +194,10 @@ async def search_route(
     except ValueError as exc:
         raise ValidationException(str(exc)) from exc
     try:
-        outcome = await handlers.search(q, top_k=top_k, chunk_type=parsed_chunk_type)
+        outcome = await until_client_leaves(
+            request,
+            lambda left: handlers.search(q, top_k=top_k, chunk_type=parsed_chunk_type, cancel=left),
+        )
         headers = (
             {
                 SEARCH_WARNINGS_HEADER: json.dumps(
@@ -217,7 +221,7 @@ async def search_route(
         ) from exc
     except ValueError as exc:
         raise ValidationException(str(exc)) from exc
-    except ServicesStoppingError:
+    except (ServicesStoppingError, HTTPException):
         raise
     except Exception as exc:
         if isinstance(exc, ProviderError) and (

@@ -221,7 +221,7 @@ class _ServicesState:
     ``singleton`` is set on first ``get_services()`` call. Concurrency
     contract: creation is serialized by ``_singleton_create_lock`` (several
     worker threads can first-touch services at once, and a duplicate build
-    would collide in xberg's process-global backend registry), and the
+    would open a second provider and store), and the
     Services dataclass is logically immutable post-construction, so concurrent
     reads are safe without a lock. Tests that need a custom container call
     ``set_services(make_mock_services(...))``; ``peek_services()`` is the
@@ -336,11 +336,6 @@ def build_services(
     *config* via the provider factory. Pass *registry* to reuse one already built
     to pin ``embedding_dim`` to the embedder first. That pin is not done here,
     because an ingest worker keeps the width of the config it is given.
-
-    Side effect: binds *provider* into xberg's process-global OCR and embedding
-    backends (the chunker binds the tokenizer on demand). The registry is one
-    process-wide slot, so every container (singleton or per-instance library)
-    binds its own, not only get_services.
     """
     from lilbee.app.engine_choice import EngineBook
     from lilbee.catalog.hf_client import HfClient
@@ -369,9 +364,6 @@ def build_services(
     )
     store: Store | None = None
     try:
-        from lilbee.data.extract.backends import sync_xberg_backends
-
-        sync_xberg_backends(provider)
         registry = registry or ModelRegistry(config.models_dir)
         # The first point that sees env vars, --model and config.toml together.
         warn_unregistered_role_refs(config, registry)
@@ -420,8 +412,7 @@ def build_services(
 
 # Serializes first-touch singleton creation: several worker threads (e.g.
 # concurrent downloads) can call get_services() before the singleton exists,
-# and a duplicate build re-registers xberg's process-global backends mid-flight,
-# raising 'already registered' in the losing thread.
+# and a duplicate build opens a second provider and store.
 _singleton_create_lock = threading.Lock()
 
 
@@ -713,6 +704,9 @@ def reset_services() -> None:
         _state.singleton = None
     if old is not None:
         old.cancel_background_tasks()
+        # A server stop that came after the swap above did not find this provider.
+        if server_is_stopping():
+            old.provider.stop_waiting()
         old.provider.shutdown()
         old.store.close()
 
@@ -1008,8 +1002,8 @@ class _EngineLifecycle:
     def raise_due_exit(self) -> None:
         """Raise the exit of a recorded signal once; no-op with none due.
 
-        After the main task of a ``run_main`` finished, the exit waits for the
-        end of that run (``hold_exit``).
+        During ``start_thread``, and after the main task of a ``run_main``
+        finished, the exit waits (``hold_exit``).
         """
         stop, self._due_exit = self._due_exit, None
         if stop is not None and not hold_exit(stop):

@@ -14,11 +14,14 @@ from pydantic import BaseModel
 from lilbee.app import engine_service
 from lilbee.app.download_label import pull_wire_fields
 from lilbee.app.models import (
+    ShowModelResult,
     adopted_pull,
     ensure_vision_projector,
+    installed_by_pull,
     join_warnings,
     list_models_data,
     repeat_pull_result,
+    show_model_data,
 )
 from lilbee.app.services import ServicesStoppingError, get_services
 from lilbee.app.settings import apply_settings_update
@@ -53,7 +56,12 @@ from lilbee.catalog.types import (
     read_failure_text,
 )
 from lilbee.core.config import cfg
-from lilbee.modelhub.model_manager import classify_all_remote_models, discover_api_models
+from lilbee.core.config.enums import SettingCaller
+from lilbee.modelhub.model_manager import (
+    ModelNotFoundError,
+    classify_all_remote_models,
+    discover_api_models,
+)
 from lilbee.modelhub.model_manager.types import RemoteModel
 from lilbee.modelhub.role_validator import MODEL_FIELD_TO_TASK, validate_model_task_assignment
 from lilbee.providers.added_servers import added_server_ref, server_refusal
@@ -215,7 +223,9 @@ async def _set_model(
     model: str,
 ) -> SetModelResponse:
     """Persist a model field through the shared write boundary."""
-    result = await asyncio.to_thread(apply_settings_update, {field: model})
+    result = await asyncio.to_thread(
+        apply_settings_update, {field: model}, caller=SettingCaller.CLIENT
+    )
     return SetModelResponse(model=model, warnings=list(result.warnings))
 
 
@@ -328,7 +338,9 @@ async def set_embedding_model(model: str) -> SetModelResponse:
     the OLD ref before the write and computes ``reindex_required`` after.
     """
     normalized = await asyncio.to_thread(_require_model_for_task, model, ModelTask.EMBEDDING)
-    result = await asyncio.to_thread(apply_settings_update, {"embedding_model": normalized})
+    result = await asyncio.to_thread(
+        apply_settings_update, {"embedding_model": normalized}, caller=SettingCaller.CLIENT
+    )
     return SetModelResponse(
         model=normalized,
         reindex_required=result.reindex_required,
@@ -352,13 +364,32 @@ async def set_reranker_model(model: str) -> SetModelResponse:
     return await _set_model("reranker_model", normalized)
 
 
-async def models_show(model: str) -> ModelsShowResponse:
-    """Return model metadata/parameters. Returns empty model if unavailable."""
+# Seconds a model show waits for the Hub and a model server before it answers without facts.
+_FACTS_DEADLINE_S = 25.0
+
+
+async def _shown_facts(model: str, description_part: int | None) -> ShowModelResult | None:
+    """The facts of *model*; None when it is unknown or its sources are too slow."""
+    read = asyncio.to_thread(show_model_data, model, description_part)
+    try:
+        return await asyncio.wait_for(read, _FACTS_DEADLINE_S)
+    except ModelNotFoundError:
+        return None
+    except TimeoutError:
+        log.warning("No facts for %s within %.0f s", model, _FACTS_DEADLINE_S)
+        return None
+
+
+async def models_show(model: str, description_part: int | None = None) -> ModelsShowResponse:
+    """Return the model's facts and metadata; an unknown model has no facts."""
     provider = get_services().provider
     # show_model dispatches to the SDK backend, which does a network call to the
     # local server; offload so a hung backend doesn't block the event loop.
     result = await asyncio.to_thread(provider.show_model, model)
-    return ModelsShowResponse(**(result or {}))
+    shown = await _shown_facts(model, description_part)
+    if shown is None:
+        return ModelsShowResponse(**(result or {}))
+    return ModelsShowResponse(**(result or {}), facts=shown.facts, description=shown.description)
 
 
 def _parse_source(source: str) -> ModelSource:
@@ -728,10 +759,12 @@ async def models_pull(
                 on_bytes=_on_bytes,
                 cancel=sse.cancel,
             )
+            pulled = model
             if installed is not None:
                 warning = installed.warning
             else:
                 notices: list[str] = []
+                swaps: list[str] = []
                 manager.pull(
                     model,
                     src,
@@ -740,12 +773,14 @@ async def models_pull(
                     allow_unsupported=allow_unsupported,
                     report_no_engine=False,
                     cancel=sse.cancel,
+                    on_swap=swaps.append,
                 )
+                pulled = installed_by_pull(model, swaps)
                 warning = join_warnings(
                     *notices,
-                    ensure_vision_projector(model, warn_unreadable=True, cancel=sse.cancel),
+                    ensure_vision_projector(pulled, warn_unreadable=True, cancel=sse.cancel),
                 )
-            adopted = adopted_pull(model, src, warning)
+            adopted = adopted_pull(pulled, src, warning)
             done: dict[str, str | None] = {**wire}
             if adopted.role_set is not None:
                 done["role_set"] = adopted.role_set

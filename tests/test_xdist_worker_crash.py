@@ -23,8 +23,9 @@ _GRANDCHILD_EXIT_WAIT_S = 5.0
 _GRANDCHILD_POLL_S = 0.05
 _GRANDCHILD_SLEEP_S = 600
 _CHILD_START_LIMIT_S = 5.0
-# Coverage flags and the suite's own test paths are irrelevant to the toy suite.
+# The toy suite needs no coverage flag, test path or marker selection of the real suite.
 _DROPPED_WORD_PREFIXES = ("--cov", "tests/")
+_SELECTION_FLAG = "-m"
 _RULE_LINE = re.compile(r"^([A-Za-z][\w.-]*):(?!=)")
 _CHILD_ENV_PREFIXES = ("PYTEST_", "COV_CORE_")
 _PYTEST_WORD = "pytest"
@@ -120,9 +121,21 @@ def _line_pytest_args(line: str) -> list[str] | None:
     words = shlex.split(line)
     for index, word in enumerate(words):
         if word == _PYTEST_WORD and (index == 0 or words[index - 1] in _PYTEST_LAUNCHERS):
-            rest = words[index + 1 :]
+            rest = _without_selection(words[index + 1 :])
             return [w for w in rest if not w.startswith(_DROPPED_WORD_PREFIXES)]
     return None
+
+
+def _without_selection(args: list[str]) -> list[str]:
+    """The arguments without each marker selection and its expression."""
+    words = iter(args)
+    kept: list[str] = []
+    for word in words:
+        if word == _SELECTION_FLAG:
+            next(words, None)
+        else:
+            kept.append(word)
+    return kept
 
 
 def _pytest_runs(target: str, all_targets: list[str]) -> list[list[str]]:
@@ -323,6 +336,11 @@ def test_a_target_naming_no_test_file_keeps_all_its_arguments() -> None:
         "--max-worker-restart=0",
     ]
     assert {"-v", "-n", "--dist", "--max-worker-restart=0"} <= set(_XDIST_TARGETS["test"])
+
+
+def test_a_marker_selection_is_not_run_against_the_toy_suite() -> None:
+    line = "python -m pytest tests/e2e -m recorded_hub -n 4"
+    assert _line_pytest_args(line) == ["-n", "4"]
 
 
 def _toy_run(target: str, tmp_path: Path, *, start_cost_s: float = 0.0) -> tuple[str, int]:

@@ -303,9 +303,10 @@ assert_bundle_is_complete() {
 # of that package. libamd_comgr embeds the LLVM compiler, so the licence of rocm-llvm ships too.
 # The image is an rpm system (the wheel build) or a dpkg system (the Ubuntu runner, whose package
 # names end in the ROCm version). The notice file names the package without that suffix.
-# The Ubuntu runner also carries rpm, so the presence of dpkg decides.
+# An rpm system can carry dpkg and the Ubuntu runner carries rpm, so the owner of a ROCm library decides.
 dpkg_system() {
-  command -v dpkg >/dev/null
+  command -v dpkg >/dev/null &&
+    dpkg -S "$(readlink -f "${rocm_root}/lib/$(soname_form librocblas.so)")" >/dev/null 2>&1
 }
 
 package_of() {

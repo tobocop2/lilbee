@@ -9,9 +9,11 @@ import pytest
 
 from lilbee.providers.fleet import swap_config as swap_config_mod
 from lilbee.providers.fleet.adapters import expert_offload_patterns, override_tensor_value
+from lilbee.providers.fleet.engine_key import KeyOption
 from lilbee.providers.fleet.launch import InstanceLaunch
 from lilbee.providers.fleet.swap_config import build_swap_config
 from lilbee.providers.roles import WorkerRole
+from tests._engine_key import KEY, KEY_FILE, key_for
 
 
 def _mid(role: WorkerRole, replica: int = 0) -> str:
@@ -37,11 +39,12 @@ def _launch(
 
 
 _BASE_PORT = 5900
+ANY_KEY = key_for([_launch(role, []) for role in WorkerRole])
 
 
 def _config(launches: list[InstanceLaunch]) -> dict:
     ports = {launch.model_id: _BASE_PORT + i for i, launch in enumerate(launches)}
-    return json.loads(build_swap_config(launches, ports, engine_logs={}))
+    return json.loads(build_swap_config(launches, ports, engine_logs={}, key=key_for(launches)))
 
 
 def test_instance_launch_rerank_mode_defaults_none() -> None:
@@ -110,6 +113,7 @@ class TestBuildSwapConfig:
                 {_mid(WorkerRole.CHAT): 1, _mid(WorkerRole.VISION): 2},
                 swap=True,
                 engine_logs={},
+                key=ANY_KEY,
             )
         )
         assert {name: group["members"] for name, group in cfg["groups"].items()} == {
@@ -130,6 +134,7 @@ class TestBuildSwapConfig:
                 {_mid(WorkerRole.CHAT): 1, _mid(WorkerRole.RERANK): 2, _mid(WorkerRole.VISION): 3},
                 swap=True,
                 engine_logs={},
+                key=ANY_KEY,
             )
         )
         assert {name: group["members"] for name, group in cfg["groups"].items()} == {
@@ -144,7 +149,7 @@ class TestBuildSwapConfig:
             _launch(WorkerRole.VISION, ["/bin/llama-server"], swap_class="1"),
         ]
         ports = {_mid(WorkerRole.CHAT): 1, _mid(WorkerRole.VISION): 2}
-        cfg = json.loads(build_swap_config(launches, ports, engine_logs={}))
+        cfg = json.loads(build_swap_config(launches, ports, engine_logs={}, key=key_for(launches)))
         (group,) = cfg["groups"].values()
         assert set(group["members"]) == {_mid(WorkerRole.CHAT), _mid(WorkerRole.VISION)}
 
@@ -206,7 +211,12 @@ class TestBuildSwapConfig:
         log_path = tmp_path / "engine-chat-0.log"
         ports = {launch.model_id: _BASE_PORT}
         cfg = json.loads(
-            build_swap_config([launch], ports, engine_logs={launch.model_id: log_path})
+            build_swap_config(
+                [launch],
+                ports,
+                engine_logs={launch.model_id: log_path},
+                key=key_for([launch]),
+            )
         )
         assert cfg["logToStdout"] == "proxy"
         assert f"LLAMA_LOG_FILE={log_path}" in cfg["models"][launch.model_id]["env"]
@@ -221,20 +231,33 @@ class TestBuildSwapConfig:
         embed = _launch(WorkerRole.EMBED, ["/bin/text-embeddings-router"])
         ports = {chat.model_id: _BASE_PORT, embed.model_id: _BASE_PORT + 1}
         engine_logs = {chat.model_id: tmp_path / "engine-chat-0.log"}
-        cfg = json.loads(build_swap_config([chat, embed], ports, engine_logs=engine_logs))
+        cfg = json.loads(
+            build_swap_config(
+                [chat, embed],
+                ports,
+                engine_logs=engine_logs,
+                key=key_for([chat, embed]),
+            )
+        )
         assert cfg["logToStdout"] == "proxy,upstream"
 
     def test_a_router_that_reads_no_stream_list_gets_the_proxy_stream_alone(self) -> None:
         launch = _launch(WorkerRole.EMBED, ["/bin/text-embeddings-router"])
         rendered = build_swap_config(
-            [launch], {launch.model_id: _BASE_PORT}, engine_logs={}, router_reads_streams=False
+            [launch],
+            {launch.model_id: _BASE_PORT},
+            engine_logs={},
+            key=key_for([launch]),
+            router_reads_streams=False,
         )
         assert json.loads(rendered)["logToStdout"] == "proxy"
 
     def test_the_engine_logs_are_required(self) -> None:
         launch = _launch(WorkerRole.CHAT, ["/bin/llama-server"])
         with pytest.raises(TypeError, match="engine_logs"):
-            build_swap_config([launch], {launch.model_id: _BASE_PORT})  # type: ignore[call-arg]
+            build_swap_config(  # type: ignore[call-arg]
+                [launch], {launch.model_id: _BASE_PORT}, key=key_for([launch])
+            )
 
     def test_member_never_times_out(self) -> None:
         cfg = _config([_launch(WorkerRole.CHAT, ["/bin/llama-server"])])
@@ -244,7 +267,15 @@ class TestBuildSwapConfig:
         """llama-swap's ttl is in seconds; a warm fleet unloads idle weights after it."""
         launches = [_launch(WorkerRole.CHAT, ["/bin/llama-server"])]
         ports = {launch.model_id: _BASE_PORT + i for i, launch in enumerate(launches)}
-        cfg = json.loads(build_swap_config(launches, ports, ttl_seconds=900, engine_logs={}))
+        cfg = json.loads(
+            build_swap_config(
+                launches,
+                ports,
+                ttl_seconds=900,
+                engine_logs={},
+                key=key_for(launches),
+            )
+        )
         assert cfg["models"][_mid(WorkerRole.CHAT)]["ttl"] == 900
 
 
@@ -252,6 +283,30 @@ def _stall_s(cfg: dict, role: WorkerRole) -> int:
     """The stall window the launch gate of *role* is started with."""
     words = cfg["models"][_mid(role)]["cmd"].split()
     return int(words[words.index("--stall-s") + 1])
+
+
+class TestKey:
+    def test_the_router_asks_for_the_key_and_each_member_reads_it_its_own_way(self) -> None:
+        by_file = _launch(WorkerRole.CHAT, ["/bin/llama-server"])
+        by_env = _launch(WorkerRole.EMBED, ["/bin/router"], env={"A": "1"})
+        by_none = _launch(WorkerRole.VISION, ["/bin/other"])
+        launches = [by_file, by_env, by_none]
+        options = {
+            by_file.model_id: KeyOption(flag="--api-key-file"),
+            by_env.model_id: KeyOption(env="API_KEY"),
+        }
+        ports = {launch.model_id: _BASE_PORT + i for i, launch in enumerate(launches)}
+        key = key_for(launches, options=options)
+        text = build_swap_config(launches, ports, engine_logs={}, key=key)
+        cfg = json.loads(text)
+        models = cfg["models"]
+        assert cfg["apiKeys"] == [KEY]
+        assert models[by_file.model_id]["cmd"].endswith(
+            f"--api-key-file {KEY_FILE} --port {ports[by_file.model_id]}"
+        )
+        assert models[by_env.model_id]["env"] == ["A=1", f"API_KEY={KEY}"]
+        assert "env" not in models[by_none.model_id]
+        assert not any(KEY in entry["cmd"] for entry in models.values())
 
 
 class TestHealthCheckTimeoutScaling:

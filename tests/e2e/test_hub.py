@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -10,6 +11,9 @@ from typing import Any, ClassVar
 
 import pytest
 
+from lilbee.core.system import canonical_models_dir
+from lilbee.modelhub.registry import ModelRegistry
+from tests import conftest
 from tests.e2e import hub, hub_store, test_scenarios_run
 from tests.e2e.driver import Install
 from tests.e2e.scenarios import HubSource, Scenario, Setup, load_scenarios
@@ -18,6 +22,9 @@ from tests.e2e.terminal import StepFailure
 LISTING = "https://huggingface.co/api/models?search=GGUF&limit=2"
 FILE_URL = "https://cas.gcp.cdn.hf.co/blob/ab?X-Amz-Signature=one"
 RESOLVE_URL = "https://huggingface.co/a/b/resolve/main/m.gguf"
+
+# Read at import, before a fixture replaces it.
+BROWSERS_OF_THE_RUN = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
 
 # A stand-in for mitmdump: it writes the certificate and takes the port.
 FAKE_PROXY = """
@@ -75,6 +82,14 @@ def test_a_rate_limit_or_a_server_error_is_not_recorded(tmp_path: Path, status: 
     assert hub_store.load(tmp_path, "GET x") is None
 
 
+def test_the_description_of_a_repository_is_recorded(tmp_path: Path) -> None:
+    key = hub_store.request_key("GET", "https://huggingface.co/a/b/resolve/main/README.md")
+    hub_store.save(tmp_path, key, _answer(200, b"# Words"))
+    answer = hub_store.load(tmp_path, key)
+    assert answer is not None
+    assert answer.body == b"# Words"
+
+
 @pytest.mark.parametrize("url", [FILE_URL, RESOLVE_URL])
 @pytest.mark.parametrize("status", [200, 206, 302, 403])
 def test_a_file_download_of_any_size_is_not_recorded(tmp_path: Path, url: str, status: int) -> None:
@@ -91,10 +106,10 @@ def test_the_hub_starts_its_proxy_and_gives_the_environment_that_reaches_it(
     fake.write_text(FAKE_PROXY, encoding="utf-8")
     monkeypatch.setattr(hub, "PROXY_COMMAND", (sys.executable, str(fake)))
     monkeypatch.setenv("HF_TOKEN", "from-the-shell")
-    with hub.RecordedHub(tmp_path / "work") as recorded:
+    with hub.RecordedHub("unit:hub", tmp_path / "work") as recorded:
         env = recorded.env
         recorded.check()
-    with hub.RecordedHub(tmp_path / "work") as again:
+    with hub.RecordedHub("unit:hub", tmp_path / "work") as again:
         second = again.env
     assert env["HTTPS_PROXY"].startswith("http://127.0.0.1:")
     assert env["NO_PROXY"] == "127.0.0.1,localhost"
@@ -115,20 +130,23 @@ def test_a_proxy_that_ends_at_start_fails_the_run_with_its_output(
     broken = (sys.executable, "-c", "print('no proxy here'); raise SystemExit(1)")
     monkeypatch.setattr(hub, "PROXY_COMMAND", broken)
     with pytest.raises(StepFailure, match="did not start: no proxy here"):
-        hub.RecordedHub(tmp_path / "work").__enter__()
+        hub.RecordedHub("unit:hub", tmp_path / "work").__enter__()
 
 
 def test_a_request_with_no_recorded_answer_fails_the_check_with_its_url(tmp_path: Path) -> None:
-    recorded = hub.RecordedHub(tmp_path)
+    recorded = hub.RecordedHub("unit:hub", tmp_path)
     (tmp_path / "hub-failures.txt").write_text(
         f"no recorded answer: GET {LISTING}\n" * 2, encoding="utf-8"
     )
     with pytest.raises(StepFailure) as failure:
         recorded.check()
-    assert str(failure.value) == f"the recorded Hub: no recorded answer: GET {LISTING}"
+    lost = (
+        f"the recorded Hub of unit:hub: no recorded answer: GET {LISTING}; to record it, run: "
+        "make test-e2e-recorded LILBEE_E2E_HUB_RECORD=1 LILBEE_E2E_SCENARIO=unit:hub"
+    )
+    assert str(failure.value) == lost
     with pytest.raises(StepFailure) as both:
         recorded.check(StepFailure("step 3 failed"))
-    lost = f"the recorded Hub: no recorded answer: GET {LISTING}"
     assert str(both.value) == f"step 3 failed; {lost}"
 
 
@@ -138,7 +156,7 @@ class _Hub:
     env: ClassVar[dict[str, str]] = {"HTTPS_PROXY": "http://proxy"}
     checked: ClassVar[list[Path]] = []
 
-    def __init__(self, work: Path) -> None:
+    def __init__(self, scenario_id: str, work: Path) -> None:
         self.work = work
 
     def __enter__(self) -> _Hub:
@@ -315,3 +333,74 @@ def test_only_scenarios_that_pull_weights_take_the_live_hub() -> None:
         "new-user:empty-library-to-answer",
         "tui-catalog-toggle:card-enter",
     }
+
+
+def test_an_answer_that_was_not_kept_gives_no_record_command(tmp_path: Path) -> None:
+    recorded = hub.RecordedHub("unit:hub", tmp_path)
+    (tmp_path / "hub-failures.txt").write_text(f"not recorded: GET {LISTING}", encoding="utf-8")
+    with pytest.raises(StepFailure) as failure:
+        recorded.check()
+    assert str(failure.value) == f"the recorded Hub of unit:hub: not recorded: GET {LISTING}"
+
+
+def test_the_recorded_hub_mark_follows_what_a_scenario_is() -> None:
+    by_id = {s.id: s for s in load_scenarios()}
+
+    def marked(scenario_id: str) -> bool:
+        param = test_scenarios_run._param(by_id[scenario_id])
+        return any(m.name == "recorded_hub" for m in param.marks)
+
+    assert marked("cli-options:validation")
+    assert not marked("cli-models:chat")
+    cells = [s.id for s in by_id.values() if s.recipe is not None]
+    assert cells
+    assert not any(marked(cell) for cell in cells)
+
+
+@pytest.mark.parametrize("recorded", [pytest.param(True, marks=pytest.mark.recorded_hub), False])
+def test_only_a_recorded_scenario_sees_the_engines_of_the_checkout(recorded: bool) -> None:
+    wheel = importlib.util.find_spec("lilbee_engine_llama_cpp") is not None
+    hidden = "engine-free-pythonpath" in os.environ.get("PYTHONPATH", "")
+    assert hidden is (wheel and not recorded)
+
+
+@pytest.mark.parametrize("recorded", [pytest.param(True, marks=pytest.mark.recorded_hub), False])
+def test_only_a_recorded_scenario_keeps_the_browser_folder_of_the_run(recorded: bool) -> None:
+    kept = os.environ.get("PLAYWRIGHT_BROWSERS_PATH") == BROWSERS_OF_THE_RUN
+    assert kept is recorded
+
+
+@pytest.mark.parametrize(
+    ("scenario_id", "isolated"), [("tui-pickers:model-bar-and-picker", True), ("live", False)]
+)
+def test_only_a_recorded_scenario_runs_on_the_stand_in_machine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario_id: str, isolated: bool
+) -> None:
+    scenarios = {s.id: s for s in load_scenarios()}
+    scenarios["live"] = Scenario("unit:live", tmp_path, setup=Setup(hub=HubSource.LIVE))
+    for name in ("HF_HOME", "LILBEE_MODELS_DIR", "LILBEE_E2E_OUT"):
+        monkeypatch.setenv(name, str(tmp_path / name))
+    seen: dict[str, Any] = {}
+
+    def capture(scenario: Scenario, install: Install, out: Path) -> None:
+        seen["environ"] = dict(os.environ)
+        registry = ModelRegistry(canonical_models_dir())
+        seen["installed"] = sorted(manifest.hf_repo for manifest in registry.list_installed())
+
+    monkeypatch.setattr(test_scenarios_run, "_run", capture)
+    monkeypatch.setattr(test_scenarios_run, "_install", Install.source)
+    # Under the scratch home, so the live branch changes the variables back to the real ones.
+    scratch_home = os.environ["HOME"]
+    real_home = str(tmp_path / "real-home")
+    monkeypatch.setitem(conftest.REAL_HOME_ENVIRONMENT, "HOME", real_home)
+    monkeypatch.setitem(conftest.REAL_HOME_ENVIRONMENT, "XDG_DATA_HOME", real_home)
+
+    test_scenarios_run.test_scenario(scenarios[scenario_id], tmp_path, monkeypatch)
+
+    environ = seen["environ"]
+    assert environ["LILBEE_E2E_OUT"] == str(tmp_path / "LILBEE_E2E_OUT")
+    assert environ["HOME"] == (scratch_home if isolated else real_home)
+    assert ("HF_HOME" in environ) is not isolated
+    assert ("LILBEE_MODELS_DIR" in environ) is not isolated
+    stand_ins = ["Qwen/Qwen3-0.6B-GGUF", "Qwen/Qwen3-4B-GGUF", "Qwen/Qwen3-Embedding-0.6B-GGUF"]
+    assert seen["installed"] == (stand_ins if isolated else [])

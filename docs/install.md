@@ -35,13 +35,14 @@ lilbee               # start the terminal app and pick your models
 | **Flatpak**           | `flatpak remote-add --if-not-exists lilbee https://tobocop2.github.io/flatpak-lilbee/lilbee.flatpakrepo && flatpak install lilbee io.github.tobocop2.lilbee` | Linux x86_64. Needs the [Flathub remote](https://flathub.org/setup) for the runtime. Run it with `flatpak run io.github.tobocop2.lilbee`, or add `alias lilbee='flatpak run io.github.tobocop2.lilbee'` to your shell rc. Data lives under `~/.var/app/io.github.tobocop2.lilbee/`. A single-file `lilbee.flatpakref` is on the [release page](https://github.com/tobocop2/lilbee/releases/latest). |
 | **Snap**              | `curl -LO https://github.com/tobocop2/lilbee/releases/latest/download/lilbee-linux-x86_64.snap && sudo snap install ./lilbee-linux-x86_64.snap --dangerous --classic` | Linux x86_64. The snap is sideloaded, so snapd calls it `--dangerous` (unsigned) and it does not auto-update. Run the same command again to upgrade. |
 | **Scoop**             | `scoop install git; scoop bucket add lilbee https://github.com/tobocop2/scoop-lilbee; scoop install lilbee` | Windows x86_64. Scoop needs git to add a bucket. The install reads your NVIDIA driver and picks the CUDA build (555.85+ gets cu125, 551.61+ gets cu124), else the Vulkan build. If you added the bucket before 2026-09-08, run `scoop bucket rm lilbee` and add it again. |
+| **Scoop, test version** | `scoop install git; scoop bucket add lilbee https://github.com/tobocop2/scoop-lilbee; scoop install lilbee-rc` | Windows x86_64. A test version: the newest release candidate, as the command `lilbee-rc`, beside a stable `lilbee`. Vulkan build only, also with an NVIDIA card. See [Test a release candidate](#test-a-release-candidate). |
 | **npm**               | `npm install -g lilbee`                                                                  | macOS, Linux x86_64 and Windows, Node 18+. A small launcher: on first run it detects your hardware, downloads the matching binary, verifies it and caches it. `lilbee prepare` does this ahead of time. `npx -y lilbee mcp` runs the MCP server for agent hosts. |
 | **Install script**    | `curl -fsSL https://lilbee.sh/install.sh \| sh`<br>`irm https://lilbee.sh/install.ps1 \| iex` | Detects your hardware (CUDA, ROCm, Metal or the AVX baseline) and refuses a download whose SHA-256 does not match the release's `SHA256SUMS`. Installs one file to `~/.local/bin` (Windows: `%LOCALAPPDATA%\Programs\lilbee`) and adds it to your PATH. `LILBEE_NO_MODIFY_PATH=1` skips the PATH change. `LILBEE_INSTALL_DIR`, `LILBEE_RELEASE` and `LILBEE_VARIANT` set the folder, the release and the build. Run it again to upgrade. To uninstall, delete the file. |
 | **Standalone binary** | [download for your platform](https://github.com/tobocop2/lilbee/releases/latest)        | One file with its own Python. Linux needs glibc 2.34+. The macOS and Windows builds are unsigned: if Gatekeeper blocks a browser download, run `xattr -d com.apple.quarantine ./lilbee-macos-arm64`. |
 
 ## Test a release candidate
 
-A release candidate (`X.Y.ZrcN`) is for testers. It is on [its GitHub pre-release](https://github.com/tobocop2/lilbee/releases) only. Name it to the install script:
+A release candidate (`X.Y.ZrcN`) is for testers. It is on [its GitHub pre-release](https://github.com/tobocop2/lilbee/releases) and, for Windows, in the Scoop package `lilbee-rc`. To use the install script, give it the candidate's tag:
 
 ```bash
 curl -fsSL https://lilbee.sh/install.sh | LILBEE_RELEASE=vX.Y.ZrcN sh
@@ -50,6 +51,16 @@ curl -fsSL https://lilbee.sh/install.sh | LILBEE_RELEASE=vX.Y.ZrcN sh
 ```powershell
 $env:LILBEE_RELEASE = "vX.Y.ZrcN"; irm https://lilbee.sh/install.ps1 | iex
 ```
+
+On Windows with Scoop, add the bucket and install the package:
+
+```powershell
+scoop install git; scoop bucket add lilbee https://github.com/tobocop2/scoop-lilbee; scoop install lilbee-rc
+```
+
+It adds the command `lilbee-rc` and leaves a stable `lilbee` as it is. `scoop update lilbee-rc` gets the next candidate. The agent setups for Claude Code and pi start `lilbee`, not `lilbee-rc`.
+
+`lilbee-rc` and `lilbee` use the same data folder. To keep them apart, set `LILBEE_DATA` to another folder before you run `lilbee-rc`, so that each version has its own library. In PowerShell, `$env:LILBEE_DATA` stays set until you close the window, so start the stable `lilbee` in another window.
 
 A candidate does not update itself. When the final version is out, install it with the command under [Every channel](#every-channel).
 

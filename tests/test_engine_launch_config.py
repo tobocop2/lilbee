@@ -30,6 +30,7 @@ from lilbee.providers.fleet.host_caps import HostCaps
 from lilbee.providers.fleet.provider import FleetProvider
 from lilbee.providers.roles import EngineBackend, WorkerRole
 from tests._archives import make_pack
+from tests._engine_key import key_for
 from tests._fleet_engines import ROLE_FIELDS, Role, cards_of, prepare_host
 from tests._published import publish
 from tests.providers.fleet.test_mistral_adapter import caps
@@ -193,7 +194,12 @@ def _config_from_the_planner() -> list[str]:
     ports = {launch.model_id: 40000 + i for i, launch in enumerate(plan.launches)}
     return [
         swap_config.build_swap_config(
-            list(plan.launches), ports, swap=False, ttl_seconds=0, engine_logs={}
+            list(plan.launches),
+            ports,
+            swap=False,
+            ttl_seconds=0,
+            engine_logs={},
+            key=key_for(plan.launches),
         )
     ]
 

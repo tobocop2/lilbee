@@ -368,6 +368,20 @@ def test_set_a_list_field_splits_the_value_on_newlines(project):
     assert payload["value"] == ["a.*", "b.*"]
 
 
+@pytest.mark.parametrize(
+    "flags",
+    [["--lang=fr", "--mute-audio"], ["--user-data-dir=/tmp/profile"], ["--headless=new"]],
+    ids=["accepted", "refused-by-the-crawler", "headless"],
+)
+def test_set_stores_browser_launch_flags_as_given(project, flags):
+    """The crawler checks the flags when a crawl starts, not the settings write."""
+    where = ["--data-dir", str(project)]
+    key = "crawl_browser_extra_args"
+    result = runner.invoke(app, ["settings", "set", *where, "--", key, "\n".join(flags)])
+    assert result.exit_code == 0, result.output
+    assert cfg.crawl_browser_extra_args == flags
+
+
 def test_set_rejects_an_unknown_key(project):
     result = _invoke(project, "set", "not-a-real-setting", "1")
     assert result.exit_code == 1

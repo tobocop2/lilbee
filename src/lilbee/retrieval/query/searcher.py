@@ -459,8 +459,12 @@ class Searcher:
 
     def _embed_query(self, text: str, cancel: CancelSignal | None = None) -> Vector:
         """Embed *text* for a search, once the index is known to answer cfg's embedder."""
-        self._store.ensure_servable()
-        return self._embed_text(text, cancel)
+
+        def embed() -> Vector:
+            self._store.ensure_servable()
+            return self._embedder.embed_query(text)
+
+        return call_unless_stopped(embed, cancel, name=_QUERY_EMBED_THREAD)
 
     def _embed_text(self, text: str, cancel: CancelSignal | None) -> Vector:
         """The query vector of *text*; a set *cancel* leaves the embedding to end by itself."""
@@ -730,7 +734,7 @@ class Searcher:
             query_vec = self._embed_query(query, cancel)
             return self._store.search(query_vec, top_k=top_k, query_text=None, chunk_type=scope)
         if mode is QueryMode.HYDE:
-            self._store.ensure_servable()
+            call_unless_stopped(self._store.ensure_servable, cancel, name=_QUERY_EMBED_THREAD)
             return self._hyde_search(query, top_k, chunk_type=scope, cancel=cancel)
         query_vec = self._embed_query(query, cancel)
         return self._store.search(query_vec, top_k=top_k, query_text=query, chunk_type=scope)
@@ -902,18 +906,19 @@ class Searcher:
         top_k: int = 0,
         *,
         chunk_type: ChunkType | None = None,
+        cancel: CancelSignal | None = None,
     ) -> SearchReport:
         """The search result every surface shows: at most ``top_k`` rows, and the failed steps.
 
         The relevance floor, the per-source cap and ``top_k`` apply last, after
         every step that adds rows. A query that names one document returns that
         document's head: the name is the relevance, and the per-source cap would
-        cut the document the caller asked for.
+        cut the document the caller asked for. A set *cancel* ends the waits.
         """
         if top_k == 0:
             top_k = self._config.top_k
         with truncation_scope():
-            intent = self.begin_intent(question)
+            intent = self.begin_intent(question, cancel)
             if self._config.intent_routing and self._parse_structured_query(question).mode is None:
                 known_item = self._known_item_results(
                     question, intent, self._retrieval_scope(chunk_type)
@@ -921,7 +926,7 @@ class Searcher:
                 if known_item:
                     return SearchReport(known_item[:top_k])
             degraded: list[HealthWarning] = []
-            candidates = self._candidates(question, top_k, chunk_type, degraded, intent)
+            candidates = self._candidates(question, top_k, chunk_type, degraded, intent, cancel)
             _note_install_warnings(degraded)
             kept = filter_results(
                 candidates, self._config.max_distance, self._config.min_relevance_score

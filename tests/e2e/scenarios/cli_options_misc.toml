@@ -306,7 +306,7 @@ expect = { stdout_contains = ["No models installed."] }
 [[scenario.steps]]
 kind = "cli"
 argv = ["engine", "install", "llama.cpp", "--archive", "nothing.tar.gz"]
-expect = { rc = 1, stderr_contains = ["nothing.whl is not a file"] }
+expect = { rc = 1, stderr_contains = ["nothing.tar.gz is not a file"] }
 
 [[scenario.steps]]
 kind = "cli"

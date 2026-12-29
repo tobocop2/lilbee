@@ -23,10 +23,13 @@ from lilbee.app.models import (
     ShowModelResult,
 )
 from lilbee.app.settings import SettingsUpdateResult
+from lilbee.catalog import CatalogModel
 from lilbee.catalog.refs import canonical_ref
 from lilbee.catalog.types import ModelSource
 from lilbee.cli import app
+from lilbee.cli import model as cli_model
 from lilbee.core.config import cfg
+from lilbee.core.config.enums import SettingCaller
 from lilbee.modelhub.model_manager import ModelNotFoundError
 from lilbee.modelhub.registry import ModelManifest, RemovedModel
 
@@ -64,6 +67,7 @@ def _catalog_model(*, hf_repo: str = "Qwen/Qwen3-0.6B-GGUF", task: str = "chat")
     entry.hf_repo = hf_repo
     entry.gguf_filename = "*Q4_K_M.gguf"
     entry.size_gb = 0.5
+    entry.downloads = 100
     entry.min_ram_gb = 2.0
     entry.description = "Tiny chat model"
     entry.task = task
@@ -83,6 +87,9 @@ _SIZE_NOTICE = "The size of this model is unknown, so 8.0 GiB is reserved for it
 
 class _FakeManager:
     """Minimal ModelManager test double with recorded call sites."""
+
+    def installed_entries(self) -> list[CatalogModel]:
+        return []
 
     def __init__(
         self,
@@ -140,6 +147,7 @@ class _FakeManager:
         allow_unsupported=False,
         report_no_engine=True,
         cancel=None,
+        on_swap=None,
     ):
         self.pull_calls.append((model, source))
         if self.pull_notice is not None and on_notice is not None:
@@ -162,17 +170,24 @@ class _FakeManager:
         return None
 
 
+def _services(manager: _FakeManager) -> MagicMock:
+    """Services whose Hub lists no model."""
+    services = MagicMock(model_manager=manager)
+    services.hf_client.fetch_model.return_value = None
+    return services
+
+
 @pytest.fixture
 def fake_manager():
     manager = _FakeManager(native=[_CHAT_REF], remote=[_OLLAMA_REF])
-    with patch("lilbee.app.models.get_services", return_value=MagicMock(model_manager=manager)):
+    with patch("lilbee.app.models.get_services", return_value=_services(manager)):
         yield manager
 
 
 @pytest.fixture
 def empty_manager():
     manager = _FakeManager()
-    with patch("lilbee.app.models.get_services", return_value=MagicMock(model_manager=manager)):
+    with patch("lilbee.app.models.get_services", return_value=_services(manager)):
         yield manager
 
 
@@ -824,7 +839,7 @@ class TestAdoptEmbedder:
         assert result.status == AdoptStatus.ADOPTED
         assert result.reindex_required is False
         assert (target, ModelSource.NATIVE) in fake_manager.pull_calls
-        apply.assert_called_once_with({"embedding_model": target})
+        apply.assert_called_once_with({"embedding_model": target}, caller=SettingCaller.AGENT)
 
     def test_already_active_skips_pull(self, fake_manager):
         original = cfg.embedding_model
@@ -989,10 +1004,13 @@ class TestPullCmd:
         assert "Warning:" in result.output
         assert "is unknown, so 8.0 GiB is reserved" in " ".join(result.output.split())
 
-    def test_human_mode_shows_a_failed_attempt_in_the_progress_line(
-        self, fake_manager, native_manifests, monkeypatch
+    @pytest.mark.parametrize("term", ["xterm", "dumb"])
+    def test_human_mode_shows_a_failed_attempt_whole(
+        self, fake_manager, native_manifests, monkeypatch, term
     ):
-        monkeypatch.setenv("COLUMNS", "400")
+        # A dumb terminal is 80 columns wide to Rich, whatever COLUMNS says.
+        monkeypatch.setenv("TERM", term)
+        monkeypatch.setenv("COLUMNS", "80")
         fake_manager.pull_retry = (1, 6, "Network error downloading Qwen/Qwen3-8B-GGUF: timed out")
         result = runner.invoke(app, ["model", "pull", "Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M.gguf"])
         assert result.exit_code == 0, result.output
@@ -1201,3 +1219,16 @@ def test_apply_catalog_overrides_clears_eager_start(monkeypatch) -> None:
     monkeypatch.setattr(model_mod.cfg, "worker_pool_eager_start", True, raising=False)
     model_mod._apply_catalog_overrides(data_dir=None, use_global=False)
     assert model_mod.cfg.worker_pool_eager_start is False
+
+
+def test_the_command_line_asks_for_the_description_part(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[tuple[str, int | None]] = []
+
+    def show(ref: str, part: int | None = None) -> None:
+        asked.append((ref, part))
+        raise ModelNotFoundError(f"model not found: {ref}")
+
+    monkeypatch.setattr(cli_model, "show_model_data", show)
+    result = runner.invoke(app, ["model", "show", "a/b", "--description-part", "2"])
+    assert asked == [("a/b", 2)]
+    assert result.exit_code != 0

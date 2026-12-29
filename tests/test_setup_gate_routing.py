@@ -17,6 +17,7 @@ from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.app import LilbeeApp
 from lilbee.cli.tui.screens.catalog import CatalogScreen
 from lilbee.cli.tui.screens.chat import ChatScreen
+from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
 
 _WAIT_TIMEOUT_S = 60.0
@@ -138,13 +139,11 @@ async def test_a_model_reassignment_re_answers_readiness() -> None:
     app = LilbeeAppHost()
     async with app.run_test(size=(120, 40)) as pilot:
         with patch.object(LilbeeApp, "refresh_readiness") as refresh:
-            app.settings_changed_signal.publish(("chat_model", "owner/repo/model.gguf"))
-            await pilot.pause()
-            refresh.assert_called_once_with()
-            refresh.reset_mock()
+            # The app handles its signals in order, so the model key proves the theme was seen.
             app.settings_changed_signal.publish(("theme", "rose-pine"))
-            await pilot.pause()
-            refresh.assert_not_called()
+            app.settings_changed_signal.publish(("chat_model", "owner/repo/model.gguf"))
+            assert await wait_until(pilot, lambda: refresh.called)
+            refresh.assert_called_once_with()
 
 
 def test_the_first_ready_role_builds_the_container_off_the_ui_thread() -> None:

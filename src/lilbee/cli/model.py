@@ -16,6 +16,8 @@ from rich.table import Table
 from rich.text import Text
 
 from lilbee.app.download_label import download_target, pull_wire_fields
+from lilbee.app.model_description import ModelDescription
+from lilbee.app.model_facts import ModelFacts
 from lilbee.app.models import (
     ListModelsResult,
     PullEvent,
@@ -30,7 +32,8 @@ from lilbee.app.models import (
     with_role_adopted,
 )
 from lilbee.app.settings import config_write_failure_message, role_command, task_command
-from lilbee.catalog.types import ModelSource
+from lilbee.catalog.card_text import shown_name
+from lilbee.catalog.types import DescriptionState, ModelSource
 from lilbee.cli import theme
 from lilbee.cli.app import (
     apply_overrides,
@@ -72,27 +75,49 @@ def _render_list(data: ListModelsResult) -> Table:
     return table
 
 
+def _fact_lines(facts: ModelFacts) -> list[str]:
+    """One line for each fact that is known."""
+    size = f"{facts.size_gb}" + (" (estimated)" if facts.size_estimated else "")
+    shown: dict[str, object] = {
+        "display_name": facts.name,
+        "task": facts.task,
+        "parameters": facts.parameters,
+        "quantization": facts.quantization,
+        "size_gb": size if facts.size_gb is not None else None,
+        "min_ram_gb": facts.min_ram_gb,
+        "downloads": facts.downloads,
+        "file": shown_name(facts.file),
+        "link": shown_name(facts.link),
+        "engine": facts.engine.name if facts.engine else facts.engine_problem,
+        "other_engines": ", ".join(o.name for o in facts.other_engines),
+        "description": facts.summary,
+    }
+    return [f"  {label + ':':15}{value}" for label, value in shown.items() if value]
+
+
+def _description_lines(description: ModelDescription) -> list[str]:
+    if description.state is not DescriptionState.AVAILABLE:
+        return [f"  no description: {description.state}"]
+    heading = f"  description part {description.part} of {description.parts}, by the publisher:"
+    return [heading, description.text]
+
+
 def _render_show(data: ShowModelResult) -> Text:
     lines: list[str] = []
+    if data.facts is not None:
+        lines.extend(_fact_lines(data.facts))
     if data.catalog is not None:
-        lines.extend(
-            [
-                f"  display_name: {data.catalog.display_name}",
-                f"  task:         {data.catalog.task}",
-                f"  size_gb:      {data.catalog.size_gb}",
-                f"  min_ram_gb:   {data.catalog.min_ram_gb}",
-                f"  hf_repo:      {data.catalog.hf_repo}",
-                f"  description:  {data.catalog.description}",
-            ]
-        )
+        lines.append(f"  hf_repo:      {shown_name(data.catalog.hf_repo)}")
     lines.append(f"  installed:    {data.installed}")
     if data.source:
         lines.append(f"  source:       {data.source}")
     if data.path:
-        lines.append(f"  path:         {data.path}")
+        lines.append(f"  path:         {shown_name(data.path)}")
     if data.manifest is not None:
-        lines.append(f"  downloaded:   {data.manifest.downloaded_at}")
-    return styled((data.model, theme.ACCENT), *(f"\n{line}" for line in lines))
+        lines.append(f"  downloaded:   {shown_name(data.manifest.downloaded_at)}")
+    if data.description is not None:
+        lines.extend(_description_lines(data.description))
+    return styled((shown_name(data.model), theme.ACCENT), *(f"\n{line}" for line in lines))
 
 
 model_app = typer.Typer(
@@ -189,15 +214,21 @@ def list_cmd(
 @model_app.command("show")
 def show_cmd(
     ref: str = typer.Argument(..., help="Model ref (e.g. 'Qwen/Qwen3-0.6B-GGUF')."),
+    part: int | None = typer.Option(
+        None,
+        "--description-part",
+        min=1,
+        help="Also show this part of the publisher's description.",
+    ),
     data_dir: Path | None = data_dir_option,
     use_global: bool = global_option,
 ) -> None:
-    """Show catalog and installed metadata for a model."""
+    """Show the facts, catalog and installed metadata of a model."""
     from lilbee.modelhub.model_manager import ModelNotFoundError
 
     _apply_catalog_overrides(data_dir=data_dir, use_global=use_global)
     try:
-        data = show_model_data(ref)
+        data = show_model_data(ref, part)
     except ModelNotFoundError as exc:
         if cfg.json_mode:
             json_output({"error": str(exc)})
@@ -300,7 +331,8 @@ def _pull_interactive_progress(ref: str, src: ModelSource, *, allow_unsupported:
                 progress.update(task_id, completed=p.percent, detail=p.detail)
 
             def on_retry(text: str) -> None:
-                progress.update(task_id, detail=text)
+                # A line of its own: the bar cuts its columns to the console width.
+                progress.console.print(Text(text), soft_wrap=True)
 
             final = _run_pull(
                 ref, src, on_update, on_retry=on_retry, allow_unsupported=allow_unsupported
@@ -312,7 +344,7 @@ def _pull_interactive_progress(ref: str, src: ModelSource, *, allow_unsupported:
     if final.status == PullStatus.ALREADY_INSTALLED:
         console.print(Text(f"{ref} is already installed."), soft_wrap=True)
     else:
-        console.print(Text.assemble("Pulled ", (ref, theme.ACCENT), "."), soft_wrap=True)
+        console.print(Text.assemble("Pulled ", (final.model, theme.ACCENT), "."), soft_wrap=True)
     if final.role_set is not None:
         role = final.role_set.removesuffix("_model")
         console.print(Text(f"Set as the {role} model."), soft_wrap=True)
@@ -394,7 +426,8 @@ def rm_cmd(
         console.print(Text(f"Not found: {ref}", style=theme.WARNING), soft_wrap=True)
         raise typer.Exit(1)
     suffix = f" ({data.freed_gb:.2f} GB freed)" if data.freed_gb else ""
-    console.print(Text.assemble("Removed ", (ref, theme.ACCENT), suffix, "."), soft_wrap=True)
+    removed = Text.assemble("Removed ", (data.model, theme.ACCENT), suffix, ".")
+    console.print(removed, soft_wrap=True)
     if data.kept_files:
         notice = CMD_REMOVE_KEPT_FILES.format(paths="\n".join(data.kept_files))
         console.print(Text(notice, style=theme.WARNING), soft_wrap=True)

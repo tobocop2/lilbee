@@ -2,7 +2,43 @@
 
 ## Unreleased
 
+An agent can no longer change a setting that names a folder, a program or an address over MCP: `documents_dir`, `vault_base`, `linked_roots`, `llama_server_path`, `crawl_browser_extra_args`, `crawl_login_host`, `ollama_base_url`, `lm_studio_base_url` and `release_check_url`. You change them in the terminal app, with `lilbee settings set` or in `config.toml`. `lilbee add` and `lilbee remove` still maintain `linked_roots`, and the HTTP API no longer changes it.
+
+When an agent opens a folder with `lilbee_init`, its session no longer takes these settings from the `config.toml` of that folder, neither at once nor when the file changes later. The session keeps its values, the other settings of the folder apply, and the answer names the ignored ones in `warning`. If you start lilbee on the folder yourself, all its settings apply as before.
+
+The HTTP API no longer changes `llama_server_path` and `crawl_browser_extra_args`, so the Obsidian plugin no longer shows them. Set them on the computer that runs lilbee, in the terminal app, with `lilbee settings set` or in `config.toml`.
+
+`Lilbee.close()` during a sync now stops the sync, which raises `lilbee.InstanceClosedError`, and waits for it to end. A closed instance refuses to sync. Before, the sync went on with a released engine and failed its files.
+
+In the Python library, each `Lilbee` instance now reads scanned pages with its own `vision_model`. Before, it used the vision model of the process and the engine that lilbee set up last, and failed each scan when the process had no vision model.
+
+A file that lilbee cannot split into chunks now shows as failed, with the reason. Before, with semantic chunking on, a slow or stopped embedding model made lilbee report the file as one with no text and leave it out. Semantic chunking no longer stops at a time limit of its own; each request to the embedding model still has one.
+
+A request that waits for a model to load now ends when you stop lilbee or close your program. When `lilbee serve` or `lilbee mcp` stops, each waiting request gets a short message that the server is stopping, and not an error about a closed connection. A search whose client leaves no longer keeps working, and a stopped `lilbee mcp` sends the reply of a call in work before it ends.
+
+A setting that changes while a Settings tab is still opening no longer closes lilbee. Before, if a setting changed in that moment, lilbee could stop with an error, or a row could keep the old value.
+
+The context chip under the chat no longer keeps an old number when a slower, earlier count finishes after a newer one.
+
+In the model catalog, lilbee no longer moves the focus from the tab strip back to the cards when you reach the strip right after you open a tab.
+
+In the model catalog, lilbee keeps the focus on the control you are on when the list of models arrives. Before, it moved the focus to the first card.
+
+The Search switch under the chat no longer takes an older answer about your embedding model after a newer one.
+
+The Engines tab in Settings no longer goes back to an older list when a slow read ends after a newer one.
+
 lilbee now reaches its own engines when your computer has a proxy set. Before, with `http_proxy` set and no `no_proxy` entry for your computer, lilbee sent requests for its own engines to the proxy, so `lilbee add` and `lilbee ask` could wait without end, and `lilbee launch` did not find a running `lilbee serve`. Those requests now stay on your computer. Downloads from Hugging Face and requests to a model server of your own, such as Ollama, use the proxy as before.
+
+A `HF_ENDPOINT` that is empty or not a web address, and a Hugging Face timeout below zero or too large, now give a message that names the setting.
+
+When `HF_ENDPOINT` holds a login with no host, such as `http://name:password`, lilbee no longer prints the password in its message, unless the password is a number that can be a port.
+
+Removing a model by its repository name alone, such as `lilbee model rm org/model-GGUF`, now removes the installed model of that repository, in any format. Before, it removed nothing. With several installed models, lilbee removes none and names them. With `#gguf` after the name, only the GGUF models count.
+
+When you pull a file that is not a full model, such as a draft head or a vision projector, lilbee still fetches the full model of that repository, and now says which file it fetches and why.
+
+In the model catalog you can now find a model's details. Point at a card or a row and an `ⓘ` shows at the end of its first line: click it, or press `i`. The bar at the bottom names the key. The window now also shows the description that the model's publisher wrote on HuggingFace, without images, HTML tags or hidden characters, and says why when there is none to show. A model's short summary can no longer change your terminal title or clipboard when you open the details. Everything the window shows now also comes from the `model_show` tool, `POST /api/models/show` and `lilbee model show`, for models that are not installed too.
 
 You can now add files with the first recommended embedding model, `embeddinggemma-2`. Before, each file failed with "Embedding dimension mismatch: expected 512, got 768", because lilbee read the inner size of the model and not the length of its vectors. A file that failed before the update stays out of the index until you run `lilbee sync --retry-skipped` or add it again. A library that already works is not rebuilt. In Python, a `Lilbee` instance now takes the vector length from its embedding model, in place of `embedding_dim`. It keeps `embedding_dim` when you pass a provider of your own. If `gguf-parser` is not installed yet, the first run of your program also keeps `embedding_dim`: an add then fails when the model has another vector length, and works when you start the program again.
 
@@ -75,6 +111,18 @@ When every file fails to ingest because the model engine failed, `lilbee ask` no
 The Linux executable now starts its local engine on a computer that has no `libgomp`. Before, the engine of the CPU, Vulkan and CUDA builds failed at start with `error while loading shared libraries: libgomp.so.1`, and no local model ran. The engine now builds without OpenMP on Linux. CPU speed changes little. In a test with a 0.6B and a 1.7B model on a quiet 32-core machine, prompt processing was 0% to 5% slower, and token generation stayed within the noise of the test. The build now also stops when a bundled file needs a library that the bundle does not carry and a base Linux system does not provide.
 
 A POST route now answers 201 only when it adds one item and returns its id. The routes that add a memory, a session, a forked session or a preset keep 201. Twenty other POST routes answered 201 by default and now answer 200: the streams (`/api/add`, `/api/add/upload`, `/api/ask/stream`, `/api/chat/stream`, `/api/crawl`, `/api/import`, `/api/models/pull`, `/api/sync`, `/setup/crawler`, `/api/wiki/generate/{slug}` and `/api/wiki/synthesize`), the queries and actions (`/api/ask`, `/api/chat`, `/api/models/show`, `/api/documents/remove`, `/api/sessions/{id}/claim`), and the wiki routes `accept`, `index`, `lint` and `prune`. A client that tests for success with `res.ok` needs no change. The response bodies are the same.
+
+A session id now names a saved session only. A very long id gets the answer for an unknown session. Before, it gave a server error.
+
+Over MCP, a dataset export now takes a new file name, and the file goes to the `exports` folder of the data folder. The result holds the full path. The `lilbee export` command and `/export` still write to any path.
+
+When an export fails on Windows, the error now shows the path as you write it. Before, each backslash in it was doubled.
+
+The engines that lilbee starts on your computer now ask for a key. lilbee makes a new key each time it starts them and sends it by itself, so you set nothing. mistral.rs and the model server that Lemonade starts do not ask for the key.
+
+After you open a library with this version, lilbee 0.6.90 can still add files to it. Before, each file that 0.6.90 added failed. A library that a release candidate changed is repaired when this version opens it, and no file is read again. A new chat from an editor no longer stops `lilbee sessions list` in 0.6.90.
+
+On Windows, `scoop install lilbee-rc` now installs the newest release candidate as the command `lilbee-rc`, beside a stable `lilbee`.
 
 ## 0.6.66b481
 

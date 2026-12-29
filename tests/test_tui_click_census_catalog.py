@@ -99,6 +99,10 @@ async def _clicked_indexes(pilot: Any, screen: Any, grid: ModelGrid) -> set[int]
             await pilot.pause()
             if grid.highlighted is not None:
                 found.add(grid.highlighted)
+            if pilot.app.screen is not screen:
+                # The click landed on the info mark and opened the details.
+                await pilot.press("escape")
+                await pilot.pause()
     return found
 
 

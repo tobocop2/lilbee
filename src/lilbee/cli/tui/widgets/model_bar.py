@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 from pathlib import Path
@@ -528,7 +529,7 @@ class ChatModeToggle(Widget, can_focus=False):
     def _embedding_ready(self) -> bool:
         """Whether Search is usable. Blocking: it can list models over the network.
 
-        Runs on a worker thread and must not build services.
+        Runs on a thread and must not build services.
 
         With a live container the provider answers authoritatively (it can see
         remote-backend models); before one exists, only the registry can vouch
@@ -541,13 +542,13 @@ class ChatModeToggle(Widget, can_focus=False):
         ref = cfg.embedding_model
         return bool(ref) and not parse_model_ref(ref).is_remote and is_model_installed(ref)
 
-    @work(thread=True, exclusive=True, group="search-ready", exit_on_error=False)
-    def _probe_search_ready(self) -> None:
-        """Resolve embedding readiness off the UI thread, then repaint with the answer."""
-        ready = self._embedding_ready()
-        if get_current_worker().is_cancelled:
-            return
-        call_from_thread(self, self._apply_search_ready, ready)
+    @work(exclusive=True, group="search-ready", exit_on_error=False)
+    async def _probe_search_ready(self) -> None:
+        """Resolve embedding readiness off the UI thread, then repaint with the answer.
+
+        A newer probe cancels this task at the await, so an older answer never lands.
+        """
+        self._apply_search_ready(await asyncio.to_thread(self._embedding_ready))
 
     def _apply_search_ready(self, ready: bool) -> None:
         self._search_ready = ready

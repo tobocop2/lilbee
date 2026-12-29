@@ -11,8 +11,9 @@ from lilbee.cli.tui.app import LilbeeApp
 from lilbee.cli.tui.screens.chat import ChatScreen
 from lilbee.core import settings as persistent_settings
 from lilbee.core.config import cfg
-from lilbee.core.config.enums import OcrMode
+from lilbee.core.config.enums import OcrMode, SettingCaller
 from lilbee.providers.base import LLMProvider
+from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost, await_chat
 
 
@@ -100,7 +101,7 @@ def test_role_agnostic_load_key_replans_the_fleet():
     """num_ctx has no single owning role, so the re-plan finds the roles it moves."""
     provider = _install_recording_provider()
     try:
-        apply_settings_update({"num_ctx": 4096})
+        apply_settings_update({"num_ctx": 4096}, caller=SettingCaller.HOST)
         assert provider.replanned == 1
         assert provider.reloaded_roles == []
     finally:
@@ -112,7 +113,7 @@ def test_num_ctx_max_change_replans_the_fleet():
     so it routes to the fleet re-plan, not a per-role reload."""
     provider = _install_recording_provider()
     try:
-        apply_settings_update({"num_ctx_max": 131072})
+        apply_settings_update({"num_ctx_max": 131072}, caller=SettingCaller.HOST)
         assert provider.replanned == 1
         assert provider.reloaded_roles == []
     finally:
@@ -126,7 +127,7 @@ def test_kv_cache_type_change_replans_the_fleet():
 
     provider = _install_recording_provider()
     try:
-        apply_settings_update({"kv_cache_type": KvCacheType.Q8_0})
+        apply_settings_update({"kv_cache_type": KvCacheType.Q8_0}, caller=SettingCaller.HOST)
         assert provider.replanned == 1
         assert provider.reloaded_roles == []
     finally:
@@ -137,7 +138,7 @@ def test_chunk_size_change_replans_the_fleet():
     """chunk_size sizes the embed window and owns no role, so it takes the fleet re-plan."""
     provider = _install_recording_provider()
     try:
-        apply_settings_update({"chunk_size": 1024})
+        apply_settings_update({"chunk_size": 1024}, caller=SettingCaller.HOST)
         assert provider.replanned == 1
         assert provider.reloaded_roles == []
     finally:
@@ -176,7 +177,7 @@ def test_each_role_agnostic_load_key_replans_the_fleet(key):
     """Each launch-argument key re-plans the fleet once and reloads no single role."""
     provider = _install_recording_provider()
     try:
-        apply_settings_update({key: _ROLE_AGNOSTIC_LOAD_WRITES[key]})
+        apply_settings_update({key: _ROLE_AGNOSTIC_LOAD_WRITES[key]}, caller=SettingCaller.HOST)
         assert provider.replanned == 1
         assert provider.reloaded_roles == []
     finally:
@@ -204,8 +205,12 @@ def test_embed_and_rerank_model_change_reloads_only_those_roles():
 
     provider = _install_recording_provider()
     try:
-        apply_settings_update({"embedding_model": "nomic-ai/nomic-embed-text-v1.5-GGUF"})
-        apply_settings_update({"reranker_model": "ggml-org/bge-reranker-v2-m3-Q8_0-GGUF"})
+        apply_settings_update(
+            {"embedding_model": "nomic-ai/nomic-embed-text-v1.5-GGUF"}, caller=SettingCaller.HOST
+        )
+        apply_settings_update(
+            {"reranker_model": "ggml-org/bge-reranker-v2-m3-Q8_0-GGUF"}, caller=SettingCaller.HOST
+        )
         assert provider.reloaded_roles == [WorkerRole.EMBED, WorkerRole.RERANK]
         assert provider.replanned == 0
     finally:
@@ -219,7 +224,9 @@ def test_embedding_model_change_derives_embedding_dim(monkeypatch):
     _install_recording_provider()
     try:
         monkeypatch.setattr(settings_mod, "_embedder_dim", lambda _ref, *_, **_kw: 4096)
-        apply_settings_update({"embedding_model": "Qwen/Qwen3-Embedding-8B-GGUF/x.gguf"})
+        apply_settings_update(
+            {"embedding_model": "Qwen/Qwen3-Embedding-8B-GGUF/x.gguf"}, caller=SettingCaller.HOST
+        )
         assert cfg.embedding_dim == 4096
     finally:
         _restore_services()
@@ -233,7 +240,9 @@ def test_embedding_model_change_leaves_dim_when_unreadable(monkeypatch):
     cfg.embedding_dim = 768
     try:
         monkeypatch.setattr(settings_mod, "_embedder_dim", lambda _ref, *_, **_kw: None)
-        apply_settings_update({"embedding_model": "some/unreadable.gguf"})
+        apply_settings_update(
+            {"embedding_model": "some/unreadable.gguf"}, caller=SettingCaller.HOST
+        )
         assert cfg.embedding_dim == 768
     finally:
         _restore_services()
@@ -368,8 +377,10 @@ def test_chat_and_vision_model_change_reloads_those_roles(monkeypatch):
 
     provider = _install_recording_provider()
     try:
-        apply_settings_update({"chat_model": "Qwen/Qwen3-0.6B-GGUF"})
-        apply_settings_update({"vision_model": "lightonai/LightOnOCR-2.1B-GGUF"})
+        apply_settings_update({"chat_model": "Qwen/Qwen3-0.6B-GGUF"}, caller=SettingCaller.HOST)
+        apply_settings_update(
+            {"vision_model": "lightonai/LightOnOCR-2.1B-GGUF"}, caller=SettingCaller.HOST
+        )
         assert provider.reloaded_roles == [WorkerRole.CHAT, WorkerRole.VISION]
         assert provider.replanned == 0
     finally:
@@ -382,8 +393,8 @@ def test_ocr_change_reloads_the_vision_role():
 
     provider = _install_recording_provider()
     try:
-        apply_settings_update({"ocr": "off"})
-        apply_settings_update({"ocr": "auto"})
+        apply_settings_update({"ocr": "off"}, caller=SettingCaller.HOST)
+        apply_settings_update({"ocr": "auto"}, caller=SettingCaller.HOST)
         assert provider.reloaded_roles == [WorkerRole.VISION, WorkerRole.VISION]
         assert provider.replanned == 0
     finally:
@@ -394,13 +405,13 @@ def test_sampling_param_change_does_not_touch_fleet():
     """Temperature, top_p, etc. are read per-call; no reload or drop is needed."""
     provider = _install_recording_provider()
     try:
-        apply_settings_update({"temperature": 0.7})
-        apply_settings_update({"top_p": 0.9})
-        apply_settings_update({"top_k_sampling": 40})
-        apply_settings_update({"repeat_penalty": 1.2})
-        apply_settings_update({"seed": 42})
-        apply_settings_update({"max_tokens": 1024})
-        apply_settings_update({"rag_system_prompt": "You are helpful"})
+        apply_settings_update({"temperature": 0.7}, caller=SettingCaller.HOST)
+        apply_settings_update({"top_p": 0.9}, caller=SettingCaller.HOST)
+        apply_settings_update({"top_k_sampling": 40}, caller=SettingCaller.HOST)
+        apply_settings_update({"repeat_penalty": 1.2}, caller=SettingCaller.HOST)
+        apply_settings_update({"seed": 42}, caller=SettingCaller.HOST)
+        apply_settings_update({"max_tokens": 1024}, caller=SettingCaller.HOST)
+        apply_settings_update({"rag_system_prompt": "You are helpful"}, caller=SettingCaller.HOST)
         assert provider.reloaded_roles == []
         assert provider.replanned == 0
     finally:
@@ -414,7 +425,7 @@ def test_reset_of_an_unset_load_key_does_not_drop_the_fleet():
 
     provider = _install_recording_provider()
     try:
-        reset_settings(["num_ctx"])
+        reset_settings(["num_ctx"], caller=SettingCaller.HOST)
         assert provider.reloaded_roles == []
         assert provider.replanned == 0
     finally:
@@ -425,8 +436,8 @@ def test_unknown_key_does_not_touch_fleet():
     """An unrelated setting change is a no-op for the fleet."""
     provider = _install_recording_provider()
     try:
-        apply_settings_update({"theme": "dracula"})
-        apply_settings_update({"wiki": True})
+        apply_settings_update({"theme": "dracula"}, caller=SettingCaller.HOST)
+        apply_settings_update({"wiki": True}, caller=SettingCaller.HOST)
         assert provider.reloaded_roles == []
         assert provider.replanned == 0
     finally:
@@ -561,7 +572,7 @@ async def test_provider_availability_signal_fires_for_api_keys(_patch_chat_setup
         app.provider_availability_changed_signal.subscribe(app, received.append)
 
         app.settings_changed_signal.publish(("gemini_api_key", "sk-test"))
-        await pilot.pause()
+        assert await wait_until(pilot, lambda: bool(received))
         assert received == [("gemini_api_key", "sk-test")]
 
         app.settings_changed_signal.publish(("temperature", 0.5))
@@ -582,20 +593,20 @@ async def test_provider_availability_signal_fires_for_each_provider_key(_patch_c
 
         for key in sorted(PROVIDER_API_KEYS):
             app.settings_changed_signal.publish((key, "value"))
-            await pilot.pause()
 
+        assert await wait_until(pilot, lambda: len(received) == len(PROVIDER_API_KEYS))
         assert {payload[0] for payload in received} == set(PROVIDER_API_KEYS)
 
 
 def test_llm_provider_write_resets_services():
     """Writing llm_provider through the boundary tears down the services singleton."""
     with mock.patch("lilbee.app.services.reset_services") as mock_reset:
-        apply_settings_update({"llm_provider": "remote"})
+        apply_settings_update({"llm_provider": "remote"}, caller=SettingCaller.HOST)
     mock_reset.assert_called_once()
 
 
 def test_unrelated_write_does_not_reset_services():
     """A write that isn't in PROVIDER_SWITCHING_KEYS leaves services alone."""
     with mock.patch("lilbee.app.services.reset_services") as mock_reset:
-        apply_settings_update({"top_k": 12})
+        apply_settings_update({"top_k": 12}, caller=SettingCaller.HOST)
     mock_reset.assert_not_called()

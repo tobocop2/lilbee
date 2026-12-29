@@ -14,7 +14,7 @@ from textual.pilot import Pilot
 from conftest import install_fake_model
 from lilbee.app.services import get_services
 from lilbee.catalog import CatalogModel
-from lilbee.catalog.types import ModelTask
+from lilbee.catalog.types import ModelSource, ModelTask
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.app import LilbeeApp
 from lilbee.cli.tui.screens.catalog import CatalogScreen
@@ -174,7 +174,7 @@ async def test_a_model_deleted_in_a_closed_catalog_leaves_the_chat_picker() -> N
     gate = threading.Event()
     announced: list[None] = []
 
-    def _remove(_ref: str) -> RemovedModel | None:
+    def _remove(_ref: str, source: ModelSource | None = None) -> RemovedModel | None:
         assert gate.wait(timeout=30)
         return ModelRegistry(cfg.models_dir).remove(_REF)
 
@@ -200,7 +200,7 @@ async def test_a_model_removed_by_the_chat_command_leaves_the_chat_picker() -> N
     cfg.chat_model = install_fake_model("acme/First-GGUF", "first-Q4_K_M.gguf", "chat")
     install_fake_model(_REPO, _FILE, "chat")
     with ready_services():
-        get_services().model_manager.remove.side_effect = lambda _ref: ModelRegistry(
+        get_services().model_manager.remove.side_effect = lambda _ref, source=None: ModelRegistry(
             cfg.models_dir
         ).remove(_REF)
         app = LilbeeApp()

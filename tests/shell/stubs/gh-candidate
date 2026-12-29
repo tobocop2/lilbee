@@ -5,6 +5,7 @@
 #
 # releases/<tag> marks a release, full/<tag> one that is not a pre-release,
 # assets/<tag>/<name> is an asset, and tag_commit is the commit the tag names.
+# run_commit, when present, is the commit of a looked-up run.
 set -uo pipefail
 
 log() { echo "$*" >> "${FIXTURE}/actions.log"; }
@@ -12,7 +13,11 @@ log() { echo "$*" >> "${FIXTURE}/actions.log"; }
 sub="$1"; shift
 if [ "${sub}" = "api" ]; then
   log "api $1"
-  cat "${FIXTURE}/tag_commit"
+  if [[ "$1" == */actions/runs/* && -f "${FIXTURE}/run_commit" ]]; then
+    cat "${FIXTURE}/run_commit"
+  else
+    cat "${FIXTURE}/tag_commit"
+  fi
   exit
 fi
 [ "${sub}" = "release" ] || { echo "stub gh: unhandled ${sub}" >&2; exit 1; }
@@ -28,6 +33,15 @@ case "${op}" in
         [ ! -f "${FIXTURE}/empty_view" ] || exit 0
         if [ -f "${FIXTURE}/full/${tag}" ]; then echo false; else echo true; fi
         if [ -d "${FIXTURE}/assets/${tag}" ]; then ls "${FIXTURE}/assets/${tag}"; fi
+        ;;
+      *assets*)
+        [ -f "${FIXTURE}/releases/${tag}" ] || { echo "release not found" >&2; exit 1; }
+        [ -d "${FIXTURE}/assets/${tag}" ] || exit 0
+        sep=$'\n'
+        [[ "$*" != *join* ]] || sep=' '
+        for asset in "${FIXTURE}/assets/${tag}"/*; do
+          [ ! -e "${asset}" ] || printf '%s%s' "${asset##*/}" "${sep}"
+        done
         ;;
       *body*)
         # $FIXTURE/release_body/<tag> holds the source notes.

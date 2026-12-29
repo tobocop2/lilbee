@@ -14,6 +14,7 @@ from lilbee.app.services import set_services
 from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.types import ModelFormat, ModelTask
 from lilbee.core.config import cfg
+from lilbee.core.config.enums import SettingCaller
 from lilbee.modelhub.registry import ModelRegistry, register_downloaded_model
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.choice import ADAPTERS, NoEngineError
@@ -76,7 +77,7 @@ def test_a_settings_write_derives_the_folder_width(
     monkeypatch.setattr(appset, "_pin_legacy_store_meta", lambda: None)
     monkeypatch.setattr(appset, "_invalidate_caches", lambda keys: None)
     monkeypatch.setattr(appset, "_embed_reindex_required", lambda: False)
-    appset.apply_settings_update({"embedding_model": _REF})
+    appset.apply_settings_update({"embedding_model": _REF}, caller=SettingCaller.HOST)
     assert (cfg.embedding_model, cfg.embedding_dim) == (_REF, _WIDTH)
 
 

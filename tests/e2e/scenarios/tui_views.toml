@@ -19,7 +19,8 @@ chat = "cited"
 
 [[scenario.steps]]
 kind = "tui"
-wait_for = "Sessions"
+# The notice of the first start: waiting for it here keeps it off the screens of later steps.
+wait_for = "Using Qwen3"
 timeout = 90
 size = [100, 24]
 [scenario.steps.expect]
@@ -31,6 +32,11 @@ keys = ["literal:/status", "Enter"]
 wait_for = "Configuration"
 [scenario.steps.expect]
 screen_contains = ["Configuration", "Chat model    lm_studio/scripted-writer"]
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Configuration"
+[scenario.steps.expect]
 screen_not_contains = ["Storage"]
 
 [[scenario.steps]]
@@ -109,6 +115,6 @@ screen_contains = ["Manage profiles"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["q"]
-wait_for = "Press / for commands"
+wait_for = "Press / for commands, or just ask."
 [scenario.steps.expect]
 screen_contains = ["Press / for commands, or just ask."]

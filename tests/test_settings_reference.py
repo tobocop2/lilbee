@@ -255,9 +255,11 @@ class TestSurfaceColumns:
         write_only = sorted(
             set(WRITABLE_CONFIG_FIELDS) - PUBLIC_CONFIG_FIELDS - SERVICE_ONLY_FIELDS
         )
-        assert write_only, "expected the API keys to be write-only"
+        write_only.remove("linked_roots")  # maintained by `lilbee add`, not by a settings write
+        assert "openai_api_key" in write_only, "expected the API keys to be write-only"
         for key in write_only:
             assert generator._mcp_cell(key) == "write-only"
+            assert generator._http_cell(key) == "write-only"
 
     @pytest.mark.parametrize("key", sorted(SERVICE_ONLY_FIELDS))
     def test_a_service_only_field_has_no_general_write_path(self, generator, key):

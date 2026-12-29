@@ -169,7 +169,10 @@
   },
   "mlx": {
     "chat": [
-      "/engines/bin/server",
+      "/engines/python/bin/python3",
+      "-I",
+      "/lilbee/mlx_guard.py",
+      "chat",
       "--model",
       "/models/model.gguf",
       "--host",
@@ -190,7 +193,10 @@
       "0.05"
     ],
     "embed": [
-      "/engines/bin/mlx-embed-server",
+      "/engines/python/bin/python3",
+      "-I",
+      "/lilbee/mlx_guard.py",
+      "embed",
       "--model",
       "/models/model.gguf",
       "--host",
@@ -203,7 +209,10 @@
       "embed"
     ],
     "rerank": [
-      "/engines/bin/mlx-embed-server",
+      "/engines/python/bin/python3",
+      "-I",
+      "/lilbee/mlx_guard.py",
+      "embed",
       "--model",
       "/models/model.gguf",
       "--host",

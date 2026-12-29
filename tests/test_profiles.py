@@ -12,7 +12,7 @@ from lilbee.app.settings import apply_profile_layer, apply_settings_update
 from lilbee.config_meta import PUBLIC_CONFIG_FIELDS, WRITABLE_CONFIG_FIELDS
 from lilbee.core import settings
 from lilbee.core.config import Config, cfg
-from lilbee.core.config.enums import OcrMode, OcrPageStrategy, SettingSource
+from lilbee.core.config.enums import OcrMode, OcrPageStrategy, SettingCaller, SettingSource
 from lilbee.core.config.resolve import PROFILE_FIELDS, ROOT_DERIVED_FIELDS, builtin_value
 from lilbee.core.profile_files import PROFILES_DIRNAME, ProfileFolder, ProfileStore
 from lilbee.core.system import default_data_dir
@@ -334,8 +334,8 @@ def test_usable_returns_the_file_of_a_valid_profile_and_refuses_the_rest(store):
 def test_profile_table_not_settable_through_settings_update(store):
     profiles.apply(store, "Research papers")
     with pytest.raises(ValueError, match="Unknown or read-only setting: profile"):
-        apply_settings_update({"profile": {"name": "Other"}})
-    apply_settings_update({"top_k": 5})
+        apply_settings_update({"profile": {"name": "Other"}}, caller=SettingCaller.HOST)
+    apply_settings_update({"top_k": 5}, caller=SettingCaller.HOST)
     assert _stored()["profile"]["name"] == "Research papers"
     assert _stored()["top_k"] == 5
 

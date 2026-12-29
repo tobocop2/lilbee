@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import os
+import shutil
 from fnmatch import fnmatchcase
 from pathlib import Path
 
 import pytest
+from _pytest.mark.structures import ParameterSet
 
+from lilbee.core.system import canonical_models_dir
 from tests.conftest import restore_real_home
 from tests.e2e.driver import (
     CellSkipped,
@@ -17,13 +20,18 @@ from tests.e2e.driver import (
     scenario_folder_name,
 )
 from tests.e2e.hub import RecordedHub
+from tests.e2e.hub_store import SCENARIO_ENV
 from tests.e2e.scenarios import HubSource, Scenario, ScenarioError, load_scenarios
 
 INSTALL_ENV = "LILBEE_E2E_INSTALL"
 FROZEN_ENV = "LILBEE_E2E_FROZEN"
-SCENARIO_ENV = "LILBEE_E2E_SCENARIO"
 OUT_ENV = "LILBEE_E2E_OUT"
 SCENARIO_TIMEOUT = 5400
+# Stand-ins for the models a recorded scenario lists as installed: manifests and 4-byte blobs.
+MACHINE_MODELS = Path(__file__).parent / "fixtures" / "machine-models"
+MACHINE_VARIABLES = frozenset(
+    {"HF_HOME", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "XDG_CACHE_HOME", "XDG_CONFIG_HOME"}
+)
 
 pytestmark = pytest.mark.e2e
 
@@ -36,6 +44,35 @@ def _selected(scenarios: tuple[Scenario, ...], wanted: str | None) -> list[Scena
     return selected
 
 
+def uses_recorded_hub(scenario: Scenario) -> bool:
+    """True for a scenario whose Hub requests the recorded answers serve."""
+    # An engine cell pulls its models, so it takes the real Hub.
+    return scenario.recipe is None and scenario.setup.hub is not HubSource.LIVE
+
+
+def _param(scenario: Scenario) -> ParameterSet:
+    """The pytest parameter of a scenario; `-m recorded_hub` selects by what the scenario is."""
+    marks = [pytest.mark.recorded_hub] if uses_recorded_hub(scenario) else []
+    return pytest.param(scenario, marks=marks, id=scenario.id)
+
+
+def _points_at_the_machine(name: str) -> bool:
+    """True for a variable that gives lilbee the models, caches or settings of this machine."""
+    if name.startswith("LILBEE_"):
+        return not name.startswith(("LILBEE_E2E_", "LILBEE_SKIP_"))
+    return name in MACHINE_VARIABLES
+
+
+def isolate_machine(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give a recorded scenario the same installed models on every machine.
+
+    Call it under the scratch home of the suite: it writes into that home's models folder.
+    """
+    for name in [name for name in os.environ if _points_at_the_machine(name)]:
+        monkeypatch.delenv(name)
+    shutil.copytree(MACHINE_MODELS, canonical_models_dir(), dirs_exist_ok=True)
+
+
 def _install() -> Install:
     kind = os.environ.get(INSTALL_ENV)
     if kind == "source":
@@ -43,16 +80,17 @@ def _install() -> Install:
     if kind == "frozen":
         # Resolved: the driver starts the executable from the data folder.
         return Install.frozen(Path(os.environ[FROZEN_ENV]).resolve())
+    if kind:
+        pytest.fail(f"{INSTALL_ENV} is {kind!r}; set it to source or frozen", pytrace=False)
     pytest.skip(f"set {INSTALL_ENV} to source or frozen to run the scenarios")
 
 
 def _run(scenario: Scenario, install: Install, out: Path) -> None:
     """Run one scenario, against the recorded Hub unless it needs the real one."""
-    # An engine cell pulls its models, so it takes the real Hub.
-    if scenario.recipe is not None or scenario.setup.hub is HubSource.LIVE:
+    if not uses_recorded_hub(scenario):
         run_scenario(scenario, install, out)
         return
-    with RecordedHub(out / "hub" / scenario_folder_name(scenario)) as hub:
+    with RecordedHub(scenario.id, out / "hub" / scenario_folder_name(scenario)) as hub:
         try:
             run_scenario(scenario, install, out, process_extra=hub.env)
         except StepFailure as failure:
@@ -63,14 +101,15 @@ def _run(scenario: Scenario, install: Install, out: Path) -> None:
 
 @pytest.mark.timeout(SCENARIO_TIMEOUT)
 @pytest.mark.parametrize(
-    "scenario",
-    _selected(load_scenarios(), os.environ.get(SCENARIO_ENV)),
-    ids=lambda s: s.id,
+    "scenario", [_param(s) for s in _selected(load_scenarios(), os.environ.get(SCENARIO_ENV))]
 )
 def test_scenario(scenario: Scenario, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # The suite points HOME at a scratch folder. An engine cell needs the real one: engines and
-    # models are installed once for the machine, and the product reads them from there.
-    restore_real_home(monkeypatch)
+    # The suite points HOME at a scratch folder. An engine cell and a live-Hub scenario need the
+    # real one, where engines and models are installed once for the machine.
+    if uses_recorded_hub(scenario):
+        isolate_machine(monkeypatch)
+    else:
+        restore_real_home(monkeypatch)
     # The suite also sets offline mode for the Hugging Face client; a scenario needs its requests.
     monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
     out = Path(os.environ.get(OUT_ENV, str(tmp_path)))

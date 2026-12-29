@@ -19,8 +19,11 @@ from lilbee.app.placement import CLEAR_INSTRUCTION
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.widgets.fleet_body import FleetBody, FleetPill
 from lilbee.cli.tui.widgets.gpu_fleet_panel import GpuFleetPanel
+from lilbee.core import settings
+from lilbee.core.config import cfg
 from lilbee.providers.roles import WorkerRole
 from tests._async_wait import laid_out, press_widget, wait_until
+from tests._fleet_editor import editor_spec
 from tests._lilbee_app_test_host import LilbeeAppHost
 
 GIB = 1024**3
@@ -53,6 +56,22 @@ def _make_view(  # type: ignore[type-arg]
     )
 
 
+@pytest.fixture(autouse=True)
+def _the_loaded_spec_is_saved(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A patched view stands for the saved placement, so its spec goes to config.toml."""
+    render = FleetBody._render_saved
+
+    def _render(body: FleetBody, view) -> None:  # type: ignore[no-untyped-def]
+        spec_json = view.spec_json or view.rejected_spec_json
+        if spec_json:
+            settings.update_values(cfg.data_root, {"placement": spec_json})
+        else:
+            settings.delete_values(cfg.data_root, ["placement"])
+        render(body, view)
+
+    monkeypatch.setattr(FleetBody, "_render_saved", _render)
+
+
 class FleetTestApp(LilbeeAppHost):
     """Minimal app host for FleetScreen tests."""
 
@@ -68,14 +87,14 @@ def _generated(app) -> str:  # type: ignore[no-untyped-def]
     """The equivalent-spec JSON the editor state produces.
 
     The on-screen spec readout was removed for a cleaner drawer; the underlying
-    ``_spec_from_editor`` it rendered is what these tests actually assert on.
+    ``editor_spec`` it rendered is what these tests actually assert on.
     """
     from lilbee.cli.tui.widgets.fleet_body import FleetBody
     from lilbee.providers.fleet.placement_spec import PlacementError
 
     body = app.screen.query_one(FleetBody)
     try:
-        spec = body._spec_from_editor()
+        spec = editor_spec(body)
     except PlacementError as exc:
         return str(exc)
     return spec.to_json() if spec else "(auto)"
@@ -438,7 +457,7 @@ async def test_editor_preserves_manual_tensor_split_when_unedited(monkeypatch):
     app = FleetTestApp()
     async with app.run_test(size=(140, 44)) as pilot:
         await pilot.pause()
-        spec = app.screen.query_one(FleetBody)._spec_from_editor()
+        spec = editor_spec(app.screen.query_one(FleetBody))
         assert spec.roles[WorkerRole.CHAT].tensor_split == (3, 1)
 
 
@@ -455,7 +474,7 @@ async def test_editing_devices_clears_stale_tensor_split(monkeypatch):
     async with app.run_test(size=(140, 44)) as pilot:
         await pilot.pause()
         await _toggle_device(pilot, "#dev-chat-3")  # chat now on CUDA1+2+3
-        spec = app.screen.query_one(FleetBody)._spec_from_editor()
+        spec = editor_spec(app.screen.query_one(FleetBody))
         assert spec.roles[WorkerRole.CHAT].devices == (1, 2, 3)
         assert spec.roles[WorkerRole.CHAT].tensor_split is None
 
@@ -576,8 +595,9 @@ async def test_a_vision_row_edited_above_one_server_is_refused_on_apply(monkeypa
         await pilot.pause()
         body = app.screen.query_one(FleetBody)
         body._edits[WorkerRole.VISION].planned = False
+        body._touched[WorkerRole.VISION] = body._edits[WorkerRole.VISION]
         with pytest.raises(PlacementError, match=r"vision: replicas 2 would put 2 servers"):
-            body._spec_from_editor()
+            body._draft()
 
 
 @pytest.mark.asyncio
@@ -592,7 +612,7 @@ async def test_an_auto_plan_of_two_vision_servers_saves_unedited(monkeypatch):
     app = FleetTestApp()
     async with app.run_test(size=(140, 44)) as pilot:
         await pilot.pause()
-        spec = app.screen.query_one(FleetBody)._spec_from_editor()
+        spec = editor_spec(app.screen.query_one(FleetBody))
         assert spec is not None
         vision = spec.roles[WorkerRole.VISION]
         assert vision.target is RoleTarget.AUTO
@@ -613,7 +633,7 @@ async def test_the_vision_minus_pill_drops_a_server_instead_of_splitting_one(mon
         await pilot.pause()
         app.screen.query_one("#rep-vision-dec", FleetPill).press()
         await pilot.pause()
-        vision = app.screen.query_one(FleetBody)._spec_from_editor().roles[WorkerRole.VISION]
+        vision = editor_spec(app.screen.query_one(FleetBody)).roles[WorkerRole.VISION]
         assert vision.devices == (0,)
         assert vision.replicas == 1
 
@@ -632,7 +652,7 @@ async def test_the_vision_plus_pill_keeps_the_servers_of_an_auto_plan(monkeypatc
         await pilot.pause()
         app.screen.query_one("#rep-vision-inc", FleetPill).press()
         await pilot.pause()
-        vision = app.screen.query_one(FleetBody)._spec_from_editor().roles[WorkerRole.VISION]
+        vision = editor_spec(app.screen.query_one(FleetBody)).roles[WorkerRole.VISION]
         assert vision.target is RoleTarget.AUTO
         assert list(app._notifications) == []
 
@@ -663,7 +683,7 @@ async def test_an_auto_plan_of_one_vision_server_keeps_its_card_in_an_edited_spe
     app = FleetTestApp()
     async with app.run_test(size=(140, 44)) as pilot:
         await pilot.pause()
-        vision = app.screen.query_one(FleetBody)._spec_from_editor().roles[WorkerRole.VISION]
+        vision = editor_spec(app.screen.query_one(FleetBody)).roles[WorkerRole.VISION]
         assert vision.target is not RoleTarget.AUTO
         assert vision.devices == (0,)
 
@@ -681,7 +701,7 @@ async def test_an_auto_plan_of_two_chat_replicas_keeps_both_in_an_edited_spec(mo
     app = FleetTestApp()
     async with app.run_test(size=(140, 44)) as pilot:
         await pilot.pause()
-        chat = app.screen.query_one(FleetBody)._spec_from_editor().roles[WorkerRole.CHAT]
+        chat = editor_spec(app.screen.query_one(FleetBody)).roles[WorkerRole.CHAT]
         assert chat.target is not RoleTarget.AUTO
         assert chat.devices == (0, 1)
         assert chat.replicas == 2
@@ -701,7 +721,7 @@ async def test_the_vision_minus_pill_keeps_the_cards_of_one_split_server(monkeyp
         await pilot.pause()
         app.screen.query_one("#rep-vision-dec", FleetPill).press()
         await pilot.pause()
-        vision = app.screen.query_one(FleetBody)._spec_from_editor().roles[WorkerRole.VISION]
+        vision = editor_spec(app.screen.query_one(FleetBody)).roles[WorkerRole.VISION]
         assert vision.devices == (0, 1)
         assert vision.replicas == 1
 
@@ -744,7 +764,7 @@ async def test_apply_uses_edited_spec(monkeypatch):
     monkeypatch.setattr(fbm, "get_placement", lambda: _make_view())
     calls: list[object] = []
     monkeypatch.setattr(
-        fbm, "set_placement", lambda spec: calls.append(spec) or _make_view(manual=True)
+        fbm, "set_placement", lambda spec, check=None: calls.append(spec) or _make_view(manual=True)
     )
 
     app = FleetTestApp()
@@ -766,7 +786,9 @@ async def test_clear_calls_set_placement_none(monkeypatch):
 
     monkeypatch.setattr(fbm, "get_placement", lambda: _make_view())
     calls: list[object] = []
-    monkeypatch.setattr(fbm, "set_placement", lambda spec: calls.append(spec) or _make_view())
+    monkeypatch.setattr(
+        fbm, "set_placement", lambda spec, check=None: calls.append(spec) or _make_view()
+    )
 
     app = FleetTestApp()
     async with app.run_test(size=(140, 44)) as pilot:
@@ -813,7 +835,7 @@ async def test_apply_error_notifies(monkeypatch):
 
     monkeypatch.setattr(fbm, "get_placement", lambda: _make_view())
 
-    def _oom(spec):  # type: ignore[no-untyped-def]
+    def _oom(spec, check=None):  # type: ignore[no-untyped-def]
         raise PlacementError("oom")
 
     monkeypatch.setattr(fbm, "set_placement", _oom)
@@ -961,7 +983,7 @@ async def test_apply_disables_editor_while_running(monkeypatch):
 
     monkeypatch.setattr(fbm, "get_placement", lambda: _make_view())
     gate = threading.Event()
-    monkeypatch.setattr(fbm, "set_placement", lambda spec: gate.wait() and _make_view())
+    monkeypatch.setattr(fbm, "set_placement", lambda spec, check=None: gate.wait() and _make_view())
 
     app = FleetTestApp()
     async with app.run_test(size=(140, 44)) as pilot:
@@ -986,7 +1008,7 @@ async def test_apply_ignored_while_applying(monkeypatch):
     calls: list[object] = []
     gate = threading.Event()
 
-    def _blocking(spec):  # type: ignore[no-untyped-def]
+    def _blocking(spec, check=None):  # type: ignore[no-untyped-def]
         calls.append(spec)
         gate.wait()
         return _make_view()
@@ -1121,13 +1143,14 @@ async def test_spec_from_editor_returns_none_with_no_edits(monkeypatch):
     async with app.run_test(size=(140, 44)) as pilot:
         await pilot.pause()
         body = app.screen.query_one("FleetBody")
-        assert body._spec_from_editor() is None
+        assert editor_spec(body) is None
 
 
 @pytest.mark.asyncio
 async def test_preview_raises_placement_error_from_spec(monkeypatch):
-    """ctrl+r shows a notification when _spec_from_editor raises PlacementError."""
+    """ctrl+r shows a notification when the draft raises PlacementError."""
     from lilbee.cli.tui.widgets import fleet_body as fbm
+    from lilbee.providers.roles import WorkerRole
 
     monkeypatch.setattr(fbm, "get_placement", lambda: _make_view())
     notes: list[str] = []
@@ -1138,7 +1161,7 @@ async def test_preview_raises_placement_error_from_spec(monkeypatch):
         body = app.screen.query_one("FleetBody")
         monkeypatch.setattr(body, "notify", lambda msg, **k: notes.append(msg))
         await _toggle_device(pilot, "#dev-embed-2")
-        next(iter(body._edits.values())).devices.clear()
+        body._edits[WorkerRole.EMBED].devices.clear()
         await pilot.press("ctrl+r")
         await pilot.pause()
 
@@ -1147,8 +1170,9 @@ async def test_preview_raises_placement_error_from_spec(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_apply_raises_placement_error_from_spec(monkeypatch):
-    """ctrl+s shows a notification when _spec_from_editor raises PlacementError."""
+    """ctrl+s shows a notification when the draft raises PlacementError."""
     from lilbee.cli.tui.widgets import fleet_body as fbm
+    from lilbee.providers.roles import WorkerRole
 
     monkeypatch.setattr(fbm, "get_placement", lambda: _make_view())
     notes: list[str] = []
@@ -1159,7 +1183,7 @@ async def test_apply_raises_placement_error_from_spec(monkeypatch):
         body = app.screen.query_one("FleetBody")
         monkeypatch.setattr(body, "notify", lambda msg, **k: notes.append(msg))
         await _toggle_device(pilot, "#dev-embed-2")
-        next(iter(body._edits.values())).devices.clear()
+        body._edits[WorkerRole.EMBED].devices.clear()
         await pilot.press("ctrl+s")
         await pilot.pause()
 
@@ -1184,7 +1208,7 @@ async def test_preview_placement_error_notifies_the_bracketed_message(monkeypatc
         def _boom() -> object:
             raise PlacementError("device [0] has [bold]red[/bold] free")
 
-        monkeypatch.setattr(body, "_spec_from_editor", _boom)
+        monkeypatch.setattr(body, "_draft", _boom)
         await _toggle_device(pilot, "#dev-embed-2")
         await pilot.press("ctrl+r")
         await pilot.pause()
@@ -1210,7 +1234,7 @@ async def test_apply_placement_error_notifies_the_bracketed_message(monkeypatch)
         def _boom() -> object:
             raise PlacementError("spec for [role] is invalid")
 
-        monkeypatch.setattr(body, "_spec_from_editor", _boom)
+        monkeypatch.setattr(body, "_draft", _boom)
         await _toggle_device(pilot, "#dev-embed-2")
         await pilot.press("ctrl+s")
         await pilot.pause()
@@ -1250,7 +1274,7 @@ async def test_change_placement_error_notifies_the_bracketed_message(monkeypatch
 
     monkeypatch.setattr(fbm, "get_placement", lambda: _make_view())
 
-    def _boom(spec):  # type: ignore[no-untyped-def]
+    def _boom(spec, check=None):  # type: ignore[no-untyped-def]
         raise RuntimeError("apply failed for C:\\models\\[draft].gguf")
 
     monkeypatch.setattr(fbm, "set_placement", _boom)
@@ -1276,7 +1300,7 @@ async def test_clear_ignored_while_applying(monkeypatch):
 
     monkeypatch.setattr(fbm, "get_placement", lambda: _make_view())
     calls: list[object] = []
-    monkeypatch.setattr(fbm, "set_placement", lambda spec: calls.append(spec))
+    monkeypatch.setattr(fbm, "set_placement", lambda spec, check=None: calls.append(spec))
 
     app = FleetTestApp()
     async with app.run_test(size=(140, 44)) as pilot:
@@ -1328,7 +1352,7 @@ async def test_apply_shows_rebuilding_status(monkeypatch):
 
     monkeypatch.setattr(fbm, "get_placement", lambda: _make_view())
     gate = threading.Event()
-    monkeypatch.setattr(fbm, "set_placement", lambda spec: gate.wait() and _make_view())
+    monkeypatch.setattr(fbm, "set_placement", lambda spec, check=None: gate.wait() and _make_view())
 
     app = FleetTestApp()
     async with app.run_test(size=(140, 44)) as pilot:
@@ -1360,7 +1384,7 @@ async def test_reset_shows_rebuilding_then_clears_draft(monkeypatch):
 
     monkeypatch.setattr(fbm, "get_placement", lambda: _make_view())
     gate = threading.Event()
-    monkeypatch.setattr(fbm, "set_placement", lambda spec: gate.wait() and _make_view())
+    monkeypatch.setattr(fbm, "set_placement", lambda spec, check=None: gate.wait() and _make_view())
 
     app = FleetTestApp()
     async with app.run_test(size=(140, 44)) as pilot:
@@ -1394,7 +1418,7 @@ async def test_failed_change_restores_live_view(monkeypatch):
 
     monkeypatch.setattr(fbm, "get_placement", lambda: _make_view())
 
-    def _oom(spec):  # type: ignore[no-untyped-def]
+    def _oom(spec, check=None):  # type: ignore[no-untyped-def]
         raise PlacementError("oom")
 
     monkeypatch.setattr(fbm, "set_placement", _oom)
@@ -1424,7 +1448,7 @@ async def test_reload_read_error_after_a_failed_change_keeps_the_change_error(mo
     from lilbee.cli.tui.widgets import fleet_body as fbm
     from lilbee.cli.tui.widgets.fleet_body import FleetBody
 
-    def _fail(spec):  # type: ignore[no-untyped-def]
+    def _fail(spec, check=None):  # type: ignore[no-untyped-def]
         raise RuntimeError("apply failed")
 
     monkeypatch.setattr(fbm, "set_placement", _fail)
@@ -1466,7 +1490,7 @@ async def test_spec_from_editor_errors_on_empty_devices(monkeypatch):
         body = app.screen.query_one("FleetBody")
         next(iter(body._edits.values())).devices.clear()
         with pytest.raises(PlacementError, match="at least one GPU"):
-            body._spec_from_editor()
+            editor_spec(body)
 
 
 @pytest.mark.parametrize(
@@ -2047,7 +2071,9 @@ async def test_a_refused_spec_applies_unedited_and_applies_a_correction(monkeypa
 
     monkeypatch.setattr(fbm, "get_placement", _refused_view)
     calls: list[object] = []
-    monkeypatch.setattr(fbm, "set_placement", lambda spec: calls.append(spec) or _refused_view())
+    monkeypatch.setattr(
+        fbm, "set_placement", lambda spec, check=None: calls.append(spec) or _refused_view()
+    )
     app = FleetTestApp()
     async with app.run_test(size=(140, 44)) as pilot:
         await pilot.pause()
@@ -2092,7 +2118,7 @@ async def test_the_screen_shows_the_saved_placement_and_each_missing_engine(
     from tests._async_wait import wait_until
 
     monkeypatch.setattr(cfg, "data_root", tmp_path)
-    monkeypatch.setattr(cfg, "placement", '{"chat": {"devices": [0]}}')
+    settings.update_values(tmp_path, {"placement": '{"chat": {"devices": [0]}}'})
     monkeypatch.setattr("lilbee.app.engine_choice.installed_engines", dict)
     monkeypatch.setattr(app_placement, "peek_services", lambda: None)
     # The stats tick would also settle the panel after a second; stop it so that
@@ -2191,18 +2217,17 @@ async def test_a_refused_spec_with_an_engine_keeps_a_row_for_a_role_the_plan_lac
     from lilbee.cli.tui.widgets import fleet_body as fbm
     from lilbee.cli.tui.widgets.fleet_body import FleetBody
     from lilbee.providers.roles import RoleTarget, WorkerRole
-    from tests._async_wait import wait_until
+    from tests._async_wait import wait_for_widget
 
     monkeypatch.setattr(fbm, "get_placement", _refused_view)
     app = FleetTestApp()
     async with app.run_test(size=(140, 44)) as pilot:
         body = app.screen.query_one(FleetBody)
-        assert await wait_until(pilot, lambda: WorkerRole.CHAT in body._edits)
+        await wait_for_widget(pilot, app, "#tgt-chat-cpu")
         chat = body._edits[WorkerRole.CHAT]
         assert chat.model == ""
         assert chat.target == RoleTarget.GPU
         assert chat.devices == {1}
-        assert body.query_one("#tgt-chat-cpu")
         assert body.query_one("#tgt-chat-auto")
 
 
@@ -2232,19 +2257,18 @@ async def test_a_refused_spec_with_an_engine_and_nothing_placed_keeps_the_saved_
     from lilbee.cli.tui.widgets import fleet_body as fbm
     from lilbee.cli.tui.widgets.fleet_body import FleetBody
     from lilbee.providers.roles import RoleTarget, WorkerRole
-    from tests._async_wait import wait_until
+    from tests._async_wait import wait_for_widget
 
     monkeypatch.setattr(fbm, "get_placement", _refused_nothing_placed_view)
     app = FleetTestApp()
     async with app.run_test(size=(140, 44)) as pilot:
         body = app.screen.query_one(FleetBody)
-        assert await wait_until(pilot, lambda: WorkerRole.CHAT in body._edits)
+        await wait_for_widget(pilot, app, "#tgt-chat-cpu")
         assert set(body._edits) == {WorkerRole.CHAT, WorkerRole.EMBED, WorkerRole.VISION}
         chat = body._edits[WorkerRole.CHAT]
         assert chat.target == RoleTarget.GPU
         assert chat.devices == {1}
         assert body._edits[WorkerRole.EMBED].target == RoleTarget.CPU
-        assert body.query_one("#tgt-chat-cpu")
         assert body.query_one("#tgt-chat-auto")
 
 
@@ -2328,7 +2352,7 @@ async def test_a_clear_the_planner_cannot_read_names_the_models_still_running(mo
             raise RuntimeError("the plan cannot be read") from None
 
     monkeypatch.setattr(fbm, "get_placement", _read)
-    monkeypatch.setattr(fbm, "set_placement", lambda spec: returned)
+    monkeypatch.setattr(fbm, "set_placement", lambda spec, check=None: returned)
     monkeypatch.setattr(fbm, "wait_chat_ready", lambda: None)
     notes: list[str] = []
 
@@ -2435,7 +2459,7 @@ async def test_a_plan_that_nobody_changed_sends_no_spec(monkeypatch, runs_on, ke
     monkeypatch.setattr(fbm, "get_placement", lambda: view)
     monkeypatch.setattr(fbm, "wait_chat_ready", lambda: None)
     calls: list[object] = []
-    monkeypatch.setattr(fbm, call, lambda spec: calls.append(spec) or view)
+    monkeypatch.setattr(fbm, call, lambda spec, check=None: calls.append(spec) or view)
 
     app = FleetTestApp()
     async with app.run_test(size=(140, 44)) as pilot:
@@ -2492,7 +2516,9 @@ async def test_the_cpu_choice_on_a_host_with_no_gpu_is_sent(monkeypatch, key, ca
         "preview_placement": app_placement.preview_placement,
         "set_placement": app_placement.set_placement,
     }[call]
-    monkeypatch.setattr(fbm, call, lambda spec: sent.append(spec.to_json()) or real(spec))
+    monkeypatch.setattr(
+        fbm, call, lambda spec, *check: sent.append(spec.to_json()) or real(spec, *check)
+    )
 
     app = FleetTestApp()
     async with app.run_test(size=(140, 44)) as pilot:
@@ -2553,7 +2579,7 @@ async def test_an_undone_choice_on_a_row_with_no_card_goes_back_to_the_planner(
     monkeypatch.setattr(fbm, "get_placement", lambda: view)
     monkeypatch.setattr(fbm, "wait_chat_ready", lambda: None)
     calls: list[object] = []
-    monkeypatch.setattr(fbm, call, lambda spec: calls.append(spec) or view)
+    monkeypatch.setattr(fbm, call, lambda spec, check=None: calls.append(spec) or view)
 
     app = FleetTestApp()
     async with app.run_test(size=(140, 44)) as pilot:
@@ -2581,7 +2607,7 @@ async def test_replicas_left_over_from_the_cpu_choice_step_down_on_a_row_with_no
     monkeypatch.setattr(fbm, "get_placement", lambda: view)
     monkeypatch.setattr(fbm, "wait_chat_ready", lambda: None)
     calls: list[object] = []
-    monkeypatch.setattr(fbm, "set_placement", lambda spec: calls.append(spec) or view)
+    monkeypatch.setattr(fbm, "set_placement", lambda spec, check=None: calls.append(spec) or view)
 
     app = FleetTestApp()
     async with app.run_test(size=(140, 44)) as pilot:
@@ -2617,7 +2643,7 @@ async def test_a_saved_cpu_choice_turned_off_goes_back_to_the_planner(monkeypatc
     monkeypatch.setattr(fbm, "get_placement", lambda: view)
     monkeypatch.setattr(fbm, "wait_chat_ready", lambda: None)
     calls: list[object] = []
-    monkeypatch.setattr(fbm, "set_placement", lambda spec: calls.append(spec) or view)
+    monkeypatch.setattr(fbm, "set_placement", lambda spec, check=None: calls.append(spec) or view)
 
     app = FleetTestApp()
     async with app.run_test(size=(140, 44)) as pilot:
@@ -2644,7 +2670,7 @@ async def test_a_card_picked_on_a_row_with_no_card_stays_after_minus_at_one(monk
     monkeypatch.setattr(fbm, "get_placement", lambda: view)
     monkeypatch.setattr(fbm, "wait_chat_ready", lambda: None)
     calls: list[object] = []
-    monkeypatch.setattr(fbm, "set_placement", lambda spec: calls.append(spec) or view)
+    monkeypatch.setattr(fbm, "set_placement", lambda spec, check=None: calls.append(spec) or view)
 
     app = FleetTestApp()
     async with app.run_test(size=(140, 44)) as pilot:
@@ -2673,7 +2699,7 @@ async def test_plus_on_a_row_with_no_card_does_not_send_the_automatic_plan(monke
     monkeypatch.setattr(fbm, "get_placement", lambda: view)
     monkeypatch.setattr(fbm, "wait_chat_ready", lambda: None)
     calls: list[object] = []
-    monkeypatch.setattr(fbm, "set_placement", lambda spec: calls.append(spec) or view)
+    monkeypatch.setattr(fbm, "set_placement", lambda spec, check=None: calls.append(spec) or view)
 
     app = FleetTestApp()
     async with app.run_test(size=(140, 44)) as pilot:
@@ -2712,7 +2738,7 @@ def _record_calls(monkeypatch, view):  # type: ignore[no-untyped-def]
 
     calls: list[str | None] = []
 
-    def _call(spec):  # type: ignore[no-untyped-def]
+    def _call(spec, check=None):  # type: ignore[no-untyped-def]
         calls.append(spec.to_json() if spec else None)
         return view
 

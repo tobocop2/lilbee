@@ -24,7 +24,7 @@ from mcp.shared.exceptions import MCPError
 import lilbee.app.services as svc_mod
 from conftest import clean_env
 from lilbee.core.config import cfg
-from lilbee.core.config.enums import OcrMode, SettingSource
+from lilbee.core.config.enums import OcrMode, SettingCaller, SettingSource
 from lilbee.core.config.resolve import builtin_value, read_layers, resolve
 from lilbee.crawler.models import CrawlLogin
 from lilbee.crawler.task import get_task
@@ -170,7 +170,7 @@ class TestSearch:
         assert "vector" not in results[0]
         assert results[0]["distance"] == 0.3
         mock_svc.searcher.search_report.assert_called_once_with(
-            "test query", top_k=3, chunk_type=None
+            "test query", top_k=3, chunk_type=None, cancel=None
         )
 
     def test_empty_results(self, mock_svc):
@@ -196,17 +196,23 @@ class TestSearch:
     def test_scope_wiki_filters_to_wiki_chunks(self, mock_svc):
         mock_svc.searcher.search_report.return_value = SearchReport([])
         search("q", top_k=3, scope="wiki")
-        mock_svc.searcher.search_report.assert_called_once_with("q", top_k=3, chunk_type="wiki")
+        mock_svc.searcher.search_report.assert_called_once_with(
+            "q", top_k=3, chunk_type="wiki", cancel=None
+        )
 
     def test_scope_raw_filters_to_raw_chunks(self, mock_svc):
         mock_svc.searcher.search_report.return_value = SearchReport([])
         search("q", top_k=3, scope="raw")
-        mock_svc.searcher.search_report.assert_called_once_with("q", top_k=3, chunk_type="raw")
+        mock_svc.searcher.search_report.assert_called_once_with(
+            "q", top_k=3, chunk_type="raw", cancel=None
+        )
 
     def test_scope_both_means_no_filter(self, mock_svc):
         mock_svc.searcher.search_report.return_value = SearchReport([])
         search("q", top_k=3, scope="both")
-        mock_svc.searcher.search_report.assert_called_once_with("q", top_k=3, chunk_type=None)
+        mock_svc.searcher.search_report.assert_called_once_with(
+            "q", top_k=3, chunk_type=None, cancel=None
+        )
 
     def test_invalid_scope_falls_back_to_both(self, mock_svc, caplog):
         """Smaller models echo prose like 'indexed docs' back as scope; we
@@ -315,7 +321,9 @@ class TestSearch:
         cfg.top_k = 15
         mock_svc.searcher.search_report.return_value = SearchReport([])
         search("test")
-        mock_svc.searcher.search_report.assert_called_once_with("test", top_k=15, chunk_type=None)
+        mock_svc.searcher.search_report.assert_called_once_with(
+            "test", top_k=15, chunk_type=None, cancel=None
+        )
 
     def test_keeps_hybrid_results_without_distance(self, mock_svc):
         """Hybrid/RRF results with distance=None are not filtered."""
@@ -1655,7 +1663,7 @@ class TestLoggedServicesBuildSignal:
 
 
 _BUILD_DRIVER = """
-import ctypes, functools, importlib, operator, sys, time
+import ctypes, functools, importlib, linecache, operator, signal, sys, threading, time
 MODE, COMMAND = sys.argv[1], sys.argv[2]
 server = importlib.import_module(f"lilbee.{COMMAND}_server")
 def build():
@@ -1663,16 +1671,42 @@ def build():
     sys.stderr.flush()
     if MODE == "fail":
         raise RuntimeError("no model installed")
-    if MODE != "sleep":
+    if MODE.startswith("watch-"):
+        return
+    if MODE.isdigit():
         # The signal lands just before a blocking call of the load. The C raise does not
         # run Python's handler (os.kill does), and no bytecode runs before the sleep.
         send = functools.partial(ctypes.CDLL(None)["raise"], int(MODE))
         list(map(operator.call, [send, functools.partial(time.sleep, 120)]))
     time.sleep(120)
+def at_the_reacquire(frame, event, arg):
+    # The signal lands in the main thread as the build worker's start takes its lock back.
+    line = linecache.getline(frame.f_code.co_filename, frame.f_lineno)
+    if event == "line" and "_acquire_restore(saved_state)" in line:
+        sys.settrace(None)
+        sys.stderr.write("IN-THE-START\\n")
+        signal.raise_signal(int(MODE.removeprefix("start-")))
+    return at_the_reacquire
+def before_the_watch(frame, event, arg):
+    # The signal lands before the stop watch's thread start is held.
+    if frame.f_code.co_name == "start_thread" and frame.f_locals["thread"].name == "stop-watch":
+        sys.settrace(None)
+        sys.stderr.write("BEFORE-THE-WATCH\\n")
+        signal.raise_signal(int(MODE.removeprefix("watch-")))
+def trace(frame, event, arg):
+    if frame.f_code is threading.Condition.wait.__code__:
+        start = frame.f_back.f_back
+        if start is not None and start.f_code is threading.Thread.start.__code__:
+            if start.f_locals["self"].name == "lilbee-signalable":
+                return at_the_reacquire
 server.get_services = build
 server.fill_empty_chat_model = lambda: []
 sys.argv = ["lilbee", COMMAND]
 from lilbee.runtime.launcher import main
+if MODE.startswith("start-"):
+    sys.settrace(trace)
+if MODE.startswith("watch-"):
+    sys.settrace(before_the_watch)
 main()
 """
 
@@ -1705,7 +1739,7 @@ class TestMcpProcessBuild:
     def test_a_failed_build_exits_one_with_one_plain_line(self, tmp_path):
         server = self._start(tmp_path, "fail")
         out, err = server.communicate(timeout=_STOP_TIMEOUT_S)
-        assert server.returncode == 1
+        assert server.returncode == 1, err.decode()
         assert out == b""
         text = err.decode()
         assert "lilbee: the MCP server failed: no model installed" in text
@@ -1725,7 +1759,7 @@ class TestMcpProcessBuild:
             if server.poll() is None:
                 server.kill()
                 server.wait()
-        assert server.returncode == 128 + sig
+        assert server.returncode == 128 + sig, err.decode()
         assert err.decode().count("A stop arrived during the services build") == 1
 
     @pytest.mark.parametrize("command", ["mcp", "acp"])
@@ -1740,8 +1774,40 @@ class TestMcpProcessBuild:
             if server.poll() is None:
                 server.kill()
                 server.wait()
-        assert server.returncode == 128 + sig
+        assert server.returncode == 128 + sig, err.decode()
         assert err.decode().count("A stop arrived during the services build") == 1
+
+    @pytest.mark.parametrize("command", ["mcp", "acp"])
+    @pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM], ids=["sigint", "sigterm"])
+    def test_a_stop_during_the_start_of_the_build_worker_ends_the_server(
+        self, tmp_path, sig, command
+    ):
+        server = self._start(tmp_path, f"start-{int(sig)}", command)
+        try:
+            _, err = server.communicate(timeout=_BUILD_STOP_TIMEOUT_S)
+        finally:
+            if server.poll() is None:
+                server.kill()
+                server.wait()
+        assert "IN-THE-START" in err.decode(), err.decode()
+        assert server.returncode == 128 + sig, err.decode()
+        assert "Traceback" not in err.decode()
+        assert err.decode().count("A stop arrived during the services build") == 1
+
+    @pytest.mark.parametrize("command", ["mcp", "acp"])
+    @pytest.mark.parametrize("name", ["SIGINT", "SIGTERM", "SIGHUP"])
+    def test_a_stop_before_the_stop_watch_starts_ends_the_server(self, tmp_path, name, command):
+        sig = getattr(signal, name)
+        server = self._start(tmp_path, f"watch-{int(sig)}", command)
+        try:
+            _, err = server.communicate(timeout=_BUILD_STOP_TIMEOUT_S)
+        finally:
+            if server.poll() is None:
+                server.kill()
+                server.wait()
+        assert "BEFORE-THE-WATCH" in err.decode(), err.decode()
+        assert server.returncode == 128 + sig, err.decode()
+        assert "Traceback" not in err.decode()
 
 
 class TestAddWithUrls:
@@ -3203,15 +3269,17 @@ class TestSettingsMcp:
     @pytest.mark.parametrize("key", ["ollama_base_url", "lm_studio_base_url"])
     def test_settings_set_refuses_a_server_address_without_its_credentials(self, isolated_env, key):
         cfg.data_root = isolated_env
+        before = getattr(cfg, key)
         result = settings_set({key: "http://user:s3cret@ollama:abc"})
         assert "s3cret" not in result["error"]
-        assert result["error"].count(key) == 1
+        assert result["error"].startswith(f"'{key}' ")
+        assert getattr(cfg, key) == before
 
-    def test_settings_set_stores_browser_launch_flags(self, isolated_env):
+    def test_settings_set_stores_every_item_of_a_list(self, isolated_env):
         cfg.data_root = isolated_env
-        result = settings_set({"crawl_browser_extra_args": ["--lang=fr", "--mute-audio"]})
-        assert result["updated"] == ["crawl_browser_extra_args"]
-        assert cfg.crawl_browser_extra_args == ["--lang=fr", "--mute-audio"]
+        result = settings_set({"crawl_exclude_patterns": ["/tag/", "/page/"]})
+        assert result["updated"] == ["crawl_exclude_patterns"]
+        assert cfg.crawl_exclude_patterns == ["/tag/", "/page/"]
 
     def test_settings_set_stores_the_crawl_user_agent(self, isolated_env):
         cfg.data_root = isolated_env
@@ -3261,11 +3329,13 @@ class TestSettingsMcp:
         assert "crawl_user_agent" in result["error"]
         assert cfg.crawl_user_agent == before
 
-    def test_settings_set_stores_a_flag_crawlberg_refuses(self, isolated_env):
+    @pytest.mark.parametrize("flag", ["--lang=fr", "--user-data-dir=/tmp/profile"])
+    def test_settings_set_refuses_every_browser_launch_flag(self, isolated_env, flag):
         cfg.data_root = isolated_env
-        result = settings_set({"crawl_browser_extra_args": ["--user-data-dir=/tmp/profile"]})
-        assert result["updated"] == ["crawl_browser_extra_args"]
-        assert cfg.crawl_browser_extra_args == ["--user-data-dir=/tmp/profile"]
+        before = list(cfg.crawl_browser_extra_args)
+        result = settings_set({"crawl_browser_extra_args": [flag]})
+        assert "'crawl_browser_extra_args' cannot be changed from here" in result["error"]
+        assert cfg.crawl_browser_extra_args == before
 
     def test_settings_set_blank_optional_number_clears_it(self, isolated_env):
         """A blank over MCP reaches Config as unset, and the file drops the entry."""
@@ -3664,7 +3734,7 @@ class TestSettingsMcp:
             ),
             pytest.raises(OSError, match="disk full"),
         ):
-            apply_settings_update({"top_k": 11})
+            apply_settings_update({"top_k": 11}, caller=SettingCaller.HOST)
         assert cfg.top_k == 5
 
     def test_settings_reset_clears_nullable_with_none_default(self, isolated_env):
@@ -4430,8 +4500,8 @@ def dataset_store(tmp_path):
 
 class TestExportDataset:
     def test_writes_file(self, dataset_store, tmp_path):
-        out = tmp_path / "pages.parquet"
-        result = export_dataset(str(out))
+        out = tmp_path / "exports" / "pages.parquet"
+        result = export_dataset(out.name)
         assert result == {
             "command": "export",
             "format": "parquet",
@@ -4442,14 +4512,14 @@ class TestExportDataset:
         assert out.exists()
 
     def test_error_envelope(self, dataset_store, tmp_path):
-        result = export_dataset(str(tmp_path / "pages.parquet"), source="missing.pdf")
+        result = export_dataset("pages.parquet", source="missing.pdf")
         assert "Source not found" in result["error"]
 
     def test_an_unwritable_path_is_an_error_envelope(self, dataset_store, tmp_path):
-        blocker = tmp_path / "blocker"
+        blocker = tmp_path / "exports"
         blocker.write_text("a file, not a folder", encoding="utf-8")
-        result = export_dataset(str(blocker / "pages.parquet"))
-        assert result["error"]
+        result = export_dataset("pages.parquet")
+        assert str(blocker) in result["error"]
 
 
 class _ProgressStubEmbedder:
@@ -4477,8 +4547,8 @@ class _RaisingEmbedder:
 
 class TestImportDataset:
     async def test_round_trip(self, dataset_store, tmp_path):
-        out = tmp_path / "pages.jsonl"
-        assert "error" not in export_dataset(str(out))
+        out = tmp_path / "exports" / "pages.jsonl"
+        assert "error" not in export_dataset(out.name)
         result = await import_dataset(str(out))
         assert result["command"] == "import"
         assert result["sources"] == ["doc.pdf"]
@@ -4513,8 +4583,8 @@ class TestImportDataset:
     async def test_reports_embed_progress_with_ctx(self, dataset_store, tmp_path):
         from tests.conftest import make_mock_services
 
-        out = tmp_path / "pages.jsonl"
-        assert "error" not in export_dataset(str(out))
+        out = tmp_path / "exports" / "pages.jsonl"
+        assert "error" not in export_dataset(out.name)
         svc_mod.set_services(
             make_mock_services(store=dataset_store, embedder=_ProgressStubEmbedder())
         )
@@ -4534,8 +4604,8 @@ class TestImportDataset:
     async def test_no_ctx_skips_progress(self, dataset_store, tmp_path):
         from tests.conftest import make_mock_services
 
-        out = tmp_path / "pages.jsonl"
-        assert "error" not in export_dataset(str(out))
+        out = tmp_path / "exports" / "pages.jsonl"
+        assert "error" not in export_dataset(out.name)
         svc_mod.set_services(
             make_mock_services(store=dataset_store, embedder=_ProgressStubEmbedder())
         )
@@ -4555,8 +4625,8 @@ class TestImportDataset:
     ):
         from tests.conftest import make_mock_services
 
-        out = tmp_path / "pages.jsonl"
-        assert "error" not in export_dataset(str(out))
+        out = tmp_path / "exports" / "pages.jsonl"
+        assert "error" not in export_dataset(out.name)
         svc_mod.set_services(
             make_mock_services(store=dataset_store, embedder=_RaisingEmbedder(failure))
         )

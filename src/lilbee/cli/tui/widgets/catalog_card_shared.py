@@ -25,6 +25,8 @@ from lilbee.cli.tui.widgets.catalog_theme import MIDDLE_DOT, TASK_COLORS
 from lilbee.runtime.hardware import FitChip, FitLevel
 
 _NAME_MAX_CHARS = 28
+# Columns the info mark and the blank before it take on a card's first line.
+INFO_MARK_WIDTH = 2
 _ELLIPSIS = "…"
 
 # Pill background per fit level, shared by the grid card and the detail drawer.
@@ -93,11 +95,11 @@ def _compat_pill(compat: ModelCompat) -> Content | None:
     return pill(label, "$panel", "$text-muted")
 
 
-def _truncate_name(name: str) -> str:
-    """Return *name* shortened to ``_NAME_MAX_CHARS`` with an ellipsis tail."""
-    if len(name) <= _NAME_MAX_CHARS:
+def _truncate_name(name: str, limit: int = _NAME_MAX_CHARS) -> str:
+    """Return *name* shortened to *limit* characters with an ellipsis tail."""
+    if len(name) <= limit:
         return name
-    return name[: _NAME_MAX_CHARS - 1].rstrip() + _ELLIPSIS
+    return name[: limit - 1].rstrip() + _ELLIPSIS
 
 
 def _key_status_pill(status: KeyStatus) -> Content:
@@ -141,9 +143,10 @@ def _local_card_lines(
     blank line (fixed-height card) while the wizard card omits the slot
     (auto-height). *body_width* selects the grid presentation: the compact fit
     pill and the inline size-variant strip, both sized to the card column.
+    *selected* is true for the card with the cursor or the mouse on it.
     """
     bg = TASK_COLORS.get(row.task, "$primary")
-    name = Content.styled(_truncate_name(row.name), "bold")
+    name = _card_name(row.name, body_width)
     # Two pill rows so wide secondary chips (fit + 'unsupported') don't push
     # the card border out of alignment on narrow grid columns.
     primary_pills: list[Content] = []
@@ -185,11 +188,21 @@ def _local_card_lines(
     else:
         status = Content.styled(msg.CATALOG_LISTED_CARD, "$text-muted")
 
-    hint: Content | None = None
-    if selected:
-        hint_text = msg.INSTALLED_CARD_HINT if row.installed else msg.SETUP_CARD_HINT
-        hint = Content.styled(hint_text, "$text-muted 40% italic")
+    hint = _card_hint(row.installed) if selected else None
     return [name, primary_line, secondary_line, specs, status, hint]
+
+
+def _card_name(name: str, body_width: int | None) -> Content:
+    """The first line of a card; the info mark's columns stay free, so the name never moves."""
+    limit = _NAME_MAX_CHARS
+    if body_width is not None:
+        limit = min(limit, body_width - INFO_MARK_WIDTH)
+    return Content.styled(_truncate_name(name, limit), "bold")
+
+
+def _card_hint(installed: bool) -> Content:
+    text = msg.CATALOG_INSTALLED_INFO_HINT if installed else msg.CATALOG_INFO_HINT
+    return Content.styled(text, "$text-muted 40% italic")
 
 
 def _build_size_variant_strip(variants: list[SizeVariant], width: int) -> Content:

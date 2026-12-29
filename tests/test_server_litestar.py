@@ -232,7 +232,7 @@ class TestSearchRoute:
         resp = client.get("/api/search", params={"q": "hello", "top_k": "3"})
         assert resp.status_code == 200
         assert resp.json() == []
-        mock_search.assert_awaited_once_with("hello", top_k=3, chunk_type=None)
+        mock_search.assert_awaited_once_with("hello", top_k=3, chunk_type=None, cancel=mock.ANY)
 
     @mock.patch(
         "lilbee.server.handlers.search",
@@ -252,7 +252,7 @@ class TestSearchRoute:
     def test_omitted_top_k_forwarded_as_none(self, mock_search, client):
         """The route carries no hardcoded default; the handler resolves an omitted top_k."""
         client.get("/api/search", params={"q": "x"})
-        mock_search.assert_awaited_once_with("x", top_k=None, chunk_type=None)
+        mock_search.assert_awaited_once_with("x", top_k=None, chunk_type=None, cancel=mock.ANY)
 
     def test_omitted_top_k_uses_configured_value_end_to_end(self, client):
         """The real route and handler resolve an omitted top_k from cfg, not a hardcoded default."""
@@ -267,7 +267,9 @@ class TestSearchRoute:
         try:
             resp = client.get("/api/search", params={"q": "x"})
             assert resp.status_code == 200
-            searcher.search_report.assert_called_once_with("x", top_k=7, chunk_type=None)
+            searcher.search_report.assert_called_once_with(
+                "x", top_k=7, chunk_type=None, cancel=mock.ANY
+            )
         finally:
             set_services(None)
 
@@ -1396,6 +1398,15 @@ class TestModelsShowRoute:
         assert resp.status_code == 200
         assert resp.json()["parameters"] == "temp 0.7"
 
+    @pytest.mark.parametrize(
+        ("body", "part"), [({}, None), ({"description_part": 2}, 2)], ids=["none", "second"]
+    )
+    @mock.patch("lilbee.server.handlers.models_show", new_callable=AsyncMock, return_value={})
+    def test_passes_the_description_part_on(self, mock_show, client, body, part):
+        resp = client.post("/api/models/show", json={"model": "test", **body})
+        assert resp.status_code == 200
+        mock_show.assert_awaited_once_with(model="test", description_part=part)
+
 
 class TestModelsDeleteRoute:
     @mock.patch(
@@ -1542,9 +1553,12 @@ class TestConfigSchemaRoute:
         from lilbee.config_meta import REINDEX_FIELDS, WRITABLE_CONFIG_FIELDS
 
         entries = self._by_key(client)
+        # A person sets these two at the computer that runs lilbee.
+        host_only = {"llama_server_path", "crawl_browser_extra_args"}
+        assert host_only <= set(entries) & set(WRITABLE_CONFIG_FIELDS)
         assert {key for key, entry in entries.items() if entry["writable"]} == {
             key for key in entries if key in WRITABLE_CONFIG_FIELDS
-        }
+        } - host_only
         assert {key for key, entry in entries.items() if entry["reindex_required"]} == {
             key for key in entries if key in REINDEX_FIELDS
         }
@@ -1666,11 +1680,12 @@ class TestConfigUpdateRoute:
         resp = client.patch("/api/config", json={"top_k": "many"})
         assert (resp.status_code, cfg.top_k) == (400, before)
 
-    def test_crawl_browser_extra_args_stores_a_flag_crawlberg_refuses(self, client):
-        resp = client.patch("/api/config", json={"crawl_browser_extra_args": ["--headless=new"]})
-        assert resp.status_code == 200
-        assert resp.json()["updated"] == ["crawl_browser_extra_args"]
-        assert cfg.crawl_browser_extra_args == ["--headless=new"]
+    @pytest.mark.parametrize("flag", ["--lang=fr", "--headless=new"])
+    def test_every_browser_launch_flag_is_refused(self, client, flag):
+        before = list(cfg.crawl_browser_extra_args)
+        resp = client.patch("/api/config", json={"crawl_browser_extra_args": [flag]})
+        assert (resp.status_code, cfg.crawl_browser_extra_args) == (400, before)
+        assert "'crawl_browser_extra_args' cannot be changed from here" in resp.json()["detail"]
 
     def test_crawl_user_agent_is_stored(self, client):
         resp = client.patch("/api/config", json={"crawl_user_agent": "Probe/1.0"})
@@ -1748,17 +1763,17 @@ class TestConfigUpdateRoute:
         resp = client.patch("/api/config", json={name: "http://user:s3cret@ollama:abc"})
         assert resp.status_code == 400
         assert "s3cret" not in resp.text
-        assert name in resp.text
+        assert resp.text.count(name) == 1
 
     def test_a_local_server_address_with_a_port_is_accepted(self, client):
         resp = client.patch("/api/config", json={"ollama_base_url": "http://my-host:9000"})
         assert (resp.status_code, cfg.ollama_base_url) == (200, "http://my-host:9000")
 
-    def test_crawl_browser_extra_args_accepts_launch_flags(self, client):
-        resp = client.patch("/api/config", json={"crawl_browser_extra_args": ["--lang=fr"]})
+    def test_a_list_setting_stores_every_item(self, client):
+        resp = client.patch("/api/config", json={"crawl_exclude_patterns": ["/tag/", "/page/"]})
         assert resp.status_code == 200
-        assert resp.json()["updated"] == ["crawl_browser_extra_args"]
-        assert cfg.crawl_browser_extra_args == ["--lang=fr"]
+        assert resp.json()["updated"] == ["crawl_exclude_patterns"]
+        assert cfg.crawl_exclude_patterns == ["/tag/", "/page/"]
 
     def test_crawl_exclude_patterns_accepts_valid_regex(self, client):
         resp = client.patch(

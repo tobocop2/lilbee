@@ -18,12 +18,14 @@ import threading
 import time
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from functools import partial
 from pathlib import Path
 from typing import IO, Any
 
 import httpx
 import tomli_w
 
+from lilbee.cli.tui import messages as msg
 from lilbee.runtime.progress.types import SseErrorCode
 from tests.e2e.cells import CellPathName, expand, provision_plan
 from tests.e2e.engine_matrix import HOSTS, HostKind
@@ -74,6 +76,18 @@ SMALL_DISK_TOKEN = "{small_disk}"
 # In a key of a TUI step: the corpus folder.
 CORPUS_TOKEN = "{corpus}"
 SMALL_DISK_MAX_FREE = 300 * 1024 * 1024
+# Each one changes the colour or the width of the text that a command writes to a pipe.
+OUTPUT_STYLE_ENV = frozenset(
+    {
+        NO_COLOR,
+        "COLUMNS",
+        "FORCE_COLOR",
+        "GITHUB_ACTIONS",
+        "PY_COLORS",
+        "TERMINAL_WIDTH",
+        "TTY_COMPATIBLE",
+    }
+)
 TUI_ENV_KEYS = (
     "PATH",
     "HOME",
@@ -104,6 +118,22 @@ TUI_ENV_KEYS = (
     "TMP",
     "USERNAME",
 )
+# What the TUI draws while a view is still being filled or its engine still loads.
+LOADING_TEXTS = (
+    msg.CATALOG_LOADING,
+    msg.CATALOG_LIST_LOADING_MORE,
+    msg.CATALOG_GRID_LOADING_MORE,
+    msg.STATUS_LOADING,
+    msg.MODEL_INFO_DESCRIPTION_LOADING,
+    msg.CHAT_INPUT_RELOADING,
+    msg.CHAT_INPUT_ENGINE_LOADING,
+    msg.ENGINE_ALMOST_READY,
+    msg.TASKBAR_WARM_LOADING,
+    msg.SYNC_ENGINE_LOAD,
+    msg.IMPORT_STATUS_LOADING,
+)
+# The fixed end of each text, after the spinner frame or the count.
+LOADING_MARKS = tuple(text.rpartition("}")[2].strip() for text in LOADING_TEXTS)
 RAW_REPR = re.compile(r"<[\w.]+ object at ")
 GUARDS = {
     "the word None": re.compile(r"\bNone\b"),
@@ -311,9 +341,10 @@ def _poll(watch: Watch) -> str:
 def process_env(data: Path) -> dict[str, str]:
     """The environment of a CLI process: the parent's, with the data folder.
 
-    NO_COLOR stays unset: the TUI crashes at start with it (#2084).
+    No variable of OUTPUT_STYLE_ENV reaches a command from the parent, so its text is plain on
+    every machine.
     """
-    kept = {key: value for key, value in os.environ.items() if key != NO_COLOR}
+    kept = {key: value for key, value in os.environ.items() if key not in OUTPUT_STYLE_ENV}
     return {**kept, DATA_ENV: str(data)}
 
 
@@ -527,6 +558,57 @@ def screen_problems(step: Step, screen: str) -> list[str]:
     return problems
 
 
+def loading_problem(step: Step, screen: str) -> str:
+    """The loading mark on the screen that the step does not ask for, as a problem."""
+    asked = (step.wait_for, *step.screen_contains)
+    for mark in LOADING_MARKS:
+        if mark in screen and not any(mark in text for text in asked):
+            return f"{mark!r} is still on the screen"
+    return ""
+
+
+def evidence_problem(step: Step, before: str, screen: str) -> str:
+    """What keeps a screen from showing the effect of a step's keys; empty once it does.
+
+    `before` is the screen that the keys were sent to. The screens between several keys belong
+    to the step, so such a step also waits for all of its expectations.
+
+    Accepted limits: a text that leaves by its own timer counts as gone through the keys, an
+    error that shows after the settled screen is not seen by its step, and a screen that is
+    slower than the timeout fails a step that is right.
+    """
+    if loading := loading_problem(step, screen):
+        return loading
+    if step.until_gone and step.until_gone in screen:
+        return f"{step.until_gone!r} is still on the screen"
+    # A text that leaves is the change; without one, the awaited text must appear once more.
+    old = before.count(step.wait_for) if step.keys and not step.until_gone else 0
+    if step.wait_for and screen.count(step.wait_for) <= old:
+        return f"{step.wait_for!r} is not on the screen"
+    unmet = screen_problems(step, screen) if len(step.keys) > 1 else []
+    return next(iter(unmet), "")
+
+
+class Flashes:
+    """The guards and forbidden texts that any capture after the keys shows.
+
+    A forbidden text of the screen before the keys counts only once it has left and come back.
+    The loader gives a step with a forbidden text one key, so no capture is between two keys.
+    """
+
+    def __init__(self, step: Step, before: str) -> None:
+        self._forbidden = step.screen_not_contains
+        self._still_old = {text for text in self._forbidden if text in before}
+        self.problems: dict[str, None] = {}
+
+    def watch(self, screen: str) -> None:
+        """Take in one capture."""
+        self._still_old = {text for text in self._still_old if text in screen}
+        shown = [t for t in self._forbidden if t in screen and t not in self._still_old]
+        for problem in [*guard_violations(screen), *(f"screen holds {t!r}" for t in shown)]:
+            self.problems[problem] = None
+
+
 def other_case(step: Step, screen: str) -> str:
     """Why a known-gap step can never pass: the screen holds its text in another case."""
     folded = screen.casefold()
@@ -733,7 +815,7 @@ class Run:
             except StepFailure as exc:
                 self.write(index, "screen.txt", str(exc))
                 raise self.fail(index, [str(exc).splitlines()[0]]) from exc
-        seen = self.tui.screen().count(step.wait_for) if step.keys and step.wait_for else 0
+        before = self.screen_before_keys(index, step)
         self.tui.send(keys)
         if step.exited:
             gone = self.tui.has_exited(step.timeout)
@@ -746,23 +828,38 @@ class Run:
             self.tui.quit()
             self.tui_started = False
             return
+        flashes = Flashes(step, before)
         try:
-            if step.until_gone:
-                self.tui.wait_gone(step.until_gone, step.timeout)
-            screen = (
-                self.tui.wait_for(step.wait_for, step.timeout, seen)
-                if step.wait_for
-                else self.tui.settled_screen(step.timeout)
-            )
+            screen = self.screen_after_keys(step, before, flashes)
         except StepFailure as exc:
             self.write(index, "screen.txt", str(exc))
-            raise self.fail(index, [str(exc).splitlines()[0]]) from exc
+            raise self.fail(index, [str(exc).splitlines()[0], *flashes.problems]) from exc
         self.write(index, "screen.txt", screen)
         self.last_screen = screen
-        problems = screen_problems(step, screen)
+        problems = list(dict.fromkeys([*screen_problems(step, screen), *flashes.problems]))
         self.write(index, "result.json", json.dumps({"problems": problems}))
         if problems:
             raise self.fail(index, problems)
+
+    def screen_before_keys(self, index: int, step: Step) -> str:
+        """The settled screen to type into: no loading mark, and the text that is to leave."""
+        if not step.keys:
+            return self.tui.screen()
+        try:
+            screen = self.tui.wait_until(partial(loading_problem, step), step.timeout)
+        except StepFailure as exc:
+            self.write(index, "screen.txt", str(exc))
+            raise self.fail(index, [f"before the keys, {str(exc).splitlines()[0]}"]) from exc
+        if step.until_gone and step.until_gone not in screen:
+            self.write(index, "screen.txt", screen)
+            problem = f"{step.until_gone!r} is not on the screen before the keys"
+            raise self.fail(index, [f"{problem}, so its absence proves nothing"])
+        return screen
+
+    def screen_after_keys(self, step: Step, before: str, flashes: Flashes) -> str:
+        """The first settled screen that shows the effect of the step's keys, judged once."""
+        missing = partial(evidence_problem, step, before)
+        return self.tui.wait_until(missing, step.timeout, flashes.watch)
 
     def close(self) -> None:
         """Stop the server, the scripted chat and the TUI if they run."""

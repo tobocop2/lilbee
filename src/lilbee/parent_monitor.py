@@ -13,6 +13,8 @@ from pathlib import Path
 
 import psutil
 
+from lilbee.runtime.asyncio_loop import start_thread
+
 log = logging.getLogger(__name__)
 
 POLL_INTERVAL_SECS = 2.0
@@ -255,5 +257,5 @@ def watch_parent_thread(
         on_death()
 
     thread = threading.Thread(target=_loop, daemon=True, name="lilbee-parent-monitor")
-    thread.start()
+    start_thread(thread)
     return thread

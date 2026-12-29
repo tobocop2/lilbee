@@ -64,7 +64,9 @@ def _roles_text() -> str:
 
 def _builds_text() -> str:
     listed = engine_service.engine_list()
-    lines = [view.label for view in listed.builds] or [engine_service.NO_BUILDS]
+    lines = [view.label for view in listed.builds]
+    if not lines and not listed.has_unrunnable:
+        lines = [engine_service.NO_BUILDS]
     damaged = [str(error) for error in listed.damaged]
     notices = [listed.notice] if listed.notice else []
     build = listed.server_build

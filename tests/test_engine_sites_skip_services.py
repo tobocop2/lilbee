@@ -103,6 +103,8 @@ def test_self_check_server_plans_with_the_selected_engine(
         return _Launch()
 
     class _Swap:
+        api_key: str | None = None
+
         def __init__(self, work_dir: Path, group: object) -> None:
             pass
 

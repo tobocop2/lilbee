@@ -4,9 +4,10 @@
 Every row comes from ``Config.model_fields``, so a new setting appears in the
 reference as soon as it exists. The surface columns are derived the same way
 the surfaces themselves derive them: ``config_meta`` for the writable and
-public sets, ``SETTINGS_MAP`` for the TUI rows, ``PROVIDER_SWITCHING_KEYS`` for
-the HTTP refusal, ``mcp_server.TOOL_GATE_SETTINGS`` for the flags that gate
-tool registration. Nothing here restates a rule that lives in the source.
+public sets and for who can change a setting, ``SETTINGS_MAP`` for the TUI
+rows, ``PROVIDER_SWITCHING_KEYS`` for the HTTP refusal,
+``mcp_server.TOOL_GATE_SETTINGS`` for the flags that gate tool registration.
+Nothing here restates a rule that lives in the source.
 
 Help text has one home per field: the ``SettingDef`` for settings the TUI
 renders, and the pydantic field description for the rest. A field carrying
@@ -38,9 +39,11 @@ from lilbee.config_meta import (  # noqa: E402
     PUBLIC_CONFIG_FIELDS,
     REINDEX_FIELDS,
     SERVICE_ONLY_FIELDS,
+    SETTABLE_FROM,
     WRITABLE_CONFIG_FIELDS,
 )
 from lilbee.core.config import Config  # noqa: E402
+from lilbee.core.config.enums import SettingCaller  # noqa: E402
 from lilbee.core.config.keys import PROVIDER_SWITCHING_KEYS  # noqa: E402
 from lilbee.core.config.resolve import builtin_value  # noqa: E402
 from lilbee.core.config.schema import field_type_name  # noqa: E402
@@ -139,6 +142,7 @@ ENV_ONLY: dict[str, tuple[str, bool]] = {
     ),
     # Internal: not settings, and documenting them would invite misuse.
     "LILBEE_PARENT_PID": ("Process plumbing: the parent to watch and exit with", True),
+    "LILBEE_ENGINE_KEY": ("Process plumbing: the key that an MLX server asks for", True),
     "LILBEE_LAUNCHER_SERVE_QUIET": ("Internal launcher flag", True),
     "LILBEE_LAUNCHER_ACTIVE": ("Launcher plumbing: the npm launcher started this process", True),
     "LILBEE_IMAGE_TAG": ("Set by the Docker images: the tag the release notice names", True),
@@ -230,10 +234,19 @@ def _tui_cell(key: str) -> str:
     return "yes"
 
 
+def _writes(caller: SettingCaller, key: str) -> bool:
+    """Whether the general settings write takes *key* from *caller*."""
+    return (
+        key in WRITABLE_CONFIG_FIELDS
+        and key not in SERVICE_ONLY_FIELDS
+        and caller >= SETTABLE_FROM[key]
+    )
+
+
 def _mcp_cell(key: str) -> str:
     if key in MODEL_ROLE_FIELDS:
         return "yes"
-    if key not in WRITABLE_CONFIG_FIELDS or key in SERVICE_ONLY_FIELDS:
+    if not _writes(SettingCaller.AGENT, key):
         return "no"
     return "yes" if key in PUBLIC_CONFIG_FIELDS else "write-only"
 
@@ -241,7 +254,7 @@ def _mcp_cell(key: str) -> str:
 def _http_cell(key: str) -> str:
     if key in MODEL_ROLE_FIELDS:
         return "role API"
-    if key not in WRITABLE_CONFIG_FIELDS or key in SERVICE_ONLY_FIELDS:
+    if not _writes(SettingCaller.CLIENT, key):
         return "no"
     if key in PROVIDER_SWITCHING_KEYS:
         return "refused"

@@ -57,6 +57,7 @@ from lilbee.app.ingest import (
     remove_documents_durably,
     temporary_ocr_config,
 )
+from lilbee.app.models import remove_model_data
 from lilbee.app.services import get_services, reset_store
 from lilbee.app.session_export import write_session_markdown
 from lilbee.app.session_sources import message_sources
@@ -116,7 +117,7 @@ from lilbee.cli.tui.widgets.status_bar import ViewTabs
 from lilbee.cli.tui.widgets.task_bar import TaskBar
 from lilbee.cli.tui.widgets.task_bar_controller import ProgressReporter
 from lilbee.core.config import cfg, validate_ocr_options
-from lilbee.core.config.enums import ChatMode, CrawlRenderMode, OcrMode
+from lilbee.core.config.enums import ChatMode, CrawlRenderMode, OcrMode, SettingCaller
 from lilbee.core.config.model import CLEARABLE_MODEL_FIELDS
 from lilbee.core.text import strip_control_characters
 from lilbee.crawler import (
@@ -1370,7 +1371,9 @@ class ChatScreen(Screen[None]):
         from lilbee.app.settings import apply_settings_update
 
         try:
-            apply_settings_update({"crawl_render_mode": render_mode.value})
+            apply_settings_update(
+                {"crawl_render_mode": render_mode.value}, caller=SettingCaller.HOST
+            )
         except (ValueError, OSError) as exc:
             log.warning("Could not persist crawl_render_mode: %s", exc)
 
@@ -1586,7 +1589,7 @@ class ChatScreen(Screen[None]):
 
     def _do_export(self, raw_path: str, reporter: ProgressReporter) -> None:
         """Export body. Runs on the task worker thread."""
-        from lilbee.app.dataset import DatasetError, export_to_path
+        from lilbee.app.dataset import DatasetError, export_failure_text, export_to_path
 
         output = Path(raw_path).expanduser()
         reporter.update(0, msg.EXPORT_STATUS_RUNNING, indeterminate=True)
@@ -1594,8 +1597,9 @@ class ChatScreen(Screen[None]):
             summary = export_to_path(output, "", None)
         # OSError: output path unwritable or library unreadable
         except (DatasetError, OSError) as exc:
-            call_from_thread(self, self.notify, str(exc), severity="error")
-            raise RuntimeError(str(exc)) from exc
+            reason = export_failure_text(exc)
+            call_from_thread(self, self.notify, reason, severity="error")
+            raise RuntimeError(reason) from exc
         call_from_thread(
             self,
             self.notify,
@@ -1729,15 +1733,15 @@ class ChatScreen(Screen[None]):
 
     @work(thread=True)
     def _run_remove_model(self, name: str) -> None:
-        mgr = get_services().model_manager
         try:
             # The remove call is the only check: a pre-check would answer
             # "installed?" a second way and disagree with `lilbee model rm`.
-            removed = mgr.remove(name)
-            if removed:
-                call_from_thread(self, self.notify, msg.CMD_REMOVE_SUCCESS.format(name=name))
-                if removed.kept_files:
-                    paths = "\n".join(removed.kept_files)
+            result = remove_model_data(name)
+            if result.deleted:
+                removed_name = msg.CMD_REMOVE_SUCCESS.format(name=result.model)
+                call_from_thread(self, self.notify, removed_name)
+                if result.kept_files:
+                    paths = "\n".join(result.kept_files)
                     notice = msg.CMD_REMOVE_KEPT_FILES.format(paths=paths)
                     call_from_thread(self, self.notify, notice, severity="warning")
                 call_from_thread(self, self.app.models_changed_signal.publish, None)
@@ -2788,11 +2792,20 @@ class ChatScreen(Screen[None]):
         """Measure the history off the UI thread and push it to the chip. Main thread only."""
         self._measure_context_usage()
 
-    @work(thread=True, exclusive=True, group=_CONTEXT_USAGE_GROUP, exit_on_error=False)
-    def _measure_context_usage(self) -> None:
+    @work(exclusive=True, group=_CONTEXT_USAGE_GROUP, exit_on_error=False)
+    async def _measure_context_usage(self) -> None:
         """Count the history the next request carries, and show its share of the budget.
 
-        The count is asked only of a serving engine, so the chip never starts one.
+        Only the count runs on a thread. A newer measure cancels this task at the await,
+        so an older count never reaches the chip.
+        """
+        self._show_context_usage(*await asyncio.to_thread(self._count_context_usage))
+
+    def _count_context_usage(self) -> tuple[float, bool, int]:
+        """The history's share of the budget, whether an engine counted it, and its conversation.
+
+        Blocking: call it from a thread. The count is asked only of a serving engine,
+        so the chip never starts one.
         """
         with self._history_lock:
             history = list(self._history)
@@ -2803,14 +2816,7 @@ class ChatScreen(Screen[None]):
         if placement.chat_engine_ready():
             count = get_services().provider.count_chat_text_tokens
         size = carried_size(history, summary, above=budget * QUIET_BELOW, count=count)
-        if not _get_worker().is_cancelled:
-            call_from_thread(
-                self,
-                self._show_context_usage,
-                size.tokens / max(1, budget),
-                size.counted,
-                generation,
-            )
+        return size.tokens / max(1, budget), size.counted, generation
 
     def _show_context_usage(self, usage: float, counted: bool, generation: int) -> None:
         """Set the chip, unless the conversation that was measured is gone. Main thread only."""

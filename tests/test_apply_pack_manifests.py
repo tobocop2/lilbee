@@ -9,6 +9,7 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 from pydantic import BaseModel, ValidationError
@@ -429,7 +430,9 @@ def test_the_whole_error_goes_to_the_log(
 ) -> None:
     lane.publish(UNSHIPPED, lambda _, document: document.update(schema=1))
     assert apply_tool.apply(lane.folder, PINS) == 1
-    assert "https://errors.pydantic.dev/" in capsys.readouterr().err
+    words = capsys.readouterr().err.split()
+    hosts = {urlsplit(word).hostname for word in words if word.startswith("https:")}
+    assert hosts == {"errors.pydantic.dev"}
 
 
 @pytest.mark.parametrize(

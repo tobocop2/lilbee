@@ -1,0 +1,16 @@
+{
+    "version": "0.0.0",
+    "description": "A test version of lilbee: the newest release candidate, installed as the command lilbee-rc beside the stable lilbee.",
+    "homepage": "https://lilbee.sh/",
+    "license": {
+        "identifier": "MIT",
+        "url": "https://github.com/tobocop2/lilbee/blob/main/LICENSE"
+    },
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/tobocop2/lilbee/releases/download/v0.0.0/lilbee-windows-x86_64.exe#/lilbee.exe",
+            "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+    },
+    "bin": [["lilbee.exe", "lilbee-rc"]]
+}

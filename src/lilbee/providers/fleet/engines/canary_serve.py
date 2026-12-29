@@ -6,16 +6,19 @@ import contextlib
 import os
 import socket
 import subprocess
+import tempfile
 import time
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import httpx
 
+from lilbee.core.security import write_private_text
 from lilbee.data.store.canary import CANARY_TEXTS
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet.child_guard import release_death_pipe, spawn_bound_child
+from lilbee.providers.fleet.engine_key import auth_headers, new_key
 from lilbee.providers.fleet.engines.base import EngineAdapter, LaunchRequest
 from lilbee.providers.roles import RerankMode, RoleTarget, WorkerRole
 
@@ -123,6 +126,16 @@ def _request(
     return [*argv, "--port", str(port)], {**os.environ, **adapter.runtime_env(binary)}
 
 
+def _with_key(
+    adapter: EngineAdapter, argv: list[str], env: dict[str, str], key: str, key_file: Path
+) -> tuple[list[str], dict[str, str]]:
+    """The command and environment of *adapter* that also give its server *key*."""
+    option = adapter.key_option
+    if option.flag is not None:
+        write_private_text(key_file, key)
+    return [*argv, *option.argv(key_file)], {**env, **option.environ(key)}
+
+
 def _wait_ready(proc: subprocess.Popen[bytes], url: str) -> None:
     """Return when the server answers its health route; raise when it exits or never answers."""
     deadline = time.monotonic() + _READY_TIMEOUT_S
@@ -137,57 +150,77 @@ def _wait_ready(proc: subprocess.Popen[bytes], url: str) -> None:
     raise CanaryUnansweredError("the engine did not become ready")
 
 
+class _Server(NamedTuple):
+    """Where the canary server listens and the key it asks for."""
+
+    url: str
+    key: str
+
+
 @contextlib.contextmanager
 def _served(
     adapter: EngineAdapter, model: Path, role: WorkerRole, target: RoleTarget
-) -> Iterator[str]:
-    """The URL of *adapter* serving *model*; the server stops when the block ends."""
+) -> Iterator[_Server]:
+    """*adapter* serving *model* behind a new key; the server stops when the block ends."""
     port = _free_port()
-    try:
-        argv, env = _request(adapter, model, role, target, port)
-        proc = spawn_bound_child(
-            argv, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-        )
-    except (ProviderError, OSError) as exc:
-        raise CanaryUnansweredError(f"the engine cannot start: {exc}") from exc
-    try:
-        url = f"http://{_HOST}:{port}"
-        _wait_ready(proc, url)
-        yield url
-    finally:
-        proc.terminate()
+    server = _Server(f"http://{_HOST}:{port}", new_key())
+    with tempfile.TemporaryDirectory(prefix="lilbee-canary-") as folder:
         try:
-            proc.wait(_STOP_WAIT_S)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
-        release_death_pipe(proc.pid)
+            argv, env = _request(adapter, model, role, target, port)
+            argv, env = _with_key(adapter, argv, env, server.key, Path(folder) / "key")
+            proc = spawn_bound_child(
+                argv, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            )
+        except (ProviderError, OSError) as exc:
+            raise CanaryUnansweredError(f"the engine cannot start: {exc}") from exc
+        try:
+            _wait_ready(proc, server.url)
+            yield server
+        finally:
+            _stop(proc)
 
 
-def _post(url: str, path: str, body: dict[str, Any]) -> Any:
+def _stop(proc: subprocess.Popen[bytes]) -> None:
+    """Stop the canary server and free its death pipe."""
+    proc.terminate()
     try:
-        reply = httpx.post(url + path, json=body, timeout=_REQUEST_TIMEOUT_S, trust_env=False)
+        proc.wait(_STOP_WAIT_S)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+    release_death_pipe(proc.pid)
+
+
+def _post(server: _Server, path: str, body: dict[str, Any]) -> Any:
+    try:
+        reply = httpx.post(
+            server.url + path,
+            headers=auth_headers(server.key),
+            json=body,
+            timeout=_REQUEST_TIMEOUT_S,
+            trust_env=False,
+        )
         reply.raise_for_status()
         return reply.json()
     except (httpx.HTTPError, ValueError) as exc:
         raise CanaryUnansweredError(f"the engine failed a request: {exc}") from exc
 
 
-def _embed(url: str) -> Answer:
+def _embed(server: _Server) -> Answer:
     """One vector for each canary text, asked one text at a time."""
     vectors: Answer = []
     for text in CANARY_TEXTS:
-        data = _post(url, _EMBED_PATH, {"input": text, "model": _PLACEHOLDER_MODEL})["data"]
+        data = _post(server, _EMBED_PATH, {"input": text, "model": _PLACEHOLDER_MODEL})["data"]
         vectors.append([float(x) for x in data[0]["embedding"]])
     return vectors
 
 
-def _rerank(url: str) -> Answer:
+def _rerank(server: _Server) -> Answer:
     """The scores of each rerank set, in the order of its candidates."""
     sets: Answer = []
     for query, documents in RERANK_SETS:
         body = {"query": query, "documents": list(documents), "model": _PLACEHOLDER_MODEL}
-        results = _post(url, _RERANK_PATH, body)["results"]
+        results = _post(server, _RERANK_PATH, body)["results"]
         scores = [0.0] * len(documents)
         for item in results:
             scores[item["index"]] = float(item["relevance_score"])
@@ -197,9 +230,9 @@ def _rerank(url: str) -> Answer:
 
 def ask(adapter: EngineAdapter, role: WorkerRole, model: Path, target: RoleTarget) -> Answer:
     """Start *adapter* on *model*, answer the canary inputs of *role*, and stop it."""
-    with _served(adapter, model, role, target) as url:
+    with _served(adapter, model, role, target) as server:
         try:
-            return _embed(url) if role is WorkerRole.EMBED else _rerank(url)
+            return _embed(server) if role is WorkerRole.EMBED else _rerank(server)
         except (KeyError, IndexError, TypeError) as exc:
             raise CanaryUnansweredError(
                 f"the engine gave an answer that cannot be read: {exc!r}"

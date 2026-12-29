@@ -33,6 +33,7 @@ from lilbee.providers.fleet.readback import (
 )
 from lilbee.providers.fleet.swap_config import build_swap_config
 from lilbee.providers.roles import WorkerRole
+from tests._engine_key import key_for
 from tests._engine_logs import enrol_launch
 
 GIB = 1024**3
@@ -476,7 +477,12 @@ class TestArgvAndSwapConfig:
         )
         log_path = readback.engine_log_of(LLAMA, launch, tmp_path)
         engine_logs = {} if log_path is None else {launch.model_id: log_path}
-        rendered = build_swap_config([launch], {launch.model_id: 5900}, engine_logs=engine_logs)
+        rendered = build_swap_config(
+            [launch],
+            {launch.model_id: 5900},
+            engine_logs=engine_logs,
+            key=key_for([launch]),
+        )
         return json.loads(rendered)["models"][launch.model_id]
 
     def test_memory_mode_launch_gets_its_own_log_at_the_default_verbosity(
@@ -615,5 +621,5 @@ class _FakeClient:
     def __init__(self, responder) -> None:
         self._responder = responder
 
-    def get(self, url, timeout=None):
+    def get(self, url, headers=None, timeout=None):
         return self._responder(url)

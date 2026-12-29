@@ -21,6 +21,7 @@ from lilbee.cli.tui.screens.profile_dialogs import ApplyProfileDialog
 from lilbee.cli.tui.screens.settings import SettingsScreen
 from lilbee.cli.tui.widgets.confirm_dialog import ConfirmDialog, ConfirmPill
 from lilbee.core.config import cfg
+from lilbee.core.config.enums import SettingCaller
 from lilbee.data.store.types import HeldOut, HeldRecord
 from tests import test_tui_embed_swap as embed_swap
 from tests._async_wait import ABSENCE_SECONDS, press_widget, wait_until
@@ -201,7 +202,7 @@ async def test_an_edit_then_a_reset_to_the_built_value_offers_no_rebuild(
 async def test_a_reset_away_from_the_built_value_offers_one_rebuild_on_leaving(
     index_holds_chunks,
 ) -> None:
-    apply_settings_update({_REBUILD_KEY: 900})
+    apply_settings_update({_REBUILD_KEY: 900}, caller=SettingCaller.HOST)
     async with _Visit() as visit:
         await visit.reset(_REBUILD_KEY)
         assert await _until(visit.pilot, lambda: cfg.chunk_size == 512)
@@ -292,7 +293,7 @@ async def _one_dialog_saying(app: LilbeeAppHost, pilot: Pilot, message: str) -> 
 async def test_a_reset_that_turns_the_wiki_off_asks_the_wipe_then_the_rebuild_on_leaving(
     index_holds_chunks,
 ) -> None:
-    apply_settings_update({_REBUILD_KEY: 900, "wiki": True})
+    apply_settings_update({_REBUILD_KEY: 900, "wiki": True}, caller=SettingCaller.HOST)
     with (
         mock.patch("lilbee.cli.tui.screens.wiki.wiki_has_content", return_value=True),
         mock.patch("lilbee.cli.tui.screens.wiki.start_wiki_wipe") as wipe,
@@ -329,7 +330,7 @@ async def test_dropping_a_limit_that_holds_a_file_out_offers_the_retry_once_on_l
 async def test_a_discard_that_drops_a_limit_offers_the_retry_once_on_leaving(
     index_holds_chunks, a_file_held_out
 ) -> None:
-    apply_settings_update({_LIMIT_KEY: 10})
+    apply_settings_update({_LIMIT_KEY: 10}, caller=SettingCaller.HOST)
     async with _Visit() as visit:
         await _press(visit.pilot, visit.screen.query_one("#profile-discard", ConfirmPill))
         assert await _until(visit.pilot, lambda: cfg.max_chunks_per_file == 3000)

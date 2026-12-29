@@ -11,11 +11,13 @@ from __future__ import annotations
 from unittest.mock import patch
 
 import pytest
+from textual.pilot import Pilot
 from textual.screen import Screen
 
 from lilbee.cli.tui.screens.task_center import TaskCenter
-from lilbee.cli.tui.task_queue import TaskType
+from lilbee.cli.tui.task_queue import TaskStatus, TaskType
 from lilbee.cli.tui.widgets.task_row import TaskRow
+from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
 
 
@@ -417,12 +419,75 @@ async def test_a_kept_task_center_does_not_tick_while_it_is_hidden() -> None:
         assert center._tick_timer is not None
 
         await app.switch_screen(Screen())
-        await pilot.pause()
+        # A pause waits for the screen now shown, not for the hidden one that handles its suspend.
+        await wait_until(pilot, lambda: center._tick_timer is None, timeout=10)
         assert center._tick_timer is None
 
         await app.switch_screen("kept-tasks")
         await pilot.pause()
         assert center._tick_timer is not None
+
+
+def _focused_task(app: LilbeeAppHost) -> str:
+    focused = app.focused
+    return str(focused.id).removeprefix("task-") if isinstance(focused, TaskRow) else ""
+
+
+def _status(app: LilbeeAppHost, task_id: str) -> TaskStatus | None:
+    task = app.task_bar.queue.get_task(task_id)
+    return task.status if task is not None else None
+
+
+async def _center_with_tasks(app: LilbeeAppHost, pilot: Pilot[None], *names: str) -> list[str]:
+    """Open the Task Center on one running task per name; the ids are in the order of the rows."""
+    queue = app.task_bar.queue
+    for name in names:
+        queue.enqueue(lambda: None, name, TaskType.DOWNLOAD.value)
+        queue.advance(TaskType.DOWNLOAD.value)
+    app.push_screen(TaskCenter())
+    assert await wait_until(pilot, lambda: len(app.screen.query(TaskRow)) == len(names))
+    return [str(row.id).removeprefix("task-") for row in app.screen.query(TaskRow)]
+
+
+@pytest.mark.asyncio
+async def test_the_jump_keys_focus_the_first_and_the_last_row() -> None:
+    app = LilbeeAppHost()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        first, _, last = await _center_with_tasks(app, pilot, "one", "two", "three")
+        await pilot.press("G")
+        assert await wait_until(pilot, lambda: _focused_task(app) == last)
+        await pilot.press("g")
+        assert await wait_until(pilot, lambda: _focused_task(app) == first)
+
+
+@pytest.mark.asyncio
+async def test_r_shows_a_task_that_the_queue_did_not_announce() -> None:
+    app = LilbeeAppHost()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        await _center_with_tasks(app, pilot, "one")
+        screen = app.screen
+        assert isinstance(screen, TaskCenter)
+        app.task_bar.queue.unsubscribe(screen._on_queue_change)
+        app.task_bar.queue.enqueue(lambda: None, "two", TaskType.DOWNLOAD.value)
+        await pilot.pause()
+        assert len(screen.query(TaskRow)) == 1
+        await pilot.press("r")
+        assert await wait_until(pilot, lambda: len(screen.query(TaskRow)) == 2)
+
+
+@pytest.mark.asyncio
+async def test_c_cancels_the_task_of_the_focused_row() -> None:
+    app = LilbeeAppHost()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        first, last = await _center_with_tasks(app, pilot, "one", "two")
+        await pilot.press("G")
+        assert await wait_until(pilot, lambda: _focused_task(app) == last)
+        await pilot.press("c")
+        assert await wait_until(pilot, lambda: _status(app, last) is TaskStatus.CANCELLED)
+        assert _status(app, first) is not TaskStatus.CANCELLED
 
 
 def test_shrink_hf_download_chunk_size_missing_module() -> None:

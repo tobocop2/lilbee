@@ -186,6 +186,31 @@ async def test_last_view_command_wins():
         assert isinstance(app.screen, SettingsScreen)
 
 
+@pytest.mark.parametrize(
+    ("first", "key", "screen_type"),
+    [
+        ("Catalog", "right_square_bracket", SettingsScreen),
+        ("Tasks", "left_square_bracket", StatusScreen),
+    ],
+)
+async def test_each_step_during_a_switch_counts(first, key, screen_type):
+    app = LilbeeApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await await_chat(app, pilot)
+        await pilot.pause()
+        held: list = []
+        # The end of the switch waits, so both keys arrive while it runs.
+        with mock.patch.object(app, "call_next", held.append):
+            app.switch_view(first)
+        await pilot.press(key, key)
+        for release in held:
+            app.call_next(release)
+        await pump_until_settled(
+            pilot,
+            lambda: isinstance(app.screen, screen_type) and not app._switching,
+        )
+
+
 async def test_unknown_view_says_so():
     app = LilbeeApp()
     async with app.run_test(size=(120, 40)) as pilot:

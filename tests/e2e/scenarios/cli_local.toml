@@ -476,7 +476,7 @@ expect = { rc = 2, stderr_contains = ["--json does not apply to acp"] }
 
 [[scenario]]
 id = "cli-local:tools"
-title = "The MCP server answers an initialize request and the crawler installs its browser"
+title = "The MCP server answers an initialize request and the crawler setup reports its browser"
 frame = 2
 covers = ["cli:mcp", "cli:setup", "cli:setup crawler"]
 
@@ -491,7 +491,8 @@ expect = { stdout_contains = ["serverInfo"] }
 kind = "cli"
 argv = ["setup", "crawler"]
 timeout = 900
-expect = { stdout_contains = ["Chromium installed."] }
+# "Chromium already installed." on a filled browser folder, "Chromium installed." after a download.
+expect = { stdout_contains = ["Chromium ", "installed."] }
 
 [[scenario]]
 id = "cli-local:login"

@@ -714,7 +714,9 @@ class TestSearch:
         result = (await handlers.search("test", top_k=3)).documents
         assert len(result) == 1
         assert result[0].source == "doc.pdf"
-        mock_svc.searcher.search_report.assert_called_once_with("test", top_k=3, chunk_type=None)
+        mock_svc.searcher.search_report.assert_called_once_with(
+            "test", top_k=3, chunk_type=None, cancel=None
+        )
 
     async def test_empty_results(self, mock_svc):
         mock_svc.searcher.search_report.return_value = SearchReport([])
@@ -734,14 +736,14 @@ class TestSearch:
         mock_svc.searcher.search_report.return_value = SearchReport([])
         await handlers.search("test", chunk_type="wiki")
         mock_svc.searcher.search_report.assert_called_once_with(
-            "test", top_k=cfg.top_k, chunk_type="wiki"
+            "test", top_k=cfg.top_k, chunk_type="wiki", cancel=None
         )
 
     async def test_chunk_type_defaults_to_none(self, mock_svc):
         mock_svc.searcher.search_report.return_value = SearchReport([])
         await handlers.search("test")
         mock_svc.searcher.search_report.assert_called_once_with(
-            "test", top_k=cfg.top_k, chunk_type=None
+            "test", top_k=cfg.top_k, chunk_type=None, cancel=None
         )
 
     async def test_omitted_top_k_uses_configured_value(self, mock_svc):
@@ -749,13 +751,17 @@ class TestSearch:
         mock_svc.searcher.search_report.return_value = SearchReport([])
         cfg.top_k = 7
         await handlers.search("test")
-        mock_svc.searcher.search_report.assert_called_once_with("test", top_k=7, chunk_type=None)
+        mock_svc.searcher.search_report.assert_called_once_with(
+            "test", top_k=7, chunk_type=None, cancel=None
+        )
 
     async def test_explicit_top_k_wins_over_configured_value(self, mock_svc):
         mock_svc.searcher.search_report.return_value = SearchReport([])
         cfg.top_k = 7
         await handlers.search("test", top_k=3)
-        mock_svc.searcher.search_report.assert_called_once_with("test", top_k=3, chunk_type=None)
+        mock_svc.searcher.search_report.assert_called_once_with(
+            "test", top_k=3, chunk_type=None, cancel=None
+        )
 
 
 class TestAsk:
@@ -4931,6 +4937,7 @@ class TestModelHandlersRunBlockingWorkOffLoop:
         loop_tid = threading.get_ident()
         threads, stub = _thread_recorder({})
         mock_svc.provider.show_model.side_effect = stub
+        mock_svc.model_manager.get_source.return_value = None
 
         await handlers.models_show("ollama/qwen3:0.6b")
 
@@ -5076,6 +5083,7 @@ class TestModelsPull:
             allow_unsupported=False,
             report_no_engine=True,
             cancel=None,
+            on_swap=None,
         ):
             if on_bytes:
                 on_bytes(500, 1000)
@@ -5284,6 +5292,7 @@ class TestModelsPull:
             allow_unsupported=False,
             report_no_engine=True,
             cancel=None,
+            on_swap=None,
         ):
             on_bytes(100, 1000)
             barrier.wait(timeout=2)
@@ -5372,13 +5381,16 @@ class TestModelsDelete:
 class TestModelsShow:
     async def test_returns_params(self, mock_svc):
         mock_svc.provider.show_model.return_value = {"parameters": "temp 0.7"}
+        mock_svc.model_manager.get_source.return_value = None
         result = await handlers.models_show("ollama/qwen3:8b")
-        assert result.model_dump() == {"parameters": "temp 0.7"}
+        expected = {"parameters": "temp 0.7", "facts": None, "description": None}
+        assert result.model_dump() == expected
 
     async def test_returns_empty_when_none(self, mock_svc):
         mock_svc.provider.show_model.return_value = None
+        mock_svc.model_manager.get_source.return_value = None
         result = await handlers.models_show("unknown")
-        assert result.model_dump() == {}
+        assert result.model_dump() == {"facts": None, "description": None}
 
 
 class TestDeleteDocuments:
@@ -5490,6 +5502,7 @@ class TestUpdateConfig:
 
     async def test_update_config_writes_settings_off_the_event_loop(self, tmp_path):
         """The config.toml write behind PATCH /api/config must not stall the loop."""
+        from lilbee.core.config.enums import SettingCaller
         from lilbee.server.handlers import config as config_handlers
 
         with patch.object(asyncio, "to_thread", wraps=asyncio.to_thread) as spy:
@@ -5498,6 +5511,7 @@ class TestUpdateConfig:
             config_handlers.apply_settings_update,
             {"temperature": 0.7},
             allow_model_roles=False,
+            caller=SettingCaller.CLIENT,
         )
         assert result.updated == ["temperature"]
         assert cfg.temperature == 0.7
@@ -6727,6 +6741,7 @@ class TestModelPullProgressCancel:
             allow_unsupported=False,
             report_no_engine=True,
             cancel=None,
+            on_swap=None,
         ):
             progress_called.set()
             try:

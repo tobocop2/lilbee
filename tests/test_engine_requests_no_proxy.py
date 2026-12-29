@@ -94,7 +94,7 @@ def test_an_abortable_engine_request_skips_the_proxy(engine: _Engine) -> None:
 
 
 def test_the_engine_log_read_skips_the_proxy(engine: _Engine) -> None:
-    assert _fetch_log_tail(f"{engine.url}/logs/stream/m") == _REPLY.decode()
+    assert _fetch_log_tail(f"{engine.url}/logs/stream/m", {}) == _REPLY.decode()
 
 
 def test_the_canary_health_wait_skips_the_proxy(
@@ -109,7 +109,8 @@ def test_the_canary_health_wait_skips_the_proxy(
 
 
 def test_a_canary_request_skips_the_proxy(engine: _Engine) -> None:
-    assert canary_serve._post(engine.url, "/v1/embeddings", {}) == {"ok": True}
+    server = canary_serve._Server(engine.url, "test-key")
+    assert canary_serve._post(server, "/v1/embeddings", {}) == {"ok": True}
 
 
 def test_the_server_health_check_skips_the_proxy(

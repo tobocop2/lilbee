@@ -26,7 +26,21 @@ screen_contains = ["1 Discover"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["BTab", "BTab", "BTab", "Enter", "BTab", "Space"]
+keys = ["BTab", "BTab"]
+until_gone = "ⓘ"
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["BTab", "Enter", "BTab"]
+no_effect = "The focus is drawn only in colour."
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Space"]
 wait_for = "press n for more"
 [scenario.steps.expect]
 screen_contains = ["press n for more"]
@@ -34,7 +48,14 @@ screen_not_contains = ["For You"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["BTab", "Left"]
+keys = ["BTab"]
+no_effect = "The focus is drawn only in colour."
+[scenario.steps.expect]
+screen_contains = ["press n for more"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Left"]
 wait_for = "For You"
 [scenario.steps.expect]
 screen_contains = ["For You"]
@@ -74,7 +95,21 @@ screen_contains = ["1 Discover"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["BTab", "BTab", "BTab", "Enter", "BTab", "Enter"]
+keys = ["BTab", "BTab"]
+until_gone = "ⓘ"
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["BTab", "Enter", "BTab"]
+no_effect = "The focus is drawn only in colour."
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Enter"]
 wait_for = "press n for more"
 [scenario.steps.expect]
 screen_contains = ["press n for more"]

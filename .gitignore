@@ -77,6 +77,7 @@ scripts/*
 !scripts/compute_version_tag.sh
 !scripts/detect_promotion.sh
 !scripts/create_prerelease.sh
+!scripts/require_tag_commit.sh
 !scripts/strip_own_version.sh
 !scripts/restore_nuitka_cache.sh
 !scripts/assert_launcher_boots.sh

@@ -15,6 +15,7 @@ import pytest
 from lilbee.app.settings import apply_settings_update, reset_settings, restore_settings
 from lilbee.core.config import Config, cfg
 from lilbee.core.config import resolve as resolve_mod
+from lilbee.core.config.enums import SettingCaller
 from lilbee.core.config.model import forget_set_fields
 from lilbee.core.settings import overlay_persisted_settings
 from lilbee.providers import engine_params as ep
@@ -430,7 +431,7 @@ class TestChunkSizeFittedToTheEmbedder:
         assert ep.chunk_size_for(512, config) == 512
 
     def test_a_default_size_set_from_a_settings_surface_stays(self) -> None:
-        apply_settings_update({"chunk_size": 512})
+        apply_settings_update({"chunk_size": 512}, caller=SettingCaller.HOST)
         assert ep.chunk_size_for(512, cfg) == 512
 
     def test_no_size_lookup_reads_config_toml(self, monkeypatch) -> None:
@@ -441,13 +442,13 @@ class TestChunkSizeFittedToTheEmbedder:
 
     @pytest.mark.parametrize("size", [256, 512])
     def test_a_reset_size_is_fitted_again(self, size) -> None:
-        apply_settings_update({"chunk_size": size})
+        apply_settings_update({"chunk_size": size}, caller=SettingCaller.HOST)
         assert ep.chunk_size_for(512, cfg) == size
-        reset_settings(["chunk_size"])
+        reset_settings(["chunk_size"], caller=SettingCaller.HOST)
         assert ep.chunk_size_for(512, cfg) == 384
 
     def test_an_undone_size_is_fitted_again(self) -> None:
-        receipt = apply_settings_update({"chunk_size": 256}).receipt
+        receipt = apply_settings_update({"chunk_size": 256}, caller=SettingCaller.HOST).receipt
         restore_settings(receipt)
         assert ep.chunk_size_for(512, cfg) == 384
 

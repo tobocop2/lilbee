@@ -99,7 +99,7 @@ def _openvino(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cards: int) -> En
     )
     size = MemoryEstimate(MemoryKind.SIZED, 4 * GIB, 0, 4 * GIB)
     meta = {"architecture": "fakearch", "context_length": "4096"}
-    monkeypatch.setattr(OpenvinoAdapter, "binary", lambda _s: binary)
+    monkeypatch.setattr(OpenvinoAdapter, "_installed_tool", lambda _s: binary)
     monkeypatch.setattr(OpenvinoAdapter, "_listed", staticmethod(lambda _b: parse_devices(listing)))
     monkeypatch.setattr(OpenvinoAdapter, "estimate_memory", lambda _s, _r: size)
     monkeypatch.setattr(OpenvinoAdapter, "model_meta", lambda _s, _p: meta)

@@ -18,7 +18,7 @@ from lilbee.app.services import set_services
 from lilbee.app.settings import OCR_OFF_VISION_NOTICE
 from lilbee.core import settings as persistent_settings
 from lilbee.core.config import CONFIG_FILE_NAME, cfg
-from lilbee.core.config.enums import LlmProvider, OcrMode
+from lilbee.core.config.enums import LlmProvider, OcrMode, SettingCaller
 from lilbee.core.toml_read import load_toml
 from lilbee.providers import engine_params
 from tests.conftest import make_mock_services
@@ -355,7 +355,7 @@ def test_a_default_chunk_size_another_process_writes_or_removes_is_followed(writ
 
 def test_a_default_chunk_size_this_process_saved_is_not_taken_again():
     start = _start_with_chunk_size_in_the_file(False)
-    app_settings.apply_settings_update({"chunk_size": 512})
+    app_settings.apply_settings_update({"chunk_size": 512}, caller=SettingCaller.HOST)
     _, result = app_settings.adopt_external_changes(start)
     assert result is None
 

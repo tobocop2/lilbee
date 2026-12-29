@@ -6,19 +6,21 @@ title = "The app keys open the Tasks view, the Status view and the Settings view
 frame = 3
 covers = [
   "tui-key:LilbeeApp:S:run_sync", "tui-key:LilbeeApp:t:open_tasks",
-  "tui-key:TaskCenter:g:jump_top", "tui-key:TaskCenter:G:jump_bottom", "tui-key:TaskCenter:k:cursor_up",
-  "tui-key:TaskCenter:r:refresh_tasks", "tui-key:TaskCenter:c:cancel_task", "tui-key:TaskCenter:escape:go_back",
+  "tui-key:TaskCenter:k:cursor_up", "tui-key:TaskCenter:escape:go_back",
   "tui-key:StatusScreen:j:cursor_down", "tui-key:StatusScreen:k:cursor_up",
-  "tui-key:StatusScreen:tab:app.focus_next", "tui-key:StatusScreen:escape:go_back",
+  "tui-key:StatusScreen:escape:go_back",
   "tui-key:StatusScreen:q:go_back", "tui-key:LilbeeApp:c:open_chat",
   "tui-key:LilbeeApp:slash:global_slash_to_chat", "tui-key:LilbeeApp:f4:toggle_lilbee_path",
   "tui-key:SettingsScreen:j:cursor_down", "tui-key:SettingsScreen:k:cursor_up",
-  "tui-key:SettingsScreen:tab:next_field_or_pane", "tui-key:SettingsScreen:ctrl+r:reset_focused",
+  "tui-key:SettingsScreen:tab:next_field_or_pane",
   "tui-key:SettingsScreen:escape:leave_field",
 ]
 [scenario.setup]
 data = "fixture:harbor-inbox-chat"
 chat = "cited"
+[scenario.setup.env]
+# The status bar then shows the data folder as "~", whatever the length of its path.
+HOME = "{data}"
 
 [[scenario.steps]]
 kind = "tui"
@@ -39,37 +41,44 @@ screen_contains = ["Press t for Tasks"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["t"]
-wait_for = "Background Tasks"
+# The view opens while the sync still runs, so wait for its end.
+wait_for = "1 done"
+timeout = 60
 [scenario.steps.expect]
-screen_contains = ["Sync documents", "1 done"]
+screen_contains = ["Background Tasks", "Sync documents", "1 done"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["g"]
+no_effect = "The first row may already hold the focus, so the key may draw nothing new."
 [scenario.steps.expect]
 screen_contains = ["Sync documents"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["G"]
+no_effect = "The list holds one task, so the last row is the first row."
 [scenario.steps.expect]
 screen_contains = ["Sync documents"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["k"]
+until_gone = "╭─ Sync documents"
 [scenario.steps.expect]
 screen_contains = ["Sync documents"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["r"]
+no_effect = "A refresh of a finished task list draws the same rows."
 [scenario.steps.expect]
 screen_contains = ["Sync documents", "1 done"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["c"]
+no_effect = "There is no running task to cancel."
 [scenario.steps.expect]
 screen_contains = ["Sync documents", "1 done"]
 
@@ -84,25 +93,29 @@ screen_not_contains = ["Background Tasks"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["i", "literal:/status", "Enter"]
-wait_for = "Data dir"
+# The lower sections mount after the first one, and the keys below scroll to them.
+wait_for = "Embed arch"
 [scenario.steps.expect]
 screen_contains = ["Data dir", "Chat model"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["j"]
+keys = ["j", "j", "j"]
+wait_for = "▼ Storage"
 [scenario.steps.expect]
 screen_contains = ["Data dir"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["k"]
+keys = ["k", "k", "k"]
+until_gone = "▼ Storage"
 [scenario.steps.expect]
 screen_contains = ["Data dir"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["Tab"]
+no_effect = "The focus between the two panes is drawn only in colour."
 [scenario.steps.expect]
 screen_contains = ["Data dir"]
 
@@ -162,9 +175,10 @@ screen_not_contains = ["Data dir"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["F4"]
+until_gone = "INSERT    ~"
 [scenario.steps.expect]
-screen_contains = ["your local AI stack"]
-screen_not_contains = ["…/"]
+screen_contains = ["your local AI stack", "INSERT    /"]
+screen_not_contains = ["INSERT    ~"]
 
 [[scenario.steps]]
 kind = "tui"
@@ -176,13 +190,14 @@ screen_contains = ["Save as new profile", "Manage profiles"]
 [[scenario.steps]]
 kind = "tui"
 keys = [">", ">", ">"]
-wait_for = "Scanned pages"
+wait_for = "ocr   select"
 [scenario.steps.expect]
 screen_contains = ["ocr   select", "Scanned pages"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["j"]
+until_gone = "ocr   select"
 [scenario.steps.expect]
 screen_contains = ["auto_sync"]
 screen_not_contains = ["ocr   select"]
@@ -190,12 +205,14 @@ screen_not_contains = ["ocr   select"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["j"]
+until_gone = "Scanned pages: auto reads"
 [scenario.steps.expect]
 screen_contains = ["ingest_chat_images"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["k"]
+wait_for = "Scanned pages: auto reads"
 [scenario.steps.expect]
 screen_contains = ["auto_sync"]
 screen_not_contains = ["ocr   select"]
@@ -203,18 +220,21 @@ screen_not_contains = ["ocr   select"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Tab"]
+wait_for = "ocr   select"
 [scenario.steps.expect]
 screen_contains = ["ocr   select"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["C-r"]
+no_effect = "The setting already holds its default, so the reset changes no text."
 [scenario.steps.expect]
 screen_contains = ["Scanned pages"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+until_gone = "ocr   select"
 [scenario.steps.expect]
 screen_contains = ["Sessions"]
 screen_not_contains = ["ocr   select"]

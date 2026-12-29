@@ -417,7 +417,6 @@ def test_a_frozen_build_reads_the_launched_program_and_its_pacman_package(
         (database / package).mkdir(parents=True)
         entry = listed or os.path.realpath(program).lstrip("/")
         (database / package / "files").write_text(f"%FILES%\n{entry}\n", encoding="utf-8")
-    (database / "lilbee-broken-1-1" / "files").mkdir(parents=True)
     monkeypatch.setattr(release_check, "PACMAN_DB", database)
     monkeypatch.setattr(sys, "argv", [str(program)])
     monkeypatch.setenv("LILBEE_LAUNCHER_ACTIVE", "1")
@@ -428,6 +427,21 @@ def test_a_frozen_build_reads_the_launched_program_and_its_pacman_package(
     assert facts.pacman_package == "lilbee-cuda"
     assert facts.env == NPM
     assert (facts.frozen, facts.installer, facts.editable) == (True, None, False)
+
+
+@pytest.mark.parametrize("unreadable_first", [True, False])
+def test_an_unreadable_package_does_not_stop_the_search(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unreadable_first: bool
+) -> None:
+    broken = tmp_path / "lilbee-broken-1-1" / "files"
+    broken.mkdir(parents=True)
+    owner = tmp_path / "lilbee-cuda-0.6.1-1" / "files"
+    owner.parent.mkdir()
+    owner.write_text("%FILES%\nusr/bin/lilbee\n", encoding="utf-8")
+    listing = [broken, owner] if unreadable_first else [owner, broken]
+    # A folder lists in disk order, so the test sets the order itself.
+    monkeypatch.setattr(release_check, "PACMAN_DB", MagicMock(glob=lambda _: listing))
+    assert release_check._pacman_owner("/usr/bin/lilbee") == "lilbee-cuda"
 
 
 @pytest.mark.parametrize("package", [None, "lilbee-compat-0.6.1-1"])

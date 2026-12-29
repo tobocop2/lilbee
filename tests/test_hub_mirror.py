@@ -288,7 +288,12 @@ def test_a_failed_download_keeps_a_secret_out_of_the_library_error(
 @pytest.mark.parametrize(
     ("address", "failure"),
     [
-        pytest.param("mirror.example.com", BAD_HUB_ADDRESS, id="bad-address"),
+        pytest.param(
+            "mirror.example.com",
+            "HF_ENDPOINT is set to '***'. "
+            "Set it to a web address such as https://huggingface.co, or unset it.",
+            id="bad-address",
+        ),
         pytest.param(
             f"http://user:{_SECRET}@127.0.0.1:9",
             "The self-check cannot use an HF_ENDPOINT that holds a user name or a password. "
@@ -317,7 +322,7 @@ def test_the_self_check_command_names_the_setting(
     )
 
     assert done.returncode == 1, done.stderr
-    assert f"SELF-CHECK FAILED: RuntimeError('{failure}')" in done.stdout.splitlines()
+    assert f"SELF-CHECK FAILED: {RuntimeError(failure)!r}" in done.stdout.splitlines()
     assert _SECRET not in done.stdout + done.stderr
 
 

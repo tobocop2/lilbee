@@ -54,8 +54,12 @@ def _mock_embedder():
             ),
             # The chunker counts tokens through the provider, four characters to a token.
             count_tokens=mock.MagicMock(side_effect=lambda text: max(1, len(text) // 4)),
+            # No count is reused, so no thread hashes a mock as part of a cache key.
+            embed_count_key=mock.MagicMock(return_value=None),
         ),
-    ):
+    ) as create_provider:
+        # A MagicMock builds __hash__ on first use, and two threads must not do that at once.
+        hash(create_provider.return_value)
         yield
 
 

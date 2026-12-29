@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import importlib
+import io
 import json
 import re
+import urllib.error
+import urllib.request
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,8 +19,9 @@ import numpy as np
 import pytest
 from typer.testing import CliRunner
 
-from lilbee.catalog.types import ModelFormat
+from lilbee.catalog.types import ModelFormat, ModelTask
 from lilbee.cli.app import app
+from lilbee.cli.commands import setup
 from lilbee.core.config import cfg
 from lilbee.modelhub.registry import ModelRegistry
 from lilbee.providers.fleet.device_use import DeviceReport
@@ -60,7 +64,18 @@ class _Launch:
 
 
 @pytest.fixture
-def launched(repo: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[list[_Launched]]:
+def engine_client() -> mock.MagicMock:
+    """The server client of the launched engines; answers the self-check correctly."""
+    client = mock.MagicMock()
+    client.chat_result.return_value = SimpleNamespace(text="Paris")
+    client.embed.return_value = [np.array([0.5], dtype=np.float32)]
+    return client
+
+
+@pytest.fixture
+def launched(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, engine_client: mock.MagicMock
+) -> Iterator[list[_Launched]]:
     """Run the check against engines that record each launch and answer correctly."""
     monkeypatch.setattr(cfg, "models_dir", repo)
     monkeypatch.setattr(cfg, "chat_model", "")
@@ -81,13 +96,13 @@ def launched(repo: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[list[_Laun
 
     swap = mock.MagicMock()
     swap.device_report.return_value = DeviceReport(DeviceEvidence(DeviceUse.UNKNOWN), None)
-    client = mock.MagicMock()
-    client.chat_result.return_value = SimpleNamespace(text="Paris")
-    client.embed.return_value = [np.array([0.5], dtype=np.float32)]
     with (
         mock.patch("lilbee.providers.fleet.planning.build_single_role_launch", _plan),
         mock.patch("lilbee.providers.fleet.swap_manager.SwapManager", lambda *_a: swap),
-        mock.patch("lilbee.providers.fleet.client.LlamaServerClient", lambda *_a, **_k: client),
+        mock.patch(
+            "lilbee.providers.fleet.client.LlamaServerClient",
+            lambda *_a, **_k: engine_client,
+        ),
     ):
         yield seen
 
@@ -98,6 +113,57 @@ def _check(*args: str) -> Any:
 
 def _payload(result: Any) -> dict[str, Any]:
     return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+@pytest.mark.parametrize("reply", ["Paris", "London"], ids=["passing", "failing"])
+def test_stdout_under_json_is_one_object_and_progress_goes_to_stderr(
+    launched: list[_Launched], engine_client: mock.MagicMock, reply: str
+) -> None:
+    install_fake_model("acme/chat-GGUF", "chat.gguf", "chat")
+    engine_client.chat_result.return_value = SimpleNamespace(text=reply)
+
+    result = _check("--skip-embedding")
+
+    assert json.loads(result.stdout)["ok"] is (reply == "Paris")
+    assert "Loading chat model " in result.stderr
+
+
+def test_every_progress_line_goes_to_stderr_under_json(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.setattr(cfg, "json_mode", True)
+    install_fake_model("acme/chat-GGUF", "chat.gguf", "chat")
+    setup._installed_model(ModelTask.CHAT, "ollama/llama3.2:1b")
+    absent = (ModelTask.CHAT, "acme/absent-GGUF/absent.gguf", None)
+    setup._choose_models({WorkerRole.CHAT: absent})
+    folder = SimpleNamespace(
+        task=ModelTask.EMBEDDING, format=ModelFormat.OPENVINO, ref="acme/folder"
+    )
+    monkeypatch.setattr(ModelRegistry, "list_installed", lambda _self: [folder])
+    setup._installed_model(ModelTask.EMBEDDING, "")
+    replies = iter([urllib.error.URLError("offline"), io.BytesIO(b"gguf")])
+
+    def _urlopen(*_a: Any, **_k: Any) -> io.BytesIO:
+        reply = next(replies)
+        if isinstance(reply, urllib.error.URLError):  # the first try fails
+            raise reply
+        return reply
+
+    monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
+    monkeypatch.setattr("tempfile.mkdtemp", lambda *_a, **_k: str(tmp_path))
+    setup._download_self_check_model("acme/tiny-GGUF", "tiny.gguf")
+
+    out, err = capsys.readouterr()
+    assert out == ""
+    for line in (
+        "covers local models only",
+        "Checking the installed model ",
+        "Skipping the chat model: ",
+        "Skipping acme/folder: ",
+        "Downloading ",
+        "download attempt 1 failed: ",
+    ):
+        assert line in err
 
 
 def _of(seen: list[_Launched], role: WorkerRole) -> list[_Launched]:
@@ -319,6 +385,33 @@ def test_an_engine_that_cannot_be_installed_gets_no_command(
         ModelFormat.OPENVINO,
         _LLAMA_ONLY,
         choices,
+    )
+
+    assert reason.count(refusal) == 1, reason
+    assert not _COMMAND.findall(reason), reason
+
+
+def test_a_refused_configured_engine_keeps_its_reason_and_names_no_other(
+    launched: list[_Launched], repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refusal = "No pack of tei is published yet, so there is nothing to install."
+
+    def _advice(adapter: Any, _host: object) -> str:
+        if adapter.name == EngineName.TEI:
+            return refusal
+        return f"Run lilbee engine install {adapter.name}."
+
+    monkeypatch.setattr(choice, "install_offered", lambda name, _host: name != EngineName.TEI)
+    monkeypatch.setattr(choice, "install_advice", _advice)
+
+    reason = _skip_reason(
+        monkeypatch,
+        repo,
+        WorkerRole.EMBED,
+        _SAFETENSORS_REF,
+        ModelFormat.SAFETENSORS,
+        _LLAMA_ONLY,
+        {_SAFETENSORS_REF: EngineName.TEI},
     )
 
     assert reason.count(refusal) == 1, reason

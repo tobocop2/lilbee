@@ -32,6 +32,7 @@ from lilbee.catalog.header_probe import local_header
 from lilbee.catalog.query import reclassify_by_name
 from lilbee.catalog.refs import (
     DEFAULT_MMPROJ_PATTERN,
+    FORMAT_SEPARATOR,
     ModelRef,
     canonical_ref,
     first_file_ref,
@@ -41,6 +42,7 @@ from lilbee.catalog.refs import (
     is_gguf_filename,
     matching_ref,
     model_format,
+    names_gguf,
     parse_model_ref,
     repo_key,
     split_shard_filenames,
@@ -769,8 +771,31 @@ class ModelRegistry:
         except OSError as exc:
             raise removal_refusal(ref, exc.filename, exc.strerror or str(exc)) from exc
 
+    def installed_removal_ref(self, ref: str) -> str:
+        """The ref a removal of *ref* acts on; ``ValueError`` when a bare repo names several.
+
+        A bare repo counts the models of every format, and a typed ``#gguf`` GGUF only.
+        """
+        typed = names_gguf(ref)
+        ref = self.installed_ref(canonical_ref(ref))
+        if not (is_bare_hf_repo(ref) and model_format(ref) is ModelFormat.GGUF):
+            return ref
+        counted = (ModelFormat.GGUF,) if typed else tuple(ModelFormat)
+        held = sorted(
+            m.ref
+            for m in self._repo_manifests(ref)
+            if m.format in counted and self._blob_present(m)
+        )
+        if len(held) > 1:
+            names = ", ".join(held)
+            raise ValueError(f"{ref} holds several models: {names}. Remove one by its full name.")
+        if held:
+            return held[0]
+        # The suffix stays, so that a second resolution does not count every format.
+        return f"{ref}{FORMAT_SEPARATOR}{ModelFormat.GGUF}" if typed else ref
+
     def _remove(self, ref: str) -> RemovedModel | None:
-        ref = self.installed_ref(ref)
+        ref = self.installed_removal_ref(ref)
         try:
             parsed = parse_model_ref(ref)
             if parsed.format is ModelFormat.XDNA:

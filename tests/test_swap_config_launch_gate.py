@@ -21,6 +21,7 @@ from lilbee.providers.fleet.swap_config import (
     health_check_timeout_s,
 )
 from lilbee.providers.roles import WorkerRole
+from tests._engine_key import key_for
 
 _CUDA = "CUDA_VISIBLE_DEVICES"
 _LOCKS = PurePosixPath("/engine/launch-locks")
@@ -53,7 +54,8 @@ def _launch(
 
 def _config(launches: list[InstanceLaunch], **kwargs: Any) -> dict:
     ports = {launch.model_id: _BASE_PORT + i for i, launch in enumerate(launches)}
-    return json.loads(build_swap_config(launches, ports, engine_logs={}, **kwargs))
+    key = key_for(launches)
+    return json.loads(build_swap_config(launches, ports, engine_logs={}, key=key, **kwargs))
 
 
 def _command(launch: InstanceLaunch, **kwargs: Any) -> list[str]:

@@ -91,6 +91,7 @@ screen_contains = ["INSERT"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Up"]
+wait_for = "hello there"
 [scenario.steps.expect]
 screen_contains = ["hello there"]
 screen_not_contains = ["Ask…"]
@@ -104,7 +105,16 @@ screen_contains = ["Ask…"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["literal:/vers", "Tab"]
+keys = ["literal:/vers"]
+wait_for = "Show the lilbee version"
+[scenario.steps.expect]
+screen_contains = ["/version"]
+screen_not_contains = ["Ask…"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Tab"]
+until_gone = "Show the lilbee version"
 [scenario.steps.expect]
 screen_contains = ["/version"]
 screen_not_contains = ["Ask…"]
@@ -148,6 +158,7 @@ screen_contains = ["Slash Commands", "/sessions", "/export-chat"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+until_gone = "Slash Commands"
 [scenario.steps.expect]
 screen_contains = ["NORMAL"]
 screen_not_contains = ["Slash Commands"]
@@ -155,7 +166,7 @@ screen_not_contains = ["Slash Commands"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["F2", "literal:version"]
-wait_for = "Slash Commands"
+wait_for = "/version"
 [scenario.steps.expect]
 screen_contains = ["Slash Commands", "/version"]
 
@@ -187,6 +198,11 @@ keys = ["literal:/clear", "Enter"]
 wait_for = "Conversation cleared"
 [scenario.steps.expect]
 screen_contains = ["Conversation cleared"]
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "INSERT"
+[scenario.steps.expect]
 screen_not_contains = ["hello there", "scripted chat server: not a wiki"]
 
 [[scenario.steps]]
@@ -199,6 +215,7 @@ screen_contains = ["Ask questions about your knowledge"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+wait_for = "NORMAL"
 [scenario.steps.expect]
 screen_contains = ["NORMAL"]
 screen_not_contains = ["Ask questions about your knowledge"]
@@ -307,7 +324,23 @@ screen_contains = ["monokai", "tokyo-night"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["Escape", "BSpace", "BSpace", "BSpace", "BSpace", "BSpace", "BSpace", "BSpace"]
+keys = ["Escape"]
+until_gone = "tokyo-night"
+[scenario.steps.expect]
+screen_contains = ["/theme"]
+screen_not_contains = ["tokyo-night"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["BSpace", "BSpace", "BSpace", "BSpace", "BSpace", "BSpace"]
+wait_for = "/add  Add file"
+[scenario.steps.expect]
+screen_contains = ["/add  Add file"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["BSpace"]
+wait_for = "Ask…"
 [scenario.steps.expect]
 screen_contains = ["INSERT"]
 screen_not_contains = ["tokyo-night", "/add  Add file"]
@@ -336,7 +369,7 @@ screen_contains = ["Filter memories"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["q"]
-wait_for = "Press / for commands"
+wait_for = "Press / for commands, or just ask."
 [scenario.steps.expect]
 screen_contains = ["Press / for commands, or just ask."]
 
@@ -350,7 +383,14 @@ screen_contains = ["1 Discover", "NemoChonk Nano 95B"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["q", "literal:/profile", "Enter"]
+keys = ["q"]
+wait_for = "Press / for commands, or just ask."
+[scenario.steps.expect]
+screen_contains = ["Press / for commands, or just ask."]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/profile", "Enter"]
 wait_for = "Manage profiles"
 [scenario.steps.expect]
 screen_contains = ["Manage profiles"]
@@ -365,6 +405,7 @@ screen_contains = ["Rebuild the index?", "Yes (y)", "No (n)"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["n"]
+until_gone = "Rebuild the index?"
 [scenario.steps.expect]
 screen_contains = ["Press / for commands, or just ask."]
 screen_not_contains = ["Rebuild the index?"]

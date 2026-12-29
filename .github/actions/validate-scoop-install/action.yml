@@ -8,6 +8,10 @@ inputs:
   expected-version:
     description: "Expected 'lilbee --version' output (e.g. 'lilbee 0.6.66b496')."
     required: true
+  command:
+    description: "The command that the manifest adds (e.g. 'lilbee-rc')."
+    required: false
+    default: lilbee
 
 runs:
   using: composite
@@ -17,6 +21,7 @@ runs:
       env:
         MANIFEST: ${{ inputs.manifest-path }}
         EXPECTED: ${{ inputs.expected-version }}
+        COMMAND: ${{ inputs.command }}
       run: |
         Set-StrictMode -Version Latest
         $ErrorActionPreference = 'Stop'
@@ -32,7 +37,7 @@ runs:
         $manifest = (Resolve-Path $env:MANIFEST).Path
         scoop install $manifest
         if ($LASTEXITCODE -ne 0) { throw "scoop install failed" }
-        $actual = (& lilbee --version | Out-String).Trim()
+        $actual = (& $env:COMMAND --version | Out-String).Trim()
         Write-Host "scoop: $actual"
         if ($actual -ne $env:EXPECTED) {
           throw "version mismatch: got '$actual', expected '$env:EXPECTED'"

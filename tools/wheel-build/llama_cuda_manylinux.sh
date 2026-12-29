@@ -40,6 +40,10 @@ gcc13=/opt/rh/gcc-toolset-13/root/usr/bin
 "${gcc13}/g++" --version | head -1
 nvcc --version | tail -2
 
+# shellcheck source=tools/wheel-build/pack_compiler_cache.sh
+. "${script_dir}/pack_compiler_cache.sh"
+use_compiler_cache
+
 src=/tmp/llama.cpp
 git clone -q --depth 1 --branch "${UPSTREAM_TAG}" "https://github.com/${UPSTREAM_REPO}.git" "${src}"
 

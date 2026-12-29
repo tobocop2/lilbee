@@ -51,6 +51,11 @@ keys = ["Down", "Enter"]
 wait_for = "The keeper writes it each night."
 [scenario.steps.expect]
 screen_contains = ["Who keeps the lighthouse log?", "The keeper writes it each night."]
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "The keeper writes it each night."
+[scenario.steps.expect]
 screen_not_contains = ["↵ resume", "scripted chat server: not a wiki page prompt"]
 
 [[scenario.steps]]
@@ -66,14 +71,26 @@ keys = ["Up", "Enter"]
 wait_for = "scripted chat server: not a wiki page prompt"
 [scenario.steps.expect]
 screen_contains = ["hello there"]
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "scripted chat server: not a wiki page prompt"
+[scenario.steps.expect]
 screen_not_contains = ["↵ resume"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["C-o", "C-r"]
+keys = ["C-o"]
 wait_for = "↵ resume"
 [scenario.steps.expect]
-screen_contains = ["hello there"]
+screen_contains = ["Filter conversations…"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-r"]
+until_gone = "Filter conversations…"
+[scenario.steps.expect]
+screen_contains = ["hello there", "↵ resume"]
 screen_not_contains = ["Filter conversations…"]
 
 [[scenario.steps]]
@@ -86,6 +103,8 @@ screen_contains = ["Filter conversations…", "● hello there"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["C-n"]
+until_gone = "Filter conversations…"
+wait_for = "Qwen3 0.6B"
 [scenario.steps.expect]
 screen_contains = ["Qwen3 0.6B"]
 screen_not_contains = ["↵ resume", "scripted chat server: not a wiki page prompt"]
@@ -100,6 +119,8 @@ screen_contains = ["Filter conversations…", "hello there", "Lighthouse keeper"
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+until_gone = "Filter conversations…"
+wait_for = "Qwen3 0.6B"
 [scenario.steps.expect]
 screen_contains = ["Qwen3 0.6B"]
 screen_not_contains = ["↵ resume"]
@@ -117,11 +138,25 @@ keys = ["G", "Enter"]
 wait_for = "The keeper writes it each night."
 [scenario.steps.expect]
 screen_contains = ["Who keeps the lighthouse log?", "The keeper writes it each night."]
-screen_not_contains = ["Filter conversations…"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["Escape", "]", "]", "]", "]", "]", "]"]
+wait_for = "The keeper writes it each night."
+[scenario.steps.expect]
+screen_not_contains = ["Filter conversations…"]
+
+# A view command given while a view opens replaces the one that waits, so open Fleet first:
+# the back key below returns to it.
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "]", "]", "]", "]", "]"]
+wait_for = "Placement"
+[scenario.steps.expect]
+screen_contains = ["Placement"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["]"]
 wait_for = "Filter conversations…"
 [scenario.steps.expect]
 screen_contains = ["Filter conversations…"]

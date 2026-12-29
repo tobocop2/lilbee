@@ -19,6 +19,7 @@ from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.adapters import FLAG_NO_CONTEXT_SHIFT, RoleServerSpec, SpecType
 from lilbee.providers.fleet.binary import EngineTool
 from lilbee.providers.fleet.devices import DeviceProbe, FleetDevice
+from lilbee.providers.fleet.engine_key import KeyOption
 from lilbee.providers.fleet.engine_manifest import (
     pack_digest,
     pack_licences,
@@ -111,6 +112,8 @@ class IkLlamaAdapter:
     spec_values = _SPEC_VALUES
     max_spec_slots: int | None = 1
     concatenates_pooling = False
+    key_option = KeyOption(flag="--api-key-file")
+    port_choices: tuple[int, ...] = ()
     writes_own_log = True
     bundled = False
     server_process = ServerProcess(name="llama-server")

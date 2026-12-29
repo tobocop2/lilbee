@@ -24,6 +24,7 @@ screen_contains = ["INSERT"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape", "Tab"]
+wait_for = "e Pick engine"
 [scenario.steps.expect]
 screen_contains = ["e Pick engine"]
 
@@ -37,6 +38,7 @@ screen_contains = ["Pick a chat model"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+until_gone = "Pick a chat model"
 [scenario.steps.expect]
 screen_contains = ["your local AI stack"]
 screen_not_contains = ["Pick a chat model"]
@@ -44,24 +46,28 @@ screen_not_contains = ["Pick a chat model"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Tab", "Tab"]
+until_gone = "F2  all commands"
 [scenario.steps.expect]
 screen_contains = ["your local AI stack"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["Enter"]
+no_effect = "Enter on the chat screen with no text typed sends nothing."
 [scenario.steps.expect]
 screen_contains = ["your local AI stack"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+wait_for = "NORMAL"
 [scenario.steps.expect]
 screen_contains = ["your local AI stack"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["Tab", "Tab", "Tab"]
+wait_for = "e Pick engine"
 [scenario.steps.expect]
 screen_contains = ["e Pick engine"]
 
@@ -75,6 +81,7 @@ screen_contains = ["Pick a vision model"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+until_gone = "Pick a vision model"
 [scenario.steps.expect]
 screen_contains = ["your local AI stack"]
 screen_not_contains = ["Pick a vision model"]
@@ -82,6 +89,7 @@ screen_not_contains = ["Pick a vision model"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape", "F6", "Tab"]
+wait_for = "e Pick engine"
 [scenario.steps.expect]
 screen_contains = ["e Pick engine"]
 
@@ -95,6 +103,7 @@ screen_contains = ["The engine is the program that runs the model file."]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+until_gone = "The engine is the program that runs the model file."
 [scenario.steps.expect]
 screen_contains = ["your local AI stack"]
 screen_not_contains = ["The engine is the program that runs the model file."]
@@ -109,6 +118,7 @@ screen_contains = ["Search for commands", "Open chat"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+until_gone = "Search for commands"
 [scenario.steps.expect]
 screen_contains = ["your local AI stack"]
 screen_not_contains = ["Search for commands"]

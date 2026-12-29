@@ -136,7 +136,10 @@ def _degraded_frames(warnings: Iterable[HealthWarning]) -> list[str]:
 
 
 async def search(
-    q: str, top_k: int | None = None, chunk_type: ChunkType | None = None
+    q: str,
+    top_k: int | None = None,
+    chunk_type: ChunkType | None = None,
+    cancel: CancelSignal | None = None,
 ) -> SearchResponse:
     """Search and return grouped DocumentResults with the failed search steps.
 
@@ -148,7 +151,11 @@ async def search(
     # search() blocks on retrieval; run it off the event loop so other admitted
     # requests stay responsive, matching the sibling ask() handler.
     report = await asyncio.to_thread(
-        get_services().searcher.search_report, q, top_k=resolved_top_k, chunk_type=chunk_type
+        get_services().searcher.search_report,
+        q,
+        top_k=resolved_top_k,
+        chunk_type=chunk_type,
+        cancel=cancel,
     )
     # A wiki hit reads the store for its page path, so grouping runs on a worker too.
     documents = await asyncio.to_thread(_labelled_documents, report.rows)

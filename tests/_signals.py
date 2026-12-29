@@ -55,8 +55,9 @@ def child_preexec(then: Callable[[], None] | None = None) -> Callable[[], None] 
     return setup
 
 
-# A descriptor number above the few that a test's own sockets take, so a closed one stays closed.
-_HIGH_FD = 100
+# A new file takes the lowest free number, so it reaches a high one only when all below are taken.
+# The ceiling keeps the descriptor table small where the process limit is very high.
+_FD_CEILING = 10_000
 
 
 class SavedWakeup:
@@ -79,15 +80,17 @@ class SavedWakeup:
 def saved_wakeup() -> Iterator[SavedWakeup]:
     """Set a non-blocking socket as the process wakeup; give back what the test found.
 
-    The descriptor number is above the ones a loop's own sockets take, so a close
-    leaves it closed instead of handing it to the next socket.
+    The descriptor takes a number far above those in use, so a close leaves it closed
+    instead of handing it to the next file the process opens.
     """
     import fcntl  # POSIX only; the callers skip on Windows
+    import resource  # POSIX only
 
     found = signal.set_wakeup_fd(-1)
     sock, other = socket.socketpair()
     sock.setblocking(False)
-    fd = fcntl.fcntl(sock.fileno(), fcntl.F_DUPFD, _HIGH_FD)
+    limit = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+    fd = fcntl.fcntl(sock.fileno(), fcntl.F_DUPFD, min(limit, _FD_CEILING) - 1)
     try:
         signal.set_wakeup_fd(fd)
         yield SavedWakeup(fd, sock)

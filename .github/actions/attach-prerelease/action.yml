@@ -61,6 +61,13 @@ runs:
         VERSION: ${{ inputs.version }}
       run: bash scripts/create_prerelease.sh "$TAG" "$VERSION" "$GITHUB_REPOSITORY" "$GITHUB_SHA"
 
+    - name: Refuse files of another commit than the tag
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ inputs.tag }}
+      run: bash scripts/require_tag_commit.sh "$TAG" "$GITHUB_REPOSITORY" "$GITHUB_SHA"
+
     - name: Attach binaries and the lilbee wheel to the release
       uses: softprops/action-gh-release@v3
       with:

@@ -62,7 +62,19 @@ def test_a_bound_call_keeps_no_services_alive(instance_config):
     del services
     gc.collect()
     assert gone() is None
-    assert _on_a_bare_thread(bound) == ("org/own-GGUF/own.gguf", None)
+    assert callable(bound)
+
+
+def test_a_bound_call_whose_services_are_gone_is_refused(instance_config):
+    services = make_mock_services()
+    ran: list[bool] = []
+    with config_scope(instance_config), svc_mod.services_scope(services):
+        bound = bind_caller(lambda: ran.append(True))
+    del services
+    gc.collect()
+    with pytest.raises(RuntimeError, match="is gone"):
+        bound()
+    assert ran == []
 
 
 def test_a_bound_call_passes_its_arguments_on(instance_config):

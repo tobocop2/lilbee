@@ -40,6 +40,7 @@ from lilbee.providers.fleet.devices import (
     FleetDevice,
     probe_devices,
 )
+from lilbee.providers.fleet.engine_key import KeyOption
 from lilbee.providers.fleet.engines.base import (
     PLAN_CARDS,
     TYPED_CONTEXT_OVERFLOW,
@@ -229,6 +230,8 @@ class LlamaCppAdapter:
     spec_values = LLAMA_SPEC_VALUES
     max_spec_slots: int | None = None
     concatenates_pooling = False
+    key_option = KeyOption(flag="--api-key-file")
+    port_choices: tuple[int, ...] = ()
     writes_own_log = True
     bundled = True
     server_process = ServerProcess(name="llama-server")

@@ -98,9 +98,16 @@ licences() {
   put "${I}/THIRD-PARTY/llama.cpp/LICENSE" 644
 }
 
+VARIANTS="x64 sse42 sandybridge ivybridge piledriver haswell skylakex cannonlake cascadelake icelake cooperlake zen4 alderlake sapphirerapids"
+
 cpu_libraries() {
-  put "${P}/libggml-cpu-a.so" 755
-  put "${P}/libggml-cpu-b.so" 755
+  local variant
+  for variant in ${VARIANTS}; do put "${P}/libggml-cpu-${variant}.so" 755; done
+}
+
+windows_cpu_libraries() {
+  local variant
+  for variant in ${VARIANTS}; do put "${P}/ggml-cpu-${variant}.dll" 644; done
 }
 
 # Print the Distributable Code section of the licence file of Visual Studio.
@@ -162,15 +169,18 @@ build() {
       cuda_licences
       (cd "${T}/${P}" && sha256sum libcudart.so.12 libcublas.so.12) > "${W}/cuda-libs.sha256"
       ;;
-    windows-cpu) windows_runtime ;;
+    windows-cpu)
+      windows_runtime
+      windows_cpu_libraries
+      ;;
     windows-vulkan)
       windows_runtime
       put "${P}/ggml-vulkan.dll" 644
-      put "${P}/ggml-cpu-a.dll" 644
-      put "${P}/ggml-cpu-b.dll" 644
+      windows_cpu_libraries
       ;;
     windows-cuda)
       windows_runtime
+      windows_cpu_libraries
       for name in ggml-cuda.dll cudart64_12.dll cublas64_12.dll cublasLt64_12.dll; do put "${P}/${name}" 644; done
       cuda_licences
       ;;
@@ -486,8 +496,8 @@ fails_without() {  # cell path failed-fragment [later fragment]
   passes
 }
 
-@test "a Linux CPU pack with one CPU library is refused" {
-  fails_without linux-cpu "${P}/libggml-cpu-b.so" "-ge 2" "ldd"
+@test "a Linux CPU pack that lacks a CPU library is refused" {
+  fails_without linux-cpu "${P}/libggml-cpu-zen4.so" "pack lacks the CPU library libggml-cpu-zen4.so" "ldd"
 }
 
 @test "a Linux CPU pack with an unresolved library is refused" {
@@ -546,15 +556,37 @@ fails_without() {  # cell path failed-fragment [later fragment]
 }
 
 @test "a Linux Vulkan pack without the Vulkan backend is refused" {
-  fails_without linux-vulkan "${P}/libggml-vulkan.so" "libggml-vulkan.so" "-name 'libggml-cpu"
+  fails_without linux-vulkan "${P}/libggml-vulkan.so" "libggml-vulkan.so" "libvulkan*"
 }
 
-@test "a Windows Vulkan pack with one CPU library is refused" {
-  fails_without windows-vulkan "${P}/ggml-cpu-b.dll" "-ge 2"
+@test "a Windows Vulkan pack that lacks a CPU library is refused" {
+  fails_without windows-vulkan "${P}/ggml-cpu-zen4.dll" "pack lacks the CPU library ggml-cpu-zen4.dll"
 }
 
-@test "a Linux Vulkan pack with one CPU library is refused" {
-  fails_without linux-vulkan "${P}/libggml-cpu-b.so" "-ge 2" "libvulkan"
+@test "a Linux Vulkan pack that lacks a CPU library is refused" {
+  fails_without linux-vulkan "${P}/libggml-cpu-zen4.so" "pack lacks the CPU library libggml-cpu-zen4.so" "libvulkan"
+}
+
+@test "a Windows CPU or CUDA pack without a CPU library that only clang builds is refused" {
+  local kind variant
+  for kind in windows-cpu windows-cuda; do
+    for variant in ivybridge piledriver cooperlake zen4 sapphirerapids; do
+      fails_without "${kind}" "${P}/ggml-cpu-${variant}.dll" "pack lacks the CPU library ggml-cpu-${variant}.dll"
+    done
+  done
+}
+
+@test "a pack with a CPU library that the check does not list is refused" {
+  local pair message
+  for pair in windows-cpu:ggml-cpu-zen5.dll linux-cpu:libggml-cpu-zen5.so; do
+    cell "${pair%:*}"
+    build
+    put "${P}/${pair#*:}" 755
+    check
+    message="pack holds a CPU library that the check does not list: ${pair#*:}"
+    stops "${message}"
+    says "${message}"
+  done
 }
 
 @test "a Linux Vulkan pack that carries the Vulkan loader is refused" {
@@ -593,11 +625,11 @@ fails_without() {  # cell path failed-fragment [later fragment]
 }
 
 @test "a Linux ROCm pack without the rocBLAS kernels folder is refused" {
-  fails_without linux-rocm "${P}/rocblas/library/TensileLibrary_lazy_gfx90a.dat" "rocblas/library" "-name 'libggml-cpu"
+  fails_without linux-rocm "${P}/rocblas/library/TensileLibrary_lazy_gfx90a.dat" "rocblas/library" "LICENSE-ROCm-"
 }
 
-@test "a Linux ROCm pack with one CPU library is refused" {
-  fails_without linux-rocm "${P}/libggml-cpu-b.so" "-ge 2" "LICENSE-ROCm-hsa-rocr$"
+@test "a Linux ROCm pack that lacks a CPU library is refused" {
+  fails_without linux-rocm "${P}/libggml-cpu-zen4.so" "pack lacks the CPU library libggml-cpu-zen4.so" "LICENSE-ROCm-hsa-rocr$"
 }
 
 @test "a Linux ROCm pack without the licence of a ROCm library is refused" {
@@ -662,8 +694,8 @@ fails_without() {  # cell path failed-fragment [later fragment]
   fails_without linux-openvino "${P}/libggml-openvino.so" "pack lacks the OpenVINO backend library libggml-openvino.so" "-name 'libopenvino.so.*'"
 }
 
-@test "a Linux OpenVINO pack with one CPU library is refused" {
-  fails_without linux-openvino "${P}/libggml-cpu-b.so" "-ge 2" "-name 'libopenvino.so.*'"
+@test "a Linux OpenVINO pack that lacks a CPU library is refused" {
+  fails_without linux-openvino "${P}/libggml-cpu-zen4.so" "pack lacks the CPU library libggml-cpu-zen4.so" "-name 'libopenvino.so.*'"
 }
 
 @test "a Linux OpenVINO pack with an unresolved library is refused" {
@@ -736,11 +768,11 @@ fails_without() {  # cell path failed-fragment [later fragment]
 }
 
 @test "a Linux CUDA pack without the CUDA backend is refused" {
-  fails_without linux-cuda "${P}/libggml-cuda.so" "libggml-cuda.so" "-name 'libggml-cpu"
+  fails_without linux-cuda "${P}/libggml-cuda.so" "libggml-cuda.so" "unresolved"
 }
 
-@test "a Linux CUDA pack with one CPU library is refused" {
-  fails_without linux-cuda "${P}/libggml-cpu-b.so" "-ge 2" "ldd"
+@test "a Linux CUDA pack that lacks a CPU library is refused" {
+  fails_without linux-cuda "${P}/libggml-cpu-zen4.so" "pack lacks the CPU library libggml-cpu-zen4.so" "ldd"
 }
 
 @test "a Linux CUDA pack with an unresolved library is refused" {

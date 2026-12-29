@@ -206,3 +206,39 @@ issue = "#2070"
 [[waiver]]
 surface = "tui-key:GridListToggle:right:select_list"
 issue = "#2070"
+
+[[waiver]]
+surface = "tui-key:FleetScreen:ctrl+s:apply"
+ruling = "On a host with no GPU an apply changes no text; tests/test_tui_small_fixes.py::test_f5_applies_once_on_the_fleet_screen presses the key."
+
+[[waiver]]
+surface = "tui-key:FleetScreen:f5:apply"
+ruling = "On a host with no GPU an apply changes no text; tests/test_tui_small_fixes.py::test_f5_applies_once_on_the_fleet_screen presses the key."
+
+[[waiver]]
+surface = "tui-key:ModelPickerModal:up:list_cursor_up"
+ruling = "The key moves a cursor that is drawn only in colour, so no step can read its effect; tests/test_tui_model_picker_engine.py::test_the_arrow_keys_move_the_highlight_and_hand_focus_to_the_list presses it."
+
+[[waiver]]
+surface = "tui-key:TaskCenter:g:jump_top"
+ruling = "The key moves a cursor that is drawn only in colour, so no step can read its effect; tests/test_task_center_polling.py::test_the_jump_keys_focus_the_first_and_the_last_row presses it."
+
+[[waiver]]
+surface = "tui-key:TaskCenter:G:jump_bottom"
+ruling = "The key moves a cursor that is drawn only in colour, so no step can read its effect; tests/test_task_center_polling.py::test_the_jump_keys_focus_the_first_and_the_last_row presses it."
+
+[[waiver]]
+surface = "tui-key:TaskCenter:r:refresh_tasks"
+ruling = "Each change of the queue refreshes the rows by itself, so the key changes no text; tests/test_task_center_polling.py::test_r_shows_a_task_that_the_queue_did_not_announce presses it."
+
+[[waiver]]
+surface = "tui-key:TaskCenter:c:cancel_task"
+ruling = "The sync of the scenario has ended, so the key has nothing to cancel; tests/test_task_center_polling.py::test_c_cancels_the_task_of_the_focused_row presses it."
+
+[[waiver]]
+surface = "tui-key:StatusScreen:tab:app.focus_next"
+ruling = "The key moves a cursor that is drawn only in colour, so no step can read its effect; tests/test_tui_status_paging.py::test_tab_moves_the_focus_to_the_next_section presses it."
+
+[[waiver]]
+surface = "tui-key:SettingsScreen:ctrl+r:reset_focused"
+ruling = "The setting holds its default, so the reset changes no text; tests/test_tui_settings_reset.py::test_ctrl_r_resets_focused_row presses the key."

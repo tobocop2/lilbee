@@ -58,6 +58,7 @@ TUI_STEP_KEYS = frozenset(
         "wait_for",
         "wait_gone",
         "until_gone",
+        "no_effect",
         "timeout",
         "size",
         "expect",
@@ -193,8 +194,10 @@ class Step:
     wait_for: str = ""
     # Send the keys only once `wait_for` is off the screen: an earlier notice holds the same text.
     wait_gone: bool = False
-    # After the keys, wait until this text leaves the screen, as a closed card does.
+    # A text of the screen before the keys that the keys take away.
     until_gone: str = ""
+    # Why the keys change no screen text, for a step that states no other evidence.
+    no_effect: str = ""
     timeout: float = DEFAULT_TIMEOUT
     size: tuple[int, int] = DEFAULT_SIZE
     screen_contains: tuple[str, ...] = ()
@@ -379,8 +382,21 @@ def _tui_step(raw: dict[str, Any], where: str) -> Step:
     if wait_gone and not (keys and wait_for):
         raise ScenarioError(f"{where}: wait_gone needs keys and wait_for")
     until_gone = str(raw.get("until_gone", ""))
-    if until_gone and (not keys or wait_for):
-        raise ScenarioError(f"{where}: until_gone needs keys and no wait_for")
+    if until_gone and not keys:
+        raise ScenarioError(f"{where}: until_gone needs keys")
+    exited = bool(expect.get("exited", False))
+    no_effect = str(raw.get("no_effect", ""))
+    if no_effect and (wait_for or until_gone or not keys or exited):
+        raise ScenarioError(f"{where}: no_effect is for keys with no other evidence")
+    if keys and not (exited or wait_for or until_gone or no_effect):
+        raise ScenarioError(
+            f"{where}: a step with keys needs wait_for, until_gone, no_effect or exited"
+        )
+    forbidden = _strings(expect.get("screen_not_contains", []), f"{where}.expect")
+    if forbidden and len(keys) > 1:
+        raise ScenarioError(
+            f"{where}: a step with screen_not_contains sends one key or one typed text"
+        )
     return Step(
         kind=StepKind.TUI,
         name=str(raw.get("name", "")),
@@ -389,11 +405,12 @@ def _tui_step(raw: dict[str, Any], where: str) -> Step:
         wait_for=wait_for,
         wait_gone=wait_gone,
         until_gone=until_gone,
+        no_effect=no_effect,
         timeout=float(raw.get("timeout", DEFAULT_TIMEOUT)),
         size=_size(raw["size"], where) if "size" in raw else DEFAULT_SIZE,
         screen_contains=_strings(expect.get("screen_contains", []), f"{where}.expect"),
-        screen_not_contains=_strings(expect.get("screen_not_contains", []), f"{where}.expect"),
-        exited=bool(expect.get("exited", False)),
+        screen_not_contains=forbidden,
+        exited=exited,
         exit_rc=int(expect["exit_rc"]) if "exit_rc" in expect else None,
         known_gap=str(raw.get("known_gap", "")),
     )
@@ -620,7 +637,8 @@ def _drive_problem(cover: str, steps: tuple[Step, ...]) -> str | None:
         if not drivers:
             return "no step drives it"
         return None if any(_reads_effect(s) for s in drivers) else "no step reads its effect"
-    typing = [s for s in steps if s.kind is StepKind.TUI and s.keys]
+    # A step with no_effect proves nothing about its keys.
+    typing = [s for s in steps if s.kind is StepKind.TUI and s.keys and not s.no_effect]
     if kind == Kind.TUI_SLASH:
         typing = [s for s in typing if _sends_slash_command(s, rest)]
     elif kind == Kind.TUI_KEY:

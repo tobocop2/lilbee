@@ -31,6 +31,7 @@ from lilbee.providers.fleet import card_scope
 from lilbee.providers.fleet.launch import InstanceLaunch
 from lilbee.providers.fleet.swap_config import build_swap_config
 from lilbee.providers.roles import WorkerRole
+from tests._engine_key import key_for
 from tests._reserved_port import reserved_port
 from tests.conftest import child_pythonpath
 
@@ -230,7 +231,13 @@ def _first_request(
     launch: InstanceLaunch, port: int, lock_dir: Path | None, procs: list[subprocess.Popen[str]]
 ) -> _Load:
     """What llama-swap does on the first request: run cmd with env, wait for the health answer."""
-    text = build_swap_config([launch], {launch.model_id: port}, engine_logs={}, lock_dir=lock_dir)
+    text = build_swap_config(
+        [launch],
+        {launch.model_id: port},
+        engine_logs={},
+        key=key_for([launch]),
+        lock_dir=lock_dir,
+    )
     entry = json.loads(text)["models"][launch.model_id]
     env = dict(os.environ)
     env["PYTHONPATH"] = child_pythonpath(Path(lilbee.__file__).resolve().parent.parent)

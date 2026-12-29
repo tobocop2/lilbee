@@ -635,7 +635,7 @@ def test_the_launcher_is_executable_and_names_the_adapter_tool() -> None:
 
 def test_the_embed_launcher_is_executable_and_is_the_tool_of_the_embed_argv() -> None:
     assert os.access(EMBED_LAUNCHER, os.X_OK)
-    assert EMBED_LAUNCHER.name == mlx._EMBED_TOOL
+    assert EMBED_LAUNCHER.name == "mlx-embed-server"
     assert SERVER.name in mlx.MLX.server_process.scripts
 
 

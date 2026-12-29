@@ -53,7 +53,14 @@ screen_contains = ["~2.1 GB"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["G", "i"]
+keys = ["G"]
+wait_for = "scripted-writer              ⓘ"
+[scenario.steps.expect]
+screen_contains = ["scripted-writer              ⓘ"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["i"]
 wait_for = "lm_studio/scripted-writer"
 [scenario.steps.expect]
 screen_contains = ["lm_studio/scripted-writer"]
@@ -68,7 +75,14 @@ screen_contains = ["1 Discover"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["g", "i"]
+keys = ["g"]
+wait_for = "Qwen3 4B                     ⓘ"
+[scenario.steps.expect]
+screen_contains = ["Qwen3 4B                     ⓘ"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["i"]
 wait_for = "Qwen/Qwen3-4B-GGUF"
 [scenario.steps.expect]
 screen_contains = ["Qwen/Qwen3-4B-GGUF"]
@@ -83,7 +97,14 @@ screen_contains = ["1 Discover"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["Right", "i"]
+keys = ["Right"]
+wait_for = "scripted-writer              ⓘ"
+[scenario.steps.expect]
+screen_contains = ["scripted-writer              ⓘ"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["i"]
 wait_for = "lm_studio/scripted-writer"
 [scenario.steps.expect]
 screen_contains = ["lm_studio/scripted-writer"]
@@ -98,7 +119,14 @@ screen_contains = ["1 Discover"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["Left", "i"]
+keys = ["Left"]
+wait_for = "Qwen3 4B                     ⓘ"
+[scenario.steps.expect]
+screen_contains = ["Qwen3 4B                     ⓘ"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["i"]
 wait_for = "Qwen/Qwen3-4B-GGUF"
 [scenario.steps.expect]
 screen_contains = ["Qwen/Qwen3-4B-GGUF"]
@@ -113,7 +141,14 @@ screen_contains = ["1 Discover"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["l", "i"]
+keys = ["l"]
+wait_for = "scripted-writer              ⓘ"
+[scenario.steps.expect]
+screen_contains = ["scripted-writer              ⓘ"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["i"]
 wait_for = "lm_studio/scripted-writer"
 [scenario.steps.expect]
 screen_contains = ["lm_studio/scripted-writer"]
@@ -128,7 +163,14 @@ screen_contains = ["1 Discover"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["h", "i"]
+keys = ["h"]
+wait_for = "Qwen3 4B                     ⓘ"
+[scenario.steps.expect]
+screen_contains = ["Qwen3 4B                     ⓘ"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["i"]
 wait_for = "Qwen/Qwen3-4B-GGUF"
 [scenario.steps.expect]
 screen_contains = ["Qwen/Qwen3-4B-GGUF"]
@@ -143,7 +185,21 @@ screen_contains = ["1 Discover"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["Right", "Down", "i"]
+keys = ["Right"]
+wait_for = "scripted-writer              ⓘ"
+[scenario.steps.expect]
+screen_contains = ["scripted-writer              ⓘ"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Down"]
+wait_for = "Qwen3 14B                    ⓘ"
+[scenario.steps.expect]
+screen_contains = ["Qwen3 14B                    ⓘ"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["i"]
 wait_for = "Esc / i / q to close"
 [scenario.steps.expect]
 screen_contains = ["Esc / i / q to close"]
@@ -172,7 +228,14 @@ screen_contains = ["1 Discover"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["j", "i"]
+keys = ["j"]
+wait_for = "Qwen3 14B                    ⓘ"
+[scenario.steps.expect]
+screen_contains = ["Qwen3 14B                    ⓘ"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["i"]
 wait_for = "Esc / i / q to close"
 [scenario.steps.expect]
 screen_contains = ["Esc / i / q to close"]
@@ -201,7 +264,14 @@ screen_contains = ["1 Discover"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["C-d", "i"]
+keys = ["C-d"]
+wait_for = "Qwen3 14B                    ⓘ"
+[scenario.steps.expect]
+screen_contains = ["Qwen3 14B                    ⓘ"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["i"]
 wait_for = "Esc / i / q to close"
 [scenario.steps.expect]
 screen_contains = ["Esc / i / q to close"]
@@ -230,7 +300,14 @@ screen_contains = ["1 Discover"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["Space", "i"]
+keys = ["Space"]
+wait_for = "Qwen3 14B                    ⓘ"
+[scenario.steps.expect]
+screen_contains = ["Qwen3 14B                    ⓘ"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["i"]
 wait_for = "Esc / i / q to close"
 [scenario.steps.expect]
 screen_contains = ["Esc / i / q to close"]
@@ -247,17 +324,17 @@ screen_contains = ["1 Discover"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["o"]
-wait_for = "47 loaded"
+wait_for = "24 loaded"
 [scenario.steps.expect]
-screen_contains = ["47 loaded · keep scrolling for more"]
+screen_contains = ["24 loaded · keep scrolling for more"]
 
-# n loads one more page of 24 models.
+# n loads the next page, which adds 23 rows here.
 [[scenario.steps]]
 kind = "tui"
 keys = ["n"]
-wait_for = "71 loaded"
+wait_for = "47 loaded"
 [scenario.steps.expect]
-screen_contains = ["71 loaded · keep scrolling for more"]
+screen_contains = ["47 loaded · keep scrolling for more"]
 
 [[scenario.steps]]
 kind = "tui"
@@ -308,7 +385,16 @@ screen_contains = ["Delete Qwen/Qwen3-4B-GGUF? Press d again to confirm"]
 # The tab strip takes the focus and the grid drops its cursor, so Down comes from the screen and not from the grid.
 [[scenario.steps]]
 kind = "tui"
-keys = ["BTab", "BTab"]
+keys = ["BTab"]
+until_gone = "D / ⌫ to delete"
+[scenario.steps.expect]
+screen_contains = ["6 Library", "scripted-writer"]
+screen_not_contains = ["D / ⌫ to delete"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["BTab"]
+no_effect = "The focus is drawn only in colour."
 [scenario.steps.expect]
 screen_contains = ["6 Library", "scripted-writer"]
 screen_not_contains = ["D / ⌫ to delete"]
@@ -323,7 +409,16 @@ screen_contains = ["D / ⌫ to delete"]
 # The tab strip takes the focus and the grid drops its cursor, so Up comes from the screen and not from the grid.
 [[scenario.steps]]
 kind = "tui"
-keys = ["BTab", "BTab"]
+keys = ["BTab"]
+until_gone = "D / ⌫ to delete"
+[scenario.steps.expect]
+screen_contains = ["6 Library", "scripted-writer"]
+screen_not_contains = ["D / ⌫ to delete"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["BTab"]
+no_effect = "The focus is drawn only in colour."
 [scenario.steps.expect]
 screen_contains = ["6 Library", "scripted-writer"]
 screen_not_contains = ["D / ⌫ to delete"]

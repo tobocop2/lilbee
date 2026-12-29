@@ -42,6 +42,8 @@ jobs:
   # commit. Fail-soft: any uncertainty -> run them.
   gate:
     runs-on: ubuntu-latest
+    # Longer than CI_WAIT_MINUTES below.
+    timeout-minutes: 270
     outputs:
       ci_passed: ${{ steps.check.outputs.ci_passed }}
     steps:
@@ -51,6 +53,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REF: ${{ inputs.ref || github.ref_name }}
+          # A narrowed or forced build must not wait for CI.
+          CI_WAIT_MINUTES: ${{ (inputs.only_asset != '' || inputs.skip_tests) && '0' || '240' }}
         run: bash scripts/release_ci_passed.sh "${GITHUB_REPOSITORY}" "${REF}" >> "$GITHUB_OUTPUT"
 
   # Reads the build cells from .github/release-cells.yml. A caller that sets
@@ -82,7 +86,7 @@ jobs:
         with:
           version: "latest"
       - run: uv python install 3.12
-      - run: uv sync
+      - run: make setup
       - run: make lint
       - run: make format-check
       - run: make typecheck
@@ -99,7 +103,7 @@ jobs:
         with:
           version: "latest"
       - run: uv python install 3.12
-      - run: uv sync
+      - run: make setup
       - uses: ./.github/actions/tessdata-cache
       - run: make test-ci
         env:
@@ -695,4 +699,6 @@ jobs:
           # Linux upload fails. Passing the repo explicitly skips git entirely.
           GH_REPO: ${{ github.repository }}
           TAG: ${{ inputs.release_tag }}
-        run: gh release upload "$TAG" "dist/${{ matrix.asset_name }}" --clobber
+        run: |
+          bash scripts/require_tag_commit.sh "$TAG" "$GH_REPO" "$GITHUB_SHA"
+          gh release upload "$TAG" "dist/${{ matrix.asset_name }}" --clobber

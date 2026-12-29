@@ -25,6 +25,7 @@ from lilbee.core.config import cfg
 from lilbee.data.store import FailedPage, Store
 from lilbee.data.types import PartialFile, SyncResult
 from lilbee.providers.roles import RoleState
+from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import await_chat, pump_until
 from tests._lilbee_app_test_host import ready_services as _ready_services
 from tests._signals import child_preexec
@@ -1378,8 +1379,8 @@ class TestMinimalFooter:
         keys) while never measuring the thing it cared about. The width
         invariant now lives in
         test_tui_navigation.test_every_footer_fits_the_column_budget, which
-        renders the row and counts columns; Delete and Info stay hidden here
-        because F1 / F2 surface them on demand.
+        renders the row and counts columns; Delete stays hidden here because
+        F1 / F2 surface it on demand, and Info is named for its key.
         """
         from lilbee.cli.tui.screens.catalog import CatalogScreen
 
@@ -1388,11 +1389,11 @@ class TestMinimalFooter:
         assert any("Search" in d for d in visible)
         assert any("Next tab" in d for d in visible)
         assert any("Prev tab" in d for d in visible)
-        # Grid/List joined Delete and Info in F1: a display preference is not a
-        # way around the catalog, and search is the verb this screen is for.
+        # Grid/List joined Delete in F1: a display preference is not a way
+        # around the catalog, and search is the verb this screen is for.
         assert not any("Grid/List" in d for d in visible)
         assert not any("Delete" in d for d in visible)
-        assert not any(d == "Info" for d in visible)
+        assert any(d == "Info" for d in visible)
 
     def test_catalog_delete_bindings_cover_d_backspace_x(self) -> None:
         """D, Backspace, and the legacy X all delete an installed model.
@@ -1555,7 +1556,7 @@ class TestAppSignals:
             received: list[tuple[str, object]] = []
             app.settings_changed_signal.subscribe(app, lambda val: received.append(val))
             app.settings_changed_signal.publish(("chat_model", "new-model"))
-            await pilot.pause()
+            assert await wait_until(pilot, lambda: bool(received))
             assert len(received) == 1
             assert received[0] == ("chat_model", "new-model")
 

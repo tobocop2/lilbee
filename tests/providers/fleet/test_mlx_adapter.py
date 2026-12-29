@@ -34,6 +34,7 @@ from lilbee.providers.fleet.engines.choice import (
     pin_lock,
 )
 from lilbee.providers.fleet.engines.mlx import MLX
+from lilbee.providers.fleet.guard import mlx_guard
 from lilbee.providers.fleet.memory_types import MemoryKind, MemoryRequest
 from lilbee.providers.fleet.model_memory import CHAT_RUNTIME_BYTES
 from lilbee.providers.roles import RoleTarget, WorkerRole
@@ -134,6 +135,12 @@ def test_the_adapter_is_found_by_module_and_serves_chat_embed_and_rerank() -> No
     assert MLX.served_roles == frozenset({WorkerRole.CHAT, WorkerRole.EMBED, WorkerRole.RERANK})
 
 
+def _guarded(pack: Path, server: str) -> list[str]:
+    """The first words of a launch: the guard file in the interpreter of *pack*."""
+    python = pack / "python" / "bin" / "python3"
+    return [str(python), "-I", str(mlx_guard.__file__), server]
+
+
 def test_vision_is_refused() -> None:
     with pytest.raises(ProviderError, match=f"does not serve {WorkerRole.VISION}"):
         MLX.role_spec(WorkerRole.VISION, None, None)
@@ -149,7 +156,7 @@ def test_embed_and_rerank_run_the_embed_server_with_their_task(
     spec = MLX.role_spec(role, None, None)
     assert (spec.endpoint_path, spec.extra_args) == (path, ("--task", task))
     argv = MLX.launch_argv(spec, request(tmp_path / "bin", ctx_per_slot=2048))
-    assert argv[0] == str(tmp_path / "bin" / "mlx-embed-server")
+    assert argv[:4] == _guarded(tmp_path, "embed")
     assert argv[argv.index("--model") + 1] == str(tmp_path / "bin" / "model")
     assert argv[argv.index("--host") + 1] == "127.0.0.1"
     assert argv[argv.index("--port") + 1] == PORT_SLOT
@@ -189,10 +196,10 @@ def test_the_chat_profile_keeps_no_batch_limit_and_no_rerank_route() -> None:
     assert (profile.batch_limit, profile.rerank_path, profile.label) == (None, None, "mlx-lm")
 
 
-def test_the_sweep_names_both_scripts_that_the_launchers_run() -> None:
+def test_the_sweep_names_the_guard_and_both_scripts_that_the_launchers_run() -> None:
     process = MLX.server_process
     assert (process.name, process.interpreted) == ("mlx-lm-server", True)
-    assert process.scripts == ("mlx_lm.server", "mlx_embed_server.py")
+    assert process.scripts == ("mlx_guard.py", "mlx_lm.server", "mlx_embed_server.py")
 
 
 @pytest.mark.parametrize("role", [WorkerRole.EMBED, WorkerRole.RERANK])
@@ -206,7 +213,7 @@ def test_a_planned_embed_or_rerank_launch_runs_the_embed_server_at_its_context(
     monkeypatch.setattr(cfg, "placement", "")
     monkeypatch.setattr(type(MLX), "binary", lambda _self: tmp_path / "bin" / "mlx-lm-server")
     launch = planning.build_single_role_launch(role, folder, engine=MLX)
-    assert launch.argv[0] == str(tmp_path / "bin" / "mlx-embed-server")
+    assert launch.argv[:4] == _guarded(tmp_path, "embed")
     assert launch.argv[launch.argv.index("--max-length") + 1] == str(launch.ctx)
     assert launch.argv[launch.argv.index("--task") + 1] == role.value
 
@@ -225,7 +232,7 @@ def request(tmp_path: Path, **overrides: Any) -> LaunchRequest:
 
 def test_the_argv_names_the_model_folder_and_leaves_the_port_to_the_swap(tmp_path: Path) -> None:
     argv = MLX.launch_argv(MLX.role_spec(WorkerRole.CHAT, None, None), request(tmp_path))
-    assert argv[0] == str(tmp_path / "mlx-lm-server")
+    assert argv[:4] == _guarded(tmp_path.parent, "chat")
     assert argv[argv.index("--model") + 1] == str(tmp_path / "model")
     assert argv[argv.index("--host") + 1] == "127.0.0.1"
     assert argv[argv.index("--port") + 1] == PORT_SLOT

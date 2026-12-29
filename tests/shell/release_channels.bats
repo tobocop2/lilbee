@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # scripts/release_channels.sh and the workflows that call it: a release candidate
-# goes to the GitHub pre-release (with the snaps) and to no other channel.
+# goes to the GitHub pre-release (with the snaps) and the lilbee-rc Scoop package.
 
 bats_require_minimum_version 1.5.0
 
@@ -32,19 +32,20 @@ stable() { bash "${SCRIPT}" stable "$1"; }
   done
 }
 
-@test "channels all builds only the snap for a candidate, and everything otherwise" {
-  [ "$(packages v0.6.900rc1 all)" = "homebrew=false aur=false nix=false snap=true scoop=false npm=false " ]
+@test "channels all gives a candidate the snap and Scoop, and everything otherwise" {
+  [ "$(packages v0.6.900rc1 all)" = "homebrew=false aur=false nix=false snap=true scoop=true npm=false " ]
   [ "$(packages v0.6.900rc1 snap)" = "homebrew=false aur=false nix=false snap=true scoop=false npm=false " ]
+  [ "$(packages v0.6.900rc1 scoop)" = "homebrew=false aur=false nix=false snap=false scoop=true npm=false " ]
   [ "$(packages v0.6.900 ALL)" = "homebrew=true aur=true nix=true snap=true scoop=true npm=true " ]
   [ "$(packages v0.6.90b694 all)" = "homebrew=true aur=true nix=true snap=true scoop=true npm=true " ]
   [ "$(packages v0.6.90b694 homebrew,nix)" = "homebrew=true aur=false nix=true snap=false scoop=false npm=false " ]
 }
 
 @test "naming an excluded channel for a candidate fails and says where it goes" {
-  for channel in homebrew aur nix scoop npm; do
+  for channel in homebrew aur nix npm; do
     run bash "${SCRIPT}" packages v0.6.900rc1 "snap,${channel}"
     [ "$status" -eq 1 ]
-    [[ "$output" == *"release candidate, which goes to the GitHub pre-release only. ${channel} takes"* ]]
+    [[ "$output" == *"release candidate, which goes to the GitHub pre-release and the lilbee-rc Scoop package only. ${channel} takes"* ]]
   done
 }
 
@@ -166,7 +167,7 @@ refusal() {  # workflow job tag
     workflow="${publisher%:*}" job="${publisher#*:}"
     run refusal "${workflow}" "${job}" v0.6.900rc1
     [ "$status" -eq 1 ] || { echo "${publisher}: ${status} ${output}" >&2; return 1; }
-    [[ "$output" == *"the GitHub pre-release only"* ]]
+    [[ "$output" == *"the GitHub pre-release and the lilbee-rc Scoop package only"* ]]
     for tag in v0.6.900 v0.6.90b694; do
       run refusal "${workflow}" "${job}" "${tag}"
       [ "$status" -eq 0 ] || { echo "${publisher} ${tag}: ${output}" >&2; return 1; }
@@ -565,4 +566,149 @@ flatpak_publish() {  # tag
   run yq -r '[.jobs.docker.steps[] | select((.uses // "") == "docker/build-push-action*")] | length' \
     "${WF}/publish-docker.yml"
   [ "$output" = 4 ]
+}
+
+# The bucket: a bare repository that holds the four stable manifests.
+make_bucket() {
+  local seed="${BATS_TEST_TMPDIR}/seed" name
+  export HOME="${BATS_TEST_TMPDIR}/home" GIT_CONFIG_NOSYSTEM=1
+  mkdir -p "${HOME}" "${seed}/bucket" "${BATS_TEST_TMPDIR}/bin"
+  for name in lilbee lilbee-cuda lilbee-compat lilbee-compat-cuda; do
+    printf '{"version": "0.0.1", "url": "https://x/releases/download/v0.0.1/%s", "hash": "%064d"}\n' \
+      "${name}" 0 > "${seed}/bucket/${name}.json"
+  done
+  cat > "${seed}/bucket/lilbee.json" <<'JSON'
+{
+    "version": "0.0.1",
+    "url": "https://github.com/tobocop2/lilbee/releases/download/v0.0.1/lilbee-windows-x86_64.exe",
+    "hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "post_install": ["'cu125' = '0000000000000000000000000000000000000000000000000000000000000000'",
+      "'cu124' = '0000000000000000000000000000000000000000000000000000000000000000'"]
+}
+JSON
+  cat > "${seed}/bucket/lilbee-cuda.json" <<'JSON'
+{
+    "version": "0.0.1",
+    "url": "https://github.com/tobocop2/lilbee/releases/download/v0.0.1/lilbee-windows-x86_64-cu125.exe",
+    "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+}
+JSON
+  git init -q -b main "${seed}"
+  git -C "${seed}" add bucket
+  git -C "${seed}" -c user.name=t -c user.email=t@t commit -q -m seed
+  git clone -q --bare "${seed}" "${BATS_TEST_TMPDIR}/bucket.git"
+  # The workflow runs "python"; a host can have python3 only.
+  printf '#!/usr/bin/env bash\nexec python3 "$@"\n' > "${BATS_TEST_TMPDIR}/bin/python"
+  chmod +x "${BATS_TEST_TMPDIR}/bin/python"
+}
+
+# Run the scoop job's bash steps after the clone, each under its own condition.
+publish_scoop() {  # tag
+  local tag="$1" wf="${WF}/publish-packages.yml" tree="${BATS_TEST_TMPDIR}/tree-$1"
+  local stable count i name condition step
+  stable=$(bash "${SCRIPT}" stable "${tag}") stable=${stable#stable=}
+  mkdir -p "${tree}"
+  cp -R "${REPO_ROOT}/packaging" "${REPO_ROOT}/tools" "${tree}/"
+  git clone -q "${BATS_TEST_TMPDIR}/bucket.git" "${tree}/scoop-bucket"
+  count=$(yq -r '.jobs.scoop.steps | length' "${wf}")
+  for ((i = 0; i < count; i++)); do
+    [ "$(yq -r ".jobs.scoop.steps[${i}].shell" "${wf}")" = bash ] || continue
+    name=$(yq -r ".jobs.scoop.steps[${i}].name" "${wf}")
+    [ "${name}" != "Clone the bucket" ] || continue
+    condition=$(yq -r ".jobs.scoop.steps[${i}].if" "${wf}")
+    runs_for "${condition}" "${stable}" || continue
+    step=$(yq -r ".jobs.scoop.steps[${i}].run" "${wf}")
+    (cd "${tree}" && PATH="${BATS_TEST_TMPDIR}/bin:${PATH}" VERSION="${tag#v}" SHA_WINDOWS="$(printf '%064d' 1)" \
+      SHA_WINDOWS_CU125="$(printf '%064d' 2)" SHA_WINDOWS_CU124="$(printf '%064d' 3)" \
+      bash -eo pipefail -c "${step}") || return 1
+  done
+}
+
+pushed_files() { git -C "${BATS_TEST_TMPDIR}/bucket.git" diff --name-only HEAD~1 HEAD | tr '\n' ' '; }
+
+bucket_manifest() { git -C "${BATS_TEST_TMPDIR}/bucket.git" show "HEAD:bucket/$1.json"; }
+
+@test "a candidate run writes lilbee-rc.json only, also into a bucket that has none" {
+  make_bucket
+  publish_scoop v0.6.900rc1
+  [ "$(pushed_files)" = "bucket/lilbee-rc.json " ] || { pushed_files >&2; return 1; }
+  [ "$(bucket_manifest lilbee-rc | yq -p json -r .version)" = "0.6.900rc1" ]
+  [ "$(bucket_manifest lilbee-rc | yq -p json -r '.architecture["64bit"].url')" \
+    = "https://github.com/tobocop2/lilbee/releases/download/v0.6.900rc1/lilbee-windows-x86_64.exe#/lilbee.exe" ]
+  [ "$(bucket_manifest lilbee-rc | yq -p json -r '.architecture["64bit"].hash')" = "$(printf '%064d' 1)" ]
+  # The next candidate updates the manifest that the bucket now has.
+  publish_scoop v0.6.900rc2
+  [ "$(pushed_files)" = "bucket/lilbee-rc.json " ]
+  [ "$(bucket_manifest lilbee-rc | yq -p json -r .version)" = "0.6.900rc2" ]
+}
+
+@test "a candidate keeps a field that only the bucket's lilbee-rc.json has" {
+  make_bucket
+  publish_scoop v0.6.900rc1
+  local edit="${BATS_TEST_TMPDIR}/edit"
+  git clone -q "${BATS_TEST_TMPDIR}/bucket.git" "${edit}"
+  yq -i -p json -o json '.notes = "bucket only"' "${edit}/bucket/lilbee-rc.json"
+  git -C "${edit}" -c user.name=t -c user.email=t@t commit -q -m note bucket/lilbee-rc.json
+  git -C "${edit}" push -q origin main
+  publish_scoop v0.6.900rc2
+  [ "$(bucket_manifest lilbee-rc | yq -p json -r .version)" = "0.6.900rc2" ]
+  [ "$(bucket_manifest lilbee-rc | yq -p json -r .notes)" = "bucket only" ]
+}
+
+@test "a stable run writes the stable manifests and leaves lilbee-rc.json alone" {
+  make_bucket
+  publish_scoop v0.6.900rc1
+  local before
+  before=$(bucket_manifest lilbee-rc)
+  publish_scoop v0.6.900
+  [ "$(pushed_files)" = "bucket/lilbee-cuda.json bucket/lilbee.json " ] || { pushed_files >&2; return 1; }
+  [ "$(bucket_manifest lilbee-rc)" = "${before}" ]
+}
+
+@test "the candidate smoke test runs the command that the candidate manifest adds" {
+  local wf="${WF}/publish-packages.yml" step='.jobs.scoop.steps[] | select(.with["manifest-path"] == "scoop-bucket/bucket/lilbee-rc.json")'
+  run yq -r "${step} | .if" "${wf}"
+  [ "$output" = "needs.resolve.outputs.stable == 'false'" ] || { echo "$output" >&2; return 1; }
+  run yq -r "${step} | .with.command" "${wf}"
+  [ "$output" = "$(yq -p json -r '.bin[0][1]' "${REPO_ROOT}/packaging/scoop/lilbee-rc.json")" ]
+  [ "$output" = "lilbee-rc" ]
+  run yq -r "${step} | .with[\"expected-version\"]" "${wf}"
+  [ "$output" = 'lilbee ${{ needs.resolve.outputs.version }}' ]
+  # A stable install keeps the action's default command.
+  run yq -r '.inputs.command.default' "${REPO_ROOT}/.github/actions/validate-scoop-install/action.yml"
+  [ "$output" = "lilbee" ]
+  run yq -r '.runs.steps[0].env.COMMAND' "${REPO_ROOT}/.github/actions/validate-scoop-install/action.yml"
+  [ "$output" = '${{ inputs.command }}' ]
+  run yq -r '.runs.steps[0].run' "${REPO_ROOT}/.github/actions/validate-scoop-install/action.yml"
+  [[ "$output" == *'& $env:COMMAND --version'* ]]
+}
+
+@test "the scoop job reads the channel decision of its own tag" {
+  run yq -r '.jobs.resolve.outputs.stable' "${WF}/publish-packages.yml"
+  [ "$output" = '${{ steps.channels.outputs.stable }}' ]
+  local step out="${BATS_TEST_TMPDIR}/out"
+  step=$(yq -r '.jobs.resolve.steps[] | select(.id == "channels") | .run' "${WF}/publish-packages.yml")
+  : > "${out}"
+  (cd "${REPO_ROOT}" && TAG=v0.6.900rc1 CHANNELS=all GITHUB_OUTPUT="${out}" bash -eo pipefail -c "${step}")
+  grep -qx 'stable=false' "${out}"
+  grep -qx 'scoop=true' "${out}"
+}
+
+@test "every scoop step after the clone runs for one kind of tag only" {
+  run yq -r '.jobs.scoop.steps[] | select(has("name")) | select(.name != "Clone the bucket") | .if' \
+    "${WF}/publish-packages.yml"
+  [ "${#lines[@]}" -ge 10 ]
+  local line
+  for line in "${lines[@]}"; do
+    [[ "${line}" =~ ^needs\.resolve\.outputs\.stable\ ==\ \'(true|false)\'$ ]] || { echo "${line}" >&2; return 1; }
+  done
+}
+
+@test "a candidate release without the Windows executable pushes no manifest" {
+  local step
+  step=$(yq -r '.jobs.scoop.steps[] | select(.name == "Render the candidate manifest") | .run' \
+    "${WF}/publish-packages.yml")
+  run env VERSION=0.6.900rc1 SHA_WINDOWS= bash -eo pipefail -c "${step}"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"lilbee-windows-x86_64.exe missing from release"* ]]
 }

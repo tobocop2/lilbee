@@ -109,6 +109,15 @@ jobs:
           commit=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}" --jq .head_sha)
           bash scripts/create_prerelease.sh "$TAG" "$VERSION" "$GITHUB_REPOSITORY" "$commit"
 
+      - name: Refuse files of another commit than the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          commit=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}" --jq .head_sha)
+          bash scripts/require_tag_commit.sh "$TAG" "$GITHUB_REPOSITORY" "$commit"
+
       - name: Attach to the GH release
         uses: softprops/action-gh-release@v3
         with:

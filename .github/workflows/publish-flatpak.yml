@@ -35,6 +35,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.info.outputs.version }}
+      commit: ${{ steps.info.outputs.commit }}
       sha_stock: ${{ steps.info.outputs.sha_stock }}
       size_stock: ${{ steps.info.outputs.size_stock }}
       sha_cuda: ${{ steps.info.outputs.sha_cuda }}
@@ -94,6 +95,7 @@ jobs:
           done
 
           set -e
+          commit=$(bash scripts/require_tag_commit.sh "${TAG}" "${REPO}")
           gh api "/repos/${REPO}/releases/tags/${TAG}" \
             --jq '.assets[] | "\(.name)\t\(.digest|sub("sha256:"; ""))\t\(.size)"' > /tmp/assets.tsv
           field() { awk -F'\t' -v n="$1" -v c="$2" '$1 == n { print $c }' /tmp/assets.tsv; }
@@ -116,6 +118,7 @@ jobs:
           }
           {
             echo "version=${TAG#v}"
+            echo "commit=${commit}"
             for v in ${variants}; do emit "${v%%:*}" "${v#*:}"; done
           } >> "$GITHUB_OUTPUT"
 
@@ -172,6 +175,7 @@ jobs:
           sha-linux: ${{ matrix.sha }}
           size-linux: ${{ matrix.size }}
           tag: ${{ inputs.tag }}
+          commit: ${{ needs.resolve.outputs.commit }}
           app-id: ${{ matrix['app-id'] }}
           manifest-path: packaging/flatpak/${{ matrix['app-id'] }}.yml
           asset-name: ${{ matrix.asset }}

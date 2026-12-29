@@ -536,6 +536,9 @@ def pin_lock(pin: Mapping[str, Any]) -> PinLock:
 def install_advice(adapter: EngineAdapter, host: HostCaps) -> str:
     """The advice to get *adapter* on *host*: the install command, or the reason install refuses."""
     pin = install_pin(adapter)
+    gate = install_answer(adapter, host)
+    if not gate.ok:
+        return gate.reason
     try:
         pin_lock(pin)
     except NoPublishedPackError:
@@ -544,6 +547,15 @@ def install_advice(adapter: EngineAdapter, host: HostCaps) -> str:
         return f"Engine {adapter.name} cannot be installed: {exc}."
     floor = floor_gate(pin, host)
     return floor.reason if not floor.ok else f"Run lilbee engine install {adapter.name}."
+
+
+def server_advice(servers: Sequence[EngineName], host: HostCaps) -> str:
+    """The install command of the first of *servers* that installs here, else why none does."""
+    offered = next((name for name in servers if install_offered(name, host)), None)
+    if offered is not None:
+        return install_advice(ADAPTERS[offered], host)
+    reasons = " ".join(install_advice(ADAPTERS[name], host) for name in servers)
+    return f"No engine for this model can be installed on this computer. {reasons}"
 
 
 def outdated_advice(name: EngineName, host: HostCaps) -> str:

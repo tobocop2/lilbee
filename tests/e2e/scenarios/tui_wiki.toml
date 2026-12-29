@@ -41,11 +41,23 @@ keys = ["Tab", "g", "l"]
 wait_for = "▶ Concepts"
 [scenario.steps.expect]
 screen_contains = ["▶ Concepts", "Harbor notes"]
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "▶ Concepts"
+[scenario.steps.expect]
 screen_not_contains = ["Pier bell"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["literal:/", "literal:zzq"]
+keys = ["literal:/"]
+until_gone = "q Back"
+[scenario.steps.expect]
+screen_contains = ["Filter pages..."]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:zzq"]
 wait_for = "zzq"
 [scenario.steps.expect]
 screen_contains = ["zzq"]
@@ -136,8 +148,15 @@ screen_not_contains = ["Filter drafts..."]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["Tab", "q"]
-wait_for = "Press / for commands"
+keys = ["Tab"]
+no_effect = "The focus is drawn only in colour."
+[scenario.steps.expect]
+screen_contains = ["Filter pages..."]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["q"]
+wait_for = "Press / for commands, or just ask."
 [scenario.steps.expect]
 screen_contains = ["Press / for commands, or just ask."]
 screen_not_contains = ["Filter pages..."]

@@ -163,6 +163,11 @@ def normalize_generation_options(options: dict[str, Any] | None) -> dict[str, An
 SERVER_STOPPING_MESSAGE = "The server is stopping."
 """What a caller reads when a stop of the server ends its wait or its stream."""
 
+PROVIDER_CLOSED_MESSAGE = (
+    "lilbee closed the model engine before the request ended. Send the request again."
+)
+"""What a caller reads when a reload of the models or a close of lilbee ends its wait."""
+
 
 class ProviderErrorKind(StrEnum):
     """Provider-agnostic category of a failed provider call.

@@ -18,11 +18,14 @@
 # The script needs Python 3.12 and git. A Linux cell also needs docker and qemu-x86_64-static, the macOS cell
 # Xcode, rustup and jq. The macOS cell builds under ${TMPDIR}/lilbee-tei-<tag>, because Rust writes the source paths
 # into the router. The build writes into out/, so the script refuses a checkout that an earlier build used.
+#   SCCACHE_DIR (optional) is the absolute path of the compiler cache of a Linux build; see pack_compiler_cache.sh.
 
 set -euo pipefail
 
 # shellcheck source=tools/wheel-build/pack_common.sh
 . "$(dirname "${BASH_SOURCE[0]}")/pack_common.sh"
+# shellcheck source=tools/wheel-build/pack_compiler_cache.sh
+. "$(dirname "${BASH_SOURCE[0]}")/pack_compiler_cache.sh"
 
 # The folder of the macOS build.
 metal_work() {
@@ -62,7 +65,7 @@ require_inputs() {
 
 # Build the pack folder in the manylinux image. tei_manylinux.sh installs the pinned build tools there.
 build_linux() {
-  docker run --rm -v "${PWD}:/work" -w /work \
+  cached_docker_run -v "${PWD}:/work" -w /work \
     -e TEI_REPO -e TEI_TAG -e RUSTC_VERSION -e WHEEL_VERSION -e CUDA_CC -e CUDA_PACKAGE_SUFFIX -e CUDA_VERSION \
     -e WORK=/work -e OUT=/work/out -e "OWNER=$(id -u):$(id -g)" \
     "${MANYLINUX_IMAGE}" \

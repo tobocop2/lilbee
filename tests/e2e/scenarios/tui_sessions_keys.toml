@@ -47,6 +47,11 @@ keys = ["j", "Enter"]
 wait_for = "The keeper writes it each night."
 [scenario.steps.expect]
 screen_contains = ["Who keeps the lighthouse log?", "The keeper writes it each night."]
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "The keeper writes it each night."
+[scenario.steps.expect]
 screen_not_contains = ["Filter conversations…"]
 
 [[scenario.steps]]
@@ -62,6 +67,11 @@ keys = ["g", "Enter"]
 wait_for = "scripted chat server: not a wiki page prompt"
 [scenario.steps.expect]
 screen_contains = ["hello there"]
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "scripted chat server: not a wiki page prompt"
+[scenario.steps.expect]
 screen_not_contains = ["The keeper writes it each night."]
 
 [[scenario.steps]]
@@ -77,6 +87,11 @@ keys = ["j", "k", "Enter"]
 wait_for = "scripted chat server: not a wiki page prompt"
 [scenario.steps.expect]
 screen_contains = ["hello there"]
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "scripted chat server: not a wiki page prompt"
+[scenario.steps.expect]
 screen_not_contains = ["The keeper writes it each night."]
 
 [[scenario]]
@@ -124,12 +139,13 @@ screen_contains = ["● hello there", "○ Lighthouse keeper"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["G"]
+no_effect = "The row cursor of the sessions panel is drawn only in colour."
 [scenario.steps.expect]
 screen_contains = ["↵ resume"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["C-d"]
+keys = ["G", "C-d"]
 wait_for = "Delete session"
 [scenario.steps.expect]
 screen_contains = ["Delete “Lighthouse keeper”? This cannot be undone."]
@@ -137,6 +153,7 @@ screen_contains = ["Delete “Lighthouse keeper”? This cannot be undone."]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+until_gone = "Delete session"
 [scenario.steps.expect]
 screen_contains = ["↵ resume"]
 screen_not_contains = ["Delete session"]
@@ -151,6 +168,7 @@ screen_contains = ["Delete “hello there”? This cannot be undone."]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+until_gone = "Delete session"
 [scenario.steps.expect]
 screen_contains = ["↵ resume"]
 screen_not_contains = ["Delete session"]
@@ -165,6 +183,7 @@ screen_contains = ["Delete “Lighthouse keeper”? This cannot be undone."]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+until_gone = "Delete session"
 [scenario.steps.expect]
 screen_contains = ["↵ resume"]
 screen_not_contains = ["Delete session"]

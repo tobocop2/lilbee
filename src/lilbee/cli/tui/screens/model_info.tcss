@@ -5,9 +5,8 @@ ModelInfoModal {
 
 #info-root {
     width: 80%;
-    height: 80%;
-    max-width: 90;
-    max-height: 28;
+    height: 90%;
+    max-width: 100;
     background: $surface;
     border: $rail-heavy $primary;
     padding: 1 2;
@@ -32,6 +31,25 @@ ModelInfoModal {
 #info-md {
     background: $surface;
     padding: 0;
+}
+
+#info-card-heading {
+    text-style: bold;
+    padding: 1 0 0 0;
+}
+
+#info-card-state {
+    color: $text-muted;
+}
+
+#info-card {
+    background: $surface;
+    padding: 0;
+}
+
+#info-page {
+    color: $text-muted;
+    text-align: right;
 }
 
 #info-hint {

@@ -65,7 +65,7 @@ from lilbee.cli.tui.widgets.chat_input import ChatInput
 from lilbee.cli.tui.widgets.confirm_dialog import ConfirmDialog, ConfirmPill
 from lilbee.cli.tui.widgets.model_bar import ModelBar
 from lilbee.core.config import cfg
-from lilbee.core.config.enums import SettingSource
+from lilbee.core.config.enums import SettingCaller, SettingSource
 from lilbee.core.profile_files import (
     PROFILE_SUFFIX,
     PROFILES_DIRNAME,
@@ -274,7 +274,7 @@ def _seeded(*steps: Callable[[World], None], **yours: Any) -> Callable[[World], 
         for step in steps:
             step(world)
         if yours:
-            apply_settings_update(yours)
+            apply_settings_update(yours, caller=SettingCaller.HOST)
 
     return _seed
 
@@ -411,7 +411,7 @@ async def _oracle(scenario: Scenario, world: World, rebuilds: list[str]) -> Outc
         Scenario.APPLY: lambda: profiles.apply(store, COURT),
         Scenario.APPLY_REINDEX: lambda: _apply_and_rebuild(store, rebuilds),
         Scenario.DISCARD: profiles.discard,
-        Scenario.RESET: lambda: reset_settings(list(RESET_KEYS)),
+        Scenario.RESET: lambda: reset_settings(list(RESET_KEYS), caller=SettingCaller.HOST),
     }
     if scenario in changes:
         return Outcome(report=_change_report(_as_json(changes[scenario]())))

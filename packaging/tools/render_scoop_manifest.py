@@ -50,6 +50,7 @@ def _render_default(content: str, args: argparse.Namespace) -> str:
 # hash. The key is the mode flag, the values are the asset, the digest flag's
 # namespace name and the label error messages use.
 _SINGLE_ASSET_MODES = {
+    "rc": ("lilbee-windows-x86_64.exe", "sha_windows", "rc"),
     "cuda": ("lilbee-windows-x86_64-cu125.exe", "sha_windows_cu125", "cu125"),
     "compat": ("lilbee-compat-windows-x86_64.exe", "sha_windows_compat", "compat"),
     "compat-cuda": (
@@ -98,7 +99,7 @@ def main() -> None:
     parser.add_argument("--sha-windows-cu125")
     parser.add_argument("--sha-windows-cu124")
     for _, digest, _ in _SINGLE_ASSET_MODES.values():
-        if digest != "sha_windows_cu125":
+        if digest not in ("sha_windows", "sha_windows_cu125"):
             parser.add_argument(f"--{digest.replace('_', '-')}")
     args = parser.parse_args()
 

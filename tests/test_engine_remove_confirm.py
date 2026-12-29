@@ -44,6 +44,16 @@ def test_removing_the_build_the_embedder_runs_on_asks_with_the_count(
     assert [(b.engine, b.version) for b in _installed()] == [("fx", "1")]
 
 
+def test_removing_a_build_left_only_aside_by_a_stopped_replace_still_asks(
+    embeds_on_the_build: None,
+) -> None:
+    engine = engines_root(cfg.models_dir) / "fx"
+    (engine / "1-cpu").rename(engine / ".old-0123abcd-1-cpu")
+    with pytest.raises(engine_service.EmbedConfirmRequiredError):
+        engine_service.remove_build("fx", "1", "cpu")
+    assert [(b.engine, b.version) for b in _installed()] == [("fx", "1")]
+
+
 def test_a_confirmed_removal_removes_the_build(embeds_on_the_build: None) -> None:
     assert engine_service.remove_build("fx", "1", "cpu", confirmed=True) == "fx 1 (cpu)"
     assert _installed() == []

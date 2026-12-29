@@ -14,6 +14,7 @@ from lilbee.providers.fleet.engines.llama import LLAMA
 from lilbee.providers.fleet.launch import InstanceLaunch
 from lilbee.providers.fleet.readback import engine_log_of
 from lilbee.providers.fleet.swap_config import build_swap_config
+from tests._engine_key import key_for
 from tests._llama_swap_scenario import (
     BASE_PORT,
     BINARY,
@@ -93,5 +94,11 @@ def test_the_config_is_byte_identical_to_the_golden(
     with monkeypatch.context() as patched:
         patched.setattr(sys, "platform", "linux")  # the golden text has POSIX quoting
         patched.setattr(sys, "executable", "/engine/python")  # runs the launch gate
-        rendered = build_swap_config(launches, ports, engine_logs=engine_logs, **CONFIGS[name])
+        rendered = build_swap_config(
+            launches,
+            ports,
+            engine_logs=engine_logs,
+            key=key_for(launches, LLAMA.key_option),
+            **CONFIGS[name],
+        )
     assert rendered == golden[name]

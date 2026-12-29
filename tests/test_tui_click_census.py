@@ -23,7 +23,7 @@ from lilbee.cli.tui.screens.status import StatusScreen
 from lilbee.cli.tui.task_queue import TaskType
 from lilbee.cli.tui.widgets.dialog import Dialog
 from lilbee.cli.tui.widgets.model_list import ModelList
-from lilbee.cli.tui.widgets.status_bar import ViewTab
+from lilbee.cli.tui.widgets.status_bar import ViewTab, ViewTabs
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import ChatMode
 from lilbee.data.types import SkippedSource
@@ -514,6 +514,41 @@ async def test_a_click_that_enqueues_the_task_that_enter_enqueues_is_matched(
     by_click = await probe_widget(_EnqueueBothScreen, size, 0, "click")
     assert TASK_ENQUEUED in by_key.effects
     assert by_key.effects <= by_click.effects
+
+
+class _TaskEndKey(Static, can_focus=True):
+    """A task that still runs when Enter is read and has ended when the click is read."""
+
+    BINDINGS: ClassVar[list[BindingType]] = [Binding("enter", "run", "Go")]
+    app: LilbeeApp  # type: ignore[assignment]
+
+    def _start(self) -> str:
+        queue = self.app.task_bar.queue
+        task_id = queue.enqueue(lambda: None, "job", TaskType.SYNC.value)
+        queue.advance(TaskType.SYNC.value)
+        return task_id
+
+    def action_run(self) -> None:
+        self._start()
+
+    def on_click(self) -> None:
+        self.app.task_bar.queue.complete_task(self._start())
+
+
+class _TaskEndScreen(Screen[None]):
+    def compose(self) -> ComposeResult:
+        yield ViewTabs()
+        yield _TaskEndKey("go", id="go")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", SIZES, ids=SIZE_IDS)
+async def test_the_running_count_on_the_tasks_tab_is_not_an_effect(size: tuple[int, int]) -> None:
+    index = (await focus_labels(_TaskEndScreen, size)).index("_TaskEndKey#go")
+    by_key = await probe_widget(_TaskEndScreen, size, index, "enter")
+    by_click = await probe_widget(_TaskEndScreen, size, index, "click")
+    assert TASK_ENQUEUED in by_key.effects
+    assert by_key.effects <= by_click.effects, by_key.effects - by_click.effects
 
 
 class _TallFocus(Static, can_focus=True):

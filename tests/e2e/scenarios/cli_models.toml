@@ -591,6 +591,7 @@ expect = { screen_contains = ["Download size:", "Quantization:", "Esc / i / q to
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+until_gone = "Esc / i / q to close"
 expect = { screen_not_contains = ["Esc / i / q to close"] }
 
 [[scenario.steps]]

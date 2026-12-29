@@ -509,6 +509,12 @@ jobs:
           VERSION: ${{ needs.resolve.outputs.version }}
         run: bash scripts/create_prerelease.sh "$TAG" "$VERSION" "$GITHUB_REPOSITORY" "$GITHUB_SHA"
 
+      - name: Refuse wheels of another commit than the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: bash scripts/require_tag_commit.sh "$TAG" "$GITHUB_REPOSITORY" "$GITHUB_SHA"
+
       - name: Attach multi-gpu wheels to the release
         uses: softprops/action-gh-release@v3
         with:

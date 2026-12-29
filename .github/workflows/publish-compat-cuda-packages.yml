@@ -29,6 +29,7 @@ jobs:
     outputs:
       stable: ${{ steps.channels.outputs.stable }}
       tag: ${{ steps.info.outputs.tag }}
+      commit: ${{ steps.info.outputs.commit }}
       version: ${{ steps.info.outputs.version }}
       sha_linux_compat_cuda: ${{ steps.info.outputs.sha_linux_compat_cuda }}
       sha_windows_compat_cuda: ${{ steps.info.outputs.sha_windows_compat_cuda }}
@@ -49,6 +50,7 @@ jobs:
           set -euo pipefail
           tag="${TAG}"
           version="${tag#v}"
+          commit=$(bash scripts/require_tag_commit.sh "${tag}" "${REPO}")
           gh api "/repos/${REPO}/releases/tags/${tag}" \
             --jq '.assets[] | "\(.name)\t\(.digest|sub("sha256:"; ""))\t\(.size)"' > /tmp/assets.tsv
 
@@ -64,6 +66,7 @@ jobs:
 
           {
             echo "tag=$tag"
+            echo "commit=$commit"
             echo "version=$version"
             echo "sha_linux_compat_cuda=$sha_linux_compat_cuda"
             echo "sha_windows_compat_cuda=$sha_windows_compat_cuda"
@@ -176,9 +179,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.resolve.outputs.tag }}
+          COMMIT: ${{ needs.resolve.outputs.commit }}
         # Stable asset name so releases/latest/download/lilbee-compat-linux-x86_64-cu124.snap works.
         run: |
           cp "${{ steps.build.outputs.snap }}" lilbee-compat-linux-x86_64-cu124.snap
+          bash scripts/require_tag_commit.sh "$TAG" "$GITHUB_REPOSITORY" "$COMMIT"
           gh release upload "$TAG" lilbee-compat-linux-x86_64-cu124.snap --repo "$GITHUB_REPOSITORY" --clobber
 
   # Pushes the pre-Haswell CUDA manifest to tobocop2/scoop-lilbee. See the scoop

@@ -12,7 +12,7 @@ from lilbee.app.services import peek_services, set_services
 from lilbee.app.settings import apply_settings_update, index_has_chunks
 from lilbee.cli.tui.screens.profile_dialogs import switch_plan
 from lilbee.core.config import cfg
-from lilbee.core.config.enums import SettingSource
+from lilbee.core.config.enums import SettingCaller, SettingSource
 from lilbee.core.profile_files import ProfileFile
 from lilbee.data.store import Store
 from tests._profile_fixtures import (
@@ -85,7 +85,10 @@ def test_an_open_library_is_asked_to_answer():
 
 
 def test_a_setting_write_on_a_fresh_install_reports_no_rebuild_and_makes_no_library():
-    assert apply_settings_update({"chunk_size": 900}).reindex_required is False
+    assert (
+        apply_settings_update({"chunk_size": 900}, caller=SettingCaller.HOST).reindex_required
+        is False
+    )
     assert not cfg.lancedb_dir.exists()
 
 
@@ -96,12 +99,18 @@ def test_rebuild_reason_on_a_fresh_install_is_none_and_makes_no_library():
 
 def test_a_setting_write_on_an_empty_library_reports_no_rebuild(monkeypatch):
     monkeypatch.setattr(Store, "has_chunks", lambda self: False)
-    assert apply_settings_update({"chunk_size": 900}).reindex_required is False
+    assert (
+        apply_settings_update({"chunk_size": 900}, caller=SettingCaller.HOST).reindex_required
+        is False
+    )
 
 
 def test_a_setting_write_on_an_index_with_chunks_reports_a_rebuild(monkeypatch):
     monkeypatch.setattr(Store, "has_chunks", lambda self: True)
-    assert apply_settings_update({"chunk_size": 900}).reindex_required is True
+    assert (
+        apply_settings_update({"chunk_size": 900}, caller=SettingCaller.HOST).reindex_required
+        is True
+    )
 
 
 def test_rebuild_reason_on_an_empty_index_still_retries_a_held_out_file(monkeypatch):

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -12,6 +14,7 @@ from unittest import mock
 import pytest
 from rich.text import Text
 from textual.widgets import DataTable, Select, Static, TabbedContent, TabPane
+from textual.worker import WorkerState
 
 from lilbee.app import engine_service
 from lilbee.app.engine_service import EngineOption, EngineRow, EngineState
@@ -38,7 +41,7 @@ from lilbee.providers.fleet.engines.host_gate import PASS
 from lilbee.providers.fleet.engines.llama import pack_backend
 from lilbee.providers.fleet.host_caps import collect
 from lilbee.providers.roles import WorkerRole
-from tests._async_wait import wait_until
+from tests._async_wait import comes, wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
 from tests._published import pack_row, render_table
 from tests._toasts import posted_toasts
@@ -226,6 +229,26 @@ async def test_a_damaged_folder_is_named_under_the_table(service: _Rows, tmp_pat
         assert await wait_until(pilot, lambda: str(hint.render()) == msg.ENGINES_HINT)
 
 
+async def test_the_server_build_note_and_the_notice_are_named_under_the_table(
+    service: _Rows, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listed = replace(
+        engine_service.engine_list(),
+        server_build=SimpleNamespace(message="The server build note."),
+        notice="The engine notice.",
+    )
+    monkeypatch.setattr(engine_service, "engine_list", lambda: listed)
+    app = _SettingsApp()
+    async with app.run_test(size=(140, 40)) as pilot:
+        await _open_engines(app, pilot)
+        hint = app.screen.query_one("#engines-hint", Static)
+        assert str(hint.render()).splitlines() == [
+            "The server build note.",
+            "The engine notice.",
+            msg.ENGINES_HINT,
+        ]
+
+
 async def test_the_engine_cell_colors_the_mark_and_leaves_the_name_plain(service: _Rows) -> None:
     app = _SettingsApp()
     async with app.run_test(size=(140, 40)) as pilot:
@@ -327,6 +350,96 @@ async def test_the_preferred_engine_keeps_a_stored_value_that_has_no_build(
         select = _preferred(app)
         assert await wait_until(pilot, lambda: _options(select)[-1] == "mlx")
         assert select.value == "mlx"
+
+
+async def test_the_engine_list_is_read_off_the_ui_thread(
+    service: _Rows, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    readers: list[int] = []
+
+    def rows(*_a: object, **_k: object) -> list[EngineRow]:
+        readers.append(threading.get_ident())
+        return list(service.rows)
+
+    monkeypatch.setattr(engine_service, "engine_rows", rows)
+    app = _SettingsApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await _open_engines(app, pilot)
+        assert readers
+        assert threading.get_ident() not in readers
+
+
+async def test_an_older_read_that_ends_late_is_not_shown(
+    service: _Rows, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered, release, returned = threading.Event(), threading.Event(), threading.Event()
+    held: list[bool] = []
+
+    def rows(*_a: object, **_k: object) -> list[EngineRow]:
+        if held == [True]:
+            held.append(False)
+            entered.set()
+            release.wait(10)
+            returned.set()
+            return [_LLAMA]
+        return list(service.rows)
+
+    monkeypatch.setattr(engine_service, "engine_rows", rows)
+    app = _SettingsApp()
+    async with app.run_test(size=(140, 40)) as pilot:
+        table = await _open_engines(app, pilot)
+        pane = app.screen.query_one(EnginesPane)
+        held.append(True)
+        pane.reload()
+        assert await wait_until(pilot, entered.is_set, timeout=10.0)
+        service.rows = [_LLAMA, _TEI]
+        pane.reload()
+        assert await wait_until(pilot, lambda: table.row_count == 2, timeout=10.0)
+        release.set()
+        assert await wait_until(pilot, returned.is_set, timeout=10.0)
+        assert not await comes(pilot, lambda: table.row_count != 2)
+
+
+class _LastToLeave(Static):
+    """A child that holds the removal of its parent until the test lets it go."""
+
+    let_go: asyncio.Event
+
+    async def on_unmount(self) -> None:
+        await self.let_go.wait()
+
+
+async def test_a_read_that_ends_while_the_pane_is_removed_shows_nothing(
+    service: _Rows, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered, release = threading.Event(), threading.Event()
+
+    def rows(*_a: object, **_k: object) -> list[EngineRow]:
+        entered.set()
+        assert release.wait(10)
+        return [_LLAMA]
+
+    app = _SettingsApp()
+    async with app.run_test(size=(140, 40)) as pilot:
+        await _open_engines(app, pilot)
+        pane = app.screen.query_one(EnginesPane)
+        last = _LastToLeave()
+        last.let_go = asyncio.Event()
+        await pane.mount(last)
+        monkeypatch.setattr(engine_service, "engine_rows", rows)
+        read = pane.reload()
+        assert await wait_until(pilot, entered.is_set, timeout=10.0)
+        removal = pane.remove()
+        try:
+            while pane.query("#engines-hint"):
+                await asyncio.sleep(0.01)
+            release.set()
+            await read.wait()
+        finally:
+            release.set()
+            last.let_go.set()
+        await removal
+        assert read.state is WorkerState.SUCCESS
 
 
 async def test_picking_a_preferred_engine_stores_it_through_the_service(

@@ -21,6 +21,7 @@ from lilbee.app.settings import apply_settings_update, index_has_chunks, reindex
 from lilbee.app.status import gather_status
 from lilbee.cli.helpers import render_status_result
 from lilbee.core.config import cfg
+from lilbee.core.config.enums import SettingCaller
 from lilbee.core.config.model import forget_set_fields
 from lilbee.data.extract.chunk import chunk_text
 from lilbee.data.ingest import pipeline, sync
@@ -99,7 +100,7 @@ def test_a_chunk_size_change_during_a_sync_is_still_reported_as_a_rebuild():
     stale = chunk_text(TEXT)
 
     # The change lands now. The index holds no chunks, so no rebuild is reported.
-    answer = apply_settings_update({"chunk_size": NEW_SIZE})
+    answer = apply_settings_update({"chunk_size": NEW_SIZE}, caller=SettingCaller.HOST)
     assert cfg.chunk_size == NEW_SIZE
     assert answer.reindex_required is False
 
@@ -125,7 +126,7 @@ async def test_a_sync_records_the_settings_it_cut_with_and_reports_the_drift():
         # The change lands after the sync chunked the file and before its write.
         if not changed:
             changed.append(True)
-            apply_settings_update({"chunk_size": NEW_SIZE})
+            apply_settings_update({"chunk_size": NEW_SIZE}, caller=SettingCaller.HOST)
         return [[0.1] * cfg.embedding_dim for _ in texts]
 
     embedder = MagicMock()
@@ -225,7 +226,7 @@ def test_a_change_to_a_library_built_before_the_record_shows_as_drift():
     store = get_services().store
     store.add_chunks(_records(["a"]))
     _legacy_meta(store)
-    apply_settings_update({"chunk_size": NEW_SIZE})
+    apply_settings_update({"chunk_size": NEW_SIZE}, caller=SettingCaller.HOST)
     assert store.chunk_stamp()["chunk_size"] == OLD_SIZE
     assert app_settings.chunk_drift() == ["chunk_size"]
 

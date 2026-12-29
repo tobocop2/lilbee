@@ -23,9 +23,11 @@ import pytest
 
 from lilbee.providers.fleet import card_scope
 from lilbee.providers.fleet.engines.choice import discover_adapters
+from lilbee.providers.fleet.engines.llama import LLAMA
 from lilbee.providers.fleet.launch import InstanceLaunch
 from lilbee.providers.fleet.swap_config import SWAP_CONFIG_REVISION, build_swap_config
 from lilbee.providers.roles import WorkerRole
+from tests._engine_key import key_for
 
 SNAPSHOT = Path(__file__).parent / "swap_config_revision_snapshot.json"
 _UPDATE_VAR = "UPDATE_SWAP_CONFIG_SNAPSHOT"
@@ -40,7 +42,7 @@ def _launches() -> list[InstanceLaunch]:
     """Two launches with env and residency classes, then one per engine adapter.
 
     Each adapter launch carries that adapter's swap_extras, so a key or value an engine
-    adds to its model entry is in the snapshot.
+    adds to its model entry is in the snapshot, and the way its server reads the key too.
     """
     chat = InstanceLaunch(
         role=WorkerRole.CHAT,
@@ -91,6 +93,11 @@ def _rendered() -> dict[str, Any]:
     all_logs: dict[str, Any] = {
         launch.model_id: _LOG_DIR / f"{launch.model_id}.log" for launch in launches
     }
+    engine_options = {
+        f"{name}-model": adapter.key_option for name, adapter in discover_adapters().items()
+    }
+    options = {ln.model_id: engine_options.get(ln.model, LLAMA.key_option) for ln in launches}
+    key = key_for(launches, options=options)
     some_logs = {launches[0].model_id: all_logs[launches[0].model_id]}
     runs: dict[str, dict[str, Any]] = {
         "resident-no-logs": {"engine_logs": {}},
@@ -100,7 +107,7 @@ def _rendered() -> dict[str, Any]:
         "gated": {"engine_logs": {}, "lock_dir": _LOCK_DIR, "peers": [_peer()]},
     }
     return {
-        name: json.loads(build_swap_config(launches, ports, **kwargs))
+        name: json.loads(build_swap_config(launches, ports, key=key, **kwargs))
         for name, kwargs in runs.items()
     }
 

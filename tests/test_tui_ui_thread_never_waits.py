@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
 from unittest import mock
@@ -274,6 +275,55 @@ async def test_mode_toggle_drops_the_answer_of_a_probe_a_newer_one_replaced(monk
             await wait_until(pilot, stale_returned.is_set)
             assert not await comes(pilot, lambda: toggle._search_ready is True)
             assert toggle._search_ready is False
+    finally:
+        gate.set()
+
+
+async def test_mode_toggle_applies_no_answer_read_before_a_newer_check(monkeypatch) -> None:
+    """A probe that has its answer, and not yet delivered it, loses to a newer check."""
+    gate = threading.Event()
+    posted = threading.Event()
+    readers: list[int] = []
+    calls: list[int] = []
+    applied: list[bool] = []
+    apply = ChatModeToggle._apply_search_ready
+
+    def listing(_toggle: ChatModeToggle) -> bool:
+        index = len(calls)
+        calls.append(index)
+        if index == 0:
+            readers.append(threading.get_ident())
+            gate.wait(HELD_ENGINE_TIMEOUT_S)
+            return True  # only the first, replaced probe says "ready"
+        return False
+
+    def record(toggle: ChatModeToggle, ready: bool) -> None:
+        applied.append(ready)
+        apply(toggle, ready)
+
+    monkeypatch.setattr(ChatModeToggle, "_embedding_ready", listing)
+    monkeypatch.setattr(ChatModeToggle, "_apply_search_ready", record)
+    app = _BarApp()
+    try:
+        async with app.run_test(size=(120, 40)) as pilot:
+            toggle = app.query_one(ChatModeToggle)
+            await wait_until(pilot, lambda: bool(readers))
+            loop = asyncio.get_running_loop()
+            post = loop.call_soon_threadsafe
+
+            def record_post(*args, **kwargs) -> asyncio.Handle:
+                handle = post(*args, **kwargs)
+                if threading.get_ident() == readers[0]:
+                    posted.set()
+                return handle
+
+            monkeypatch.setattr(loop, "call_soon_threadsafe", record_post)
+            gate.set()
+            # Block the event loop until the read posts its answer, so nothing takes it yet.
+            assert posted.wait(HELD_ENGINE_TIMEOUT_S)
+            toggle.refresh_state()
+            assert await wait_until(pilot, lambda: bool(applied) and applied[-1] is False)
+            assert True not in applied
     finally:
         gate.set()
 

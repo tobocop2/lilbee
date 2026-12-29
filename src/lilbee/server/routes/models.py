@@ -27,6 +27,7 @@ from lilbee.server.models import (
     ModelsShowResponse,
     SetModelRequest,
     SetModelResponse,
+    ShowModelRequest,
 )
 from lilbee.server.routes.engines import NO_LIBRARY_KEY
 
@@ -168,9 +169,9 @@ async def models_pull_route(data: PullRequest) -> Stream:
 
 
 @post("/api/models/show", status_code=200)
-async def models_show_route(data: SetModelRequest) -> ModelsShowResponse:
-    """Get model metadata and parameter defaults."""
-    return await handlers.models_show(model=data.model)
+async def models_show_route(data: ShowModelRequest) -> ModelsShowResponse:
+    """Get a model's facts, its file metadata and, on request, part of its description."""
+    return await handlers.models_show(model=data.model, description_part=data.description_part)
 
 
 # OpenAPI writes ``{model:path}`` as ``{model}``, the same as a one-segment param.

@@ -460,6 +460,35 @@ class TestEveryVisionRequestIsGated:
         _run_all(lambda _index: backend.process_image(b"PNG", _ocr_config()))
         assert inside.peak == 2
 
+    def test_a_page_whose_request_ends_while_it_waits_for_a_slot_is_not_read(self):
+        calls: list[bytes] = []
+
+        def ocr_fn(image_bytes, model, prompt, /, *, timeout, cancel):
+            calls.append(image_bytes)
+            return "text"
+
+        backend = VisionOcrBackend(
+            ocr_fn=ocr_fn, model_ref_fn=lambda: "vendor/glm-ocr", slot_limit_fn=lambda: 1
+        )
+        refused: list[TaskCancelledError] = []
+
+        def page(options):
+            try:
+                backend.process_image(b"PNG", options)
+            except TaskCancelledError as exc:
+                refused.append(exc)
+
+        with gate_module.vision_gate.slot(lambda: 1), ocr_request() as request:
+            options = _ocr_config(backend_options=backend_options_for(request.token))
+            thread = threading.Thread(target=page, args=(options,))
+            thread.start()
+            assert _wait_sleepers(gate_module.vision_gate, 1)
+        thread.join(30)
+
+        assert not thread.is_alive()
+        assert len(refused) == 1
+        assert calls == []
+
     def test_a_page_waiting_for_a_slot_is_refused_when_the_run_is_cancelled(self):
         cancel = threading.Event()
         calls: list[bytes] = []

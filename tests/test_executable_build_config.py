@@ -383,6 +383,17 @@ def test_the_executable_ships_the_probe_file_that_hermes_runs_by_path() -> None:
     assert f"--include-data-files={source}={shipped}" in _nuitka_flags(script)
 
 
+def test_the_executable_ships_the_guard_file_that_the_mlx_pack_runs_by_path() -> None:
+    from lilbee.providers.fleet.engines import mlx
+
+    script = (_BUILD_DIR / "build_lilbee_binary.sh").read_text(encoding="utf-8")
+    source = mlx._GUARD.relative_to(_ROOT).as_posix()
+    shipped = source.removeprefix("src/")
+
+    assert mlx._GUARD.is_file()
+    assert f"--include-data-files={source}={shipped}" in _nuitka_flags(script)
+
+
 def test_the_executable_ships_all_of_huggingface_hub() -> None:
     """The lazily loaded utils submodules (the cache scan among them) need the whole package."""
     script = (_BUILD_DIR / "build_lilbee_binary.sh").read_text(encoding="utf-8")

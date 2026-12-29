@@ -25,6 +25,7 @@ from textual.widgets import Footer, Input, Static, TabbedContent, TabPane
 from textual.worker import Worker, WorkerState
 
 from lilbee.app import engine_service
+from lilbee.app.models import remove_model_data
 from lilbee.app.services import get_services
 from lilbee.catalog import (
     CatalogModel,
@@ -383,14 +384,13 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         # preference, not a way around the catalog.
         Binding("v", "toggle_view", "Grid/List", show=False),
         Binding("slash", "focus_search", "Search", show=True),
-        # `d` / `i` are bound but help-panel only, like everything here that is not
-        # search: the footer carries the keys that move between views plus the
-        # one verb this screen is for. Both stay discoverable via F2 (command
-        # palette) and `?` (help overlay).
+        # `d` is bound but help-panel only, like everything here that is not search
+        # and info: the footer carries the keys that move between views plus the two
+        # verbs this screen is for. It stays discoverable via F2 and `?`.
+        Binding("i", "show_info", "Info", show=True),
         Binding("d", "delete_model", "Delete", show=False),
         Binding("backspace", "delete_model", "Delete", show=False),
         Binding("x", "delete_model", "Delete", show=False),
-        Binding("i", "show_info", "Info", show=False),
         Binding("j", "cursor_down", "Nav", show=False, group=_SCROLL_GROUP),
         Binding("k", "cursor_up", "Nav", show=False, group=_SCROLL_GROUP),
         # Arrows move the card cursor too (auto-scrolls into view) so
@@ -475,6 +475,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         self._hf_has_more_by_task: dict[ModelTask, bool] = dict.fromkeys(_ALL_TASKS, True)
         self._hf_truncated_by_task: dict[ModelTask, bool] = dict.fromkeys(_ALL_TASKS, False)
         self._hf_fetched_tasks: set[ModelTask] = set()
+        self._hf_first_fetches: dict[ModelTask, Worker[list[CatalogModel]]] = {}
         self._read_failure: ReadFailure | None = None
         self._rows: list[LocalCatalogRow] = []
         self._sort_column: str = "Name"
@@ -642,27 +643,27 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
                     yield VerticalScroll(
                         id=f"{_GRID_ID_PREFIX}{TAB_CHAT}", classes="catalog-grid-pane"
                     )
-                    yield ModelList(id=f"{_LIST_ID_PREFIX}{TAB_CHAT}")
+                    yield ModelList(id=f"{_LIST_ID_PREFIX}{TAB_CHAT}", info_mark=True)
                 with _CatalogPane(f"3 {msg.CATALOG_TAB_EMBED}", id=TAB_EMBED):
                     yield VerticalScroll(
                         id=f"{_GRID_ID_PREFIX}{TAB_EMBED}", classes="catalog-grid-pane"
                     )
-                    yield ModelList(id=f"{_LIST_ID_PREFIX}{TAB_EMBED}")
+                    yield ModelList(id=f"{_LIST_ID_PREFIX}{TAB_EMBED}", info_mark=True)
                 with _CatalogPane(f"4 {msg.CATALOG_TAB_VISION}", id=TAB_VISION):
                     yield VerticalScroll(
                         id=f"{_GRID_ID_PREFIX}{TAB_VISION}", classes="catalog-grid-pane"
                     )
-                    yield ModelList(id=f"{_LIST_ID_PREFIX}{TAB_VISION}")
+                    yield ModelList(id=f"{_LIST_ID_PREFIX}{TAB_VISION}", info_mark=True)
                 with _CatalogPane(f"5 {msg.CATALOG_TAB_RERANK}", id=TAB_RERANK):
                     yield VerticalScroll(
                         id=f"{_GRID_ID_PREFIX}{TAB_RERANK}", classes="catalog-grid-pane"
                     )
-                    yield ModelList(id=f"{_LIST_ID_PREFIX}{TAB_RERANK}")
+                    yield ModelList(id=f"{_LIST_ID_PREFIX}{TAB_RERANK}", info_mark=True)
                 with _CatalogPane(f"6 {msg.CATALOG_TAB_LIBRARY}", id=TAB_LIBRARY):
                     yield VerticalScroll(
                         id=f"{_GRID_ID_PREFIX}{TAB_LIBRARY}", classes="catalog-grid-pane"
                     )
-                    yield ModelList(id=f"{_LIST_ID_PREFIX}{TAB_LIBRARY}")
+                    yield ModelList(id=f"{_LIST_ID_PREFIX}{TAB_LIBRARY}", info_mark=True)
             yield CatalogDetailDrawer(id="catalog-detail-drawer", classes="-collapsed")
         with BottomBars():
             yield TaskBar()
@@ -946,7 +947,9 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         if task in self._hf_fetched_tasks:
             return
         self._hf_fetched_tasks.add(task)
-        self._fetch_initial_hf_models_for_task(task)
+        self._hf_first_fetches[task] = self._fetch_initial_hf_models_for_task(
+            task, self._hf_offset_by_task[task]
+        )
 
     def action_toggle_view(self) -> None:
         """Toggle between grid and list view on the active task tab.
@@ -978,8 +981,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
                 self.add_class("-grid-view")
                 with self.app.batch_update():
                     self._refresh_grid()
-                with contextlib.suppress(Exception):
-                    self._grid_container.query_one(ModelGrid).focus()
+                self._focus_first_grid()
         finally:
             self._view_switching = False
         self._sync_grid_list_toggle()
@@ -1125,14 +1127,16 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
     def _on_search_hf_cta_clicked(self) -> None:
         self._trigger_remote_search(self._get_search_text())
 
-    def _fetch_hf_page_for_task(self, task: ModelTask) -> list[CatalogModel]:
-        """Fetch one HF page for *task* at the task's own offset.
+    def _fetch_hf_page_for_task(self, task: ModelTask, offset: int) -> list[CatalogModel]:
+        """Fetch the HF page for *task* that starts at *offset*.
+
+        The caller reads the offset on the main thread: a later page can move the
+        task's own offset before this worker runs.
 
         Writes the per-task ``has_more`` directly on the screen from the
         worker thread; the dict assignment is GIL-atomic and the main thread
         only reads.
         """
-        offset = self._hf_offset_by_task[task]
         result = get_catalog(
             task=task,
             featured=False,
@@ -1149,13 +1153,13 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         return [m for m in result.models if not m.featured]
 
     @work(thread=True, name=_WORKER_FETCH_HF)
-    def _fetch_initial_hf_models_for_task(self, task: ModelTask) -> list[CatalogModel]:
+    def _fetch_initial_hf_models_for_task(self, task: ModelTask, offset: int) -> list[CatalogModel]:
         """Fetch the listed rows and the first HF page for *task*."""
         services = get_services()
         listed = listed_models(
             task, hf_client=services.hf_client, model_manager=services.model_manager
         )
-        return listed + self._fetch_hf_page_for_task(task)
+        return listed + self._fetch_hf_page_for_task(task, offset)
 
     @work(thread=True, name=_WORKER_FETCH_REMOTE)
     def _fetch_remote_models(self) -> list[RemoteModel]:
@@ -1200,9 +1204,9 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         return rows
 
     @work(thread=True, name=_WORKER_FETCH_MORE_HF)
-    def _fetch_more_hf_for_task(self, task: ModelTask) -> list[CatalogModel]:
+    def _fetch_more_hf_for_task(self, task: ModelTask, offset: int) -> list[CatalogModel]:
         """Fetch the next HF page for *task* (extends the merged store)."""
-        return self._fetch_hf_page_for_task(task)
+        return self._fetch_hf_page_for_task(task, offset)
 
     @work(thread=True, name=_WORKER_FETCH_SEARCH, exit_on_error=False)
     def _fetch_hf_search(self, query: str, task: ModelTask, offset: int) -> list[CatalogModel]:
@@ -1410,9 +1414,11 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
                 grid.set_rows(section.rows)
             return
         focus_anchor = self._capture_focused_section()
+        takes_focus = self._remount_takes_focus(container)
         container.remove_children()
         grids = [self._mount_grid_section(section, container) for section in sections]
-        self._focus_remounted_grids(container, grids, focus_anchor)
+        if takes_focus:
+            self._focus_remounted_grids(container, grids, focus_anchor)
 
     def _get_search_text(self) -> str:
         # Deferred refresh callbacks can land while the screen is between
@@ -1675,11 +1681,6 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
             # the viewport past the end of a shorter one (Textual clamps to the
             # new max), so the matches render above the visible area.
             self._grid_container.scroll_to(y=0, animate=False)
-        if not sections:
-            self._grid_container.remove_children()
-            self._mount_grid_ctas(hf_count=hf_count)
-            self._update_sort_label()
-            return
         if self._extend_grid_sections_in_place(sections, hf_count):
             return
         self._remount_grid_sections(sections, hf_count)
@@ -1772,6 +1773,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         """Replace every section in one step, keeping the scroll offset and the focused section."""
         focus_anchor = self._capture_focused_section()
         container = self._grid_container
+        takes_focus = self._remount_takes_focus(container)
         prior_scroll_y = container.scroll_y
         container.remove_children()
         grids = [self._mount_grid_section(section, container) for section in sections]
@@ -1779,7 +1781,12 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         if prior_scroll_y:
             # scroll_to applies after the next refresh, once the new sections have a layout.
             container.scroll_to(y=prior_scroll_y, animate=False)
-        self._focus_remounted_grids(container, grids, focus_anchor)
+        if takes_focus:
+            self._focus_remounted_grids(container, grids, focus_anchor)
+
+    def _remount_takes_focus(self, container: VerticalScroll) -> bool:
+        """Whether a remount of *container* moves the focus: it is nowhere, or on a card in it."""
+        return self._grid_view and (self.focused is None or container in self.focused.ancestors)
 
     def _focus_remounted_grids(
         self,
@@ -1787,13 +1794,17 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         grids: list[ModelGrid],
         anchor: _GridCursor | None,
     ) -> None:
-        """Focus the new *grids* of *container*, unless it is hidden or the search has focus.
+        """Focus the new *grids* of *container*, unless it is hidden; with none, focus nothing.
 
         A focus inside a hidden pane would switch the tab.
         """
-        shown = self._grid_view and self._pane_is_shown(container)
-        if grids and shown and not self._search_focused:
+        if not self._pane_is_shown(container):
+            return
+        if grids:
             self._restore_focused_section(grids, anchor)
+        else:
+            # Textual would hand the focus to a neighbour, and the next cards would not take it.
+            self.set_focus(None)
 
     def _pane_is_shown(self, container: VerticalScroll) -> bool:
         """Whether *container* sits in the tab pane the tab strip shows right now."""
@@ -1923,7 +1934,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         """The installed file name of an installed local row, or None for any other row."""
         if not isinstance(row, LocalCatalogRow) or not row.installed:
             return None
-        ref = self._resolve_delete_ref(row.ref)
+        ref = self._installed_file_ref(row.ref)
         return _installed_name(ref, self._installed_names)
 
     def action_select_tab(self, index: int) -> None:
@@ -2082,6 +2093,14 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         """Handle model selection from the catalog grid view."""
         self._select_row(event.row)
 
+    @on(ModelGrid.InfoRequested)
+    def _on_grid_info_requested(self, event: ModelGrid.InfoRequested) -> None:
+        self._open_info(event.row)
+
+    @on(ModelList.InfoRequested)
+    def _on_list_info_requested(self, event: ModelList.InfoRequested) -> None:
+        self._open_info(event.row)
+
     @on(ModelList.Selected)
     def _on_model_list_selected(self, event: ModelList.Selected) -> None:
         """Handle model selection from any ModelList (Local list view or Frontier tab)."""
@@ -2143,7 +2162,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         active = self._loading_more or self._search_in_flight or self._families_in_flight
         if active:
             spinner.styles.display = "block"
-            spinner.update(f"{SPINNER_FRAMES[self._spinner_frame]} loading…")
+            spinner.update(msg.CATALOG_LOADING.format(frame=SPINNER_FRAMES[self._spinner_frame]))
             if self._spinner_timer is None:
                 self._spinner_timer = self.set_interval(
                     _SPINNER_INTERVAL_S, self._tick_loading_spinner
@@ -2178,7 +2197,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         self._spinner_frame = (self._spinner_frame + 1) % len(SPINNER_FRAMES)
         with contextlib.suppress(Exception):
             spinner = self.query_one("#catalog-loading-spinner", Static)
-            spinner.update(f"{SPINNER_FRAMES[self._spinner_frame]} loading…")
+            spinner.update(msg.CATALOG_LOADING.format(frame=SPINNER_FRAMES[self._spinner_frame]))
         if self._loading_more:
             with contextlib.suppress(Exception):
                 hint = self._grid_container.query_one(".scroll-hint", Static)
@@ -2205,7 +2224,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         direction = "asc" if self._sort_ascending else "desc"
         n_total = _hf_count(self._rows, None)
         if self._loading_more:
-            count = f"{n_total} models · loading more…"
+            count = msg.CATALOG_LIST_LOADING_MORE.format(count=n_total)
         elif self._active_task_has_more():
             count = f"{n_total} models · press [b]n[/b] for more"
         elif self._active_task_truncated():
@@ -2294,6 +2313,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         because they have no associated task and can't paginate. While a
         search is active the search's own offset advances instead; paging the
         browse offset there would fetch models the filter then discards.
+        Rows show in the order they land, so it does nothing until the first page has.
         """
         if self._loading_more:
             return
@@ -2303,10 +2323,13 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         task = self._active_task()
         if task is None or not self._hf_has_more_by_task.get(task, False):
             return
+        first = self._hf_first_fetches.get(task)
+        if first is not None and not first.is_finished:
+            return
         self._loading_more = True
         self._sync_loading_spinner()
         self._hf_offset_by_task[task] += _HF_PAGE_SIZE
-        self._fetch_more_hf_for_task(task)
+        self._fetch_more_hf_for_task(task, self._hf_offset_by_task[task])
 
     def _load_more_search_results(self) -> None:
         """Advance the active search by one page.
@@ -2352,7 +2375,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         self._update_sort_label()
         if new_tab == TAB_LIBRARY:
             self._populate_library_list()
-            self.call_after_refresh(self._focus_tab_cursor)
+            self.call_after_refresh(self._focus_tab_cursor, self.focused)
         elif new_tab == TAB_DISCOVER:
             self._populate_discover_rails()
         elif new_tab in TASK_TAB_IDS:
@@ -2363,12 +2386,17 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
             # Refresh the newly active task tab. Per-tab cache key skips
             # the rebuild when the row shape hasn't changed since last paint.
             self._refresh_view()
-            self.call_after_refresh(self._focus_tab_cursor)
+            self.call_after_refresh(self._focus_tab_cursor, self.focused)
 
-    def _focus_tab_cursor(self) -> None:
-        """Give the shown tab its first cursor, unless its pane has the focus or the filter does."""
+    def _focus_tab_cursor(self, before: Widget | None) -> None:
+        """Give the shown tab its first cursor, unless the filter or its pane has the focus.
+
+        *before* is the focus when the tab was activated: a focus that moved since keeps it.
+        """
         tabs = self.query_one("#catalog-tabs", TabbedContent)
         if tabs.active == TAB_DISCOVER or self._search_focused:
+            return
+        if self.focused is not None and self.focused is not before:
             return
         # A key can move the cursor before this deferred step runs.
         if not tabs.get_pane(tabs.active).has_focus_within:
@@ -2583,6 +2611,10 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         if row is None:
             self.notify(msg.CATALOG_SELECT_FOR_INFO, severity="warning")
             return
+        self._open_info(row)
+
+    def _open_info(self, row: CatalogRow) -> None:
+        """Open the details of *row*; a cloud row has none."""
         if row.kind != CatalogRowKind.LOCAL:
             self.notify(msg.CATALOG_FRONTIER_NO_INFO, severity="warning")
             return
@@ -2636,12 +2668,10 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
             return True
         return get_services().model_manager.is_installed(model_name, ModelSource.REMOTE)
 
-    def _resolve_delete_ref(self, identity: str) -> str:
-        """Pick the single registry ref that deleting *identity* maps to.
+    def _installed_file_ref(self, identity: str) -> str:
+        """The installed file ref that the row *identity* shows.
 
-        Featured / HF browse rows surface a bare hf_repo while the
-        registry deletes by ``<hf_repo>/<file>.gguf``. Bare repos
-        resolve to the lexicographically-first matching installed
+        A bare repo resolves to the lexicographically-first matching installed
         manifest; full refs and remote names pass through. A ``#gguf``
         qualifier reads as the plain ref.
         """
@@ -2668,13 +2698,12 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
     def _run_delete(self, model_name: str) -> None:
         """Remove a model in a background thread."""
         app = self.app
-        delete_ref = self._resolve_delete_ref(model_name)
         try:
-            removed = get_services().model_manager.remove(delete_ref)
-            if removed:
-                call_from_thread(self, self.notify, msg.CATALOG_DELETED.format(name=model_name))
-                if removed.kept_files:
-                    paths = "\n".join(removed.kept_files)
+            result = remove_model_data(model_name)
+            if result.deleted:
+                call_from_thread(self, self.notify, msg.CATALOG_DELETED.format(name=result.model))
+                if result.kept_files:
+                    paths = "\n".join(result.kept_files)
                     notice = msg.CMD_REMOVE_KEPT_FILES.format(paths=paths)
                     call_from_thread(self, self.notify, notice, severity="warning")
                 # On the app: the user can leave the catalog while the delete runs.

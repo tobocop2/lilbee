@@ -134,7 +134,7 @@ class _FakeProbeClient:
     def __init__(self, responder) -> None:
         self._responder = responder
 
-    def get(self, url, timeout=None):
+    def get(self, url, headers=None, timeout=None):
         return self._responder(url)
 
 
@@ -732,6 +732,63 @@ class TestBootFailureLog:
     def test_unreadable_log_reads_as_empty(self, tmp_path: Path) -> None:
         # No start() ran, so the log file does not exist.
         assert SwapManager(tmp_path, _GROUP)._boot_log_tail() == ""
+
+
+class TestAFailedStartLeavesNoRouter:
+    """A router with no state file cannot be found again, so the start stops it itself."""
+
+    def _manager(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> tuple[SwapManager, list[Path]]:
+        _patch_spawn(monkeypatch, _FakeProc(poll_result=None))
+        stopped: list[Path] = []
+        monkeypatch.setattr(sm, "ensure_engine_reaper", lambda _dir: True)
+        monkeypatch.setattr(sm, "release_death_pipe", lambda _pid: None)
+        mgr = SwapManager(tmp_path, _GROUP)
+        # The stop before the spawn is not the one under test, so count after it.
+        monkeypatch.setattr(sm, "_stop_own_fleet", lambda config, _ports: stopped.append(config))
+        return mgr, stopped
+
+    @pytest.mark.parametrize("lifetime", list(EngineLifetime))
+    def test_a_start_whose_state_write_fails_stops_its_router(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lifetime: EngineLifetime
+    ) -> None:
+        mgr, stopped = self._manager(tmp_path, monkeypatch)
+        real = sm._atomic_write
+
+        def write(path: Path, text: str) -> None:
+            if path == _own_state_path(tmp_path):
+                raise OSError(errno.ENOSPC, "No space left on device")
+            real(path, text)
+
+        monkeypatch.setattr(sm, "_atomic_write", write)
+
+        with pytest.raises(OSError, match="No space left on device"):
+            mgr.start(
+                [_launch(WorkerRole.CHAT)],
+                engines=engines_for_all_roles(LLAMA),
+                lifetime=lifetime,
+            )
+
+        assert stopped == [mgr._config_path, mgr._config_path]
+        assert mgr._proc is None
+        assert not _own_state_path(tmp_path).exists()
+
+    def test_a_start_interrupted_in_its_health_wait_stops_its_router(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        mgr, stopped = self._manager(tmp_path, monkeypatch)
+
+        def interrupt(_url: str) -> object:
+            raise KeyboardInterrupt
+
+        _patch_http(monkeypatch, interrupt)
+
+        with pytest.raises(KeyboardInterrupt):
+            mgr.start([_launch(WorkerRole.CHAT)], engines=engines_for_all_roles(LLAMA))
+
+        assert stopped == [mgr._config_path, mgr._config_path]
+        assert not _own_state_path(tmp_path).exists()
 
 
 class TestEndpoint:
@@ -2206,7 +2263,8 @@ class TestAtomicStateWrite:
             [_launch(WorkerRole.CHAT)], engines=engines_for_all_roles(LLAMA)
         )
         config_path = tmp_path / f"llama-swap-{_GROUP.value}.{os.getpid()}.json"
-        assert replaced == [str(config_path), str(_own_state_path(tmp_path))]
+        key_path = tmp_path / f"llama-swap-{_GROUP.value}.key.{os.getpid()}"
+        assert replaced == [str(key_path), str(config_path), str(_own_state_path(tmp_path))]
         assert json.loads(_own_state_path(tmp_path).read_text())["pid"] == 4321
         assert [path for path in tmp_path.iterdir() if path.name.endswith(".tmp")] == []
 
@@ -4041,11 +4099,11 @@ class TestLaunchGate:
     ids=["no-answer", "none", "one-of-each"],
 )
 def test_member_models_are_read_by_state(monkeypatch, listing, ready, starting) -> None:
-    asked: list[str] = []
-    monkeypatch.setattr(sm, "_running_listing", lambda url: asked.append(url) or listing)
-    state = sm.SwapState(pid=1, pgid=1, proxy_port=4321)
+    asked: list[tuple[str, str | None]] = []
+    monkeypatch.setattr(sm, "_running_listing", lambda *sent: asked.append(sent) or listing)
+    state = sm.SwapState(pid=1, pgid=1, proxy_port=4321, api_key="test-engine-key")
     assert sm.member_models(state) == (ready, starting)
-    assert asked == ["http://127.0.0.1:4321"]
+    assert asked == [("http://127.0.0.1:4321", "test-engine-key")]
 
 
 @_posix_only

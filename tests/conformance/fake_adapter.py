@@ -14,6 +14,7 @@ from lilbee.catalog.hf_client import HfToken
 from lilbee.catalog.types import ArchKey, ArchSet, ModelFormat
 from lilbee.providers.fleet.adapters import NO_SPEC_VALUES, RoleServerSpec
 from lilbee.providers.fleet.devices import DeviceProbe, FleetDevice
+from lilbee.providers.fleet.engine_key import NO_KEY_OPTION
 from lilbee.providers.fleet.engines.base import LaunchRequest, RequestProfile, ServerProcess
 from lilbee.providers.fleet.engines.host_gate import HostGate, gate_on
 from lilbee.providers.fleet.host_caps import Feature, HostCaps, HostOS
@@ -64,6 +65,8 @@ class FakeAdapter:
     spec_values = NO_SPEC_VALUES
     max_spec_slots: int | None = None
     concatenates_pooling = False
+    key_option = NO_KEY_OPTION
+    port_choices: tuple[int, ...] = ()
     writes_own_log = False
     bundled = False
     server_process = ServerProcess(name="fake-engine-server")

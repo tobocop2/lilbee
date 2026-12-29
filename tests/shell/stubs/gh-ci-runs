@@ -5,6 +5,7 @@
 #
 #   $FIXTURE/sha             the sha a ref resolves to (absent: the ref is unknown)
 #   $FIXTURE/runs.json       the ci.yml workflow runs for that sha
+#   $FIXTURE/runs.next.json  what the runs are from the second read on
 #   $FIXTURE/jobs/<id>.json  the jobs of run <id>
 set -uo pipefail
 
@@ -22,6 +23,7 @@ case "${target}" in
     ;;
   */actions/workflows/ci.yml/runs\?head_sha=*)
     jq -r "${jqexpr}" < "${FIXTURE}/runs.json"
+    [ ! -f "${FIXTURE}/runs.next.json" ] || mv "${FIXTURE}/runs.next.json" "${FIXTURE}/runs.json"
     ;;
   */actions/runs/*/jobs*)
     id="${target%/jobs*}"; id="${id##*/}"

@@ -176,7 +176,20 @@ two sub-tabs:
   size, and any locally-running OpenAI-compatible backend that exposes models
   on its REST endpoint. Toggle between a card grid and a dense list view;
   both share the same search box. Pulling a model installs it; selecting an
-  installed model assigns it to the matching role.
+  installed model assigns it to the matching role. Press `i` to open the
+  details of the selected model, or click the `ⓘ` that shows on the card or
+  row under the mouse. For a model from HuggingFace the window also reads the
+  description that its publisher wrote: `Space` and `b` page through it.
+  lilbee writes the text again from its parsed Markdown, without images, HTML
+  tags or characters that do not show on screen. If the window would still read
+  one of those from the result, the description shows as code, where it stays
+  literal, and the listing summary follows the same rule. A description with
+  very long or deeply nested lists, or very many links, brackets or comments, shows as code
+  too. lilbee reads at most 100 KB of a description and opens only `http` and
+  `https` links, when you click them. The window draws at most 600 blocks and
+  1000 lines of it and says so when it cuts. A ref, file or path with a
+  character that does not show on screen is drawn with that character written
+  as an escape, such as `\x1b`. `--json`, MCP and HTTP give the exact name.
 - **Frontier.** Cloud chat models grouped by provider (Anthropic, Gemini,
   OpenAI, and so on). Only appears when at least one provider API key is
   configured, either via the Settings screen's API-Keys tab or the
@@ -738,7 +751,8 @@ lilbee --json search "query" --top-k 12        # cited chunks (may ask the chat 
 lilbee --json chunks manual.pdf                # inspect how one source was chunked
 lilbee --json topics "auth"                    # concept-graph view of a query
 lilbee --json model list                       # installed models
-lilbee --json model show <ref>                 # catalog + installed metadata for a model
+lilbee --json model show <ref>                 # facts of a model, installed or not
+lilbee --json model show <ref> --description-part 1  # and its publisher's description
 lilbee --json version
 lilbee --json self-check                       # runtime + model self-check
 ```
@@ -761,6 +775,10 @@ lilbee --json model use chat <ref>             # set the chat model (also rerank
 lilbee --json reset --yes                      # factory reset (destructive, requires --yes)
 lilbee --json init [path]                      # create a .lilbee/ in a directory
 ```
+
+For `model rm`, `<ref>` can be the repository name alone when one model of that
+repository is installed. With several, the command removes none and names them.
+Add `#gguf` to the name to count the GGUF models only.
 
 `model rm` deletes the files that lilbee downloaded for the model, even when
 another program uses them from the same model cache. It keeps a file with no download
@@ -1061,8 +1079,8 @@ lilbee model pull nomic-ai/nomic-embed-text-v1.5-GGUF   # sets the embedding mod
 lilbee model browse                                     # pick a chat model interactively
 ```
 
-When a model download stalls, `lilbee model pull`, the first-run pull and the
-TUI task show each failed attempt in the progress line while the download runs.
+When a model download stalls, `lilbee model pull` prints each failed attempt on
+its own line. The first-run pull and the TUI task show it in the progress line.
 With `HF_HUB_VERBOSITY=error`, the notices for the hub's in-place resumes are
 hidden; the notices for a repeated transfer and a restarted download still show.
 
@@ -1140,7 +1158,7 @@ happens if you edit `config.toml` to point the folder at its new place.
 | `lilbee sync` | Re-index changed files |
 | `lilbee sync --prune-ignored` | Re-index, and drop documents a `.lilbeeignore` now excludes |
 | `lilbee rebuild` | Drop the index and re-ingest every document |
-| `lilbee export pages.parquet` | Write a per-page text dataset (parquet or jsonl, no vectors) |
+| `lilbee export pages.parquet` | Write a per-page text dataset (parquet or jsonl, no vectors). An agent on MCP gives a new file name instead of a path, and the file goes to the `exports` folder of the data folder |
 | `lilbee import pages.parquet` | Import a dataset, re-embedding it with the current model |
 | `lilbee merge-stores slice0/lancedb slice1/lancedb` | Merge the libraries that hosts built from slices of one corpus into this data folder's library. Any conflict refuses the merge: another embedding model, width or chunk setting, a file with two contents, a slice that did not finish, a library that already exists here. `--corpus DIR` also refuses when a file under `DIR` is in no slice. Every file of a slice found under this data folder's documents folder is read and hashed to catch one that changed since the slice read it, so the merge costs one read of those files; a file that cannot be read refuses the merge, and a source with no file there is listed in the result and not checked. A source that failed or was removed merges as it is. Indexes are rebuilt over the merged rows; concept, wiki and citation tables are not carried over |
 | `lilbee reset` | Factory reset. Deletes all documents and data. Refuses while a sync, an import or a wiki build runs on the same library |
@@ -1542,11 +1560,21 @@ help text, and a column per surface saying whether the TUI, MCP, HTTP API, or
 CLI can change it. It is generated from lilbee's own configuration fields, so it
 never drifts from the code.
 
+An agent cannot change a setting that names a folder, a program or an address, such as
+`documents_dir`, `llama_server_path` or `ollama_base_url`. You change those yourself.
+[Who can change a setting](settings.md#who-can-change-a-setting) lists them. An app that uses
+the HTTP API, such as the Obsidian plugin, cannot change `llama_server_path`,
+`crawl_browser_extra_args` and `linked_roots`. Set the first two on the computer that runs
+lilbee. `lilbee add` and `lilbee remove` maintain `linked_roots`.
+
+When an agent opens a folder with `lilbee_init`, its session ignores these settings in the
+`config.toml` of that folder and names them in a warning.
+
 To use a Hugging Face mirror, set `HF_ENDPOINT` to its address before you start
 lilbee. The model catalog, the model downloads and `lilbee self-check` then use
 the mirror, and your Hugging Face token, if you have one, goes to the mirror too.
 
-If the Hugging Face library cannot read the value of `HF_ENDPOINT`,
+If the Hugging Face library cannot read or use the value of `HF_ENDPOINT`,
 `HF_HUB_ETAG_TIMEOUT` or `HF_HUB_DOWNLOAD_TIMEOUT`, lilbee names the setting
 when a command needs Hugging Face, and no request goes to another server.
 Commands that do not need Hugging Face work.
@@ -1916,10 +1944,20 @@ them on a single-client or owned deployment, such as the Obsidian plugin's manag
 server or a personally-owned pod where you run `lilbee serve` yourself. The spec
 persists across restarts.
 
-If a pinned placement no longer fits the card it names (after a hardware
-change, for example), lilbee surfaces an error naming the card rather than
-starting in a broken state. `lilbee placement clear` returns to automatic
-placement in that case.
+If a card that a pinned placement names is gone (after a hardware change, for
+example), lilbee places every role automatically and says which pins it dropped.
+The saved spec stays as it is, so the pins apply again when the card is back. An
+`auto` target does not change this.
+
+If the spec names a `cpu`, `npu` or `gpu` target, lilbee does not fall back for a
+gone card. It refuses only the role on that card, names the reason, and serves the
+other roles.
+
+If a pinned role is too big for its card and the spec holds an `auto`, `cpu` or
+`npu` entry, lilbee refuses that role, names the reason, and serves the other
+roles. If every entry is on a card, lilbee places every role automatically.
+
+`lilbee placement clear` returns to automatic placement.
 
 ### Memory budget
 

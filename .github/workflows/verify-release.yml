@@ -45,6 +45,7 @@ jobs:
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       stable: ${{ steps.scheme.outputs.stable }}
+      commit: ${{ steps.commit.outputs.commit }}
     steps:
       - id: tag
         env:
@@ -56,6 +57,16 @@ jobs:
         env:
           TAG: ${{ steps.tag.outputs.tag }}
         run: bash scripts/release_channels.sh stable "$TAG" >> "$GITHUB_OUTPUT"
+      # A candidate's run verifies the commit it built; a dispatch verifies the tag's.
+      - name: The release holds the commit this run verifies
+        id: commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          BUILT: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          commit=$(bash scripts/require_tag_commit.sh "$TAG" "$GITHUB_REPOSITORY" "$BUILT")
+          echo "commit=${commit}" >> "$GITHUB_OUTPUT"
       - name: Publish SHA256SUMS on the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -387,6 +398,13 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+      - name: The tag still names the verified commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          COMMIT: ${{ needs.resolve.outputs.commit }}
+        run: bash scripts/require_tag_commit.sh "$TAG" "$GITHUB_REPOSITORY" "$COMMIT"
       - name: Mark the release latest
         env:
           GH_TOKEN: ${{ github.token }}

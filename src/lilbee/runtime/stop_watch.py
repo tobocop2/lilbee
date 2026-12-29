@@ -17,7 +17,7 @@ from contextlib import ExitStack, closing, contextmanager, suppress
 from dataclasses import dataclass
 from functools import partial
 
-from lilbee.runtime.asyncio_loop import restore_wakeup_fd, saved_wakeup_fd
+from lilbee.runtime.asyncio_loop import restore_wakeup_fd, saved_wakeup_fd, start_thread
 
 log = logging.getLogger(__name__)
 
@@ -228,8 +228,9 @@ class StopWatch:
     def running(self) -> Iterator[None]:
         """Take the signals while the block runs, on the main thread; then give them back."""
         with ExitStack() as undo:
-            self._thread.start()
+            # Set before the start: an exit can leave from either side of it.
             undo.callback(self._end)
+            start_thread(self._thread)
             woken_by = saved_wakeup_fd()
             for sig in self._signals:
                 undo.callback(signal.signal, sig, signal.getsignal(sig))
@@ -251,6 +252,8 @@ class StopWatch:
     def _end(self) -> None:
         """End the watch after the signals already written; a limit that counts goes on."""
         self._writer.close()
+        if self._thread.ident is None:  # it never started, so it never sets the event
+            return
         self._ended.wait()
         if self._deadline is None:
             self._thread.join()

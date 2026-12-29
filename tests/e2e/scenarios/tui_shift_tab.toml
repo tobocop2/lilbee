@@ -30,7 +30,21 @@ screen_contains = ["profile  select"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["BTab", "BTab", "Enter"]
+keys = ["BTab"]
+wait_for = "⏎ Profile tab"
+[scenario.steps.expect]
+screen_contains = ["⏎ Profile tab"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["BTab"]
+until_gone = "⏎ Profile tab"
+[scenario.steps.expect]
+screen_contains = ["Manage profiles"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Enter"]
 wait_for = "Filter conversations…"
 [scenario.steps.expect]
 screen_contains = ["Filter conversations…"]
@@ -45,7 +59,23 @@ screen_contains = ["Manage profiles"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = [">", ">", ">"]
+keys = [">"]
+wait_for = "chat_model"
+[scenario.steps.expect]
+screen_contains = ["chat_model"]
+screen_not_contains = ["profile  select"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = [">"]
+wait_for = "Preferred engine"
+[scenario.steps.expect]
+screen_contains = ["Preferred engine"]
+screen_not_contains = ["chat_model"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = [">"]
 wait_for = "ocr   select"
 [scenario.steps.expect]
 screen_contains = ["ocr   select"]
@@ -54,12 +84,20 @@ screen_not_contains = ["profile  select"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Tab", "BTab"]
+no_effect = "Tab and then Shift+Tab return the focus to where it was."
 [scenario.steps.expect]
 screen_contains = ["ocr   select"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["BTab", "Enter"]
+keys = ["BTab"]
+wait_for = "⏎ Profile tab"
+[scenario.steps.expect]
+screen_contains = ["⏎ Profile tab"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Enter"]
 wait_for = "profile  select"
 [scenario.steps.expect]
 screen_contains = ["profile  select", "Manage profiles"]
@@ -74,7 +112,21 @@ screen_contains = ["ocr   select"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["Tab", "BTab", "BTab", "Space"]
+keys = ["Tab", "BTab"]
+no_effect = "Tab and then Shift+Tab return the focus to where it was."
+[scenario.steps.expect]
+screen_contains = ["ocr   select"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["BTab"]
+wait_for = "⏎ Profile tab"
+[scenario.steps.expect]
+screen_contains = ["⏎ Profile tab"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Space"]
 wait_for = "profile  select"
 [scenario.steps.expect]
 screen_contains = ["profile  select", "Manage profiles"]
@@ -106,7 +158,21 @@ screen_contains = ["profile  select"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["BTab", "BTab", "Space"]
+keys = ["BTab"]
+wait_for = "⏎ Profile tab"
+[scenario.steps.expect]
+screen_contains = ["⏎ Profile tab"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["BTab"]
+until_gone = "⏎ Profile tab"
+[scenario.steps.expect]
+screen_contains = ["Manage profiles"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Space"]
 wait_for = "Filter conversations…"
 [scenario.steps.expect]
 screen_contains = ["Filter conversations…"]

@@ -30,7 +30,7 @@ from lilbee.cli.tui.widgets.model_pick import _roll_back, apply_model_pick
 from lilbee.config_meta import REINDEX_FIELDS
 from lilbee.core import settings as persistent_settings
 from lilbee.core.config import cfg
-from lilbee.core.config.enums import SettingSource
+from lilbee.core.config.enums import SettingCaller, SettingSource
 from lilbee.core.config.resolve import builtin_value
 from lilbee.modelhub.model_manager.types import RemoteModel
 from lilbee.providers.roles import WorkerRole
@@ -1123,7 +1123,7 @@ def test_a_failed_config_undo_still_raises_the_first_error(
         ),
         pytest.raises(RuntimeError, match=_STORE_ERROR),
     ):
-        apply_settings_update({"embedding_model": _NEW})
+        apply_settings_update({"embedding_model": _NEW}, caller=SettingCaller.HOST)
     assert undone == [{"embedding_model": _OLD}]
     assert cfg.embedding_model == _OLD
     logged = [r for r in caplog.records if r.name == "lilbee.app.settings"]

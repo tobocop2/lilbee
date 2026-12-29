@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shlex
 import signal
@@ -10,6 +11,7 @@ import uuid
 from pathlib import Path
 
 import libtmux
+import psutil
 
 from tests.e2e.terminal import (
     LITERAL_PREFIX,
@@ -23,6 +25,7 @@ from tests.e2e.terminal import (
 
 SESSION = "e2e"
 STATUS_WAIT = 2.0
+QUIT_WAIT = 30.0
 
 
 class TmuxTerminal(Terminal):
@@ -109,6 +112,39 @@ class TmuxTerminal(Terminal):
             state = self._pane_state()
         return int(state[1])
 
+    def _running_pid(self) -> int | None:
+        """The process of the pane while it runs; None once it ended or before a start."""
+        if self._pane is None or self._pane_state()[:1] != ["0"]:
+            return None
+        pane_id = self.pane.pane_id or ""
+        shown = self._server.cmd("display-message", "-p", "-t", pane_id, "#{pane_pid}")
+        return int(shown.stdout[0])
+
     def quit(self) -> None:
-        if self._server.is_alive():
-            self._server.kill()
+        if not self._server.is_alive():
+            return
+        running = self._running_pid()
+        self._server.kill()
+        # The program gets a hangup and ends on its own time, after the server is gone.
+        if running is not None:
+            _end_of(running)
+
+
+def _end_of(pid: int) -> None:
+    """Return once process `pid` has ended; kill it after QUIT_WAIT seconds.
+
+    A process that ended and is not yet reaped counts as ended. Raises StepFailure when
+    it still runs QUIT_WAIT seconds after the kill.
+    """
+    with contextlib.suppress(psutil.NoSuchProcess):
+        program = psutil.Process(pid)
+        try:
+            program.wait(QUIT_WAIT)
+        except psutil.TimeoutExpired:
+            program.kill()
+            try:
+                program.wait(QUIT_WAIT)
+            except psutil.TimeoutExpired:
+                # psutil waits for a process that is not a child until its parent reaps it.
+                if program.status() != psutil.STATUS_ZOMBIE:
+                    raise StepFailure(f"process {pid} still runs after it was killed") from None

@@ -5,8 +5,8 @@ answer, first widen the single search with `top_k` (see SKILL.md). The steps bel
 settings, so do them only when the user asks.
 
 Settings are changed with `lilbee_settings_list`, `lilbee_settings_get`,
-`lilbee_settings_set` and `lilbee_settings_reset`. The CLI has no settings command. Without
-MCP, ask the user to use the `/settings` screen in `lilbee chat`, or to edit `config.toml`.
+`lilbee_settings_set` and `lilbee_settings_reset`. Without MCP, ask the user to use
+`lilbee settings set`, the `/settings` screen in `lilbee chat`, or `config.toml`.
 
 ## Set up for the user's hardware and files
 

@@ -11,7 +11,7 @@ from lilbee.catalog import runnable, xdna
 from lilbee.catalog.types import ModelTask
 from lilbee.core.config import cfg
 from lilbee.providers.fleet import adapters
-from lilbee.providers.fleet.engines import choice, openvino
+from lilbee.providers.fleet.engines import choice, mlx, openvino
 from lilbee.providers.fleet.engines.base import EngineName, LaunchRequest
 from lilbee.providers.fleet.host_caps import collect
 from lilbee.providers.fleet.openvino_listing import ListedDevice
@@ -40,6 +40,7 @@ def launch_argvs(
     monkeypatch.setattr(adapters, "engine_thread_count", lambda: THREADS)
     monkeypatch.setattr(adapters, "engine_help", lambda _binary: HELP)
     list_intel_graphics(monkeypatch)
+    monkeypatch.setattr(mlx, "_GUARD", Path("/lilbee/mlx_guard.py"))
     monkeypatch.setattr(cfg, "models_dir", models_dir)
     monkeypatch.setattr(
         runnable,

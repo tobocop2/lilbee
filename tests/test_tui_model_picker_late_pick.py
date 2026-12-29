@@ -119,7 +119,7 @@ def _recorder(seen: list[str | None]) -> Any:
     return record
 
 
-def _store(values: dict[str, Any]) -> SettingsUpdateResult:
+def _store(values: dict[str, Any], **_: Any) -> SettingsUpdateResult:
     """A stand-in for the config write under the real model write: cfg takes the values."""
     for key, value in values.items():
         setattr(cfg, key, value)

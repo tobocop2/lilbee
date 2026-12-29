@@ -14,6 +14,7 @@ import tomllib
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -21,6 +22,7 @@ from typing import Any
 import httpx
 import pytest
 
+from lilbee.cli.tui import messages as msg
 from tests._reserved_port import reserved_port
 from tests.e2e import driver
 from tests.e2e.cells import expand
@@ -67,7 +69,7 @@ from tests.e2e.scenarios import (
     load_scenarios,
 )
 from tests.e2e.scripted_chat import LOG_NAME, ChatMode, ScriptedChat
-from tests.e2e.terminal import runs_windows_cells
+from tests.e2e.terminal import Terminal, runs_windows_cells
 
 needs_tmux = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
 needs_terminal = pytest.mark.skipif(
@@ -360,6 +362,258 @@ def test_a_wait_text_that_was_already_on_the_screen_does_not_end_the_wait(tmp_pa
         run_scenario(_scenario(shown, again), install, tmp_path)
 
 
+class FrameTerminal(Terminal):
+    """A terminal that shows the given frames one capture after the other, then the last one."""
+
+    def __init__(self, *frames: str) -> None:
+        super().__init__(Path("unused"), {}, "frames")
+        self._frames = list(frames)
+
+    def screen(self) -> str:
+        return self._frames.pop(0) if len(self._frames) > 1 else self._frames[0]
+
+    def start(self, size: tuple[int, int], argv: tuple[str, ...] = ()) -> None:
+        raise NotImplementedError
+
+    def _type(self, key: str) -> None:
+        raise NotImplementedError
+
+    def has_exited(self, timeout: float) -> bool:
+        raise NotImplementedError
+
+    def exit_status(self) -> int:
+        raise NotImplementedError
+
+    def quit(self) -> None:
+        raise NotImplementedError
+
+
+def test_a_wait_returns_a_settled_screen_that_still_shows_its_text() -> None:
+    terminal = FrameTerminal("rows", "", "", "rows")
+    assert terminal.wait_for("rows", timeout=10) == "rows"
+
+
+def _judged(terminal: Terminal, step: Step, before: str) -> tuple[str, list[str]]:
+    """The screen that the runner judges after the keys, and what flashed on the way."""
+    flashes = driver.Flashes(step, before)
+    screen = driver.Run.screen_after_keys(SimpleNamespace(tui=terminal), step, before, flashes)
+    return screen, list(flashes.problems)
+
+
+def test_a_wait_reads_the_settled_screen_and_not_the_first_that_shows_its_text() -> None:
+    terminal = FrameTerminal("row", "row row", "row row")
+    assert terminal.wait_until(lambda screen: "" if "row" in screen else "none", 10) == "row row"
+
+
+LOADING_WORD = re.compile(r"\b(re)?loading\b", re.IGNORECASE)
+# The product texts with the word that need no mark, each with its reason.
+NO_LOADING_MARK = {
+    "CHAT_ENGINE_LOADING": "answers a prompt sent while CHAT_INPUT_ENGINE_LOADING, a mark, shows",
+    "FLEET_RELOADING": "answers a prompt sent while CHAT_INPUT_RELOADING, a mark, shows",
+    "COMPAT_MODAL_BODY": "asks about a later download; nothing loads",
+}
+PRODUCT_LOADING_TEXTS = {
+    name: text
+    for name, text in vars(msg).items()
+    if isinstance(text, str) and name.isupper() and LOADING_WORD.search(text)
+}
+
+
+def _marks_in(text: str) -> list[str]:
+    """The loading marks that a product text shows once its fields are filled."""
+    shown = re.sub(r"\{\w+\}", "7", text)
+    return [mark for mark in driver.LOADING_MARKS if mark in shown]
+
+
+@pytest.mark.parametrize("name", sorted(PRODUCT_LOADING_TEXTS))
+def test_each_loading_text_of_the_product_shows_a_mark_or_has_a_reason(name: str) -> None:
+    assert bool(_marks_in(PRODUCT_LOADING_TEXTS[name])) is (name not in NO_LOADING_MARK)
+
+
+def test_the_loading_marks_and_their_exceptions_name_product_texts() -> None:
+    assert "" not in driver.LOADING_MARKS
+    assert set(driver.LOADING_TEXTS) <= set(PRODUCT_LOADING_TEXTS.values())
+    assert set(NO_LOADING_MARK) <= set(PRODUCT_LOADING_TEXTS)
+
+
+@pytest.mark.parametrize("mark", driver.LOADING_MARKS)
+def test_a_screen_with_a_loading_mark_is_never_judged(mark: str) -> None:
+    # The awaited text and the mark hold still together before the list is filled.
+    terminal = FrameTerminal(*[f"tabs {mark}"] * 4, "tabs listed")
+    step = Step(kind=StepKind.TUI, keys=("m",), wait_for="tabs", timeout=10)
+    assert _judged(terminal, step, "chat") == ("tabs listed", [])
+
+
+def test_a_step_that_asks_for_the_loading_mark_is_judged_on_it() -> None:
+    mark = driver.LOADING_MARKS[-1]
+    step = Step(kind=StepKind.TUI, keys=("n",), wait_for=mark, timeout=10)
+    assert _judged(FrameTerminal(mark), step, "rows") == (mark, [])
+
+
+def _stub_run(terminal: Terminal) -> SimpleNamespace:
+    run = SimpleNamespace(
+        tui=terminal,
+        tui_started=True,
+        corpus=CORPUS_DIR,
+        last_screen="",
+        write=lambda *args: None,
+        fail=lambda index, problems: StepFailure("; ".join(problems)),
+    )
+    run.screen_before_keys = partial(Run.screen_before_keys, run)
+    run.screen_after_keys = partial(Run.screen_after_keys, run)
+    return run
+
+
+class KeyTerminal(FrameTerminal):
+    """Shows the frames `before`, and from the first key on the frames `after`."""
+
+    def __init__(self, before: tuple[str, ...], after: tuple[str, ...]) -> None:
+        super().__init__(*before)
+        self._after = after
+
+    def _type(self, key: str) -> None:
+        self._frames = list(self._after)
+
+
+def _run_keys(step: Step, before: tuple[str, ...], after: tuple[str, ...]) -> str:
+    """Run a whole key step of the runner; the screen that it judged."""
+    run = _stub_run(KeyTerminal(before, after))
+    Run.tui_step(run, 1, step)
+    return str(run.last_screen)
+
+
+def test_a_key_step_judges_the_screen_that_its_key_made() -> None:
+    step = Step(kind=StepKind.TUI, keys=("x",), wait_for="saved", timeout=10)
+    assert _run_keys(step, ("menu",), ("menu", "saved")) == "saved"
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        pytest.param(("tabs", "tabs row"), id="caught-while-it-draws"),
+        pytest.param(("tabs loading…", "tabs loading…", "tabs row"), id="caught-while-it-loads"),
+    ],
+)
+def test_a_row_that_was_still_to_come_is_no_effect_of_a_dead_key(before: tuple[str, ...]) -> None:
+    step = Step(kind=StepKind.TUI, keys=("x",), wait_for="row", timeout=2)
+    with pytest.raises(StepFailure, match="'row' is not on the screen after 2 s"):
+        _run_keys(step, before, (before[-1],))
+
+
+def test_a_key_step_fails_on_a_forbidden_text_that_shows_and_leaves() -> None:
+    step = Step(
+        kind=StepKind.TUI,
+        keys=("x",),
+        wait_for="saved",
+        screen_not_contains=("error",),
+        timeout=10,
+    )
+    with pytest.raises(StepFailure, match="screen holds 'error'"):
+        _run_keys(step, ("menu",), ("error", "saved"))
+
+
+def test_a_step_with_no_key_does_not_wait_before_it_reads() -> None:
+    step = Step(kind=StepKind.TUI, wait_for="rows", timeout=1)
+    terminal = FrameTerminal("rows loading…", "rows")
+    assert driver.Run.screen_before_keys(_stub_run(terminal), 1, step) == "rows loading…"
+
+
+def test_keys_are_not_typed_into_a_screen_with_a_loading_mark() -> None:
+    terminal = FrameTerminal("rows loading…", "rows loading…", "rows")
+    step = Step(kind=StepKind.TUI, keys=("Enter",), wait_for="done", timeout=10)
+    assert driver.Run.screen_before_keys(_stub_run(terminal), 1, step) == "rows"
+
+
+@pytest.mark.parametrize(
+    ("step", "message"),
+    [
+        pytest.param(
+            Step(kind=StepKind.TUI, keys=("Enter",), wait_for="rows", timeout=1),
+            "before the keys, 'loading…' is still on the screen after 1 s",
+            id="still-loading",
+        ),
+        pytest.param(
+            Step(kind=StepKind.TUI, keys=("Escape",), until_gone="modal", timeout=1),
+            "'modal' is not on the screen before the keys, so its absence proves nothing",
+            id="nothing-to-leave",
+        ),
+    ],
+)
+def test_keys_are_refused_on_a_screen_that_can_prove_nothing(step: Step, message: str) -> None:
+    frame = "rows loading…" if step.wait_for else "rows"
+    with pytest.raises(StepFailure, match=message):
+        driver.Run.screen_before_keys(_stub_run(FrameTerminal(frame)), 1, step)
+
+
+@pytest.mark.parametrize(
+    ("step", "frames"),
+    [
+        pytest.param(
+            Step(kind=StepKind.TUI, keys=("x",), wait_for="row", timeout=10),
+            ("row",) * 4 + ("row row",),
+            id="one-more-of-a-text",
+        ),
+        pytest.param(
+            Step(kind=StepKind.TUI, keys=("x",), until_gone="menu", timeout=10),
+            ("menu",) * 4 + ("chat",),
+            id="a-text-that-leaves",
+        ),
+    ],
+)
+def test_the_screen_from_before_the_keys_is_never_judged(
+    step: Step, frames: tuple[str, ...]
+) -> None:
+    assert _judged(FrameTerminal(*frames), step, frames[0]) == (frames[-1], [])
+
+
+@pytest.mark.parametrize(
+    ("before", "frames", "problems"),
+    [
+        pytest.param("menu", ("error", "saved"), ["screen holds 'error'"], id="shows-and-leaves"),
+        pytest.param(
+            "error", ("menu", "error", "saved"), ["screen holds 'error'"], id="comes-back"
+        ),
+        pytest.param("error", ("error", "saved"), [], id="old-screen-leaves"),
+        pytest.param(
+            "menu", ("None", "saved"), ["the screen shows the word None"], id="guard-that-leaves"
+        ),
+    ],
+)
+def test_a_forbidden_text_that_shows_after_the_keys_fails_the_step(
+    before: str, frames: tuple[str, ...], problems: list[str]
+) -> None:
+    step = Step(
+        kind=StepKind.TUI,
+        keys=("x",),
+        wait_for="saved",
+        screen_not_contains=("error",),
+        timeout=10,
+    )
+    assert _judged(FrameTerminal(*frames), step, before) == ("saved", problems)
+
+
+def test_the_first_screen_that_shows_the_evidence_is_judged_once() -> None:
+    # A later redraw would correct the screen: the runner does not read again for it.
+    terminal = FrameTerminal(*["saved wrong"] * 3, "saved right")
+    step = Step(
+        kind=StepKind.TUI, keys=("x",), wait_for="saved", screen_contains=("right",), timeout=10
+    )
+    screen, _ = _judged(terminal, step, "menu")
+    assert driver.screen_problems(step, screen) == ["screen lacks 'right'"]
+
+
+def test_the_screen_between_two_keys_is_not_judged() -> None:
+    step = Step(
+        kind=StepKind.TUI,
+        keys=("o", "r"),
+        wait_for="saved",
+        screen_contains=("right",),
+        timeout=10,
+    )
+    terminal = FrameTerminal(*["saved"] * 4, "saved right")
+    assert _judged(terminal, step, "menu") == ("saved right", [])
+
+
 NOTICE_PROGRAM = (
     "import time\n"
     "print('saved', flush=True)\n"
@@ -442,6 +696,46 @@ def test_the_cli_environment_drops_no_color(
     assert "NO_COLOR" not in env
     assert env["E2E_KEPT"] == "yes"
     assert env["LILBEE_DATA"] == str(tmp_path)
+
+
+OPTION_ERROR = "Cannot use --global with --data-dir"
+FAILS_WITH_AN_OPTION_ERROR = f"""
+import typer
+app = typer.Typer()
+@app.command()
+def main() -> None:
+    raise typer.BadParameter({OPTION_ERROR!r})
+app()
+"""
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("COLUMNS", "30"),
+        ("FORCE_COLOR", "1"),
+        ("GITHUB_ACTIONS", "true"),
+        ("PY_COLORS", "1"),
+        ("TERMINAL_WIDTH", "30"),
+        ("TTY_COMPATIBLE", "1"),
+    ],
+)
+def test_a_command_writes_the_same_plain_error_on_every_machine(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str, value: str
+) -> None:
+    for variable in driver.OUTPUT_STYLE_ENV:
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setenv(name, value)
+    install = Install(Target.SOURCE, Path(sys.executable))
+    done = Cli(install, tmp_path, {}).run(("-c", FAILS_WITH_AN_OPTION_ERROR))
+    assert done.rc == 2
+    assert OPTION_ERROR in done.stderr
+    # A value that the scenario itself sets still reaches the command.
+    print_value = ("-c", f"import os; print(os.environ.get({name!r}))")
+    shown = Cli(install, tmp_path, {name: value}).run(print_value)
+    assert shown.rc == 0
+    assert shown.stdout.strip() == value
 
 
 def test_the_tui_environment_holds_only_what_it_needs(
@@ -791,6 +1085,32 @@ def test_a_step_waits_for_a_text_to_leave_the_screen_after_its_keys(tmp_path: Pa
     run_scenario(steps(closes), install, tmp_path / "closes")
     with pytest.raises(StepFailure, match="'close line' is still on the screen after 8 s"):
         run_scenario(steps("pass"), install, tmp_path / "stays")
+
+
+# Shows its tabs with a loading mark after Enter, and the list two seconds later.
+LOADING_PROGRAM = (
+    "import time\n"
+    "print('ready')\n"
+    "input()\n"
+    "print('\\x1b[2J\\x1b[Htabs loading\\u2026', flush=True)\n"
+    "time.sleep(2)\n"
+    "print('\\x1b[2J\\x1b[Htabs listed', flush=True)\n"
+    "input()\n"
+)
+
+
+@needs_tmux
+def test_a_step_is_judged_after_the_loading_mark_leaves_the_terminal(tmp_path: Path) -> None:
+    install = Install(Target.SOURCE, Path(sys.executable))
+    start = Step(kind=StepKind.TUI, argv=("-c", LOADING_PROGRAM), wait_for="ready", timeout=20)
+    open_list = Step(
+        kind=StepKind.TUI,
+        keys=("Enter",),
+        wait_for="tabs",
+        screen_contains=("tabs listed",),
+        timeout=20,
+    )
+    run_scenario(_scenario(start, open_list), install, tmp_path)
 
 
 @needs_tmux

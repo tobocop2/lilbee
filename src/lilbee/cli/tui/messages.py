@@ -523,6 +523,8 @@ FORMAT_NO_ENGINE = "no engine"
 FORMAT_ENGINE_DOWNLOAD = "engine download {size}"
 FORMAT_ENGINE_DOWNLOAD_NO_SIZE = "engine download"
 CATALOG_LIST_CUT_SHORT = "{count} models · listing cut short, search to narrow it"
+CATALOG_LOADING = "{frame} loading…"
+CATALOG_LIST_LOADING_MORE = "{count} models · loading more…"
 CATALOG_GRID_LOADING_MORE = "{frame} loading more models…"
 CATALOG_USING_FRONTIER = "Using {name} via the {provider} API"
 CATALOG_NEEDS_KEY = "{provider} needs an API key. Set {key_field} in Settings to enable this model."
@@ -542,8 +544,26 @@ CHAT_START_FAILED = "{name} did not start, so chat is not ready. {error}"
 CHAT_START_UNKNOWN = "{name} reports neither ready nor an error. Press c to try it."
 CATALOG_SELECT_FOR_INFO = "Select a model to view info"
 CATALOG_FRONTIER_NO_INFO = "Info modal is for downloadable models only"
-MODEL_INFO_HINT = "e to change the engine  ·  Esc / i / q to close"
-MODEL_INFO_HF_LINK = "View on HuggingFace: https://huggingface.co/{repo}"
+MODEL_INFO_HINT = "e to change the engine  ·  Space / b pages  ·  Esc / i / q to close"
+MODEL_INFO_DESCRIPTION_HEADING = "Description from Hugging Face"
+MODEL_INFO_DESCRIPTION_LOADING = "Loading the description…"
+MODEL_INFO_DESCRIPTION_NONE = "This model has no description."
+MODEL_INFO_DESCRIPTION_OFFLINE = (
+    "HuggingFace could not be reached, so the description is not shown."
+)
+MODEL_INFO_DESCRIPTION_ACCOUNT = (
+    "Only an account with access to this model can read its description. "
+    "Set a Hugging Face token in Settings."
+)
+MODEL_INFO_DESCRIPTION_TOO_SLOW = (
+    "HuggingFace took too long to send the description. Open this window again to retry."
+)
+MODEL_INFO_DESCRIPTION_FAILED = "The description could not be loaded."
+MODEL_INFO_DESCRIPTION_CUT = (
+    "Only the start of the description is shown. The rest is on HuggingFace."
+)
+MODEL_INFO_PAGE = "Page {page} of {pages}"
+MODEL_INFO_HF_LINK = "View on HuggingFace: {url}"
 CATALOG_SELECT_TO_DELETE = "Select a model to delete"
 CATALOG_NOT_INSTALLED = "{name} is not installed"
 CATALOG_CONFIRM_DELETE = "Delete {name}? Press d again to confirm"
@@ -797,8 +817,10 @@ WIKI_TYPE_HEADINGS: dict[str, str] = {
     kind.value: label for kind, label in _WIKI_TYPE_HEADINGS.items()
 }
 APP_QUIT_AGAIN_HINT = "Answer cancelled. Press Ctrl+C again to quit."
-SETUP_CARD_HINT = "↵ Enter to install"
-INSTALLED_CARD_HINT = "D / ⌫ to delete"
+CATALOG_INFO_MARK = "ⓘ"
+CATALOG_INFO_HINT = "↵ Enter to install · i info"
+CATALOG_INSTALLED_INFO_HINT = "D / ⌫ to delete · i info"
+CATALOG_INFO_TOOLTIP = "Model details (i)"
 
 # Architecture compatibility pill labels (catalog row).
 # SUPPORTED renders nothing to keep the row visually quiet for the common case.
@@ -942,6 +964,7 @@ TASKBAR_HINT = "Press t for Tasks"
 TASKBAR_HINT_INPUT = "Esc then t for Tasks"
 CHAT_REASONING_FINISHED = "reasoning · {tokens} tokens"
 
+STATUS_LOADING = "Loading..."
 STATUS_DOCS_LOAD_FAILED = "(unable to read store)"
 STATUS_DOCS_EMPTY = "(no documents yet)"
 STATUS_DOCS_TITLE = "Documents"

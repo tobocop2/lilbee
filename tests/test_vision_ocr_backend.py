@@ -161,24 +161,27 @@ class TestProcessImage:
             be.process_image(b"PNG", _cfg(backend_options=backend_options_for(request.token)))
         assert request.cancel_refused.is_set() is cancel_set
 
-    def test_non_string_token_is_ignored(self):
+    @pytest.mark.parametrize("options", [None, "null", "{}", "not-json", "123"])
+    def test_a_call_that_names_no_request_is_read_with_no_timeout(self, options):
         be, calls = _backend()
         with ocr_request(timeout=7.5):
-            be.process_image(b"PNG", _cfg(backend_options='{"req": 5}'))
+            be.process_image(b"PNG", _cfg(backend_options=options))
         assert calls[0][3] == 0.0
 
-    def test_no_context_uses_zero_timeout(self):
+    @pytest.mark.parametrize("options", [backend_options_for("unknown-token"), '{"req": 5}'])
+    def test_a_page_of_an_unknown_request_is_refused(self, options):
         be, calls = _backend()
-        be.process_image(b"PNG", _cfg(backend_options=backend_options_for("unknown-token")))
-        assert calls[0][3] == 0.0
+        with ocr_request(timeout=7.5), pytest.raises(TaskCancelledError, match="has ended"):
+            be.process_image(b"PNG", _cfg(backend_options=options))
+        assert calls == []
 
-    def test_malformed_backend_options_ignored(self):
-        # Non-JSON and valid-but-non-object backend_options both resolve to no token.
+    def test_a_page_of_an_ended_request_is_refused(self):
         be, calls = _backend()
-        be.process_image(b"PNG", _cfg(backend_options="not-json"))
-        be.process_image(b"PNG", _cfg(backend_options="123"))
-        assert calls[0][3] == 0.0
-        assert calls[1][3] == 0.0
+        with ocr_request() as request:
+            options = _cfg(backend_options=backend_options_for(request.token))
+        with pytest.raises(TaskCancelledError, match="has ended"):
+            be.process_image(b"PNG", options)
+        assert calls == []
 
     def test_set_cancel_signal_raises_without_calling_the_ocr_function(self):
         be, calls = _backend()
@@ -209,8 +212,7 @@ class TestRegistry:
         assert ocr_requests.get(None) is None
 
     def test_backend_options_round_trip(self):
-        token = "abc123"
         be, calls = _backend()
-        be.process_image(b"PNG", _cfg(backend_options=backend_options_for(token)))
-        # token not registered -> no context, zero timeout
-        assert calls[0][3] == 0.0
+        with ocr_request(timeout=7.0) as request:
+            be.process_image(b"PNG", _cfg(backend_options=backend_options_for(request.token)))
+        assert calls[0][3] == 7.0

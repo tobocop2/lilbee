@@ -63,7 +63,7 @@ async def _scrolled_to_the_end(pilot, app: _GridApp) -> tuple[ModelGrid, Vertica
 
 def _cell_centre(grid: ModelGrid, index: int) -> tuple[int, int]:
     """Return the screen point at the centre of card *index* at the current scroll."""
-    cols = grid._cards_per_row
+    cols = grid.columns_per_row
     col_width = grid.size.width // cols
     row, col = divmod(index, cols)
     return (

@@ -31,6 +31,9 @@ the same behavior, so a developer can reproduce a CI build off-runner.
   bundler runs this script and packs its output in place of the SDK copy.
 - `llama_gpu_manylinux.sh` — builds the Linux CPU, Vulkan or ROCm engine pack in the
   manylinux_2_34 image for the build workflow of the engine-packs repository.
+- `pack_compiler_cache.sh`: with `SCCACHE_DIR` set to an absolute path, the Linux llama.cpp,
+  ik_llama.cpp and text-embeddings-inference pack builds put a pinned sccache in front of each
+  compiler. The folder holds the cache between builds.
 - `pack_mistralrs.sh` — builds and checks the mistral.rs engine pack of one cell. The
   engine-packs repository runs it through its `scripts/pack.sh`, which sets the variables
   the script names at its top.

@@ -46,10 +46,11 @@ fi
 if [ -z "$ALIAS" ]; then
   ALIAS=$(python3 -c "import json; d=json.load(open('$STATE')); print(next(iter(d['models'])))" 2>/dev/null)
 fi
+ENGINE_KEY=$(python3 -c "import json; print(json.load(open('$STATE'))['apiKeys'][0])" 2>/dev/null)
 log "engine proxy port=$PROXY_PORT alias=$ALIAS"
 if [ -n "$PROXY_PORT" ] && [ -n "$ALIAS" ]; then
   for c in 1 4; do
-    run_cell engine "http://127.0.0.1:$PROXY_PORT/v1" none "$ALIAS" "$c"
+    run_cell engine "http://127.0.0.1:$PROXY_PORT/v1" "${ENGINE_KEY:-none}" "$ALIAS" "$c"
   done
 fi
 log "SWEEP-COMPLETE"

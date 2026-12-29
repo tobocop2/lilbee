@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import sys
+import time
+
 import pytest
 from textual.app import ComposeResult
 from textual.widgets import Input
@@ -261,7 +265,7 @@ def _gate_apply(monkeypatch, returned):  # type: ignore[no-untyped-def]
     gate = threading.Event()
     calls: list[object] = []
 
-    def _set(spec):  # type: ignore[no-untyped-def]
+    def _set(spec, check=None):  # type: ignore[no-untyped-def]
         calls.append(spec)
         gate.wait()
         return returned
@@ -792,3 +796,60 @@ async def test_the_single_card_note_wraps_inside_a_narrow_panel(monkeypatch) -> 
         assert note.size.height > 1
         assert note.parent is not None
         assert note.region.right <= note.parent.region.right
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in engine is a shell script")
+async def test_drawer_shows_the_known_cards_while_the_device_listing_is_slow(
+    tmp_path, monkeypatch
+) -> None:
+    """The cards of the last read show at once; the next read drops a removed card."""
+    from lilbee.app.placement import get_placement
+    from lilbee.cli.tui.widgets import gpu_fleet_panel as gfp
+    from lilbee.cli.tui.widgets.fleet_drawer import FleetDrawer
+    from lilbee.cli.tui.widgets.gpu_fleet_panel import GpuFleetPanel
+    from lilbee.core.config import cfg
+    from lilbee.providers.fleet import planning
+    from lilbee.providers.fleet.gpu_stats import GpuStat
+
+    first = "  CUDA0: NVIDIA A40 (46068 MiB, 45000 MiB free)\n"
+    second = "  CUDA1: NVIDIA A40 (46068 MiB, 45000 MiB free)\n"
+    cards = tmp_path / "cards"
+    cards.write_text(f"Available devices:\n{first}{second}", encoding="utf-8")
+    slow = tmp_path / "slow"
+    engine = tmp_path / "llama-server"
+    script = f"#!/bin/sh\n[ -f '{slow}' ] && sleep 10\ncat '{cards}'\n"
+    engine.write_text(script, encoding="utf-8")
+    engine.chmod(0o755)
+    monkeypatch.setattr(cfg, "llama_server_path", str(engine))
+    # No reading stays fresh, so the drawer's own read lists the devices again.
+    monkeypatch.setattr(planning, "_read_device_cache", planning._ReadDeviceCache(0.0, 0.0))
+    monkeypatch.setattr(planning, "_plan_probe_store", planning._PlanProbeStore())
+    monkeypatch.setattr(
+        gfp,
+        "probe_gpu_stats",
+        lambda devices: {
+            d.index: GpuStat(d.index, None, d.free_bytes, d.total_bytes) for d in devices
+        },
+    )
+
+    app = _DrawerApp()
+    async with app.run_test(size=(120, 30)) as pilot:
+        await pilot.pause()
+        await asyncio.to_thread(get_placement)
+        slow.touch()
+        cards.write_text(f"Available devices:\n{first}", encoding="utf-8")
+        opened = time.monotonic()
+        await pilot.press("ctrl+g")
+        panel = app.screen.query_one(FleetDrawer).query_one(GpuFleetPanel)
+        while "CUDA1" not in str(panel.render()) and time.monotonic() - opened < 1.0:
+            await pilot.pause(0.05)
+        early = str(panel.render())
+        assert "CUDA0" in early and "CUDA1" in early
+        assert "45G" not in early
+
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        late = str(panel.render())
+        assert "CUDA0" in late and "45G" in late
+        assert "CUDA1" not in late

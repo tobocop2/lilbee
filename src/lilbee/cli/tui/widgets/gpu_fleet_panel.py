@@ -126,7 +126,10 @@ def _render_row(
         util_pct = f"[{muted}]{_UTIL_DASH}[/]"
 
     vram_bar = _bar(vram_frac, _BAR_WIDTH, vram_color, panel_color)
-    vram_txt = f"[{muted}]{used_gib:>5.1f}/{total_gib:>2.0f}G[/]"
+    vram_value = f"{used_gib:>5.1f}/{total_gib:>2.0f}G"
+    if not s.total_bytes:
+        vram_value = _UTIL_DASH.rjust(len(vram_value))
+    vram_txt = f"[{muted}]{vram_value}[/]"
     row = Content.from_markup(
         f"  [{dot_color}]{_BULLET}[/] [bold {foreground}]{label:<6}[/]"
         f" {util_bar} {util_pct}  {vram_bar} {vram_txt}"
@@ -186,6 +189,8 @@ class GpuFleetPanel(Static):
         # False until the parent device probe reports its result via set_devices;
         # gates the empty-GPUs text so a cold start holds the probing placeholder.
         self._probed = False
+        # Indexes of the cards that have a row now.
+        self._drawn: set[int] = set()
         # The device probe's failure reason; while set, ticks pause and the panel
         # shows the failure instead of stats.
         self._probe_error: str | None = None
@@ -197,7 +202,7 @@ class GpuFleetPanel(Static):
         labels: dict[int, str],
         roles: dict[int, Badge] | None = None,
     ) -> None:
-        """Register the GPU devices the panel probes on each tick.
+        """Register the GPU devices the panel probes on each tick, and show new ones at once.
 
         `labels` maps device index to the short display label (e.g. "CUDA0").
         `roles` maps device index to a badge string (e.g. "chat - Qwen3-235B"), "" when idle.
@@ -207,13 +212,17 @@ class GpuFleetPanel(Static):
         self._roles = dict(roles) if roles is not None else {}
         self._probed = True
         self._probe_error = None
-        if not self._devices:
-            self.update(_render_stats({}, {}, {}, self._resolve_theme(), probed=True))
+        stats = {
+            d.index: GpuStat(d.index, None, d.free_bytes, d.total_bytes) for d in self._devices
+        }
+        if not stats or set(stats) != self._drawn:
+            self._apply_stats(stats, self._labels, self._roles, None)
 
     def set_probe_failed(self, reason: str) -> None:
         """Render the device probe's failure instead of the probing placeholder."""
         self._probed = True
         self._probe_error = reason
+        self._drawn = set()
         theme = self._resolve_theme()
         error = _theme_color(theme, "error")
         self.update(Content.styled(f"  {msg.FLEET_GPU_PROBE_FAILED.format(reason=reason)}", error))
@@ -295,6 +304,10 @@ class GpuFleetPanel(Static):
             # A stats worker already in flight when the probe failure landed
             # must not repaint the empty state over the failure message.
             return
+        if stats.keys() != {d.index for d in self._devices}:
+            # A sample of an earlier card list.
+            return
+        self._drawn = set(stats)
         theme = self._resolve_theme()
         content = _render_stats(stats, labels, roles, theme, probed=self._probed)
         if hint:

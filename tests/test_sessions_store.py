@@ -390,6 +390,49 @@ def test_an_editor_session_is_one_conversation_space_with_the_human_surfaces(
     assert agent not in listed
 
 
+@pytest.mark.parametrize("step", ["create", "transfer", "fork"])
+def test_an_editor_session_file_names_only_origins_the_older_version_knows(
+    store: SessionStore, tmp_path, step: str
+) -> None:
+    """0.6.90 cannot list any session while one file names an origin it does not know."""
+    owner = SessionOrigin.ACP if step == "create" else SessionOrigin.TUI
+    sid = store.create(model_ref="m", scope="both", origin=owner)
+    if step == "transfer":
+        store.transfer(sid, SessionOrigin.ACP)
+    if step == "fork":
+        store.add_message(sid, _msg("q"))
+        sid = store.fork(sid, origin=SessionOrigin.ACP)
+
+    path = tmp_path / "data" / "sessions" / f"{sid}.jsonl"
+    events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+    origins = [event.get("origin") for event in events if event["type"] in {"meta", "origin"}]
+    assert origins == (["tui", "cli"] if step == "transfer" else ["cli"])
+    assert store.get(sid).meta.origin is SessionOrigin.ACP
+
+
+def test_a_claim_by_the_older_version_ends_the_editor_ownership(
+    store: SessionStore, tmp_path
+) -> None:
+    sid = store.create(model_ref="m", scope="both", origin=SessionOrigin.ACP)
+    path = tmp_path / "data" / "sessions" / f"{sid}.jsonl"
+    with path.open("a", encoding="utf-8") as log:
+        log.write(json.dumps({"type": "origin", "origin": "http", "ts": "2026-12-01"}) + "\n")
+
+    assert store.get(sid).meta.origin is SessionOrigin.HTTP
+
+
+def test_a_file_a_candidate_wrote_still_reads_as_an_editor_session(
+    store: SessionStore, tmp_path
+) -> None:
+    sid = store.create(model_ref="m", scope="both")
+    path = tmp_path / "data" / "sessions" / f"{sid}.jsonl"
+    text = path.read_text(encoding="utf-8").replace('"origin": "tui"', '"origin": "acp"')
+    path.write_text(text, encoding="utf-8")
+
+    assert store.get(sid).meta.origin is SessionOrigin.ACP
+
+
 def test_list_filters_by_origin(store: SessionStore) -> None:
     """Surfaces scope their listings: human surfaces never see agent working
     state, agents never see human conversations."""

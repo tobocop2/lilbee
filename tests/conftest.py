@@ -26,7 +26,7 @@ import pytest
 from filelock import AsyncReadWriteLock, FileLock, ReadWriteLock
 from filelock import Timeout as FileLockTimeout
 
-import tests._suite_data_root  # noqa: F401  # must run before lilbee and huggingface_hub load
+import tests._suite_data_root as suite_root  # must run before lilbee and huggingface_hub load
 from tests import _stated_sizes as stated_sizes_module
 from tests._clock import FrozenClock
 from tests._shard_record import record_collected
@@ -571,6 +571,25 @@ def _no_hub_role_read(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_model_card_read(monkeypatch):
+    """A model description reads as offline; a test of the read restores it."""
+    from lilbee.catalog import hf_client
+    from lilbee.catalog.types import DescriptionState
+
+    offline = hf_client.CardRead(DescriptionState.OFFLINE)
+    monkeypatch.setattr(hf_client, "read_model_card", lambda repo, **_: offline)
+
+
+@pytest.fixture(autouse=True)
+def _no_hub_harness_list(monkeypatch):
+    """The Hub library reads no agent list from the network or the user's cache."""
+    monkeypatch.setattr(
+        "huggingface_hub.utils._detect_agent._registry",
+        {"standardEnvVars": [], "harnesses": {}},
+    )
+
+
+@pytest.fixture(autouse=True)
 def _no_tool_download(monkeypatch, tmp_path):
     """Keep every tool download off the network; a test of the download patches it back."""
     from lilbee.providers.fleet import first_use, tool_install
@@ -786,14 +805,16 @@ def _sealed_engine_resolution(request, monkeypatch, _engine_free_path, _engine_f
     on PYTHONPATH), and in shutil.which for this process. A test that needs a binary
     plants its own (a tmp-file ``cfg.llama_server_path``, a fake
     ``lilbee_engine_llama_cpp``, or a ``shutil.which`` patch) or uses
-    ``@pytest.mark.real_engine_resolution``.
+    ``@pytest.mark.real_engine_resolution``. A recorded scenario keeps the wheel with its
+    engines, because it tests the engine of this checkout.
     """
-    if "real_engine_resolution" in {m.name for m in request.node.iter_markers()}:
+    markers = {m.name for m in request.node.iter_markers()}
+    if "real_engine_resolution" in markers:
         return
     monkeypatch.setattr(cfg, "llama_server_path", "")
     monkeypatch.delenv("LILBEE_LLAMA_SERVER_PATH", raising=False)
     monkeypatch.setenv("PATH", _engine_free_path)
-    if _engine_free_pythonpath is not None:
+    if _engine_free_pythonpath is not None and "recorded_hub" not in markers:
         inherited = os.environ.get("PYTHONPATH")
         monkeypatch.setenv(
             "PYTHONPATH", os.pathsep.join(filter(None, [_engine_free_pythonpath, inherited]))
@@ -1087,6 +1108,21 @@ def pytest_sessionstart(session: pytest.Session) -> Iterator[None]:
 
 
 @pytest.hookimpl(wrapper=True)
+def pytest_sessionfinish(session: pytest.Session) -> Iterator[None]:
+    """Fail a run in which a process wrote to a Hugging Face folder it fell back to."""
+    yield  # xdist ends its workers here
+    folder = suite_root.FALLBACK_HF_HOME
+    if hasattr(session.config, "workerinput") or not folder.exists():
+        return
+    names = sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*"))
+    session.exitstatus = pytest.ExitCode.TESTS_FAILED
+    sys.stderr.write(
+        f"\nERROR: a test or its child process wrote into {folder}: {names}. "
+        "Outside a test run that is the developer's Hugging Face folder. Keep HF_HOME set.\n"
+    )
+
+
+@pytest.hookimpl(wrapper=True)
 def pytest_runtest_teardown(item: pytest.Item) -> Iterator[None]:
     """Fail a test whose patch on a shared lilbee object outlives it, and remove the patch."""
     try:
@@ -1149,15 +1185,17 @@ def _clear_gpu_memory_cache():
 
 
 @pytest.fixture(autouse=True)
-def _isolate_playwright_browsers_path(_playwright_browsers_root, monkeypatch):
+def _isolate_playwright_browsers_path(request, _playwright_browsers_root, monkeypatch):
     """Keep the browser cache out of the developer's real Playwright directory.
 
     Tests that fake ``chromium_installed() -> False`` drive the install path,
     which creates and locks the browsers directory. Without this they would
     reach ``~/Library/Caches/ms-playwright`` on the machine running them.
     ``_browsers_cache_path`` honors this env var ahead of the platform default.
+    A recorded scenario keeps the folder that the run names.
     """
-    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(_playwright_browsers_root))
+    if "recorded_hub" not in {m.name for m in request.node.iter_markers()}:
+        monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(_playwright_browsers_root))
 
 
 @pytest.fixture

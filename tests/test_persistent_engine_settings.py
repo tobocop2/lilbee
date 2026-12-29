@@ -8,6 +8,7 @@ from lilbee.app.settings import apply_settings_update, list_settings
 from lilbee.app.settings_map import SETTINGS_MAP
 from lilbee.config_meta import WRITABLE_CONFIG_FIELDS
 from lilbee.core.config import cfg
+from lilbee.core.config.enums import SettingCaller
 
 
 @pytest.fixture(autouse=True)
@@ -43,7 +44,9 @@ def test_writable_for_http_and_mcp(name):
 
 def test_round_trip_through_apply_settings_update():
     """The choke point every surface uses accepts and persists both fields."""
-    apply_settings_update({"keep_engine_warm": True, "engine_idle_ttl_minutes": 15})
+    apply_settings_update(
+        {"keep_engine_warm": True, "engine_idle_ttl_minutes": 15}, caller=SettingCaller.HOST
+    )
     listed = {s.key: s.value for s in list_settings()}
     assert listed["keep_engine_warm"] is True
     assert listed["engine_idle_ttl_minutes"] == 15
@@ -52,7 +55,7 @@ def test_round_trip_through_apply_settings_update():
 def test_negative_ttl_is_rejected():
     """A negative idle ttl has no meaning; the update must refuse it."""
     with pytest.raises(ValueError, match="engine_idle_ttl_minutes"):
-        apply_settings_update({"engine_idle_ttl_minutes": -5})
+        apply_settings_update({"engine_idle_ttl_minutes": -5}, caller=SettingCaller.HOST)
 
 
 def test_keep_warm_help_names_residency_and_the_unload_after_exit():

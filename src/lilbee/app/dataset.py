@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -9,6 +12,7 @@ from pydantic import BaseModel
 
 from lilbee.app.services import get_services
 from lilbee.core.config import active_config
+from lilbee.core.file_names import is_plain_file_name
 from lilbee.data.export import (
     DatasetFormat,
     PageStream,
@@ -24,12 +28,26 @@ from lilbee.data.export import (
 from lilbee.data.offload import owns_ingest_pool
 from lilbee.data.store import EmbeddingModelMismatchError, PageTextRecord
 from lilbee.runtime.cancellation import CancelSignal
+from lilbee.runtime.exit_removals import exit_removals
 from lilbee.runtime.lock import sync_running
 from lilbee.runtime.progress import DetailedProgressCallback, noop_callback
+
+# The folder in the data root that holds the exports a tool call writes.
+EXPORTS_DIRNAME = "exports"
 
 
 class DatasetError(Exception):
     """User-facing export/import failure surfaces render as-is."""
+
+
+def export_failure_text(exc: DatasetError | OSError) -> str:
+    """The words of a failed export, with the path as the user writes it.
+
+    The text of an ``OSError`` holds the repr of its path, which doubles each backslash.
+    """
+    if isinstance(exc, OSError) and exc.filename is not None:
+        return f"{exc.strerror}: {exc.filename}"
+    return str(exc)
 
 
 class ExportSummary(BaseModel):
@@ -99,11 +117,69 @@ def export_to_path(
         fmt = resolve_format(fmt_value, output)
     except ValueError as exc:
         raise DatasetError(str(exc)) from None
-    stream = _build_validated(source)
+    return _write_stream(_build_validated(source), output, fmt, cancel)
+
+
+def _write_stream(
+    stream: PageStream, output: Path, fmt: DatasetFormat, cancel: CancelSignal | None
+) -> ExportSummary:
     write_dataset(stream.reader(), output, fmt, cancel)
     return ExportSummary(
         format=str(fmt), output=str(output), pages=stream.pages, sources=stream.sources
     )
+
+
+def export_to_new_file(
+    name: str, fmt_value: str, source: str | None, *, cancel: CancelSignal | None = None
+) -> ExportSummary:
+    """Write the per-page dataset to a new file *name* in the exports folder of the library.
+
+    For a caller that is not trusted with a path. An export that fails frees the name.
+    """
+    folder = active_config().data_root / EXPORTS_DIRNAME
+    try:
+        fmt = _format_of_plain_name(name, fmt_value)
+    except ValueError as exc:
+        raise DatasetError(f"{exc}. Exports go to {folder}.") from None
+    if _leads_elsewhere(folder):
+        raise DatasetError(f"The exports folder is a link: {folder}. Replace it with a folder.")
+    stream = _build_validated(source)
+    with _new_file(folder / name) as target:
+        return _write_stream(stream, target, fmt, cancel)
+
+
+def _format_of_plain_name(name: str, fmt_value: str) -> DatasetFormat:
+    """The format of an export called *name*; raises ``ValueError`` when the name does not fit."""
+    if not is_plain_file_name(name):
+        raise ValueError("Give a plain file name, not a path")
+    fmt = resolve_format(fmt_value, Path(name))
+    if Path(name).suffix.lower() != f".{fmt}":
+        raise ValueError(f"The name of a {fmt} export must end in .{fmt}")
+    return fmt
+
+
+def _leads_elsewhere(folder: Path) -> bool:
+    """True when *folder* is a link or, on Windows, a junction."""
+    return Path(os.path.realpath(folder)) != Path(os.path.realpath(folder.parent)) / folder.name
+
+
+@contextmanager
+def _new_file(path: Path) -> Iterator[Path]:
+    """Hold *path* as a file that did not exist; a block that fails removes it.
+
+    The exclusive create follows no link and has one winner among exports to one name.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.open("xb").close()
+    except FileExistsError:
+        raise DatasetError(f"{path} exists. Give another name.") from None
+    try:
+        with exit_removals.hold(path):
+            yield path
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
 
 
 def export_to_bytes(fmt_value: str, source: str | None) -> ExportPayload:

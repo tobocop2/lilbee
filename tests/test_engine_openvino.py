@@ -557,7 +557,7 @@ def _installed(monkeypatch: pytest.MonkeyPatch, binary: Path, listing: str) -> l
         runs.append(path)
         return parse_devices(listing)
 
-    monkeypatch.setattr(OpenvinoAdapter, "binary", lambda _self: binary)
+    monkeypatch.setattr(OpenvinoAdapter, "_installed_tool", lambda _self: binary)
     monkeypatch.setattr(OpenvinoAdapter, "_listed", staticmethod(listed))
     return runs
 
@@ -589,10 +589,23 @@ def test_gate_an_installed_runtime_that_lists_intel_graphics_offers_a_host_that_
 def test_gate_a_runtime_that_is_not_installed_leaves_the_host_reading(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def missing(_self: OpenvinoAdapter) -> Path:
-        raise ProviderError("not installed", kind=ProviderErrorKind.NOT_FOUND)
+    monkeypatch.setattr(OpenvinoAdapter, "_installed_tool", lambda _self: None)
+    gate = OPENVINO.host_gate(_host("no-accel-linux"))
+    assert (gate.ok, gate.known) == (True, False)
 
-    monkeypatch.setattr(OpenvinoAdapter, "binary", missing)
+
+@pytest.mark.parametrize(
+    "failure",
+    [ProviderError("two builds for the pin"), PermissionError("engines folder unreadable")],
+    ids=["two-builds", "unreadable"],
+)
+def test_gate_a_store_that_cannot_name_the_runtime_leaves_the_host_reading(
+    monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    def broken(*_args: object) -> Path:
+        raise failure
+
+    monkeypatch.setattr("lilbee.providers.fleet.engines.choice.store_tool", broken)
     gate = OPENVINO.host_gate(_host("no-accel-linux"))
     assert (gate.ok, gate.known) == (True, False)
 
@@ -620,7 +633,7 @@ def test_gate_a_list_that_fails_leaves_the_host_reading(
     def crashed(_binary: Path) -> tuple[ListedDevice, ...]:
         raise failure
 
-    monkeypatch.setattr(OpenvinoAdapter, "binary", lambda _self: BINARY)
+    monkeypatch.setattr(OpenvinoAdapter, "_installed_tool", lambda _self: BINARY)
     monkeypatch.setattr(OpenvinoAdapter, "_listed", staticmethod(crashed))
     gate = OPENVINO.host_gate(_host("no-accel-linux"))
     assert (gate.ok, gate.known) == (True, False)
@@ -667,7 +680,7 @@ def test_gate_a_runtime_installed_after_a_refusal_is_read_again_within_a_ttl(
         runs.append(path)
         return parse_devices(shown[0])
 
-    monkeypatch.setattr(OpenvinoAdapter, "binary", lambda _self: binary)
+    monkeypatch.setattr(OpenvinoAdapter, "_installed_tool", lambda _self: binary)
     monkeypatch.setattr(OpenvinoAdapter, "_listed", staticmethod(listed))
     host = _host("no-accel-linux")
     assert not OPENVINO.host_gate(host).ok
@@ -716,7 +729,7 @@ def test_gate_a_list_that_fails_runs_once_within_a_ttl(
         runs.append(path)
         raise subprocess.TimeoutExpired("llama-server", 60.0)
 
-    monkeypatch.setattr(OpenvinoAdapter, "binary", lambda _self: binary)
+    monkeypatch.setattr(OpenvinoAdapter, "_installed_tool", lambda _self: binary)
     monkeypatch.setattr(OpenvinoAdapter, "_listed", staticmethod(hung))
     host = _host("no-accel-linux")
     assert [OPENVINO.host_gate(host).known for _ in range(3)] == [False, False, False]

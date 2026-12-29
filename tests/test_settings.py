@@ -15,7 +15,7 @@ import pytest
 from lilbee.app.settings_map import SETTINGS_MAP, SettingGroup
 from lilbee.config_meta import WRITABLE_CONFIG_FIELDS
 from lilbee.core import settings
-from lilbee.core.config.enums import SettingSource
+from lilbee.core.config.enums import SettingCaller, SettingSource
 from lilbee.core.config.keys import PROVIDER_API_KEYS
 from lilbee.core.config.model import toml_value as _toml_value
 from lilbee.core.config.model import toml_values as _toml_values
@@ -58,7 +58,7 @@ class TestUpdateUnderTheSkipSwitch:
         monkeypatch.delenv("LILBEE_TOP_K", raising=False)
         monkeypatch.setattr(appset.cfg, "data_root", tmp_path)
         monkeypatch.setattr(appset.cfg, "top_k", 12)
-        appset.apply_settings_update({"top_k": 3})
+        appset.apply_settings_update({"top_k": 3}, caller=SettingCaller.HOST)
         assert appset.cfg.top_k == 3
         assert settings.load(tmp_path)["top_k"] == 3
 
@@ -69,7 +69,7 @@ class TestUpdateUnderTheSkipSwitch:
         monkeypatch.setenv("LILBEE_TOP_K", "9")
         monkeypatch.setattr(appset.cfg, "data_root", tmp_path)
         monkeypatch.setattr(appset.cfg, "top_k", 9)
-        appset.apply_settings_update({"top_k": 3})
+        appset.apply_settings_update({"top_k": 3}, caller=SettingCaller.HOST)
         assert appset.cfg.top_k == 9
 
 
@@ -103,8 +103,8 @@ class TestRestoreSettingsKeepsNewerWrites:
     def test_a_key_a_later_writer_changed_keeps_its_value(self, tmp_path):
         from lilbee.app import settings as appset
 
-        receipt = appset.apply_settings_update({"top_k": 7}).receipt
-        appset.apply_settings_update({"top_k": 9})
+        receipt = appset.apply_settings_update({"top_k": 7}, caller=SettingCaller.HOST).receipt
+        appset.apply_settings_update({"top_k": 9}, caller=SettingCaller.HOST)
         appset.restore_settings(receipt)
         assert appset.cfg.top_k == 9
         assert settings.load(tmp_path)["top_k"] == 9
@@ -112,7 +112,7 @@ class TestRestoreSettingsKeepsNewerWrites:
     def test_a_key_nobody_changed_goes_back(self, tmp_path):
         from lilbee.app import settings as appset
 
-        receipt = appset.apply_settings_update({"top_k": 7}).receipt
+        receipt = appset.apply_settings_update({"top_k": 7}, caller=SettingCaller.HOST).receipt
         appset.restore_settings(receipt)
         assert appset.cfg.top_k == 5
         assert settings.load(tmp_path)["top_k"] == 5
@@ -120,8 +120,10 @@ class TestRestoreSettingsKeepsNewerWrites:
     def test_only_the_changed_key_of_a_batch_keeps_its_new_value(self, tmp_path):
         from lilbee.app import settings as appset
 
-        receipt = appset.apply_settings_update({"top_k": 7, "chunk_size": 512}).receipt
-        appset.apply_settings_update({"top_k": 9})
+        receipt = appset.apply_settings_update(
+            {"top_k": 7, "chunk_size": 512}, caller=SettingCaller.HOST
+        ).receipt
+        appset.apply_settings_update({"top_k": 9}, caller=SettingCaller.HOST)
         appset.restore_settings(receipt)
         assert (appset.cfg.top_k, appset.cfg.chunk_size) == (9, 1024)
         assert settings.load(tmp_path)["top_k"] == 9
@@ -130,7 +132,9 @@ class TestRestoreSettingsKeepsNewerWrites:
     def test_a_key_the_update_wrote_is_removed_when_nobody_changed_it(self, tmp_path):
         from lilbee.app import settings as appset
 
-        receipt = appset.apply_settings_update({"chunk_size": 512}).receipt
+        receipt = appset.apply_settings_update(
+            {"chunk_size": 512}, caller=SettingCaller.HOST
+        ).receipt
         appset.restore_settings(receipt)
         assert appset.cfg.chunk_size == 1024
         assert "chunk_size" not in settings.load(tmp_path)
@@ -138,8 +142,10 @@ class TestRestoreSettingsKeepsNewerWrites:
     def test_a_key_the_update_wrote_and_a_later_writer_changed_stays(self, tmp_path):
         from lilbee.app import settings as appset
 
-        receipt = appset.apply_settings_update({"chunk_size": 512}).receipt
-        appset.apply_settings_update({"chunk_size": 256})
+        receipt = appset.apply_settings_update(
+            {"chunk_size": 512}, caller=SettingCaller.HOST
+        ).receipt
+        appset.apply_settings_update({"chunk_size": 256}, caller=SettingCaller.HOST)
         appset.restore_settings(receipt)
         assert appset.cfg.chunk_size == 256
         assert settings.load(tmp_path)["chunk_size"] == 256
@@ -147,7 +153,7 @@ class TestRestoreSettingsKeepsNewerWrites:
     def test_a_file_edit_by_another_writer_stays_while_cfg_goes_back(self, tmp_path):
         from lilbee.app import settings as appset
 
-        receipt = appset.apply_settings_update({"top_k": 7}).receipt
+        receipt = appset.apply_settings_update({"top_k": 7}, caller=SettingCaller.HOST).receipt
         settings.update_values(tmp_path, {"top_k": 11})
         appset.restore_settings(receipt)
         assert appset.cfg.top_k == 5
@@ -162,9 +168,13 @@ class TestRestoreSettingsKeepsNewerWrites:
         monkeypatch.setattr(appset, "_coerce_value", lambda key, value: value)
         monkeypatch.setattr(appset, "_embedder_dim", lambda ref, *_, **_kw: 1024)
         monkeypatch.setattr(appset, "_run_deferred_provider_reset", lambda *a, **k: None)
-        receipt = appset.apply_settings_update({"embedding_model": "new/Embed-GGUF"}).receipt
+        receipt = appset.apply_settings_update(
+            {"embedding_model": "new/Embed-GGUF"}, caller=SettingCaller.HOST
+        ).receipt
         monkeypatch.setattr(appset, "_embedder_dim", lambda ref, *_, **_kw: 1536)
-        appset.apply_settings_update({"embedding_model": "later/Embed-GGUF"})
+        appset.apply_settings_update(
+            {"embedding_model": "later/Embed-GGUF"}, caller=SettingCaller.HOST
+        )
         appset.restore_settings(receipt)
         assert (appset.cfg.embedding_model, appset.cfg.embedding_dim) == ("later/Embed-GGUF", 1536)
 
@@ -177,8 +187,12 @@ class TestRestoreSettingsKeepsNewerWrites:
         monkeypatch.setattr(appset, "_coerce_value", lambda key, value: value)
         monkeypatch.setattr(appset, "_embedder_dim", lambda ref, *_, **_kw: 1024)
         monkeypatch.setattr(appset, "_run_deferred_provider_reset", lambda *a, **k: None)
-        receipt = appset.apply_settings_update({"embedding_model": "new/Embed-GGUF"}).receipt
-        appset.apply_settings_update({"embedding_model": "later/Embed-GGUF"})
+        receipt = appset.apply_settings_update(
+            {"embedding_model": "new/Embed-GGUF"}, caller=SettingCaller.HOST
+        ).receipt
+        appset.apply_settings_update(
+            {"embedding_model": "later/Embed-GGUF"}, caller=SettingCaller.HOST
+        )
         appset.restore_settings(receipt)
         assert (appset.cfg.embedding_model, appset.cfg.embedding_dim) == ("later/Embed-GGUF", 1024)
 
@@ -189,7 +203,7 @@ class TestRestoreSettingsKeepsNewerWrites:
         settings.update_values(tmp_path, {"seed": 42})
         self._refuse_settle(appset, monkeypatch)
         with pytest.raises(RuntimeError, match="store down"):
-            appset.apply_settings_update({"top_k": 7, "seed": None})
+            appset.apply_settings_update({"top_k": 7, "seed": None}, caller=SettingCaller.HOST)
         assert (appset.cfg.top_k, appset.cfg.seed) == (5, 42)
         assert settings.load(tmp_path) == {"top_k": 5, "seed": 42}
 
@@ -213,7 +227,9 @@ class TestRestoreSettingsKeepsNewerWrites:
             return appset.SettingsUpdateResult(updated=sorted(keys), reindex_required=False)
 
         monkeypatch.setattr(appset, "_settle", _settle_sees_cfg)
-        appset.apply_settings_update({"embedding_model": "new/Embed-GGUF"})
+        appset.apply_settings_update(
+            {"embedding_model": "new/Embed-GGUF"}, caller=SettingCaller.HOST
+        )
         assert seen == [("new/Embed-GGUF", 1024)]
 
     def test_a_restored_embedder_takes_its_dimension_back(self, monkeypatch):
@@ -225,7 +241,9 @@ class TestRestoreSettingsKeepsNewerWrites:
         monkeypatch.setattr(appset, "_coerce_value", lambda key, value: value)
         monkeypatch.setattr(appset, "_embedder_dim", lambda ref, *_, **_kw: 1024)
         monkeypatch.setattr(appset, "_run_deferred_provider_reset", lambda *a, **k: None)
-        receipt = appset.apply_settings_update({"embedding_model": "new/Embed-GGUF"}).receipt
+        receipt = appset.apply_settings_update(
+            {"embedding_model": "new/Embed-GGUF"}, caller=SettingCaller.HOST
+        ).receipt
         appset.restore_settings(receipt)
         assert (appset.cfg.embedding_model, appset.cfg.embedding_dim) == ("old/Embed-GGUF", 768)
 
@@ -237,7 +255,7 @@ class TestRestoreSettingsKeepsNewerWrites:
 
         self._refuse_settle(appset, monkeypatch)
         with pytest.raises(RuntimeError, match="store down"):
-            appset.apply_settings_update({"top_k": 7})
+            appset.apply_settings_update({"top_k": 7}, caller=SettingCaller.HOST)
         assert appset.cfg.top_k == 5
         assert settings.load(tmp_path)["top_k"] == 5
 
@@ -249,7 +267,7 @@ class TestRestoreSettingsKeepsNewerWrites:
 
         self._refuse_settle(appset, monkeypatch)
         with pytest.raises(RuntimeError, match="store down"):
-            appset.apply_settings_update({"chunk_size": 512})
+            appset.apply_settings_update({"chunk_size": 512}, caller=SettingCaller.HOST)
         assert appset.cfg.chunk_size == 1024
         assert settings.load(tmp_path) == {"top_k": 5}
 
@@ -257,7 +275,7 @@ class TestRestoreSettingsKeepsNewerWrites:
     def test_a_rollback_puts_the_file_back_under_the_skip_switch(self, tmp_path):
         from lilbee.app import settings as appset
 
-        receipt = appset.apply_settings_update({"top_k": 7}).receipt
+        receipt = appset.apply_settings_update({"top_k": 7}, caller=SettingCaller.HOST).receipt
         appset.restore_settings(receipt)
         assert appset.cfg.top_k == 5
         assert settings.load(tmp_path)["top_k"] == 5
@@ -272,7 +290,7 @@ class TestRestoreSettingsKeepsNewerWrites:
         editor = b"top_k = 9\n"
         editor_saves_during_first_read(monkeypatch, tmp_path / "config.toml", editor)
         with pytest.raises(settings.ConfigChangedWhileReadError, match="changed while it was read"):
-            appset.apply_settings_update({"top_k": 21})
+            appset.apply_settings_update({"top_k": 21}, caller=SettingCaller.HOST)
         assert (tmp_path / "config.toml").read_bytes() == editor
         assert appset.cfg.top_k == 5
 
@@ -298,7 +316,9 @@ class TestAnUndoDropsTheCachesOfItsKeys:
     def test_a_rollback_drops_the_caches_of_the_keys_it_restores(self, picks_resets):
         from lilbee.app import settings as appset
 
-        receipt = appset.apply_settings_update({"include_uncensored": True}).receipt
+        receipt = appset.apply_settings_update(
+            {"include_uncensored": True}, caller=SettingCaller.HOST
+        ).receipt
         picks_resets.clear()
         appset.restore_settings(receipt)
         assert appset.cfg.include_uncensored is False
@@ -312,7 +332,7 @@ class TestAnUndoDropsTheCachesOfItsKeys:
 
         monkeypatch.setattr(appset, "_settle", _boom)
         with pytest.raises(RuntimeError, match="store down"):
-            appset.apply_settings_update({"include_uncensored": True})
+            appset.apply_settings_update({"include_uncensored": True}, caller=SettingCaller.HOST)
         assert appset.cfg.include_uncensored is False
         assert picks_resets == [True]
 
@@ -324,7 +344,7 @@ class TestAnUndoDropsTheCachesOfItsKeys:
 
         monkeypatch.setattr(appset.persistent_settings, "update_values", _disk_full)
         with pytest.raises(OSError, match="disk full"):
-            appset.apply_settings_update({"include_uncensored": True})
+            appset.apply_settings_update({"include_uncensored": True}, caller=SettingCaller.HOST)
         assert appset.cfg.include_uncensored is False
         assert picks_resets == []
 
@@ -351,7 +371,9 @@ class TestRestoreRunsTheProviderReset:
 
         before = appset.cfg.llm_provider
         assert before != LlmProvider.REMOTE
-        receipt = appset.apply_settings_update({"llm_provider": LlmProvider.REMOTE.value}).receipt
+        receipt = appset.apply_settings_update(
+            {"llm_provider": LlmProvider.REMOTE.value}, caller=SettingCaller.HOST
+        ).receipt
         assert resets == [True]
         resets.clear()
         appset.restore_settings(receipt)
@@ -361,7 +383,9 @@ class TestRestoreRunsTheProviderReset:
     def test_restoring_another_key_resets_nothing(self, resets):
         from lilbee.app import settings as appset
 
-        receipt = appset.apply_settings_update({"top_k": appset.cfg.top_k + 1}).receipt
+        receipt = appset.apply_settings_update(
+            {"top_k": appset.cfg.top_k + 1}, caller=SettingCaller.HOST
+        ).receipt
         appset.restore_settings(receipt)
         assert resets == []
 
@@ -444,7 +468,7 @@ class TestApplySettingsRollback:
 
         monkeypatch.setattr(appset.persistent_settings, "update_values", _boom)
         with pytest.raises(ValueError):
-            appset.apply_settings_update({"chunk_size": original + 64})
+            appset.apply_settings_update({"chunk_size": original + 64}, caller=SettingCaller.HOST)
         assert appset.cfg.chunk_size == original
 
     def test_a_failing_writer_cannot_clobber_a_concurrent_success(self, monkeypatch):
@@ -482,7 +506,7 @@ class TestApplySettingsRollback:
 
         def run_a():
             try:
-                appset.apply_settings_update({"top_k": value_a})
+                appset.apply_settings_update({"top_k": value_a}, caller=SettingCaller.HOST)
             except OSError:
                 pass
             except Exception as exc:  # pragma: no cover - failure diagnostics
@@ -491,7 +515,7 @@ class TestApplySettingsRollback:
         def run_b():
             assert a_mutated.wait(timeout=2.0), "writer A never reached persist"
             try:
-                appset.apply_settings_update({"top_k": value_b})
+                appset.apply_settings_update({"top_k": value_b}, caller=SettingCaller.HOST)
             finally:
                 b_finished.set()
 
@@ -555,12 +579,16 @@ class TestSettingsWriteLockSpansEveryEntryPoint:
         monkeypatch.setattr(appset.persistent_settings, "delete_values", fake_delete_values)
 
         thread_apply = threading.Thread(
-            target=lambda: appset.apply_settings_update({"top_k": appset.cfg.top_k + 1})
+            target=lambda: appset.apply_settings_update(
+                {"top_k": appset.cfg.top_k + 1}, caller=SettingCaller.HOST
+            )
         )
         thread_apply.start()
         assert a_arrived.wait(timeout=2.0), "writer A never reached persist"
 
-        thread_reset = threading.Thread(target=lambda: appset.reset_settings(["chunk_overlap"]))
+        thread_reset = threading.Thread(
+            target=lambda: appset.reset_settings(["chunk_overlap"], caller=SettingCaller.HOST)
+        )
         thread_reset.start()
 
         # B has a bounded window to try reaching its own persist call while A
@@ -596,7 +624,9 @@ class TestSettingsWriteLockSpansEveryEntryPoint:
         )
 
         thread_apply = threading.Thread(
-            target=lambda: appset.apply_settings_update({"top_k": appset.cfg.top_k + 1})
+            target=lambda: appset.apply_settings_update(
+                {"top_k": appset.cfg.top_k + 1}, caller=SettingCaller.HOST
+            )
         )
         thread_apply.start()
         assert a_arrived.wait(timeout=2.0), "writer A never reached persist"
@@ -708,7 +738,7 @@ class TestApplySettingsUpdateRefusesUnreadableText:
         from lilbee.app import settings as appset
 
         with pytest.raises(ValueError, match=re.escape(f"{field} = {bad_value!r} ")):
-            appset.apply_settings_update({field: bad_value})
+            appset.apply_settings_update({field: bad_value}, caller=SettingCaller.HOST)
         assert getattr(appset.cfg, field) is None
 
 
@@ -734,12 +764,14 @@ class TestProviderResetRunsOutsideTheLock:
         other_done = threading.Event()
 
         thread_switch = threading.Thread(
-            target=lambda: appset.apply_settings_update({"llm_provider": LlmProvider.REMOTE.value})
+            target=lambda: appset.apply_settings_update(
+                {"llm_provider": LlmProvider.REMOTE.value}, caller=SettingCaller.HOST
+            )
         )
 
         def run_other_writer():
             assert reset_arrived.wait(timeout=2.0), "provider switch never reached reset_services"
-            appset.apply_settings_update({"top_k": appset.cfg.top_k + 1})
+            appset.apply_settings_update({"top_k": appset.cfg.top_k + 1}, caller=SettingCaller.HOST)
             other_done.set()
 
         thread_other = threading.Thread(target=run_other_writer)
@@ -780,7 +812,8 @@ class TestProviderResetRunsOutsideTheLock:
 
         with pytest.raises(RuntimeError, match="boom"):
             appset.apply_settings_update(
-                {"llm_provider": LlmProvider.REMOTE.value, "mcp_tool_threads": 4}
+                {"llm_provider": LlmProvider.REMOTE.value, "mcp_tool_threads": 4},
+                caller=SettingCaller.HOST,
             )
 
         assert appset.cfg.llm_provider == before
@@ -812,7 +845,8 @@ class TestProviderResetRunsOutsideTheLock:
             pytest.raises(RuntimeError, match="settle failed"),
         ):
             appset.apply_settings_update(
-                {"llm_provider": LlmProvider.REMOTE.value, "mcp_tool_threads": 4}
+                {"llm_provider": LlmProvider.REMOTE.value, "mcp_tool_threads": 4},
+                caller=SettingCaller.HOST,
             )
 
         assert "Provider reset failed" in caplog.text
@@ -1246,7 +1280,7 @@ class TestTableModelSetting:
 
         monkeypatch.setattr(appset.cfg, "layout_detection", False)
         monkeypatch.setattr(appset.persistent_settings, "update_values", lambda *_a, **_k: None)
-        result = appset.apply_settings_update({"table_model": "tatr"})
+        result = appset.apply_settings_update({"table_model": "tatr"}, caller=SettingCaller.HOST)
         assert result.updated == ["table_model"]
         assert result.reindex_required is False
 
@@ -1256,9 +1290,16 @@ class TestTableModelSetting:
 
         monkeypatch.setattr(appset.persistent_settings, "update_values", lambda *_a, **_k: None)
         monkeypatch.setattr(appset.cfg, "layout_detection", True)
-        assert appset.apply_settings_update({"table_model": "tatr"}).reindex_required is True
+        assert (
+            appset.apply_settings_update(
+                {"table_model": "tatr"}, caller=SettingCaller.HOST
+            ).reindex_required
+            is True
+        )
         monkeypatch.setattr(appset.cfg, "layout_detection", False)
-        both = appset.apply_settings_update({"table_model": "disabled", "layout_detection": True})
+        both = appset.apply_settings_update(
+            {"table_model": "disabled", "layout_detection": True}, caller=SettingCaller.HOST
+        )
         assert both.reindex_required is True
 
 
@@ -1299,7 +1340,7 @@ class TestPdfBackendSetting:
         from lilbee.app import settings as appset
 
         monkeypatch.setattr(appset.persistent_settings, "update_values", lambda *_a, **_k: None)
-        result = appset.apply_settings_update({"pdf_backend": "pdfium"})
+        result = appset.apply_settings_update({"pdf_backend": "pdfium"}, caller=SettingCaller.HOST)
         assert result.updated == ["pdf_backend"]
         assert result.reindex_required is True
 
@@ -1308,7 +1349,7 @@ class TestPdfBackendSetting:
         from lilbee.app import settings as appset
 
         monkeypatch.setattr(appset.persistent_settings, "update_values", lambda *_a, **_k: None)
-        result = appset.apply_settings_update({"pdf_backend": "pdfium"})
+        result = appset.apply_settings_update({"pdf_backend": "pdfium"}, caller=SettingCaller.HOST)
         assert result.updated == ["pdf_backend"]
         assert result.reindex_required is False
 
@@ -1316,7 +1357,7 @@ class TestPdfBackendSetting:
         from lilbee.app import settings as appset
 
         with pytest.raises(ValueError, match="foxit"):
-            appset.apply_settings_update({"pdf_backend": "foxit"})
+            appset.apply_settings_update({"pdf_backend": "foxit"}, caller=SettingCaller.HOST)
 
 
 class TestSemanticChunkingSetting:
@@ -1343,7 +1384,9 @@ class TestSemanticChunkingSetting:
         from lilbee.app import settings as appset
 
         monkeypatch.setattr(appset.persistent_settings, "update_values", lambda *_a, **_k: None)
-        result = appset.apply_settings_update({"semantic_chunking": True})
+        result = appset.apply_settings_update(
+            {"semantic_chunking": True}, caller=SettingCaller.HOST
+        )
         assert result.updated == ["semantic_chunking"]
         assert result.reindex_required is True
 
@@ -1375,7 +1418,7 @@ class TestTopicThresholdSetting:
 
         monkeypatch.setattr(appset.cfg, "semantic_chunking", False)
         monkeypatch.setattr(appset.persistent_settings, "update_values", lambda *_a, **_k: None)
-        result = appset.apply_settings_update({"topic_threshold": 0.5})
+        result = appset.apply_settings_update({"topic_threshold": 0.5}, caller=SettingCaller.HOST)
         assert result.updated == ["topic_threshold"]
         assert result.reindex_required is False
 
@@ -1385,9 +1428,16 @@ class TestTopicThresholdSetting:
 
         monkeypatch.setattr(appset.persistent_settings, "update_values", lambda *_a, **_k: None)
         monkeypatch.setattr(appset.cfg, "semantic_chunking", True)
-        assert appset.apply_settings_update({"topic_threshold": 0.5}).reindex_required is True
+        assert (
+            appset.apply_settings_update(
+                {"topic_threshold": 0.5}, caller=SettingCaller.HOST
+            ).reindex_required
+            is True
+        )
         monkeypatch.setattr(appset.cfg, "semantic_chunking", False)
-        both = appset.apply_settings_update({"topic_threshold": 0.6, "semantic_chunking": True})
+        both = appset.apply_settings_update(
+            {"topic_threshold": 0.6, "semantic_chunking": True}, caller=SettingCaller.HOST
+        )
         assert both.reindex_required is True
 
 
@@ -1418,7 +1468,8 @@ class TestOcrPageSelectionSettings:
                 "force_ocr_pages": "3,1",
                 "ocr_strategy": "scanned_pages",
                 "ocr_scan_confidence": 0.5,
-            }
+            },
+            caller=SettingCaller.HOST,
         )
         assert appset.cfg.force_ocr_pages == [1, 3]
         assert settings.load(tmp_path)["force_ocr_pages"] == "1\n3"
@@ -1437,7 +1488,7 @@ class TestOcrPageSelectionSettings:
         monkeypatch.setattr(appset.cfg, "force_ocr_pages", [2])
         monkeypatch.setattr(appset.persistent_settings, "update_values", lambda *_a, **_k: None)
         with pytest.raises(ValueError, match="page numbers start at 1"):
-            appset.apply_settings_update({"force_ocr_pages": [0]})
+            appset.apply_settings_update({"force_ocr_pages": [0]}, caller=SettingCaller.HOST)
         assert appset.cfg.force_ocr_pages == [2]
 
     @pytest.mark.parametrize(
@@ -1450,7 +1501,7 @@ class TestOcrPageSelectionSettings:
 
         monkeypatch.setattr(appset.persistent_settings, "update_values", lambda *_a, **_k: None)
         with pytest.raises(ValueError, match=key):
-            appset.apply_settings_update({key: value})
+            appset.apply_settings_update({key: value}, caller=SettingCaller.HOST)
 
 
 class TestMemoryTuningSettingsMap:
@@ -1546,7 +1597,9 @@ class TestMemoryTuningSettingsMap:
         monkeypatch.delenv("LILBEE_SKIP_TOML_CONFIG", raising=False)
         monkeypatch.setattr(appset.cfg, "data_root", tmp_path)
         monkeypatch.setattr(appset.cfg, "crawl_browser_extra_args", [])
-        appset.apply_settings_update({"crawl_browser_extra_args": ["--lang=fr", "--mute-audio"]})
+        appset.apply_settings_update(
+            {"crawl_browser_extra_args": ["--lang=fr", "--mute-audio"]}, caller=SettingCaller.HOST
+        )
         assert settings.load(tmp_path)["crawl_browser_extra_args"] == "--lang=fr\n--mute-audio"
 
         appset.cfg.crawl_browser_extra_args = []
@@ -1559,7 +1612,9 @@ class TestMemoryTuningSettingsMap:
         monkeypatch.delenv("LILBEE_SKIP_TOML_CONFIG", raising=False)
         monkeypatch.setattr(appset.cfg, "data_root", tmp_path)
         monkeypatch.setattr(appset.cfg, "crawl_browser_extra_args", [])
-        appset.apply_settings_update({"crawl_browser_extra_args": ["--headless=new", "gpu"]})
+        appset.apply_settings_update(
+            {"crawl_browser_extra_args": ["--headless=new", "gpu"]}, caller=SettingCaller.HOST
+        )
         assert settings.load(tmp_path)["crawl_browser_extra_args"] == "--headless=new\ngpu"
 
         appset.cfg.crawl_browser_extra_args = []
@@ -1596,7 +1651,7 @@ class TestMemoryTuningSettingsMap:
         monkeypatch.delenv("LILBEE_SKIP_TOML_CONFIG", raising=False)
         monkeypatch.setattr(appset.cfg, "data_root", tmp_path)
         monkeypatch.setattr(appset.cfg, "crawl_browser_extra_wait_ms", 1000)
-        appset.apply_settings_update({"crawl_browser_extra_wait_ms": 0})
+        appset.apply_settings_update({"crawl_browser_extra_wait_ms": 0}, caller=SettingCaller.HOST)
         assert settings.load(tmp_path)["crawl_browser_extra_wait_ms"] == 0
 
         appset.cfg.crawl_browser_extra_wait_ms = 1000
@@ -1609,7 +1664,7 @@ class TestMemoryTuningSettingsMap:
         monkeypatch.delenv("LILBEE_SKIP_TOML_CONFIG", raising=False)
         monkeypatch.setattr(appset.cfg, "data_root", tmp_path)
         monkeypatch.setattr(appset.cfg, "crawl_respect_robots_txt", True)
-        appset.apply_settings_update({"crawl_respect_robots_txt": False})
+        appset.apply_settings_update({"crawl_respect_robots_txt": False}, caller=SettingCaller.HOST)
         assert settings.load(tmp_path)["crawl_respect_robots_txt"] is False
 
         appset.cfg.crawl_respect_robots_txt = True
@@ -1622,7 +1677,7 @@ class TestMemoryTuningSettingsMap:
         monkeypatch.delenv("LILBEE_SKIP_TOML_CONFIG", raising=False)
         monkeypatch.setattr(appset.cfg, "data_root", tmp_path)
         monkeypatch.setattr(appset.cfg, "crawl_user_agent", "")
-        appset.apply_settings_update({"crawl_user_agent": "Probe/1.0"})
+        appset.apply_settings_update({"crawl_user_agent": "Probe/1.0"}, caller=SettingCaller.HOST)
         assert settings.load(tmp_path)["crawl_user_agent"] == "Probe/1.0"
 
         appset.cfg.crawl_user_agent = ""
@@ -2651,7 +2706,7 @@ class TestEmbedReindexRequired:
         from lilbee.app import settings as appset
 
         monkeypatch.setattr(appset.persistent_settings, "update_values", lambda *_a, **_k: None)
-        result = appset.apply_settings_update({"chunk_size": 300})
+        result = appset.apply_settings_update({"chunk_size": 300}, caller=SettingCaller.HOST)
         assert result.updated == ["chunk_size"]
         assert result.reindex_required is False
 
@@ -2660,7 +2715,12 @@ class TestEmbedReindexRequired:
 
         self._index_one_chunk(real_store)
         monkeypatch.setattr(appset.persistent_settings, "update_values", lambda *_a, **_k: None)
-        assert appset.apply_settings_update({"chunk_size": 300}).reindex_required is True
+        assert (
+            appset.apply_settings_update(
+                {"chunk_size": 300}, caller=SettingCaller.HOST
+            ).reindex_required
+            is True
+        )
 
     def test_a_chunking_change_with_no_services_built_builds_none(self, tmp_path, monkeypatch):
         from lilbee.app import settings as appset
@@ -2669,7 +2729,12 @@ class TestEmbedReindexRequired:
         set_services(None)
         monkeypatch.setattr(appset.cfg, "lancedb_dir", tmp_path / "lancedb")
         monkeypatch.setattr(appset.persistent_settings, "update_values", lambda *_a, **_k: None)
-        assert appset.apply_settings_update({"chunk_size": 300}).reindex_required is False
+        assert (
+            appset.apply_settings_update(
+                {"chunk_size": 300}, caller=SettingCaller.HOST
+            ).reindex_required
+            is False
+        )
         assert peek_services() is None
 
     def test_no_index_needs_no_reindex(self, real_store):
@@ -2745,7 +2810,7 @@ class TestResolverIsTheOnlyWriter:
         monkeypatch.setattr(appset.persistent_settings, "revert_values", _revert)
         monkeypatch.setattr(appset.persistent_settings, "delete_values", _refuse_delete)
         with pytest.raises(OSError, match="disk full"):
-            appset.apply_settings_update({"top_k": 9, "seed": None})
+            appset.apply_settings_update({"top_k": 9, "seed": None}, caller=SettingCaller.HOST)
         assert (cfg.top_k, cfg.seed) == (7, 5)
         assert writes == [{"top_k": 9}]
         assert undone == [{"top_k": 7}]
@@ -2768,7 +2833,7 @@ class TestResolverIsTheOnlyWriter:
 
         monkeypatch.setattr(appset.persistent_settings, "delete_values", _file_changed)
         with pytest.raises(settings.ConfigChangedWhileReadError):
-            appset.apply_settings_update({"top_k": 9, "seed": None})
+            appset.apply_settings_update({"top_k": 9, "seed": None}, caller=SettingCaller.HOST)
         assert (cfg.top_k, cfg.seed) == (7, 5)
         saved = settings.load(cfg.data_root)
         assert (saved["top_k"], saved["seed"]) == (7, 5)
@@ -2787,7 +2852,7 @@ class TestResolverIsTheOnlyWriter:
 
         monkeypatch.setattr(appset.persistent_settings, "update_values", _file_changed)
         with pytest.raises(settings.ConfigChangedWhileReadError):
-            appset.apply_settings_update({"top_k": 9})
+            appset.apply_settings_update({"top_k": 9}, caller=SettingCaller.HOST)
         assert (cfg.top_k, cfg.seed) == (7, 5)
         assert (root / "config.toml").read_text(encoding="utf-8") == before_text
 
@@ -2804,9 +2869,12 @@ class TestResolverIsTheOnlyWriter:
         monkeypatch.setenv("LILBEE_MAX_TOKENS", "2048")
         settings.overlay_persisted_settings(root)
         appset.apply_settings_update(
-            {"top_k": 9, "rerank_min_score": 0.3, "max_tokens": 1000, "seed": 5}
+            {"top_k": 9, "rerank_min_score": 0.3, "max_tokens": 1000, "seed": 5},
+            caller=SettingCaller.HOST,
         )
-        appset.apply_settings_update({"rerank_min_score": None, "seed": None})
+        appset.apply_settings_update(
+            {"rerank_min_score": None, "seed": None}, caller=SettingCaller.HOST
+        )
 
         fresh = Config()
         keys = sorted((set(WRITABLE_CONFIG_FIELDS) | MODEL_ROLE_FIELDS) - ROOT_DERIVED_FIELDS)
@@ -2824,7 +2892,7 @@ class TestResolverIsTheOnlyWriter:
         monkeypatch.setenv("LILBEE_TOP_K", "9")
         cfg.top_k = 9
         cfg.chunk_size = 512
-        appset.apply_settings_update({"top_k": 7, "chunk_size": 900})
+        appset.apply_settings_update({"top_k": 7, "chunk_size": 900}, caller=SettingCaller.HOST)
         assert cfg.top_k == 9
         assert cfg.chunk_size == 900
         assert settings.load(cfg.data_root)["top_k"] == 7
@@ -2843,7 +2911,9 @@ class TestResolverIsTheOnlyWriter:
         monkeypatch.setattr(appset, "_pin_legacy_store_meta", lambda: None)
         monkeypatch.setattr(appset, "_invalidate_caches", lambda keys: None)
         monkeypatch.setattr(appset, "_embed_reindex_required", lambda: False)
-        appset.apply_settings_update({"embedding_model": "acme/b-GGUF/b.gguf"})
+        appset.apply_settings_update(
+            {"embedding_model": "acme/b-GGUF/b.gguf"}, caller=SettingCaller.HOST
+        )
         expected_model = env_model or "acme/b-GGUF/b.gguf"
         assert (cfg.embedding_model, cfg.embedding_dim) == (expected_model, widths[expected_model])
         assert settings.load(cfg.data_root)["embedding_model"] == "acme/b-GGUF/b.gguf"
@@ -2853,9 +2923,9 @@ class TestResolverIsTheOnlyWriter:
         from lilbee.core.config import cfg
 
         self._write_config("[profile.values]\nrerank_min_score = 0.7\n")
-        appset.apply_settings_update({"rerank_min_score": 0.3})
+        appset.apply_settings_update({"rerank_min_score": 0.3}, caller=SettingCaller.HOST)
         assert cfg.rerank_min_score == 0.3
-        appset.apply_settings_update({"rerank_min_score": None})
+        appset.apply_settings_update({"rerank_min_score": None}, caller=SettingCaller.HOST)
         assert cfg.rerank_min_score == 0.7
         assert "rerank_min_score" not in settings.load(cfg.data_root)
 
@@ -2868,9 +2938,9 @@ class TestResolverIsTheOnlyWriter:
         # temperature carries no profile scope, so this [profile.values] entry
         # is dropped and the clear falls to the built-in default, same as null.
         self._write_config("[profile.values]\ntemperature = 0.7\n")
-        appset.apply_settings_update({"temperature": 0.3})
+        appset.apply_settings_update({"temperature": 0.3}, caller=SettingCaller.HOST)
         assert cfg.temperature == 0.3
-        appset.apply_settings_update({"temperature": ""})
+        appset.apply_settings_update({"temperature": ""}, caller=SettingCaller.HOST)
         assert cfg.temperature is None
         assert "temperature" not in settings.load(cfg.data_root)
 
@@ -2886,7 +2956,7 @@ class TestResolverIsTheOnlyWriter:
             ValueError,
             match=r"Cannot apply 'rerank_min_score': its profile value 'banana' is invalid",
         ):
-            appset.apply_settings_update({"rerank_min_score": None})
+            appset.apply_settings_update({"rerank_min_score": None}, caller=SettingCaller.HOST)
         assert cfg.rerank_min_score == 0.4
         assert settings.load(cfg.data_root)["rerank_min_score"] == 0.4
 
@@ -2922,9 +2992,9 @@ class TestResolverIsTheOnlyWriter:
         from lilbee.core.config import cfg
 
         self._write_config('[profile]\nname = "scanned"\n[profile.values]\ntop_k = 4\n')
-        appset.apply_settings_update({"chunk_size": 900})
-        appset.apply_settings_update({"seed": 3})
-        appset.apply_settings_update({"seed": None})
+        appset.apply_settings_update({"chunk_size": 900}, caller=SettingCaller.HOST)
+        appset.apply_settings_update({"seed": 3}, caller=SettingCaller.HOST)
+        appset.apply_settings_update({"seed": None}, caller=SettingCaller.HOST)
         stored = settings.load(cfg.data_root)
         assert stored["profile"] == {"name": "scanned", "values": {"top_k": 4}}
         assert stored["chunk_size"] == 900
@@ -2934,7 +3004,7 @@ class TestResolverIsTheOnlyWriter:
         from lilbee.app import settings as appset
 
         with pytest.raises(ValueError, match="Unknown or read-only setting: profile"):
-            appset.apply_settings_update({"profile": {"name": "x"}})
+            appset.apply_settings_update({"profile": {"name": "x"}}, caller=SettingCaller.HOST)
 
     def test_no_config_field_holds_project_state(self):
         from lilbee.core.config import Config
@@ -2974,7 +3044,9 @@ class TestResetRemovesTheUserValue:
         )
         monkeypatch.setenv("LILBEE_MAX_TOKENS", "2048")
         settings.overlay_persisted_settings(root)
-        appset.reset_settings(["top_k", "max_distance", "max_tokens", "seed"])
+        appset.reset_settings(
+            ["top_k", "max_distance", "max_tokens", "seed"], caller=SettingCaller.HOST
+        )
 
         fresh = Config()
         keys = sorted((set(WRITABLE_CONFIG_FIELDS) | MODEL_ROLE_FIELDS) - ROOT_DERIVED_FIELDS)
@@ -2995,7 +3067,7 @@ class TestResetRemovesTheUserValue:
         root = self._write_config("top_k = 7\nchunk_size = 900\n")
         monkeypatch.setenv("LILBEE_TOP_K", "9")
         cfg.top_k = 9
-        result = appset.reset_settings(["top_k"])
+        result = appset.reset_settings(["top_k"], caller=SettingCaller.HOST)
         assert result.updated == ["top_k"]
         assert cfg.top_k == 9
         assert settings.load(root) == {"chunk_size": 900}
@@ -3009,7 +3081,7 @@ class TestResetRemovesTheUserValue:
         )
         cfg.max_distance = 0.3
         cfg.top_k = 7
-        appset.reset_settings(["max_distance"])
+        appset.reset_settings(["max_distance"], caller=SettingCaller.HOST)
         assert cfg.max_distance == 0.7
         assert cfg.top_k == 7
         stored = settings.load(root)
@@ -3025,7 +3097,7 @@ class TestResetRemovesTheUserValue:
         path = root / "config.toml"
         before = path.stat().st_mtime_ns
         cfg.top_k = 99
-        result = appset.reset_settings(["top_k"])
+        result = appset.reset_settings(["top_k"], caller=SettingCaller.HOST)
         assert result.updated == ["top_k"]
         assert cfg.top_k == 12
         assert path.stat().st_mtime_ns == before
@@ -3040,7 +3112,7 @@ class TestResetRemovesTheUserValue:
 
         root = self._write_config("top_k = 7\n")
         cfg.chunk_size = builtin_value("chunk_size")
-        result = appset.reset_settings(["chunk_size"])
+        result = appset.reset_settings(["chunk_size"], caller=SettingCaller.HOST)
         assert result.reindex_required is False
         assert cfg.chunk_size == builtin_value("chunk_size")
         assert settings.load(root) == {"top_k": 7}
@@ -3054,7 +3126,7 @@ class TestResetRemovesTheUserValue:
         monkeypatch.setenv("LILBEE_CHUNK_SIZE", "800")
         root = self._write_config("chunk_size = 2048\n")
         cfg.chunk_size = 800
-        result = appset.reset_settings(["chunk_size"])
+        result = appset.reset_settings(["chunk_size"], caller=SettingCaller.HOST)
         assert result.reindex_required is False
         assert cfg.chunk_size == 800
         assert "chunk_size" not in settings.load(root)
@@ -3070,7 +3142,7 @@ class TestResetRemovesTheUserValue:
 
         root = self._write_config("chunk_size = 2048\n")
         cfg.chunk_size = builtin_value("chunk_size")  # stale: never observed the write above
-        result = appset.reset_settings(["chunk_size"])
+        result = appset.reset_settings(["chunk_size"], caller=SettingCaller.HOST)
         assert result.reindex_required is True
         assert "chunk_size" not in settings.load(root)
 
@@ -3080,7 +3152,7 @@ class TestResetRemovesTheUserValue:
 
         cfg.data_root.mkdir(parents=True, exist_ok=True)
         cfg.seed = 5
-        appset.reset_settings(["seed"])
+        appset.reset_settings(["seed"], caller=SettingCaller.HOST)
         assert cfg.seed is None
         assert not (cfg.data_root / "config.toml").exists()
 
@@ -3094,7 +3166,7 @@ class TestResetRemovesTheUserValue:
         with pytest.raises(
             ValueError, match=r"chunk_overlap \(1000\) must be < chunk_size \(512\)"
         ):
-            appset.reset_settings(["chunk_size"])
+            appset.reset_settings(["chunk_size"], caller=SettingCaller.HOST)
         assert (cfg.chunk_size, cfg.chunk_overlap) == (2048, 1000)
         assert settings.load(root) == {"chunk_size": 2048, "chunk_overlap": 1000}
 
@@ -3104,7 +3176,9 @@ class TestResetRemovesTheUserValue:
 
         root = self._write_config('chat_model = "acme/a-GGUF/a.gguf"\n')
         with pytest.raises(ValueError, match="'chat_model' must be set through the dedicated"):
-            appset.reset_settings(["top_k", "chat_model"], allow_model_roles=False)
+            appset.reset_settings(
+                ["top_k", "chat_model"], allow_model_roles=False, caller=SettingCaller.HOST
+            )
         assert settings.load(root) == {"chat_model": "acme/a-GGUF/a.gguf"}
         assert cfg.top_k == 12
 
@@ -3124,7 +3198,7 @@ class TestResetRemovesTheUserValue:
         monkeypatch.setattr(appset, "_embedder_dim", lambda ref, *_, **_kw: None)
         monkeypatch.setattr(appset, "_invalidate_caches", lambda keys: None)
         monkeypatch.setattr(appset, "_embed_reindex_required", lambda: True)
-        result = appset.reset_settings(["embedding_model"])
+        result = appset.reset_settings(["embedding_model"], caller=SettingCaller.HOST)
         assert calls == ["acme/b-GGUF/b.gguf"]
         assert result.reindex_required is True
         assert cfg.embedding_model == builtin_value("embedding_model")
@@ -3151,7 +3225,7 @@ class TestResetRemovesTheUserValue:
         monkeypatch.setattr(
             appset, "_embed_reindex_required", lambda: embed_check_calls.append(None) or True
         )
-        result = appset.reset_settings(["embedding_model"])
+        result = appset.reset_settings(["embedding_model"], caller=SettingCaller.HOST)
         assert pin_calls == []
         assert embed_check_calls == [None]
         assert result.reindex_required is True
@@ -3167,7 +3241,7 @@ class TestResetRemovesTheUserValue:
         )
         cfg.chunk_size = 2048
         cfg.chunk_overlap = 1000
-        appset.reset_settings(["chunk_size"])
+        appset.reset_settings(["chunk_size"], caller=SettingCaller.HOST)
         assert (cfg.chunk_size, cfg.chunk_overlap) == (1500, 1000)
         assert "chunk_size" not in settings.load(root)
 
@@ -3180,7 +3254,7 @@ class TestResetRemovesTheUserValue:
         with pytest.raises(
             ValueError, match=r"Cannot reset 'max_distance': its profile value -5\.0 is invalid"
         ):
-            appset.reset_settings(["max_distance"])
+            appset.reset_settings(["max_distance"], caller=SettingCaller.HOST)
         assert cfg.max_distance == 0.3
         assert settings.load(root)["max_distance"] == 0.3
 
@@ -3192,7 +3266,7 @@ class TestResetRemovesTheUserValue:
         self._write_config(f'{key} = "http://h:1"\n')
         monkeypatch.setenv(f"LILBEE_{key.upper()}", "http://u:s3cret@ollama:abc")
         with pytest.raises(ValueError, match=f"Cannot reset '{key}'") as refused:
-            appset.reset_settings([key])
+            appset.reset_settings([key], caller=SettingCaller.HOST)
         assert "s3cret" not in str(refused.value)
 
     def test_reset_with_duplicate_keys_removes_the_key_once(self):
@@ -3201,7 +3275,9 @@ class TestResetRemovesTheUserValue:
 
         root = self._write_config("top_k = 7\nseed = 3\n")
         cfg.top_k = 7
-        assert appset.reset_settings(["top_k", "top_k"]).updated == ["top_k"]
+        assert appset.reset_settings(["top_k", "top_k"], caller=SettingCaller.HOST).updated == [
+            "top_k"
+        ]
         assert settings.load(root) == {"seed": 3}
         assert cfg.top_k == 12
 
@@ -3211,14 +3287,19 @@ class TestResetRemovesTheUserValue:
         with pytest.raises(
             ValueError, match="'documents_dir' has no default to reset to; set a folder path"
         ):
-            appset.reset_settings(["documents_dir"])
-        assert appset.reset_settings(["documents_dir"], skip_unresettable=True).updated == []
+            appset.reset_settings(["documents_dir"], caller=SettingCaller.HOST)
+        assert (
+            appset.reset_settings(
+                ["documents_dir"], skip_unresettable=True, caller=SettingCaller.HOST
+            ).updated
+            == []
+        )
 
     def test_reset_unknown_key_is_refused(self):
         from lilbee.app import settings as appset
 
         with pytest.raises(ValueError, match="Unknown or read-only setting: nope"):
-            appset.reset_settings(["nope"])
+            appset.reset_settings(["nope"], caller=SettingCaller.HOST)
 
 
 class TestDeleteValues:
@@ -3338,7 +3419,7 @@ class TestHeaderSecretWrite:
             caplog.at_level("DEBUG"),
             pytest.raises(ValueError, match="cannot be sent") as exc,
         ):
-            appset.apply_settings_update({key: bad})
+            appset.apply_settings_update({key: bad}, caller=SettingCaller.HOST)
         assert key in str(exc.value)
         assert "secret" not in str(exc.value)
         assert "secret" not in caplog.text
@@ -3355,7 +3436,9 @@ class TestHeaderSecretWrite:
             "update_values",
             wraps=appset.persistent_settings.update_values,
         ) as written:
-            appset.apply_settings_update({key: "sk-FakeKey-0123_abc"})  # pragma: allowlist secret
+            appset.apply_settings_update(
+                {key: "sk-FakeKey-0123_abc"}, caller=SettingCaller.HOST
+            )  # pragma: allowlist secret
         assert getattr(appset.cfg, key) == "sk-FakeKey-0123_abc"  # pragma: allowlist secret
         written.assert_called_once_with(
             appset.cfg.data_root,
@@ -3369,7 +3452,8 @@ class TestHeaderSecretWrite:
         monkeypatch.setattr(appset.cfg, "openai_api_key", "")
         with pytest.raises(ValueError, match="mistral_api_key"):
             appset.apply_settings_update(
-                {"openai_api_key": "sk-ok", "mistral_api_key": "sk-bad\nkey"}
+                {"openai_api_key": "sk-ok", "mistral_api_key": "sk-bad\nkey"},
+                caller=SettingCaller.HOST,
             )
         assert appset.cfg.openai_api_key == ""
 
@@ -3391,7 +3475,7 @@ class TestHfTokenWrite:
 
         before = appset.cfg.hf_token
         with caplog.at_level("DEBUG"), pytest.raises(ValueError, match="cannot be sent") as exc:
-            appset.apply_settings_update({"hf_token": bad})
+            appset.apply_settings_update({"hf_token": bad}, caller=SettingCaller.HOST)
         assert "secret" not in str(exc.value)
         assert "secret" not in caplog.text
         assert appset.cfg.hf_token == before
@@ -3400,14 +3484,14 @@ class TestHfTokenWrite:
         from lilbee.app import settings as appset
 
         with pytest.raises(ValueError, match="cannot be sent"):
-            appset.apply_settings_update({"hf_token": "hf_fake secret"})
+            appset.apply_settings_update({"hf_token": "hf_fake secret"}, caller=SettingCaller.HOST)
 
     def test_write_keeps_a_valid_token_byte_identical(self, monkeypatch) -> None:
         from lilbee.app import settings as appset
 
         monkeypatch.setattr(appset.cfg, "hf_token", "")
         appset.apply_settings_update(
-            {"hf_token": "hf_FakeToken-0123_abc"}
+            {"hf_token": "hf_FakeToken-0123_abc"}, caller=SettingCaller.HOST
         )  # pragma: allowlist secret
         assert appset.cfg.hf_token == "hf_FakeToken-0123_abc"  # pragma: allowlist secret
 

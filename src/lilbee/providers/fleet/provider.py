@@ -45,6 +45,7 @@ from lilbee.modelhub.registry import ModelRegistry
 from lilbee.providers import engine_params
 from lilbee.providers.base import (
     GENERATION_RESERVE_TOKENS,
+    PROVIDER_CLOSED_MESSAGE,
     SERVER_STOPPING_MESSAGE,
     VISION_CAPABILITY,
     CountUnavailableError,
@@ -101,6 +102,7 @@ from lilbee.providers.fleet.swap_manager import (
     engine_readiness,
     engine_record_exists,
     ensure_engine_reaper,
+    keyless_engine_recorded,
     kill_engine,
     member_models,
     reap_stale,
@@ -133,7 +135,13 @@ from lilbee.providers.windowing import (
     fit_chat_window,
     shorter_window,
 )
-from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError, stop_if_set
+from lilbee.runtime.cancellation import (
+    CancelSignal,
+    TaskCancelledError,
+    shared_work,
+    stop_if_set,
+    stop_waits_on,
+)
 from lilbee.runtime.daemon_call import DaemonCall, call_unless_stopped
 from lilbee.runtime.engine_lock import (
     ENGINE_DIR_ENV,
@@ -1162,17 +1170,14 @@ def _output_log_of(engine: EngineAdapter, launch: InstanceLaunch, swap_log: Path
     return engine_log_of(engine, launch, swap_log.parent) or swap_log
 
 
-def _fleet_wait_error(*, stopping: bool) -> ProviderError:
+def _fleet_wait_error(*, stopped: str | None) -> ProviderError:
     """The error for a caller whose wait on the fleet work ended before the work.
 
-    *stopping* means the server stopped; otherwise the wait reached ``_FLEET_WAIT_S``.
+    *stopped* is the sentence of the stop that ended the wait; None means the wait
+    reached ``_FLEET_WAIT_S``.
     """
-    message = (
-        SERVER_STOPPING_MESSAGE
-        if stopping
-        else f"The engines are still starting after {_FLEET_WAIT_S:.0f} s."
-    )
-    return ProviderError(message, kind=ProviderErrorKind.STARTING)
+    message = stopped or f"The engines are still starting after {_FLEET_WAIT_S:.0f} s."
+    return ProviderError(message, kind=ProviderErrorKind.STARTING, public_message=stopped)
 
 
 def _raise_no_healthy_replica(cause: Exception) -> NoReturn:
@@ -1875,6 +1880,20 @@ def _clear_engine_dir(engine_dir: Path) -> None:
         planning.clear_read_device_cache()
 
 
+def _stop_unused_older_engine(engine_dir: Path, own: UserLockHold | None) -> None:
+    """Stop an engine that an older lilbee left in *engine_dir* when nobody uses it.
+
+    *own* is the caller's hold, which does not count as a use.
+    """
+    if not (keyless_engine_recorded(engine_dir) and kernel_arbitrates_locks(engine_dir)):
+        return
+    with build_lock(engine_dir):
+        # Read again under the lock: another start can have replaced the engine meanwhile.
+        if keyless_engine_recorded(engine_dir) and not live_users_exist(engine_dir, own=own):
+            log.info("Stopping the unused engine of an older lilbee at %s", engine_dir)
+            _clear_engine_dir(engine_dir)
+
+
 def _watch_bound_engine(engine_dir: Path) -> None:
     """Make sure a reaper watches the engine this process just bound in *engine_dir*.
 
@@ -1941,6 +1960,8 @@ class FleetProvider:
     # Replaced whole and never changed in place.
     _low_memory: Mapping[WorkerRole, LowFreeMemory] = MappingProxyType({})
     _low_memory_listeners: tuple[Callable[[WorkerRole, LowFreeMemory], None], ...] = ()
+    # The sentence of the first stop; set before ``_stopped`` and never changed.
+    _stop_sentence: str | None = None
 
     def __init__(
         self,
@@ -2007,7 +2028,7 @@ class FleetProvider:
         # The build step checks it under ``_lock`` so a post-shutdown build is
         # refused (the swap_manager reaper is the backstop if one slips through).
         self._shut_down = False
-        self._stop_waiting = False
+        self._stopped = threading.Event()
         # A pool of OpenAI clients per placed role (one per data-parallel replica),
         # all pointed at the llama-swap endpoint and routed by replica model id;
         # rebuilt whenever the swap process (re)starts. Requests round-robin the pool.
@@ -2230,7 +2251,7 @@ class FleetProvider:
             self._fleet_work = DaemonCall(
                 lambda: context.run(self._run_fleet_work), name="fleet-work"
             )
-            if self._stop_waiting:
+            if self._stopped.is_set():
                 self._fleet_work.wake()
         return self._fleet_work
 
@@ -2240,16 +2261,18 @@ class FleetProvider:
             work.result()
             return
         if not work.wait_unless_woken(_FLEET_WAIT_S):
-            raise _fleet_wait_error(stopping=self._stop_waiting)
+            raise _fleet_wait_error(stopped=self._stop_sentence)
         work.result()
 
     def stop_waiting(self) -> None:
-        """Answer every caller that joined the fleet work now, and each that joins later.
+        """Answer every caller that waits for an engine now, and each that asks later."""
+        self._end_waits(SERVER_STOPPING_MESSAGE)
 
-        A rediscover that waits for the fleet work before its drop wakes too.
-        """
+    def _end_waits(self, sentence: str) -> None:
+        """End every wait for an engine; the first caller of this picks *sentence*."""
         with self._lock:
-            self._stop_waiting = True
+            self._stop_sentence = self._stop_sentence or sentence
+            self._stopped.set()
             self._reload_done.notify_all()
             work = self._fleet_work
         if work is not None:
@@ -2289,6 +2312,7 @@ class FleetProvider:
             with self._lock:
                 self._build_wanted = False
 
+    @shared_work()
     def _run_fleet_work(self) -> None:
         """Run fleet steps until none is wanted; a final failure is the call's result.
 
@@ -2367,6 +2391,8 @@ class FleetProvider:
         # A build plans every role afresh, so no earlier failed start applies.
         self._failed_starts = {}
         self._engine_refusal = None
+        for engine_dir in (machine_engine_dir(), private_engine_dir(config_root)):
+            _stop_unused_older_engine(engine_dir, self._own_hold(engine_dir))
         # One bound for the start: a wait on the slot leaves the private dir only the rest.
         wait_until = time.monotonic() + _OWNER_CATCH_UP_WAIT_S
         return self._past_peer_loads(
@@ -3094,6 +3120,7 @@ class FleetProvider:
                 LlamaServerClient(
                     endpoint,
                     launch.model_id,
+                    api_key=swap.api_key,
                     token_cap=launch.token_cap,
                     chat_ctx=launch.ctx if role is WorkerRole.CHAT else None,
                     timeout=_request_timeout_s(launch),
@@ -3345,7 +3372,23 @@ class FleetProvider:
         the role is rebuilt against the smaller plan. When there is no step left
         to take (a user-pinned context, or already at the floor) the failure
         surfaces instead: a retry that asks for the same thing is a crash loop.
+
+        A stop of lilbee, or a close of this provider, ends the wait with its sentence.
         """
+        try:
+            with stop_waits_on(self._stopped):
+                return self._rediscovering(call, role)
+        except Exception as exc:
+            # A stop closes the clients under a call, whose own error says nothing of that.
+            sentence = self._stop_sentence
+            if sentence is None:
+                raise
+            raise ProviderError(
+                sentence, kind=ProviderErrorKind.STARTING, public_message=sentence
+            ) from exc
+
+    def _rediscovering(self, call: Callable[[], _T], role: WorkerRole | None) -> _T:
+        """One attempt and its one retry, for :meth:`_with_rediscover`."""
         with self._lock:
             asked = [] if role is None else list(self._clients.get(role, []))
         try:
@@ -3692,6 +3735,7 @@ class FleetProvider:
         swap. The engine stops only when this was the last user and persistence was
         not opted into.
         """
+        self._end_waits(PROVIDER_CLOSED_MESSAGE)
         # The latch and the read are one lock hold, so the loop ends at its next step.
         with self._lock:
             self._shut_down = True
@@ -3828,13 +3872,13 @@ class FleetProvider:
 
         with self._lock:
             self._reload_done.wait_for(
-                lambda: self._fleet_work is None or self._stop_waiting or replaced(),
+                lambda: self._fleet_work is None or self._stopped.is_set() or replaced(),
                 _FLEET_WAIT_S,
             )
             if replaced() or not self._swaps or self._shut_down:
                 return None
             if self._fleet_work is not None:
-                raise _fleet_wait_error(stopping=self._stop_waiting)
+                raise _fleet_wait_error(stopped=self._stop_sentence)
             self._drop_swap_refs()
             self._reload_owed = frozenset(WorkerRole)
             self._build_wanted = True
@@ -4591,7 +4635,7 @@ class FleetProvider:
         # request for a route that it does not have.
         no_result = (TaskCancelledError, NotImplementedError)
         stopped = isinstance(exc, no_result) or not isinstance(exc, Exception)
-        return stopped or self._shut_down
+        return stopped or self._shut_down or self._stopped.is_set()
 
     def _load_answered(self, role: WorkerRole, model: str) -> None:
         """Drop the load failure of *role* if *model*, which runs, is its configured model."""
@@ -4927,6 +4971,7 @@ class FleetProvider:
             if thread.ident is not None:
                 self._warm_thread = thread
 
+    @shared_work()
     def _run_after(self, previous: threading.Thread | None, target: Callable[[], None]) -> None:
         """Run *target* once *previous* ends, unless shutdown latched while it waited."""
         if previous is not None:

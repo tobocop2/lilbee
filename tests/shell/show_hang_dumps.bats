@@ -8,12 +8,14 @@ setup() {
 @test "each dump that holds text is printed under its name" {
   printf 'Thread 0x1\n' > "${BATS_TEST_TMPDIR}/hang-gw0.txt"
   : > "${BATS_TEST_TMPDIR}/hang-gw1.txt"
+  printf 'Thread 0x2\n' > "${BATS_TEST_TMPDIR}/hang-stall-gw1.txt"
 
   run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}"
 
   [ "$status" -eq 0 ]
   [[ "$output" == *"hang-gw0.txt"*"Thread 0x1"* ]]
   [[ "$output" != *"hang-gw1.txt"* ]]
+  [[ "$output" == *"hang-stall-gw1.txt"*"Thread 0x2"* ]]
 }
 
 @test "a folder with no dump says that no worker wedged" {

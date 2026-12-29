@@ -1,4 +1,4 @@
-.PHONY: setup mutation-pr coverage-gate lint license-check lint-shell test-shell format format-check typecheck test test-ci test-ci-split test-ci-serial test-integration test-presets imports-check fuzz-smoke engine-archs engine-pins docs-settings docs-formats check clean install demo demo-prep demo-publish build release promote release-promote docs docs-api docs-site site site-serve site-tar dns-setup qa-pod-volume qa-pod-up qa-pod-logs qa-pod-down
+.PHONY: setup mutation-pr coverage-gate lint license-check lint-shell test-shell format format-check typecheck test test-ci test-ci-split test-ci-serial test-workflows test-integration test-presets test-e2e-recorded imports-check fuzz-smoke engine-archs engine-pins docs-settings docs-formats check clean install demo demo-prep demo-publish build release promote release-promote docs docs-api docs-site site site-serve site-tar dns-setup qa-pod-volume qa-pod-up qa-pod-logs qa-pod-down
 
 lint: lint-shell
 	uv run ruff check src/ tests/ tools/qa/ scripts/qa/ tools/readme_media.py tools/gen_settings_reference.py tools/gen_formats_table.py tools/pack_manifest.py tools/write_pack_manifest.py tools/apply_pack_manifests.py tools/gen_engine_pins.py tools/bump_engine_pins.py tools/fetch_engine_tools.py tools/wheel-build/collect_npm_licences.py tools/unpublished_packs.py tools/build_wheel_indexes.py tools/check_pack_licences.py tools/wheel-build/metal_floor.py tools/wheel-build/llama_cuda_notice.py tools/wheel-build/pack_archive.py hatch_build.py scripts/mutation_pr.py scripts/check_shards.py scripts/tessdata.py
@@ -63,7 +63,7 @@ LILBEE_TEST_HANG_DUMP_S ?= 90
 ifeq ($(strip $(LILBEE_TEST_HANG_DUMP_S)),)
 $(error LILBEE_TEST_HANG_DUMP_S is empty: the hang watchdog would be off)
 endif
-UNIT_TEST_RECIPES := test test-ci test-ci-split test-ci-serial
+UNIT_TEST_RECIPES := test test-ci test-ci-split test-ci-serial test-workflows
 $(UNIT_TEST_RECIPES): export LILBEE_TEST_HANG_DUMP_S := $(LILBEE_TEST_HANG_DUMP_S)
 
 # Branch data is on for the whole run. coverage.py has no per-package branch switch, so pytest-cov's
@@ -120,6 +120,13 @@ test-ci-split:
 test-ci-serial:
 	uv run pytest --cov=lilbee --cov-report=term-missing --cov-report=html -v -p no:xdist
 
+# The test files that read .github. CI runs them for a change of workflow files alone,
+# and tests/test_ci_paths.py repeats the search.
+WORKFLOW_TESTS = $(shell grep -rlE --include='test_*.py' --exclude-dir=integration -e '\.github["/]' -e _workflow_steps tests)
+
+test-workflows:
+	uv run pytest -v $(XDIST) $(WORKFLOW_TESTS)
+
 imports-check:
 	uv run python -c "import lilbee; from lilbee import cli; from lilbee.core import config; from lilbee.data.extract import chunk, code_chunker; from lilbee.data import store, ingest; from lilbee.retrieval import embedder, query"
 
@@ -133,6 +140,19 @@ test-integration:
 # It is offline and takes about a minute, so the local gate runs it by name.
 test-presets:
 	uv run pytest tests/integration/test_preset_fixtures.py -v $(XDIST)
+
+# The scenarios that replay recorded Hub answers, against this checkout. They need tmux and a UTF-8
+# locale; with no llama.cpp engine in the venv, lilbee downloads one. The crawler setup scenario
+# downloads a headless Chromium unless PLAYWRIGHT_BROWSERS_PATH names a folder that holds one.
+# LILBEE_E2E_SCENARIO narrows the run; LILBEE_E2E_HUB_RECORD=1 records what is missing.
+# The run fails when no scenario passes.
+# SHARDS=2 SHARD=1 runs the first of two parts, of about equal time by the seconds in
+# RECORDED_DURATIONS. PYTEST_EXTRA=--store-durations on a whole run measures them again.
+RECORDED_DURATIONS := tests/e2e/recorded_durations.json
+recorded_part = $(if $(SHARDS),--splits $(SHARDS) --group $(SHARD) --splitting-algorithm=least_duration)
+
+test-e2e-recorded:
+	LILBEE_E2E_INSTALL=source LILBEE_E2E_REQUIRE_PASS=1 uv run pytest tests/e2e/test_scenarios_run.py -m recorded_hub -v -rs --durations=15 $(XDIST) --durations-path=$(RECORDED_DURATIONS) $(recorded_part) $(PYTEST_EXTRA)
 
 fuzz-smoke:  ## Seeded adversarial TUI fuzz, fixed seeds (deterministic, CI-sized)
 	uv run python scripts/qa/tui_fuzz.py smoke
@@ -184,6 +204,7 @@ release-promote:  ## Manual promote: rewrite notes as headings and mark a releas
 	  echo "  gh workflow run verify-release.yml -f tag=$$tag"; \
 	  exit 1; \
 	fi; \
+	bash scripts/require_tag_commit.sh "$$tag" tobocop2/lilbee || exit 1; \
 	bash scripts/write_release_sums.sh "$$tag" tobocop2/lilbee; \
 	if gh release view "$$tag" --repo tobocop2/lilbee --json body -q .body | head -1 | grep -q '^Promoted from'; then \
 	  echo "release-promote: $$tag (verified; promoted release, keeping its copied notes)"; \

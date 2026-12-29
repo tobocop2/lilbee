@@ -13,6 +13,7 @@ import pytest
 from lilbee.app.settings import apply_settings_update
 from lilbee.catalog.types import KeyStatus
 from lilbee.core.config import cfg
+from lilbee.core.config.enums import SettingCaller
 from lilbee.providers import key_check
 from lilbee.providers.base import ProviderError
 from lilbee.providers.routing_provider import RoutingProvider
@@ -107,12 +108,12 @@ class TestKeyChangedInSettings:
             return httpx.Response(200, request=httpx.Request("GET", url))
 
         with mock.patch.object(key_check, "_http_get", _record):
-            apply_settings_update({"gemini_api_key": "old-key"})
+            apply_settings_update({"gemini_api_key": "old-key"}, caller=SettingCaller.HOST)
             assert key_check.provider_key_status("gemini") is KeyStatus.READY
             _chat(provider, GEMINI_MODEL)
             assert wire.last_key() == "old-key"
 
-            apply_settings_update({"gemini_api_key": "new-key"})
+            apply_settings_update({"gemini_api_key": "new-key"}, caller=SettingCaller.HOST)
             assert key_check.provider_key_status("gemini") is KeyStatus.READY
             _chat(provider, GEMINI_MODEL)
 
@@ -121,11 +122,11 @@ class TestKeyChangedInSettings:
 
     def test_cleared_key_is_no_longer_sent(self, wire: _Wire) -> None:
         provider = RoutingProvider()
-        apply_settings_update({"gemini_api_key": "old-key"})
+        apply_settings_update({"gemini_api_key": "old-key"}, caller=SettingCaller.HOST)
         _chat(provider, GEMINI_MODEL)
         assert wire.last_key() == "old-key"
 
-        apply_settings_update({"gemini_api_key": ""})
+        apply_settings_update({"gemini_api_key": ""}, caller=SettingCaller.HOST)
         sent_before = len(wire.requests)
         with pytest.raises(ProviderError):
             _chat(provider, GEMINI_MODEL)
@@ -139,16 +140,16 @@ class TestKeyChangedInSettings:
     ) -> None:
         monkeypatch.setenv("GEMINI_API_KEY", "shell-key")
         provider = RoutingProvider()
-        apply_settings_update({"gemini_api_key": "config-key"})
+        apply_settings_update({"gemini_api_key": "config-key"}, caller=SettingCaller.HOST)
         _chat(provider, GEMINI_MODEL)
         assert wire.last_key() == "shell-key"
         assert os.environ["GEMINI_API_KEY"] == "shell-key"
 
     def test_changed_llm_api_key_is_sent_without_a_restart(self, wire: _Wire) -> None:
         provider = RoutingProvider()
-        apply_settings_update({"llm_api_key": "old-generic"})
+        apply_settings_update({"llm_api_key": "old-generic"}, caller=SettingCaller.HOST)
         _chat(provider, LM_STUDIO_MODEL)
         assert wire.last_key() == "old-generic"
-        apply_settings_update({"llm_api_key": "new-generic"})
+        apply_settings_update({"llm_api_key": "new-generic"}, caller=SettingCaller.HOST)
         _chat(provider, LM_STUDIO_MODEL)
         assert wire.last_key() == "new-generic"

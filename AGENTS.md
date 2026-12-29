@@ -43,6 +43,7 @@ uv sync --extra providers     # Install dependencies; make check needs the provi
 make check                    # Run all checks: lint, license-check, format, typecheck, test, test-presets (same as CI)
 make test                     # Tests with coverage
 make test-presets             # Preset fixture replay
+make test-e2e-recorded        # End-to-end scenarios against recorded Hub answers (needs tmux)
 make lint                     # Ruff linting
 make license-check            # Fail on a GPL or AGPL package in uv.lock (needs the network and Python 3.12)
 make typecheck                # Mypy
@@ -489,6 +490,24 @@ closure. These rules exist because each one shipped a broken artifact once.
   the dispatcher makes every release unpromotable: the wait loop burns its full
   timeout, then promotion refuses. It also needs a `run-name` carrying
   `${{ inputs.tag }}`, which is how the watcher tells this tag's run from an older one.
+- **A release holds only files of the commit its tag names.** A step that uploads to a
+  release, pushes the Flatpak repository or promotes a tag calls
+  `scripts/require_tag_commit.sh` first, in the same step or the step before. It fails when
+  the tag names another commit than the run's, or the release records another commit. A
+  publisher takes its commit from the check at the time it reads the release.
+  `make release-promote` has no run, so it checks the record only.
+  `tests/shell/require_tag_commit.bats` runs every such step against a moved tag. The tag
+  can still move in the seconds between the check and the upload.
+- **A change of workflow files alone runs no shard.** `ci.yml` then runs lint, the shell job
+  and the test files that read `.github`, which `make test-workflows` finds by a search. A
+  change of `ci.yml` starts the jobs of the code and flake groups, not the engine build. A
+  change of an action that a test job uses starts the jobs of the code group, not the flake
+  check or the engine build.
+- **The release waits for CI of its commit.** `scripts/release_ci_passed.sh` waits for a
+  queued or running `ci.yml` run of the commit, at most 240 minutes, and skips the release's
+  own lint and test when it succeeds, linted and ran the test shards. A run that fails or is cancelled, or the
+  end of the wait, makes the release run them. A rerun of a failed cell keeps the gate's
+  answer: `gh run rerun --failed` does not run the gate job again.
 - **A failed build cell is retried once, not forever.** `release-selfheal.yml`
   watches every Release candidate run and reruns the failed cells with
   `gh run rerun --failed`, which re-executes the cells that concluded failure or
@@ -563,10 +582,11 @@ closure. These rules exist because each one shipped a broken artifact once.
   `refs/tags/v`), which is what makes `--failed` safe to point at the run. A new
   job with a narrower `if` breaks that, and self-heal would fire it. The one
   exception comes from `scripts/release_channels.sh`, and a rerun skips it
-  again. A release candidate goes to the GitHub pre-release only, so
-  `dispatch-publish` skips it. The PyPI, Docker, Flatpak and npm publishers
+  again. A release candidate goes to the GitHub pre-release and the
+  `lilbee-rc` Scoop package only, so `dispatch-publish` skips it. The PyPI, Docker, Flatpak and npm publishers
   refuse a candidate that a person names. The package workflows take it and
-  run their snap job only.
+  run their snap job only, except `publish-packages.yml`, which also writes
+  `lilbee-rc.json`.
   `attach-prerelease` adds `!cancelled()`, a green `resolve` and a
   not-`failure` result for each build workflow to that shared condition, so on a
   tag build it skips when a person cancelled the run, which self-heal leaves
@@ -776,7 +796,9 @@ group in `core/config/model.py` and `app/settings_map.py`. Prefix with `wiki_`
 (for module-level behaviour) or `wiki_concept_` / `wiki_entity_`
 (for strategy-scoped knobs). Use `ConfigField(writable=True)` so the
 setting appears in `/settings`, `PATCH /api/config`, the MCP
-`settings_set` tool, and `LILBEE_*` env vars. Give it a `help_text` in
+`settings_set` tool, and `LILBEE_*` env vars. A setting that names a path,
+a program or an address also takes `settable_from=SettingCaller.CLIENT` or
+`HOST`, which keeps it out of MCP. Give it a `help_text` in
 `settings_map.py`; `docs/settings.md` is generated from those fields and
 `make lint` fails when a setting has no help text.
 

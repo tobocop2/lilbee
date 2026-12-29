@@ -53,17 +53,24 @@ _KNOWN_SKILL_FILES: Mapping[str, frozenset[str]] = MappingProxyType(
                 "a58cd4cab79874535b5983b1d5bedc05f7be66d632260d84e767dd4266bd6d04",  # v0.6.90b691
                 "92bddb8e9d3b92c18c71747ba323d15d35a072ea3f04ef557b2b9a24cbe646a7",  # v0.6.90b692
                 "eceed74a30d320e55506464fc8d800a1189647d336b4de0e5f99aa289646c5eb",  # v0.6.90b693
-                "aa2c371fdfb2eb0ec8360a955f24aca5c2a8b84aaf210f2f271c7351ce1e2a21",  # bundled
+                # v0.6.900rc1 to v0.6.900rc2
+                "aa2c371fdfb2eb0ec8360a955f24aca5c2a8b84aaf210f2f271c7351ce1e2a21",
+                "0edfbb1aa0782d3c5c5e0c9abded201049b6422b189a9f7d37c8681b578d9956",  # bundled
             }
         ),
         "reference-settings.md": frozenset(
             {
                 "9aa05001c478c43da0189b89da456784b3fb1eebb3b6896a771835896281305c",  # v0.6.90b693
-                "1b0f2401f10d4cf05fcd859eb079b6e6ae5d5825c9fec1a23e2be931d36ac8a7",  # bundled
+                "6ecb2bb6d6649bb4cafbdee3a0ffd07d8bb9a2cff15c798b64663034c58e2fd5",  # v0.6.900rc1
+                "1b0f2401f10d4cf05fcd859eb079b6e6ae5d5825c9fec1a23e2be931d36ac8a7",  # v0.6.900rc2
+                "cc889ca77efa3852490d63fd385ebf224ad1b1f0cc7cd7f4c75b19b4f02dfc8c",  # bundled
             }
         ),
         "reference-tuning.md": frozenset(
-            {"105f78bf4cc87d90a0056208fe7f8642c57666d95ae312656b734d1dd6e298a5"}
+            {
+                "105f78bf4cc87d90a0056208fe7f8642c57666d95ae312656b734d1dd6e298a5",  # v0.6.90b693
+                "b1a7dd6432858a2cdeee5a2ebe64717acdf1faa65a9fb6553f6b0dc66c83b5ff",  # bundled
+            }
         ),
     }
 )

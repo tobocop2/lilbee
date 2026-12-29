@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import threading
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 import psutil
@@ -23,6 +23,7 @@ class BrowserLaunches:
 
     def __init__(self, shell: Path) -> None:
         self._shell = shell
+        self._before: set[tuple[int, float]] = set()
         self._seen: dict[tuple[int, float], list[str]] = {}
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._poll, name="browser-launches", daemon=True)
@@ -35,7 +36,8 @@ class BrowserLaunches:
         for child in psutil.Process().children(recursive=True):
             try:
                 key = (child.pid, child.create_time())
-                if key in self._seen or not _same_file(child.exe(), self._shell):
+                known = key in self._before or key in self._seen
+                if known or not _same_file(child.exe(), self._shell):
                     continue
                 command = child.cmdline()
             except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
@@ -52,6 +54,10 @@ class BrowserLaunches:
             self._stop.wait(POLL_INTERVAL_S)
 
     def start(self) -> None:
+        """Watch from now on; crawlberg can still be closing the browser of an earlier crawl."""
+        for child in psutil.Process().children(recursive=True):
+            with suppress(psutil.NoSuchProcess):
+                self._before.add((child.pid, child.create_time()))
         self._thread.start()
 
     def stop(self) -> None:

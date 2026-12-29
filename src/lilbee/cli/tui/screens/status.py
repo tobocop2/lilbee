@@ -413,13 +413,15 @@ class StatusScreen(MountWhenAttached, Screen[None]):
             table = self.query_one("#docs-table", DataTable)
             table.add_columns("Document", "Chunks")
             table.cursor_type = "row"
-            table.add_row("Loading...", "")
+            table.add_row(msg.STATUS_LOADING, "")
         with contextlib.suppress(NoMatches):
             self.query_one("#storage-info", Static).update(
-                Content.styled("Loading...", "$text-muted")
+                Content.styled(msg.STATUS_LOADING, "$text-muted")
             )
         with contextlib.suppress(NoMatches):
-            self.query_one("#arch-info", Static).update(Content.styled("Loading...", "$text-muted"))
+            self.query_one("#arch-info", Static).update(
+                Content.styled(msg.STATUS_LOADING, "$text-muted")
+            )
 
     @work(
         thread=True,

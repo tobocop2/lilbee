@@ -13,6 +13,11 @@ ModelList > .option-list--option {
     padding: 0 1 1 1;
 }
 
+/* The right padding holds the info mark, so the mark covers no text. */
+ModelList.-info-mark > .option-list--option {
+    padding: 0 3 1 1;
+}
+
 ModelList > .option-list--option-disabled {
     color: $accent;
     text-style: bold;

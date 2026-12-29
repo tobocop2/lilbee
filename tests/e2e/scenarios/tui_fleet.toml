@@ -7,7 +7,6 @@ frame = 3
 covers = [
   "tui-screen:FleetScreen",
   "tui-key:FleetScreen:ctrl+r:preview", "tui-key:FleetScreen:ctrl+x:clear",
-  "tui-key:FleetScreen:ctrl+s:apply", "tui-key:FleetScreen:f5:apply",
   "tui-key:FleetScreen:q:go_back", "tui-key:FleetScreen:escape:go_back",
 ]
 [scenario.setup]
@@ -24,9 +23,18 @@ size = [120, 36]
 [scenario.steps.expect]
 screen_contains = ["Catalog", "Fleet"]
 
+# A view command given while a view opens replaces the one that waits, so open Tasks first:
+# the back keys below return to it.
 [[scenario.steps]]
 kind = "tui"
-keys = ["Escape", "]", "]", "]", "]", "]"]
+keys = ["Escape", "]", "]", "]", "]"]
+wait_for = "Background Tasks"
+[scenario.steps.expect]
+screen_contains = ["Background Tasks"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["]"]
 wait_for = "Placement  manual"
 [scenario.steps.expect]
 screen_contains = ["Placement  manual", "Preview", "Apply", "Auto"]
@@ -59,6 +67,7 @@ screen_not_contains = ["Placement  manual", "needs at least one GPU"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["C-s"]
+no_effect = "With no GPU the apply key changes no text; the step checks that no GPU error shows."
 [scenario.steps.expect]
 screen_contains = ["no GPUs detected"]
 screen_not_contains = ["needs at least one GPU"]
@@ -73,6 +82,7 @@ screen_contains = ["Placement  auto"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["F5"]
+no_effect = "With no GPU the apply key changes no text; the step checks that no GPU error shows."
 [scenario.steps.expect]
 screen_contains = ["no GPUs detected"]
 screen_not_contains = ["needs at least one GPU"]

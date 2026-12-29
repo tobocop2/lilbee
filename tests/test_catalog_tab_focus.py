@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable, Iterator
+from functools import partial
 
 import pytest
 from textual import events
 from textual.app import ComposeResult
+from textual.containers import VerticalScroll
+from textual.widget import Widget
 from textual.widgets import Footer, Input, TabbedContent, Tabs
 
-from lilbee.catalog.models import CatalogResult
+from lilbee.catalog.models import CatalogModel, CatalogResult
+from lilbee.catalog.types import KeyStatus, ModelTask
 from lilbee.cli.tui.screens.catalog import CatalogScreen
 from lilbee.cli.tui.screens.catalog_grouping import GridSection
 from lilbee.cli.tui.screens.catalog_utils import (
@@ -17,8 +22,11 @@ from lilbee.cli.tui.screens.catalog_utils import (
     LocalCatalogRow,
     row_delete_id,
 )
+from lilbee.cli.tui.widgets.grid_list_toggle import GridListToggle
 from lilbee.cli.tui.widgets.model_grid import ModelGrid
 from lilbee.cli.tui.widgets.model_list import ModelList, ModelListSection
+from lilbee.cli.tui.widgets.status_bar import ViewTab
+from lilbee.modelhub.model_manager.types import ApiModelGroup, RemoteModel
 from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
 
@@ -83,26 +91,61 @@ async def test_previous_tab_key_onto_a_visited_tab_focuses_its_first_card() -> N
 
 
 @pytest.mark.parametrize("by_click", [False, True], ids=["key-on-strip", "click"])
-async def test_a_tab_picked_from_the_strip_gets_its_first_card(by_click: bool) -> None:
+@pytest.mark.parametrize(
+    ("number", "tab_id", "strip_key"),
+    [("3", "embed", "right"), ("6", "library", "6")],
+    ids=["embed", "library"],
+)
+async def test_a_tab_picked_from_the_strip_gets_its_first_card(
+    number: str, tab_id: str, strip_key: str, by_click: bool
+) -> None:
     """The tab strip holds the focus, and it is outside the shown pane."""
     async with _CatalogHost().run_test(size=(120, 40)) as pilot:
         screen = await _open_chat(pilot)
-        # Embed is built already, so no grid rebuild places a cursor on the way back.
-        await _switch_to(pilot, screen, "3", "embed")
+        # An installed model gives the Library tab a row that can take focus.
+        _mark_first_card_installed(screen)
+        # The tab is built already, so no grid rebuild places a cursor on the way back.
+        await _switch_to(pilot, screen, number, tab_id)
         await wait_until(pilot, lambda: _first_card_is_focused(screen))
         await _switch_to(pilot, screen, "2", "chat")
         await wait_until(pilot, lambda: _first_card_is_focused(screen))
         tabs = screen.query_one("#catalog-tabs", TabbedContent)
         if by_click:
-            await pilot.click(tabs.get_tab("embed"))
-            assert await wait_until(pilot, lambda: tabs.active == "embed")
+            await pilot.click(tabs.get_tab(tab_id))
+            assert await wait_until(pilot, lambda: tabs.active == tab_id)
         else:
             strip = tabs.query_one(Tabs)
             strip.focus()
             assert await wait_until(pilot, lambda: screen.focused is strip)
-            await _switch_to(pilot, screen, "right", "embed")
+            await _switch_to(pilot, screen, strip_key, tab_id)
         assert await wait_until(pilot, lambda: _first_card_is_focused(screen))
-        assert screen.focused in screen._grid_for_tab("embed").query(ModelGrid)
+        assert screen.focused in screen._grid_for_tab(tab_id).query(ModelGrid)
+
+
+@pytest.mark.parametrize("key", ["3", "6"], ids=["task-tab", "library"])
+async def test_a_late_first_cursor_leaves_the_tab_strip_focused(
+    key: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cursor step runs after a refresh, so the user can reach the strip first."""
+    held: list[Callable[[], None]] = []
+    place_first_cursor = CatalogScreen._focus_tab_cursor
+    async with _CatalogHost().run_test(size=(120, 40)) as pilot:
+        screen = await _open_chat(pilot)
+        _mark_first_card_installed(screen)
+        monkeypatch.setattr(
+            CatalogScreen,
+            "_focus_tab_cursor",
+            lambda shown, *args: held.append(partial(place_first_cursor, shown, *args)),
+        )
+        await pilot.press(key)
+        assert await wait_until(pilot, lambda: bool(held))
+        strip = screen.query_one(Tabs)
+        strip.focus()
+        assert await wait_until(pilot, lambda: screen.focused is strip)
+        for step in held:
+            step()
+        await pilot.pause()
+        assert screen.focused is strip
 
 
 async def test_d_on_the_library_tab_asks_to_confirm() -> None:
@@ -197,7 +240,10 @@ async def test_list_cursor_survives_the_fetch_landing(monkeypatch: pytest.Monkey
         gate.clear()
         await _switch_to(pilot, screen, "3", "embed")
         await wait_until(pilot, lambda: _highlighted_list_row(screen) is not None)
+        first = _highlighted_list_row(screen)
         await pilot.press("down")
+        # The key can reach the list after the press returns.
+        assert await wait_until(pilot, lambda: _highlighted_list_row(screen) != first)
         chosen = _highlighted_list_row(screen)
         assert chosen is not None
         version = screen._data_version
@@ -233,7 +279,7 @@ async def test_the_filter_keeps_focus_when_it_opens_after_the_tab_cursor(
             await pilot.press(key)
         await pilot.pause()
         # A key press drains the queue, so run both steps directly to keep them adjacent.
-        screen._focus_tab_cursor()
+        screen._focus_tab_cursor(screen.focused)
         screen.action_focus_search()
         await pilot.pause()
         assert screen.focused is screen.query_one("#catalog-search", Input)
@@ -423,3 +469,155 @@ async def test_number_keys_type_into_the_focused_search_field() -> None:
         await pilot.pause()
         assert search.value == "123456789"
         assert screen.query_one("#catalog-tabs", TabbedContent).active == "chat"
+
+
+_CONTROLS: dict[str, type[Widget]] = {
+    "view-toggle": GridListToggle,
+    "tab-strip": Tabs,
+    "card-pane": VerticalScroll,
+    "view-tab": ViewTab,
+}
+
+
+async def _shift_tab_to(pilot, screen: CatalogScreen, control: str) -> Widget:
+    """Walk the focus back with shift+tab until *control* has it."""
+    for _ in screen.focus_chain:
+        await pilot.press("shift+tab")
+        if isinstance(screen.focused, _CONTROLS[control]):
+            break
+    focused = screen.focused
+    assert isinstance(focused, _CONTROLS[control])
+    return focused
+
+
+def _sections(screen: CatalogScreen, tab_id: str) -> list[str]:
+    grids = screen._grid_for_tab(tab_id).displayed_children
+    return [grid.name or "" for grid in grids if isinstance(grid, ModelGrid)]
+
+
+def _hub_listing(repo: str) -> CatalogResult:
+    model = CatalogModel(
+        hf_repo=repo,
+        gguf_filename="model.Q4_K_M.gguf",
+        size_gb=1.0,
+        min_ram_gb=2.0,
+        description="",
+        featured=False,
+        downloads=1,
+        task=ModelTask.CHAT,
+    )
+    return CatalogResult(total=1, limit=1, offset=0, models=[model], has_more=False)
+
+
+@pytest.fixture
+def held_hub_fetch(monkeypatch: pytest.MonkeyPatch) -> Iterator[threading.Event]:
+    """A hub fetch that waits for the event, then lands a row for a new section."""
+    landing = threading.Event()
+
+    def fetch(*args: object, **kwargs: object) -> CatalogResult:
+        landing.wait(30)
+        return _hub_listing("acme/fetched-GGUF")
+
+    monkeypatch.setattr("lilbee.cli.tui.screens.catalog.get_catalog", fetch)
+    yield landing
+    landing.set()
+
+
+async def _land_section(
+    pilot, screen: CatalogScreen, tab_id: str, landing: threading.Event
+) -> None:
+    before = _sections(screen, tab_id)
+    landing.set()
+    assert await wait_until(pilot, lambda: len(_sections(screen, tab_id)) > len(before))
+    await pilot.pause()
+
+
+@pytest.mark.parametrize("control", list(_CONTROLS))
+async def test_fetched_rows_leave_the_focus_on_a_control(
+    control: str, held_hub_fetch: threading.Event
+) -> None:
+    async with _CatalogHost().run_test(size=(120, 40)) as pilot:
+        screen = await _open_chat(pilot)
+        focused = await _shift_tab_to(pilot, screen, control)
+        await _land_section(pilot, screen, "chat", held_hub_fetch)
+        assert screen.focused is focused
+
+
+async def test_enter_after_fetched_rows_flips_the_focused_view_toggle(
+    held_hub_fetch: threading.Event,
+) -> None:
+    async with _CatalogHost().run_test(size=(120, 40)) as pilot:
+        screen = await _open_chat(pilot)
+        await _shift_tab_to(pilot, screen, "view-toggle")
+        await _land_section(pilot, screen, "chat", held_hub_fetch)
+        await pilot.press("enter")
+        assert await wait_until(pilot, lambda: screen.has_class("-list-view"))
+
+
+async def test_fetched_rows_keep_the_cursor_on_its_card(
+    held_hub_fetch: threading.Event,
+) -> None:
+    async with _CatalogHost().run_test(size=(120, 40)) as pilot:
+        screen = await _open_chat(pilot)
+        await pilot.press("right")
+        grid = screen.focused
+        assert isinstance(grid, ModelGrid)
+        card = grid.highlighted
+        assert card
+        await _land_section(pilot, screen, "chat", held_hub_fetch)
+        focused = screen.focused
+        assert isinstance(focused, ModelGrid)
+        assert focused is not grid
+        assert (focused.name, focused.highlighted) == (grid.name, card)
+
+
+@pytest.mark.parametrize("lands_in", ["grid", "list"])
+async def test_the_grid_view_key_focuses_a_card_of_several_sections(
+    lands_in: str, held_hub_fetch: threading.Event
+) -> None:
+    async with _CatalogHost().run_test(size=(120, 40)) as pilot:
+        screen = await _open_chat(pilot)
+        if lands_in == "grid":
+            await _land_section(pilot, screen, "chat", held_hub_fetch)
+        await pilot.press("v")
+        assert await wait_until(pilot, lambda: isinstance(screen.focused, ModelList))
+        if lands_in == "list":
+            version = screen._data_version
+            held_hub_fetch.set()
+            assert await wait_until(pilot, lambda: screen._data_version > version)
+        await pilot.press("v")
+        assert await wait_until(pilot, lambda: isinstance(screen.focused, ModelGrid))
+        assert len(_sections(screen, "chat")) > 1
+
+
+async def test_a_card_is_focused_again_after_a_source_with_no_cards() -> None:
+    async with _CatalogHost().run_test(size=(120, 40)) as pilot:
+        screen = await _open_chat(pilot)
+        await pilot.press("o")
+        assert await wait_until(pilot, lambda: not _sections(screen, "chat"))
+        await pilot.press("o")
+        assert await wait_until(pilot, lambda: bool(_sections(screen, "chat")))
+        await pilot.pause()
+        assert isinstance(screen.focused, ModelGrid)
+
+
+@pytest.mark.parametrize("control", ["view-toggle", "tab-strip"])
+async def test_cloud_rows_leave_the_library_focus_on_a_control(
+    control: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    landing = threading.Event()
+
+    def discover() -> list[ApiModelGroup]:
+        landing.wait(30)
+        model = RemoteModel("openai/gpt-test", ModelTask.CHAT, "gpt", "")
+        return [ApiModelGroup("openai", "OpenAI", KeyStatus.READY, [model])]
+
+    monkeypatch.setattr("lilbee.modelhub.model_manager.discover_api_model_groups", discover)
+    async with _CatalogHost().run_test(size=(120, 40)) as pilot:
+        screen = await _open_chat(pilot)
+        _mark_first_card_installed(screen)
+        await _switch_to(pilot, screen, "6", "library")
+        assert await wait_until(pilot, lambda: _first_card_is_focused(screen))
+        focused = await _shift_tab_to(pilot, screen, control)
+        await _land_section(pilot, screen, "library", landing)
+        assert screen.focused is focused

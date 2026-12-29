@@ -14,11 +14,14 @@
 #
 # The script needs Linux, Python 3.12, git, docker and objdump. The build writes into pack-root/, so the
 # script refuses a checkout that an earlier build used.
+#   SCCACHE_DIR (optional) is the absolute path of the compiler cache of a Linux build; see pack_compiler_cache.sh.
 
 set -euo pipefail
 
 # shellcheck source=tools/wheel-build/pack_common.sh
 . "$(dirname "${BASH_SOURCE[0]}")/pack_common.sh"
+# shellcheck source=tools/wheel-build/pack_compiler_cache.sh
+. "$(dirname "${BASH_SOURCE[0]}")/pack_compiler_cache.sh"
 
 BIN=pack-root/bin
 LICENSES=pack-root/licenses
@@ -47,7 +50,7 @@ require_inputs() {
 # and writes cuda-libs.sha256 and NOTICE-NVIDIA-CUDA. ik_llama_manylinux.sh installs the pinned build tools there.
 build_server() {
   mkdir -p "${BIN}" "${LICENSES}"
-  docker run --rm -v "${PWD}:/work" -w /work \
+  cached_docker_run -v "${PWD}:/work" -w /work \
     -e UPSTREAM_REPO -e UPSTREAM_COMMIT -e BACKEND \
     -e "BIN_DIR=/work/${BIN}" \
     -e SRC_DIR=/work/ik-src \

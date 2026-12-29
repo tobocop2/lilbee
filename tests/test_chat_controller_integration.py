@@ -21,6 +21,7 @@ from lilbee.cli.tui.app import LilbeeApp
 from lilbee.cli.tui.task_queue import CancelOrigin, TaskQueue, TaskStatus, TaskType
 from lilbee.cli.tui.widgets.task_bar_controller import ProgressReporter, TaskBarController
 from lilbee.core.config import cfg
+from lilbee.core.config.enums import SettingCaller
 from lilbee.data.store import Store
 from tests._async_wait import poll_until, wait_until
 from tests._closing_run import closing_run
@@ -496,7 +497,7 @@ def test_start_crawl_browser_persists_mode_and_bootstraps_chromium(monkeypatch) 
         patch("lilbee.app.settings.apply_settings_update") as mock_apply,
     ):
         screen._start_crawl("https://x", 0, 5, render_mode=CrawlRenderMode.BROWSER)
-    mock_apply.assert_called_once_with({"crawl_render_mode": "browser"})
+    mock_apply.assert_called_once_with({"crawl_render_mode": "browser"}, caller=SettingCaller.HOST)
     bar.ensure_chromium.assert_called_once()
     bar.start_task.assert_not_called()
 
@@ -512,7 +513,7 @@ def test_start_crawl_http_skips_chromium_and_persists(monkeypatch) -> None:
         patch("lilbee.app.settings.apply_settings_update") as mock_apply,
     ):
         screen._start_crawl("https://x", 0, 5, render_mode=CrawlRenderMode.HTTP)
-    mock_apply.assert_called_once_with({"crawl_render_mode": "http"})
+    mock_apply.assert_called_once_with({"crawl_render_mode": "http"}, caller=SettingCaller.HOST)
     bar.ensure_chromium.assert_not_called()
     bar.start_task.assert_called_once()
 

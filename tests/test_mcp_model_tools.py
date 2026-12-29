@@ -66,7 +66,7 @@ class TestMcpShow:
         expected = ShowModelResult(model="qwen3:0.6b", installed=True, source="native")
         with patch("lilbee.app.models.show_model_data", return_value=expected) as fn:
             result = model_show("qwen3:0.6b")
-        fn.assert_called_once_with("qwen3:0.6b")
+        fn.assert_called_once_with("qwen3:0.6b", None)
         assert result == expected.model_dump()
 
     def test_not_found_returns_error_dict(self):
@@ -247,3 +247,12 @@ class TestLogProgressFailure:
             _log_progress_failure(fut)
         assert "report_progress failed" in caplog.text
         assert "notify failed" in caplog.text
+
+
+@pytest.mark.parametrize("part", [0, -1])
+def test_model_show_refuses_a_description_part_below_one(part: int) -> None:
+    from lilbee.mcp_server import model_show
+
+    assert model_show("acme/model-GGUF", description_part=part) == {
+        "error": "description_part is 1 or more"
+    }

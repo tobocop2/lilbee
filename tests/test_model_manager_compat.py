@@ -55,7 +55,7 @@ def test_pull_bypassed_with_allow_unsupported(
     monkeypatch.setattr(
         mgr,
         "_pull_native",
-        lambda model, engine, on_bytes, on_notice, on_retry, cancel, allow_unsupported: (
+        lambda model, engine, on_bytes, on_notice, on_retry, cancel, allow_unsupported, on_swap: (
             captured.append(model) or models_dir / "x.gguf"
         ),
     )
@@ -75,7 +75,7 @@ def test_pull_proceeds_for_supported_arch(tmp_path: Path, monkeypatch: pytest.Mo
     monkeypatch.setattr(
         mgr,
         "_pull_native",
-        lambda model, engine, on_bytes, on_notice, on_retry, cancel, allow_unsupported: (
+        lambda model, engine, on_bytes, on_notice, on_retry, cancel, allow_unsupported, on_swap: (
             captured.append(model) or models_dir / "x.gguf"
         ),
     )
@@ -94,7 +94,7 @@ def test_pull_proceeds_for_unknown_arch(tmp_path: Path, monkeypatch: pytest.Monk
     monkeypatch.setattr(
         mgr,
         "_pull_native",
-        lambda model, engine, on_bytes, on_notice, on_retry, cancel, allow_unsupported: (
+        lambda model, engine, on_bytes, on_notice, on_retry, cancel, allow_unsupported, on_swap: (
             models_dir / "x.gguf"
         ),
     )

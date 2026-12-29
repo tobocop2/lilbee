@@ -75,7 +75,7 @@ class TestPlacementWarnings:
                 return {"data": [{"name": "CUDA0", "model": 8 * GIB}]}
 
         class _Client:
-            def get(self, url: str, timeout: float | None = None) -> _Resp:
+            def get(self, url: str, timeout: float | None = None, headers: object = None) -> _Resp:
                 return _Resp()
 
         monkeypatch.setattr(sm, "_probe_client", lambda: _Client())
@@ -234,7 +234,7 @@ class TestHostSpillInHealth:
                 }
 
         class _Client:
-            def get(self, url: str, timeout: float | None = None) -> _Resp:
+            def get(self, url: str, timeout: float | None = None, headers: object = None) -> _Resp:
                 return _Resp()
 
         monkeypatch.setattr(sm, "_probe_client", lambda: _Client())
@@ -271,7 +271,7 @@ class _FlakyEngine:
         self.running: list[str] | None = ["chat-0"]
         self.memory: dict | None = None
 
-    def get(self, url: str, timeout: float | None = None) -> _Answer:
+    def get(self, url: str, timeout: float | None = None, headers: object = None) -> _Answer:
         import httpx
 
         if url.endswith("/running"):
@@ -447,7 +447,9 @@ class TestALoadTheCallerSaw(_ProbedManager):
         reads: list[str] = []
         probe = engine.get
 
-        def recording_get(url: str, timeout: float | None = None) -> _Answer:
+        def recording_get(
+            url: str, timeout: float | None = None, headers: object = None
+        ) -> _Answer:
             reads.append(url.rsplit("/", 1)[1])
             return probe(url)
 
@@ -507,7 +509,7 @@ class TestALateRead(_ProbedManager):
         manager = self._manager(tmp_path, ["/bin/llama-server", MEMORY_FLAG])
         real = engine.get
 
-        def unloading(url: str, timeout: float | None = None) -> _Answer:
+        def unloading(url: str, timeout: float | None = None, headers: object = None) -> _Answer:
             answer = real(url)
             if url.endswith("/memory"):
                 engine.running = []
@@ -554,7 +556,7 @@ class TestALateRead(_ProbedManager):
         real = engine.get
         reloaded = threading.Event()
 
-        def reloading(url: str, timeout: float | None = None) -> _Answer:
+        def reloading(url: str, timeout: float | None = None, headers: object = None) -> _Answer:
             answer = real(url)
             if url.endswith("/memory") and not reloaded.is_set():
                 reloaded.set()
@@ -580,7 +582,7 @@ class TestALateRead(_ProbedManager):
         real = engine.get
         reloaded = threading.Event()
 
-        def cycling(url: str, timeout: float | None = None) -> _Answer:
+        def cycling(url: str, timeout: float | None = None, headers: object = None) -> _Answer:
             if not url.endswith("/memory") or reloaded.is_set():
                 return real(url)
             reloaded.set()
@@ -607,7 +609,7 @@ class TestALateRead(_ProbedManager):
         real = engine.get
         restarted = threading.Event()
 
-        def restarting(url: str, timeout: float | None = None) -> _Answer:
+        def restarting(url: str, timeout: float | None = None, headers: object = None) -> _Answer:
             if not url.endswith("/memory") or restarted.is_set():
                 return real(url)
             restarted.set()

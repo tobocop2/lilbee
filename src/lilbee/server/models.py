@@ -11,6 +11,8 @@ from pydantic import BaseModel, ConfigDict, Field, create_model, field_validator
 
 from lilbee.app.agent_configs.document import AgentClient, AgentSurface, ConfigFormat
 from lilbee.app.engine_service import EngineState, InstallRoute
+from lilbee.app.model_description import ModelDescription
+from lilbee.app.model_facts import ModelFacts
 from lilbee.app.models import ModelEntry
 from lilbee.app.placement import PlacementRefusal
 from lilbee.app.profiles import (
@@ -176,6 +178,12 @@ class SetModelRequest(BaseModel):
     """Request body for /api/models/chat."""
 
     model: str
+
+
+class ShowModelRequest(SetModelRequest):
+    """Request body for /api/models/show."""
+
+    description_part: int | None = Field(default=None, ge=1)
 
 
 class SourceContentResponse(BaseModel):
@@ -626,9 +634,16 @@ class SettingsListResponse(BaseModel):
 
 
 class ModelsShowResponse(BaseModel):
-    """Response for POST /api/models/show."""
+    """Response for POST /api/models/show.
+
+    Keys of the model file or the model server sit beside ``facts``. ``facts`` is null
+    for a model lilbee knows nothing about. A stranger wrote ``description.text``.
+    """
 
     model_config = {"extra": "allow"}
+
+    facts: ModelFacts | None = None
+    description: ModelDescription | None = None
 
 
 class EngineOptionResponse(BaseModel):

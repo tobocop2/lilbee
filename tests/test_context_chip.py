@@ -241,22 +241,6 @@ async def test_clearing_the_chat_empties_the_chip() -> None:
         assert chip.usage == pytest.approx(0.0)
 
 
-async def test_a_superseded_measure_leaves_the_chip_alone() -> None:
-    cfg.chat_n_ctx_target = 2048  # budget 1024
-    app = LilbeeApp()
-    async with app.run_test(size=(120, 40)) as pilot:
-        screen = await await_chat(app, pilot)
-        await app.workers.wait_for_complete()
-        chip = screen.query_one("#context-chip", ContextChip)
-        screen._history = [{"role": "user", "content": "x" * 8000}]
-        superseded = MagicMock(is_cancelled=True)
-        with patch("lilbee.cli.tui.screens.chat._get_worker", return_value=superseded):
-            screen._refresh_context_usage()
-            await app.workers.wait_for_complete()
-        await pilot.pause()
-        assert chip.usage == pytest.approx(0.0)
-
-
 async def test_the_screen_compacts_by_the_engine_count() -> None:
     services = make_mock_services()
     services.provider.count_chat_text_tokens.return_value = 2000

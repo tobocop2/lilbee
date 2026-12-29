@@ -311,6 +311,11 @@ def without_format(ref: str) -> str:
     return parse_model_ref(ref).hf_repo
 
 
+def names_gguf(ref: str) -> bool:
+    """True when *ref* spells out the GGUF format, which the canonical form drops."""
+    return ref.endswith(f"{FORMAT_SEPARATOR}{ModelFormat.GGUF}")
+
+
 def canonical_ref(ref: str) -> str:
     """The one string form of *ref*; a malformed qualifier reads as written.
 

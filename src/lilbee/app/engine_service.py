@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
@@ -22,6 +23,7 @@ from lilbee.app.engine_choice import (
     resolve_engines,
     stored_choices,
 )
+from lilbee.app.placement import PLACEMENT_READ_ERRORS, get_planned_placement
 from lilbee.app.services import Services, _new_store, peek_services
 from lilbee.catalog import runnable
 from lilbee.catalog.download import retry_reporter
@@ -106,6 +108,7 @@ STORE_REFUSALS = (
     StorePathError,
 )
 NO_BUILDS = "No engine builds are installed."
+_CANNOT_RUN_HERE = "{build} is installed but cannot run on this computer. {reason}"
 DIFFERS_FROM_PIN_TEXT = "differs from the pin"
 """The words for a build on disk that is not the build the pin names; every surface shows them."""
 _RUNNING_PACK_DIFFERS = (
@@ -397,6 +400,8 @@ class EngineListView:
     folder: Path
     notice: str | None = None
     server_build: ServerBuild | None = None
+    # True when a build on disk is left out of ``builds`` because the host cannot run it.
+    has_unrunnable: bool = False
 
     def experimental(self) -> dict[str, list[str]]:
         """Each listed engine with devices that have no record: a build's cell, else every cell."""
@@ -446,13 +451,27 @@ def _upgrade_notice(
     return " ".join(lines) or None
 
 
+def _unrunnable_builds(store: EngineStore) -> list[str]:
+    """The sentence for each build on disk that the host cannot run, with the reason."""
+    return [
+        _CANNOT_RUN_HERE.format(
+            build=BuildView(b.engine, b.version, b.backend).plain_label, reason=gate.reason
+        )
+        for b in store.installed()
+        if not (gate := choice.host_answer(b.engine, runnable.session_host)).ok
+    ]
+
+
 def _list_notice(
-    builds: Sequence[BuildView], absent: Collection[str], store: EngineStore
+    builds: Sequence[BuildView],
+    absent: Collection[str],
+    store: EngineStore,
+    unrunnable: Sequence[str],
 ) -> str | None:
-    """The notes below the builds: a set server, a missing library, then old builds."""
+    """The notes below the builds: a set server, a missing library, old builds, unrunnable ones."""
     refusal = configured_server_refusal()
     library = None if refusal else _missing_library_line()
-    lines = (refusal, library, _upgrade_notice(builds, absent, store))
+    lines = (refusal, library, _upgrade_notice(builds, absent, store), *unrunnable)
     return " ".join(filter(None, lines)) or None
 
 
@@ -482,13 +501,16 @@ def engine_list(config: Config = cfg) -> EngineListView:
     listed = [
         replace(b, differs_from_pin=True) if b.engine in missing else b for b in builds(config)
     ]
+    store = EngineStore(engines_folder(config))
+    unrunnable = _unrunnable_builds(store)
     return EngineListView(
         listed,
         damaged_folders(config),
         absent,
         engines_folder(config),
-        notice=_list_notice(listed, missing, EngineStore(engines_folder(config))),
+        notice=_list_notice(listed, missing, store, unrunnable),
         server_build=server_build(),
+        has_unrunnable=bool(unrunnable),
     )
 
 
@@ -551,6 +573,8 @@ def remove_build(
     the next start finds a changed engine and runs the canary check on the index.
     """
     store = EngineStore(engines_root(config.models_dir))
+    # Restores a build that a stopped replace left aside, so the check below sees it.
+    store.sweep()
     _check_removal_keeps_embedder(store, engine, version, backend, confirmed)
     try:
         store.remove(engine, version, backend, in_use=partial(launch_uses_engine, store.root))
@@ -1314,9 +1338,18 @@ def _require_canary(adapter: EngineAdapter, role: WorkerRole, model: str) -> Non
 
 
 def _placed_target(role: WorkerRole) -> RoleTarget:
-    """The device kind the placement names for *role*; the CPU when it names none."""
+    """The device kind the placement gives *role*; the CPU when it has no entry.
+
+    An auto entry gives the target of the planned instance, or auto when there is none.
+    """
     entry = PlacementSpec.from_json(cfg.placement).roles.get(role) if cfg.placement else None
-    return RoleTarget.CPU if entry is None else entry.device_target
+    if entry is None:
+        return RoleTarget.CPU
+    if entry.device_target is RoleTarget.AUTO:
+        with contextlib.suppress(*PLACEMENT_READ_ERRORS):
+            planned = get_planned_placement().roles
+            return next((view.target for view in planned if view.role is role), RoleTarget.AUTO)
+    return entry.device_target
 
 
 def use(model: str, name: str, confirmed: bool = False) -> str:
