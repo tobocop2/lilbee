@@ -20,7 +20,7 @@ from lilbee.app.settings import _reload_changed_roles, adopt_chat_model, apply_s
 from lilbee.core import settings as persistent_settings
 from lilbee.core.config import cfg
 from lilbee.core.config.context import request_config_scope
-from lilbee.core.config.enums import LlmProvider
+from lilbee.core.config.enums import LlmProvider, SettingCaller
 from lilbee.core.config.model import published_config
 from lilbee.providers import engine_params
 from lilbee.providers.base import ProviderError, ProviderErrorKind
@@ -119,7 +119,7 @@ class _Settings:
         def run() -> None:
             try:
                 with request_config_scope():
-                    apply_settings_update({"chat_model": model})
+                    apply_settings_update({"chat_model": model}, caller=SettingCaller.HOST)
             except Exception as exc:
                 self.errors.append(exc)
 

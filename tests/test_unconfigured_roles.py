@@ -8,6 +8,7 @@ from unittest import mock
 import pytest
 
 from lilbee.core.config import cfg
+from lilbee.core.config.enums import SettingCaller
 
 
 class TestCanonicalizeUnconfigured:
@@ -85,7 +86,9 @@ class TestCanonicalizeUnconfigured:
                 caplog.at_level(logging.INFO, logger="lilbee.cli.tui.app"),
             ):
                 app.canonicalize_persisted_models()
-            apply_update.assert_called_once_with({"chat_model": "installed/chat-GGUF/chat.gguf"})
+            apply_update.assert_called_once_with(
+                {"chat_model": "installed/chat-GGUF/chat.gguf"}, caller=SettingCaller.HOST
+            )
             assert len(notifications) == 1, "one message says what the first start chose"
             assert severities == [None], "adopting into an empty role is expected, not a warning"
             infos = [r for r in caplog.records if r.levelno == logging.INFO]

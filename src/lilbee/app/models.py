@@ -30,7 +30,7 @@ from lilbee.catalog.types import (
     ModelTask,
 )
 from lilbee.core.config import cfg
-from lilbee.core.config.enums import SettingSource
+from lilbee.core.config.enums import SettingCaller, SettingSource
 from lilbee.core.config.resolve import SettingLayers, read_layers, resolve
 from lilbee.modelhub.cache_delete import removal_refusal
 from lilbee.modelhub.registry import ModelRegistry
@@ -268,7 +268,7 @@ def adopt_embedder(ref: str) -> AdoptResult:
     if not installed:
         result_of_pull = pull_model_data(ref, ModelSource.NATIVE, report_no_engine=False)
         ref, pulled = result_of_pull.model, result_of_pull.warning
-    result = apply_settings_update({"embedding_model": ref})
+    result = apply_settings_update({"embedding_model": ref}, caller=SettingCaller.AGENT)
     return AdoptResult(
         model=ref,
         status=AdoptStatus.ALREADY_ACTIVE if already_active else AdoptStatus.ADOPTED,
@@ -704,7 +704,9 @@ def adopt_pulled_model(ref: str) -> RoleAdoption:
     if field is None:
         return RoleAdoption()
     try:
-        result = apply_settings_update({field: ref}, check=partial(_refuse_filled, field))
+        result = apply_settings_update(
+            {field: ref}, check=partial(_refuse_filled, field), caller=SettingCaller.AGENT
+        )
     except (ValueError, OSError, RuntimeError, ConfigReadError) as exc:
         return RoleAdoption(notice=f"{ref} is not set as {field}: {exc}")
     rebuild = _REBUILD_NOTICE if result.reindex_required else None

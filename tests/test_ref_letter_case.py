@@ -18,6 +18,7 @@ from lilbee.catalog.types import ModelFormat, ModelSource, ModelTask
 from lilbee.cli.tui.screens.catalog import CatalogScreen, _installed_name
 from lilbee.cli.tui.screens.catalog_utils import _installed_refs_by_format
 from lilbee.core.config import cfg
+from lilbee.core.config.enums import SettingCaller
 from lilbee.modelhub.model_manager import ModelManager, discovery
 from lilbee.modelhub.registry import ModelManifest, ModelRegistry
 from lilbee.modelhub.role_validator import validate_model_task_assignment
@@ -369,7 +370,7 @@ class TestSurfaces:
         with mock.patch("lilbee.app.settings.apply_settings_update", return_value=update) as apply:
             result = app_models.adopt_embedder(_EMBED_TYPED)
         assert (result.model, result.status) == (_EMBED_REF, app_models.AdoptStatus.ALREADY_ACTIVE)
-        apply.assert_called_once_with({"embedding_model": _EMBED_REF})
+        apply.assert_called_once_with({"embedding_model": _EMBED_REF}, caller=SettingCaller.AGENT)
 
     def test_showing_a_model_reads_its_manifest(self, services: SimpleNamespace) -> None:
         shown = app_models.show_model_data(_CHAT_TYPED)

@@ -19,6 +19,7 @@ from lilbee.app.services import follow_config_long_running, set_services
 from lilbee.core import settings as persistent_settings
 from lilbee.core.config import CONFIG_FILE_NAME, Config, active_config, cfg, config_scope
 from lilbee.core.config.context import published_config_scope, request_config_scope
+from lilbee.core.config.enums import SettingCaller
 from lilbee.core.config.model import commit_config, published_config
 from lilbee.mcp_server import LilbeeMCP, build_mcp_server
 from lilbee.server.app import _ConfigFileReload
@@ -95,7 +96,9 @@ def test_a_request_reads_its_own_write():
     seen: list[int] = []
 
     async def write_then_read(scope: Any, receive: Any, send: Any) -> None:
-        await asyncio.to_thread(app_settings.apply_settings_update, {"top_k": 17})
+        await asyncio.to_thread(
+            app_settings.apply_settings_update, {"top_k": 17}, caller=SettingCaller.HOST
+        )
         seen.append(cfg.top_k)
 
     asyncio.run(_run_request(write_then_read))

@@ -32,7 +32,7 @@ from lilbee.cli.tui.widgets.confirm_dialog import ConfirmDialog
 from lilbee.cli.tui.widgets.model_pick import apply_model_pick, offer_missing_engine
 from lilbee.core import settings as persistent_settings
 from lilbee.core.config import cfg
-from lilbee.core.config.enums import EngineSetting
+from lilbee.core.config.enums import EngineSetting, SettingCaller
 from lilbee.modelhub.model_manager.core import ModelManager
 from lilbee.providers import engine_params, folder_embed_width
 from lilbee.providers.base import ProviderError
@@ -93,7 +93,7 @@ def _store_choices(monkeypatch: pytest.MonkeyPatch, choices: dict[str, str]) -> 
 
 def test_a_pick_saves_the_only_engine_that_runs_the_model(engines: set[EngineName]) -> None:
     engines.add(EngineName.TEI)
-    appset.apply_settings_update({"embedding_model": EMBEDDER})
+    appset.apply_settings_update({"embedding_model": EMBEDDER}, caller=SettingCaller.HOST)
     assert cfg.embedding_model == EMBEDDER
     assert _saved() == {EMBEDDER: "tei"}
     stored = persistent_settings.load(cfg.data_root)
@@ -112,7 +112,7 @@ def test_a_pick_keeps_a_choice_another_process_stored(
 ) -> None:
     engines.add(EngineName.TEI)
     persistent_settings.update_values(cfg.data_root, {"engine_choices": json.dumps(on_disk)})
-    appset.apply_settings_update({"embedding_model": EMBEDDER})
+    appset.apply_settings_update({"embedding_model": EMBEDDER}, caller=SettingCaller.HOST)
     assert _saved() == expected
     stored = persistent_settings.load(cfg.data_root)
     assert json.loads(stored["engine_choices"]) == expected
@@ -123,7 +123,7 @@ def test_a_pick_keeps_a_choice_the_user_made_before(
 ) -> None:
     engines.add(EngineName.TEI)
     _store_choices(monkeypatch, {EMBEDDER: "mistral"})
-    appset.apply_settings_update({"embedding_model": EMBEDDER})
+    appset.apply_settings_update({"embedding_model": EMBEDDER}, caller=SettingCaller.HOST)
     assert _saved() == {EMBEDDER: "mistral"}
     assert _on_disk() == {EMBEDDER: "mistral"}
 
@@ -232,12 +232,12 @@ def test_the_width_of_a_new_embedder_is_read_with_the_config_that_takes_it(
 
 
 def test_a_model_that_a_default_engine_runs_saves_nothing(engines: set[EngineName]) -> None:
-    appset.apply_settings_update({"chat_model": GGUF})
+    appset.apply_settings_update({"chat_model": GGUF}, caller=SettingCaller.HOST)
     assert cfg.engine_choices is None
 
 
 def test_a_pick_with_no_installed_engine_saves_nothing(engines: set[EngineName]) -> None:
-    appset.apply_settings_update({"embedding_model": EMBEDDER})
+    appset.apply_settings_update({"embedding_model": EMBEDDER}, caller=SettingCaller.HOST)
     assert cfg.engine_choices is None
 
 
@@ -251,7 +251,7 @@ def test_a_refused_config_write_puts_the_choice_back(
 
     monkeypatch.setattr(persistent_settings, "update_values", _refuse)
     with pytest.raises(OSError, match="read only"):
-        appset.apply_settings_update({"embedding_model": EMBEDDER})
+        appset.apply_settings_update({"embedding_model": EMBEDDER}, caller=SettingCaller.HOST)
     assert (cfg.embedding_model, cfg.engine_choices) == ("", None)
 
 
@@ -267,7 +267,7 @@ def test_no_engine_is_saved_for_a_model_that_is_not_local(
 def test_unreadable_choices_are_left_alone(engines: set[EngineName], held: object) -> None:
     engines.add(EngineName.TEI)
     persistent_settings.update_values(cfg.data_root, {"engine_choices": held})
-    appset.apply_settings_update({"embedding_model": EMBEDDER})
+    appset.apply_settings_update({"embedding_model": EMBEDDER}, caller=SettingCaller.HOST)
     assert persistent_settings.load(cfg.data_root)["engine_choices"] == held
     assert cfg.embedding_model == EMBEDDER
 
@@ -530,7 +530,9 @@ def test_a_pick_saves_an_engine_that_serves_its_role(
 
 def test_one_update_of_two_roles_saves_both_engines(engines: set[EngineName]) -> None:
     engines.update({EngineName.TEI, EngineName.MISTRAL})
-    appset.apply_settings_update({"reranker_model": RERANKER, "chat_model": CHATTER})
+    appset.apply_settings_update(
+        {"reranker_model": RERANKER, "chat_model": CHATTER}, caller=SettingCaller.HOST
+    )
     assert _on_disk() == {RERANKER: "tei", CHATTER: "mistral.rs"}
     assert _saved() == _on_disk()
 
@@ -545,7 +547,7 @@ def test_a_choice_another_process_removed_does_not_come_back(
     if way == "catalog":
         engine_service.save_pick(EMBEDDER, WorkerRole.EMBED)
     else:
-        appset.apply_settings_update({"embedding_model": EMBEDDER})
+        appset.apply_settings_update({"embedding_model": EMBEDDER}, caller=SettingCaller.HOST)
     assert _on_disk() == {EMBEDDER: "tei"}
     assert _saved() == {EMBEDDER: "tei"}
 
@@ -573,7 +575,7 @@ def test_a_choice_stored_while_the_settings_are_written_is_kept(
         return update(data_root, values, **kwargs)
 
     monkeypatch.setattr(persistent_settings, "update_values", _after_another_writer)
-    appset.apply_settings_update({"embedding_model": EMBEDDER})
+    appset.apply_settings_update({"embedding_model": EMBEDDER}, caller=SettingCaller.HOST)
     assert _on_disk() == {"org/other#safetensors": "tei", EMBEDDER: "tei"}
 
 
@@ -583,7 +585,7 @@ def test_a_choice_that_cannot_be_stored_leaves_the_model_unset(
     engines.add(EngineName.TEI)
     monkeypatch.setattr(persistent_settings, "mutate_value", _refuse_write)
     with pytest.raises(OSError, match="read only"):
-        appset.apply_settings_update({"embedding_model": EMBEDDER})
+        appset.apply_settings_update({"embedding_model": EMBEDDER}, caller=SettingCaller.HOST)
     assert (cfg.embedding_model, cfg.engine_choices) == ("", None)
     assert "embedding_model" not in persistent_settings.load(cfg.data_root)
 
@@ -602,7 +604,7 @@ def test_an_update_that_fails_after_the_write_removes_the_choice(
 
     monkeypatch.setattr(appset, "_settle", _fail)
     with pytest.raises(RuntimeError, match="store"):
-        appset.apply_settings_update({"embedding_model": EMBEDDER})
+        appset.apply_settings_update({"embedding_model": EMBEDDER}, caller=SettingCaller.HOST)
     assert (cfg.embedding_model, cfg.engine_choices) == ("", None)
     assert _on_disk() == others
 
@@ -619,7 +621,7 @@ def test_the_embedder_and_its_engine_are_live_together(
         return update(data_root, values, **kwargs)
 
     monkeypatch.setattr(persistent_settings, "update_values", _record)
-    appset.apply_settings_update({"embedding_model": EMBEDDER})
+    appset.apply_settings_update({"embedding_model": EMBEDDER}, caller=SettingCaller.HOST)
     assert live == [{EMBEDDER: "tei"}]
 
 

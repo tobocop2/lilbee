@@ -14,6 +14,7 @@ from lilbee.cli.app import apply_overrides, console, data_dir_option, global_opt
 from lilbee.cli.commands._shared import REBUILD_HINT, emit, line, run_or_fail, shown_value
 from lilbee.cli.tui import messages as msg
 from lilbee.core.config import cfg
+from lilbee.core.config.enums import SettingCaller
 
 if TYPE_CHECKING:
     from lilbee.app.settings import SettingInfo, SettingsUpdateResult
@@ -149,7 +150,9 @@ def settings_set(
     apply_overrides(data_dir=data_dir, use_global=use_global)
     parsed = _parse_cli_value(key, value)
     result = run_or_fail(
-        lambda: apply_settings_update({key: parsed}, allow_model_roles=False),
+        lambda: apply_settings_update(
+            {key: parsed}, allow_model_roles=False, caller=SettingCaller.HOST
+        ),
         config_write_failure_message,
     )
     shown = msg.MASKED_VALUE if _is_secret(key) and value else _stored_text(key, value)
@@ -172,7 +175,8 @@ def settings_unset(
 
     apply_overrides(data_dir=data_dir, use_global=use_global)
     result = run_or_fail(
-        lambda: reset_settings(keys, allow_model_roles=False), config_write_failure_message
+        lambda: reset_settings(keys, allow_model_roles=False, caller=SettingCaller.HOST),
+        config_write_failure_message,
     )
 
     def _render() -> None:

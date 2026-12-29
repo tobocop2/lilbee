@@ -10,6 +10,7 @@ import pytest
 
 from lilbee.app import settings as appset
 from lilbee.core import settings as persistent_settings
+from lilbee.core.config.enums import SettingCaller
 from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN
 from lilbee.data.extract import chunk
 
@@ -106,7 +107,9 @@ def test_a_refused_update_never_changes_cfg(monkeypatch: pytest.MonkeyPatch) -> 
 
     monkeypatch.setattr(appset, "_coerce_value", coerce_and_look)
     with pytest.raises(ValueError, match="top_k"):
-        appset.apply_settings_update({"chunk_overlap": NEW["chunk_overlap"], "top_k": "many"})
+        appset.apply_settings_update(
+            {"chunk_overlap": NEW["chunk_overlap"], "top_k": "many"}, caller=SettingCaller.HOST
+        )
     assert seen == [(OLD["chunk_size"], OLD["chunk_overlap"])]
     assert _pair() == (OLD["chunk_size"], OLD["chunk_overlap"])
     assert appset.cfg.top_k == top_k
@@ -140,7 +143,7 @@ def test_an_update_keeps_a_write_another_thread_made_during_it(
         return real_coerce(key, value)
 
     monkeypatch.setattr(appset, "_coerce_value", coerce_while_another_thread_writes)
-    appset.apply_settings_update({"top_k": 5})
+    appset.apply_settings_update({"top_k": 5}, caller=SettingCaller.HOST)
     assert appset.cfg.top_k == 5
     assert appset.cfg.markdown_rendering is False
 
@@ -207,7 +210,7 @@ def test_an_update_writes_the_file_after_the_new_embedder_and_its_dim_publish(
         seen.append((live, persistent_settings.load(root)))
 
     monkeypatch.setattr(persistent_settings, "update_values", write_and_look)
-    appset.apply_settings_update({"embedding_model": "new/Embed-GGUF"})
+    appset.apply_settings_update({"embedding_model": "new/Embed-GGUF"}, caller=SettingCaller.HOST)
     assert seen == [(("new/Embed-GGUF", 1024), {"embedding_model": "new/Embed-GGUF"})]
     assert (appset.cfg.embedding_model, appset.cfg.embedding_dim) == ("new/Embed-GGUF", 1024)
 

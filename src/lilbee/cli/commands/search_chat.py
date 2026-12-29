@@ -46,6 +46,7 @@ from lilbee.cli.helpers import (
 )
 from lilbee.cli.log_routing import route_diagnostics_to_log_file
 from lilbee.core.config import cfg
+from lilbee.core.config.enums import SettingCaller
 from lilbee.core.health_warnings import warnings_payload
 from lilbee.core.text import strip_control_characters
 from lilbee.data.store import (
@@ -309,7 +310,7 @@ def _prepare_ask(*, no_sync: bool) -> None:
         hf_client=get_services().hf_client, describe=describe_download, report_no_engine=False
     )
     if pulled is not None:
-        result = apply_settings_update({"chat_model": pulled})
+        result = apply_settings_update({"chat_model": pulled}, caller=SettingCaller.HOST)
         # stderr keeps the JSON document on stdout whole.
         for warning in result.warnings:
             print_prefixed(PlainConsole(stderr=True), "Warning: ", warning, style=theme.WARNING)

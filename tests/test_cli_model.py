@@ -29,6 +29,7 @@ from lilbee.catalog.types import ModelSource
 from lilbee.cli import app
 from lilbee.cli import model as cli_model
 from lilbee.core.config import cfg
+from lilbee.core.config.enums import SettingCaller
 from lilbee.modelhub.model_manager import ModelNotFoundError
 from lilbee.modelhub.registry import ModelManifest, RemovedModel
 
@@ -838,7 +839,7 @@ class TestAdoptEmbedder:
         assert result.status == AdoptStatus.ADOPTED
         assert result.reindex_required is False
         assert (target, ModelSource.NATIVE) in fake_manager.pull_calls
-        apply.assert_called_once_with({"embedding_model": target})
+        apply.assert_called_once_with({"embedding_model": target}, caller=SettingCaller.AGENT)
 
     def test_already_active_skips_pull(self, fake_manager):
         original = cfg.embedding_model

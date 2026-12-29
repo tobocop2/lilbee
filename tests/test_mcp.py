@@ -24,7 +24,7 @@ from mcp.shared.exceptions import MCPError
 import lilbee.app.services as svc_mod
 from conftest import clean_env
 from lilbee.core.config import cfg
-from lilbee.core.config.enums import OcrMode, SettingSource
+from lilbee.core.config.enums import OcrMode, SettingCaller, SettingSource
 from lilbee.core.config.resolve import builtin_value, read_layers, resolve
 from lilbee.crawler.models import CrawlLogin
 from lilbee.crawler.task import get_task
@@ -3734,7 +3734,7 @@ class TestSettingsMcp:
             ),
             pytest.raises(OSError, match="disk full"),
         ):
-            apply_settings_update({"top_k": 11})
+            apply_settings_update({"top_k": 11}, caller=SettingCaller.HOST)
         assert cfg.top_k == 5
 
     def test_settings_reset_clears_nullable_with_none_default(self, isolated_env):

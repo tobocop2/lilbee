@@ -117,7 +117,7 @@ from lilbee.cli.tui.widgets.status_bar import ViewTabs
 from lilbee.cli.tui.widgets.task_bar import TaskBar
 from lilbee.cli.tui.widgets.task_bar_controller import ProgressReporter
 from lilbee.core.config import cfg, validate_ocr_options
-from lilbee.core.config.enums import ChatMode, CrawlRenderMode, OcrMode
+from lilbee.core.config.enums import ChatMode, CrawlRenderMode, OcrMode, SettingCaller
 from lilbee.core.config.model import CLEARABLE_MODEL_FIELDS
 from lilbee.core.text import strip_control_characters
 from lilbee.crawler import (
@@ -1371,7 +1371,9 @@ class ChatScreen(Screen[None]):
         from lilbee.app.settings import apply_settings_update
 
         try:
-            apply_settings_update({"crawl_render_mode": render_mode.value})
+            apply_settings_update(
+                {"crawl_render_mode": render_mode.value}, caller=SettingCaller.HOST
+            )
         except (ValueError, OSError) as exc:
             log.warning("Could not persist crawl_render_mode: %s", exc)
 

@@ -655,7 +655,7 @@ def apply_settings_update(
     *,
     allow_model_roles: bool = True,
     check: Callable[[Mapping[str, Any]], None] | None = None,
-    caller: SettingCaller = SettingCaller.HOST,
+    caller: SettingCaller,
 ) -> SettingsUpdateResult:
     """Validate, apply, persist, and invalidate caches for a batch of updates.
 
@@ -1207,7 +1207,7 @@ def reset_settings(
     *,
     skip_unresettable: bool = False,
     allow_model_roles: bool = True,
-    caller: SettingCaller = SettingCaller.HOST,
+    caller: SettingCaller,
 ) -> SettingsUpdateResult:
     """Remove each key from config.toml and set cfg to the value the resolver then gives.
 

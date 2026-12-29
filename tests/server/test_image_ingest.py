@@ -18,6 +18,7 @@ from litestar.testing import AsyncTestClient
 
 from lilbee.app.services import get_services, reset_services, reset_store, set_services
 from lilbee.core.config import cfg
+from lilbee.core.config.enums import SettingCaller
 from lilbee.data.ingest import SyncResult
 from lilbee.providers.base import ChatResult, FinishReason, byte_token_estimate
 from lilbee.server import auth as _auth_mod
@@ -947,5 +948,5 @@ class TestTheSettingIsWritable:
         from lilbee.app.settings import apply_settings_update
 
         monkeypatch.setattr(cfg, "ingest_chat_images", False)
-        apply_settings_update({"ingest_chat_images": True})
+        apply_settings_update({"ingest_chat_images": True}, caller=SettingCaller.HOST)
         assert cfg.ingest_chat_images is True

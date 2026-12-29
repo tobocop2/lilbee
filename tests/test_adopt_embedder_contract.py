@@ -10,6 +10,7 @@ import pytest
 from lilbee.app import models as app_models
 from lilbee.catalog.types import ModelSource
 from lilbee.core.config import cfg
+from lilbee.core.config.enums import SettingCaller
 
 _REF = "org/repo/f.gguf"
 _OTHER_REF = "org/other/g.gguf"
@@ -67,7 +68,7 @@ def test_the_saved_embedder_is_the_model_the_pull_installed(
         patch.object(app_models, "pull_model_data", return_value=pulled),
     ):
         result = app_models.adopt_embedder(_REF)
-    apply.assert_called_once_with({"embedding_model": _OTHER_REF})
+    apply.assert_called_once_with({"embedding_model": _OTHER_REF}, caller=SettingCaller.AGENT)
     assert result.model == _OTHER_REF
 
 

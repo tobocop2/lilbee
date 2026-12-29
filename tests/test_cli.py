@@ -37,7 +37,7 @@ from lilbee.cli.commands._shared import MAX_FAILURES_SHOWN
 from lilbee.cli.commands.ingest_sync import _CrawlOutcome, _FailedSource
 from lilbee.cli.tui import messages as msg
 from lilbee.core.config import cfg
-from lilbee.core.config.enums import OcrMode, SettingSource
+from lilbee.core.config.enums import OcrMode, SettingCaller, SettingSource
 from lilbee.core.config.resolve import read_layers, resolve
 from lilbee.core.security import PathTraversalError
 from lilbee.crawler.bootstrap import CrawlEngineRefusedError, CrawlerBrowserError
@@ -4257,7 +4257,8 @@ class TestEnsureChatModelWiring:
         ):
             runner.invoke(app, ["ask", "test"])
         mock_apply.assert_called_once_with(
-            {"chat_model": "bartowski/SmolLM2-135M-Instruct-GGUF/smol.gguf"}
+            {"chat_model": "bartowski/SmolLM2-135M-Instruct-GGUF/smol.gguf"},
+            caller=SettingCaller.HOST,
         )
 
     @mock.patch("lilbee.data.ingest.sync", new_callable=AsyncMock, return_value=_SYNC_NOOP)

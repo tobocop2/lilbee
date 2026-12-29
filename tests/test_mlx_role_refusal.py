@@ -26,6 +26,7 @@ from lilbee.catalog.types import ModelTask
 from lilbee.cli import app
 from lilbee.cli.tui.app import LilbeeApp
 from lilbee.core.config import Config, RefusedVariableError, cfg
+from lilbee.core.config.enums import SettingCaller
 from lilbee.core.config.model import _build_cfg
 from lilbee.mcp_server import settings_set
 from lilbee.modelhub.role_validator import validate_model_task_assignment
@@ -185,7 +186,7 @@ class TestSettingsUpdate:
     ) -> None:
         before = getattr(cfg, key)
         with pytest.raises(ValueError, match=family) as refused:
-            appset.apply_settings_update({key: ref})
+            appset.apply_settings_update({key: ref}, caller=SettingCaller.HOST)
         assert not isinstance(refused.value, ValidationError)
         assert getattr(cfg, key) == before
         assert not (root / "config.toml").exists()

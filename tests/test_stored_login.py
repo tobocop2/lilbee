@@ -10,6 +10,7 @@ from lilbee.app.settings import apply_settings_update
 from lilbee.app.settings_map import SETTINGS_MAP
 from lilbee.config_meta import PUBLIC_CONFIG_FIELDS, WRITABLE_CONFIG_FIELDS
 from lilbee.core.config import Config, cfg
+from lilbee.core.config.enums import SettingCaller
 from lilbee.crawler.models import NO_LOGIN, CrawlLogin
 from lilbee.crawler.stored_login import (
     crawl_login,
@@ -164,7 +165,7 @@ class TestSettingsRefuseABadLogin:
     )
     def test_a_refused_login_names_the_field_and_not_the_value(self, persisted, updates, words):
         with pytest.raises(ValueError, match=words) as caught:
-            apply_settings_update(updates)
+            apply_settings_update(updates, caller=SettingCaller.HOST)
         assert "8Lm" not in str(caught.value)
         assert all(getattr(cfg, key) == "" for key in updates)
 
@@ -179,7 +180,7 @@ class TestSettingsRefuseABadLogin:
     )
     def test_a_crawl_secret_with_a_newline_is_refused_and_stores_nothing(self, persisted, updates):
         with pytest.raises(ValueError, match="control character") as caught:
-            apply_settings_update(updates)
+            apply_settings_update(updates, caller=SettingCaller.HOST)
         assert "Lm" not in str(caught.value)
         assert persisted == []
         assert all(getattr(cfg, key) == "" for key in updates)
@@ -189,21 +190,21 @@ class TestSettingsRefuseABadLogin:
     def test_a_value_that_is_not_text_is_a_validation_error(self, persisted, field, value):
         """Like any other string setting: a ValueError (400 over REST), never a TypeError."""
         with pytest.raises(ValueError):
-            apply_settings_update({field: value})
+            apply_settings_update({field: value}, caller=SettingCaller.HOST)
         assert getattr(cfg, field) == ""
 
     @pytest.mark.parametrize("field", ["crawl_authorization", "crawl_password", "crawl_cookie"])
     @pytest.mark.parametrize("value", [123456, ["leak-6Qd"], {"k": "leak-6Qd"}])
     def test_the_refusal_of_a_secret_does_not_repeat_the_input(self, persisted, field, value):
         with pytest.raises(ValueError) as caught:
-            apply_settings_update({field: value})
+            apply_settings_update({field: value}, caller=SettingCaller.HOST)
         assert "leak-6Qd" not in str(caught.value)
         assert "123456" not in str(caught.value)
         assert field in str(caught.value)
 
     def test_the_refusal_of_a_plain_setting_keeps_the_input(self, persisted):
         with pytest.raises(ValueError, match="leak-6Qd"):
-            apply_settings_update({"crawl_username": ["leak-6Qd"]})
+            apply_settings_update({"crawl_username": ["leak-6Qd"]}, caller=SettingCaller.HOST)
 
     def test_without_ada_url_the_host_check_lets_the_value_through(self, monkeypatch):
         """No crawl runs without ada-url, so config load must not stop on it."""
@@ -214,20 +215,21 @@ class TestSettingsRefuseABadLogin:
 
     @pytest.mark.parametrize("host", ["wiki.example.com", "WIKI.example.com:8443", "[::1]:80"])
     def test_a_bare_host_with_or_without_a_port_is_stored(self, persisted, host):
-        apply_settings_update({"crawl_login_host": host})
+        apply_settings_update({"crawl_login_host": host}, caller=SettingCaller.HOST)
         assert cfg.crawl_login_host == host
 
     def test_a_login_set_one_field_at_a_time_is_checked_against_the_stored_fields(self, persisted):
-        apply_settings_update({"crawl_username": "alice"})
-        apply_settings_update({"crawl_password": "pw-1"})
+        apply_settings_update({"crawl_username": "alice"}, caller=SettingCaller.HOST)
+        apply_settings_update({"crawl_password": "pw-1"}, caller=SettingCaller.HOST)
         assert (cfg.crawl_username, cfg.crawl_password) == ("alice", "pw-1")
         with pytest.raises(ValueError, match="needs a username"):
-            apply_settings_update({"crawl_username": ""})
+            apply_settings_update({"crawl_username": ""}, caller=SettingCaller.HOST)
 
     def test_a_valid_login_is_stored_and_kept_out_of_the_logs(self, persisted, caplog):
         caplog.set_level("DEBUG")
         apply_settings_update(
-            {"crawl_login_host": "wiki.example.com", "crawl_cookie": "sid=Ck-2Pw"}
+            {"crawl_login_host": "wiki.example.com", "crawl_cookie": "sid=Ck-2Pw"},
+            caller=SettingCaller.HOST,
         )
         assert cfg.crawl_cookie == "sid=Ck-2Pw"
         assert persisted == [{"crawl_login_host": "wiki.example.com", "crawl_cookie": "sid=Ck-2Pw"}]

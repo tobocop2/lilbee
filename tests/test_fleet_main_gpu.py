@@ -15,6 +15,7 @@ import pytest
 from conftest import clean_env
 from lilbee.app.settings import apply_settings_update
 from lilbee.core.config import Config
+from lilbee.core.config.enums import SettingCaller
 from lilbee.core.config.load_warnings import collecting
 from lilbee.core.config.model import _build_cfg, toml_value, toml_values
 from lilbee.providers.fleet.adapters import ROLE_SPECS, build_server_argv
@@ -91,7 +92,7 @@ def test_a_blank_environment_variable_says_nothing(tmp_path) -> None:
 
 def test_a_settings_write_refuses_main_gpu() -> None:
     with pytest.raises(ValueError, match=r"^Unknown or read-only setting: main_gpu$"):
-        apply_settings_update({"main_gpu": 1})
+        apply_settings_update({"main_gpu": 1}, caller=SettingCaller.HOST)
 
 
 def test_a_multi_device_launch_sends_no_main_gpu() -> None:

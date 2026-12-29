@@ -41,7 +41,7 @@ from lilbee.cli.commands.serve_logging import setup_server_log_file  # noqa: E40
 from lilbee.core import settings as persistent_settings  # noqa: E402
 from lilbee.core.config import DEFAULT_CRAWL_EXCLUDE_PATTERNS, Config, cfg  # noqa: E402
 from lilbee.core.config.defaults import SKIP_TOML_ENV  # noqa: E402
-from lilbee.core.config.enums import CrawlRenderMode  # noqa: E402
+from lilbee.core.config.enums import CrawlRenderMode, SettingCaller  # noqa: E402
 from lilbee.core.config.model import published_config  # noqa: E402
 from lilbee.core.crawl_patterns import refused_exclude_patterns  # noqa: E402
 from lilbee.core.web_names import page_stem  # noqa: E402
@@ -1018,9 +1018,11 @@ class TestExcludePatternCheck:
 
     @pytest.mark.usefixtures("isolated_env")
     def test_the_setting_refuses_what_crawlberg_refuses_and_keeps_what_it_compiles(self):
-        apply_settings_update({"crawl_exclude_patterns": [r"/wiki/\p{L}+:"]})
+        apply_settings_update(
+            {"crawl_exclude_patterns": [r"/wiki/\p{L}+:"]}, caller=SettingCaller.HOST
+        )
         with pytest.raises(ValueError, match="crawl_exclude_patterns"):
-            apply_settings_update({"crawl_exclude_patterns": [r"\Z"]})
+            apply_settings_update({"crawl_exclude_patterns": [r"\Z"]}, caller=SettingCaller.HOST)
         assert cfg.crawl_exclude_patterns == [r"/wiki/\p{L}+:"]
 
 
@@ -1392,7 +1394,7 @@ class TestRefusedExcludePatterns:
         monkeypatch.setattr(bootstrap, "chromium_installed", lambda: True)
         monkeypatch.setattr(bootstrap, "headless_shell_executable", lambda: shell)
         with pytest.raises(ValueError, match="crawl_exclude_patterns"):
-            apply_settings_update({"crawl_exclude_patterns": [pattern]})
+            apply_settings_update({"crawl_exclude_patterns": [pattern]}, caller=SettingCaller.HOST)
         _force_exclude_patterns([r"/scope/skip/", pattern])
         with pytest.raises(CrawlEngineRefusedError) as refused:
             await crawl_and_save(site.url("/scope/"), depth=1, max_pages=0, render_mode=render_mode)

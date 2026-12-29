@@ -66,7 +66,7 @@ def _serving() -> list[ServingStatus]:
     return [served]
 
 
-def _write(updates: dict[str, object]) -> SettingsUpdateResult:
+def _write(updates: dict[str, object], **_: object) -> SettingsUpdateResult:
     for key, value in updates.items():
         setattr(cfg, key, value)
     return SettingsUpdateResult(updated=list(updates), reindex_required=False)

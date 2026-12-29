@@ -56,6 +56,7 @@ from lilbee.catalog.types import (
     read_failure_text,
 )
 from lilbee.core.config import cfg
+from lilbee.core.config.enums import SettingCaller
 from lilbee.modelhub.model_manager import (
     ModelNotFoundError,
     classify_all_remote_models,
@@ -222,7 +223,9 @@ async def _set_model(
     model: str,
 ) -> SetModelResponse:
     """Persist a model field through the shared write boundary."""
-    result = await asyncio.to_thread(apply_settings_update, {field: model})
+    result = await asyncio.to_thread(
+        apply_settings_update, {field: model}, caller=SettingCaller.CLIENT
+    )
     return SetModelResponse(model=model, warnings=list(result.warnings))
 
 
@@ -335,7 +338,9 @@ async def set_embedding_model(model: str) -> SetModelResponse:
     the OLD ref before the write and computes ``reindex_required`` after.
     """
     normalized = await asyncio.to_thread(_require_model_for_task, model, ModelTask.EMBEDDING)
-    result = await asyncio.to_thread(apply_settings_update, {"embedding_model": normalized})
+    result = await asyncio.to_thread(
+        apply_settings_update, {"embedding_model": normalized}, caller=SettingCaller.CLIENT
+    )
     return SetModelResponse(
         model=normalized,
         reindex_required=result.reindex_required,

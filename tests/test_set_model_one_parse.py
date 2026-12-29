@@ -18,6 +18,7 @@ from lilbee.app.services import get_services
 from lilbee.catalog.refs import canonical_ref
 from lilbee.catalog.types import ModelSource
 from lilbee.core.config import cfg
+from lilbee.core.config.enums import SettingCaller
 from lilbee.modelhub.model_manager import ModelManager
 from lilbee.modelhub.model_manager.discovery import KnownModelCache
 from lilbee.modelhub.role_validator import validate_model_task_assignment
@@ -222,7 +223,9 @@ class TestAdoptEmbedder:
             result = app_models.adopt_embedder("org/repo/f.gguf#gguf")
         assert result.status == app_models.AdoptStatus.ALREADY_ACTIVE
         assert result.model == "org/repo/f.gguf"
-        write.assert_called_once_with({"embedding_model": "org/repo/f.gguf"})
+        write.assert_called_once_with(
+            {"embedding_model": "org/repo/f.gguf"}, caller=SettingCaller.AGENT
+        )
 
     def test_an_installed_embedder_no_engine_loads_carries_the_no_engine_notice(
         self, monkeypatch: pytest.MonkeyPatch

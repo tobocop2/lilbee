@@ -71,7 +71,7 @@ from lilbee.cli.tui.widgets.status_bar import ViewTabs
 from lilbee.config_meta import MODEL_ROLE_FIELDS
 from lilbee.core.config import cfg, load_warnings
 from lilbee.core.config.defaults import env_var_name
-from lilbee.core.config.enums import SettingSource
+from lilbee.core.config.enums import SettingCaller, SettingSource
 from lilbee.core.security import FileLockUnavailableError
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.server_registry import ConfigReadError
@@ -757,7 +757,7 @@ class LilbeeApp(App[None]):
 
             # A rejected swap (validation or disk error) must not be fatal at startup.
             try:
-                result = apply_settings_update({field: canon.effective})
+                result = apply_settings_update({field: canon.effective}, caller=SettingCaller.HOST)
             except (ValueError, OSError, ConfigReadError):
                 log.warning(
                     msg.MODEL_FALLBACK_FAILED.format(
@@ -841,7 +841,7 @@ class LilbeeApp(App[None]):
 
         self.theme = name
         try:
-            apply_settings_update({"theme": name})
+            apply_settings_update({"theme": name}, caller=SettingCaller.HOST)
         except OSError as exc:
             self.notify(config_write_failure_message(exc), severity="error")
             return False
@@ -868,7 +868,7 @@ class LilbeeApp(App[None]):
         if self._reject_if_downloading(value):
             return None
         try:
-            result = apply_settings_update({key: value})
+            result = apply_settings_update({key: value}, caller=SettingCaller.HOST)
         except FileLockUnavailableError as exc:
             self.notify(config_write_failure_message(exc), severity="error")
             return None
@@ -903,7 +903,7 @@ class LilbeeApp(App[None]):
         if key in MODEL_ROLE_FIELDS and self._reject_if_downloading(value):
             return False
         try:
-            result = apply_settings_update({key: value})
+            result = apply_settings_update({key: value}, caller=SettingCaller.HOST)
         except OSError as exc:
             self.notify(config_write_failure_message(exc), severity="error")
             return False
@@ -926,7 +926,9 @@ class LilbeeApp(App[None]):
         Settings screen asks once when the user leaves.
         """
         wiki_was_on = cfg.wiki
-        result = reset_settings(keys, skip_unresettable=skip_unresettable)
+        result = reset_settings(
+            keys, skip_unresettable=skip_unresettable, caller=SettingCaller.HOST
+        )
         self.notify_warnings(result.warnings)
         self.publish_settings(result.updated)
         if wiki_was_on and cfg.wiki is False:

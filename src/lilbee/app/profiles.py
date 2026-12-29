@@ -22,7 +22,7 @@ from lilbee.app.status import held_out_sources
 from lilbee.config_meta import PUBLIC_CONFIG_FIELDS, REINDEX_FIELDS
 from lilbee.core import settings as persistent_settings
 from lilbee.core.config import cfg
-from lilbee.core.config.enums import ProfileScope, SettingSource
+from lilbee.core.config.enums import ProfileScope, SettingCaller, SettingSource
 from lilbee.core.config.resolve import (
     PROFILE_FIELDS,
     Resolved,
@@ -563,7 +563,7 @@ def discard() -> DiscardResult:
     yours = _your_profile_keys(read_layers(cfg.data_root))
     if not yours:
         return DiscardResult((), reindex_required=False)
-    result = reset_settings(list(yours))
+    result = reset_settings(list(yours), caller=SettingCaller.AGENT)
     return DiscardResult(yours, result.reindex_required, ocr_off_vision_notice())
 
 

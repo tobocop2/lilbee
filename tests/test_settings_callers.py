@@ -14,10 +14,11 @@ from typer.testing import CliRunner
 import lilbee.mcp_server as mcp_server
 import lilbee.server.auth as auth_mod
 from lilbee.app import services as svc_mod
-from lilbee.app.settings import apply_settings_update
+from lilbee.app.settings import apply_settings_update, reset_settings
 from lilbee.cli.app import app as cli_app
 from lilbee.config_meta import WRITABLE_CONFIG_FIELDS
 from lilbee.core.config import cfg
+from lilbee.core.config.enums import SettingCaller
 from lilbee.core.config.model import SERVICE_ONLY_FIELDS
 from lilbee.core.config.resolve import PROFILE_FIELDS
 from lilbee.core.config.schema import field_type_name, field_value_set
@@ -144,7 +145,7 @@ class TestAnMcpCaller:
 
     @pytest.mark.parametrize("key", sorted(GUARDED_VALUES))
     def test_a_reset_is_refused_and_keeps_the_stored_value(self, library, key):
-        apply_settings_update({key: _value(library, key)})
+        apply_settings_update({key: _value(library, key)}, caller=SettingCaller.HOST)
         before, stored = getattr(cfg, key), _stored(library)
         assert key in stored
         out = mcp_server.settings_reset([key])
@@ -155,7 +156,7 @@ class TestAnMcpCaller:
 
     @pytest.mark.parametrize("key", sorted(GUARDED_VALUES))
     def test_a_null_value_is_refused(self, library, key):
-        apply_settings_update({key: _value(library, key)})
+        apply_settings_update({key: _value(library, key)}, caller=SettingCaller.HOST)
         before = getattr(cfg, key)
         out = mcp_server.settings_set({key: None})
         assert "error" in out, out
@@ -171,7 +172,9 @@ class TestAnMcpCaller:
         assert _stored(library) == {}
 
     def test_a_reset_batch_with_one_refused_setting_changes_nothing(self, library):
-        apply_settings_update({"top_k": cfg.top_k + 1, "ollama_base_url": ADDRESS})
+        apply_settings_update(
+            {"top_k": cfg.top_k + 1, "ollama_base_url": ADDRESS}, caller=SettingCaller.HOST
+        )
         stored = _stored(library)
         out = mcp_server.settings_reset(["top_k", "ollama_base_url"])
         assert "error" in out, out
@@ -186,7 +189,7 @@ class TestAnMcpCaller:
 
     @pytest.mark.parametrize("key", sorted(set(GUARDED_VALUES) - {UNLISTED}))
     def test_a_read_still_answers_the_value(self, library, key):
-        apply_settings_update({key: _value(library, key)})
+        apply_settings_update({key: _value(library, key)}, caller=SettingCaller.HOST)
         assert mcp_server.settings_get(key)["setting"]["key"] == key
 
 
@@ -214,7 +217,7 @@ class TestAnHttpCaller:
 
     @pytest.mark.parametrize("key", sorted(HOST_VALUES))
     def test_a_reset_of_a_setting_of_the_computer_is_refused(self, library, http, key):
-        apply_settings_update({key: _value(library, key)})
+        apply_settings_update({key: _value(library, key)}, caller=SettingCaller.HOST)
         stored = _stored(library)
         reply = http.post("/api/config/reset", json={"keys": [key]})
         assert reply.status_code == 400, reply.text
@@ -245,7 +248,7 @@ class TestAnHttpCaller:
 
     @pytest.mark.parametrize("key", sorted(set(CLIENT_VALUES) - {"documents_dir"}))
     def test_a_setting_of_a_client_app_is_still_reset(self, library, http, key):
-        apply_settings_update({key: _value(library, key)})
+        apply_settings_update({key: _value(library, key)}, caller=SettingCaller.HOST)
         reply = http.post("/api/config/reset", json={"keys": [key]})
         assert reply.status_code == 200, reply.text
         assert key not in _stored(library)
@@ -259,7 +262,9 @@ class TestAnHttpCaller:
 
     def test_a_reset_of_every_writable_setting_of_the_schema_succeeds(self, library, http):
         """A client app resets all settings in one request, built from the schema."""
-        apply_settings_update({"llama_server_path": "/opt/other/llama-server", "top_k": 3})
+        apply_settings_update(
+            {"llama_server_path": "/opt/other/llama-server", "top_k": 3}, caller=SettingCaller.HOST
+        )
         fields = http.get("/api/config/schema").json()["fields"]
         kept = {"documents_dir", "llm_provider"}
         keys = [f["key"] for f in fields if f["writable"] and f["key"] not in kept]
@@ -286,8 +291,18 @@ class TestAPersonAtTheComputer:
 
     @pytest.mark.parametrize("key", sorted(GUARDED_VALUES))
     def test_the_write_that_the_terminal_app_uses_still_works(self, library, key):
-        assert apply_settings_update({key: _value(library, key)}).updated == [key]
+        assert apply_settings_update(
+            {key: _value(library, key)}, caller=SettingCaller.HOST
+        ).updated == [key]
         assert key in _stored(library)
+
+
+@pytest.mark.parametrize("writer", [apply_settings_update, reset_settings])
+def test_a_write_without_a_caller_is_refused(library, writer):
+    """A new surface has to say who asks."""
+    with pytest.raises(TypeError, match="caller"):
+        writer({"top_k": 3})
+    assert _stored(library) == {}
 
 
 class TestEverySettingIsDecided:

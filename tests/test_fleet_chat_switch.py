@@ -600,8 +600,13 @@ class _SettingsWrite:
 
     def land(self) -> None:
         from lilbee.app.settings import apply_settings_update
+        from lilbee.core.config.enums import SettingCaller
 
-        writer = threading.Thread(target=apply_settings_update, args=({"chat_model": self.MODEL},))
+        writer = threading.Thread(
+            target=apply_settings_update,
+            args=({"chat_model": self.MODEL},),
+            kwargs={"caller": SettingCaller.HOST},
+        )
         writer.start()
         writer.join(_JOIN_S)
 

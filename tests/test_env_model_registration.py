@@ -19,6 +19,7 @@ from conftest import clean_env, make_hf_client
 from lilbee.app.services import get_services
 from lilbee.catalog.types import ModelSource, ModelTask
 from lilbee.core.config import Config, cfg
+from lilbee.core.config.enums import SettingCaller
 from lilbee.modelhub.install_state import InstallState, install_state
 from lilbee.modelhub.model_manager import ModelManager
 from lilbee.modelhub.registry import ModelManifest, ModelRegistry
@@ -422,7 +423,7 @@ class TestConfigPatchKeepsEnvModels:
     def _apply(self, tmp_path: Path, updates: dict[str, Any]) -> None:
         from lilbee.app.settings import apply_settings_update
 
-        apply_settings_update(updates, allow_model_roles=False)
+        apply_settings_update(updates, allow_model_roles=False, caller=SettingCaller.HOST)
 
     def test_patch_leaves_the_env_role_alone(self, tmp_path: Path, monkeypatch) -> None:
         """The env value outranks a config.toml role, and the patch disturbs neither."""
@@ -452,6 +453,6 @@ class TestConfigPatchKeepsEnvModels:
         monkeypatch.setattr(cfg, "data_root", tmp_path)
         monkeypatch.setattr(cfg, "chat_model", _REF)
 
-        apply_settings_update({"chat_model": "other/Repo/other.gguf"})
+        apply_settings_update({"chat_model": "other/Repo/other.gguf"}, caller=SettingCaller.HOST)
 
         assert cfg.chat_model == "other/Repo/other.gguf"

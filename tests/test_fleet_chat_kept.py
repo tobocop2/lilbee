@@ -23,7 +23,7 @@ from lilbee.app.settings import (
 from lilbee.core import settings as persistent_settings
 from lilbee.core.config import cfg
 from lilbee.core.config.context import request_config_scope
-from lilbee.core.config.enums import LlmProvider
+from lilbee.core.config.enums import LlmProvider, SettingCaller
 from lilbee.providers.base import LLMProvider, ProviderError, ProviderErrorKind
 from lilbee.providers.factory import create_provider
 from lilbee.providers.fleet import provider as prov_mod
@@ -86,7 +86,9 @@ class _Server:
         def run() -> None:
             try:
                 with request_config_scope():
-                    self.results.append(apply_settings_update({"chat_model": model}))
+                    self.results.append(
+                        apply_settings_update({"chat_model": model}, caller=SettingCaller.HOST)
+                    )
             except Exception as exc:
                 self.errors.append(exc)
 
@@ -412,7 +414,7 @@ def test_a_settings_update_carries_the_notice_only_for_a_chat_model(
     services = MagicMock()
     services.provider.chat_write_refusal.return_value = _NOTICE
     monkeypatch.setattr("lilbee.app.services.peek_services", lambda: services)
-    result = apply_settings_update(update)
+    result = apply_settings_update(update, caller=SettingCaller.HOST)
     assert tuple(w for w in result.warnings if w == _NOTICE) == expected
 
 
@@ -423,7 +425,7 @@ def test_a_reset_of_the_chat_model_carries_the_notice(
     services = MagicMock()
     services.provider.chat_write_refusal.return_value = _NOTICE
     monkeypatch.setattr("lilbee.app.services.peek_services", lambda: services)
-    assert _NOTICE in reset_settings(["chat_model"]).warnings
+    assert _NOTICE in reset_settings(["chat_model"], caller=SettingCaller.HOST).warnings
 
 
 def test_a_settings_update_with_no_services_carries_no_notice(
@@ -431,7 +433,10 @@ def test_a_settings_update_with_no_services_carries_no_notice(
 ) -> None:
     monkeypatch.setattr(cfg, "data_root", tmp_path)
     monkeypatch.setattr("lilbee.app.services.peek_services", lambda: None)
-    assert apply_settings_update({"chat_model": _OTHER_CHAT_REF}).warnings == ()
+    assert (
+        apply_settings_update({"chat_model": _OTHER_CHAT_REF}, caller=SettingCaller.HOST).warnings
+        == ()
+    )
 
 
 @pytest.mark.parametrize(

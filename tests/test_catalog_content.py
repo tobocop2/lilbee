@@ -6,6 +6,7 @@ import pytest
 
 from lilbee.app.services import get_services
 from lilbee.catalog.content import is_safety_stripped
+from lilbee.core.config.enums import SettingCaller
 
 
 @pytest.mark.parametrize(
@@ -127,7 +128,7 @@ def test_flipping_the_opt_in_drops_the_memoized_picks(
     try:
         assert picks_mod.get_picks(hf_client=get_services().hf_client) == ()
         resolved_before = len(calls)
-        result = apply_settings_update({"include_uncensored": True})
+        result = apply_settings_update({"include_uncensored": True}, caller=SettingCaller.HOST)
         assert result.updated == ["include_uncensored"]
         assert picks_mod.get_picks(hf_client=get_services().hf_client) == ()
         assert len(calls) == resolved_before + 1
@@ -153,7 +154,7 @@ def test_an_unrelated_setting_keeps_the_memoized_picks(
     try:
         assert picks_mod.get_picks(hf_client=get_services().hf_client) == ()
         resolved_before = len(calls)
-        apply_settings_update({"top_k": 5})
+        apply_settings_update({"top_k": 5}, caller=SettingCaller.HOST)
         assert picks_mod.get_picks(hf_client=get_services().hf_client) == ()
         assert len(calls) == resolved_before
     finally:

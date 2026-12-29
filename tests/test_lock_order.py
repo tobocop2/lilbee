@@ -19,6 +19,7 @@ from lilbee.app.ingest import register_sources, remove_documents_durably
 from lilbee.app.settings import apply_settings_update
 from lilbee.core import settings
 from lilbee.core.config import cfg
+from lilbee.core.config.enums import SettingCaller
 from lilbee.data.ingest.pipeline import sync as pipeline_sync
 from lilbee.data.store import Store
 from lilbee.runtime.lock import (
@@ -328,7 +329,7 @@ def _reset_from_the_model_bar() -> None:
 
 
 def _reset_from_a_settings_change() -> None:
-    apply_settings_update({"llm_provider": "remote"})
+    apply_settings_update({"llm_provider": "remote"}, caller=SettingCaller.HOST)
 
 
 _RESETS = {"model bar": _reset_from_the_model_bar, "settings change": _reset_from_a_settings_change}
