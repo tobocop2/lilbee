@@ -11,6 +11,7 @@ from lilbee.catalog import runnable
 from lilbee.catalog.compat import candidates, lists
 from lilbee.catalog.hf_client import config_identifiers
 from lilbee.catalog.refs import model_format
+from lilbee.catalog.runnable import TASK_ROLE
 from lilbee.catalog.types import DeclaredArch, ModelFormat
 from lilbee.core import settings
 from lilbee.core.client_text import joined
@@ -21,6 +22,7 @@ from lilbee.providers.fleet.engines.base import EngineAdapter
 from lilbee.providers.fleet.engines.choice import (
     ADAPTERS,
     AUTO,
+    INSTALL_DEPENDENT_FORMATS,
     EngineAssignment,
     EngineChoice,
     EngineName,
@@ -28,16 +30,16 @@ from lilbee.providers.fleet.engines.choice import (
     NoEngineError,
     RoleEngine,
     choose_engine,
+    engines_loading,
     host_answer,
     installed_engines,
     outdated_engines,
     serving_engines,
-    unchosen_only_loader,
 )
 from lilbee.providers.folder_embed_width import read_folder_config
 from lilbee.providers.gguf_meta import read_gguf_metadata
 from lilbee.providers.model_ref import routes_to_native_model
-from lilbee.providers.roles import MODEL_FIELD_TO_ROLE, ROLE_REGISTRY, WorkerRole
+from lilbee.providers.roles import ROLE_REGISTRY, WorkerRole
 
 CHOICES_KEY = "engine_choices"
 _Name = TypeVar("_Name", bound=str)
@@ -89,17 +91,39 @@ def _installed_arch(config: Config, ref: str) -> DeclaredArch | None:
     return DeclaredArch(fmt, model_type=model_type, classes=classes)
 
 
-def _listing_engines(
-    config: Config, ref: str, installed: InstalledEngines, role: WorkerRole | None
-) -> frozenset[EngineName] | None:
-    """The installed engines that run here and list the architecture of *ref*; ``None`` if none."""
-    if len(installed) < _A_CHOICE:  # one engine or none leaves no default to choose between
+def _installed_role(config: Config, ref: str) -> WorkerRole | None:
+    """The role the installed model *ref* has, for a format whose default depends on it."""
+    if model_format(ref) not in INSTALL_DEPENDENT_FORMATS:
         return None
-    declared = _installed_arch(config, ref)
+    manifest = ModelRegistry(config.models_dir).get_manifest(ref)
+    task = manifest.task if manifest else None
+    return TASK_ROLE.get(task) if task else None
+
+
+def _listing_engines(
+    config: Config,
+    ref: str,
+    installed: InstalledEngines,
+    role: WorkerRole | None,
+    declared: DeclaredArch | None = None,
+) -> frozenset[EngineName] | None:
+    """The engines that run here and list the architecture of *ref*; ``None`` if none does.
+
+    *declared* is what a catalog row states. An install-dependent format also counts an
+    engine with no install, so it takes no default that does not list the model. Another
+    format counts installed engines only.
+    """
+    fmt = model_format(ref)
+    every = fmt in INSTALL_DEPENDENT_FORMATS
+    # One engine leaves no default to choose between, unless a missing engine may list the model.
+    if len(installed) < _A_CHOICE and not (every and engines_loading(fmt, installed)):
+        return None
+    if declared is None or not declared.stated:
+        declared = _installed_arch(config, ref)
     if declared is None or not declared.stated:
         return None
     host = runnable.session_host()
-    adapters = [adapter for name, adapter in ADAPTERS.items() if name in installed]
+    adapters = [adapter for name, adapter in ADAPTERS.items() if every or name in installed]
     names = frozenset(
         EngineName(adapter.name)
         for adapter in candidates(adapters, declared.format, role)
@@ -129,7 +153,11 @@ def listing_names(
 
 
 def _choice_for(
-    config: Config, ref: str, installed: InstalledEngines, role: WorkerRole | None = None
+    config: Config,
+    ref: str,
+    installed: InstalledEngines,
+    role: WorkerRole | None = None,
+    declared: DeclaredArch | None = None,
 ) -> EngineChoice:
     """The one rule for the engine of the model *ref* under *config*, for a run or a pull."""
     stored = _parse_choices(config.engine_choices)
@@ -141,7 +169,7 @@ def _choice_for(
         override=(stored or {}).get(ref),
         role=role,
         model=ref,
-        listed=_listing_engines(config, ref, installed, role),
+        listed=_listing_engines(config, ref, installed, role, declared),
         outdated=outdated_engines(installed),
     )
     if stored is None and role is not None:
@@ -165,24 +193,39 @@ def choices_with(raw: str | None, ref: str, name: str) -> str | None:
     return json.dumps(chosen, sort_keys=True) if chosen else None
 
 
+def default_engine(
+    config: Config,
+    ref: str,
+    role: WorkerRole | None,
+    installed: InstalledEngines,
+    declared: DeclaredArch | None = None,
+) -> EngineName | None:
+    """The engine ``auto`` gives the model *ref*, whatever choice is stored for it."""
+    unchosen = config.model_copy(
+        update={"engine_choices": choices_with(config.engine_choices, ref, AUTO)}
+    )
+    role = role or _installed_role(config, ref)
+    return _choice_for(unchosen, ref, installed, role, declared).name
+
+
 def engine_a_pick_saves(
     config: Config, ref: str, role: WorkerRole, declared: DeclaredArch | None = None
 ) -> EngineName | None:
-    """The engine a pick of *ref* for *role* stores: one for a model that no default runs.
+    """The engine a pick of *ref* for *role* stores, so a later install cannot move it.
 
-    ``None`` when a default runs it, the model is not a local one, or no installed engine
-    runs it on this computer. A stored choice is not read here: ``add_pick_choices`` does.
+    ``None`` when the model is not local, no installed engine runs it here, its default does
+    not depend on what is installed, or the default is the preferred engine. A stored choice
+    is not read here: ``add_pick_choices`` does.
     """
     if not ref or not routes_to_native_model(ref):
         return None
     installed = installed_engines()
     # Only config.toml says whether a choice is stored, so the loaded entry does not count.
-    unchosen = config.model_copy(
-        update={"engine_choices": choices_with(config.engine_choices, ref, AUTO)}
-    )
-    if _choice_for(unchosen, ref, installed, role).name is not None:
-        return None
+    default = default_engine(config, ref, role, installed, declared)
     fmt = model_format(ref)
+    if default is not None:
+        kept = str(default) != str(config.preferred_engine)
+        return default if kept and fmt in INSTALL_DEPENDENT_FORMATS else None
     serving = [
         name for name in serving_engines(fmt, role) if host_answer(name, runnable.session_host).ok
     ]
@@ -227,34 +270,6 @@ def add_pick_choices(config: Config, picks: Mapping[str, str]) -> settings.Write
     )
 
 
-def pick_refusal(field: str, ref: str, config: Config) -> str | None:
-    """Why the model *ref* cannot be picked for the role of *field* yet, or ``None``.
-
-    The only engine that loads the format is installed but no choice selects it, and ``auto``
-    never chooses it, so the role would run on no engine.
-    """
-    role = MODEL_FIELD_TO_ROLE.get(field)
-    if role is None or not ref:
-        return None
-    fmt = model_format(ref)
-    stored = _parse_choices(config.engine_choices) or {}
-    engine = unchosen_only_loader(
-        fmt=fmt,
-        host=runnable.session_host,
-        installed=installed_engines(),
-        preferred=str(config.preferred_engine),
-        override=stored.get(ref),
-        role=role,
-    )
-    if engine is None:
-        return None
-    return (
-        f"Engine {engine} is the only engine that loads the {fmt} format of {ref}, "
-        f"and auto never chooses it. Run lilbee engine prefer {engine}, "
-        f"then choose the {role} model again."
-    )
-
-
 def resolve_engines(config: Config) -> EngineAssignment:
     """Ask the rule once for the model of each role, all from one read of the installed engines."""
     installed = installed_engines()
@@ -287,7 +302,8 @@ def engine_for_format(
 
 def engine_for_ref(ref: str, config: Config) -> EngineAdapter:
     """The adapter for the model *ref* under *config*: the same choice a run makes."""
-    return ADAPTERS[_choice_for(config, ref, installed_engines()).require()]
+    installed = installed_engines()
+    return ADAPTERS[_choice_for(config, ref, installed, _installed_role(config, ref)).require()]
 
 
 def engine_for_role(role: WorkerRole, ref: str, config: Config) -> EngineAdapter:

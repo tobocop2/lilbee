@@ -160,7 +160,7 @@ choice was not saved.
 
 A pull of a model in a format other than GGUF needs no engine. The download
 finishes and lilbee records the model as installed. The engine is needed when
-the model loads or when you assign it to a role. If no engine is chosen for the
+the model loads or when you assign it to a role. If no engine can run the
 format, the pull prints a warning after the download. For the reference
 `org/repo#openvino`, with no installed engine that loads it:
 
@@ -168,8 +168,8 @@ format, the pull prints a warning after the download. For the reference
 Warning: No installed engine loads the openvino format of org/repo#openvino. Run lilbee engine list to see the installed engines.
 ```
 
-If an installed engine loads the format but is not chosen, the warning names
-`lilbee engine prefer`. `lilbee use-embedder` prints the same warning after it
+If an installed engine loads a `gguf` or `mlx` model but is not a default, the warning
+names `lilbee engine prefer`. `lilbee use-embedder` prints the same warning after it
 downloads the model.
 
 Until an engine loads it, the model does not appear in the chat model pickers.

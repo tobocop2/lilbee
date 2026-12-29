@@ -21,22 +21,25 @@ These pages explain the engines:
 |---|---|---|---|---|---|---|
 | `llama.cpp` | `gguf` | chat, embed, rerank, vision | CPU, NVIDIA (CUDA), AMD (ROCm on Linux), AMD and Intel graphics (Vulkan), Apple Silicon (Metal) | bundled; a pack installs on first use | yes | It is the default. It serves all four roles on every kind of hardware. Recorded runs cover the CPU, the NVIDIA GPU, the Vulkan GPU, the Apple GPU and Windows. The AMD GPU is not recorded. |
 | `ik_llama.cpp` | `gguf` | chat, embed | Linux x86_64: CPU, and NVIDIA (CUDA) | pack | no, opt-in | It is a variant of llama.cpp for GGUF chat and embed. lilbee has no recorded reason to prefer it over llama.cpp. Recorded runs cover the CPU, compared against llama.cpp, and an NVIDIA L4. |
-| `mistral.rs` | `gguf`, `safetensors` | chat, embed, vision | Linux x86_64: CPU, and NVIDIA (CUDA); Windows x86_64: CPU; macOS 15 on Apple Silicon: Metal | pack | no, opt-in | It loads `safetensors` models, so embed and vision run from the original weights. Recorded runs cover Linux and Windows CPUs, NVIDIA cards from an A100 to an RTX 5090, and the Apple GPU. |
-| `tei` | `safetensors` | embed, rerank | Linux x86_64: CPU, and NVIDIA (CUDA); macOS on Apple Silicon: Metal | pack | no, opt-in | It serves embed and rerank from `safetensors` models. Recorded runs cover the CPU, NVIDIA cards from a T4 to a B200 (including sm120), and the Apple GPU. |
+| `mistral.rs` | `gguf`, `safetensors` | chat, embed, vision | Linux x86_64: CPU, and NVIDIA (CUDA); Windows x86_64: CPU; macOS 15 on Apple Silicon: Metal | pack | for `safetensors` models; `gguf` is opt-in | It loads `safetensors` models, so embed and vision run from the original weights. Recorded runs cover Linux and Windows CPUs, NVIDIA cards from an A100 to an RTX 5090, and the Apple GPU. |
+| `tei` | `safetensors` | embed, rerank | Linux x86_64: CPU, and NVIDIA (CUDA); macOS on Apple Silicon: Metal | pack | for `safetensors` models, when `mistral.rs` is not installed, does not serve the role or does not list the architecture | It serves embed and rerank from `safetensors` models. Recorded runs cover the CPU, NVIDIA cards from a T4 to a B200 (including sm120), and the Apple GPU. |
 | `mlx` | `mlx` | chat, embed, rerank | Apple Silicon, macOS 14 or newer | pack | yes, for `mlx` models on Apple Silicon | It is native on Apple Silicon. It is the default there for `mlx` models when installed, and GGUF models stay on llama.cpp. Recorded runs cover an Apple M3 Pro and macOS 15. |
 | `openvino` | `gguf` | chat | Linux x86_64 with an Intel GPU or an Intel NPU | pack | no, opt-in | It runs GGUF chat on an Intel GPU or an Intel NPU. Recorded runs are one chat request on the Intel CPU and one on the Intel integrated graphics; the CPU device runs only on a computer with an Intel GPU or an Intel NPU. When the engine is installed, its own device list decides: a list with no Intel GPU and no Intel NPU refuses the engine. The Intel Arc graphics and the Intel NPU are not recorded. |
-| `ovms` | `openvino` | chat, embed, rerank, vision | Linux x86_64 and Windows x86_64: CPU, Intel GPU, Intel NPU | pack | no, opt-in | It is the one engine that offers embed and rerank on the Intel NPU. Recorded runs cover all four roles on the Intel CPU on Linux and on Windows. The Intel integrated graphics, the Intel Arc graphics and the Intel NPU are not recorded. On Windows, the Intel integrated graphics on Windows, the Intel Arc graphics on Windows and the Intel NPU on Windows are not recorded. |
-| `lemonade` | `xdna`, `gguf` | chat, embed | AMD XDNA2 NPU on Linux or Windows x86_64; a GPU or the CPU on Linux x86_64 with no XDNA2 NPU | pack | no, opt-in | It runs chat and embed on an AMD XDNA2 NPU, or GGUF models on a computer with no XDNA2 NPU. The AMD XDNA2 NPU is not recorded, because no machine has run it. |
+| `ovms` | `openvino` | chat, embed, rerank, vision | Linux x86_64 and Windows x86_64: CPU, Intel GPU, Intel NPU | pack | for `openvino` models | It is the one engine that offers embed and rerank on the Intel NPU. Recorded runs cover all four roles on the Intel CPU on Linux and on Windows. The Intel integrated graphics, the Intel Arc graphics and the Intel NPU are not recorded. On Windows, the Intel integrated graphics on Windows, the Intel Arc graphics on Windows and the Intel NPU on Windows are not recorded. |
+| `lemonade` | `xdna`, `gguf` | chat, embed | AMD XDNA2 NPU on Linux or Windows x86_64; a GPU or the CPU on Linux x86_64 with no XDNA2 NPU | pack | for `xdna` models; `gguf` is opt-in | It runs chat and embed on an AMD XDNA2 NPU, or GGUF models on a computer with no XDNA2 NPU. The AMD XDNA2 NPU is not recorded, because no machine has run it. |
 
 The recorded results check the output of an engine, not its speed. The table makes no
 claim about speed.
 
-`auto` chooses only `llama.cpp` and `mlx`. Every other engine is opt-in: it runs only
-when you choose it with `lilbee engine use` or `lilbee engine prefer`. See [How auto
-chooses an engine](auto.md).
+For `gguf` and `mlx` models, `auto` chooses only `llama.cpp` and `mlx`: every other
+engine runs them only when you choose it with `lilbee engine use` or `lilbee engine
+prefer`. For `safetensors`, `openvino` and `xdna` models, `auto` chooses the first
+installed engine that fits. See [How auto chooses an engine](auto.md).
 
-If no default engine runs a model that you pick, lilbee saves an installed engine for that
-model. In the app, a pick asks to download a missing engine first.
+A pick of a `safetensors`, `openvino` or `xdna` model saves its engine, so a later
+install does not move the model. If that engine is your preferred engine, the pick saves
+nothing and the model follows the preference. In the app, a pick asks to download a
+missing engine first.
 
 `lilbee engine list` shows only the engines that this computer can run.
 
@@ -125,8 +128,8 @@ Lemonade serves chat and embed models. It does not serve rerank or a separate vi
 On an AMD XDNA2 NPU it runs `xdna` models through its `flm` recipe. lilbee has no recorded
 run of Lemonade on an NPU. On a Linux x86_64 computer with no XDNA2 NPU, it runs the GGUF
 models that lilbee already downloaded, on the GPU or the CPU, through its `llamacpp` recipe.
-A chat model with a projector also reads images. Choose `lemonade` by name: `auto` never
-chooses it. lilbee cannot read the NPU list on Windows, so a Windows computer gets `xdna`
+A chat model with a projector also reads images. For `gguf` models, choose `lemonade` by
+name. For `xdna` models, `auto` chooses it when it is installed. lilbee cannot read the NPU list on Windows, so a Windows computer gets `xdna`
 models only. To install it, run `lilbee engine install lemonade`. See [Install an
 engine](install.md#install-an-engine). To use a Lemonade that you installed, see [Engines you
 install yourself](install.md#engines-you-install-yourself).
@@ -142,7 +145,7 @@ NPU engines and NPU servers are experimental. lilbee has no recorded run on NPU
 hardware. For an engine with a device that has no record, such as an NPU engine
 (Lemonade, OpenVINO or OpenVINO Model Server), `lilbee engine list` ends the line with
 ", experimental: not run on" and the device names, for example ", experimental: not run
-on Intel Arc graphics and Intel NPU". `auto` never chooses an experimental engine,
-except llama.cpp. GenieX and FastFlowLM are servers and do not appear in
+on Intel Arc graphics and Intel NPU". For `gguf` and `mlx` models, `auto` never
+chooses an experimental engine, except llama.cpp. GenieX and FastFlowLM are servers and do not appear in
 `lilbee engine list`. The tests use fixtures and fake servers. If you run lilbee on an
 NPU, report the result in the [GitHub issues](https://github.com/tobocop2/lilbee/issues).

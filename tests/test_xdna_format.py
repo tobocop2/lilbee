@@ -301,8 +301,6 @@ class TestInstalledList:
             "installed_engines",
             lambda: {EngineName.LEMONADE: frozenset({ModelFormat.XDNA})},
         )
-        assert _best_installed_local_ref(ModelTask.CHAT) is None
-        monkeypatch.setattr(cfg, "engine_choices", f'{{"{self.REF}": "lemonade"}}')
         assert _best_installed_local_ref(ModelTask.CHAT) == self.REF
 
     def test_removing_a_listed_tag_reports_no_freed_bytes(

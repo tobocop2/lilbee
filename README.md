@@ -237,7 +237,7 @@ Search returns pieces that make sense on their own, not fragments cut through an
 
 ### Several engines
 
-lilbee runs on eight engines. It used to run only on llama.cpp. llama.cpp is still the default. Apple Silicon uses `mlx` for `mlx` models when it is installed, and GGUF models stay on llama.cpp. The other engines are opt-in: `ik_llama.cpp`, `mistral.rs`, `tei`, `openvino`, `ovms` and `lemonade`. Run `lilbee engine list` to see the engines that your computer can run. Run `lilbee engine install <engine>` to add one, and `lilbee engine use` to choose one for a model. [The engine table](docs/engines/README.md) gives the hardware, the roles, the install mode and the reason to choose each engine.
+lilbee runs on eight engines. It used to run only on llama.cpp. llama.cpp is still the default. Apple Silicon uses `mlx` for `mlx` models when it is installed, and GGUF models stay on llama.cpp. SafeTensors, OpenVINO and XDNA models run on the first installed engine that can load them: `mistral.rs`, `tei`, `ovms` or `lemonade`. `ik_llama.cpp` and `openvino` are opt-in, and so are `mistral.rs` and `lemonade` for GGUF models. Run `lilbee engine list` to see the engines that your computer can run. Run `lilbee engine install <engine>` to add one, and `lilbee engine use` to choose one for a model. [The engine table](docs/engines/README.md) gives the hardware, the roles, the install mode and the reason to choose each engine.
 
 ### Tested GPUs and backends
 

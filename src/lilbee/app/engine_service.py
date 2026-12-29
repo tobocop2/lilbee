@@ -17,6 +17,7 @@ from lilbee.app.engine_choice import (
     CHOICES_KEY,
     add_pick_choices,
     choices_with,
+    default_engine,
     engine_a_pick_saves,
     engine_for_format,
     listing_names,
@@ -739,10 +740,18 @@ def read_engines() -> EngineReads:
     return EngineReads(installed, _host_runnable(installed), backends, notes)
 
 
-def _auto_now(model: str, reads: EngineReads) -> str | None:
+def _auto_now(
+    model: str,
+    reads: EngineReads,
+    role: WorkerRole | None = None,
+    declared: DeclaredArch | None = None,
+) -> str | None:
     """The engine that ``auto`` picks for *model* now, or None when no engine loads it."""
+    fmt = model_format(model)
+    if fmt in choice.INSTALL_DEPENDENT_FORMATS:
+        return default_engine(cfg, model, role, reads.installed, declared)
     try:
-        return engine_for_format(model_format(model), cfg, reads.installed).name
+        return engine_for_format(fmt, cfg, reads.installed).name
     except choice.NoEngineError:
         return None
 
@@ -790,7 +799,7 @@ def engine_options(
     """
     fmt = model_format(model)
     reads = reads or read_engines()
-    auto_now = _auto_now(model, reads)
+    auto_now = _auto_now(model, reads, role)
     if role is not None and auto_now is not None and not choice.offers_role(auto_now, role, fmt):
         auto_now = None
     rows = [EngineOption(AUTO, auto_now=auto_now)]
@@ -831,8 +840,11 @@ def format_engine(
     With *role*, only an engine that serves the role counts. An engine that lists the
     architecture of the model wins over one that does not.
     """
+    reads = reads or read_engines()
     auto, *options = engine_options(ref, reads)
     auto_now = auto.auto_now
+    if model_format(ref) in choice.INSTALL_DEPENDENT_FORMATS:
+        auto_now = _auto_now(ref, reads, role, declared)
     if role is not None:
         serving = choice.serving_engines(model_format(ref), role)
         options = [o for o in options if o.name in serving]
@@ -880,7 +892,7 @@ def pull_declared(model: CatalogModel) -> DeclaredArch:
 
 
 def save_pick(ref: str, role: WorkerRole, declared: DeclaredArch | None = None) -> None:
-    """Store the engine that a pick of *ref* needs when no default engine runs it.
+    """Store the engine that a pick of *ref* keeps.
 
     Raises ``EngineNotSavedError`` or ``EngineNotAppliedError``.
     """

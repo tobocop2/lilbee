@@ -512,7 +512,7 @@ lilbee engine install <engine>
 The [engine guide](engines/README.md) has the details:
 
 - [The engines](engines/README.md): what each engine is, the hardware it serves,
-  and which engines are opt-in.
+  and which engines `auto` chooses.
 - [How auto chooses an engine](engines/auto.md): the choice for each role and each
   kind of hardware.
 - [Choose the engine of a model](engines/choose.md): the CLI, the TUI, REST and MCP.

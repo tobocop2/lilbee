@@ -48,6 +48,10 @@ from lilbee.providers.roles import WorkerRole
 log = logging.getLogger(__name__)
 
 AUTO = "auto"
+# The formats whose default engine depends on which engines are installed.
+INSTALL_DEPENDENT_FORMATS = frozenset(
+    {ModelFormat.SAFETENSORS, ModelFormat.OPENVINO, ModelFormat.XDNA}
+)
 # The command that shows the installed engines.
 LIST_HINT = "Run lilbee engine list to see the installed engines."
 
@@ -206,10 +210,14 @@ def _is_apple_silicon(caps: HostCaps) -> bool:
 def _default(
     fmt: ModelFormat, host: HostSource, installed: InstalledEngines, role: WorkerRole | None
 ) -> EngineName | None:
-    """The first engine in the host's order that is installed, loads *fmt* and serves *role*.
+    """The default engine of *fmt* for *role* among *installed*, or ``None``.
 
-    An experimental engine is never chosen here; the bundled llama.cpp is exempt.
+    An install-dependent format takes the first fitting engine in ``EngineName`` order.
+    Another format takes the host's order, where only llama.cpp may be experimental.
     """
+    if fmt in INSTALL_DEPENDENT_FORMATS:
+        fitting = _candidates(fmt, installed, role, host)
+        return next((e for e in EngineName if e in fitting), None)
     order: list[EngineName] = []
     if EngineName.MLX in installed and _is_apple_silicon(host()):
         order.append(EngineName.MLX)
@@ -252,9 +260,10 @@ def _eligible(
 def _skips_preference(
     request: tuple[str, NoticeKind], installed: InstalledEngines, eligible: InstalledEngines
 ) -> bool:
-    """True when the preference names an installed engine that does not list the model."""
+    """True when the preference does not list the model and another installed engine does."""
     name, kind = request
-    return kind is NoticeKind.PREFERRED_UNUSABLE and name in installed and name not in eligible
+    skips = kind is NoticeKind.PREFERRED_UNUSABLE and name in installed and name not in eligible
+    return skips and bool(eligible)
 
 
 def _telling_the_skip(
@@ -354,6 +363,7 @@ def _by_default(
     model: str | None,
     of_model: str,
     outdated: Collection[EngineName],
+    missing_listers: Sequence[EngineName] = (),
 ) -> EngineChoice:
     """The host default with no notice, or no engine and the notice that says why."""
     default = _default(fmt, host, installed, role)
@@ -363,6 +373,12 @@ def _by_default(
     if candidates:
         text = f"No engine is chosen by default for the {fmt} format{of_model}. "
         text += _choose_hint(candidates, role, model)
+    elif missing_listers:
+        text = (
+            f"No installed engine loads the architecture{of_model}. "
+            f"{' or '.join(missing_listers)} loads it. "
+            f"{install_advice(ADAPTERS[missing_listers[0]], host())}"
+        )
     elif role is not None and (missing := _servers_to_install(fmt, installed, role)):
         text = joined(
             f"No installed engine serves the {fmt} format{of_model} for {role.value}. "
@@ -404,12 +420,13 @@ def choose_engine(
     """Pick the engine for *fmt*: the override, else the preference, else the host default.
 
     The result never names an engine that cannot load *fmt* or that the host
-    refuses. A request that is unusable gives the host default, with a notice
+    refuses. A request that is unusable gives the default, with a notice
     that holds the reason. An override that is installed but cannot load *fmt*
     gives no engine. A notice names *model* when given. It names *role* only when the
-    cause is specific to that role. *listed* holds the installed engines that list the
-    model's architecture; only they are defaults, and a preference for another is skipped.
-    ``None`` means no installed engine is known to list it, so every one stays eligible.
+    cause is specific to that role. *listed* holds the engines that list the model's
+    architecture; only the installed ones are defaults, and a preference for another is
+    skipped when there is one. ``None`` means no engine is known to list it, so every
+    installed one stays eligible.
     *outdated* holds the engines with a build that is not the pin; a notice names the
     install command for them.
     """
@@ -417,9 +434,11 @@ def choose_engine(
     of_model = f" of {model}" if model else ""
     eligible = _eligible(installed, listed)
     if request is None or _skips_preference(request, installed, eligible):
-        return _telling_the_skip(
-            request, _by_default(fmt, host, eligible, role, model, of_model, outdated), of_model
+        missing = [n for n in EngineName if listed and n in listed and n not in installed]
+        by_default = _by_default(
+            fmt, host, eligible, role, model, of_model, outdated, [] if eligible else missing
         )
+        return _telling_the_skip(request, by_default, of_model)
     name, kind = request
     loads = name in engines_loading(fmt, installed)
     # A gated role is served only for a choice made for that role; a preference skips it.
@@ -465,29 +484,6 @@ def choose_engine(
         # A preference that skips a role leaves it on the next engine without a notice.
         return EngineChoice(default, None)
     return EngineChoice(default, joined(reason, f" Using {default}.", hint))
-
-
-def unchosen_only_loader(
-    *,
-    fmt: ModelFormat,
-    host: HostSource,
-    installed: InstalledEngines,
-    preferred: str,
-    override: str | None,
-    role: WorkerRole,
-) -> EngineName | None:
-    """The only shipped engine that loads *fmt*, when it can run the role here but none is chosen.
-
-    ``None`` when another engine loads *fmt*, when the engine is not installed or cannot run
-    here, or when a choice or a default already gives the role an engine.
-    """
-    loaders = [name for name, adapter in ADAPTERS.items() if fmt in adapter.formats]
-    if len(loaders) != 1 or loaders[0] not in _candidates(fmt, installed, role, host):
-        return None
-    chosen = choose_engine(
-        fmt=fmt, host=host, installed=installed, preferred=preferred, override=override, role=role
-    )
-    return loaders[0] if chosen.name is None else None
 
 
 def installed_engines() -> InstalledEngines:

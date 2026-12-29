@@ -278,17 +278,8 @@ def _skip_reason(
             ModelFormat.OPENVINO,
             _LLAMA_ONLY,
             {},
-            [_INSTALL_OVMS, _use("embed", _OPENVINO_REF, "ovms")],
+            [_INSTALL_OVMS],
             id="embed-engine-missing-none-chosen",
-        ),
-        pytest.param(
-            WorkerRole.EMBED,
-            _OPENVINO_REF,
-            ModelFormat.OPENVINO,
-            _ENGINES,
-            {},
-            [_use("embed", _OPENVINO_REF, "ovms")],
-            id="embed-engine-not-chosen",
         ),
         pytest.param(
             WorkerRole.EMBED,
@@ -314,7 +305,7 @@ def _skip_reason(
             ModelFormat.OPENVINO,
             _LLAMA_ONLY,
             {},
-            [_INSTALL_OVMS, _use("chat", _OPENVINO_REF, "ovms")],
+            [_INSTALL_OVMS],
             id="chat-engine-missing",
         ),
         pytest.param(
@@ -323,10 +314,7 @@ def _skip_reason(
             ModelFormat.SAFETENSORS,
             _WITH_TEI,
             {},
-            [
-                "lilbee engine install mistral.rs",
-                _use("chat", _SAFETENSORS_REF, "mistral.rs"),
-            ],
+            ["lilbee engine install mistral.rs"],
             id="chat-engine-serves-another-role",
         ),
         pytest.param(
@@ -337,15 +325,6 @@ def _skip_reason(
             {_SAFETENSORS_REF: EngineName.TEI},
             ["lilbee engine install tei"],
             id="the-stored-engine-of-several",
-        ),
-        pytest.param(
-            WorkerRole.EMBED,
-            _SAFETENSORS_REF,
-            ModelFormat.SAFETENSORS,
-            _WITH_TEI,
-            {},
-            [_use("embed", _SAFETENSORS_REF, "tei")],
-            id="the-installed-engine-of-several",
         ),
     ],
 )
