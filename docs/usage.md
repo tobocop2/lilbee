@@ -1510,8 +1510,8 @@ or empty value for these three variables and uses the default folder.
 
 Run `lilbee init` to create a `.lilbee/` directory in your project. It
 contains `documents/` (your indexed files), `data/` (the search index), a
-`.gitignore` that excludes derived data, and a commented `.lilbeeignore` to
-fill in.
+`.gitignore` that excludes `data/` and `exports/`, and a commented
+`.lilbeeignore` to fill in.
 
 ## Config file
 

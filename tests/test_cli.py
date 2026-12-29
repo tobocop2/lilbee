@@ -3554,7 +3554,7 @@ class TestInit:
         assert root.is_dir()
         assert (root / "documents").is_dir()
         assert (root / "data").is_dir()
-        assert (root / ".gitignore").read_text() == "data/\n"
+        assert (root / ".gitignore").read_text(encoding="utf-8") == "data/\nexports/\n"
         assert "Initialized" in result.output
 
     def test_init_already_exists(self, tmp_path):

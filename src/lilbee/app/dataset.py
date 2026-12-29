@@ -10,6 +10,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
+from lilbee.app.local_root import EXPORTS_DIRNAME, refresh_gitignore
 from lilbee.app.services import get_services
 from lilbee.core.client_text import ClientFacing, for_client
 from lilbee.core.config import active_config
@@ -32,9 +33,6 @@ from lilbee.runtime.cancellation import CancelSignal
 from lilbee.runtime.exit_removals import exit_removals
 from lilbee.runtime.lock import sync_running
 from lilbee.runtime.progress import DetailedProgressCallback, noop_callback
-
-# The folder in the data root that holds the exports a tool call writes.
-EXPORTS_DIRNAME = "exports"
 
 
 class DatasetError(ClientFacing, Exception):
@@ -155,6 +153,7 @@ def export_to_new_file(
     if _leads_elsewhere(folder):
         raise DatasetError(f"The exports folder is a link: {folder}. Replace it with a folder.")
     stream = _build_validated(source)
+    refresh_gitignore(active_config().data_root)
     with _new_file(folder / name) as target:
         return _write_stream(stream, target, fmt, cancel)
 

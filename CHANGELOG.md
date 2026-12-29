@@ -126,6 +126,8 @@ A session id now names a saved session only. A very long id gets the answer for 
 
 Over MCP, a dataset export now takes a new file name, and the file goes to the `exports` folder of the data folder. The result holds the full path. The `lilbee export` command and `/export` still write to any path.
 
+The `.gitignore` in a project's `.lilbee` folder now leaves out `exports/` too, so git no longer lists the text of your documents. An existing `.gitignore` that you did not change gets the new line at the next `lilbee init`, `lilbee_init` or export over MCP. One that you changed stays as it is. A read-only one also stays, with a warning in the log.
+
 When an export fails on Windows, the error now shows the path as you write it. Before, each backslash in it was doubled.
 
 The engines that lilbee starts on your computer now ask for a key. lilbee makes a new key each time it starts them and sends it by itself, so you set nothing. mistral.rs and the model server that Lemonade starts do not ask for the key.

@@ -39,6 +39,7 @@ from lilbee.app.analyze import (
     tip_state,
 )
 from lilbee.app.config_follow import ConfigFileFollower
+from lilbee.app.local_root import create_local_root, refresh_gitignore
 from lilbee.app.memory import (
     MEMORY_DISABLED_HINT,
     forget,
@@ -903,12 +904,11 @@ def init(path: str = "") -> dict[str, Any]:
     base = canonical_data_root(path) if path else canonical_data_root(Path.cwd())
     root = base / LOCAL_ROOT_DIRNAME
 
-    created = False
-    if not root.is_dir():
-        (root / "documents").mkdir(parents=True)
-        (root / "data").mkdir(parents=True)
-        (root / ".gitignore").write_text("data/\n", encoding="utf-8")
-        created = True
+    created = not root.is_dir()
+    if created:
+        create_local_root(root)
+    else:
+        refresh_gitignore(root)
 
     # Switch MCP session to this project's KB. Overlay any persisted
     # config.toml so per-vault model / generation settings take effect,
