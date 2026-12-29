@@ -76,6 +76,18 @@ SMALL_DISK_TOKEN = "{small_disk}"
 # In a key of a TUI step: the corpus folder.
 CORPUS_TOKEN = "{corpus}"
 SMALL_DISK_MAX_FREE = 300 * 1024 * 1024
+# Each one changes the colour or the width of the text that a command writes to a pipe.
+OUTPUT_STYLE_ENV = frozenset(
+    {
+        NO_COLOR,
+        "COLUMNS",
+        "FORCE_COLOR",
+        "GITHUB_ACTIONS",
+        "PY_COLORS",
+        "TERMINAL_WIDTH",
+        "TTY_COMPATIBLE",
+    }
+)
 TUI_ENV_KEYS = (
     "PATH",
     "HOME",
@@ -329,9 +341,10 @@ def _poll(watch: Watch) -> str:
 def process_env(data: Path) -> dict[str, str]:
     """The environment of a CLI process: the parent's, with the data folder.
 
-    NO_COLOR stays unset: the TUI crashes at start with it (#2084).
+    No variable of OUTPUT_STYLE_ENV reaches a command from the parent, so its text is plain on
+    every machine.
     """
-    kept = {key: value for key, value in os.environ.items() if key != NO_COLOR}
+    kept = {key: value for key, value in os.environ.items() if key not in OUTPUT_STYLE_ENV}
     return {**kept, DATA_ENV: str(data)}
 
 

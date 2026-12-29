@@ -698,6 +698,46 @@ def test_the_cli_environment_drops_no_color(
     assert env["LILBEE_DATA"] == str(tmp_path)
 
 
+OPTION_ERROR = "Cannot use --global with --data-dir"
+FAILS_WITH_AN_OPTION_ERROR = f"""
+import typer
+app = typer.Typer()
+@app.command()
+def main() -> None:
+    raise typer.BadParameter({OPTION_ERROR!r})
+app()
+"""
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("COLUMNS", "30"),
+        ("FORCE_COLOR", "1"),
+        ("GITHUB_ACTIONS", "true"),
+        ("PY_COLORS", "1"),
+        ("TERMINAL_WIDTH", "30"),
+        ("TTY_COMPATIBLE", "1"),
+    ],
+)
+def test_a_command_writes_the_same_plain_error_on_every_machine(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str, value: str
+) -> None:
+    for variable in driver.OUTPUT_STYLE_ENV:
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setenv(name, value)
+    install = Install(Target.SOURCE, Path(sys.executable))
+    command = ("-c", FAILS_WITH_AN_OPTION_ERROR)
+    done = Cli(install, tmp_path, {}).run(command)
+    assert done.rc == 2
+    assert OPTION_ERROR in done.stderr
+    # A value that the scenario itself sets still reaches the command.
+    styled = Cli(install, tmp_path, {name: value}).run(command)
+    assert styled.rc == 2
+    assert OPTION_ERROR not in styled.stderr
+
+
 def test_the_tui_environment_holds_only_what_it_needs(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
