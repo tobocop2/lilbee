@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import time
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from importlib.metadata import entry_points
 
 import pytest
@@ -428,6 +429,39 @@ def test_a_summary_that_turns_live_when_joined_is_one_code_span() -> None:
 )
 def test_a_plain_name_is_not_rewritten(name: str) -> None:
     assert clean_value(name) == name
+
+
+def test_a_paragraph_of_a_hundred_links_is_shown_as_written() -> None:
+    card = " ".join(f"[model {i}](https://example.org/{i})" for i in range(100))
+    assert clean_card(card) == card
+    assert bound_blocks(card) == (card, False)
+
+
+# Processor seconds; the link search of an old parser takes minutes on these.
+_SEARCH_SECONDS = 20
+
+
+@pytest.mark.parametrize(
+    "clean",
+    [clean_card, clean_line, clean_value, bound_blocks],
+    ids=["card", "line", "value", "bound"],
+)
+@pytest.mark.parametrize(
+    "text",
+    [
+        "www.a.com " * 10_000,
+        "a@b.co " * 14_000,
+        "@ " + '"a' * 50_000,
+        "www." + "xn--a." * 24 + "com_",
+    ],
+    ids=["www", "mail", "quotes", "punycode"],
+)
+def test_text_that_is_slow_to_search_for_links_is_cleaned_in_time(
+    clean: Callable[[str], object], text: str
+) -> None:
+    start = time.process_time()
+    clean(text)
+    assert time.process_time() - start < _SEARCH_SECONDS
 
 
 @settings(max_examples=500, deadline=None)
