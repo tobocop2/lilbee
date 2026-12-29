@@ -31,7 +31,21 @@ screen_contains = ["Filter memories...", "No memories stored. Use /remember to a
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["Tab", "literal:/", "literal:zzz"]
+keys = ["Tab"]
+no_effect = "The focus is drawn only in colour."
+[scenario.steps.expect]
+screen_contains = ["Filter memories..."]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/"]
+until_gone = "q Back"
+[scenario.steps.expect]
+screen_contains = ["Filter memories..."]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:zzz"]
 wait_for = "zzz"
 [scenario.steps.expect]
 screen_contains = ["zzz"]

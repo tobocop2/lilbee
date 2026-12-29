@@ -66,7 +66,14 @@ screen_contains = ["foxtrot"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["Escape", "g"]
+keys = ["Escape"]
+wait_for = "NORMAL"
+[scenario.steps.expect]
+screen_contains = ["foxtrot"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["g"]
 wait_for = "alpha"
 [scenario.steps.expect]
 screen_contains = ["alpha"]
@@ -97,8 +104,23 @@ screen_contains = ["foxtrot"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["C-u", "C-u", "C-u"]
+keys = ["C-u"]
+wait_for = "delta"
+[scenario.steps.expect]
+screen_contains = ["delta"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-u"]
 until_gone = "foxtrot"
+[scenario.steps.expect]
+screen_contains = ["delta"]
+screen_not_contains = ["foxtrot"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-u"]
+wait_for = "charlie"
 [scenario.steps.expect]
 screen_contains = ["scripted chat server: not a wiki page prompt"]
 screen_not_contains = ["foxtrot"]
@@ -112,11 +134,24 @@ screen_contains = ["foxtrot"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["g", "j", "j", "j", "j", "j", "j"]
+keys = ["g"]
+wait_for = "alpha"
 until_gone = "foxtrot"
 [scenario.steps.expect]
+screen_contains = ["alpha"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["j", "j", "j", "j", "j", "j"]
+until_gone = "alpha"
+[scenario.steps.expect]
 screen_contains = ["scripted chat server: not a wiki page prompt"]
-screen_not_contains = ["alpha"]
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "scripted chat server: not a wiki page prompt"
+[scenario.steps.expect]
+screen_not_contains = ["alpha", "foxtrot"]
 
 [[scenario.steps]]
 kind = "tui"

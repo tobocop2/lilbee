@@ -577,23 +577,15 @@ def test_the_first_screen_that_shows_the_evidence_is_judged_once() -> None:
     assert driver.screen_problems(step, screen) == ["screen lacks 'right'"]
 
 
-@pytest.mark.parametrize(
-    "between",
-    [
-        pytest.param("saved right filter", id="a-forbidden-text"),
-        pytest.param("saved", id="a-missing-text"),
-    ],
-)
-def test_the_screen_between_two_keys_is_not_judged(between: str) -> None:
+def test_the_screen_between_two_keys_is_not_judged() -> None:
     step = Step(
         kind=StepKind.TUI,
         keys=("o", "r"),
         wait_for="saved",
         screen_contains=("right",),
-        screen_not_contains=("filter",),
         timeout=10,
     )
-    terminal = FrameTerminal(*[between] * 4, "saved right")
+    terminal = FrameTerminal(*["saved"] * 4, "saved right")
     assert _judged(terminal, step, "menu") == ("saved right", [])
 
 

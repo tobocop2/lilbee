@@ -187,6 +187,11 @@ keys = ["Right", "Right", "Enter"]
 wait_for = "INSERT"
 [scenario.steps.expect]
 screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "INSERT"
+[scenario.steps.expect]
 screen_not_contains = ["Recommendation: Default"]
 
 [[scenario.steps]]
@@ -202,4 +207,9 @@ keys = ["Left", "Enter"]
 wait_for = "Filter conversations"
 [scenario.steps.expect]
 screen_contains = ["Filter conversations", "Lighthouse keeper"]
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Filter conversations"
+[scenario.steps.expect]
 screen_not_contains = ["Recommendation: Default"]

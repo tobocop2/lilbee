@@ -32,6 +32,11 @@ keys = ["literal:/status", "Enter"]
 wait_for = "Configuration"
 [scenario.steps.expect]
 screen_contains = ["Configuration", "Chat model    lm_studio/scripted-writer"]
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Configuration"
+[scenario.steps.expect]
 screen_not_contains = ["Storage"]
 
 [[scenario.steps]]

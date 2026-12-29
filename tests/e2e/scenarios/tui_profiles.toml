@@ -55,6 +55,11 @@ keys = ["Tab", "Tab", "Right", "Enter"]
 until_gone = "Save as a new profile"
 [scenario.steps.expect]
 screen_contains = ["Save as new profile", "Profile   Default"]
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Save as new profile"
+[scenario.steps.expect]
 screen_not_contains = ["Save as a new profile"]
 
 [[scenario.steps]]
@@ -70,6 +75,11 @@ keys = ["Tab", "Tab", "Right", "Left", "Right", "Enter"]
 until_gone = "Save as a new profile"
 [scenario.steps.expect]
 screen_contains = ["Save as new profile", "Profile   Default"]
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Save as new profile"
+[scenario.steps.expect]
 screen_not_contains = ["Save as a new profile"]
 
 [[scenario]]
@@ -139,6 +149,11 @@ keys = ["Right", "Left", "Enter"]
 until_gone = "Switch to Code repository?"
 [scenario.steps.expect]
 screen_contains = ["esc Close", "Profile   Default"]
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Profile   Default"
+[scenario.steps.expect]
 screen_not_contains = ["Switch to Code repository?", "Profile   Code repository"]
 
 [[scenario.steps]]
@@ -169,6 +184,11 @@ keys = ["Tab", "Right", "Left", "Right", "Enter"]
 until_gone = "Export Code repository"
 [scenario.steps.expect]
 screen_contains = ["esc Close"]
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "esc Close"
+[scenario.steps.expect]
 screen_not_contains = ["Export Code repository"]
 
 [[scenario.steps]]

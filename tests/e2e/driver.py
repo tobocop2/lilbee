@@ -577,11 +577,11 @@ class Flashes:
     """The guards and forbidden texts that any capture after the keys shows.
 
     A forbidden text of the screen before the keys counts only once it has left and come back.
-    With several keys, a capture can show the screen between two of them, so only the guards count.
+    The loader gives a step with a forbidden text one key, so no capture is between two keys.
     """
 
     def __init__(self, step: Step, before: str) -> None:
-        self._forbidden = step.screen_not_contains if len(step.keys) <= 1 else ()
+        self._forbidden = step.screen_not_contains
         self._still_old = {text for text in self._forbidden if text in before}
         self.problems: dict[str, None] = {}
 

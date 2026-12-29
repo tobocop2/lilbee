@@ -105,8 +105,16 @@ screen_contains = ["Ask…"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["literal:/vers", "Tab"]
-wait_for = "/version"
+keys = ["literal:/vers"]
+wait_for = "Show the lilbee version"
+[scenario.steps.expect]
+screen_contains = ["/version"]
+screen_not_contains = ["Ask…"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Tab"]
+until_gone = "Show the lilbee version"
 [scenario.steps.expect]
 screen_contains = ["/version"]
 screen_not_contains = ["Ask…"]
@@ -190,6 +198,11 @@ keys = ["literal:/clear", "Enter"]
 wait_for = "Conversation cleared"
 [scenario.steps.expect]
 screen_contains = ["Conversation cleared"]
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "INSERT"
+[scenario.steps.expect]
 screen_not_contains = ["hello there", "scripted chat server: not a wiki"]
 
 [[scenario.steps]]
@@ -311,8 +324,23 @@ screen_contains = ["monokai", "tokyo-night"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["Escape", "BSpace", "BSpace", "BSpace", "BSpace", "BSpace", "BSpace", "BSpace"]
+keys = ["Escape"]
 until_gone = "tokyo-night"
+[scenario.steps.expect]
+screen_contains = ["/theme"]
+screen_not_contains = ["tokyo-night"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["BSpace", "BSpace", "BSpace", "BSpace", "BSpace", "BSpace"]
+wait_for = "/add  Add file"
+[scenario.steps.expect]
+screen_contains = ["/add  Add file"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["BSpace"]
+wait_for = "Ask…"
 [scenario.steps.expect]
 screen_contains = ["INSERT"]
 screen_not_contains = ["tokyo-night", "/add  Add file"]

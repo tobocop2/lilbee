@@ -392,6 +392,11 @@ def _tui_step(raw: dict[str, Any], where: str) -> Step:
         raise ScenarioError(
             f"{where}: a step with keys needs wait_for, until_gone, no_effect or exited"
         )
+    forbidden = _strings(expect.get("screen_not_contains", []), f"{where}.expect")
+    if forbidden and len(keys) > 1:
+        raise ScenarioError(
+            f"{where}: a step with screen_not_contains sends one key or one typed text"
+        )
     return Step(
         kind=StepKind.TUI,
         name=str(raw.get("name", "")),
@@ -404,7 +409,7 @@ def _tui_step(raw: dict[str, Any], where: str) -> Step:
         timeout=float(raw.get("timeout", DEFAULT_TIMEOUT)),
         size=_size(raw["size"], where) if "size" in raw else DEFAULT_SIZE,
         screen_contains=_strings(expect.get("screen_contains", []), f"{where}.expect"),
-        screen_not_contains=_strings(expect.get("screen_not_contains", []), f"{where}.expect"),
+        screen_not_contains=forbidden,
         exited=exited,
         exit_rc=int(expect["exit_rc"]) if "exit_rc" in expect else None,
         known_gap=str(raw.get("known_gap", "")),

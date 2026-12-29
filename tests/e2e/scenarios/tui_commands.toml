@@ -80,6 +80,11 @@ keys = ["Left", "Space"]
 wait_for = "Knowledge base reset"
 [scenario.steps.expect]
 screen_contains = ["Knowledge base reset"]
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Press / for commands, or just ask."
+[scenario.steps.expect]
 screen_not_contains = ["Reset the knowledge base?"]
 
 [[scenario.steps]]

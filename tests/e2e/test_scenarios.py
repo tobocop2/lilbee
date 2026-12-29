@@ -462,6 +462,33 @@ def test_a_terminal_check_reads_an_effect_only_in_the_step_that_sends_the_key() 
         parse_scenario(_raw(covers=["tui-key:S:ctrl+c:quit"], steps=steps), SOURCE)
 
 
+@pytest.mark.parametrize(
+    "keys",
+    [
+        pytest.param(["Tab", "Enter"], id="two-keys"),
+        pytest.param(["literal:/clear", "Enter"], id="a-text-and-a-key"),
+    ],
+)
+def test_a_step_that_forbids_a_text_sends_no_second_key(keys: list[str]) -> None:
+    step = {"kind": "tui", "wait_for": "x", "expect": {"screen_not_contains": ["error"]}}
+    with pytest.raises(ScenarioError, match="sends one key or one typed text"):
+        parse_scenario(_raw(steps=[{**step, "keys": keys}]), SOURCE)
+
+
+@pytest.mark.parametrize(
+    "keys",
+    [
+        pytest.param({}, id="no-key"),
+        pytest.param({"keys": ["Enter"]}, id="one-key"),
+        pytest.param({"keys": ["literal:/clear all"]}, id="one-typed-text"),
+    ],
+)
+def test_a_step_with_one_key_forbids_a_text(keys: dict[str, Any]) -> None:
+    step = {"kind": "tui", "wait_for": "x", "expect": {"screen_not_contains": ["error"]}}
+    scenario = parse_scenario(_raw(steps=[CLI_STEP, {**step, **keys}]), SOURCE)
+    assert scenario.steps[-1].screen_not_contains == ("error",)
+
+
 def _key_scenario(binding: str, keys: list[str]) -> Scenario:
     steps = [{"kind": "tui", "no_effect": "n", "keys": keys, "expect": {"screen_contains": ["x"]}}]
     return parse_scenario(_raw(covers=[f"tui-key:S:{binding}:act"], steps=steps), SOURCE)

@@ -51,6 +51,11 @@ keys = ["Down", "Enter"]
 wait_for = "The keeper writes it each night."
 [scenario.steps.expect]
 screen_contains = ["Who keeps the lighthouse log?", "The keeper writes it each night."]
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "The keeper writes it each night."
+[scenario.steps.expect]
 screen_not_contains = ["↵ resume", "scripted chat server: not a wiki page prompt"]
 
 [[scenario.steps]]
@@ -66,14 +71,26 @@ keys = ["Up", "Enter"]
 wait_for = "scripted chat server: not a wiki page prompt"
 [scenario.steps.expect]
 screen_contains = ["hello there"]
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "scripted chat server: not a wiki page prompt"
+[scenario.steps.expect]
 screen_not_contains = ["↵ resume"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["C-o", "C-r"]
+keys = ["C-o"]
 wait_for = "↵ resume"
 [scenario.steps.expect]
-screen_contains = ["hello there"]
+screen_contains = ["Filter conversations…"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-r"]
+until_gone = "Filter conversations…"
+[scenario.steps.expect]
+screen_contains = ["hello there", "↵ resume"]
 screen_not_contains = ["Filter conversations…"]
 
 [[scenario.steps]]
@@ -119,6 +136,11 @@ keys = ["G", "Enter"]
 wait_for = "The keeper writes it each night."
 [scenario.steps.expect]
 screen_contains = ["Who keeps the lighthouse log?", "The keeper writes it each night."]
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "The keeper writes it each night."
+[scenario.steps.expect]
 screen_not_contains = ["Filter conversations…"]
 
 # A view command given while a view opens replaces the one that waits, so open Fleet first:

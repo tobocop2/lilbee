@@ -55,7 +55,14 @@ screen_not_contains = ["Preferred engine"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["Tab", "Tab", "Tab", "G"]
+keys = ["Tab", "Tab", "Tab"]
+no_effect = "The focus is drawn only in colour."
+[scenario.steps.expect]
+screen_contains = ["chat_model"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["G"]
 wait_for = "Advanced (1)"
 [scenario.steps.expect]
 screen_contains = ["reranker_model", "Advanced (1)"]

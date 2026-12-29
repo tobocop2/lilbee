@@ -47,6 +47,11 @@ keys = ["j", "Enter"]
 wait_for = "The keeper writes it each night."
 [scenario.steps.expect]
 screen_contains = ["Who keeps the lighthouse log?", "The keeper writes it each night."]
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "The keeper writes it each night."
+[scenario.steps.expect]
 screen_not_contains = ["Filter conversations…"]
 
 [[scenario.steps]]
@@ -62,6 +67,11 @@ keys = ["g", "Enter"]
 wait_for = "scripted chat server: not a wiki page prompt"
 [scenario.steps.expect]
 screen_contains = ["hello there"]
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "scripted chat server: not a wiki page prompt"
+[scenario.steps.expect]
 screen_not_contains = ["The keeper writes it each night."]
 
 [[scenario.steps]]
@@ -77,6 +87,11 @@ keys = ["j", "k", "Enter"]
 wait_for = "scripted chat server: not a wiki page prompt"
 [scenario.steps.expect]
 screen_contains = ["hello there"]
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "scripted chat server: not a wiki page prompt"
+[scenario.steps.expect]
 screen_not_contains = ["The keeper writes it each night."]
 
 [[scenario]]
