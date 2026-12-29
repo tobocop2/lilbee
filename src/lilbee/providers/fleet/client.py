@@ -26,7 +26,7 @@ import httpx
 import numpy as np
 import numpy.typing as npt
 
-from lilbee.core.client_text import client_words, for_client, split_text, text_for_client
+from lilbee.core.client_text import client_words, for_client, full_text, split_text
 from lilbee.core.config import active_config
 from lilbee.core.tokens import cut_to_tokens, estimate_tokens
 from lilbee.core.vectors import Vector
@@ -3185,10 +3185,10 @@ class LlamaServerClient:
         if refusal is not None:
             raise for_client(
                 ProviderError(
-                    f"{refusal} {self._profile.label} said: {failure}",
+                    f"{full_text(refusal)} {self._profile.label} said: {failure}",
                     kind=failure.kind,
                 ),
-                f"{text_for_client(refusal)} {failure.client_message}",
+                f"{refusal} {failure.client_message}",
             ) from failure
 
     def unload_upstream(self) -> None:

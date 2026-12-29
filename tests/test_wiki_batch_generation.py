@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from lilbee.core.client_text import full_text
 from lilbee.core.config import Config, cfg
 from lilbee.data.store import SearchChunk, SourceType
 from lilbee.wiki.batch import match_label
@@ -1439,7 +1440,7 @@ class TestModelCallOutcomes:
             stats=stats,
         )
         assert (stats.model_calls, stats.model_calls_failed) == (1, 1)
-        assert stats.last_model_failure == "engine down"
+        assert full_text(stats.last_model_failure) == "engine down"
         assert stats.every_model_call_failed
 
     def test_an_exception_without_a_message_is_counted_by_its_type(self, stub_embedder):
@@ -1459,7 +1460,7 @@ class TestModelCallOutcomes:
             subjects=SubjectLedger(MagicMock(), cfg, []),
             stats=stats,
         )
-        assert stats.last_model_failure == "TimeoutError"
+        assert full_text(stats.last_model_failure) == "TimeoutError"
 
     def test_an_empty_reply_is_a_failed_call(self, stub_embedder):
         stats = BuildStats()
@@ -1574,7 +1575,7 @@ class TestFullBuildWhenTheModelFails:
             subjects=SubjectLedger(MagicMock(), cfg, []),
             stats=stats,
         )
-        assert model_failures_message(stats.as_dict()) == (
+        assert full_text(model_failures_message(stats.as_dict())) == (
             "2 of 2 pages could not be written.\nLast error: The chat model is not running."
         )
 
@@ -1591,7 +1592,7 @@ class TestFullBuildWhenTheModelFails:
         )
         assert result["count"] == 1
         assert result["stats"]["pages_failed"] == 1
-        assert model_failures_message(result["stats"]) == (
+        assert full_text(model_failures_message(result["stats"])) == (
             "1 of 2 pages could not be written.\nLast error: The chat model is not running."
         )
 
@@ -1605,7 +1606,7 @@ class TestFullBuildWhenTheModelFails:
         assert result["count"] == 1
         assert (stats["pages_failed"], stats["concept_sources"]) == (0, 2)
         assert stats["concept_sources_failed"] == 1
-        assert model_failures_message(stats) == (
+        assert full_text(model_failures_message(stats)) == (
             "Concepts could not be extracted from 1 of 2 sources.\n"
             "Last error: The chat model is not running."
         )

@@ -15,7 +15,7 @@ from lilbee.catalog.formatting import clean_display_name, derive_param_count, ex
 from lilbee.catalog.hf_client import hub_page_url
 from lilbee.catalog.refs import canonical_ref, parse_model_ref
 from lilbee.catalog.types import ModelTask
-from lilbee.core.client_text import recorded, split_text, text_for_client
+from lilbee.core.client_text import TwoSided, recorded, rewritten
 from lilbee.core.config import cfg
 from lilbee.modelhub.registry import ModelRegistry
 from lilbee.providers.fleet.engines.choice import AUTO, NoEngineError
@@ -48,7 +48,7 @@ class ModelFacts(BaseModel):
     link: str = ""
     engine: engine_service.EngineOption | None = None
     other_engines: list[engine_service.EngineOption] = []
-    engine_problem: str = ""
+    engine_problem: TwoSided = ""
 
 
 def model_facts(
@@ -105,9 +105,7 @@ def _clean_values(facts: ModelFacts) -> None:
     facts.name = clean_value(facts.name)
     facts.parameters = clean_value(facts.parameters)
     facts.quantization = clean_value(facts.quantization)
-    problem = facts.engine_problem
-    shown = clean_value(text_for_client(problem))
-    facts.engine_problem = split_text(clean_value(problem), shown)
+    facts.engine_problem = rewritten(facts.engine_problem, clean_value)
 
 
 def _fill_from_listing(facts: ModelFacts, known: CatalogModel) -> None:

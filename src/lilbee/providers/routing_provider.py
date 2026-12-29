@@ -9,7 +9,7 @@ from collections.abc import Callable, Hashable, Mapping
 from typing import TYPE_CHECKING, Any, Literal, overload
 
 from lilbee.app.engine_choice import resolve_engines
-from lilbee.core.client_text import for_client, text_for_client
+from lilbee.core.client_text import for_client, full_text
 from lilbee.core.config import active_config
 from lilbee.core.health_warnings import HealthWarning, WarningCode
 from lilbee.core.vectors import Vector
@@ -165,7 +165,8 @@ class RoutingProvider(LLMProvider):
 
     def _warn_once(self, role: WorkerRole) -> None:
         """Log why *role* did not get the engine asked for, once for each notice text."""
-        notice = resolve_engines(active_config()).choices[role].notice
+        choice = resolve_engines(active_config()).choices[role]
+        notice = None if choice.notice is None else full_text(choice.notice)
         if notice is not None and self._noticed.get(role) != notice:
             shown = notice in self._noticed.values()
             self._noticed[role] = notice
@@ -559,15 +560,15 @@ class RoutingProvider(LLMProvider):
         """
         notice = self.reload_notice()
         warnings = [] if notice is None else [notice]
+        # Two reasons with the same words for a client can differ on the terminal.
         warnings.extend(
-            dict.fromkeys(
-                choice.notice for choice in engines.choices.values() if choice.notice is not None
-            )
+            {
+                full_text(choice.notice): choice.notice
+                for choice in engines.choices.values()
+                if choice.notice is not None
+            }.values()
         )
-        return [
-            HealthWarning(code=WarningCode.ENGINE_FALLBACK, message=text_for_client(m))
-            for m in warnings
-        ]
+        return [HealthWarning(code=WarningCode.ENGINE_FALLBACK, message=m) for m in warnings]
 
     def _local_warnings(self) -> list[HealthWarning]:
         """Serving degradations of the local engine; the embed warning needs a local embedder."""

@@ -35,6 +35,7 @@ def services() -> Iterator[SimpleNamespace]:
 
 async def test_a_url_that_an_add_refuses(monkeypatch, services) -> None:
     refused = for_client(ValueError(_FULL), _SHOWN)
+    monkeypatch.setattr(mcp_server, "crawler_available", lambda: True)
     monkeypatch.setattr(mcp_server, "require_valid_crawl_url", mock.Mock(side_effect=refused))
 
     reply = await mcp_server.add(["https://example.com/a"])

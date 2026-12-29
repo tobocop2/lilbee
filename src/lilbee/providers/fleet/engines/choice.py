@@ -13,7 +13,7 @@ from typing import Any
 
 from lilbee.catalog.refs import model_format
 from lilbee.catalog.types import ModelFormat
-from lilbee.core.client_text import for_client, joined, recorded
+from lilbee.core.client_text import for_client, joined, recorded, sentence
 from lilbee.core.config import active_config
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet import engines as engines_package
@@ -558,7 +558,7 @@ def install_advice(adapter: EngineAdapter, host: HostCaps) -> str:
     except NoPublishedPackError:
         return f"No pack of {adapter.name} is published yet, so there is nothing to install."
     except PinError as exc:
-        return joined(f"Engine {adapter.name} cannot be installed: ", recorded(exc), ".")
+        return joined(f"Engine {adapter.name} cannot be installed: ", sentence(recorded(exc)))
     floor = floor_gate(pin, host)
     return floor.reason if not floor.ok else f"Run lilbee engine install {adapter.name}."
 

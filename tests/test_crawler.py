@@ -17,6 +17,7 @@ import pytest
 from filelock import FileLock, Timeout
 
 from lilbee.app.services import get_services, reset_services, set_services
+from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import CrawlRenderMode
 from lilbee.core.config.model import published_config
@@ -576,7 +577,7 @@ class TestNoUserinfoReachesWhatTheCrawlKeeps:
 
         def on_progress(event_type: EventType, data: object) -> None:
             if event_type == EventType.CRAWL_PAGE_FAILED:
-                failed.append(f"{data.url}: {data.reason}")  # type: ignore[attr-defined]
+                failed.append(f"{data.url}: {full_text(data.reason)}")  # type: ignore[attr-defined]
 
         reason = "not_found: HTTP 404 for " + SHOWN_SEED
         stub = cb.StubCrawlberg([cb.error(SHOWN_SEED, reason), cb.complete(0)])
@@ -595,7 +596,7 @@ class TestNoUserinfoReachesWhatTheCrawlKeeps:
             single = await crawl_single(CREDENTIALED_SEED)
             await crawl_recursive(CREDENTIALED_SEED, max_depth=1, render_mode=CrawlRenderMode.HTTP)
         assert single.url == SHOWN_SEED
-        assert "timeout" in single.error
+        assert "timeout" in full_text(single.error)
         assert f"Recursive crawl of {SHOWN_SEED} failed" in caplog.text
         assert SEED_PASSWORD not in caplog.text
 
@@ -996,7 +997,7 @@ class TestCrawlSingle:
         with cb.StubCrawlberg([cb.error(SEED, "Connection refused")]).installed():
             result = await crawl_single(SEED)
         assert not result.success
-        assert result.error == "Connection refused"
+        assert full_text(result.error) == "Connection refused"
 
     async def test_browser_warm_up_is_bracketed_by_setup_events(self):
         events: list[tuple[EventType, object]] = []
@@ -1021,7 +1022,7 @@ class TestCrawlSingle:
         with cb.StubCrawlberg(_failing_stream("timeout")).installed():
             result = await crawl_single(SEED)
         assert not result.success
-        assert "timeout" in result.error
+        assert "timeout" in full_text(result.error)
 
     async def test_bootstraps_and_retries_when_chromium_missing(self, monkeypatch, tmp_path):
         """A headless shell missing at launch is installed once, then the fetch retries."""
@@ -1057,7 +1058,7 @@ class TestCrawlSingle:
         with cb.StubCrawlberg(_failing_stream("still broken after bootstrap")).installed():
             result = await crawl_single(SEED)
         assert not result.success
-        assert "still broken after bootstrap" in result.error
+        assert "still broken after bootstrap" in full_text(result.error)
 
     async def test_missing_chromium_raises_crawler_browser_missing(
         self, monkeypatch: pytest.MonkeyPatch
@@ -1482,7 +1483,7 @@ class TestBootstrapChromium:
         assert final[0] == EventType.SETUP_DONE
         assert isinstance(final[1], SetupDoneEvent)
         assert final[1].success is False
-        assert "network unreachable" in (final[1].error or "")
+        assert "network unreachable" in full_text(final[1].error or "")
 
 
 class TestResolvePlaywrightRunner:

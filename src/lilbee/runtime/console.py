@@ -14,6 +14,8 @@ from rich.status import Status
 from rich.style import StyleType
 from rich.text import Text, TextType
 
+from lilbee.core.client_text import full_text
+
 ProgressDisplay: TypeAlias = Progress
 """The type of a progress display; build one with ``live_progress``."""
 
@@ -109,6 +111,11 @@ class PlainConsole(Console):
             markup=False,
             emoji=False,
         )
+
+    def print(self, *objects: Any, **options: Any) -> None:
+        """Print *objects*; a string that a client gets shorter prints in full."""
+        shown = (full_text(item) if isinstance(item, str) else item for item in objects)
+        super().print(*shown, **options)
 
     def input(
         self,

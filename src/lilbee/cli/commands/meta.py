@@ -20,6 +20,7 @@ from lilbee.cli.app import (
 )
 from lilbee.cli.commands.analyze import print_tip_if_shown
 from lilbee.cli.helpers import json_output, print_prefixed, print_source_listing, render_status
+from lilbee.core.client_text import FULL_SIDE
 from lilbee.core.config import cfg
 from lilbee.core.system import LOCAL_ROOT_DIRNAME
 from lilbee.data.ingest.ignore import IGNORE_FILENAME, IGNORE_TEMPLATE
@@ -92,7 +93,7 @@ def status(
         print_source_listing()
         return
     if cfg.json_mode:
-        json_output(gather_status().model_dump(exclude_none=True))
+        json_output(gather_status().model_dump(exclude_none=True, context=FULL_SIDE))
         return
     render_status(console)
 

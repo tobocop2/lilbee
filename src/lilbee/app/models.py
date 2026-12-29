@@ -29,7 +29,7 @@ from lilbee.catalog.types import (
     ModelSource,
     ModelTask,
 )
-from lilbee.core.client_text import for_client, joined, recorded, text_for_client
+from lilbee.core.client_text import TwoSided, for_client, joined, recorded
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import SettingCaller, SettingSource
 from lilbee.core.config.resolve import SettingLayers, read_layers, resolve
@@ -202,14 +202,6 @@ class ShowModelResult(BaseModel):
     facts: ModelFacts | None = None
     description: ModelDescription | None = None
 
-    def for_a_client(self) -> ShowModelResult:
-        """The same result, with the client's words for the engine problem."""
-        if self.facts is None:
-            return self
-        problem = text_for_client(self.facts.engine_problem)
-        facts = self.facts.model_copy(update={"engine_problem": problem})
-        return self.model_copy(update={"facts": facts})
-
 
 class PullResult(BaseModel):
     command: str = ModelCommand.PULL
@@ -217,7 +209,7 @@ class PullResult(BaseModel):
     source: str
     status: PullStatus
     path: str | None = None
-    warning: str | None = None
+    warning: TwoSided | None = None
     format: ModelFormat | None = None
     engine: str | None = None
     role_set: str | None = None
@@ -246,7 +238,7 @@ class AdoptResult(BaseModel):
     model: str
     status: AdoptStatus
     reindex_required: bool = False
-    warning: str | None = None
+    warning: TwoSided | None = None
 
 
 def adopt_embedder(ref: str) -> AdoptResult:

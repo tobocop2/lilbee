@@ -21,6 +21,7 @@ from rich.progress import (
     TimeElapsedColumn,
 )
 
+from lilbee.core.client_text import full_text
 from lilbee.core.config import active_config
 from lilbee.data.ingest.errors import error_reason
 from lilbee.data.types import ShardId, SyncResult
@@ -470,7 +471,6 @@ def aggregate_results(verdicts: list[ShardDone]) -> SyncResult:
         skipped=[name for r in results for name in r.skipped],
         partial=[partial for r in results for partial in r.partial],
         reasons={name: reason for r in results for name, reason in r.reasons.items()},
-        client_reasons={k: v for r in results for k, v in r.client_reasons.items()},
         skipped_ocr={name: ocr for r in results for name, ocr in r.skipped_ocr.items()},
         removed=[name for r in results for name in r.removed],
         held_out=[held for r in results for held in r.held_out],
@@ -520,4 +520,6 @@ def run_shard(
     except SYNC_REFUSALS as exc:
         messages.put(ShardDone(kind="done", index=index, result=None, error=str(exc), refusal=exc))
     except (Exception, asyncio.CancelledError) as exc:
-        messages.put(ShardDone(kind="done", index=index, result=None, error=error_reason(exc)))
+        # The parent logs this text; a client gets the public message of the raise there.
+        reason = full_text(error_reason(exc))
+        messages.put(ShardDone(kind="done", index=index, result=None, error=reason))

@@ -23,7 +23,7 @@ from lilbee.catalog import download_process as dp
 from lilbee.catalog.download import ListingFailedError, ListingOfflineError
 from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.types import ModelTask
-from lilbee.core.client_text import client_words, for_client
+from lilbee.core.client_text import client_words, for_client, full_text
 from lilbee.providers.fleet.engines import LLAMA
 from lilbee.runtime.cancellation import TaskCancelledError
 
@@ -332,7 +332,7 @@ def test_the_child_body_serializes_a_failure(
 
     message = receiver.recv()
     assert message.kind == "failed"
-    assert (message.error_type, message.message) == ("PermissionError", "gated")
+    assert (message.error_type, full_text(message.message)) == ("PermissionError", "gated")
 
 
 def test_a_failure_in_the_child_keeps_its_client_words_through_the_pipe(

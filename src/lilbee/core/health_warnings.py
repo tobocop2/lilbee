@@ -13,6 +13,8 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from lilbee.core.client_text import TwoSided, joined
+
 
 class WarningCode(StrEnum):
     """Stable identifier for a degradation, so a client can branch on it."""
@@ -57,16 +59,18 @@ class WarningCode(StrEnum):
     """A chat turn folded its history into notes, but the session could not save them."""
 
 
-def warnings_payload(warnings: Iterable[HealthWarning]) -> list[dict[str, Any]]:
-    """The warnings as JSON-ready dicts, the shape ``/api/health`` serves."""
-    return [w.model_dump(mode="json") for w in warnings]
+def warnings_payload(
+    warnings: Iterable[HealthWarning], context: dict[str, bool] | None = None
+) -> list[dict[str, Any]]:
+    """The warnings as JSON-ready dicts; the terminal passes ``FULL_SIDE`` as *context*."""
+    return [w.model_dump(mode="json", context=context) for w in warnings]
 
 
 class HealthWarning(BaseModel):
     """One active degradation, with the remedy the user can act on."""
 
     code: WarningCode
-    message: str
+    message: TwoSided
     """User-facing description of what is degraded."""
     remedy: str | None = None
     """The action that clears it, when there is one."""
@@ -74,4 +78,4 @@ class HealthWarning(BaseModel):
     @property
     def line(self) -> str:
         """The message followed by the remedy, for a one-line display."""
-        return f"{self.message} {self.remedy}" if self.remedy else self.message
+        return joined(self.message, " ", self.remedy) if self.remedy else self.message

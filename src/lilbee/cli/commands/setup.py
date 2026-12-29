@@ -36,6 +36,7 @@ from lilbee.cli.app import (
 )
 from lilbee.cli.helpers import is_interactive_terminal, json_output, print_prefixed
 from lilbee.cli.tui import messages as msg
+from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg
 from lilbee.crawler import CrawlerBrowserError, bootstrap_chromium, chromium_installed
 from lilbee.providers.base import aux_options, is_header_safe
@@ -215,6 +216,7 @@ def _with_repair_command(role: WorkerRole, ref: str, reason: str) -> str:
         advice = install_advice(ADAPTERS[target], host)
         if target != asked and not install_offered(target, host):
             advice = server_advice(servers, host)
+        advice = full_text(advice)
         if advice != f"Run lilbee engine install {target}.":
             return reason if advice in reason else f"{reason} {advice}"
         commands.append(f"lilbee engine install {target}")

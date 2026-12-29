@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg
 from lilbee.providers.fleet import provider as provider_module
 from lilbee.providers.fleet.groups import SwapGroup
@@ -306,7 +307,7 @@ class TestTheWarmUpThread:
         snapshot = provider.warm_progress()
         assert snapshot is not None
         assert snapshot.phase is WarmPhase.ERROR
-        assert snapshot.error == "no engine"
+        assert full_text(snapshot.error) == "no engine"
         assert not provider.warm_pending()
 
     def test_an_interrupt_in_the_fleet_start_leaves_no_claim_and_no_active_report(

@@ -11,7 +11,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from lilbee.core.client_text import for_client, split_text
+from lilbee.core.client_text import for_client, full_text, split_text
 from lilbee.crawler import url_filter
 from lilbee.crawler.bootstrap import (
     CrawlEngineRefusedError,
@@ -79,7 +79,8 @@ class _Event:
     @property
     def refused_by_ssrf(self) -> bool:
         """True for an error event crawlberg raised because its SSRF policy refused the URL."""
-        return self.kind is _EventKind.ERROR and self.error.startswith(_SSRF_ERROR_CODE)
+        refused = full_text(self.error).startswith(_SSRF_ERROR_CODE)
+        return self.kind is _EventKind.ERROR and refused
 
 
 def _refusal_message(reason: str) -> str:

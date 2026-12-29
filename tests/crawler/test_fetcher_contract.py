@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from lilbee.core.client_text import full_text
 from lilbee.core.config.enums import CrawlRenderMode
 from lilbee.crawler.backends.crawlberg.fetcher import CrawlbergFetcher
 from lilbee.crawler.fetcher import WebFetcher
@@ -141,7 +142,7 @@ class TestFetcherContract:
     async def test_fetch_single_reports_failure_cleanly(self, backend):
         fetched = await _single(backend, Spec("https://example.com", markdown="", error="404"))
         assert fetched.success is False
-        assert fetched.error == "404"
+        assert full_text(fetched.error) == "404"
 
     async def test_fetch_recursive_yields_pages(self, backend):
         stream = _specs(
@@ -174,4 +175,4 @@ class TestFetcherContract:
         received = await _recursive(backend, stream)
         assert received[0].success is True
         assert received[1].success is False
-        assert received[1].error == "boom"
+        assert full_text(received[1].error) == "boom"

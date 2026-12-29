@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 
 import lilbee.app.services as svc_mod
+from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg, config_scope
 from lilbee.data.extract.backends import release_instance_backends
 from lilbee.data.extract.backends.embedding import provider_embedders
@@ -233,7 +234,10 @@ class TestProviderEmbedders:
         with embedders.failures() as failed, pytest.raises(ProviderError):
             backend.embed(["hello  there"])
 
-        assert failed.words_about("Well, hello there.") == "Model org/gone is not installed."
+        assert (
+            full_text(failed.words_about("Well, hello there."))
+            == "Model org/gone is not installed."
+        )
         assert failed.words_about("Another file.") is None
         assert embedders._watching == {}
 

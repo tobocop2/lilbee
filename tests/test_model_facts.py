@@ -29,7 +29,7 @@ from lilbee.cli.model import _fact_lines, _render_show
 from lilbee.cli.tui.screens.catalog_utils import catalog_to_row
 from lilbee.cli.tui.screens.model_info import _row_facts
 from lilbee.core import settings
-from lilbee.core.client_text import for_client
+from lilbee.core.client_text import for_client, full_text
 from lilbee.core.config import cfg
 from lilbee.mcp_server import model_show
 from lilbee.modelhub.model_manager import ModelNotFoundError
@@ -649,10 +649,4 @@ async def test_no_engine_gives_a_client_its_own_words(
 
     assert model_show(REPO)["facts"]["engine_problem"] == "No engine runs it."
     assert (await handlers.models_show(REPO)).facts.engine_problem == "No engine runs it."
-    assert app_models.show_model_data(REPO).facts.engine_problem == full
-
-
-def test_a_shown_model_without_facts_has_none_for_a_client() -> None:
-    shown = app_models.ShowModelResult(model=REF)
-
-    assert shown.for_a_client() == shown
+    assert full_text(app_models.show_model_data(REPO).facts.engine_problem) == full

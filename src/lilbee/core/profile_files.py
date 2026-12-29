@@ -16,7 +16,7 @@ import tomli_w
 from packaging.version import InvalidVersion, Version
 from pydantic import ValidationError
 
-from lilbee.core.client_text import for_client, recorded
+from lilbee.core.client_text import client_words, for_client, recorded
 from lilbee.core.config import Config, cfg
 from lilbee.core.config.enums import ProfileScope
 from lilbee.core.config.model import ignore_not_settings
@@ -57,6 +57,8 @@ RESERVED_NAME_KEYS = frozenset(
         *(name.lower() for name in DEVICE_NAMES),
     }
 )
+# Where the TOML parser says the fault is; the digits are the one part of its text a client gets.
+_TOML_PLACE = re.compile(r"\(at (line \d+, column \d+)\)")
 _KEY_DROPPED = re.compile(r"[()]")
 _KEY_SEPARATORS = re.compile(r"[\s_-]+")
 
@@ -375,16 +377,20 @@ def _check_size(size: int) -> None:
         )
 
 
+def _not_toml(exc: tomllib.TOMLDecodeError) -> str:
+    """The refusal of a text that is not TOML, for a client: the place, none of the text."""
+    place = _TOML_PLACE.search(str(exc))
+    where = f" at {place[1]}" if place else ""
+    return f"Not valid TOML{where}. Correct the text, then try again."
+
+
 def _parse_toml(text: str) -> dict[str, Any]:
     """The parsed TOML in *text*; raises ``ProfileFileError`` when it is too large or not TOML."""
     _check_size(len(text.encode("utf-8")))
     try:
         return loads_toml(text)
     except tomllib.TOMLDecodeError as exc:
-        raise for_client(
-            ProfileFileError(f"Not valid TOML: {exc}"),
-            "Not valid TOML. Check the server logs for details.",
-        ) from None
+        raise for_client(ProfileFileError(f"Not valid TOML: {exc}"), _not_toml(exc)) from None
 
 
 def read_profile_text(path: Path) -> str:
@@ -397,7 +403,10 @@ def read_profile_text(path: Path) -> str:
             ProfileFileError(f"No file at {path}"), "The profile file does not exist."
         ) from None
     except OSError as exc:
-        raise for_client(ProfileFileError(f"Cannot read the file: {exc}")) from None
+        raise for_client(
+            ProfileFileError(f"Cannot read the file: {exc}"),
+            f"Cannot read the file: {client_words(exc)}",
+        ) from None
     _check_size(len(data))
     try:
         return data.decode("utf-8")
@@ -558,7 +567,7 @@ def validate_file(path: Path, folder: ProfileFolder) -> ProfileValidation:
     try:
         text = read_profile_text(path)
     except ProfileFileError as exc:
-        return ProfileValidation(path, path.stem, (str(exc),))
+        return ProfileValidation(path, path.stem, (recorded(exc),))
     return validate_text(text, path, folder)
 
 
@@ -567,7 +576,7 @@ def validate_text(text: str, path: Path, folder: ProfileFolder) -> ProfileValida
     try:
         data = _parse_toml(text)
     except ProfileFileError as exc:
-        return ProfileValidation(path, path.stem, (str(exc),))
+        return ProfileValidation(path, path.stem, (recorded(exc),))
     name = _entry_name(data, path.stem)
     problems = profile_problems(data, path.stem, folder)
     if folder is not ProfileFolder.BUILTIN and profile_key(name) in builtin_keys():

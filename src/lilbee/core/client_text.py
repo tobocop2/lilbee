@@ -5,10 +5,17 @@ from __future__ import annotations
 import logging
 import os
 import re
+from collections.abc import Callable
 from enum import StrEnum
-from typing import TypeVar
+from typing import Annotated, Any, Final, TypeVar
 
-from pydantic import ValidationError
+from pydantic import (
+    PlainSerializer,
+    SerializationInfo,
+    ValidationError,
+    ValidatorFunctionWrapHandler,
+    WrapValidator,
+)
 from pydantic_core import ErrorDetails
 
 log = logging.getLogger(__name__)
@@ -28,8 +35,15 @@ E = TypeVar("E", bound=BaseException)
 class ClientFacing(BaseException):
     """An error class whose text lilbee writes for a client.
 
-    ``public_message`` replaces the text of the error when the text holds more.
+    ``public_message`` replaces the text of the error when the text holds more. An error
+    raised with a ``SplitText`` prints the full side and gives a client the other one.
     """
+
+    def __str__(self) -> str:
+        match self.args:
+            case (SplitText() as text,):
+                return text.full
+        return super().__str__()
 
     @property
     def public_message(self) -> str | None:
@@ -65,46 +79,97 @@ class ClientChoice(StrEnum):
 
 
 class SplitText(str):
-    """A recorded reason: the text itself for the terminal, ``client`` for a client."""
+    """A text that a client may get, and ``full``, which only the terminal and the log read.
 
-    client: str
+    Every use as a string (a join, a format, a dump) gives the client's words.
+    """
+
+    full: str
 
     def __new__(cls, full: str, client: str) -> SplitText:
-        text = super().__new__(cls, full)
-        text.client = client
+        text = super().__new__(cls, client)
+        text.full = full
         return text
 
     def __reduce__(self) -> tuple[type[SplitText], tuple[str, str]]:
-        return (SplitText, (str(self), self.client))
+        return (SplitText, (self.full, str(self)))
 
 
-def text_for_client(text: str) -> str:
-    """The words of a recorded reason that a client may get."""
-    # A reason that was recorded without its own client words is lilbee's plain text.
-    return text.client if isinstance(text, SplitText) else text
+def full_text(text: str) -> str:
+    """The full side of *text*, for the terminal and the log only."""
+    # A text with one side is a plain string.
+    return text.full if isinstance(text, SplitText) else text
+
+
+def full_texts(value: Any) -> Any:
+    """*value* with the full side of every text in its dicts and lists, for the terminal only."""
+    # The value is the untyped content of a JSON object.
+    if isinstance(value, dict):
+        return {full_texts(key): full_texts(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [full_texts(item) for item in value]
+    return full_text(value)
 
 
 def split_text(full: str, client: str) -> str:
-    """*full*, carrying *client* for a client when the two differ."""
-    return full if full == client else SplitText(full, client)
+    """The text whose value is *client* and whose full side is *full*; plain when they agree."""
+    return client if full == client else SplitText(full, client)
+
+
+def rewritten(text: str, change: Callable[[str], str]) -> str:
+    """*text* with *change* applied to each side."""
+    return split_text(change(full_text(text)), change(str(text)))
+
+
+FULL_SIDE: Final = {"full_side": True}
+"""The ``context`` of a model dump that the terminal prints; any other dump is for a client."""
+
+
+def _keep_sides(value: Any, check: ValidatorFunctionWrapHandler) -> str:
+    """Validate *value* as a string and keep its two sides."""
+    checked: str = check(value)
+    # The value is untyped input until the check.
+    return value if isinstance(value, SplitText) else checked
+
+
+def _dumped_side(text: str, info: SerializationInfo) -> str:
+    """The side of *text* that a dump holds."""
+    return full_text(text) if info.context == FULL_SIDE else str(text)
+
+
+TwoSided = Annotated[
+    str, WrapValidator(_keep_sides), PlainSerializer(_dumped_side, return_type=str)
+]
+"""A model field that keeps both sides of its text; a dump gives the client's."""
 
 
 def recorded(exc: BaseException) -> str:
     """The text of *exc* for a surface to keep, with its words for a client."""
     full, client = str(exc), client_words(exc)
     if full != client:
-        log.warning("A client gets a short reason for: %s", full)
+        log.info("A client gets a short reason for: %s", full)
     return split_text(full, client)
 
 
+def log_short_reasons() -> None:
+    """Log each text that a client gets shortened, for a server whose log is its stderr."""
+    if log.isEnabledFor(logging.WARNING):
+        log.setLevel(logging.INFO)
+
+
 def joined(*parts: str, separator: str = "") -> str:
-    """The *parts* as one reason that keeps the client words of each."""
-    return split_text(separator.join(parts), separator.join(map(text_for_client, parts)))
+    """The *parts* as one text that keeps both sides of each."""
+    return split_text(separator.join(map(full_text, parts)), separator.join(parts))
 
 
 def without_period(text: str) -> str:
-    """*text* without its final periods, keeping its client words."""
-    return split_text(text.rstrip("."), text_for_client(text).rstrip("."))
+    """*text* without the periods at its end, on both sides."""
+    return rewritten(text, lambda side: side.rstrip("."))
+
+
+def sentence(text: str) -> str:
+    """*text* with a period added; a client's side ends with one period only."""
+    return split_text(f"{full_text(text)}.", f"{text.rstrip('.')}.")
 
 
 def own_words(exc: BaseException, written: str | None = None) -> str:
@@ -112,7 +177,7 @@ def own_words(exc: BaseException, written: str | None = None) -> str:
 
     *written* is the text as the raise site wrote it, where ``str(exc)`` changes it.
     """
-    text = str(exc) if written is None else text_for_client(written)
+    text = _raised_words(exc) if written is None else str(written)
     cause = exc.__cause__ or exc.__context__
     if cause is None:
         return text
@@ -120,6 +185,14 @@ def own_words(exc: BaseException, written: str | None = None) -> str:
         return text
     words = client_words(cause).rstrip(".")
     return re.sub(_quoted(cause), lambda _: words, text, flags=re.IGNORECASE)
+
+
+def _raised_words(exc: BaseException) -> str:
+    """The text of *exc*; the client's side when it was raised with a ``SplitText``."""
+    match exc.args:
+        case (SplitText() as text,):
+            return str(text)
+    return str(exc)
 
 
 def quotes(text: str, cause: BaseException) -> bool:

@@ -14,7 +14,7 @@ from filelock import FileLock
 from filelock import Timeout as FileLockTimeout
 
 from lilbee._frozen import is_frozen
-from lilbee.core.client_text import client_text, for_client
+from lilbee.core.client_text import client_text, for_client, split_text
 from lilbee.runtime.progress import (
     DetailedProgressCallback,
     EventType,
@@ -238,18 +238,12 @@ def _emit_setup_done(
     *,
     success: bool,
     error: str | None,
-    client_error: str | None = None,
 ) -> None:
     if on_progress is None:
         return
     on_progress(
         EventType.SETUP_DONE,
-        SetupDoneEvent(
-            component=_CHROMIUM_COMPONENT,
-            success=success,
-            error=error,
-            client_error=client_error,
-        ),
+        SetupDoneEvent(component=_CHROMIUM_COMPONENT, success=success, error=error),
     )
 
 
@@ -374,7 +368,8 @@ async def _install_chromium(on_progress: DetailedProgressCallback | None) -> Non
     try:
         runner, runner_env = _resolve_playwright_runner()
     except CrawlerBrowserError as exc:
-        _emit_setup_done(on_progress, success=False, error=str(exc), client_error=client_text(exc))
+        reason = split_text(str(exc), client_text(exc))
+        _emit_setup_done(on_progress, success=False, error=reason)
         raise
 
     proc = await asyncio.create_subprocess_exec(
@@ -406,7 +401,7 @@ async def _install_chromium(on_progress: DetailedProgressCallback | None) -> Non
     if returncode != 0:
         tail = "\n".join(stderr_tail[-10:]) or f"exit code {returncode}"
         words = f"Chromium bootstrap failed (exit {returncode}). Check the server logs for details."
-        _emit_setup_done(on_progress, success=False, error=tail, client_error=words)
+        _emit_setup_done(on_progress, success=False, error=split_text(tail, words))
         raise for_client(
             CrawlerBrowserError(f"Chromium bootstrap failed (exit {returncode}): {tail}"), words
         )

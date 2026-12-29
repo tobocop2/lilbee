@@ -11,7 +11,7 @@ from litestar.status_codes import HTTP_503_SERVICE_UNAVAILABLE
 from lilbee.app.analyze import AnalyzeReport, AnalyzeRequest, hide_tip, run_analysis, tip_state
 from lilbee.app.profiles import client_file_failure_message
 from lilbee.app.services import get_services
-from lilbee.core.client_text import for_client, text_for_client
+from lilbee.core.client_text import for_client
 from lilbee.core.config import cfg
 from lilbee.server.handlers.sse import SseStream
 from lilbee.server.models import AnalyzeResponse, AnalyzeStateResponse
@@ -28,7 +28,7 @@ async def _run(sse: SseStream, request: AnalyzeRequest) -> AnalyzeReport:
 
 
 def _done_payload(report: AnalyzeReport) -> dict[str, object]:
-    return AnalyzeResponse.from_report(report, text_for_client).model_dump(mode="json")
+    return AnalyzeResponse.from_report(report).model_dump(mode="json")
 
 
 async def analyze_stream(request: AnalyzeRequest) -> AsyncGenerator[str, None]:

@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from lilbee.core.client_text import client_words
 from lilbee.providers.fleet import engine_manifest, engine_record
 from lilbee.providers.fleet.engine_record import (
     PackRecordError,
@@ -161,8 +162,9 @@ def test_only_a_windows_row_has_no_floor(platform: str, floor: str | None) -> No
 
 
 def test_a_record_with_no_rows_is_refused() -> None:
-    with pytest.raises(PackRecordError, match=r"^the pack record has no rows"):
+    with pytest.raises(PackRecordError, match=r"^the pack record has no rows") as raised:
         build_manifests([])
+    assert client_words(raised.value) == str(raised.value)
 
 
 def test_a_row_that_is_not_an_object_is_refused() -> None:

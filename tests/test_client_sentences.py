@@ -35,13 +35,15 @@ from lilbee.catalog import runnable
 from lilbee.catalog.compat import UnsupportedArchError, UnsupportedQuantError
 from lilbee.catalog.formats import ModelFormat
 from lilbee.catalog.types import HubReadError, ModelSource, ModelTask
+from lilbee.core import client_text
 from lilbee.core.client_text import (
     UNEXPECTED_FAILURE_MESSAGE,
     client_words,
     for_client,
+    full_text,
+    log_short_reasons,
     recorded,
     split_text,
-    text_for_client,
 )
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import CrawlRenderMode
@@ -529,16 +531,40 @@ class TestAnalyze:
 
 
 class TestRecorded:
+    @pytest.fixture(autouse=True)
+    def _default_level(self) -> Iterator[None]:
+        client_text.log.setLevel(logging.NOTSET)
+        yield
+        client_text.log.setLevel(logging.NOTSET)
+
     def test_the_log_keeps_the_text_that_a_client_does_not_get(self, caplog) -> None:
-        with caplog.at_level(logging.WARNING):
+        with caplog.at_level(logging.INFO):
             recorded(_FAILED)
 
         assert [r.getMessage() for r in caplog.records] == [
             f"A client gets a short reason for: {_FULL}"
         ]
 
-    def test_the_log_has_no_line_for_a_reason_that_a_client_gets_in_full(self, caplog) -> None:
+    def test_a_terminal_command_gets_no_line_about_a_client(self, caplog) -> None:
         with caplog.at_level(logging.WARNING):
+            recorded(_FAILED)
+
+        assert caplog.records == []
+
+    @pytest.mark.parametrize(("level", "lines"), [(logging.WARNING, 1), (logging.ERROR, 0)])
+    def test_a_stdio_server_logs_the_full_text_unless_warnings_are_off(
+        self, caplog, level: int, lines: int
+    ) -> None:
+        with caplog.at_level(level):
+            # The terminal handler of a command has no level of its own.
+            caplog.handler.setLevel(logging.NOTSET)
+            log_short_reasons()
+            recorded(_FAILED)
+
+        assert len(caplog.records) == lines
+
+    def test_the_log_has_no_line_for_a_reason_that_a_client_gets_in_full(self, caplog) -> None:
+        with caplog.at_level(logging.INFO):
             assert recorded(for_client(ValueError("Pick a name."))) == "Pick a name."
 
         assert caplog.records == []
@@ -557,15 +583,15 @@ class TestRecorded:
 
         rollback.note_error(raised)
 
-        assert rollback.error == kept
+        assert full_text(rollback.error) == kept
 
     def test_the_words_of_a_failed_wiki_call_end_with_no_period(self) -> None:
         stats = BuildStats()
 
         stats.record_model_call(split_text(" Port 9 stopped X. . ", " No model on X. . "))
 
-        assert stats.last_model_failure == "Port 9 stopped X"
-        assert text_for_client(stats.last_model_failure) == "No model on X"
+        assert full_text(stats.last_model_failure) == "Port 9 stopped X"
+        assert stats.last_model_failure == "No model on X"
 
     def test_no_warnings_join_to_none(self) -> None:
         assert app_models.join_warnings(None, "") is None
@@ -597,8 +623,9 @@ class TestCrawl:
             "https://example.com", CrawlRenderMode.HTTP, None, CrawlLogin()
         )
 
-        assert (page.url, page.success, page.error) == ("https://example.com", False, _FULL)
-        assert text_for_client(page.error) == _SHOWN
+        assert (page.url, page.success) == ("https://example.com", False)
+        assert full_text(page.error) == _FULL
+        assert page.error == _SHOWN
 
     def test_a_failed_page_adds_its_reason_to_the_task(self) -> None:
         task = SimpleNamespace(pages_failed=0, failure_reasons=[])
@@ -606,26 +633,24 @@ class TestCrawl:
 
         make_progress_updater(task)(EventType.CRAWL_PAGE_FAILED, failed)
 
-        assert task.failure_reasons == [f"https://example.com: {failed.shown_reason}"]
+        assert task.failure_reasons == [f"https://example.com: {_SHOWN}"]
 
     def test_a_page_that_answers_with_an_error(self) -> None:
         text = events._error_text("HTTP 404 for https://example.com")
 
-        assert text == "HTTP 404 for https://example.com"
-        assert text_for_client(text) == events._PAGE_ANSWERED.format(status="404")
+        assert full_text(text) == "HTTP 404 for https://example.com"
+        assert text == events._PAGE_ANSWERED.format(status="404")
 
     def test_a_robots_file_that_cannot_be_read(self) -> None:
         text = events._error_text(f"{events._ROBOTS_UNREACHABLE_START}{_FULL}")
 
-        assert text == events.ROBOTS_UNREACHABLE_MESSAGE.format(reason=_FULL)
-        assert text_for_client(text) == events.ROBOTS_UNREACHABLE_MESSAGE.format(
-            reason=events._SEE_THE_LOG
-        )
+        assert full_text(text) == events.ROBOTS_UNREACHABLE_MESSAGE.format(reason=_FULL)
+        assert text == events.ROBOTS_UNREACHABLE_MESSAGE.format(reason=events._SEE_THE_LOG)
 
     def test_a_browser_library_that_is_missing(self, monkeypatch) -> None:
         monkeypatch.setattr(events, "install_deps_command", lambda: "get-libs")
 
-        assert events._missing_library_text("libx.so", _FULL) == (
+        assert full_text(events._missing_library_text("libx.so", _FULL)) == (
             events.CHROMIUM_LIBRARY_MISSING_MESSAGE.format(
                 library="libx.so", command="get-libs", reason=_FULL
             )
@@ -683,8 +708,8 @@ class TestModels:
         found = engine_choice._choice_for(cfg, "org/repo", mock.Mock(), WorkerRole.CHAT)
 
         unreadable = engine_choice._UNREADABLE_CHOICES
-        assert found.notice == f"{unreadable} {_FULL}"
-        assert text_for_client(found.notice) == f"{unreadable} {_SHOWN}"
+        assert full_text(found.notice) == f"{unreadable} {_FULL}"
+        assert found.notice == f"{unreadable} {_SHOWN}"
 
 
 class TestEngines:
@@ -696,7 +721,7 @@ class TestEngines:
         gate = choice.floor_gate({}, mock.Mock())
 
         assert gate.ok is False
-        assert (gate.reason, text_for_client(gate.reason)) == (_FULL, _SHOWN)
+        assert (full_text(gate.reason), gate.reason) == (_FULL, _SHOWN)
 
     def test_the_advice_for_a_pin_that_cannot_be_used(self, monkeypatch) -> None:
         broken = for_client(PinError(_FULL), "The pin is broken")
@@ -705,8 +730,8 @@ class TestEngines:
 
         advice = choice.install_advice(choice.ADAPTERS[EngineName.TEI], mock.Mock())
 
-        assert advice == f"Engine tei cannot be installed: {_FULL}."
-        assert text_for_client(advice) == "Engine tei cannot be installed: The pin is broken."
+        assert full_text(advice) == f"Engine tei cannot be installed: {_FULL}."
+        assert advice == "Engine tei cannot be installed: The pin is broken."
 
     @pytest.mark.parametrize(
         ("engine", "lead"),
@@ -988,7 +1013,8 @@ class TestNotices:
 
         FleetProvider._finalize_warm_if_chat_never_ran(fleet)
 
-        tracker.fail.assert_called_once_with(_FULL, _SHOWN)
+        [failure] = tracker.fail.call_args.args
+        assert (full_text(failure), failure) == (_FULL, _SHOWN)
 
     def test_a_saved_placement_that_is_replaced(self, monkeypatch) -> None:
         auto = mock.Mock()
@@ -1008,7 +1034,7 @@ class TestNotices:
         )
 
         assert (used, applied) == (auto, False)
-        assert (reason, text_for_client(reason)) == (_FULL, _SHOWN)
+        assert (full_text(reason), reason) == (_FULL, _SHOWN)
 
     def test_a_role_that_its_launch_refuses(self, monkeypatch) -> None:
         refused = for_client(RankPoolingMissingError(_FULL), _SHOWN)
@@ -1031,8 +1057,8 @@ class TestNotices:
         )
 
         assert launches == []
-        assert reasons[WorkerRole.RERANK] == _FULL
-        assert text_for_client(reasons[WorkerRole.RERANK]) == _SHOWN
+        assert full_text(reasons[WorkerRole.RERANK]) == _FULL
+        assert reasons[WorkerRole.RERANK] == _SHOWN
 
     def test_a_wiki_call_that_the_engine_refuses(self) -> None:
         refused = StructuredOutputRefusedError(_FULL, public_message=_SHOWN)
@@ -1042,5 +1068,5 @@ class TestNotices:
         with pytest.raises(StructuredOutputRefusedError):
             request_wiki_text("Braking", "prompt", provider, cfg, stats, response_format={})
 
-        assert stats.last_model_failure == _FULL
-        assert text_for_client(stats.last_model_failure) == _SHOWN.rstrip(".")
+        assert full_text(stats.last_model_failure) == _FULL
+        assert stats.last_model_failure == _SHOWN.rstrip(".")

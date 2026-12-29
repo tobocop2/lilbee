@@ -69,6 +69,7 @@ from lilbee.cli.tui.widgets.confirm_dialog import ConfirmDialog
 from lilbee.cli.tui.widgets.drawer import first_direct_child
 from lilbee.cli.tui.widgets.status_bar import ViewTabs
 from lilbee.config_meta import MODEL_ROLE_FIELDS
+from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg, load_warnings
 from lilbee.core.config.defaults import env_var_name
 from lilbee.core.config.enums import SettingCaller, SettingSource
@@ -398,7 +399,9 @@ class LilbeeApp(App[None]):
         markup: bool = False,
     ) -> None:
         """Show a toast whose message is always literal text, never markup."""
-        super().notify(message, title=title, severity=severity, timeout=timeout, markup=False)
+        super().notify(
+            full_text(message), title=title, severity=severity, timeout=timeout, markup=False
+        )
 
     def compose(self) -> ComposeResult:
         yield from ()  # screens compose their own ViewTabs + Footer
@@ -799,7 +802,7 @@ class LilbeeApp(App[None]):
 
     def _warn_with_toast(self, notice: str) -> None:
         """Log *notice* at WARNING and toast it from the worker thread."""
-        log.warning(notice)
+        log.warning(full_text(notice))
         call_from_thread(
             self, self.notify, notice, severity="warning", timeout=_FALLBACK_TOAST_TIMEOUT_S
         )

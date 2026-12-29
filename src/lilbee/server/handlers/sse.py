@@ -17,11 +17,9 @@ from lilbee.core.client_text import client_text
 from lilbee.core.config import cfg
 from lilbee.providers.base import ProviderErrorKind, filter_options
 from lilbee.runtime.progress import (
-    CrawlPageFailedEvent,
     DetailedProgressCallback,
     EventType,
     ProgressEvent,
-    SetupDoneEvent,
     SseErrorCode,
     SseEvent,
 )
@@ -338,11 +336,7 @@ class SseStream:
         queue = self.queue
 
         def _callback(event_type: EventType, data: ProgressEvent) -> None:
-            # Only these events carry an error text of their own.
-            if isinstance(data, SetupDoneEvent) and data.client_error is not None:
-                data = data.model_copy(update={"error": data.client_error})
-            if isinstance(data, CrawlPageFailedEvent):
-                data = data.model_copy(update={"reason": data.shown_reason})
+
             serialized = data.model_dump() if isinstance(data, BaseModel) else data
             payload = f"event: {event_type}\ndata: {json.dumps(serialized)}\n\n"
             try:

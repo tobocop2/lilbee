@@ -45,6 +45,7 @@ from lilbee.cli.tui.engine_mark import engine_dot, engine_pill
 from lilbee.cli.tui.mount_guard import MountWhenAttached
 from lilbee.cli.tui.thread_safe import call_from_thread
 from lilbee.cli.tui.widgets.gpu_fleet_panel import Badge, GpuFleetPanel
+from lilbee.core.client_text import full_text
 from lilbee.providers.fleet.groups import swap_summary
 from lilbee.providers.fleet.placement_spec import (
     PlacementError,
@@ -498,7 +499,7 @@ class FleetBody(MountWhenAttached, Widget):
     def _paint_engines(self) -> None:
         """Show the engine of each role, and the notice for a role that fell back."""
         views = engine_service.roles()
-        notices = list(dict.fromkeys(v.notice for v in views if v.notice))
+        notices = list(dict.fromkeys(full_text(v.notice) for v in views if v.notice))
         self.query_one("#placement-engines", Static).update(
             "\n".join([chips_text(views), *notices])
         )
@@ -622,14 +623,16 @@ class FleetBody(MountWhenAttached, Widget):
             for skipped in view.skipped_not_installed
         ]
         lines.extend(
-            msg.FLEET_ROLE_WITHOUT_ENGINE.format(role=skipped.role.value, notice=skipped.notice)
+            msg.FLEET_ROLE_WITHOUT_ENGINE.format(
+                role=skipped.role.value, notice=full_text(skipped.notice)
+            )
             for skipped in view.skipped_no_engine
         )
         lines.extend(unknown.notice for unknown in view.size_unknown)
         lines.extend(tight.notice for tight in view.tight)
         lines.extend(short.notice for short in view.low_memory)
         if view.refusal:
-            lines.append(view.refusal)
+            lines.append(full_text(view.refusal))
         if view.pins_dropped:
             lines.append(view.pins_dropped)
         if view.refusal and view.clear_instruction:

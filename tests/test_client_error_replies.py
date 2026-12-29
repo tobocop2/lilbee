@@ -12,10 +12,10 @@ from lilbee import mcp_server
 from lilbee.app.services import get_services, set_services
 from lilbee.catalog import download
 from lilbee.catalog.download import retry_reporter
-from lilbee.core.client_text import text_for_client
+from lilbee.core.client_text import UNEXPECTED_FAILURE_MESSAGE, full_text
 from lilbee.core.config import cfg
 from lilbee.data.store import HeldOut, HeldRecord
-from lilbee.data.types import HELD_REASON_FOR_CLIENT
+from lilbee.providers.base import BACKEND_FAILURE_MESSAGE
 from lilbee.retrieval.query.searcher import AskResult
 from lilbee.server import handlers
 from tests.conftest import make_mock_services
@@ -29,11 +29,12 @@ _FULL = (
 )
 
 
+_HEAD = "Nothing is indexed: 1 document failed to ingest."
+_STEP = "Run `lilbee sync` to try again."
+
+
 def _answer(cause: str) -> str:
-    return (
-        f"Nothing is indexed: 1 document failed to ingest. The error was: {cause} "
-        "Run `lilbee sync` to try again."
-    )
+    return f"{_HEAD} The error was: {cause} {_STEP}"
 
 
 @pytest.fixture(autouse=True)
@@ -88,22 +89,33 @@ async def test_each_reply_gives_the_client_words_of_the_cause(
     assert await reply() == _answer(_SHOWN)
 
 
-def test_a_cause_that_an_older_sync_stored_is_not_sent() -> None:
+@pytest.mark.parametrize(
+    ("stored", "answer"),
+    [
+        (None, _answer("An earlier sync held this file out.")),
+        (BACKEND_FAILURE_MESSAGE, _answer("The model backend is unavailable.")),
+        (UNEXPECTED_FAILURE_MESSAGE.rstrip("."), f"{_HEAD} {_STEP}"),
+    ],
+    ids=["older-sync", "backend", "no-words"],
+)
+def test_the_answer_to_a_client_has_one_next_step(stored: str | None, answer: str) -> None:
     record = HeldRecord(HeldOut.RETRY, "h", _CAUSE)
+    if stored is not None:
+        record = HeldRecord(HeldOut.RETRY, "h", _CAUSE, client_reason=stored)
     get_services().store.held_records.return_value = {"a.txt": record}
 
-    assert asyncio.run(_ask()) == _answer(HELD_REASON_FOR_CLIENT)
+    assert asyncio.run(_ask()) == answer
 
 
 def test_the_terminal_keeps_the_full_cause() -> None:
     result = get_services().searcher.ask_raw("q")
 
-    assert result.answer == _FULL
-    assert "client_answer" not in result.model_dump()
+    assert full_text(result.answer) == _FULL
+    assert result.model_dump()["answer"] == _answer(_SHOWN)
 
 
 def test_an_answer_with_no_words_of_its_own_is_sent_as_it_is() -> None:
-    assert AskResult(answer="yes", sources=[]).client_answer is None
+    assert AskResult(answer="yes", sources=[]).model_dump()["answer"] == "yes"
 
 
 def test_a_retry_notice_keeps_the_transfer_error_from_a_client(monkeypatch) -> None:
@@ -117,5 +129,5 @@ def test_a_retry_notice_keeps_the_transfer_error_from_a_client(monkeypatch) -> N
         download._retry_transient(fail, retry_reporter(notices.append))
 
     again = f"Attempt 1 of {download._TRANSFER_RETRIES + 1} failed; trying again."
-    assert notices[0] == f"Transfer failed: https://x.example/m?sig=1. {again}"
-    assert text_for_client(notices[0]) == f"The transfer failed. {again}"
+    assert full_text(notices[0]) == f"Transfer failed: https://x.example/m?sig=1. {again}"
+    assert notices[0] == f"The transfer failed. {again}"

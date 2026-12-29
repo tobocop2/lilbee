@@ -8,11 +8,10 @@ gate's decision.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, TypedDict
+from typing import TypedDict
 
-from lilbee.core.client_text import for_client, split_text, text_for_client
+from lilbee.core.client_text import for_client, full_text, joined, rewritten
 
 
 class BuildStatsDict(TypedDict):
@@ -91,7 +90,7 @@ class BuildStats:
             raise for_client(
                 WikiBuildError(
                     f"No wiki pages were written because every model call failed "
-                    f"({self.model_calls}). Last error: {self.last_model_failure}. "
+                    f"({self.model_calls}). Last error: {full_text(self.last_model_failure)}. "
                     "Check that the chat model is available, then run the command again."
                 ),
                 "No wiki pages were written because every model call failed "
@@ -109,9 +108,8 @@ class BuildStats:
         self.model_calls += 1
         if failure is not None:
             self.model_calls_failed += 1
-            self.last_model_failure = split_text(
-                failure.strip().rstrip(". ") or error_type,
-                text_for_client(failure).strip().rstrip(". ") or error_type,
+            self.last_model_failure = rewritten(
+                failure, lambda side: side.strip().rstrip(". ") or error_type
             )
 
     @classmethod
@@ -219,17 +217,8 @@ def model_failures_message(stats: BuildStatsDict) -> str | None:
     failures = _model_failures(stats)
     if not failures:
         return None
-    return ".\n".join([*failures, f"Last error: {stats['last_model_failure']}"]) + "."
-
-
-def summary_for_client(summary: Mapping[str, Any]) -> dict[str, Any]:
-    """A build or synthesis summary with the last model failure in a client's words."""
-    shown = dict(summary)
-    stats = shown.get("stats")
-    if stats is not None:
-        cause = text_for_client(stats["last_model_failure"])
-        shown["stats"] = {**stats, "last_model_failure": cause}
-    return shown
+    cause = joined("Last error: ", stats["last_model_failure"], ".")
+    return joined(*failures, cause, separator=".\n")
 
 
 def format_summary_line(stats: BuildStatsDict) -> str:

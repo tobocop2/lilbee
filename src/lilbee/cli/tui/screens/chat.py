@@ -116,6 +116,7 @@ from lilbee.cli.tui.widgets.slash_command_catalog import SlashCommandCatalog
 from lilbee.cli.tui.widgets.status_bar import ViewTabs
 from lilbee.cli.tui.widgets.task_bar import TaskBar
 from lilbee.cli.tui.widgets.task_bar_controller import ProgressReporter
+from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg, validate_ocr_options
 from lilbee.core.config.enums import ChatMode, CrawlRenderMode, OcrMode, SettingCaller
 from lilbee.core.config.model import CLEARABLE_MODEL_FIELDS
@@ -1130,7 +1131,8 @@ class ChatScreen(Screen[None]):
             with leave_as_cancel(unregistered, reporter, reporter.cancelled_by_user):
                 reg_result = register_sources(paths, force=force)
         except asyncio.CancelledError as exc:
-            raise TaskCancelledError(unregistered.message(msg.SYNC_CANCELLED_RESUME)) from exc
+            stopped = unregistered.message(msg.SYNC_CANCELLED_RESUME)
+            raise TaskCancelledError(full_text(stopped)) from exc
         self._notify_registration(reg_result)
         if not reg_result.reached_corpus:
             return
@@ -1143,7 +1145,8 @@ class ChatScreen(Screen[None]):
             ):
                 self._sync_added(reg_result.registered, reporter, ocr, ocr_timeout)
         except asyncio.CancelledError as exc:
-            raise TaskCancelledError(rollback.message(msg.SYNC_CANCELLED_RESUME)) from exc
+            stopped = rollback.message(msg.SYNC_CANCELLED_RESUME)
+            raise TaskCancelledError(full_text(stopped)) from exc
         except BaseException:
             # A source that took in another one stays after a failure: it covers what it took.
             unregister_added_roots(reg_result.revocable)
@@ -1476,7 +1479,7 @@ class ChatScreen(Screen[None]):
             elif event_type == EventType.CRAWL_PAGE_FAILED and isinstance(
                 data, CrawlPageFailedEvent
             ):
-                failures.append(data.reason)
+                failures.append(full_text(data.reason))
 
         paths = asyncio_loop.run(
             crawl_and_save(
@@ -2614,7 +2617,7 @@ class ChatScreen(Screen[None]):
             reason_buf.append(token.content)
         elif token.content:
             response_parts.append(token.content)
-            content_buf.append(token.content)
+            content_buf.append(full_text(token.content))
 
     def _maybe_flush(self, flush: Callable[[], None], timings: _StreamTimings) -> None:
         """Run *flush* on its interval. The chat log is anchored, so Textual

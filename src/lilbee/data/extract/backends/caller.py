@@ -66,9 +66,8 @@ def bind_caller(fn: Callable[_P, _R]) -> Callable[_P, _R]:
         if held is not None:
             live = held()
             if live is None:
-                raise for_client(
-                    RuntimeError("The lilbee instance that made this request is gone.")
-                )
+                gone = "The lilbee instance that made this request is gone."
+                raise for_client(RuntimeError(gone), f"{gone} Send the request again.")
             scope = services_scope(live)
         with config_scope(config), scope:
             return fn(*args, **kwargs)

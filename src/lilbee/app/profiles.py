@@ -21,7 +21,7 @@ from lilbee.app.settings import (
 from lilbee.app.status import held_out_sources
 from lilbee.config_meta import PUBLIC_CONFIG_FIELDS, REINDEX_FIELDS
 from lilbee.core import settings as persistent_settings
-from lilbee.core.client_text import ClientFacing, client_text, for_client, text_for_client
+from lilbee.core.client_text import ClientFacing, client_text, for_client, full_text, joined
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import ProfileScope, SettingCaller, SettingSource
 from lilbee.core.config.resolve import (
@@ -211,10 +211,8 @@ def show(store: ProfileStore, name: str) -> ProfileEntry:
 def _valid_file(entry: ProfileEntry) -> ProfileFile:
     """The profile file of *entry*; raises ``ValueError`` when it is broken."""
     if entry.file is None:
-        raise for_client(
-            ValueError(f"Profile {entry.name!r} cannot be used: {entry.error}"),
-            f"Profile {entry.name!r} cannot be used: {text_for_client(entry.error or '')}",
-        )
+        refusal = joined(f"Profile {entry.name!r} cannot be used: ", entry.error or "")
+        raise for_client(ValueError(full_text(refusal)), str(refusal))
     return entry.file
 
 

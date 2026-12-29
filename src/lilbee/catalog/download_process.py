@@ -25,7 +25,7 @@ from lilbee.catalog.download import (
 from lilbee.catalog.download_progress import ProgressCallback
 from lilbee.catalog.hf_client import HfToken, hub_resumes_to
 from lilbee.catalog.models import CatalogModel
-from lilbee.core.client_text import for_client, recorded, text_for_client
+from lilbee.core.client_text import for_client, full_text, recorded
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 
 if TYPE_CHECKING:
@@ -449,8 +449,8 @@ def _apply(
         return None
     if message.kind == "done":
         return Path(message.path)
-    error = _ERRORS_BY_NAME.get(message.error_type, RuntimeError)(message.message)
-    raise for_client(error, text_for_client(message.message))
+    error = _ERRORS_BY_NAME.get(message.error_type, RuntimeError)(full_text(message.message))
+    raise for_client(error, str(message.message))
 
 
 def _stop_worker(worker: _Worker) -> None:

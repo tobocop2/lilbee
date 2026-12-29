@@ -9819,6 +9819,24 @@ class TestCrawlDefaultCapNotice:
         assert "--max-pages 0" not in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("command", "main"),
+    [("mcp", "lilbee.mcp_server.main"), ("acp", "lilbee.acp_server.main")],
+)
+def test_a_stdio_server_logs_the_reasons_that_it_shortens(tmp_path, command, main):
+    from lilbee.core import client_text
+
+    levels: list[int] = []
+    try:
+        with mock.patch(main, side_effect=lambda: levels.append(client_text.log.level)):
+            result = runner.invoke(app, [command, "--data-dir", str(tmp_path / "alt")])
+    finally:
+        client_text.log.setLevel(logging.NOTSET)
+
+    assert result.exit_code == 0, result.output
+    assert levels == [logging.INFO]
+
+
 def test_mcp_command_applies_data_dir_then_starts(tmp_path):
     """The stdio MCP command accepts --data-dir/--global like its serve sibling and
     applies the override (mutating cfg to point at the alt root) before main()."""

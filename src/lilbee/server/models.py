@@ -5,7 +5,6 @@ Typed pydantic models so Litestar's OpenAPI schema has field-level detail.
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from typing import TYPE_CHECKING, Annotated, Any, Literal, TypeVar, cast
 
 from pydantic import BaseModel, ConfigDict, Field, create_model, field_validator, model_validator
@@ -32,7 +31,7 @@ from lilbee.app.profiles import (
 from lilbee.app.settings import SettingInfo, SettingsUpdateResult
 from lilbee.app.settings_map import SettingGroup
 from lilbee.catalog.types import KeyStatus, ModelCompat, ModelFormat, ModelSource, ModelTask
-from lilbee.core.client_text import for_client, text_for_client
+from lilbee.core.client_text import TwoSided, for_client
 from lilbee.core.config.defaults import MAX_CRAWL_DEPTH, MAX_CRAWL_PAGES
 from lilbee.core.config.enums import (
     CrawlRenderMode,
@@ -485,7 +484,7 @@ class ConfigUpdateResponse(BaseModel):
 
     updated: list[str]
     reindex_required: bool
-    warnings: list[str] = []
+    warnings: list[TwoSided] = []
 
     @classmethod
     def from_result(cls, result: SettingsUpdateResult) -> ConfigUpdateResponse:
@@ -493,7 +492,7 @@ class ConfigUpdateResponse(BaseModel):
         return cls(
             updated=result.updated,
             reindex_required=result.reindex_required,
-            warnings=[text_for_client(w) for w in result.warnings],
+            warnings=list(result.warnings),
         )
 
 
@@ -1103,7 +1102,7 @@ class SkippedNoEngineResponse(BaseModel):
 
     role: WorkerRole
     model: str
-    notice: str
+    notice: TwoSided
 
 
 class SizeUnknownResponse(BaseModel):
@@ -1147,7 +1146,7 @@ class PlacementResponse(BaseModel):
     swap_classes: list[list[str]] = []
     notice: str | None = None
     rejected_spec_json: str | None = None
-    refusal: str | None = None
+    refusal: TwoSided | None = None
     # waiting: the saved spec applies once an engine or model is installed; unreadable: the
     # saved text cannot be parsed; refused: an engine refuses roles, the spec places no role
     # on this machine, or a saved spec does not fit the hardware. Null without a refusal.
@@ -1193,15 +1192,13 @@ class PlacementResponse(BaseModel):
                 SkippedRoleResponse(role=s.role, model=s.model) for s in view.skipped_not_installed
             ],
             skipped_no_engine=[
-                SkippedNoEngineResponse(
-                    role=s.role, model=s.model, notice=text_for_client(s.notice)
-                )
+                SkippedNoEngineResponse(role=s.role, model=s.model, notice=s.notice)
                 for s in view.skipped_no_engine
             ],
             co_tenants=[r.value for r in view.co_tenants],
             swap_classes=[sorted(r.value for r in members) for members in view.swap_classes],
             rejected_spec_json=view.rejected_spec_json,
-            refusal=None if view.refusal is None else text_for_client(view.refusal),
+            refusal=view.refusal,
             refusal_kind=view.refusal_kind,
             pins_dropped=view.pins_dropped,
             engine_backend=view.engine_backend,
@@ -1678,7 +1675,7 @@ class ProfileEntryResponse(BaseModel):
     folder: ProfileFolder
     path: str
     valid: bool
-    error: str | None
+    error: TwoSided | None
     shadowed_by: ProfileFolder | None
     description: str | None
     authors: list[ProfileAuthorResponse]
@@ -1689,12 +1686,8 @@ class ProfileEntryResponse(BaseModel):
     values: dict[str, Any]
 
     @classmethod
-    def from_entry(cls, entry: ProfileEntry, words: Callable[[str], str]) -> ProfileEntryResponse:
-        """The canonical serialized profile, shared by the HTTP, MCP, and CLI surfaces.
-
-        *words* gives the reason a file is broken for its reader: ``text_for_client`` for a
-        client, ``str`` for the terminal.
-        """
+    def from_entry(cls, entry: ProfileEntry) -> ProfileEntryResponse:
+        """The canonical serialized profile, shared by the HTTP, MCP, and CLI surfaces."""
         profile = entry.file
         authors = profile.authors if profile is not None else ()
         return cls(
@@ -1702,7 +1695,7 @@ class ProfileEntryResponse(BaseModel):
             folder=entry.folder,
             path=entry.path.as_posix(),
             valid=profile is not None,
-            error=None if entry.error is None else words(entry.error),
+            error=entry.error,
             shadowed_by=entry.shadowed_by,
             description=profile.description if profile is not None else None,
             authors=[ProfileAuthorResponse(name=a.name, github=a.github) for a in authors],
@@ -1746,24 +1739,22 @@ class ActiveProfileResponse(BaseModel):
 
     name: str
     status: ProfileStatus
-    error: str | None
+    error: TwoSided | None
     values: dict[str, Any]
     changes: list[ProfileChangeRowResponse]
     profile: ProfileEntryResponse | None
 
     @classmethod
-    def from_active(
-        cls, current: ActiveProfile, words: Callable[[str], str]
-    ) -> ActiveProfileResponse:
-        """The canonical serialized active profile; *words* as in ``ProfileEntryResponse``."""
+    def from_active(cls, current: ActiveProfile) -> ActiveProfileResponse:
+        """The canonical serialized active profile, shared by every surface."""
         entry = current.entry
         return cls(
             name=current.name,
             status=current.status,
-            error=None if current.error is None else words(current.error),
+            error=current.error,
             values=dict(current.values),
             changes=[ProfileChangeRowResponse.from_row(row) for row in current.changes],
-            profile=None if entry is None else ProfileEntryResponse.from_entry(entry, words),
+            profile=None if entry is None else ProfileEntryResponse.from_entry(entry),
         )
 
 
@@ -1815,7 +1806,7 @@ class ProfileApplyResponse(BaseModel):
     reindex_required: bool
     new_files_only: list[str]
     kept: list[str]
-    warnings: list[str] = []
+    warnings: list[TwoSided] = []
 
     @classmethod
     def from_result(cls, result: ApplyResult) -> ProfileApplyResponse:
@@ -1826,7 +1817,7 @@ class ProfileApplyResponse(BaseModel):
             reindex_required=result.reindex_required,
             new_files_only=list(result.new_files_only),
             kept=list(result.kept),
-            warnings=[text_for_client(w) for w in result.warnings],
+            warnings=list(result.warnings),
         )
 
 
@@ -1848,7 +1839,7 @@ class ProfileSaveResponse(ProfileLocationResponse):
     raises."""
 
     absorbed: list[str]
-    warnings: list[str] = []
+    warnings: list[TwoSided] = []
 
     @classmethod
     def from_save(cls, result: SaveResult) -> ProfileSaveResponse:
@@ -1859,7 +1850,7 @@ class ProfileSaveResponse(ProfileLocationResponse):
             folder=location.folder,
             path=location.path.as_posix(),
             absorbed=list(result.absorbed),
-            warnings=[text_for_client(w) for w in result.warnings],
+            warnings=list(result.warnings),
         )
 
 
@@ -1869,7 +1860,7 @@ class ProfileDiscardResponse(BaseModel):
 
     dropped: list[str]
     reindex_required: bool
-    warnings: list[str] = []
+    warnings: list[TwoSided] = []
 
     @classmethod
     def from_result(cls, result: DiscardResult) -> ProfileDiscardResponse:
@@ -1877,7 +1868,7 @@ class ProfileDiscardResponse(BaseModel):
         return cls(
             dropped=list(result.dropped),
             reindex_required=result.reindex_required,
-            warnings=[text_for_client(w) for w in result.warnings],
+            warnings=list(result.warnings),
         )
 
 
@@ -1886,7 +1877,7 @@ class ProfileValidationResponse(BaseModel):
 
     name: str
     valid: bool
-    problems: list[str]
+    problems: list[TwoSided]
 
     @classmethod
     def from_validation(cls, result: ProfileValidation) -> ProfileValidationResponse:
@@ -1943,7 +1934,7 @@ class AnalyzeFailureResponse(BaseModel):
     """A sampled file analyze could not read."""
 
     file: str
-    error: str
+    error: TwoSided
 
 
 class AnalyzePdfResponse(BaseModel):
@@ -2030,17 +2021,17 @@ class AnalyzeSavedResponse(ProfileLocationResponse):
     and any notice it raises."""
 
     applied: bool
-    warnings: list[str] = []
+    warnings: list[TwoSided] = []
 
     @classmethod
-    def from_saved(cls, saved: SavedProfile, words: Callable[[str], str]) -> AnalyzeSavedResponse:
-        """The serialized saved profile; *words* gives the text of a notice for its reader."""
+    def from_saved(cls, saved: SavedProfile) -> AnalyzeSavedResponse:
+        """The serialized saved profile."""
         return cls(
             name=saved.name,
             folder=saved.folder,
             path=saved.path.as_posix(),
             applied=saved.applied,
-            warnings=[words(w) for w in saved.warnings],
+            warnings=list(saved.warnings),
         )
 
 
@@ -2067,12 +2058,8 @@ class AnalyzeResponse(BaseModel):
     saved: AnalyzeSavedResponse | None
 
     @classmethod
-    def from_report(cls, report: AnalyzeReport, words: Callable[[str], str]) -> AnalyzeResponse:
-        """The canonical serialized analyze report, shared by every surface.
-
-        *words* gives the text of a failure for its reader: ``text_for_client`` for a client,
-        ``str`` for the terminal.
-        """
+    def from_report(cls, report: AnalyzeReport) -> AnalyzeResponse:
+        """The canonical serialized analyze report, shared by every surface."""
         signals = report.signals
         return cls(
             files_total=signals.files_total,
@@ -2080,9 +2067,7 @@ class AnalyzeResponse(BaseModel):
             files_read=signals.files_read,
             files_counted=signals.files_counted,
             cap=signals.cap,
-            failed=[
-                AnalyzeFailureResponse(file=f.file, error=words(f.error)) for f in signals.failed
-            ],
+            failed=[AnalyzeFailureResponse(file=f.file, error=f.error) for f in signals.failed],
             unreadable_folders=list(signals.unreadable_folders),
             file_types=dict(signals.file_types),
             code_share=signals.code_share,
@@ -2090,11 +2075,7 @@ class AnalyzeResponse(BaseModel):
             median_chars=signals.median_chars,
             languages=[AnalyzeLanguageResponse.from_row(row) for row in report.languages],
             recommendation=AnalyzeRecommendationResponse.from_recommendation(report.recommendation),
-            saved=(
-                None
-                if report.saved is None
-                else AnalyzeSavedResponse.from_saved(report.saved, words)
-            ),
+            saved=(None if report.saved is None else AnalyzeSavedResponse.from_saved(report.saved)),
         )
 
 

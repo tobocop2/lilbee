@@ -10,10 +10,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from lilbee.core.client_text import recorded
+from lilbee.core.client_text import (
+    UNEXPECTED_FAILURE_MESSAGE,
+    full_text,
+    recorded,
+    split_text,
+)
 from lilbee.core.config import active_config
 from lilbee.data.extract.document import analysis_config
-from lilbee.data.extract.xberg import BatchItem, aextract_batch
+from lilbee.data.extract.xberg import UNREAD_FOR_CLIENT, BatchItem, aextract_batch
 from lilbee.data.ingest.discovery import archive_content_types, classify_file
 from lilbee.data.types import (
     CODE_CONTENT_TYPE,
@@ -159,6 +164,14 @@ def _read_all(paths: list[Path]) -> list[bytes | OSError]:
     return results
 
 
+def _failure(key: str, exc: Exception) -> FileFailure:
+    """The failure of the file *key*; a client reads what failed when *exc* has no words for it."""
+    reason = recorded(exc)
+    if str(reason) == UNEXPECTED_FAILURE_MESSAGE:
+        reason = split_text(full_text(reason), UNREAD_FOR_CLIENT)
+    return FileFailure(key, reason)
+
+
 async def _extract_batch(
     keys: list[str], files: Mapping[str, Path], types: Mapping[str, str]
 ) -> tuple[list[_Reading], list[FileFailure]]:
@@ -166,7 +179,7 @@ async def _extract_batch(
     contents = await asyncio.to_thread(_read_all, [files[key] for key in keys])
     # a file that could not be read is carried as its OSError
     failures = [
-        FileFailure(key, recorded(data))
+        _failure(key, data)
         for key, data in zip(keys, contents, strict=True)
         if isinstance(data, OSError)
     ]
@@ -179,7 +192,7 @@ async def _extract_batch(
     for (key, _), doc in zip(readable, docs, strict=True):
         # aextract_batch returns each failed file's error in its slot
         if isinstance(doc, Exception):
-            failures.append(FileFailure(key, recorded(doc)))
+            failures.append(_failure(key, doc))
         else:
             readings.append(_ExtractedView(doc).reading(types[key]))
     return readings, failures

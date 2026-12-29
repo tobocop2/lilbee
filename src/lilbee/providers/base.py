@@ -24,9 +24,11 @@ from lilbee.core.client_text import (
     UNEXPECTED_FAILURE_MESSAGE,
     ClientFacing,
     for_client,
+    full_text,
     mark_of,
     own_words,
     quotes,
+    rewritten,
 )
 from lilbee.core.health_warnings import HealthWarning
 from lilbee.core.vectors import Vector
@@ -258,7 +260,7 @@ class ProviderError(ClientFacing, Exception):
         self._public_message = public_message
         # Kept unredacted: redaction can change a quoted cause past recognition.
         self._written = message
-        super().__init__(redact_output(message))
+        super().__init__(rewritten(message, redact_output))
 
     @classmethod
     def around(cls, lead: str, cause: Exception, tail: str) -> Self:
@@ -294,7 +296,7 @@ class ProviderError(ClientFacing, Exception):
         if isinstance(cause, ProviderError):
             said = str(cause).rstrip(".")
             differs = said and cause.client_message.rstrip(".") != said
-            if differs and not quotes(self._written, cause):
+            if differs and not quotes(full_text(self._written), cause):
                 return cause.client_message
         return redact_output(own_words(self, self._written))
 

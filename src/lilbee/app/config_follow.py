@@ -15,6 +15,7 @@ from lilbee.app.settings import (
     start_config_reading,
 )
 from lilbee.core import settings as persistent_settings
+from lilbee.core.client_text import full_text
 from lilbee.core.config import Config, cfg
 from lilbee.core.config.context import published_config_scope
 from lilbee.core.config.model import follow_published_config
@@ -160,7 +161,7 @@ class ConfigFileFollower:
                 "config.toml changed a setting the library was built with; run lilbee rebuild."
             )
         for warning in result.warnings:
-            log.warning("%s", warning)
+            log.warning("%s", full_text(warning))
         if self._on_taken is not None:
             self._on_taken(result)
 

@@ -16,7 +16,7 @@ from litestar.response import Stream
 
 import lilbee.app.engine_service as service
 from lilbee.catalog.refs import canonical_ref
-from lilbee.core.client_text import client_text, text_for_client
+from lilbee.core.client_text import client_text
 from lilbee.core.config import cfg
 from lilbee.runtime.progress import SseErrorCode
 from lilbee.server.chat_completions_api.errors import response_message
@@ -151,7 +151,7 @@ async def engine_roles_route() -> EngineRolesResponse:
                 model=v.model,
                 format=v.format,
                 engine=v.engine,
-                notice=name_routes(text_for_client(v.notice)) if v.notice else v.notice,
+                notice=name_routes(v.notice) if v.notice else v.notice,
             )
             for v in views
         ]

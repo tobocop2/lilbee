@@ -21,6 +21,7 @@ from lilbee.app.settings import OCR_OFF_VISION_NOTICE
 from lilbee.catalog.types import ModelTask
 from lilbee.cli.app import app
 from lilbee.core import settings as persistent_settings
+from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import OcrMode
 from lilbee.server import handlers
@@ -192,7 +193,7 @@ def test_a_refused_write_is_told_and_does_not_fail_the_pull() -> None:
     with patch("lilbee.app.settings.apply_settings_update", side_effect=ValueError("no engine")):
         adopted = app_models.adopt_pulled_model(_REPO)
     assert adopted.role_set is None
-    assert adopted.notice == f"{ref} is not set as chat_model: no engine"
+    assert full_text(adopted.notice) == f"{ref} is not set as chat_model: no engine"
 
 
 def test_an_embedder_that_does_not_match_the_index_names_the_rebuild() -> None:

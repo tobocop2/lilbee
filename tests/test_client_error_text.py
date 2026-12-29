@@ -7,6 +7,7 @@ import asyncio
 import copy
 import errno
 import gc
+import json
 import logging
 import os
 import re
@@ -50,9 +51,9 @@ from lilbee.core.client_text import (
     client_text,
     client_words,
     for_client,
+    full_text,
     joined,
     split_text,
-    text_for_client,
 )
 from lilbee.core.config import CONFIG_FILE_NAME, cfg
 from lilbee.core.profile_files import ProfileFolder
@@ -67,7 +68,7 @@ from lilbee.data.extract.backends import vision_ocr
 from lilbee.data.extract.backends.embedding import provider_embedders
 from lilbee.data.extract.xberg import ChunkEmbeddingError, ChunkingError
 from lilbee.data.ingest import SyncResult, pipeline
-from lilbee.data.ingest.errors import client_reason
+from lilbee.data.ingest.errors import error_reason
 from lilbee.data.ingest.fanout import ShardDone
 from lilbee.data.ingest.pipeline import IngestWorkersError
 from lilbee.data.store import HeldOut, HeldRecord
@@ -98,7 +99,6 @@ from lilbee.server.chat_dispatch.dispatch import (
 from lilbee.server.handlers import models as models_handlers
 from lilbee.server.handlers.engines import engine_install_stream
 from lilbee.server.handlers.sse import SseStream
-from lilbee.server.handlers.wiki import summary_for_client
 from lilbee.server.models import (
     AnalyzeSavedResponse,
     ConfigUpdateResponse,
@@ -398,7 +398,7 @@ async def test_no_task_surface_sends_an_unmarked_error(services, surface, error:
 
 @pytest.mark.parametrize("error", _UNMARKED)
 def test_a_sync_reason_holds_no_unmarked_text(error: Exception) -> None:
-    _no_secret(client_reason(error))
+    _no_secret(error_reason(error))
 
 
 @pytest.mark.parametrize("error", _UNMARKED)
@@ -410,15 +410,15 @@ async def test_the_crawl_status_holds_no_unmarked_text(monkeypatch, error: Excep
     task = crawl_task.CrawlTask(task_id="t", url="https://example.com", depth=0, max_pages=None)
     await crawl_task.run_crawl(task)
 
-    assert _OUTPUT in (task.error or "")
-    _no_secret(task.client_error or "")
+    assert _OUTPUT in full_text(task.error or "")
+    _no_secret(task.error or "")
 
 
 async def test_a_setup_event_gives_a_client_its_own_words() -> None:
     stream = SseStream()
     stream._build_callback()(
         EventType.SETUP_DONE,
-        SetupDoneEvent(component="chromium", success=False, error=_SECRET, client_error="Failed."),
+        SetupDoneEvent(component="chromium", success=False, error=split_text(_SECRET, "Failed.")),
     )
 
     frame = await asyncio.wait_for(stream.queue.get(), 1)
@@ -439,8 +439,8 @@ async def test_a_failed_chromium_runner_keeps_its_text_off_the_stream(monkeypatc
 
     done = events[-1]
     assert isinstance(done, SetupDoneEvent)
-    assert done.error == _SECRET
-    assert done.client_error == UNEXPECTED_FAILURE_MESSAGE
+    assert full_text(done.error) == _SECRET
+    assert done.error == UNEXPECTED_FAILURE_MESSAGE
 
 
 def test_a_wrapped_error_keeps_its_lead_and_loses_the_cause() -> None:
@@ -484,7 +484,7 @@ async def test_a_failed_fan_out_raises_the_short_words(monkeypatch) -> None:
 
 
 def test_the_rebuild_of_the_command_line_keeps_the_whole_reason(monkeypatch) -> None:
-    result = SyncResult(failed=["a.md"], reasons={"a.md": _SECRET}, client_reasons={"a.md": "no"})
+    result = SyncResult(failed=["a.md"], reasons={"a.md": split_text(_SECRET, "no")})
     monkeypatch.setattr("lilbee.cli.commands.ingest_sync.run_rebuild", lambda: result)
 
     ran = CliRunner().invoke(app, ["--json", "rebuild"])
@@ -978,9 +978,9 @@ def test_a_role_that_a_pull_cannot_fill_keeps_the_cause_from_a_client(
     notice = app_models.adopted_pull("org/model", ModelSource.REMOTE, "Downloaded.").notice
 
     assert notice is not None
-    assert "org/model is not set as chat_model" in text_for_client(notice)
-    _no_home(text_for_client(notice))
-    assert str(error) in notice
+    assert "org/model is not set as chat_model" in notice
+    _no_home(notice)
+    assert str(error) in full_text(notice)
 
 
 async def test_a_pull_stream_sends_the_client_words_of_the_notice(monkeypatch) -> None:
@@ -1096,9 +1096,9 @@ def test_a_pin_that_cannot_be_installed_keeps_its_cause_from_a_client(monkeypatc
 
     advice = engine_choice.install_advice(adapter, mock.Mock())
 
-    assert text_for_client(advice).startswith("Engine tei cannot be installed: ")
-    _no_secret(text_for_client(advice))
-    assert _LOG in advice
+    assert advice.startswith("Engine tei cannot be installed: ")
+    _no_secret(advice)
+    assert _LOG in full_text(advice)
 
 
 @pytest.mark.parametrize(
@@ -1139,7 +1139,7 @@ async def test_a_settings_notice_reaches_a_client_in_its_client_words(monkeypatc
     saved = SavedProfile("mine", ProfileFolder.PROJECT, Path("mine.toml"), True, (notice,))
 
     picked = await models_handlers.set_embedding_model("some/model.gguf")
-    analyzed = AnalyzeSavedResponse.from_saved(saved, text_for_client)
+    analyzed = AnalyzeSavedResponse.from_saved(saved)
 
     assert picked.warnings == ["No engine runs it."]
     assert analyzed.warnings == ["No engine runs it."]
@@ -1167,8 +1167,9 @@ def test_the_words_of_a_lemonade_server_stay_with_the_terminal(refusal) -> None:
     full = refusal()
 
     assert full is not None
-    assert _OUTPUT in full.upper() or "HUNTER2" in full.upper(), full
-    shown = text_for_client(full)
+    terminal = full_text(full).upper()
+    assert _OUTPUT in terminal or "HUNTER2" in terminal, terminal
+    shown = str(full)
     assert "NPU" in shown
     assert _OUTPUT not in shown.upper() and "HUNTER2" not in shown.upper(), shown
 
@@ -1176,7 +1177,7 @@ def test_the_words_of_a_lemonade_server_stay_with_the_terminal(refusal) -> None:
 def test_a_lemonade_device_that_lilbee_knows_is_named_to_a_client() -> None:
     shown = lemonade.npu_refusal(_lemonade_health("gpu"), "m")
 
-    assert shown is not None and "on the GPU" in text_for_client(shown)
+    assert shown is not None and "on the GPU" in shown
 
 
 def _held_record(client: str) -> HeldRecord:
@@ -1189,7 +1190,7 @@ def _held_record(client: str) -> HeldRecord:
 def test_a_held_file_gives_a_client_its_own_words(client: str, shown: str) -> None:
     held = SkippedSource.held("a.md", _held_record(client))
 
-    assert held.reason == _SECRET
+    assert full_text(held.reason) == _SECRET
     assert held.model_dump()["reason"] == shown
 
 
@@ -1221,8 +1222,8 @@ def test_a_failed_page_keeps_the_crawler_words_from_a_client(monkeypatch, error:
 
     page_events._emit_page_failure(lambda _kind, data: seen.append(data), result)
 
-    assert _OUTPUT in seen[0].reason
-    _no_home(seen[0].shown_reason)
+    assert _OUTPUT in full_text(seen[0].reason)
+    _no_home(seen[0].reason)
 
 
 def test_a_browser_library_with_no_install_command_keeps_the_crawler_words(monkeypatch) -> None:
@@ -1233,15 +1234,15 @@ def test_a_browser_library_with_no_install_command_keeps_the_crawler_words(monke
 
     text = crawl_events._error_text(f"{_SECRET} error while loading shared libraries: libx.so: x")
 
-    assert _OUTPUT in text and "libx.so" in text_for_client(text)
-    _no_secret(text_for_client(text))
+    assert _OUTPUT in full_text(text) and "libx.so" in text
+    _no_secret(text)
 
 
 async def test_a_page_failure_frame_carries_the_client_reason() -> None:
     stream = SseStream()
     stream._build_callback()(
         EventType.CRAWL_PAGE_FAILED,
-        CrawlPageFailedEvent(url="u", reason=_SECRET, client_reason="Not fetched."),
+        CrawlPageFailedEvent(url="u", reason=split_text(_SECRET, "Not fetched.")),
     )
 
     frame = await asyncio.wait_for(stream.queue.get(), 1)
@@ -1254,20 +1255,18 @@ def test_a_wiki_summary_gives_a_client_no_model_text() -> None:
     stats = BuildStats()
     stats.record_model_call(split_text(f"{_SECRET}. ", "The model failed. "))
 
-    full = stats.as_dict()
-    shown = summary_for_client({"pages": 0, "stats": full})
+    failure = stats.as_dict()["last_model_failure"]
 
-    assert _OUTPUT in full["last_model_failure"]
-    assert shown["stats"]["last_model_failure"] == "The model failed"
-    assert summary_for_client({"pages": 0}) == {"pages": 0}
+    assert _OUTPUT in full_text(failure)
+    assert json.loads(json.dumps(failure)) == "The model failed"
 
 
 def test_an_interrupted_add_records_both_texts() -> None:
     rollback = AddRollback()
     rollback.note_error(RuntimeError(_SECRET))
 
-    assert rollback.error is not None and _OUTPUT in rollback.error
-    _no_secret(text_for_client(rollback.error))
+    assert rollback.error is not None and _OUTPUT in full_text(rollback.error)
+    _no_secret(rollback.error)
 
 
 def test_settings_warnings_and_placement_refusals_take_the_client_words() -> None:
@@ -1414,7 +1413,8 @@ def test_a_call_after_its_instance_is_gone_says_so_to_a_client(
     with pytest.raises(RuntimeError) as raised:
         bound()
 
-    assert client_words(raised.value) == "The lilbee instance that made this request is gone."
+    assert str(raised.value) == "The lilbee instance that made this request is gone."
+    assert client_words(raised.value) == f"{raised.value} Send the request again."
 
 
 def test_a_page_of_an_ended_request_says_so_to_a_client() -> None:

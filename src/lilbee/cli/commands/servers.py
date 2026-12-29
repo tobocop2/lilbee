@@ -36,6 +36,7 @@ from lilbee.cli.commands.serve_logging import (
     setup_server_logging,
 )
 from lilbee.cli.upgrade_line import UpgradeLine
+from lilbee.core.client_text import log_short_reasons
 from lilbee.core.config import cfg
 from lilbee.providers.fleet.redact import redact_output
 from lilbee.runtime.asyncio_loop import run_main
@@ -332,6 +333,7 @@ def _run_stdio_protocol(label: str, main: Callable[[], None]) -> None:
     # serving loop takes the routed signals as callbacks and gives these handlers back
     # when it ends, so a late signal still reaches the stop.
     stop_on_interrupt()
+    log_short_reasons()
     try:
         main()
     except SystemExit as exc:

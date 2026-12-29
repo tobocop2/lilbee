@@ -40,6 +40,7 @@ from lilbee.cli.tui.screens.profile_dialogs import (
 )
 from lilbee.cli.tui.widgets.confirm_dialog import ConfirmDialog
 from lilbee.cli.tui.widgets.dialog import Dialog
+from lilbee.core.client_text import full_text
 from lilbee.core.profile_files import ProfileCatalog, ProfileEntry, ProfileFolder, ProfileStore
 
 if TYPE_CHECKING:
@@ -114,7 +115,7 @@ def _tag_text(entry: ProfileEntry, *, active: bool = False, with_problem: bool =
     if entry.shadowed_by is not None:
         tags.append(msg.PROFILE_LIBRARY_SHADOWED)
     if with_problem and entry.error is not None:
-        tags.append(msg.PROFILE_LIBRARY_BROKEN.format(reason=entry.error))
+        tags.append(msg.PROFILE_LIBRARY_BROKEN.format(reason=full_text(entry.error)))
     return ", ".join(tags)
 
 
@@ -281,7 +282,7 @@ class ProfileLibrary(CallWhileOpen, Dialog[None]):
     def _show_detail(self, entry: ProfileEntry) -> None:
         profile = entry.file
         shadowed = entry.shadowed_by
-        problem = entry.error
+        problem = None if entry.error is None else full_text(entry.error)
         if problem is None and shadowed is not None:
             problem = msg.PROFILE_LIBRARY_SHADOWED_NOTE.format(folder=shadowed.value)
         self._credit = credit_text(profile) if profile is not None else None

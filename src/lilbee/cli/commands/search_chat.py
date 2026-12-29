@@ -45,6 +45,7 @@ from lilbee.cli.helpers import (
     print_prefixed,
 )
 from lilbee.cli.log_routing import route_diagnostics_to_log_file
+from lilbee.core.client_text import FULL_SIDE, full_text
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import SettingCaller
 from lilbee.core.health_warnings import warnings_payload
@@ -164,7 +165,7 @@ def _print_answer_stream(stream: Any, on_first_token: Callable[[], None]) -> Non
                 continue
             else:
                 on_first_token()
-                text = token.content
+                text = full_text(token.content)
                 answer += text
             buf += text
             if in_sources:
@@ -269,7 +270,7 @@ def search(
                 "command": "search",
                 "query": query,
                 "results": cleaned,
-                "warnings": warnings_payload(report.degraded),
+                "warnings": warnings_payload(report.degraded, FULL_SIDE),
             }
         )
         return
@@ -344,7 +345,7 @@ def _answer(
                 "cited_sources": clean_results(result.cited_sources, result.sources),
                 "retrieval_query": result.retrieval_query,
                 "dropped_sources": clean_results(result.dropped_sources, result.sources),
-                "warnings": warnings_payload(result.degraded),
+                "warnings": warnings_payload(result.degraded, FULL_SIDE),
             }
         )
         return

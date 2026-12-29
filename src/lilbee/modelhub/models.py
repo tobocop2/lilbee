@@ -16,6 +16,7 @@ from rich.text import Text
 from lilbee.catalog.refs import model_format
 from lilbee.catalog.runnable import session_host
 from lilbee.catalog.types import ModelTask
+from lilbee.core.client_text import full_text
 from lilbee.core.config.model import cfg
 from lilbee.modelhub.registry import ModelRegistry
 from lilbee.providers.added_servers import (
@@ -277,7 +278,7 @@ def pull_with_progress(
                 progress.update(ptask, total=total, completed=downloaded, detail="")
 
         def _on_retry(text: str) -> None:
-            progress.update(ptask, detail=text)
+            progress.update(ptask, detail=full_text(text))
 
         manager.pull(
             model,
@@ -289,7 +290,7 @@ def pull_with_progress(
         )
     warning = join_warnings(*notices, ensure_vision_projector(model, warn_unreadable=True))
     if warning is not None:
-        console.print(f"Warning: {warning}", soft_wrap=True)
+        console.print(f"Warning: {full_text(warning)}", soft_wrap=True)
     console.print(f"Model '{model}' ready.", soft_wrap=True)
 
 
@@ -401,4 +402,4 @@ def _refuse_a_model_with_no_engine() -> None:
         outdated=outdated_engines(installed),
     )
     if choice.name is None:
-        raise RuntimeError(choice.notice)
+        raise RuntimeError(full_text(choice.notice or ""))

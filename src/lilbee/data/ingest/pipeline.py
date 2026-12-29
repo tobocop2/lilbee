@@ -36,7 +36,7 @@ from rich.progress import (
 
 from lilbee.app.services import get_services
 from lilbee.core import settings
-from lilbee.core.client_text import for_client
+from lilbee.core.client_text import for_client, full_text, rewritten
 from lilbee.core.config import Config, active_config
 from lilbee.core.vectors import Vector
 from lilbee.core.web_names import is_web_source
@@ -77,7 +77,6 @@ from lilbee.data.ingest.discovery import (
 )
 from lilbee.data.ingest.errors import (
     OVERFLOW_REASON,
-    client_reason,
     error_reason,
     log_reason,
 )
@@ -1250,17 +1249,16 @@ def _retry_reason(reason: str) -> str:
     return line.rstrip(".")[:_RETRY_REASON_LIMIT] or _ENGINE_SILENT
 
 
-def _failure_record(digest: str, reason: str, inputs: str, client: str) -> HeldRecord:
+def _failure_record(digest: str, reason: str, inputs: str) -> HeldRecord:
     """The hold of a failed file; an embedding overflow keeps the settings it overflowed under."""
     kept = inputs if reason == OVERFLOW_REASON else ""
-    return HeldRecord(HeldOut.FAILED, digest, reason, kept, client)
+    return HeldRecord(HeldOut.FAILED, digest, full_text(reason), kept, str(reason))
 
 
-def _retry_record(digest: str, cause: str, client: str) -> HeldRecord:
+def _retry_record(digest: str, cause: str) -> HeldRecord:
     """The hold of a file the next sync tries again."""
-    return HeldRecord(
-        HeldOut.RETRY, digest, _retry_reason(cause), client_reason=_retry_reason(client)
-    )
+    reason = rewritten(cause, _retry_reason)
+    return HeldRecord(HeldOut.RETRY, digest, full_text(reason), client_reason=str(reason))
 
 
 def _persist_failures(
@@ -1269,7 +1267,6 @@ def _persist_failures(
     reasons: dict[str, str],
     failed: Iterable[str],
     retry: Mapping[str, str],
-    client_reasons: Mapping[str, str],
     shard: ShardId | None,
 ) -> None:
     """Hold each of *failed* out of later syncs, and mark each of *retry* to try again.
@@ -1282,17 +1279,13 @@ def _persist_failures(
     """
     owns = shard.owns if shard is not None else None
     inputs = _overflow_inputs()
-    # A reason with no client words of its own is lilbee's.
-    clients = {**reasons, **client_reasons}
     held = {
-        name: _failure_record(
-            fhash, reasons.get(name, _NO_REASON), inputs, clients.get(name, _NO_REASON)
-        )
+        name: _failure_record(fhash, reasons.get(name, _NO_REASON), inputs)
         for name in failed
         if (fhash := pending_hashes.get(name))
     }
     held |= {
-        name: _retry_record(fhash, cause, client_reasons.get(name, cause))
+        name: _retry_record(fhash, cause)
         for name, cause in retry.items()
         if (fhash := pending_hashes.get(name))
     }
@@ -1998,7 +1991,6 @@ async def _sync(
     reasons: dict[str, str] = {name: why.value for name, why in scan.excluded.items()}
     # filename → the cause of the engine or write failure the next sync retries
     retry_next: dict[str, str] = {}
-    client_reasons: dict[str, str] = {}
     _log_excluded(scan.excluded)
 
     # The planning pass stats (and where needed hashes) every file on disk, batch by
@@ -2042,7 +2034,6 @@ async def _sync(
                     cancel=cancel,
                     retry_next=retry_next,
                     reasons=reasons,
-                    client_reasons=client_reasons,
                     partial=state.partial,
                 )
         if cancel is not None and cancel.is_set():
@@ -2064,7 +2055,6 @@ async def _sync(
         reasons,
         held,
         retry_next,
-        client_reasons,
         shard,
     )
 
@@ -2112,7 +2102,6 @@ async def _sync(
         skipped=list(skipped),
         partial=_written_partial(state.partial, added, updated),
         reasons={name: reasons[name] for name in (*failed, *skipped) if name in reasons},
-        client_reasons={name: text for name, text in client_reasons.items() if name in failed},
         skipped_ocr={name: ocr for name, ocr in skipped.items() if ocr is not None},
         held_out=held_out,
         truncated=cut_inputs_in_scope(),
@@ -2361,7 +2350,6 @@ async def ingest_stream(
     cancel: CancelSignal | None = None,
     retry_next: dict[str, str] | None = None,
     reasons: dict[str, str] | None = None,
-    client_reasons: dict[str, str] | None = None,
     partial: dict[str, list[PartialFile]] | None = None,
 ) -> None:
     """Ingest a stream of planned file batches, optionally showing a Rich progress bar.
@@ -2494,7 +2482,6 @@ async def ingest_stream(
                     ptask=ptask,
                     retry_next=retry_next,
                     reasons=reasons,
-                    client_reasons=client_reasons,
                     cancel=cancel,
                     partial=partial,
                 )
@@ -2639,7 +2626,6 @@ async def _collect_results(
     ptask: Any = None,
     retry_next: dict[str, str] | None = None,
     reasons: dict[str, str] | None = None,
-    client_reasons: dict[str, str] | None = None,
     cancel: CancelSignal | None = None,
     partial: dict[str, list[PartialFile]] | None = None,
 ) -> None:
@@ -2682,8 +2668,7 @@ async def _collect_results(
                     continue
                 completed_count += 1
                 status = _classify_result(result, added, updated, failed, skipped, reasons, partial)
-                if client_reasons is not None and result.error is not None:
-                    client_reasons[result.name] = client_reason(result.error)
+
                 if (
                     retry_next is not None
                     and isinstance(result.error, ProviderError)

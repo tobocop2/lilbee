@@ -24,6 +24,7 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 
+from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import OcrMode
 from lilbee.data.extract.backends import tokenizer as tokenizer_module
@@ -564,7 +565,7 @@ def test_chat_ends_the_lazy_warm_when_the_pool_check_refuses(monkeypatch) -> Non
     snap = p._warm_tracker.snapshot()
     assert snap is not None
     assert snap.phase is WarmPhase.ERROR
-    assert snap.error == "the planner refused the launch"
+    assert full_text(snap.error) == "the planner refused the launch"
     # The next request may begin a fresh warm instead of bailing on a leaked claim.
     assert p._claim_lazy_warm(WarmLease())
 
@@ -633,7 +634,7 @@ def test_chat_marks_tracker_failed_on_error(monkeypatch) -> None:
     snap = p._warm_tracker.snapshot()
     assert snap is not None
     assert snap.phase is WarmPhase.ERROR
-    assert snap.error == "engine exploded"
+    assert full_text(snap.error) == "engine exploded"
 
 
 def test_claim_lazy_warm_is_noop_when_role_ready() -> None:
@@ -5311,7 +5312,7 @@ def test_warm_up_blocking_stamps_error_with_the_real_reason(monkeypatch) -> None
     snap = p.warm_progress()
     assert snap is not None
     assert snap.phase is WarmPhase.ERROR
-    assert "engine exited before it was ready" in (snap.error or "")
+    assert "engine exited before it was ready" in full_text(snap.error or "")
 
 
 def test_warm_up_blocking_surfaces_a_probe_failure(monkeypatch) -> None:
@@ -5337,7 +5338,7 @@ def test_warm_up_blocking_surfaces_a_probe_failure(monkeypatch) -> None:
     snap = p.warm_progress()
     assert snap is not None
     assert snap.phase is WarmPhase.ERROR
-    assert "GPU device probe" in (snap.error or "")
+    assert "GPU device probe" in full_text(snap.error or "")
 
 
 def test_ensure_fleet_propagates_a_probe_failure_to_on_demand_callers(monkeypatch) -> None:
@@ -5467,7 +5468,7 @@ def test_a_chat_load_failure_warm_text_carries_the_clients_plain_line(monkeypatc
     p._warm_chat_role([client])
     snap = p.warm_progress()
     assert snap is not None
-    assert snap.error == f"The chat model did not load: {line}"
+    assert full_text(snap.error) == f"The chat model did not load: {line}"
 
 
 def _chat_that_cannot_load(monkeypatch, tmp_path: Path, argv: list[str]) -> FleetProvider:
@@ -5524,7 +5525,7 @@ def test_a_chat_request_into_a_model_that_cannot_load_names_the_model_and_its_en
     snap = p.warm_progress()
     assert snap is not None
     assert snap.phase is WarmPhase.ERROR
-    assert snap.error == line
+    assert full_text(snap.error) == line
 
 
 def test_a_chat_request_names_the_engine_log_for_a_launch_that_serves_its_memory(

@@ -11,7 +11,7 @@ from dataclasses import replace
 import lilbee.app.engine_service as service
 from lilbee.app.services import get_services
 from lilbee.catalog.models import DownloadProgress
-from lilbee.core.client_text import ClientFacing, client_text, text_for_client
+from lilbee.core.client_text import ClientFacing, client_text
 from lilbee.runtime.add_registry import AddIdRunningError
 from lilbee.runtime.cancellation import TaskCancelledError
 from lilbee.runtime.progress import SseErrorCode, SseEvent
@@ -98,7 +98,7 @@ def _install_blocking(name: str, sse: SseStream) -> None:
         )
 
     def on_retry(message: str) -> None:
-        sse.put_threadsafe(sse_event(SseEvent.RETRY, {"message": text_for_client(message)}))
+        sse.put_threadsafe(sse_event(SseEvent.RETRY, {"message": message}))
 
     try:
         built = service.install(name, on_update=on_update, on_retry=on_retry, cancel=sse.cancel)

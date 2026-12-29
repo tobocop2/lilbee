@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Mapping
 from functools import partial
 from typing import Any
 
@@ -15,9 +15,8 @@ from lilbee.runtime.progress import DetailedProgressCallback
 from lilbee.server.handlers.sse import SseStream
 from lilbee.server.models import WikiGenerateResult
 from lilbee.wiki import run_full_build, run_full_synthesize
-from lilbee.wiki.stats import summary_for_client
 
-_Summary = dict[str, Any]
+_Summary = Mapping[str, Any]
 
 
 async def _wiki_run_stream(
@@ -50,7 +49,7 @@ async def _wiki_run_stream(
 async def wiki_build_stream() -> AsyncGenerator[str, None]:
     """Build the concept and entity wiki, streaming progress."""
     async for event in _wiki_run_stream(
-        lambda on_progress, cancel: summary_for_client(run_full_build(cfg, on_progress, cancel)),
+        lambda on_progress, cancel: run_full_build(cfg, on_progress, cancel),
         "Wiki build stream",
     ):
         yield event
@@ -59,9 +58,7 @@ async def wiki_build_stream() -> AsyncGenerator[str, None]:
 async def wiki_synthesize_stream() -> AsyncGenerator[str, None]:
     """Generate synthesis pages for cross-source clusters, streaming progress."""
     async for event in _wiki_run_stream(
-        lambda on_progress, cancel: summary_for_client(
-            run_full_synthesize(cfg, on_progress, cancel)
-        ),
+        lambda on_progress, cancel: run_full_synthesize(cfg, on_progress, cancel),
         "Wiki synthesize stream",
     ):
         yield event

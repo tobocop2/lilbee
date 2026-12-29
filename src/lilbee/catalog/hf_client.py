@@ -56,6 +56,7 @@ from lilbee.catalog.types import (
     ReadFailure,
     read_failure_text,
 )
+from lilbee.core.client_text import split_text
 from lilbee.providers.base import is_header_safe
 from lilbee.runtime.cancellation import STOP_POLL_S
 from lilbee.runtime.daemon_call import DaemonCall
@@ -739,7 +740,8 @@ class HfClient:
         )
         architecture = file_header(repo, name).architecture if name else ""
         if not architecture:
-            raise HubReadError("The header of its model file could not be read.")
+            unread = "The header of its model file could not be read."
+            raise HubReadError(split_text(unread, f"{unread} Try again, or pick another model."))
         return architecture
 
     def fetch_engine_models(self, engine: ListsModels) -> list[CatalogModel]:

@@ -54,6 +54,7 @@ from lilbee.cli.helpers import (
     print_prefixed,
     sync_result_to_json,
 )
+from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg
 from lilbee.core.config.defaults import MAX_CRAWL_DEPTH, MAX_CRAWL_PAGES
 from lilbee.core.config.enums import OcrMode
@@ -308,7 +309,7 @@ def _crawl_urls_blocking(
                     elif event_type == EventType.CRAWL_PAGE_FAILED and isinstance(
                         data, CrawlPageFailedEvent
                     ):
-                        _failures.append(_FailedSource(data.url, data.reason))
+                        _failures.append(_FailedSource(data.url, full_text(data.reason)))
 
                 return on_progress
 

@@ -23,7 +23,7 @@ from lilbee.app.ingest import (
     unfinished_since,
 )
 from lilbee.app.services import get_services
-from lilbee.core.client_text import for_client, text_for_client
+from lilbee.core.client_text import for_client
 from lilbee.core.config import cfg, validate_ocr_options
 from lilbee.core.config.enums import OcrMode
 from lilbee.core.file_replace import replace_past_sharing_refusal
@@ -159,7 +159,7 @@ async def _rolled_back(
         overlapping=registration.overlapping,
         absorbed=[label for labels in rollback.absorbed_into.values() for label in labels],
         tracked=registration.tracked,
-        errors=errors if rollback.error is None else [*errors, text_for_client(rollback.error)],
+        errors=errors if rollback.error is None else [*errors, rollback.error],
         cancelled=True,
         not_added=rollback.not_added,
     )
@@ -496,7 +496,7 @@ async def _run_upload(
             )
             return AddSummary(
                 copied=[name for name in written.names if name not in not_added],
-                errors=[] if rollback.error is None else [text_for_client(rollback.error)],
+                errors=[] if rollback.error is None else [rollback.error],
                 cancelled=True,
                 not_added=not_added,
             )

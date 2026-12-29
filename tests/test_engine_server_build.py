@@ -29,6 +29,7 @@ from lilbee.cli.app import app as cli_app
 from lilbee.cli.tui import engine_commands
 from lilbee.cli.tui.screens.settings import SettingsScreen
 from lilbee.cli.tui.screens.settings_engines import ENGINES_PANE_ID
+from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg
 from lilbee.core.health_warnings import WarningCode
 from lilbee.mcp_server import engine_list_tool
@@ -607,4 +608,4 @@ def test_the_engine_list_notes_a_set_path_that_cannot_be_read(
 
 def test_the_engine_list_notes_a_set_path_that_is_no_file(tmp_path: Path) -> None:
     cfg.llama_server_path = str(tmp_path / "absent")
-    assert f"is not a file: {tmp_path / 'absent'}" in str(engine_service.engine_list().notice)
+    assert f"is not a file: {tmp_path / 'absent'}" in full_text(engine_service.engine_list().notice)

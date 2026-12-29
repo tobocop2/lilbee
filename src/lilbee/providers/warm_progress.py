@@ -14,7 +14,9 @@ import time
 import weakref
 from enum import StrEnum
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
+
+from lilbee.core.client_text import TwoSided
 
 
 class WarmPhase(StrEnum):
@@ -41,15 +43,8 @@ class WarmProgress(BaseModel):
     bytes_done: int = 0
     bytes_total: int = 0
     detail: str | None = None
-    error: str | None = None
-    client_error: str | None = Field(default=None, exclude=True)
+    error: TwoSided | None = None
     elapsed_s: float = 0.0
-
-    def for_client(self) -> WarmProgress:
-        """This snapshot with the reason a client may get."""
-        if self.client_error is None:
-            return self
-        return self.model_copy(update={"error": self.client_error})
 
 
 ACTIVE_WARM_PHASES = frozenset(
@@ -145,9 +140,9 @@ class WarmProgressTracker:
         """Mark the chat engine ready to serve."""
         self._advance(WarmPhase.READY)
 
-    def fail(self, message: str, client_message: str | None = None) -> None:
-        """Mark the load as failed; *client_message* replaces *message* for a client."""
-        self._advance(WarmPhase.ERROR, error=message, client_error=client_message)
+    def fail(self, message: str) -> None:
+        """Mark the load as failed for the reason *message*."""
+        self._advance(WarmPhase.ERROR, error=message)
 
     def failure(self) -> WarmProgress | None:
         """The load that failed last, until ``ready``, ``begin`` or a clear drops it."""
@@ -189,7 +184,6 @@ class WarmProgressTracker:
         bytes_total: int = 0,
         detail: str | None = None,
         error: str | None = None,
-        client_error: str | None = None,
     ) -> None:
         with self._lock:
             model_ref = self._snapshot.model_ref if self._snapshot is not None else None
@@ -200,7 +194,6 @@ class WarmProgressTracker:
                 bytes_total=bytes_total,
                 detail=detail,
                 error=error,
-                client_error=client_error,
             )
             if phase is WarmPhase.ERROR:
                 self._failure = self._snapshot

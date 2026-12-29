@@ -55,7 +55,7 @@ from lilbee.catalog.types import (
     ModelTask,
     read_failure_text,
 )
-from lilbee.core.client_text import client_text, for_client, text_for_client
+from lilbee.core.client_text import client_text, for_client
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import SettingCaller
 from lilbee.modelhub.model_manager import (
@@ -227,7 +227,7 @@ async def _set_model(
     result = await asyncio.to_thread(
         apply_settings_update, {field: model}, caller=SettingCaller.CLIENT
     )
-    return SetModelResponse(model=model, warnings=[text_for_client(w) for w in result.warnings])
+    return SetModelResponse(model=model, warnings=list(result.warnings))
 
 
 def _resolve_via_available_repo(model: str, available: set[str]) -> str | None:
@@ -345,7 +345,7 @@ async def set_embedding_model(model: str) -> SetModelResponse:
     return SetModelResponse(
         model=normalized,
         reindex_required=result.reindex_required,
-        warnings=[text_for_client(w) for w in result.warnings],
+        warnings=list(result.warnings),
     )
 
 
@@ -373,7 +373,7 @@ async def _shown_facts(model: str, description_part: int | None) -> ShowModelRes
     """The facts of *model*; None when it is unknown or its sources are too slow."""
     read = asyncio.to_thread(show_model_data, model, description_part)
     try:
-        return (await asyncio.wait_for(read, _FACTS_DEADLINE_S)).for_a_client()
+        return await asyncio.wait_for(read, _FACTS_DEADLINE_S)
     except ModelNotFoundError:
         return None
     except TimeoutError:
@@ -786,7 +786,7 @@ async def models_pull(
             if adopted.role_set is not None:
                 done["role_set"] = adopted.role_set
             if adopted.notice is not None:
-                done["warning"] = text_for_client(adopted.notice)
+                done["warning"] = adopted.notice
             sse.loop.call_soon_threadsafe(sse.queue.put_nowait, sse_done(done))
         except TaskCancelledError:
             log.info("Model pull for %s aborted: client disconnected", model)

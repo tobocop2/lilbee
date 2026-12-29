@@ -13,6 +13,7 @@ from lilbee.app import engine_service
 from lilbee.catalog.models import DownloadProgress
 from lilbee.cli.app import console, json_out
 from lilbee.cli.helpers import is_interactive_terminal, print_error_text
+from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.llama_build import ServerBuild
@@ -219,7 +220,7 @@ def roles() -> None:
         return
     for view in views:
         console.print(f"{view.role}: {view.model} ({view.format}) on {view.engine or 'no engine'}")
-    for notice in dict.fromkeys(view.notice for view in views if view.notice):
+    for notice in dict.fromkeys(full_text(view.notice) for view in views if view.notice):
         console.print(notice)
 
 

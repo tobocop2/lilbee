@@ -11,10 +11,10 @@ import pytest
 from lilbee.app import analyze as analyze_mod
 from lilbee.app import services as svc_mod
 from lilbee.app.profiles import MCP_PROFILES_DISABLED_HINT
-from lilbee.core.client_text import UNEXPECTED_FAILURE_MESSAGE
 from lilbee.core.config import cfg
 from lilbee.core.profile_files import PROFILES_DIRNAME, ProfileFolder
 from lilbee.core.project_state import STATE_FILE_NAME, read_state
+from lilbee.data.extract.xberg import UNREAD_FOR_CLIENT
 from lilbee.mcp_server import analyze, analyze_dismiss, build_mcp_server
 from tests.conftest import make_mock_services
 
@@ -210,4 +210,4 @@ async def test_the_failure_list_holds_no_path_and_no_extractor_text(monkeypatch,
 
     monkeypatch.setattr("lilbee.data.analyze.aextract_batch", refuse)
     [failure] = (await analyze(directory=str(folder)))["failed"]
-    assert failure == {"file": "bad.pdf", "error": UNEXPECTED_FAILURE_MESSAGE}
+    assert failure == {"file": "bad.pdf", "error": UNREAD_FOR_CLIENT}

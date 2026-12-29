@@ -14,6 +14,7 @@ import lancedb
 import pytest
 from lancedb.table import LanceTable
 
+from lilbee.core.client_text import client_words
 from lilbee.core.config import CRAWL_PAGES_TABLE, cfg
 from lilbee.crawler import save as save_mod
 from lilbee.crawler.events import _flush
@@ -639,8 +640,9 @@ class TestCommitBetweenHolds:
         other = Store(cfg).crawl_pages
         with monkeypatch.context() as patch:
             patch.setattr(LanceTable, "add", _lance_commits_then_refuses)
-            with other.held(), pytest.raises(crawl_pages_mod.CrawlPagesError):
+            with other.held(), pytest.raises(crawl_pages_mod.CrawlPagesError) as raised:
                 other.claim(CrawlPage("https://b.com/1", "b.com/1.md", "h2", "t"))
+        assert client_words(raised.value).startswith("The crawl page table failed: ")
         with pages.held():
             assert pages.current("https://b.com/1") is not None
 

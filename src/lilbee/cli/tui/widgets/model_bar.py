@@ -39,6 +39,7 @@ from lilbee.cli.tui.pill import pill
 from lilbee.cli.tui.screens.settings_widgets import model_field_to_picker_scope
 from lilbee.cli.tui.thread_safe import call_from_thread
 from lilbee.cli.tui.widgets.model_pick import apply_model_pick, config_key_for_scope
+from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import ChatMode
 from lilbee.providers.model_ref import format_remote_ref, parse_model_ref
@@ -854,7 +855,7 @@ class ModelBar(Widget, can_focus=False):
         """Repaint the engine chips and the fallback notices from the engine service."""
         views = [v for v in engine_service.roles() if v.model.strip()]
         chips = engine_line(views)
-        notices = list(dict.fromkeys(v.notice for v in views if v.notice))
+        notices = list(dict.fromkeys(full_text(v.notice) for v in views if v.notice))
         with contextlib.suppress(NoMatches):
             line = self.query_one(f"#{_ENGINE_CHIPS_ID}", EngineLine)
             line.update(chips)

@@ -31,7 +31,7 @@ import httpx
 
 from lilbee.catalog import clean_display_name
 from lilbee.catalog.refs import canonical_ref
-from lilbee.core.client_text import client_words, for_client, text_for_client
+from lilbee.core.client_text import client_words, for_client, full_text, split_text
 from lilbee.core.config import active_config, config_scope
 from lilbee.core.config.context import (
     library_config,
@@ -1775,7 +1775,7 @@ def _placeable_demand(
             pairs.add((role, model))
         else:
             reason = role_unplaceable_reason(role, model, total_vram, engine=engines[role])
-            log.warning("%s", reason)
+            log.warning("%s", full_text(reason))
             left_out[role] = reason
     return _EngineDemand(
         pairs,
@@ -5055,7 +5055,7 @@ class FleetProvider:
         """
         snapshot = self._warm_tracker.snapshot()
         if snapshot is None or snapshot.phase is not WarmPhase.READY:
-            self._warm_tracker.fail(str(cause), client_message_of(cause))
+            self._warm_tracker.fail(split_text(str(cause), client_message_of(cause)))
 
     def _finalize_warm_if_chat_never_ran(self) -> None:
         """Terminate the early STARTING stamp when no chat instance was placed.
@@ -5081,10 +5081,10 @@ class FleetProvider:
             self._refused_roles.get(WorkerRole.CHAT)
         )
         if unusable is not None:
-            self._warm_tracker.fail(unusable, text_for_client(unusable))
+            self._warm_tracker.fail(unusable)
             return
         if needs_engine and (problem := self._engine_problem()) is not None:
-            self._warm_tracker.fail(str(problem), client_words(problem))
+            self._warm_tracker.fail(split_text(str(problem), client_words(problem)))
             return
         self._warm_tracker.clear()
 
@@ -5251,7 +5251,7 @@ class FleetProvider:
                     self._warm_tracker.ready()
                 else:
                     failure = self._chat_load_failure()
-                    self._warm_tracker.fail(str(failure), failure.client_message)
+                    self._warm_tracker.fail(split_text(str(failure), failure.client_message))
             finally:
                 lease.release()
         return warmed
@@ -5281,7 +5281,7 @@ class FleetProvider:
     ) -> None:
         """Stamp the end of a warm that ran to its end, then read the replicas that answered."""
         if error is not None and not self.role_ready(WorkerRole.CHAT):
-            self._warm_tracker.fail(str(error), client_message_of(error))
+            self._warm_tracker.fail(split_text(str(error), client_message_of(error)))
             return
         if error is None and self._warm_tracker.failure() is not None:
             return  # an answer drops the failure, so no engine answered

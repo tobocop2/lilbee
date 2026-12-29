@@ -12,7 +12,6 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from typing import Any, NamedTuple
 
-from lilbee.core.client_text import text_for_client
 from lilbee.core.health_warnings import HealthWarning
 
 
@@ -112,5 +111,5 @@ def name_engine_list(payload: dict[str, Any], namer: Callable[[str], str]) -> di
         **payload,
         "damaged": [{**row, "error": namer(row["error"])} for row in payload["damaged"]],
         "server_build": build,
-        "notice": None if notice is None else namer(text_for_client(notice)),
+        "notice": None if notice is None else namer(notice),
     }

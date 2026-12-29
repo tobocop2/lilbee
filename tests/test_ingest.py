@@ -17,12 +17,14 @@ import rich.progress
 from xberg import Metadata
 
 import lilbee.app.services as svc_mod
+from lilbee import mcp_server
 from lilbee.app.ingest import RegisterResult
+from lilbee.core.client_text import UNEXPECTED_FAILURE_MESSAGE, full_text, full_texts
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import OcrMode
 from lilbee.data.store import REMOVED_REASON, FailedPage, HeldOut, HeldRecord
 from lilbee.data.types import ExtractMode, OcrBackendName
-from lilbee.providers.base import BACKEND_FAILURE_MESSAGE
+from lilbee.providers.base import BACKEND_FAILURE_MESSAGE, ProviderError, ProviderErrorKind
 from lilbee.runtime.progress import OcrBackendUsed
 from lilbee.vision import FIGURE_CAPTION_PROMPT, OCR_PROMPT
 from tests._closing_run import closing_run
@@ -2648,7 +2650,7 @@ class TestHeldOutRecordLifecycle:
             assert "conversation" not in held_file.reason
         if error == "overflow":
             [held_file] = second.held_out
-            assert held_file.reason == "ProviderError: too long"
+            assert full_text(held_file.reason) == "ProviderError: too long"
 
     @pytest.mark.parametrize(
         ("error", "expected", "absent"),
@@ -2847,6 +2849,9 @@ class TestHeldOutRecordLifecycle:
         return _produce
 
 
+_LOG_PATH = "/home/someone/logs/llama-swap-embed.log"
+
+
 class TestAnswerAfterEveryIngestFailed:
     """The embed engine fails every file: each row records a retry, and ask names the failure."""
 
@@ -2854,7 +2859,7 @@ class TestAnswerAfterEveryIngestFailed:
     _QUESTION = "what do bees eat?"
 
     def _answer(self) -> str | None:
-        return svc_mod.get_services().searcher.pre_retrieval_answer(self._QUESTION)
+        return full_text(svc_mod.get_services().searcher.pre_retrieval_answer(self._QUESTION))
 
     async def test_ask_names_the_failed_ingest_and_its_cause(self):
         result = await fail_every_ingest(self._NAMES)
@@ -2862,7 +2867,7 @@ class TestAnswerAfterEveryIngestFailed:
         assert sorted(result.failed) == sorted(self._NAMES)
         assert held_kinds() == dict.fromkeys(self._NAMES, HeldOut.RETRY)
         answer = svc_mod.get_services().searcher.ask_raw(self._QUESTION)
-        assert answer.answer == FAILED_ANSWER
+        assert full_text(answer.answer) == FAILED_ANSWER
         assert answer.sources == []
 
     async def test_a_sync_that_indexes_the_files_clears_the_retries(self):
@@ -2887,10 +2892,8 @@ class TestAnswerAfterEveryIngestFailed:
     async def test_a_client_gets_the_short_reason_and_the_terminal_the_whole(self):
         from lilbee.cli.helpers import sync_result_to_json
         from lilbee.data.ingest.fanout import ShardDone, aggregate_results
-        from lilbee.providers.base import ProviderError, ProviderErrorKind
 
-        log_path = "/home/someone/logs/llama-swap-embed.log"
-        failure = ProviderError(f"See {log_path}", kind=ProviderErrorKind.SERVER)
+        failure = ProviderError(f"See {_LOG_PATH}", kind=ProviderErrorKind.SERVER)
         result = await fail_every_ingest(self._NAMES, failure)
         merged = aggregate_results([ShardDone(kind="done", index=0, result=result, error=None)])
 
@@ -2898,9 +2901,34 @@ class TestAnswerAfterEveryIngestFailed:
             assert sorted(reply.model_dump()["reasons"]) == sorted(self._NAMES)
             for reason in reply.model_dump()["reasons"].values():
                 assert reason == f"ProviderError: {BACKEND_FAILURE_MESSAGE}"
-            assert "client_reasons" not in reply.model_dump()
-        for reason in (*result.reasons.values(), *sync_result_to_json(result)["reasons"].values()):
-            assert log_path in reason
+            for reason in sync_result_to_json(reply)["reasons"].values():
+                assert _LOG_PATH in reason
+
+    async def test_a_failed_file_keeps_both_reasons_and_a_client_gets_its_own(self):
+        await fail_every_ingest(["bees.txt"], ValueError(f"See {_LOG_PATH}"))
+
+        shown = f"ValueError: {UNEXPECTED_FAILURE_MESSAGE}"
+        [record] = svc_mod.get_services().store.held_records().values()
+        assert (record.kind, record.reason) == (HeldOut.FAILED, f"ValueError: See {_LOG_PATH}")
+        assert record.client_reason == shown
+        assert mcp_server.status()["skipped"] == [{"filename": "bees.txt", "reason": shown}]
+
+    async def test_a_retried_file_keeps_both_reasons_and_a_client_gets_its_own(self, monkeypatch):
+        failure = ProviderError(f"See {_LOG_PATH}", kind=ProviderErrorKind.SERVER)
+        await fail_every_ingest(["bees.txt"], failure)
+
+        [record] = svc_mod.get_services().store.held_records().values()
+        assert (record.kind, record.reason) == (HeldOut.RETRY, f"See {_LOG_PATH}")
+        assert record.client_reason == BACKEND_FAILURE_MESSAGE.rstrip(".")
+        provider = svc_mod.get_services().provider
+        provider.role_ready.return_value = True
+        provider.warm_progress.return_value = None
+        provider.max_concurrent_chats.return_value = 1
+        monkeypatch.setattr(cfg, "chat_model", "org/repo/m.gguf")
+        assert (await mcp_server.ask(self._QUESTION))["answer"] == (
+            "Nothing is indexed: 1 document failed to ingest. The error was: "
+            "The model backend is unavailable. Run `lilbee sync` to try again."
+        )
 
     async def test_a_moved_file_that_fails_again_is_counted_once(self):
         """The retry follows the file to its new folder; the old path keeps no record."""
@@ -2970,7 +2998,7 @@ class TestAnswerAfterEveryIngestFailed:
         store = mock.MagicMock()
         store.release_retries.side_effect = LockTimeoutError("busy")
         with caplog.at_level(logging.ERROR, logger="lilbee.data.ingest.pipeline"):
-            pipeline._persist_failures(store, {"a.txt": "h"}, {}, [], {"a.txt": "down"}, {}, None)
+            pipeline._persist_failures(store, {"a.txt": "h"}, {}, [], {"a.txt": "down"}, None)
 
         store.hold_failed.assert_called_once()
         assert "Could not release the retry records this sync did not renew" in caplog.text
@@ -2983,7 +3011,7 @@ class TestAnswerAfterEveryIngestFailed:
         store = _install_real_store()
         reasons = {"scan.pdf": "stored page text only (0 searchable chunks)"}
         retry = {"scan.pdf": "the write to the index failed"}
-        pipeline._persist_failures(store, {"scan.pdf": "h1"}, reasons, [], retry, {}, None)
+        pipeline._persist_failures(store, {"scan.pdf": "h1"}, reasons, [], retry, None)
 
         assert held_reasons() == {"scan.pdf": "the write to the index failed"}
 
@@ -3476,7 +3504,7 @@ class TestStatusReportsHeldOutFiles:
 
         status = gather_status()
 
-        assert [(s.filename, s.reason) for s in status.skipped] == [
+        assert [(s.filename, full_text(s.reason)) for s in status.skipped] == [
             ("blank.md", "no text extracted (0 chunks)"),
             ("scan.pdf", "OCR timed out after 300s"),
         ]
@@ -4759,7 +4787,7 @@ class TestClassifyResult:
             {},
             reasons,
         )
-        assert reasons["err.pdf"] == "TimeoutError: OCR timed out"
+        assert full_text(reasons["err.pdf"]) == "TimeoutError: OCR timed out"
         assert reasons["blank.tiff"] == "no text extracted (0 chunks)"
 
     @pytest.mark.parametrize(
@@ -11856,7 +11884,7 @@ class TestPartlyReadFiles:
             result = await sync(quiet=True)
 
         assert result.added == ["fine.md"]
-        assert result.reasons == {
+        assert full_texts(result.reasons) == {
             "broken.pdf": "RuntimeError: the file is encrypted",
             "blank.md": "no text extracted (0 chunks)",
         }

@@ -37,6 +37,7 @@ from lilbee.cli.tui.browse_bindings import BROWSE_LIST_BINDINGS, browse_back_bin
 from lilbee.cli.tui.engine_mark import engine_mark
 from lilbee.cli.tui.mount_guard import MountWhenAttached
 from lilbee.cli.tui.pill import pill
+from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg
 from lilbee.core.text import strip_control_characters
 from lilbee.data.extract.chunk import chunk_tokens
@@ -541,7 +542,8 @@ class StatusScreen(MountWhenAttached, Screen[None]):
                 table.add_row(msg.STATUS_HELD_OUT_EMPTY, "")
                 return
             for held in docs.held_out:
-                table.add_row(Text(strip_control_characters(held.filename)), Text(held.reason))
+                name = strip_control_characters(held.filename)
+                table.add_row(Text(name), Text(full_text(held.reason)))
             hidden = docs.held_out_total - len(docs.held_out)
             if hidden > 0:
                 table.add_row(msg.STATUS_HELD_OUT_MORE.format(count=hidden), "")

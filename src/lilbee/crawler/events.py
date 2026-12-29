@@ -8,7 +8,7 @@ import math
 from collections.abc import Callable
 from typing import Any
 
-from lilbee.core.client_text import text_for_client
+from lilbee.core.client_text import full_text
 from lilbee.core.config.enums import CrawlRenderMode
 from lilbee.core.text import collapse_whitespace
 from lilbee.crawler.models import CancelToken, CrawlResult, FetchedPage
@@ -45,13 +45,10 @@ def _emit_page_failure(on_progress: DetailedProgressCallback | None, result: Cra
     reason = result.failure_reason()
     if reason is None:
         return
-    log.warning("Crawled page yields no content: %s: %s", result.url, reason)
+    log.warning("Crawled page yields no content: %s: %s", result.url, full_text(reason))
     if on_progress:
         on_progress(
-            EventType.CRAWL_PAGE_FAILED,
-            CrawlPageFailedEvent(
-                url=result.url, reason=reason, client_reason=text_for_client(reason)
-            ),
+            EventType.CRAWL_PAGE_FAILED, CrawlPageFailedEvent(url=result.url, reason=reason)
         )
 
 

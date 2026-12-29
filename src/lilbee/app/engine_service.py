@@ -38,7 +38,6 @@ from lilbee.core.client_text import (
     ClientFacing,
     for_client,
     joined,
-    text_for_client,
     without_period,
 )
 from lilbee.core.config import Config, cfg
@@ -115,7 +114,7 @@ STORE_REFUSALS = (
     StorePathError,
 )
 NO_BUILDS = "No engine builds are installed."
-_CANNOT_RUN_HERE = "{build} is installed but cannot run on this computer. {reason}"
+_CANNOT_RUN_HERE = "{build} is installed but cannot run on this computer. "
 DIFFERS_FROM_PIN_TEXT = "differs from the pin"
 """The words for a build on disk that is not the build the pin names; every surface shows them."""
 _RUNNING_PACK_DIFFERS = (
@@ -253,9 +252,8 @@ def _require_installed(name: EngineName, installed: InstalledEngines) -> None:
     refusal = choice.host_answer(name, runnable.session_host) if has_build else _install_gate(name)
     if not refusal.ok:
         state = "installed, but" if has_build else "not installed, and"
-        raise EngineRefusedError(
-            f"Engine {name} is {state} this computer cannot run it. {refusal.reason}".rstrip()
-        )
+        head = f"Engine {name} is {state} this computer cannot run it."
+        raise EngineRefusedError(joined(*filter(None, (head, refusal.reason)), separator=" "))
     raise EngineRefusedError(f"Engine {name} is not installed. {LIST_HINT}")
 
 
@@ -456,14 +454,15 @@ def _upgrade_notice(
                 name=EngineName.LLAMA, version=lock.version, backend=lock.backend
             )
         )
-    return " ".join(lines) or None
+    return joined(*lines, separator=" ") or None
 
 
 def _unrunnable_builds(store: EngineStore) -> list[str]:
     """The sentence for each build on disk that the host cannot run, with the reason."""
     return [
-        _CANNOT_RUN_HERE.format(
-            build=BuildView(b.engine, b.version, b.backend).plain_label, reason=gate.reason
+        joined(
+            _CANNOT_RUN_HERE.format(build=BuildView(b.engine, b.version, b.backend).plain_label),
+            gate.reason,
         )
         for b in store.installed()
         if not (gate := choice.host_answer(b.engine, runnable.session_host)).ok
@@ -1157,7 +1156,7 @@ def _missing_library_note(adapter: EngineAdapter, built: InstalledBuild) -> Inst
         f"This computer does not have the {noun} {', '.join(missing)}, which the engine needs."
         f"{library_package_step(missing)}"
     )
-    return replace(built, note=f"{built.note} {sentence}".lstrip())
+    return replace(built, note=joined(*filter(None, (built.note, sentence)), separator=" "))
 
 
 def _install_adapter(
@@ -1171,8 +1170,7 @@ def _install_adapter(
     """Install the build of *adapter*; every refusal is an ``EngineRefusedError``."""
     if adapter.bundled:
         if not packs_supply_server():
-            reason = _no_pack_reason(name)
-            raise for_client(EngineRefusedError(reason), text_for_client(reason))
+            raise EngineRefusedError(_no_pack_reason(name))
         pack = _install_llama_pack(archive, on_update, on_retry, cancel)
         _install_tools(name, pack, on_update, on_retry, cancel)
         return _missing_library_note(adapter, pack)
@@ -1184,7 +1182,11 @@ def _install_adapter(
         if not gate.known:
             raise EngineRefusedError(gate.reason)
         raise EngineRefusedError(
-            f"Engine {name} cannot run on this computer. {gate.reason} {LLAMA.name} stays in use."
+            joined(
+                f"Engine {name} cannot run on this computer. ",
+                gate.reason,
+                f" {LLAMA.name} stays in use.",
+            )
         )
     try:
         lock = choice.pin_lock(adapter.pin_record())

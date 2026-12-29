@@ -18,7 +18,13 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, NamedTuple, TypeAlias
 
 from lilbee.catalog.header_probe import SPLIT_GGUF_NAME
-from lilbee.core.client_text import SplitText, client_words, for_client, recorded
+from lilbee.core.client_text import (
+    client_words,
+    for_client,
+    full_text,
+    recorded,
+    split_text,
+)
 from lilbee.core.config import active_config
 from lilbee.core.config.enums import KV_CACHE_TYPE_BYTES, KvCacheType
 from lilbee.core.system import is_network_path
@@ -2853,7 +2859,7 @@ def _without_failed_canaries(
             )
         except ProviderError as exc:
             log.warning("The %s role is refused: %s", inst.role, exc)
-            refused[inst.role] = SplitText(str(exc), client_words(exc))
+            refused[inst.role] = split_text(str(exc), client_words(exc))
     kept = tuple(inst for inst in placement.instances if inst.role not in refused)
     return replace(placement, instances=kept), refused
 
@@ -5180,7 +5186,7 @@ def _placement_or_auto(
         raise
     except PlacementError as exc:
         refusal = recorded(exc)
-        reason = refusal.rstrip(".")
+        reason = full_text(refusal).rstrip(".")
     auto = _resolve_placement(
         None,
         *unpinned(),
@@ -5230,7 +5236,7 @@ def _placement_that_runs(
     """
     refused = _roles_on_missing_cards(spec, model_refs, devices, host_cards)
     for refusal in refused.values():
-        log.warning(refusal)
+        log.warning(full_text(refusal))
 
     def unpinned_left() -> tuple[list[ModelPlacementInput], dict[WorkerRole, str]]:
         bare_inputs, bare_refs, _reservation, _skipped = unpinned()
@@ -5251,7 +5257,7 @@ def _placement_that_runs(
         except TargetRefusedError as exc:
             refused = {**refused, **exc.reasons}
             for refusal in exc.reasons.values():
-                log.warning(refusal)
+                log.warning(full_text(refusal))
         else:
             return placed, applied, refused, replaced
 
@@ -5516,7 +5522,7 @@ def _log_refused_roles(
         capacity=capacity,
     )
     for reason in reasons.values():
-        log.warning("%s", reason)
+        log.warning("%s", full_text(reason))
     return reasons
 
 
@@ -5888,7 +5894,7 @@ def _planned_launches(
     )
     unlaunched = {**placement.role_refusals, **canary_refused, **unlaunched}
     for reason in unlaunched.values():
-        log.warning(reason)
+        log.warning(full_text(reason))
     launched = {launch.role for launch in launches}
     _warn_spilled_roles(placement, launched, model_refs, engines, devices)
     cpu = _cpu_roles(spec)
@@ -6013,7 +6019,7 @@ def _launches_and_refusals(
             )
         except (RankPoolingMissingError, CardNotListedError) as exc:
             log.warning("The %s role is refused: %s", plan.role, exc)
-            refused[plan.role] = SplitText(str(exc), client_words(exc))
+            refused[plan.role] = split_text(str(exc), client_words(exc))
             continue
         launch = draft.launch
         launch.swap_class = class_label(plan.role, placement.swap_classes)

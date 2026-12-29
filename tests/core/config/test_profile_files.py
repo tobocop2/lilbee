@@ -8,6 +8,7 @@ import pytest
 from tests.conftest import REAL_PACKAGE_PROFILES_DIR
 
 from lilbee.core import profile_files
+from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg
 from lilbee.core.config import model as config_model
 from lilbee.core.config.enums import ProfileScope
@@ -226,7 +227,7 @@ def test_deeply_nested_file_is_broken_and_costs_only_itself():
     catalog = ProfileStore().scan()
     deep = catalog.find("deep")
     assert deep is not None and deep.file is None
-    assert deep.error is not None and deep.error.startswith("Not valid TOML: ")
+    assert deep.error is not None and full_text(deep.error).startswith("Not valid TOML: ")
     good = catalog.find("good")
     assert good is not None and good.file is not None
 

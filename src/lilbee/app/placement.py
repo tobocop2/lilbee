@@ -13,7 +13,7 @@ from lilbee.app.engine_choice import BookReading, EngineBook
 from lilbee.app.services import Services, peek_services
 from lilbee.app.settings import role_command
 from lilbee.core import settings
-from lilbee.core.client_text import joined, recorded
+from lilbee.core.client_text import full_text, joined, recorded
 from lilbee.core.config import cfg
 from lilbee.core.security import FileLockUnavailableError
 from lilbee.providers.base import ProviderError
@@ -929,11 +929,11 @@ def chat_warm_in_flight() -> bool:
 
 
 def chat_warm_error() -> str | None:
-    """The failed chat warm's error text, or None when no failure is on record."""
+    """The failed chat warm's full error text for the terminal, or None with no failure."""
     services = peek_services()
     if services is None:
         return None
     snapshot = services.provider.warm_progress()
     if snapshot is not None and snapshot.phase is WarmPhase.ERROR:
-        return snapshot.error or ""
+        return full_text(snapshot.error or "")
     return None

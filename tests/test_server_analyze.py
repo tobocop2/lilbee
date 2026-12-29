@@ -12,10 +12,10 @@ from litestar.testing import TestClient
 
 from lilbee.app import analyze
 from lilbee.app.services import set_services
-from lilbee.core.client_text import UNEXPECTED_FAILURE_MESSAGE
 from lilbee.core.config import cfg
 from lilbee.core.profile_files import PROFILES_DIRNAME
 from lilbee.core.project_state import STATE_FILE_NAME, read_state
+from lilbee.data.extract.xberg import UNREAD_FOR_CLIENT
 from lilbee.runtime.progress import AnalyzeEvent, EventType
 from lilbee.server.handlers import analyze as analyze_handlers
 from tests.conftest import make_mock_services
@@ -257,4 +257,4 @@ def test_the_failure_list_holds_no_path_and_no_extractor_text(client, monkeypatc
     monkeypatch.setattr("lilbee.data.analyze.aextract_batch", refuse)
     resp = client.post("/api/analyze", json={"directory": str(folder)})
     [failure] = _events(resp.text)[-1][1]["failed"]
-    assert failure == {"file": "bad.pdf", "error": UNEXPECTED_FAILURE_MESSAGE}
+    assert failure == {"file": "bad.pdf", "error": UNREAD_FOR_CLIENT}

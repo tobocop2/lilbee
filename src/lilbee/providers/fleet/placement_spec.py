@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from lilbee.core.client_text import ClientFacing
+from lilbee.core.client_text import ClientFacing, joined
 from lilbee.providers.roles import ROLE_REGISTRY, RoleTarget, WorkerRole
 
 _KEY_DEVICES = "devices"
@@ -24,7 +24,7 @@ class TargetRefusedError(PlacementError):
     """Roles a spec that names a device target refuses alone, each with its reason."""
 
     def __init__(self, reasons: Mapping[WorkerRole, str]) -> None:
-        super().__init__(" ".join(reasons.values()))
+        super().__init__(joined(*reasons.values(), separator=" "))
         self.reasons = dict(reasons)
 
 

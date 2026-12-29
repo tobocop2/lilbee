@@ -44,6 +44,7 @@ from lilbee.cli.tui.widgets.dialog import pop_screens_above
 from lilbee.cli.tui.widgets.status_bar import ViewTabs
 from lilbee.cli.tui.widgets.task_bar import TaskBar
 from lilbee.cli.tui.widgets.top_bars import TopBars
+from lilbee.core.client_text import full_text
 from lilbee.core.profile_files import ProfileStore
 from lilbee.data.analyze import CorpusSignals
 from lilbee.runtime import asyncio_loop
@@ -301,7 +302,7 @@ class AnalyzeReportScreen(Screen[None]):
             return
         yield Static(msg.ANALYZE_FAILED_TITLE, classes="analyze-heading")
         table = _table("analyze-failed", msg.ANALYZE_COL_FILE, msg.ANALYZE_COL_REASON)
-        table.add_rows((failure.file, _short_reason(failure.error)) for failure in failed)
+        table.add_rows((item.file, _short_reason(full_text(item.error))) for item in failed)
         yield table
 
     def _compose_recommendation(self) -> ComposeResult:

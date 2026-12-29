@@ -34,7 +34,7 @@ from lilbee.cli import theme
 from lilbee.cli.tui.engine_commands import run_engine_command
 from lilbee.cli.tui.screens.chat import ChatScreen
 from lilbee.cli.tui.task_queue import TaskStatus
-from lilbee.core.client_text import client_text, for_client
+from lilbee.core.client_text import client_text, for_client, full_text
 from lilbee.core.config import Config, cfg
 from lilbee.core.config.enums import EngineSetting
 from lilbee.providers.fleet import engine_manifest, engine_store, first_use, host_caps
@@ -1039,9 +1039,11 @@ def test_the_advice_names_an_unusable_pin_record() -> None:
             return {**super().pin_record(), "backend": None}
 
     linux = _refusing_host(HostOS.LINUX, HostArch.X86_64)
-    assert choice.install_advice(NoBackend("a" * 64), linux).startswith(
-        f"Engine {ENGINE} cannot be installed: the pin record is not usable"
-    )
+    advice = choice.install_advice(NoBackend("a" * 64), linux)
+    lead = f"Engine {ENGINE} cannot be installed: "
+    assert full_text(advice).startswith(f"{lead}the pin record is not usable")
+    assert advice.startswith(lead)
+    assert not advice.endswith("..")
 
 
 def test_the_server_app_serves_the_install_route() -> None:
@@ -1411,7 +1413,7 @@ def test_a_silent_server_names_each_failed_attempt_with_its_cause(
         "Attempt 1 of 3 failed; trying again.",
         "Attempt 2 of 3 failed; trying again.",
     ]
-    assert all(t.startswith("Transfer failed: ") for t in retries)
+    assert all(full_text(t).startswith("Transfer failed: ") for t in retries)
 
 
 def test_a_download_that_stops_mid_body_reports_the_bytes_that_arrived(

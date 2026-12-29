@@ -14,6 +14,7 @@ from rich.text import Text
 from lilbee.cli import theme
 from lilbee.cli.app import console
 from lilbee.cli.helpers import json_output, print_prefixed
+from lilbee.core.client_text import FULL_SIDE, full_text
 from lilbee.core.config import cfg
 from lilbee.providers.server_registry import ConfigReadError
 from lilbee.runtime.cancellation import INTERRUPTED_EXIT_STATUS
@@ -34,7 +35,7 @@ def shown_value(value: Any) -> str:
 def emit(model: BaseModel, render: Callable[[], None]) -> None:
     """Print *model* as JSON in --json mode, else run *render*."""
     if cfg.json_mode:
-        json_output(model.model_dump(mode="json"))
+        json_output(model.model_dump(mode="json", context=FULL_SIDE))
     else:
         render()
 
@@ -53,7 +54,7 @@ def exit_interrupted(message: str, details: dict[str, object] | None = None) -> 
     if cfg.json_mode:
         json_output({"error": message, **(details or {})})
     else:
-        console.print(Text(message, style=theme.WARNING))
+        console.print(Text(full_text(message), style=theme.WARNING))
     raise SystemExit(INTERRUPTED_EXIT_STATUS) from None
 
 
@@ -66,7 +67,7 @@ def fail_json_or_raise(exc: Exception) -> NoReturn:
 
 def line(text: str, style: str | None = None) -> None:
     """Print one line of plain text, soft-wrapped."""
-    console.print(Text(text, style=style or ""), soft_wrap=True)
+    console.print(Text(full_text(text), style=style or ""), soft_wrap=True)
 
 
 def run_or_fail(operation: Callable[[], T], os_error_message: Callable[[OSError], str]) -> T:

@@ -7,10 +7,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from lilbee.core.client_text import UNEXPECTED_FAILURE_MESSAGE, text_for_client
+from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg
 from lilbee.data import analyze
-from lilbee.data.analyze import FileFailure, LanguageShare, collect_signals, sample_keys
+from lilbee.data.analyze import LanguageShare, collect_signals, sample_keys
+from lilbee.data.extract.xberg import UNREAD_FOR_CLIENT
 from lilbee.runtime.cancellation import TaskCancelledError
 from lilbee.runtime.progress import AnalyzeEvent, EventType
 from tests.conftest import make_pdf
@@ -88,21 +89,21 @@ def test_signals_come_from_every_file_and_the_extracted_sample(corpus, fake):
     assert signals.median_chars == 200.0
     assert signals.languages == (LanguageShare("eng", 2 / 3), LanguageShare("deu", 1 / 3))
     assert signals.image_files == 1
-    assert FileFailure("bad.pdf", "Invalid cross-reference table") in signals.failed
+    assert "Invalid cross-reference table" in [full_text(one.error) for one in signals.failed]
 
 
 def test_failures_name_the_file_and_the_reason(corpus, fake):
     failed = {f.file: f.error for f in asyncio.run(collect_signals(corpus)).failed}
-    assert failed["bad.pdf"] == "Invalid cross-reference table"
-    assert "gone.md" in failed["gone.md"]
+    assert full_text(failed["bad.pdf"]) == "Invalid cross-reference table"
+    assert "gone.md" in full_text(failed["gone.md"])
     assert set(failed) == {"bad.pdf", "gone.md"}
 
 
 def test_a_failure_holds_its_own_words_for_a_client(corpus, fake):
     failed = {f.file: f.error for f in asyncio.run(collect_signals(corpus)).failed}
-    assert text_for_client(failed["bad.pdf"]) == UNEXPECTED_FAILURE_MESSAGE
-    assert str(corpus["gone.md"]) in failed["gone.md"]
-    assert str(corpus["gone.md"].parent) not in text_for_client(failed["gone.md"])
+    assert failed["bad.pdf"] == UNREAD_FOR_CLIENT
+    assert str(corpus["gone.md"]) in full_text(failed["gone.md"])
+    assert str(corpus["gone.md"].parent) not in failed["gone.md"]
 
 
 def test_code_images_and_unknown_files_are_never_extracted(corpus, fake):

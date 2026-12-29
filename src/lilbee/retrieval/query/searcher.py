@@ -16,7 +16,14 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from pydantic import BaseModel, Field
 from typing_extensions import TypedDict
 
-from lilbee.core.client_text import for_client, joined, text_for_client, without_period
+from lilbee.core.client_text import (
+    UNEXPECTED_FAILURE_MESSAGE,
+    TwoSided,
+    for_client,
+    full_text,
+    joined,
+    split_text,
+)
 from lilbee.core.config import Config
 from lilbee.core.config.enums import ChatMode
 from lilbee.core.health_warnings import HealthWarning, WarningCode
@@ -191,6 +198,9 @@ def _bm25_confidence(score: float | None) -> float:
 # off-corpus answers can switch to chat mode.
 GROUNDED_REFUSAL = "I couldn't find anything in the indexed documents that answers that."
 
+# The step at the end of a cause; the answer names its own next step.
+_LOG_STEP = re.compile(r" Check the server logs( for details)?\.?$")
+
 # Ask/search answer when the library holds nothing yet. Distinct from the
 # grounded refusal, which implies a search ran and came up empty: here there is
 # nothing to search, so point the user at adding content. Shared across TUI,
@@ -201,6 +211,13 @@ EMPTY_LIBRARY = (
 )
 
 
+def _cause_for_client(cause: str) -> str:
+    """The sentence for *cause* without a next step of its own; empty when it names no cause."""
+    said = _LOG_STEP.sub("", str(cause)).rstrip(".")
+    nothing = _LOG_STEP.sub("", UNEXPECTED_FAILURE_MESSAGE).rstrip(".")
+    return "" if said == nothing else f" The error was: {said}."
+
+
 def ingest_failed_message(held: int, cause: str | None = None, retried: int = 0) -> str:
     """The answer when *held* documents failed and *retried* hit the engine error *cause*."""
     count = held + retried
@@ -208,8 +225,9 @@ def ingest_failed_message(held: int, cause: str | None = None, retried: int = 0)
     head = f"Nothing is indexed: {count} {noun} failed to ingest."
     if cause is None:
         return f"{head} Run `lilbee status` to see why, then ask again."
-    said = without_period(cause)
-    retry = joined(f"{head} The error was: ", said, ". Run `lilbee sync` to try again.")
+    full = f" The error was: {full_text(cause).rstrip('.')}."
+    said = split_text(full, _cause_for_client(cause))
+    retry = joined(head, said, " Run `lilbee sync` to try again.")
     return joined(retry, " Run `lilbee status` to see why the others failed.") if held else retry
 
 
@@ -316,11 +334,10 @@ class AskResult(BaseModel):
     what went in and what was trimmed.
     ``degraded`` names the search steps that failed (a widening step or the
     rerank), so a caller can say the search ran without them.
-    ``client_answer`` replaces ``answer`` in a reply to a client when it is set.
+
     """
 
-    answer: str
-    client_answer: str | None = Field(default=None, exclude=True)
+    answer: TwoSided
     sources: list[SearchChunk]
     cited_sources: list[SearchChunk] = Field(default_factory=list)
     retrieval_query: str | None = None
@@ -2000,9 +2017,7 @@ class Searcher:
         intent = self.begin_intent(question, cancel)
         pre_answer = self.pre_retrieval_answer(question, intent, cancel)
         if pre_answer is not None:
-            return AskResult(
-                answer=pre_answer, client_answer=text_for_client(pre_answer), sources=[]
-            )
+            return AskResult(answer=pre_answer, sources=[])
         rag = self.build_rag_context(
             question,
             top_k=top_k,

@@ -96,7 +96,7 @@ from lilbee.app.settings import (
 )
 from lilbee.catalog.runnable import hidden_summary
 from lilbee.catalog.types import ModelSource
-from lilbee.core.client_text import client_text, text_for_client
+from lilbee.core.client_text import client_text
 from lilbee.core.config import cfg, validate_ocr_options
 from lilbee.core.config.context import request_config_scope
 from lilbee.core.config.enums import CrawlRenderMode, OcrMode, SettingCaller
@@ -697,7 +697,7 @@ async def _crawl_add_urls(
     def on_progress(event_type: EventType, data: ProgressEvent) -> None:
         # The callback receives every crawl event; only a failed page carries a reason.
         if isinstance(data, CrawlPageFailedEvent):
-            errors.append(f"{data.url}: {data.shown_reason}")
+            errors.append(f"{data.url}: {data.reason}")
 
     for url in urls:
         try:
@@ -867,7 +867,7 @@ def crawl_status(task_id: str) -> dict[str, Any]:
         "pages_total": task.pages_total,
         "pages_failed": task.pages_failed,
         "failure_reasons": task.failure_reasons,
-        "error": task.client_error,
+        "error": task.error,
         "started_at": task.started_at,
         "finished_at": task.finished_at,
     }
@@ -1326,7 +1326,6 @@ async def _run_wiki_job(
     trailing_steps: int,
 ) -> dict[str, Any]:
     """Run a wiki job off the loop, sending its phase and page events as MCP progress."""
-    from lilbee.wiki.stats import summary_for_client
 
     loop = asyncio.get_running_loop()
     sent = 0
@@ -1354,7 +1353,7 @@ async def _run_wiki_job(
             sent += 1
 
         summary = await asyncio.to_thread(run, cfg, on_progress=on_progress, cancel=cancel)
-    return {"command": command, **summary_for_client(summary)}
+    return {"command": command, **summary}
 
 
 @_wiki_tool
@@ -1526,7 +1525,7 @@ def settings_set(updates: dict[str, Any]) -> dict[str, Any]:
         "command": "settings_set",
         "updated": result.updated,
         "reindex_required": result.reindex_required,
-        "warnings": [text_for_client(w) for w in result.warnings],
+        "warnings": list(result.warnings),
     }
 
 
@@ -1545,7 +1544,7 @@ def settings_reset(keys: list[str]) -> dict[str, Any]:
         "command": "settings_reset",
         "updated": result.updated,
         "reindex_required": result.reindex_required,
-        "warnings": [text_for_client(w) for w in result.warnings],
+        "warnings": list(result.warnings),
     }
 
 
@@ -1679,14 +1678,11 @@ def _profile_listing() -> dict[str, Any]:
     from lilbee.server.models import ActiveProfileResponse, ProfileEntryResponse
 
     store = _profile_store()
-    active = ActiveProfileResponse.from_active(profiles.active(store), text_for_client)
+    active = ActiveProfileResponse.from_active(profiles.active(store))
     entries = profiles.list_profiles(store).entries
     return {
         "active": active.model_dump(mode="json"),
-        "profiles": [
-            ProfileEntryResponse.from_entry(e, text_for_client).model_dump(mode="json")
-            for e in entries
-        ],
+        "profiles": [ProfileEntryResponse.from_entry(e).model_dump(mode="json") for e in entries],
     }
 
 
@@ -1697,7 +1693,7 @@ def _profile_detail(name: str) -> dict[str, Any]:
     entry = profiles.show(store, name)
     diff = profiles.diff(store, name) if entry.file is not None else None
     return {
-        "profile": ProfileEntryResponse.from_entry(entry, text_for_client).model_dump(mode="json"),
+        "profile": ProfileEntryResponse.from_entry(entry).model_dump(mode="json"),
         "diff": ProfileDiffResponse.from_diff(diff).model_dump(mode="json") if diff else None,
     }
 
@@ -1824,7 +1820,7 @@ async def analyze(
         return _failure(exc)
     except OSError as exc:
         return _error(profiles.client_file_failure_message(exc))
-    return AnalyzeResponse.from_report(report, text_for_client).model_dump(mode="json")
+    return AnalyzeResponse.from_report(report).model_dump(mode="json")
 
 
 def _tip_dismissed() -> dict[str, Any]:
@@ -1950,7 +1946,7 @@ def model_show(model: str, description_part: int | None = None) -> dict[str, Any
     if description_part is not None and description_part < 1:
         return _error("description_part is 1 or more")
     try:
-        return show_model_data(model, description_part).for_a_client().model_dump()
+        return show_model_data(model, description_part).model_dump()
     except ModelNotFoundError as exc:
         return _failure(exc)
 
@@ -2031,8 +2027,7 @@ async def model_pull(
         except (RuntimeError, PermissionError, NoEngineError, ReadOnlySourceError) as exc:
             return _failure(exc)
         result = await asyncio.to_thread(with_role_adopted, result)
-        if result.warning is not None:
-            result = result.model_copy(update={"warning": text_for_client(result.warning)})
+
     return result.model_dump()
 
 
@@ -2660,7 +2655,7 @@ def engine_roles_tool() -> dict[str, Any]:
                     model=v.model,
                     format=v.format,
                     engine=v.engine,
-                    notice=_name_tools(text_for_client(v.notice)) if v.notice else v.notice,
+                    notice=_name_tools(v.notice) if v.notice else v.notice,
                 )
                 for v in engine_service.roles()
             ]

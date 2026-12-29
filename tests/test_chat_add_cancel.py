@@ -13,6 +13,7 @@ import logging
 import pytest
 
 from lilbee.cli.tui.screens.chat_helpers import unregister_added_roots
+from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg
 from lilbee.runtime.cancellation import TaskCancelledError
 from tests._async_wait import wait_until
@@ -340,7 +341,9 @@ def test_an_error_after_the_stop_is_named_and_logged_but_a_cancel_is_not(
     rollback = AddRollback()
     with caplog.at_level(logging.WARNING, logger="lilbee.app.ingest"):
         rollback.note_error(exc)
-    assert rollback.message("Sync cancelled.").endswith(expected)
+    message = rollback.message("Sync cancelled.")
+    assert full_text(message).endswith(expected)
+    assert message.endswith(".") and not message.endswith("..")
     assert [r.exc_info[1] for r in _cancel_error_records(caplog)] == ([exc] if logged else [])
 
 

@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 from lilbee.app.memory import SavedMemory, auto_extract, auto_extract_enabled
 from lilbee.app.search import clean_results, resolve_vault_path, source_labels
 from lilbee.app.services import get_services
-from lilbee.core.client_text import client_text, for_client, text_for_client
+from lilbee.core.client_text import client_text, for_client
 from lilbee.core.config import cfg
 from lilbee.core.health_warnings import HealthWarning, WarningCode, warnings_payload
 from lilbee.core.security import FileLockUnavailableError
@@ -214,9 +214,7 @@ async def ask_answer(
     # but never from the search-needs-embedder refusal ask_raw returns.
     if not await asyncio.to_thread(searcher.search_unavailable):
         await _store_extracted_memories(question, result.answer)
-    if result.client_answer is None:
-        return result
-    return result.model_copy(update={"answer": result.client_answer})
+    return result
 
 
 def _ask_response(result: AskResult) -> AskResponse:
@@ -735,7 +733,7 @@ def _prepare_chat_turn(
     pre_answer = searcher.pre_retrieval_answer(question, intent, cancel)
     if pre_answer is not None:
         early = AskResponse(
-            answer=text_for_client(pre_answer),
+            answer=pre_answer,
             sources=[],
             cited_sources=[],
             compaction=compaction,
@@ -1082,7 +1080,7 @@ def _resolve_stream_context(
     pre_answer = searcher.pre_retrieval_answer(question, intent, cancel)
     if pre_answer is not None:
         frames = [
-            sse_event(SseEvent.TOKEN, {"token": text_for_client(pre_answer)}),
+            sse_event(SseEvent.TOKEN, {"token": pre_answer}),
             sse_event(SseEvent.SOURCES, []),
             sse_done({}),
         ]

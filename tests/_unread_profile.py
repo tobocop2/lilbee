@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-UNREAD_FOR_CLIENT = "Cannot read the file: Permission denied. Check the server logs for details"
+UNREAD_FOR_CLIENT = "Cannot read the file: Permission denied. Check the server logs for details."
 
 
 def refuse_to_open(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:

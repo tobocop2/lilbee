@@ -17,6 +17,7 @@ import pytest
 
 from lilbee.catalog import download as dl
 from lilbee.catalog.models import CatalogModel
+from lilbee.core.client_text import full_text
 from lilbee.providers.fleet.engines import LLAMA
 from lilbee.runtime.cancellation import TaskCancelledError
 
@@ -200,6 +201,9 @@ class TestRetryIsOnEveryTransfer:
         heard: list[tuple[int, int, str]] = []
         gguf = tmp_path / "f.gguf"
 
+        def on_retry(attempt: int, attempts: int, cause: str) -> None:
+            heard.append((attempt, attempts, full_text(cause)))
+
         def _fake_transfer(entry: CatalogModel, config: dl.DownloadConfig) -> Path:
             if config.filename not in {name for _a, _n, name in heard}:
                 raise dl._TransientDownloadError(config.filename)
@@ -213,7 +217,7 @@ class TestRetryIsOnEveryTransfer:
         monkeypatch.setattr(dl, "fetch_remote_file", lambda *a: dl.RemoteFile(size=1, blob="abc"))
         monkeypatch.setattr(dl, "_resolve_mmproj_filename", lambda *a: "mmproj.gguf")
 
-        dl.download_model(_entry(), engine=LLAMA, on_retry=lambda *notice: heard.append(notice))
+        dl.download_model(_entry(), engine=LLAMA, on_retry=on_retry)
 
         assert heard == [(1, 3, "f.gguf"), (1, 3, "mmproj.gguf")]
 

@@ -39,6 +39,7 @@ from lilbee.app.settings import apply_settings_update  # noqa: E402
 from lilbee.cli.app import app  # noqa: E402
 from lilbee.cli.commands.serve_logging import setup_server_log_file  # noqa: E402
 from lilbee.core import settings as persistent_settings  # noqa: E402
+from lilbee.core.client_text import full_text  # noqa: E402
 from lilbee.core.config import DEFAULT_CRAWL_EXCLUDE_PATTERNS, Config, cfg  # noqa: E402
 from lilbee.core.config.defaults import SKIP_TOML_ENV  # noqa: E402
 from lilbee.core.config.enums import CrawlRenderMode, SettingCaller  # noqa: E402
@@ -757,7 +758,8 @@ class TestSsrfBlocklistsAgree:
             f"http://{host}:9/", timeout=1, concurrency=ConcurrencySpec()
         )
         assert fetched.success is False
-        assert fetched.error.startswith(_SSRF_ERROR_CODE), fetched.error
+        assert full_text(fetched.error).startswith(_SSRF_ERROR_CODE), full_text(fetched.error)
+        assert fetched.error.startswith("The network safety policy refuses this address.")
 
     async def test_fetch_tries_an_ipv6_address_that_carries_a_public_ipv4(self):
         fetcher = CrawlbergFetcher(render_mode=CrawlRenderMode.HTTP)
@@ -766,7 +768,7 @@ class TestSsrfBlocklistsAgree:
         )
         assert fetched.success is False
         assert fetched.error
-        assert not fetched.error.startswith(_SSRF_ERROR_CODE), fetched.error
+        assert not full_text(fetched.error).startswith(_SSRF_ERROR_CODE), full_text(fetched.error)
 
     async def test_built_policy_admits_what_lilbee_admits(self):
         from lilbee.crawler.backends.crawlberg.config import _ssrf_policy
@@ -1980,7 +1982,8 @@ class TestRobotsTxt:
         reasons = _failure_reasons(events)
         assert paths == []
         assert len(reasons) == 1
-        assert reasons[0].startswith("The site's robots.txt could not be read (ssl: "), reasons
+        reason = full_text(reasons[0])
+        assert reason.startswith("The site's robots.txt could not be read (ssl: "), reason
         assert self_signed_site.paths_since(0, ROBOTS_ALLOWED) == []
 
     async def test_mcp_add_of_a_site_whose_robots_txt_cannot_be_read_names_the_setting(self, site):
@@ -2003,7 +2006,7 @@ class TestRobotsTxt:
         assert paths == []
         reasons = _failure_reasons(events)
         assert len(reasons) == 1
-        reason = reasons[0]
+        reason = full_text(reasons[0])
         assert "The site's robots.txt could not be read (connection: " in reason, reason
         # The MCP answer goes to a client, so the cause stays in the log.
         assert "robots.txt could not be read (Check the server logs" in result["error"]

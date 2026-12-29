@@ -2,8 +2,9 @@
 
 from enum import StrEnum
 
-from pydantic import BaseModel, Field, computed_field
+from pydantic import BaseModel, computed_field
 
+from lilbee.core.client_text import TwoSided
 from lilbee.core.config.enums import OcrMode
 
 
@@ -219,13 +220,7 @@ class CrawlPageFailedEvent(BaseModel):
     """Emitted when a crawled page yields nothing to save, with the reason why."""
 
     url: str
-    reason: str
-    client_reason: str | None = Field(default=None, exclude=True)
-
-    @property
-    def shown_reason(self) -> str:
-        """The reason as a client gets it."""
-        return self.reason if self.client_reason is None else self.client_reason
+    reason: TwoSided
 
 
 class CrawlDoneEvent(BaseModel):
@@ -296,8 +291,7 @@ class SetupDoneEvent(BaseModel):
 
     component: str
     success: bool
-    error: str | None = None
-    client_error: str | None = Field(default=None, exclude=True)
+    error: TwoSided | None = None
 
 
 class WikiPhase(StrEnum):

@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
-from lilbee.core.client_text import ClientFacing, for_client, text_for_client
+from lilbee.core.client_text import ClientFacing, for_client, joined
 from lilbee.core.config import active_config
 from lilbee.data.store import FailedPage
 from lilbee.providers.base import ProviderError, ProviderErrorKind
@@ -43,7 +43,7 @@ log = logging.getLogger(__name__)
 
 # The source of each warning xberg records for its chunking stage.
 _CHUNKING_WARNING_SOURCE = "chunking"
-_UNREAD_FOR_CLIENT = (
+UNREAD_FOR_CLIENT = (
     "lilbee could not extract text from this file. Check the server logs for details."
 )
 
@@ -64,9 +64,9 @@ class ChunkEmbeddingError(ProviderError):
         )
         lead = "The text could not be split into chunks by meaning, so the file was not indexed. "
         super().__init__(
-            f"{lead}{advice}",
+            joined(lead, advice),
             kind=ProviderErrorKind.CONNECTION,
-            public_message=f"{lead}{text_for_client(advice)}",
+            public_message=f"{lead}{advice}",
         )
 
 
@@ -190,7 +190,7 @@ def _first(result: ExtractionResult, config: ExtractionConfig) -> ExtractedDocum
     if result.errors:
         raise for_client(
             RuntimeError(_named_failure(result.errors[0].message, config)),
-            _UNREAD_FOR_CLIENT,
+            UNREAD_FOR_CLIENT,
         )
     raise for_client(RuntimeError("xberg extraction returned no document"))
 
@@ -222,7 +222,7 @@ async def aextract_document(
         except MissingDependencyError as exc:
             raise for_client(
                 RuntimeError(_named_failure(str(exc), config)),
-                _UNREAD_FOR_CLIENT,
+                UNREAD_FOR_CLIENT,
             ) from exc
     doc = _first(result, config)
     if log_warnings:
@@ -282,12 +282,12 @@ async def aextract_batch(
         except MissingDependencyError as exc:
             raise for_client(
                 RuntimeError(_named_failure(str(exc), config)),
-                _UNREAD_FOR_CLIENT,
+                UNREAD_FOR_CLIENT,
             ) from exc
     failed: dict[int, Exception] = {
         e.index: for_client(
             RuntimeError(_named_failure(e.message, config)),
-            _UNREAD_FOR_CLIENT,
+            UNREAD_FOR_CLIENT,
         )
         for e in result.errors
     }

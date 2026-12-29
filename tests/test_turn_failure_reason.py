@@ -13,7 +13,7 @@ from litestar.testing import TestClient
 
 from lilbee.app.services import build_services, get_services, set_services
 from lilbee.cli.tui.screens import chat
-from lilbee.core.client_text import UNEXPECTED_FAILURE_MESSAGE, for_client
+from lilbee.core.client_text import UNEXPECTED_FAILURE_MESSAGE, for_client, full_text
 from lilbee.core.config import cfg
 from lilbee.providers.backends.liter_llm import errors as liter_errors
 from lilbee.providers.base import ProviderError, ProviderErrorKind
@@ -351,7 +351,7 @@ def test_a_failed_warm_names_its_reason_to_health_and_the_warm_stream(turn_env, 
         _assert_nothing_planted(shown)
         assert "did not load" in shown and "HTTP 502" in shown, shown
     local = provider.warm_progress()
-    assert local is not None and "planted-engine.log" in str(local.error)
+    assert local is not None and "planted-engine.log" in full_text(local.error)
 
 
 def test_a_failed_request_records_its_client_words_and_an_answer_drops_them(monkeypatch) -> None:
@@ -380,7 +380,7 @@ def test_an_answer_ends_the_failed_load_that_health_and_the_warm_stream_show(
 
         provider._load_answered(WorkerRole.CHAT, str(cfg.chat_model))
 
-    assert failed is not None and "did not load" in str(failed.for_client().error)
+    assert failed is not None and "did not load" in str(failed.error)
     assert provider.warm_progress() is None
     assert WorkerRole.CHAT not in provider._warm_errors
 
@@ -394,8 +394,8 @@ def test_a_failed_lazy_warm_keeps_the_engine_output_from_a_client() -> None:
 
     snapshot = provider.warm_progress()
     assert snapshot is not None
-    assert snapshot.for_client().error == "The engine stopped."
-    assert _PATH in str(snapshot.error)
+    assert snapshot.error == "The engine stopped."
+    assert _PATH in full_text(snapshot.error)
 
 
 def test_a_failed_preload_names_no_engine_output_to_a_client() -> None:
@@ -405,7 +405,7 @@ def test_a_failed_preload_names_no_engine_output_to_a_client() -> None:
 
     snapshot = provider.warm_progress()
     assert snapshot is not None
-    assert _PATH not in str(snapshot.for_client().error)
+    assert _PATH not in str(snapshot.error)
 
 
 def test_a_failed_preload_gives_a_client_the_reason_of_the_engine() -> None:
@@ -416,7 +416,7 @@ def test_a_failed_preload_gives_a_client_the_reason_of_the_engine() -> None:
 
     snapshot = provider.warm_progress()
     assert snapshot is not None
-    assert "No GPU answered." in str(snapshot.for_client().error)
+    assert "No GPU answered." in str(snapshot.error)
 
 
 @pytest.mark.parametrize("path", ["/api/search?q=seeds", "mcp-search"])

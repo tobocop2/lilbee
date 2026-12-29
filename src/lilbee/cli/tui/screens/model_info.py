@@ -39,6 +39,7 @@ from lilbee.cli.tui.screens.engine_picker import (
     option_detail,
 )
 from lilbee.cli.tui.widgets.dialog import CancelButton, Dialog, DialogFooter
+from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg
 from lilbee.providers.fleet.engines.choice import NoEngineError
 from lilbee.providers.roles import WorkerRole
@@ -76,7 +77,7 @@ def engine_section(facts: ModelFacts) -> Content:
     """The Engine section of model info: the current engine, then the others that load it."""
     heading = Content.styled(msg.MODEL_INFO_ENGINE_HEADING, "bold")
     if facts.engine_problem:
-        return Content.assemble(heading, "\n", facts.engine_problem)
+        return Content.assemble(heading, "\n", full_text(facts.engine_problem))
     lines = [heading]
     if facts.engine is not None:
         lines.append(

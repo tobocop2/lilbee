@@ -29,7 +29,7 @@ from lilbee.catalog.compat import UnsupportedArchError, UnsupportedQuantError
 from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.types import ModelSource, ModelTask
 from lilbee.core import blocked_networks
-from lilbee.core.client_text import client_words, for_client, split_text, text_for_client
+from lilbee.core.client_text import client_words, for_client, full_text, split_text
 from lilbee.core.config import cfg, login_host, parsing
 from lilbee.core.config.enums import CrawlRenderMode, LlmProvider
 from lilbee.core.profile_files import ProfileEntry, ProfileFolder
@@ -569,8 +569,8 @@ def test_the_notice_of_a_pull_that_no_engine_loads_keeps_its_cause(monkeypatch, 
     engine, notice = manager._pull_engine("org/repo#safetensors")
 
     assert engine is None
-    assert notice == str(refused)
-    assert text_for_client(notice) == client_words(refused)
+    assert full_text(notice) == str(refused)
+    assert notice == client_words(refused)
 
 
 def test_an_unreadable_choice_keeps_the_client_words_of_the_engine_notice(monkeypatch) -> None:
@@ -584,9 +584,9 @@ def test_an_unreadable_choice_keeps_the_client_words_of_the_engine_notice(monkey
     made = engine_choice._choice_for(cfg, "org/repo/m.gguf", mock.Mock(), WorkerRole.CHAT)
 
     assert made.notice is not None
-    assert _ENGINE_OUTPUT in made.notice
-    assert text_for_client(made.notice).endswith("No engine runs it.")
-    _no_path(text_for_client(made.notice))
+    assert _ENGINE_OUTPUT in full_text(made.notice)
+    assert made.notice.endswith("No engine runs it.")
+    _no_path(made.notice)
 
 
 def test_a_failed_wiki_call_records_its_client_words() -> None:
@@ -596,8 +596,8 @@ def test_a_failed_wiki_call_records_its_client_words() -> None:
 
     assert request_wiki_text("s", "p", provider, cfg, stats) is None
 
-    assert stats.last_model_failure == _ENGINE_OUTPUT
-    _no_path(text_for_client(stats.last_model_failure))
+    assert full_text(stats.last_model_failure) == _ENGINE_OUTPUT
+    _no_path(stats.last_model_failure)
 
 
 class TestRecordedReasons:
@@ -614,15 +614,15 @@ class TestRecordedReasons:
 
         refusal = placement._read_placement(mock.Mock())["refusal"]
 
-        assert "Expecting" in refusal
-        assert "Expecting" not in text_for_client(refusal)
-        assert text_for_client(refusal).startswith("placement is not valid JSON: ")
+        assert "Expecting" in full_text(refusal)
+        assert "Expecting" not in refusal
+        assert refusal.startswith("placement is not valid JSON: ")
 
     def test_an_unread_placement_of_a_host_with_no_engine(self, refused_spec) -> None:
         refusal = placement._no_engine_view(mock.Mock(notices={})).refusal
 
-        assert refusal is not None and "Expecting" in refusal
-        assert "Expecting" not in text_for_client(refusal)
+        assert refusal is not None and "Expecting" in full_text(refusal)
+        assert "Expecting" not in refusal
 
     def test_a_model_that_no_engine_loads(self, monkeypatch) -> None:
         refused = for_client(NoEngineError(_ENGINE_OUTPUT), "No engine runs it.")
@@ -632,8 +632,8 @@ class TestRecordedReasons:
 
         notice = app_models._no_engine_notice("org/repo")
 
-        assert notice == _ENGINE_OUTPUT
-        assert text_for_client(notice) == "No engine runs it."
+        assert full_text(notice) == _ENGINE_OUTPUT
+        assert notice == "No engine runs it."
 
     def test_the_write_that_a_cancelled_add_carries(self) -> None:
         cancelled = TaskCancelledError()
@@ -642,8 +642,8 @@ class TestRecordedReasons:
 
         rollback.note_error(cancelled)
 
-        assert rollback.error == _ENGINE_OUTPUT
-        _no_path(text_for_client(rollback.error))
+        assert full_text(rollback.error) == _ENGINE_OUTPUT
+        _no_path(rollback.error)
 
     def test_an_engine_of_the_package_whose_server_path_is_refused(self, monkeypatch) -> None:
         refusal = split_text(f"No llama-server at {_MODEL}.", "No llama-server there.")
@@ -681,8 +681,8 @@ class TestRecordedReasons:
 
         refusal = binary.configured_server_refusal()
 
-        assert refusal == f"LILBEE_LLAMA_SERVER_PATH is not a file: {_MODEL}"
-        assert text_for_client(refusal) == "LILBEE_LLAMA_SERVER_PATH is not a file."
+        assert full_text(refusal) == f"LILBEE_LLAMA_SERVER_PATH is not a file: {_MODEL}"
+        assert refusal == "LILBEE_LLAMA_SERVER_PATH is not a file."
 
     def test_a_pull_that_no_engine_loads(self, tmp_path) -> None:
         refused = for_client(NoEngineError(_ENGINE_OUTPUT), "No engine runs it.")
@@ -692,8 +692,8 @@ class TestRecordedReasons:
         engine, notice = manager._pull_engine("org/repo#mlx")
 
         assert engine is None
-        assert notice == _ENGINE_OUTPUT
-        assert text_for_client(notice) == "No engine runs it."
+        assert full_text(notice) == _ENGINE_OUTPUT
+        assert notice == "No engine runs it."
 
     async def test_a_page_that_the_crawler_cannot_fetch(self, monkeypatch) -> None:
         monkeypatch.setattr(
@@ -704,8 +704,8 @@ class TestRecordedReasons:
             "https://example.com", CrawlRenderMode.HTTP, None, CrawlLogin()
         )
 
-        assert page.error == _ENGINE_OUTPUT
-        _no_path(text_for_client(page.error))
+        assert full_text(page.error) == _ENGINE_OUTPUT
+        _no_path(page.error)
 
     async def test_a_batch_whose_reader_is_missing(self, monkeypatch) -> None:
         missing = MissingDependencyError(f"pdfium: could not load {_FOLDER}/libpdfium.so")
@@ -716,7 +716,7 @@ class TestRecordedReasons:
             await xberg.aextract_batch([item], ExtractionConfig())
 
         assert str(_FOLDER) in str(raised.value)
-        assert client_words(raised.value) == xberg._UNREAD_FOR_CLIENT
+        assert client_words(raised.value) == xberg.UNREAD_FOR_CLIENT
 
     async def test_a_batch_item_that_its_reader_fails(self, monkeypatch) -> None:
         failed = SimpleNamespace(index=0, message=_ENGINE_OUTPUT)
@@ -727,7 +727,27 @@ class TestRecordedReasons:
         [error] = await xberg.aextract_batch([item], ExtractionConfig())
 
         assert isinstance(error, RuntimeError)
-        assert (str(error), client_words(error)) == (_ENGINE_OUTPUT, xberg._UNREAD_FOR_CLIENT)
+        assert (str(error), client_words(error)) == (_ENGINE_OUTPUT, xberg.UNREAD_FOR_CLIENT)
+
+    async def test_a_document_whose_reader_is_missing(self, monkeypatch) -> None:
+        missing = MissingDependencyError(f"pdfium: could not load {_FOLDER}/libpdfium.so")
+        monkeypatch.setattr("xberg.progress.extract", mock.AsyncMock(side_effect=missing))
+
+        with pytest.raises(RuntimeError) as raised:
+            await xberg.aextract_document(b"%PDF", "application/pdf", config=ExtractionConfig())
+
+        assert str(_FOLDER) in str(raised.value)
+        assert client_words(raised.value) == xberg.UNREAD_FOR_CLIENT
+
+    async def test_a_document_that_its_reader_fails(self, monkeypatch) -> None:
+        reply = SimpleNamespace(errors=[SimpleNamespace(message=_ENGINE_OUTPUT)], results=[])
+        monkeypatch.setattr("xberg.progress.extract", mock.AsyncMock(return_value=reply))
+
+        with pytest.raises(RuntimeError) as raised:
+            await xberg.aextract_document(b"%PDF", "application/pdf", config=ExtractionConfig())
+
+        said = (str(raised.value), client_words(raised.value))
+        assert said == (_ENGINE_OUTPUT, xberg.UNREAD_FOR_CLIENT)
 
     def test_a_failed_token_count(self) -> None:
         error = TokenCountError()

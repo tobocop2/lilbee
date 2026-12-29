@@ -27,6 +27,7 @@ from lilbee.cli.tui.mount_guard import GuardedSelect, MountWhenAttached
 from lilbee.cli.tui.thread_safe import call_from_thread
 from lilbee.cli.tui.widgets.confirm_dialog import ConfirmDialog
 from lilbee.config_meta import MODEL_ROLE_FIELDS
+from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import EngineSetting
 
@@ -155,7 +156,7 @@ class EnginesPane(MountWhenAttached, VerticalScroll):
         if build is not None and build.message:
             notes.append(build.message)
         if listed.notice:
-            notes.append(listed.notice)
+            notes.append(full_text(listed.notice))
         return rows, offered, notes
 
     def _show(self, rows: list[EngineRow], offered: list[str], notes: list[str]) -> None:

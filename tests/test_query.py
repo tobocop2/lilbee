@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from lilbee.app.services import get_services, set_services
+from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg
 from lilbee.core.tokens import estimate_tokens
 from lilbee.data.store import (
@@ -1714,7 +1715,9 @@ class TestAskRaw:
         """A retry adds its file to the count and names its cause; a held failure keeps status."""
         mock_svc.store.has_chunks.return_value = False
         mock_svc.store.held_records.return_value = held
-        assert get_services().searcher.pre_retrieval_answer("what do bees eat?") == answer
+        assert (
+            full_text(get_services().searcher.pre_retrieval_answer("what do bees eat?")) == answer
+        )
 
     def test_retried_files_do_not_hide_an_indexed_library(self, mock_svc):
         mock_svc.store.has_chunks.return_value = True
