@@ -7,6 +7,7 @@ import errno
 import itertools
 import json
 import os
+import re
 import sys
 import threading
 from collections.abc import Callable
@@ -425,6 +426,7 @@ class TestAFailedMcpExport:
         assert os.listdir(exports) == []
 
     def test_a_forced_exit_removes_the_file_of_a_running_export(self, exports, monkeypatch):
+        """Windows keeps the hidden temporary file, because the export has it open."""
         left: list[list[str]] = []
 
         def force_exit() -> None:
@@ -435,7 +437,13 @@ class TestAFailedMcpExport:
         _hook_writers(monkeypatch, force_exit)
         with contextlib.suppress(TaskCancelledError):
             export_dataset("pages.parquet")
-        assert left == [[]]
+        [names] = left
+        if sys.platform == "win32":
+            [partial] = names
+            assert re.fullmatch(r"\.pages\.parquet\.[0-9a-f]{16}\.tmp", partial)
+        else:
+            assert names == []
+        assert os.listdir(exports) == []
 
 
 class TestACliExport:
