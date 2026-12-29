@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +42,8 @@ GUARDED = (
 LISTED = tuple(key for key in GUARDED if key != "linked_roots")
 ROOT_LABEL = "notes"
 SESSION_TIMEOUT_S = 180
+# A session can leave a file that is younger than one second for a later check.
+FOLLOW_TIMEOUT_S = 30
 
 
 def _values(name: str, home: Path) -> dict[str, Any]:
@@ -85,6 +88,12 @@ class _Session:
     async def value(self, key: str) -> Any:
         return (await self.call("settings_get", key=key))["setting"]["value"]
 
+    async def follow(self, key: str, value: Any) -> None:
+        """Wait until the session has *value* of the file, or the time limit is over."""
+        deadline = time.monotonic() + FOLLOW_TIMEOUT_S
+        while await self.value(key) != value and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+
     async def listed(self) -> dict[str, Any]:
         return {key: await self.value(key) for key in (*LISTED, "top_k")}
 
@@ -126,6 +135,7 @@ def switched(tmp_path_factory) -> dict[str, Any]:
         after = await session.listed()
         removal = await session.call("remove", names=[ROOT_LABEL])
         _write(folder, {**_values("later", folder / "later"), "top_k": 11})
+        await session.follow("top_k", 11)
         followed = await session.listed()
         late_removal = await session.call("remove", names=[ROOT_LABEL])
         return {
@@ -350,6 +360,20 @@ class TestLinkedFoldersOfTheSession:
         assert unregister_roots([ROOT_LABEL]) == []
         assert set(cfg.linked_roots) == {"added"}
         assert set(_stored_roots(folder)) == {ROOT_LABEL, "added"}
+
+    @pytest.mark.parametrize(
+        "values",
+        [{"linked_roots": {ROOT_LABEL: "/linked"}}, {"top_k": 9}],
+        ids=["another-folder", "no-registry"],
+    )
+    def test_a_remove_of_nothing_does_not_write_the_file(self, library, tmp_path, values):
+        folder = tmp_path / "project"
+        _write(folder, values)
+        mcp_server.init(str(folder))
+        stamp = persistent_settings.overlay_stamp(folder)
+        assert stamp is not None
+        assert unregister_roots([ROOT_LABEL]) == []
+        assert persistent_settings.overlay_stamp(folder) == stamp
 
     def test_a_folder_that_the_file_moves_stays_where_the_session_has_it(
         self, folder, added, tmp_path

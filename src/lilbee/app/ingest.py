@@ -474,7 +474,7 @@ def unregister_roots(names: Iterable[str]) -> list[str]:
     if not labels:
         return removed
 
-    def _mutate(persisted: dict[str, str] | None) -> tuple[dict[str, str], list[str]]:
+    def _mutate(persisted: dict[str, str] | None) -> tuple[dict[str, str] | None, list[str]]:
         roots = dict(persisted or {})
         known = set(config.linked_roots if withheld else roots)
         for name in labels:
@@ -483,9 +483,10 @@ def unregister_roots(names: Iterable[str]) -> list[str]:
                 continue
             del roots[label]
             removed.append(label)
-        return roots, removed
+        # A file without a registry gets no empty one.
+        return roots if removed else persisted, removed
 
-    result = settings.mutate_value(config.data_root, "linked_roots", _mutate)
+    result = settings.mutate_value(config.data_root, "linked_roots", _mutate, skip_unchanged=True)
     settings.take_registry(config, ())
     return result
 
