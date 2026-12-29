@@ -398,6 +398,11 @@ def _judged(terminal: Terminal, step: Step, before: str) -> tuple[str, list[str]
     return screen, list(flashes.problems)
 
 
+def test_a_wait_reads_the_settled_screen_and_not_the_first_that_shows_its_text() -> None:
+    terminal = FrameTerminal("row", "row row", "row row")
+    assert terminal.wait_until(lambda screen: "" if "row" in screen else "none", 10) == "row row"
+
+
 @pytest.mark.parametrize("text", driver.LOADING_TEXTS)
 def test_each_loading_text_of_the_product_shows_a_mark(text: str) -> None:
     shown = re.sub(r"\{\w+\}", "7", text)
